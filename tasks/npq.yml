@@ -34,10 +34,11 @@
 
 - name: Check if npm is installed
   # Canonical-path-first detection across system + Node-manager install
-  # methods. See tasks/npm.yml for the same logic explained.
+  # methods, /usr/local/bin first as on every PATH. Only whether there is an npm: the
+  # npm the role judges is ucf_npm's (tasks/npm.yml).
   ansible.builtin.shell:
     cmd: |
-      for p in /usr/bin/npm /usr/local/bin/npm "$HOME/.volta/bin/npm" "$HOME/.asdf/shims/npm" "$HOME/.nodenv/shims/npm"; do
+      for p in /usr/local/bin/npm /usr/bin/npm "$HOME/.volta/bin/npm" "$HOME/.asdf/shims/npm" "$HOME/.nodenv/shims/npm"; do
         if [ -x "$p" ]; then
           echo "$p"
           exit 0

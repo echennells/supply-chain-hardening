@@ -683,60 +683,29 @@
 # PATH level so every npm call (scripts, agents, sudo, package.json
 # lifecycles) is routed through sfw.
 
-- name: Find real npm path (symlink-aware, with wrapper-recursion guard)
-  # Previous logic blanket-excluded /usr/local/bin from PATH search and
-  # relied on /usr/bin/npm or ~/.{volta,asdf,nodenv,nvm,fnm}/.../npm being
-  # present. That misses a common sysadmin install pattern: Node tarball
-  # extracted to /opt/node-X/, symlinked into /usr/local/bin/npm.
-  # /opt/node-X/bin isn't in PATH and isn't in our static fallback list,
-  # so npm_real_path comes back empty and the wrapper never deploys.
-  #
-  # Better: check whether /usr/local/bin/npm IS a wrapper this project wrote
-  # (sch_is_wrapper_sh in defaults/main.yml reads its marker line). If yes, the
-  # original anti-recursion clean-PATH search is correct, and npm-real beside it
-  # is the fallback: that is where action/harden.sh puts the npm it wraps. If no
-  # (raw binary or symlink), readlink -f resolves through any symlink
-  # chain and gives the canonical path — catches the /opt install case.
-  ansible.builtin.shell:
-    cmd: |
-      set -o pipefail
-      if [ -f /usr/local/bin/npm ] && {{ sch_is_wrapper_sh }} /usr/local/bin/npm 2>/dev/null; then
-        # Wrapper already deployed: the npm it wraps, by the rule of the block
-        # marked "wrapped npm" (the same in tasks/npm.yml, tasks/npm_versions.yml and
-        # ucf_npm in files/user-config.sh, where the reasons are; tests/ci/14 compares
-        # them): an npm installed globally into /usr/local, whose link the wrapper
-        # took, then the npm the wrapper names while it is there. Searching PATH
-        # without /usr/local/bin re-pointed it: where the first apply had wrapped an
-        # `npm install -g npm@latest` symlinked here, the second found the distro's
-        # /usr/bin/npm and swapped the newer npm for it, age gate and all (MEASURED:
-        # RHEL 9.9, RHEL 10.3, SLES 16, 2026-11-28: the second apply changed it from
-        # npm 12.2.3 to 10.9.9, and later ones kept 10.9.9, with REAL_NPM='/usr/bin/npm'
-        # in the wrapper; the npm@latest in /usr/local/lib/node_modules/npm is what heals
-        # those). That search is the fallback, with the same anti-recursion logic as
-        # before.
-        # >>> wrapped npm
-        npm=/usr/local/lib/node_modules/npm/bin/npm-cli.js
-        if [ ! -x "$npm" ] || {{ sch_is_wrapper_sh }} "$npm" 2>/dev/null; then
-          npm=$(sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" /usr/local/bin/npm | head -n 1)
-          if [ -z "$npm" ] || [ ! -x "$npm" ] || {{ sch_is_wrapper_sh }} "$npm" 2>/dev/null; then npm=""; fi
-        fi
-        # <<< wrapped npm
-        if [ -n "$npm" ]; then
-          echo "$npm"
-        else
-          CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -vFx '/usr/local/bin' | tr '\n' ':' | sed 's/:$//')
-          PATH="$CLEAN_PATH" command -v npm 2>/dev/null \
-            || { [ -x /usr/local/bin/npm-real ] && echo /usr/local/bin/npm-real; }
-        fi
-      elif [ -e /usr/local/bin/npm ]; then
-        # Raw binary or symlink at /usr/local/bin/npm — follow to canonical
-        # path. Handles /opt/node-X/bin/npm via /usr/local/bin/npm symlink.
-        readlink -f /usr/local/bin/npm
-      else
-        # Nothing at /usr/local/bin/npm — fall back to PATH search.
-        command -v npm 2>/dev/null
-      fi
-    executable: /bin/bash
+- name: Find the npm the wrapper is to run (one root may run, resolved)
+  # Asked of files/user-config.sh (ucf_npm_to_wrap, where the reasons are), which
+  # tasks/npm.yml and tasks/npm_versions.yml ask for the npm they judge where this
+  # wrapper is in place, so the npm judged and the npm wrapped cannot disagree.
+  #   - The wrapper is already there: the npm it names (REAL_NPM), else the npm on PATH
+  #     without /usr/local/bin, else npm-real beside it (where action/harden.sh puts the
+  #     npm it wraps). Searching PATH first re-pointed it: where the first apply had
+  #     wrapped an `npm install -g npm@latest` symlinked here, the second found the
+  #     distro's /usr/bin/npm and swapped the newer npm for it, age gate and all
+  #     (MEASURED: RHEL 9.9, RHEL 10.3, SLES 16, 2026-11-28: npm 12.2.3 to 10.9.9 on the
+  #     second apply, kept by later ones, with REAL_NPM='/usr/bin/npm'). Exactly that state
+  #     is healed: REAL_NPM is /usr/bin/npm or /bin/npm and the npm in
+  #     /usr/local/lib/node_modules/npm is no older. Anything else it names is kept.
+  #   - An npm, or a link to one, at /usr/local/bin/npm (Node in /opt/node-X, an npm@latest):
+  #     that npm, resolved.
+  #   - Nothing there: the npm on PATH.
+  # Only an npm root may run is named (ucf_npm_trusted: it, every directory above it and
+  # every link on the way root's and writable by root alone), because root runs what the
+  # wrapper names: every account's and `sudo npm`, and this play's `npm prefix -g`. One
+  # that is not is named on stderr with why, and the record below lists it.
+  ansible.builtin.command:
+    cmd: /bin/bash -s -- npm-to-wrap
+    stdin: "{{ lookup('ansible.builtin.file', 'user-config.sh') }}"
   register: npm_real_path
   changed_when: false
   check_mode: false
@@ -808,6 +777,35 @@
     - >-
       (sfw_final.rc == 0 and sfw_final.stdout | length > 0)
       or (npq_final.rc == 0 and npq_final.stdout | length > 0)
+
+- name: Record skipped protection — npm PATH wrapper (no npm root may run)
+  # Nothing was rendered: every npm the wrapper could run was one another account can
+  # change (ucf_npm_trusted). A wrapper an earlier run left is still there and still runs
+  # what it names; the entry says which npm was passed over and why, never anything in it.
+  ansible.builtin.set_fact:
+    skipped_protections: >-
+      {{ (skipped_protections | default([])) + ['npm PATH wrapper — not deployed or refreshed: root runs the npm the wrapper names (every account, `sudo npm` and this play), and no npm found is one root may run: '
+           ~ (npm_real_path.stderr_lines | select('match', 'refused ') | map('regex_replace', '^refused ', '') | join('; '))
+           ~ '. Make that npm and every directory above it root-owned and not writable by other accounts, or remove it, and re-apply. If /usr/local/bin/npm is a wrapper from an earlier run, it still runs the npm it names.'] }}
+  when:
+    - npm_path_wrapper | bool
+    - npm_for_socket.rc == 0
+    - npm_real_path.rc | default(0) != 0
+    - npm_real_path.stderr_lines | default([]) | select('match', 'refused ') | list | length > 0
+
+- name: Note an npm the wrapper passed over for another
+  # The wrapper is in place, on another npm than one it could have run: the one passed
+  # over is one another account can change. Named, so nobody wonders which npm runs.
+  ansible.builtin.set_fact:
+    sch_apply_notes: >-
+      {{ (sch_apply_notes | default([])) + ['npm PATH wrapper — passed over '
+           ~ (npm_real_path.stderr_lines | select('match', 'refused ') | map('regex_replace', '^refused ', '') | join('; '))
+           ~ '; it runs ' ~ npm_real_path.stdout ~ ' instead.'] }}
+  when:
+    - npm_path_wrapper | bool
+    - npm_for_socket.rc == 0
+    - npm_real_path.rc | default(1) == 0
+    - npm_real_path.stderr_lines | default([]) | select('match', 'refused ') | list | length > 0
 
 - name: Record skipped protection — npm PATH wrapper (sfw unavailable)
   # Wording note: this says "not refreshed", not "not deployed". Nothing in

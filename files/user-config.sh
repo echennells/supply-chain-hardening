@@ -16,6 +16,9 @@
 #   user-config.sh preview              what merging $SCH_UCF_BODY into npm's global
 #                                       config at $SCH_UCF_PATH does, as one sentence;
 #                                       writes nothing
+#   user-config.sh npm                  the npm the role judges (ucf_npm)
+#   user-config.sh npm-to-wrap          the npm root's wrapper at /usr/local/bin/npm is
+#                                       to run, resolved (ucf_npm_to_wrap)
 #
 # replace and npmrc take SCH_UCF_DRY=1 (report, write nothing) and, for a file
 # with settings of the user's, SCH_UCF_FOREIGN=refuse|keep. SCH_UCF_ROOT=1 goes with
@@ -95,41 +98,46 @@ ucf_path() {
       d=$(ucf_composer_home)
       [ "$d" = "$(ucf_composer_base)" ] || printf '%s\n' "$d/config.json" ;;
     npm-global)
+      # Not /etc/npmrc, which has a task of its own, by a {prefix}/etc/npmrc that is it
+      # through links of root's: with a /usr/etc or /usr/local/etc that is a link to /etc,
+      # both tasks merged into it with their own comments, and each run changed it back
+      # (found in review). Any other path is named, and refused where root does not write
+      # (ucf_no_root), as before: through a link of another account's, or by another name.
       d=$(ucf_npm) || return 0
       d=$(ucf_npm_global "$d") || return 0
-      case "$d" in /etc/npmrc|*[[:cntrl:]]*) ;; /*) printf '%s\n' "$d" ;; esac ;;
+      case "$d" in
+        /etc/npmrc|*[[:cntrl:]]*) ;;
+        */etc/npmrc) { ucf_same_path "$d" /etc/npmrc && [ -z "$(ucf_roots "${d%/*}")" ]; } || printf '%s\n' "$d" ;;
+        /*) printf '%s\n' "$d" ;;
+      esac ;;
   esac
 }
 
-# ucf_npm: the npm, in the one order the role takes it in: tasks/npm.yml (the npm it
-# judges), tasks/npm_versions.yml (the npm in use) and this hold the block marked "the
-# npm", and tasks/socket.yml (the npm its wrapper runs) the block marked "wrapped npm"
-# inside it; tests/ci/14 compares them. /usr/local/bin/npm comes first, as on every
-# PATH: `npm install -g npm@latest` links the npm people run there wherever npm's prefix
-# is /usr/local (RHEL's stock /etc/npmrc sets it; SLES), over the distro's older
-# /usr/bin/npm, and that npm has no builtin npmrc, so its global config is
-# {prefix}/etc/npmrc and not the distro npm's /etc/npmrc (MEASURED in review, npm
-# 11.19.1 with no builtin npmrc: globalconfig /usr/etc/npmrc, prefix /usr), and asking
-# /usr/bin/npm named the wrong file. Where /usr/local/bin/npm is this project's wrapper, the
-# npm it wraps: an npm installed globally into /usr/local first, whose link the wrapper
-# took, then the REAL_NPM the wrapper names while that is there and no wrapper itself.
-# MEASURED on RHEL 9.9, RHEL 10.3 and SLES 16 (2026-11-28): two applies of the role
-# before it took /usr/local/bin first left REAL_NPM='/usr/bin/npm' in the wrapper, over
-# npm@latest in /usr/local/lib/node_modules/npm, so trusting REAL_NPM alone kept the
-# older npm for good. Then the distro's and the version managers' npms, then PATH.
+# ucf_same_path <a> <b>: the same file, whether it is there yet or not: the same name in
+# the same directory, through every link.
+ucf_same_path() {
+  local x y
+  [ "$1" -ef "$2" ] && return 0
+  [ "${1##*/}" = "${2##*/}" ] || return 1
+  x=$(cd -P -- "${1%/*}" 2>/dev/null && pwd -P) && y=$(cd -P -- "${2%/*}" 2>/dev/null && pwd -P) && [ "$x" = "$y" ]
+}
+
+# ucf_npm: the npm the role judges: tasks/npm.yml and tasks/npm_versions.yml ask this
+# (user-config.sh npm), and tasks/socket.yml asks ucf_npm_to_wrap below for the npm its
+# wrapper runs, so the npm judged and the npm wrapped cannot come apart.
+# /usr/local/bin/npm comes first, as on every PATH: `npm install -g npm@latest` links the
+# npm people run there wherever npm's prefix is /usr/local (RHEL's stock /etc/npmrc sets
+# it; SLES), over the distro's older /usr/bin/npm, and that npm has no builtin npmrc, so
+# its global config is {prefix}/etc/npmrc and not the distro npm's /etc/npmrc (MEASURED in
+# review, npm 11.19.1 with no builtin npmrc: globalconfig /usr/etc/npmrc, prefix /usr), and
+# asking /usr/bin/npm named the wrong file. Where /usr/local/bin/npm is this project's
+# wrapper, the npm that wrapper is to run (ucf_npm_to_wrap). Then the distro's and the
+# version managers' npms, then PATH.
 ucf_npm() {
-  local p npm
-  # >>> the npm
-  npm=""
+  local p npm=""
   if [ -x /usr/local/bin/npm ]; then
     if ucf_is_wrapper /usr/local/bin/npm 2>/dev/null; then
-      # >>> wrapped npm
-      npm=/usr/local/lib/node_modules/npm/bin/npm-cli.js
-      if [ ! -x "$npm" ] || ucf_is_wrapper "$npm" 2>/dev/null; then
-        npm=$(sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" /usr/local/bin/npm | head -n 1)
-        if [ -z "$npm" ] || [ ! -x "$npm" ] || ucf_is_wrapper "$npm" 2>/dev/null; then npm=""; fi
-      fi
-      # <<< wrapped npm
+      npm=$(ucf_npm_to_wrap 2>/dev/null) || npm=""
     else
       npm=/usr/local/bin/npm
     fi
@@ -142,9 +150,119 @@ ucf_npm() {
     done
   fi
   [ -n "$npm" ] || npm=$(PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH" command -v npm 2>/dev/null) || npm=""
-  # <<< the npm
   [ -n "$npm" ] || return 1
   printf '%s\n' "$npm"
+}
+
+# ucf_npm_to_wrap: the npm this project's wrapper at /usr/local/bin/npm is to run, as the
+# path it resolves to (what REAL_NPM records), or status 1. Each npm it passes over for
+# trust is named on stderr ("refused <path>: <why>"), never anything in it.
+#   - /usr/local/bin/npm is the wrapper: the npm it names (ucf_wrapped_npm), else the npm
+#     on PATH without /usr/local/bin, else npm-real beside it (where action/harden.sh puts
+#     the npm it wraps): the first that root may run.
+#   - /usr/local/bin/npm is an npm, or a link to one (an /opt/node-X install, npm@latest):
+#     that npm, if root may run it, and nothing else: wrapping another npm in its place
+#     would swap the npm people run.
+#   - nothing there: the npm on PATH, if root may run it.
+# Root runs what the wrapper names, every account's npm and `sudo npm` do, and so does the
+# play (`npm prefix -g` in tasks/socket.yml, as root). So an npm another account can
+# change is never named (ucf_npm_trusted), as the pip and cargo wrappers refuse such a
+# backend (sch_trusted, backend_trusted).
+ucf_npm_to_wrap() {
+  local p clean why
+  if [ -f /usr/local/bin/npm ] && ucf_is_wrapper /usr/local/bin/npm 2>/dev/null; then
+    ucf_wrapped_npm && return 0
+    clean=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vFx /usr/local/bin | tr '\n' ':')
+    for p in "$(PATH=${clean%:} command -v npm 2>/dev/null)" /usr/local/bin/npm-real; do
+      [ -n "$p" ] && [ -x "$p" ] || continue
+      why=$(ucf_npm_trusted "$p")
+      if [ -z "$why" ]; then ucf_real "$p"; return; fi
+      printf 'refused %s: %s\n' "$p" "$why" >&2
+    done
+    return 1
+  fi
+  if [ -e /usr/local/bin/npm ] || [ -L /usr/local/bin/npm ]; then
+    p=/usr/local/bin/npm
+  else
+    p=$(command -v npm 2>/dev/null) || return 1
+  fi
+  why=$(ucf_npm_trusted "$p")
+  if [ -z "$why" ]; then ucf_real "$p"; return; fi
+  printf 'refused %s: %s\n' "$p" "$why" >&2
+  return 1
+}
+
+# ucf_wrapped_npm: the npm the wrapper at /usr/local/bin/npm names (REAL_NPM), resolved,
+# while root may run it; or status 1. One exception heals what the order before this one
+# left: MEASURED on RHEL 9.9, RHEL 10.3 and SLES 16 (2026-11-28), two applies of it put
+# REAL_NPM='/usr/bin/npm' (the distro npm its PATH search found) in the wrapper that had
+# replaced the link of an npm@latest in /usr/local/lib/node_modules/npm, and the age gate
+# went with npm 12.2.3. Only that state: REAL_NPM is /usr/bin/npm or /bin/npm as that
+# search wrote it, and the npm in /usr/local is one root may run, answers --version, and is
+# no older. Anything else the wrapper names is kept as it is: an /opt npm, the npm-real
+# action/harden.sh writes, a leftover older npm in /usr/local beside them (found in review:
+# npm 6.14.18 there replaced an /opt npm 24 on the second apply).
+ucf_wrapped_npm() {
+  local real why cli=/usr/local/lib/node_modules/npm/bin/npm-cli.js rv cv
+  real=$(sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" /usr/local/bin/npm 2>/dev/null | head -n 1)
+  [ -n "$real" ] || return 1
+  why=$(ucf_npm_trusted "$real")
+  if [ -n "$why" ]; then printf 'refused %s: %s\n' "$real" "$why" >&2; return 1; fi
+  case "$real" in
+    /usr/bin/npm|/bin/npm)
+      if [ -e "$cli" ] || [ -L "$cli" ]; then
+        why=$(ucf_npm_trusted "$cli")
+        if [ -n "$why" ]; then
+          printf 'refused %s: %s\n' "$cli" "$why" >&2
+        else
+          cv=$(ucf_npm_version "$cli"); rv=$(ucf_npm_version "$real")
+          if [ -n "$cv" ] && { [ -z "$rv" ] || ! ucf_older "$cv" "$rv"; }; then ucf_real "$cli"; return; fi
+        fi
+      fi ;;
+  esac
+  ucf_real "$real"
+}
+
+# ucf_npm_trusted <npm>: why root's wrapper may not run it; nothing when it may. What it
+# resolves to has to be an executable file, not one of this project's wrappers, and, with
+# every directory above it and every link on the way, root's and writable by root alone
+# (ucf_roots: a link is followed only where no other account can have put it). MEASURED
+# otherwise in review: with /usr/local/lib/node_modules an account's own (the common
+# `chown -R $USER /usr/local/lib/node_modules`), or the npm package an `npm link` into a
+# home, the root-owned wrapper named a file that account could replace.
+ucf_npm_trusted() {
+  local real why
+  real=$(ucf_real "$1") || { echo "cannot be resolved"; return 0; }
+  if [ ! -f "$real" ] || [ ! -x "$real" ]; then echo "is not an executable file"; return 0; fi
+  if ucf_is_wrapper "$real" 2>/dev/null; then echo "is one of this project's wrappers"; return 0; fi
+  why=$(ucf_roots "$1")
+  if [ -n "$why" ]; then printf '%s\n' "$why"; return 0; fi
+  case "$(ucf_ls "$real")" in ?????w*|????????w*) echo "is a file other accounts can write to" ;; esac
+}
+
+# ucf_npm_version <npm>: its version (X.Y.Z), asked from /, with nothing written (as
+# ucf_npm_global asks); nothing when it does not say.
+ucf_npm_version() {
+  ( cd / || exit 1
+    for v in $(env | LC_ALL=C sed -n 's/^\([Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_[A-Za-z0-9_]*\)=.*/\1/p'); do
+      unset "$v"
+    done
+    unset PREFIX DESTDIR NODE_OPTIONS
+    export npm_config_userconfig=/dev/null npm_config_logs_max=0 npm_config_cache=/dev/null/x
+    export npm_config_update_notifier=false NODE_DISABLE_COMPILE_CACHE=1
+    "$1" --version 2>/dev/null | head -n 1 ) | LC_ALL=C sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p'
+}
+
+# ucf_older <a> <b>: version a is lower than b (dotted numbers).
+ucf_older() {
+  local a="$1." b="$2." x y
+  while [ -n "$a" ] || [ -n "$b" ]; do
+    x=${a%%.*}; y=${b%%.*}; a=${a#*.}; b=${b#*.}
+    [ "${x:-0}" -eq "${y:-0}" ] 2>/dev/null && continue
+    [ "${x:-0}" -lt "${y:-0}" ] 2>/dev/null
+    return
+  done
+  return 1
 }
 
 # ucf_is_wrapper <file>: a PATH wrapper this project wrote, by its first two lines. The
@@ -1161,14 +1279,15 @@ ucf_npmrc() {
 
 # ucf_npmrc_keys <the lines that stay>: "keeps", then what those lines set, for a report
 # that shows no value: npm's own keys by name (npm spells every key it has in lowercase
-# letters, digits and hyphens, but _auth, _authToken and _password), a scope's registry
+# words joined by hyphens, but _auth, _authToken and _password), a scope's registry
 # and a registry's credential with the scope and the host left out, and how many other
 # lines there are with a key in them. A line with no = is a key to npm, and may be a
-# token pasted in: it is one of those, and so is a key of 16 or more hex digits and
-# hyphens (a token, a UUID-shaped legacy npm token). Nothing at all: "keeps" alone.
+# token pasted in: it is one of those, and so is any key that is not words of 1 to 12
+# letters joined by hyphens (a token or a UUID-shaped legacy npm token used as a key:
+# deadbeef..., key-3ax6..., ghs-...). Nothing at all: "keeps" alone.
 ucf_npmrc_keys() (
   LC_ALL=C
-  nl=$'\n' cr=$'\r' names="" n=0 section=0
+  nl=$'\n' cr=$'\r' names="" n=0 section=0 t="" w=""
   while IFS= read -r l; do
     ucf_trim "$l"; l=$REPLY
     case "$l" in ""|";"*|"#"*) continue ;; "["*"]") section=1; continue ;; esac
@@ -1181,11 +1300,15 @@ ucf_npmrc_keys() (
       0:@?*:registry) k="@...:registry" ;;
       0:_auth|0:_authToken|0:_password) ;;
       0:[a-z]*)
-        case "$k" in *[!a-z0-9-]*) k="" ;; esac
-        [ "${#k}" -le 40 ] || k=""
-        # hex digits and hyphens only, 16 or more of them: a token or a UUID-shaped npm
-        # token used as a key, not a key npm has
-        case "$k" in *[!0-9a-f-]*) ;; *) [ "${#k}" -lt 16 ] || k="" ;; esac ;;
+        # words of 1 to 12 letters joined by hyphens, as every key npm has is
+        # (globalconfig, fetch-retry-mintimeout); anything else may be a token
+        t=$k
+        while :; do
+          w=${t%%-*}
+          case "$w" in ""|*[!a-z]*) k=""; break ;; esac
+          [ "${#w}" -le 12 ] || { k=""; break; }
+          case "$t" in *-*) t=${t#*-} ;; *) break ;; esac
+        done ;;
       *) k="" ;;
     esac
     if [ -z "$k" ]; then n=$((n + 1)); continue; fi
@@ -1195,11 +1318,13 @@ ucf_npmrc_keys() (
   printf 'keeps%s\n' "${names:+ $names}"
 )
 
-# ucf_global_said <path>: what `ucf_npmrc <path> npm-global` printed (on stdin), as one
-# sentence for a preflight: tasks/preflight.yml (user-config.sh preview) and harden.sh
-# --preflight say it in the same words. Key names only, as ucf_npmrc gives them.
+# ucf_global_said <path> [<as named>]: what `ucf_npmrc <path> npm-global` printed (on
+# stdin), as one sentence for a preflight: tasks/preflight.yml (user-config.sh preview) and
+# harden.sh --preflight say it in the same words. Key names only, as ucf_npmrc gives them.
+# The file is named as it was asked about (/etc/npmrc on macOS too, where it is judged at
+# /private/etc/npmrc, ucf_global_path), as people and npm name it.
 ucf_global_said() {
-  local l keeps="" there=0 gone="" longer="" maybe="" private="" err="" st="" s
+  local l keeps="" there=0 gone="" longer="" maybe="" private="" err="" st="" s named="${2:-$1}"
   while IFS= read -r l; do
     case "$l" in
       keeps) there=1 ;;
@@ -1214,14 +1339,14 @@ ucf_global_said() {
   done
   if [ -n "$err" ]; then
     err=${err#"$1 "}; err=${err%"; it was left as it is"}
-    printf "%s: npm's global config. It %s. The run leaves it as it is and lists it in the run summary.\n" "$1" "$err"
+    printf "%s: npm's global config. It %s. The run leaves it as it is and lists it in the run summary.\n" "$named" "$err"
     return 0
   fi
   if [ "$there" = 0 ]; then
-    printf "%s: npm's global config, not there; the run makes it, with this project's settings.\n" "$1"
+    printf "%s: npm's global config, not there; the run makes it, with this project's settings.\n" "$named"
     return 0
   fi
-  s="$1: npm's global config, merged like ~/.npmrc, never replaced: this project's settings go in a block at the top"
+  s="$named: npm's global config, merged like ~/.npmrc, never replaced: this project's settings go in a block at the top"
   if [ -n "$keeps" ]; then s="$s, and it keeps $keeps"; else s="$s; nothing else in it sets anything"; fi
   [ -z "$gone" ] || s="$s. It takes out its own lines for $gone, which set what the block sets, after a copy of the file next to it (0600)"
   s="$s."
@@ -1275,12 +1400,19 @@ case "${1:-}" in
       [ "$rc" -ne 42 ] || echo "[supply-chain-hardening] $path is not exactly what this project last wrote, so it was left as it is. Move it aside and re-run, or set accept_user_config_overwrite=true to copy it next to itself and replace it." >&2
       exit "$rc"
     fi ;;
+  npm)
+    # the npm the role judges (tasks/npm.yml, tasks/npm_versions.yml)
+    ucf_npm ;;
+  npm-to-wrap)
+    # the npm root's wrapper at /usr/local/bin/npm is to run (tasks/socket.yml); refused
+    # ones on stderr
+    ucf_npm_to_wrap ;;
   preview)
     umask 022
     UCF_DRY=1
     path=$(ucf_global_path "${SCH_UCF_PATH:?}")
-    ucf_npmrc "$path" npm-global <<<"${SCH_UCF_BODY:?}" | ucf_global_said "$path" ;;
+    ucf_npmrc "$path" npm-global <<<"${SCH_UCF_BODY:?}" | ucf_global_said "$path" "$SCH_UCF_PATH" ;;
   *)
-    echo "usage: user-config.sh classify <kind>... | replace <kind> | npmrc [npm-global] | preview" >&2
+    echo "usage: user-config.sh classify <kind>... | replace <kind> | npmrc [npm-global] | preview | npm | npm-to-wrap" >&2
     exit 2 ;;
 esac
