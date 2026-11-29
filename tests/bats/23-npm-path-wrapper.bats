@@ -231,3 +231,213 @@ EOF
     return 1
   fi
 }
+
+@test "an npm in /usr/local over the distro's /usr/bin/npm: every apply judges it and keeps the wrapper on it" {
+  # Where npm's prefix is /usr/local (RHEL's stock /etc/npmrc sets it; SLES),
+  # `npm install -g npm@latest` leaves the npm people run as a symlink at
+  # /usr/local/bin/npm, over the distro's older /usr/bin/npm. The role used to
+  # judge /usr/bin/npm, and its second apply re-pointed the wrapper there
+  # (MEASURED: RHEL 9.9, RHEL 10.3, SLES 16; npm 12.2.3 -> 10.9.9, age gate gone).
+  # The stub stands in for that npm and passes every call to the real one, so
+  # nothing else here changes.
+  [ -x /usr/bin/npm ] || skip "needs an npm at /usr/bin/npm"
+  local w=/usr/local/bin/npm save="$BATS_TEST_TMPDIR/npm-wrapper" fail="" i real
+  local top=/usr/local/lib/node_modules/sch-npm-latest-stub cli=/usr/local/lib/node_modules/sch-npm-latest-stub/bin/npm-cli.js
+  cp -p "$w" "$save"
+  mkdir -p "$top/bin" && printf '#!/bin/sh\nexec /usr/bin/npm "$@"\n' > "$cli" && chmod 755 "$cli"
+  ln -sfn ../lib/node_modules/sch-npm-latest-stub/bin/npm-cli.js "$w"
+  cd "$ROLE_DIR"
+  for i in 1 2 3; do
+    run ansible-playbook site.yml --connection=local --limit localhost --tags npm -v
+    [ "$status" -eq 0 ] || { fail="apply $i: rc=$status $(echo "$output" | grep -E '^fatal|ERROR!' | head -3)"; break; }
+    real=$(sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" "$w")
+    [ "$real" = "$cli" ] || { fail="apply $i: the wrapper runs '$real', not $cli"; break; }
+    # Asked of the symlink before the first wrapper, of what the wrapper runs after; never of /usr/bin/npm.
+    { echo "$output" | grep -qF "\"$cli\", \"--version\"" || echo "$output" | grep -qF "\"$w\", \"--version\""; } \
+      && ! echo "$output" | grep -qF '"/usr/bin/npm", "--version"' \
+      || { fail="apply $i: the npm version was asked of $(echo "$output" | grep -oE '"[^"]*npm[^"]*", "--version"' | head -1)"; break; }
+    if [ "$i" -gt 1 ] && echo "$output" | awk '/^TASK \[/{t=$0} /^changed:/ && t ~ /Deploy npm PATH wrapper to \/usr\/local\/bin/{f=1} END{exit !f}'; then
+      fail="apply $i: the wrapper changed again"; break
+    fi
+  done
+  # Not through the link, if an apply failed before the wrapper replaced it.
+  rm -f "$w"; cp -p "$save" "$w"; rm -rf "$top"
+  [ -z "$fail" ] || { echo "$fail"; return 1; }
+}
+
+# ---- which npm root's wrapper runs, applied for real
+#
+# npmfix_save / npmfix_restore: the wrapper, /usr/local/lib/node_modules (moved aside, so
+# a test starts from an empty one of root's), /usr/local/etc/npmrc and the copies of the
+# global configs, put back exactly by teardown, whatever the test did.
+npmfix_save() {
+  NPMFIX="$BATS_TEST_TMPDIR/npmfix"
+  mkdir -p "$NPMFIX"
+  cp -p /usr/local/bin/npm "$NPMFIX/npm-wrapper"
+  if [ -e /usr/local/lib/node_modules ] || [ -L /usr/local/lib/node_modules ]; then
+    mv /usr/local/lib/node_modules "$NPMFIX/node_modules"
+  fi
+  mkdir -p /usr/local/lib/node_modules
+  [ -d /usr/local/etc ] || touch "$NPMFIX/no-local-etc"
+  if [ -e /usr/local/etc/npmrc ]; then cp -p /usr/local/etc/npmrc "$NPMFIX/local-etc-npmrc"; fi
+  ls -d /usr/local/etc/npmrc.*~ /usr/etc/npmrc.*~ /etc/npmrc.*~ 2>/dev/null > "$NPMFIX/copies" || true
+}
+npmfix_restore() {
+  local x
+  rm -f /usr/local/bin/npm; cp -p "$NPMFIX/npm-wrapper" /usr/local/bin/npm
+  if [ -e "$NPMFIX/usr-bin-npm" ] || [ -L "$NPMFIX/usr-bin-npm" ]; then rm -f /usr/bin/npm; mv "$NPMFIX/usr-bin-npm" /usr/bin/npm; fi
+  rm -rf /usr/local/lib/node_modules /opt/sch-npm-test /home/sch-npm-test
+  if [ -e "$NPMFIX/node_modules" ] || [ -L "$NPMFIX/node_modules" ]; then mv "$NPMFIX/node_modules" /usr/local/lib/node_modules; fi
+  if [ -e "$NPMFIX/local-etc-npmrc" ]; then cp -p "$NPMFIX/local-etc-npmrc" /usr/local/etc/npmrc; else rm -f /usr/local/etc/npmrc; fi
+  for x in $(ls -d /usr/local/etc/npmrc.*~ /usr/etc/npmrc.*~ /etc/npmrc.*~ 2>/dev/null); do
+    grep -qxF -- "$x" "$NPMFIX/copies" || rm -f -- "$x"
+  done
+  if [ -e "$NPMFIX/no-local-etc" ]; then rmdir /usr/local/etc 2>/dev/null || true; fi
+}
+teardown() { [ -z "${NPMFIX:-}" ] || npmfix_restore; }
+
+# npm_stub <file> <version> [globalconfig]: an npm of root's that says that version, names
+# that global config (else the real npm's), and passes everything else to the real npm
+npm_stub() {
+  mkdir -p "$(dirname "$1")"
+  if [ -n "${3:-}" ]; then
+    printf '#!/bin/sh\ncase "$*" in --version) echo %s ;; "config get globalconfig") echo %s ;; *) exec /usr/bin/npm "$@" ;; esac\n' "$2" "$3" > "$1"
+  else
+    printf '#!/bin/sh\ncase "$*" in --version) echo %s ;; *) exec /usr/bin/npm "$@" ;; esac\n' "$2" > "$1"
+  fi
+  chmod 755 "$1"
+}
+
+# wrapper_on <REAL_NPM>: the image's wrapper, naming that npm
+wrapper_on() {
+  rm -f /usr/local/bin/npm
+  sed "s|^REAL_NPM='.*'\$|REAL_NPM='$1'|" "$NPMFIX/npm-wrapper" > /usr/local/bin/npm
+  chmod 755 /usr/local/bin/npm
+}
+
+apply_npm() { cd "$ROLE_DIR" && run ansible-playbook site.yml --connection=local --limit localhost --tags npm -v; }
+real_npm() { sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" /usr/local/bin/npm; }
+wrapper_changed() { echo "$output" | awk '/^TASK \[/{t=$0} /^changed:/ && t ~ /Deploy npm PATH wrapper to \/usr\/local\/bin/{f=1} END{exit !f}'; }
+
+@test "a wrapper the earlier order left on the distro's npm is healed by one apply to a newer npm@latest in /usr/local, and stays so; not to an older one" {
+  # Two applies of the order before 14331f1 left REAL_NPM='/usr/bin/npm' in the wrapper
+  # at /usr/local/bin/npm, while the npm@latest whose link it had replaced sat in
+  # /usr/local/lib/node_modules/npm (MEASURED: RHEL 9.9, RHEL 10.3, SLES 16,
+  # 2026-11-28). That npm, when it is no older, is the one to run (ucf_wrapped_npm), and
+  # its global config is the one it names: this stub says /usr/local/etc/npmrc, as an npm
+  # with no builtin npmrc names {prefix}/etc/npmrc.
+  [ -x /usr/bin/npm ] || skip "needs an npm at /usr/bin/npm"
+  grep -q "^REAL_NPM='" /usr/local/bin/npm || skip "no npm wrapper in the image"
+  npmfix_save
+  local cli=/usr/local/lib/node_modules/npm/bin/npm-cli.js g=/usr/local/etc/npmrc i v maj
+  v=$(cd / && /usr/bin/npm --version); maj=${v%%.*}
+  npm_stub "$cli" "$((maj + 1)).0.0" "$g"
+  wrapper_on /usr/bin/npm
+  for i in 1 2; do
+    apply_npm
+    [ "$status" -eq 0 ] || { echo "apply $i: $(echo "$output" | grep -E '^fatal|ERROR!' | head -3)"; return 1; }
+    [ "$(real_npm)" = "$cli" ] || { echo "apply $i: the wrapper runs '$(real_npm)', not $cli"; return 1; }
+    echo "$output" | grep -qF "\"$cli\", \"--version\"" || { echo "apply $i: the npm version was not asked of $cli"; return 1; }
+    if [ "$i" = 1 ]; then wrapper_changed || { echo "apply 1: the wrapper was not re-rendered"; return 1; }; fi
+    if [ "$i" = 2 ] && wrapper_changed; then echo "apply 2: the wrapper changed again"; return 1; fi
+    grep -q '^; >>> supply-chain-hardening: ' "$g" || { echo "apply $i: $g has no block"; return 1; }
+    [ "$(bash "$ROLE_DIR/files/user-config.sh" path npm-global | head -1)" = "$g" ] || { echo "apply $i: the global config is not $g"; return 1; }
+  done
+  # an older npm in /usr/local (a leftover): the distro npm the wrapper names stays
+  [ "$maj" -ge 1 ] || return 0
+  npm_stub "$cli" "$((maj - 1)).0.0" "$g"
+  wrapper_on /usr/bin/npm
+  apply_npm
+  [ "$status" -eq 0 ] || { echo "$output" | grep -E '^fatal|ERROR!' | head -3; return 1; }
+  [ "$(real_npm)" != "$cli" ] && [ "$(real_npm)" -ef /usr/bin/npm ] || { echo "older: the wrapper runs '$(real_npm)'"; return 1; }
+}
+
+@test "a wrapper on any npm but the distro's keeps it, on every apply, whatever npm is in /usr/local" {
+  # Found in review: with /usr/local/bin/npm an /opt npm 24 and a leftover npm 6.14.18 in
+  # /usr/local/lib/node_modules/npm, the second apply moved the wrapper to npm 6. This
+  # stub /opt npm passes everything to the real one; the one in /usr/local is newer.
+  [ -x /usr/bin/npm ] || skip "needs an npm at /usr/bin/npm"
+  grep -q "^REAL_NPM='" /usr/local/bin/npm || skip "no npm wrapper in the image"
+  npmfix_save
+  local opt=/opt/sch-npm-test/bin/npm cli=/usr/local/lib/node_modules/npm/bin/npm-cli.js i v maj
+  v=$(cd / && /usr/bin/npm --version); maj=${v%%.*}
+  npm_stub "$opt" "$v"
+  npm_stub "$cli" "$((maj + 1)).0.0"
+  wrapper_on "$opt"
+  for i in 1 2; do
+    apply_npm
+    [ "$status" -eq 0 ] || { echo "apply $i: $(echo "$output" | grep -E '^fatal|ERROR!' | head -3)"; return 1; }
+    [ "$(real_npm)" = "$opt" ] || { echo "apply $i: the wrapper runs '$(real_npm)', not $opt"; return 1; }
+    echo "$output" | grep -qF "\"$opt\", \"--version\"" || { echo "apply $i: the npm version was not asked of $opt"; return 1; }
+    if [ "$i" = 2 ] && wrapper_changed; then echo "apply 2: the wrapper changed"; return 1; fi
+  done
+}
+
+@test "root's wrapper is put on no npm another account can change: a 0777 file, an account's node_modules, a package linked into a home; each is named" {
+  # Root runs what the wrapper names: every account's npm, `sudo npm`, and this play's
+  # `npm prefix -g`. Found in review: with /usr/local/lib/node_modules an account's own
+  # (the common `chown -R $USER /usr/local/lib/node_modules`), or the npm package an `npm
+  # link` into a home, the root-owned wrapper named a file that account could replace.
+  # The first apply over an /usr/local/bin/npm that links to such an npm writes no wrapper
+  # (another npm in its place would swap the npm people run) and says which and why.
+  [ -x /usr/bin/npm ] || skip "needs an npm at /usr/bin/npm"
+  grep -q "^REAL_NPM='" /usr/local/bin/npm || skip "no npm wrapper in the image"
+  npmfix_save
+  local cli=/usr/local/lib/node_modules/npm/bin/npm-cli.js nm=/usr/local/lib/node_modules x v why
+  v=$(cd / && /usr/bin/npm --version)
+  for x in control mode owner link; do
+    rm -f /usr/local/bin/npm; rm -rf "$nm/npm" /home/sch-npm-test; chown 0:0 "$nm"; chmod 755 "$nm"
+    case "$x" in
+      control|mode|owner) npm_stub "$cli" "$v" ;;
+      link) npm_stub /home/sch-npm-test/npm/bin/npm-cli.js "$v"; chown -R nobody /home/sch-npm-test; ln -s /home/sch-npm-test/npm "$nm/npm" ;;
+    esac
+    case "$x" in
+      mode)  chmod 777 "$cli"; why="is a file other accounts can write to" ;;
+      owner) chown -R nobody "$nm"; why="is in $nm, which is not root's" ;;
+      link)  why="is in /home/sch-npm-test, which is not root's" ;;
+    esac
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+    apply_npm
+    [ "$status" -eq 0 ] || { echo "$x: $(echo "$output" | grep -E '^fatal|ERROR!' | head -3)"; return 1; }
+    if [ "$x" = control ]; then
+      # CONTROL: root's own, wrapped, as the file the link resolves to
+      [ "$(real_npm)" = "$cli" ] || { echo "control: the wrapper runs '$(real_npm)'"; return 1; }
+      ! echo "$output" | grep -q 'npm PATH wrapper — not deployed: ' || { echo "control: refused"; return 1; }
+      continue
+    fi
+    [ -L /usr/local/bin/npm ] || { echo "$x: a wrapper was written"; return 1; }
+    echo "$output" | grep -qF "npm PATH wrapper — not deployed: root runs the npm the wrapper names" || { echo "$x: no record"; return 1; }
+    echo "$output" | grep -qF "no npm found is one root may run: /usr/local/bin/npm: $why" || { echo "$x: not named: $(echo "$output" | grep -F 'npm PATH wrapper —')"; return 1; }
+  done
+}
+
+@test "a wrapper an earlier version left on an npm another account owns is rendered again to refuse it: root gets 126, and the play never runs it" {
+  # Found in review: the npm the wrapper names was judged only when one was written, so a
+  # wrapper left on an account's npm kept running it for root (EVIL RAN uid=0), and the
+  # play's root checks looked at the wrapper, passed, and ran it too. With no npm root may
+  # run anywhere (the distro's moved aside here), the wrapper is rendered again on the npm
+  # it names, and the template refuses it at run time.
+  [ -x /usr/bin/npm ] || skip "needs an npm at /usr/bin/npm"
+  grep -q "^REAL_NPM='" /usr/local/bin/npm || skip "no npm wrapper in the image"
+  npmfix_save
+  local evil=/home/sch-npm-test/evil/npm mark="$BATS_TEST_TMPDIR/evil-ran"
+  mkdir -p "$(dirname "$evil")"
+  printf '#!/bin/sh\ntouch %s\necho 99.0.0\n' "$mark" > "$evil"
+  chmod 755 "$evil"; chown -R nobody /home/sch-npm-test
+  mv /usr/bin/npm "$NPMFIX/usr-bin-npm"
+  # the wrapper as an earlier version wrote it: no run-time check, on the account's npm
+  sed -e '/^# WHO MAY CHOOSE WHAT RUNS/,/^fi$/d' -e "s|^REAL_NPM='.*'\$|REAL_NPM='$evil'|" "$NPMFIX/npm-wrapper" > /usr/local/bin/npm
+  chmod 755 /usr/local/bin/npm
+  ! grep -q sch_npm_trusted /usr/local/bin/npm || { echo "the old wrapper still checks"; return 1; }
+  apply_npm
+  [ "$status" -eq 0 ] || { echo "$output" | grep -E '^fatal|ERROR!' | head -3; return 1; }
+  [ ! -e "$mark" ] || { echo "the play ran the account's npm"; return 1; }
+  grep -q sch_npm_trusted /usr/local/bin/npm || { echo "not rendered again"; return 1; }
+  [ "$(real_npm)" = "$evil" ]
+  echo "$output" | grep -qF "npm PATH wrapper — rendered again to refuse to run its npm" || { echo "no record"; return 1; }
+  echo "$output" | grep -qF "Reinstall npm as root (or remove it), then re-apply."
+  # root running it: refused, and the account's npm never runs
+  run /usr/local/bin/npm --version
+  [ "$status" -eq 126 ] && [ ! -e "$mark" ] || { echo "$status $output"; return 1; }
+  [[ "$output" == *"refusing to run $evil as root"* ]]
+}

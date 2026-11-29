@@ -39,6 +39,34 @@ if [ -z "$REAL_NPM" ] || [ ! -x "$REAL_NPM" ] || [ "$REAL_NPM" = "$0" ]; then
   exit 127
 fi
 
+# WHO MAY CHOOSE WHAT RUNS. This wrapper is root's, and every account and `sudo npm` run
+# the npm it names, so it runs REAL_NPM only when no other account can choose what runs
+# there: walking up from the file, one the caller owns (not root) ends the walk, yes (your
+# own npm, or a root-owned one in your own directory); a root-owned one must be writable
+# by neither group nor others (a directory may instead be sticky), and the walk goes on;
+# anything else is no. The rule of sch_trusted in the pip wrapper and backend_trusted in the
+# cargo one. The play judges REAL_NPM when it writes it (ucf_npm_trusted in
+# files/user-config.sh), but a wrapper stays where it was written: found in review, root
+# ran an account's npm (EVIL RAN uid=0) through a wrapper left on it. Every exec below
+# comes after this check.
+sch_npm_trusted() {
+  _me=""; [ "$(id -u)" != 0 ] && _me=1
+  _p=$(readlink -f "$1" 2>/dev/null) || _p=$1
+  case "$_p" in /*) ;; *) return 1 ;; esac
+  if [ -n "$_me" ] && [ -O "$_p" ]; then return 0; fi
+  [ -n "$(find "$_p" -maxdepth 0 -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ] || return 1
+  while [ "$_p" != "/" ]; do
+    _p=$(dirname "$_p")
+    if [ -n "$_me" ] && [ -O "$_p" ]; then return 0; fi
+    [ -n "$(find "$_p" -maxdepth 0 -user 0 \( -perm -1000 -o \( ! -perm -020 ! -perm -002 \) \) 2>/dev/null)" ] || return 1
+  done
+  return 0
+}
+if ! sch_npm_trusted "$REAL_NPM"; then
+  echo "[supply-chain-hardening] error: refusing to run $REAL_NPM as $(id -un): the npm wrapper runs it for every account and root, and it, or a directory above it, belongs to another account or can be written by others. Reinstall npm as root (or remove it), then re-apply the role." >&2
+  exit 126
+fi
+
 # SOCKET FIREWALL RUNS READ-ONLY. sfw keeps its firewall binary in a cache
 # inside its own package directory, which a root `npm install -g` makes
 # root-owned, and by default it rewrites a timestamp there

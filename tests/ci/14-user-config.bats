@@ -766,15 +766,19 @@ JS
   [ "$(sudo ls -lanR "$d")" = "$t" ]
   [ "$(cat "$h/mine")" = 'mine: 1' ]
   [ "$(ls -A "$h" | tr '\n' ' ')" = 'dir fifo link mine ' ]
-  # the same through the script the role runs, for npm's global config too
-  for x in yarn npm-global; do
+  # the same through the script the role runs, for npm's global config too, which
+  # it merges (npmrc npm-global) and previews (preview)
+  for x in "replace yarn" "npmrc npm-global" "replace npm-global"; do
     for t in "$h/new/etc/npmrc" "$h/dir/etc/npmrc"; do
-      run sudo env SCH_UCF_ROOT=1 SCH_UCF_FOREIGN=keep SCH_UCF_PATH="$t" SCH_UCF_BODY="; Managed by ansible-supply-chain-security" bash "$ROOT/files/user-config.sh" replace "$x"
+      # shellcheck disable=SC2086  # the command and the kind, two words
+      run sudo env SCH_UCF_ROOT=1 SCH_UCF_FOREIGN=keep SCH_UCF_PATH="$t" SCH_UCF_BODY="; Managed by ansible-supply-chain-security" bash "$ROOT/files/user-config.sh" $x
       [ "$status" -eq 1 ]
       [[ "$output" == *"error: $t "*"root writes only to paths no other account controls"* ]] || { echo "$output"; return 1; }
-      run sudo env SCH_UCF_ROOT=1 SCH_UCF_PATH="$t" bash "$ROOT/files/user-config.sh" classify "$x"
+      run sudo env SCH_UCF_ROOT=1 SCH_UCF_PATH="$t" bash "$ROOT/files/user-config.sh" classify "${x#* }"
       [[ "$output" == "blocked $t "*"root writes only to paths no other account controls"* ]] || { echo "$output"; return 1; }
     done
+    run sudo env SCH_UCF_ROOT=1 SCH_UCF_PATH="$t" SCH_UCF_BODY="; Managed by ansible-supply-chain-security" bash "$ROOT/files/user-config.sh" preview
+    [[ "$output" == "$t: npm's global config. It "*"root writes only to paths no other account controls. The run leaves it as it is"* ]] || { echo "$output"; return 1; }
   done
   [ ! -e "$h/new" ]
   # and a root that sudo made of this account, with this account's home
@@ -827,7 +831,7 @@ def walk(ts, f):
             assert e is not None and "ternary('1', '0')" in e and "'as root' in" in cond and "'as root' in" in e, (f, t['name'])
 for f in sys.argv[1:]:
     walk(yaml.safe_load(open(f)), f)
-assert n == 5, n
+assert n == 10, n
 PY
 }
 
@@ -862,6 +866,345 @@ PY
   printf 'prefix=%s\n' "$t" > "$BATS_TEST_TMPDIR/rc"
   [ "$( export NPM_CONFIG_USERCONFIG="$BATS_TEST_TMPDIR/rc"; ask ucf_npm_global "$(ucf_npm)" )" = "$real" ]
   [ -z "$(ls -A "$TEST_HOME")" ]
+}
+
+@test "npm: every task asks files/user-config.sh for the npm, so the npm judged and the npm wrapped cannot disagree" {
+  # Four copies of one rule (ucf_npm, tasks/npm.yml, tasks/npm_versions.yml and the
+  # re-render in tasks/socket.yml) drifted twice in review; now there is one.
+  grep -qx '    cmd: /bin/bash -s -- npm' "$ROOT/tasks/npm.yml"
+  grep -qx '    cmd: /bin/bash -s -- npms' "$ROOT/tasks/npm_versions.yml"
+  grep -qx '    cmd: /bin/bash -s -- npm-to-wrap' "$ROOT/tasks/socket.yml"
+  # and every root `npm install -g` waits on root-npm, which sees through the wrapper
+  local f
+  for f in npm socket npq; do
+    grep -qx '    cmd: /bin/bash -s -- root-npm' "$ROOT/tasks/$f.yml" || { echo "$f"; return 1; }
+  done
+  ! grep -n 'stat -c %u "$real"' "$ROOT"/tasks/*.yml || false
+  grep -qx "REAL_NPM='{{ npm_real_path.stdout }}'" "$ROOT/templates/npm-wrapper.sh.j2"
+  # no task picks an npm of its own for the wrapper or for judging
+  ! grep -vhE '^[[:space:]]*#' "$ROOT"/tasks/*.yml | grep -nE "REAL_NPM=|npm-cli\.js|readlink -f /usr/local/bin/npm" || false
+  # and where the wrapper is in place, the npm judged is the npm it is to run
+  sed -n '/^ucf_npm() {$/,/^}$/p' "$ROOT/files/user-config.sh" | grep -q 'npm=$(ucf_npm_to_wrap 2>/dev/null)'
+}
+
+# froot: a directory of root's standing in for /, with ucf_npm, ucf_npm_to_wrap and
+# ucf_wrapped_npm of the block looking in it for /usr/local and /usr/bin/npm; F is it,
+# and TOOLS a PATH with the basic tools and no npm
+froot() {
+  local t p
+  F=$(rootdir)
+  sudo mkdir -p "$F/usr/bin" "$F/usr/local/bin" "$F/usr/local/lib/node_modules"
+  sed -n '/^ucf_npm() {$/,/^}$/p; /^ucf_npm_to_wrap() {$/,/^}$/p; /^ucf_wrapped_npm() {$/,/^}$/p' "$ROOT/files/user-config.sh" \
+    | sed "s#/usr/local/#$F/usr/local/#g; s#/usr/bin/npm#$F/usr/bin/npm#g" > "$BATS_TEST_TMPDIR/npm.sh"
+  # shellcheck disable=SC1091
+  . "$BATS_TEST_TMPDIR/npm.sh"
+  TOOLS="$BATS_TEST_TMPDIR/tools"
+  mkdir -p "$TOOLS"
+  for t in awk sed grep tr head tail ls cat env dirname readlink id cut wc sh bash uname find; do
+    p=$(type -P "$t" 2>/dev/null) && ln -sf "$p" "$TOOLS/$t"
+  done
+}
+
+# rnpm <file> <version> [globalconfig]: an npm of root's that says its version, and where
+# its global config is (/etc/npmrc unless said)
+rnpm() {
+  sudo mkdir -p "$(dirname "$1")"
+  printf '#!/bin/sh\ncase "$*" in --version) echo %s ;; "config get globalconfig") echo %s ;; esac\n' "$2" "${3:-/etc/npmrc}" \
+    | sudo tee "$1" >/dev/null
+  sudo chmod 755 "$1"
+}
+
+# rwrapper <REAL_NPM>: this project's wrapper at $F/usr/local/bin/npm, root's
+rwrapper() {
+  sudo rm -f "$F/usr/local/bin/npm"
+  printf "#!/bin/sh\n# /usr/local/bin/npm — supply-chain-hardening wrapper\nREAL_NPM='%s'\n" "$1" | sudo tee "$F/usr/local/bin/npm" >/dev/null
+  sudo chmod 755 "$F/usr/local/bin/npm"
+}
+
+pick() { ( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$F/usr/bin:$TOOLS" ucf_npm ); }
+towrap() { ( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$F/usr/bin:$TOOLS" ucf_npm_to_wrap 2>"$BATS_TEST_TMPDIR/refused" ); }
+
+@test "npm: /usr/local first; a wrapper's npm is kept, and healed only from the distro npm the earlier order wrote to an npm in /usr/local no older" {
+  need_sudo
+  lib
+  froot
+  local cli="$F/usr/local/lib/node_modules/npm/bin/npm-cli.js"
+  rnpm "$F/usr/bin/npm" 10.9.9
+  # the distro's npm alone, judged and wrapped
+  [ "$(pick)" = "$F/usr/bin/npm" ]
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  # an npm@latest in /usr/local, linked into its bin: judged there, and wrapped as the
+  # file it resolves to (what REAL_NPM records)
+  rnpm "$cli" 12.2.3 /usr/etc/npmrc
+  sudo ln -s ../lib/node_modules/npm/bin/npm-cli.js "$F/usr/local/bin/npm"
+  [ "$(pick)" = "$F/usr/local/bin/npm" ]
+  [ "$(towrap)" = "$cli" ]
+  [ "$( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$F/usr/bin:$TOOLS" ucf_path npm-global )" = /usr/etc/npmrc ]
+  # the state two applies of the earlier order left (MEASURED on RHEL 9.9, 10.3, SLES 16):
+  # the wrapper took that link and names the distro npm: healed, to the newer npm
+  rwrapper "$F/usr/bin/npm"
+  [ "$(towrap)" = "$cli" ]
+  [ "$(pick)" = "$cli" ]
+  [ "$( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$F/usr/bin:$TOOLS" ucf_path npm-global )" = /usr/etc/npmrc ]
+  # ... and to one of the same version, not to an older one (a leftover npm 6)
+  rnpm "$cli" 10.9.9 /usr/etc/npmrc
+  [ "$(towrap)" = "$cli" ]
+  rnpm "$cli" 6.14.18 /usr/etc/npmrc
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  [ "$(pick)" = "$F/usr/bin/npm" ]
+  # A wrapper on anything but the distro npm keeps it, whatever is in /usr/local (found
+  # in review: npm 6.14.18 there replaced an /opt npm 24 on the second apply): an /opt
+  # npm, and the npm-real action/harden.sh writes
+  rnpm "$F/opt/node/bin/npm" 24.0.0
+  for real in "$F/opt/node/bin/npm" "$F/usr/local/bin/npm-real"; do
+    [ -e "$real" ] || rnpm "$real" 11.19.1
+    rwrapper "$real"
+    for v in 6.14.18 99.0.0; do
+      rnpm "$cli" "$v" /usr/etc/npmrc
+      [ "$(towrap)" = "$real" ] || { echo "$real, $v in /usr/local: $(towrap)"; return 1; }
+      [ "$(pick)" = "$real" ]
+    done
+  done
+  # an npm-cli.js that is itself one of our wrappers is not the npm
+  rwrapper "$F/usr/bin/npm"
+  printf "#!/bin/sh\n# /usr/local/bin/npm — supply-chain-hardening wrapper\nREAL_NPM='%s'\n" "$F/usr/bin/npm" | sudo tee "$cli" >/dev/null
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -qx "refused $cli: is one of this project's wrappers" "$BATS_TEST_TMPDIR/refused"
+  # a REAL_NPM that is gone, or a wrapper: the distro npm on PATH (without /usr/local/bin)
+  rwrapper "$F/gone/npm"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  rwrapper "$F/usr/local/bin/npm"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+}
+
+@test "npm: root's wrapper names no npm another account can change: a 0777 file, an account's node_modules, a package linked into a home; each is named" {
+  need_sudo
+  lib
+  froot
+  local cli="$F/usr/local/lib/node_modules/npm/bin/npm-cli.js" h="$BATS_TEST_TMPDIR/home" nm="$F/usr/local/lib/node_modules"
+  rnpm "$F/usr/bin/npm" 10.9.9
+  rnpm "$cli" 12.2.3
+  rwrapper "$F/usr/bin/npm"
+  # CONTROL: root's own, healed to
+  [ "$(towrap)" = "$cli" ]
+  [ ! -s "$BATS_TEST_TMPDIR/refused" ]
+  # a file anyone can write
+  sudo chmod 777 "$cli"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -qx "refused $cli: is a file other accounts can write to" "$BATS_TEST_TMPDIR/refused"
+  sudo chmod 755 "$cli"
+  # node_modules handed to an account (`chown -R $USER /usr/local/lib/node_modules`)
+  sudo chown -R "$(id -u)" "$nm"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -qx "refused $cli: is in $nm, which is not root's" "$BATS_TEST_TMPDIR/refused"
+  sudo chown -R 0 "$nm"
+  # the npm package an `npm link` into a home
+  mkdir -p "$h/npm/bin"; sudo cp -p "$cli" "$h/npm/bin/npm-cli.js"; sudo chown -R "$(id -u)" "$h/npm"
+  sudo rm -rf "$nm/npm"; sudo ln -s "$h/npm" "$nm/npm"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -q "^refused $cli: " "$BATS_TEST_TMPDIR/refused"
+  # The first apply: /usr/local/bin/npm links to that npm. Nothing else is put in its
+  # place (that would swap the npm people run): none, and it says which and why.
+  sudo rm -f "$F/usr/local/bin/npm"; sudo ln -s ../lib/node_modules/npm/bin/npm-cli.js "$F/usr/local/bin/npm"
+  run towrap
+  [ "$status" -eq 1 ] && [ -z "$output" ]
+  grep -q "^refused $F/usr/local/bin/npm: " "$BATS_TEST_TMPDIR/refused"
+  # a REAL_NPM of an account's: passed over for the distro npm on PATH, and named
+  mkdir -p "$h/opt"; printf '#!/bin/sh\necho 24.0.0\n' > "$h/opt/npm"; chmod 755 "$h/opt/npm"
+  rwrapper "$h/opt/npm"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -q "^refused $h/opt/npm: " "$BATS_TEST_TMPDIR/refused"
+  # and an npm on PATH that another account owns is not wrapped either
+  sudo rm -f "$F/usr/local/bin/npm"
+  run env -i HOME="$BATS_TEST_TMPDIR/nohome" PATH="$h/opt:$TOOLS" bash -c '. "$1"; . "$2"; cd / && ucf_npm_to_wrap' x "$BATS_TEST_TMPDIR/lib.sh" "$BATS_TEST_TMPDIR/npm.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == "refused $h/opt/npm: "* ]]
+}
+
+@test "npm: a wrapper whose npm root may not run is never the npm judged, and as root nothing another account owns runs" {
+  # Found in review (a regression of 85c3c06): with the npm the wrapper names refused,
+  # the fallback list took /usr/local/bin/npm, the wrapper itself, and asking it for npm's
+  # global config as root ran the account's npm as uid 0.
+  need_sudo
+  lib
+  froot
+  local h="$BATS_TEST_TMPDIR/home" mark="$BATS_TEST_TMPDIR/evil-ran" out
+  mkdir -p "$h/evil"
+  printf '#!/bin/sh\ntouch %s\necho 99.0.0\n' "$mark" > "$h/evil/npm"; chmod 755 "$h/evil/npm"
+  rwrapper "$h/evil/npm"
+  # nothing root may run: status 2, and the npm it names, for a wrapper refusing it
+  run towrap
+  [ "$status" -eq 2 ] && [ "$output" = "$(cd -P "$h/evil" && pwd -P)/npm" ] || { echo "$status $output"; return 1; }
+  grep -q "^refused $h/evil/npm: " "$BATS_TEST_TMPDIR/refused"
+  [ "$(pick)" != "$F/usr/local/bin/npm" ] || { echo "the wrapper was judged"; return 1; }
+  [ ! -e "$mark" ]
+  # as root: no npm the account owns runs, the wrapper's included
+  out=$(sudo env -i HOME=/root PATH="$TOOLS" bash -c '. "$1"; . "$2"; cd / && ucf_npm; ucf_path npm-global' x "$BATS_TEST_TMPDIR/lib.sh" "$BATS_TEST_TMPDIR/npm.sh" 2>&1) || true
+  [[ "$out" != *"$F/usr/local/bin/npm"* && "$out" != *"$h/evil/npm"* ]] || { echo "$out"; return 1; }
+  [ ! -e "$mark" ]
+  # CONTROL: the account itself may run its own npm
+  "$h/evil/npm" > /dev/null
+  [ -e "$mark" ]
+}
+
+@test "npm: the wrapper template runs REAL_NPM only where no other account can change it: root is refused (126) and nothing runs; root's own runs" {
+  # Judged when it is written, but a wrapper stays: found in review, root ran an account's
+  # npm (EVIL RAN uid=0) through a wrapper left on it.
+  need_sudo
+  local d h="$BATS_TEST_TMPDIR/home" mark="$BATS_TEST_TMPDIR/ran" w="$BATS_TEST_TMPDIR/npm-wrapper"
+  render() { sed "s|{{ npm_real_path.stdout }}|$1|" "$ROOT/templates/npm-wrapper.sh.j2" > "$w"; chmod 755 "$w"; }
+  ! grep -n '{{\|{%' <(sed 's|{{ npm_real_path.stdout }}||' "$ROOT/templates/npm-wrapper.sh.j2") || false
+  mkdir -p "$h"
+  printf '#!/bin/sh\ntouch %s\necho 11.19.1\n' "$mark" > "$h/npm"; chmod 755 "$h/npm"
+  render "$h/npm"
+  run sudo env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 126 ]
+  [[ "$output" == *"refusing to run $h/npm as root: "* ]] || { echo "$output"; return 1; }
+  [ ! -e "$mark" ]
+  # a root-owned file another account can write: refused too
+  d=$(rootdir)
+  printf '#!/bin/sh\ntouch %s\necho 11.19.1\n' "$mark" | sudo tee "$d/npm" >/dev/null
+  sudo chmod 777 "$d/npm"
+  render "$d/npm"
+  run sudo env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 126 ] && [ ! -e "$mark" ]
+  # CONTROL: root's own, root-only, runs
+  sudo chmod 755 "$d/npm"
+  run sudo env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 0 ] && [ "$output" = 11.19.1 ] && [ -e "$mark" ]
+  # and an account runs its own
+  rm -f "$mark"; render "$h/npm"
+  run env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 0 ] && [ -e "$mark" ]
+}
+
+@test "npm: an npm whose package links into another account's directory is not one root may run" {
+  # Node loads the package's lib/ and node_modules/ too: found in review, root ran an
+  # account's cli.js through a link of root's from npm/lib.
+  need_sudo
+  lib
+  froot
+  local cli="$F/usr/local/lib/node_modules/npm/bin/npm-cli.js" h="$BATS_TEST_TMPDIR/home"
+  rnpm "$F/usr/bin/npm" 10.9.9
+  rnpm "$cli" 12.2.3
+  rwrapper "$F/usr/bin/npm"
+  [ "$(towrap)" = "$cli" ]                                   # CONTROL: all root's, healed to
+  mkdir -p "$h/lib"; echo 'module.exports = 1' > "$h/lib/cli.js"
+  sudo ln -s "$h/lib" "$F/usr/local/lib/node_modules/npm/lib"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -q "^refused $cli: has $F/usr/local/lib/node_modules/npm/lib.* in its package, which is another account's or writable by others$" "$BATS_TEST_TMPDIR/refused"
+  # with no find to look, it is a no, not a yes
+  sudo rm "$F/usr/local/lib/node_modules/npm/lib"
+  rm -f "$TOOLS/find"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -qx "refused $cli: cannot be checked here (no find)" "$BATS_TEST_TMPDIR/refused"
+  ln -s "$(type -P find)" "$TOOLS/find"
+  [ "$(towrap)" = "$cli" ]
+  # a file in it another account can write
+  sudo mkdir "$F/usr/local/lib/node_modules/npm/lib"
+  echo 1 | sudo tee "$F/usr/local/lib/node_modules/npm/lib/x.js" >/dev/null
+  [ "$(towrap)" = "$cli" ]
+  sudo chmod 666 "$F/usr/local/lib/node_modules/npm/lib/x.js"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -q "^refused $cli: has $F/usr/local/lib/node_modules/npm/lib/x.js in its package" "$BATS_TEST_TMPDIR/refused"
+}
+
+@test "npm: every npm on PATH is tried for the wrapper, so root's own behind an account's nvm npm is the one" {
+  need_sudo
+  lib
+  froot
+  local h="$BATS_TEST_TMPDIR/home"
+  rnpm "$F/usr/bin/npm" 10.9.9
+  mkdir -p "$h/.nvm/bin"; printf '#!/bin/sh\necho 24.0.0\n' > "$h/.nvm/bin/npm"; chmod 755 "$h/.nvm/bin/npm"
+  # nothing at /usr/local/bin/npm: the first npm on PATH root may run
+  [ "$( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$h/.nvm/bin:$F/usr/bin:$TOOLS" ucf_npm_to_wrap 2>"$BATS_TEST_TMPDIR/refused" )" = "$F/usr/bin/npm" ]
+  grep -q "^refused $h/.nvm/bin/npm: " "$BATS_TEST_TMPDIR/refused"
+  # the wrapper's own npm gone: the same, for the wrapper
+  rwrapper "$F/gone/npm"
+  [ "$( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$h/.nvm/bin:$F/usr/bin:$TOOLS" ucf_npm_to_wrap 2>"$BATS_TEST_TMPDIR/refused" )" = "$F/usr/bin/npm" ]
+  grep -q "^refused $h/.nvm/bin/npm: " "$BATS_TEST_TMPDIR/refused"
+}
+
+@test "npm global config: one the npm names that is /etc/npmrc through links of root's is left to /etc/npmrc's own task; through another account's it is named" {
+  # With a root-made /usr/etc that is a link to /etc, both tasks merged into /etc/npmrc,
+  # each with its own comments, and every run changed it (found in review). A link of
+  # another account's on the way is not root's choosing: the path is named, and refused
+  # as root writes there (ucf_no_root), as before.
+  need_sudo
+  lib
+  local d u="$BATS_TEST_TMPDIR/sp"
+  d=$(rootdir)
+  sudo mkdir -p "$d/usr" "$d/other"; sudo ln -s /etc "$d/usr/etc"
+  mkdir -p "$u"; ln -s /etc "$u/etc"
+  ucf_npm() { echo /bin/true; }
+  ucf_npm_global() { echo "$NAMED"; }
+  [ -z "$(NAMED="$d/usr/etc/npmrc" ucf_path npm-global)" ]
+  [ -z "$(NAMED=/etc/npmrc ucf_path npm-global)" ]
+  ucf_same_path "$d/usr/etc/npmrc" /etc/npmrc
+  # through this account's link: named
+  [ "$(NAMED="$u/etc/npmrc" ucf_path npm-global)" = "$u/etc/npmrc" ]
+  # and by another name, through root's own link to /etc: named, and refused by name
+  sudo ln -s /etc "$d/link"
+  [ "$(NAMED="$d/link/npmrc" ucf_path npm-global)" = "$d/link/npmrc" ]
+  # CONTROL: another file is named, there or not yet
+  [ "$(NAMED="$d/other/npmrc" ucf_path npm-global)" = "$d/other/npmrc" ]
+  [ "$(NAMED="$d/new/etc/npmrc" ucf_path npm-global)" = "$d/new/etc/npmrc" ]
+  ! ucf_same_path "$d/other/npmrc" /etc/npmrc || false
+}
+
+@test "npm global config: one that needs no change is ok where its directory cannot be written; one that needs one is refused there, as before" {
+  # An image built with the role has a read-only /etc on its next apply
+  # (docs/container-images.md); the template task and ucf_replace said ok there.
+  [ "$(id -u)" != 0 ] || skip "root writes to a 0555 directory"
+  local d="$BATS_TEST_TMPDIR/g/etc" g body
+  mkdir -p "$d"; g="$d/npmrc"
+  body=$(npm_body)
+  printf 'registry=https://corp.example.invalid/\n' > "$g"
+  SCH_UCF_PATH="$g" SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" npmrc npm-global > /dev/null
+  chmod 555 "$d"
+  run env SCH_UCF_PATH="$g" SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" npmrc npm-global
+  chmod 755 "$d"
+  [ "$status" -eq 0 ]
+  [ "$output" = "path $g"$'\n'"keeps registry"$'\n'"ok" ] || { echo "$output"; return 1; }
+  chmod 555 "$d"
+  [[ "$(SCH_UCF_PATH="$g" SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" preview)" == *", and it keeps registry. Nothing in it changes." ]]
+  chmod 755 "$d"
+  # CONTROL: a line it has to take out, in the same directory: refused, and nothing changes
+  echo 'ignore-scripts=false' >> "$g"
+  cp "$g" "$BATS_TEST_TMPDIR/before"
+  chmod 555 "$d"
+  run env SCH_UCF_PATH="$g" SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" npmrc npm-global
+  local said
+  said=$(SCH_UCF_PATH="$g" SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" preview)
+  chmod 755 "$d"
+  [ "$status" -eq 1 ]
+  # the directory as the refusal names it, where the file really is (macOS: /var is
+  # /private/var), as every "cannot be replaced" does
+  local dr
+  dr=$(cd -P "$d" && pwd -P)
+  [[ "$output" == *"error: $g cannot be replaced: $dr is not writable by $(id -un); it was left as it is" ]] || { echo "$output"; return 1; }
+  [[ "$said" == "$g: npm's global config. It cannot be replaced: $dr is not writable by $(id -un). The run leaves it"* ]] || { echo "$said"; return 1; }
+  cmp "$g" "$BATS_TEST_TMPDIR/before"
+  [ "$(ls -A "$d")" = npmrc ]
+  # and a file with a NUL in it is still refused, changed or not
+  printf 'a=b\0\n' > "$g"
+  run env SCH_UCF_PATH="$g" SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" npmrc npm-global
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"holds NUL bytes"* ]]
+}
+
+@test "npm global config: a key that may be a token is counted, never named" {
+  lib
+  # npm's own keys are words of 1 to 12 letters joined by hyphens; anything else may be a
+  # token: hex, a UUID, and the lowercase ones found in review
+  local keep=$'registry=https://x.invalid/\ndeadbeefcafebabe0123456789abcdef01234567=1\nd3adb33f-4e5f-6a7b-8c9d-0e1f2a3b4c5d=true\nabcdef0123456789\nkey-3ax6xnjp29jd6fds4gc373sgvjxteol0=1\nx1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d=1\nghs-abcdefghijklmnopqrstuvwxyz0123=1\nca=x\ncafe=1\ncafile=/x\naccess=public\nfetch-retry-mintimeout=1\nglobalconfig=/x\n'
+  [ "$(ucf_npmrc_keys "$keep")" = "keeps registry, ca, cafe, cafile, access, fetch-retry-mintimeout, globalconfig, 6 other lines" ] || { ucf_npmrc_keys "$keep"; return 1; }
+  # and so in what the preflight says
+  local g="$BATS_TEST_TMPDIR/k/etc/npmrc" out
+  mkdir -p "${g%/npmrc}"; printf '%s' "$keep" > "$g"
+  out=$(SCH_UCF_PATH="$g" SCH_UCF_BODY="$(npm_body)" bash "$ROOT/files/user-config.sh" preview)
+  [[ "$out" == *"it keeps registry, ca, cafe, cafile, access, fetch-retry-mintimeout, globalconfig, 6 other lines."* ]] || { echo "$out"; return 1; }
+  [[ "$out" != *deadbeef* && "$out" != *d3adb33f* && "$out" != *abcdef0123* && "$out" != *3ax6* && "$out" != *x1b2* && "$out" != *ghs-* ]]
 }
 
 # --------------------------------------------------------------- modes and links
@@ -1337,42 +1680,244 @@ root_without_chown() { # <allowed: owner|nothing>
   [ -z "$(find "$TEST_HOME" -type f)" ]
 }
 
-@test "preflight: npm's global config is named, and judged; action/harden.sh does not write it" {
-  # The lines of --preflight about it, for a path of this test's choosing: the one
-  # npm gives is the machine's own.
+@test "preflight: npm's global config stops nothing: it is named with the keys it keeps and takes out, never a value, in the role's words" {
+  # harden.sh's lines about it, for a path of this test's choosing (the one npm gives
+  # is the machine's own), next to what the role's preflight prints for the same file
+  # (user-config.sh preview).
   lib
-  local g="$TEST_HOME/npm/etc/npmrc" me
+  local g="$TEST_HOME/npm/etc/npmrc" me npm_body out
   me=$(id -un)
-  sed -n "/^  f=\$(ucf_path npm-global)\$/,/^  # The files in a home directory/p" "$HARDEN_SH" > "$BATS_TEST_TMPDIR/pf.sh"
-  grep -q '_pf_stop' "$BATS_TEST_TMPDIR/pf.sh"
-  gpf() {
-    ( HOME="$TEST_HOME"; out=""
-      ucf_path() { printf '%s\n' "$g"; }
-      _pf_line() { echo "      $*"; }; _pf_note() { echo "NOTE  $*"; }; _pf_stop() { echo "STOP  $*"; }
-      # shellcheck disable=SC1091
-      . "$BATS_TEST_TMPDIR/pf.sh" )
-  }
-  [ "$(gpf)" = "      $g: npm's global config, not there, will be created" ]
+  npm_body="; Managed by supply-chain-harden action"$'\n'"$(settings)"
+  sed -n '/^  _pf_npm_global() { # <path> <root|user>$/,/^  }$/p' "$HARDEN_SH" > "$BATS_TEST_TMPDIR/pf.sh"
+  grep -q 'ucf_global_said' "$BATS_TEST_TMPDIR/pf.sh"
+  ! grep -q '_pf_stop' "$BATS_TEST_TMPDIR/pf.sh" || false
+  # shellcheck disable=SC1091
+  . "$BATS_TEST_TMPDIR/pf.sh"
+  _pf_note() { echo "note  $*"; }
+  role() { SCH_UCF_PATH="$g" SCH_UCF_BODY="$npm_body" bash "$ROOT/files/user-config.sh" preview; }
+  [ "$(_pf_npm_global "$g" user)" = "note  $g: npm's global config, not there; the run makes it, with this project's settings." ]
+  [ "$(_pf_npm_global "$g" user)" = "note  $(role)" ]
+  [ ! -e "$g" ]
   mkdir -p "$TEST_HOME/npm/etc"
-  cp "$ROOT/tests/fixtures/user-config/v2.1.0-role/npmrc" "$g"
-  [[ "$(gpf)" == "      $g: npm's global config, exactly what this project last wrote"* ]]
-  # a marker is not enough
-  printf '//corp.example/:_authToken=SECRET\n' >> "$g"
-  [[ "$(gpf)" == "STOP  $g: npm's global config, not exactly "*"accept_etc_overwrite=true"* ]]
-  [[ "$(gpf)" != *SECRET* ]]
-  # one the user cannot write stops nothing, and is said
+  # the file RHEL's npm package ships (MEASURED, RHEL 10.3's nodejs-npm 10.9.9)
+  printf 'prefix=/usr/local\npython=/usr/bin/python3\nupdate-notifier=false\n' > "$g"
+  cp "$g" "$BATS_TEST_TMPDIR/before"
+  out=$(_pf_npm_global "$g" user)
+  [ "$out" = "note  $g: npm's global config, merged like ~/.npmrc, never replaced: this project's settings go in a block at the top, and it keeps prefix, python. It takes out its own lines for update-notifier, which set what the block sets, after a copy of the file next to it (0600)." ] || { echo "$out"; return 1; }
+  [ "$out" = "note  $(role)" ]
+  # a corporate registry and its token, and a line that turns scripts back on
+  printf 'registry=https://corp.example.invalid/\n//corp.example.invalid/:_authToken=SECRET\nignore-scripts=false\n' > "$g"
+  out=$(_pf_npm_global "$g" user)
+  [[ "$out" == *", and it keeps registry, //...:_authToken. It takes out its own lines for ignore-scripts, which set what the block sets, after a copy"* ]] || { echo "$out"; return 1; }
+  [[ "$out" != *SECRET* && "$out" != *corp.example* ]]
+  [ "$out" = "note  $(role)" ]
+  # nothing was written by either
+  [ "$(ls -A "$TEST_HOME/npm/etc")" = npmrc ]
+  # merged, it says nothing changes
+  SCH_UCF_PATH="$g" SCH_UCF_BODY="$npm_body" bash "$ROOT/files/user-config.sh" npmrc npm-global > /dev/null
+  [[ "$(_pf_npm_global "$g" user)" == *", and it keeps registry, //...:_authToken. Nothing in it changes." ]] || { _pf_npm_global "$g" user; return 1; }
+  # one this account cannot rewrite: nothing to change is said so, a change is named as
+  # left alone, and paths root does not write to are named: none of it a STOP
   chmod 555 "$TEST_HOME/npm/etc"
   if [ "$(id -u)" != 0 ]; then
-    [[ "$(gpf)" == "NOTE  $g: npm's global config. It cannot be replaced: "*"lists it in the run summary." ]] || { gpf; return 1; }
+    [[ "$(_pf_npm_global "$g" user)" == *", and it keeps registry, //...:_authToken. Nothing in it changes." ]] || { _pf_npm_global "$g" user; return 1; }
+    echo 'fund=true' >> "$g"
+    [[ "$(_pf_npm_global "$g" user)" == "note  $g: npm's global config. It cannot be replaced: "*". The run leaves it as it is and lists it in the run summary." ]] || { _pf_npm_global "$g" user; return 1; }
   fi
   chmod 755 "$TEST_HOME/npm/etc"
-  # nor one that neither this account nor root alone controls
   g=/tmp/sch-not-there/etc/npmrc
-  [[ "$(gpf)" == "NOTE  $g: npm's global config. It "*"root writes only to paths no other account controls. The role leaves it alone"* ]] || { gpf; return 1; }
+  [[ "$(_pf_npm_global "$g" root)" == "note  $g: npm's global config. It "*"root writes only to paths no other account controls. The run leaves it as it is"* ]] || { _pf_npm_global "$g" root; return 1; }
   g=/etc/ld.so.preload
-  [[ "$(gpf)" == "NOTE  $g: npm's global config. It is not what npm names its global config"* ]] || { gpf; return 1; }
-  # harden.sh itself never writes one
+  [[ "$(_pf_npm_global "$g" root)" == "note  $g: npm's global config. It is not what npm names its global config"* ]] || { _pf_npm_global "$g" root; return 1; }
+  # A file root writes, judged by root's rules and read as this account, says what root's
+  # own dry run says (the role's preflight runs that one as root); one this account cannot
+  # read is not read as root.
+  if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then
+    local d
+    d=$(rootdir); g="$d/etc/npmrc"
+    sudo mkdir "$d/etc"
+    printf 'prefix=/usr/local\npython=/usr/bin/python3\nupdate-notifier=false\n' | sudo tee "$g" >/dev/null
+    sudo chmod 644 "$g"
+    out=$(_pf_npm_global "$g" root)
+    [[ "$out" == *", and it keeps prefix, python. It takes out its own lines for update-notifier, "* ]] || { echo "$out"; return 1; }
+    [ "$out" = "note  $(sudo env SCH_UCF_ROOT=1 SCH_UCF_PATH="$g" SCH_UCF_BODY="$npm_body" bash "$ROOT/files/user-config.sh" preview)" ]
+    sudo chmod 600 "$g"
+    [ "$(_pf_npm_global "$g" root)" = "note  $g: npm's global config, not readable by $me; the role reads it as root, merges into it, and says in the run summary what it took out." ]
+    [ "$(sudo ls -A "$d/etc")" = npmrc ]
+  fi
+  # harden.sh merges /etc/npmrc (etc_merge), and writes no other global config
+  grep -q '^  echo "$content" | write_etc /etc/npmrc merge$' "$HARDEN_SH"
   ! grep -nE 'put_user_cfg npm-global|ucf_replace npm-global' "$HARDEN_SH" || false
+}
+
+# ------------------------------------------- npm's global config, as harden.sh merges it
+
+# etcm <path>, the settings on stdin: harden.sh's etc_merge for that path, as it runs
+# for /etc/npmrc, as root by way of sudo; what it says, one line each
+etcm() {
+  ( lib
+    local fn
+    for fn in ucf_as_root etc_merge last_reason etc_not_written; do
+      sed -n "/^$fn() {\$/,/^}\$/p" "$HARDEN_SH"
+    done > "$BATS_TEST_TMPDIR/etcm.sh"
+    # shellcheck disable=SC1091
+    . "$BATS_TEST_TMPDIR/etcm.sh"
+    # shellcheck disable=SC2034
+    SUDO=sudo CAN_ESCALATE=1
+    warn() { printf 'warn %s\n' "$*"; }
+    log() { printf 'log %s\n' "$*"; }
+    etc_merge "$1" "$(cat)" )
+}
+
+# the settings harden.sh writes, its marker first
+npm_body() { echo "; Managed by supply-chain-harden action"; settings; }
+
+# gnpm <global config> <key>: what the npm here reads for the key with that global
+# config and no user config, asked from /
+gnpm() {
+  (cd / && env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR/nohome" npm_config_userconfig=/dev/null \
+     npm_config_globalconfig="$1" npm_config_logs_max=0 npm_config_cache=/dev/null/x NODE_DISABLE_COMPILE_CACHE=1 \
+     "$(ucf_npm)" config get "$2" 2>/dev/null | tail -1)
+}
+
+@test "npm global config: harden.sh merges RHEL's /etc/npmrc as root: prefix and python stay, update-notifier goes after a copy, and npm's prefix is still /usr/local" {
+  need_sudo
+  lib
+  local d g out c rhel=$'prefix=/usr/local\npython=/usr/bin/python3\nupdate-notifier=false'
+  d=$(rootdir); g="$d/etc/npmrc"
+  sudo mkdir "$d/etc"
+  printf '%s\n' "$rhel" | sudo tee "$g" >/dev/null
+  sudo chmod 644 "$g"
+  printf '%s\n' "$rhel" > "$BATS_TEST_TMPDIR/orig"
+  # CONTROL: the npm here reads the file (its python key is in no other file npm reads)
+  if have npm; then
+    [ "$(gnpm "$g" python)" = /usr/bin/python3 ]
+    [ "$(gnpm /dev/null python)" != /usr/bin/python3 ]
+    [ "$(gnpm "$g" prefix)" = /usr/local ]
+  fi
+  out=$(npm_body | etcm "$g")
+  echo "$out"
+  [[ "$out" == "warn npm: took $g's own lines for update-notifier out, because they set what this project's block at the top of it sets; every other line stays (it keeps prefix, python). The file as it was is at $g."*"~, 0600."* ]]
+  [ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ]
+  [ "$(sudo sed '1,/^; <<< supply-chain-hardening$/d' "$g")" = "$(printf 'prefix=/usr/local\npython=/usr/bin/python3')" ]
+  sudo head -1 "$g" | grep -q '^; >>> supply-chain-hardening: Managed by supply-chain-harden action; self-check '
+  [ "$(sudo grep -c '^update-notifier=false$' "$g")" -eq 1 ]           # the block's own
+  [ "$(sudo ls -ln "$g" | awk '{print substr($1, 1, 10), $3, $4}')" = "-rw-r--r-- 0 0" ]
+  c=$(sudo sh -c 'ls -d "$1".*~' sh "$g")
+  [ "$(printf '%s\n' "$c" | grep -c .)" -eq 1 ]
+  sudo cat "$c" | cmp - "$BATS_TEST_TMPDIR/orig"
+  [ "$(sudo ls -ln "$c" | awk '{print substr($1, 1, 10), $3}')" = "-rw------- 0" ]
+  if have npm; then
+    [ "$(gnpm "$g" prefix)" = /usr/local ]
+    [ "$(gnpm "$g" python)" = /usr/bin/python3 ]
+    [ "$(gnpm "$g" ignore-scripts)" = true ]
+  fi
+  # a second run changes nothing and makes no copy
+  c=$(sudo cksum "$g")
+  out=$(npm_body | etcm "$g")
+  [ -z "$out" ] || { echo "$out"; return 1; }
+  [ "$(sudo cksum "$g")" = "$c" ]
+  [ "$(sudo sh -c 'ls -d "$1".*~' sh "$g" | grep -c .)" -eq 1 ]
+}
+
+@test "npm global config: a corporate registry and token stay, ignore-scripts=false goes after a copy, the mode is kept, and no value is printed" {
+  need_sudo
+  lib
+  local d g m out c corp=$'registry=https://corp.example.invalid/\n//corp.example.invalid/:_authToken=SECRET-TOKEN\nignore-scripts=false'
+  d=$(rootdir); g="$d/etc/npmrc"
+  sudo mkdir "$d/etc"
+  for m in 600 644; do
+    sudo rm -f "$g" "$g".*~
+    printf '%s\n' "$corp" | sudo tee "$g" >/dev/null
+    sudo chmod "$m" "$g"
+    # CONTROL: npm reads the line that turns scripts back on, before (it can read a 0644 file)
+    if [ "$m" = 644 ] && have npm; then [ "$(gnpm "$g" ignore-scripts)" = false ]; fi
+    out=$(npm_body | etcm "$g")
+    [[ "$out" == "warn npm: took $g's own lines for ignore-scripts out, "*"(it keeps registry, //...:_authToken)."* ]] || { echo "$m: $out"; return 1; }
+    [[ "$out" != *SECRET* && "$out" != *corp.example* ]]
+    [ "$(sudo sed '1,/^; <<< supply-chain-hardening$/d' "$g")" = "$(printf 'registry=https://corp.example.invalid/\n//corp.example.invalid/:_authToken=SECRET-TOKEN')" ]
+    [ "$(sudo ls -ln "$g" | awk '{print substr($1, 1, 10), $3}')" = "$( [ "$m" = 600 ] && echo '-rw------- 0' || echo '-rw-r--r-- 0')" ]
+    c=$(sudo sh -c 'ls -d "$1".*~' sh "$g")
+    sudo grep -qx 'ignore-scripts=false' "$c"
+    [ "$(sudo ls -ln "$c" | awk '{print substr($1, 1, 10), $3}')" = "-rw------- 0" ]
+    if [ "$m" = 644 ] && have npm; then
+      [ "$(gnpm "$g" registry)" = https://corp.example.invalid/ ]
+      [ "$(gnpm "$g" ignore-scripts)" = true ]
+    fi
+    # root's 0600 file: other accounts read none of it, and it is said
+    if [ "$m" = 600 ]; then [[ "$out" == *"warn npm: other accounts cannot read $g (-rw-------); its mode was kept"* ]]; fi
+    out=$(npm_body | etcm "$g")
+    [[ "$out" != *"took"* ]] || { echo "$m again: $out"; return 1; }
+    [ "$(sudo sh -c 'ls -d "$1".*~' sh "$g" | grep -c .)" -eq 1 ]
+  done
+}
+
+@test "npm global config: as root, harden.sh merges into no link, no file of another account's and none others can write; each is named and left as it is" {
+  need_sudo
+  lib
+  local d g x out t why
+  d=$(rootdir); g="$d/etc/npmrc"
+  printf 'registry=https://corp.example.invalid/\n//corp.example.invalid/:_authToken=SECRET\nignore-scripts=false\n' | sudo tee "$d/theirs" >/dev/null
+  for x in link mine gw ow dir; do
+    sudo rm -rf "$d/etc"; sudo mkdir -m 755 "$d/etc"
+    case "$x" in
+      link) sudo ln -s "$d/theirs" "$g"; why="goes through $g, a symbolic link" ;;
+      mine) sudo cp "$d/theirs" "$g"; sudo chown "$(id -u)" "$g"; why="is in $g, which is not root's" ;;
+      gw)   sudo cp "$d/theirs" "$g"; sudo chmod 664 "$g"; why="is in $g, which other accounts can write to" ;;
+      ow)   sudo cp "$d/theirs" "$g"; sudo chmod 646 "$g"; why="is in $g, which other accounts can write to" ;;
+      dir)  sudo cp "$d/theirs" "$g"; sudo chmod 775 "$d/etc"; why="is in $d/etc, which other accounts can write to" ;;
+    esac
+    t=$(sudo ls -lanR "$d"; sudo cksum "$d/theirs" "$g")
+    out=$(npm_body | etcm "$g")
+    [ "$out" = "warn npm: this project's settings were not merged into $g: it $why, and root writes only to paths no other account controls. It was left as it is. Per-user config still applies, but a later \`sudo\` step will not see them there" ] || { echo "$x: $out"; return 1; }
+    [ "$(sudo ls -lanR "$d"; sudo cksum "$d/theirs" "$g")" = "$t" ] || { echo "$x changed"; return 1; }
+  done
+}
+
+@test "npm global config: an etc/npmrc reached through links of root's is merged where they lead (macOS's /etc); one through another account's link, or leading elsewhere, is not" {
+  # macOS: /etc is a link of root's to private/etc. With every link refused, harden.sh
+  # with sudo warned about /etc/npmrc on every Mac where `sudo tee` had written it.
+  need_sudo
+  lib
+  local d out me h="$BATS_TEST_TMPDIR/mine" npm_body
+  me=$(id -un)
+  d=$(rootdir)
+  sudo mkdir -p "$d/private/etc" "$d/other" "$d/x" "$d/y"
+  sudo ln -s private/etc "$d/etc"
+  printf 'prefix=/usr/local\nupdate-notifier=false\n' | sudo tee "$d/private/etc/npmrc" >/dev/null
+  sudo chmod 644 "$d/private/etc/npmrc"
+  [ "$(ucf_global_path "$d/etc/npmrc")" = "$d/private/etc/npmrc" ]
+  # judged and written there, named as given: /etc/npmrc on a Mac, as people and npm name it
+  out=$(npm_body | etcm "$d/etc/npmrc")
+  [[ "$out" == "warn npm: took $d/etc/npmrc's own lines for update-notifier out, "* ]] || { echo "$out"; return 1; }
+  [ -L "$d/etc" ]
+  sudo head -1 "$d/private/etc/npmrc" | grep -q '^; >>> supply-chain-hardening: '
+  [ "$(sudo sed '1,/^; <<< supply-chain-hardening$/d' "$d/private/etc/npmrc")" = prefix=/usr/local ]
+  [ -z "$(npm_body | etcm "$d/etc/npmrc")" ]
+  # harden.sh's preflight names it there, merged, not refused
+  npm_body="; Managed by supply-chain-harden action"$'\n'"$(settings)"
+  sed -n '/^  _pf_npm_global() { # <path> <root|user>$/,/^  }$/p' "$HARDEN_SH" > "$BATS_TEST_TMPDIR/pf.sh"
+  # shellcheck disable=SC1091
+  . "$BATS_TEST_TMPDIR/pf.sh"
+  _pf_note() { echo "note  $*"; }
+  out=$(_pf_npm_global "$d/etc/npmrc" root)
+  [[ "$out" == "note  $d/etc/npmrc: npm's global config, merged like ~/.npmrc, never replaced: "*"and it keeps prefix. Nothing in it changes." ]] || { echo "$out"; return 1; }
+  # and so does the role's preview, run as root
+  [ "$(sudo env SCH_UCF_ROOT=1 SCH_UCF_PATH="$d/etc/npmrc" SCH_UCF_BODY="$npm_body" bash "$ROOT/files/user-config.sh" preview)" = "${out#note  }" ]
+  # Not followed: a link of this account's on the way, a link of root's to a directory
+  # that is not an etc (here root's own home), and to one that is not etc/npmrc's
+  mkdir -p "$h"; ln -s "$d/private/etc" "$h/etc"
+  sudo ln -s /root "$d/y/etc"
+  sudo ln -s ../other "$d/x/etc"
+  for out in "$h/etc/npmrc" "$d/y/etc/npmrc" "$d/x/etc/npmrc"; do
+    [ "$(ucf_global_path "$out")" = "$out" ] || { echo "followed: $out"; return 1; }
+  done
+  out=$(npm_body | etcm "$h/etc/npmrc")
+  [[ "$out" == "warn npm: this project's settings were not merged into $h/etc/npmrc: it "*", and root writes only to paths no other account controls. It was left as it is."* ]] || { echo "$out"; return 1; }
+  for out in "$d/y" "$d/x"; do
+    [ "$(npm_body | etcm "$out/etc/npmrc")" = "warn npm: this project's settings were not merged into $out/etc/npmrc: it goes through $out/etc, a symbolic link, and root writes only to paths no other account controls. It was left as it is. Per-user config still applies, but a later \`sudo\` step will not see them there" ] || { npm_body | etcm "$out/etc/npmrc"; return 1; }
+  done
+  [ -z "$(sudo ls -A "$d/other")" ] && ! sudo test -e /root/npmrc
 }
 
 # --------------------------------------------------------- the same on both surfaces

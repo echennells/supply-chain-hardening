@@ -6,31 +6,44 @@
 # defaults/main.yml (sch_npm_writes_min_release_age); action/harden.sh has the same
 # one (npm_writes_key).
 #
-# Imported by npm.yml, which renders the npmrc files, and by shell_env.yml, which
-# renders the env layer on every run, `--tags pnpm` included. Both ask, rather than
-# one reading the other's register: a skipped task overwrites its register.
+# Imported by npm.yml, which renders the npmrc files, by preflight.yml, which says
+# before anything is changed what merging them takes out of npm's global config, and
+# by shell_env.yml, which renders the env layer on every run, `--tags pnpm` included.
+# Each asks, rather than one reading another's register: a skipped task overwrites
+# its register.
 #
-# The first line is the npm in use, in the order npm.yml looks, or "-" when it
-# does not answer; no line at all means no npm. Both of those write the keys.
+# The first line is the version of the npm in use, the npm tasks/npm.yml judges (asked of
+# files/user-config.sh, ucf_npm, by both), or "-" when it does not answer; no line at all
+# means no npm. Both of those write the keys. Starting at /usr/bin/npm judged the distro's
+# npm where an npm@latest in /usr/local is the one run: with 10.9.9 there and 11.5.0 in
+# /usr/local, the keys 11.5.0 warns about on every command were written (found in
+# review). The script by its path from this file (../files/), as tasks/preflight.yml
+# names it, which imports this file and runs without the role's defaults in
+# tests/bats/38 and 50.
+- name: Find the npm in use (the npm tasks/npm.yml judges) and the other npms to ask
+  # The other npms: /usr/bin/npm and /usr/local/bin/npm, but not this project's wrapper
+  # (the npm it runs is the first line, or one root may not run), and, run as root, only
+  # one root may run. Asking an earlier version's wrapper its version ran the npm it named.
+  ansible.builtin.command:
+    cmd: /bin/bash -s -- npms
+    stdin: "{{ lookup('ansible.builtin.file', '../files/user-config.sh') }}"
+  register: sch_npm_in_use
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
 - name: Find the version of every npm on this host (some warn about keys they do not know)
   ansible.builtin.shell:
     cmd: |
-      first=""
-      for p in /usr/bin/npm /usr/local/bin/npm "$HOME/.volta/bin/npm" "$HOME/.asdf/shims/npm" "$HOME/.nodenv/shims/npm" \
-               "$HOME"/.nvm/versions/node/*/bin/npm \
-               "${FNM_DIR:-$HOME/.local/share/fnm}"/node-versions/*/installation/bin/npm \
-               "$HOME"/.local/share/fnm/node-versions/*/installation/bin/npm "$HOME"/.fnm/node-versions/*/installation/bin/npm \
-               "$(PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH" command -v npm 2>/dev/null)"; do
-        if [ -n "$p" ] && [ -x "$p" ]; then first=$p; break; fi
-      done
+      first=${SCH_NPM_IN_USE:-}
       [ -n "$first" ] || exit 0
       v=$(cd / && "$first" --version 2>/dev/null | head -n 1)
       case "$v" in
         [0-9]*.[0-9]*.[0-9]*) printf '%s\n' "$v" ;;
         *) echo "-"; exit 0 ;;
       esac
-      for p in /usr/bin/npm /usr/local/bin/npm; do
-        if [ -x "$p" ] && [ "$p" != "$first" ]; then (cd / && "$p" --version 2>/dev/null | head -n 1); fi
+      printf '%s\n' "${SCH_NPM_OTHERS:-}" | while IFS= read -r p; do
+        if [ -n "$p" ] && [ -x "$p" ]; then (cd / && "$p" --version 2>/dev/null | head -n 1); fi
       done
       # >>> npm installs
       # The same list in tasks/npm_versions.yml (tests/ci/03-config-files.bats compares
@@ -52,6 +65,9 @@
       # <<< npm installs
       exit 0
     executable: /bin/bash
+  environment:
+    SCH_NPM_IN_USE: "{{ sch_npm_in_use.stdout_lines | default([], true) | first | default('') }}"
+    SCH_NPM_OTHERS: "{{ (sch_npm_in_use.stdout_lines | default([], true))[1:] | join('\n') }}"
   register: sch_npm_versions_probe
   changed_when: false
   check_mode: false
