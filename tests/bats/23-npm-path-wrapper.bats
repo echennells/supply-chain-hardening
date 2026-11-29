@@ -285,6 +285,7 @@ npmfix_save() {
 npmfix_restore() {
   local x
   rm -f /usr/local/bin/npm; cp -p "$NPMFIX/npm-wrapper" /usr/local/bin/npm
+  if [ -e "$NPMFIX/usr-bin-npm" ] || [ -L "$NPMFIX/usr-bin-npm" ]; then rm -f /usr/bin/npm; mv "$NPMFIX/usr-bin-npm" /usr/bin/npm; fi
   rm -rf /usr/local/lib/node_modules /opt/sch-npm-test /home/sch-npm-test
   if [ -e "$NPMFIX/node_modules" ] || [ -L "$NPMFIX/node_modules" ]; then mv "$NPMFIX/node_modules" /usr/local/lib/node_modules; fi
   if [ -e "$NPMFIX/local-etc-npmrc" ]; then cp -p "$NPMFIX/local-etc-npmrc" /usr/local/etc/npmrc; else rm -f /usr/local/etc/npmrc; fi
@@ -401,11 +402,42 @@ wrapper_changed() { echo "$output" | awk '/^TASK \[/{t=$0} /^changed:/ && t ~ /D
     if [ "$x" = control ]; then
       # CONTROL: root's own, wrapped, as the file the link resolves to
       [ "$(real_npm)" = "$cli" ] || { echo "control: the wrapper runs '$(real_npm)'"; return 1; }
-      ! echo "$output" | grep -q 'npm PATH wrapper — not deployed or refreshed' || { echo "control: refused"; return 1; }
+      ! echo "$output" | grep -q 'npm PATH wrapper — not deployed: ' || { echo "control: refused"; return 1; }
       continue
     fi
     [ -L /usr/local/bin/npm ] || { echo "$x: a wrapper was written"; return 1; }
-    echo "$output" | grep -qF "npm PATH wrapper — not deployed or refreshed: root runs the npm the wrapper names" || { echo "$x: no record"; return 1; }
+    echo "$output" | grep -qF "npm PATH wrapper — not deployed: root runs the npm the wrapper names" || { echo "$x: no record"; return 1; }
     echo "$output" | grep -qF "no npm found is one root may run: /usr/local/bin/npm: $why" || { echo "$x: not named: $(echo "$output" | grep -F 'npm PATH wrapper —')"; return 1; }
   done
+}
+
+@test "a wrapper an earlier version left on an npm another account owns is rendered again to refuse it: root gets 126, and the play never runs it" {
+  # Found in review: the npm the wrapper names was judged only when one was written, so a
+  # wrapper left on an account's npm kept running it for root (EVIL RAN uid=0), and the
+  # play's root checks looked at the wrapper, passed, and ran it too. With no npm root may
+  # run anywhere (the distro's moved aside here), the wrapper is rendered again on the npm
+  # it names, and the template refuses it at run time.
+  [ -x /usr/bin/npm ] || skip "needs an npm at /usr/bin/npm"
+  grep -q "^REAL_NPM='" /usr/local/bin/npm || skip "no npm wrapper in the image"
+  npmfix_save
+  local evil=/home/sch-npm-test/evil/npm mark="$BATS_TEST_TMPDIR/evil-ran"
+  mkdir -p "$(dirname "$evil")"
+  printf '#!/bin/sh\ntouch %s\necho 99.0.0\n' "$mark" > "$evil"
+  chmod 755 "$evil"; chown -R nobody /home/sch-npm-test
+  mv /usr/bin/npm "$NPMFIX/usr-bin-npm"
+  # the wrapper as an earlier version wrote it: no run-time check, on the account's npm
+  sed -e '/^# WHO MAY CHOOSE WHAT RUNS/,/^fi$/d' -e "s|^REAL_NPM='.*'\$|REAL_NPM='$evil'|" "$NPMFIX/npm-wrapper" > /usr/local/bin/npm
+  chmod 755 /usr/local/bin/npm
+  ! grep -q sch_npm_trusted /usr/local/bin/npm || { echo "the old wrapper still checks"; return 1; }
+  apply_npm
+  [ "$status" -eq 0 ] || { echo "$output" | grep -E '^fatal|ERROR!' | head -3; return 1; }
+  [ ! -e "$mark" ] || { echo "the play ran the account's npm"; return 1; }
+  grep -q sch_npm_trusted /usr/local/bin/npm || { echo "not rendered again"; return 1; }
+  [ "$(real_npm)" = "$evil" ]
+  echo "$output" | grep -qF "npm PATH wrapper — rendered again to refuse to run its npm" || { echo "no record"; return 1; }
+  echo "$output" | grep -qF "Reinstall npm as root (or remove it), then re-apply."
+  # root running it: refused, and the account's npm never runs
+  run /usr/local/bin/npm --version
+  [ "$status" -eq 126 ] && [ ! -e "$mark" ] || { echo "$status $output"; return 1; }
+  [[ "$output" == *"refusing to run $evil as root"* ]]
 }

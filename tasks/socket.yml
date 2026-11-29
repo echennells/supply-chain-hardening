@@ -36,18 +36,17 @@
   # problem. Running the user's npm as root is not the fix: root would execute
   # files the user can edit. Skip the install and say why instead.
   become: true
-  ansible.builtin.shell:
-    cmd: |
-      # Found by root AND owned by root. Where sudoers sets no secure_path, root
-      # keeps the applying user's PATH and finds the per-user npm after all;
-      # running that as root would execute files the user can edit.
-      npm_path=$(command -v npm) || exit 1
-      for p in "$npm_path" "$(command -v node)"; do
-        [ -n "$p" ] || continue
-        real=$(readlink -f "$p")
-        [ "$(stat -c %u "$real" 2>/dev/null)" = 0 ] || { echo "$real"; exit 3; }
-      done
-    executable: /bin/bash
+  # The npm root's commands find and the node they find, each one root may run, seen
+  # through this project's wrapper to the npm it runs (user-config.sh root-npm, which
+  # judges it as ucf_npm_trusted does). Where sudoers sets no secure_path, root keeps the
+  # applying user's PATH and finds the per-user npm after all; and looking at the wrapper
+  # alone passed while root then ran what it named (found in review). Status 3 and the
+  # file: one root may not run.
+  ansible.builtin.command:
+    cmd: /bin/bash -s -- root-npm
+    stdin: "{{ lookup('ansible.builtin.file', 'user-config.sh') }}"
+  environment:
+    SCH_UCF_ROOT: "1"
   register: npm_root_for_socket
   changed_when: false
   check_mode: false
@@ -602,7 +601,7 @@
 - name: Record skipped protection — Socket Firewall (npm is per-user)
   ansible.builtin.set_fact:
     skipped_protections: >-
-      {{ (skipped_protections | default([])) + ['Socket Firewall — not installed: ' ~ (('root would run ' ~ (npm_root_for_socket.stdout | trim) ~ ', which root does not own (sudo kept the PATH of whoever applied the role), and the role does not run a user-writable program as root') if npm_root_for_socket.rc == 3 else ('the only npm found is ' ~ (npm_for_socket.stdout | trim) ~ ', which root cannot run (a per-user Node such as fnm, nvm, volta or asdf)')) ~ '. sfw installs system-wide, so it needs a system-wide Node; while the version manager stays first on PATH the npm wrapper is shadowed anyway (docs/limitations.md). npm installs are not threat-intel filtered.'] }}
+      {{ (skipped_protections | default([])) + ['Socket Firewall — not installed: ' ~ (('root would run ' ~ (npm_root_for_socket.stdout | trim) ~ ', which root may not run (it, a directory above it or something in its package belongs to another account or can be written by others), and the role runs no npm as root that another account can change') if npm_root_for_socket.rc == 3 else ('the only npm found is ' ~ (npm_for_socket.stdout | trim) ~ ', which root cannot run (a per-user Node such as fnm, nvm, volta or asdf)')) ~ '. sfw installs system-wide, so it needs a system-wide Node; while the version manager stays first on PATH the npm wrapper is shadowed anyway (docs/limitations.md). npm installs are not threat-intel filtered.'] }}
   when:
     - npm_root_for_socket is defined
     - npm_root_for_socket.rc is defined
@@ -698,11 +697,15 @@
   #     /usr/local/lib/node_modules/npm is no older. Anything else it names is kept.
   #   - An npm, or a link to one, at /usr/local/bin/npm (Node in /opt/node-X, an npm@latest):
   #     that npm, resolved.
-  #   - Nothing there: the npm on PATH.
+  #   - Nothing there: the first npm on PATH that root may run.
   # Only an npm root may run is named (ucf_npm_trusted: it, every directory above it and
-  # every link on the way root's and writable by root alone), because root runs what the
-  # wrapper names: every account's and `sudo npm`, and this play's `npm prefix -g`. One
-  # that is not is named on stderr with why, and the record below lists it.
+  # every link on the way root's and writable by root alone, and nothing in its package
+  # another account's), because root runs what the wrapper names: every account's and
+  # `sudo npm`, and this play's `npm prefix -g`. One that is not is named on stderr with
+  # why, and the record below lists it. Status 2: a wrapper is there and no npm root may
+  # run was found; it is rendered again on the npm it names, and this template refuses that
+  # npm at run time (exit 126), where the wrapper an earlier version wrote ran it for root
+  # (found in review).
   ansible.builtin.command:
     cmd: /bin/bash -s -- npm-to-wrap
     stdin: "{{ lookup('ansible.builtin.file', 'user-config.sh') }}"
@@ -745,7 +748,14 @@
       done
       [ -n "${NPQ:-}" ] || NPQ=$(PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH" command -v npq-hero 2>/dev/null)
       [ -n "${NPQ:-}" ] || exit 1
-      out=$("$NPQ" --version 2>&1)
+      # With a stub npm first on PATH, as tasks/npq.yml asks it: npq hands its command
+      # line, --version included, to whatever `npm` PATH finds, and before the wrapper
+      # below is written again that can be one an earlier version left on an npm root may
+      # not run (found in review).
+      stub=$(mktemp -d) || exit 1
+      printf '#!/bin/sh\nexit 0\n' > "$stub/npm"; chmod 755 "$stub/npm"
+      out=$(PATH="$stub:$PATH" "$NPQ" --version 2>&1)
+      rm -rf -- "$stub"
       if printf '%s' "$out" | grep -qi 'npq suppressed'; then
         exit 1
       fi
@@ -767,26 +777,32 @@
   when:
     - npm_path_wrapper | bool
     - npm_for_socket.rc == 0
-    - npm_real_path.rc == 0
-    - npm_real_path.stdout | length > 0
+    - npm_real_path.rc | default(1) in [0, 2]
+    - npm_real_path.stdout | default('') | length > 0
     # At least ONE helper must exist. A wrapper with neither sfw nor npq adds
     # only a per-invocation warning, which is noise rather than protection —
     # that was the real defect behind coupling this to sfw. But either helper
     # alone is genuine coverage (see the fallback ladder above), so require
-    # sfw OR npq, not sfw specifically.
+    # sfw OR npq, not sfw specifically. Not for status 2: the wrapper is rendered
+    # again to fail closed on an npm root may not run, helpers or not.
     - >-
-      (sfw_final.rc == 0 and sfw_final.stdout | length > 0)
+      npm_real_path.rc == 2
+      or (sfw_final.rc == 0 and sfw_final.stdout | length > 0)
       or (npq_final.rc == 0 and npq_final.stdout | length > 0)
 
 - name: Record skipped protection — npm PATH wrapper (no npm root may run)
-  # Nothing was rendered: every npm the wrapper could run was one another account can
-  # change (ucf_npm_trusted). A wrapper an earlier run left is still there and still runs
-  # what it names; the entry says which npm was passed over and why, never anything in it.
+  # Every npm the wrapper could run is one another account can change (ucf_npm_trusted).
+  # Status 1: no wrapper was written. Status 2: the wrapper there was rendered again on the
+  # npm it names, and refuses it at run time. The entry names each npm passed over and why,
+  # never anything in it. Not "make it root's": a chown would bless whatever another account
+  # already changed in that tree.
   ansible.builtin.set_fact:
     skipped_protections: >-
-      {{ (skipped_protections | default([])) + ['npm PATH wrapper — not deployed or refreshed: root runs the npm the wrapper names (every account, `sudo npm` and this play), and no npm found is one root may run: '
+      {{ (skipped_protections | default([])) + ['npm PATH wrapper — '
+           ~ ('rendered again to refuse to run its npm (exit 126 for root and every account that does not own it)' if npm_real_path.rc == 2 else 'not deployed')
+           ~ ': root runs the npm the wrapper names (every account, `sudo npm` and this play), and no npm found is one root may run: '
            ~ (npm_real_path.stderr_lines | select('match', 'refused ') | map('regex_replace', '^refused ', '') | join('; '))
-           ~ '. Make that npm and every directory above it root-owned and not writable by other accounts, or remove it, and re-apply. If /usr/local/bin/npm is a wrapper from an earlier run, it still runs the npm it names.'] }}
+           ~ '. Reinstall npm as root (or remove it), then re-apply.'] }}
   when:
     - npm_path_wrapper | bool
     - npm_for_socket.rc == 0

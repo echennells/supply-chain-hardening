@@ -20,9 +20,12 @@
 # review). The script by its path from this file (../files/), as tasks/preflight.yml
 # names it, which imports this file and runs without the role's defaults in
 # tests/bats/38 and 50.
-- name: Find the npm in use (the npm tasks/npm.yml judges)
+- name: Find the npm in use (the npm tasks/npm.yml judges) and the other npms to ask
+  # The other npms: /usr/bin/npm and /usr/local/bin/npm, but not this project's wrapper
+  # (the npm it runs is the first line, or one root may not run), and, run as root, only
+  # one root may run. Asking an earlier version's wrapper its version ran the npm it named.
   ansible.builtin.command:
-    cmd: /bin/bash -s -- npm
+    cmd: /bin/bash -s -- npms
     stdin: "{{ lookup('ansible.builtin.file', '../files/user-config.sh') }}"
   register: sch_npm_in_use
   changed_when: false
@@ -39,8 +42,8 @@
         [0-9]*.[0-9]*.[0-9]*) printf '%s\n' "$v" ;;
         *) echo "-"; exit 0 ;;
       esac
-      for p in /usr/bin/npm /usr/local/bin/npm; do
-        if [ -x "$p" ] && [ "$p" != "$first" ]; then (cd / && "$p" --version 2>/dev/null | head -n 1); fi
+      printf '%s\n' "${SCH_NPM_OTHERS:-}" | while IFS= read -r p; do
+        if [ -n "$p" ] && [ -x "$p" ]; then (cd / && "$p" --version 2>/dev/null | head -n 1); fi
       done
       # >>> npm installs
       # The same list in tasks/npm_versions.yml (tests/ci/03-config-files.bats compares
@@ -64,6 +67,7 @@
     executable: /bin/bash
   environment:
     SCH_NPM_IN_USE: "{{ sch_npm_in_use.stdout_lines | default([], true) | first | default('') }}"
+    SCH_NPM_OTHERS: "{{ (sch_npm_in_use.stdout_lines | default([], true))[1:] | join('\n') }}"
   register: sch_npm_versions_probe
   changed_when: false
   check_mode: false

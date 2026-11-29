@@ -207,18 +207,17 @@
   # Running the user's npm as root would let root execute files the user can
   # edit, so skip and say why rather than record a bare "install failed".
   become: true
-  ansible.builtin.shell:
-    cmd: |
-      # Found by root AND owned by root. Where sudoers sets no secure_path, root
-      # keeps the applying user's PATH and finds the per-user npm after all;
-      # running that as root would execute files the user can edit.
-      npm_path=$(command -v npm) || exit 1
-      for p in "$npm_path" "$(command -v node)"; do
-        [ -n "$p" ] || continue
-        real=$(readlink -f "$p")
-        [ "$(stat -c %u "$real" 2>/dev/null)" = 0 ] || { echo "$real"; exit 3; }
-      done
-    executable: /bin/bash
+  # The npm root's commands find and the node they find, each one root may run, seen
+  # through this project's wrapper to the npm it runs (user-config.sh root-npm, which
+  # judges it as ucf_npm_trusted does). Where sudoers sets no secure_path, root keeps the
+  # applying user's PATH and finds the per-user npm after all; and looking at the wrapper
+  # alone passed while root then ran what it named (found in review). Status 3 and the
+  # file: one root may not run.
+  ansible.builtin.command:
+    cmd: /bin/bash -s -- root-npm
+    stdin: "{{ lookup('ansible.builtin.file', 'user-config.sh') }}"
+  environment:
+    SCH_UCF_ROOT: "1"
   register: npm_root_for_lockfile_lint
   changed_when: false
   check_mode: false
@@ -309,7 +308,7 @@
 - name: Record skipped protection — lockfile-lint (npm is per-user)
   ansible.builtin.set_fact:
     skipped_protections: >-
-      {{ (skipped_protections | default([])) + ['lockfile-lint (optional audit tool; nothing in the role runs it, so no install is blocked either way) — not installed: ' ~ (('root would run ' ~ (npm_root_for_lockfile_lint.stdout | trim) ~ ', which root does not own (sudo kept the PATH of whoever applied the role), and the role does not run a user-writable program as root') if npm_root_for_lockfile_lint.rc == 3 else ('the only npm found is ' ~ (npm_check.stdout | trim) ~ ', which root cannot run (a per-user Node such as fnm, nvm, volta or asdf)')) ~ '. lockfile-lint installs system-wide, so it needs a system-wide Node.'] }}
+      {{ (skipped_protections | default([])) + ['lockfile-lint (optional audit tool; nothing in the role runs it, so no install is blocked either way) — not installed: ' ~ (('root would run ' ~ (npm_root_for_lockfile_lint.stdout | trim) ~ ', which root may not run (it, a directory above it or something in its package belongs to another account or can be written by others), and the role runs no npm as root that another account can change') if npm_root_for_lockfile_lint.rc == 3 else ('the only npm found is ' ~ (npm_check.stdout | trim) ~ ', which root cannot run (a per-user Node such as fnm, nvm, volta or asdf)')) ~ '. lockfile-lint installs system-wide, so it needs a system-wide Node.'] }}
   when:
     - npm_root_for_lockfile_lint is defined
     - npm_root_for_lockfile_lint.rc is defined

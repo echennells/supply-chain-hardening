@@ -980,6 +980,29 @@ esac'
   [[ "$output" == *"refusing to recurse"* ]]
 }
 
+@test "sfw: the npm and npx wrappers run their -real file only where no other account can change it: root is refused (126), the account runs its own" {
+  # The role's npm wrapper checks the same at every run (templates/npm-wrapper.sh.j2): a
+  # wrapper is run by root too, and a file another account can change is that account's
+  # choice of what root runs.
+  [ "$(id -u)" != 0 ] || skip "as root there is no other account"
+  sudo -n true 2>/dev/null || skip "no passwordless sudo"
+  sfw_stubs
+  stub_bin npx 'echo "STUB:npx ARGS=[$*]"'
+  harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain >/dev/null
+  local t mark="$BATS_TEST_TMPDIR/ran"
+  for t in npm npx; do
+    rm -f "$mark"
+    printf '#!/bin/sh\ntouch %s\necho ran\n' "$mark" > "$(stub_real "$t")"
+    run sudo env -i PATH=/usr/bin:/bin "$TEST_BIN/$t" --version
+    [ "$status" -eq 126 ] || { echo "$t: $status $output"; return 1; }
+    [[ "$output" == *"refusing to run $(stub_real "$t") as root: "* ]]
+    [ ! -e "$mark" ]
+    # CONTROL: the account that owns it
+    run "$TEST_BIN/$t" --version
+    [ "$status" -eq 0 ] && [ -e "$mark" ] || { echo "$t control: $status $output"; return 1; }
+  done
+}
+
 @test "sfw: a node older than 20 is refused rather than half-applied" {
   stub_bin npm 'case "$*" in "--version") echo "10.9.8" ;; *) echo "STUB" ;; esac'
   stub_bin node 'echo 18'

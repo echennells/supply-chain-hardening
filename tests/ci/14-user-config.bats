@@ -831,7 +831,7 @@ def walk(ts, f):
             assert e is not None and "ternary('1', '0')" in e and "'as root' in" in cond and "'as root' in" in e, (f, t['name'])
 for f in sys.argv[1:]:
     walk(yaml.safe_load(open(f)), f)
-assert n == 7, n
+assert n == 10, n
 PY
 }
 
@@ -872,8 +872,14 @@ PY
   # Four copies of one rule (ucf_npm, tasks/npm.yml, tasks/npm_versions.yml and the
   # re-render in tasks/socket.yml) drifted twice in review; now there is one.
   grep -qx '    cmd: /bin/bash -s -- npm' "$ROOT/tasks/npm.yml"
-  grep -qx '    cmd: /bin/bash -s -- npm' "$ROOT/tasks/npm_versions.yml"
+  grep -qx '    cmd: /bin/bash -s -- npms' "$ROOT/tasks/npm_versions.yml"
   grep -qx '    cmd: /bin/bash -s -- npm-to-wrap' "$ROOT/tasks/socket.yml"
+  # and every root `npm install -g` waits on root-npm, which sees through the wrapper
+  local f
+  for f in npm socket npq; do
+    grep -qx '    cmd: /bin/bash -s -- root-npm' "$ROOT/tasks/$f.yml" || { echo "$f"; return 1; }
+  done
+  ! grep -n 'stat -c %u "$real"' "$ROOT"/tasks/*.yml || false
   grep -qx "REAL_NPM='{{ npm_real_path.stdout }}'" "$ROOT/templates/npm-wrapper.sh.j2"
   # no task picks an npm of its own for the wrapper or for judging
   ! grep -vhE '^[[:space:]]*#' "$ROOT"/tasks/*.yml | grep -nE "REAL_NPM=|npm-cli\.js|readlink -f /usr/local/bin/npm" || false
@@ -894,7 +900,7 @@ froot() {
   . "$BATS_TEST_TMPDIR/npm.sh"
   TOOLS="$BATS_TEST_TMPDIR/tools"
   mkdir -p "$TOOLS"
-  for t in awk sed grep tr head tail ls cat env dirname readlink id cut wc sh bash uname; do
+  for t in awk sed grep tr head tail ls cat env dirname readlink id cut wc sh bash uname find; do
     p=$(type -P "$t" 2>/dev/null) && ln -sf "$p" "$TOOLS/$t"
   done
 }
@@ -1013,6 +1019,110 @@ towrap() { ( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$F/usr/bin:$TOOLS" uc
   run env -i HOME="$BATS_TEST_TMPDIR/nohome" PATH="$h/opt:$TOOLS" bash -c '. "$1"; . "$2"; cd / && ucf_npm_to_wrap' x "$BATS_TEST_TMPDIR/lib.sh" "$BATS_TEST_TMPDIR/npm.sh"
   [ "$status" -eq 1 ]
   [[ "$output" == "refused $h/opt/npm: "* ]]
+}
+
+@test "npm: a wrapper whose npm root may not run is never the npm judged, and as root nothing another account owns runs" {
+  # Found in review (a regression of 85c3c06): with the npm the wrapper names refused,
+  # the fallback list took /usr/local/bin/npm, the wrapper itself, and asking it for npm's
+  # global config as root ran the account's npm as uid 0.
+  need_sudo
+  lib
+  froot
+  local h="$BATS_TEST_TMPDIR/home" mark="$BATS_TEST_TMPDIR/evil-ran" out
+  mkdir -p "$h/evil"
+  printf '#!/bin/sh\ntouch %s\necho 99.0.0\n' "$mark" > "$h/evil/npm"; chmod 755 "$h/evil/npm"
+  rwrapper "$h/evil/npm"
+  # nothing root may run: status 2, and the npm it names, for a wrapper refusing it
+  run towrap
+  [ "$status" -eq 2 ] && [ "$output" = "$(cd -P "$h/evil" && pwd -P)/npm" ] || { echo "$status $output"; return 1; }
+  grep -q "^refused $h/evil/npm: " "$BATS_TEST_TMPDIR/refused"
+  [ "$(pick)" != "$F/usr/local/bin/npm" ] || { echo "the wrapper was judged"; return 1; }
+  [ ! -e "$mark" ]
+  # as root: no npm the account owns runs, the wrapper's included
+  out=$(sudo env -i HOME=/root PATH="$TOOLS" bash -c '. "$1"; . "$2"; cd / && ucf_npm; ucf_path npm-global' x "$BATS_TEST_TMPDIR/lib.sh" "$BATS_TEST_TMPDIR/npm.sh" 2>&1) || true
+  [[ "$out" != *"$F/usr/local/bin/npm"* && "$out" != *"$h/evil/npm"* ]] || { echo "$out"; return 1; }
+  [ ! -e "$mark" ]
+  # CONTROL: the account itself may run its own npm
+  "$h/evil/npm" > /dev/null
+  [ -e "$mark" ]
+}
+
+@test "npm: the wrapper template runs REAL_NPM only where no other account can change it: root is refused (126) and nothing runs; root's own runs" {
+  # Judged when it is written, but a wrapper stays: found in review, root ran an account's
+  # npm (EVIL RAN uid=0) through a wrapper left on it.
+  need_sudo
+  local d h="$BATS_TEST_TMPDIR/home" mark="$BATS_TEST_TMPDIR/ran" w="$BATS_TEST_TMPDIR/npm-wrapper"
+  render() { sed "s|{{ npm_real_path.stdout }}|$1|" "$ROOT/templates/npm-wrapper.sh.j2" > "$w"; chmod 755 "$w"; }
+  ! grep -n '{{\|{%' <(sed 's|{{ npm_real_path.stdout }}||' "$ROOT/templates/npm-wrapper.sh.j2") || false
+  mkdir -p "$h"
+  printf '#!/bin/sh\ntouch %s\necho 11.19.1\n' "$mark" > "$h/npm"; chmod 755 "$h/npm"
+  render "$h/npm"
+  run sudo env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 126 ]
+  [[ "$output" == *"refusing to run $h/npm as root: "* ]] || { echo "$output"; return 1; }
+  [ ! -e "$mark" ]
+  # a root-owned file another account can write: refused too
+  d=$(rootdir)
+  printf '#!/bin/sh\ntouch %s\necho 11.19.1\n' "$mark" | sudo tee "$d/npm" >/dev/null
+  sudo chmod 777 "$d/npm"
+  render "$d/npm"
+  run sudo env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 126 ] && [ ! -e "$mark" ]
+  # CONTROL: root's own, root-only, runs
+  sudo chmod 755 "$d/npm"
+  run sudo env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 0 ] && [ "$output" = 11.19.1 ] && [ -e "$mark" ]
+  # and an account runs its own
+  rm -f "$mark"; render "$h/npm"
+  run env -i PATH=/usr/bin:/bin sh "$w" --version
+  [ "$status" -eq 0 ] && [ -e "$mark" ]
+}
+
+@test "npm: an npm whose package links into another account's directory is not one root may run" {
+  # Node loads the package's lib/ and node_modules/ too: found in review, root ran an
+  # account's cli.js through a link of root's from npm/lib.
+  need_sudo
+  lib
+  froot
+  local cli="$F/usr/local/lib/node_modules/npm/bin/npm-cli.js" h="$BATS_TEST_TMPDIR/home"
+  rnpm "$F/usr/bin/npm" 10.9.9
+  rnpm "$cli" 12.2.3
+  rwrapper "$F/usr/bin/npm"
+  [ "$(towrap)" = "$cli" ]                                   # CONTROL: all root's, healed to
+  mkdir -p "$h/lib"; echo 'module.exports = 1' > "$h/lib/cli.js"
+  sudo ln -s "$h/lib" "$F/usr/local/lib/node_modules/npm/lib"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -q "^refused $cli: has $F/usr/local/lib/node_modules/npm/lib.* in its package, which is another account's or writable by others$" "$BATS_TEST_TMPDIR/refused"
+  # with no find to look, it is a no, not a yes
+  sudo rm "$F/usr/local/lib/node_modules/npm/lib"
+  rm -f "$TOOLS/find"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -qx "refused $cli: cannot be checked here (no find)" "$BATS_TEST_TMPDIR/refused"
+  ln -s "$(type -P find)" "$TOOLS/find"
+  [ "$(towrap)" = "$cli" ]
+  # a file in it another account can write
+  sudo mkdir "$F/usr/local/lib/node_modules/npm/lib"
+  echo 1 | sudo tee "$F/usr/local/lib/node_modules/npm/lib/x.js" >/dev/null
+  [ "$(towrap)" = "$cli" ]
+  sudo chmod 666 "$F/usr/local/lib/node_modules/npm/lib/x.js"
+  [ "$(towrap)" = "$F/usr/bin/npm" ]
+  grep -q "^refused $cli: has $F/usr/local/lib/node_modules/npm/lib/x.js in its package" "$BATS_TEST_TMPDIR/refused"
+}
+
+@test "npm: every npm on PATH is tried for the wrapper, so root's own behind an account's nvm npm is the one" {
+  need_sudo
+  lib
+  froot
+  local h="$BATS_TEST_TMPDIR/home"
+  rnpm "$F/usr/bin/npm" 10.9.9
+  mkdir -p "$h/.nvm/bin"; printf '#!/bin/sh\necho 24.0.0\n' > "$h/.nvm/bin/npm"; chmod 755 "$h/.nvm/bin/npm"
+  # nothing at /usr/local/bin/npm: the first npm on PATH root may run
+  [ "$( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$h/.nvm/bin:$F/usr/bin:$TOOLS" ucf_npm_to_wrap 2>"$BATS_TEST_TMPDIR/refused" )" = "$F/usr/bin/npm" ]
+  grep -q "^refused $h/.nvm/bin/npm: " "$BATS_TEST_TMPDIR/refused"
+  # the wrapper's own npm gone: the same, for the wrapper
+  rwrapper "$F/gone/npm"
+  [ "$( cd / && HOME="$BATS_TEST_TMPDIR/nohome" PATH="$h/.nvm/bin:$F/usr/bin:$TOOLS" ucf_npm_to_wrap 2>"$BATS_TEST_TMPDIR/refused" )" = "$F/usr/bin/npm" ]
+  grep -q "^refused $h/.nvm/bin/npm: " "$BATS_TEST_TMPDIR/refused"
 }
 
 @test "npm global config: one the npm names that is /etc/npmrc through links of root's is left to /etc/npmrc's own task; through another account's it is named" {

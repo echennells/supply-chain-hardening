@@ -53,7 +53,9 @@ drift; re-check if you're reading this much later.
   `/etc/npmrc`. The role merges its settings into both. In `/etc/npmrc` it keeps
   `prefix` and `python`; only `update-notifier`, which its block sets, is taken out,
   after a 0600 copy next to the file. Delete that file or its `prefix` line and the
-  distro npm's global installs go under `/usr`, into the RPM's files.
+  distro npm's global installs go under `/usr`, into the RPM's files. The npm wrapper
+  names the npm it runs by the file it resolves to (`/usr/lib/node_modules_22/...`), so
+  after a switch to another Node stream it stops with exit 127 until the next apply.
 - **corepack is broken on Ubuntu 26** for running a modern pnpm
   (`ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` — its patched loader chokes on
   pnpm's ESM entry). Install pnpm via `sudo npm install -g pnpm@latest` or

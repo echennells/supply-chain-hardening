@@ -17,8 +17,11 @@
 #                                       config at $SCH_UCF_PATH does, as one sentence;
 #                                       writes nothing
 #   user-config.sh npm                  the npm the role judges (ucf_npm)
+#   user-config.sh npms                 that, then the other npms worth asking a version
 #   user-config.sh npm-to-wrap          the npm root's wrapper at /usr/local/bin/npm is
 #                                       to run, resolved (ucf_npm_to_wrap)
+#   user-config.sh root-npm             whether root may run the npm and node its commands
+#                                       find, through this project's wrapper
 #
 # replace and npmrc take SCH_UCF_DRY=1 (report, write nothing) and, for a file
 # with settings of the user's, SCH_UCF_FOREIGN=refuse|keep. SCH_UCF_ROOT=1 goes with
@@ -26,6 +29,7 @@
 # tools from the system's directories.
 set -u
 UCF_ROOT=${SCH_UCF_ROOT:-0}
+UCF_CALLER_PATH=$PATH   # what the caller's own commands find (root-npm)
 if [ "$UCF_ROOT" = 1 ]; then
   PATH=/usr/sbin:/usr/bin:/sbin:/bin
   unset COMPOSER_HOME XDG_CONFIG_HOME
@@ -137,8 +141,9 @@ ucf_npm() {
   local p npm=""
   if [ -x /usr/local/bin/npm ]; then
     if ucf_is_wrapper /usr/local/bin/npm 2>/dev/null; then
+      # rc 2 is a wrapper that is to refuse what it names: not an npm to judge
       npm=$(ucf_npm_to_wrap 2>/dev/null) || npm=""
-    else
+    elif ucf_npm_usable /usr/local/bin/npm; then
       npm=/usr/local/bin/npm
     fi
   fi
@@ -146,49 +151,74 @@ ucf_npm() {
     for p in /usr/bin/npm /usr/local/bin/npm "$HOME/.volta/bin/npm" "$HOME/.asdf/shims/npm" "$HOME/.nodenv/shims/npm" \
              "$HOME"/.nvm/versions/node/*/bin/npm "${FNM_DIR:-$HOME/.local/share/fnm}"/node-versions/*/installation/bin/npm \
              "$HOME"/.local/share/fnm/node-versions/*/installation/bin/npm "$HOME"/.fnm/node-versions/*/installation/bin/npm; do
-      if [ -x "$p" ]; then npm=$p; break; fi
+      if ucf_npm_usable "$p"; then npm=$p; break; fi
     done
   fi
-  [ -n "$npm" ] || npm=$(PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH" command -v npm 2>/dev/null) || npm=""
+  if [ -z "$npm" ]; then
+    while IFS= read -r p; do
+      if [ -n "$p" ] && ucf_npm_usable "$p"; then npm=$p; break; fi
+    done <<<"$(PATH="/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH" type -ap npm 2>/dev/null)"
+  fi
   [ -n "$npm" ] || return 1
   printf '%s\n' "$npm"
 }
 
+# ucf_npm_usable <npm>: one ucf_npm may give. Not one of this project's wrappers: the npm
+# a wrapper runs is ucf_npm_to_wrap's to say, and a wrapper whose npm that refuses would run
+# it (found in review: as root, `user-config.sh path npm-global` asked the wrapper, which
+# ran an account's npm as uid 0). And for root, only one root may run (ucf_npm_trusted).
+ucf_npm_usable() {
+  [ -x "$1" ] || return 1
+  ! ucf_is_wrapper "$1" 2>/dev/null || return 1
+  [ "$(id -u)" != 0 ] || [ -z "$(ucf_npm_trusted "$1")" ]
+}
+
 # ucf_npm_to_wrap: the npm this project's wrapper at /usr/local/bin/npm is to run, as the
-# path it resolves to (what REAL_NPM records), or status 1. Each npm it passes over for
-# trust is named on stderr ("refused <path>: <why>"), never anything in it.
-#   - /usr/local/bin/npm is the wrapper: the npm it names (ucf_wrapped_npm), else the npm
-#     on PATH without /usr/local/bin, else npm-real beside it (where action/harden.sh puts
-#     the npm it wraps): the first that root may run.
+# path it resolves to (what REAL_NPM records): status 0. Each npm it passes over for trust
+# is named on stderr ("refused <path>: <why>"), never anything in it.
+#   - /usr/local/bin/npm is the wrapper: the npm it names (ucf_wrapped_npm), else each npm
+#     on PATH but /usr/local/bin's, else npm-real beside it (where action/harden.sh puts the
+#     npm it wraps): the first that root may run. With none, status 2 and the npm it names:
+#     the wrapper is rendered again on it, and refuses it at run time, rather than left as
+#     it was, running it for root (found in review: EVIL RAN uid=0 through a wrapper left
+#     on an account's npm).
 #   - /usr/local/bin/npm is an npm, or a link to one (an /opt/node-X install, npm@latest):
 #     that npm, if root may run it, and nothing else: wrapping another npm in its place
-#     would swap the npm people run.
-#   - nothing there: the npm on PATH, if root may run it.
+#     would swap the npm people run. Status 1 when it may not.
+#   - nothing there: the first npm on PATH that root may run, or status 1.
 # Root runs what the wrapper names, every account's npm and `sudo npm` do, and so does the
 # play (`npm prefix -g` in tasks/socket.yml, as root). So an npm another account can
 # change is never named (ucf_npm_trusted), as the pip and cargo wrappers refuse such a
-# backend (sch_trusted, backend_trusted).
+# backend (sch_trusted, backend_trusted), and the wrapper checks again at run time.
 ucf_npm_to_wrap() {
   local p clean why
   if [ -f /usr/local/bin/npm ] && ucf_is_wrapper /usr/local/bin/npm 2>/dev/null; then
     ucf_wrapped_npm && return 0
     clean=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vFx /usr/local/bin | tr '\n' ':')
-    for p in "$(PATH=${clean%:} command -v npm 2>/dev/null)" /usr/local/bin/npm-real; do
+    while IFS= read -r p; do
       [ -n "$p" ] && [ -x "$p" ] || continue
       why=$(ucf_npm_trusted "$p")
       if [ -z "$why" ]; then ucf_real "$p"; return; fi
       printf 'refused %s: %s\n' "$p" "$why" >&2
-    done
-    return 1
+    done <<<"$(PATH=${clean%:} type -ap npm 2>/dev/null; echo /usr/local/bin/npm-real)"
+    p=$(sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" /usr/local/bin/npm 2>/dev/null | head -n 1)
+    [ -n "$p" ] || return 1
+    ucf_real "$p" 2>/dev/null || printf '%s\n' "$p"
+    return 2
   fi
   if [ -e /usr/local/bin/npm ] || [ -L /usr/local/bin/npm ]; then
     p=/usr/local/bin/npm
-  else
-    p=$(command -v npm 2>/dev/null) || return 1
+    why=$(ucf_npm_trusted "$p")
+    if [ -z "$why" ]; then ucf_real "$p"; return; fi
+    printf 'refused %s: %s\n' "$p" "$why" >&2
+    return 1
   fi
-  why=$(ucf_npm_trusted "$p")
-  if [ -z "$why" ]; then ucf_real "$p"; return; fi
-  printf 'refused %s: %s\n' "$p" "$why" >&2
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ -x "$p" ] || continue
+    why=$(ucf_npm_trusted "$p")
+    if [ -z "$why" ]; then ucf_real "$p"; return; fi
+    printf 'refused %s: %s\n' "$p" "$why" >&2
+  done <<<"$(type -ap npm 2>/dev/null)"
   return 1
 }
 
@@ -224,17 +254,38 @@ ucf_wrapped_npm() {
 }
 
 # ucf_npm_trusted <npm>: why root's wrapper may not run it; nothing when it may. What it
-# resolves to has to be an executable file, not one of this project's wrappers, and, with
-# every directory above it and every link on the way, root's and writable by root alone
-# (ucf_roots: a link is followed only where no other account can have put it). MEASURED
-# otherwise in review: with /usr/local/lib/node_modules an account's own (the common
-# `chown -R $USER /usr/local/lib/node_modules`), or the npm package an `npm link` into a
-# home, the root-owned wrapper named a file that account could replace.
+# resolves to is a file root may run (ucf_root_runs) and none of this project's wrappers,
+# and, in an npm package (node_modules/<name>/bin/...), nothing in that package, links
+# followed, is another account's or writable by others: node loads the package's lib/ and
+# node_modules/ too (found in review: root ran an account's cli.js through a link of
+# root's from npm/lib). Found in review too: with /usr/local/lib/node_modules an account's
+# own (the common `chown -R $USER /usr/local/lib/node_modules`), or the npm package an `npm
+# link` into a home, the root-owned wrapper named a file that account could replace. The
+# node it runs comes from the caller's PATH and is not judged here (docs/limitations.md).
 ucf_npm_trusted() {
+  local real why pkg bad
+  why=$(ucf_root_runs "$1")
+  if [ -n "$why" ]; then printf '%s\n' "$why"; return 0; fi
+  real=$(ucf_real "$1")
+  if ucf_is_wrapper "$real" 2>/dev/null; then echo "is one of this project's wrappers"; return 0; fi
+  case "$real" in
+    */node_modules/?*/bin/*)
+      pkg=${real%/bin/*}
+      # with no find, nothing is looked at: that is a no, not a yes
+      if ! command -v find >/dev/null 2>&1; then echo "cannot be checked here (no find)"; return 0; fi
+      bad=$(find -L "$pkg" \( ! -user 0 -o \( ! -type l \( -perm -020 -o -perm -002 \) \) \) -print 2>/dev/null | head -n 1)
+      [ -z "$bad" ] || printf "has %s in its package, which is another account's or writable by others\n" "$bad" ;;
+  esac
+}
+
+# ucf_root_runs <file>: why root may not run it; nothing when it may: what it resolves to is
+# an executable file, root's and writable by root alone, as is every directory above it, and
+# every link on the way is root's own (ucf_roots: one is followed only where no other
+# account can have put it).
+ucf_root_runs() {
   local real why
   real=$(ucf_real "$1") || { echo "cannot be resolved"; return 0; }
   if [ ! -f "$real" ] || [ ! -x "$real" ]; then echo "is not an executable file"; return 0; fi
-  if ucf_is_wrapper "$real" 2>/dev/null; then echo "is one of this project's wrappers"; return 0; fi
   why=$(ucf_roots "$1")
   if [ -n "$why" ]; then printf '%s\n' "$why"; return 0; fi
   case "$(ucf_ls "$real")" in ?????w*|????????w*) echo "is a file other accounts can write to" ;; esac
@@ -283,7 +334,7 @@ ucf_is_wrapper() {
 # compile cache or an update check without this, nothing with it). Root runs no npm that
 # another account controls.
 ucf_npm_global() (
-  [ "$(id -u)" != 0 ] || [ -z "$(ucf_roots "$1")" ] || exit 0
+  [ "$(id -u)" != 0 ] || [ -z "$(ucf_npm_trusted "$1")" ] || exit 0
   cd / || exit 1
   for v in $(env | LC_ALL=C sed -n 's/^\([Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$v"
@@ -1401,18 +1452,48 @@ case "${1:-}" in
       exit "$rc"
     fi ;;
   npm)
-    # the npm the role judges (tasks/npm.yml, tasks/npm_versions.yml)
+    # the npm the role judges (tasks/npm.yml)
     ucf_npm ;;
+  npms)
+    # tasks/npm_versions.yml: the npm the role judges, then the other npms at the two
+    # system paths worth asking their version: not this project's wrappers (the npm one
+    # runs is the first line already, or refused), and for root only one root may run
+    first=$(ucf_npm) || exit 0
+    printf '%s\n' "$first"
+    for p in /usr/bin/npm /usr/local/bin/npm; do
+      [ "$p" != "$first" ] && ! [ "$p" -ef "$first" ] && ucf_npm_usable "$p" && printf '%s\n' "$p"
+    done
+    exit 0 ;;
   npm-to-wrap)
-    # the npm root's wrapper at /usr/local/bin/npm is to run (tasks/socket.yml); refused
-    # ones on stderr
+    # the npm root's wrapper at /usr/local/bin/npm is to run (tasks/socket.yml): status 0;
+    # 2 with the npm it names when none may be run; refused ones on stderr
     ucf_npm_to_wrap ;;
+  root-npm)
+    # tasks/npm.yml, npq.yml and socket.yml, as root before a root `npm install -g`: the
+    # npm root's commands find, seen through this project's wrapper to what it runs, and the
+    # node they find, are each one root may run: status 0; else that file, status 3; no npm,
+    # status 1. Looking at the wrapper alone passed, and root then ran what it named (found
+    # in review).
+    p=$(PATH=$UCF_CALLER_PATH command -v npm 2>/dev/null) || exit 1
+    if ucf_is_wrapper "$p" 2>/dev/null; then
+      p=$(sed -n "s/^REAL_NPM='\(.*\)'\$/\1/p" "$p" | head -n 1)
+    fi
+    if [ -z "$p" ] || [ -n "$(ucf_npm_trusted "$p")" ]; then
+      ucf_real "$p" 2>/dev/null || printf '%s\n' "$p"
+      exit 3
+    fi
+    n=$(PATH=$UCF_CALLER_PATH command -v node 2>/dev/null) || exit 0
+    if [ -n "$(ucf_root_runs "$n")" ]; then
+      ucf_real "$n" 2>/dev/null || printf '%s\n' "$n"
+      exit 3
+    fi
+    exit 0 ;;
   preview)
     umask 022
     UCF_DRY=1
     path=$(ucf_global_path "${SCH_UCF_PATH:?}")
     ucf_npmrc "$path" npm-global <<<"${SCH_UCF_BODY:?}" | ucf_global_said "$path" "$SCH_UCF_PATH" ;;
   *)
-    echo "usage: user-config.sh classify <kind>... | replace <kind> | npmrc [npm-global] | preview | npm | npm-to-wrap" >&2
+    echo "usage: user-config.sh classify <kind>... | replace <kind> | npmrc [npm-global] | preview | npm | npms | npm-to-wrap | root-npm" >&2
     exit 2 ;;
 esac

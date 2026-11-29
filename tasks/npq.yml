@@ -93,18 +93,17 @@
   # Running the user's npm as root would let root execute files the user can
   # edit, so skip and say why rather than record a bare "install failed".
   become: true
-  ansible.builtin.shell:
-    cmd: |
-      # Found by root AND owned by root. Where sudoers sets no secure_path, root
-      # keeps the applying user's PATH and finds the per-user npm after all;
-      # running that as root would execute files the user can edit.
-      npm_path=$(command -v npm) || exit 1
-      for p in "$npm_path" "$(command -v node)"; do
-        [ -n "$p" ] || continue
-        real=$(readlink -f "$p")
-        [ "$(stat -c %u "$real" 2>/dev/null)" = 0 ] || { echo "$real"; exit 3; }
-      done
-    executable: /bin/bash
+  # The npm root's commands find and the node they find, each one root may run, seen
+  # through this project's wrapper to the npm it runs (user-config.sh root-npm, which
+  # judges it as ucf_npm_trusted does). Where sudoers sets no secure_path, root keeps the
+  # applying user's PATH and finds the per-user npm after all; and looking at the wrapper
+  # alone passed while root then ran what it named (found in review). Status 3 and the
+  # file: one root may not run.
+  ansible.builtin.command:
+    cmd: /bin/bash -s -- root-npm
+    stdin: "{{ lookup('ansible.builtin.file', 'user-config.sh') }}"
+  environment:
+    SCH_UCF_ROOT: "1"
   register: npm_root_for_npq
   changed_when: false
   check_mode: false
@@ -159,7 +158,7 @@
 - name: Record skipped protection — npq (npm is per-user)
   ansible.builtin.set_fact:
     skipped_protections: >-
-      {{ (skipped_protections | default([])) + ['npq — not installed: ' ~ (('root would run ' ~ (npm_root_for_npq.stdout | trim) ~ ', which root does not own (sudo kept the PATH of whoever applied the role), and the role does not run a user-writable program as root') if npm_root_for_npq.rc == 3 else ('the only npm found is ' ~ (npm_for_npq.stdout | trim) ~ ', which root cannot run (a per-user Node such as fnm, nvm, volta or asdf)')) ~ '. npq installs system-wide, so it needs a system-wide Node. Pre-install reputation checking is not set up.'] }}
+      {{ (skipped_protections | default([])) + ['npq — not installed: ' ~ (('root would run ' ~ (npm_root_for_npq.stdout | trim) ~ ', which root may not run (it, a directory above it or something in its package belongs to another account or can be written by others), and the role runs no npm as root that another account can change') if npm_root_for_npq.rc == 3 else ('the only npm found is ' ~ (npm_for_npq.stdout | trim) ~ ', which root cannot run (a per-user Node such as fnm, nvm, volta or asdf)')) ~ '. npq installs system-wide, so it needs a system-wide Node. Pre-install reputation checking is not set up.'] }}
   when:
     - npm_root_for_npq is defined
     - npm_root_for_npq.rc is defined
@@ -182,10 +181,21 @@
       # a non-root apt apply, where `npm install -g` cannot write /usr/local and
       # the install fails. Existence is the first gate, so a failed install fails
       # SAFE (no alias) instead of breaking the tool it was meant to protect.
+      #
+      # With a stub npm first on PATH: npq hands every command line to `npm` through a
+      # shell, its --version included (lib/packageManager.js, and on an old Node
+      # cliSupportHandler's passthrough), and that npm is whatever PATH finds, which
+      # for root is /usr/local/bin/npm. Found in review: where that was a wrapper an
+      # earlier version left on an account's npm, this probe ran that npm as root.
+      # npq's own words are all this needs.
       if ! command -v npq-hero >/dev/null 2>&1; then
         echo "MISSING"
       else
-        out=$(npq-hero --version 2>&1)
+        npq=$(command -v npq-hero)
+        stub=$(mktemp -d) || exit 1
+        printf '#!/bin/sh\nexit 0\n' > "$stub/npm"; chmod 755 "$stub/npm"
+        out=$(PATH="$stub:$PATH" "$npq" --version 2>&1)
+        rm -rf -- "$stub"
         if printf '%s' "$out" | grep -qi 'npq suppressed'; then
           echo "SUPPRESSED"
         else
