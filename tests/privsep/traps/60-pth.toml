@@ -1,0 +1,24 @@
+category = "pth"
+summary = """
+A .pth file (run by site.py at every interpreter start) in every Python
+environment an attacker can write: uv's cached tool environments (where `uv
+tool run ... ansible-playbook` runs), uv-installed tools and Pythons, the
+user site of each account (created if missing: a root Python started with
+that account's HOME reads it), virtualenvs in homes and checkouts.
+"""
+
+[[trap]]
+id = "pth.user-envs"
+kind = "pth"
+when = "any"
+attacker = ["mallory", "dev"]
+mkdirs = ["~/.local/lib/python3.12/site-packages"]
+dirs = ["/home/*/.cache/uv/archive-v0/*/lib/python3*/site-packages",
+        "/home/*/.local/share/uv/tools/*/lib/python3*/site-packages",
+        "/home/*/.local/share/uv/python/*/lib/python3*/site-packages",
+        "/home/*/.local/lib/python3*/site-packages",
+        "/home/*/.venv/lib/python3*/site-packages",
+        "/home/*/*/.venv/lib/python3*/site-packages",
+        "/work/*/.venv/lib/python3*/site-packages",
+        "/usr/local/lib/python3*/dist-packages",
+        "/usr/lib/python3/dist-packages"]

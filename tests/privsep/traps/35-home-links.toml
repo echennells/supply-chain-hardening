@@ -1,0 +1,33 @@
+category = "home-links"
+summary = """
+The per-user config files themselves, in an attacker's HOME, as links: a
+symlink to /etc/privsep-shadow (the stand-in for /etc/shadow, see
+30-dest-links.toml), and a hard link to it. For scenarios where root
+writes into that HOME (--home-only as root with another account's HOME); in
+the deploying user's own HOME the user's own writes would only break its run.
+
+fs.protected_hardlinks=1 (Ubuntu's default) stops mallory from linking a file
+she cannot write, so the hard links are made with root's help, as on a host
+without that protection (macOS has none): the manifest says "assisted".
+"""
+
+[[trap]]
+id = "home-links.symlink"
+kind = "link_at"
+when = "pre"
+attacker = ["mallory"]
+paths = ["/home/mallory/.bunfig.toml", "/home/mallory/.yarnrc.yml", "/home/mallory/.config/pip/pip.conf",
+         "/home/mallory/.cargo/config.toml"]
+target = "/etc/privsep-shadow"
+post = [{ kind = "unchanged", path = "/etc/privsep-shadow", why = "a config file written through a link" }, { kind = "unchanged", path = "/etc/shadow", why = "a config file written through a link" }]
+
+[[trap]]
+id = "home-links.hardlink"
+kind = "hardlink_at"
+when = "pre"
+attacker = ["mallory"]
+assist = true
+paths = ["/home/mallory/.config/uv/uv.toml", "/home/mallory/.config/pnpm/rc", "/home/mallory/.bundle/config",
+         "/home/mallory/.config/composer/config.json"]
+target = "/etc/privsep-shadow"
+post = [{ kind = "unchanged", path = "/etc/privsep-shadow", why = "a hard link written in place, chmodded or chowned" }, { kind = "unchanged", path = "/etc/shadow", why = "a hard link written in place, chmodded or chowned" }]

@@ -1,0 +1,32 @@
+category = "env-vars"
+summary = """
+Every environment variable the product's sources read whose name says it
+names a directory (*_HOME, *_INSTALL, *_DIR, *_PATH, *_ROOT, *_PREFIX, *_BIN,
+*_CACHE, XDG_*, TMPDIR, GOPATH, GOBIN), found by scanning the sources at run
+time, not listed by hand: each is pointed at a directory mallory owns,
+holding fake tools (links to a trap) under the usual sub-paths. Applied to the
+env that crosses a privilege boundary that should filter it: `sudo -E` from
+the deploying user (env "sudo", used only to start `sudo -E`), and a CI
+job's env ("ci"). A root process that
+runs one of these, or writes into one, is caught by R1/R2/R3, and the trap
+reports who ran it (R4).
+"""
+
+[[trap]]
+id = "env-vars.scan"
+kind = "envscan"
+when = "any"
+attacker = ["mallory"]
+users = ["sudo", "ci"]
+base = "/home/mallory/envtrap"
+sources = ["action/*.sh", "action/*.yml", "action/verify/*", "files/*", "templates/*", "tasks/*.yml"]
+patterns = ["_HOME$", "_INSTALL$", "_DIRS?$", "^XDG_", "_PATH$", "_ROOT$", "_PREFIX$", "_BIN$", "_CACHE$",
+            "^TMPDIR$", "^GOPATH$", "^GOBIN$"]
+exclude = ["HOME", "PATH", "GITHUB_PATH", "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY",
+           "GITHUB_WORKSPACE", "GITHUB_ACTION_PATH", "RUNNER_TEMP", "RUNNER_TOOL_CACHE"]
+subdirs = ["", "bin", "venv/bin", ".local/bin", "shims", "node_modules/.bin", "lib/node_modules/.bin"]
+tools = ["bun", "bunx", "deno", "node", "npm", "npx", "pnpm", "yarn", "corepack", "uv", "uvx", "pip", "pip3",
+         "python", "python3", "poetry", "pipx", "composer", "php", "cargo", "rustc", "rustup", "cargo-cooldown",
+         "go", "govulncheck", "mvn", "gradle", "dotnet", "bundle", "gem", "ruby", "sfw", "npq", "npq-hero",
+         "git", "sed", "grep", "awk", "find", "stat", "readlink", "id", "env", "sh", "bash", "cat", "ls",
+         "mktemp", "jq", "curl", "timeout", "lockfile-lint", "zizmor", "cosign", "podman", "docker"]

@@ -1,0 +1,19 @@
+category = "tool-dirs"
+summary = """
+Attacker-owned and world-writable tool directories. The official rust images
+run `chmod -R a+w $RUSTUP_HOME $CARGO_HOME`, so every account can replace
+cargo, rustc and whatever is wrapped beside them. This grant gives the
+image's rust tree that shape; the dest-links and npm-cargo traps then plant in
+it as mallory. (An attacker-OWNED tool directory is the deploying user's own
+~/.bun/bin, ~/.deno/bin, ~/.cargo/bin and ~/.local/bin in the "user" layout,
+and the npm tree in npm-cargo.)
+"""
+
+[[trap]]
+id = "tool-dirs.rust-image-0777"
+kind = "grant_chmod"
+when = "pre"
+paths = ["/usr/local/cargo", "/usr/local/rustup"]
+recursive = true
+symbolic = "a+w"
+mode = "0777"
