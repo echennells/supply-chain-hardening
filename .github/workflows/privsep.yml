@@ -1,0 +1,94 @@
+name: privilege separation (advisory)
+
+# tests/privsep: every privileged entry point runs in a container under
+# strace -f, once without traps (a control that must succeed) and once with
+# an unprivileged account's traps planted; tests/privsep/check fails a run on
+# any violation of R1-R5. How it works: tests/privsep/run.sh and
+# tests/privsep/check (their headers); what it found on v2: VALIDATION.md.
+#
+# ADVISORY for now (continue-on-error): v2 has known violations
+# (tests/privsep/VALIDATION.md). It becomes a required check once the code it
+# gates is meant to have none.
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'v3/**']
+    paths:
+      - 'action/**'
+      - 'files/**'
+      - 'defaults/**'
+      - 'tasks/**'
+      - 'templates/**'
+      - 'inventories/**'
+      - 'ansible.cfg'
+      - 'site.yml'
+      - 'tests/privsep/**'
+      - '.github/workflows/privsep.yml'
+  pull_request:
+    paths:
+      - 'action/**'
+      - 'files/**'
+      - 'defaults/**'
+      - 'tasks/**'
+      - 'templates/**'
+      - 'inventories/**'
+      - 'ansible.cfg'
+      - 'site.yml'
+      - 'tests/privsep/**'
+      - '.github/workflows/privsep.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checker-unit:
+    name: "checker unit tests"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: python3 tests/privsep/test_check.py -v
+
+  scenarios:
+    name: "privsep (${{ matrix.scenario }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - 01-role-local
+          - 02-role-uvx
+          - 03-harden-sudo
+          - 04-harden-root-workspace
+          - 05-home-only-root
+          - 06-preflight-root
+          - 07-verify-root-checkout
+          - 08-age-gate-refresh
+          - 09-wrappers-root
+          - 10-action-inputs
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Run the scenario (control and traps)
+        env:
+          PRIVSEP_ENGINE: docker
+          PRIVSEP_IMAGE: privsep-harness:ci
+          SCENARIO: ${{ matrix.scenario }}
+        run: bash tests/privsep/run.sh -j 2 -o "$RUNNER_TEMP/privsep" "$SCENARIO"
+      - name: Violations
+        if: always()
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          for m in control traps; do
+            f="$RUNNER_TEMP/privsep/$SCENARIO/$m/report.txt"
+            [ -f "$f" ] && cat "$f"
+          done
+          [ -f "$RUNNER_TEMP/privsep/SUMMARY.md" ] && cat "$RUNNER_TEMP/privsep/SUMMARY.md" >> "$GITHUB_STEP_SUMMARY"
+          true
