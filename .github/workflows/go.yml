@@ -1,0 +1,147 @@
+name: Go (v3)
+
+# The v3 Go program (cmd/sch, internal/...). v2's bash and role have their own
+# workflows and are untouched by this one.
+#
+# test: vet (every target), gofmt, the dependency rule (the standard library and
+# golang.org/x/sys only), go test -race as the runner user, and then the same
+# tests as root. The root run is the one that matters for the security tests:
+# they build fake trees owned by uid 1000 and 65534 and re-execute themselves as
+# uid 1000, so they need root, and SCH_REQUIRE_ROOT_TESTS makes a skipped root
+# test a failure there. macOS runs the darwin code paths (renameatx_np, the
+# /private aliases) for real; the other jobs only cross-compile them.
+#
+# build: each release target with CGO_ENABLED=0 and -trimpath, built twice from
+# two checkouts at different paths with two empty build caches; the two
+# binaries must have the same sha256.
+
+on:
+  push:
+    branches: [main, 'v3/**']
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/go.yml'
+  pull_request:
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/go.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.25.14'
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  test:
+    name: "vet and test (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Dependencies are the standard library and golang.org/x/sys only
+        run: |
+          set -euo pipefail
+          go mod verify
+          go mod tidy -diff
+          got=$(go list -m all | sort)
+          want=$(printf '%s\n' github.com/echennells/supply-chain-hardening 'golang.org/x/sys v0.47.0' | sort)
+          if [ "$got" != "$want" ]; then printf 'modules:\n%s\nwant:\n%s\n' "$got" "$want"; exit 1; fi
+
+      - name: gofmt
+        run: |
+          bad=$(gofmt -l .)
+          if [ -n "$bad" ]; then echo "not gofmt-formatted:"; echo "$bad"; exit 1; fi
+
+      - name: go vet (every release target)
+        run: |
+          set -euo pipefail
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            echo "== $t"; GOOS=${t%/*} GOARCH=${t#*/} go vet ./...
+          done
+
+      - name: go test -race (as the runner user; the root tests skip here)
+        run: go test -race -count=1 ./...
+
+      - name: go test -race as root (skipping a root test fails)
+        run: |
+          set -euo pipefail
+          # Readable and traversable by uid 1000: the runas tests re-execute
+          # these binaries as that uid (on macOS by path; Linux uses /proc/self/exe).
+          out=/tmp/sch-tests
+          rm -rf "$out"; mkdir -m 0755 "$out"
+          go test -c -race -o "$out/" ./...
+          chmod 0755 "$out"/*.test
+          for dir in $(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' ./...); do
+            bin="$out/$(basename "$dir").test"
+            echo "== $dir"
+            (cd "$dir" && sudo env SCH_REQUIRE_ROOT_TESTS=1 "$bin" -test.count=1)
+          done
+
+  build:
+    name: "build ${{ matrix.goos }}/${{ matrix.goarch }} (reproducible)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+    env:
+      CGO_ENABLED: '0'
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build twice (two checkout paths, two empty caches) and compare
+        run: |
+          set -euo pipefail
+          cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/second-tree"
+          build() { (cd "$1" && GOCACHE="$(mktemp -d)" go build -trimpath -o "$2" ./cmd/sch); }
+          build "$GITHUB_WORKSPACE" "$RUNNER_TEMP/sch-1"
+          build "$RUNNER_TEMP/second-tree" "$RUNNER_TEMP/sch-2"
+          sha256sum "$RUNNER_TEMP/sch-1" "$RUNNER_TEMP/sch-2"
+          file "$RUNNER_TEMP/sch-1"
+          if ! cmp -s "$RUNNER_TEMP/sch-1" "$RUNNER_TEMP/sch-2"; then
+            echo "::error::the two builds of sch for $GOOS/$GOARCH differ"
+            exit 1
+          fi
+
+      - name: Static and runnable (linux/amd64)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          file "$RUNNER_TEMP/sch-1" | grep -q 'statically linked'
+          "$RUNNER_TEMP/sch-1" version
+          "$RUNNER_TEMP/sch-1" preflight > "$RUNNER_TEMP/plan.json"
+          grep -q '"schema": "sch.plan/v1"' "$RUNNER_TEMP/plan.json"
