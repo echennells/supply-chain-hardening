@@ -14,6 +14,10 @@ name: Go (v3)
 # build: each release target with CGO_ENABLED=0 and -trimpath, built twice from
 # two checkouts at different paths with two empty build caches; the two
 # binaries must have the same sha256.
+#
+# fuzz (weekly, and on demand): each fuzz target for a bounded time, as root
+# where the target builds fake trees owned by other accounts. A schedule runs
+# only from the default branch.
 
 on:
   push:
@@ -29,6 +33,8 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/go.yml'
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -42,6 +48,7 @@ env:
 jobs:
   test:
     name: "vet and test (${{ matrix.runner }})"
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -99,6 +106,7 @@ jobs:
 
   build:
     name: "build ${{ matrix.goos }}/${{ matrix.goarch }} (reproducible)"
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -143,5 +151,55 @@ jobs:
           set -euo pipefail
           file "$RUNNER_TEMP/sch-1" | grep -q 'statically linked'
           "$RUNNER_TEMP/sch-1" version
-          "$RUNNER_TEMP/sch-1" preflight > "$RUNNER_TEMP/plan.json"
-          grep -q '"schema": "sch.plan/v1"' "$RUNNER_TEMP/plan.json"
+          # Both halves as a dry run; a refused step (exit 1) is a valid preview.
+          rc=0; "$RUNNER_TEMP/sch-1" preflight > "$RUNNER_TEMP/preflight.txt" || rc=$?
+          cat "$RUNNER_TEMP/preflight.txt"
+          [ "$rc" -le 1 ] && grep -q "^== your files" "$RUNNER_TEMP/preflight.txt" && grep -q "^== root's files" "$RUNNER_TEMP/preflight.txt"
+
+  fuzz:
+    name: "fuzz ${{ matrix.target }}"
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: internal/trust, target: FuzzOpenPath, root: 'true' }
+          - { pkg: internal/trust, target: FuzzLinkTarget, root: 'true' }
+          - { pkg: internal/root, target: FuzzRootInput, root: 'true' }
+          - { pkg: internal/root, target: FuzzRootOptions, root: 'true' }
+          - { pkg: internal/root, target: FuzzAllowlistMatch, root: 'false' }
+          - { pkg: internal/plan, target: FuzzParse, root: 'false' }
+    env:
+      PKG: ${{ matrix.pkg }}
+      TARGET: ${{ matrix.target }}
+      AS_ROOT: ${{ matrix.root }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Fuzz for 10 minutes
+        run: |
+          set -euo pipefail
+          go mod download
+          # A -fuzz pattern that matches nothing passes silently: refuse that.
+          go test -list "^${TARGET}\$" "./${PKG}" | grep -qx "$TARGET" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
+          fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m "./${PKG}")
+          if [ "$AS_ROOT" = true ]; then
+            sudo env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$RUNNER_TEMP/root-gocache" \
+              GOFLAGS=-mod=readonly GOTOOLCHAIN=local SCH_REQUIRE_ROOT_TESTS=1 "${fuzz[@]}"
+          else
+            "${fuzz[@]}"
+          fi
+
+      - name: Show the failing input
+        if: failure()
+        run: |
+          find "${PKG}/testdata/fuzz" -type f 2>/dev/null | while read -r f; do echo "== $f"; cat "$f"; done
