@@ -1,0 +1,218 @@
+//go:build linux || darwin
+
+// Package testfs builds fake root trees for tests (engineering rule 2.5: fake
+// roots only, never real system paths). Files, directories and links get the
+// exact owners and modes asked for, so the tests need root; RequireRoot skips
+// without it, or fails when SCH_REQUIRE_ROOT_TESTS is set (CI's root run), so
+// a root test can never pass by being skipped.
+package testfs
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+)
+
+// Test accounts that own things in fake trees. Neither needs to exist.
+const (
+	UID      = 1000  // the "user"
+	Nobody   = 65534 // another account
+	RootUID  = 0
+	RootGID  = 0
+	UserGID  = 1000
+	OtherGID = 65534
+)
+
+// RequireRoot skips a test that needs root, or fails it in a run that must
+// not skip root tests.
+func RequireRoot(t testing.TB) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		return
+	}
+	if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
+		t.Fatal("this test needs root, and SCH_REQUIRE_ROOT_TESTS is set")
+	}
+	t.Skip("needs root: the fake trees have files owned by other accounts")
+}
+
+// Tree is a fake root: Root is a root-owned 0755 directory on the host.
+type Tree struct {
+	t    testing.TB
+	Root string
+}
+
+// New makes a fake root under /tmp whose own ancestors other accounts can
+// traverse (so a child running as UID can reach it).
+func New(t testing.TB) *Tree {
+	t.Helper()
+	RequireRoot(t)
+	base, err := os.MkdirTemp("/tmp", "sch-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	must(t, os.Chmod(base, 0o755))
+	tr := &Tree{t: t, Root: filepath.Join(base, "root")}
+	must(t, os.Mkdir(tr.Root, 0o755))
+	must(t, syscall.Chmod(tr.Root, 0o755))
+	must(t, os.Lchown(tr.Root, 0, 0))
+	return tr
+}
+
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Path is the host path of fake-root path p ("/etc" -> <Root>/etc).
+func (tr *Tree) Path(p string) string { return filepath.Join(tr.Root, p) }
+
+// Dir makes a directory with this owner and mode (parents must exist).
+func (tr *Tree) Dir(p string, uid, gid int, mode uint32) {
+	tr.t.Helper()
+	hp := tr.Path(p)
+	if err := os.Mkdir(hp, 0o700); err != nil && !os.IsExist(err) {
+		tr.t.Fatal(err)
+	}
+	must(tr.t, os.Lchown(hp, uid, gid))
+	must(tr.t, syscall.Chmod(hp, mode))
+}
+
+// Dirs makes root-owned 0755 directories for every element of each path.
+func (tr *Tree) Dirs(paths ...string) {
+	tr.t.Helper()
+	for _, p := range paths {
+		cur := "/"
+		for _, c := range splitPath(p) {
+			cur = filepath.Join(cur, c)
+			if _, err := os.Lstat(tr.Path(cur)); err == nil {
+				continue
+			}
+			tr.Dir(cur, 0, 0, 0o755)
+		}
+	}
+}
+
+func splitPath(p string) []string {
+	var out []string
+	for p != "/" && p != "." && p != "" {
+		out = append([]string{filepath.Base(p)}, out...)
+		p = filepath.Dir(p)
+	}
+	return out
+}
+
+// File writes a file with this owner and mode.
+func (tr *Tree) File(p, content string, uid, gid int, mode uint32) {
+	tr.t.Helper()
+	hp := tr.Path(p)
+	must(tr.t, os.WriteFile(hp, []byte(content), 0o600))
+	must(tr.t, os.Lchown(hp, uid, gid))
+	must(tr.t, syscall.Chmod(hp, mode))
+}
+
+// Link makes a symbolic link at p with this target and owner.
+func (tr *Tree) Link(p, target string, uid, gid int) {
+	tr.t.Helper()
+	hp := tr.Path(p)
+	must(tr.t, os.Symlink(target, hp))
+	must(tr.t, os.Lchown(hp, uid, gid))
+}
+
+// HardLink makes p another name for existing (both fake-root paths).
+func (tr *Tree) HardLink(p, existing string) {
+	tr.t.Helper()
+	must(tr.t, os.Link(tr.Path(existing), tr.Path(p)))
+}
+
+// FIFO makes a named pipe.
+func (tr *Tree) FIFO(p string, uid, gid int, mode uint32) {
+	tr.t.Helper()
+	hp := tr.Path(p)
+	must(tr.t, syscall.Mkfifo(hp, 0o600))
+	must(tr.t, os.Lchown(hp, uid, gid))
+	must(tr.t, syscall.Chmod(hp, mode))
+}
+
+// Read returns a file's content ("" and false if it cannot be read).
+func (tr *Tree) Read(p string) (string, bool) {
+	b, err := os.ReadFile(tr.Path(p))
+	return string(b), err == nil
+}
+
+// Stat lstats a fake-root path.
+func (tr *Tree) Stat(p string) (*syscall.Stat_t, bool) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(tr.Path(p), &st); err != nil {
+		return nil, false
+	}
+	return &st, true
+}
+
+// Exists reports whether anything (a dangling link included) is at p.
+func (tr *Tree) Exists(p string) bool {
+	_, err := os.Lstat(tr.Path(p))
+	return err == nil
+}
+
+// Entries lists a directory's entry names.
+func (tr *Tree) Entries(p string) []string {
+	tr.t.Helper()
+	des, err := os.ReadDir(tr.Path(p))
+	must(tr.t, err)
+	var out []string
+	for _, d := range des {
+		out = append(out, d.Name())
+	}
+	return out
+}
+
+// Snapshot records every path under the tree with its type, owner, mode,
+// inode and content, so a test can assert that a refusal changed nothing.
+func (tr *Tree) Snapshot() map[string]string {
+	tr.t.Helper()
+	out := map[string]string{}
+	err := filepath.Walk(tr.Root, func(hp string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		rel, _ := filepath.Rel(tr.Root, hp)
+		v := fi.Mode().String() + " " + itoa(int(st.Uid)) + ":" + itoa(int(st.Gid)) + " ino " + itoa(int(st.Ino)) + " n " + itoa(int(st.Nlink))
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
+			tgt, _ := os.Readlink(hp)
+			v += " -> " + tgt
+		case fi.Mode().IsRegular():
+			b, _ := os.ReadFile(hp)
+			v += " = " + string(b)
+		}
+		out["/"+rel] = v
+		return nil
+	})
+	must(tr.t, err)
+	return out
+}
+
+// SameSnapshot fails the test if the tree differs from before.
+func (tr *Tree) SameSnapshot(before map[string]string) {
+	tr.t.Helper()
+	after := tr.Snapshot()
+	for k, v := range before {
+		if after[k] != v {
+			tr.t.Errorf("changed: %s\n  before: %s\n  after:  %s", k, v, after[k])
+		}
+	}
+	for k, v := range after {
+		if _, ok := before[k]; !ok {
+			tr.t.Errorf("appeared: %s (%s)", k, v)
+		}
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }

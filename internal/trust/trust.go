@@ -1,0 +1,534 @@
+//go:build linux || darwin
+
+// Package trust holds the one trust rule of supply-chain-hardening (engineering
+// rules 1.1 and 1.10). Every other package asks this one; none has a second rule.
+//
+// A path is trusted for root when it and every directory above it are owned by
+// root and not writable by group or others, and every link on the way is owned
+// by root. For a non-root caller, components owned by the caller count as well.
+//
+// The rule is checked on descriptors: the walk starts at an open root directory
+// and takes one component at a time with openat(O_NOFOLLOW) and fstat, so the
+// thing judged is the thing opened. Links are read and followed by this code,
+// never by the kernel, up to MaxLinks; a ".." never climbs above the root.
+// What comes back is an open Handle, so callers act on the descriptor and never
+// look the path up again.
+package trust
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// MaxLinks is the most symbolic links one lookup follows (Linux's MAXSYMLINKS).
+const MaxLinks = 40
+
+// maxLinkTarget is the longest link target read (PATH_MAX).
+const maxLinkTarget = 4096
+
+// Policy says whose components, besides root's, a lookup accepts.
+type Policy struct {
+	uid int // also accepted owner; -1: root only
+}
+
+// Root is the policy for root: every component must be root's.
+func Root() Policy { return Policy{uid: -1} }
+
+// User is the policy for a non-root caller: components owned by root or by uid.
+// User(0) is Root().
+func User(uid int) Policy {
+	if uid <= 0 {
+		return Root()
+	}
+	return Policy{uid: uid}
+}
+
+// UID is the extra owner the policy accepts, or -1 for root only.
+func (p Policy) UID() int { return p.uid }
+
+func (p Policy) String() string {
+	if p.uid < 0 {
+		return "root"
+	}
+	return "root or uid " + strconv.Itoa(p.uid)
+}
+
+func (p Policy) owns(uid uint32) bool {
+	return uid == 0 || (p.uid > 0 && uint64(uid) == uint64(p.uid))
+}
+
+// judge applies the rule to one opened component (a directory or a file).
+func (p Policy) judge(path string, info Info) error {
+	if !p.owns(info.UID) {
+		reason := "not owned by root"
+		if p.uid > 0 {
+			reason = "owned by neither root nor uid " + strconv.Itoa(p.uid)
+		}
+		return refuse(path, reason, info)
+	}
+	if info.Mode&0o002 != 0 {
+		return refuse(path, "writable by others", info)
+	}
+	if info.Mode&0o020 != 0 {
+		return refuse(path, "writable by group", info)
+	}
+	return nil
+}
+
+// Error is a refusal. It names the component, and its owner and mode when known.
+type Error struct {
+	Path   string // the component judged, as resolved so far (for messages only)
+	Reason string
+	Owner  int64  // uid, or -1 when not known
+	Mode   uint32 // st_mode (type and permission bits), or 0 when not known
+	Err    error  // the system error, if one caused the refusal
+}
+
+func (e *Error) Error() string {
+	var b strings.Builder
+	b.WriteString(Quote(e.Path))
+	b.WriteString(": ")
+	b.WriteString(e.Reason)
+	if e.Owner >= 0 {
+		fmt.Fprintf(&b, " (%s, owner uid %d, mode %04o)", kindWord(e.Mode), e.Owner, e.Mode&0o7777)
+	}
+	if e.Err != nil {
+		b.WriteString(": ")
+		b.WriteString(e.Err.Error())
+	}
+	return b.String()
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+func refuse(path, reason string, info Info) *Error {
+	return &Error{Path: path, Reason: reason, Owner: int64(info.UID), Mode: info.Mode}
+}
+
+func failed(path, reason string, err error) *Error {
+	return &Error{Path: path, Reason: reason, Owner: -1, Err: err}
+}
+
+func kindWord(mode uint32) string {
+	switch mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		return "dir"
+	case unix.S_IFREG:
+		return "file"
+	case unix.S_IFLNK:
+		return "link"
+	default:
+		return "special file"
+	}
+}
+
+// Quote returns s as it can be printed on one line: bare when it is plain
+// printable ASCII, Go-quoted otherwise (a hostile name cannot add a line).
+func Quote(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= ' ' || c >= 0x7f || c == '"' || c == '\\' {
+			return strconv.Quote(s)
+		}
+	}
+	if s == "" {
+		return `""`
+	}
+	return s
+}
+
+// Info is what fstat said about a component.
+type Info struct {
+	Mode  uint32 // st_mode: type and permission bits
+	UID   uint32
+	GID   uint32
+	Nlink uint64
+	Dev   uint64
+	Ino   uint64
+	Size  int64
+}
+
+// StatInfo converts a stat result (the field types differ by platform).
+func StatInfo(st *unix.Stat_t) Info {
+	return Info{
+		Mode:  uint32(st.Mode),
+		UID:   st.Uid,
+		GID:   st.Gid,
+		Nlink: uint64(st.Nlink),
+		Dev:   uint64(st.Dev),
+		Ino:   uint64(st.Ino),
+		Size:  st.Size,
+	}
+}
+
+func (i Info) IsDir() bool     { return i.Mode&unix.S_IFMT == unix.S_IFDIR }
+func (i Info) IsRegular() bool { return i.Mode&unix.S_IFMT == unix.S_IFREG }
+func (i Info) IsLink() bool    { return i.Mode&unix.S_IFMT == unix.S_IFLNK }
+
+// Perm is the permission bits, special bits included.
+func (i Info) Perm() uint32 { return i.Mode & 0o7777 }
+
+// SameFile reports whether two infos are the same inode.
+func (i Info) SameFile(o Info) bool { return i.Dev == o.Dev && i.Ino == o.Ino }
+
+// Resolver walks paths from one open root directory: "/" in production, a fake
+// root in tests. Absolute link targets restart at that root, and ".." never
+// climbs above it.
+type Resolver struct {
+	fd   int
+	name string // the root as given, for messages
+}
+
+// System is the resolver for the real root, "/".
+func System() (*Resolver, error) { return Open("/") }
+
+// Open makes a resolver rooted at dir. The root itself is judged on every lookup.
+func Open(dir string) (*Resolver, error) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, failed(dir, "the root cannot be opened", err)
+	}
+	return &Resolver{fd: fd, name: dir}, nil
+}
+
+// Close releases the root. Handles already returned stay usable, except for
+// their own child lookups.
+func (r *Resolver) Close() error {
+	if r.fd < 0 {
+		return nil
+	}
+	err := unix.Close(r.fd)
+	r.fd = -1
+	return err
+}
+
+// OpenDir returns a handle on the trusted directory at path.
+func (r *Resolver) OpenDir(path string, p Policy) (*Handle, error) {
+	return r.lookup(path, p, wantDir)
+}
+
+// OpenFile returns a read-only handle on the trusted regular file at path.
+func (r *Resolver) OpenFile(path string, p Policy) (*Handle, error) {
+	return r.lookup(path, p, wantFile)
+}
+
+func (r *Resolver) lookup(path string, p Policy, want kind) (*Handle, error) {
+	comps, err := components(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := r.rootFrame()
+	if err != nil {
+		return nil, err
+	}
+	return r.walk(root, true, comps, p, want)
+}
+
+// components splits a clean absolute path. Anything else is refused: callers
+// pass paths they built, and a "." or ".." there is a mistake or a trick.
+func components(path string) ([]string, error) {
+	switch {
+	case path == "" || path[0] != '/':
+		return nil, failed(path, "not an absolute path", nil)
+	case strings.IndexByte(path, 0) >= 0:
+		return nil, failed(path, "contains a NUL byte", nil)
+	case len(path) > maxLinkTarget:
+		return nil, failed(path[:64]+"...", "longer than PATH_MAX", nil)
+	case filepath.Clean(path) != path:
+		return nil, failed(path, "not a clean path (it has \".\", \"..\", \"//\" or a trailing \"/\")", nil)
+	case path == "/":
+		return nil, nil
+	}
+	return strings.Split(path[1:], "/"), nil
+}
+
+type kind int
+
+const (
+	wantDir kind = iota
+	wantFile
+)
+
+// frame is one directory on the walk's stack.
+type frame struct {
+	fd   int
+	path string // physical path below the root, for messages and Handle.Path
+	own  bool   // the walk opened fd and must close it
+}
+
+func (r *Resolver) rootFrame() (frame, error) {
+	if r.fd < 0 {
+		return frame{}, failed(r.name, "the resolver is closed", nil)
+	}
+	return frame{fd: r.fd, path: "/"}, nil
+}
+
+func join(dir, name string) string {
+	if dir == "/" {
+		return "/" + name
+	}
+	return dir + "/" + name
+}
+
+// walk is the trust function. It starts at start (borrowed, judged first),
+// takes comps one at a time, follows links it may follow, and returns a handle
+// on what the last component names. atRoot says that start is the resolver
+// root; below any other start, a ".." that would leave start is refused.
+func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want kind) (*Handle, error) {
+	stack := []frame{start}
+	defer func() {
+		for _, f := range stack {
+			if f.own {
+				unix.Close(f.fd)
+			}
+		}
+	}()
+	if _, err := statJudge(start, p); err != nil {
+		return nil, err
+	}
+	links := 0
+	for len(comps) > 0 {
+		c := comps[0]
+		comps = comps[1:]
+		cur := stack[len(stack)-1]
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 1 {
+				reason := "a \"..\" here would climb above the root"
+				if !atRoot {
+					reason = "a \"..\" here would leave the starting directory"
+				}
+				return nil, failed(cur.path, reason, nil)
+			}
+			if cur.own {
+				unix.Close(cur.fd)
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		path := join(cur.path, c)
+		var st unix.Stat_t
+		if err := unix.Fstatat(cur.fd, c, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return nil, lookupError(path, err)
+		}
+		info := StatInfo(&st)
+		last := len(comps) == 0
+		switch info.Mode & unix.S_IFMT {
+		case unix.S_IFLNK:
+			// A link's own mode means nothing (rule 1.10); its owner does.
+			if !p.owns(info.UID) {
+				reason := "a link not owned by root"
+				if p.uid > 0 {
+					reason = "a link owned by neither root nor uid " + strconv.Itoa(p.uid)
+				}
+				return nil, refuse(path, reason, info)
+			}
+			target, err := readLink(cur.fd, c, path, info)
+			if err != nil {
+				return nil, err
+			}
+			links++
+			if links > MaxLinks {
+				return nil, failed(path, fmt.Sprintf("more than %d links on the way", MaxLinks), nil)
+			}
+			if strings.HasPrefix(target, "/") {
+				for _, f := range stack {
+					if f.own {
+						unix.Close(f.fd)
+					}
+				}
+				root, err := r.rootFrame()
+				if err != nil {
+					stack = nil
+					return nil, err
+				}
+				stack = []frame{root}
+				atRoot = true
+				if _, err := statJudge(root, p); err != nil {
+					return nil, err
+				}
+			}
+			comps = append(strings.Split(target, "/"), comps...)
+		case unix.S_IFDIR:
+			fd, err := unix.Openat(cur.fd, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return nil, lookupError(path, err)
+			}
+			f := frame{fd: fd, path: path, own: true}
+			stack = append(stack, f)
+			if _, err := statJudge(f, p); err != nil {
+				return nil, err
+			}
+		case unix.S_IFREG:
+			if !last {
+				return nil, failed(path, "not a directory", unix.ENOTDIR)
+			}
+			if want != wantFile {
+				return nil, failed(path, "not a directory", unix.ENOTDIR)
+			}
+			// O_NONBLOCK: if the entry became a FIFO since fstatat, open does not hang.
+			fd, err := unix.Openat(cur.fd, c, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+			if err != nil {
+				return nil, lookupError(path, err)
+			}
+			f := frame{fd: fd, path: path, own: true}
+			got, err := statJudge(f, p)
+			if err != nil {
+				unix.Close(fd)
+				return nil, err
+			}
+			if !got.IsRegular() {
+				unix.Close(fd)
+				return nil, refuse(path, "changed while being checked", got)
+			}
+			return newHandle(r, fd, path, got, p), nil
+		default:
+			return nil, refuse(path, "not a regular file or a directory", info)
+		}
+	}
+	top := stack[len(stack)-1]
+	if want == wantFile {
+		return nil, failed(top.path, "is a directory, not a file", unix.EISDIR)
+	}
+	info, err := statJudge(top, p)
+	if err != nil {
+		return nil, err
+	}
+	fd := top.fd
+	if top.own {
+		stack = stack[:len(stack)-1] // the handle takes it over
+	} else if fd, err = unix.FcntlInt(uintptr(top.fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
+		return nil, failed(top.path, "cannot be duplicated", err)
+	}
+	return newHandle(r, fd, top.path, info, p), nil
+}
+
+// statJudge fstats an opened component and applies the policy to it.
+func statJudge(f frame, p Policy) (Info, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(f.fd, &st); err != nil {
+		return Info{}, failed(f.path, "cannot be examined", err)
+	}
+	info := StatInfo(&st)
+	return info, p.judge(f.path, info)
+}
+
+// readLink reads a link that fstatat reported, and refuses if the entry
+// changed between the two calls.
+func readLink(dirfd int, name, path string, before Info) (string, error) {
+	buf := make([]byte, maxLinkTarget+1)
+	n, err := unix.Readlinkat(dirfd, name, buf)
+	if err != nil {
+		return "", lookupError(path, err)
+	}
+	if n > maxLinkTarget {
+		return "", failed(path, "a link target longer than PATH_MAX", nil)
+	}
+	if n == 0 {
+		return "", failed(path, "a link with an empty target", unix.ENOENT)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return "", lookupError(path, err)
+	}
+	if after := StatInfo(&st); !after.IsLink() || !after.SameFile(before) || after.UID != before.UID {
+		return "", refuse(path, "changed while being checked", after)
+	}
+	return string(buf[:n]), nil
+}
+
+func lookupError(path string, err error) *Error {
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return failed(path, "does not exist", err)
+	case errors.Is(err, unix.ENOTDIR):
+		return failed(path, "not a directory", err)
+	case errors.Is(err, unix.EACCES):
+		return failed(path, "cannot be searched or opened", err)
+	case errors.Is(err, unix.ELOOP):
+		return failed(path, "changed into a link while being checked", err)
+	default:
+		return failed(path, "cannot be examined", err)
+	}
+}
+
+// Handle is an open, trusted directory or regular file. Act on it through its
+// descriptor; Path is for messages only.
+type Handle struct {
+	r      *Resolver
+	f      *os.File
+	path   string
+	info   Info
+	policy Policy
+}
+
+func newHandle(r *Resolver, fd int, path string, info Info, p Policy) *Handle {
+	return &Handle{r: r, f: os.NewFile(uintptr(fd), path), path: path, info: info, policy: p}
+}
+
+// Fd is the descriptor. It stays owned by the handle.
+func (h *Handle) Fd() int { return int(h.f.Fd()) }
+
+// File is the handle as an *os.File (read-only for files). Owned by the handle.
+func (h *Handle) File() *os.File { return h.f }
+
+// Path is where the walk found it, below the resolver root, links resolved.
+// For messages and comparisons only: never open it again.
+func (h *Handle) Path() string { return h.path }
+
+// Info is what fstat said when the handle was judged.
+func (h *Handle) Info() Info { return h.info }
+
+// Policy is the policy the handle was judged under.
+func (h *Handle) Policy() Policy { return h.policy }
+
+// IsDir reports whether the handle is a directory.
+func (h *Handle) IsDir() bool { return h.info.IsDir() }
+
+// Close closes the descriptor.
+func (h *Handle) Close() error { return h.f.Close() }
+
+// OpenDirAt takes one more step from a trusted directory, under the same
+// policy: the entry name (one component) must be a trusted directory, or a
+// link the policy may follow to one. A ".." that would leave this directory is
+// refused; an absolute link target restarts at the resolver root.
+func (h *Handle) OpenDirAt(name string) (*Handle, error) {
+	return h.at(name, wantDir)
+}
+
+// OpenFileAt is OpenDirAt for a trusted regular file.
+func (h *Handle) OpenFileAt(name string) (*Handle, error) {
+	return h.at(name, wantFile)
+}
+
+func (h *Handle) at(name string, want kind) (*Handle, error) {
+	if !h.IsDir() {
+		return nil, failed(h.path, "not a directory", unix.ENOTDIR)
+	}
+	if err := ValidName(name); err != nil {
+		return nil, failed(join(h.path, name), err.Error(), nil)
+	}
+	return h.r.walk(frame{fd: h.Fd(), path: h.path}, false, []string{name}, h.policy, want)
+}
+
+// ValidName checks one directory entry name: not empty, not "." or "..", no
+// "/" and no NUL, at most 255 bytes.
+func ValidName(name string) error {
+	switch {
+	case name == "" || name == "." || name == "..":
+		return errors.New("not a usable entry name")
+	case strings.ContainsAny(name, "/\x00"):
+		return errors.New("an entry name with \"/\" or NUL")
+	case len(name) > 255:
+		return errors.New("an entry name longer than 255 bytes")
+	}
+	return nil
+}
