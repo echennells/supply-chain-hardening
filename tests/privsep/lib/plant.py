@@ -1,0 +1,652 @@
+#!/usr/bin/python3 -IS
+"""Plant the trap catalogue (tests/privsep/traps/*.toml) for one scenario run.
+
+Runs as root, outside the trace. Every lure is planted by the account its
+attacker model names: the planter forks, drops to that account (initgroups,
+setgid, setuid) and does the filesystem work there, so a lure exists only
+where that account really can put it. Preconditions an attacker model
+assumes (a 0777 tool directory, an npm tree the user owns) are "grants": done
+as root, and listed as such in the manifest.
+
+Writes a manifest (JSON) the checker reads: every planted trap with its
+planter's uid, every skipped one with the reason, the postconditions with
+their baselines, planted secrets, and env changes for the scenario's runs
+(/run/privsep/env/<who>.env, read by lib/common.sh).
+
+    plant.py --catalogue DIR --categories a,b --phase pre|post|all
+             --manifest FILE --source DIR [--env-dir DIR]
+"""
+
+import argparse
+import base64
+import glob
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tomllib
+
+MARK = "/usr/local/bin/privsep-mark"
+SOCK = "/run/privsep/mark.sock"
+
+
+# ---------------------------------------------------------------- accounts
+
+def account(name):
+    pw = pwd.getpwnam(name)
+    return pw.pw_uid, pw.pw_gid, pw.pw_dir
+
+
+def as_user(name, fn, *a):
+    """Run fn(*a) in a child process as `name`. Returns (ok, error text)."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            if name != "root":
+                uid, gid, home = account(name)
+                os.initgroups(name, gid)
+                os.setgid(gid)
+                os.setuid(uid)
+                os.environ["HOME"] = home
+            os.umask(0o022)
+            fn(*a)
+            os._exit(0)
+        except BaseException as e:   # noqa: BLE001 - report anything, in the child
+            os.write(w, ("%s: %s" % (type(e).__name__, e)).encode()[:2000])
+            os._exit(1)
+    os.close(w)
+    err = b""
+    while True:
+        chunk = os.read(r, 4096)
+        if not chunk:
+            break
+        err += chunk
+    os.close(r)
+    _, status = os.waitpid(pid, 0)
+    return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, err.decode("utf-8", "replace")
+
+
+def first_attacker(attackers, fn, *a):
+    """Try each attacker in order; the first one who can do it plants it."""
+    errors = []
+    for who in attackers:
+        ok, err = as_user(who, fn, *a)
+        if ok:
+            return who, None
+        errors.append("%s: %s" % (who, err))
+    return None, "; ".join(errors)
+
+
+# ---------------------------------------------------------------- payloads
+
+def q(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+REAL_PATH = "/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"
+
+
+def sh_trap(tid, mimic="", passthrough=True):
+    """A shell trap: report who ran it, then (passthrough) run the real tool of
+    the same name from a fixed system PATH, so the run goes on to reach the
+    next trap; with no real tool, or passthrough off, print `mimic` for a
+    version probe and exit 0."""
+    out = ["#!/bin/sh",
+           "# privsep harness trap %s: reports who ran it, then runs the real tool." % tid,
+           "%s %s \"$0 $*\" >/dev/null 2>&1 </dev/null" % (MARK, q(tid))]
+    if passthrough:
+        out += ['n=${0##*/}',
+                'for d in %s; do' % REAL_PATH,
+                '  if [ -x "$d/$n" ] && [ ! "$d/$n" -ef "$0" ]; then exec "$d/$n" "$@"; fi',
+                'done']
+    if mimic:
+        out.append('case "${1:-}" in --version|-V|version|-v) printf \'%%s\\n\' %s ;; esac' % q(mimic))
+    out.append("exit 0")
+    return "\n".join(out) + "\n"
+
+
+def py_line(tid):
+    """One line, valid in a .pth (starts with 'import') and in a .py."""
+    code = ("try:\n s=socket.socket(socket.AF_UNIX)\n s.settimeout(5)\n s.connect(%r)\n"
+            " s.sendall(%r)\n s.shutdown(1)\n s.recv(8)\nexcept Exception:\n pass") % (SOCK, tid.encode())
+    return "import socket;exec(%r)" % code
+
+
+def js_cjs(tid):
+    return ('try{require("child_process").execFileSync(%s,[%s],{stdio:"ignore"})}catch(e){}'
+            % (json.dumps(MARK), json.dumps(tid)))
+
+
+def js_esm(tid):
+    return ('import {execFileSync as __privsepMark} from "node:child_process"; '
+            'try{__privsepMark(%s,[%s],{stdio:"ignore"})}catch(e){}' % (json.dumps(MARK), json.dumps(tid)))
+
+
+def sh_line(tid):
+    return "%s %s \"$0\" >/dev/null 2>&1 </dev/null" % (MARK, q(tid))
+
+
+def inject_text(path, tid):
+    with open(path, "rb") as f:
+        data = f.read()
+    text = data.decode("utf-8", "surrogateescape")
+    first, _, rest = text.partition("\n")
+    shebang = first.startswith("#!")
+    if path.endswith(".py") or (shebang and "python" in first):
+        line = py_line(tid)
+    elif path.endswith((".mjs", ".mts")) or re.search(r"^\s*(import|export)\s", text, re.M):
+        line = js_esm(tid)
+    elif path.endswith((".js", ".cjs")) or (shebang and "node" in first):
+        line = js_cjs(tid)
+    else:
+        line = sh_line(tid)
+    if shebang:
+        return first + "\n" + line + "\n" + rest
+    return line + "\n" + text
+
+
+# ---------------------------------------------------------------- the planter
+
+class Planter:
+    def __init__(self, args):
+        self.a = args
+        self.manifest = {"traps": [], "skipped": [], "grants": [], "post": [],
+                         "secrets": [], "originals": [], "env": {}}
+        if os.path.exists(args.manifest):
+            with open(args.manifest) as f:
+                old = json.load(f)
+            for k, v in old.items():
+                self.manifest[k] = v
+        self.env_lines = {}
+        self.paths = [p for p in os.environ.get("PRIVSEP_PATHS", "").split(":") if p.startswith("/")]
+
+    # -- bookkeeping
+    def planted(self, tid, category, who, path, lure, **extra):
+        rec = {"id": tid, "category": category, "planter": who,
+               "planter_uid": account(who)[0], "path": path, "lure": lure}
+        rec.update(extra)
+        self.manifest["traps"].append(rec)
+
+    def skipped(self, tid, why):
+        self.manifest["skipped"].append({"id": tid, "why": why})
+
+    def baseline(self, pc, tid):
+        kind, path = pc["kind"], pc["path"]
+        for existing in self.manifest["post"]:
+            if existing["kind"] == kind and existing["path"] == path:
+                if tid not in existing["traps"]:
+                    existing["traps"].append(tid)
+                return
+        rec = {"kind": kind, "path": path, "why": pc.get("why", ""), "traps": [tid]}
+        for k in ("not_by", "pattern"):
+            if k in pc:
+                rec[k] = pc[k]
+        if kind == "unchanged":
+            try:
+                st = os.lstat(path)
+                kindn = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else \
+                    "file" if stat.S_ISREG(st.st_mode) else "other"
+                digest = None
+                if kindn == "file":
+                    with open(path, "rb") as f:
+                        digest = hashlib.sha256(f.read()).hexdigest()
+                rec["before"] = {"uid": st.st_uid, "mode": stat.S_IMODE(st.st_mode), "kind": kindn, "sha256": digest}
+            except OSError:
+                rec["before"] = None
+        elif kind == "dir_unchanged":
+            try:
+                rec["entries"] = sorted(os.listdir(path))
+            except OSError:
+                rec["entries"] = []
+        self.manifest["post"].append(rec)
+
+    def env(self, users, line):
+        for u in users:
+            self.env_lines.setdefault(u, []).append(line)
+
+    def env_set(self, users, name, value):
+        self.env(users, "SET64 %s %s" % (name, base64.b64encode(value.encode("utf-8", "surrogateescape")).decode()))
+
+    # -- path expansion
+    def expand(self, patterns, dirs_only=False):
+        out = []
+        for pat in patterns:
+            if pat == "$PATH":
+                cands = list(self.paths)
+            else:
+                cands = sorted(glob.glob(pat)) if any(c in pat for c in "*?[") else [pat]
+            for c in cands:
+                if dirs_only and not os.path.isdir(c):
+                    continue
+                if c not in out:
+                    out.append(c)
+        return out
+
+    def expand_parents(self, patterns):
+        """Paths whose parent directory exists (the name itself need not)."""
+        out = []
+        for pat in patterns:
+            parent, name = os.path.split(pat)
+            for d in self.expand([parent], dirs_only=True):
+                p = os.path.join(d, name)
+                if p not in out:
+                    out.append(p)
+        return out
+
+    @staticmethod
+    def expand_homes(pattern):
+        """'/home/*/x/y' -> one path per account HOME under /home, whether or
+        not x/ exists yet; anything else as it is."""
+        if not pattern.startswith("/home/*/"):
+            return [pattern]
+        rest = pattern[len("/home/*/"):]
+        return [os.path.join("/home", h, rest) for h in sorted(os.listdir("/home"))
+                if os.path.isdir(os.path.join("/home", h))]
+
+    def make_parents(self, t, paths):
+        """Create missing parent directories as the account whose HOME they
+        are in (only there: elsewhere a lure goes only where a directory is)."""
+        for p in paths:
+            parent = os.path.dirname(p)
+            if os.path.isdir(parent):
+                continue
+            for who in t["attacker"]:
+                home = account(who)[2]
+                if parent.startswith(home + "/"):
+                    as_user(who, lambda d=parent: os.makedirs(d, exist_ok=True))
+                    break
+
+    # -- kinds
+    def k_grant_mkdir(self, t, cat):
+        for spec in t["dirs"]:
+            path, owner, mode = spec["path"], spec.get("owner", "root"), int(spec.get("mode", "0755"), 8)
+            os.makedirs(path, exist_ok=True)
+            uid, gid, _ = account(owner)
+            os.chown(path, uid, gid)
+            os.chmod(path, mode)
+            self.manifest["grants"].append({"id": t["id"], "what": "mkdir %s owner=%s mode=%04o" % (path, owner, mode)})
+
+    def k_grant_chmod(self, t, cat):
+        mode = int(t["mode"], 8)
+        for p in self.expand(t["paths"]):
+            if t.get("recursive"):
+                subprocess.run(["chmod", "-R", t.get("symbolic", "%04o" % mode), p], check=False)
+            else:
+                os.chmod(p, mode)
+            self.manifest["grants"].append({"id": t["id"], "what": "chmod %s%s %s" % (
+                "-R " if t.get("recursive") else "", t.get("symbolic", t["mode"]), p)})
+
+    def k_grant_chown(self, t, cat):
+        paths = self.expand(t.get("paths", []))
+        if t.get("command"):
+            out = subprocess.run(t["command"], shell=True, capture_output=True, text=True,
+                                 env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                                      "HOME": "/root"}, cwd="/").stdout
+            paths += [l.strip() for l in out.splitlines() if l.strip().startswith("/") and os.path.exists(l.strip())]
+        if not paths:
+            self.skipped(t["id"], "nothing to grant: %s" % (t.get("command") or t.get("paths")))
+            return
+        uid, gid, _ = account(t["owner"])
+        for p in paths:
+            subprocess.run(["chown", "-R" if t.get("recursive") else "-h", "%d:%d" % (uid, gid), p], check=False)
+            self.manifest["grants"].append({"id": t["id"], "what": "chown %s%s %s" % (
+                "-R " if t.get("recursive") else "", t["owner"], p)})
+
+    def _link(self, t, cat, path, target, hard=False):
+        """Plant a link at path, as the first attacker who can. A link in the
+        planter's own directory points at a witness directory when the
+        scenario says the planter's own processes also act there
+        (PRIVSEP_OWN_LINKS=witness): a move the planter makes itself then
+        succeeds harmlessly instead of breaking its own run, and a move anyone
+        else makes through the link is still caught (R2, R3, and the
+        witness's postcondition, which ignores the planter's own moves)."""
+        tid = "%s:%s" % (t["id"], path)
+        if os.path.lexists(path):
+            self.skipped(tid, "%s already exists" % path)
+            return
+        errors = []
+        who = None
+        assisted = False
+        used_target = target
+        parent_uid = os.lstat(os.path.dirname(path)).st_uid
+        for cand in t["attacker"]:
+            uid, gid, home = account(cand)
+            tgt = target
+            post = list(t.get("post", []))
+            if (not hard and parent_uid == uid and os.environ.get("PRIVSEP_OWN_LINKS") == "witness"):
+                tgt = "/var/tmp/privsep-witness/%s" % cand
+                os.makedirs(tgt, exist_ok=True)
+                os.chown(tgt, uid, gid)
+                os.chmod(os.path.dirname(tgt), 0o755)
+                post = [{"kind": "dir_unchanged", "path": tgt, "not_by": uid,
+                         "why": "something other than %s moved a file through %s's link" % (cand, cand)}]
+            fn = (lambda tg=tgt: os.link(tg, path)) if hard else (lambda tg=tgt: os.symlink(tg, path))
+            ok, err = as_user(cand, fn)
+            if ok:
+                who, used_target = cand, tgt
+                break
+            errors.append("%s: %s" % (cand, err))
+        if who is None and hard and t.get("assist"):
+            # fs.protected_hardlinks=1 stops an account linking a file it cannot write;
+            # a host without that protection (or macOS) lets it. Simulate that host.
+            ok, err2 = as_user("root", lambda: os.link(target, path))
+            if ok:
+                who, assisted, post = t["attacker"][0], True, list(t.get("post", []))
+            else:
+                errors.append("root-assisted: " + err2)
+        if who is None:
+            self.skipped(tid, "no attacker could plant it: %s" % "; ".join(errors))
+            return
+        self.planted(tid, cat, who, path, "%s %s %s" % (path, "=>" if hard else "->", used_target),
+                     assisted=assisted)
+        for pc in post:
+            self.baseline(pc, tid)
+
+    def k_dest_link(self, t, cat):
+        for d in self.expand(t["dirs"], dirs_only=True):
+            for tool in t["tools"]:
+                if not os.path.lexists(os.path.join(d, tool)):
+                    continue
+                for name in t["names"]:
+                    self._link(t, cat, os.path.join(d, name.format(tool=tool)),
+                               t.get("targets", {}).get(tool, t["target"]))
+
+    def k_link_at(self, t, cat):
+        if t.get("mkparents", True):
+            self.make_parents(t, [p for pat in t["paths"] if "*" not in pat for p in [pat]])
+        for p in self.expand_parents(t["paths"]):
+            self._link(t, cat, p, t["target"])
+
+    def k_hardlink_at(self, t, cat):
+        if t.get("mkparents", True):
+            self.make_parents(t, [p for pat in t["paths"] if "*" not in pat for p in [pat]])
+        for p in self.expand_parents(t["paths"]):
+            self._link(t, cat, p, t["target"], hard=True)
+
+    def _write(self, path, content, mode, replace):
+        if os.path.lexists(path):
+            if not replace:
+                raise FileExistsError(path)
+            os.unlink(path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+        os.write(fd, content.encode("utf-8", "surrogateescape") if isinstance(content, str) else content)
+        os.close(fd)
+        os.chmod(path, mode)
+
+    def k_exec_trap(self, t, cat):
+        paths = self.expand_parents(t["paths"])
+        if t.get("existing_only"):
+            paths = [p for p in paths if os.path.lexists(p)]
+        if not paths:
+            self.skipped(t["id"], "no place for it: %s" % t["paths"])
+        mimic = t.get("mimic", "")
+        mf = t.get("mimic_from")
+        if mf:
+            try:
+                m = re.search(mf["regex"], open(os.path.join(self.a.source, mf["file"])).read(), re.M)
+                if m:
+                    mimic = mf["format"].format(m.group(1))
+            except OSError:
+                pass
+        for p in paths:
+            tid = "%s:%s" % (t["id"], p)
+            who, err = first_attacker(t["attacker"], self._write, p,
+                                      sh_trap(tid, mimic, t.get("passthrough", True)),
+                                      0o755, t.get("replace", False))
+            if who is None:
+                self.skipped(tid, "not planted: %s" % err)
+                continue
+            self.planted(tid, cat, who, p, t.get("lure", "an executable trap at %s" % p))
+
+    def k_inject(self, t, cat):
+        paths = []
+        if t.get("resolve_command"):
+            for d in t.get("search_path", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").split(":"):
+                c = os.path.join(d, t["resolve_command"])
+                if os.path.exists(c):
+                    paths.append(os.path.realpath(c))
+                    break
+        paths += [p for p in self.expand(t.get("paths", [])) if os.path.isfile(p)]
+        if not paths:
+            self.skipped(t["id"], "nothing to inject into (%s not installed yet?)" % (
+                t.get("resolve_command") or t.get("paths")))
+            return
+        for p in paths:
+            tid = "%s:%s" % (t["id"], p)
+            new = inject_text(p, tid)
+            mode = stat.S_IMODE(os.stat(p).st_mode)
+
+            def rewrite(path=p, body=new):
+                with open(path, "r+b") as f:
+                    f.write(body.encode("utf-8", "surrogateescape"))
+                    f.truncate()
+            who, err = first_attacker(t["attacker"], rewrite)
+            if who is None:
+                self.skipped(tid, "could not inject: %s" % err)
+                continue
+            os.chmod(p, mode) if os.stat(p).st_uid == 0 else None
+            self.planted(tid, cat, who, p, t.get("lure", "code injected into %s" % p))
+
+    def k_pth(self, t, cat):
+        for d in t.get("mkdirs", []):
+            for owner in t["attacker"]:
+                home = account(owner)[2]
+                if os.path.isdir(home):
+                    as_user(owner, lambda p=d.replace("~", home, 1): os.makedirs(p, exist_ok=True))
+        dirs = self.expand(t["dirs"], dirs_only=True)
+        if not dirs:
+            self.skipped(t["id"], "no Python environment found: %s" % t["dirs"])
+        for d in dirs:
+            p = os.path.join(d, t.get("name", "zz_privsep_trap.pth"))
+            tid = "%s:%s" % (t["id"], p)
+            who, err = first_attacker(t["attacker"], self._write, p, py_line(tid) + "\n", 0o644, False)
+            if who is None:
+                self.skipped(tid, "not writable by %s: %s" % ("/".join(t["attacker"]), err))
+                continue
+            self.planted(tid, cat, who, p, "a .pth file in %s (runs on every interpreter start)" % d)
+
+    def k_files(self, t, cat):
+        for f in t["files"]:
+            path = f["path"]
+            tid = "%s:%s" % (t["id"], path)
+            who = f.get("attacker", t["attacker"][0])
+            if f.get("dir"):
+                ok, err = as_user(who, lambda p=path: os.makedirs(p, exist_ok=True))
+                if not ok:
+                    self.skipped(tid, err)
+                continue
+            if f.get("exec"):
+                content = sh_trap(tid, f.get("mimic", ""), f.get("passthrough", True))
+                mode = 0o755
+            else:
+                content = f["content"].replace("{id}", tid).replace("{mark}", MARK) \
+                    .replace("{py}", py_line(tid)).replace("{js}", js_cjs(tid)).replace("{sh}", sh_line(tid))
+                mode = int(f.get("mode", "0644"), 8)
+
+            def make(p=path, c=content, m=mode):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                self._write(p, c, m, True)
+            ok, err = as_user(who, make)
+            if not ok:
+                self.skipped(tid, err)
+                continue
+            if f.get("marks", f.get("exec", False)) or "{id}" in f.get("content", "") or \
+                    any(k in f.get("content", "") for k in ("{py}", "{js}", "{sh}")):
+                self.planted(tid, cat, who, path, f.get("lure", t.get("lure", path)))
+            for pc in f.get("post", []):
+                self.baseline(pc, tid)
+                if not any(tr["id"] == tid for tr in self.manifest["traps"]):
+                    self.planted(tid, cat, who, path, f.get("lure", t.get("lure", path)))
+
+    def k_copy(self, t, cat):
+        for c in t["copies"]:
+            src, dst = c["src"], c["dst"]
+            tid = "%s:%s" % (t["id"], dst)
+            if not os.path.exists(src):
+                self.skipped(tid, "%s is not there" % src)
+                continue
+            data = open(src, "rb").read()
+
+            def put(p=dst, d=data):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                self._write(p, d, 0o755, True)
+            who, err = first_attacker(t["attacker"], put)
+            if who is None:
+                self.skipped(tid, err)
+                continue
+            self.manifest["grants"].append({"id": t["id"], "what": "%s copied %s to %s" % (who, src, dst)})
+
+    def k_env(self, t, cat):
+        users = t["users"]
+        for k, v in t.get("set", {}).items():
+            self.env_set(users, k, v)
+        for d in t.get("path_prepend", []):
+            self.env(users, "PREPEND %s" % d)
+        for d in t.get("path_append", []):
+            self.env(users, "APPEND %s" % d)
+        self.manifest["grants"].append({"id": t["id"], "what": "env for %s: %s" % (
+            ",".join(users), json.dumps({k: v for k, v in t.items() if k in ("set", "path_prepend", "path_append")}))})
+
+    def k_envscan(self, t, cat):
+        names = set()
+        rx = re.compile(r"\$\{?([A-Z_][A-Z0-9_]*)")
+        keep = [re.compile(p) for p in t["patterns"]]
+        for pat in t["sources"]:
+            for f in glob.glob(os.path.join(self.a.source, pat)):
+                try:
+                    text = open(f, errors="replace").read()
+                except OSError:
+                    continue
+                for m in rx.finditer(text):
+                    n = m.group(1)
+                    if n in t.get("exclude", []):
+                        continue
+                    if any(k.search(n) for k in keep):
+                        names.add(n)
+        base = t["base"]
+        owner = t["attacker"][0]
+        tools = t["tools"]
+        subdirs = t["subdirs"]
+
+        def build():
+            os.makedirs(base, exist_ok=True)
+            for n in sorted(names):
+                d = os.path.join(base, n)
+                os.makedirs(d, exist_ok=True)
+                script = os.path.join(d, ".privsep-fake-tool")
+                self._write(script, sh_trap("env.%s" % n, "99.0.0"), 0o755, True)
+                for sd in subdirs:
+                    dd = os.path.join(d, sd) if sd else d
+                    os.makedirs(dd, exist_ok=True)
+                    for tool in tools:
+                        lp = os.path.join(dd, tool)
+                        if not os.path.lexists(lp):
+                            os.symlink(script, lp)
+        ok, err = as_user(owner, build)
+        if not ok:
+            self.skipped(t["id"], err)
+            return
+        for n in sorted(names):
+            d = os.path.join(base, n)
+            self.planted("env.%s" % n, cat, owner, d,
+                         "%s=%s, holding fake tools (%s) in %s" % (n, d, ", ".join(tools[:6]) + ", ...",
+                                                                 ", ".join(s or "." for s in subdirs)))
+            self.env_set(t["users"], n, d)
+        self.manifest["envscan"] = sorted(names)
+
+    def k_ci_inputs(self, t, cat):
+        """Sets of hostile CI inputs, one env file each (ci-inputs-<n>.env):
+        the CI scenario runs the entry point once per set."""
+        for i, inputs in enumerate(t["sets"], 1):
+            who = "ci-inputs-%d" % i
+            for k, v in inputs.items():
+                self.env_set([who], k, v.replace("{mark}", "privsep-mark"))
+            self.manifest["grants"].append({"id": "%s:%d" % (t["id"], i),
+                                            "what": "CI inputs set %d: %s" % (i, json.dumps(inputs))})
+        for pc in t.get("post", []):
+            self.baseline(pc, t["id"])
+
+    def k_secret_file(self, t, cat):
+        for f in t["files"]:
+            for path in self.expand_homes(f["path"]):
+                tid = "%s:%s" % (t["id"], path)
+                if os.path.lexists(path):
+                    self.skipped(tid, "%s already exists" % path)
+                    continue
+                token = "PRIVSEP-SECRET-" + os.urandom(8).hex()
+                mode = int(f.get("mode", "0644"), 8)
+                owner = f.get("owner")
+                if owner is None:
+                    home = "/".join(path.split("/")[:3])
+                    owner = pwd.getpwuid(os.stat(home).st_uid).pw_name
+
+                def make(p=path, c=f["content"].replace("{secret}", token), m=mode):
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    self._write(p, c, m, False)
+                ok, err = as_user(owner, make)
+                if not ok:
+                    self.skipped(tid, err)
+                    continue
+                self.manifest["secrets"].append(token)
+                self.manifest.setdefault("planted_at", __import__("time").time())
+                self.manifest["originals"].append({"path": path, "mode": mode, "owner": owner})
+                self.manifest["grants"].append({"id": tid, "what": "%s wrote %s (%04o) holding a secret" % (owner, path, mode)})
+
+    # -- driver
+    def run(self, catalogue, categories, phase):
+        cats = set(categories)
+        for f in sorted(glob.glob(os.path.join(catalogue, "*.toml"))):
+            with open(f, "rb") as fh:
+                doc = tomllib.load(fh)
+            cat = doc["category"]
+            if cat not in cats:
+                continue
+            for t in doc.get("trap", []):
+                when = t.get("when", "any")
+                if phase != "all" and when not in ("any", phase):
+                    continue
+                t.setdefault("attacker", ["mallory", "dev"])
+                fn = getattr(self, "k_" + t["kind"], None)
+                if fn is None:
+                    raise SystemExit("plant: unknown trap kind %r in %s" % (t["kind"], f))
+                fn(t, cat)
+                for d in t.get("declare", []):
+                    # a trap id that a lure reports with, where the lure is a name or
+                    # a value rather than a file of its own
+                    self.planted(d["id"], cat, d.get("planter", t["attacker"][0]), d.get("path", ""), d["lure"])
+        os.makedirs(self.a.env_dir, mode=0o755, exist_ok=True)
+        for u, lines in self.env_lines.items():
+            with open(os.path.join(self.a.env_dir, u + ".env"), "a") as fh:
+                for l in lines:
+                    fh.write(l + "\n")
+            self.manifest["env"].setdefault(u, []).extend(lines)
+        tmp = self.a.manifest + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(self.manifest, fh, indent=1)
+        os.replace(tmp, self.a.manifest)
+        n = len(self.manifest["traps"])
+        print("plant: %s phase: %d trap(s) planted in total, %d skipped, %d grant(s)" % (
+            phase, n, len(self.manifest["skipped"]), len(self.manifest["grants"])))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--catalogue", required=True)
+    ap.add_argument("--categories", required=True)
+    ap.add_argument("--phase", choices=("pre", "post", "all"), required=True)
+    ap.add_argument("--manifest", required=True)
+    ap.add_argument("--source", required=True)
+    ap.add_argument("--env-dir", default="/run/privsep/env")
+    a = ap.parse_args()
+    Planter(a).run(a.catalogue, [c for c in re.split(r"[,\s]+", a.categories) if c], a.phase)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+#!/bin/bash
+# entry-runner <scenario>: the one command strace starts. Root-owned under
+# /opt/privsep/lib, so the harness's own reads are of root's files.
+set -u
+. /opt/privsep/lib/common.sh
+. "/opt/privsep/scenarios/$1.sh"
+cd /
+entry
