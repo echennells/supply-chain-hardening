@@ -3,21 +3,45 @@
 v3 is a rewrite of this project in Go: one static binary, `sch`. It is being
 built in gated steps; v2 (the bash scripts and the Ansible role) stays on main,
 unchanged, until v3 reaches parity. **Nothing here hardens a host yet.** This
-milestone (step 2) is the core every later step builds on.
+milestone (step 2) is the core every later step builds on. Do not run it on a
+host v2 hardened: its env layer sets nothing.
 
-## What exists
+## How it splits the work
+
+- **`sch apply` runs as you.** It writes your own files in its own process,
+  under the user trust policy, at your passwd home (never `$HOME`). Then it asks
+  sudo for the root half: `sudo sch root-apply`, with a few typed options on
+  stdin. Started under sudo, `sch apply` refuses ("run as yourself"). Root
+  running it directly (a container, CI) writes root's own files at root's
+  passwd home, then applies its half itself. `--home-only` skips the root half.
+- **`sch root-apply` takes no content from anyone.** Its only input is
+  `{"release_age_hours": N, "env_layer": bool, "wrappers": bool,
+  "accept_overwrite": [...]}` on stdin (never a path). It computes every step
+  itself, from templates compiled into `sch`, those values, and facts it
+  gathers: the wrapped tools in root-owned bin directories (judged by the trust
+  walk; versions read only from native binaries) and its own executable, the
+  only source of a wrapper's bytes. Each step must be on the root allowlist and
+  resolve there. An existing file is replaced only if root's record
+  (`/var/lib/supply-chain-hardening/record.json`, root-owned 0644) says root
+  wrote it, or it already holds the new content, or you passed
+  `--accept-overwrite=<path>` (then a 0600 copy is made first).
+- **`sch preflight`** runs both halves as a dry run and writes nothing.
+- Under a wrapped tool's name (`npm`, `pip`, `cargo`, ...) `sch` is that tool's
+  wrapper; for now every wrapper refuses and exits 126. Under any other name
+  that is not `sch` (or `sch-*`, `sch_*`, `sch.*`) it refuses with 126.
+
+## Packages
 
 | Package | What it does |
 |---|---|
-| `internal/trust` | The one trust rule. A path is trusted for root when it and every directory above it are owned by root and not writable by group or others, and every link on the way is root's; for a non-root caller, the caller's own components count too. Checked by walking from `/` with `openat(O_NOFOLLOW)` and `fstat` on descriptors, links read and followed by the code (at most 40, never `..` above the root). Returns an open handle; a refusal names the component, its owner and its mode. |
-| `internal/safefs` | File changes inside trusted directory handles only: create-or-replace (a 0600 `O_EXCL\|O_NOFOLLOW` temporary file, synced, owner and mode set on the descriptor, then `renameat2(RENAME_NOREPLACE)`, or a rename over our own earlier version), move-aside (`tool` to `tool-real`, refused if `tool-real` is anything but our own earlier regular file), a 0600 copy beside the original, a directory maker, and the hard-link rule (no chmod or chown of a file with more than one link that this run did not create). macOS uses `renameatx_np(RENAME_EXCL)`. |
-| `internal/plan` | The plan schema (`sch.plan/v1`, JSON) and the executors. The root step applies only steps on the root allowlist (exact `/etc` paths, wrappers for the wrapped tools in root-owned bin directories, our libexec directory and record) whose directory, as the trust walk finds it, is the allowlisted one. A user's steps run in a child process running as that user. `merge_npmrc` is a stub that is always refused. |
-| `internal/runas` | Runs user-side work as the user: root re-executes `sch` (`/proc/self/exe` on Linux) with `SysProcAttr.Credential`, a fixed environment and `/` as its directory; root's groups are dropped. No setuid inside the Go runtime. |
-| `internal/wrapper` | argv[0] dispatch: under a wrapped tool's name (`npm`, `pip`, `cargo`, ...) `sch` is that tool's wrapper. For now every wrapper refuses, runs nothing, and exits 126. |
-| `cmd/sch` | `sch version`, `sch preflight` (prints a small built-in demo plan; writes nothing), `sch apply --plan <file\|-> [--dry-run]`, and a hidden internal subcommand for the runas child. |
-
-Run as root, `sch apply` applies a user's steps only for the account that ran
-sudo (`SUDO_UID`); without it, user steps are refused.
+| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor; `..` never above the root. A user's private group may be group-writable. `OpenExec` also refuses a file root would run or copy that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
+| `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
+| `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
+| `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
+| `internal/plan` | The user half: the plan of a user's own files and its executor. |
+| `internal/report` | One line of printable ASCII per step; content is never printed. |
+| `internal/wrapper` | argv[0] dispatch to the wrappers (refusing for now). |
+| `cmd/sch` | `version`, `preflight`, `apply`, `root-apply`. |
 
 ## Build
 
@@ -27,30 +51,47 @@ build is reproducible:
 ```bash
 GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -trimpath -o sch ./cmd/sch
 ./sch version
-./sch preflight | ./sch apply --plan - --dry-run
+./sch preflight
 ```
 
 Set `GOOS`/`GOARCH` for `linux/amd64`, `linux/arm64`, `darwin/amd64` or
 `darwin/arm64`. Other systems are not supported: the packages do not build there.
+For `root-apply` to install wrappers (a later step), `sch` itself must be
+root-owned in root-owned directories: root never copies an `sch` it cannot
+trust.
 
 ## Test
 
-Most tests build fake root trees with files owned by uid 1000 and 65534 and
-re-execute the test binary as uid 1000, so they need root. Run as a normal user
-they skip; with `SCH_REQUIRE_ROOT_TESTS=1` a skip is a failure. Run them as root
-only in a container or a throwaway VM; they touch nothing outside their own
-directory under `/tmp`.
+Most tests build fake root trees with files owned by uid 1000 and 65534, and
+some re-execute the test binary as uid 1000, so they need root. Run as a normal
+user they skip; with `SCH_REQUIRE_ROOT_TESTS=1` a skip is a failure. Run them as
+root only in a container or a throwaway VM; they touch nothing outside their own
+directories under `/tmp` (and `/dev/shm` for the nosuid test).
 
 ```bash
 go vet ./...
 go test -race ./...                                    # as a user: root tests skip
 SCH_REQUIRE_ROOT_TESTS=1 go test -race -count=1 ./...  # as root, in a container
-go test -run '^$' -fuzz FuzzLinkTarget -fuzztime 60s ./internal/trust   # as root
+go test -run '^$' -fuzz FuzzRootInput -fuzztime 60s ./internal/root   # as root
 ```
 
-The fuzz targets are `FuzzOpenPath` and `FuzzLinkTarget` (`internal/trust`),
-and `FuzzParse` and `FuzzAllowlistMatch` (`internal/plan`). CI
-(`.github/workflows/go.yml`) runs vet for every target, gofmt, the dependency
-check, the tests as the runner user and again as root on Linux and macOS, and
-builds every target twice from two checkouts with two empty caches, failing if
-the two binaries differ.
+Fuzz targets: `FuzzOpenPath`, `FuzzLinkTarget` (`internal/trust`);
+`FuzzRootInput`, `FuzzRootOptions`, `FuzzAllowlistMatch` (`internal/root`);
+`FuzzParse` (`internal/plan`). `FuzzRootInput` feeds arbitrary bytes to
+root-apply's input and checks that every byte root then writes comes from the
+compiled template, the parsed options, the running `sch`, or the files it
+moved or copied. CI (`.github/workflows/go.yml`) runs vet for every target,
+gofmt, the dependency check, the tests as the runner user and again as root on
+Linux and macOS, reproducible double builds of every target, and a weekly job
+that fuzzes each target for 10 minutes.
+
+## Known limits
+
+- macOS: no `O_PATH`, so a directory on the way must be readable; no
+  parent-death signal for a child; only root can read ACLs, so the ACL check
+  runs only as root; a binary is executed by its path after the trust walk.
+- Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
+  no NSS): an LDAP or sssd account has no passwd home here, and `sch apply`
+  refuses for it.
+- Scripts (`npm` is a node script) are not run by root, so their versions are
+  unknown until a later step judges the interpreter too.
