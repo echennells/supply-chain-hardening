@@ -5,6 +5,8 @@ package trust
 import (
 	"errors"
 	"os"
+	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -13,10 +15,16 @@ import (
 // O_RDONLY, so a directory the caller may search but not list is refused.
 const walkDirFlags = unix.O_RDONLY
 
+// sysFreadlink is freadlink(2): read a link through a descriptor on the link
+// itself. xnu has it as syscall 551 from macOS 13 (xnu-8792) on; x/sys has no
+// wrapper, so it is called as a trap.
+const sysFreadlink = 551
+
 // readLinkFD opens the link itself (O_SYMLINK), fstats that descriptor and
-// reads the target with read(2) on it, so the owner judged and the target
-// read are the same inode. A filesystem where that read fails is refused,
-// never worked around by name.
+// reads the target through it with freadlink(2), so the owner judged and the
+// target read are the same inode. A kernel without freadlink (before macOS
+// 13) is refused, never worked around by name. (read(2) on an O_SYMLINK
+// descriptor fails with EPERM on APFS: MEASURED on macos-15 CI, 11-30.)
 func readLinkFD(dirfd int, name, path string) (string, Info, error) {
 	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_SYMLINK|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -32,18 +40,14 @@ func readLinkFD(dirfd int, name, path string) (string, Info, error) {
 		return "", info, refuse(path, "changed while being checked", info)
 	}
 	buf := make([]byte, maxLinkTarget+1)
-	n := 0
-	for n < len(buf) {
-		m, err := unix.Read(fd, buf[n:])
-		if err != nil {
-			return "", info, failed(path, "this filesystem cannot read a link through its descriptor; refusing", err)
+	n, _, errno := syscall.Syscall(sysFreadlink, uintptr(fd), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if errno != 0 {
+		if errno == syscall.ENOSYS {
+			return "", info, failed(path, "this macOS cannot read a link through its descriptor (freadlink, macOS 13+); refusing", errno)
 		}
-		if m == 0 {
-			break
-		}
-		n += m
+		return "", info, lookupError(path, errno)
 	}
-	return linkTarget(path, buf, n, info)
+	return linkTarget(path, buf, int(n), info)
 }
 
 const filesecXattr = "com.apple.system.Security"
