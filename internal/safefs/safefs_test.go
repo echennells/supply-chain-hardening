@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -51,7 +52,7 @@ func wantFile(t *testing.T, tr *testfs.Tree, p, content string, uid, gid int, mo
 		t.Fatalf("%s = %q (%v); want %q", p, got, ok, content)
 	}
 	st, _ := tr.Stat(p)
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || int(st.Uid) != uid || int(st.Gid) != gid || uint32(st.Mode)&0o7777 != mode || st.Nlink != 1 {
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || int(st.Uid) != uid || (gid >= 0 && int(st.Gid) != gid) || uint32(st.Mode)&0o7777 != mode || st.Nlink != 1 {
 		t.Fatalf("%s: mode %o owner %d:%d nlink %d; want %04o %d:%d 1", p, st.Mode, st.Uid, st.Gid, st.Nlink, mode, uid, gid)
 	}
 	return st
@@ -320,7 +321,16 @@ func TestCopyBeside(t *testing.T) {
 		t.Fatalf("copy name %q", name)
 	}
 	// 0600, owned by whoever made it (root here), same bytes; the original untouched.
-	wantFile(t, tr, "/home/u/"+name, "//registry/:_authToken=SECRET\n", 0, 0, 0o600)
+	st := wantFile(t, tr, "/home/u/"+name, "//registry/:_authToken=SECRET\n", 0, -1, 0o600)
+	// The group is the kernel's choice and gets nothing at 0600: the maker's
+	// group on Linux, the directory's on macOS (BSD rule; MEASURED in CI 11-30).
+	wantGID := 0
+	if runtime.GOOS == "darwin" {
+		wantGID = u
+	}
+	if int(st.Gid) != wantGID {
+		t.Fatalf("copy group %d; want %d on %s", st.Gid, wantGID, runtime.GOOS)
+	}
 	wantFile(t, tr, "/home/u/.npmrc", "//registry/:_authToken=SECRET\n", u, u, 0o644)
 	// A second copy in the same second takes the -2 name, never the first one's.
 	name2, err := CopyBeside(h, ".npmrc")
