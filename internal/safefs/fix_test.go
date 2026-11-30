@@ -166,7 +166,7 @@ func TestInPlaceFallbackForTheUsersOwnFiles(t *testing.T) {
 	if out, err := CreateOrReplace(h, ".yarnrc.yml", []byte("y"), Options{UID: -1, GID: -1, Mode: 0o644, InPlace: true}); err != nil || out != Created {
 		t.Fatalf("%v %v", out, err)
 	}
-	wantFile(t, tr, "/home/u/.yarnrc.yml", "y", 0, 0, 0o644)
+	wantFile(t, tr, "/home/u/.yarnrc.yml", "y", 0, -1, 0o644) // group: the maker's (Linux) or the directory's (macOS)
 	noTemps(t, tr, "/home/u")
 }
 

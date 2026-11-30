@@ -98,11 +98,13 @@ jobs:
           rm -rf "$out"; mkdir -m 0755 "$out"
           go test -c -race -o "$out/" ./...
           chmod 0755 "$out"/*.test
+          fail=0 # every package runs; one failure does not hide another
           for dir in $(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' ./...); do
             bin="$out/$(basename "$dir").test"
             echo "== $dir"
-            (cd "$dir" && sudo env SCH_REQUIRE_ROOT_TESTS=1 "$bin" -test.count=1)
+            (cd "$dir" && sudo env SCH_REQUIRE_ROOT_TESTS=1 "$bin" -test.count=1) || fail=1
           done
+          exit "$fail"
 
   build:
     name: "build ${{ matrix.goos }}/${{ matrix.goarch }} (reproducible)"
