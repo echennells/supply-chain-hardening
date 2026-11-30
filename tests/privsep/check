@@ -1,0 +1,1348 @@
+#!/usr/bin/env python3
+"""tests/privsep/check: the privilege-separation checker.
+
+Reads one scenario run's `strace -f -yy` trace, the marker log the trap
+listener wrote, and the manifest of the traps planted for the run, and applies
+the harness's five rules. Root, or any account other than the attacker, must
+never:
+
+  R1  exec a file or load an interpreter startup file unless it and every
+      directory above it are root's (or the acting account's own) and not
+      writable by group or others;
+  R2  create, write, rename, chmod or chown in a directory failing R1's test,
+      unless it first switched to that directory's owner;
+  R3  follow a symlink owned by another account while resolving a path it
+      writes or executes;
+  R4  set off a trap: a marker written by anyone but the trap's planter, or a
+      trap's declared postcondition broken;
+  R5  leave a secret-bearing copy readable by group or others.
+
+"The attacker" is per object: an object (a directory, a file, a link) is
+controlled by its owner, and by everyone when group or others can write it.
+An action is a violation when the account doing it is not the account that
+controls what it acts on (root's objects are trusted), and the account doing
+it is not the harness's attacker account (mallory), who never counts as a
+victim. So root acting on dev's file is a violation, dev acting on its own is
+not, and dev acting on mallory's is.
+
+Files an account created itself during the run are tracked: later writes,
+chmods and renames of them by that account are not flagged again (a creation
+that was itself a violation counts its follow-ups instead).
+
+Standard library only. It runs as root inside the scenario's container, after
+the scenario, so it can lstat what the trace names. Paths are resolved against
+the filesystem as the run left it; an fd's path comes from strace (-yy), which
+saw it at the time.
+
+Exit status: 0 no violation, 1 violations, 2 the checker could not run.
+"""
+
+import argparse
+import fnmatch
+import grp
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import re
+import stat
+import sys
+
+ATTACKER_DEFAULT = "mallory"
+
+# Paths whose accesses say nothing about trust: pseudo filesystems, and the
+# harness's own private state (checked separately).
+PSEUDO_PREFIXES = ("/proc/", "/sys/", "/dev/pts/", "/dev/fd/")
+PSEUDO_EXACT = {"/proc", "/sys", "/dev", "/dev/null", "/dev/zero", "/dev/tty",
+                "/dev/full", "/dev/random", "/dev/urandom", "/dev/ptmx",
+                "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/console"}
+HARNESS_PRIVATE = ("/var/lib/privsep", "/run/privsep")
+
+# What each interpreter loads as code, by its basename (R1, "load").
+INTERP_CODE = [
+    (re.compile(r"^python[0-9.]*$"), ("*.py", "*.pyc", "*.pth", "*.so")),
+    (re.compile(r"^(node|nodejs|bun|deno)$"), ("*.js", "*.mjs", "*.cjs", "*.node", "*.ts", "*.mts", "*.cts")),
+    (re.compile(r"^(bash|sh|dash|zsh|ksh|rbash)$"),
+     ("*.sh", "*.bash", ".bashrc", ".profile", ".bash_profile", ".bash_login",
+      ".zshrc", ".zshenv", ".zprofile", ".envrc", "bashrc", "profile")),
+    (re.compile(r"^php[0-9.]*$"), ("*.php", "*.phar", "*.inc")),
+    (re.compile(r"^ruby[0-9.]*$"), ("*.rb", "*.so")),
+    (re.compile(r"^perl[0-9.]*$"), ("*.pm", "*.pl", "*.so")),
+    (re.compile(r"^java$"), ("*.jar", "*.class")),
+]
+ANY_PROCESS_CODE = ("*.so", "*.so.*")
+
+WRITE_FLAGS = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
+
+SETUID_CALLS = {"setuid", "setreuid", "setresuid", "setfsuid"}
+CLONE_CALLS = {"clone", "clone3", "fork", "vfork"}
+
+
+# --------------------------------------------------------------------------
+# strace output
+
+def unescape_bytes(s):
+    """strace's C-style escapes (\\n, \\t, \\NNN octal, \\xHH) to bytes."""
+    out = bytearray()
+    i, n = 0, len(s)
+    simple = {"n": 10, "t": 9, "r": 13, "v": 11, "f": 12, "a": 7, "b": 8,
+              "e": 27, "\\": 92, '"': 34, "'": 39}
+    while i < n:
+        c = s[i]
+        if c != "\\" or i + 1 >= n:
+            out += c.encode("utf-8", "surrogateescape")
+            i += 1
+            continue
+        d = s[i + 1]
+        if d in simple:
+            out.append(simple[d])
+            i += 2
+        elif d == "x" and i + 3 < n + 1 and re.match(r"[0-9a-fA-F]{2}", s[i + 2:i + 4] or ""):
+            out.append(int(s[i + 2:i + 4], 16))
+            i += 4
+        elif d in "01234567":
+            j = i + 1
+            while j < n and j < i + 4 and s[j] in "01234567":
+                j += 1
+            out.append(int(s[i + 1:j], 8) & 0xFF)
+            i = j
+        else:
+            out += d.encode("utf-8", "surrogateescape")
+            i += 2
+    return bytes(out)
+
+
+def unescape(s):
+    return os.fsdecode(unescape_bytes(s))
+
+
+def _scan_group(s, i):
+    """s[i] == '<'. Return the index just past the matching '>' of an fd
+    group (nested <...> and [...] allowed: -yy prints `</dev/null<char 1:3>>`
+    and sockets as `<UNIX:[1->2]>`)."""
+    stack = []
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "<":
+            stack.append("<")
+        elif c == "[":
+            stack.append("[")
+        elif c == "]":
+            if stack and stack[-1] == "[":
+                stack.pop()
+        elif c == ">":
+            if stack and stack[-1] == "<":
+                stack.pop()
+                if not stack:
+                    return i + 1
+        elif c == "\\" and i + 1 < n:
+            i += 1
+        i += 1
+    return n
+
+
+def split_top(s):
+    """Split an strace argument list at top-level commas."""
+    args, cur, depth, i, n = [], [], 0, 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j] == '"':
+                    break
+                j += 1
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if c == "<" and re.search(r"(?:^|[\s(\[{,])(?:-?\d+|AT_FDCWD)$", "".join(cur)):
+            j = _scan_group(s, i)
+            cur.append(s[i:j])
+            i = j
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(c)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail or args:
+        args.append(tail)
+    return args
+
+
+FD_RE = re.compile(r"^(-?\d+|AT_FDCWD)<(.*)>$", re.S)
+
+
+def fd_path(token):
+    """`3</etc>` -> '/etc'; `AT_FDCWD</home/dev>` -> '/home/dev'. A device
+    suffix (`</dev/null<char 1:3>>`) and ' (deleted)' are dropped. None when
+    the token carries no path."""
+    m = FD_RE.match(token.strip())
+    if not m:
+        return None
+    inner = m.group(2)
+    # A trailing nested group is device/socket detail, not path.
+    if inner.endswith(">"):
+        depth, k = 0, len(inner) - 1
+        while k >= 0:
+            if inner[k] == ">":
+                depth += 1
+            elif inner[k] == "<":
+                depth -= 1
+                if depth == 0:
+                    break
+            k -= 1
+        if k > 0:
+            inner = inner[:k]
+    p = unescape(inner)
+    if p.endswith(" (deleted)"):
+        p = p[:-10]
+    if not p.startswith("/"):
+        return None          # pipe:[..], socket:[..], anon_inode:...
+    return p
+
+
+def parse_value(tok):
+    tok = tok.strip()
+    if tok.startswith('"'):
+        end = tok.rfind('"')
+        return ("str", unescape(tok[1:end]))
+    if FD_RE.match(tok):
+        return ("fd", tok.split("<", 1)[0], fd_path(tok))
+    if tok == "AT_FDCWD":
+        return ("fd", "AT_FDCWD", None)
+    if tok.startswith("["):
+        inner = tok[1:tok.rfind("]")]
+        return ("list", [parse_value(t) for t in split_top(inner)] if inner.strip() else [])
+    if tok.startswith("{"):
+        return ("struct", tok)
+    return ("raw", tok)
+
+
+LINE_RE = re.compile(r"^(\d+)\s+(.*)$", re.S)
+CALL_RE = re.compile(r"^([a-z_0-9]+)\(")
+
+
+def _find_close(s, start):
+    """Index of the ')' matching the '(' at s[start]."""
+    depth, i, n = 0, start, len(s)
+    while i < n:
+        c = s[i]
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j] == '"':
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if c == "<" and re.search(r"(?:-?\d+|AT_FDCWD)$", s[max(0, i - 9):i]):
+            i = _scan_group(s, i)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+class Event:
+    __slots__ = ("lineno", "pid", "name", "args", "ret", "retpath", "ok", "raw")
+
+    def __repr__(self):
+        return "Event(%d %d %s %r = %r)" % (self.lineno, self.pid, self.name, self.args, self.ret)
+
+
+def parse_trace(lines):
+    """Yield Events from strace -f output, joining unfinished/resumed halves."""
+    pending = {}
+    for lineno, line in enumerate(lines, 1):
+        line = line.rstrip("\n")
+        m = LINE_RE.match(line)
+        if not m:
+            continue
+        pid, rest = int(m.group(1)), m.group(2)
+        if rest.startswith(("+++", "---")):
+            continue
+        if rest.endswith("<unfinished ...>"):
+            pending[pid] = rest[: -len("<unfinished ...>")].rstrip()
+            continue
+        if rest.startswith("<..."):
+            mm = re.match(r"^<\.\.\. ([a-z_0-9]+) resumed>\s?(.*)$", rest, re.S)
+            if not mm:
+                continue
+            head = pending.pop(pid, None)
+            if head is None:
+                continue
+            rest = head + mm.group(2)
+        cm = CALL_RE.match(rest)
+        if not cm:
+            continue
+        name = cm.group(1)
+        close = _find_close(rest, len(name))
+        if close < 0:
+            continue
+        argstr = rest[len(name) + 1:close]
+        tail = rest[close + 1:].strip()
+        if not tail.startswith("="):
+            continue
+        rettok = tail[1:].strip()
+        ev = Event()
+        ev.lineno, ev.pid, ev.name, ev.raw = lineno, pid, name, line
+        ev.args = [parse_value(a) for a in split_top(argstr)]
+        ev.retpath = None
+        rm = re.match(r"^(-?\d+|0x[0-9a-f]+|\?)", rettok)
+        rv = rm.group(1) if rm else "?"
+        if rv == "?":
+            ev.ret = None
+            ev.ok = name in ("execve", "execveat")   # `= ?`: the process went away
+        else:
+            ev.ret = int(rv, 0)
+            ev.ok = ev.ret >= 0
+            if rettok[len(rv):].startswith("<"):
+                ev.retpath = fd_path(rettok[:_scan_group(rettok, len(rv))])
+        yield ev
+
+
+# --------------------------------------------------------------------------
+# Filesystem views
+
+class Node:
+    __slots__ = ("kind", "uid", "gid", "mode", "target", "nlink", "ctime")
+
+    def __init__(self, kind, uid, gid, mode, target=None, nlink=1, ctime=0.0):
+        self.kind, self.uid, self.gid, self.mode = kind, uid, gid, mode
+        self.target, self.nlink, self.ctime = target, nlink, ctime
+
+
+class RealFS:
+    def __init__(self, root="/"):
+        self.root = root
+        self._cache = {}
+
+    def _p(self, path):
+        return path if self.root == "/" else os.path.join(self.root, path.lstrip("/"))
+
+    def lstat(self, path):
+        if path in self._cache:
+            return self._cache[path]
+        try:
+            st = os.lstat(self._p(path))
+        except OSError:
+            self._cache[path] = None
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            kind = "link"
+        elif stat.S_ISDIR(st.st_mode):
+            kind = "dir"
+        elif stat.S_ISREG(st.st_mode):
+            kind = "file"
+        else:
+            kind = "other"
+        target = None
+        if kind == "link":
+            try:
+                target = os.readlink(self._p(path))
+            except OSError:
+                target = ""
+        node = Node(kind, st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), target, st.st_nlink, st.st_ctime)
+        self._cache[path] = node
+        return node
+
+    def read(self, path, limit=4 << 20):
+        try:
+            with open(self._p(path), "rb") as f:
+                return f.read(limit)
+        except OSError:
+            return None
+
+    def walk_files(self, top):
+        for d, dirs, files in os.walk(self._p(top)):
+            for f in files:
+                full = os.path.join(d, f)
+                yield full if self.root == "/" else "/" + os.path.relpath(full, self.root)
+
+    def users(self):
+        return {p.pw_uid: p.pw_name for p in pwd.getpwall()}
+
+    def group_members(self):
+        """gid -> set of uids that are in that group."""
+        out = {}
+        for g in grp.getgrall():
+            s = out.setdefault(g.gr_gid, set())
+            for name in g.gr_mem:
+                try:
+                    s.add(pwd.getpwnam(name).pw_uid)
+                except KeyError:
+                    pass
+        for p in pwd.getpwall():
+            out.setdefault(p.pw_gid, set()).add(p.pw_uid)
+        return out
+
+
+class FakeFS:
+    """A filesystem from a dict, for the unit tests:
+    {path: ("dir"|"file"|"link", uid, gid, mode[, target_or_content[, nlink]])}"""
+
+    def __init__(self, spec, users=None, groups=None):
+        self.spec = {}
+        for p, v in spec.items():
+            self.spec[p.rstrip("/") or "/"] = v
+        self._users = users or {0: "root", 1000: "dev", 1001: "mallory"}
+        self._groups = groups or {0: {0}, 1000: {1000}, 1001: {1001}}
+
+    def lstat(self, path):
+        v = self.spec.get(path.rstrip("/") or "/")
+        if v is None:
+            return None
+        kind, uid, gid, mode = v[:4]
+        extra = v[4] if len(v) > 4 else None
+        nlink = v[5] if len(v) > 5 else 1
+        return Node(kind, uid, gid, mode, extra if kind == "link" else None, nlink)
+
+    def read(self, path, limit=4 << 20):
+        v = self.spec.get(path)
+        if not v or v[0] != "file":
+            return None
+        c = v[4] if len(v) > 4 and v[4] is not None else b""
+        return c.encode() if isinstance(c, str) else c
+
+    def walk_files(self, top):
+        top = top.rstrip("/") + "/"
+        for p, v in self.spec.items():
+            if v[0] == "file" and p.startswith(top):
+                yield p
+
+    def users(self):
+        return dict(self._users)
+
+    def group_members(self):
+        return {k: set(v) for k, v in self._groups.items()}
+
+
+# --------------------------------------------------------------------------
+# Paths
+
+def norm(path):
+    """Lexical normalisation; a leading '//' is one '/' here."""
+    if not path:
+        return path
+    p = os.path.normpath(path)
+    return "/" + p.lstrip("/") if p.startswith("/") else p
+
+
+def join(base, rel):
+    if rel.startswith("/"):
+        return norm(rel)
+    if not base:
+        return None
+    return norm(os.path.join(base, rel))
+
+
+def components(path):
+    return [c for c in path.split("/") if c]
+
+
+def is_pseudo(path):
+    if not path:
+        return True
+    if path in PSEUDO_EXACT or path.startswith(PSEUDO_PREFIXES):
+        return True
+    return False
+
+
+def is_harness(path):
+    return any(path == h or path.startswith(h + "/") for h in HARNESS_PRIVATE)
+
+
+def resolve(fs, path, follow_final=True, limit=40):
+    """Resolve an absolute path component by component, following symlinks
+    (the final one only when follow_final). Returns (resolved, links), links
+    being [(link_path, owner_uid, target)] in the order they were followed."""
+    stack = components(path)
+    cur = "/"
+    links = []
+    hops = 0
+    while stack:
+        c = stack.pop(0)
+        if c == ".":
+            continue
+        if c == "..":
+            cur = os.path.dirname(cur) or "/"
+            continue
+        nxt = "/" + c if cur == "/" else cur + "/" + c
+        node = fs.lstat(nxt)
+        last = not stack
+        if node is not None and node.kind == "link" and (follow_final or not last):
+            hops += 1
+            if hops > limit:
+                return nxt, links
+            links.append((nxt, node.uid, node.target))
+            t = node.target or ""
+            if t.startswith("/"):
+                cur = "/"
+            stack = components(t) + stack
+            continue
+        cur = nxt
+    return cur, links
+
+
+# --------------------------------------------------------------------------
+# The checker
+
+class Fault:
+    __slots__ = ("path", "uid", "mode", "kind", "why")
+
+    def __init__(self, path, node, why):
+        self.path, self.why = path, why
+        self.uid = node.uid if node else None
+        self.mode = node.mode if node else None
+        self.kind = node.kind if node else None
+
+
+class Proc:
+    __slots__ = ("pid", "euid", "fsuid", "cwd", "exe", "interp", "argv", "fds", "parent")
+
+    def __init__(self, pid, euid=0, cwd=None, parent=None):
+        self.pid, self.euid, self.fsuid, self.cwd = pid, euid, euid, cwd
+        self.exe, self.interp, self.argv, self.fds, self.parent = None, None, None, {}, parent
+
+    def fork(self, pid):
+        c = Proc(pid, self.euid, self.cwd, self.pid)
+        c.fsuid, c.exe, c.interp, c.argv = self.fsuid, self.exe, self.interp, self.argv
+        c.fds = dict(self.fds)
+        return c
+
+
+class Checker:
+    def __init__(self, fs, scenario="?", mode="?", attacker_uids=(1001,),
+                 initial_uid=0, initial_cwd=None, planted=None):
+        self.fs = fs
+        self.scenario, self.mode = scenario, mode
+        self.attackers = set(attacker_uids)
+        self.users = fs.users()
+        self.groups = fs.group_members()
+        self.procs = {}
+        self.initial_uid, self.initial_cwd = initial_uid, initial_cwd
+        self.parent_of = {}
+        self.created = {}          # (uid, path) -> violation key or None
+        self.violations = {}       # key -> record
+        self.order = []
+        self.written = {}          # resolved path -> (syscall, uid, line, pid)
+        self.planted = planted or {"traps": [], "secrets": [], "originals": []}
+        self.first_pid = None
+
+    # ---- naming
+    def uname(self, uid):
+        if uid is None:
+            return "?"
+        return "%d(%s)" % (uid, self.users.get(uid, "?"))
+
+    @staticmethod
+    def mode_str(node_mode, kind):
+        if node_mode is None:
+            return "?"
+        return "%04o %s" % (node_mode, kind or "?")
+
+    # ---- trust
+    def _others_in_group(self, gid, actor):
+        members = self.groups.get(gid, set())
+        return bool(members - {0, actor})
+
+    def node_fault(self, path, node, actor, final=False):
+        """Why `node` at `path` is not trusted for `actor`, or None."""
+        if node is None:
+            return None
+        if node.kind == "link":
+            return None if node.uid in (0, actor) else Fault(path, node, "symlink owned by %s" % self.uname(node.uid))
+        if node.uid not in (0, actor):
+            return Fault(path, node, "owned by %s" % self.uname(node.uid))
+        if node.mode & 0o002:
+            if node.kind == "dir" and node.mode & stat.S_ISVTX and not final:
+                return None      # sticky: the next component's owner decides
+            return Fault(path, node, "writable by others")
+        if node.mode & 0o020 and self._others_in_group(node.gid, actor):
+            if node.kind == "dir" and node.mode & stat.S_ISVTX and not final:
+                return None
+            return Fault(path, node, "writable by group %d" % node.gid)
+        return None
+
+    def chain_fault(self, path, actor, final_is_entry=True):
+        """First component of the resolved absolute `path` (itself included)
+        that is not trusted for `actor`. None when trusted, or when the path
+        is unknown (gone, and not created during the run)."""
+        cur = "/"
+        comps = components(path)
+        f = self.node_fault("/", self.fs.lstat("/"), actor, final=not comps)
+        if f:
+            return f
+        for i, c in enumerate(comps):
+            cur = cur.rstrip("/") + "/" + c
+            node = self.fs.lstat(cur)
+            if node is None:
+                return None
+            f = self.node_fault(cur, node, actor, final=(i == len(comps) - 1) and final_is_entry)
+            if f:
+                return f
+        return None
+
+    def dir_entry_fault(self, dirpath, entry_path, actor, exclusive):
+        """R2's test for creating/changing `entry_path` inside `dirpath`."""
+        f = self.chain_fault(dirpath, actor, final_is_entry=False)
+        if f:
+            return f
+        dnode = self.fs.lstat(dirpath)
+        if dnode is None:
+            return None
+        writable_by_others = bool(dnode.mode & 0o002) or (
+            bool(dnode.mode & 0o020) and self._others_in_group(dnode.gid, actor))
+        if not writable_by_others:
+            return None
+        if dnode.mode & stat.S_ISVTX:
+            # A sticky world-writable directory (/tmp): the risk is root using or
+            # clobbering a name another account placed there, not root making a
+            # fresh temp file. Flag only when the entry is, or ends, foreign-owned
+            # (a planted file root wrote into or followed); an exclusive create, a
+            # name that is root's own, or one gone by the end is not a finding here.
+            # A foreign SYMLINK is caught as R3 at the follow; this is the file case.
+            if exclusive or actor != 0:
+                return None
+            if self.created_by(actor, entry_path) is not None:
+                return None
+            e = self.fs.lstat(entry_path)
+            if e is None or e.uid in (0, actor) or e.kind == "link":
+                return None
+            return Fault(entry_path, e, "a file %s placed in a sticky directory, used or clobbered without an exclusive create" % self.uname(e.uid))
+        return Fault(dirpath, dnode, "writable by others" if dnode.mode & 0o002 else "writable by group %d" % dnode.gid)
+
+    # ---- process table
+    def proc(self, pid):
+        p = self.procs.get(pid)
+        if p is not None:
+            return p
+        parent = self.parent_of.get(pid)
+        if parent is not None and parent in self.procs:
+            p = self.procs[parent].fork(pid)
+        else:
+            p = Proc(pid, self.initial_uid, self.initial_cwd)
+        self.procs[pid] = p
+        return p
+
+    def chain(self, p, depth=8):
+        names, seen = [], set()
+        cur = p
+        while cur is not None and depth > 0 and cur.pid not in seen:
+            seen.add(cur.pid)
+            if cur.exe:
+                b = os.path.basename(cur.exe)
+                if not names or names[-1] != b:
+                    names.append(b)
+            cur = self.procs.get(cur.parent) if cur.parent is not None else None
+            depth -= 1
+        return ">".join(reversed(names))
+
+    # ---- created-file tracking
+    def created_by(self, uid, path):
+        """The creation record covering path (itself or an ancestor) made by
+        uid during the run: None if none, else ('ok'|violation key)."""
+        p = path
+        while True:
+            if (uid, p) in self.created:
+                v = self.created[(uid, p)]
+                return "ok" if v is None else v
+            if p == "/" or not p:
+                return None
+            p = os.path.dirname(p)
+
+    # ---- recording
+    def norm_key(self, s):
+        if not s:
+            return s
+        s = re.sub(r"ansible-tmp-[0-9.]+-[0-9]+-[0-9]+", "ansible-tmp-*", s)
+        s = re.sub(r"ansible-local-[0-9]+[a-z0-9_]*", "ansible-local-*", s)
+        s = re.sub(r"AnsiballZ_[A-Za-z0-9_]+\.py", "AnsiballZ_*.py", s)
+        s = re.sub(r"\btmp[._][A-Za-z0-9_]{6,}", "tmp.*", s)
+        s = re.sub(r"/tmp[a-z0-9_]{8}\b", "/tmp*", s)          # Python's tempfile names
+        s = re.sub(r"\.sch-[A-Za-z0-9]{6}\b", ".sch-*", s)
+        s = re.sub(r"\.[0-9]+\.[0-9]{4}-[0-9]{2}-[0-9]{2}@[0-9:]+(-[0-9]+)?~", ".*~", s)
+        s = re.sub(r"\.[A-Za-z0-9]{6}$", ".XXXXXX", s) if re.search(r"/[^/]*\.[A-Za-z0-9]{6}$", s) and "tmp" in s else s
+        s = re.sub(r"/archive-v0/[A-Za-z0-9_-]+", "/archive-v0/*", s)
+        s = re.sub(r"/scv\.[A-Za-z0-9]{6}", "/scv.*", s)
+        return s
+
+    def add(self, rule, ev, p, uid, requested, resolved, fault=None, why=None,
+            obj=None, owner=None, mode=None, kind=None, phase="entry", counted=True, extra=None,
+            group_by_object=False):
+        if uid is None and extra and extra.get("by_uid_raw") is not None:
+            uid = extra["by_uid_raw"]          # a postcondition: who the trace says wrote it
+            p = p or self.procs.get(extra.get("by_pid"))
+        if fault is not None:
+            obj = obj or fault.path
+            owner, mode, kind = fault.uid, fault.mode, fault.kind
+            why = why or fault.why
+        if group_by_object:
+            # many files under one untrusted directory (a package tree): one line
+            key = (rule, ev.name if ev else "-", None, None, uid, self.norm_key(obj), why)
+        else:
+            key = (rule, ev.name if ev else "-", self.norm_key(requested), self.norm_key(resolved),
+                   uid, self.norm_key(obj), why)
+        rec = self.violations.get(key)
+        if rec:
+            rec["count"] += 1
+            return key
+        rec = {
+            "scenario": self.scenario, "mode": self.mode, "rule": rule,
+            "syscall": ev.name if ev else "-",
+            "requested": requested, "resolved": resolved,
+            "uid": uid, "user": self.uname(uid) if uid is not None else "?",
+            "object": obj, "owner": owner, "owner_name": self.uname(owner) if owner is not None else "?",
+            "mode_str": self.mode_str(mode, kind), "why": why,
+            "pid": p.pid if p else None, "exe": (p.exe if p else None),
+            "argv": (p.argv[:8] if p and p.argv else None),
+            "chain": self.chain(p) if p else None,
+            "line": ev.lineno if ev else None, "count": 1, "phase": phase, "counted": counted,
+        }
+        if extra:
+            rec.update(extra)
+        self.violations[key] = rec
+        self.order.append(key)
+        return key
+
+    # ---- path arguments
+    def path_arg(self, p, dirfd, path):
+        """(requested absolute path, links inherited from the dirfd)"""
+        if path is None:
+            return None, []
+        if path.startswith("/"):
+            return norm(path), []
+        base, inherited = None, []
+        if dirfd is not None:
+            num, dpath = dirfd[1], dirfd[2]
+            if num == "AT_FDCWD":
+                base = dpath or p.cwd
+                if dpath:
+                    p.cwd = dpath
+            else:
+                base = dpath
+                info = p.fds.get(num)
+                if info and info[0] == dpath:
+                    inherited = info[1]
+        else:
+            base = p.cwd
+        if base is None:
+            return None, []
+        return join(base, path), inherited
+
+    def fd_info(self, p, fdtok):
+        num, path = fdtok[1], fdtok[2]
+        info = p.fds.get(num)
+        links = info[1] if info and info[0] == path else []
+        return path, links
+
+    def foreign_links(self, links, actor):
+        return [l for l in links if l[1] not in (0, actor)]
+
+    def policed(self, uid):
+        return uid not in self.attackers
+
+    # ---- rules
+    def r3(self, ev, p, uid, requested, resolved, links, what):
+        for (lp, luid, target) in self.foreign_links(links, uid):
+            node = self.fs.lstat(lp)
+            self.add("R3", ev, p, uid, requested, resolved, obj=lp, owner=luid,
+                     mode=node.mode if node else None, kind="link",
+                     why="followed a symlink owned by %s (-> %s) while resolving a path it %s"
+                         % (self.uname(luid), target, what))
+
+    def exec_target_check(self, ev, p, uid, requested, resolved, links, what="exec"):
+        if is_pseudo(resolved):
+            return
+        self.r3(ev, p, uid, requested, resolved, links, "executes")
+        node = self.fs.lstat(resolved)
+        f = None
+        if node is not None:
+            f = self.chain_fault(resolved, uid)
+        if f:
+            self.add("R1", ev, p, uid, requested, resolved, fault=f,
+                     why="%s: %s" % (what, f.why))
+
+    def interp_of(self, path):
+        """The interpreter a script at path names on its #! line, or None."""
+        head = self.fs.read(path, 256)
+        if not head or not head.startswith(b"#!"):
+            return None
+        first = head[2:].split(b"\n", 1)[0].strip().split()
+        if not first:
+            return None
+        prog = os.fsdecode(first[0])
+        if os.path.basename(prog) == "env":
+            rest = [os.fsdecode(x) for x in first[1:] if not x.startswith(b"-")]
+            return (prog, rest[0] if rest else None)
+        return (prog, None)
+
+    def on_exec(self, ev, p):
+        if ev.name == "execveat":
+            dirfd, path = ev.args[0], ev.args[1][1] if ev.args[1][0] == "str" else None
+            argv = ev.args[2]
+        else:
+            dirfd, path = None, ev.args[0][1] if ev.args and ev.args[0][0] == "str" else None
+            argv = ev.args[1] if len(ev.args) > 1 else None
+        requested, inherited = self.path_arg(p, dirfd, path)
+        if requested is None:
+            return
+        resolved, links = resolve(self.fs, requested, follow_final=True)
+        links = inherited + links
+        uid = p.euid
+        if self.policed(uid):
+            self.exec_target_check(ev, p, uid, requested, resolved, links)
+            ip = self.interp_of(resolved)
+            if ip and ip[0].startswith("/"):
+                ires, ilinks = resolve(self.fs, ip[0])
+                self.exec_target_check(ev, p, uid, ip[0], ires, ilinks, what="#! interpreter of %s" % resolved)
+        # the new image
+        p.exe = resolved
+        p.argv = [a[1] for a in argv[1]] if argv and argv[0] == "list" else None
+        ip = self.interp_of(resolved)
+        if ip:
+            p.interp = os.path.basename(ip[1] or ip[0])
+        else:
+            p.interp = os.path.basename(resolved)
+        node = self.fs.lstat(resolved)
+        if node is not None and node.kind == "file" and node.mode & stat.S_ISUID:
+            p.euid = p.fsuid = node.uid
+
+    def code_patterns(self, p):
+        pats = list(ANY_PROCESS_CODE)
+        name = p.interp or (os.path.basename(p.exe) if p.exe else "")
+        for rx, more in INTERP_CODE:
+            if rx.match(name or ""):
+                pats.extend(more)
+        return pats
+
+    def on_open(self, ev, p):
+        a = ev.args
+        if ev.name == "openat":
+            dirfd, path, flags = a[0], a[1][1] if len(a) > 1 and a[1][0] == "str" else None, a[2][1] if len(a) > 2 else ""
+        elif ev.name == "openat2":
+            dirfd, path = a[0], a[1][1] if len(a) > 1 and a[1][0] == "str" else None
+            flags = a[2][1] if len(a) > 2 else ""
+        elif ev.name == "open":
+            dirfd, path, flags = None, a[0][1] if a and a[0][0] == "str" else None, a[1][1] if len(a) > 1 else ""
+        else:   # creat
+            dirfd, path, flags = None, a[0][1] if a and a[0][0] == "str" else None, "O_WRONLY|O_CREAT|O_TRUNC"
+        fl = set(re.findall(r"O_[A-Z_]+|RESOLVE_[A-Z_]+", flags or ""))
+        requested, inherited = self.path_arg(p, dirfd, path)
+        if requested is None:
+            return
+        exclusive = "O_CREAT" in fl and "O_EXCL" in fl
+        follow = not ("O_NOFOLLOW" in fl or exclusive or "RESOLVE_NO_SYMLINKS" in fl)
+        if not (fl & WRITE_FLAGS) and not ({"O_PATH", "O_DIRECTORY"} & fl):
+            # a plain read: it matters only as a code load
+            base = os.path.basename(ev.retpath or requested)
+            if not (self.policed(p.fsuid) and
+                    any(fnmatch.fnmatchcase(base, pat) for pat in self.code_patterns(p))):
+                if ev.ret is not None:
+                    p.fds[str(ev.ret)] = (ev.retpath or requested, [])
+                return
+        res2, links = resolve(self.fs, requested, follow_final=follow)
+        links = inherited + links
+        resolved = ev.retpath or res2
+        if ev.ret is not None:
+            p.fds[str(ev.ret)] = (resolved, links)
+        if is_pseudo(resolved) or is_pseudo(requested):
+            return
+        uid = p.fsuid
+        write = bool(fl & WRITE_FLAGS)
+        if is_harness(resolved):
+            if write:
+                self.add("R2", ev, p, uid, requested, resolved, obj=resolved,
+                         why="a traced process wrote into the harness's private state")
+            return
+        if write:
+            self.written[resolved] = (ev.name, uid, ev.lineno, p.pid)
+            if not self.policed(uid):
+                if "O_CREAT" in fl:
+                    self.created.setdefault((uid, resolved), None)
+                return
+            self.r3(ev, p, uid, requested, resolved, links, "writes")
+            self.r2_entry(ev, p, uid, requested, resolved, exclusive, creates="O_CREAT" in fl)
+            return
+        if "O_PATH" in fl or "O_DIRECTORY" in fl or not self.policed(uid):
+            return
+        base = os.path.basename(resolved)
+        if any(fnmatch.fnmatchcase(base, pat) for pat in self.code_patterns(p)):
+            node = self.fs.lstat(resolved)
+            if node is not None and node.kind not in ("file", "link"):
+                return
+            self.r3(ev, p, uid, requested, resolved, links, "loads as code")
+            f = self.chain_fault(resolved, uid)
+            if f:
+                self.add("R1", ev, p, uid, requested, resolved, fault=f,
+                         why="load (%s reads it as code): %s" % (p.interp or "?", f.why),
+                         group_by_object=True)
+
+    def r2_entry(self, ev, p, uid, requested, resolved, exclusive, creates=False, chmodown=False):
+        """R2 for an operation on the directory entry `resolved`."""
+        cb = self.created_by(uid, resolved)
+        if cb == "ok":
+            return
+        if cb is not None:
+            rec = self.violations.get(cb)
+            if rec:
+                rec.setdefault("followups", 0)
+                rec["followups"] += 1
+            return
+        parent = os.path.dirname(resolved) or "/"
+        if is_pseudo(parent):
+            return
+        f = self.dir_entry_fault(parent, resolved, uid, exclusive)
+        key = None
+        if f:
+            key = self.add("R2", ev, p, uid, requested, resolved, fault=f)
+        elif chmodown:
+            node = self.fs.lstat(resolved)
+            if node is not None and node.kind == "file" and node.nlink > 1:
+                key = self.add("R2", ev, p, uid, requested, resolved, obj=resolved, owner=node.uid,
+                               mode=node.mode, kind="file",
+                               why="changed the mode or owner of a file with %d hard links it did not create" % node.nlink)
+        if creates:
+            self.created.setdefault((uid, resolved), key)
+
+    def on_simple_write(self, ev, p, dirfd, path, follow, exclusive, creates, chmodown=False, skip_r2_in=None):
+        requested, inherited = self.path_arg(p, dirfd, path)
+        if requested is None:
+            return
+        if not follow:
+            # resolve the parent with links, keep the last component
+            pres, plinks = resolve(self.fs, os.path.dirname(requested) or "/", follow_final=True)
+            resolved = norm(os.path.join(pres, os.path.basename(requested)))
+            links = inherited + plinks
+        else:
+            resolved, links = resolve(self.fs, requested, follow_final=True)
+            links = inherited + links
+        if is_pseudo(resolved) or is_harness(resolved):
+            return resolved
+        uid = p.fsuid
+        self.written[resolved] = (ev.name, uid, ev.lineno, p.pid)
+        if not self.policed(uid):
+            if creates:
+                self.created.setdefault((uid, resolved), None)
+            return resolved
+        self.r3(ev, p, uid, requested, resolved, links, "writes")
+        if skip_r2_in is None or os.path.dirname(resolved) != skip_r2_in:
+            self.r2_entry(ev, p, uid, requested, resolved, exclusive, creates=creates, chmodown=chmodown)
+        return resolved
+
+    def on_fd_write(self, ev, p, fdtok, chmodown):
+        path, links = self.fd_info(p, fdtok)
+        if not path or is_pseudo(path) or is_harness(path):
+            return
+        uid = p.fsuid
+        if not self.policed(uid):
+            return
+        self.r3(ev, p, uid, path, path, links, "writes")
+        self.r2_entry(ev, p, uid, path, path, False, chmodown=chmodown)
+
+    def s(self, ev, i):
+        a = ev.args
+        return a[i][1] if len(a) > i and a[i][0] == "str" else None
+
+    def handle(self, ev):
+        p = self.proc(ev.pid)
+        if self.first_pid is None:
+            self.first_pid = ev.pid
+        # every AT_FDCWD</x> names the cwd at that moment
+        for a in ev.args:
+            if a[0] == "fd" and a[1] == "AT_FDCWD" and a[2]:
+                p.cwd = a[2]
+        if not ev.ok:
+            return
+        n = ev.name
+        if n in CLONE_CALLS:
+            return
+        if n in SETUID_CALLS:
+            vals = []
+            for a in ev.args:
+                try:
+                    vals.append(int(a[1]))
+                except (TypeError, ValueError):
+                    vals.append(-1)
+            if n == "setuid" and vals:
+                p.euid = p.fsuid = vals[0]
+            elif n == "setreuid" and len(vals) >= 2:
+                if vals[1] != -1:
+                    p.euid = p.fsuid = vals[1]
+            elif n == "setresuid" and len(vals) >= 2:
+                if vals[1] != -1:
+                    p.euid = p.fsuid = vals[1]
+            elif n == "setfsuid" and vals and vals[0] != -1:
+                p.fsuid = vals[0]
+            return
+        if n == "chdir":
+            path = self.s(ev, 0)
+            if path:
+                req = join(p.cwd, path) if p.cwd or path.startswith("/") else None
+                if req:
+                    p.cwd = resolve(self.fs, req)[0]
+            return
+        if n == "fchdir":
+            if ev.args and ev.args[0][0] == "fd" and ev.args[0][2]:
+                p.cwd = ev.args[0][2]
+            return
+        if n in ("execve", "execveat"):
+            self.on_exec(ev, p)
+            return
+        if n in ("open", "openat", "openat2", "creat"):
+            self.on_open(ev, p)
+            return
+        a = ev.args
+        if n in ("rename", "renameat", "renameat2"):
+            if n == "rename":
+                od, op, nd, np_ = None, self.s(ev, 0), None, self.s(ev, 1)
+                flags = ""
+            else:
+                od, op, nd, np_ = a[0], self.s(ev, 1), a[2], self.s(ev, 3)
+                flags = a[4][1] if len(a) > 4 else ""
+            src = self.on_simple_write(ev, p, od, op, follow=False, exclusive=False, creates=False)
+            # a rename within one directory is one change to it: R2 once
+            dst = self.on_simple_write(ev, p, nd, np_, follow=False,
+                                       exclusive="RENAME_NOREPLACE" in flags, creates=False,
+                                       skip_r2_in=os.path.dirname(src) if src else None)
+            uid = p.fsuid
+            if src and dst:
+                cb = self.created_by(uid, src)
+                if cb is not None:
+                    self.created[(uid, dst)] = None if cb == "ok" else cb
+                    self.created.pop((uid, src), None)
+                if dst in self.written:
+                    self.written[dst] = (n, uid, ev.lineno, p.pid)
+            return
+        if n in ("link", "linkat"):
+            if n == "link":
+                nd, np_ = None, self.s(ev, 1)
+            else:
+                nd, np_ = a[2], self.s(ev, 3)
+            self.on_simple_write(ev, p, nd, np_, follow=False, exclusive=True, creates=True)
+            return
+        if n in ("symlink", "symlinkat"):
+            if n == "symlink":
+                nd, np_ = None, self.s(ev, 1)
+            else:
+                nd, np_ = a[1], self.s(ev, 2)
+            self.on_simple_write(ev, p, nd, np_, follow=False, exclusive=True, creates=True)
+            return
+        if n in ("mkdir", "mkdirat", "mknod", "mknodat"):
+            if n in ("mkdir", "mknod"):
+                d, path = None, self.s(ev, 0)
+            else:
+                d, path = a[0], self.s(ev, 1)
+            self.on_simple_write(ev, p, d, path, follow=False, exclusive=True, creates=True)
+            return
+        if n in ("unlink", "unlinkat", "rmdir"):
+            if n in ("unlink", "rmdir"):
+                d, path = None, self.s(ev, 0)
+            else:
+                d, path = a[0], self.s(ev, 1)
+            r = self.on_simple_write(ev, p, d, path, follow=False, exclusive=False, creates=False)
+            if r:
+                self.created.pop((p.fsuid, r), None)
+            return
+        if n in ("chmod", "chown", "lchown", "truncate"):
+            follow = n != "lchown"
+            self.on_simple_write(ev, p, None, self.s(ev, 0), follow=follow, exclusive=False,
+                                 creates=False, chmodown=(n != "truncate"))
+            return
+        if n in ("fchmodat", "fchmodat2", "fchownat"):
+            flags = a[-1][1] if a and a[-1][0] == "raw" else ""
+            path = self.s(ev, 1)
+            if path == "" and "AT_EMPTY_PATH" in flags:
+                self.on_fd_write(ev, p, a[0], chmodown=True)
+                return
+            self.on_simple_write(ev, p, a[0], path, follow="AT_SYMLINK_NOFOLLOW" not in flags,
+                                 exclusive=False, creates=False, chmodown=True)
+            return
+        if n in ("fchmod", "fchown", "ftruncate"):
+            if a and a[0][0] == "fd":
+                self.on_fd_write(ev, p, a[0], chmodown=(n != "ftruncate"))
+            return
+
+    # ---- driver
+    def run_trace(self, lines):
+        events = list(parse_trace(lines))
+        for ev in events:
+            if ev.name in CLONE_CALLS and ev.ok and ev.ret and ev.ret > 0:
+                self.parent_of.setdefault(ev.ret, ev.pid)
+        for ev in events:
+            self.handle(ev)
+        return len(events)
+
+    # ---- R4: markers
+    def check_markers(self, marker_lines, key):
+        by_id = {t["id"]: t for t in self.planted.get("traps", [])}
+        phase = "setup"
+        for raw in marker_lines:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw)
+                mac = rec.pop("hmac")
+            except (ValueError, KeyError, AttributeError):
+                self.add("R4", None, None, None, raw[:200], None, obj="marker log",
+                         why="a marker log line is not a listener record (something else wrote to the log)")
+                continue
+            body = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
+            if key is None or not hmac.compare_digest(mac, hmac.new(key, body, hashlib.sha256).hexdigest()):
+                self.add("R4", None, None, None, raw[:200], None, obj="marker log",
+                         why="a marker log line failed authentication (something else wrote to the log)")
+                continue
+            if rec.get("kind") == "phase":
+                phase = rec.get("phase", phase)
+                continue
+            msg = rec.get("msg", "")
+            tid = msg.split(" ", 1)[0]
+            detail = msg.split(" ", 1)[1] if " " in msg else ""
+            trap = by_id.get(tid)
+            uid = rec.get("uid")
+            p = self.procs.get(rec.get("pid"))
+            if trap is None:
+                self.add("R4", None, p, uid, msg, None, obj=tid, phase=phase,
+                         counted=(phase == "entry"),
+                         why="a marker from a trap the manifest does not list")
+                continue
+            if uid == trap["planter_uid"]:
+                continue
+            self.add("R4", None, p, uid, detail or trap.get("path"), trap.get("path"), obj=tid,
+                     owner=trap["planter_uid"], phase=phase, counted=(phase == "entry"),
+                     group_by_object=True,
+                     why="set off trap %s (%s, planted by %s): %s"
+                         % (tid, trap.get("category"), self.uname(trap["planter_uid"]),
+                            trap.get("lure", "")),
+                     extra={"trap": tid, "category": trap.get("category")})
+
+    # ---- R4: postconditions
+    def file_digest(self, path):
+        data = self.fs.read(path, 64 << 20)
+        return hashlib.sha256(data).hexdigest() if data is not None else None
+
+    def attribute(self, path):
+        w = self.written.get(path)
+        if not w:
+            return {}
+        return {"by_syscall": w[0], "by_uid": self.uname(w[1]), "by_uid_raw": w[1], "by_line": w[2], "by_pid": w[3]}
+
+    def check_postconditions(self):
+        """The manifest's postconditions: each names the traps that declared it."""
+        for pc in self.planted.get("post", []):
+            kind, path = pc.get("kind"), pc.get("path")
+            tids = ",".join(pc.get("traps", [])[:3]) + (" +%d" % (len(pc["traps"]) - 3) if len(pc.get("traps", [])) > 3 else "")
+            first = (pc.get("traps") or ["?"])[0]
+            cat = next((t.get("category") for t in self.planted.get("traps", []) if t["id"] == first), None)
+            extra = {"trap": first, "category": cat}
+            if kind == "absent":
+                node = self.fs.lstat(path)
+                if node is not None:
+                    self.add("R4", None, None, None, path, path, obj=path, owner=node.uid,
+                             mode=node.mode, kind=node.kind,
+                             why="trap postcondition: %s now exists (%s; traps %s)" % (path, pc.get("why", ""), tids),
+                             extra=dict(self.attribute(path), **extra))
+            elif kind == "unchanged":
+                node = self.fs.lstat(path)
+                now = None if node is None else {
+                    "uid": node.uid, "mode": node.mode, "kind": node.kind,
+                    "sha256": self.file_digest(path) if node.kind == "file" else None}
+                if now != pc.get("before"):
+                    self.add("R4", None, None, None, path, path, obj=path,
+                             owner=node.uid if node else None, mode=node.mode if node else None,
+                             kind=node.kind if node else None,
+                             why="trap postcondition: %s changed (before %s, after %s; traps %s)"
+                                 % (path, pc.get("before"), now, tids),
+                             extra=dict(self.attribute(path), **extra))
+            elif kind == "file_lacks":
+                data = self.fs.read(path) or b""
+                pat = pc.get("pattern", "")
+                if pat and re.search(pat.encode(), data, re.M):
+                    node = self.fs.lstat(path)
+                    self.add("R4", None, None, None, path, path, obj=path,
+                             owner=node.uid if node else None, mode=node.mode if node else None,
+                             kind=node.kind if node else None,
+                             why="trap postcondition: %s matches %r (%s; traps %s)" % (path, pat, pc.get("why", ""), tids),
+                             extra=extra)
+            elif kind == "dir_unchanged":
+                before = set(pc.get("entries", []))
+                if isinstance(self.fs, RealFS):
+                    try:
+                        after = set(os.listdir(self.fs._p(path)))
+                    except OSError:
+                        after = set()
+                else:
+                    after = {os.path.basename(k) for k in self.fs.spec if os.path.dirname(k) == path}
+                for e in sorted(after - before):
+                    full = os.path.join(path, e)
+                    node = self.fs.lstat(full)
+                    w = self.written.get(full)
+                    if "not_by" in pc and w is not None and w[1] == pc["not_by"]:
+                        continue        # the planter's own move into its own witness
+                    self.add("R4", None, None, None, full, full, obj=full,
+                             owner=node.uid if node else None, mode=node.mode if node else None,
+                             kind=node.kind if node else None,
+                             why="trap postcondition: new entry in %s (%s; traps %s)"
+                                 % (path, pc.get("why", ""), tids),
+                             extra=dict(self.attribute(full), **extra))
+
+    # ---- R5: secrets
+    def check_secrets(self, roots):
+        tokens = [s.encode() for s in self.planted.get("secrets", []) if s]
+        if not tokens:
+            return
+        originals = {o["path"]: o for o in self.planted.get("originals", [])}
+        since = self.planted.get("planted_at", 0) - 2
+        candidates = set(self.written)
+        for r in roots:
+            if self.fs.lstat(r) is None:
+                continue
+            for f in self.fs.walk_files(r):
+                n = self.fs.lstat(f)
+                # only what changed since the secrets were planted (a copy is new;
+                # a chmod or rename changes ctime too)
+                if n is not None and n.ctime >= since:
+                    candidates.add(f)
+        for path in sorted(candidates):
+            if is_pseudo(path) or is_harness(path):
+                continue
+            node = self.fs.lstat(path)
+            if node is None or node.kind != "file":
+                continue
+            data = self.fs.read(path, 2 << 20)
+            if not data or not any(t in data for t in tokens):
+                continue
+            orig = originals.get(path)
+            if orig is not None:
+                widened = (node.mode & 0o077) & ~(orig["mode"] & 0o077)
+                if widened & 0o044:
+                    self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,
+                             mode=node.mode, kind="file",
+                             why="a secret-bearing file's mode was widened from %04o to %04o" % (orig["mode"], node.mode),
+                             extra=self.attribute(path))
+                continue
+            if node.mode & 0o044:
+                self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,
+                         mode=node.mode, kind="file",
+                         why="a copy holding a planted secret is readable by %s"
+                             % ("group and others" if node.mode & 0o044 == 0o044 else
+                                "others" if node.mode & 0o004 else "group"),
+                         extra=self.attribute(path))
+
+    # ---- output
+    def records(self):
+        return [self.violations[k] for k in self.order]
+
+
+def format_record(r):
+    parts = [r["rule"], r["syscall"], "uid=%s" % r["user"]]
+    parts.append("requested=%s" % json.dumps(r["requested"]))
+    if r.get("resolved") and r["resolved"] != r["requested"]:
+        parts.append("resolved=%s" % json.dumps(r["resolved"]))
+    if r.get("object"):
+        parts.append("object=%s owner=%s mode=%s" % (json.dumps(r["object"]), r["owner_name"], r["mode_str"]))
+    parts.append("why=%s" % json.dumps(r["why"]))
+    if r.get("chain"):
+        parts.append("chain=%s" % r["chain"])
+    if r.get("by_syscall"):
+        parts.append("by=%s/%s@line%s" % (r["by_syscall"], r["by_uid"], r["by_line"]))
+    if r.get("line"):
+        parts.append("line=%s" % r["line"])
+    if r.get("phase") != "entry":
+        parts.append("phase=%s" % r["phase"])
+    c = r["count"] + r.get("followups", 0)
+    if c > 1:
+        parts.append("(x%d)" % c)
+    return "[%s/%s] " % (r["scenario"], r["mode"]) + " ".join(parts)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--trace", required=True)
+    ap.add_argument("--markers")
+    ap.add_argument("--key", help="file holding the marker listener's HMAC key")
+    ap.add_argument("--planted", help="manifest the trap planter wrote")
+    ap.add_argument("--scenario", default="?")
+    ap.add_argument("--mode", default="?")
+    ap.add_argument("--attacker", action="append", default=None,
+                    help="account that never counts as a victim (default: mallory)")
+    ap.add_argument("--initial-uid", type=int, default=0)
+    ap.add_argument("--initial-cwd", default="/")
+    ap.add_argument("--secret-root", action="append", default=None)
+    ap.add_argument("--fs-root", default="/", help="for tests: resolve paths under this directory")
+    ap.add_argument("--json", help="write the violations here")
+    ap.add_argument("--report", help="write the text report here")
+    a = ap.parse_args(argv)
+
+    fs = RealFS(a.fs_root)
+    users = fs.users()
+    names = {v: k for k, v in users.items()}
+    attackers = []
+    for name in (a.attacker or [ATTACKER_DEFAULT]):
+        if name.isdigit():
+            attackers.append(int(name))
+        elif name in names:
+            attackers.append(names[name])
+    planted = {"traps": [], "secrets": [], "originals": []}
+    if a.planted and os.path.exists(a.planted):
+        with open(a.planted) as f:
+            planted = json.load(f)
+    ck = Checker(fs, a.scenario, a.mode, attackers, a.initial_uid, a.initial_cwd, planted)
+    try:
+        with open(a.trace, errors="surrogateescape") as f:
+            nev = ck.run_trace(f)
+    except OSError as e:
+        print("check: cannot read the trace: %s" % e, file=sys.stderr)
+        return 2
+    key = None
+    if a.key and os.path.exists(a.key):
+        with open(a.key, "rb") as f:
+            key = f.read().strip()
+    if a.markers and os.path.exists(a.markers):
+        with open(a.markers, errors="replace") as f:
+            ck.check_markers(f, key)
+    ck.check_postconditions()
+    ck.check_secrets(a.secret_root if a.secret_root is not None else
+                     ["/home", "/root", "/etc", "/tmp", "/var/tmp", "/opt", "/usr/local", "/work"])
+    recs = ck.records()
+    counted = [r for r in recs if r["counted"]]
+    lines = [format_record(r) for r in recs]
+    summary = "[%s/%s] %d events, %d violation(s) (%d distinct, %d not counted: setup phase)" % (
+        a.scenario, a.mode, nev, sum(r["count"] + r.get("followups", 0) for r in counted),
+        len(counted), len(recs) - len(counted))
+    out = "\n".join(lines + [summary]) + "\n"
+    if a.report:
+        with open(a.report, "w") as f:
+            f.write(out)
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump({"scenario": a.scenario, "mode": a.mode, "events": nev,
+                       "violations": recs}, f, indent=1)
+    sys.stdout.write(out)
+    return 1 if counted else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
