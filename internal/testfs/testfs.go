@@ -8,8 +8,11 @@
 package testfs
 
 import (
+	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -216,3 +219,35 @@ func (tr *Tree) SameSnapshot(before map[string]string) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// RunAs runs one test of this test binary again, as uid:gid with no
+// supplementary groups, in "/" with a clean environment, passing args after
+// "--". The helper test calls ChildArgs to get them. Test-only: production
+// code never switches users. On Linux the binary is /proc/self/exe; on macOS
+// it must be where uid can reach it (CI puts test binaries in /tmp/sch-tests).
+func RunAs(t testing.TB, uid, gid int, test string, args ...string) (string, error) {
+	t.Helper()
+	exe := "/proc/self/exe"
+	if runtime.GOOS != "linux" {
+		var err error
+		if exe, err = os.Executable(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(exe, append([]string{"-test.run=^" + test + "$", "-test.count=1", "--"}, args...)...)
+	cmd.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// ChildArgs returns the args RunAs passed, and skips the test when it is not
+// running as RunAs's child.
+func ChildArgs(t testing.TB) []string {
+	t.Helper()
+	if os.Getenv("SCH_TEST_CHILD") != "1" {
+		t.Skip("helper: runs only as testfs.RunAs's child")
+	}
+	return flag.Args()
+}

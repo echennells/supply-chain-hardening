@@ -34,11 +34,12 @@ const maxLinkTarget = 4096
 
 // Policy says whose components, besides root's, a lookup accepts.
 type Policy struct {
-	uid int // also accepted owner; -1: root only
+	uid    int // also accepted owner; -1: root only
+	upgGID int // the user's private group, whose write bit is accepted; -1: none
 }
 
 // Root is the policy for root: every component must be root's.
-func Root() Policy { return Policy{uid: -1} }
+func Root() Policy { return Policy{uid: -1, upgGID: -1} }
 
 // User is the policy for a non-root caller: components owned by root or by uid.
 // User(0) is Root().
@@ -46,25 +47,33 @@ func User(uid int) Policy {
 	if uid <= 0 {
 		return Root()
 	}
-	return Policy{uid: uid}
+	return Policy{uid: uid, upgGID: -1}
 }
 
 // UID is the extra owner the policy accepts, or -1 for root only.
 func (p Policy) UID() int { return p.uid }
 
+// PrivateGroup is the group whose write bit the policy accepts, or -1.
+func (p Policy) PrivateGroup() int { return p.upgGID }
+
 func (p Policy) String() string {
 	if p.uid < 0 {
 		return "root"
 	}
-	return "root or uid " + strconv.Itoa(p.uid)
+	s := "root or uid " + strconv.Itoa(p.uid)
+	if p.upgGID >= 0 {
+		s += " (private group " + strconv.Itoa(p.upgGID) + ")"
+	}
+	return s
 }
 
 func (p Policy) owns(uid uint32) bool {
 	return uid == 0 || (p.uid > 0 && uint64(uid) == uint64(p.uid))
 }
 
-// judge applies the rule to one opened component (a directory or a file).
-func (p Policy) judge(path string, info Info) error {
+// Judge applies the rule to one opened component's fstat (a directory or a
+// file). It is the rule itself; walk calls it on every component.
+func (p Policy) Judge(path string, info Info) error {
 	if !p.owns(info.UID) {
 		reason := "not owned by root"
 		if p.uid > 0 {
@@ -75,7 +84,7 @@ func (p Policy) judge(path string, info Info) error {
 	if info.Mode&0o002 != 0 {
 		return refuse(path, "writable by others", info)
 	}
-	if info.Mode&0o020 != 0 {
+	if info.Mode&0o020 != 0 && !(p.upgGID >= 0 && uint64(info.GID) == uint64(p.upgGID)) {
 		return refuse(path, "writable by group", info)
 	}
 	return nil
@@ -218,6 +227,52 @@ func (r *Resolver) OpenFile(path string, p Policy) (*Handle, error) {
 	return r.lookup(path, p, wantFile)
 }
 
+// OpenExec is OpenFile for a file root will execute or copy into a place root
+// executes from: it must also have an execute bit and not sit on a filesystem
+// mounted nosuid. Every mount an unprivileged user can make (udisks under
+// /media, fstab "user") is nosuid, and its owners and modes are whatever the
+// user put in the image. Configuration destinations are not held to this:
+// hardened hosts mount /var nosuid.
+func (r *Resolver) OpenExec(path string, p Policy) (*Handle, error) {
+	h, err := r.OpenFile(path, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.CheckExec(); err != nil {
+		h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
+// CheckExec applies OpenExec's extra rule to a file handle.
+func (h *Handle) CheckExec() error {
+	if !h.info.IsRegular() {
+		return refuse(h.path, "not a regular file", h.info)
+	}
+	if h.info.Mode&0o111 == 0 {
+		return refuse(h.path, "not executable", h.info)
+	}
+	nosuid, err := onNosuidMount(h.Fd())
+	if err != nil {
+		return failed(h.path, "its filesystem cannot be examined", err)
+	}
+	if nosuid {
+		return refuse(h.path, "on a filesystem mounted nosuid (a user mount); root does not run or copy executables from there", h.info)
+	}
+	return nil
+}
+
+// HostPath is where a handle's file is on the host: Path below the resolver
+// root. The same as Path for the system resolver. For messages, and for the
+// macOS exec of a file just judged (macOS cannot exec a descriptor).
+func (h *Handle) HostPath() string {
+	if h.r == nil || h.r.name == "/" {
+		return h.path
+	}
+	return h.r.name + h.path
+}
+
 func (r *Resolver) lookup(path string, p Policy, want kind) (*Handle, error) {
 	comps, err := components(path)
 	if err != nil {
@@ -257,9 +312,10 @@ const (
 
 // frame is one directory on the walk's stack.
 type frame struct {
-	fd   int
-	path string // physical path below the root, for messages and Handle.Path
-	own  bool   // the walk opened fd and must close it
+	fd       int
+	path     string // physical path below the root, for messages and Handle.Path
+	own      bool   // the walk opened fd and must close it
+	walkOnly bool   // opened for walking only (O_PATH): reopened before it is returned
 }
 
 func (r *Resolver) rootFrame() (frame, error) {
@@ -323,17 +379,19 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		last := len(comps) == 0
 		switch info.Mode & unix.S_IFMT {
 		case unix.S_IFLNK:
+			// The owner judged and the target read come from one descriptor
+			// on the link itself, so no swap between them is possible.
+			target, linfo, err := readLinkFD(cur.fd, c, path)
+			if err != nil {
+				return nil, err
+			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
-			if !p.owns(info.UID) {
+			if !p.owns(linfo.UID) {
 				reason := "a link not owned by root"
 				if p.uid > 0 {
 					reason = "a link owned by neither root nor uid " + strconv.Itoa(p.uid)
 				}
-				return nil, refuse(path, reason, info)
-			}
-			target, err := readLink(cur.fd, c, path, info)
-			if err != nil {
-				return nil, err
+				return nil, refuse(path, reason, linfo)
 			}
 			links++
 			if links > MaxLinks {
@@ -358,11 +416,13 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			}
 			comps = append(strings.Split(target, "/"), comps...)
 		case unix.S_IFDIR:
-			fd, err := unix.Openat(cur.fd, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			// Linux: O_PATH, so a directory the caller may search but not
+			// list can still be walked through (the kernel's own rule).
+			fd, err := unix.Openat(cur.fd, c, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			if err != nil {
 				return nil, lookupError(path, err)
 			}
-			f := frame{fd: fd, path: path, own: true}
+			f := frame{fd: fd, path: path, own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
 			stack = append(stack, f)
 			if _, err := statJudge(f, p); err != nil {
 				return nil, err
@@ -402,11 +462,30 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 	if err != nil {
 		return nil, err
 	}
-	fd := top.fd
-	if top.own {
+	var fd int
+	switch {
+	case top.walkOnly:
+		// A handle must be usable for fsync and listing: reopen it readable,
+		// and judge what was opened.
+		if fd, err = unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err != nil {
+			return nil, lookupError(top.path, err)
+		}
+		got, err := statJudge(frame{fd: fd, path: top.path}, p)
+		if err == nil && !got.SameFile(info) {
+			err = refuse(top.path, "changed while being checked", got)
+		}
+		if err != nil {
+			unix.Close(fd)
+			return nil, err
+		}
+		info = got
+	case top.own:
+		fd = top.fd
 		stack = stack[:len(stack)-1] // the handle takes it over
-	} else if fd, err = unix.FcntlInt(uintptr(top.fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
-		return nil, failed(top.path, "cannot be duplicated", err)
+	default:
+		if fd, err = unix.FcntlInt(uintptr(top.fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
+			return nil, failed(top.path, "cannot be duplicated", err)
+		}
 	}
 	return newHandle(r, fd, top.path, info, p), nil
 }
@@ -418,31 +497,21 @@ func statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
-	return info, p.judge(f.path, info)
+	if err := p.Judge(f.path, info); err != nil {
+		return info, err
+	}
+	return info, platformJudge(f.fd, f.path, info)
 }
 
-// readLink reads a link that fstatat reported, and refuses if the entry
-// changed between the two calls.
-func readLink(dirfd int, name, path string, before Info) (string, error) {
-	buf := make([]byte, maxLinkTarget+1)
-	n, err := unix.Readlinkat(dirfd, name, buf)
-	if err != nil {
-		return "", lookupError(path, err)
-	}
+// linkTarget checks a link target read into buf[:n].
+func linkTarget(path string, buf []byte, n int, info Info) (string, Info, error) {
 	if n > maxLinkTarget {
-		return "", failed(path, "a link target longer than PATH_MAX", nil)
+		return "", info, failed(path, "a link target longer than PATH_MAX", nil)
 	}
 	if n == 0 {
-		return "", failed(path, "a link with an empty target", unix.ENOENT)
+		return "", info, failed(path, "a link with an empty target", unix.ENOENT)
 	}
-	var st unix.Stat_t
-	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return "", lookupError(path, err)
-	}
-	if after := StatInfo(&st); !after.IsLink() || !after.SameFile(before) || after.UID != before.UID {
-		return "", refuse(path, "changed while being checked", after)
-	}
-	return string(buf[:n]), nil
+	return string(buf[:n]), info, nil
 }
 
 func lookupError(path string, err error) *Error {

@@ -1,0 +1,58 @@
+//go:build linux
+
+package trust
+
+import (
+	"errors"
+
+	"golang.org/x/sys/unix"
+)
+
+// walkDirFlags opens directories on the way for walking only: O_PATH needs
+// search permission, not read permission, as the kernel's own lookup does.
+// The directory a lookup returns is reopened O_RDONLY.
+const walkDirFlags = unix.O_PATH
+
+// readLinkFD opens the link itself (O_PATH|O_NOFOLLOW), fstats that
+// descriptor and reads the target through it (readlinkat with an empty
+// path), so the owner judged and the target read are the same inode. A
+// kernel without this (before 2.6.39) is refused, never worked around by name.
+func readLinkFD(dirfd int, name, path string) (string, Info, error) {
+	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", Info{}, lookupError(path, err)
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return "", Info{}, failed(path, "cannot be examined", err)
+	}
+	info := StatInfo(&st)
+	if !info.IsLink() {
+		return "", info, refuse(path, "changed while being checked", info)
+	}
+	buf := make([]byte, maxLinkTarget+1)
+	n, err := unix.Readlinkat(fd, "", buf)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EINVAL) {
+			return "", info, failed(path, "this kernel cannot read a link through its descriptor; refusing", err)
+		}
+		return "", info, lookupError(path, err)
+	}
+	return linkTarget(path, buf, n, info)
+}
+
+// platformJudge: Linux has nothing beyond owner and mode. A POSIX ACL that
+// grants anyone write raises the group bits (the mask), which Judge refuses.
+func platformJudge(fd int, path string, info Info) error { return nil }
+
+// onNosuidMount reports whether the file under fd is on a filesystem mounted
+// nosuid. Every mount an unprivileged user can make (udisks, fstab "user")
+// carries nosuid.
+func onNosuidMount(fd int) (bool, error) {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return false, err
+	}
+	return st.Flags&unix.ST_NOSUID != 0, nil
+}
