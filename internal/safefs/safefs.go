@@ -24,6 +24,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -53,6 +54,12 @@ type Options struct {
 	// other file there is refused. nil: only the identical file counts as ours.
 	Prev   *[32]byte
 	DryRun bool // inspect and decide, change nothing
+	// InPlace lets a write that cannot be renamed into place (EBUSY: the file
+	// is a bind mount; or no rename-without-replace on this filesystem) fall
+	// back to writing the existing file in place, after a 0600 copy, or to a
+	// hard link for a new name (decision 5). Only for the user's own files:
+	// root never sets it and is refused with the reason.
+	InPlace bool
 }
 
 // Error is a refusal or a failure, naming the entry.
@@ -241,7 +248,7 @@ func CreateOrReplace(dir *trust.Handle, name string, content []byte, o Options) 
 		}
 		return Created, nil
 	}
-	if err := writeAndRename(dir, name, content, o, replace); err != nil {
+	if err := writeAndRename(dir, name, content, o, replace, e.Info); err != nil {
 		return "", err
 	}
 	if replace {
@@ -251,8 +258,9 @@ func CreateOrReplace(dir *trust.Handle, name string, content []byte, o Options) 
 }
 
 // writeAndRename writes content to a new temporary file, sets owner and mode on
-// its descriptor, and renames it to name (replacing, or not).
-func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, replace bool) error {
+// its descriptor, and renames it to name (replacing, or not). prev is what was
+// inspected at name when replacing.
+func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, replace bool, prev trust.Info) error {
 	tmp, f, err := createTemp(dir)
 	if err != nil {
 		return err
@@ -270,17 +278,41 @@ func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, r
 	if err := f.Sync(); err != nil {
 		return refusal(dir, name, "the new content could not be synced", err)
 	}
+	if testHookAfterWrite != nil {
+		testHookAfterWrite(dir.Fd(), tmp, int(f.Fd()))
+	}
 	if err := setOwnerMode(int(f.Fd()), o, true); err != nil {
 		return refusal(dir, name, err.Error(), nil)
 	}
-	if replace {
+	switch {
+	case testHookRename != nil:
+		err = testHookRename(replace)
+	case replace:
 		err = unix.Renameat(dir.Fd(), tmp, dir.Fd(), name)
-	} else {
+	default:
 		err = renameNoReplace(dir.Fd(), tmp, dir.Fd(), name)
 	}
+	if err != nil && o.InPlace {
+		switch {
+		case !replace && errors.Is(err, errNoExclusiveRename):
+			// A hard link takes a new name atomically and never replaces.
+			if err = unix.Linkat(dir.Fd(), tmp, dir.Fd(), name, 0); err == nil {
+				syncDir(dir)
+				return nil // the deferred unlink removes the temporary name
+			}
+		case replace && errors.Is(err, unix.EBUSY):
+			if err = writeInPlace(dir, name, content, o, prev); err == nil {
+				return nil
+			}
+			return err
+		}
+	}
 	if err != nil {
-		if errors.Is(err, unix.EEXIST) {
+		switch {
+		case errors.Is(err, unix.EEXIST):
 			return refusal(dir, name, "appeared while the new file was written", err)
+		case errors.Is(err, unix.EBUSY):
+			return refusal(dir, name, "cannot be renamed over (a mount point, such as a bind-mounted file); not written in place", err)
 		}
 		return refusal(dir, name, "the new file could not be renamed into place", err)
 	}
@@ -288,6 +320,49 @@ func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, r
 	syncDir(dir)
 	return nil
 }
+
+// writeInPlace rewrites an existing regular file through its own descriptor,
+// after a 0600 copy beside it that is kept if anything goes wrong. Only for a
+// user's own file (Options.InPlace).
+func writeInPlace(dir *trust.Handle, name string, content []byte, o Options, prev trust.Info) error {
+	backup, err := CopyBeside(dir, name)
+	if err != nil {
+		return err
+	}
+	fd, err := unix.Openat(dir.Fd(), name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+	if err != nil {
+		return refusal(dir, name, "cannot be opened to write in place (as it was, it is at "+backup+")", err)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || !trust.StatInfo(&st).IsRegular() || !trust.StatInfo(&st).SameFile(prev) {
+		return refusal(dir, name, "changed before it could be written in place (as it was, it is at "+backup+")", err)
+	}
+	if err := f.Truncate(0); err == nil {
+		if _, err = f.WriteAt(content, 0); err == nil {
+			err = f.Sync()
+		}
+	}
+	if err != nil {
+		return refusal(dir, name, "may be incomplete; as it was, it is at "+backup, err)
+	}
+	if st.Nlink == 1 {
+		if err := setOwnerMode(fd, o, false); err != nil {
+			return refusal(dir, name, err.Error(), nil)
+		}
+	}
+	unix.Unlinkat(dir.Fd(), backup, 0)
+	return nil
+}
+
+// Test hooks: called after the temporary file holds its content (before owner
+// and mode), and in place of the final rename.
+var (
+	testHookAfterWrite func(dirfd int, tmp string, fd int)
+	testHookRename     func(replace bool) error
+	testHookAfterMkdir func(dirfd int, name string)
+)
 
 // randName makes temporary names; a variable so a test can force a collision.
 var randName = func() string {
@@ -485,16 +560,103 @@ func EnsureDir(dir *trust.Handle, name string, o Options) (Outcome, error) {
 		}
 		return "", refusal(dir, name, "cannot be made", err)
 	}
-	h, err := dir.OpenDirAt(name)
+	if testHookAfterMkdir != nil {
+		testHookAfterMkdir(dir.Fd(), name)
+	}
+	// Reopened without following a link, and checked to be the new, empty
+	// directory this process made before anything is changed on it.
+	fd, err := unix.Openat(dir.Fd(), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
+		return "", refusal(dir, name, "changed right after it was made", err)
+	}
+	defer unix.Close(fd)
+	ok := false
+	defer func() {
+		if !ok {
+			unix.Unlinkat(dir.Fd(), name, unix.AT_REMOVEDIR) // only an empty directory goes
+		}
+	}()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return "", refusal(dir, name, "cannot be examined", err)
+	}
+	info := trust.StatInfo(&st)
+	if !info.IsDir() || uint64(info.UID) != uint64(os.Geteuid()) || !emptyDir(fd) {
+		return "", refusal(dir, name, "is not the empty directory just made", nil)
+	}
+	if err := dir.Policy().Judge(entryPath(dir, name), info); err != nil {
 		return "", err
 	}
-	defer h.Close()
-	if err := setOwnerMode(h.Fd(), o, true); err != nil {
+	if err := setOwnerMode(fd, o, true); err != nil {
 		return "", refusal(dir, name, err.Error(), nil)
 	}
+	ok = true
 	syncDir(dir)
 	return Created, nil
+}
+
+// emptyDir reports whether the directory under fd has no entries.
+func emptyDir(fd int) bool {
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	d := os.NewFile(uintptr(dup), "dir")
+	defer d.Close()
+	names, err := d.Readdirnames(1)
+	return len(names) == 0 && errors.Is(err, io.EOF)
+}
+
+// MoveBack undoes MoveAside: name+"-real" goes back to name, which must not
+// exist. For a wrapper that could not be installed after its tool moved.
+func MoveBack(dir *trust.Handle, name string) error {
+	if err := checkDir(dir, name); err != nil {
+		return err
+	}
+	if err := renameNoReplace(dir.Fd(), name+"-real", dir.Fd(), name); err != nil {
+		return refusal(dir, name, "could not be moved back from "+name+"-real", err)
+	}
+	syncDir(dir)
+	return nil
+}
+
+// tempName matches this package's temporary files.
+var tempName = regexp.MustCompile(`^\.sch-tmp-[0-9a-f]{16}$`)
+
+// SweepTemps removes this package's temporary files that an interrupted run
+// left in dir: regular, single-link, owned by this process's uid, named
+// .sch-tmp-<16 hex>. In a trusted directory nobody else can create them.
+func SweepTemps(dir *trust.Handle) ([]string, error) {
+	if dir == nil || !dir.IsDir() {
+		return nil, &Error{Path: "", Reason: "no trusted directory handle"}
+	}
+	dup, err := unix.FcntlInt(uintptr(dir.Fd()), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, &Error{Path: dir.Path(), Reason: "cannot be listed", Err: err}
+	}
+	d := os.NewFile(uintptr(dup), dir.Path())
+	names, err := d.Readdirnames(-1)
+	d.Close()
+	if err != nil {
+		return nil, &Error{Path: dir.Path(), Reason: "cannot be listed", Err: err}
+	}
+	var removed []string
+	for _, n := range names {
+		if !tempName.MatchString(n) {
+			continue
+		}
+		var st unix.Stat_t
+		if unix.Fstatat(dir.Fd(), n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			continue
+		}
+		info := trust.StatInfo(&st)
+		if info.IsRegular() && info.Nlink == 1 && uint64(info.UID) == uint64(os.Geteuid()) {
+			if unix.Unlinkat(dir.Fd(), n, 0) == nil {
+				removed = append(removed, n)
+			}
+		}
+	}
+	return removed, nil
 }
 
 // CopyBeside makes a 0600 copy of the regular file name, next to it, named as
