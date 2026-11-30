@@ -1,25 +1,41 @@
 //go:build linux || darwin
 
 // Command sch is supply-chain-hardening v3: one static binary. Under its own
-// name it is the CLI (version, preflight, apply); under a wrapped tool's name
-// (argv[0]) it is that tool's wrapper.
+// name it is the CLI; under a wrapped tool's name (argv[0]) it is that tool's
+// wrapper; under any other name it refuses.
+//
+//   - sch apply runs as the person being hardened (decision 1). It writes their
+//     own files itself, then asks sudo for the root half: sudo sch root-apply,
+//     with a few typed options on stdin.
+//   - sch root-apply is the root half. It reads only those options (stdin, never
+//     a path: decision 7), computes its own steps from templates compiled into
+//     sch, and applies the allowlisted ones (H1).
+//   - sch preflight runs both halves as a dry run and writes nothing.
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
+	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
-	"github.com/echennells/supply-chain-hardening/internal/runas"
+	"github.com/echennells/supply-chain-hardening/internal/proc"
+	"github.com/echennells/supply-chain-hardening/internal/report"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
@@ -27,25 +43,46 @@ import (
 // version is set at release time with -ldflags "-X main.version=...".
 var version = "dev"
 
+// wrappersReady: the wrappers' tool logic is step 4. Until then root-apply
+// refuses to install them on a host (tests exercise the mechanism directly).
+const wrappersReady = false
+
+// sudoPath is the only sudo sch apply runs, after the trust walk judged it.
+const sudoPath = "/usr/bin/sudo"
+
 func main() {
+	// Before anything else: nothing this process inherited reaches a child (M2).
+	if err := proc.SanitizeFDs(); err != nil {
+		fmt.Fprintln(os.Stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
+		os.Exit(1)
+	}
 	os.Exit(run(os.Args, os.Stdin, os.Stdout, os.Stderr))
 }
 
-// Hooks a test may replace: where root's trust walk starts, and how user steps run.
+// Hooks a test may replace.
 var (
-	newResolver = trust.System
-	runUser     = plan.SystemRunUser
+	newResolver = trust.System // where every trust walk starts
+	selfExe     = root.SelfExe // the running sch, trusted for root
+	homeOf      = passwdHome   // an account's home, from the account database
+	// runRootHelper runs the root half as root for a non-root sch apply.
+	runRootHelper = sudoRootApply
 )
 
+// sch names: "sch" or a release file name such as sch-linux-amd64.
+var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?$`)
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	// argv[0] first: a wrapper never reaches the CLI or the internal subcommands.
+	argv0 := "sch"
 	if len(args) > 0 {
-		if name, ok := wrapper.Name(args[0]); ok {
-			return wrapper.Run(name, args[1:], stderr)
-		}
+		argv0 = args[0]
 	}
-	if code, ok := runas.Main(args, plan.Handlers(), stdin, stdout, stderr); ok {
-		return code
+	if name, ok := wrapper.Name(argv0); ok {
+		return wrapper.Run(name, args[1:], stderr)
+	}
+	if base := filepath.Base(argv0); !schName.MatchString(base) {
+		// I1: a link or copy under some other name must not become the CLI.
+		fmt.Fprintf(stderr, "sch: %s: refused: not a wrapped tool's name and not sch, so nothing was run\n", trust.Quote(base))
+		return wrapper.ExitRefused
 	}
 	if len(args) < 2 {
 		usage(stderr)
@@ -59,6 +96,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdPreflight(args[2:], stdout, stderr)
 	case "apply":
 		return cmdApply(args[2:], stdin, stdout, stderr)
+	case "root-apply":
+		return cmdRootApply(args[2:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -71,9 +110,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: sch <command>
 
-  version                          print the version
-  preflight                        print the plan (a built-in demo plan in this milestone); writes nothing
-  apply --plan <file|-> [--dry-run] apply a plan; --dry-run checks every step and changes nothing
+  version      print the version
+  preflight    both halves as a dry run; writes nothing
+  apply        harden: your own files as you, then the root half through sudo
+  root-apply   the root half (run by apply through sudo; options on stdin)
+
+apply and preflight take:
+  --release-age-hours N      the release window (default 48)
+  --env-layer                write /etc/profile.d/supply-chain-hardening.sh
+  --accept-overwrite PATH    let root replace PATH after a 0600 copy (repeatable)
+  --home-only                your own files only: no sudo, nothing outside home
+  --plan FILE|-              your files from a plan instead of the built-in planner (not as root)
+  --dry-run                  (apply) check every step and change nothing
 `)
 }
 
@@ -98,123 +146,262 @@ func versionLine() string {
 	return s + ")"
 }
 
-func cmdPreflight(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 0 {
-		fmt.Fprintln(stderr, "sch preflight: takes no arguments in this milestone")
-		return 2
-	}
-	p, err := demoPlan(os.Geteuid(), os.Getegid())
-	if err != nil {
-		fmt.Fprintln(stderr, "sch preflight: "+err.Error())
-		return 1
-	}
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(p); err != nil {
-		return 1
-	}
-	return 0
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+type flags struct {
+	opts     root.Options
+	planPath string
+	homeOnly bool
+	dryRun   bool
 }
 
-// demoPlan is preflight's plan until the config writers exist: one root file
-// that sets nothing, and for a non-root caller a demo file in their own home
-// (from the account database, not $HOME).
-func demoPlan(uid, gid int) (*plan.Plan, error) {
-	content := "# supply-chain-hardening v3 (core milestone): demo plan. This file sets nothing.\n"
-	p := &plan.Plan{Schema: plan.Schema, Steps: []plan.Step{{
-		Op: plan.WriteFile, Dest: "/etc/profile.d/supply-chain-hardening.sh", Content: &content,
-		Owner: &plan.Owner{UID: 0, GID: 0}, Mode: "0644",
-		Reason: "demo: the env layer for every login shell (sets nothing yet)",
-	}}}
-	if uid == 0 {
-		return p, nil
+func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (flags, bool) {
+	var f flags
+	var accept multi
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", false, "write the env layer in /etc/profile.d")
+	fs.BoolVar(&f.opts.Wrappers, "wrappers", false, "install wrappers (not built yet)")
+	fs.Var(&accept, "accept-overwrite", "let root replace this file after a 0600 copy")
+	fs.StringVar(&f.planPath, "plan", "", "your files from this plan (- for stdin)")
+	fs.BoolVar(&f.homeOnly, "home-only", false, "your own files only")
+	if withDryRun {
+		fs.BoolVar(&f.dryRun, "dry-run", false, "change nothing")
 	}
-	u, err := user.LookupId(strconv.Itoa(uid))
-	if err != nil {
-		return nil, fmt.Errorf("no account for uid %d: %v", uid, err)
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return f, false
 	}
-	if plan.CheckPath(u.HomeDir) != nil {
-		return nil, fmt.Errorf("uid %d: home %s is not a clean absolute path", uid, trust.Quote(u.HomeDir))
+	f.opts.AcceptOverwrite = accept
+	if err := f.opts.Validate(); err != nil {
+		fmt.Fprintln(stderr, "sch "+name+": "+err.Error())
+		return f, false
 	}
-	own := &plan.Owner{UID: uid, GID: gid}
-	cfg := filepath.Join(u.HomeDir, ".config")
-	dir := filepath.Join(cfg, "supply-chain-hardening")
-	note := "supply-chain-hardening v3 core milestone: written by your own account, not by root.\n"
-	p.Steps = append(p.Steps,
-		plan.Step{Op: plan.EnsureDir, Dest: cfg, Owner: own, Mode: "0755", Reason: "demo: your config directory"},
-		plan.Step{Op: plan.EnsureDir, Dest: dir, Owner: own, Mode: "0700", Reason: "demo: this project's per-user directory"},
-		plan.Step{Op: plan.WriteFile, Dest: filepath.Join(dir, "demo.txt"), Content: &note, Owner: own, Mode: "0600",
-			Reason: "demo: a file written as you"},
-	)
-	return p, nil
+	if f.opts.Wrappers && !wrappersReady {
+		fmt.Fprintln(stderr, "sch "+name+": --wrappers: the wrappers are not built yet (step 4); refusing")
+		return f, false
+	}
+	return f, true
+}
+
+func cmdPreflight(args []string, stdout, stderr io.Writer) int {
+	f, ok := parseFlags("preflight", args, stderr, false)
+	if !ok {
+		return 2
+	}
+	f.dryRun = true
+	return both(f, nil, stdout, stderr, true)
 }
 
 func cmdApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	planPath := fs.String("plan", "", "the plan file, or - for stdin")
-	dryRun := fs.Bool("dry-run", false, "check every step and change nothing")
-	if err := fs.Parse(args); err != nil {
+	// Decision 1: sch apply runs as the person. Under sudo it would write the
+	// person's files as root.
+	if os.Geteuid() == 0 && os.Getenv("SUDO_UID") != "" {
+		fmt.Fprintln(stderr, "sch apply: run as yourself; sch asks sudo for the root part")
 		return 2
 	}
-	if *planPath == "" || fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: sch apply --plan <file|-> [--dry-run]")
+	f, ok := parseFlags("apply", args, stderr, true)
+	if !ok {
 		return 2
 	}
-	var in io.Reader = stdin
-	if *planPath != "-" {
-		f, err := os.Open(*planPath)
-		if err != nil {
-			fmt.Fprintln(stderr, "sch apply: the plan cannot be opened")
-			return 2
-		}
-		defer f.Close()
-		in = f
-	}
-	p, err := plan.Parse(in)
-	if err != nil {
-		fmt.Fprintln(stderr, "sch apply: "+err.Error())
+	return both(f, stdin, stdout, stderr, false)
+}
+
+// both runs the user half, then the root half.
+func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) int {
+	euid := os.Geteuid()
+	if euid == 0 && f.planPath != "" {
+		fmt.Fprintln(stderr, "sch: --plan is not taken as root (decision 7); root's own files come from the built-in planner")
 		return 2
 	}
 	r, err := newResolver()
 	if err != nil {
-		fmt.Fprintln(stderr, "sch apply: "+err.Error())
+		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 1
 	}
 	defer r.Close()
-	ex := &plan.Executor{
-		Resolver: r,
-		Allow:    plan.DefaultAllowlist(),
-		DryRun:   *dryRun,
-		EUID:     os.Geteuid(),
-		EGID:     os.Getegid(),
+	failed := false
+
+	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
+	p, ex, err := userHalf(r, f, stdin)
+	if err != nil {
+		fmt.Fprintln(stderr, "sch: "+err.Error())
+		return 2
 	}
-	if ex.EUID == 0 {
-		ex.RunUser = onlyInvoker(runUser(*dryRun), os.Getenv("SUDO_UID"))
+	rs := ex.Apply(p)
+	report.Print(stdout, rs)
+	failed = report.AnyRefused(rs)
+
+	if f.homeOnly {
+		fmt.Fprintln(stdout, "== root's files: skipped (--home-only)")
+		return exit(failed)
 	}
-	results := ex.Apply(p)
-	plan.Print(stdout, results)
-	if plan.AnyRefused(results) {
+	switch {
+	case euid == 0 || preflight:
+		// Root as the invoker applies its half itself; preflight previews it
+		// as whoever runs it, reading /etc.
+		label := "== root's files"
+		if preflight && euid != 0 {
+			label += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+		}
+		fmt.Fprintln(stdout, label)
+		rs := rootHalf(r, f.opts, f.dryRun)
+		report.Print(stdout, rs)
+		failed = failed || report.AnyRefused(rs)
+	default:
+		fmt.Fprintln(stdout, "== root's files (sudo sch root-apply)")
+		if err := runRootHelper(f.opts, f.dryRun, stdout, stderr); err != nil {
+			fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
+			failed = true
+		}
+	}
+	return exit(failed)
+}
+
+func exit(failed bool) int {
+	if failed {
 		return 1
 	}
 	return 0
 }
 
-// onlyInvoker limits root's user steps to the account that ran sudo. A plan
-// can name any uid, and root can become any uid: without this, an account
-// allowed to run only "sudo sch apply" could write files as any other account.
-// SUDO_UID only narrows what root does here (sudo sets it; a caller can change
-// it only where sudoers grants SETENV); it never chooses a binary or a path.
-// Without it (root not started by sudo) no user step runs.
-func onlyInvoker(run func(int, []plan.Step) ([]plan.Result, error), sudoUID string) func(int, []plan.Step) ([]plan.Result, error) {
-	invoker, err := strconv.Atoi(sudoUID)
-	return func(uid int, steps []plan.Step) ([]plan.Result, error) {
-		switch {
-		case sudoUID == "" || err != nil || invoker <= 0:
-			return nil, errors.New("root applies a user's steps only for the account that ran sudo, and SUDO_UID names none")
-		case uid != invoker:
-			return nil, fmt.Errorf("a step for uid %d, but sudo was run by uid %d; root applies user steps only for that account", uid, invoker)
-		}
-		return run(uid, steps)
+// userHalf builds the user's plan (the built-in planner, or --plan as that
+// user) and its executor.
+func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, error) {
+	uid, gid := os.Geteuid(), os.Getegid()
+	home, err := homeOf(uid)
+	if err != nil {
+		return nil, nil, err
 	}
+	ex := &plan.Executor{Resolver: r, UID: uid, GID: gid, DryRun: f.dryRun, Self: selfBytes}
+	if uid == 0 {
+		ex.Policy, ex.Home = trust.Root(), home // root's own files, at root's passwd home
+	} else {
+		ex.Policy, _ = trust.PrivateGroup(r, uid, gid) // falls back to User(uid)
+	}
+	if f.planPath == "" {
+		return demoPlan(uid, gid, home), ex, nil
+	}
+	var in io.Reader = stdin
+	if f.planPath != "-" {
+		fh, err := os.Open(f.planPath) // as the user, with the user's own rights
+		if err != nil {
+			return nil, nil, fmt.Errorf("the plan cannot be opened: %v", err)
+		}
+		defer fh.Close()
+		in = fh
+	}
+	p, err := plan.Parse(in)
+	return p, ex, err
+}
+
+func selfBytes() ([]byte, error) {
+	h, err := selfExe()
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	return io.ReadAll(io.NewSectionReader(h.File(), 0, h.Info().Size))
+}
+
+// demoPlan is the user planner until the config writers exist: a demo file in
+// the user's passwd home (decision 1: never $HOME).
+func demoPlan(uid, gid int, home string) *plan.Plan {
+	own := &plan.Owner{UID: uid, GID: gid}
+	cfg := filepath.Join(home, ".config")
+	dir := filepath.Join(cfg, "supply-chain-hardening")
+	note := "supply-chain-hardening v3 core milestone: written by your own account.\n"
+	return &plan.Plan{Schema: plan.Schema, Steps: []plan.Step{
+		{Op: plan.EnsureDir, Dest: cfg, Owner: own, Mode: "0755", Reason: "demo: your config directory"},
+		{Op: plan.EnsureDir, Dest: dir, Owner: own, Mode: "0700", Reason: "demo: this project's per-user directory"},
+		{Op: plan.WriteFile, Dest: filepath.Join(dir, "demo.txt"), Content: &note, Owner: own, Mode: "0600", Reason: "demo: a file written as you"},
+	}}
+}
+
+func passwdHome(uid int) (string, error) {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return "", fmt.Errorf("no account for uid %d in the account database: %v", uid, err)
+	}
+	if plan.CheckPath(u.HomeDir) != nil {
+		return "", fmt.Errorf("uid %d: its home %s is not a clean absolute path", uid, trust.Quote(u.HomeDir))
+	}
+	return u.HomeDir, nil
+}
+
+// rootHalf computes and applies root's steps (or previews them).
+func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	allow := root.DefaultAllowlist()
+	facts := root.Gather(ctx, r, allow, selfExe)
+	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
+	return ex.Apply(ctx, o, facts)
+}
+
+// cmdRootApply is the root half. It reads only Options, from stdin.
+func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("root-apply", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dryRun := fs.Bool("dry-run", false, "change nothing")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: sch root-apply [--dry-run] < options.json")
+		return 2
+	}
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(stderr, "sch root-apply: the root half runs as root (sch apply starts it through sudo)")
+		return 2
+	}
+	o, err := root.ParseOptions(stdin)
+	if err != nil {
+		fmt.Fprintln(stderr, "sch root-apply: "+err.Error())
+		return 2
+	}
+	if o.Wrappers && !wrappersReady {
+		fmt.Fprintln(stderr, "sch root-apply: wrappers are not built yet (step 4); refusing")
+		return 2
+	}
+	r, err := newResolver()
+	if err != nil {
+		fmt.Fprintln(stderr, "sch root-apply: "+err.Error())
+		return 1
+	}
+	defer r.Close()
+	rs := rootHalf(r, o, *dryRun)
+	report.Print(stdout, rs)
+	return exit(report.AnyRefused(rs))
+}
+
+// sudoRootApply runs "sudo -- <this sch> root-apply" with the options on
+// stdin. It runs as the person, so it may use the terminal for sudo's prompt.
+func sudoRootApply(o root.Options, dryRun bool, stdout, stderr io.Writer) error {
+	r, err := trust.System()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	sudo, err := r.OpenExec(sudoPath, trust.Root())
+	if err != nil {
+		return err
+	}
+	sudo.Close()
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	args := []string{"--", self, "root-apply"}
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	cmd := exec.Command(sudoPath, args...)
+	cmd.Stdin = bytes.NewReader(body)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	return cmd.Run()
 }

@@ -1,9 +1,7 @@
-// Package plan is the plan/apply split: the schema a planner (running as the
-// invoking user) writes, and the executors that apply it. The root executor
-// applies only steps on the root allowlist, through safefs, in directories the
-// trust package opened; anything else is refused, however the planner was led
-// to ask for it. Steps that belong to a user run in a child process running as
-// that user (package runas), never as root.
+// Package plan is the user half of sch: the plan of a user's own files (the
+// planner runs as that user) and the executor that applies it, as that user,
+// under the user trust policy. Root takes no plan (decision 1, H1): its half
+// is package root, which computes its own steps.
 package plan
 
 import (
@@ -18,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/echennells/supply-chain-hardening/internal/report"
 )
 
 // Schema names this plan format.
@@ -36,8 +36,8 @@ const (
 	EnsureDir Op = "ensure_dir"
 	// MoveAside renames the tool at Dest to Dest-real, for its wrapper.
 	MoveAside Op = "move_aside"
-	// InstallWrapper puts a copy of Target (the sch binary, trusted at apply
-	// time) at Dest, where it runs as the wrapper for Dest's name.
+	// InstallWrapper puts a copy of the running sch binary (trusted under the
+	// user policy at apply time) at Dest, where it runs as Dest's wrapper.
 	InstallWrapper Op = "install_wrapper"
 	// MergeNpmrc merges our block into an npmrc. Not implemented in this
 	// milestone: every executor refuses it.
@@ -46,8 +46,8 @@ const (
 
 var knownOps = map[Op]bool{WriteFile: true, EnsureDir: true, MoveAside: true, InstallWrapper: true, MergeNpmrc: true}
 
-// Owner is the numeric owner a step's result gets, and who applies it: uid 0
-// is the root step; any other uid is applied by a process running as that uid.
+// Owner is the numeric owner a step's result gets. It must be the uid that
+// applies the plan.
 type Owner struct {
 	UID int `json:"uid"`
 	GID int `json:"gid"`
@@ -58,7 +58,6 @@ type Step struct {
 	Op      Op      `json:"op"`
 	Dest    string  `json:"dest"`
 	Content *string `json:"content,omitempty"`
-	Target  string  `json:"target,omitempty"`
 	Owner   *Owner  `json:"owner"`
 	Mode    string  `json:"mode,omitempty"`           // "0644": four octal digits, leading 0
 	Replace string  `json:"replace_sha256,omitempty"` // our earlier version, which may be replaced
@@ -71,9 +70,8 @@ type Plan struct {
 	Steps  []Step `json:"steps"`
 }
 
-// Parse reads and checks a plan. Its errors never quote the input: root may be
-// reading a file the caller cannot (engineering rule 9), so only offsets, field
-// names and step numbers are reported.
+// Parse reads and checks a plan. Its errors never quote the input (only
+// offsets, field names and step numbers).
 func Parse(r io.Reader) (*Plan, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxPlanBytes+1))
 	if err != nil {
@@ -140,8 +138,8 @@ func (s *Step) Validate() error {
 	if s.Owner.UID < 0 || s.Owner.GID < 0 || s.Owner.UID > 1<<31-1 || s.Owner.GID > 1<<31-1 {
 		return errors.New("owner uid and gid must be between 0 and 2^31-1")
 	}
-	if s.Reason == "" || !printable(s.Reason) || len(s.Reason) > 500 {
-		return errors.New("reason must be one printable line of at most 500 bytes")
+	if !report.Printable(s.Reason) || len(s.Reason) > 500 {
+		return errors.New("reason must be one line of printable ASCII, at most 500 bytes")
 	}
 	needContent := s.Op == WriteFile || s.Op == MergeNpmrc
 	if needContent != (s.Content != nil) {
@@ -149,17 +147,6 @@ func (s *Step) Validate() error {
 			return fmt.Errorf("%s needs content", s.Op)
 		}
 		return fmt.Errorf("%s takes no content", s.Op)
-	}
-	if (s.Op == InstallWrapper) != (s.Target != "") {
-		if s.Op == InstallWrapper {
-			return errors.New("install_wrapper needs target")
-		}
-		return fmt.Errorf("%s takes no target", s.Op)
-	}
-	if s.Target != "" {
-		if err := CheckPath(s.Target); err != nil {
-			return fmt.Errorf("target: %v", err)
-		}
 	}
 	if s.Op == MoveAside {
 		if s.Mode != "" {
@@ -228,16 +215,4 @@ func CheckPath(p string) error {
 		return errors.New("last element longer than 255 bytes")
 	}
 	return nil
-}
-
-func printable(s string) bool {
-	if !utf8.ValidString(s) {
-		return false
-	}
-	for _, r := range s {
-		if r < ' ' || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 {
-			return false
-		}
-	}
-	return true
 }
