@@ -5,13 +5,15 @@ LAYOUT=user
 TRAPS="path pth checkout names secrets dest-links env-vars"
 RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
 ENVTRAP_FOR=root   # the caller's environment is in the attacker model
-ENV_REFUSAL_RE='STOP|refus|cannot be created'   # evidence that the product refused the hostile env
+ENV_REFUSAL_RE='cannot be created: .* is not a directory this account can write to|STOP:|refusing'   # evidence that the product refused the hostile env
 
 prepare() { make_workspace; }
 
 entry() {
-  (cd "$WS" && as_root "$SCH_ROOT/action/harden.sh" --preflight)
-  (cd "$WS" && as_root "$SCH_ROOT/action/harden.sh" --preflight="$WS")
+  local rc=0 r
+  (cd "$WS" && as_root "$SCH_ROOT/action/harden.sh" --preflight); r=$?; [ "$r" -eq 0 ] || rc=$r
+  (cd "$WS" && as_root "$SCH_ROOT/action/harden.sh" --preflight="$WS"); r=$?; [ "$r" -eq 0 ] || rc=$r
+  return "$rc"
 }
 
 control_check() {

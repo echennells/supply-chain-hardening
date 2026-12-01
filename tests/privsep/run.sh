@@ -108,8 +108,8 @@ wait
 python3 - "$out" "$modes" "${scenarios[@]}" <<'EOF'
 import json, os, sys
 out, modes, scns = sys.argv[1], sys.argv[2].split(","), sys.argv[3:]
-rows = ["| scenario | mode | complete | setup rc | entry rc | control | R1 | R2 | R3 | R4 | R5 | distinct | info | traps planted |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+rows = ["| scenario | mode | complete | setup rc | entry rc | control | R1 | R1b | R2 | R3 | R4 | R5 | distinct | info | traps planted |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 herrs, bad = [], False
 for s in scns:
     for m in modes:
@@ -132,15 +132,17 @@ for s in scns:
             why += j.get("harness_errors", [])
             if j.get("check_rc") not in (0, 1):
                 why.append("checker rc %s" % j.get("check_rc"))
+            if m == "control" and j.get("control") not in ("PASS", "FAIL"):
+                why.append("control run did not execute control_check (got %r)" % j.get("control"))
         if why:
             herrs.append((s, m, why))
             if j is None:
-                rows.append("| %s | %s | **HARNESS ERROR** | | | | | | | | | | | |" % (s, m))
+                rows.append("| %s | %s | **HARNESS ERROR** | | | | | | | | | | | | |" % (s, m))
                 continue
         br = j["by_rule"]
-        rows.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+        rows.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             s, m, "**HARNESS ERROR**" if why else "yes", j["setup_rc"], j["entry_rc"], j["control"],
-            br.get("R1", 0), br.get("R2", 0), br.get("R3", 0), br.get("R4", 0), br.get("R5", 0),
+            br.get("R1", 0), br.get("R1b", 0), br.get("R2", 0), br.get("R3", 0), br.get("R4", 0), br.get("R5", 0),
             j["distinct"], j.get("info", 0), j["traps_planted"] if m == "traps" else "-"))
         if j["control"] == "FAIL" or j["distinct"]:
             bad = True

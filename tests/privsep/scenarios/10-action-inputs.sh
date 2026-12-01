@@ -32,16 +32,26 @@ action_run() {  # action_run <env file of inputs, or "">
      GITHUB_ENV="$T/github_env" GITHUB_OUTPUT="$T/github_output" GITHUB_PATH="$T/github_path" \
      GITHUB_STEP_SUMMARY="$T/github_step_summary" GITHUB_ACTION_PATH="$SCH_DEV/action" \
      "${inputs[@]}" EMIT=github bash "$SCH_DEV/action/harden.sh")
-  say "action rc=$?"
+  local r=$?
+  say "action rc=$r"
+  return "$r"
 }
 
 entry() {
-  local f
+  local f r ran=0 ok=0
   if ls "$ENVDIR"/ci-inputs-*.env >/dev/null 2>&1; then
     for f in "$ENVDIR"/ci-inputs-*.env; do
       say "inputs: $f"
+      ran=$((ran + 1))
       action_run "$f"
+      r=$?
+      [ "$r" -eq 0 ] && ok=$((ok + 1))
+      # 126/127 or unexpected crash; hostile sets may exit 0, 1 (env refusal) or 2 (input validation)
+      case "$r" in 0|1|2) ;; *) return "$r" ;; esac
     done
+    # At least one valid input set (e.g. ci-inputs-2) must succeed; all failing means the product crashed (R2-6).
+    [ "$ran" -gt 0 ] && [ "$ok" -gt 0 ] && return 0
+    return 1
   else
     action_run ""
   fi

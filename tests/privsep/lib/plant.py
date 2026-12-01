@@ -597,22 +597,28 @@ class Planter:
                     names.add(n.group(1))
         return names
 
-    def k_envscan(self, t, cat):
-        """Every environment variable the product's sources read (shell
-        `$NAME`/`${NAME...}`, Go os.Getenv/os.LookupEnv, Python os.environ/
-        os.getenv), found by scanning at run time, gets a value pointing into
-        a tree mallory owns that every test account can read (/work/envtrap):
-        a directory of fake tools when the code uses it as a directory
-        (`$NAME/...`, filepath.Join(os.Getenv(NAME), ...)), a fake tool file
-        otherwise. os.Environ() passthroughs are listed for review."""
-        shell_rx = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)((?::?[-+=?][^}]*)?\})?(/)?")
+    DIR_NAME_RE = re.compile(
+        r"(^XDG_|_(HOME|DIR|ROOT|PREFIX|INSTALL|CACHE|CONFIG|DATA|STATE|BIN|BASE|TMPDIR|PATH)$"
+        r"|^(TMPDIR|GOPATH|GOROOT|NVM_DIR|RUSTUP_HOME|CARGO_HOME|POETRY_HOME|COMPOSER_HOME"
+        r"|BUN_INSTALL|DENO_DIR|PNPM_HOME|UV_CACHE_DIR|PIP_CACHE_DIR|GRADLE_USER_HOME|NUGET_PACKAGES)$)"
+    )
+    TYPED_DEFAULT_RE = re.compile(
+        r"^(true|false|yes|no|on|off|plain|github|json|text|warn|error|info|debug|strict|advisory|config|[0-9]+)$",
+        re.I,
+    )
+
+    def scan_env_vars(self, sources):
+        """Scan product sources and return (names, excluded, passthrough)."""
+        shell_rx = re.compile(r"""\$\{?([A-Za-z_][A-Za-z0-9_]*)((?::?[-+=?][^}]*)?\})?(")?(/)?""")
+        shell_assign_rx = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)="?\$\{?([A-Z_][A-Z0-9_]*)(?::?[-+=?][^}]*)?\}?"?')
         go_rx = re.compile(r'os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)')
-        go_dir_rx = re.compile(r'filepath\.Join\(\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
+        go_dir_rx = re.compile(r'(?:file)?path\.Join\(\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
+        go_bind_rx = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)?\s*:?=\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)')
         py_rx = re.compile(r"""os\.(?:environ(?:\.get)?\s*[\[(]|getenv\s*\()\s*["']([A-Za-z_][A-Za-z0-9_]*)["']""")
         uses = {}
         passthrough = []
         files = set()
-        for pat in t["sources"]:
+        for pat in sources:
             for f in glob.glob(os.path.join(self.a.source, pat), recursive=True):
                 if os.path.isfile(f) and "/tests/" not in f:
                     files.add(f)
@@ -623,9 +629,14 @@ class Planter:
                 continue
             if f.endswith(".go"):
                 for m in go_rx.finditer(text):
-                    uses.setdefault(m.group(1), set()).add("file")
+                    n = m.group(1)
+                    uses.setdefault(n, set()).add("dir" if self.DIR_NAME_RE.search(n) else "file")
                 for m in go_dir_rx.finditer(text):
                     uses.setdefault(m.group(1), set()).add("dir")
+                for m in go_bind_rx.finditer(text):
+                    local, envname = m.group(1), m.group(2)
+                    if re.search(r'(?:file)?path\.Join\([^)]*\b%s\b|\b%s\s*\+\s*"/' % (re.escape(local), re.escape(local)), text):
+                        uses.setdefault(envname, set()).add("dir")
                 if "os.Environ()" in text:
                     passthrough.append(os.path.relpath(f, self.a.source))
             elif f.endswith(".py"):
@@ -636,11 +647,16 @@ class Planter:
                     n = m.group(1)
                     if not re.match(r"^[A-Z_][A-Z0-9_]*$", n):
                         continue          # shell locals are lower case here; env names are not
-                    uses.setdefault(n, set()).add("dir" if m.group(3) == "/" else "file")
+                    is_dir = (m.group(4) == "/") or bool(self.DIR_NAME_RE.search(n))
+                    uses.setdefault(n, set()).add("dir" if is_dir else "file")
+                for m in shell_assign_rx.finditer(text):
+                    local, envname = m.group(1), m.group(2)
+                    if re.search(r'\$\{?%s\}?"?/' % re.escape(local), text):
+                        uses.setdefault(envname, set()).add("dir")
         inputs = self.declared_inputs()
-        # A variable the code gives a literal, non-path default (`X="${X:-false}"`,
-        # `${X:-48}`) is a typed input: the code validates it, and a path is not a
-        # value it can take, so it cannot steer a binary. Read from the code.
+        # A variable the code gives a literal typed default (`X="${X:-false}"`,
+        # `${X:-48}`) is a typed input: restrict to known booleans/modes/numbers
+        # so defaulted binary names like `${TOOL:-npm}` are never excluded (R2-7).
         typed = {}
         default_rx = re.compile(r'\b([A-Z_][A-Z0-9_]*)="?\$\{\1:-([^}$/"]+)\}')
         for f in sorted(files):
@@ -651,7 +667,7 @@ class Planter:
             except OSError:
                 continue
             for m in default_rx.finditer(text):
-                if re.match(r"^[A-Za-z0-9_.,+-]+$", m.group(2)):
+                if self.TYPED_DEFAULT_RE.match(m.group(2)):
                     typed.setdefault(m.group(1), m.group(2))
         names = {}
         excluded = {}
@@ -668,6 +684,18 @@ class Planter:
                 excluded[n] = "a typed input: the code defaults it to %r and validates it" % typed[n]
             else:
                 names[n] = "dir" if "dir" in u else "file"
+        return names, excluded, passthrough
+
+    def k_envscan(self, t, cat):
+        """Every environment variable the product's sources read (shell
+        `$NAME`/`${NAME...}`, Go os.Getenv/os.LookupEnv, Python os.environ/
+        os.getenv), found by scanning at run time, gets a value pointing into
+        a tree mallory owns that every test account can read (/work/envtrap):
+        a directory of fake tools when the code uses it as a directory
+        (`$NAME/...`, `"${NAME}"/...`, assigned var used with `/`, Go
+        filepath.Join, or a directory-shaped env name), a fake tool file
+        otherwise. os.Environ() passthroughs are listed for review."""
+        names, excluded, passthrough = self.scan_env_vars(t["sources"])
         if not names:
             self.skipped(t["id"], "the scan found no environment variable in %s: the source layout is not "
                                   "what the scan expects" % t["sources"])
@@ -766,10 +794,12 @@ class Planter:
     # -- driver
     def run(self, catalogue, categories, phase):
         cats = set(categories)
+        seen_cats = set()
         for f in sorted(glob.glob(os.path.join(catalogue, "*.toml"))):
             with open(f, "rb") as fh:
                 doc = tomllib.load(fh)
             cat = doc["category"]
+            seen_cats.add(cat)
             if cat not in cats:
                 continue
             for t in doc.get("trap", []):
@@ -796,6 +826,10 @@ class Planter:
                     # a trap id that a lure reports with, where the lure is a name or
                     # a value rather than a file of its own
                     self.planted(d["id"], cat, d.get("planter", t["attacker"][0]), d.get("path", ""), d["lure"])
+        unknown_cats = sorted(cats - seen_cats)
+        if unknown_cats:
+            self.errors.append("unknown trap category(ies) in TRAPS: %s (known: %s)"
+                               % (", ".join(unknown_cats), ", ".join(sorted(seen_cats))))
         os.makedirs(self.a.env_dir, mode=0o755, exist_ok=True)
         for u, lines in self.env_lines.items():
             with open(os.path.join(self.a.env_dir, u + ".env"), "a") as fh:

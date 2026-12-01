@@ -44,7 +44,7 @@ trees = [
   { base = "/work/envtrap-dev", owner = "dev", users = ["envtrap-dev", "sudo", "ci"], dir_mode = "0755" },
 ]
 sources = ["action/*.sh", "action/*.yml", "action/verify/*", "files/*", "templates/*", "tasks/*.yml",
-           "cmd/**/*.go", "internal/**/*.go", "*.go", "**/*.py"]
+           "cmd/**/*.go", "internal/**/*.go", "pkg/**/*.go", "*.go", "**/*.py"]
 subdirs = ["", "bin", "venv/bin", ".local/bin", "shims", "node_modules/.bin", "lib/node_modules/.bin"]
 tools = ["bun", "bunx", "deno", "node", "npm", "npx", "pnpm", "yarn", "corepack", "uv", "uvx", "pip", "pip3",
          "python", "python3", "poetry", "pipx", "composer", "php", "cargo", "rustc", "rustup", "cargo-cooldown",

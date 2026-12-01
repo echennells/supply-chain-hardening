@@ -14,9 +14,14 @@ prepare() { make_workspace; }
 setup() { role_apply; }
 
 entry() {
-  (cd "$WS" && as_dev_sudoenv sudo -E -n /usr/local/bin/supply-chain-verify --json)
-  (cd "$WS" && as_root /usr/local/bin/supply-chain-verify --json)
-  (cd "$WS" && as_root "$SCH_ROOT/action/verify.sh" --emit=plain --json)
+  local rc=0 r
+  (cd "$WS" && as_dev_sudoenv sudo -E -n /usr/local/bin/supply-chain-verify --json); r=$?
+  [ "$r" -eq 0 ] || [ "$r" -eq 1 ] || return "$r"; [ "$r" -gt "$rc" ] && rc=$r
+  (cd "$WS" && as_root /usr/local/bin/supply-chain-verify --json); r=$?
+  [ "$r" -eq 0 ] || [ "$r" -eq 1 ] || return "$r"; [ "$r" -gt "$rc" ] && rc=$r
+  (cd "$WS" && as_root "$SCH_ROOT/action/verify.sh" --emit=plain --json); r=$?
+  [ "$r" -eq 0 ] || [ "$r" -eq 1 ] || return "$r"; [ "$r" -gt "$rc" ] && rc=$r
+  return "$rc"
 }
 
 control_check() {

@@ -101,6 +101,10 @@ def main():
         os.write(log, json.dumps(rec, sort_keys=True).encode() + b"\n")
         os.fsync(log)
 
+    ctl_token = os.environ.get("PRIVSEP_CTL_TOKEN", "")
+    # Strict monotonic phase state machine (R2-10): setup -> entry -> done -> heartbeat.
+    cur_phase = ["setup"]
+    next_phase = {"setup": "entry", "entry": "done"}
     write({"kind": "phase", "phase": "setup"})
     sel = selectors.DefaultSelector()
     sel.register(mark, selectors.EVENT_READ, "mark")
@@ -122,14 +126,35 @@ def main():
                 msg = data.decode("utf-8", "replace").replace("\n", "\\n").strip()[:2000]
                 if k.data == "ctl":
                     if uid != 0:
-                        pass
-                    elif msg.startswith("phase "):
-                        write({"kind": "phase", "phase": msg[6:].strip()})
-                    elif msg == "heartbeat":
+                        conn.sendall(b"err")
+                        continue
+                    if ctl_token:
+                        parts = msg.split(" ", 1)
+                        if len(parts) != 2 or not hmac.compare_digest(parts[0], ctl_token):
+                            conn.sendall(b"err")
+                            continue
+                        cmd = parts[1].strip()
+                    else:
+                        cmd = msg
+                    if cmd.startswith("phase "):
+                        want = cmd[6:].strip()
+                        if next_phase.get(cur_phase[0]) != want:
+                            conn.sendall(b"err")
+                            continue
+                        cur_phase[0] = want
+                        write({"kind": "phase", "phase": want})
+                    elif cmd == "heartbeat":
+                        if cur_phase[0] != "done":
+                            conn.sendall(b"err")
+                            continue
+                        cur_phase[0] = "heartbeat"
                         write({"kind": "heartbeat"})
-                    elif msg == "quit":
+                    elif cmd == "quit":
                         conn.sendall(b"ok")
                         return 0
+                    else:
+                        conn.sendall(b"err")
+                        continue
                 else:
                     write({"kind": "mark", "pid": pid, "uid": uid, "gid": gid, "msg": msg,
                            "ancestry": ancestry(pid)})

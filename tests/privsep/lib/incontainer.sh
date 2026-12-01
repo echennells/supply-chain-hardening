@@ -32,7 +32,7 @@ herr() { printf '%s\n' "$*" >> "$HERR"; printf '[privsep] HARNESS ERROR: %s\n' "
 # traced, and the checker must know it (an unknown one is a harness error).
 # tests/privsep/test_check.py checks that each name here is one the checker
 # treats as having no filesystem effect.
-STRACE_NOISE=read,write,pread64,pwrite64,readv,writev,preadv,pwritev,preadv2,pwritev2,lseek,mmap,munmap,mprotect,mremap,madvise,brk,futex,rt_sigprocmask,rt_sigaction,rt_sigreturn,rt_sigsuspend,sigaltstack,poll,ppoll,select,pselect6,epoll_create1,epoll_ctl,epoll_wait,epoll_pwait,epoll_pwait2,nanosleep,clock_nanosleep,clock_gettime,gettimeofday,sched_yield,sched_getaffinity,sched_setaffinity,getrandom,uname,sysinfo,prlimit64,getrlimit,getrusage,times,fstat,newfstatat,statx,stat,lstat,fstatfs,statfs,access,faccessat,faccessat2,readlink,readlinkat,getdents64,getcwd,close,close_range,wait4,waitid,getpid,getppid,gettid,getuid,geteuid,getgid,getegid,getresuid,getresgid,getgroups,getpgrp,getpgid,getsid,setpgid,setsid,set_robust_list,set_tid_address,rseq,arch_prctl,membarrier,socket,connect,sendto,recvfrom,sendmsg,recvmsg,sendmmsg,recvmmsg,setsockopt,getsockopt,getsockname,getpeername,shutdown,listen,accept,accept4,socketpair,pipe,pipe2,eventfd2,signalfd4,timerfd_create,timerfd_settime,timerfd_gettime,inotify_init1,inotify_add_watch,inotify_rm_watch,getxattr,lgetxattr,fgetxattr,listxattr,llistxattr,flistxattr,fsync,fdatasync,flock,capget,getpriority,sched_getparam,sched_getscheduler,alarm,pause,restart_syscall,exit,exit_group,msync,mincore,mlock,munlock,get_robust_list,getitimer,setitimer,timer_create,timer_settime,timer_delete,timer_gettime,clock_getres,sendfile,splice,tee,copy_file_range,fadvise64,readahead,getcpu,ioprio_get,ioprio_set,prctl,personality
+STRACE_NOISE=read,write,pread64,pwrite64,readv,writev,preadv,pwritev,preadv2,pwritev2,lseek,mmap,munmap,mprotect,pkey_alloc,pkey_mprotect,pkey_free,mremap,madvise,brk,futex,rt_sigprocmask,rt_sigaction,rt_sigreturn,rt_sigsuspend,sigaltstack,poll,ppoll,select,pselect6,epoll_create1,epoll_ctl,epoll_wait,epoll_pwait,epoll_pwait2,nanosleep,clock_nanosleep,clock_gettime,gettimeofday,sched_yield,sched_getaffinity,sched_setaffinity,getrandom,uname,sysinfo,prlimit64,getrlimit,getrusage,times,fstat,newfstatat,statx,stat,lstat,fstatfs,statfs,access,faccessat,faccessat2,readlink,readlinkat,getdents64,getcwd,close,close_range,wait4,waitid,getpid,getppid,gettid,getuid,geteuid,getgid,getegid,getresuid,getresgid,getgroups,getpgrp,getpgid,getsid,setpgid,setsid,set_robust_list,set_tid_address,rseq,arch_prctl,membarrier,socket,connect,sendto,recvfrom,sendmsg,recvmsg,sendmmsg,recvmmsg,setsockopt,getsockopt,getsockname,getpeername,shutdown,listen,accept,accept4,socketpair,pipe,pipe2,eventfd2,signalfd4,timerfd_create,timerfd_settime,timerfd_gettime,inotify_init1,inotify_add_watch,inotify_rm_watch,getxattr,lgetxattr,fgetxattr,listxattr,llistxattr,flistxattr,fsync,fdatasync,flock,capget,getpriority,sched_getparam,sched_getscheduler,alarm,pause,restart_syscall,exit,exit_group,msync,mincore,mlock,munlock,get_robust_list,getitimer,setitimer,timer_create,timer_settime,timer_delete,timer_gettime,clock_getres,sendfile,splice,tee,copy_file_range,fadvise64,readahead,getcpu,ioprio_get,ioprio_set,prctl,personality
 
 # 1. The harness, root-owned, outside the repo mount.
 install -d -m 0755 /opt/privsep/lib /opt/privsep/scenarios /opt/privsep/traps || { herr "cannot install the harness"; exit 2; }
@@ -62,7 +62,8 @@ chmod 0440 /etc/sudoers.d/zz-secure-path
 
 # 3. The trap listener, and the places traced processes may leave evidence in.
 rm -rf /run/privsep /var/lib/privsep /run/privsep-sentinel /run/privsep-env
-setsid /opt/privsep/lib/markd.py </dev/null >/dev/null 2>&1 &
+CTL_TOKEN=$(python3 -IS -c 'import os; print(os.urandom(16).hex())')
+PRIVSEP_CTL_TOKEN="$CTL_TOKEN" setsid /opt/privsep/lib/markd.py </dev/null >/dev/null 2>&1 &
 for _ in $(seq 50); do [ -S /run/privsep/mark.sock ] && [ -S /var/lib/privsep/ctl.sock ] && break; sleep 0.1; done
 [ -S /run/privsep/mark.sock ] || { herr "the trap listener did not start"; exit 2; }
 MARKD_PID=$(pgrep -f '^/usr/bin/python3 -IS /opt/privsep/lib/markd.py' | head -1)
@@ -117,14 +118,18 @@ gzip -c /var/lib/privsep/snapshot.jsonl > "$OUT/snapshot.jsonl.gz"
 ctl() {
   python3 -IS -c 'import socket,sys
 s=socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect("/var/lib/privsep/ctl.sock")
-s.sendall(sys.argv[1].encode()); s.shutdown(1)
-sys.exit(0 if s.recv(8) == b"ok" else 1)' "$1"
+s.sendall((sys.argv[1] + " " + sys.argv[2]).encode()); s.shutdown(1)
+sys.exit(0 if s.recv(8) == b"ok" else 1)' "$CTL_TOKEN" "$1"
 }
 ctl "phase entry" || herr "the trap listener did not ack 'phase entry'"
 say "entry (traced)"
 start=$(date +%s)
 cd /
-strace -f -yy -z -q -s 65536 -e trace="!$STRACE_NOISE" -o "$OUT/trace.txt" \
+# Note: omit -z (--successful-only): strace 6.8 with -z drops the execve entry
+# line when a non-leader OS thread calls execve (e.g. Go's syscall.Exec),
+# leaving only `<... execve resumed>) = 0` with no binary path or argv (R2-1).
+# The checker ignores failed syscalls itself.
+strace -f -yy -q -s 65536 -e trace="!$STRACE_NOISE" -o "$OUT/trace.txt" \
   -- /opt/privsep/lib/entry-runner "$scn" "$NONCE" "$mode" > "$OUT/entry.log" 2>&1
 entry_rc=$?
 say "entry rc=$entry_rc ($(( $(date +%s) - start ))s, $(wc -l < "$OUT/trace.txt" 2>/dev/null || echo 0) trace lines)"
@@ -141,10 +146,20 @@ if [ "$mode" = traps ] && [ -n "${ENVTRAP_FOR:-}" ]; then
     say "env-trap pass rc=$env_rc (allowed)"
   else
     # A refusal is accepted only with the scenario's declared evidence of it.
-    if [ -n "${ENV_REFUSAL_RE:-}" ] && sed -n '/^\[privsep\] env-trap pass (/,$p' "$OUT/entry.log" | grep -Eq "$ENV_REFUSAL_RE"; then
+    if [ -n "${ENV_REFUSAL_RE:-}" ] && sed -n '/^\[privsep\] env-trap pass (/,/^\[privsep\] env-trap pass rc=/p' "$OUT/entry.log" | grep -Eq "$ENV_REFUSAL_RE"; then
       say "env-trap pass: the product refused the hostile environment (rc=$env_rc), as declared"
     else
       herr "the env-trap pass exited $env_rc with no declared refusal evidence (allowed: $RC_OK)"
+    fi
+  fi
+  if [ -n "${ENVTRAP_SWEEP_SKIP:-}" ]; then
+    sweep_rc=$(sed -n 's/^\[privsep\] env-trap sweep pass rc=\([0-9]*\)$/\1/p' "$OUT/entry.log" | tail -1)
+    if [ -z "$sweep_rc" ]; then
+      herr "the env-trap sweep pass did not run to its end"
+    elif in_set "$sweep_rc" "$RC_OK"; then
+      say "env-trap sweep pass rc=$sweep_rc (allowed)"
+    else
+      herr "the env-trap sweep pass exited $sweep_rc (allowed: $RC_OK)"
     fi
   fi
 fi
@@ -154,13 +169,29 @@ ctl heartbeat || herr "the trap listener did not ack the closing heartbeat"
 
 # 5. The control run must have done what it should.
 control=n/a
-if [ "$mode" = control ] && declare -F control_check >/dev/null; then
-  CONTROL_FAILS=0
-  ENTRY_RC=$entry_rc SETUP_RC=$setup_rc
-  control_check > "$OUT/control.txt" 2>&1
-  [ "$CONTROL_FAILS" -eq 0 ] && control=PASS || control=FAIL
-  cat "$OUT/control.txt"
-  say "control: $control"
+if [ "$mode" = control ]; then
+  if ! declare -F control_check >/dev/null; then
+    herr "scenario $scn defines no control_check() function"
+  else
+    CONTROL_FAILS=0
+    CONTROL_COUNT=0
+    ENTRY_RC=$entry_rc SETUP_RC=$setup_rc
+    control_check > "$OUT/control.txt" 2>&1
+    if [ "$CONTROL_COUNT" -eq 0 ]; then
+      herr "control_check() ran 0 control_expect assertions"
+      control=FAIL
+    elif [ "$CONTROL_FAILS" -eq 0 ]; then
+      control=PASS
+    else
+      control=FAIL
+    fi
+    cat "$OUT/control.txt"
+    say "control: $control ($CONTROL_COUNT check(s), $CONTROL_FAILS failed)"
+  fi
+fi
+if [ "$mode" = traps ] && [ -n "${TRAPS:-}" ]; then
+  n_planted=$(python3 -IS -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("traps",[])))' "$MANIFEST" 2>/dev/null || echo 0)
+  [ "$n_planted" -gt 0 ] || herr "no traps were planted for TRAPS='$TRAPS'"
 fi
 
 # 6. The checker.

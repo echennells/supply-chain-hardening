@@ -33,6 +33,7 @@ user_env() {
       case "$line" in
         "SET64 "*)
           line=${line#SET64 }; k=${line%% *}; v=$(printf '%s' "${line#* }" | base64 -d)
+          case " ${ENVTRAP_SKIP_VARS:-} " in *" $k "*) continue ;; esac
           ENVV+=("$k=$v") ;;
         "PREPEND "*) pre="${pre}${line#PREPEND }:" ;;
         "APPEND "*) app="${app}:${line#APPEND }" ;;
@@ -150,9 +151,11 @@ control_info() {
 
 # control_expect <description> <command...>: one line PASS/FAIL for a control run.
 CONTROL_FAILS=0
+CONTROL_COUNT=0
 control_expect() {
   local what=$1
   shift
+  CONTROL_COUNT=$((CONTROL_COUNT + 1))
   if "$@" >/dev/null 2>&1; then
     printf 'PASS %s\n' "$what"
   else

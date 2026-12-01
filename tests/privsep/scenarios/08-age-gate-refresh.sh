@@ -13,10 +13,11 @@ export PRIVSEP_OWN_LINKS=witness
 setup() { role_apply; }
 
 entry() {
-  local line cmd
+  local line cmd r fail=0 ran=0
   while IFS= read -r line; do
     case "$line" in ExecStart=*) ;; *) continue ;; esac
     cmd=${line#ExecStart=}
+    ran=$((ran + 1))
     if [ "${cmd#+}" != "$cmd" ]; then
       say "unit line as root: ${cmd#+}"
       env -i HOME=/home/dev USER=dev LOGNAME=dev SHELL=/bin/bash PATH="$SYSTEMD_PATH" LANG=C.UTF-8 ${cmd#+}
@@ -25,8 +26,12 @@ entry() {
       setpriv --reuid=dev --regid=dev --init-groups -- env -i HOME=/home/dev USER=dev LOGNAME=dev \
         SHELL=/bin/bash PATH="$SYSTEMD_PATH" LANG=C.UTF-8 $cmd
     fi
-    say "rc=$?"
+    r=$?
+    say "rc=$r"
+    [ "$r" -eq 0 ] || fail=$r
   done < "$SCH_ROOT/templates/age-gate-refresh.service.j2"
+  [ "$ran" -gt 0 ] || return 99
+  return "$fail"
 }
 
 control_check() {

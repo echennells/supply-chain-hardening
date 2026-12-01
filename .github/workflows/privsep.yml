@@ -58,7 +58,7 @@ jobs:
           # Product code in v2 and v3 layouts, and the harness. Anything we
           # cannot diff (a new branch, a force push, a manual run) runs.
           re='^(action|files|defaults|tasks|templates|inventories|meta|handlers|vars|cmd|internal|pkg|tests/privsep)/'
-          re="$re"'|^(ansible\.cfg|site\.yml|go\.mod|go\.sum|\.github/workflows/privsep\.yml)$'
+          re="$re"'|^(ansible\.cfg|site\.yml|go\.mod|go\.sum|[^/]+\.go|\.github/workflows/privsep\.yml)$'
           case "$EVENT" in
             pull_request) range="$PR_BASE...$PR_HEAD" ;;
             push) range="$BEFORE..$AFTER" ;;
@@ -147,10 +147,13 @@ jobs:
           bash tests/privsep/run.sh --no-build -j 2 -o "$RUNNER_TEMP/privsep" "$SCENARIO"
           rc=$?
           cat "$RUNNER_TEMP/privsep/SUMMARY.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          ctrl=$(jq -r .control "$RUNNER_TEMP/privsep/$SCENARIO/control/summary.json" 2>/dev/null || echo MISSING)
           case "$rc" in
-            0) ;;
-            1) ctrl=$(jq -r .control "$RUNNER_TEMP/privsep/$SCENARIO/control/summary.json" 2>/dev/null || echo MISSING)
-               if [ "$ctrl" != PASS ]; then
+            0) if [ "$ctrl" != PASS ]; then
+                 echo "::error title=privsep ($SCENARIO)::control check did not pass ($ctrl)"
+                 rc=2
+               fi ;;
+            1) if [ "$ctrl" != PASS ]; then
                  echo "::error title=privsep ($SCENARIO)::control check did not pass ($ctrl)"
                elif [ "$PRIVSEP_ADVISORY" = true ]; then
                  echo "::warning title=privsep ($SCENARIO)::violations found (advisory): see the job log and SUMMARY"
