@@ -57,12 +57,14 @@ func sanitizeFDs() error {
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &rl); err != nil {
 		return err
 	}
-	limit := rl.Cur
-	if limit > 1<<20 {
-		limit = 1 << 20
+	// A limit too large to walk is refused rather than walked part way (I-e).
+	if rl.Cur > 1<<20 {
+		return errors.New("no /dev/fd, and an open-file limit too large to walk")
 	}
-	for fd := uint64(3); fd < limit; fd++ {
-		unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC)
+	for fd := uint64(3); fd < rl.Cur; fd++ {
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil && !errors.Is(err, unix.EBADF) {
+			return err
+		}
 	}
 	return nil
 }

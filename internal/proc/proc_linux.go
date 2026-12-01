@@ -35,7 +35,9 @@ func sanitizeFDs() error {
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) {
+	// ENOSYS/EINVAL: before Linux 5.11; EPERM: a seccomp filter that does not
+	// know close_range. The fallbacks below do the same job.
+	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EPERM) {
 		return err
 	}
 	return markListed("/proc/self/fd")
@@ -64,17 +66,23 @@ func markListed(dir string) error {
 	return nil
 }
 
+// markUpToLimit marks every fd below the open-file limit. A limit too large
+// to walk is refused rather than walked part way (I-e).
 func markUpToLimit() error {
 	var rl unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &rl); err != nil {
 		return err
 	}
-	limit := rl.Cur
-	if limit > 1<<20 {
-		limit = 1 << 20
+	if rl.Cur > maxWalk {
+		return errors.New("no close_range, no /proc/self/fd, and an open-file limit too large to walk")
 	}
-	for fd := uint64(3); fd < limit; fd++ {
-		unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC)
+	for fd := uint64(3); fd < rl.Cur; fd++ {
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil && !errors.Is(err, unix.EBADF) {
+			return err
+		}
 	}
 	return nil
 }
+
+// maxWalk is the largest open-file limit markUpToLimit walks.
+const maxWalk = 1 << 20

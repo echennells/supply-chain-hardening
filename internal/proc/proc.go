@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -28,11 +29,16 @@ import (
 // Env is a child's whole environment.
 var Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/nonexistent"}
 
-// Timeout bounds one child; MaxOutput caps what is kept of its stdout.
-const (
+// Timeout bounds one child, and WaitDelay how long after that a grandchild
+// still holding its output may keep the run waiting (os/exec: without it,
+// Wait blocks until every holder of the pipe exits). MaxOutput caps what is
+// kept of its stdout. Variables so a test can shorten them.
+var (
 	Timeout   = 10 * time.Second
-	MaxOutput = 64 << 10
+	WaitDelay = 2 * time.Second
 )
+
+const MaxOutput = 64 << 10
 
 // SanitizeFDs marks every descriptor from 3 up close-on-exec.
 func SanitizeFDs() error { return sanitizeFDs() }
@@ -55,13 +61,14 @@ func RunTrusted(ctx context.Context, exe *trust.Handle, args ...string) ([]byte,
 	cmd.Stdin = nil // /dev/null
 	out := &capped{max: MaxOutput}
 	cmd.Stdout, cmd.Stderr = out, io.Discard
+	cmd.WaitDelay = WaitDelay
 	// Linux's Pdeathsig follows the thread that started the child: keep that
 	// thread until the child is gone.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%s: did not finish within %v", trust.Quote(exe.Path()), Timeout)
+		if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) {
+			return nil, fmt.Errorf("%s: did not finish within %v; killed", trust.Quote(exe.Path()), Timeout)
 		}
 		return nil, fmt.Errorf("%s: %v", trust.Quote(exe.Path()), err)
 	}

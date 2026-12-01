@@ -45,6 +45,15 @@ type report struct {
 
 // TestHelperChild is the probe: it reports what it inherited, or sleeps.
 func TestHelperChild(t *testing.T) {
+	if a := helperArgs("proc-hang"); a != nil {
+		// Start a grandchild that holds our stdout, then hang.
+		exe, _ := os.Executable()
+		gc := exec.Command(exe, "-test.run=^TestHelperChild$", "--", "proc-sleep", a[0])
+		gc.Stdout = os.Stdout
+		gc.Start()
+		time.Sleep(60 * time.Second)
+		return
+	}
 	if a := helperArgs("proc-sleep"); a != nil {
 		os.WriteFile(a[0], []byte(strconv.Itoa(os.Getpid())), 0o644)
 		time.Sleep(60 * time.Second)
@@ -255,5 +264,75 @@ func TestRunTrustedRefuses(t *testing.T) {
 	}
 	if _, err := RunTrusted(context.Background(), h, "-test.bogusflag"); err == nil {
 		t.Fatal("a failing child was not an error")
+	}
+}
+
+// F3: a child that hangs, with a grandchild still holding its output, is
+// killed at the timeout and the run returns within the timeout plus WaitDelay.
+func TestHungChildIsKilled(t *testing.T) {
+	tr, _, probe := probeTree(t)
+	savedT, savedW := Timeout, WaitDelay
+	Timeout, WaitDelay = time.Second, time.Second
+	defer func() { Timeout, WaitDelay = savedT, savedW }()
+	pidFile := filepath.Join(tr.Root, "grandchild.pid")
+	start := time.Now()
+	_, err := RunTrusted(context.Background(), probe, "-test.run=^TestHelperChild$", "--", "proc-hang", pidFile)
+	took := time.Since(start)
+	if b, _ := os.ReadFile(pidFile); len(b) > 0 {
+		if pid, _ := strconv.Atoi(string(b)); pid > 0 {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Fatalf("hung child: %v", err)
+	}
+	if took > 8*time.Second {
+		t.Fatalf("RunTrusted took %v: Wait blocked on the grandchild's pipe", took)
+	}
+}
+
+// M32: RunTrusted re-checks what it runs (exec bit, nosuid mount), whatever
+// handle it is given: OpenFile does not check either.
+func TestRunTrustedRechecksExec(t *testing.T) {
+	tr, r, _ := probeTree(t)
+	exe, _ := os.Executable()
+	b, _ := os.ReadFile(exe)
+	os.WriteFile(tr.Path("/usr/bin/noexec"), b, 0o644)
+	os.Chmod(tr.Path("/usr/bin/noexec"), 0o644)
+	h, err := r.OpenFile("/usr/bin/noexec", trust.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunTrusted(context.Background(), h, "-test.run=^$")
+	h.Close()
+	if err == nil || !strings.Contains(err.Error(), "not executable") {
+		t.Fatalf("a non-executable file ran: %v", err)
+	}
+	// On a nosuid mount (Linux /dev/shm), through an OpenFile handle.
+	var st syscall.Statfs_t
+	if runtime.GOOS != "linux" || syscall.Statfs("/dev/shm", &st) != nil || st.Flags&0x2 == 0 {
+		t.Log("no nosuid mount here; the exec-bit half ran")
+		return
+	}
+	dir, err := os.MkdirTemp("/dev/shm", "sch-test-")
+	if err != nil {
+		t.Log(err)
+		return
+	}
+	defer os.RemoveAll(dir)
+	os.Chmod(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "probe"), b, 0o755)
+	rr, err := trust.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rr.Close()
+	h, err = rr.OpenFile("/probe", trust.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if _, err := RunTrusted(context.Background(), h, "-test.run=^$"); err == nil || !strings.Contains(err.Error(), "nosuid") {
+		t.Fatalf("a binary on a nosuid mount ran: %v", err)
 	}
 }
