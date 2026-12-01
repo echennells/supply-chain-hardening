@@ -192,6 +192,14 @@ func TestACLParser(t *testing.T) {
 		{"inherited permit write", build(binary.BigEndian, 2, [2]uint32{deny, readData}, [2]uint32{permit | 1<<4, addFile}), true, true},
 		{"deny delete (home directories)", build(binary.BigEndian, 1, [2]uint32{deny, 1 << 4}), false, true},
 		{"permit read only", build(binary.BigEndian, 1, [2]uint32{permit, readData}), false, true},
+		{"permit generic_all", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 21}), true, true},
+		{"permit write_security", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 12}), true, true},
+		{"permit take_ownership", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 13}), true, true},
+		{"permit delete", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 4}), true, true},
+		{"permit append/add_subdirectory", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 5}), true, true},
+		{"permit write_attributes", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 8}), true, true},
+		{"permit write_extattributes", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 10}), true, true},
+		{"permit every read right", build(binary.BigEndian, 1, [2]uint32{permit, 1<<1 | 1<<3 | 1<<7 | 1<<9 | 1<<11 | 1<<20}), false, true},
 		{"no ACL", build(binary.BigEndian, 0xffffffff), false, true},
 		{"empty ACL", build(binary.BigEndian, 0), false, true},
 		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), false, false},
@@ -202,5 +210,109 @@ func TestACLParser(t *testing.T) {
 		if permits != c.permits || ok != c.ok {
 			t.Errorf("%s: permits %v ok %v; want %v %v", c.name, permits, ok, c.permits, c.ok)
 		}
+	}
+}
+
+// I-a: freadlink is trapped only on a kernel that has it (macOS 13 = Darwin 22).
+func TestFreadlinkGate(t *testing.T) {
+	for rel, ok := range map[string]bool{"22.6.0": true, "23.0.0": true, "24.1.0": true, "25.0.0": true,
+		"21.6.0": false, "20.1.0": false, "": false, "garbage": false, "2x.1": false} {
+		if trust.FreadlinkSupported(rel) != ok {
+			t.Errorf("%q: %v", rel, !ok)
+		}
+	}
+}
+
+// I-d: a passwd or group file read short (a line over 1 MiB) gives no
+// private group: an account after that line would go unseen.
+func TestPrivateGroupNeedsWholeFiles(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/etc", "/home")
+	long := "x:x:2000:2000:" + strings.Repeat("g", 2<<20) + ":/x:/bin/sh\n"
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n"+long+"m:x:1001:1000::/home/m:/bin/sh\n", 0, 0, 0o644)
+	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+	r := resolver(t, tr)
+	if p, err := trust.PrivateGroup(r, u, u); err == nil || p.PrivateGroup() != -1 {
+		t.Fatalf("a short read gave %v %v", p, err)
+	}
+	// CONTROL: the same files without the long line (and without m) qualify.
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+	if p, err := trust.PrivateGroup(r, u, u); err != nil || p.PrivateGroup() != u {
+		t.Fatalf("CONTROL: %v %v", p, err)
+	}
+}
+
+// ResolveExec judges an execute-only binary (such as 04511/04111 /usr/bin/sudo
+// on macOS and RHEL) as a non-root user without requiring read permission,
+// while still enforcing owner, mode, execute bit and nosuid.
+func TestResolveExecExecuteOnly(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr/bin")
+	tr.File("/usr/bin/sudo", "SUDO", 0, 0, 0o111)
+	tr.File("/usr/bin/user-sudo", "SUDO", u, u, 0o111)
+	tr.File("/usr/bin/noexec", "DATA", 0, 0, 0o000)
+	out, err := testfs.RunAs(t, u, u, "TestHelperResolveExecAsUser", tr.Root,
+		"/usr/bin/sudo", "/usr/bin/user-sudo", "/usr/bin/noexec", "/usr/bin")
+	if err != nil {
+		t.Fatalf("RunAs: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "OPENEXEC-ERR /usr/bin/sudo ") || !strings.Contains(out, "permission denied") {
+		t.Fatalf("CONTROL: OpenExec should need read permission on 0111 binary:\n%s", out)
+	}
+	if !strings.Contains(out, "RESOLVED /usr/bin/sudo "+tr.Path("/usr/bin/sudo")) {
+		t.Fatalf("ResolveExec failed on 0111 root binary:\n%s", out)
+	}
+	if !strings.Contains(out, "REFUSED /usr/bin/user-sudo ") || !strings.Contains(out, "not owned by root") {
+		t.Fatalf("ResolveExec accepted user-owned 0111 binary:\n%s", out)
+	}
+	if !strings.Contains(out, "REFUSED /usr/bin/noexec ") || !strings.Contains(out, "not executable") {
+		t.Fatalf("ResolveExec accepted 0000 file:\n%s", out)
+	}
+	if !strings.Contains(out, "REFUSED /usr/bin ") || !strings.Contains(out, "is a directory") {
+		t.Fatalf("ResolveExec accepted directory:\n%s", out)
+	}
+}
+
+// TestHelperResolveExecAsUser runs as RunAs's child for TestResolveExecExecuteOnly.
+func TestHelperResolveExecAsUser(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	r, err := trust.Open(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if h, err := r.OpenExec(args[1], trust.Root()); err != nil {
+		println("OPENEXEC-ERR", args[1], err.Error())
+	} else {
+		h.Close()
+		println("OPENEXEC-OK", args[1])
+	}
+	for _, p := range args[1:] {
+		got, err := r.ResolveExec(p, trust.Root())
+		if err != nil {
+			println("REFUSED", p, err.Error())
+			continue
+		}
+		println("RESOLVED", p, got)
+	}
+}
+
+// Measure ResolveExec against the host's real /usr/bin/sudo (04511 on macOS,
+// 04111 on RHEL, 4755 on Debian/Ubuntu), including when running as non-root.
+func TestResolveExecSystemSudo(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/sudo"); err != nil {
+		t.Skip("no /usr/bin/sudo here")
+	}
+	r, err := trust.System()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, err := r.ResolveExec("/usr/bin/sudo", trust.Root())
+	if err != nil {
+		t.Fatalf("ResolveExec(/usr/bin/sudo) as uid %d: %v", os.Geteuid(), err)
+	}
+	if got != "/usr/bin/sudo" && got != "/private/usr/bin/sudo" {
+		t.Logf("resolved /usr/bin/sudo -> %s", got)
 	}
 }

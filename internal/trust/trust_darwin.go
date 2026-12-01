@@ -5,6 +5,7 @@ package trust
 import (
 	"errors"
 	"os"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -15,10 +16,22 @@ import (
 // O_RDONLY, so a directory the caller may search but not list is refused.
 const walkDirFlags = unix.O_RDONLY
 
+// execStatFlags opens a regular file for metadata only (no read permission
+// required), so a non-root caller can trust-check an execute-only binary such
+// as macOS's 04511 /usr/bin/sudo.
+const execStatFlags = unix.O_EVTONLY | unix.O_NONBLOCK
+
 // sysFreadlink is freadlink(2): read a link through a descriptor on the link
 // itself. xnu has it as syscall 551 from macOS 13 (xnu-8792) on; x/sys has no
 // wrapper, so it is called as a trap.
 const sysFreadlink = 551
+
+// freadlinkOK checks the kernel once: the trap is made only where the kernel
+// has the syscall, so an older macOS refuses with a line rather than crashing.
+var freadlinkOK = sync.OnceValue(func() bool {
+	release, err := unix.Sysctl("kern.osrelease")
+	return err == nil && freadlinkSupported(release)
+})
 
 // readLinkFD opens the link itself (O_SYMLINK), fstats that descriptor and
 // reads the target through it with freadlink(2), so the owner judged and the
@@ -38,6 +51,9 @@ func readLinkFD(dirfd int, name, path string) (string, Info, error) {
 	info := StatInfo(&st)
 	if !info.IsLink() {
 		return "", info, refuse(path, "changed while being checked", info)
+	}
+	if !freadlinkOK() {
+		return "", info, failed(path, "this macOS (before 13) cannot read a link through its descriptor; refusing", nil)
 	}
 	buf := make([]byte, maxLinkTarget+1)
 	n, _, errno := syscall.Syscall(sysFreadlink, uintptr(fd), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))

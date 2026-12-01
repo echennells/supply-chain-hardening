@@ -245,6 +245,23 @@ func (r *Resolver) OpenExec(path string, p Policy) (*Handle, error) {
 	return h, nil
 }
 
+// ResolveExec judges path as an executable under p without requiring read
+// permission on the binary itself, so a non-root caller can verify an
+// execute-only binary such as 04511/04111 /usr/bin/sudo. It walks with the
+// same trust function, checks the execute bit and nosuid on the opened
+// descriptor, closes it, and returns the resolved host path.
+func (r *Resolver) ResolveExec(path string, p Policy) (string, error) {
+	h, err := r.lookup(path, p, wantExec)
+	if err != nil {
+		return "", err
+	}
+	defer h.Close()
+	if err := h.CheckExec(); err != nil {
+		return "", err
+	}
+	return h.HostPath(), nil
+}
+
 // CheckExec applies OpenExec's extra rule to a file handle.
 func (h *Handle) CheckExec() error {
 	if !h.info.IsRegular() {
@@ -308,6 +325,7 @@ type kind int
 const (
 	wantDir kind = iota
 	wantFile
+	wantExec
 )
 
 // frame is one directory on the walk's stack.
@@ -431,11 +449,15 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			if !last {
 				return nil, failed(path, "not a directory", unix.ENOTDIR)
 			}
-			if want != wantFile {
+			if want == wantDir {
 				return nil, failed(path, "not a directory", unix.ENOTDIR)
 			}
 			// O_NONBLOCK: if the entry became a FIFO since fstatat, open does not hang.
-			fd, err := unix.Openat(cur.fd, c, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+			flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
+			if want == wantExec {
+				flags = execStatFlags | unix.O_NOFOLLOW | unix.O_CLOEXEC
+			}
+			fd, err := unix.Openat(cur.fd, c, flags, 0)
 			if err != nil {
 				return nil, lookupError(path, err)
 			}
@@ -455,7 +477,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		}
 	}
 	top := stack[len(stack)-1]
-	if want == wantFile {
+	if want != wantDir {
 		return nil, failed(top.path, "is a directory, not a file", unix.EISDIR)
 	}
 	info, err := statJudge(top, p)

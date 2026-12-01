@@ -31,8 +31,16 @@ func PrivateGroup(r *Resolver, uid, gid int) (Policy, error) {
 	if err != nil {
 		return p, err
 	}
+	users, err := records(passwd, 7)
+	if err != nil {
+		return p, fmt.Errorf("/etc/passwd: %v", err)
+	}
+	groups, err := records(group, 4)
+	if err != nil {
+		return p, fmt.Errorf("/etc/group: %v", err)
+	}
 	name := ""
-	for _, f := range records(passwd, 7) {
+	for _, f := range users {
 		u, err1 := strconv.Atoi(f[2])
 		g, err2 := strconv.Atoi(f[3])
 		if err1 != nil || err2 != nil {
@@ -48,7 +56,7 @@ func PrivateGroup(r *Resolver, uid, gid int) (Policy, error) {
 		return p, fmt.Errorf("uid %d has no /etc/passwd entry", uid)
 	}
 	found := false
-	for _, f := range records(group, 4) {
+	for _, f := range groups {
 		g, err := strconv.Atoi(f[2])
 		if err != nil || g != gid {
 			continue
@@ -81,8 +89,9 @@ func readSmall(r *Resolver, path string) ([]byte, error) {
 }
 
 // records splits colon-separated lines with at least n fields; comments and
-// short lines are skipped.
-func records(b []byte, n int) [][]string {
+// short lines are skipped. A file it cannot read to the end (a line over 1
+// MiB) is an error: an account after that line would go unseen (I-d).
+func records(b []byte, n int) ([][]string, error) {
 	var out [][]string
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -96,5 +105,5 @@ func records(b []byte, n int) [][]string {
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, sc.Err()
 }

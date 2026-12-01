@@ -13,6 +13,11 @@ import (
 // The directory a lookup returns is reopened O_RDONLY.
 const walkDirFlags = unix.O_PATH
 
+// execStatFlags opens a regular file for stat/statfs only (no read permission
+// required), so a non-root caller can trust-check an execute-only binary such
+// as 04111 /usr/bin/sudo.
+const execStatFlags = unix.O_PATH
+
 // readLinkFD opens the link itself (O_PATH|O_NOFOLLOW), fstats that
 // descriptor and reads the target through it (readlinkat with an empty
 // path), so the owner judged and the target read are the same inode. A
