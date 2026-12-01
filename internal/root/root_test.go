@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -30,6 +31,10 @@ const (
 	recordAbs = RecordDir + "/" + RecordName
 	lockAbs   = RecordDir + "/" + LockName
 )
+
+// recordParent is RecordDir's parent (/var/lib, or /var/db on macOS): it must
+// exist, and root never makes it (decision 13).
+var recordParent = filepath.Dir(RecordDir)
 
 // hostTree is a fake root laid out like a host.
 func hostTree(t testing.TB) (*testfs.Tree, *Executor) {
@@ -656,9 +661,9 @@ func TestConcurrentRunRefused(t *testing.T) {
 	before := tr.Snapshot()
 	rs := ex.Apply(context.Background(), o, Facts{})
 	want(t, rs, "refused:another sch root-apply is running", "refused:another sch root-apply is running")
-	// Even with zero steps requested, lock contention fails closed.
+	// A run with no step takes no lock: it changes nothing either way (I3-b).
 	rs0 := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{})
-	want(t, rs0, "refused:another sch root-apply is running")
+	want(t, rs0, "unchanged")
 	tr.SameSnapshot(before)
 	unix.Close(fd) // CONTROL: the lock released, the run goes ahead
 	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")

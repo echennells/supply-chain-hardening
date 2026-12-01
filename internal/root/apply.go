@@ -57,7 +57,10 @@ var installWrapper = safefs.CreateOrReplace
 // record. A context cancelled (a signal) stops it between steps.
 func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {
 	steps := compute(o, f)
-	if !e.DryRun {
+	// A run with no step changes nothing, so it takes no lock and makes
+	// neither the record directory nor the lock file (I3-b); a damaged record
+	// is left for the next run that writes.
+	if !e.DryRun && len(steps) > 0 {
 		// One root run at a time (I-g): another run's sweep must not remove
 		// this run's temporary files. The lock is the record directory's.
 		unlock, err := e.lock()
@@ -68,7 +71,7 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 				r.Index = i + 1
 				rs = append(rs, r)
 			}
-			// Always include the record step so a zero-step run still fails closed.
+			// The record step is reported too: it was not written either.
 			rs = append(rs, report.Result{
 				Index:   len(rs) + 1,
 				Op:      string(OpWriteFile),
@@ -84,7 +87,7 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 	rec, prev, recProblem := loadRecord(e)
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
-	changed := recProblem != nil
+	changed := recProblem != nil && len(steps) > 0
 	for i, s := range steps {
 		var r report.Result
 		if ctx.Err() != nil {

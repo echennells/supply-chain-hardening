@@ -173,6 +173,51 @@ func TestLockOwnerAndModeSetOnCreate(t *testing.T) {
 	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
 }
 
+// I3-b: a run with no step makes neither the record directory nor .lock, and
+// leaves a damaged record as it is (reported, not rewritten).
+func TestZeroStepRunWritesNothing(t *testing.T) {
+	tr, ex := hostTree(t)
+	before := tr.Snapshot()
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{}), "unchanged")
+	tr.SameSnapshot(before)
+	tr.Dir(RecordDir, 0, 0, 0o755)
+	tr.File(recordAbs, "{not json", 0, 0, 0o644)
+	before = tr.Snapshot()
+	rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{})
+	want(t, rs, "unchanged")
+	if !strings.Contains(rs[0].Detail, "cannot be parsed") {
+		t.Fatalf("the damaged record went unreported: %+v", rs)
+	}
+	tr.SameSnapshot(before)
+	// CONTROL: a run with a step makes both, and rewrites the record.
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
+	if !tr.Exists(lockAbs) || readRecord(t, tr).Schema != recordSchema {
+		t.Fatal("CONTROL: a run with a step wrote no lock file or record")
+	}
+}
+
+// Review 4's TestPoC4DryRunRecordResolves (L13, I3-b): a dry run does not read
+// a record reached through a root link that leaves the allowlisted directory.
+func TestDryRunRecordResolves(t *testing.T) {
+	tr, ex := hostTree(t)
+	tr.Dirs("/srv/fake/supply-chain-hardening")
+	tr.File("/srv/fake/supply-chain-hardening/record.json", `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o644)
+	os.Remove(tr.Path(recordParent))
+	tr.Link(recordParent, "/srv/fake", 0, 0)
+	ex.DryRun = true
+	rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{})
+	if len(rs) != 1 || !strings.Contains(rs[0].Detail, "resolves to /srv/fake/supply-chain-hardening") {
+		t.Fatalf("dry run read the record through a link out of the allowlisted directory: %+v", rs)
+	}
+	// CONTROL: the same record where it belongs is read without complaint.
+	os.Remove(tr.Path(recordParent))
+	tr.Dirs(RecordDir)
+	tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o644)
+	if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{}); len(rs) != 1 || rs[0].Detail != "" {
+		t.Fatalf("CONTROL: %+v", rs)
+	}
+}
+
 // mtime is a fake-root path's modification time.
 func mtime(t *testing.T, tr *testfs.Tree, p string) time.Time {
 	t.Helper()
