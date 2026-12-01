@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,7 +58,7 @@ func TestArgv0Dispatch(t *testing.T) {
 // a fake root.
 func fakeHost(t *testing.T) *testfs.Tree {
 	tr := testfs.New(t)
-	tr.Dirs("/etc/profile.d", "/usr/local/bin", "/var/lib", "/var/roothome")
+	tr.Dirs("/etc/profile.d", "/usr/local/bin", filepath.Dir(root.RecordDir), "/var/roothome")
 	tr.Link("/root", "var/roothome", 0, 0)
 	tr.Dir("/home", 0, 0, 0o755)
 	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)

@@ -218,6 +218,16 @@ func TestDryRunRecordResolves(t *testing.T) {
 	}
 }
 
+// Decision 13: root makes RecordDir, never a missing parent.
+func TestRecordParentNeverMade(t *testing.T) {
+	tr, ex := hostTree(t)
+	os.Remove(tr.Path(recordParent))
+	before := tr.Snapshot()
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
+		"refused:the record directory", "refused:the record directory")
+	tr.SameSnapshot(before)
+}
+
 // mtime is a fake-root path's modification time.
 func mtime(t *testing.T, tr *testfs.Tree, p string) time.Time {
 	t.Helper()

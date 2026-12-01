@@ -3,6 +3,7 @@
 package root
 
 import (
+	"path/filepath"
 	"runtime"
 	"testing"
 )
@@ -42,6 +43,23 @@ func TestAllowlist(t *testing.T) {
 		{OpEnsureDir, "/usr/local/libexec/supply-chain-hardening"},
 		{OpWriteFile, "/home/u/.npmrc"},
 	}
+	// Decision 13: the record lives in /var/db on macOS and /var/lib on Linux;
+	// root may make that directory, never its parent, and nothing of the
+	// other platform's.
+	wantDir, otherDir := "/var/lib/supply-chain-hardening", "/var/db/supply-chain-hardening"
+	if runtime.GOOS == "darwin" {
+		wantDir, otherDir = otherDir, wantDir
+	}
+	if RecordDir != wantDir {
+		t.Errorf("RecordDir %s; want %s on %s", RecordDir, wantDir, runtime.GOOS)
+	}
+	refused = append(refused, []struct {
+		op   Op
+		dest string
+	}{
+		{OpEnsureDir, filepath.Dir(RecordDir)}, {OpEnsureDir, "/var"}, {OpEnsureDir, otherDir},
+		{OpWriteFile, otherDir + "/" + RecordName}, {OpWriteFile, RecordDir + "/" + LockName},
+	}...)
 	for _, c := range refused {
 		if _, ok := a.Match(c.op, c.dest); ok {
 			t.Errorf("%s %q allowed", c.op, c.dest)

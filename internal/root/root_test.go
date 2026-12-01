@@ -39,7 +39,7 @@ var recordParent = filepath.Dir(RecordDir)
 // hostTree is a fake root laid out like a host.
 func hostTree(t testing.TB) (*testfs.Tree, *Executor) {
 	tr := testfs.New(t)
-	tr.Dirs("/etc/profile.d", "/etc/cron.daily", "/usr/local/bin", "/usr/bin", "/var/lib")
+	tr.Dirs("/etc/profile.d", "/etc/cron.daily", "/usr/local/bin", "/usr/bin", recordParent)
 	tr.File("/etc/shadow", "root:secret", 0, 42, 0o640)
 	r, err := trust.Open(tr.Root)
 	if err != nil {
@@ -323,7 +323,7 @@ func sameButRecordDir(t *testing.T, tr *testfs.Tree, before map[string]string) {
 	for _, m := range []map[string]string{before, after} {
 		delete(m, RecordDir)
 		delete(m, lockAbs)
-		m["/var/lib"] = nlink.ReplaceAllString(m["/var/lib"], "")
+		m[recordParent] = nlink.ReplaceAllString(m[recordParent], "")
 	}
 	for k, v := range before {
 		if after[k] != v {
@@ -413,8 +413,8 @@ func TestRecordTrust(t *testing.T) {
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		// Nothing runs at all: the run cannot even lock the record directory.
 		want(t, ex.Apply(context.Background(), o, Facts{}),
-			"refused:the record directory: /var/lib/supply-chain-hardening: not owned by root",
-			"refused:the record directory: /var/lib/supply-chain-hardening: not owned by root")
+			"refused:the record directory: "+RecordDir+": not owned by root",
+			"refused:the record directory: "+RecordDir+": not owned by root")
 		if c, _ := tr.Read(envLayerPath); c != string(other) {
 			t.Fatal("replaced on a user's record's word")
 		}
@@ -703,16 +703,16 @@ func TestHelperTryOpenLock(t *testing.T) {
 	}
 }
 
-// N20 / I3-b: lock() and loadRecord() refuse when /var/lib or RecordDir
+// N20 / I3-b: lock() and loadRecord() refuse when RecordDir's parent or RecordDir
 // resolves through a symlink outside the allowlist, or when .lock is a link or
 // group/other-readable.
 func TestLockDirectoryAdversarial(t *testing.T) {
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	t.Run("var/lib symlink outside allowlist", func(t *testing.T) {
+	t.Run("parent symlink outside allowlist", func(t *testing.T) {
 		tr, ex := hostTree(t)
 		tr.Dirs("/srv/fake")
-		os.Remove(tr.Path("/var/lib"))
-		tr.Link("/var/lib", "/srv/fake", 0, 0)
+		os.Remove(tr.Path(recordParent))
+		tr.Link(recordParent, "/srv/fake", 0, 0)
 		before := tr.Snapshot()
 		rs := ex.Apply(context.Background(), o, Facts{})
 		want(t, rs, "refused:resolves to /srv/fake", "refused:resolves to /srv/fake")

@@ -28,12 +28,17 @@ host v2 hardened: its env layer sets nothing.
   `sch`, those values, and facts it gathers: the wrapped tools in root-owned bin
   directories (judged by the trust walk; inspected, never run) and its own
   executable, the only source of a wrapper's bytes. Each step must be on the
-  root allowlist and resolve there. One root run holds an exclusive lock on
-  `/var/lib/supply-chain-hardening/.lock` (root-owned 0600) so concurrent runs
-  cannot interfere and unprivileged accounts cannot block it. An existing file
-  is replaced only if root's record
-  (`/var/lib/supply-chain-hardening/record.json`, root-owned 0644) says root
-  wrote it, or it already holds the new content, or you passed
+  root allowlist and resolve there. Root's record and lock live in
+  `/var/lib/supply-chain-hardening` on Linux and
+  `/var/db/supply-chain-hardening` on macOS; root makes that directory
+  (0755) when it is missing, never its parent. A root run that changes
+  something holds an exclusive lock on `.lock` there (root-owned 0600, owner
+  and mode set when root creates it), so concurrent runs cannot interfere and
+  unprivileged accounts cannot block it: root only locks that file, never
+  writes, chmods or chowns it, so its link count is not judged. A run with
+  nothing to do takes no lock and creates neither. An existing file is
+  replaced only if root's record (`record.json` there, root-owned 0644) says
+  root wrote it, or it already holds the new content, or you passed
   `--accept-overwrite=<path>` (then a 0600 copy is made first).
 - **`sch preflight`** runs both halves as a dry run and writes nothing.
 - Under a wrapped tool's name (`npm`, `pip`, `cargo`, ...) `sch` is that tool's

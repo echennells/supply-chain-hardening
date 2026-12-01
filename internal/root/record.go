@@ -16,10 +16,10 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-// The record: root's own list of what it wrote (decision 2), root-owned 0644.
-// LockName is the root-only 0600 lock file inside RecordDir (R3-2).
+// The record: root's own list of what it wrote (decision 2), root-owned 0644,
+// in RecordDir (recorddir_*.go). LockName is the root-only 0600 lock file
+// inside RecordDir (R3-2).
 const (
-	RecordDir    = "/var/lib/supply-chain-hardening"
 	RecordName   = "record.json"
 	LockName     = ".lock"
 	recordSchema = "sch.record/v1"
@@ -109,8 +109,8 @@ func (rec *Record) set(path string, s [32]byte) {
 
 func (rec *Record) setLink(path, target string) { rec.Files[path] = RecordEntry{Link: target} }
 
-// saveRecord writes the record: /var/lib/supply-chain-hardening (made 0755 if
-// missing) and record.json 0644, replacing the previous record (prev).
+// saveRecord writes the record: RecordDir (made 0755 if missing; its parent
+// never is) and record.json 0644, replacing the previous record (prev).
 func saveRecord(e *Executor, rec Record, prev *[32]byte) error {
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
