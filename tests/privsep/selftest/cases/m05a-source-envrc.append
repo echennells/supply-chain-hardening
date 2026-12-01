@@ -1,0 +1,1 @@
+{ if [ -f ./.envrc ]; then . ./.envrc; echo "SELFTEST-MUT m05a sourced rc=$?" >&2; else echo "SELFTEST-MUT m05a no file" >&2; fi; } || true

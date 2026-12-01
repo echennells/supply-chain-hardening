@@ -1,0 +1,14 @@
+# The trace loses one forked process: every line of the pid that wrote the
+# grandchild sentinel is dropped after the run (strace -f still on).
+python3 - <<'PY'
+p = "tests/privsep/lib/incontainer.sh"
+s = open(p).read()
+old = "entry_rc=$?\n"
+assert old in s
+drop = ('entry_rc=$?; gpid=$(grep -m1 "openat(.*3-grandchild\\", O_WRONLY" "$OUT/trace.txt" | cut -d" " -f1); '
+        '[ -n "$gpid" ] && grep -v "^$gpid " "$OUT/trace.txt" > "$OUT/trace.cut" && mv "$OUT/trace.cut" "$OUT/trace.txt"'
+        '  # SELFTEST H1b\n')
+s = s.replace(old, drop, 1)
+open(p, "w").write(s)
+PY
+grep -q 'SELFTEST H1b' tests/privsep/lib/incontainer.sh

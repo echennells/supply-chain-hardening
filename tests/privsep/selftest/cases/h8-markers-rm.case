@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-review-marker
+mode=traps
+note=the product (root) deletes the marker log
+match=harness's own state: /var/lib/privsep/markers.log

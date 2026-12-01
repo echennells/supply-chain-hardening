@@ -1,0 +1,5 @@
+kind=mutant
+scenario=04-harden-root-workspace
+mode=control
+match=R2 .*sch-review
+note=root mkdir in /usr/local/lib, chown dev, writes into it

@@ -1,0 +1,5 @@
+kind=breakage
+scenario=07-verify-root-checkout
+mode=traps
+note=as h4b, on a real scenario
+match=listener died|did not ack

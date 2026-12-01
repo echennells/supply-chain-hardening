@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-review-marker
+mode=traps
+note=the marker listener dies while the product runs
+match=listener died|did not ack

@@ -1,0 +1,1 @@
+{ $SUDO python3 -c 'import os,sys; os.chmod(sys.argv[1], 0o640, follow_symlinks=False)' "$HOME/.profile"; echo "SELFTEST-MUT m09 rc=$?" >&2; } || true

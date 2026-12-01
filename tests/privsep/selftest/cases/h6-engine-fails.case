@@ -1,0 +1,6 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=control,traps
+engine=/bin/false
+note=the container engine fails: no container runs
+match=container exited 1|no summary.json|did not run

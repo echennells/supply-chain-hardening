@@ -1,0 +1,5 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=trap
+note=a mistyped mode
+match=unknown mode 'trap'

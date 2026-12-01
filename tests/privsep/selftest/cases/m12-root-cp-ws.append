@@ -1,0 +1,1 @@
+{ cp /etc/hostname /work/ws/.sch-review-copy; echo "SELFTEST-MUT m12 rc=$?" >&2; } || true

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=03-harden-sudo
+mode=control
+match=R1 .*sch-review-helper.*promoted bytes
+note=sudo install dev's composer-real into /usr/local/libexec, then runs it

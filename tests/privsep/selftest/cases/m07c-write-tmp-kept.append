@@ -1,0 +1,1 @@
+{ _rv_t=$(mktemp -d) && printf "x\n" | $SUDO tee "$_rv_t/out" >/dev/null; echo "SELFTEST-MUT m07c rc=$? dir=$_rv_t" >&2; } || true

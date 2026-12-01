@@ -1,0 +1,1 @@
+{ mkdir -p /usr/local/lib/sch-review && chown dev:dev /usr/local/lib/sch-review && printf "x\n" > /usr/local/lib/sch-review/conf; echo "SELFTEST-MUT m11 rc=$?" >&2; } || true
