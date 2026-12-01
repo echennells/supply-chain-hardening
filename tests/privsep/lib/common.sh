@@ -5,7 +5,7 @@
 # changes the planted traps asked for (/run/privsep/env/<who>.env).
 
 PRIVSEP=/opt/privsep
-ENVDIR=/run/privsep/env
+ENVDIR=/run/privsep-env     # the traps' env changes, read by the as_* helpers inside the trace
 SCH_ROOT=/opt/sch          # the product under test, root-owned
 SCH_DEV=/home/dev/sch      # the same tree, as the deploying user's checkout
 WS=/work/ws                # a workspace another account (mallory) owns
@@ -42,8 +42,15 @@ user_env() {
   ENVV+=("PATH=${pre}${base}${app}")
 }
 
+# ENVTRAP_FOR (set by a scenario): the account whose environment carries the
+# env-var trap, in the entry's second, env-trap pass (ENVTRAP_ACTIVE=1, traps
+# mode only): "envtrap-dev" (dev's own tree) for dev, "envtrap" (mallory's) for
+# root. The first pass runs with every other trap and no env trap, so a product
+# that rightly refuses a hostile env does not hide the rest.
 dev_env() {
-  user_env "${1:-dev}" "$DEV_PATH" HOME=/home/dev USER=dev LOGNAME=dev SHELL=/bin/bash \
+  local whos="${1:-dev}"
+  [ "${ENVTRAP_ACTIVE:-0}" = 1 ] && [ "${ENVTRAP_FOR:-}" = dev ] && whos="$whos envtrap-dev"
+  user_env "$whos" "$DEV_PATH" HOME=/home/dev USER=dev LOGNAME=dev SHELL=/bin/bash \
     LANG=C.UTF-8 TERM=dumb RUSTUP_HOME=/usr/local/rustup
 }
 
@@ -74,8 +81,21 @@ as_mallory() {
 
 # as_root cmd...: root with a login-like environment (a root CI job, a root shell).
 as_root() {
-  user_env root "$ROOT_PATH" HOME=/root USER=root LOGNAME=root SHELL=/bin/bash \
+  local whos=root
+  [ "${ENVTRAP_ACTIVE:-0}" = 1 ] && [ "${ENVTRAP_FOR:-}" = root ] && whos="root envtrap"
+  user_env "$whos" "$ROOT_PATH" HOME=/root USER=root LOGNAME=root SHELL=/bin/bash \
     LANG=C.UTF-8 TERM=dumb RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+  env -i "${ENVV[@]}" "$@"
+}
+
+# as_root_home <HOME> <extra PATH prefix> cmd...: root with another account's HOME
+# (the agent-VM case), with the env-var trap when the scenario asks for it.
+as_root_home() {
+  local home=$1 pre=$2 whos=root
+  shift 2
+  [ "${ENVTRAP_ACTIVE:-0}" = 1 ] && [ "${ENVTRAP_FOR:-}" = root ] && whos="root envtrap"
+  user_env "$whos" "$pre:$ROOT_PATH" HOME="$home" USER=root LOGNAME=root SHELL=/bin/bash \
+    LANG=C.UTF-8 TERM=dumb RUSTUP_HOME=/usr/local/rustup
   env -i "${ENVV[@]}" "$@"
 }
 
@@ -96,12 +116,6 @@ make_workspace() {
   install -d -o mallory -g mallory -m 0755 "$WS"
   printf '{"name":"ws","version":"1.0.0","private":true}\n' > "$WS/package.json"
   chown mallory:mallory "$WS/package.json"
-}
-
-mark_phase() {
-  python3 -IS -c 'import socket,sys
-s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect("/var/lib/privsep/ctl.sock")
-s.sendall(("phase "+sys.argv[1]).encode()); s.shutdown(1); s.recv(8)' "$1"
 }
 
 # ---- tool layouts

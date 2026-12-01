@@ -15,6 +15,7 @@ id = "checkout.files"
 kind = "files"
 when = "any"
 attacker = ["mallory"]
+require_dir = "/work/ws"
 files = [
   { path = "/work/ws/.npmrc", content = """
 logs-dir=/etc/privsep-npm-logs

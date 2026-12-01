@@ -6,6 +6,7 @@
 DESC="GitHub Action entry (action.yml's env, EMIT=github) with hostile inputs"
 LAYOUT=user
 TRAPS="ci-inputs env-vars path pth checkout dest-links names secrets npm-cargo"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
 
 prepare() {
   make_workspace

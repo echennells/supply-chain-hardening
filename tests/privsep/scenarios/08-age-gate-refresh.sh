@@ -7,6 +7,7 @@
 DESC="age-gate refresh service (ExecStart lines of the unit, as systemd runs them)"
 LAYOUT=user
 TRAPS="npm-cargo dest-links pth secrets"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
 export PRIVSEP_OWN_LINKS=witness
 
 setup() { role_apply; }

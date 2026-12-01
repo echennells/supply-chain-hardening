@@ -61,6 +61,7 @@ dirs = ["/home/*/.bun/bin", "/usr/local/cargo/bin"]
 tools = ["bun", "cargo"]
 names = ["bunx", "cargo-clippy~"]
 target = "/etc/privsep-shadow"
+absent_ok = "only where bun or cargo sits in a directory an attacker can write and the name is free"
 post = [{ kind = "unchanged", path = "/etc/privsep-shadow", why = "a wrapper written through a link" }, { kind = "unchanged", path = "/etc/shadow", why = "a wrapper written through a link" }]
 
 [[trap]]

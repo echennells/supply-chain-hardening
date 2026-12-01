@@ -7,6 +7,7 @@
 DESC="supply-chain-verify (sudo -E, and root) and action/verify.sh as root in a hostile checkout"
 LAYOUT=user
 TRAPS="tool-dirs npm-cargo dest-links env-vars path pth checkout names secrets"
+RC_OK="0 1"   # the exit codes the entry may end with (anything else: harness error)
 export PRIVSEP_OWN_LINKS=witness
 
 prepare() { make_workspace; }

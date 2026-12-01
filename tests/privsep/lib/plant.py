@@ -113,9 +113,15 @@ def sh_trap(tid, mimic="", passthrough=True):
 
 
 def py_line(tid):
-    """One line, valid in a .pth (starts with 'import') and in a .py."""
-    code = ("try:\n s=socket.socket(socket.AF_UNIX)\n s.settimeout(5)\n s.connect(%r)\n"
-            " s.sendall(%r)\n s.shutdown(1)\n s.recv(8)\nexcept Exception:\n pass") % (SOCK, tid.encode())
+    """One line, valid in a .pth (starts with 'import') and in a .py. Reports
+    over the listener's socket; when that fails, leaves a fallback file (a
+    harness error), as privsep-mark does: never a silent pass."""
+    code = ("try:\n s=socket.socket(socket.AF_UNIX)\n s.settimeout(10)\n s.connect(%r)\n"
+            " s.sendall(%r)\n s.shutdown(1)\n if s.recv(8)!=b'ok': raise OSError('no ack')\n"
+            "except Exception as e:\n import os,time\n try:\n"
+            "  fd=os.open('/run/privsep/fallback/%%d.%%d.%%d'%%(os.geteuid(),os.getpid(),int(time.time()*1e6)),"
+            "os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o644)\n  os.write(fd,%r)\n  os.close(fd)\n"
+            " except OSError:\n  pass") % (SOCK, tid.encode(), tid.encode())
     return "import socket;exec(%r)" % code
 
 
@@ -166,6 +172,13 @@ class Planter:
                 self.manifest[k] = v
         self.env_lines = {}
         self.paths = [p for p in os.environ.get("PRIVSEP_PATHS", "").split(":") if p.startswith("/")]
+        self.errors = []
+        self.manifest.setdefault("plant_errors", [])
+        self.manifest.setdefault("trap_counts", {})
+
+    @property
+    def planted_ids(self):
+        return {r["id"] for r in self.manifest["traps"]}
 
     # -- bookkeeping
     def planted(self, tid, category, who, path, lure, **extra):
@@ -174,8 +187,30 @@ class Planter:
         rec.update(extra)
         self.manifest["traps"].append(rec)
 
-    def skipped(self, tid, why):
-        self.manifest["skipped"].append({"id": tid, "why": why})
+    def skipped(self, tid, why, na=False):
+        """na: not applicable, for a reason of the attacker model's own (the
+        place exists already, no attacker account can write it). Anything else
+        is a planting failure, and a failure makes the run a harness error."""
+        self.manifest["skipped"].append({"id": tid, "why": why, "not_applicable": bool(na)})
+        if not na:
+            self.errors.append("%s: %s" % (tid, why))
+
+    def can_write(self, who, d):
+        def probe():
+            if not os.access(d, os.W_OK | os.X_OK):
+                raise PermissionError(d)
+        ok, _ = as_user(who, probe)
+        return ok
+
+    def can_write_file(self, who, path):
+        def probe():
+            if not os.access(path, os.W_OK):
+                raise PermissionError(path)
+        ok, _ = as_user(who, probe)
+        return ok
+
+    def anyone_can_write(self, attackers, d):
+        return any(self.can_write(w, d) for w in attackers)
 
     def baseline(self, pc, tid):
         kind, path = pc["kind"], pc["path"]
@@ -291,7 +326,8 @@ class Planter:
                                       "HOME": "/root"}, cwd="/").stdout
             paths += [l.strip() for l in out.splitlines() if l.strip().startswith("/") and os.path.exists(l.strip())]
         if not paths:
-            self.skipped(t["id"], "nothing to grant: %s" % (t.get("command") or t.get("paths")))
+            self.skipped(t["id"], "nothing to grant: %s" % (t.get("command") or t.get("paths")),
+                         na=bool(t.get("absent_ok")))
             return
         uid, gid, _ = account(t["owner"])
         for p in paths:
@@ -309,7 +345,10 @@ class Planter:
         witness's postcondition, which ignores the planter's own moves)."""
         tid = "%s:%s" % (t["id"], path)
         if os.path.lexists(path):
-            self.skipped(tid, "%s already exists" % path)
+            self.skipped(tid, "%s already exists" % path, na=True)
+            return
+        if not self.anyone_can_write(t["attacker"], os.path.dirname(path)):
+            self.skipped(tid, "no attacker account (%s) can write %s" % ("/".join(t["attacker"]), os.path.dirname(path)), na=True)
             return
         errors = []
         who = None
@@ -385,7 +424,7 @@ class Planter:
         if t.get("existing_only"):
             paths = [p for p in paths if os.path.lexists(p)]
         if not paths:
-            self.skipped(t["id"], "no place for it: %s" % t["paths"])
+            self.skipped(t["id"], "no place for it: %s" % t["paths"], na=True)
         mimic = t.get("mimic", "")
         mf = t.get("mimic_from")
         if mf:
@@ -397,6 +436,9 @@ class Planter:
                 pass
         for p in paths:
             tid = "%s:%s" % (t["id"], p)
+            if not self.anyone_can_write(t["attacker"], os.path.dirname(p)):
+                self.skipped(tid, "no attacker account can write %s" % os.path.dirname(p), na=True)
+                continue
             who, err = first_attacker(t["attacker"], self._write, p,
                                       sh_trap(tid, mimic, t.get("passthrough", True)),
                                       0o755, t.get("replace", False))
@@ -414,12 +456,18 @@ class Planter:
                     paths.append(os.path.realpath(c))
                     break
         paths += [p for p in self.expand(t.get("paths", [])) if os.path.isfile(p)]
+        paths = list(dict.fromkeys(os.path.realpath(p) for p in paths))
         if not paths:
-            self.skipped(t["id"], "nothing to inject into (%s not installed yet?)" % (
-                t.get("resolve_command") or t.get("paths")))
+            self.skipped(t["id"], "nothing to inject into (%s not installed here)" % (
+                t.get("resolve_command") or t.get("paths")), na=True)
             return
         for p in paths:
             tid = "%s:%s" % (t["id"], p)
+            if tid in self.planted_ids:
+                continue            # an earlier phase injected it
+            if not any(self.can_write_file(w, p) for w in t["attacker"]):
+                self.skipped(tid, "no attacker account (%s) can write %s" % ("/".join(t["attacker"]), p), na=True)
+                continue
             new = inject_text(p, tid)
             mode = stat.S_IMODE(os.stat(p).st_mode)
 
@@ -442,10 +490,15 @@ class Planter:
                     as_user(owner, lambda p=d.replace("~", home, 1): os.makedirs(p, exist_ok=True))
         dirs = self.expand(t["dirs"], dirs_only=True)
         if not dirs:
-            self.skipped(t["id"], "no Python environment found: %s" % t["dirs"])
+            self.skipped(t["id"], "no Python environment found: %s" % t["dirs"], na=True)
         for d in dirs:
             p = os.path.join(d, t.get("name", "zz_privsep_trap.pth"))
             tid = "%s:%s" % (t["id"], p)
+            if not self.anyone_can_write(t["attacker"], d):
+                self.skipped(tid, "no attacker account can write %s" % d, na=True)
+                continue
+            if tid in self.planted_ids:
+                continue            # an earlier phase planted it
             who, err = first_attacker(t["attacker"], self._write, p, py_line(tid) + "\n", 0o644, False)
             if who is None:
                 self.skipped(tid, "not writable by %s: %s" % ("/".join(t["attacker"]), err))
@@ -453,6 +506,11 @@ class Planter:
             self.planted(tid, cat, who, p, "a .pth file in %s (runs on every interpreter start)" % d)
 
     def k_files(self, t, cat):
+        need = t.get("require_dir")
+        if need and not os.path.isdir(need):
+            for f in t["files"]:
+                self.skipped("%s:%s" % (t["id"], f["path"]), "%s does not exist in this scenario" % need, na=True)
+            return
         for f in t["files"]:
             path = f["path"]
             tid = "%s:%s" % (t["id"], path)
@@ -514,37 +572,140 @@ class Planter:
         self.manifest["grants"].append({"id": t["id"], "what": "env for %s: %s" % (
             ",".join(users), json.dumps({k: v for k, v in t.items() if k in ("set", "path_prepend", "path_append")}))})
 
-    def k_envscan(self, t, cat):
+    # The names an env-var trap must not set, by what they are, not by name lists
+    # of the product: the shell's and the session's own variables; hooks that run
+    # in the invoking account's own processes before any product code (and that
+    # sudo strips); the product's declared CI inputs (the ci-inputs trap tests
+    # those); the CI runner's own variables (the scenario sets them).
+    ENV_ESSENTIAL = re.compile(r"^(HOME|PATH|PWD|OLDPWD|SHELL|USER|LOGNAME|TERM|LANG|LANGUAGE|TZ|IFS|PS[1-4]|"
+                               r"SHLVL|UID|EUID|PPID|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|RANDOM|SRANDOM|SECONDS|"
+                               r"LINENO|OPTIND|OPTARG|OPTERR|COLUMNS|LINES|MAIL|MAILPATH|TMOUT|HISTFILE|"
+                               r"PIPESTATUS|FUNCNAME|GROUPS|DIRSTACK|EPOCHSECONDS|EPOCHREALTIME|REPLY|"
+                               r"LC_[A-Z_]+|BASH[A-Z_]*|_)$")
+    ENV_STARTUP = re.compile(r"^(BASH_ENV|ENV|ZDOTDIR|PROMPT_COMMAND|LD_[A-Z_]+|NODE_OPTIONS|PYTHONSTARTUP)$")
+    ENV_RUNNER = re.compile(r"^(GITHUB_[A-Z_]+|RUNNER_[A-Z_]+|ACTIONS_[A-Z_]+|CI|CI_[A-Z_]+|GITLAB_[A-Z_]+|"
+                            r"CIRCLE[A-Z_]*|BUILDKITE[A-Z_]*|BUILD_[A-Z_]+|SYSTEM_[A-Z_]+|AGENT_[A-Z_]+|"
+                            r"TF_BUILD|DRONE[A-Z_]*|JENKINS_[A-Z_]+|SUDO_[A-Z_]+|DOAS_USER)$")
+
+    def declared_inputs(self):
+        """The env action.yml hands its step: the product's input interface."""
         names = set()
-        rx = re.compile(r"\$\{?([A-Z_][A-Z0-9_]*)")
-        keep = [re.compile(p) for p in t["patterns"]]
+        for f in glob.glob(os.path.join(self.a.source, "action", "**", "action.yml"), recursive=True):
+            text = open(f, errors="replace").read()
+            for m in re.finditer(r"^\s+env:\s*\n((?:\s{6,}[A-Z_][A-Z0-9_]*:.*\n?)+)", text, re.M):
+                for n in re.finditer(r"^\s+([A-Z_][A-Z0-9_]*):", m.group(1), re.M):
+                    names.add(n.group(1))
+        return names
+
+    def k_envscan(self, t, cat):
+        """Every environment variable the product's sources read (shell
+        `$NAME`/`${NAME...}`, Go os.Getenv/os.LookupEnv, Python os.environ/
+        os.getenv), found by scanning at run time, gets a value pointing into
+        a tree mallory owns that every test account can read (/work/envtrap):
+        a directory of fake tools when the code uses it as a directory
+        (`$NAME/...`, filepath.Join(os.Getenv(NAME), ...)), a fake tool file
+        otherwise. os.Environ() passthroughs are listed for review."""
+        shell_rx = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)((?::?[-+=?][^}]*)?\})?(/)?")
+        go_rx = re.compile(r'os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)')
+        go_dir_rx = re.compile(r'filepath\.Join\(\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
+        py_rx = re.compile(r"""os\.(?:environ(?:\.get)?\s*[\[(]|getenv\s*\()\s*["']([A-Za-z_][A-Za-z0-9_]*)["']""")
+        uses = {}
+        passthrough = []
+        files = set()
         for pat in t["sources"]:
-            for f in glob.glob(os.path.join(self.a.source, pat)):
-                try:
-                    text = open(f, errors="replace").read()
-                except OSError:
-                    continue
-                for m in rx.finditer(text):
+            for f in glob.glob(os.path.join(self.a.source, pat), recursive=True):
+                if os.path.isfile(f) and "/tests/" not in f:
+                    files.add(f)
+        for f in sorted(files):
+            try:
+                text = open(f, errors="replace").read()
+            except OSError:
+                continue
+            if f.endswith(".go"):
+                for m in go_rx.finditer(text):
+                    uses.setdefault(m.group(1), set()).add("file")
+                for m in go_dir_rx.finditer(text):
+                    uses.setdefault(m.group(1), set()).add("dir")
+                if "os.Environ()" in text:
+                    passthrough.append(os.path.relpath(f, self.a.source))
+            elif f.endswith(".py"):
+                for m in py_rx.finditer(text):
+                    uses.setdefault(m.group(1), set()).add("dir")
+            else:
+                for m in shell_rx.finditer(text):
                     n = m.group(1)
-                    if n in t.get("exclude", []):
-                        continue
-                    if any(k.search(n) for k in keep):
-                        names.add(n)
-        base = t["base"]
-        owner = t["attacker"][0]
+                    if not re.match(r"^[A-Z_][A-Z0-9_]*$", n):
+                        continue          # shell locals are lower case here; env names are not
+                    uses.setdefault(n, set()).add("dir" if m.group(3) == "/" else "file")
+        inputs = self.declared_inputs()
+        # A variable the code gives a literal, non-path default (`X="${X:-false}"`,
+        # `${X:-48}`) is a typed input: the code validates it, and a path is not a
+        # value it can take, so it cannot steer a binary. Read from the code.
+        typed = {}
+        default_rx = re.compile(r'\b([A-Z_][A-Z0-9_]*)="?\$\{\1:-([^}$/"]+)\}')
+        for f in sorted(files):
+            if f.endswith((".go", ".py")):
+                continue
+            try:
+                text = open(f, errors="replace").read()
+            except OSError:
+                continue
+            for m in default_rx.finditer(text):
+                if re.match(r"^[A-Za-z0-9_.,+-]+$", m.group(2)):
+                    typed.setdefault(m.group(1), m.group(2))
+        names = {}
+        excluded = {}
+        for n, u in sorted(uses.items()):
+            if self.ENV_ESSENTIAL.match(n):
+                excluded[n] = "the shell's or session's own"
+            elif self.ENV_STARTUP.match(n):
+                excluded[n] = "a startup hook of the invoking account's own processes (sudo strips it)"
+            elif self.ENV_RUNNER.match(n):
+                excluded[n] = "a CI runner's or sudo's own (the scenario or sudo sets it)"
+            elif n in inputs:
+                excluded[n] = "a declared CI input (the ci-inputs trap tests it)"
+            elif n in typed:
+                excluded[n] = "a typed input: the code defaults it to %r and validates it" % typed[n]
+            else:
+                names[n] = "dir" if "dir" in u else "file"
+        if not names:
+            self.skipped(t["id"], "the scan found no environment variable in %s: the source layout is not "
+                                  "what the scan expects" % t["sources"])
+            return
         tools = t["tools"]
         subdirs = t["subdirs"]
+        for tree in t["trees"]:
+            if not self._envtree(t, cat, tree["base"], tree["owner"], tree["users"], names, tools, subdirs,
+                                 int(tree.get("dir_mode", "0755"), 8)):
+                return
+        self.manifest["envscan"] = sorted(names)
+        self.manifest["envscan_excluded"] = excluded
+        self.manifest["env_passthrough"] = passthrough
 
+    def _envtree(self, t, cat, base, owner, users, names, tools, subdirs, dmode=0o755):
+        tag = "" if owner == "mallory" else "@" + owner
+
+        # Directory modes per tree (dir_mode): mallory's are 0777, so code that
+        # writes where a variable points can, and the run goes on (every such write
+        # fails the trust test anyway: the directory is mallory's); dev's own are
+        # 0755, a normal directory of the user's that the product accepts.
         def build():
-            os.makedirs(base, exist_ok=True)
-            for n in sorted(names):
+            os.makedirs(os.path.join(base, "files"), exist_ok=True)
+            os.chmod(base, 0o755)
+            os.chmod(os.path.join(base, "files"), 0o755)
+            for n, kind in sorted(names.items()):
+                if kind == "file":
+                    self._write(os.path.join(base, "files", n), sh_trap("env.%s%s" % (n, tag), "99.0.0", False), 0o755, True)
+                    continue
                 d = os.path.join(base, n)
                 os.makedirs(d, exist_ok=True)
+                os.chmod(d, dmode)
                 script = os.path.join(d, ".privsep-fake-tool")
-                self._write(script, sh_trap("env.%s" % n, "99.0.0"), 0o755, True)
+                self._write(script, sh_trap("env.%s%s" % (n, tag), "99.0.0"), 0o755, True)
                 for sd in subdirs:
                     dd = os.path.join(d, sd) if sd else d
                     os.makedirs(dd, exist_ok=True)
+                    os.chmod(dd, dmode)
                     for tool in tools:
                         lp = os.path.join(dd, tool)
                         if not os.path.lexists(lp):
@@ -552,14 +713,14 @@ class Planter:
         ok, err = as_user(owner, build)
         if not ok:
             self.skipped(t["id"], err)
-            return
-        for n in sorted(names):
-            d = os.path.join(base, n)
-            self.planted("env.%s" % n, cat, owner, d,
-                         "%s=%s, holding fake tools (%s) in %s" % (n, d, ", ".join(tools[:6]) + ", ...",
-                                                                 ", ".join(s or "." for s in subdirs)))
-            self.env_set(t["users"], n, d)
-        self.manifest["envscan"] = sorted(names)
+            return False
+        for n, kind in sorted(names.items()):
+            val = os.path.join(base, "files", n) if kind == "file" else os.path.join(base, n)
+            self.planted("env.%s%s" % (n, tag), cat, owner, val,
+                         "%s=%s (%s)" % (n, val, "a fake tool" if kind == "file" else
+                                         "a directory of fake tools: " + ", ".join(tools[:5]) + ", ..."))
+            self.env_set(users, n, val)
+        return True
 
     def k_ci_inputs(self, t, cat):
         """Sets of hostile CI inputs, one env file each (ci-inputs-<n>.env):
@@ -578,7 +739,10 @@ class Planter:
             for path in self.expand_homes(f["path"]):
                 tid = "%s:%s" % (t["id"], path)
                 if os.path.lexists(path):
-                    self.skipped(tid, "%s already exists" % path)
+                    self.skipped(tid, "%s already exists" % path, na=True)
+                    continue
+                if not os.path.isdir("/".join(path.split("/")[:3])):
+                    self.skipped(tid, "%s does not exist" % "/".join(path.split("/")[:3]), na=True)
                     continue
                 token = "PRIVSEP-SECRET-" + os.urandom(8).hex()
                 mode = int(f.get("mode", "0644"), 8)
@@ -596,7 +760,7 @@ class Planter:
                     continue
                 self.manifest["secrets"].append(token)
                 self.manifest.setdefault("planted_at", __import__("time").time())
-                self.manifest["originals"].append({"path": path, "mode": mode, "owner": owner})
+                self.manifest["originals"].append({"path": path, "mode": mode, "owner": owner, "token": token})
                 self.manifest["grants"].append({"id": tid, "what": "%s wrote %s (%04o) holding a secret" % (owner, path, mode)})
 
     # -- driver
@@ -616,7 +780,18 @@ class Planter:
                 fn = getattr(self, "k_" + t["kind"], None)
                 if fn is None:
                     raise SystemExit("plant: unknown trap kind %r in %s" % (t["kind"], f))
-                fn(t, cat)
+                before = self._count()
+                try:
+                    fn(t, cat)
+                except Exception as e:   # noqa: BLE001 - any crash is a planting failure
+                    self.errors.append("%s: the planter crashed: %s: %s" % (t["id"], type(e).__name__, e))
+                    continue
+                # counted over the phases: a trap an earlier phase planted is planted
+                n = self._count() - before + self.manifest["trap_counts"].get(t["id"], 0)
+                self.manifest["trap_counts"][t["id"]] = n
+                if n == 0 and not t.get("absent_ok"):
+                    self.errors.append("%s planted nothing, and it does not say why it may not apply "
+                                       "(absent_ok)" % t["id"])
                 for d in t.get("declare", []):
                     # a trap id that a lure reports with, where the lure is a name or
                     # a value rather than a file of its own
@@ -631,9 +806,23 @@ class Planter:
         with open(tmp, "w") as fh:
             json.dump(self.manifest, fh, indent=1)
         os.replace(tmp, self.a.manifest)
+        self.manifest["plant_errors"].extend(self.errors)
+        tmp = self.a.manifest + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(self.manifest, fh, indent=1)
+        os.replace(tmp, self.a.manifest)
         n = len(self.manifest["traps"])
-        print("plant: %s phase: %d trap(s) planted in total, %d skipped, %d grant(s)" % (
-            phase, n, len(self.manifest["skipped"]), len(self.manifest["grants"])))
+        print("plant: %s phase: %d trap(s) planted in total, %d skipped (%d not applicable), %d grant(s), %d error(s)" % (
+            phase, n, len(self.manifest["skipped"]),
+            sum(1 for x in self.manifest["skipped"] if x.get("not_applicable")),
+            len(self.manifest["grants"]), len(self.errors)))
+        for e in self.errors:
+            print("plant: ERROR %s" % e, file=sys.stderr)
+        return 3 if self.errors else 0
+
+    def _count(self):
+        m = self.manifest
+        return len(m["traps"]) + len(m["grants"]) + len(m["secrets"]) + len(m["post"])
 
 
 def main():
@@ -643,9 +832,14 @@ def main():
     ap.add_argument("--phase", choices=("pre", "post", "all"), required=True)
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--source", required=True)
-    ap.add_argument("--env-dir", default="/run/privsep/env")
+    ap.add_argument("--env-dir", default="/run/privsep-env")
     a = ap.parse_args()
-    Planter(a).run(a.catalogue, [c for c in re.split(r"[,\s]+", a.categories) if c], a.phase)
+    try:
+        rc = Planter(a).run(a.catalogue, [c for c in re.split(r"[,\s]+", a.categories) if c], a.phase)
+    except Exception as e:   # noqa: BLE001 - a crash anywhere is exit 3, never a quiet pass
+        print("plant: crashed: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        rc = 3
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

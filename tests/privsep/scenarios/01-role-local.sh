@@ -4,6 +4,7 @@
 DESC="role apply, local (dev runs ansible-playbook from ~/sch; become via passwordless sudo)"
 LAYOUT=user
 TRAPS="tool-dirs npm-cargo dest-links path pth names secrets"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
 export PRIVSEP_OWN_LINKS=witness
 
 entry() {

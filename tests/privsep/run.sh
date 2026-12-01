@@ -13,63 +13,87 @@
 #   PRIVSEP_IMAGE   image name (default localhost/privsep-harness:latest)
 #   PRIVSEP_PREFIX  container name prefix (default privsep)
 #   PRIVSEP_MEMORY  per-container memory limit (default 6g)
+#   PRIVSEP_RULES   v2 (default) or v3: v3 counts R1b (root reads outside a
+#                   trusted chain); v2 reports it as INFO
 #
-# Results: DIR/<scenario>/<mode>/{run.log,entry.log,setup.log,trace.txt.gz,
-# markers.log,planted.json,violations.json,report.txt,summary.json}, and
-# DIR/SUMMARY.md, a table of every run. Exit status: 0 when every control run
-# passed its checks and no run has a violation, 1 otherwise, 2 on a harness
-# error.
+# Results: DIR/<scenario>/<mode>/ (run.log, entry.log, setup.log, trace.txt.gz,
+# snapshot.jsonl.gz, markers.log, planted.json, violations.json, report.txt,
+# summary.json, harness-errors.txt) and DIR/SUMMARY.md.
+#
+# FAILS CLOSED. Every requested (scenario, mode) must produce a complete
+# result: a container that did not run or exited non-zero, a missing
+# summary.json, or any harness error recorded in it is a HARNESS ERROR.
+# Exit status: 0 every run complete, every control passed, no violation;
+# 1 violations or a failed control; 2 a harness error (overrides 1).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 out="" jobs=2 modes="control,traps" build=1
 scenarios=()
+die() { echo "run.sh: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o) out=$2; shift 2 ;;
-    -j) jobs=$2; shift 2 ;;
-    -m) modes=$2; shift 2 ;;
+    -o) [ $# -ge 2 ] || die "-o needs a directory"; out=$2; shift 2 ;;
+    -j) [ $# -ge 2 ] || die "-j needs a number"; jobs=$2; shift 2 ;;
+    -m) [ $# -ge 2 ] || die "-m needs modes"; modes=$2; shift 2 ;;
     --no-build) build=0; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
-    -*) echo "run.sh: unknown option $1" >&2; exit 2 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -*) die "unknown option $1" ;;
     *) scenarios+=("$1"); shift ;;
   esac
+done
+case "$jobs" in ''|*[!0-9]*|0) die "-j must be a positive number" ;; esac
+IFS=, read -r -a modelist <<< "$modes"
+[ ${#modelist[@]} -gt 0 ] || die "no mode given"
+for m in "${modelist[@]}"; do
+  case "$m" in control|traps) ;; *) die "unknown mode '$m' (control, traps)" ;; esac
 done
 engine=${PRIVSEP_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}
 image=${PRIVSEP_IMAGE:-localhost/privsep-harness:latest}
 prefix=${PRIVSEP_PREFIX:-privsep}
 memory=${PRIVSEP_MEMORY:-6g}
+rules=${PRIVSEP_RULES:-v2}
+case "$rules" in v2|v3) ;; *) die "PRIVSEP_RULES must be v2 or v3" ;; esac
 [ -n "$out" ] || out="$here/results-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$out"
+mkdir -p "$out" || die "cannot create $out"
 out=$(cd "$out" && pwd)
 
 if [ ${#scenarios[@]} -eq 0 ]; then
   for f in "$here"/scenarios/*.sh; do scenarios+=("$(basename "$f" .sh)"); done
 fi
+[ ${#scenarios[@]} -gt 0 ] || die "no scenario to run"
 for s in "${scenarios[@]}"; do
-  [ -f "$here/scenarios/$s.sh" ] || { echo "run.sh: no scenario $s" >&2; exit 2; }
+  [ -f "$here/scenarios/$s.sh" ] || die "no scenario $s"
 done
 
 if [ "$build" = 1 ]; then
   echo "[run.sh] building $image"
   "$engine" build -t "$image" -f "$here/Dockerfile" "$here" > "$out/build.log" 2>&1 \
-    || { tail -30 "$out/build.log"; echo "run.sh: image build failed" >&2; exit 2; }
+    || { tail -30 "$out/build.log"; die "image build failed"; }
 fi
 
 run_one() {
-  local s=$1 m=$2 name="$prefix-$1-$2"
+  local s=$1 m=$2 name="$prefix-$1-$2" rc
+  local d="$out/$s/$m"
+  rm -rf "$d" && mkdir -p "$d" || { echo 99 > "$out/$s.$m.rc"; return; }
   "$engine" rm -f "$name" >/dev/null 2>&1
+  # The engine's DEFAULT seccomp profile, on purpose: it blocks io_uring, so
+  # node/libuv and anything else fall back to syscalls strace sees (the checker
+  # flags an io_uring_setup that succeeds). SYS_PTRACE is for strace.
   "$engine" run --rm --name "$name" --memory "$memory" \
-    --cap-add=SYS_PTRACE --security-opt seccomp=unconfined \
-    -v "$repo:/src:ro" -v "$out:/results" \
+    --cap-add=SYS_PTRACE \
+    -e RULES="$rules" \
+    -v "$repo:/src:ro" -v "$d:/results" \
     "$image" bash /src/tests/privsep/lib/incontainer.sh "$s" "$m" > "$out/$s.$m.console" 2>&1
-  echo "[run.sh] $s/$m done (container rc=$?)"
+  rc=$?
+  echo "$rc" > "$out/$s.$m.rc"
+  echo "[run.sh] $s/$m done (container rc=$rc)"
 }
 
-IFS=, read -r -a modelist <<< "$modes"
 running=0
 for s in "${scenarios[@]}"; do
   for m in "${modelist[@]}"; do
+    rm -f "$out/$s.$m.rc"
     echo "[run.sh] starting $s/$m"
     run_one "$s" "$m" &
     running=$((running + 1))
@@ -81,32 +105,52 @@ for s in "${scenarios[@]}"; do
 done
 wait
 
-python3 - "$out" "${scenarios[@]}" <<'EOF'
+python3 - "$out" "$modes" "${scenarios[@]}" <<'EOF'
 import json, os, sys
-out, scns = sys.argv[1], sys.argv[2:]
-rows, bad = [], False
-hdr = "| scenario | mode | setup rc | entry rc | control | R1 | R2 | R3 | R4 | R5 | distinct | traps planted |"
-rows.append(hdr)
-rows.append("|" + "---|" * (hdr.count("|") - 1))
+out, modes, scns = sys.argv[1], sys.argv[2].split(","), sys.argv[3:]
+rows = ["| scenario | mode | complete | setup rc | entry rc | control | R1 | R2 | R3 | R4 | R5 | distinct | info | traps planted |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+herrs, bad = [], False
 for s in scns:
-    for m in ("control", "traps"):
-        p = os.path.join(out, s, m, "summary.json")
-        if not os.path.isdir(os.path.join(out, s, m)):
-            continue
-        if not os.path.exists(p):
-            rows.append("| %s | %s | - | - | HARNESS ERROR (see %s.%s.console) | | | | | | | |" % (s, m, s, m))
-            bad = True
-            continue
-        j = json.load(open(p))
+    for m in modes:
+        d = os.path.join(out, s, m)
+        why = []
+        try:
+            crc = int(open(os.path.join(out, "%s.%s.rc" % (s, m))).read().strip())
+        except (OSError, ValueError):
+            crc = None
+        if crc is None:
+            why.append("the container did not run")
+        elif crc != 0:
+            why.append("the container exited %d" % crc)
+        try:
+            j = json.load(open(os.path.join(d, "summary.json")))
+        except (OSError, ValueError):
+            j = None
+            why.append("no summary.json")
+        if j is not None:
+            why += j.get("harness_errors", [])
+            if j.get("check_rc") not in (0, 1):
+                why.append("checker rc %s" % j.get("check_rc"))
+        if why:
+            herrs.append((s, m, why))
+            if j is None:
+                rows.append("| %s | %s | **HARNESS ERROR** | | | | | | | | | | | |" % (s, m))
+                continue
         br = j["by_rule"]
-        rows.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            s, m, j["setup_rc"], j["entry_rc"], j["control"], br.get("R1", 0), br.get("R2", 0),
-            br.get("R3", 0), br.get("R4", 0), br.get("R5", 0), j["distinct"],
-            j["traps_planted"] if m == "traps" else "-"))
+        rows.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            s, m, "**HARNESS ERROR**" if why else "yes", j["setup_rc"], j["entry_rc"], j["control"],
+            br.get("R1", 0), br.get("R2", 0), br.get("R3", 0), br.get("R4", 0), br.get("R5", 0),
+            j["distinct"], j.get("info", 0), j["traps_planted"] if m == "traps" else "-"))
         if j["control"] == "FAIL" or j["distinct"]:
             bad = True
-text = "\n".join(rows) + "\n\nViolations: each run's report.txt (one line each) and violations.json.\n"
+text = "\n".join(rows) + "\n"
+if herrs:
+    text += "\n## HARNESS ERRORS (the run did not prove it observed the product)\n\n"
+    for s, m, why in herrs:
+        text += "- %s/%s:\n" % (s, m) + "".join("  - %s\n" % w for w in why[:12])
+text += "\nViolations: each run's report.txt (one line each) and violations.json.\n"
 open(os.path.join(out, "SUMMARY.md"), "w").write(text)
 print(text)
-sys.exit(1 if bad else 0)
+sys.exit(2 if herrs else (1 if bad else 0))
 EOF

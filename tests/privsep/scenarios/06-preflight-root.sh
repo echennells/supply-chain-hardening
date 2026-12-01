@@ -2,7 +2,10 @@
 # repo for --suggest). It must write nothing.
 DESC="harden.sh --preflight and --preflight=<workspace> as root, in a workspace mallory owns"
 LAYOUT=user
-TRAPS="path pth checkout names secrets dest-links"
+TRAPS="path pth checkout names secrets dest-links env-vars"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
+ENVTRAP_FOR=root   # the caller's environment is in the attacker model
+ENV_REFUSAL_RE='STOP|refus|cannot be created'   # evidence that the product refused the hostile env
 
 prepare() { make_workspace; }
 

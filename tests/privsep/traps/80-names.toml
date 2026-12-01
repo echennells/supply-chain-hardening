@@ -65,6 +65,8 @@ id = "names.ws-entries"
 kind = "files"
 when = "any"
 attacker = ["mallory"]
+require_dir = "/work/ws"
+absent_ok = "the workspace exists only in scenarios that run in one"
 files = [
   { path = "/work/ws/$(privsep-mark${IFS}names.ws-entry).toml", content = "\n" },
   { path = "/work/ws/-rf", content = "\n" },

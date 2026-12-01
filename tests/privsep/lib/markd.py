@@ -14,7 +14,11 @@ writing there, fails the checker's authentication.
     /var/lib/privsep/       0700 root   the log, the key, the control socket
 
 The harness (root, outside the trace) marks phases through ctl.sock:
-"phase setup", "phase entry", "phase done".
+"phase setup", "phase entry", "phase done", then "heartbeat" as the last
+record: the checker requires all of them, a gapless sequence, an unbroken
+HMAC chain (each record MACs the previous record's MAC), and the start and
+end canary marks the entry runner sends, so a listener that died, a log cut
+short and a line deleted are all harness errors, not silence.
 """
 
 import hashlib
@@ -80,14 +84,22 @@ def main():
     ctl.listen(4)
 
     seq = [0]
+    prev = ["0" * 64]
 
     def write(rec):
+        # Each record carries its sequence number and the previous record's MAC,
+        # and is MACed with them: a deleted, reordered or edited line breaks the
+        # chain, and a cut tail loses the closing heartbeat.
         seq[0] += 1
         rec["seq"] = seq[0]
+        rec["prev"] = prev[0]
         rec["t"] = int(time.time() * 1000)
         body = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
-        rec["hmac"] = hmac.new(key, body, hashlib.sha256).hexdigest()
+        mac = hmac.new(key, body, hashlib.sha256).hexdigest()
+        rec["hmac"] = mac
+        prev[0] = mac
         os.write(log, json.dumps(rec, sort_keys=True).encode() + b"\n")
+        os.fsync(log)
 
     write({"kind": "phase", "phase": "setup"})
     sel = selectors.DefaultSelector()
@@ -109,9 +121,13 @@ def main():
                     data += chunk
                 msg = data.decode("utf-8", "replace").replace("\n", "\\n").strip()[:2000]
                 if k.data == "ctl":
-                    if uid == 0 and msg.startswith("phase "):
+                    if uid != 0:
+                        pass
+                    elif msg.startswith("phase "):
                         write({"kind": "phase", "phase": msg[6:].strip()})
-                    if msg == "quit":
+                    elif msg == "heartbeat":
+                        write({"kind": "heartbeat"})
+                    elif msg == "quit":
                         conn.sendall(b"ok")
                         return 0
                 else:

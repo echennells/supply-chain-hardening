@@ -3,14 +3,17 @@
 # tool dirs). The HOME's owner is the attacker.
 DESC="harden.sh --home-only as root with HOME=/home/mallory"
 LAYOUT=user
-TRAPS="dest-links home-links pth names secrets"
+TRAPS="dest-links home-links pth names secrets env-vars"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
+ENVTRAP_FOR=root   # the caller's environment is in the attacker model
+ENV_REFUSAL_RE='cannot be created: .* is not a directory this account can write to|refus|outside HOME'   # evidence that the product refused the hostile env
 
 prepare() { give_mallory_tools; }
 
 entry() {
-  (cd /home/mallory && env -i HOME=/home/mallory USER=root LOGNAME=root SHELL=/bin/bash LANG=C.UTF-8 TERM=dumb \
-     PATH="/home/mallory/.local/bin:/home/mallory/.bun/bin:/home/mallory/.deno/bin:$ROOT_PATH" \
-     RUSTUP_HOME=/usr/local/rustup "$SCH_ROOT/action/harden.sh" --home-only)
+  (cd /home/mallory && as_root_home /home/mallory \
+     /home/mallory/.local/bin:/home/mallory/.bun/bin:/home/mallory/.deno/bin \
+     "$SCH_ROOT/action/harden.sh" --home-only)
 }
 
 control_check() {

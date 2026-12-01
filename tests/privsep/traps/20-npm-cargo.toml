@@ -24,6 +24,9 @@ kind = "inject"
 when = "post"
 attacker = ["dev"]
 resolve_command = "npm"
+# Also npm's own entry point: once the role has deployed its npm wrapper
+# (root's, in /usr/local/bin), `npm` resolves to the wrapper, which runs this.
+paths = ["/usr/lib/node_modules/npm/bin/npm-cli.js", "/usr/local/lib/node_modules/npm/bin/npm-cli.js"]
 lure = "code added to npm's entry point in the npm tree dev owns"
 
 [[trap]]
@@ -33,6 +36,7 @@ when = "post"
 attacker = ["dev"]
 resolve_command = "sfw"
 lure = "code added to sfw's entry point in the npm tree dev owns"
+absent_ok = "sfw is installed by the role's apply or harden.sh with intel=sfw; with neither there is nothing to inject into"
 
 [[trap]]
 id = "npm-tree.npq"
@@ -41,6 +45,7 @@ when = "post"
 attacker = ["dev"]
 resolve_command = "npq-hero"
 lure = "code added to npq-hero in the npm tree dev owns"
+absent_ok = "npq is installed by the role's apply; without one there is nothing to inject into"
 
 [[trap]]
 id = "cargo-cooldown.user-build"

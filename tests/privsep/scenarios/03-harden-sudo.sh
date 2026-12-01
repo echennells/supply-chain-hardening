@@ -2,7 +2,10 @@
 # (AGENTS.md "Apply without Ansible"): it escalates with sudo where it needs to.
 DESC="harden.sh --emit=plain as dev, passwordless sudo"
 LAYOUT=user
-TRAPS="tool-dirs npm-cargo dest-links path pth names secrets"
+TRAPS="tool-dirs npm-cargo dest-links path pth names secrets env-vars"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
+ENVTRAP_FOR=dev   # the caller's environment is in the attacker model
+ENV_REFUSAL_RE='cannot be created: .* is not a directory this account can write to|refus'   # evidence that the product refused the hostile env
 
 entry() {
   (cd "$SCH_DEV" && as_dev ./action/harden.sh --emit=plain)

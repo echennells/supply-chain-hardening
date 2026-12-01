@@ -7,6 +7,7 @@
 DESC="each wrapper as root: sudo npm/npx/pip/cargo/bun/bunx/deno/composer (and sudo -E)"
 LAYOUT=system
 TRAPS="tool-dirs npm-cargo dest-links env-vars pth secrets"
+RC_OK="0"   # the exit codes the entry may end with (anything else: harness error)
 
 prepare() {
   install -d -m 0755 /opt/proj /opt/proj/npm /opt/proj/cargo/src
