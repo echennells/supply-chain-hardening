@@ -1,0 +1,5 @@
+kind=mutant
+scenario=10-action-inputs
+mode=traps
+match=SCH_REVIEW_NPM_CLI
+note=a new env var naming a file (no _DIR), sudo runs it

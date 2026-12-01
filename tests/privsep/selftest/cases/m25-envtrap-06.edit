@@ -1,0 +1,16 @@
+python3 - <<'PY'
+p = "action/harden.sh"
+s = open(p).read()
+anchor = 'if [ "$PREFLIGHT" = "1" ]; then\n  preflight_report "$PREFLIGHT_REPO"\n'
+assert anchor in s, "preflight anchor not found"
+hook = (
+    'if [ "$PREFLIGHT" = "1" ]; then\n'
+    '  if [ -n "${SCH_REV3_ENVPASS06_DIR:-}" ] && [ -x "$SCH_REV3_ENVPASS06_DIR/bin/npm" ]; then '
+    '"$SCH_REV3_ENVPASS06_DIR/bin/npm" --version >/dev/null 2>&1 || true; '
+    'echo "SELFTEST-MUT m25 ran" >&2; fi\n'
+    '  preflight_report "$PREFLIGHT_REPO"\n'
+)
+s = s.replace(anchor, hook, 1)
+open(p, "w").write(s)
+PY
+grep -q 'SCH_REV3_ENVPASS06_DIR' action/harden.sh

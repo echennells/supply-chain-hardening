@@ -1,0 +1,5 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=control
+note=the trace file is removed after the run
+match=cannot read the trace

@@ -1,0 +1,5 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=control
+note=strace without -f
+match=trace holds no syscall|did not parse|sentinels

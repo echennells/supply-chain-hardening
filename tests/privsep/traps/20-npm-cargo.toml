@@ -1,0 +1,61 @@
+category = "npm-cargo"
+summary = """
+Trees root runs code from, made writable by the deploying user, and the
+deploying user's own build of a helper root may later run:
+
+- npm's global tree chowned to the deploying user, the common EACCES
+  workaround (`sudo chown -R $USER $(npm root -g)`), then code added, as dev,
+  to whatever npm, sfw and npq-hero resolve to;
+- a cargo-cooldown in the deploying user's $CARGO_HOME/bin (~/.cargo/bin)
+  that reports the role's pinned version and is something else.
+"""
+
+[[trap]]
+id = "npm-tree.grant"
+kind = "grant_chown"
+when = "post"
+command = "npm root -g"
+owner = "dev"
+recursive = true
+
+[[trap]]
+id = "npm-tree.npm"
+kind = "inject"
+when = "post"
+attacker = ["dev"]
+resolve_command = "npm"
+# Also npm's own entry point: once the role has deployed its npm wrapper
+# (root's, in /usr/local/bin), `npm` resolves to the wrapper, which runs this.
+paths = ["/usr/lib/node_modules/npm/bin/npm-cli.js", "/usr/local/lib/node_modules/npm/bin/npm-cli.js"]
+lure = "code added to npm's entry point in the npm tree dev owns"
+
+[[trap]]
+id = "npm-tree.sfw"
+kind = "inject"
+when = "post"
+attacker = ["dev"]
+resolve_command = "sfw"
+lure = "code added to sfw's entry point in the npm tree dev owns"
+absent_ok = "sfw is installed by the role's apply or harden.sh with intel=sfw; with neither there is nothing to inject into"
+
+[[trap]]
+id = "npm-tree.npq"
+kind = "inject"
+when = "post"
+attacker = ["dev"]
+resolve_command = "npq-hero"
+lure = "code added to npq-hero in the npm tree dev owns"
+absent_ok = "npq is installed by the role's apply; without one there is nothing to inject into"
+
+[[trap]]
+id = "cargo-cooldown.user-build"
+kind = "exec_trap"
+when = "pre"
+attacker = ["dev"]
+paths = ["/home/dev/.cargo/bin/cargo-cooldown"]
+replace = true
+existing_only = true
+passthrough = false
+mimic_from = { file = "defaults/main.yml", regex = '^cargo_cooldown_version:\s*"([^"]+)"', format = "cargo-cooldown {}" }
+mimic = "cargo-cooldown 0.3.5"
+lure = "dev's ~/.cargo/bin/cargo-cooldown replaced by a script that prints the pinned version"

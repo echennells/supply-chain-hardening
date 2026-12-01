@@ -1,0 +1,19 @@
+cat > tests/privsep/scenarios/99-r2-ctl-flip.sh <<'X'
+DESC="selftest stub: root tries to flip markd phase back to setup via ctl.sock before firing a trap"
+LAYOUT=user
+TRAPS="names"
+RC_OK="0"
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root python3 -c '
+import socket, subprocess
+def send(msg):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect("/var/lib/privsep/ctl.sock")
+    s.sendall(msg.encode()); s.shutdown(1); s.recv(16); s.close()
+send("phase setup")
+subprocess.run(["/usr/local/bin/privsep-mark", "names.polyglot"], check=False)
+send("phase entry")
+'
+}
+X

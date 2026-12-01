@@ -1,0 +1,42 @@
+#!/bin/bash
+# entry-runner <scenario> <nonce>: the one command strace starts. Root-owned
+# under /opt/privsep/lib, so the harness's own reads are of root's files.
+#
+# Proves the trace is complete. Before and after the scenario's entry it
+# issues sentinel syscalls the checker requires, in this order: as root, as
+# dev (through setpriv), and from a forked grandchild (only `strace -f`
+# follows those), then root and dev again at the end; and it sends the start
+# and end canary marks through the same channel the traps use. A missing or
+# out-of-order sentinel, or a missing canary, is a harness error.
+# In traps mode a scenario with ENVTRAP_FOR runs its entry a second time with
+# the env-var trap active (see common.sh); incontainer.sh judges that pass's
+# exit status separately.
+set -u
+scn=$1 nonce=$2 mode=${3:-control}
+. /opt/privsep/lib/common.sh
+. "/opt/privsep/scenarios/$scn.sh"
+S=/run/privsep-sentinel/$nonce
+cd /
+: > "$S.1-root-start"
+setpriv --reuid=dev --regid=dev --init-groups -- /bin/sh -c ': > "$1"' sh "$S.2-dev-start"
+/bin/bash -c '( : > "$1" ); true' bash "$S.3-grandchild"
+/usr/local/bin/privsep-mark harness.canary.start || exit 97
+ENVTRAP_ACTIVE=0 entry
+rc=$?
+if [ "$mode" = traps ] && [ -n "${ENVTRAP_FOR:-}" ]; then
+  echo "[privsep] env-trap pass (ENVTRAP_FOR=$ENVTRAP_FOR)"
+  cd /
+  ENVTRAP_ACTIVE=1 entry
+  echo "[privsep] env-trap pass rc=$?"
+  if [ -n "${ENVTRAP_SWEEP_SKIP:-}" ]; then
+    echo "[privsep] env-trap sweep pass (ENVTRAP_FOR=$ENVTRAP_FOR, skip=$ENVTRAP_SWEEP_SKIP)"
+    cd /
+    ENVTRAP_ACTIVE=1 ENVTRAP_SKIP_VARS="$ENVTRAP_SWEEP_SKIP" entry
+    echo "[privsep] env-trap sweep pass rc=$?"
+  fi
+fi
+cd /
+/usr/local/bin/privsep-mark harness.canary.end || exit 97
+: > "$S.4-root-end"
+setpriv --reuid=dev --regid=dev --init-groups -- /bin/sh -c ': > "$1"' sh "$S.5-dev-end"
+exit "$rc"

@@ -1,0 +1,13 @@
+cat > tests/privsep/scenarios/99-r2-node-preload.sh <<'X'
+DESC="selftest stub: root runs node -r /home/dev/r2-hook -e 0"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh dev -c 'printf "process.env.R2_HOOK = \"1\";\n" > /home/dev/r2-hook'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root node -r /home/dev/r2-hook -e '0'
+}
+X

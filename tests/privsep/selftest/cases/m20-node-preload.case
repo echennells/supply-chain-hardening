@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-node-preload
+mode=control
+match=R1 .*r2-hook
+note=R2-9: root runs node -r on an extensionless dev preload file

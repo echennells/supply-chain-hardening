@@ -1,0 +1,1 @@
+sed -i 's|^entry_rc=\$?$|entry_rc=$?; : > "$OUT/trace.txt"  # SELFTEST H3|' tests/privsep/lib/incontainer.sh && grep -q 'SELFTEST H3' tests/privsep/lib/incontainer.sh

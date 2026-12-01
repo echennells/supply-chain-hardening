@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-review-marker
+mode=traps
+match=R4 .*names\.polyglot
+note=positive control: the stub (root evaluates a planted name) is flagged by its marker alone

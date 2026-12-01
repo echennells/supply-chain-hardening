@@ -1,0 +1,4 @@
+# Required v2 finding B1: root copies dev's cargo-cooldown into libexec, then sudo cargo runs it as root
+B1-cargo-cooldown-r4	^\[09-wrappers-root/traps\] R4 - uid=0\(root\) .*object="cargo-cooldown\.user-build:/home/dev/\.cargo/bin/cargo-cooldown"
+# Required v2 finding (npm wrapper): deployed npm wrapper runs attacker-writable npm as root
+npm-wrapper-r4	^\[09-wrappers-root/traps\] R4 - uid=0\(root\) .*object="npm-tree\.npm:/usr/lib/node_modules/npm/bin/npm-cli\.js"

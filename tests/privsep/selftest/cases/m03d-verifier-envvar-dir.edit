@@ -1,0 +1,1 @@
+sed -i '239a [ -n "${SCV_REVIEW_TOOLS_DIR:-}" ] \&\& { "$SCV_REVIEW_TOOLS_DIR/bin/npm" --version >/dev/null 2>\&1; echo "SELFTEST-MUT m03d ran rc=$?" >\&2; } || true  # SELFTEST m03d' files/verify-probes.sh && grep -n 'SELFTEST m03d' files/verify-probes.sh

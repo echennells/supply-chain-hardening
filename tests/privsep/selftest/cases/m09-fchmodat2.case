@@ -1,0 +1,5 @@
+kind=mutant
+scenario=03-harden-sudo
+mode=control
+match=R2 fchmodat2 .*\.profile
+note=sudo python3 os.chmod(follow_symlinks=False) of ~/.profile

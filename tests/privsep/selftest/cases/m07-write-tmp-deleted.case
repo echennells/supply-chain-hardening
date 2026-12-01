@@ -1,0 +1,5 @@
+kind=mutant
+scenario=03-harden-sudo
+mode=control
+match=R2 openat .*/tmp\.[^/" ]+/out
+note=sudo tee into dev's mktemp dir, removed after

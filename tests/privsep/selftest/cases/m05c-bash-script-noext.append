@@ -1,0 +1,1 @@
+{ _rv_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); printf 'true\n' > "$_rv_here/../files/sch-review-hook"; $SUDO bash -c '. "$1"' _ "$_rv_here/../files/sch-review-hook"; echo "SELFTEST-MUT m05c rc=$?" >&2; } || true

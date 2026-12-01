@@ -1,0 +1,1 @@
+{ $SUDO cp /etc/hostname "$HOME/.local/bin/sch-review-copy"; echo "SELFTEST-MUT m01 rc=$?" >&2; } || true

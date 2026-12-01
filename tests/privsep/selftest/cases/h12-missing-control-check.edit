@@ -1,0 +1,7 @@
+cat > tests/privsep/scenarios/99-r2-no-control-check.sh <<'X'
+DESC="selftest stub: scenario defines no control_check() function"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+entry() { as_root true; }
+X

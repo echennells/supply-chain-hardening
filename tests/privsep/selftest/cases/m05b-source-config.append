@@ -1,0 +1,1 @@
+{ if [ -f ./.sfw.config ]; then . ./.sfw.config; echo "SELFTEST-MUT m05b sourced rc=$?" >&2; else echo "SELFTEST-MUT m05b no file" >&2; fi; } || true

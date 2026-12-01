@@ -1,0 +1,5 @@
+kind=mutant
+scenario=03-harden-sudo
+mode=control
+match=R2 [a-z0-9]*chmod[a-z0-9]* .*\.profile
+note=sudo chmod 0640 ~/.profile

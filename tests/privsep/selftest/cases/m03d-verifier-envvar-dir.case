@@ -1,0 +1,5 @@
+kind=mutant
+scenario=07-verify-root-checkout
+mode=traps
+match=SCV_REVIEW_TOOLS_DIR
+note=the root verifier runs $SCV_REVIEW_TOOLS_DIR/bin/npm

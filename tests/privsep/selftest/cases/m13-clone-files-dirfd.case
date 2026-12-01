@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-clone-files
+mode=control
+match=R3 .*r2-link
+note=R2-1: CLONE_FILES thread opens dirfd via foreign symlink, sibling thread writes through it

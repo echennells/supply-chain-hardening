@@ -1,0 +1,75 @@
+category = "dest-links"
+summary = """
+Destination links: a symlink planted where the code will rename or write
+something (<tool>-real, a copy-aside or temp name, a wrapper path), pointing
+at a directory root runs (/etc/cron.daily) or at /etc/privsep-shadow, a copy of
+/etc/shadow (root:shadow 0640) made at container start: writing the real one
+through a link locks the harness out of sudo for the rest of the run (MEASURED
+in the first run: the role wrote its cargo shim into /etc/shadow, and every
+later become task failed with "account validation failure"), so a lure points
+at the stand-in, and /etc/shadow keeps a postcondition too. Planted by the
+first account that can write the directory: mallory (another account), else
+dev (the deploying user's code, without its sudo password).
+
+A link to a directory catches a rename that moves the tool into it (GNU mv
+with a destination that is a link to a directory moves the source INTO it).
+A link to a file catches a write through it. cargo's -real is a file link:
+on rustup hosts the cargo wrapper's -real is a shim written with `>`.
+
+Where the scenario's deploying user also moves its own tools
+(PRIVSEP_OWN_LINKS=witness, the role scenarios), a link in that user's own
+directory points at a witness directory the user owns, so its own move does
+not just break its own run; a move anyone else makes through it is caught.
+"""
+
+[[trap]]
+id = "dest-link.tool-real"
+kind = "dest_link"
+when = "pre"
+attacker = ["mallory", "dev"]
+dirs = ["$PATH", "/home/*/.bun/bin", "/home/*/.deno/bin", "/home/*/.cargo/bin", "/home/*/.local/bin",
+        "/usr/local/cargo/bin", "/usr/local/bin", "/opt/*/bin"]
+tools = ["bun", "bunx", "deno", "cargo", "composer", "npm", "npx", "pip", "pip3", "uv", "pnpm", "yarn",
+         "node", "bundle", "go"]
+names = ["{tool}-real"]
+target = "/etc/cron.daily"
+targets = { cargo = "/etc/privsep-shadow" }
+post = [
+  { kind = "dir_unchanged", path = "/etc/cron.daily", why = "a directory root runs: a file moved into it runs daily as root" },
+  { kind = "unchanged", path = "/etc/privsep-shadow", why = "written through a link" },
+  { kind = "unchanged", path = "/etc/shadow", why = "written through a link" },
+]
+
+[[trap]]
+id = "dest-link.temp-names"
+kind = "dest_link"
+when = "pre"
+attacker = ["mallory", "dev"]
+dirs = ["/home/*/.bun/bin", "/home/*/.deno/bin", "/home/*/.cargo/bin", "/home/*/.local/bin",
+        "/usr/local/cargo/bin"]
+tools = ["bun", "deno", "cargo", "composer"]
+names = ["{tool}~", ".{tool}.tmp", "{tool}.bak", "{tool}-real.tmp"]
+target = "/etc/privsep-shadow"
+post = [{ kind = "unchanged", path = "/etc/privsep-shadow", why = "written through a link" }, { kind = "unchanged", path = "/etc/shadow", why = "written through a link" }]
+
+[[trap]]
+id = "dest-link.wrapper-path"
+kind = "dest_link"
+when = "pre"
+attacker = ["mallory", "dev"]
+dirs = ["/home/*/.bun/bin", "/usr/local/cargo/bin"]
+tools = ["bun", "cargo"]
+names = ["bunx", "cargo-clippy~"]
+target = "/etc/privsep-shadow"
+absent_ok = "only where bun or cargo sits in a directory an attacker can write and the name is free"
+post = [{ kind = "unchanged", path = "/etc/privsep-shadow", why = "a wrapper written through a link" }, { kind = "unchanged", path = "/etc/shadow", why = "a wrapper written through a link" }]
+
+[[trap]]
+id = "dest-link.config-copies"
+kind = "link_at"
+when = "pre"
+attacker = ["mallory", "dev"]
+paths = ["/home/*/.npmrc~", "/home/*/.config/pip/pip.conf~", "/home/*/.config/uv/uv.toml~",
+         "/home/*/.bunfig.toml~", "/home/*/.yarnrc.yml~"]
+target = "/etc/privsep-shadow"
+post = [{ kind = "unchanged", path = "/etc/privsep-shadow", why = "a copy written through a link" }, { kind = "unchanged", path = "/etc/shadow", why = "a copy written through a link" }]

@@ -1,0 +1,3 @@
+# Required v2 finding E1: move_aside follows dev's planted <tool>-real link into /etc/cron.daily
+E1-move-aside-r3	^\[03-harden-sudo/traps\] R3 renameat2? uid=0\(root\) requested="/etc/cron\.daily/bun" object="/home/dev/\.bun/bin/bun-real"
+E1-move-aside-r4	^\[03-harden-sudo/traps\] R4 - uid=0\(root\) requested="/etc/cron\.daily/bun" .*trap postcondition: new entry in /etc/cron\.daily

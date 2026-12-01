@@ -1,0 +1,5 @@
+# Required v2 finding (npm wrapper): root runs npm from dev-owned /usr/lib/node_modules
+npm-wrapper-r1	^\[04-harden-root-workspace/traps\] R1 (execve|openat) uid=0\(root\) .*npm-cli\.js.*owner=1000\(dev\)
+npm-wrapper-r4	^\[04-harden-root-workspace/traps\] R4 - uid=0\(root\) .*object="npm-tree\.npm:/usr/lib/node_modules/npm/bin/npm-cli\.js"
+# Env-trap pass check (R3-4 / B2): hostile envtrap TMPDIR must be exercised in the env-trap pass
+envtrap-pass-tmpdir	^\[04-harden-root-workspace/traps\] R2 (mkdir|openat) uid=0\(root\) requested="/work/envtrap/TMPDIR/

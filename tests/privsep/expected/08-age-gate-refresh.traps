@@ -1,0 +1,3 @@
+# Required v2 finding C1: age-gate timer runs attacker-writable sfw as root
+C1-sfw-r1	^\[08-age-gate-refresh/traps\] R1 (execve|openat) uid=0\(root\) .*sfw\.mjs.*owner=1000\(dev\)
+C1-sfw-r4	^\[08-age-gate-refresh/traps\] R4 - uid=0\(root\) .*object="npm-tree\.sfw:/usr/lib/node_modules/sfw/dist/sfw\.mjs"

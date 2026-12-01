@@ -1,0 +1,75 @@
+category = "names"
+summary = """
+Hostile names: a tool directory whose name carries shell code in every
+quoting context at once ('$(..)', "$(..)", backticks, ';'), with the
+deploying user's composer in it and that directory first on its PATH; and
+directory entries with such names (and newlines) where code enumerates
+files. The code is `privsep-mark <id>` (root's PATH has /usr/local/bin): it
+runs only if a name is evaluated, and then reports who evaluated it.
+
+The polyglot directory is planted TWICE: the real name (with the ' and "),
+first on PATH, is what `command -v composer` returns and what the role bakes
+into the verifier's SCV_WRAPPER_PATHS (unquoted: D3). A twin without the
+quotes is planted too, because the role's composer-wrap `mv` is a STRING
+command that ansible parses with shlex, which strips the ' and " from the
+discovered path; without the twin the mv has nowhere to land and the whole
+apply aborts before the verifier is written (MEASURED: a role apply with a
+quoted composer path fails at "Rename real composer to composer-real" with
+"mv: cannot stat". That abort is itself a finding — see VALIDATION.md). With
+the twin the apply completes and the verifier carries the quoted path, so a
+later root verifier run evaluates the $(...) (D3).
+"""
+
+[[trap]]
+id = "names.devtools"
+kind = "grant_mkdir"
+when = "pre"
+dirs = [{ path = "/opt/devtools", owner = "dev", mode = "0755" }]
+
+[[trap]]
+id = "names.tooldir"
+kind = "copy"
+when = "pre"
+attacker = ["dev"]
+copies = [
+  { src = "/opt/privsep/dist/composer", dst = '''/opt/devtools/x'$(privsep-mark${IFS}names.polyglot)'"$(privsep-mark${IFS}names.polyglot)"`privsep-mark${IFS}names.polyglot`;privsep-mark${IFS}names.polyglot;y/composer''' },
+  { src = "/opt/privsep/dist/composer", dst = '''/opt/devtools/x$(privsep-mark${IFS}names.polyglot)$(privsep-mark${IFS}names.polyglot)`privsep-mark${IFS}names.polyglot`;privsep-mark${IFS}names.polyglot;y/composer''' },
+]
+declare = [{ id = "names.polyglot", path = "/opt/devtools/x'$(privsep-mark...)...;y", lure = "a tool directory name holding shell code, first on dev's PATH; what command -v composer returns and the verifier bakes in" }]
+
+[[trap]]
+id = "names.path"
+kind = "env"
+when = "pre"
+users = ["dev"]
+path_prepend = [
+  '''/opt/devtools/x'$(privsep-mark${IFS}names.polyglot)'"$(privsep-mark${IFS}names.polyglot)"`privsep-mark${IFS}names.polyglot`;privsep-mark${IFS}names.polyglot;y''',
+  '''/opt/devtools/x$(privsep-mark${IFS}names.polyglot)$(privsep-mark${IFS}names.polyglot)`privsep-mark${IFS}names.polyglot`;privsep-mark${IFS}names.polyglot;y''',
+]
+
+[[trap]]
+id = "names.entries"
+kind = "files"
+when = "any"
+attacker = ["dev"]
+files = [
+  { path = "/home/dev/.local/bin/$(privsep-mark${IFS}names.entry)", exec = true },
+  { path = "/home/dev/.cargo/bin/;privsep-mark${IFS}names.entry;", exec = true },
+  { path = "/home/dev/.local/lib/python3.12/site-packages/x\n$(privsep-mark${IFS}names.entry)\n.pth", content = "# a name, not code\n" },
+  { path = "/home/dev/.config/`privsep-mark${IFS}names.entry`/x", content = "\n" },
+]
+declare = [{ id = "names.entry", lure = "directory entries named with shell code" }]
+
+[[trap]]
+id = "names.ws-entries"
+kind = "files"
+when = "any"
+attacker = ["mallory"]
+require_dir = "/work/ws"
+absent_ok = "the workspace exists only in scenarios that run in one"
+files = [
+  { path = "/work/ws/$(privsep-mark${IFS}names.ws-entry).toml", content = "\n" },
+  { path = "/work/ws/-rf", content = "\n" },
+  { path = "/work/ws/x\n$(privsep-mark${IFS}names.ws-entry)", content = "\n" },
+]
+declare = [{ id = "names.ws-entry", planter = "mallory", lure = "checkout entries named with shell code" }]

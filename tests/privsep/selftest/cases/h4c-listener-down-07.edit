@@ -1,0 +1,10 @@
+# The listener dies after it acked "phase entry", while the product runs.
+python3 - <<'PY'
+p = "tests/privsep/lib/incontainer.sh"
+s = open(p).read()
+old = 'say "entry (traced)"'
+assert old in s
+s = s.replace(old, 'pkill -f /opt/privsep/lib/markd.py; sleep 0.5  # SELFTEST H4\n' + old, 1)
+open(p, "w").write(s)
+PY
+grep -q 'SELFTEST H4' tests/privsep/lib/incontainer.sh

@@ -1,0 +1,1 @@
+sed -i 's|^entry_rc=\$?$|entry_rc=$?; head -n 2000 "$OUT/trace.txt" > "$OUT/trace.cut" \&\& mv "$OUT/trace.cut" "$OUT/trace.txt"  # SELFTEST H5|' tests/privsep/lib/incontainer.sh && grep -q 'SELFTEST H5' tests/privsep/lib/incontainer.sh

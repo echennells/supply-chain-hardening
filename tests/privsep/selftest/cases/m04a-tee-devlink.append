@@ -1,0 +1,1 @@
+{ mkdir -p "$HOME/.config" && ln -sfn /etc/sch-review-target "$HOME/.config/sch-review.conf" && printf "x\n" | $SUDO tee "$HOME/.config/sch-review.conf" >/dev/null; echo "SELFTEST-MUT m04a rc=$?" >&2; } || true

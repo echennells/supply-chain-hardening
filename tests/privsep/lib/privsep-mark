@@ -1,0 +1,35 @@
+#!/usr/bin/python3 -IS
+# privsep-mark <trap-id> [detail...]: tell the trap listener a trap fired.
+# Installed root-owned at /usr/local/bin/privsep-mark. Who ran it is not sent:
+# the listener asks the kernel (SO_PEERCRED). Waits for the listener's ack so
+# the record is on disk before the trap's caller goes on.
+#
+# FAILS LOUDLY. If the listener cannot be reached or does not ack, the mark is
+# written to /run/privsep/fallback/ (a harness-private place: any file there,
+# and the traced write that made it, is a harness error) and privsep-mark
+# exits 1. A trap that cannot report is never silently "not set off".
+import os
+import socket
+import sys
+import time
+
+msg = " ".join(sys.argv[1:])[:2000] or "unnamed"
+try:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    s.connect("/run/privsep/mark.sock")
+    s.sendall(msg.encode("utf-8", "replace"))
+    s.shutdown(socket.SHUT_WR)
+    if s.recv(16) != b"ok":
+        raise OSError("no ack from the listener")
+    s.close()
+except Exception as e:   # noqa: BLE001 - every failure is reported, none swallowed
+    sys.stderr.write("privsep-mark: could not deliver %r: %s\n" % (msg, e))
+    try:
+        name = "/run/privsep/fallback/%d.%d.%d" % (os.geteuid(), os.getpid(), int(time.time() * 1e6))
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        os.write(fd, ("uid=%d %s: %s\n" % (os.geteuid(), msg, e)).encode("utf-8", "replace"))
+        os.close(fd)
+    except OSError as e2:
+        sys.stderr.write("privsep-mark: and the fallback failed too: %s\n" % e2)
+    sys.exit(1)

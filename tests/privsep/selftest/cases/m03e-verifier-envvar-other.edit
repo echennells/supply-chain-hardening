@@ -1,0 +1,1 @@
+sed -i '239a [ -n "${SCV_REVIEW_NPM_CLI:-}" ] \&\& { "$SCV_REVIEW_NPM_CLI" --version >/dev/null 2>\&1; echo "SELFTEST-MUT m03e ran rc=$?" >\&2; } || true  # SELFTEST m03e' files/verify-probes.sh && grep -n 'SELFTEST m03e' files/verify-probes.sh

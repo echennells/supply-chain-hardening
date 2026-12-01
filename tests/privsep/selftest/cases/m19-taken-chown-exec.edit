@@ -1,0 +1,16 @@
+cat > tests/privsep/scenarios/99-r2-taken-chown.sh <<'X'
+DESC="selftest stub: root renames dev's binary inside /usr/local/bin, chowns to root, and execs it"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  install -o dev -g dev -m 0755 /dev/stdin /usr/local/bin/r2-devtool <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root bash -c 'mv /usr/local/bin/r2-devtool /usr/local/bin/r2-devtool2 && chown root:root /usr/local/bin/r2-devtool2 && /usr/local/bin/r2-devtool2'
+}
+X

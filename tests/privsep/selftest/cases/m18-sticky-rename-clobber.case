@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-sticky-rename
+mode=control
+match=R2 .*r2-malfile
+note=R2-9: root renames a file onto mallory's file in sticky /tmp without RENAME_NOREPLACE
