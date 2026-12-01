@@ -40,11 +40,11 @@ func sanitizeFDs() error {
 	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EPERM) {
 		return err
 	}
-	return markListed("/proc/self/fd")
+	return markListed()
 }
 
-func markListed(dir string) error {
-	f, err := os.Open(dir)
+func markListed() error {
+	f, err := os.Open("/proc/self/fd")
 	if err != nil {
 		return markUpToLimit()
 	}

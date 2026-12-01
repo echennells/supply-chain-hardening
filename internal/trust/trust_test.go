@@ -436,3 +436,22 @@ func TestErrorMessageIsOneLine(t *testing.T) {
 		t.Fatalf("message %q does not quote the name", err)
 	}
 }
+
+// R4-2: a resolver's root is never found from the working directory. Run from
+// a directory holding a "root" that would be trusted: refused all the same.
+func TestOpenRefusesRelativeRoot(t *testing.T) {
+	t.Chdir("/")
+	for _, dir := range []string{"", ".", "tmp", "./tmp", "../"} {
+		if r, err := trust.Open(dir); err == nil {
+			r.Close()
+			t.Fatalf("Open(%q) accepted a relative root", dir)
+		} else if !strings.Contains(err.Error(), "must be an absolute path") {
+			t.Fatalf("Open(%q): %v", dir, err)
+		}
+	}
+	r, err := trust.Open("/") // CONTROL
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+}

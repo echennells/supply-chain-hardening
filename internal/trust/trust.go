@@ -197,8 +197,13 @@ type Resolver struct {
 // System is the resolver for the real root, "/".
 func System() (*Resolver, error) { return Open("/") }
 
-// Open makes a resolver rooted at dir. The root itself is judged on every lookup.
+// Open makes a resolver rooted at dir. The root itself is judged on every
+// lookup. A relative dir is refused: it would be found from the working
+// directory.
 func Open(dir string) (*Resolver, error) {
+	if !strings.HasPrefix(dir, "/") {
+		return nil, failed(dir, "the root must be an absolute path", nil)
+	}
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, failed(dir, "the root cannot be opened", err)
