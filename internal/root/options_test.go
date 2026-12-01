@@ -8,19 +8,54 @@ import (
 	"testing"
 )
 
-// H1, structurally: root's only input is Options, and Options can hold
-// nothing but integers, booleans and the accept list (whose entries must be
-// allowlisted files). A string, byte slice, map or interface field would let
-// a caller hand root content, so adding one fails here.
-func TestOptionsCannotCarryContent(t *testing.T) {
+// reviewedOptions is every field Options may have, each with its one purpose
+// and range. A field that is not here fails TestOptionsFieldsAreReviewed:
+// adding one means adding it here, on review (F1 in the second review: an int
+// is not safe by type, a mode is an int too). None may reach a path, a mode or
+// an owner; the root fuzzers check every mode and owner root sets.
+var reviewedOptions = map[string]struct {
+	kind    reflect.Kind
+	purpose string
+}{
+	"ReleaseAgeHours": {reflect.Int, "the release window, 1..8760 hours (decision 10); reaches template text only"},
+	"EnvLayer":        {reflect.Bool, "whether root writes the env layer"},
+	"Wrappers":        {reflect.Bool, "whether root installs wrappers (refused until step 4)"},
+	"AcceptOverwrite": {reflect.Slice, "allowlisted write paths root may replace after a 0600 copy"},
+}
+
+func TestOptionsFieldsAreReviewed(t *testing.T) {
 	typ := reflect.TypeOf(Options{})
+	seen := map[string]bool{}
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
-		switch k := f.Type.Kind(); {
-		case k == reflect.Int || k == reflect.Bool:
-		case f.Name == "AcceptOverwrite" && k == reflect.Slice && f.Type.Elem().Kind() == reflect.String:
-		default:
-			t.Errorf("Options.%s is a %s: root's input must be integers and booleans", f.Name, f.Type)
+		r, ok := reviewedOptions[f.Name]
+		switch {
+		case !ok:
+			t.Errorf("Options.%s (%s) is not on the reviewed list", f.Name, f.Type)
+		case f.Type.Kind() != r.kind:
+			t.Errorf("Options.%s is a %s; reviewed as a %s", f.Name, f.Type, r.kind)
+		case r.kind == reflect.Slice && f.Type.Elem().Kind() != reflect.String:
+			t.Errorf("Options.%s is a %s", f.Name, f.Type)
+		}
+		seen[f.Name] = true
+	}
+	for name := range reviewedOptions {
+		if !seen[name] {
+			t.Errorf("reviewed field %s is gone from Options: update the list", name)
+		}
+	}
+	// Each range, at its edges.
+	for _, c := range []struct {
+		o  Options
+		ok bool
+	}{
+		{Options{ReleaseAgeHours: 1}, true}, {Options{ReleaseAgeHours: 8760}, true},
+		{Options{ReleaseAgeHours: 0}, false}, {Options{ReleaseAgeHours: 8761}, false}, {Options{ReleaseAgeHours: -48}, false},
+		{Options{ReleaseAgeHours: 48, AcceptOverwrite: []string{envLayerPath}}, true},
+		{Options{ReleaseAgeHours: 48, AcceptOverwrite: []string{"/etc/profile.d/x.sh"}}, false},
+	} {
+		if err := c.o.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c.o, err)
 		}
 	}
 }

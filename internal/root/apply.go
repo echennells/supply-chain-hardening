@@ -5,6 +5,7 @@ package root
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 // step is one change root computed. It has no JSON form: nothing outside
@@ -28,12 +30,12 @@ type step struct {
 func compute(o Options, f Facts) []step {
 	var steps []step
 	if o.EnvLayer {
-		steps = append(steps, step{op: OpWriteFile, dest: envLayerPath, mode: 0o644,
+		steps = append(steps, step{op: OpWriteFile, dest: envLayerPath, mode: envLayerMode,
 			content: renderEnvLayer(o, f), reason: "the env layer for login shells"})
 	}
 	if o.Wrappers {
 		for _, t := range f.Tools {
-			steps = append(steps, step{op: OpWrap, dest: t.Path, mode: 0o755, content: f.Self,
+			steps = append(steps, step{op: OpWrap, dest: t.Path, mode: wrapperMode, content: f.Self,
 				reason: "the sch wrapper for " + t.Name})
 		}
 	}
@@ -54,8 +56,32 @@ var installWrapper = safefs.CreateOrReplace
 // Apply computes root's steps and applies each in order, then writes the
 // record. A context cancelled (a signal) stops it between steps.
 func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {
-	rec, prev, recProblem := loadRecord(e.Resolver)
 	steps := compute(o, f)
+	if !e.DryRun {
+		// One root run at a time (I-g): another run's sweep must not remove
+		// this run's temporary files. The lock is the record directory's.
+		unlock, err := e.lock()
+		if err != nil {
+			rs := make([]report.Result, 0, len(steps)+1)
+			for i, s := range steps {
+				r := refused(s, err.Error())
+				r.Index = i + 1
+				rs = append(rs, r)
+			}
+			// Always include the record step so a zero-step run still fails closed.
+			rs = append(rs, report.Result{
+				Index:   len(rs) + 1,
+				Op:      string(OpWriteFile),
+				Dest:    RecordDir + "/" + RecordName,
+				Outcome: report.Refused,
+				Detail:  err.Error(),
+				Reason:  "root's record of what it wrote",
+			})
+			return rs
+		}
+		defer unlock()
+	}
+	rec, prev, recProblem := loadRecord(e.Resolver)
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
 	changed := recProblem != nil
@@ -89,6 +115,32 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		rr.Detail = recProblem.Error()
 	}
 	return append(results, rr)
+}
+
+// lock makes the record directory if it is missing and takes an exclusive,
+// non-blocking flock on it for the rest of the run.
+func (e *Executor) lock() (func(), error) {
+	pd, err := e.openAllowedDir(OpEnsureDir, RecordDir)
+	if err != nil {
+		return nil, fmt.Errorf("the record directory: %v", err)
+	}
+	_, err = safefs.EnsureDir(pd, filepath.Base(RecordDir), safefs.Options{UID: rootUID, GID: rootGID, Mode: recordDirMode})
+	pd.Close()
+	if err != nil {
+		return nil, fmt.Errorf("the record directory: %v", err)
+	}
+	d, err := e.Resolver.OpenDir(RecordDir, trust.Root())
+	if err != nil {
+		return nil, fmt.Errorf("the record directory: %v", err)
+	}
+	if err := unix.Flock(d.Fd(), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		d.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, errors.New("another sch root-apply is running; nothing was changed")
+		}
+		return nil, fmt.Errorf("the record directory cannot be locked: %v", err)
+	}
+	return func() { d.Close() }, nil
 }
 
 func refused(s step, detail string) report.Result {
@@ -145,7 +197,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	if err != nil {
 		return refused(s, err.Error())
 	}
-	opts := safefs.Options{UID: 0, GID: 0, Mode: s.mode, DryRun: e.DryRun, Prev: rec.sum(s.dest)}
+	opts := safefs.Options{UID: rootUID, GID: rootGID, Mode: s.mode, DryRun: e.DryRun, Prev: rec.sum(s.dest)}
 	sum := sha256.Sum256(s.content)
 	detail := ""
 	if ent.Kind == safefs.Regular && ent.SHA256 != sum && !rec.ours(s.dest, ent.SHA256) {
@@ -180,7 +232,7 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		return refused(s, err.Error())
 	}
 	sum := sha256.Sum256(s.content)
-	opts := safefs.Options{UID: 0, GID: 0, Mode: s.mode, DryRun: e.DryRun}
+	opts := safefs.Options{UID: rootUID, GID: rootGID, Mode: s.mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular && (ent.SHA256 == sum || rec.ours(s.dest, ent.SHA256)) {
 		opts.Prev = &ent.SHA256
 		out, err := safefs.CreateOrReplace(h, name, s.content, opts)

@@ -3,16 +3,13 @@
 package root
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"regexp"
 	"slices"
 
-	"github.com/echennells/supply-chain-hardening/internal/proc"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -23,10 +20,11 @@ var errNotExist = fs.ErrNotExist
 const maxSelf = 256 << 20
 
 // Tool is a wrapped tool found in an allowlisted, root-owned bin directory.
+// Root runs none of them: nothing it writes needs their output (F3 in the
+// second review), so it learns only that they are there.
 type Tool struct {
 	Name    string // one of wrapper.Names
 	Path    string // allowlisted directory + name
-	Version string // digits and dots from its --version, or "" (scripts are not run)
 	Wrapped bool   // already the sch wrapper
 }
 
@@ -38,12 +36,10 @@ type Facts struct {
 	Tools   []Tool
 }
 
-var versionRE = regexp.MustCompile(`[0-9]+(\.[0-9]+){1,3}`)
-
 // Gather finds the wrapped tools in the allowlisted bin directories (judged by
-// the trust walk; versions only from native binaries, run through proc), and
-// reads the running sch binary through self.
-func Gather(ctx context.Context, r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, error)) Facts {
+// the trust walk under the root policy; inspected, never run), and reads the
+// running sch binary through self.
+func Gather(r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, error)) Facts {
 	var f Facts
 	if h, err := self(); err != nil {
 		f.SelfErr = err
@@ -70,14 +66,7 @@ func Gather(ctx context.Context, r *trust.Resolver, allow Allowlist, self func()
 				continue
 			}
 			t := Tool{Name: name, Path: rule.Path + "/" + name}
-			if e.Kind == safefs.Regular && f.Self != nil && e.SHA256 == selfSum {
-				t.Wrapped = true
-			} else if h, err := d.OpenFileAt(name); err == nil {
-				if out, err := proc.RunTrusted(ctx, h, "--version"); err == nil {
-					t.Version = versionRE.FindString(string(out))
-				}
-				h.Close()
-			}
+			t.Wrapped = e.Kind == safefs.Regular && f.Self != nil && e.SHA256 == selfSum
 			f.Tools = append(f.Tools, t)
 		}
 		d.Close()

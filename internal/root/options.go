@@ -28,11 +28,13 @@ const (
 	MaxReleaseAgeHours = 8760
 )
 
-// Options is everything root takes from whoever starts it. By construction it
-// can carry no content, mode, target, hash or destination: integers, booleans,
-// and AcceptOverwrite, whose entries must each be a file on the root
-// allowlist; it only lets root replace a file root was going to write anyway,
-// after a 0600 copy (decision 2). TestOptionsCannotCarryContent keeps it so.
+// Options is everything root takes from whoever starts it. Each field has one
+// reviewed purpose and range (TestOptionsFieldsAreReviewed fails on any other
+// field): the window (an int, 1..8760, decision 10), two switches, and
+// AcceptOverwrite, whose entries must each be a file on the root allowlist; it
+// only lets root replace a file root was going to write anyway, after a 0600
+// copy (decision 2). No option reaches a path, a mode or an owner: those are
+// constants (modes.go), and the root fuzzers check every one root sets.
 type Options struct {
 	ReleaseAgeHours int      `json:"release_age_hours"`
 	EnvLayer        bool     `json:"env_layer"`

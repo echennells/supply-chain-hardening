@@ -117,7 +117,7 @@ func saveRecord(e *Executor, rec Record, prev *[32]byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = safefs.EnsureDir(pd, filepath.Base(RecordDir), safefs.Options{UID: 0, GID: 0, Mode: 0o755})
+	_, err = safefs.EnsureDir(pd, filepath.Base(RecordDir), safefs.Options{UID: rootUID, GID: rootGID, Mode: recordDirMode})
 	pd.Close()
 	if err != nil {
 		return fmt.Errorf("%s: %v", parent, err)
@@ -127,6 +127,6 @@ func saveRecord(e *Executor, rec Record, prev *[32]byte) error {
 		return err
 	}
 	defer d.Close()
-	_, err = safefs.CreateOrReplace(d, RecordName, data, safefs.Options{UID: 0, GID: 0, Mode: 0o644, Prev: prev})
+	_, err = safefs.CreateOrReplace(d, RecordName, data, safefs.Options{UID: rootUID, GID: rootGID, Mode: recordMode, Prev: prev})
 	return err
 }

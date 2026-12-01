@@ -6,8 +6,8 @@ import (
 )
 
 // The env layer root writes. Its bytes are this template, the validated
-// window, and tool names, paths and versions root found and checked itself.
-// In this milestone it sets nothing: the real settings come with step 3.
+// window, and the names and paths of the tools root found (inspected, never
+// run). In this milestone it sets nothing: the real settings come with step 3.
 const envLayerPath = "/etc/profile.d/supply-chain-hardening.sh"
 
 const envLayerHeader = `# supply-chain-hardening v3: the env layer for login shells.
@@ -21,11 +21,7 @@ func renderEnvLayer(o Options, f Facts) []byte {
 	b.WriteString(envLayerHeader)
 	fmt.Fprintf(&b, "# release window: %d hours\n", o.ReleaseAgeHours)
 	for _, t := range f.Tools {
-		v := t.Version
-		if v == "" {
-			v = "version unknown"
-		}
-		fmt.Fprintf(&b, "# found: %s at %s (%s)\n", t.Name, t.Path, v)
+		fmt.Fprintf(&b, "# found: %s at %s\n", t.Name, t.Path)
 	}
 	return b.Bytes()
 }
