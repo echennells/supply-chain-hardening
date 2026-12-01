@@ -121,6 +121,11 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 // non-blocking flock on a root-only 0600 lock file inside it for the rest of
 // the run. Locking a 0600 file rather than the 0755 directory prevents an
 // unprivileged local user from blocking root-apply with O_RDONLY LOCK_SH (R3-2).
+//
+// The lock file's link count is not checked (R4-1): root never writes,
+// truncates, chmods or chowns an existing .lock, it only flocks it, so a hard
+// link to it gives nothing; and any account on the same filesystem can add
+// one (macOS has no protected_hardlinks), which would block every run.
 func (e *Executor) lock() (func(), error) {
 	pd, err := e.openAllowedDir(OpEnsureDir, RecordDir)
 	if err != nil {
@@ -136,7 +141,7 @@ func (e *Executor) lock() (func(), error) {
 		return nil, fmt.Errorf("the record directory: %v", err)
 	}
 	defer d.Close()
-	fd, err := unix.Openat(d.Fd(), LockName, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, uint32(lockMode))
+	fd, err := openLock(d.Fd())
 	if err != nil {
 		return nil, fmt.Errorf("the lock file: %v", err)
 	}
@@ -146,10 +151,14 @@ func (e *Executor) lock() (func(), error) {
 		return nil, fmt.Errorf("the lock file cannot be examined: %v", err)
 	}
 	info := trust.StatInfo(&st)
-	if !info.IsRegular() || info.UID != rootUID || info.GID != rootGID || info.Nlink != 1 || info.Perm()&0o077 != 0 {
+	if !info.IsRegular() {
 		unix.Close(fd)
-		return nil, fmt.Errorf("the lock file %s/%s has unexpected owner, links or mode (uid %d, gid %d, nlink %d, mode %04o)",
-			RecordDir, LockName, info.UID, info.GID, info.Nlink, info.Perm())
+		return nil, fmt.Errorf("the lock file %s/%s is not a regular file (mode %06o)", RecordDir, LockName, info.Mode)
+	}
+	if info.UID != rootUID || info.GID != rootGID || info.Perm()&0o077 != 0 {
+		unix.Close(fd)
+		return nil, fmt.Errorf("the lock file %s/%s has an unexpected owner or mode (uid %d, gid %d, mode %04o)",
+			RecordDir, LockName, info.UID, info.GID, info.Perm())
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		unix.Close(fd)
@@ -159,6 +168,35 @@ func (e *Executor) lock() (func(), error) {
 		return nil, fmt.Errorf("the lock file cannot be locked: %v", err)
 	}
 	return func() { unix.Close(fd) }, nil
+}
+
+// lockOpen: never a link, never a terminal, never a blocking open. O_RDWR,
+// not O_RDONLY: where flock is emulated with byte-range locks (NFS), an
+// exclusive lock needs a descriptor open for writing. Nothing is written
+// through it, and there is no O_TRUNC.
+const lockOpen = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY | unix.O_CLOEXEC
+
+// openLock opens the lock file in the record directory dirfd. A lock file
+// this run creates (O_EXCL) gets owner 0:0 and mode 0600 on its descriptor
+// before use, so neither the umask nor the process's group decides them
+// (I4-c); an existing one is only opened, and lock() judges it.
+func openLock(dirfd int) (int, error) {
+	fd, err := unix.Openat(dirfd, LockName, lockOpen|unix.O_CREAT|unix.O_EXCL, uint32(lockMode))
+	if errors.Is(err, unix.EEXIST) {
+		return unix.Openat(dirfd, LockName, lockOpen, 0)
+	}
+	if err != nil {
+		return -1, err
+	}
+	if err := unix.Fchown(fd, rootUID, rootGID); err != nil {
+		unix.Close(fd)
+		return -1, fmt.Errorf("its owner cannot be set: %v", err)
+	}
+	if err := unix.Fchmod(fd, uint32(lockMode)); err != nil {
+		unix.Close(fd)
+		return -1, fmt.Errorf("its mode cannot be set: %v", err)
+	}
+	return fd, nil
 }
 
 func refused(s step, detail string) report.Result {

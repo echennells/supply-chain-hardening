@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -686,12 +687,15 @@ func TestConcurrentRunRefused(t *testing.T) {
 func TestHelperTryOpenLock(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	fd, err := unix.Open(args[0], unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err == nil {
+	switch {
+	case err == nil:
 		unix.Close(fd)
 		fmt.Println("LOCK-OPENED")
-		return
+	case errors.Is(err, unix.EACCES):
+		fmt.Println("LOCK-EACCES") // only EACCES counts: ENOENT would mean a wrong path (I4-d)
+	default:
+		fmt.Println("LOCK-OTHER", err)
 	}
-	fmt.Println("LOCK-EACCES", err)
 }
 
 // N20 / I3-b: lock() and loadRecord() refuse when /var/lib or RecordDir
