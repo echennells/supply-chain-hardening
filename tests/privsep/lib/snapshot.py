@@ -46,7 +46,7 @@ def entry(path, st):
             r["t"] = ""
     if k == "file" and st.st_nlink > 1:
         r["i"] = "%d:%d" % (st.st_dev, st.st_ino)
-    if k == "file" and st.st_uid != 0 and st.st_size <= HASH_MAX:
+    if k == "file" and (st.st_uid != 0 or (stat.S_IMODE(st.st_mode) & 0o002)) and st.st_size <= HASH_MAX:
         try:
             h = hashlib.sha256()
             with open(path, "rb") as f:

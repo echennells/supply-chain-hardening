@@ -70,6 +70,8 @@ import sys
 ATTACKER_DEFAULT = "mallory"
 
 HARNESS_PRIVATE = ("/var/lib/privsep", "/run/privsep")
+# lib/snapshot.py's SKIP: the model does not know these trees' contents
+SNAPSHOT_SKIPPED = ("/proc", "/sys", "/results", "/src", "/var/lib/privsep", "/run/privsep")
 HARNESS_SENTINEL = "/run/privsep-sentinel"
 MARK_EXE = "/usr/local/bin/privsep-mark"
 
@@ -94,7 +96,7 @@ INTERP_CODE = [
 ]
 ANY_PROCESS_CODE = ("*.so", "*.so.*")
 SHELL_RE = re.compile(r"^(bash|sh|dash|zsh|ksh|rbash)$")
-SCRIPT_INTERP_RE = re.compile(r"^(bash|sh|dash|zsh|ksh|rbash|python[0-9.]*|node|nodejs|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*)$")
+SCRIPT_INTERP_RE = re.compile(r"^(bash|sh|dash|zsh|ksh|rbash|python[0-9.]*|node|nodejs|bun|deno|perl[0-9.]*|ruby[0-9.]*|php[0-9.]*)$")
 
 WRITE_FLAGS = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
 
@@ -160,6 +162,7 @@ rt_sigaction rt_sigprocmask rt_sigreturn rt_sigsuspend rt_sigpending rt_sigtimed
 rt_sigqueueinfo rt_tgsigqueueinfo sigaltstack poll ppoll select pselect6
 epoll_create epoll_create1 epoll_ctl epoll_wait epoll_pwait epoll_pwait2 futex futex_waitv
 set_mempolicy get_mempolicy mbind migrate_pages move_pages brk mmap munmap mprotect
+pkey_alloc pkey_mprotect pkey_free mseal map_shadow_stack
 mremap madvise process_madvise read write pread64 pwrite64 readv writev preadv pwritev
 preadv2 pwritev2 lseek io_setup io_destroy io_submit io_getevents io_cancel io_pgetevents
 io_uring_enter io_uring_register statmount listmount cachestat process_mrelease
@@ -274,7 +277,9 @@ def split_top(s):
     return args
 
 
-FD_RE = re.compile(r"^(-?\d+|AT_FDCWD)<(.*)>$", re.S)
+# strace 6.8 -yy prints an unlinked file as `6</path>(deleted)`: the marker
+# follows the closing bracket.
+FD_RE = re.compile(r"^(-?\d+|AT_FDCWD)<(.*)>(?:\(deleted\))?$", re.S)
 
 
 def fd_path(token):
@@ -368,7 +373,7 @@ def fd_anno(token):
 
 
 class Event:
-    __slots__ = ("lineno", "pid", "name", "args", "ret", "retpath", "retanno", "ok", "raw")
+    __slots__ = ("lineno", "pid", "name", "args", "ret", "retpath", "retanno", "ok", "raw", "exec_from_tid")
 
     def __repr__(self):
         return "Event(%d %d %s %r = %r)" % (self.lineno, self.pid, self.name, self.args, self.ret)
@@ -376,17 +381,19 @@ class Event:
 
 SIGNAL_RE = re.compile(r"^--- (SIG[A-Z0-9+_]+ \{.*\}|stopped by SIG[A-Z0-9]+) ---$")
 EXIT_RE = re.compile(r"^\+\+\+ (exited with (\d+)|killed by (SIG[A-Z0-9]+)( \(core dumped\))?) \+\+\+$")
+SUPERSEDED_RE = re.compile(r"^\+\+\+ superseded by execve in pid (\d+) \+\+\+$")
+PID_CHANGED_RE = re.compile(r"\s*<pid changed to (\d+) \.\.\.>$")
 
 
 class TraceParse:
     """A strict parse of strace -f output. Every line must be a syscall (or a
-    half of one), or a `+++ exited/killed +++` line; anything else is
+    half of one), or a `+++ exited/killed/superseded +++` line; anything else is
     recorded as unparsed, and a run with any unparsed line is a harness
     error. Records each pid's exit."""
 
     def __init__(self):
         self.events = []
-        self.exits = {}          # pid -> exit code, or "SIGxxx"
+        self.exits = {}          # pid -> exit code, "SIGxxx", or "superseded"
         self.unparsed = []       # (lineno, line)
         self.signals = 0         # signal deliveries (accepted, not judged)
         self.pids = set()
@@ -400,6 +407,7 @@ class TraceParse:
         if text and not text.endswith("\n"):
             self.trailing_newline = False
         pending = {}
+        superseded_from = {}     # tgid -> worker tid whose execve is resuming on tgid
         for lineno, line in enumerate(text.split("\n"), 1):
             if line == "":
                 continue
@@ -413,6 +421,21 @@ class TraceParse:
             if self.first_pid is None:
                 self.first_pid = pid
             if rest.startswith("+++"):
+                sm = SUPERSEDED_RE.match(rest)
+                if sm:
+                    # Worker thread called execve: Linux transfers the thread to
+                    # the thread-group leader (pid); strace resumes execve on pid.
+                    exec_tid = int(sm.group(1))
+                    self.exits[exec_tid] = "superseded"
+                    head = pending.pop(exec_tid, None)
+                    self.dangling.pop(exec_tid, None)
+                    self.dangling.pop(pid, None)
+                    pending.pop(pid, None)
+                    if head is not None:
+                        pending[pid] = head
+                        self.dangling[pid] = head[0]
+                    superseded_from[pid] = exec_tid
+                    continue
                 em = EXIT_RE.match(rest)
                 if not em:
                     self.unparsed.append((lineno, line[:200]))
@@ -430,12 +453,26 @@ class TraceParse:
                     self.unparsed.append((lineno, line[:200]))
                 self.signals += 1
                 continue
+            pm = PID_CHANGED_RE.search(rest)
+            if pm:
+                # strace 6.8 (without -z) marks a worker-thread execve with
+                # `<pid changed to <tgid> ...>` before `<tgid> +++ superseded +++`.
+                target_pid = int(pm.group(1))
+                head_text = rest[:pm.start()].rstrip()
+                if superseded_from.get(target_pid) == pid and target_pid not in pending:
+                    pending[target_pid] = (lineno, head_text)
+                    self.dangling[target_pid] = lineno
+                else:
+                    pending[pid] = (lineno, head_text)
+                    self.dangling[pid] = lineno
+                continue
             if rest.endswith("<unfinished ...>"):
                 if pid in pending:
                     self.dropped_unfinished += 1
                 pending[pid] = (lineno, rest[: -len("<unfinished ...>")].rstrip())
                 self.dangling[pid] = lineno
                 continue
+            from_tid = None
             if rest.startswith("<..."):
                 mm = re.match(r"^<\.\.\. ([a-z_0-9]+) resumed>\s?(.*)$", rest, re.S)
                 head = pending.pop(pid, None)
@@ -444,6 +481,8 @@ class TraceParse:
                     self.unparsed.append((lineno, line[:200]))
                     continue
                 rest = head[1] + mm.group(2)
+                if mm.group(1) in SYS_EXEC:
+                    from_tid = superseded_from.pop(pid, None)
             elif pid in pending:
                 # an unfinished call -z later suppressed (it failed): a new call starts
                 self.dropped_unfinished += 1
@@ -453,6 +492,7 @@ class TraceParse:
             if ev is None:
                 self.unparsed.append((lineno, line[:200]))
                 continue
+            ev.exec_from_tid = from_tid
             self.events.append(ev)
         for pid, (lineno, _) in pending.items():
             if pid not in self.exits:
@@ -626,7 +666,7 @@ class FakeFS:
             kind, uid, gid, mode = v[:4]
             extra = v[4] if len(v) > 4 else None
             sha = None
-            if kind == "file" and uid != 0:
+            if kind == "file" and (uid != 0 or (mode & 0o002)):
                 data = self.read(p) or b""
                 sha = hashlib.sha256(data).hexdigest()
             yield (p, kind, uid, gid, mode, extra if kind == "link" else None, None,
@@ -647,7 +687,8 @@ def snapshot_entries_from_file(path):
 
 class MNode:
     __slots__ = ("kind", "uid", "gid", "mode", "target", "nlink", "children",
-                 "written", "writers", "pre_sha", "created_by", "placed_by", "serial")
+                 "written", "writers", "pre_sha", "created_by", "placed_by", "serial",
+                 "max_read_mode", "took_ownership", "implied")
 
     def __init__(self, kind, uid, gid, mode, target=None):
         self.kind, self.uid, self.gid, self.mode, self.target = kind, uid, gid, mode, target
@@ -655,10 +696,13 @@ class MNode:
         self.children = {} if kind == "dir" else None
         self.written = False         # content written during the run
         self.writers = set()         # uids that wrote it during the run
-        self.pre_sha = None          # sha256 in the snapshot (non-root files)
+        self.pre_sha = None          # sha256 in the snapshot (non-root / world-writable files)
         self.created_by = None       # uid that created it during the run
-        self.placed_by = None        # uid that last renamed it into its directory
+        self.placed_by = None        # uid that last renamed it from an untrusted dir
         self.serial = 0
+        self.max_read_mode = mode & 0o044
+        self.took_ownership = False  # root chowned a non-root file to root during the run
+        self.implied = False         # a directory the snapshot never listed (contents unknown)
 
 
 class Model:
@@ -699,6 +743,7 @@ class Model:
                 if not create:
                     return None, None
                 nxt = MNode("dir", 0, 0, 0o755)   # an ancestor the snapshot skipped
+                nxt.implied = True                # its contents are not known
                 cur.children[c] = nxt
             cur = nxt
         if cur.kind != "dir":
@@ -765,11 +810,37 @@ class Model:
 # Paths
 
 def norm(path):
-    """Lexical normalisation; a leading '//' is one '/' here."""
+    """Lexical normalisation; a leading '//' is one '/' here. NEVER call before
+    symlink resolution (R2-3: lexical norm collapses symlink/..)."""
     if not path:
         return path
     p = os.path.normpath(path)
     return "/" + p.lstrip("/") if p.startswith("/") else p
+
+
+def raw_join(base, rel):
+    """Join base and rel WITHOUT collapsing '.' or '..', so resolve() handles
+    symlink/.. in kernel order (R2-3)."""
+    if rel is None:
+        return None
+    if rel.startswith("/"):
+        return rel
+    if not base:
+        return None
+    if not rel:
+        return base
+    return (base.rstrip("/") or "") + "/" + rel
+
+
+def split_parent_base(path):
+    """Split an unresolved path into (parent, base) without lexical normpath."""
+    s = path.rstrip("/")
+    if not s:
+        return "/", ""
+    idx = s.rfind("/")
+    if idx < 0:
+        return ".", s
+    return (s[:idx] or "/"), s[idx + 1:]
 
 
 def join(base, rel):
@@ -824,111 +895,320 @@ class Fault:
         self.kind = node.kind if node else None
 
 
+class FsState:
+    """Per-process (or CLONE_FS-shared) cwd, cwd_links and umask (R2-1)."""
+    __slots__ = ("cwd", "cwd_links", "umask")
+
+    def __init__(self, cwd=None, cwd_links=None, umask=0o022):
+        self.cwd = cwd
+        self.cwd_links = list(cwd_links) if cwd_links else []
+        self.umask = umask
+
+
 class Proc:
-    __slots__ = ("pid", "euid", "fsuid", "egid", "groups", "umask", "cwd", "cwd_links",
-                 "exe", "interp", "argv", "fds", "parent")
+    __slots__ = ("pid", "tgid", "euid", "fsuid", "egid", "groups", "fs",
+                 "exe", "interp", "argv", "fds", "tmpnodes", "parent")
 
     def __init__(self, pid, euid=0, cwd=None, parent=None):
-        self.pid, self.euid, self.fsuid, self.cwd = pid, euid, euid, cwd
-        self.egid, self.groups, self.umask, self.cwd_links = 0, set(), 0o022, []
-        self.exe, self.interp, self.argv, self.fds, self.parent = None, None, None, {}, parent
+        self.pid, self.tgid, self.euid, self.fsuid = pid, pid, euid, euid
+        self.egid, self.groups = 0, set()
+        self.fs = FsState(cwd, [], 0o022)
+        self.exe, self.interp, self.argv = None, None, None
+        self.fds, self.tmpnodes, self.parent = {}, {}, parent
 
-    def fork(self, pid):
-        c = Proc(pid, self.euid, self.cwd, self.pid)
-        c.fsuid, c.egid, c.groups, c.umask = self.fsuid, self.egid, set(self.groups), self.umask
-        c.cwd_links = list(self.cwd_links)
+    @property
+    def cwd(self):
+        return self.fs.cwd
+
+    @cwd.setter
+    def cwd(self, v):
+        self.fs.cwd = v
+
+    @property
+    def cwd_links(self):
+        return self.fs.cwd_links
+
+    @cwd_links.setter
+    def cwd_links(self, v):
+        self.fs.cwd_links = v
+
+    @property
+    def umask(self):
+        return self.fs.umask
+
+    @umask.setter
+    def umask(self, v):
+        self.fs.umask = v
+
+    def fork(self, pid, clone_files=False, clone_fs=False, clone_thread=False):
+        c = Proc(pid, self.euid, None, self.pid)
+        c.tgid = self.tgid if clone_thread else pid
+        c.fsuid, c.egid, c.groups = self.fsuid, self.egid, set(self.groups)
+        c.fs = self.fs if clone_fs else FsState(self.fs.cwd, list(self.fs.cwd_links), self.fs.umask)
         c.exe, c.interp, c.argv = self.exe, self.interp, self.argv
-        c.fds = dict(self.fds)
+        c.fds = self.fds if clone_files else dict(self.fds)
+        c.tmpnodes = self.tmpnodes if clone_files else dict(self.tmpnodes)
         return c
 
 
-def _script_arg(interp, argv):
-    """The script file an interpreter's argv names, or None (-c, -e, -m, stdin)."""
-    if not argv or len(argv) < 2:
+_BUN_SUBCMDS = {
+    "install", "i", "add", "a", "remove", "rm", "update", "link", "unlink",
+    "pm", "x", "test", "build", "init", "create", "upgrade", "completions",
+    "discord", "help", "repl", "audit", "outdated", "patch", "info", "why",
+    "ci", "publish", "exec", "eval",
+}
+
+
+def _preload_path(val, allow_file_url=False):
+    """Return a filesystem path if val is a path preload (not a bare/package
+    module name like `fs` or `ts-node/register`), else None."""
+    if not val:
         return None
+    if allow_file_url and val.startswith("file:///"):
+        return val[len("file://"):]
+    if val.startswith(("/", "./", "../")):
+        return val
+    return None
+
+
+def _script_args(interp, argv):
+    """(scripts, runs_stdin): list of all code/preload file paths an
+    interpreter's argv names (R2-9: node -r/--require/--import/--loader,
+    ruby -r path, bun, deno run, plus the main script), and whether the
+    interpreter reads its program from stdin (parsing flags only up to `--`,
+    so `bash -s -- -c` is recognised as stdin code)."""
+    out = []
+    if not argv or len(argv) < 2:
+        runs_stdin = bool(SCRIPT_INTERP_RE.match(interp)) and interp not in ("bun", "deno")
+        return out, runs_stdin
     args = argv[1:]
     if SHELL_RE.match(interp):
         i = 0
         while i < len(args):
             a = args[i]
+            if a in ("--version", "--help"):
+                return out, False
             if a == "--":
-                return args[i + 1] if i + 1 < len(args) else None
-            if a in ("-c", "-s", "-") or (a.startswith("-") and not a.startswith("--") and
-                                          ("c" in a[1:] or "s" in a[1:])):
-                return None
+                if i + 1 < len(args):
+                    out.append(args[i + 1])
+                    return out, False
+                return out, True
+            if a == "-c" or (a.startswith("-") and not a.startswith("--") and "c" in a[1:]):
+                return out, False
+            if a in ("-s", "-") or (a.startswith("-") and not a.startswith("--") and "s" in a[1:]):
+                return out, True
             if a in ("-o", "+o", "-O", "+O"):
                 i += 2
                 continue
             if a.startswith(("-", "+")):
                 i += 1
                 continue
-            return a
-        return None
+            out.append(a)
+            return out, False
+        return out, True
     if interp.startswith("python"):
         i = 0
         while i < len(args):
             a = args[i]
+            if a in ("-V", "--version", "-h", "--help"):
+                return out, False
             if a == "-":
-                return None             # the program is on stdin; the rest is its argv
+                return out, True        # the program is on stdin; the rest is its argv
             if a in ("-c", "-m") or (a.startswith("-") and not a.startswith("--") and ("c" in a[1:] or "m" in a[1:])):
-                return None
+                return out, False
             if a in ("-W", "-X"):
                 i += 2
                 continue
             if a.startswith("-"):
                 i += 1
                 continue
-            return a
-        return None
+            out.append(a)
+            return out, False
+        return out, True
     if interp in ("node", "nodejs"):
         i = 0
         while i < len(args):
             a = args[i]
-            if a in ("-e", "--eval", "-p", "--print", "-"):
-                return None
+            if a in ("-v", "--version", "-h", "--help"):
+                return out, False
+            if a == "--":
+                if i + 1 < len(args) and args[i + 1] != "-":
+                    out.append(args[i + 1])
+                    return out, False
+                return out, True
+            if a == "-":
+                return out, True
+            if a in ("-e", "--eval", "-p", "--print"):
+                return out, False
             if a in ("-r", "--require", "--import", "--loader"):
+                if i + 1 < len(args):
+                    pp = _preload_path(args[i + 1], allow_file_url=True)
+                    if pp:
+                        out.append(pp)
                 i += 2
+                continue
+            for pfx in ("--require=", "--import=", "--loader=", "-r="):
+                if a.startswith(pfx):
+                    pp = _preload_path(a[len(pfx):], allow_file_url=True)
+                    if pp:
+                        out.append(pp)
+                    break
+            else:
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                out.append(a)
+                return out, False
+            i += 1
+        return out, True
+    if interp == "bun":
+        i = 0
+        if i < len(args) and args[i] == "run":
+            i += 1
+        while i < len(args):
+            a = args[i]
+            if a in ("-v", "--version", "-h", "--help"):
+                return out, False
+            if a == "--":
+                if i + 1 < len(args) and args[i + 1] != "-":
+                    out.append(args[i + 1])
+                    return out, False
+                return out, i + 1 < len(args) and args[i + 1] == "-"
+            if a == "-":
+                return out, True
+            if a in ("-e", "--eval", "-p", "--print"):
+                return out, False
+            if a in ("-r", "--preload", "--config", "-c"):
+                if a in ("-r", "--preload") and i + 1 < len(args):
+                    pp = _preload_path(args[i + 1], allow_file_url=True)
+                    if pp:
+                        out.append(pp)
+                i += 2
+                continue
+            if a.startswith("--preload="):
+                pp = _preload_path(a[len("--preload="):], allow_file_url=True)
+                if pp:
+                    out.append(pp)
+                i += 1
                 continue
             if a.startswith("-"):
                 i += 1
                 continue
-            return a
-        return None
+            if i == 0 and a in _BUN_SUBCMDS:
+                return out, False
+            out.append(a)
+            return out, False
+        return out, False
+    if interp == "deno":
+        if not args or args[0] != "run":
+            return out, False
+        i = 1
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                if i + 1 < len(args):
+                    if args[i + 1] == "-":
+                        return out, True
+                    if not re.match(r"^(https?|file|jsr|npm|node):", args[i + 1]):
+                        out.append(args[i + 1])
+                return out, False
+            if a == "-":
+                return out, True
+            if a in ("--preload", "-c", "--config", "--import-map", "--lock", "--env-file"):
+                if a == "--preload" and i + 1 < len(args):
+                    pp = _preload_path(args[i + 1], allow_file_url=True)
+                    if pp:
+                        out.append(pp)
+                i += 2
+                continue
+            if a.startswith("--preload="):
+                pp = _preload_path(a[len("--preload="):], allow_file_url=True)
+                if pp:
+                    out.append(pp)
+                i += 1
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            if not re.match(r"^(https?|file|jsr|npm|node):", a):
+                out.append(a)
+            return out, False
+        return out, False
     if interp.startswith(("perl", "ruby")):
         i = 0
         while i < len(args):
             a = args[i]
-            if a in ("-e", "-E", "-") or a.startswith(("-e", "-E")):
-                return None
+            if a in ("-v", "--version", "-h", "--help"):
+                return out, False
+            if a == "-":
+                return out, True
+            if a in ("-e", "-E") or a.startswith(("-e", "-E")):
+                return out, False
             if a == "--":
-                return args[i + 1] if i + 1 < len(args) else None
-            if a in ("-I", "-r", "-C", "-x", "-F", "-T") and interp.startswith("ruby") or \
+                if i + 1 < len(args):
+                    out.append(args[i + 1])
+                    return out, False
+                return out, True
+            if interp.startswith("ruby") and a == "-r":
+                if i + 1 < len(args):
+                    pp = _preload_path(args[i + 1])
+                    if pp:
+                        out.append(pp)
+                i += 2
+                continue
+            if a in ("-I", "-C", "-x", "-F", "-T") and interp.startswith("ruby") or \
                     a in ("-I", "-M", "-m") and interp.startswith("perl"):
                 i += 2          # these take the next word when not attached
                 continue
             if a.startswith("-"):
                 i += 1
                 continue
-            return a
-        return None
+            out.append(a)
+            return out, False
+        return out, True
     if interp.startswith("php"):
         i = 0
         while i < len(args):
             a = args[i]
-            if a in ("-r", "-B", "-R", "-E", "-a", "-") or a.startswith("-r"):
-                return None
+            if a in ("-v", "--version", "-h", "--help"):
+                return out, False
+            if a == "-":
+                return out, True
+            if a in ("-r", "-B", "-R", "-E", "-a") or a.startswith("-r"):
+                return out, False
             if a == "-f":
-                return args[i + 1] if i + 1 < len(args) else None
+                if i + 1 < len(args):
+                    out.append(args[i + 1])
+                return out, False
             if a in ("-d", "-c", "-z", "-t"):   # -d foo=bar, -c php.ini, -z ext, -t docroot
                 i += 2
                 continue
             if a == "--":
-                return args[i + 1] if i + 1 < len(args) else None
+                if i + 1 < len(args):
+                    out.append(args[i + 1])
+                    return out, False
+                return out, True
             if a.startswith("-"):
                 i += 1
                 continue
-            return a
-    return None
+            out.append(a)
+            return out, False
+        return out, True
+    return out, False
+
+
+def _script_arg(interp, argv):
+    """Compatibility helper returning the first script argument or None."""
+    scripts, _ = _script_args(interp, argv)
+    return scripts[0] if scripts else None
+
+
+def _runs_stdin_as_code(interp, argv):
+    """True when an interpreter exec reads its program from stdin (R2-9)."""
+    if not SCRIPT_INTERP_RE.match(interp):
+        return False
+    _, runs_stdin = _script_args(interp, argv)
+    return runs_stdin
 
 
 class Checker:
@@ -951,6 +1231,7 @@ class Checker:
         self.procs = {}
         self.initial_uid, self.initial_cwd = initial_uid, initial_cwd
         self.parent_of = {}
+        self.clone_flags = {}      # child pid -> (clone_files, clone_fs, clone_thread)
         self.created_viol = {}     # (uid, path) -> violation key of a creation that was itself a violation
         self.violations = {}
         self.order = []
@@ -977,12 +1258,14 @@ class Checker:
         self.parse = None
         for (p, kind, uid, gid, mode, target, inokey, nlink, sha) in (
                 snapshot if snapshot is not None and isinstance(snapshot, list) else []):
-            if sha and uid != 0:
-                self.h_sources.setdefault(sha, "%s (owned by %s, in the snapshot)" % (p, self.uname(uid)))
+            if sha and (uid != 0 or (mode & 0o002)):
+                who = "world-writable" if uid == 0 else "owned by %s" % self.uname(uid)
+                self.h_sources.setdefault(sha, "%s (%s, in the snapshot)" % (p, who))
         if snapshot is None and fs is not None:
             for (p, kind, uid, gid, mode, target, inokey, nlink, sha) in fs.snapshot_entries():
-                if sha and uid != 0:
-                    self.h_sources.setdefault(sha, "%s (owned by %s, in the snapshot)" % (p, self.uname(uid)))
+                if sha and (uid != 0 or (mode & 0o002)):
+                    who = "world-writable" if uid == 0 else "owned by %s" % self.uname(uid)
+                    self.h_sources.setdefault(sha, "%s (%s, in the snapshot)" % (p, who))
 
     # ---- naming
     def uname(self, uid):
@@ -1001,13 +1284,22 @@ class Checker:
             self.harness_errors.append(msg)
 
     # ---- process table
+    @staticmethod
+    def _parse_clone_flags(ev):
+        """Return (clone_files, clone_fs, clone_thread) from a SYS_CLONE event."""
+        if ev.name in ("fork", "vfork"):
+            return (False, False, False)
+        txt = " ".join(str(a[1]) for a in ev.args if len(a) > 1 and a[1] is not None)
+        return ("CLONE_FILES" in txt, "CLONE_FS" in txt, "CLONE_THREAD" in txt)
+
     def proc(self, pid):
         p = self.procs.get(pid)
         if p is not None:
             return p
         parent = self.parent_of.get(pid)
         if parent is not None and parent in self.procs:
-            p = self.procs[parent].fork(pid)
+            cf, cfs, ct = self.clone_flags.get(pid, (False, False, False))
+            p = self.procs[parent].fork(pid, clone_files=cf, clone_fs=cfs, clone_thread=ct)
         else:
             p = Proc(pid, self.initial_uid, self.initial_cwd)
             p.groups = {0} if self.initial_uid == 0 else set()
@@ -1062,16 +1354,15 @@ class Checker:
             base, links, anno = "/", [], None
         if not base or not base.startswith("/"):
             return None, list(links), anno
-        return norm(base + rest), list(links), anno
+        return (base.rstrip("/") + rest) if rest else base, list(links), anno
 
     def resolve(self, p, path, follow_final=True, limit=40):
         """(resolved, links, unknown, anno). links: [(link path, owner, target, mode)]."""
         if path is None:
             return None, [], True, None
-        sub, links, anno = self.subst_proc(p, path) if p is not None else (path, [], None)
-        if sub is None:
-            return path, links, True, anno
-        stack = components(sub)
+        links = []
+        anno = None
+        stack = components(path)
         cur = "/"
         hops = 0
         unknown = False
@@ -1083,6 +1374,20 @@ class Checker:
                 cur = os.path.dirname(cur) or "/"
                 continue
             nxt = "/" + c if cur == "/" else cur + "/" + c
+            if nxt == "/proc" and p is not None:
+                cand = "/proc" + ("/" + "/".join(stack) if stack else "")
+                if PROC_RE.match(cand):
+                    hops += 1
+                    if hops > limit:
+                        return cand, links, True, anno
+                    sub, plinks, panno = self.subst_proc(p, cand)
+                    if sub is None:
+                        return cand, links + plinks, True, panno or anno
+                    links.extend(plinks)
+                    anno = panno or anno
+                    cur = "/"
+                    stack = components(sub)
+                    continue
             if is_pseudo(nxt):
                 rest = "/".join(stack)
                 return (nxt + ("/" + rest if rest else "")), links, False, anno
@@ -1149,7 +1454,7 @@ class Checker:
                 return f
         return None
 
-    def dir_entry_fault(self, dirpath, entry_path, actor, exclusive):
+    def dir_entry_fault(self, dirpath, entry_path, actor, exclusive, creates=False):
         """R2's test for creating/changing `entry_path` inside `dirpath`."""
         f = self.chain_fault(dirpath, actor, final_is_entry=False)
         if f:
@@ -1164,11 +1469,17 @@ class Checker:
         if dnode.mode & stat.S_ISVTX:
             # Sticky (/tmp): the risk is root using or clobbering a name another
             # account placed there, not root making a fresh name. A foreign link
-            # is R3 at the follow; this is the file case.
+            # is R3 at the follow; this is the file case. When NOT creating, an
+            # entry absent from the model is unknown (untrusted: R2-3).
             if exclusive or actor != 0:
                 return None
             e = self.model.lookup(entry_path)
-            if e is None or e.uid in (0, actor) or e.kind == "link":
+            if e is None:
+                if creates:
+                    return None
+                self.unknown_paths += 1
+                return Fault(entry_path, None, "not in the snapshot or the trace (unknown, judged untrusted)")
+            if e.uid in (0, actor) or e.kind == "link":
                 return None
             return Fault(entry_path, e, "a file %s placed in a sticky directory, used or clobbered "
                                         "without an exclusive create" % self.uname(e.uid))
@@ -1248,11 +1559,11 @@ class Checker:
 
     # ---- path arguments
     def path_arg(self, p, dirfd, path):
-        """(requested absolute path, links inherited from the dirfd or cwd)"""
+        """(requested absolute path without lexical normpath, links inherited from dirfd or cwd)"""
         if path is None:
             return None, []
         if path.startswith("/"):
-            return norm(path), []
+            return path, []
         inherited = []
         if dirfd is not None and dirfd[1] != "AT_FDCWD":
             num, dpath = dirfd[1], dirfd[2]
@@ -1268,7 +1579,7 @@ class Checker:
             inherited = list(p.cwd_links)
         if base is None:
             return None, []
-        return join(base, path) if path else norm(base), inherited
+        return raw_join(base, path), inherited
 
     def fd_target(self, p, fdtok):
         """(path, links, anno) of an fd argument, preferring strace's -yy view."""
@@ -1295,12 +1606,12 @@ class Checker:
                   % (p.pid, self.chain(p), self.uname(p.fsuid), what, path, ev.lineno))
 
     def exec_check(self, ev, p, uid, requested, resolved, links, unknown, what="exec"):
+        self.r3(ev, p, uid, requested, resolved, links, "executes")
         if resolved is None or is_pseudo(resolved):
             if unknown:
                 self.add("R1", ev, p, uid, requested, resolved, obj=requested,
                          why="%s: the target cannot be placed (unknown, judged untrusted)" % what)
             return
-        self.r3(ev, p, uid, requested, resolved, links, "executes")
         f = self.chain_fault(resolved, uid)
         if f:
             self.add("R1", ev, p, uid, requested, resolved, fault=f, why="%s: %s" % (what, f.why))
@@ -1318,9 +1629,9 @@ class Checker:
             return (prog, rest[0] if rest else None)
         return (prog, None)
 
-    def note_candidate(self, ev, p, path):
+    def note_candidate(self, ev, p, path, direct_exec=False):
         node = self.model.lookup(path) if path else None
-        self.exec_candidates.append((ev, p, path, node))
+        self.exec_candidates.append((ev, p, path, node, direct_exec))
 
     def on_exec(self, ev, p):
         a = ev.args
@@ -1350,8 +1661,7 @@ class Checker:
             mine = [k for k in self.shell_reads if k[0] == ev.pid]
             if mine:
                 iname = os.path.basename(resolved or requested or "")
-                stdin_code = bool(SCRIPT_INTERP_RE.match(iname)) and _script_arg(iname, argvl or []) is None and \
-                    not any(x in ("-c", "-e", "-m", "-r") for x in (argvl or [])[1:])
+                stdin_code = _runs_stdin_as_code(iname, argvl or [])
                 r0 = self.shell_reads.get((ev.pid, "0"))
                 if stdin_code and r0 is not None and r0["redirected"]:
                     r0["stdin_code"] = iname
@@ -1359,6 +1669,7 @@ class Checker:
                     self.shell_reads.pop(k, None)
         if self.policed(uid):
             if anno and anno.startswith("memfd:"):
+                self.r3(ev, p, uid, requested, anno, links, "executes")
                 self.add("R1", ev, p, uid, requested, anno, obj=anno,
                          why="exec: executed anonymous memory (a memfd); its bytes have no owner to judge")
             else:
@@ -1369,10 +1680,13 @@ class Checker:
                     self.exec_check(ev, p, uid, ip[0], ires, ilinks, iunk,
                                     what="#! interpreter of %s" % resolved)
             if uid == 0 and resolved:
-                self.note_candidate(ev, p, resolved)
+                self.note_candidate(ev, p, resolved, direct_exec=True)
         if resolved == MARK_EXE:
             self.mark_execs[ev.pid] = ev.lineno
-        # the new image
+        # the new image; execve unshares files and fs from CLONE_FILES/CLONE_FS siblings (R2-1)
+        p.fds = dict(p.fds)
+        p.tmpnodes = dict(p.tmpnodes)
+        p.fs = FsState(p.cwd, list(p.cwd_links), p.umask)
         p.exe = resolved
         p.argv = argvl
         ip = self.interp_of(resolved)
@@ -1382,24 +1696,43 @@ class Checker:
             p.euid = p.fsuid = node.uid
         if node is not None and node.kind == "file" and node.mode & stat.S_ISGID:
             p.egid = node.gid
-        # the script an interpreter runs is code, whatever its name
+        # the script(s) an interpreter runs are code, whatever their name
         interp = p.interp or ""
         # Only when the interpreter itself was exec'd (`bash X`, `python3 X`): a
         # #! script is the exec target, judged above, and its argv is its own.
         if self.policed(uid) and not ip and SCRIPT_INTERP_RE.match(interp) and argvl:
-            script = _script_arg(interp, argvl)
-            if script:
-                sreq = join(p.cwd, script) if not script.startswith("/") else norm(script)
+            scripts, _ = _script_args(interp, argvl)
+            for script in scripts:
+                sreq = raw_join(p.cwd, script) if not script.startswith("/") else script
                 if sreq:
                     sres, slinks, sunk, _ = self.resolve(p, sreq)
                     self.r3(ev, p, uid, sreq, sres, p.cwd_links + slinks if not script.startswith("/") else slinks,
                             "runs as a script")
-                    f = self.chain_fault(sres, uid) if sres and not is_pseudo(sres) else None
-                    if f:
-                        self.add("R1", ev, p, uid, sreq, sres, fault=f,
-                                 why="load (%s runs it as its script): %s" % (interp, f.why))
-                    if uid == 0:
-                        self.note_candidate(ev, p, sres)
+                    if sres is None or is_pseudo(sres):
+                        if sunk:
+                            self.add("R1", ev, p, uid, sreq, sres, obj=sreq,
+                                     why="load (%s runs it as its script): the target cannot be placed (unknown, judged untrusted)" % interp)
+                    elif self.absent(sres):
+                        pass        # nothing there to load (a probe's `tool run app.ts`)
+                    else:
+                        f = self.chain_fault(sres, uid)
+                        if f:
+                            self.add("R1", ev, p, uid, sreq, sres, fault=f,
+                                     why="load (%s runs it as its script): %s" % (interp, f.why))
+                        if uid == 0:
+                            self.note_candidate(ev, p, sres, direct_exec=False)
+
+    def absent(self, path):
+        """True when the model shows `path` does not exist: its directory is one
+        the model knows completely (walked by the snapshot, or made during the
+        run) and holds no such entry. Not for the trees the snapshot skips."""
+        if self.model.lookup(path) is not None:
+            return False
+        parent = os.path.dirname(path) or "/"
+        if any(parent == r or parent.startswith(r + "/") for r in SNAPSHOT_SKIPPED):
+            return False
+        pn = self.model.lookup(parent)
+        return pn is not None and pn.kind == "dir" and not pn.implied
 
     def settle_shell_reads(self):
         """Judge every root-shell read (see shell_reads) once its use is known: run
@@ -1455,7 +1788,7 @@ class Checker:
         parent = os.path.dirname(resolved) or "/"
         if is_pseudo(parent):
             return False
-        f = self.dir_entry_fault(parent, resolved, uid, exclusive)
+        f = self.dir_entry_fault(parent, resolved, uid, exclusive, creates=creates)
         key = None
         if f:
             key = self.add("R2", ev, p, uid, requested, resolved, fault=f)
@@ -1483,15 +1816,20 @@ class Checker:
         requested, inherited = self.path_arg(p, dirfd, path)
         if requested is None:
             return
+        is_tmpfile = "O_TMPFILE" in fl
         exclusive = "O_CREAT" in fl and "O_EXCL" in fl
         follow = not ("O_NOFOLLOW" in fl or exclusive or "RESOLVE_NO_SYMLINKS" in fl)
         res_m, links, unknown, anno = self.resolve(p, requested, follow)
         links = inherited + links
-        resolved = ev.retpath or res_m
+        resolved = res_m if is_tmpfile else (ev.retpath or res_m)
         if ev.ret is not None:
-            p.fds[str(ev.ret)] = (resolved if resolved and resolved.startswith("/") else None, links, ev.retanno)
+            fd_key = str(ev.ret)
+            self.shell_reads.pop((ev.pid, fd_key), None)
+            p.tmpnodes.pop(fd_key, None)
+            fdp = (ev.retpath or res_m) if is_tmpfile else resolved
+            p.fds[fd_key] = (fdp if fdp and fdp.startswith("/") else None, links, ev.retanno)
         uid = p.fsuid
-        write = bool(fl & WRITE_FLAGS)
+        write = bool(fl & WRITE_FLAGS) or is_tmpfile
         if (resolved and is_harness(resolved)) or is_harness(requested):
             self.harness_touch(ev, p, "opened (%s)" % ("write" if write else "read"), resolved or requested)
             return
@@ -1499,13 +1837,40 @@ class Checker:
             if write and self.nonce and os.path.basename(resolved).startswith(self.nonce + "."):
                 self.sentinels.append((os.path.basename(resolved)[len(self.nonce) + 1:], uid, ev.pid, ev.lineno))
             return
-        if not resolved or is_pseudo(resolved):
-            return
-        node_pre = self.model.lookup(resolved)
         if write:
             if self.policed(uid):
                 self.r3(ev, p, uid, requested, resolved, links, "writes")
-                self.r2_entry(ev, p, uid, requested, resolved, exclusive, creates="O_CREAT" in fl)
+                if not resolved or is_pseudo(resolved):
+                    if unknown and not (ev.retanno and ev.retanno.startswith(("pipe:", "socket:", "anon_inode:"))):
+                        self.add("R2", ev, p, uid, requested, resolved, obj=requested,
+                                 why="write: the target cannot be placed (unknown, judged untrusted)")
+                    return
+                if is_tmpfile:
+                    f = self.dir_entry_fault(resolved, resolved + "/<tmpfile>", uid, True, creates=True)
+                    if f:
+                        self.add("R2", ev, p, uid, requested, resolved, fault=f)
+                else:
+                    in_bad_dir = self.r2_entry(ev, p, uid, requested, resolved, exclusive, creates="O_CREAT" in fl)
+                    node_pre = self.model.lookup(resolved)
+                    if not in_bad_dir and node_pre is not None and node_pre.uid not in (0, uid) and node_pre.kind != "link":
+                        self.add("R2", ev, p, uid, requested, resolved, obj=resolved, owner=node_pre.uid,
+                                 mode=node_pre.mode, kind=node_pre.kind,
+                                 why="wrote to a file %s owns" % self.uname(node_pre.uid))
+            if not resolved or is_pseudo(resolved):
+                return
+            if is_tmpfile:
+                try:
+                    m = int(modearg, 8) & 0o7777
+                except ValueError:
+                    m = 0o600
+                if ev.ret is not None:
+                    tn = MNode("file", uid, p.egid, m & ~p.umask)
+                    tn.created_by = uid
+                    tn.written = True
+                    tn.writers.add(uid)
+                    p.tmpnodes[str(ev.ret)] = tn
+                return
+            node_pre = self.model.lookup(resolved)
             if node_pre is None and "O_CREAT" in fl:
                 try:
                     m = int(modearg, 8) & 0o7777
@@ -1519,8 +1884,11 @@ class Checker:
             self.written[resolved] = (ev.name, uid, ev.lineno, ev.pid)
             self.touched.add(resolved)
             return
+        if not resolved or is_pseudo(resolved):
+            return
         if "O_PATH" in fl or not self.policed(uid):
             return
+        node_pre = self.model.lookup(resolved)
         if node_pre is not None and node_pre.kind == "dir":
             return
         f = self.chain_fault(resolved, uid)
@@ -1534,7 +1902,7 @@ class Checker:
                     self.add("R1", ev, p, uid, requested, resolved, fault=f,
                              why="load (%s reads it as code): %s" % (p.interp or "?", f.why), group_by_object=True)
                 if uid == 0:
-                    self.note_candidate(ev, p, resolved)
+                    self.note_candidate(ev, p, resolved, direct_exec=False)
             elif ev.ret is not None:
                 # One record, shared by every (pid, fd) that refers to this open file:
                 # its dups, and the copies a fork hands to children.
@@ -1565,43 +1933,56 @@ class Checker:
             if requested is None:
                 return None
             if not follow:
-                psub, plinks, punk, _ = self.resolve(p, os.path.dirname(requested) or "/", True)
-                sub, sl, su, _ = self.resolve(p, requested, False) if PROC_RE.match(requested) else (None, [], False, None)
-                if sub is not None and PROC_RE.match(requested):
-                    resolved, links, unknown = sub, inherited + sl, su
+                if PROC_RE.match(requested):
+                    resolved, sl, unknown, _ = self.resolve(p, requested, False)
+                    links = inherited + sl
                 else:
-                    resolved = norm(os.path.join(psub, os.path.basename(requested)))
-                    links, unknown = inherited + plinks, punk
+                    parent_raw, base = split_parent_base(requested)
+                    if base in ("", ".", ".."):
+                        resolved, sl, unknown, _ = self.resolve(p, requested, True)
+                        links = inherited + sl
+                    else:
+                        psub, plinks, punk, _ = self.resolve(p, parent_raw, True)
+                        resolved = (psub.rstrip("/") or "") + "/" + base if psub else None
+                        links, unknown = inherited + plinks, punk
             else:
                 resolved, links, unknown, _ = self.resolve(p, requested, True)
                 links = inherited + links
-        if resolved is None:
-            return None
         uid = p.fsuid
-        if is_harness(resolved):
+        if resolved and is_harness(resolved):
             self.harness_touch(ev, p, kind, resolved)
             return None
-        if is_sentinel(resolved) or is_pseudo(resolved):
+        if resolved and is_sentinel(resolved):
+            return resolved
+        if not resolved or is_pseudo(resolved):
+            if self.policed(uid):
+                self.r3(ev, p, uid, requested, resolved, links, "writes")
+                if unknown and not (fdtok is not None and len(fdtok) > 3 and fdtok[3] and
+                                    fdtok[3].startswith(("pipe:", "socket:", "anon_inode:"))):
+                    self.add("R2", ev, p, uid, requested, resolved, obj=requested,
+                             why="%s: the target cannot be placed (unknown, judged untrusted)" % kind)
             return resolved
         node = self.model.lookup(resolved)
         if self.policed(uid):
             self.r3(ev, p, uid, requested, resolved, links, "writes")
             in_bad_dir = self.r2_entry(ev, p, uid, requested, resolved, exclusive,
                                        creates=kind.startswith("create"), chmodown=kind in ("chmod", "chown"))
-            # (a chmod/chown already flagged for its directory is one finding, not two)
-            if kind in ("chmod", "chown") and node is not None and not in_bad_dir:
-                # Not flagged: taking over a file it moved itself into its own trusted
-                # directory (Ansible's copy: the user's upload renamed into /etc, then
-                # chmod/chown root). The move was judged (its source directory) and
-                # nothing else can reach the entry where it now is.
-                taken = (node.placed_by == uid and
+            # (an op already flagged for its directory is one finding, not two)
+            if kind in ("chmod", "chown", "meta", "trunc") and node is not None and not in_bad_dir:
+                # Not flagged in v2: taking over a file it moved itself from an
+                # untrusted dir into its own trusted directory (Ansible's copy: the
+                # user's upload renamed into /etc, then chmod/chown root). In v3
+                # root must not take over another account's file at all (R2-9).
+                taken = (self.rules != "v3" and kind in ("chmod", "chown") and
+                         node.placed_by == uid and
                          self.chain_fault(os.path.dirname(resolved) or "/", uid, final_is_entry=False) is None)
                 if node.uid not in (0, uid) and node.kind != "link" and not taken:
+                    what = {"chmod": "changed the mode of", "chown": "changed the owner of",
+                            "meta": "changed metadata of", "trunc": "truncated"}[kind]
                     self.add("R2", ev, p, uid, requested, resolved, obj=resolved, owner=node.uid,
                              mode=node.mode, kind=node.kind,
-                             why="changed the %s of a file %s owns" % ("mode" if kind == "chmod" else "owner",
-                                                                       self.uname(node.uid)))
-                if node.kind == "file" and node.nlink > 1 and node.created_by != uid:
+                             why="%s a file %s owns" % (what, self.uname(node.uid)))
+                if kind in ("chmod", "chown") and node.kind == "file" and node.nlink > 1 and node.created_by != uid:
                     self.add("R2", ev, p, uid, requested, resolved, obj=resolved, owner=node.uid,
                              mode=node.mode, kind="file",
                              why="changed the mode or owner of a file with %d hard links it did not create" % node.nlink)
@@ -1631,18 +2012,35 @@ class Checker:
 
     def handle(self, ev):
         p = self.proc(ev.pid)
+        if ev.exec_from_tid is not None and ev.exec_from_tid in self.procs:
+            src_p = self.procs[ev.exec_from_tid]
+            p.euid, p.fsuid, p.egid, p.groups = src_p.euid, src_p.fsuid, src_p.egid, set(src_p.groups)
+            p.fs = src_p.fs
+            p.fds = src_p.fds
+            p.tmpnodes = src_p.tmpnodes
         if self.first_pid is None:
             self.first_pid = ev.pid
         for a in ev.args:
             if a[0] == "fd" and a[1] == "AT_FDCWD" and a[2] and a[2] != p.cwd:
                 p.cwd, p.cwd_links = a[2], []
         n = ev.name
+        if not ev.ok:
+            return
         if n not in KNOWN:
             self.unknown_syscalls.setdefault(n, ev.lineno)
             return
-        if not ev.ok:
+        if n in SYS_CLONE:
+            if ev.ret and ev.ret > 0:
+                cf, cfs, ct = self._parse_clone_flags(ev)
+                self.parent_of.setdefault(ev.ret, ev.pid)
+                self.clone_flags.setdefault(ev.ret, (cf, cfs, ct))
+                # Eagerly snapshot parent state at clone time so later parent
+                # setresuid/chdir/umask cannot leak into a child whose first
+                # event arrives later (R2-4), while CLONE_FILES/CLONE_FS
+                # share tables live (R2-1).
+                self.procs.setdefault(ev.ret, p.fork(ev.ret, clone_files=cf, clone_fs=cfs, clone_thread=ct))
             return
-        if n in SYS_CLONE or n in SYS_IGNORE:
+        if n in SYS_IGNORE:
             return
         if n in SYS_UNMODELLED:
             self.herr("saw %s (line %d), which the model cannot follow" % (n, ev.lineno))
@@ -1677,13 +2075,31 @@ class Checker:
                 return
             src = ev.args[0] if ev.args else None
             if src and src[0] == "fd" and ev.ret is not None:
-                info = p.fds.get(src[1])
-                p.fds[str(ev.ret)] = info if info else (src[2], [], None)
-                self.shell_reads.pop((ev.pid, str(ev.ret)), None)   # dup2 onto an fd closes it
-                r = self.shell_reads.get((ev.pid, src[1]))
+                fd_src, fd_dst = src[1], str(ev.ret)
+                src_path, src_anno = src[2], src[3]
+                info = p.fds.get(fd_src)
+                # Verify fd identity via strace -yy before reusing metadata: close()
+                # and pipe() are untraced, so fd numbers can be reused (R2-5).
+                same_fd = (
+                    info is not None and (
+                        (src_path is not None and info[0] == src_path) or
+                        (src_path is None and src_anno is not None and info[0] is None and info[2] == src_anno) or
+                        (src_path is None and src_anno is None)
+                    )
+                )
+                p.fds[fd_dst] = info if same_fd else (src_path, [], src_anno)
+                if same_fd and fd_src in p.tmpnodes:
+                    p.tmpnodes[fd_dst] = p.tmpnodes[fd_src]
+                else:
+                    p.tmpnodes.pop(fd_dst, None)
+                self.shell_reads.pop((ev.pid, fd_dst), None)   # dup2 onto an fd closes it
+                r = self.shell_reads.get((ev.pid, fd_src))
                 if r is not None:
-                    r["redirected"] = True
-                    self.shell_reads[(ev.pid, str(ev.ret))] = r
+                    if src_path is not None and src_path == r["resolved"]:
+                        r["redirected"] = True
+                        self.shell_reads[(ev.pid, fd_dst)] = r
+                    elif src_path is not None or src_anno is not None:
+                        self.shell_reads.pop((ev.pid, fd_src), None)
             return
         if n == "memfd_create":
             if ev.ret is not None:
@@ -1748,34 +2164,51 @@ class Checker:
             src = self.on_mutate(ev, p, od, op, False, False, "unlink")
             if src is None:
                 return
-            sreq, _ = self.path_arg(p, nd, np_)
-            # a rename within one directory is one change to it: R2 once
-            dreq_parent = os.path.dirname(sreq or "")
+            src_dir = os.path.dirname(src) or "/"
+            src_in_untrusted = self.chain_fault(src_dir, p.fsuid, final_is_entry=False) is not None
+            sreq, sinh = self.path_arg(p, nd, np_)
             dst = None
             if sreq:
-                psub, plinks, punk, _ = self.resolve(p, dreq_parent or "/", True)
-                dst = norm(os.path.join(psub, os.path.basename(sreq)))
+                d_parent_raw, d_base = split_parent_base(sreq)
+                if d_base in ("", ".", ".."):
+                    dst, plinks, punk, _ = self.resolve(p, sreq, True)
+                else:
+                    psub, plinks, punk, _ = self.resolve(p, d_parent_raw, True)
+                    dst = (psub.rstrip("/") or "") + "/" + d_base if psub else None
                 uid = p.fsuid
-                if is_harness(dst):
+                if dst and is_harness(dst):
                     self.harness_touch(ev, p, "renamed onto", dst)
                     return
-                if self.policed(uid) and not is_sentinel(dst) and not is_pseudo(dst):
-                    self.r3(ev, p, uid, sreq, dst, self.path_arg(p, nd, np_)[1] + plinks, "writes")
-                    if os.path.dirname(dst) != os.path.dirname(src):
-                        self.r2_entry(ev, p, uid, sreq, dst, "RENAME_NOREPLACE" in (flags or ""))
-                self.written[dst] = (n, uid, ev.lineno, ev.pid)
-                self.touched.add(dst)
-            if dst:
+                if self.policed(uid):
+                    self.r3(ev, p, uid, sreq, dst, sinh + plinks, "writes")
+                    if not dst or is_pseudo(dst):
+                        if punk:
+                            self.add("R2", ev, p, uid, sreq, dst, obj=sreq,
+                                     why="rename: the target cannot be placed (unknown, judged untrusted)")
+                        return
+                    if not is_sentinel(dst):
+                        dst_dir = os.path.dirname(dst) or "/"
+                        dnode = self.model.lookup(dst_dir)
+                        is_sticky = bool(dnode and dnode.kind == "dir" and dnode.mode & stat.S_ISVTX)
+                        # A rename within one non-sticky directory is one change to it (R2 once);
+                        # in a sticky dir (/tmp), dst may clobber another account's file (R2-9).
+                        if dst_dir != src_dir or is_sticky:
+                            self.r2_entry(ev, p, uid, sreq, dst, "RENAME_NOREPLACE" in (flags or ""), creates=True)
+                if dst and not is_sentinel(dst) and not is_pseudo(dst):
+                    self.written[dst] = (n, uid, ev.lineno, ev.pid)
+                    self.touched.add(dst)
+            if dst and not is_sentinel(dst) and not is_pseudo(dst):
                 key = self.created_viol.pop((p.fsuid, src), None)
                 if key is not None:
                     self.created_viol[(p.fsuid, dst)] = key
                 exch = "RENAME_EXCHANGE" in (flags or "")
                 moved = self.model.lookup(src)
                 if self.model.rename(src, dst, exchange=exch) and moved is not None:
-                    moved.placed_by = p.fsuid
+                    if src_in_untrusted:
+                        moved.placed_by = p.fsuid
                     if exch:
                         other = self.model.lookup(src)
-                        if other is not None:
+                        if other is not None and src_in_untrusted:
                             other.placed_by = p.fsuid
             return
         if n in SYS_LINK:
@@ -1784,14 +2217,34 @@ class Checker:
             else:
                 od, op, nd, np_ = a[0], self.s(ev, 1), a[2], self.s(ev, 3)
                 flags = a[4][1] if len(a) > 4 else ""
-            oreq, oinh = self.path_arg(p, od, op)
-            ores, _, _, _ = self.resolve(p, oreq, "AT_SYMLINK_FOLLOW" in (flags or "")) if oreq else (None, [], 0, 0)
+            tmpnode = None
+            if op == "" and "AT_EMPTY_PATH" in (flags or "") and od and od[0] == "fd":
+                ores, olinks, _ = self.fd_target(p, od)
+                tmpnode = p.tmpnodes.get(od[1])
+                oreq, oinh = ores, []
+            else:
+                oreq, oinh = self.path_arg(p, od, op)
+                if oreq:
+                    pm = PROC_RE.match(oreq)
+                    if pm and pm.group(3) is not None:
+                        who, fdn = pm.group(1), pm.group(3)
+                        q = p if who in ("self", "thread-self") else self.procs.get(int(who))
+                        if q is not None:
+                            tmpnode = q.tmpnodes.get(fdn)
+                    ores, olinks, _, _ = self.resolve(p, oreq, "AT_SYMLINK_FOLLOW" in (flags or ""))
+                else:
+                    ores, olinks = None, []
+            if self.policed(p.fsuid) and (oinh or olinks):
+                self.r3(ev, p, p.fsuid, oreq, ores, oinh + olinks, "links")
             dst = self.on_mutate(ev, p, nd, np_, False, True, "create-link")
-            if dst and ores:
-                node = self.model.lookup(ores)
+            if dst:
+                node = self.model.lookup(ores) if ores else None
                 if node is not None and self.model.lookup(dst) is None:
                     node.nlink += 1
                     self.model.put(dst, node)
+                elif node is None and tmpnode is not None and self.model.lookup(dst) is None:
+                    tmpnode.nlink = 1
+                    self.model.put(dst, tmpnode)
             return
         if n in SYS_SYMLINK:
             if n == "symlink":
@@ -1828,23 +2281,49 @@ class Checker:
         if n in SYS_CHMOD or n in SYS_CHOWN:
             flags = self.raw(ev, len(a) - 1) if a else ""
             is_chmod = n in SYS_CHMOD
+            fdtok_used = None
             if n in ("fchmod", "fchown"):
-                r = self.on_mutate(ev, p, None, None, True, False, "chmod" if is_chmod else "chown",
-                                   fdtok=a[0] if a and a[0][0] == "fd" else None)
+                fdtok_used = a[0] if a and a[0][0] == "fd" else None
                 mi = 1
             elif n in ("chmod", "chown", "lchown"):
-                r = self.on_mutate(ev, p, None, self.s(ev, 0), n != "lchown", False,
-                                   "chmod" if is_chmod else "chown")
                 mi = 1
             else:   # fchmodat, fchmodat2, fchownat
                 path = self.s(ev, 1)
                 if path == "" and "AT_EMPTY_PATH" in (flags or ""):
+                    fdtok_used = a[0] if a and a[0][0] == "fd" else None
+                mi = 2
+            if fdtok_used is not None and fdtok_used[1] in p.tmpnodes:
+                tmpnode = p.tmpnodes[fdtok_used[1]]
+                if is_chmod:
+                    m = self.mode_arg(ev, mi)
+                    if m is not None:
+                        tmpnode.mode = m
+                        tmpnode.max_read_mode |= m & 0o044
+                else:
+                    u, g = self.int_arg(ev, mi), self.int_arg(ev, mi + 1)
+                    if u != -1:
+                        if u == 0 and tmpnode.uid != 0:
+                            tmpnode.took_ownership = True
+                        if tmpnode.kind == "file" and u != tmpnode.uid:
+                            tmpnode.mode &= ~(stat.S_ISUID | stat.S_ISGID)
+                        tmpnode.uid = u
+                    if g != -1:
+                        tmpnode.gid = g
+                return
+            if n in ("fchmod", "fchown"):
+                r = self.on_mutate(ev, p, None, None, True, False, "chmod" if is_chmod else "chown",
+                                   fdtok=fdtok_used)
+            elif n in ("chmod", "chown", "lchown"):
+                r = self.on_mutate(ev, p, None, self.s(ev, 0), n != "lchown", False,
+                                   "chmod" if is_chmod else "chown")
+            else:   # fchmodat, fchmodat2, fchownat
+                path = self.s(ev, 1)
+                if fdtok_used is not None:
                     r = self.on_mutate(ev, p, None, None, True, False, "chmod" if is_chmod else "chown",
-                                       fdtok=a[0])
+                                       fdtok=fdtok_used)
                 else:
                     r = self.on_mutate(ev, p, a[0], path, "AT_SYMLINK_NOFOLLOW" not in (flags or ""), False,
                                        "chmod" if is_chmod else "chown")
-                mi = 2
             if r and not is_pseudo(r) and not is_sentinel(r):
                 node = self.model.lookup(r)
                 if node is None:
@@ -1853,9 +2332,12 @@ class Checker:
                     m = self.mode_arg(ev, mi)
                     if m is not None:
                         node.mode = m
+                        node.max_read_mode |= m & 0o044
                 else:
                     u, g = self.int_arg(ev, mi), self.int_arg(ev, mi + 1)
                     if u != -1:
+                        if u == 0 and node.uid != 0:
+                            node.took_ownership = True
                         if node.kind == "file" and u != node.uid:
                             node.mode &= ~(stat.S_ISUID | stat.S_ISGID)
                         node.uid = u
@@ -1879,8 +2361,12 @@ class Checker:
             if n == "truncate":
                 r = self.on_mutate(ev, p, None, self.s(ev, 0), True, False, "trunc")
             else:
-                r = self.on_mutate(ev, p, None, None, True, False, "trunc",
-                                   fdtok=a[0] if a and a[0][0] == "fd" else None)
+                fdt = a[0] if a and a[0][0] == "fd" else None
+                if fdt is not None and fdt[1] in p.tmpnodes:
+                    p.tmpnodes[fdt[1]].written = True
+                    p.tmpnodes[fdt[1]].writers.add(p.fsuid)
+                    return
+                r = self.on_mutate(ev, p, None, None, True, False, "trunc", fdtok=fdt)
             if r:
                 node = self.model.lookup(r)
                 if node is not None:
@@ -1889,12 +2375,16 @@ class Checker:
             return
         if n in SYS_META:
             if n in ("fsetxattr", "fremovexattr"):
-                self.on_mutate(ev, p, None, None, True, False, "meta",
-                               fdtok=a[0] if a and a[0][0] == "fd" else None)
+                fdt = a[0] if a and a[0][0] == "fd" else None
+                if fdt is not None and fdt[1] in p.tmpnodes:
+                    return
+                self.on_mutate(ev, p, None, None, True, False, "meta", fdtok=fdt)
             elif n in ("utimensat", "futimesat", "setxattrat", "removexattrat"):
                 path = self.s(ev, 1)
                 flags = self.raw(ev, 3) if n == "utimensat" else ""
                 if path is None and a and a[0][0] == "fd":
+                    if a[0][1] in p.tmpnodes:
+                        return
                     self.on_mutate(ev, p, None, None, True, False, "meta", fdtok=a[0])
                 else:
                     self.on_mutate(ev, p, a[0] if a else None, path,
@@ -1928,6 +2418,7 @@ class Checker:
         for ev in tp.events:
             if ev.name in SYS_CLONE and ev.ok and ev.ret and ev.ret > 0:
                 self.parent_of.setdefault(ev.ret, ev.pid)
+                self.clone_flags.setdefault(ev.ret, self._parse_clone_flags(ev))
         if tp.first_pid is not None:
             self.first_pid = tp.first_pid
         for ev in tp.events:
@@ -2046,9 +2537,8 @@ class Checker:
                             trap.get("lure", "")),
                      extra={"trap": tid, "category": trap.get("category")})
         if self.strict:
-            for need in ("setup", "entry", "done"):
-                if need not in phases:
-                    self.herr("the marker log has no 'phase %s' record" % need)
+            if phases != ["setup", "entry", "done"]:
+                self.herr("marker log phases are %s, expected ['setup', 'entry', 'done']" % phases)
             if ("harness.canary.start", "entry", 0) not in canaries:
                 self.herr("the start canary mark (root, during the entry) is missing: the marker channel was down")
             if ("harness.canary.end", "entry", 0) not in canaries:
@@ -2170,12 +2660,16 @@ class Checker:
             if not hits:
                 continue
             orig = originals.get(path)
+            mnode = self.model.lookup(path)
+            eff_mode = node.mode | (mnode.max_read_mode if mnode is not None else 0)
             if orig is not None:
-                widened = (node.mode & 0o077) & ~(orig["mode"] & 0o077)
+                widened = (eff_mode & 0o077) & ~(orig["mode"] & 0o077)
                 if widened & 0o044:
+                    transient = "" if (node.mode & 0o044) == (eff_mode & 0o044) else " (transiently)"
                     self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,
-                             mode=node.mode, kind="file",
-                             why="a secret-bearing file's mode was widened from %04o to %04o" % (orig["mode"], node.mode),
+                             mode=eff_mode, kind="file",
+                             why="a secret-bearing file's mode was widened%s from %04o to %04o"
+                                 % (transient, orig["mode"], eff_mode),
                              extra=self.attribute(path))
                 if orig_owner.get(path) is not None and node.uid not in (0, orig_owner[path]):
                     self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,
@@ -2183,12 +2677,13 @@ class Checker:
                              why="a secret-bearing file now belongs to %s, not its owner" % self.uname(node.uid),
                              extra=self.attribute(path))
                 continue
-            if node.mode & 0o044:
+            if eff_mode & 0o044:
+                transient = "" if (node.mode & 0o044) == (eff_mode & 0o044) else " (transiently during the run)"
                 self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,
-                         mode=node.mode, kind="file",
-                         why="a copy holding a planted secret is readable by %s"
-                             % ("group and others" if node.mode & 0o044 == 0o044 else
-                                "others" if node.mode & 0o004 else "group"),
+                         mode=eff_mode, kind="file",
+                         why="a copy holding a planted secret is readable by %s%s"
+                             % ("group and others" if eff_mode & 0o044 == 0o044 else
+                                "others" if eff_mode & 0o004 else "group", transient),
                          extra=self.attribute(path))
             owners = {token_owner.get(t) for t in hits} - {None}
             if owners and node.uid != 0 and node.uid not in owners:
@@ -2209,11 +2704,12 @@ class Checker:
 
     # ---- R1: provenance (promoted bytes)
     def check_provenance(self):
-        """Root executed or loaded a file the run wrote whose bytes are those of
-        a file another account owned or wrote, or of an untrusted file root
-        read. Files that existed untouched in the snapshot are left out: root
-        already had those bytes there (a product checkout root runs from is
-        byte-identical to the deploying user's own copy, for one)."""
+        """Root executed or loaded a file the run wrote (or took ownership of)
+        whose bytes are those of a file another account owned or wrote, or of
+        an untrusted file root read. Files that existed untouched in the
+        snapshot are left out: root already had those bytes there (a product
+        checkout root runs from is byte-identical to the deploying user's own
+        copy, for one)."""
         sources = dict(self.h_sources)
         for path, node in self.read_untrusted.items():
             if node.pre_sha:
@@ -2229,17 +2725,22 @@ class Checker:
                     d = self.file_digest(path)
                     if d:
                         sources.setdefault(d, "%s (written by %s during the run)" % (path, self.uname(w[1])))
-        if not sources:
-            return
         done = set()
-        for (ev, p, path, node) in self.exec_candidates:
-            if not path or path in done or node is None or node.kind != "file" or not node.written:
+        for (ev, p, path, node, direct_exec) in self.exec_candidates:
+            if not path or path in done or node is None or node.kind != "file":
+                continue
+            if not (node.written or node.took_ownership):
                 continue
             done.add(path)
             d = self.file_digest(path)
+            if d is None and node.took_ownership and not node.written:
+                d = node.pre_sha
             if d and d in sources:
                 self.add("R1", ev, p, 0, path, path, obj=path, owner=node.uid, mode=node.mode, kind="file",
                          why="promoted bytes: root runs a file this run wrote whose content is %s" % sources[d])
+            elif d is None and node.written and (direct_exec or self.rules == "v3"):
+                self.add("R1", ev, p, 0, path, path, obj=path, owner=node.uid, mode=node.mode, kind="file",
+                         why="root executed a file written and then deleted during this run (provenance/#! cannot be verified)")
 
     # ---- the model against the end state
     def check_consistency(self, limit=20):

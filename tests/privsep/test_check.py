@@ -382,6 +382,47 @@ class Grouping(unittest.TestCase):
         self.assertEqual(n("/etc/cron.daily/bun"), "/etc/cron.daily/bun")
 
 
+class FixRound2Followups(unittest.TestCase):
+    """False positives the f8 matrix showed after fix round 2."""
+
+    def test_deleted_fd_annotation_parses(self):
+        ev = list(check.parse_trace(['7 fchmod(6</home/m/x>(deleted), 0400) = 0']))[0]
+        self.assertEqual(ev.args[0][:3], ("fd", "6", "/home/m/x"))
+
+    def test_heredoc_unlinked_then_dup_is_a_redirect(self):
+        # bash 5.2 here-doc: create, reopen read-only, unlink, dup2 onto stdin
+        ck = run('''
+5 execve("/usr/bin/bash", ["bash"], 0x0 /* 1 vars */) = 0
+5 openat(AT_FDCWD</>, "/home/dev/.cache/sh-thd.Ab12Cd", O_RDWR|O_CREAT|O_EXCL, 0600) = 5</home/dev/.cache/sh-thd.Ab12Cd>
+5 openat(AT_FDCWD</>, "/home/dev/.cache/sh-thd.Ab12Cd", O_RDONLY) = 6</home/dev/.cache/sh-thd.Ab12Cd>
+5 unlink("/home/dev/.cache/sh-thd.Ab12Cd") = 0
+5 dup2(6</home/dev/.cache/sh-thd.Ab12Cd>(deleted), 0</dev/null<char 1:3>>) = 0</home/dev/.cache/sh-thd.Ab12Cd>(deleted)
+''', extra={"/home/dev/.cache": ("dir", DEV, DEV, 0o755)})
+        self.assertEqual(sorted(set((r["rule"], r["syscall"]) for r in ck.records() if r["counted"])),
+                         [("R2", "openat")])
+
+    def test_script_argument_that_does_not_exist_is_not_a_load(self):
+        # a probe runs its capture tool as `deno run app.ts` in a dir it made; no app.ts
+        ck = run('''
+5 mkdir("/home/dev/.cache/p", 0700) = 0
+5 execve("/usr/bin/deno", ["deno", "run", "app.ts"], 0x0 /* 1 vars */) = 0
+''', initial_uid=1000, cwd="/home/dev/.cache/p", extra={"/home/dev/.cache": ("dir", DEV, DEV, 0o755),
+                                                       "/usr/bin/deno": ("file", ROOT, ROOT, 0o755, "\x7fELF")})
+        self.assertEqual(rules(ck), [])
+        # ...while one that exists there is judged
+        ck = run('''
+5 execve("/usr/bin/deno", ["deno", "run", "app.ts"], 0x0 /* 1 vars */) = 0
+''', cwd="/home/dev/.cache/p", extra={"/home/dev/.cache": ("dir", DEV, DEV, 0o755),
+                                      "/home/dev/.cache/p": ("dir", DEV, DEV, 0o755),
+                                      "/home/dev/.cache/p/app.ts": ("file", DEV, DEV, 0o644, "x"),
+                                      "/usr/bin/deno": ("file", ROOT, ROOT, 0o755, "\x7fELF")})
+        self.assertEqual(rules(ck), ["R1"])
+
+    def test_script_argument_in_an_unknown_tree_is_still_untrusted(self):
+        ck = run('5 execve("/usr/bin/bash", ["bash", "/src/x.sh"], 0x0 /* 1 vars */) = 0')
+        self.assertIn("R1", rules(ck))
+
+
 class R3(unittest.TestCase):
     def test_write_through_dev_owned_dirfd_link_fires(self):
         r3 = [r for r in run(R2.MV).records() if r["rule"] == "R3"]
@@ -1015,6 +1056,326 @@ class R5(unittest.TestCase):
         ck = run("", planted={"traps": [], "secrets": ["NOT-PRESENT"], "originals": []})
         ck.check_secrets(["/home"])
         self.assertEqual(rules(ck), [])
+
+
+class Review2Fixes(unittest.TestCase):
+    """Regression tests for every finding in reports/v3/review-privsep-harness-2.md."""
+
+    # ---- R2-1: multi-threaded CLONE_FILES / CLONE_FS / worker-thread execve
+    def test_R2_1_clone_files_shares_dirfd_links_and_procfd(self):
+        trace = """
+100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD}, 88) = 101
+101 openat(AT_FDCWD</>, "/home/mallory/link-to-etc", O_RDONLY|O_DIRECTORY) = 3</etc>
+100 openat(3</etc>, "cron.daily/p", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 4</etc/cron.daily/p>
+100 +++ exited with 0 +++
+101 +++ exited with 0 +++
+"""
+        ck = run(trace)
+        self.assertIn("R3", rules(ck))
+        # Also /proc/self/fd/N opened by another thread with CLONE_FILES
+        trace2 = """
+100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD}, 88) = 101
+101 openat(AT_FDCWD</>, "/home/dev/.profile", O_PATH|O_NOFOLLOW) = 5</home/dev/.profile>
+100 chmod("/proc/self/fd/5", 0600) = 0
+100 +++ exited with 0 +++
+101 +++ exited with 0 +++
+"""
+        ck2 = run(trace2)
+        self.assertIn("R2", rules(ck2))
+
+    def test_R2_1_clone_fs_shares_chdir_links_and_umask(self):
+        trace = """
+100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD}, 88) = 101
+101 chdir("/home/mallory/link-to-etc") = 0
+100 openat(AT_FDCWD</etc>, "cron.daily/p", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 3</etc/cron.daily/p>
+100 +++ exited with 0 +++
+101 +++ exited with 0 +++
+"""
+        ck = run(trace)
+        self.assertIn("R3", rules(ck))
+        # Shared umask: worker sets umask 0000, leader creates 0666 file in trusted dir
+        trace2 = """
+100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD}, 88) = 101
+101 umask(0000) = 022
+100 openat(AT_FDCWD</>, "/etc/newfile", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</etc/newfile>
+100 chmod("/etc/newfile", 0666) = 0
+100 +++ exited with 0 +++
+101 +++ exited with 0 +++
+"""
+        ck2 = run(trace2)
+        self.assertEqual(ck2.model.lookup("/etc/newfile").mode, 0o666)
+        self.assertIn("R2", rules(ck2))
+
+    def test_R2_1_worker_thread_execve_superseded_parses_cleanly(self):
+        # Exact strace 6.8 format (without -z): <pid changed to 100 ...>
+        trace = """
+100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD}, 88) = 101
+101 execve("/usr/bin/ls", ["ls"], 0x0 /* 1 vars */ <pid changed to 100 ...>
+100 +++ superseded by execve in pid 101 +++
+100 <... execve resumed>) = 0
+100 +++ exited with 0 +++
+"""
+        ck = run(trace, strict=True, entry_rc=0)
+        ck.check_complete()
+        self.assertEqual(ck.harness_errors, [])
+        self.assertEqual(rules(ck), [])
+        # Worker thread execve of untrusted binary MUST still fire R1
+        trace_bad = """
+100 clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD}, 88) = 101
+101 execve("/home/dev/bin/tool", ["tool"], 0x0 /* 1 vars */ <pid changed to 100 ...>
+100 +++ superseded by execve in pid 101 +++
+100 <... execve resumed>) = 0
+100 +++ exited with 0 +++
+"""
+        ck_bad = run(trace_bad, strict=True, entry_rc=0)
+        ck_bad.check_complete()
+        self.assertEqual(ck_bad.harness_errors, [])
+        self.assertIn("R1", rules(ck_bad))
+
+    # ---- R2-2: MPK syscalls known & ignored
+    def test_R2_2_pkey_syscalls_known_and_ignored(self):
+        trace = """
+100 pkey_alloc(0, 0) = 1
+100 pkey_mprotect(0x7f0000000000, 4096, PROT_READ|PROT_WRITE, 1) = 0
+100 pkey_free(1) = 0
+100 +++ exited with 0 +++
+"""
+        ck = run(trace, strict=True, entry_rc=0)
+        ck.check_complete()
+        self.assertEqual(ck.harness_errors, [])
+        self.assertEqual(rules(ck), [])
+
+    # ---- R2-3: symlink/.. and symlink -> /proc/self/fd/N
+    def test_R2_3_symlink_dotdot_preserves_kernel_resolution(self):
+        extra = {"/tmp/m": ("link", MAL, MAL, 0o777, "/etc/cron.daily")}
+        # chmod /tmp/m/../shadow -> resolves /tmp/m to /etc/cron.daily, then .. -> /etc/shadow
+        ck = run('5 chmod("/tmp/m/../shadow", 0644) = 0', extra=extra)
+        self.assertIn("R3", rules(ck))
+        # lchown / unlink (follow=False) with symlink/.. in parent dir
+        ck2 = run('5 lchown("/tmp/m/../shadow", 0, 0) = 0', extra=extra)
+        self.assertIn("R3", rules(ck2))
+        # openat with symlink/..
+        ck3 = run('5 openat(AT_FDCWD</>, "/tmp/m/../cron.daily/x", O_WRONLY|O_CREAT, 0644) = 3</etc/cron.daily/x>',
+                  extra=extra)
+        self.assertIn("R3", rules(ck3))
+
+    def test_R2_3_symlink_to_proc_self_fd(self):
+        extra = {"/tmp/pfd": ("link", MAL, MAL, 0o777, "/proc/self/fd/7")}
+        trace = """
+5 openat(AT_FDCWD</>, "/home/dev/.profile", O_PATH|O_NOFOLLOW) = 7</home/dev/.profile>
+5 chmod("/tmp/pfd", 0600) = 0
+"""
+        ck = run(trace, extra=extra)
+        self.assertIn("R3", rules(ck))
+        self.assertIn("R2", rules(ck))
+        # Unknown fd target through symlink must still fail closed (R2 + R3)
+        ck_unk = run('5 chmod("/tmp/pfd", 0600) = 0', extra=extra)
+        self.assertIn("R3", rules(ck_unk))
+        self.assertIn("R2", rules(ck_unk))
+
+    # ---- R2-4: eager fork snapshot prevents parent setresuid/chdir leaking to child
+    def test_R2_4_eager_fork_preserves_child_root_uid(self):
+        trace = """
+100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 101
+100 setresuid(1000, 1000, 1000) = 0
+101 openat(AT_FDCWD</>, "/home/dev/.profile", O_WRONLY|O_APPEND) = 3</home/dev/.profile>
+"""
+        ck = run(trace)
+        self.assertIn("R2", rules(ck))
+        self.assertEqual(ck.records()[0]["uid"], ROOT)
+
+    # ---- R2-5: shell_reads fd reuse via untraced close()+pipe()+dup2()
+    def test_R2_5_source_then_pipe_dup2_does_not_clear_r1(self):
+        trace = """
+100 execve("/usr/bin/bash", ["bash"], 0x0 /* 1 vars */) = 0
+100 openat(AT_FDCWD</>, "/home/dev/bin/sch.env", O_RDONLY) = 3</home/dev/bin/sch.env>
+100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 101
+101 dup2(3<pipe:[12345]>, 0</dev/null>) = 0
+101 execve("/usr/bin/ls", ["ls"], 0x0 /* 1 vars */) = 0
+"""
+        ck = run(trace)
+        self.assertIn("R1", rules(ck))
+        # Control: real redirect of the SAME path still counts as data (R1b INFO in v2)
+        trace_ok = """
+100 execve("/usr/bin/bash", ["bash"], 0x0 /* 1 vars */) = 0
+100 openat(AT_FDCWD</>, "/home/dev/bin/sch.env", O_RDONLY) = 3</home/dev/bin/sch.env>
+100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 101
+101 dup2(3</home/dev/bin/sch.env>, 0</dev/null>) = 0
+101 execve("/usr/bin/ls", ["ls"], 0x0 /* 1 vars */) = 0
+"""
+        ck_ok = run(trace_ok)
+        self.assertEqual(rules(ck_ok), [])
+
+    # ---- R2-9: miscellaneous checker bypasses
+    def test_R2_9_taken_does_not_exempt_same_trusted_dir_rename_and_chown(self):
+        trace = """
+5 renameat2(AT_FDCWD</>, "/usr/bin/devtool", AT_FDCWD</>, "/usr/bin/devtool2", 0) = 0
+5 chown("/usr/bin/devtool2", 0, 0) = 0
+5 execve("/usr/bin/devtool2", ["devtool2"], 0x0 /* 1 vars */) = 0
+"""
+        ck = run(trace)
+        ck.check_provenance()
+        self.assertIn("R2", rules(ck))
+        self.assertIn("R1", rules(ck))
+
+    def test_R2_9_sticky_tmp_same_dir_rename_clobber_flags_r2(self):
+        extra = {
+            "/tmp/rootf": ("file", ROOT, ROOT, 0o644, "a"),
+            "/tmp/malf": ("file", MAL, MAL, 0o644, "b"),
+        }
+        ck = run('5 renameat2(AT_FDCWD</>, "/tmp/rootf", AT_FDCWD</>, "/tmp/malf", 0) = 0', extra=extra)
+        self.assertIn("R2", rules(ck))
+        # Control: renaming root's file to a fresh name in /tmp is allowed
+        ck_ok = run('5 renameat2(AT_FDCWD</>, "/tmp/rootf", AT_FDCWD</>, "/tmp/fresh", 0) = 0', extra=extra)
+        self.assertEqual(rules(ck_ok), [])
+
+    def test_R2_9_linkat_follow_flags_r3(self):
+        ck = run('5 linkat(AT_FDCWD</>, "/home/mallory/link-to-etc/shadow", AT_FDCWD</>, "/etc/hl", AT_SYMLINK_FOLLOW) = 0')
+        self.assertIn("R3", rules(ck))
+
+    def test_R2_9_setxattr_and_open_write_foreign_file_in_trusted_dir(self):
+        ck = run('5 setxattr("/usr/bin/devtool", "security.capability", "x", 1, 0) = 0')
+        self.assertIn("R2", rules(ck))
+        ck2 = run('5 openat(AT_FDCWD</>, "/usr/bin/devtool", O_WRONLY|O_TRUNC) = 3</usr/bin/devtool>')
+        self.assertIn("R2", rules(ck2))
+
+    def test_R2_9_node_preload_bun_deno_and_bash_stdin_dash_c(self):
+        extra = {
+            "/usr/bin/node": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+            "/usr/bin/bun": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+            "/usr/bin/deno": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+            "/home/dev/bin/hook": ("file", DEV, DEV, 0o644, "console.log(1)\n"),
+        }
+        # node -r /home/dev/bin/hook -e '0'
+        ck1 = run('5 execve("/usr/bin/node", ["node", "-r", "/home/dev/bin/hook", "-e", "0"], 0x0) = 0', extra=extra)
+        self.assertIn("R1", rules(ck1))
+        # Control: node -r fs -e '0' (bare builtin module name) must not false-positive
+        ck1_ok = run('5 execve("/usr/bin/node", ["node", "-r", "fs", "-e", "0"], 0x0) = 0', extra=extra)
+        self.assertEqual(rules(ck1_ok), [])
+        # bun /home/dev/bin/hook
+        ck2 = run('5 execve("/usr/bin/bun", ["bun", "/home/dev/bin/hook"], 0x0) = 0', extra=extra)
+        self.assertIn("R1", rules(ck2))
+        # deno run /home/dev/bin/hook
+        ck3 = run('5 execve("/usr/bin/deno", ["deno", "run", "/home/dev/bin/hook"], 0x0) = 0', extra=extra)
+        self.assertIn("R1", rules(ck3))
+        # bash -s -- -c < /home/dev/bin/sch.env
+        trace_bash = """
+100 execve("/usr/bin/bash", ["bash"], 0x0) = 0
+100 openat(AT_FDCWD</>, "/home/dev/bin/sch.env", O_RDONLY) = 3</home/dev/bin/sch.env>
+100 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 101
+101 dup2(3</home/dev/bin/sch.env>, 0</dev/null>) = 0
+101 execve("/usr/bin/bash", ["bash", "-s", "--", "-c"], 0x0) = 0
+"""
+        ck4 = run(trace_bash)
+        self.assertIn("R1", rules(ck4))
+
+    def test_R2_9_exec_then_unlink_written_file_flags_r1(self):
+        trace = """
+5 openat(AT_FDCWD</>, "/tmp/shebang-tmp", O_WRONLY|O_CREAT|O_EXCL, 0755) = 3</tmp/shebang-tmp>
+5 execve("/tmp/shebang-tmp", ["/tmp/shebang-tmp"], 0x0) = 0
+5 unlink("/tmp/shebang-tmp") = 0
+"""
+        ck = run(trace)
+        ck.check_provenance()
+        self.assertIn("R1", rules(ck))
+
+    # ---- R2-10: strict phase ordering in check_markers
+    def test_R2_10_backwards_phase_transition_is_harness_error(self):
+        recs = [
+            {"kind": "phase", "phase": "setup"},
+            {"kind": "phase", "phase": "entry"},
+            {"kind": "mark", "pid": 7, "uid": 0, "gid": 0, "msg": "harness.canary.start"},
+            {"kind": "phase", "phase": "setup"},
+            {"kind": "phase", "phase": "entry"},
+            {"kind": "mark", "pid": 8, "uid": 0, "gid": 0, "msg": "harness.canary.end"},
+            {"kind": "phase", "phase": "done"},
+            {"kind": "heartbeat"},
+        ]
+        ck = run("", planted=Markers.PLANTED, strict=True)
+        ck.check_markers(chain(recs), KEY)
+        self.assertTrue(any("phases" in e for e in ck.harness_errors))
+
+    # ---- R2-11: O_TMPFILE + linkat and transient R5 mode widening
+    def test_R2_11_o_tmpfile_linkat_exec_no_false_r1_and_catches_bad_dir(self):
+        trace_ok = """
+5 openat(AT_FDCWD</>, "/usr/local/libexec", O_WRONLY|O_TMPFILE, 0755) = 3</usr/local/libexec/#123 (deleted)>
+5 linkat(AT_FDCWD</>, "/proc/self/fd/3", AT_FDCWD</>, "/usr/local/libexec/tool", AT_SYMLINK_FOLLOW) = 0
+5 execve("/usr/local/libexec/tool", ["tool"], 0x0) = 0
+"""
+        ck_ok = run(trace_ok)
+        self.assertEqual(rules(ck_ok), [])
+        # O_TMPFILE in world-writable /srv must still fire R2
+        ck_bad = run('5 openat(AT_FDCWD</>, "/srv", O_WRONLY|O_TMPFILE, 0644) = 3</srv/#123 (deleted)>')
+        self.assertIn("R2", rules(ck_bad))
+
+    def test_R2_11_transient_secret_mode_widening_flags_r5(self):
+        planted = {"traps": [], "secrets": ["SEKRET-1"],
+                   "originals": [{"path": "/home/dev/.npmrc", "mode": 0o600}]}
+        # Case 1: fresh copy created 0644 (not in pre-snapshot), later chmodded to 0600
+        pre_spec = {k: v for k, v in BASE.items() if "npmrc." not in k}
+        end_spec = dict(pre_spec, **{"/etc/secret-copy": ("file", ROOT, ROOT, 0o600, "//r/:_authToken=SEKRET-1\n")})
+        pre_fs, end_fs = check.FakeFS(pre_spec), check.FakeFS(end_spec)
+        ck = check.Checker(None, "t", "test", [MAL], ROOT, "/", planted,
+                           snapshot=list(pre_fs.snapshot_entries()), content_fs=end_fs, users_fs=end_fs)
+        ck.run_trace(
+            '5 openat(AT_FDCWD</>, "/etc/secret-copy", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 3</etc/secret-copy>\n'
+            '5 chmod("/etc/secret-copy", 0600) = 0\n'
+        )
+        ck.check_secrets(["/etc"])
+        self.assertIn("R5", rules(ck))
+        self.assertTrue(any("transient" in w for w in whys(ck)))
+        # Case 2: original 0600 file transiently chmodded to 0644 then back to 0600
+        orig_spec = dict(pre_spec, **{"/home/dev/.npmrc": ("file", DEV, DEV, 0o600, "//r/:_authToken=SEKRET-1\n")})
+        ck2 = run('5 chmod("/home/dev/.npmrc", 0644) = 0\n5 chmod("/home/dev/.npmrc", 0600) = 0',
+                  planted=planted, extra={"/home/dev/.npmrc": orig_spec["/home/dev/.npmrc"]},
+                  drop=[k for k in BASE if "npmrc." in k], initial_uid=DEV)
+        ck2.check_secrets(["/home"])
+        self.assertIn("R5", rules(ck2))
+        self.assertTrue(any("transient" in w for w in whys(ck2)))
+
+    # ---- R2-7 & R2-8: plant.py Go envscan and unknown category refusal
+    def test_R2_7_and_R2_8_plant_go_envscan_and_unknown_category(self):
+        import tempfile, subprocess, types
+        plant_py = os.path.join(HERE, "lib", "plant.py")
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src")
+            os.makedirs(os.path.join(src, "pkg", "tool"))
+            os.makedirs(os.path.join(src, "cmd", "app"))
+            with open(os.path.join(src, "pkg", "tool", "env.go"), "w") as f:
+                f.write(
+                    'package tool\nimport ("os"; "path/filepath")\n'
+                    'func F() string {\n'
+                    '  if d := os.Getenv("SCH_TEST_HOME"); d != "" { return filepath.Join(d, "bin", "npm") }\n'
+                    '  v, ok := os.LookupEnv("SCH_TEST_CONFIG_DIR")\n'
+                    '  if ok { return v }\n'
+                    '  return os.Getenv("SCH_TEST_FLAG")\n'
+                    '}\n'
+                )
+            with open(os.path.join(src, "cmd", "app", "run.sh"), "w") as f:
+                f.write('D="${SCH_SH_TOOLS:-/opt}"\n"$D/bin/npm" --version\n'
+                        'X="${SCH_SH_DEFAULT_TOOL:-npm}"\n')
+            # Import plant.py and test Planter.scan_env_vars directly
+            pl_loader = importlib.machinery.SourceFileLoader("privsep_plant", plant_py)
+            pl_spec = importlib.util.spec_from_loader("privsep_plant", pl_loader)
+            plant = importlib.util.module_from_spec(pl_spec)
+            pl_loader.exec_module(plant)
+            p = plant.Planter(types.SimpleNamespace(source=src, manifest=os.path.join(td, "m.json"), env_dir=None))
+            found, excluded, _ = p.scan_env_vars(["cmd/**/*.sh", "pkg/**/*.go"])
+            self.assertEqual(found.get("SCH_TEST_HOME"), "dir")
+            self.assertEqual(found.get("SCH_TEST_CONFIG_DIR"), "dir")
+            self.assertEqual(found.get("SCH_TEST_FLAG"), "file")
+            self.assertEqual(found.get("SCH_SH_TOOLS"), "dir")
+            self.assertIn("SCH_SH_DEFAULT_TOOL", found)
+            # R2-8: unknown category must fail non-zero
+            r = subprocess.run(
+                ["python3", plant_py, "--catalogue", os.path.join(HERE, "traps"),
+                 "--categories", "nonexistent-typo", "--phase", "all",
+                 "--manifest", os.path.join(td, "m.json"), "--source", src,
+                 "--env-dir", os.path.join(td, "env")],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("unknown trap category", r.stderr)
 
 
 if __name__ == "__main__":
