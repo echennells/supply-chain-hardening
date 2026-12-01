@@ -19,9 +19,27 @@ import (
 )
 
 func runSch(stdin string, args ...string) (int, string, string) {
-	var out, errb bytes.Buffer
-	code := run(args, strings.NewReader(stdin), &out, &errb)
-	return code, out.String(), errb.String()
+	code, out, errs, _ := runSchWD(stdin, args...)
+	return code, out, errs
+}
+
+// runSchWD runs sch in this process. root-apply and a root invoker's apply
+// change the process's directory to "/": wd is where the run left it, and the
+// test's own directory is put back afterwards (I4-d).
+func runSchWD(stdin string, args ...string) (code int, out, errs, wd string) {
+	saved, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		if err := os.Chdir(saved); err != nil {
+			panic(err)
+		}
+	}()
+	var o, e bytes.Buffer
+	code = run(args, strings.NewReader(stdin), &o, &e)
+	wd, _ = os.Getwd()
+	return code, o.String(), e.String(), wd
 }
 
 // I1: only sch names reach the CLI; a wrapped tool's name is its wrapper;
@@ -192,15 +210,16 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	tr := fakeHost(t)
 	t.Setenv("SUDO_UID", "")
 	tmpWD := t.TempDir()
-	if err := os.Chdir(tmpWD); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errs := runSch("", "sch", "apply", "--env-layer")
+	t.Chdir(tmpWD) // restored when the test ends (I4-d)
+	code, out, errs, wd := runSchWD("", "sch", "apply", "--env-layer")
 	if code != 0 {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
-	if got, _ := os.Getwd(); got != "/" {
-		t.Fatalf("root-invoker apply left cwd at %q; want /", got)
+	if wd != "/" {
+		t.Fatalf("root-invoker apply ran in %q; want /", wd)
+	}
+	if got, _ := os.Getwd(); got != tmpWD {
+		t.Fatalf("CONTROL: the test's directory was not put back: %q", got)
 	}
 	if c, _ := tr.Read("/var/roothome/.config/supply-chain-hardening/demo.txt"); c == "" {
 		t.Fatalf("root's own file missing:\n%s", out)

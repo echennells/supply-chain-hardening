@@ -5,12 +5,18 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,23 +81,84 @@ func copySelf(t *testing.T, tr *testfs.Tree, p string, uid, gid int) {
 	os.Chmod(tr.Path(p), 0o755)
 }
 
-type rootRun struct{ code, out, errs, layer, record, mode string }
+type rootRun struct{ code, out, errs, layer, record, mode, wd string }
 
 func rootApplyOn(t *testing.T, tr *testfs.Tree, stdin string) rootRun {
-	code, out, errs := runSch(stdin, "sch", "root-apply")
+	code, out, errs, wd := runSchWD(stdin, "sch", "root-apply")
 	layer, _ := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
 	rec, _ := tr.Read(root.RecordDir + "/" + root.RecordName)
 	mode := "-"
 	if st, ok := tr.Stat("/etc/profile.d/supply-chain-hardening.sh"); ok {
 		mode = fmt.Sprintf("%o uid %d gid %d", st.Mode&0o7777, st.Uid, st.Gid)
 	}
-	return rootRun{fmt.Sprint(code), out, errs, layer, rec, mode}
+	return rootRun{fmt.Sprint(code), out, errs, layer, rec, mode, wd}
+}
+
+// sourceEnvNames is every upper-case string literal (a possible environment
+// variable name) in the non-test Go sources of this module: whatever name a
+// later change reads, the hostile run below sets it (rule 2.1: the mechanism,
+// not a list).
+func sourceEnvNames(t *testing.T) []string {
+	t.Helper()
+	modRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)
+	seen := map[string]bool{}
+	files := 0
+	err = filepath.WalkDir(modRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "tests", "testdata", "testfs", "node_modules":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+		if err != nil {
+			return err
+		}
+		files++
+		ast.Inspect(f, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if v, err := strconv.Unquote(lit.Value); err == nil && name.MatchString(v) {
+					seen[v] = true
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for n := range seen {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	// CONTROL: names the root side's sources do hold are found.
+	if files < 20 || !seen["SUDO_UID"] || !seen["PKEXEC_UID"] {
+		t.Fatalf("CONTROL: %d files, names %q", files, out)
+	}
+	return out
 }
 
 // Adopted from the second review (TestPoC2RootApplyIgnoresAmbientInput):
 // root-apply with a hostile environment and working directory writes exactly
-// what it writes with a clean one: bytes, mode, owner, record, report.
+// what it writes with a clean one: bytes, mode, owner, record, report, and
+// it runs in "/". The hostile environment sets every name below and every
+// upper-case string in the sources (R4-2: a variable a later change reads is
+// set too, whatever its name).
 func TestRootApplyIgnoresAmbientInput(t *testing.T) {
+	names := sourceEnvNames(t) // before the directory changes
 	saved := os.Environ()
 	wd, _ := os.Getwd()
 	t.Cleanup(func() {
@@ -127,6 +194,11 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 	} {
 		os.Setenv(k, v)
 	}
+	for _, k := range names {
+		if _, set := os.LookupEnv(k); !set {
+			os.Setenv(k, hostileDir)
+		}
+	}
 	tr2 := fakeHost(t)
 	hostile := rootApplyOn(t, tr2, opts)
 	if !reflect.DeepEqual(clean, hostile) {
@@ -135,8 +207,8 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 	if clean.code != "0" || !strings.Contains(clean.layer, "# release window: 72 hours") || clean.mode != "644 uid 0 gid 0" {
 		t.Fatalf("CONTROL: the clean run did not write the env layer: %+v", clean)
 	}
-	if got, _ := os.Getwd(); got != "/" {
-		t.Fatalf("root-apply left the cwd at %s; it changes to / first", got)
+	if hostile.wd != "/" {
+		t.Fatalf("root-apply ran in %s; it changes to / first", hostile.wd)
 	}
 }
 
