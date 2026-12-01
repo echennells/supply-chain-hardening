@@ -16,10 +16,51 @@ import (
 // O_RDONLY, so a directory the caller may search but not list is refused.
 const walkDirFlags = unix.O_RDONLY
 
-// execStatFlags opens a regular file for metadata only (no read permission
-// required), so a non-root caller can trust-check an execute-only binary such
-// as macOS's 04511 /usr/bin/sudo.
-const execStatFlags = unix.O_EVTONLY | unix.O_NONBLOCK
+// checkExecLeaf judges a regular executable inside a trusted directory
+// descriptor. It tries O_RDONLY first (succeeding for root — keeping ACL
+// checks — and for readable binaries like /usr/local/bin/sch). On macOS,
+// execute-only binaries such as 04511 /usr/bin/sudo return EACCES to non-root
+// callers even with O_EVTONLY (MEASURED on macos-15 CI, 2026-12-01). When
+// O_RDONLY returns EACCES for a non-root caller under the root policy (curfd
+// is already verified root-owned and non-writable by group/others from /, and
+// platformJudge is a no-op for non-root), judge via fstatat on curfd, require
+// the same device (macOS has no file-level bind mounts), and check nosuid on
+// curfd.
+func checkExecLeaf(curfd int, name, path string, p Policy) error {
+	fd, err := unix.Openat(curfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err == nil {
+		defer unix.Close(fd)
+		got, err := statJudge(frame{fd: fd, path: path}, p)
+		if err != nil {
+			return err
+		}
+		if !got.IsRegular() {
+			return refuse(path, "changed while being checked", got)
+		}
+		return checkExecFD(fd, path, got)
+	}
+	if !errors.Is(err, unix.EACCES) || os.Geteuid() == 0 || p.UID() >= 0 {
+		return lookupError(path, err)
+	}
+	var dirSt, st unix.Stat_t
+	if derr := unix.Fstat(curfd, &dirSt); derr != nil {
+		return failed(path, "its directory cannot be examined", derr)
+	}
+	if serr := unix.Fstatat(curfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil {
+		return lookupError(path, serr)
+	}
+	got := StatInfo(&st)
+	if err := p.Judge(path, got); err != nil {
+		return err
+	}
+	if !got.IsRegular() {
+		return refuse(path, "changed while being checked", got)
+	}
+	if uint64(st.Dev) != uint64(dirSt.Dev) {
+		return refuse(path, "sits on a different filesystem from its directory", got)
+	}
+	return checkExecFD(curfd, path, got)
+}
 
 // sysFreadlink is freadlink(2): read a link through a descriptor on the link
 // itself. xnu has it as syscall 551 from macOS 13 (xnu-8792) on; x/sys has no

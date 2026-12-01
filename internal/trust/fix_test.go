@@ -316,3 +316,27 @@ func TestResolveExecSystemSudo(t *testing.T) {
 		t.Logf("resolved /usr/bin/sudo -> %s", got)
 	}
 }
+
+// N01b: ResolveExec refuses an execute-only binary on a nosuid mount (as uid 1000).
+func TestResolveExecNosuid(t *testing.T) {
+	testfs.RequireRoot(t)
+	var st syscall.Statfs_t
+	if runtime.GOOS != "linux" || syscall.Statfs("/dev/shm", &st) != nil || st.Flags&0x2 == 0 {
+		t.Skip("no nosuid mount at /dev/shm here")
+	}
+	dir, err := os.MkdirTemp("/dev/shm", "sch-nosuid-")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer os.RemoveAll(dir)
+	os.Chmod(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "sudo"), []byte("SUDO"), 0o111)
+	os.Chmod(filepath.Join(dir, "sudo"), 0o111)
+	out, err := testfs.RunAs(t, u, u, "TestHelperResolveExecAsUser", dir, "/sudo")
+	if err != nil {
+		t.Fatalf("RunAs: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "REFUSED /sudo ") || !strings.Contains(out, "nosuid") {
+		t.Fatalf("ResolveExec accepted 0111 binary on nosuid mount:\n%s", out)
+	}
+}

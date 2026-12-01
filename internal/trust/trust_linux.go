@@ -13,10 +13,24 @@ import (
 // The directory a lookup returns is reopened O_RDONLY.
 const walkDirFlags = unix.O_PATH
 
-// execStatFlags opens a regular file for stat/statfs only (no read permission
-// required), so a non-root caller can trust-check an execute-only binary such
-// as 04111 /usr/bin/sudo.
-const execStatFlags = unix.O_PATH
+// checkExecLeaf judges a regular executable inside a trusted directory
+// descriptor using O_PATH (no read permission required, so a non-root caller
+// can verify execute-only binaries such as 04111 /usr/bin/sudo).
+func checkExecLeaf(curfd int, name, path string, p Policy) error {
+	fd, err := unix.Openat(curfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return lookupError(path, err)
+	}
+	defer unix.Close(fd)
+	got, err := statJudge(frame{fd: fd, path: path}, p)
+	if err != nil {
+		return err
+	}
+	if !got.IsRegular() {
+		return refuse(path, "changed while being checked", got)
+	}
+	return checkExecFD(fd, path, got)
+}
 
 // readLinkFD opens the link itself (O_PATH|O_NOFOLLOW), fstats that
 // descriptor and reads the target through it (readlinkat with an empty

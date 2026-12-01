@@ -219,12 +219,14 @@ func (r *Resolver) Close() error {
 
 // OpenDir returns a handle on the trusted directory at path.
 func (r *Resolver) OpenDir(path string, p Policy) (*Handle, error) {
-	return r.lookup(path, p, wantDir)
+	h, _, err := r.lookup(path, p, wantDir)
+	return h, err
 }
 
 // OpenFile returns a read-only handle on the trusted regular file at path.
 func (r *Resolver) OpenFile(path string, p Policy) (*Handle, error) {
-	return r.lookup(path, p, wantFile)
+	h, _, err := r.lookup(path, p, wantFile)
+	return h, err
 }
 
 // OpenExec is OpenFile for a file root will execute or copy into a place root
@@ -248,56 +250,57 @@ func (r *Resolver) OpenExec(path string, p Policy) (*Handle, error) {
 // ResolveExec judges path as an executable under p without requiring read
 // permission on the binary itself, so a non-root caller can verify an
 // execute-only binary such as 04511/04111 /usr/bin/sudo. It walks with the
-// same trust function, checks the execute bit and nosuid on the opened
-// descriptor, closes it, and returns the resolved host path.
+// same trust function, checks the execute bit and nosuid, and returns the
+// resolved host path.
 func (r *Resolver) ResolveExec(path string, p Policy) (string, error) {
-	h, err := r.lookup(path, p, wantExec)
-	if err != nil {
-		return "", err
-	}
-	defer h.Close()
-	if err := h.CheckExec(); err != nil {
-		return "", err
-	}
-	return h.HostPath(), nil
+	_, hostPath, err := r.lookup(path, p, wantExec)
+	return hostPath, err
 }
 
 // CheckExec applies OpenExec's extra rule to a file handle.
 func (h *Handle) CheckExec() error {
-	if !h.info.IsRegular() {
-		return refuse(h.path, "not a regular file", h.info)
+	return checkExecFD(h.Fd(), h.path, h.info)
+}
+
+func checkExecFD(fd int, path string, info Info) error {
+	if !info.IsRegular() {
+		return refuse(path, "not a regular file", info)
 	}
-	if h.info.Mode&0o111 == 0 {
-		return refuse(h.path, "not executable", h.info)
+	if info.Mode&0o111 == 0 {
+		return refuse(path, "not executable", info)
 	}
-	nosuid, err := onNosuidMount(h.Fd())
+	nosuid, err := onNosuidMount(fd)
 	if err != nil {
-		return failed(h.path, "its filesystem cannot be examined", err)
+		return failed(path, "its filesystem cannot be examined", err)
 	}
 	if nosuid {
-		return refuse(h.path, "on a filesystem mounted nosuid (a user mount); root does not run or copy executables from there", h.info)
+		return refuse(path, "on a filesystem mounted nosuid (a user mount); root does not run or copy executables from there", info)
 	}
 	return nil
+}
+
+func (r *Resolver) hostPath(path string) string {
+	if r == nil || r.name == "/" {
+		return path
+	}
+	return r.name + path
 }
 
 // HostPath is where a handle's file is on the host: Path below the resolver
 // root. The same as Path for the system resolver. For messages, and for the
 // macOS exec of a file just judged (macOS cannot exec a descriptor).
 func (h *Handle) HostPath() string {
-	if h.r == nil || h.r.name == "/" {
-		return h.path
-	}
-	return h.r.name + h.path
+	return h.r.hostPath(h.path)
 }
 
-func (r *Resolver) lookup(path string, p Policy, want kind) (*Handle, error) {
+func (r *Resolver) lookup(path string, p Policy, want kind) (*Handle, string, error) {
 	comps, err := components(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	root, err := r.rootFrame()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	return r.walk(root, true, comps, p, want)
 }
@@ -354,7 +357,7 @@ func join(dir, name string) string {
 // takes comps one at a time, follows links it may follow, and returns a handle
 // on what the last component names. atRoot says that start is the resolver
 // root; below any other start, a ".." that would leave start is refused.
-func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want kind) (*Handle, error) {
+func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want kind) (*Handle, string, error) {
 	stack := []frame{start}
 	defer func() {
 		for _, f := range stack {
@@ -364,7 +367,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		}
 	}()
 	if _, err := statJudge(start, p); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	links := 0
 	for len(comps) > 0 {
@@ -380,7 +383,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				if !atRoot {
 					reason = "a \"..\" here would leave the starting directory"
 				}
-				return nil, failed(cur.path, reason, nil)
+				return nil, "", failed(cur.path, reason, nil)
 			}
 			if cur.own {
 				unix.Close(cur.fd)
@@ -391,7 +394,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		path := join(cur.path, c)
 		var st unix.Stat_t
 		if err := unix.Fstatat(cur.fd, c, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return nil, lookupError(path, err)
+			return nil, "", lookupError(path, err)
 		}
 		info := StatInfo(&st)
 		last := len(comps) == 0
@@ -401,7 +404,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			// on the link itself, so no swap between them is possible.
 			target, linfo, err := readLinkFD(cur.fd, c, path)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
 			if !p.owns(linfo.UID) {
@@ -409,11 +412,11 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				if p.uid > 0 {
 					reason = "a link owned by neither root nor uid " + strconv.Itoa(p.uid)
 				}
-				return nil, refuse(path, reason, linfo)
+				return nil, "", refuse(path, reason, linfo)
 			}
 			links++
 			if links > MaxLinks {
-				return nil, failed(path, fmt.Sprintf("more than %d links on the way", MaxLinks), nil)
+				return nil, "", failed(path, fmt.Sprintf("more than %d links on the way", MaxLinks), nil)
 			}
 			if strings.HasPrefix(target, "/") {
 				for _, f := range stack {
@@ -424,12 +427,12 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				root, err := r.rootFrame()
 				if err != nil {
 					stack = nil
-					return nil, err
+					return nil, "", err
 				}
 				stack = []frame{root}
 				atRoot = true
 				if _, err := statJudge(root, p); err != nil {
-					return nil, err
+					return nil, "", err
 				}
 			}
 			comps = append(strings.Split(target, "/"), comps...)
@@ -438,51 +441,53 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			// list can still be walked through (the kernel's own rule).
 			fd, err := unix.Openat(cur.fd, c, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			if err != nil {
-				return nil, lookupError(path, err)
+				return nil, "", lookupError(path, err)
 			}
 			f := frame{fd: fd, path: path, own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
 			stack = append(stack, f)
 			if _, err := statJudge(f, p); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		case unix.S_IFREG:
 			if !last {
-				return nil, failed(path, "not a directory", unix.ENOTDIR)
+				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
 			}
 			if want == wantDir {
-				return nil, failed(path, "not a directory", unix.ENOTDIR)
+				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
+			}
+			if want == wantExec {
+				if err := checkExecLeaf(cur.fd, c, path, p); err != nil {
+					return nil, "", err
+				}
+				return nil, r.hostPath(path), nil
 			}
 			// O_NONBLOCK: if the entry became a FIFO since fstatat, open does not hang.
-			flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
-			if want == wantExec {
-				flags = execStatFlags | unix.O_NOFOLLOW | unix.O_CLOEXEC
-			}
-			fd, err := unix.Openat(cur.fd, c, flags, 0)
+			fd, err := unix.Openat(cur.fd, c, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 			if err != nil {
-				return nil, lookupError(path, err)
+				return nil, "", lookupError(path, err)
 			}
 			f := frame{fd: fd, path: path, own: true}
 			got, err := statJudge(f, p)
 			if err != nil {
 				unix.Close(fd)
-				return nil, err
+				return nil, "", err
 			}
 			if !got.IsRegular() {
 				unix.Close(fd)
-				return nil, refuse(path, "changed while being checked", got)
+				return nil, "", refuse(path, "changed while being checked", got)
 			}
-			return newHandle(r, fd, path, got, p), nil
+			return newHandle(r, fd, path, got, p), r.hostPath(path), nil
 		default:
-			return nil, refuse(path, "not a regular file or a directory", info)
+			return nil, "", refuse(path, "not a regular file or a directory", info)
 		}
 	}
 	top := stack[len(stack)-1]
 	if want != wantDir {
-		return nil, failed(top.path, "is a directory, not a file", unix.EISDIR)
+		return nil, "", failed(top.path, "is a directory, not a file", unix.EISDIR)
 	}
 	info, err := statJudge(top, p)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var fd int
 	switch {
@@ -490,7 +495,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		// A handle must be usable for fsync and listing: reopen it readable,
 		// and judge what was opened.
 		if fd, err = unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err != nil {
-			return nil, lookupError(top.path, err)
+			return nil, "", lookupError(top.path, err)
 		}
 		got, err := statJudge(frame{fd: fd, path: top.path}, p)
 		if err == nil && !got.SameFile(info) {
@@ -498,7 +503,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		}
 		if err != nil {
 			unix.Close(fd)
-			return nil, err
+			return nil, "", err
 		}
 		info = got
 	case top.own:
@@ -506,10 +511,10 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		stack = stack[:len(stack)-1] // the handle takes it over
 	default:
 		if fd, err = unix.FcntlInt(uintptr(top.fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
-			return nil, failed(top.path, "cannot be duplicated", err)
+			return nil, "", failed(top.path, "cannot be duplicated", err)
 		}
 	}
-	return newHandle(r, fd, top.path, info, p), nil
+	return newHandle(r, fd, top.path, info, p), r.hostPath(top.path), nil
 }
 
 // statJudge fstats an opened component and applies the policy to it.
@@ -607,7 +612,8 @@ func (h *Handle) at(name string, want kind) (*Handle, error) {
 	if err := ValidName(name); err != nil {
 		return nil, failed(join(h.path, name), err.Error(), nil)
 	}
-	return h.r.walk(frame{fd: h.Fd(), path: h.path}, false, []string{name}, h.policy, want)
+	got, _, err := h.r.walk(frame{fd: h.Fd(), path: h.path}, false, []string{name}, h.policy, want)
+	return got, err
 }
 
 // ValidName checks one directory entry name: not empty, not "." or "..", no

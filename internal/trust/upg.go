@@ -81,9 +81,13 @@ func readSmall(r *Resolver, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer h.Close()
-	b, err := io.ReadAll(io.LimitReader(h.File(), 16<<20))
+	const maxSmall = 16 << 20
+	b, err := io.ReadAll(io.LimitReader(h.File(), maxSmall+1))
 	if err != nil {
 		return nil, fmt.Errorf("%s cannot be read: %v", path, err)
+	}
+	if len(b) > maxSmall {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, maxSmall)
 	}
 	return b, nil
 }
