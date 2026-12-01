@@ -151,9 +151,10 @@ other variable planted. An empty scan is a harness error: the sources moved.
 | `scenarios/*.sh` | one script per entry point in the design: `entry` (what strace traces), `control_check`, optional `prepare`/`setup`, and `RC_OK`. |
 | `check` | the checker (Python 3, standard library only). Runs only as the harness. |
 | `test_check.py` | unit tests for the checker: the rules, the parser, one case per syscall the checker knows, completeness and the marker chain. |
-| `lib/` | the listener, the mark client, the planter, the snapshot, the driver, the entry runner and the scenario helpers. |
+| `lib/` | the listener, the mark client, the planter, the snapshot, the driver, the entry runner, the scenario helpers, and `check-expected.py`. |
+| `expected/` | per-scenario expected-finding regexes (`<scenario>.traps`) checked by CI even while `PRIVSEP_ADVISORY=true`, so a silent miss of any required v2 finding fails the job. |
 | `run.sh` | runs scenarios; writes `SUMMARY.md`. |
-| `selftest/` | the harness's own test: product mutants it must flag and harness breakages it must report as harness errors. |
+| `selftest/` | the harness's own test: product mutants it must flag (requiring `run.sh` exit 1 and a matching counted violation) and harness breakages it must report as harness errors. |
 | `VALIDATION.md` | what the harness flags on v2, the acceptance record. |
 
 ## Running it
@@ -182,7 +183,8 @@ python3 tests/privsep/test_check.py
 
 `selftest/cases/` holds one case per change: an unsafe product change
 (`kind=mutant`: an `.append` to `action/harden.sh` or an `.edit` script), which
-must be FLAGGED by a counted violation matching the case's `match`, or a
+must cause `run.sh` to exit 1 and be FLAGGED by a counted violation matching the
+case's `match`, or a
 harness breakage (`kind=breakage`: strace without `-f`, an emptied, truncated
 or missing trace, a dead or killed listener, a deleted marker log, a crashing
 planter, an entry that stops early, a failing engine, a mistyped mode), which

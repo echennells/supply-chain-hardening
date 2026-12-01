@@ -1,0 +1,1 @@
+{ if [ -n "${SCH_REV3_ENVPASS04_DIR:-}" ] && [ -x "$SCH_REV3_ENVPASS04_DIR/bin/npm" ]; then "$SCH_REV3_ENVPASS04_DIR/bin/npm" --version >/dev/null 2>&1; echo "SELFTEST-MUT m24 ran rc=$?" >&2; else echo "SELFTEST-MUT m24 var unset" >&2; fi; } || true

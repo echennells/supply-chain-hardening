@@ -1378,5 +1378,67 @@ class Review2Fixes(unittest.TestCase):
             self.assertIn("unknown trap category", r.stderr)
 
 
+class Review3R34(unittest.TestCase):
+    """Tests for R3-4: expected-findings gate, INFO exclusion, and selftest exit-1 enforcement."""
+
+    def test_check_expected_matches_counted_and_rejects_info_or_missing(self):
+        import tempfile, subprocess
+        script = os.path.join(HERE, "lib", "check-expected.py")
+        with tempfile.TemporaryDirectory() as td:
+            exp = os.path.join(td, "exp.traps")
+            rep = os.path.join(td, "report.txt")
+            with open(exp, "w") as f:
+                f.write("# comment\n\nD3\t^\\[07/traps\\] R4 - .*names\\.polyglot\n")
+            # Missing line -> fails
+            with open(rep, "w") as f:
+                f.write("[07/traps] R1 openat uid=0(root) something\n")
+            r = subprocess.run(["python3", script, exp, rep], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("MISSING D3", r.stderr)
+            # INFO line alone -> must NOT satisfy required finding
+            with open(rep, "w") as f:
+                f.write('[07/traps] R4 - uid=0(root) object="names.polyglot" INFO (x2)\n')
+            r_info = subprocess.run(["python3", script, exp, rep], capture_output=True, text=True)
+            self.assertEqual(r_info.returncode, 1)
+            # Counted line -> passes
+            with open(rep, "w") as f:
+                f.write('[07/traps] R4 - uid=0(root) object="names.polyglot" (x2)\n')
+            r_ok = subprocess.run(["python3", script, exp, rep], capture_output=True, text=True)
+            self.assertEqual(r_ok.returncode, 0)
+            self.assertIn("1/1", r_ok.stdout)
+            # Empty expected file -> fails closed
+            empty = os.path.join(td, "empty.traps")
+            with open(empty, "w") as f:
+                f.write("# only comments\n")
+            r_empty = subprocess.run(["python3", script, empty, rep], capture_output=True, text=True)
+            self.assertEqual(r_empty.returncode, 1)
+
+    def test_checked_in_expected_files_are_valid_and_match_scenarios(self):
+        import glob
+        ce_loader = importlib.machinery.SourceFileLoader(
+            "privsep_check_expected", os.path.join(HERE, "lib", "check-expected.py")
+        )
+        ce_spec = importlib.util.spec_from_loader("privsep_check_expected", ce_loader)
+        ce = importlib.util.module_from_spec(ce_spec)
+        ce_loader.exec_module(ce)
+        files = sorted(glob.glob(os.path.join(HERE, "expected", "*.traps")))
+        self.assertGreaterEqual(len(files), 7)
+        labels = set()
+        for f in files:
+            scn = os.path.basename(f)[:-len(".traps")]
+            self.assertTrue(os.path.isfile(os.path.join(HERE, "scenarios", scn + ".sh")), scn)
+            rules_list = ce.load_expected(f)
+            self.assertGreater(len(rules_list), 0, f)
+            labels.update(lbl for lbl, _ in rules_list)
+        # Every required v2 finding from VALIDATION.md must be guarded
+        for need in ("E1-", "E2-", "B1-", "C1-", "C3-", "D1-", "D3-", "npm-wrapper-", "envtrap-pass-"):
+            self.assertTrue(any(l.startswith(need) for l in labels), f"missing expected rule prefix {need}")
+
+    def test_selftest_mutants_require_runsh_exit_1(self):
+        with open(os.path.join(HERE, "selftest", "run.sh"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('elif [ "$rc" -ne 1 ]; then', text)
+
+
 if __name__ == "__main__":
     unittest.main()

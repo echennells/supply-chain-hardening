@@ -1,0 +1,5 @@
+kind=mutant
+scenario=04-harden-root-workspace
+mode=traps
+match=R4 .*env\.SCH_REV3_ENVPASS04_DIR
+note=R3-4/B2: fires only when 04's env-trap pass actually applies envtrap.env

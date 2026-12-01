@@ -174,9 +174,11 @@ lines that disappeared in `f9` are all of one kind: the verifier's wrapper
 dispatch probes run `bun run app.js` and `deno run app.ts` against an
 argv-printing stub, so `app.js` and `app.ts` never exist and nothing loads
 them (`files/verify-probes.sh:1839`, `:2137`). Every other difference between
-the two runs is the same finding under a new random temp name. Open for the
-next review: a file created after the `execve` and before the interpreter
-opens it is judged only by the interpreter's own `openat`.
+the two runs is the same finding under a new random temp name. Note: a file created
+after `execve` and before the interpreter opens it is judged by the interpreter's
+later `openat` only as a data read (`R1b`, INFO under v2 rules), not as a code
+load (documented in `reports/v3/review-privsep-harness-3.md` R3-2; v3 switches
+to a default-deny gate per Decision 14).
 
 ## Every other violation, triaged
 

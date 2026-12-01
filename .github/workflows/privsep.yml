@@ -148,13 +148,20 @@ jobs:
           rc=$?
           cat "$RUNNER_TEMP/privsep/SUMMARY.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           ctrl=$(jq -r .control "$RUNNER_TEMP/privsep/$SCENARIO/control/summary.json" 2>/dev/null || echo MISSING)
+          exp="tests/privsep/expected/$SCENARIO.traps"
           case "$rc" in
             0) if [ "$ctrl" != PASS ]; then
                  echo "::error title=privsep ($SCENARIO)::control check did not pass ($ctrl)"
                  rc=2
+               elif [ -f "$exp" ]; then
+                 echo "::error title=privsep ($SCENARIO)::expected findings exist ($exp), but run.sh exited 0"
+                 rc=1
                fi ;;
             1) if [ "$ctrl" != PASS ]; then
                  echo "::error title=privsep ($SCENARIO)::control check did not pass ($ctrl)"
+               elif [ -f "$exp" ] && ! python3 tests/privsep/lib/check-expected.py "$exp" "$RUNNER_TEMP/privsep/$SCENARIO/traps/report.txt"; then
+                 echo "::error title=privsep ($SCENARIO)::missing required finding(s) listed in $exp"
+                 rc=1
                elif [ "$PRIVSEP_ADVISORY" = true ]; then
                  echo "::warning title=privsep ($SCENARIO)::violations found (advisory): see the job log and SUMMARY"
                  rc=0

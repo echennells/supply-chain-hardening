@@ -99,6 +99,8 @@ run_case() {
   else
     if [ "$rc" -eq 2 ]; then
       why="the run had a harness error, so it proves nothing (see $d/res/SUMMARY.md)"
+    elif [ "$rc" -ne 1 ]; then
+      why="run.sh exited $rc (expected 1 for counted violations): the gate did not fail"
     elif cat "$d"/res/"$scenario"/*/report.txt 2>/dev/null | grep -v ' INFO' |
          grep -E '^\[[^]]*\] R[1-5]b? ' | grep -Eq -- "$match"; then
       verdict=PASS

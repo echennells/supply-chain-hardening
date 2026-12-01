@@ -1,0 +1,3 @@
+# Required v2 finding C3: uv tool run become tasks execute uv's Python under dev's cache (.pth runs as root)
+C3-pth-load	^\[02-role-uvx/traps\] R1 openat uid=0\(root\) .*zz_privsep_trap\.pth
+C3-pth-mark	^\[02-role-uvx/traps\] R4 - uid=0\(root\) .*object="pth\.user-envs:.*zz_privsep_trap\.pth"

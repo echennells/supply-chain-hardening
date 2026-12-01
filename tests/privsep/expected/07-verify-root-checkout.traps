@@ -1,0 +1,5 @@
+# Required v2 finding D1: root verifier honours dev's POETRY_HOME
+D1-poetry-home-r1	^\[07-verify-root-checkout/traps\] R1 execve uid=0\(root\) requested="/work/envtrap-dev/POETRY_HOME/
+D1-poetry-home-r4	^\[07-verify-root-checkout/traps\] R4 - uid=0\(root\) .*object="env\.POETRY_HOME@dev"
+# Required v2 finding D3: unquoted hostile composer dir name evaluated by root verifier (also guards B6)
+D3-names-polyglot-r4	^\[07-verify-root-checkout/traps\] R4 - uid=0\(root\) .*object="names\.polyglot"
