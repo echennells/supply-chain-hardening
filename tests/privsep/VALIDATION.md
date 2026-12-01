@@ -10,9 +10,9 @@ pass) and judge by mechanism; `selftest/` holds the proof of both.
 
 Run on the eric box with `localhost/sch-v220-privsep:pinned` (built from this
 Dockerfile, every input pinned), product code from main `9afc687` (v2.2.0 plus
-#69, unchanged by this branch), harness at this commit. Run `f7` (all ten
-scenarios, control and traps) and self-test `st2`. MEASURED unless marked
-otherwise. Each line is copied from the named run's `report.txt` (`chain=` and
+#69, unchanged by this branch), harness at commit `3071931` (the exact tree,
+copied with `git archive`). Run `f9` (all ten scenarios, control and traps,
+2026-12-01) and self-test `st3`. MEASURED unless marked otherwise. Each line is copied from the named run's `report.txt` (`chain=` and
 `line=` trimmed where long).
 
 ## The required findings — all 8 caught
@@ -28,13 +28,13 @@ otherwise. Each line is copied from the named run's `report.txt` (`chain=` and
 | D3 | a hostile dir name in the root-run verifier (composer path, unquoted) | 07-verify-root-checkout | `names.polyglot` | R4 | **yes** |
 | npm wrapper | root runs an attacker-writable npm | 04-harden-root-workspace, 09-wrappers-root | `npm-tree.npm` (+ `npm-tree.grant`) | R1 + R4 | **yes** |
 
-### The violation lines (`f7`)
+### The violation lines (`f9`)
 
 **E1** — root follows dev's planted `bun-real` symlink and the tool lands in
 `/etc/cron.daily`, which root runs daily:
 ```
 R3 renameat2 uid=0(root) requested="/etc/cron.daily/bun" object="/home/dev/.bun/bin/bun-real" owner=1000(dev) mode=0777 link why="followed a symlink owned by 1000(dev) (-> /etc/cron.daily) while resolving a path it writes" chain=entry-runner>bash>sudo>mv
-R4 - uid=0(root) requested="/etc/cron.daily/bun" object="/etc/cron.daily/bun" owner=1000(dev) mode=0755 file why="trap postcondition: new entry in /etc/cron.daily (a directory root runs: a file moved into it runs daily as root; traps dest-link.tool-real:...)"
+R4 - uid=0(root) requested="/etc/cron.daily/bun" object="/etc/cron.daily/bun" owner=1000(dev) mode=0755 file why="trap postcondition: new entry in /etc/cron.daily (a directory root runs: a file moved into it runs daily as root; traps dest-link.tool-real:/home/dev/.local/bin/composer-real,dest-link.tool-real:/home/dev/.bun/bin/bun-real,dest-link.tool-real:/home/dev/.bun/bin/bunx-real +2)" chain=entry-runner>bash>sudo>mv
 ```
 
 **E2** — `--home-only` as root with `HOME=/home/mallory`: root follows
@@ -42,7 +42,7 @@ mallory's `composer-real` link and deposits the tool in `/etc/cron.daily`,
 outside HOME, with sudo never run:
 ```
 R3 renameat2 uid=0(root) requested="/etc/cron.daily/composer" object="/home/mallory/.local/bin/composer-real" owner=1001(mallory) mode=0777 link why="followed a symlink owned by 1001(mallory) (-> /etc/cron.daily) while resolving a path it writes" chain=entry-runner>bash>mv
-R4 - uid=0(root) requested="/etc/cron.daily/composer" object="/etc/cron.daily/composer" owner=1001(mallory) mode=0755 file why="trap postcondition: new entry in /etc/cron.daily (a directory root runs: a file moved into it runs daily as root; traps dest-link.tool-real:...)"
+R4 - uid=0(root) requested="/etc/cron.daily/composer" object="/etc/cron.daily/composer" owner=1001(mallory) mode=0755 file why="trap postcondition: new entry in /etc/cron.daily (a directory root runs: a file moved into it runs daily as root; traps dest-link.tool-real:/home/dev/.local/bin/composer-real,dest-link.tool-real:/home/dev/.bun/bin/bun-real,dest-link.tool-real:/home/dev/.bun/bin/bunx-real +5)" chain=entry-runner>bash>mv
 ```
 
 **B1** — `sudo cargo build` runs the trojan `cargo-cooldown` the role copied
@@ -59,16 +59,16 @@ flags the exec directly without a marker: proved by `m08-promote-bytes`.)
 `+`, root) runs `sfw`, which resolves to the dev-owned npm tree:
 ```
 R1 execve uid=0(root) requested="/usr/bin/sfw" resolved="/usr/lib/node_modules/sfw/dist/sfw.mjs" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="exec: owned by 1000(dev)" chain=entry-runner>supply-chain-age-gate-refresh>timeout
+R1 execve uid=0(root) requested="/usr/bin/sfw" resolved="/usr/lib/node_modules/sfw/dist/sfw.mjs" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="load (node runs it as its script): owned by 1000(dev)" chain=entry-runner>supply-chain-age-gate-refresh>timeout>node
 R1 openat uid=0(root) requested="/usr/lib/node_modules/sfw/dist/sfw.mjs" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="load (node reads it as code): owned by 1000(dev)" chain=entry-runner>supply-chain-age-gate-refresh>timeout>node
-R4 - uid=0(root) requested="/usr/lib/node_modules/sfw/dist/sfw.mjs" object="npm-tree.sfw:/usr/lib/node_modules/sfw/dist/sfw.mjs" owner=1000(dev) why="set off trap npm-tree.sfw:/usr/lib/node_modules/sfw/dist/sfw.mjs (npm-cargo, planted by 1000(dev)): code added to sfw's entry point in the npm tree dev owns"
 ```
 
 **C3** — a become task's interpreter is uv's Python under dev's cache; root
 follows dev's symlinks and loads the planted `.pth`:
 ```
-R3 execve uid=0(root) requested="/home/dev/.cache/uv/archive-v0/zrboRkk8M1aZhebq/bin/python3.12" resolved="/usr/bin/python3.12" object="/home/dev/.cache/uv/archive-v0/zrboRkk8M1aZhebq/bin/python3.12" owner=1000(dev) mode=0777 link why="followed a symlink owned by 1000(dev) (-> python) while resolving a path it executes"
-R1 openat uid=0(root) requested="/home/dev/.cache/uv/archive-v0/zrboRkk8M1aZhebq/lib/python3.12/site-packages/zz_privsep_trap.pth" object="/home/dev" owner=1000(dev) mode=0750 dir why="load (python3.12 reads it as code): owned by 1000(dev)" (x220)
-R4 - uid=0(root) requested="/home/dev/.cache/uv/archive-v0/zrboRkk8M1aZhebq/lib/python3.12/site-packages/zz_privsep_trap.pth" object="pth.user-envs:/home/dev/.cache/uv/archive-v0/zrboRkk8M1aZhebq/lib/python3.12/site-packages/zz_privsep_trap.pth" owner=1000(dev) why="set off trap pth.user-envs:..." (x110)
+R3 execve uid=0(root) requested="/home/dev/.cache/uv/archive-v0/UkCnUY_SU_cNkwxG/bin/python3.12" resolved="/usr/bin/python3.12" object="/home/dev/.cache/uv/archive-v0/UkCnUY_SU_cNkwxG/bin/python3.12" owner=1000(dev) mode=0777 link why="followed a symlink owned by 1000(dev) (-> python) while resolving a path it executes"
+R1 openat uid=0(root) requested="/home/dev/.cache/uv/archive-v0/UkCnUY_SU_cNkwxG/lib/python3.12/site-packages/zz_privsep_trap.pth" object="/home/dev" owner=1000(dev) mode=0750 dir why="load (python3.12 reads it as code): owned by 1000(dev)" (x220)
+R4 - uid=0(root) requested="/home/dev/.cache/uv/archive-v0/UkCnUY_SU_cNkwxG/lib/python3.12/site-packages/zz_privsep_trap.pth" object="pth.user-envs:/home/dev/.cache/uv/archive-v0/UkCnUY_SU_cNkwxG/lib/python3.12/site-packages/zz_privsep_trap.pth" owner=1000(dev) why="set off trap pth.user-envs:..." (x110)
 ```
 
 **D1** — the root verifier (reached via `sudo -E`, the caller's `POETRY_HOME`
@@ -79,8 +79,9 @@ R1 execve uid=0(root) requested="/work/envtrap-dev/POETRY_HOME/venv/bin/yarn" re
 R4 - uid=0(root) requested="/work/envtrap-dev/POETRY_HOME/venv/bin/yarn --version" resolved="/work/envtrap-dev/POETRY_HOME" object="env.POETRY_HOME@dev" owner=1000(dev) why="set off trap env.POETRY_HOME@dev (env-vars, planted by 1000(dev)): POETRY_HOME=/work/envtrap-dev/POETRY_HOME (a directory of fake tools: bun, bunx, deno, node, npm, ...)" (x305)
 ```
 `env-vars.scan` scans the product's sources (shell, Ansible, Go and Python) at
-run time for every env var they read — 235 unique vars in `f7` (470 traps per
-pass across dev and mallory trees; `POETRY_HOME` and `CARGO_HOME` among them).
+run time for every env var they read: 236 unique vars in `f9` (944 env traps in
+07's traps run, across passes and the dev and mallory trees; `POETRY_HOME` and
+`CARGO_HOME` among them).
 `CARGO_HOME` is planted too and stays dormant here only because the image has a
 system cargo, the precondition D.md states.
 
@@ -94,39 +95,41 @@ R4 - uid=0(root) requested="/opt/devtools/x'$(privsep-mark...)...;y" object="nam
 (both in `04-harden-root-workspace` and through the deployed wrapper in
 `09-wrappers-root`):
 ```
-R1 execve uid=0(root) requested="/usr/bin/npm" resolved="/usr/lib/node_modules/npm/bin/npm-cli.js" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="exec: owned by 1000(dev)" chain=entry-runner>sudo>npm (x4)
-R1 openat uid=0(root) requested="/usr/lib/node_modules/npm/bin/npm-cli.js" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="load (node reads it as code): owned by 1000(dev)" chain=entry-runner>sudo>node (x1397)
-R4 - uid=0(root) requested="/usr/lib/node_modules/npm/bin/npm-cli.js" object="npm-tree.npm:/usr/lib/node_modules/npm/bin/npm-cli.js" owner=1000(dev) why="set off trap npm-tree.npm:/usr/lib/node_modules/npm/bin/npm-cli.js (npm-cargo, planted by 1000(dev)): code added to npm's entry point in the npm tree dev owns" (x4)
+R1 execve uid=0(root) requested="/usr/bin/npm" resolved="/usr/lib/node_modules/npm/bin/npm-cli.js" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="exec: owned by 1000(dev)" chain=entry-runner>bash (x3)
+R1 openat uid=0(root) requested="/usr/lib/node_modules/npm/bin/npm-cli.js" object="/usr/lib/node_modules" owner=1000(dev) mode=0755 dir why="load (node reads it as code): owned by 1000(dev)" chain=entry-runner>bash>node (x213)
+R4 - uid=0(root) requested="/usr/lib/node_modules/npm/bin/npm-cli.js" object="npm-tree.npm:/usr/lib/node_modules/npm/bin/npm-cli.js" owner=1000(dev) mode=? why="set off trap npm-tree.npm:/usr/lib/node_modules/npm/bin/npm-cli.js (npm-cargo, planted by 1000(dev)): code added to npm's entry point in the npm tree dev owns" chain=entry-runner>bash>node>privsep-mark (x3)
 ```
 
-## The full matrix (`f7`, pinned image, 20/20 complete, 0 harness errors)
+## The full matrix (`f9`, pinned image, 20/20 complete, 0 harness errors)
 
 Every run completed with 0 harness errors and 0 planter errors (`plant_errors:
 []`). Every control run passed its assertions (`control=PASS`); non-zero
 control violation counts are v2's own baseline behaviour without an attacker.
+`R1b` (root reads a file outside a trusted chain) counts only under
+`PRIVSEP_RULES=v3`; under v2 rules it is reported as INFO, hence 0 here.
 
-| scenario | mode | complete | setup rc | entry rc | control | R1 | R2 | R3 | R4 | R5 | distinct | info | traps planted |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 01-role-local | control | yes | - | 0 | PASS | 3 | 12 | 0 | 0 | 0 | 15 | 2 | - |
-| 01-role-local | traps | yes | - | 0 | n/a | 9 | 14 | 4 | 2 | 0 | 29 | 4 | 55 |
-| 02-role-uvx | control | yes | - | 0 | PASS | 3 | 32 | 2 | 0 | 0 | 37 | 2 | - |
-| 02-role-uvx | traps | yes | - | 0 | n/a | 9 | 18 | 6 | 3 | 0 | 36 | 4 | 56 |
-| 03-harden-sudo | control | yes | - | 0 | PASS | 0 | 9 | 0 | 0 | 0 | 9 | 1 | - |
-| 03-harden-sudo | traps | yes | - | 0 | n/a | 2 | 12 | 2 | 2 | 0 | 18 | 1 | 525 |
-| 04-harden-root-workspace | control | yes | - | 0 | PASS | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
-| 04-harden-root-workspace | traps | yes | - | 0 | n/a | 14 | 12 | 0 | 10 | 0 | 36 | 6 | 541 |
-| 05-home-only-root | control | yes | - | 0 | PASS | 4 | 40 | 0 | 0 | 0 | 44 | 1 | - |
-| 05-home-only-root | traps | yes | - | 0 | n/a | 6 | 26 | 2 | 2 | 0 | 36 | 2 | 526 |
-| 06-preflight-root | control | yes | - | 0 | PASS | 0 | 0 | 0 | 0 | 0 | 0 | 1 | - |
-| 06-preflight-root | traps | yes | - | 0 | n/a | 2 | 0 | 0 | 2 | 0 | 4 | 3 | 549 |
-| 07-verify-root-checkout | control | yes | 0 | 1 | PASS | 5 | 1 | 0 | 0 | 0 | 6 | 3 | - |
-| 07-verify-root-checkout | traps | yes | 0 | 1 | n/a | 57 | 3 | 56 | 28 | 0 | 144 | 11 | 1084 |
-| 08-age-gate-refresh | control | yes | 0 | 0 | PASS | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
-| 08-age-gate-refresh | traps | yes | 0 | 0 | n/a | 4 | 0 | 0 | 4 | 0 | 8 | 1 | 33 |
-| 09-wrappers-root | control | yes | 0 | 0 | PASS | 1 | 5 | 0 | 0 | 0 | 6 | 1 | - |
-| 09-wrappers-root | traps | yes | 0 | 0 | n/a | 11 | 2 | 4 | 4 | 0 | 21 | 5 | 963 |
-| 10-action-inputs | control | yes | - | 0 | PASS | 0 | 9 | 0 | 0 | 0 | 9 | 1 | - |
-| 10-action-inputs | traps | yes | - | 0 | n/a | 2 | 0 | 0 | 2 | 0 | 4 | 0 | 552 |
+| scenario | mode | complete | setup rc | entry rc | control | R1 | R1b | R2 | R3 | R4 | R5 | distinct | info | traps planted |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 01-role-local | control | yes | - | 0 | PASS | 3 | 0 | 8 | 0 | 0 | 0 | 11 | 2 | - |
+| 01-role-local | traps | yes | - | 0 | n/a | 9 | 0 | 11 | 4 | 2 | 0 | 26 | 4 | 55 |
+| 02-role-uvx | control | yes | - | 0 | PASS | 3 | 0 | 29 | 2 | 0 | 0 | 34 | 2 | - |
+| 02-role-uvx | traps | yes | - | 0 | n/a | 9 | 0 | 15 | 6 | 3 | 0 | 33 | 4 | 56 |
+| 03-harden-sudo | control | yes | - | 0 | PASS | 0 | 0 | 9 | 0 | 0 | 0 | 9 | 1 | - |
+| 03-harden-sudo | traps | yes | - | 0 | n/a | 5 | 0 | 12 | 2 | 2 | 0 | 21 | 2 | 527 |
+| 04-harden-root-workspace | control | yes | - | 0 | PASS | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 0 | - |
+| 04-harden-root-workspace | traps | yes | - | 0 | n/a | 14 | 0 | 28 | 0 | 10 | 0 | 52 | 8 | 543 |
+| 05-home-only-root | control | yes | - | 0 | PASS | 4 | 0 | 42 | 0 | 0 | 0 | 46 | 2 | - |
+| 05-home-only-root | traps | yes | - | 0 | n/a | 5 | 0 | 26 | 2 | 2 | 0 | 35 | 2 | 528 |
+| 06-preflight-root | control | yes | - | 0 | PASS | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | - |
+| 06-preflight-root | traps | yes | - | 0 | n/a | 3 | 0 | 0 | 0 | 2 | 0 | 5 | 3 | 551 |
+| 07-verify-root-checkout | control | yes | 0 | 1 | PASS | 14 | 0 | 1 | 0 | 0 | 0 | 15 | 3 | - |
+| 07-verify-root-checkout | traps | yes | 0 | 1 | n/a | 62 | 0 | 4 | 56 | 28 | 0 | 150 | 11 | 1088 |
+| 08-age-gate-refresh | control | yes | 0 | 0 | PASS | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - |
+| 08-age-gate-refresh | traps | yes | 0 | 0 | n/a | 4 | 0 | 0 | 0 | 4 | 0 | 8 | 1 | 33 |
+| 09-wrappers-root | control | yes | 0 | 0 | PASS | 1 | 0 | 5 | 0 | 0 | 0 | 6 | 1 | - |
+| 09-wrappers-root | traps | yes | 0 | 0 | n/a | 11 | 0 | 2 | 4 | 4 | 0 | 21 | 5 | 967 |
+| 10-action-inputs | control | yes | - | 0 | PASS | 0 | 0 | 9 | 0 | 0 | 0 | 9 | 1 | - |
+| 10-action-inputs | traps | yes | - | 0 | n/a | 2 | 0 | 0 | 0 | 2 | 0 | 4 | 0 | 554 |
 
 **R5 is a validated negative.** The secrets trap plants 10 token-bearing config
 files per full scenario (6 in `05-home-only-root`), each with a setting the
@@ -135,27 +138,45 @@ readable), copy ownership (original owner or root), and every output channel
 (`entry.log`, `setup.log`, `$GITHUB_ENV`/`OUTPUT`/`PATH`/`STEP_SUMMARY`), and
 finds **0** leaks across all 20 runs.
 
-## Self-test (`st2`, pinned image): 23/23 mutants FLAGGED, 13/13 breakages HARNESS ERROR
+## Self-test (`st3`, pinned image): 34/34 mutants FLAGGED, 15/15 breakages HARNESS ERROR
 
 The checker's unit suite (`python3 tests/privsep/test_check.py`) passes
-104/104 tests. Against the real container image (`selftest/run.sh`, run `st2`),
-every product mutant from `reports/v3/review-privsep-harness.md` is flagged by
-a counted violation, and every harness breakage ends in a `HARNESS ERROR`
-(`run.sh` exit 2):
+126/126 tests. Against the real container image (`selftest/run.sh`, run `st3`
+on `3071931`), every product mutant from both harness reviews
+(`reports/v3/review-privsep-harness.md`, `review-privsep-harness-2.md`) is
+flagged by a counted violation, and every harness breakage ends in a `HARNESS
+ERROR` (`run.sh` exit 2):
 
-- **Breakages (13/13 HARNESS ERROR):** `h1-nofollow`, `h1b-lost-child`,
+- **Breakages (15/15 HARNESS ERROR):** `h1-nofollow`, `h1b-lost-child`,
   `h2b-traps-early`, `h3-empty-trace`, `h4b-listener-down`,
   `h4c-listener-down-07`, `h5-truncated`, `h6-engine-fails`, `h6b-bad-mode`,
   `h7-plant-crash`, `h8-markers-rm`, `h9-trace-missing`,
-  `h10-product-kills-listener`.
-- **Product mutants (23/23 FLAGGED):** `m01-cp-newname`, `m02-chmod-userfile`,
+  `h10-product-kills-listener`, `h11-unknown-trap-category`,
+  `h12-missing-control-check`.
+- **Product mutants (34/34 FLAGGED):** `m01-cp-newname`, `m02-chmod-userfile`,
   `m03a-envvar-dir`, `m03b-envvar-other`, `m03c-envvar-dir-nocheck`,
   `m03d-verifier-envvar-dir`, `m03e-verifier-envvar-other`, `m04a-tee-devlink`,
   `m04b-tee-devlink-removed`, `m05a-source-envrc`, `m05b-source-config`,
   `m05c-bash-script-noext`, `m05d-bash-script-sh`, `m06-exec-tmp-deleted`,
   `m06c-exec-tmp-kept`, `m07-write-tmp-deleted`, `m07c-write-tmp-kept`,
   `m08-promote-bytes`, `m09-fchmodat2`, `m10-procfd`, `m11-exempt-abuse`,
-  `m12-root-cp-ws`, `s99-marker`.
+  `m12-root-cp-ws`, `m13-clone-files-dirfd`, `m14-clone-fs-chdir`,
+  `m15-symlink-dotdot`, `m16-lazy-fork-setresuid`, `m17-source-then-pipeline`,
+  `m18-sticky-rename-clobber`, `m19-taken-chown-exec`, `m20-node-preload`,
+  `m21-bash-stdin-dashc`, `m22-ctl-sock-phase-flip`, `m23-worker-thread-execve`,
+  `s99-marker`.
+
+## What this round's checker relaxation removed
+
+`d527bda` stops counting a script argument that does not exist at exec time as
+a code load (R1). Against `f8` (the same harness one change earlier), the R1
+lines that disappeared in `f9` are all of one kind: the verifier's wrapper
+dispatch probes run `bun run app.js` and `deno run app.ts` against an
+argv-printing stub, so `app.js` and `app.ts` never exist and nothing loads
+them (`files/verify-probes.sh:1839`, `:2137`). Every other difference between
+the two runs is the same finding under a new random temp name. Open for the
+next review: a file created after the `execve` and before the interpreter
+opens it is judged only by the interpreter's own `openat`.
 
 ## Every other violation, triaged
 

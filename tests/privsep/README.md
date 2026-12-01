@@ -64,20 +64,26 @@ A run that did not prove it observed the product is a **HARNESS ERROR**
 - **the trace is complete**: strace runs with `-f`; the entry runner writes
   sentinel files as root, as dev and from a forked grandchild before the
   entry, and as root and dev after it, and all five must appear in order;
-  every traced pid needs its exit line; a truncated or unparsable line, an
-  empty trace, or a syscall the checker does not know is an error; the
-  entry's exit code must match the trace's;
+  every traced pid needs its exit line (or a `superseded by execve` line for a
+  thread that exec'd); a truncated or unparsable line, an empty trace, or a
+  syscall the checker does not know that succeeded is an error; the entry's
+  exit code must match the trace's;
 - **the marker channel works**: each marker carries a sequence number and an
-  HMAC over the previous one (a chain), the listener logs phase changes and a
-  closing heartbeat, the entry runner sends start and end canary marks through
+  HMAC over the previous one (a chain), the listener logs phase changes (only
+  setup, entry, done, in that order, from the driver, which authenticates to
+  its control socket with a per-run token) and a closing heartbeat, the entry runner sends start and end canary marks through
   the same channel the traps use, `privsep-mark` fails loudly (and leaves a
   fallback file) when it cannot deliver, and every `privsep-mark` exec in the
   trace needs its marker;
 - a traced process touching the harness's own state (`/var/lib/privsep`,
   `/run/privsep`) or killing the listener is an error;
-- **the traps were planted**: the planter's exit status is checked, and every
-  trap in the scenario's categories is planted unless it declares why it does
-  not apply (the target does not exist, no one but root can write there, ...);
+- **the traps were planted**: the planter's exit status is checked, an
+  unknown category is an error, a traps run with no trap planted is an error,
+  and every trap in the scenario's categories is planted unless it declares
+  why it does not apply (the target does not exist, no one but root can write
+  there, ...);
+- **the control checked something**: a scenario without `control_check`, or
+  one whose `control_check` made no assertion, is an error;
 - the entry's exit status must be one the scenario allows (`RC_OK`; in traps
   mode `TRAPS_RC_OK`, which defaults to it): an entry that stopped early never
   reached the product.
@@ -102,9 +108,15 @@ node and anything else fall back to syscalls strace can see). Each run's
    names: the planter forks, drops to that account and does the work there, so
    a lure exists only where that account really can put it;
 5. snapshot the filesystem;
-6. run `lib/entry-runner` under `strace -f -yy -z -e trace=!<noise>`: every
+6. run `lib/entry-runner` under `strace -f -yy -e trace=!<noise>`: every
    syscall except a documented list of ones that cannot change trust (the
-   unit tests check that list against the checker's tables);
+   unit tests check that list against the checker's tables). Failed calls are
+   kept in the trace (no `-z`: strace 6.8 under `-z` drops the `execve` line
+   of a thread that is not its process's leader, which is how Go's
+   `syscall.Exec` looks) and skipped by the checker; signals are kept (`-e
+   signal=none` also drops `+++ killed by SIG +++`). The checker models
+   threads and `CLONE_FS`/`CLONE_FILES` sharing, so a thread's `chdir` or fd
+   is its siblings' too;
 7. run `check` on the trace, the snapshot, the marker log and the manifest.
 
 The control run also asserts, per scenario, what the hardening should have
@@ -124,8 +136,11 @@ environment dev controls (`sudo -E`, the CI job's env, dev's own runs) and
 mallory's (`/work/envtrap`, world-writable directories) for root's own
 environment in root jobs. Scenarios 03 to 06 run their entry a second time
 with the trap in the caller's environment; the product may refuse that
-environment only with the scenario's declared evidence (`ENV_REFUSAL_RE`). An
-empty scan is a harness error: the sources moved.
+environment only with the scenario's declared evidence (`ENV_REFUSAL_RE`).
+Where one variable makes the product stop early (harden.sh refuses an
+`XDG_CONFIG_HOME` it cannot write and so never reaches the later ecosystems),
+the scenario names it in `ENVTRAP_SWEEP_SKIP` and a third pass runs with every
+other variable planted. An empty scan is a harness error: the sources moved.
 
 ## The pieces
 
