@@ -17,9 +17,11 @@ import (
 )
 
 // The record: root's own list of what it wrote (decision 2), root-owned 0644.
+// LockName is the root-only 0600 lock file inside RecordDir (R3-2).
 const (
 	RecordDir    = "/var/lib/supply-chain-hardening"
 	RecordName   = "record.json"
+	LockName     = ".lock"
 	recordSchema = "sch.record/v1"
 	maxRecord    = 1 << 20
 )
@@ -43,9 +45,9 @@ func newRecord() Record { return Record{Schema: recordSchema, Files: map[string]
 // empty. A record that cannot be read or parsed counts as empty, so nothing is
 // "ours", and the reason comes back for the report; prev is its raw content's
 // hash, so it can be replaced.
-func loadRecord(r *trust.Resolver) (rec Record, prev *[32]byte, problem error) {
+func loadRecord(e *Executor) (rec Record, prev *[32]byte, problem error) {
 	rec = newRecord()
-	d, err := r.OpenDir(RecordDir, trust.Root())
+	d, err := e.Resolver.OpenDir(RecordDir, trust.Root())
 	if err != nil {
 		if errors.Is(err, errNotExist) {
 			return rec, nil, nil
@@ -53,11 +55,14 @@ func loadRecord(r *trust.Resolver) (rec Record, prev *[32]byte, problem error) {
 		return rec, nil, err
 	}
 	defer d.Close()
-	e, err := safefs.Inspect(d, RecordName)
+	if !e.Allow.Resolves(RecordDir, d.Path()) {
+		return rec, nil, fmt.Errorf("%s resolves to %s, not to the allowlisted directory", trust.Quote(RecordDir), trust.Quote(d.Path()))
+	}
+	ent, err := safefs.Inspect(d, RecordName)
 	if err != nil {
 		return rec, nil, err
 	}
-	if e.Kind == safefs.Missing {
+	if ent.Kind == safefs.Missing {
 		return rec, nil, nil
 	}
 	f, err := d.OpenFileAt(RecordName)

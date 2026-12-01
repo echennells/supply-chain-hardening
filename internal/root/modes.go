@@ -14,4 +14,5 @@ const (
 	wrapperMode   fs.FileMode = 0o755
 	recordMode    fs.FileMode = 0o644
 	recordDirMode fs.FileMode = 0o755
+	lockMode      fs.FileMode = 0o600
 )

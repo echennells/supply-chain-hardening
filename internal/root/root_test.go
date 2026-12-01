@@ -27,6 +27,7 @@ const (
 	adminEnv  = "# the admin's own env layer\nexport FOO=1\n"
 	realNPM   = "REAL-NPM-BINARY"
 	recordAbs = RecordDir + "/" + RecordName
+	lockAbs   = RecordDir + "/" + LockName
 )
 
 // hostTree is a fake root laid out like a host.
@@ -220,6 +221,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		envLayerPath: {0o644, 0, 0},
 		recordAbs:    {0o644, 0, 0},
 		RecordDir:    {0o755, 0, 0},
+		lockAbs:      {0o600, 0, 0},
 	}
 	expect := map[string]string{envLayerPath: envLayerGolden(o.ReleaseAgeHours, present)}
 	for _, n := range present {
@@ -249,9 +251,12 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 			if !envWritten || content != expect[p] || got != fixed[p] {
 				t.Fatalf("%s: env layer %+v %q", label, got, content)
 			}
-		case p == RecordDir || p == recordAbs:
+		case p == RecordDir || p == recordAbs || p == lockAbs:
 			if got != fixed[p] {
 				t.Fatalf("%s: %s is %+v; want %+v", label, p, got, fixed[p])
+			}
+			if p == lockAbs && content != "" {
+				t.Fatalf("%s: lock file holds unexpected content %q", label, content)
 			}
 			if p == recordAbs {
 				rec := readRecord(t, tr)
@@ -305,12 +310,13 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 }
 
 // sameButRecordDir is SameSnapshot allowing the one thing a refused run may
-// still do: make the empty record directory it locks.
+// still do: make the record directory and its 0600 lock file.
 func sameButRecordDir(t *testing.T, tr *testfs.Tree, before map[string]string) {
 	t.Helper()
 	after := tr.Snapshot()
 	for _, m := range []map[string]string{before, after} {
 		delete(m, RecordDir)
+		delete(m, lockAbs)
 		m["/var/lib"] = nlink.ReplaceAllString(m["/var/lib"], "")
 	}
 	for k, v := range before {
@@ -625,16 +631,24 @@ func TestGather(t *testing.T) {
 	}
 }
 
-// I-g: one root run at a time; a second run changes nothing.
+// I-g / R3-2: one root run at a time; a second run changes nothing; an
+// unprivileged local user holding O_RDONLY LOCK_SH on the 0755 record
+// directory cannot block root-apply (the lock is on the 0600 .lock file).
 func TestConcurrentRunRefused(t *testing.T) {
 	tr, ex := hostTree(t)
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated") // makes the record directory
-	d, err := ex.Resolver.OpenDir(RecordDir, trust.Root())
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated") // makes RecordDir + .lock
+	st, ok := tr.Stat(lockAbs)
+	if !ok || st.Uid != 0 || st.Gid != 0 || st.Mode&0o777 != 0o600 {
+		t.Fatalf("lock file stat: ok=%v st=%+v", ok, st)
+	}
+	// Another root run holds LOCK_EX on .lock: blocked.
+	fd, err := unix.Open(tr.Path(lockAbs), unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Flock(d.Fd(), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		unix.Close(fd)
 		t.Fatal(err)
 	}
 	os.Remove(tr.Path(envLayerPath))
@@ -645,6 +659,74 @@ func TestConcurrentRunRefused(t *testing.T) {
 	rs0 := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{})
 	want(t, rs0, "refused:another sch root-apply is running")
 	tr.SameSnapshot(before)
-	d.Close() // CONTROL: the lock released, the run goes ahead
+	unix.Close(fd) // CONTROL: the lock released, the run goes ahead
 	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+
+	// R3-2: a LOCK_SH held on the 0755 record directory (which any local user
+	// can take via O_RDONLY) does NOT block root-apply, and uid 1000 cannot
+	// open the 0600 .lock file at all.
+	dirFD, err := unix.Open(tr.Path(RecordDir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(dirFD)
+	if err := unix.Flock(dirFD, unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(tr.Path(envLayerPath))
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperTryOpenLock", tr.Path(lockAbs))
+	if err != nil || !strings.Contains(out, "LOCK-EACCES") {
+		t.Fatalf("uid 1000 opened 0600 .lock: err=%v out=%s", err, out)
+	}
+}
+
+// TestHelperTryOpenLock runs as uid 1000 to prove the 0600 lock file cannot be
+// opened or locked by an unprivileged account (R3-2).
+func TestHelperTryOpenLock(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	fd, err := unix.Open(args[0], unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err == nil {
+		unix.Close(fd)
+		fmt.Println("LOCK-OPENED")
+		return
+	}
+	fmt.Println("LOCK-EACCES", err)
+}
+
+// N20 / I3-b: lock() and loadRecord() refuse when /var/lib or RecordDir
+// resolves through a symlink outside the allowlist, or when .lock is a link or
+// group/other-readable.
+func TestLockDirectoryAdversarial(t *testing.T) {
+	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
+	t.Run("var/lib symlink outside allowlist", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.Dirs("/srv/fake")
+		os.Remove(tr.Path("/var/lib"))
+		tr.Link("/var/lib", "/srv/fake", 0, 0)
+		before := tr.Snapshot()
+		rs := ex.Apply(context.Background(), o, Facts{})
+		want(t, rs, "refused:resolves to /srv/fake", "refused:resolves to /srv/fake")
+		tr.SameSnapshot(before)
+	})
+	t.Run("RecordDir is a symlink", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.Dirs("/srv/fake")
+		tr.Link(RecordDir, "/srv/fake", 0, 0)
+		before := tr.Snapshot()
+		rs := ex.Apply(context.Background(), o, Facts{})
+		want(t, rs, "refused:exists and is a symbolic link", "refused:exists and is a symbolic link")
+		tr.SameSnapshot(before)
+	})
+	t.Run("lock file is a symlink or group-readable", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.Dir(RecordDir, 0, 0, 0o755)
+		tr.Link(lockAbs, "/etc/shadow", 0, 0)
+		rs := ex.Apply(context.Background(), o, Facts{})
+		want(t, rs, "refused:the lock file:", "refused:the lock file:")
+		os.Remove(tr.Path(lockAbs))
+		tr.File(lockAbs, "", 0, 0, 0o644)
+		rs = ex.Apply(context.Background(), o, Facts{})
+		want(t, rs, "refused:the lock file", "refused:the lock file")
+	})
 }

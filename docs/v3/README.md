@@ -29,8 +29,9 @@ host v2 hardened: its env layer sets nothing.
   directories (judged by the trust walk; inspected, never run) and its own
   executable, the only source of a wrapper's bytes. Each step must be on the
   root allowlist and resolve there. One root run holds an exclusive lock on
-  `/var/lib/supply-chain-hardening` so concurrent runs cannot interfere. An
-  existing file is replaced only if root's record
+  `/var/lib/supply-chain-hardening/.lock` (root-owned 0600) so concurrent runs
+  cannot interfere and unprivileged accounts cannot block it. An existing file
+  is replaced only if root's record
   (`/var/lib/supply-chain-hardening/record.json`, root-owned 0644) says root
   wrote it, or it already holds the new content, or you passed
   `--accept-overwrite=<path>` (then a 0600 copy is made first).

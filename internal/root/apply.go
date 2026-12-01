@@ -81,7 +81,7 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		}
 		defer unlock()
 	}
-	rec, prev, recProblem := loadRecord(e.Resolver)
+	rec, prev, recProblem := loadRecord(e)
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
 	changed := recProblem != nil
@@ -118,7 +118,9 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 }
 
 // lock makes the record directory if it is missing and takes an exclusive,
-// non-blocking flock on it for the rest of the run.
+// non-blocking flock on a root-only 0600 lock file inside it for the rest of
+// the run. Locking a 0600 file rather than the 0755 directory prevents an
+// unprivileged local user from blocking root-apply with O_RDONLY LOCK_SH (R3-2).
 func (e *Executor) lock() (func(), error) {
 	pd, err := e.openAllowedDir(OpEnsureDir, RecordDir)
 	if err != nil {
@@ -129,18 +131,34 @@ func (e *Executor) lock() (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("the record directory: %v", err)
 	}
-	d, err := e.Resolver.OpenDir(RecordDir, trust.Root())
+	d, err := e.openAllowedDir(OpWriteFile, RecordDir+"/"+RecordName)
 	if err != nil {
 		return nil, fmt.Errorf("the record directory: %v", err)
 	}
-	if err := unix.Flock(d.Fd(), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		d.Close()
+	defer d.Close()
+	fd, err := unix.Openat(d.Fd(), LockName, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, uint32(lockMode))
+	if err != nil {
+		return nil, fmt.Errorf("the lock file: %v", err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("the lock file cannot be examined: %v", err)
+	}
+	info := trust.StatInfo(&st)
+	if !info.IsRegular() || info.UID != rootUID || info.GID != rootGID || info.Nlink != 1 || info.Perm()&0o077 != 0 {
+		unix.Close(fd)
+		return nil, fmt.Errorf("the lock file %s/%s has unexpected owner, links or mode (uid %d, gid %d, nlink %d, mode %04o)",
+			RecordDir, LockName, info.UID, info.GID, info.Nlink, info.Perm())
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		unix.Close(fd)
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, errors.New("another sch root-apply is running; nothing was changed")
 		}
-		return nil, fmt.Errorf("the record directory cannot be locked: %v", err)
+		return nil, fmt.Errorf("the lock file cannot be locked: %v", err)
 	}
-	return func() { d.Close() }, nil
+	return func() { unix.Close(fd) }, nil
 }
 
 func refused(s step, detail string) report.Result {
