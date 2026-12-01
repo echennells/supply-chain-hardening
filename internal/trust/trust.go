@@ -251,7 +251,9 @@ func (r *Resolver) OpenExec(path string, p Policy) (*Handle, error) {
 // permission on the binary itself, so a non-root caller can verify an
 // execute-only binary such as 04511/04111 /usr/bin/sudo. It walks with the
 // same trust function, checks the execute bit and nosuid, and returns the
-// resolved host path.
+// resolved host path. Under a user policy the platforms differ (I4-f): Linux
+// (O_PATH) judges an execute-only binary the caller cannot read; macOS
+// refuses it, since its no-read fallback is for the root policy only.
 func (r *Resolver) ResolveExec(path string, p Policy) (string, error) {
 	_, hostPath, err := r.lookup(path, p, wantExec)
 	return hostPath, err

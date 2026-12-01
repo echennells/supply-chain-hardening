@@ -112,9 +112,12 @@ const filesecXattr = "com.apple.system.Security"
 // platformJudge refuses a macOS extended ACL with an entry that permits
 // anyone to write: the mode bits do not show it. Deny entries only take rights
 // away and are accepted (home directories carry "everyone deny delete").
-// Only root can read the ACL (others get EPERM, xnu vfs_syscalls.c), so the
-// check runs when this process is root; a non-root process cannot see ACLs
-// and says nothing about them.
+// The ACL is read from the com.apple.system.Security xattr, which only root
+// can read (others get EPERM, xnu vfs_syscalls.c), so the check runs when this
+// process is root. A non-root process says nothing about ACLs, although it
+// could read them another way (fstat_extended, getattrlist; review 4's I4-a,
+// unverified, left for the Mac QA): the user half's judgement of sudo and of
+// the sch it hands sudo does not see an ACL; root-apply's own check does.
 func platformJudge(fd int, path string, info Info) error {
 	if os.Geteuid() != 0 {
 		return nil

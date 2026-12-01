@@ -242,6 +242,61 @@ func TestPrivateGroupNeedsWholeFiles(t *testing.T) {
 	}
 }
 
+// pad16MiB is short, well-formed lines (each under the 1 MiB line limit)
+// filling exactly 16 MiB, so that a read cut at 16 MiB still parses cleanly
+// and only the size check can refuse.
+func pad16MiB(t *testing.T, head, line, pre, suf string) string {
+	var b strings.Builder
+	b.WriteString(head)
+	for b.Len()+len(line)+len(pre)+len(suf)+2000 <= 16<<20 {
+		b.WriteString(line)
+	}
+	b.WriteString(pre + strings.Repeat("g", 16<<20-b.Len()-len(pre)-len(suf)) + suf)
+	if b.Len() != 16<<20 {
+		t.Fatalf("setup: %d bytes", b.Len())
+	}
+	return b.String()
+}
+
+// I3-a (review 4's TestPoC4PasswdOver16MiB, extended to /etc/group): an
+// account or member past 16 MiB must not go unseen. "m" (primary group 1000)
+// or a member "m" of group 1000 sits after 16 MiB of valid lines; read cut at
+// 16 MiB, uid 1000 would wrongly get group 1000 as its private group.
+func TestPrivateGroupRefusesFilesOver16MiB(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/etc", "/home")
+	r := resolver(t, tr)
+	passwd := pad16MiB(t, "u:x:1000:1000::/home/u:/bin/sh\n", "p:x:3000:3000:"+strings.Repeat("g", 1000)+":/x:/bin/sh\n", "q:x:3001:3001:", ":/x:/bin/sh\n")
+	group := pad16MiB(t, "u:x:1000:\n", "p"+strings.Repeat("g", 1000)+":x:3000:\n", "q", ":x:3001:\n")
+	for _, c := range []struct{ name, passwd, group, want string }{
+		{"passwd", passwd + "m:x:1001:1000::/home/m:/bin/sh\n", "u:x:1000:\n", "/etc/passwd exceeds 16777216 bytes"},
+		{"group", "u:x:1000:1000::/home/u:/bin/sh\n", group + "u2:x:1000:m\n", "/etc/group exceeds 16777216 bytes"},
+	} {
+		tr.File("/etc/passwd", c.passwd, 0, 0, 0o644)
+		tr.File("/etc/group", c.group, 0, 0, 0o644)
+		if p, err := trust.PrivateGroup(r, u, u); err == nil || p.PrivateGroup() != -1 || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s past 16 MiB: %v %v; want %q", c.name, p, err, c.want)
+		}
+	}
+	// CONTROL: the same files at exactly 16 MiB, without the account or
+	// member after them, qualify; with them but unpadded, they are seen.
+	tr.File("/etc/passwd", passwd, 0, 0, 0o644)
+	tr.File("/etc/group", group, 0, 0, 0o644)
+	if p, err := trust.PrivateGroup(r, u, u); err != nil || p.PrivateGroup() != u {
+		t.Fatalf("CONTROL 16 MiB: %v %v", p, err)
+	}
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\nm:x:1001:1000::/home/m:/bin/sh\n", 0, 0, 0o644)
+	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+	if _, err := trust.PrivateGroup(r, u, u); err == nil || !strings.Contains(err.Error(), "also the primary group") {
+		t.Fatalf("CONTROL m: %v", err)
+	}
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+	tr.File("/etc/group", "u:x:1000:\nu2:x:1000:m\n", 0, 0, 0o644)
+	if _, err := trust.PrivateGroup(r, u, u); err == nil || !strings.Contains(err.Error(), "lists another member") {
+		t.Fatalf("CONTROL member: %v", err)
+	}
+}
+
 // ResolveExec judges an execute-only binary (such as 04511/04111 /usr/bin/sudo
 // on macOS and RHEL) as a non-root user without requiring read permission,
 // while still enforcing owner, mode, execute bit and nosuid.
@@ -329,14 +384,35 @@ func TestResolveExecNosuid(t *testing.T) {
 		t.Skip(err)
 	}
 	defer os.RemoveAll(dir)
-	os.Chmod(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, "sudo"), []byte("SUDO"), 0o111)
-	os.Chmod(filepath.Join(dir, "sudo"), 0o111)
-	out, err := testfs.RunAs(t, u, u, "TestHelperResolveExecAsUser", dir, "/sudo")
+	// I4-d: a setup step that fails must fail the test, not leave a file that
+	// is refused for another reason.
+	for _, err := range []error{
+		os.Chmod(dir, 0o755),
+		os.WriteFile(filepath.Join(dir, "sudo"), []byte("SUDO"), 0o111),
+		os.Chmod(filepath.Join(dir, "sudo"), 0o111),
+		os.WriteFile(filepath.Join(dir, "sch"), []byte("SCH"), 0o755),
+		os.Chmod(filepath.Join(dir, "sch"), 0o755),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := testfs.RunAs(t, u, u, "TestHelperResolveExecAsUser", dir, "/sudo", "/sch")
 	if err != nil {
 		t.Fatalf("RunAs: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "REFUSED /sudo ") || !strings.Contains(out, "nosuid") {
-		t.Fatalf("ResolveExec accepted 0111 binary on nosuid mount:\n%s", out)
+	for _, p := range []string{"/sudo", "/sch"} { // execute-only, and readable
+		if l := resolveLine(out, p); !strings.Contains(l, "REFUSED "+p+" ") || !strings.Contains(l, "nosuid") {
+			t.Fatalf("ResolveExec accepted %s on a nosuid mount:\n%s", p, out)
+		}
 	}
+}
+
+func resolveLine(out, path string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "REFUSED "+path+" ") || strings.HasPrefix(l, "RESOLVED "+path+" ") {
+			return l
+		}
+	}
+	return ""
 }

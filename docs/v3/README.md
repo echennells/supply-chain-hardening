@@ -105,9 +105,10 @@ that fuzzes each target for 10 minutes.
 - macOS: no `O_PATH`, so a directory on the way must be readable; `freadlink`
   requires macOS 13 (Darwin 22) or later (older macOS refuses cleanly instead of
   trapping); macOS 15 is measured in CI while 13 and 14 are not (no GitHub
-  runner label exists); no parent-death signal for a child; only root can read
-  ACLs, so the ACL check runs only as root; a binary is executed by its path
-  after the trust walk.
+  runner label exists); no parent-death signal for a child; the ACL check
+  reads the ACL xattr, which only root can read, so it runs only as root (a
+  non-root walk, such as `sch apply` judging sudo, sees no ACL); a binary is
+  executed by its path after the trust walk.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
   no NSS): an LDAP or sssd account has no passwd home here, and `sch apply`
   refuses for it.
