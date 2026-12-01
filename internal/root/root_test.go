@@ -730,7 +730,7 @@ func TestLockDirectoryAdversarial(t *testing.T) {
 	t.Run("lock file is a symlink or group-readable", func(t *testing.T) {
 		tr, ex := hostTree(t)
 		tr.Dir(RecordDir, 0, 0, 0o755)
-		tr.Link(lockAbs, "/etc/shadow", 0, 0)
+		tr.Link(lockAbs, "../../../etc/shadow", 0, 0) // relative: a regression stays in the fake root (rule 2.5)
 		rs := ex.Apply(context.Background(), o, Facts{})
 		want(t, rs, "refused:the lock file:", "refused:the lock file:")
 		os.Remove(tr.Path(lockAbs))

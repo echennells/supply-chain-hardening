@@ -62,7 +62,12 @@ func TestLockPreplanted(t *testing.T) {
 	}
 	t.Run("dangling symlink: refused, target never created", func(t *testing.T) {
 		tr, ex := setup(t)
-		tr.Link(lockAbs, "/etc/created-by-root", 0, 0)
+		// Relative, so even a regression that follows it stays in the fake
+		// root (rule 2.5): RecordDir is three levels below "/".
+		if strings.Count(RecordDir, "/") != 3 {
+			t.Fatalf("setup: %s is not three levels deep", RecordDir)
+		}
+		tr.Link(lockAbs, "../../../etc/created-by-root", 0, 0)
 		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:the lock file:", "refused:the lock file:")
 		if tr.Exists("/etc/created-by-root") {
 			t.Fatal("root created the link target")
