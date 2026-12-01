@@ -556,9 +556,12 @@ func (s *scanner) check(pkgPath string, files []*ast.File) (hits []string, uses 
 					}
 					return nil
 				}
-				if a.cwdPath > 0 && !inScope(a.varPathIn, scope) {
+				if a.cwdPath > 0 {
+					// A constant must be absolute everywhere; a variable only
+					// where its entry says why it is.
 					v := s.constValue(info, arg(a.cwdPath))
-					if v == nil || v.Kind() != constant.String || !strings.HasPrefix(constant.StringVal(v), "/") {
+					abs := v != nil && v.Kind() == constant.String && strings.HasPrefix(constant.StringVal(v), "/")
+					if (v != nil && !abs) || (v == nil && !inScope(a.varPathIn, scope)) {
 						hits = append(hits, fmt.Sprintf("%s: %s with a path that is not a constant absolute path (in %s)", pos, k, scope))
 					}
 				}
@@ -772,6 +775,7 @@ func ambientControls(t *testing.T, s *scanner, mod []listedPkg) {
 		{"N11d", m + "internal/root", "package root\nimport . \"os\"\nvar _ = Getenv(\"X\")\n", "dot-import"},
 		{"N11d2", m + "internal/root", "package root\nimport o \"os\"\nvar _ = o.Getenv(\"X\")\n", "os.Getenv is allowed only in"},
 		{"relpath", m + "internal/proc", "package proc\nimport \"os\"\nfunc sanitizeFDs() { os.Open(\"dev/fd\") }\n", "not a constant absolute path"},
+		{"relconst", m + "internal/proc", "package proc\nimport (\n\t\"context\"\n\t\"os/exec\"\n)\nfunc command(ctx context.Context) { exec.CommandContext(ctx, \"proc/self/fd/3\") }\n", "not a constant absolute path"},
 		{"value", m + "internal/proc", "package proc\nimport \"os\"\nfunc sanitizeFDs() { f := os.Open; f(\"/dev/fd\") }\n", "used as a value"},
 		{"embed", m + "internal/root", "package root\nimport \"os\"\ntype w struct{ *os.File }\nfunc poc4(x w) error { return x.Chdir() }\n", "os.(*File).Chdir"},
 		{"linkname", m + "internal/root", "package root\nimport _ \"unsafe\"\n//go:linkname poc4 os.Getenv\nfunc poc4(string) string\n", "go:linkname"},
@@ -795,6 +799,7 @@ func ambientControls(t *testing.T, s *scanner, mod []listedPkg) {
 	for _, c := range []struct{ id, pkg, src string }{
 		{"ok-open", m + "internal/proc", "package proc\nimport \"os\"\nfunc sanitizeFDs() { os.Open(\"/dev/fd\") }\n"},
 		{"ok-varpath", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc Open(dir string) { unix.Open(dir, unix.O_RDONLY, 0) }\n"},
+		{"ok-constpath", m + "internal/proc", "package proc\nimport (\n\t\"context\"\n\t\"os/exec\"\n)\nfunc command(ctx context.Context) { exec.CommandContext(ctx, \"/proc/self/fd/3\") }\n"},
 		{"ok-at", m + "internal/safefs", "package safefs\nimport \"golang.org/x/sys/unix\"\nfunc f(fd int) { unix.Openat(fd, \"x\", unix.O_RDONLY, 0) }\n"},
 	} {
 		f, err := parser.ParseFile(s.fset, c.id+".go", c.src, 0)
