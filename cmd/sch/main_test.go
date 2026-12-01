@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -61,8 +62,15 @@ func fakeHost(t *testing.T) *testfs.Tree {
 	tr.Dir("/home", 0, 0, 0o755)
 	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
 	tr.File("/usr/local/bin/sch", "SCH", 0, 0, 0o755)
-	savedR, savedS, savedH, savedHelper := newResolver, selfExe, homeOf, runRootHelper
-	t.Cleanup(func() { newResolver, selfExe, homeOf, runRootHelper = savedR, savedS, savedH, savedHelper })
+	savedR, savedS, savedP, savedH, savedHelper := newResolver, selfExe, selfPath, homeOf, runRootHelper
+	savedWD, _ := os.Getwd()
+	t.Cleanup(func() {
+		newResolver, selfExe, selfPath, homeOf, runRootHelper = savedR, savedS, savedP, savedH, savedHelper
+		if savedWD != "" {
+			os.Chdir(savedWD)
+		}
+	})
+	selfPath = func() (string, error) { return "/usr/local/bin/sch", nil }
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(tr.Root) }
 	selfExe = func() (*trust.Handle, error) {
 		r, _ := trust.Open(tr.Root)
@@ -74,7 +82,7 @@ func fakeHost(t *testing.T) *testfs.Tree {
 		}
 		return "/home/u", nil
 	}
-	runRootHelper = func(root.Options, bool, io.Writer, io.Writer) error {
+	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error {
 		t.Fatal("the root helper must not run here")
 		return nil
 	}
@@ -135,13 +143,14 @@ func TestHelperRunAsUser(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
 	homeOf = func(int) (string, error) { return "/home/u", nil }
-	runRootHelper = func(o root.Options, dry bool, stdout, _ io.Writer) error {
+	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
 		b, _ := json.Marshal(o)
-		fmt.Fprintf(stdout, "ROOT-HELPER dry=%v %s\n", dry, b)
+		fmt.Fprintf(stdout, "ROOT-HELPER sch=%s dry=%v %s\n", strings.TrimPrefix(sch, args[0]), dry, b)
 		return nil
 	}
 	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
-	code, out, errs := runSch("", append([]string{"sch"}, args[1:]...)...)
+	selfPath = func() (string, error) { return args[1], nil } // where the person's sch is
+	code, out, errs := runSch("", append([]string{"sch"}, args[2:]...)...)
 	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
 }
 
@@ -152,11 +161,11 @@ func TestApplyAsTheUser(t *testing.T) {
 	tr.Dirs("/etc")
 	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
 	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
-	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "apply", "--release-age-hours", "72", "--env-layer", "--accept-overwrite", "/etc/pip.conf")
+	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply", "--release-age-hours", "72", "--env-layer", "--accept-overwrite", "/etc/pip.conf")
 	if err != nil || !strings.Contains(out, "EXIT 0") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, `ROOT-HELPER dry=false {"release_age_hours":72,"env_layer":true,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`) {
+	if !strings.Contains(out, `ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"env_layer":true,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`) {
 		t.Fatalf("root helper call:\n%s", out)
 	}
 	st, ok := tr.Stat("/home/u/.config/supply-chain-hardening/demo.txt")
@@ -166,11 +175,11 @@ func TestApplyAsTheUser(t *testing.T) {
 	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") {
 		t.Fatal("the user half wrote root's file")
 	}
-	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "root-apply")
+	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "root-apply")
 	if !strings.Contains(out, "EXIT 2") || !strings.Contains(out, "runs as root") {
 		t.Fatalf("root-apply as a user:\n%s", out)
 	}
-	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "apply", "--home-only")
+	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply", "--home-only")
 	if !strings.Contains(out, "EXIT 0") || strings.Contains(out, "ROOT-HELPER") || !strings.Contains(out, "skipped (--home-only)") {
 		t.Fatalf("--home-only:\n%s", out)
 	}

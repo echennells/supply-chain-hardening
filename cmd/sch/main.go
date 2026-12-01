@@ -48,22 +48,36 @@ var version = "dev"
 const wrappersReady = false
 
 // sudoPath is the only sudo sch apply runs, after the trust walk judged it.
-const sudoPath = "/usr/bin/sudo"
+var sudoPath = "/usr/bin/sudo"
+
+// installedSch are the places a root-trusted sch is looked for when the
+// running one is not root-trusted (decision 8).
+var installedSch = []string{"/usr/local/bin/sch", "/usr/bin/sch", "/usr/local/libexec/supply-chain-hardening/sch"}
+
+// sudoEnv is the whole environment sch apply gives sudo (I-b): nothing of the
+// person's reaches the root half, not even what the Go runtime reads.
+var sudoEnv = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 
 func main() {
-	// Before anything else: nothing this process inherited reaches a child (M2).
+	os.Exit(mainWith(os.Args, os.Stdin, os.Stdout, os.Stderr))
+}
+
+// mainWith is main: first, nothing this process inherited may reach a child
+// it starts (M2), then the command.
+func mainWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := proc.SanitizeFDs(); err != nil {
-		fmt.Fprintln(os.Stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
-		os.Exit(1)
+		fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
+		return 1
 	}
-	os.Exit(run(os.Args, os.Stdin, os.Stdout, os.Stderr))
+	return run(args, stdin, stdout, stderr)
 }
 
 // Hooks a test may replace.
 var (
 	newResolver = trust.System // where every trust walk starts
 	selfExe     = root.SelfExe // the running sch, trusted for root
-	homeOf      = passwdHome   // an account's home, from the account database
+	selfPath    = os.Executable
+	homeOf      = passwdHome // an account's home, from the account database
 	// runRootHelper runs the root half as root for a non-root sch apply.
 	runRootHelper = sudoRootApply
 )
@@ -197,9 +211,10 @@ func cmdPreflight(args []string, stdout, stderr io.Writer) int {
 }
 
 func cmdApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	// Decision 1: sch apply runs as the person. Under sudo it would write the
-	// person's files as root.
-	if os.Geteuid() == 0 && os.Getenv("SUDO_UID") != "" {
+	// Decision 1: sch apply runs as the person. Under sudo (or doas, or
+	// pkexec) it would write the person's files as root. These variables only
+	// pick this message; root never takes an account from them.
+	if os.Geteuid() == 0 && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
 		fmt.Fprintln(stderr, "sch apply: run as yourself; sch asks sudo for the root part")
 		return 2
 	}
@@ -216,6 +231,22 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	if euid == 0 && f.planPath != "" {
 		fmt.Fprintln(stderr, "sch: --plan is not taken as root (decision 7); root's own files come from the built-in planner")
 		return 2
+	}
+	if euid == 0 && !preflight {
+		// Nothing about where root was started from matters (I-b).
+		if err := os.Chdir("/"); err != nil {
+			fmt.Fprintln(stderr, "sch: cannot change to /: "+err.Error())
+			return 1
+		}
+		if !f.homeOnly {
+			// Decision 8, for root as the invoker too: root runs only an sch it trusts.
+			h, err := selfExe()
+			if err != nil {
+				fmt.Fprintln(stderr, "sch: the root half: refused: "+err.Error()+"; "+installHint)
+				return 1
+			}
+			h.Close()
+		}
 	}
 	r, err := newResolver()
 	if err != nil {
@@ -253,7 +284,12 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		failed = failed || report.AnyRefused(rs)
 	default:
 		fmt.Fprintln(stdout, "== root's files (sudo sch root-apply)")
-		if err := runRootHelper(f.opts, f.dryRun, stdout, stderr); err != nil {
+		sch, err := rootSch(r)
+		if err != nil {
+			fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
+			return 1
+		}
+		if err := runRootHelper(sch, f.opts, f.dryRun, stdout, stderr); err != nil {
 			fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
 			failed = true
 		}
@@ -281,6 +317,9 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		ex.Policy, ex.Home = trust.Root(), home // root's own files, at root's passwd home
 	} else {
 		ex.Policy, _ = trust.PrivateGroup(r, uid, gid) // falls back to User(uid)
+		if f.homeOnly {
+			ex.Home = home // decision 1: --home-only writes at the passwd home only (I-f)
+		}
 	}
 	if f.planPath == "" {
 		return demoPlan(uid, gid, home), ex, nil
@@ -337,7 +376,7 @@ func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	allow := root.DefaultAllowlist()
-	facts := root.Gather(ctx, r, allow, selfExe)
+	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
 	return ex.Apply(ctx, o, facts)
 }
@@ -354,6 +393,19 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(stderr, "sch root-apply: the root half runs as root (sch apply starts it through sudo)")
 		return 2
+	}
+	// Nothing about where it was started from matters (I-b).
+	if err := os.Chdir("/"); err != nil {
+		fmt.Fprintln(stderr, "sch root-apply: cannot change to /: "+err.Error())
+		return 1
+	}
+	// Decision 8: root runs only an sch it trusts. A user-writable sch would
+	// let code running as the user choose what root writes at the next apply.
+	if h, err := selfExe(); err != nil {
+		fmt.Fprintln(stderr, "sch root-apply: refused: "+err.Error()+"; "+installHint)
+		return 2
+	} else {
+		h.Close()
 	}
 	o, err := root.ParseOptions(stdin)
 	if err != nil {
@@ -375,20 +427,37 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	return exit(report.AnyRefused(rs))
 }
 
-// sudoRootApply runs "sudo -- <this sch> root-apply" with the options on
-// stdin. It runs as the person, so it may use the terminal for sudo's prompt.
-func sudoRootApply(o root.Options, dryRun bool, stdout, stderr io.Writer) error {
-	r, err := trust.System()
+// installHint is the one line that says how to get a root-trusted sch.
+const installHint = "install sch as root: sudo install -o root -g 0 -m 0755 ./sch /usr/local/bin/sch"
+
+// rootSch is the sch the root half runs: the running one if it is
+// root-trusted, else an installed root-trusted one, never a path the person
+// could have changed (decision 8).
+func rootSch(r *trust.Resolver) (string, error) {
+	var candidates []string
+	if p, err := selfPath(); err == nil {
+		candidates = append(candidates, p)
+	}
+	candidates = append(candidates, installedSch...)
+	for _, p := range candidates {
+		if path, err := r.ResolveExec(p, trust.Root()); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("no root-trusted sch to run as root; %s", installHint)
+}
+
+// sudoRootApply runs "sudo -- <sch> root-apply" with the options on stdin,
+// sudo and sch both judged by the trust walk, a fixed environment and "/" as
+// the directory. It runs as the person, so sudo may use the terminal for its
+// prompt.
+func sudoRootApply(sch string, o root.Options, dryRun bool, stdout, stderr io.Writer) error {
+	r, err := newResolver()
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	sudo, err := r.OpenExec(sudoPath, trust.Root())
-	if err != nil {
-		return err
-	}
-	sudo.Close()
-	self, err := os.Executable()
+	sudoHost, err := r.ResolveExec(sudoPath, trust.Root())
 	if err != nil {
 		return err
 	}
@@ -396,11 +465,13 @@ func sudoRootApply(o root.Options, dryRun bool, stdout, stderr io.Writer) error 
 	if err != nil {
 		return err
 	}
-	args := []string{"--", self, "root-apply"}
+	args := []string{"--", sch, "root-apply"}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
-	cmd := exec.Command(sudoPath, args...)
+	cmd := exec.Command(sudoHost, args...)
+	cmd.Env = sudoEnv
+	cmd.Dir = "/"
 	cmd.Stdin = bytes.NewReader(body)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	return cmd.Run()

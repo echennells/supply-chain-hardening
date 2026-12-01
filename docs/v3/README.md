@@ -11,17 +11,26 @@ host v2 hardened: its env layer sets nothing.
 - **`sch apply` runs as you.** It writes your own files in its own process,
   under the user trust policy, at your passwd home (never `$HOME`). Then it asks
   sudo for the root half: `sudo sch root-apply`, with a few typed options on
-  stdin. Started under sudo, `sch apply` refuses ("run as yourself"). Root
-  running it directly (a container, CI) writes root's own files at root's
-  passwd home, then applies its half itself. `--home-only` skips the root half.
-- **`sch root-apply` takes no content from anyone.** Its only input is
+  stdin, a minimal environment, and `/` as the working directory. It hands sudo
+  only a root-trusted `sch` (itself if root-trusted, else an installed
+  root-trusted copy such as `/usr/local/bin/sch`); without one, the root half is
+  refused with an instruction to install `sch` as root. Started under sudo,
+  doas or pkexec, `sch apply` refuses ("run as yourself"). Root running it
+  directly (a container, CI) writes root's own files at root's passwd home
+  (never in place through a mount), then applies its half itself — refusing up
+  front unless its own executable is root-trusted. `--home-only` skips the root
+  half and keeps user writes inside the passwd home.
+- **`sch root-apply` takes no content from anyone.** It changes directory to `/`
+  and refuses unless its own executable is root-trusted. Its only input is
   `{"release_age_hours": N, "env_layer": bool, "wrappers": bool,
-  "accept_overwrite": [...]}` on stdin (never a path). It computes every step
-  itself, from templates compiled into `sch`, those values, and facts it
-  gathers: the wrapped tools in root-owned bin directories (judged by the trust
-  walk; versions read only from native binaries) and its own executable, the
-  only source of a wrapper's bytes. Each step must be on the root allowlist and
-  resolve there. An existing file is replaced only if root's record
+  "accept_overwrite": [...]}` on stdin (never a path), with `release_age_hours`
+  in `1..8760`. It computes every step itself, from templates compiled into
+  `sch`, those values, and facts it gathers: the wrapped tools in root-owned bin
+  directories (judged by the trust walk; inspected, never run) and its own
+  executable, the only source of a wrapper's bytes. Each step must be on the
+  root allowlist and resolve there. One root run holds an exclusive lock on
+  `/var/lib/supply-chain-hardening` so concurrent runs cannot interfere. An
+  existing file is replaced only if root's record
   (`/var/lib/supply-chain-hardening/record.json`, root-owned 0644) says root
   wrote it, or it already holds the new content, or you passed
   `--accept-overwrite=<path>` (then a 0600 copy is made first).
@@ -34,7 +43,7 @@ host v2 hardened: its env layer sets nothing.
 
 | Package | What it does |
 |---|---|
-| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor; `..` never above the root. A user's private group may be group-writable. `OpenExec` also refuses a file root would run or copy that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
+| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
 | `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
@@ -87,11 +96,14 @@ that fuzzes each target for 10 minutes.
 
 ## Known limits
 
-- macOS: no `O_PATH`, so a directory on the way must be readable; no
-  parent-death signal for a child; only root can read ACLs, so the ACL check
-  runs only as root; a binary is executed by its path after the trust walk.
+- macOS: no `O_PATH`, so a directory on the way must be readable; `freadlink`
+  requires macOS 13 (Darwin 22) or later (older macOS refuses cleanly instead of
+  trapping); macOS 15 is measured in CI while 13 and 14 are not (no GitHub
+  runner label exists); no parent-death signal for a child; only root can read
+  ACLs, so the ACL check runs only as root; a binary is executed by its path
+  after the trust walk.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
   no NSS): an LDAP or sssd account has no passwd home here, and `sch apply`
   refuses for it.
-- Scripts (`npm` is a node script) are not run by root, so their versions are
-  unknown until a later step judges the interpreter too.
+- `root-apply` executes no wrapped tool when gathering facts (inspected only);
+  runtime tool checks belong to the wrappers (step 4).
