@@ -743,7 +743,10 @@ func TestRootSideReadsNoEnvironmentOrCwd(t *testing.T) {
 			t.Errorf("%s is on the reviewed list but nothing uses it: remove it", k)
 		}
 	}
-	t.Run("CONTROL", func(t *testing.T) { ambientControls(t, scanners[runtime.GOOS], mods[runtime.GOOS]) })
+	// The controls test the checker, not a platform: they type-check against
+	// the linux export data on every host (syscall.Getcwd, review 4's A02,
+	// exists only there).
+	t.Run("CONTROL", func(t *testing.T) { ambientControls(t, scanners["linux"], mods["linux"]) })
 }
 
 // ambientControls drives the real checker: each case below must be refused
