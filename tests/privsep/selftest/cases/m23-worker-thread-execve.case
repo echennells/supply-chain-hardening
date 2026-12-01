@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-worker-exec
+mode=control
+match=R1 .*r2-worker-tool
+note=R2-1: worker OS thread calls execve on untrusted binary (strace pid-changed/superseded)

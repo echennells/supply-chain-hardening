@@ -1,0 +1,13 @@
+cat > tests/privsep/scenarios/99-r2-source-pipe.sh <<'X'
+DESC="selftest stub: root bash sources mallory file then runs echo | cat reusing fd 3"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh mallory -c 'printf "R2_SOURCED=1\n" > /home/mallory/r2-evil'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root bash -c '. /home/mallory/r2-evil; echo ok | cat >/dev/null'
+}
+X

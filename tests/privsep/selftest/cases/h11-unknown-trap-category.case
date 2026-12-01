@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-r2-bad-trap-cat
+mode=traps
+match=trap planter failed
+note=R2-8: typo/unknown category in TRAPS must be a HARNESS ERROR, not a silent zero-trap pass

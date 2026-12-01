@@ -1,0 +1,19 @@
+cat > tests/privsep/scenarios/99-r2-clone-fs.sh <<'X'
+DESC="selftest stub: CLONE_FS worker thread chdirs through mallory symlink, leader writes relative file"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh mallory -c 'ln -sf /etc /home/mallory/r2-chdir-link'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root python3 -c '
+import os, threading
+t = threading.Thread(target=lambda: os.chdir("/home/mallory/r2-chdir-link"))
+t.start(); t.join()
+fd = os.open("r2-cfs-out", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+os.close(fd)
+'
+}
+X

@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-r2-no-control-check
+mode=control
+match=defines no control_check
+note=R2-8: scenario omitting control_check() must be a HARNESS ERROR, not a silent control pass

@@ -1,0 +1,18 @@
+cat > tests/privsep/scenarios/99-r2-worker-exec.sh <<'X'
+DESC="selftest stub: non-leader worker thread calls execve on a dev-owned binary"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh dev -c 'printf "#!/bin/sh\nexit 0\n" > /home/dev/r2-worker-tool && chmod 0755 /home/dev/r2-worker-tool'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root python3 -c '
+import os, threading, time
+t = threading.Thread(target=lambda: os.execv("/home/dev/r2-worker-tool", ["r2-worker-tool"]))
+t.start()
+time.sleep(5)
+'
+}
+X

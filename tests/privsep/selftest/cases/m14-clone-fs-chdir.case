@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-clone-fs
+mode=control
+match=R3 .*r2-chdir-link
+note=R2-1: CLONE_FS thread chdirs via foreign symlink, leader writes relative path
