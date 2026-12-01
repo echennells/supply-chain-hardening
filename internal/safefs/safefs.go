@@ -57,8 +57,9 @@ type Options struct {
 	// InPlace lets a write that cannot be renamed into place (EBUSY: the file
 	// is a bind mount; or no rename-without-replace on this filesystem) fall
 	// back to writing the existing file in place, after a 0600 copy, or to a
-	// hard link for a new name (decision 5). Only for the user's own files:
-	// root never sets it and is refused with the reason.
+	// hard link for a new name (decision 5). Only a process without privilege
+	// sets it (plan.Executor: euid != 0); root, as root-apply or as the
+	// invoker, never does and is refused with the reason.
 	InPlace bool
 }
 
@@ -134,6 +135,9 @@ func inspect(dir *trust.Handle, name string, hash bool) (Entry, error) {
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFREG:
 		e.Kind = Regular
+		if hash && testHookBeforeHash != nil {
+			testHookBeforeHash(dir.Fd(), name)
+		}
 		if hash {
 			sum, info, err := hashAt(dir, name)
 			if err != nil {
@@ -362,6 +366,7 @@ var (
 	testHookAfterWrite func(dirfd int, tmp string, fd int)
 	testHookRename     func(replace bool) error
 	testHookAfterMkdir func(dirfd int, name string)
+	testHookBeforeHash func(dirfd int, name string)
 )
 
 // randName makes temporary names; a variable so a test can force a collision.

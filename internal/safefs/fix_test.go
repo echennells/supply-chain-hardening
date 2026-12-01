@@ -14,7 +14,9 @@ import (
 )
 
 func withHooks(t *testing.T) {
-	t.Cleanup(func() { testHookAfterWrite, testHookRename, testHookAfterMkdir = nil, nil, nil })
+	t.Cleanup(func() {
+		testHookAfterWrite, testHookRename, testHookAfterMkdir, testHookBeforeHash = nil, nil, nil, nil
+	})
 }
 
 // S2: the temporary file is 0600 while it holds the content, before its final
@@ -209,4 +211,66 @@ func TestMoveBack(t *testing.T) {
 		t.Fatal("MoveBack replaced an existing name")
 	}
 	wantFile(t, tr, "/usr/local/bin/npm", "npm", 0, 0, 0o755)
+}
+
+// M25: an in-place write goes only into the file that was inspected; a file
+// swapped in at the name meanwhile is refused and left as it is.
+func TestInPlaceWritesOnlyTheInspectedFile(t *testing.T) {
+	tr, r := setup(t)
+	withHooks(t)
+	tr.Dir("/home", 0, 0, 0o755)
+	tr.Dir("/home/u", u, u, 0o755)
+	tr.File("/home/u/.npmrc", "old", u, u, 0o600)
+	tr.File("/home/u/swap", "SWAPPED", u, u, 0o600)
+	h := openDir(t, r, "/home/u", trust.User(u))
+	testHookRename = func(replace bool) error {
+		os.Rename(tr.Path("/home/u/swap"), tr.Path("/home/u/.npmrc"))
+		return unix.EBUSY
+	}
+	_, err := CreateOrReplace(h, ".npmrc", []byte("new"), Options{UID: -1, GID: -1, Mode: 0o600, Prev: sum("old"), InPlace: true})
+	wantRefused(t, err, "changed before it could be written in place")
+	if c, _ := tr.Read("/home/u/.npmrc"); c != "SWAPPED" {
+		t.Fatalf("the swapped-in file was written: %q", c)
+	}
+}
+
+// M26: the in-place fallback for a new name takes it with link(2), which never
+// replaces: a file that appears at the name meanwhile is left as it is.
+func TestInPlaceNewNameNeverReplaces(t *testing.T) {
+	tr, r := setup(t)
+	withHooks(t)
+	tr.Dir("/home", 0, 0, 0o755)
+	tr.Dir("/home/u", u, u, 0o755)
+	h := openDir(t, r, "/home/u", trust.User(u))
+	testHookRename = func(replace bool) error {
+		os.WriteFile(tr.Path("/home/u/.yarnrc.yml"), []byte("someone else's"), 0o644)
+		return errNoExclusiveRename
+	}
+	_, err := CreateOrReplace(h, ".yarnrc.yml", []byte("ours"), Options{UID: -1, GID: -1, Mode: 0o644, InPlace: true})
+	wantRefused(t, err, "appeared while the new file was written")
+	if c, _ := tr.Read("/home/u/.yarnrc.yml"); c != "someone else's" {
+		t.Fatalf("replaced: %q", c)
+	}
+	noTemps(t, tr, "/home/u")
+}
+
+// rS4: the hash that decides "ours" is the inspected file's: a file swapped in
+// between the lstat and the hash (here one holding our earlier content) is
+// refused, not taken as ours.
+func TestHashIsTheInspectedFiles(t *testing.T) {
+	tr, r := setup(t)
+	withHooks(t)
+	d := openDir(t, r, "/etc", trust.Root())
+	tr.File("/etc/pip.conf", "ADMIN", 0, 0, 0o644)
+	tr.File("/etc/ours", "OURS", 0, 0, 0o644)
+	testHookBeforeHash = func(dirfd int, name string) {
+		if name == "pip.conf" {
+			os.Rename(tr.Path("/etc/ours"), tr.Path("/etc/pip.conf"))
+		}
+	}
+	_, err := CreateOrReplace(d, "pip.conf", []byte("NEW"), Options{UID: 0, GID: 0, Mode: 0o644, Prev: sum("OURS")})
+	wantRefused(t, err, "changed while being examined")
+	if c, _ := tr.Read("/etc/pip.conf"); c != "OURS" {
+		t.Fatalf("pip.conf = %q", c)
+	}
 }

@@ -4,6 +4,7 @@ package plan
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -94,7 +95,10 @@ func (e *Executor) step(s Step) report.Result {
 			return refused(s, fmt.Sprintf("%s cannot be written by this account: %v", trust.Quote(h.Path()), err))
 		}
 	}
-	opts := safefs.Options{UID: -1, GID: -1, DryRun: e.DryRun, InPlace: true}
+	// Decision 5: only a process without privilege may fall back to writing a
+	// file in place; root (the invoker itself, in a container or CI) refuses
+	// with the reason, whatever it is writing (F2 in the second review).
+	opts := safefs.Options{UID: -1, GID: -1, DryRun: e.DryRun, InPlace: os.Geteuid() != 0}
 	if s.Owner.GID != e.GID {
 		opts.GID = s.Owner.GID // the kernel allows only a group the user is in
 	}
