@@ -190,9 +190,16 @@ func TestApplyAsTheUser(t *testing.T) {
 func TestApplyAsRootInvoker(t *testing.T) {
 	tr := fakeHost(t)
 	t.Setenv("SUDO_UID", "")
+	tmpWD := t.TempDir()
+	if err := os.Chdir(tmpWD); err != nil {
+		t.Fatal(err)
+	}
 	code, out, errs := runSch("", "sch", "apply", "--env-layer")
 	if code != 0 {
 		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if got, _ := os.Getwd(); got != "/" {
+		t.Fatalf("root-invoker apply left cwd at %q; want /", got)
 	}
 	if c, _ := tr.Read("/var/roothome/.config/supply-chain-hardening/demo.txt"); c == "" {
 		t.Fatalf("root's own file missing:\n%s", out)

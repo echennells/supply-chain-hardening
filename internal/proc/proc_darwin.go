@@ -53,12 +53,20 @@ func sanitizeFDs() error {
 			return nil
 		}
 	}
+	return markUpToLimit()
+}
+
+// maxWalk is the largest open-file limit markUpToLimit walks (a var so a test
+// can lower it to verify the refusal).
+var maxWalk uint64 = 1 << 20
+
+func markUpToLimit() error {
 	var rl unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &rl); err != nil {
 		return err
 	}
 	// A limit too large to walk is refused rather than walked part way (I-e).
-	if rl.Cur > 1<<20 {
+	if rl.Cur > maxWalk {
 		return errors.New("no /dev/fd, and an open-file limit too large to walk")
 	}
 	for fd := uint64(3); fd < rl.Cur; fd++ {

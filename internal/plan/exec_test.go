@@ -166,3 +166,44 @@ func TestUserInstallWrapperCopiesSelf(t *testing.T) {
 	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{{Op: InstallWrapper, Dest: "/home/u/.local/bin/pip", Owner: rootOwn, Mode: "0755", Reason: "r"}}})
 	wantOutcomes(t, rs, "refused:no sch binary")
 }
+
+// N05 (I-f): home confinement refuses sibling prefixes (/home/u2), parent dir
+// (/home), symlinks escaping home, and DryRun pending dirs outside home.
+func TestHomeConfinementBoundary(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/home", "/srv")
+	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/home/u2", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/srv/out", testfs.UID, testfs.UserGID, 0o755)
+	tr.Link("/home/u/esc", "/srv/out", testfs.UID, testfs.UserGID)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	own := &Owner{UID: testfs.UID, GID: testfs.UserGID}
+	ex := &Executor{Resolver: r, Policy: trust.User(testfs.UID), UID: testfs.UID, GID: testfs.UserGID, Home: "/home/u"}
+	rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{
+		wf("/home/u2/evil", "x", own, "0644"),    // sibling prefix: must NOT match /home/u
+		wf("/home/evil", "x", own, "0644"),       // parent dir
+		wf("/home/u/esc/evil", "x", own, "0644"), // dir symlink escaping home
+		wf("/home/u/ok", "x", own, "0644"),       // CONTROL: inside /home/u
+	}})
+	wantOutcomes(t, rs,
+		"refused:outside the home directory",
+		"refused:outside the home directory",
+		"refused:outside the home directory",
+		"created",
+	)
+	if tr.Exists("/home/u2/evil") || tr.Exists("/home/evil") || tr.Exists("/srv/out/evil") {
+		t.Fatal("home confinement escaped")
+	}
+	// DryRun must not record an outside-home directory as pending, so the
+	// follow-up file step is refused too.
+	ex.DryRun = true
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{
+		mkdirStep("/home/u2/pending", own, "0755"),
+		wf("/home/u2/pending/f", "x", own, "0644"),
+	}})
+	wantOutcomes(t, rs, "refused:outside the home directory", "refused:does not exist")
+}

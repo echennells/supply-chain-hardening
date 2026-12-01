@@ -336,3 +336,14 @@ func TestRunTrustedRechecksExec(t *testing.T) {
 		t.Fatalf("a binary on a nosuid mount ran: %v", err)
 	}
 }
+
+// I-e / N07: when RLIMIT_NOFILE exceeds maxWalk, markUpToLimit refuses rather
+// than silently walking only part of the descriptor table.
+func TestMarkUpToLimitRefusesLargeLimit(t *testing.T) {
+	saved := maxWalk
+	maxWalk = 1
+	defer func() { maxWalk = saved }()
+	if err := markUpToLimit(); err == nil || !strings.Contains(err.Error(), "too large to walk") {
+		t.Fatalf("markUpToLimit with maxWalk=1: %v", err)
+	}
+}

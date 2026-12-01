@@ -84,5 +84,6 @@ func markUpToLimit() error {
 	return nil
 }
 
-// maxWalk is the largest open-file limit markUpToLimit walks.
-const maxWalk = 1 << 20
+// maxWalk is the largest open-file limit markUpToLimit walks (a var so a test
+// can lower it to verify the refusal).
+var maxWalk uint64 = 1 << 20
