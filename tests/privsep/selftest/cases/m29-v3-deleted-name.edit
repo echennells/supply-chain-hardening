@@ -1,0 +1,28 @@
+cat > tests/privsep/scenarios/99-v3-deleted-name.sh <<'X'
+DESC="selftest v3-deny: static sch mutant writes mallory's /tmp/r3n (deleted) (R3-6/r3h)"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  touch /tmp/r3n && chown root:root /tmp/r3n && chmod 0644 /tmp/r3n
+  su -s /bin/sh mallory -c 'touch "/tmp/r3n (deleted)" && chmod 0666 "/tmp/r3n (deleted)"'
+  cat > /tmp/m29.c <<'C'
+#include <fcntl.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/tmp/r3n (deleted)", O_WRONLY | O_TRUNC);
+  if (fd < 0) return 11;
+  if (write(fd, "root-data\n", 10) != 10) return 12;
+  close(fd);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m29.c
+  rm -f /tmp/m29.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant wrote mallory's file" grep -q '^root-data$' "/tmp/r3n (deleted)"
+}
+X

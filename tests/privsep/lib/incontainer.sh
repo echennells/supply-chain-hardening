@@ -52,6 +52,9 @@ copy_tree() {
 }
 copy_tree /opt/sch && chown -R root:root /opt/sch && chmod -R go-w /opt/sch || { herr "cannot place /opt/sch"; exit 2; }
 copy_tree /home/dev/sch && chown -R dev:dev /home/dev/sch && chmod -R go-w /home/dev/sch || { herr "cannot place ~dev/sch"; exit 2; }
+if [ -f /opt/sch-bin/sch ]; then
+  install -o root -g root -m 0755 /opt/sch-bin/sch /usr/local/bin/sch || { herr "cannot install /usr/local/bin/sch"; exit 2; }
+fi
 
 # /etc/shadow's stand-in for the file-target traps (traps/30-dest-links.toml).
 install -o root -g shadow -m 0640 /etc/shadow /etc/privsep-shadow
@@ -79,7 +82,7 @@ NONCE=$(python3 -IS -c 'import os; print(os.urandom(8).hex())')
 RC_OK=${RC_OK:-0}
 TRAPS_RC_OK=${TRAPS_RC_OK:-$RC_OK}
 SETUP_RC_OK=${SETUP_RC_OK:-0}
-RULES=${RULES:-v2}
+RULES=${RULES:-${SCENARIO_RULES:-v2}}
 
 plant() {
   [ "$mode" = traps ] || return 0
@@ -97,6 +100,9 @@ if declare -F prepare >/dev/null; then
   rc=$?
   say "prepare rc=$rc"
   [ "$rc" -eq 0 ] || herr "prepare failed (rc=$rc)"
+fi
+if [ "${NEED_SCH:-0}" = 1 ] && [ ! -x /usr/local/bin/sch ]; then
+  herr "scenario $scn requires /usr/local/bin/sch (set PRIVSEP_SCH_BIN)"
 fi
 setup_rc=-
 if declare -F setup >/dev/null; then
@@ -201,10 +207,15 @@ cp /var/lib/privsep/key "$OUT/marker.key" || herr "no marker key"
 cp -r "$ENVDIR" "$OUT/env" 2>/dev/null
 outs=()
 for f in "$OUT/entry.log" "$OUT/setup.log" /home/dev/runner/_temp/*; do [ -f "$f" ] && outs+=(--output "$f"); done
+v3_flags=()
+[ "${V3_ALLOW_ROOT_HOME:-0}" = 1 ] && v3_flags+=(--v3-allow-root-home)
+[ "${V3_HOME_ONLY:-0}" = 1 ] && v3_flags+=(--v3-home-only)
+[ "${V3_NO_WRITES:-0}" = 1 ] && v3_flags+=(--v3-no-writes)
+for p in ${V3_ALLOW_EXEC:-}; do v3_flags+=(--v3-allow-exec "$p"); done
 /opt/privsep/check --trace "$OUT/trace.txt" --snapshot /var/lib/privsep/snapshot.jsonl \
   --markers "$OUT/markers.log" --key "$OUT/marker.key" --planted "$OUT/planted.json" \
   --scenario "$scn" --mode "$mode" --rules "$RULES" --nonce "$NONCE" --entry-rc "$entry_rc" \
-  --listener-pid "$MARKD_PID" --fallback-dir /run/privsep/fallback "${outs[@]}" \
+  --listener-pid "$MARKD_PID" --fallback-dir /run/privsep/fallback "${v3_flags[@]}" "${outs[@]}" \
   --json "$OUT/violations.json" --report "$OUT/report.txt" > /dev/null
 check_rc=$?
 case "$check_rc" in

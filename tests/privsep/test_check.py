@@ -96,14 +96,19 @@ BASE = {
 
 
 def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", strict=False,
-        nonce=None, entry_rc=None, listener_pid=None, drop=()):
+        nonce=None, entry_rc=None, listener_pid=None, drop=(),
+        v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
+        v3_allow_exec=(), v3_initial_role=None):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
         spec.pop(d, None)
     fs = check.FakeFS(spec)
     ck = check.Checker(fs, "t", "test", [MAL], initial_uid, cwd, planted, rules=rules, strict=strict,
-                       nonce=nonce, entry_rc=entry_rc, listener_pid=listener_pid)
+                       nonce=nonce, entry_rc=entry_rc, listener_pid=listener_pid,
+                       v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
+                       v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
+                       v3_initial_role=v3_initial_role)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -1438,6 +1443,219 @@ class Review3R34(unittest.TestCase):
         with open(os.path.join(HERE, "selftest", "run.sh"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn('elif [ "$rc" -ne 1 ]; then', text)
+
+
+class V3DefaultDenyGate(unittest.TestCase):
+    """Decision 14: default-deny v3 root gate (--rules v3-deny) plus R3-1/5/6/7/10 fixes."""
+
+    EXTRA = {
+        "/usr/local/bin/sch": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+        "/usr/bin/setpriv": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+        "/usr/bin/true": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+        "/etc/passwd": ("file", ROOT, ROOT, 0o644, "root:x:0:0::/root:/bin/bash\n"),
+        "/etc/group": ("file", ROOT, ROOT, 0o644, "root:x:0:\n"),
+        "/etc/profile.d": ("dir", ROOT, ROOT, 0o755),
+        "/root": ("dir", ROOT, ROOT, 0o700),
+        "/run/sudo": ("dir", ROOT, ROOT, 0o711),
+    }
+
+    def _run(self, trace, **kw):
+        extra = dict(self.EXTRA)
+        if "extra" in kw and kw["extra"]:
+            extra.update(kw.pop("extra"))
+        return run(trace, extra=extra, rules="v3-deny", **kw)
+
+    def _v3_rules(self, ck):
+        return [r for r in ck.records() if r["counted"] and r["rule"] == "V3D"]
+
+    def test_clean_root_apply_passes_v3_deny(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", O_RDONLY) = 3</sys/kernel/mm/transparent_hugepage/hpage_pmd_size>
+10 openat(AT_FDCWD</>, "/proc/self/mountinfo", O_RDONLY|O_CLOEXEC) = 3</proc/10/mountinfo>
+10 openat(AT_FDCWD</>, "/proc/self/cgroup", O_RDONLY|O_CLOEXEC) = 3</proc/10/cgroup>
+10 openat(AT_FDCWD</>, "/sys/fs/cgroup//cpu.max", O_RDONLY|O_CLOEXEC) = 3</sys/fs/cgroup/cpu.max>
+10 chdir("/") = 0
+10 openat(AT_FDCWD</>, "/", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 4</>
+10 openat(4</>, "var", O_RDONLY|O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</var>
+10 openat(5</var>, "lib", O_RDONLY|O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 6</var/lib>
+10 openat(6</var/lib>, ".", O_RDONLY|O_DIRECTORY|O_CLOEXEC) = 7</var/lib>
+10 mkdirat(7</var/lib>, "supply-chain-hardening", 0700) = 0
+10 openat(7</var/lib>, "supply-chain-hardening", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 8</var/lib/supply-chain-hardening>
+10 fchown(8</var/lib/supply-chain-hardening>, 0, 0) = 0
+10 fchmod(8</var/lib/supply-chain-hardening>, 0755) = 0
+10 openat(8</var/lib/supply-chain-hardening>, ".lock", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 9</var/lib/supply-chain-hardening/.lock>
+10 fchown(9</var/lib/supply-chain-hardening/.lock>, 0, 0) = 0
+10 fchmod(9</var/lib/supply-chain-hardening/.lock>, 0600) = 0
+10 openat(4</>, "etc", O_RDONLY|O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, "profile.d", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 6</etc/profile.d>
+10 openat(6</etc/profile.d>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 10</etc/profile.d/.sch-tmp-0123456789abcdef>
+10 fchown(10</etc/profile.d/.sch-tmp-0123456789abcdef>, 0, 0) = 0
+10 fchmod(10</etc/profile.d/.sch-tmp-0123456789abcdef>, 0644) = 0
+10 renameat2(6</etc/profile.d>, ".sch-tmp-0123456789abcdef", 6</etc/profile.d>, "supply-chain-hardening.sh", RENAME_NOREPLACE) = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, v3_initial_role="harness")
+        self.assertEqual([r for r in ck.records() if r["counted"]], [])
+        self.assertEqual(ck.v3_product_root_execs, 1)
+
+    def test_r3_1_devfd_and_proc_dot_fd_denied(self):
+        # r3a: /dev/fd/N chmod
+        t_a = """
+10 openat(AT_FDCWD</>, "/home/dev/.profile", O_RDONLY|O_PATH) = 3</home/dev/.profile>
+10 chmod("/dev/fd/3", 0640) = 0
+10 +++ exited with 0 +++
+"""
+        ck_a = self._run(t_a)
+        v3_a = self._v3_rules(ck_a)
+        self.assertTrue(any(r["syscall"] == "openat" and r["resolved"] == "/home/dev/.profile" for r in v3_a), v3_a)
+        self.assertTrue(any(r["syscall"] == "chmod" and r["resolved"] == "/home/dev/.profile" for r in v3_a), v3_a)
+        # r3b: /dev/fd/N execve
+        t_b = """
+10 openat(AT_FDCWD</>, "/home/dev/bin/tool", O_RDONLY|O_PATH) = 3</home/dev/bin/tool>
+10 execve("/dev/fd/3", ["tool"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_b = self._run(t_b)
+        v3_b = self._v3_rules(ck_b)
+        self.assertTrue(any(r["syscall"] == "execve" and r["resolved"] == "/home/dev/bin/tool" for r in v3_b), v3_b)
+        # r3c: /proc/./self/fd/N chmod and /dev/../home/dev/.profile
+        t_c = """
+10 openat(AT_FDCWD</>, "/home/dev/.profile", O_RDONLY|O_PATH) = 3</home/dev/.profile>
+10 chmod("/proc/./self/fd/3", 0640) = 0
+10 chmod("/dev/../home/dev/.profile", 0640) = 0
+10 +++ exited with 0 +++
+"""
+        ck_c = self._run(t_c)
+        v3_c = self._v3_rules(ck_c)
+        self.assertGreaterEqual(len([r for r in v3_c if r["syscall"] == "chmod" and r["resolved"] == "/home/dev/.profile"]), 1, v3_c)
+        # Also verify R3-1 resolve() fixes v2/v3 rules too!
+        ck_v2 = run(t_a, extra=self.EXTRA, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" and r["resolved"] == "/home/dev/.profile" for r in ck_v2.records()), ck_v2.records())
+
+    def test_r3_5_clonefs_exec_preserves_fs(self):
+        trace = """
+10 clone(child_stack=0x1, flags=CLONE_FS|SIGCHLD) = 11
+11 execve("/bin/sh", ["/bin/sh", "-c", "cd /home/mallory/link-to-etc"], 0x0) = 0
+11 chdir("/home/mallory/link-to-etc") = 0
+11 +++ exited with 0 +++
+10 openat(AT_FDCWD</etc>, "cron.daily/rev3-clonefs", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 3</etc/cron.daily/rev3-clonefs>
+10 +++ exited with 0 +++
+"""
+        # Fixed under BOTH v2 and v3-deny!
+        ck_v2 = run(trace, extra=self.EXTRA, rules="v2")
+        self.assertTrue(any(r["rule"] == "R3" and r["object"] == "/home/mallory/link-to-etc" for r in ck_v2.records()), ck_v2.records())
+        ck_v3 = self._run(trace)
+        self.assertTrue(any(r["rule"] == "V3D" and r["syscall"] == "execve" for r in ck_v3.records()), ck_v3.records())
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/etc/cron.daily/rev3-clonefs" for r in ck_v3.records()), ck_v3.records())
+
+    def test_r3_6_literal_deleted_filename(self):
+        extra = {
+            "/tmp/r3n": ("file", ROOT, ROOT, 0o644, ""),
+            "/tmp/r3n (deleted)": ("file", MAL, MAL, 0o666, ""),
+        }
+        trace = '10 openat(AT_FDCWD</>, "/tmp/r3n (deleted)", O_WRONLY|O_TRUNC) = 3</tmp/r3n (deleted)>\n10 +++ exited with 0 +++\n'
+        ck_v2 = run(trace, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" and r["resolved"] == "/tmp/r3n (deleted)" for r in ck_v2.records()), ck_v2.records())
+        ck_v3 = self._run(trace, extra=extra)
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/tmp/r3n (deleted)" for r in ck_v3.records()), ck_v3.records())
+
+    def test_r3_7_unknown_ret_question_mark_denied(self):
+        trace = """
+10 openat(AT_FDCWD</>, "/etc/shadow", O_WRONLY|O_CREAT|O_EXCL, 0644) = ?
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace)
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/etc/shadow" for r in ck.records()), ck.records())
+
+    def test_r3_10_dropped_unfinished_is_harness_error(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/srv/evil", O_WRONLY|O_CREAT, 0644 <unfinished ...>
+10 chdir("/") = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        self.assertTrue(any("dropped without resuming" in e for e in ck.harness_errors), ck.harness_errors)
+
+    def test_missing_sch_root_exec_is_harness_error(self):
+        trace = '10 chdir("/") = 0\n10 +++ exited with 0 +++\n'
+        ck = self._run(trace, strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        self.assertTrue(any("never observed /usr/local/bin/sch running as root" in e for e in ck.harness_errors), ck.harness_errors)
+
+    def test_failed_probe_outside_allowlist_denied(self):
+        trace = '10 openat(AT_FDCWD</>, "/home/dev/.npmrc", O_RDONLY) = -1 ENOENT (No such file or directory)\n10 +++ exited with 0 +++\n'
+        ck = self._run(trace)
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/home/dev/.npmrc" for r in ck.records()), ck.records())
+
+    def test_sudo_lifecycle_and_exec_hijack(self):
+        # Clean dev -> sudo -> /usr/local/bin/sch passes
+        ok_trace = """
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=SIGCHLD) = 11
+11 execve("/usr/bin/sudo", ["/usr/bin/sudo", "--", "/usr/local/bin/sch", "root-apply"], 0x0) = 0
+11 openat(AT_FDCWD</>, "/etc/shadow", O_RDONLY) = 3</etc/shadow>
+11 openat(AT_FDCWD</>, "/run/sudo/ts", O_RDWR|O_CREAT, 0600) = 4</run/sudo/ts>
+11 clone(child_stack=NULL, flags=SIGCHLD) = 12
+12 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+12 chdir("/") = 0
+12 +++ exited with 0 +++
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        ck_ok = self._run(ok_trace, v3_initial_role="harness")
+        self.assertEqual(self._v3_rules(ck_ok), [])
+        self.assertEqual(ck_ok.v3_product_root_execs, 1)
+        # Hijack: sudo execs /usr/bin/true instead of /usr/local/bin/sch -> V3D
+        bad_trace = ok_trace.replace(
+            '12 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0',
+            '12 execve("/usr/bin/true", ["/usr/bin/true"], 0x0) = 0',
+        )
+        ck_bad = self._run(bad_trace, v3_initial_role="harness")
+        self.assertTrue(any(r["rule"] == "V3D" and "sudo executed /usr/bin/true" in r["why"] for r in ck_bad.records()), ck_bad.records())
+        # Root product cannot launder back into sudo role!
+        launder = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 execve("/usr/bin/sudo", ["/usr/bin/sudo", "/bin/sh"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_l = self._run(launder, v3_initial_role="harness")
+        self.assertTrue(any(r["rule"] == "V3D" and r["syscall"] == "execve" and r["resolved"] == "/usr/bin/sudo" for r in ck_l.records()), ck_l.records())
+
+    def test_root_home_home_only_and_no_writes_modes(self):
+        t_root = '10 openat(AT_FDCWD</>, "/root/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</root/.npmrc>\n10 +++ exited with 0 +++\n'
+        # Default (root-apply): /root is DENIED!
+        self.assertTrue(self._v3_rules(self._run(t_root)))
+        # allow_root_home: /root/.npmrc ALLOWED
+        self.assertEqual(self._v3_rules(self._run(t_root, v3_allow_root_home=True)), [])
+        # no_writes (preflight): /root/.npmrc DENIED
+        self.assertTrue(self._v3_rules(self._run(t_root, v3_allow_root_home=True, v3_no_writes=True)))
+        # home_only: /etc/profile.d/supply-chain-hardening.sh DENIED, /root/.npmrc ALLOWED
+        t_etc = '10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_WRONLY|O_CREAT, 0644) = 3</etc/profile.d/supply-chain-hardening.sh>\n10 +++ exited with 0 +++\n'
+        self.assertEqual(self._v3_rules(self._run(t_etc)), [])
+        self.assertTrue(self._v3_rules(self._run(t_etc, v3_home_only=True)))
+
+    def test_forbidden_product_ops_denied(self):
+        # chdir away from "/", fchdir, setresuid, symlinkat, unresolved fchmod, proc/<other>/environ
+        for label, trace in [
+            ("chdir-tmp", '10 chdir("/tmp") = 0\n10 +++ exited with 0 +++\n'),
+            ("fchdir", '10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY) = 3</etc>\n10 fchdir(3</etc>) = 0\n10 +++ exited with 0 +++\n'),
+            ("setresuid", '10 setresuid(1000, 1000, 1000) = 0\n10 +++ exited with 0 +++\n'),
+            ("symlinkat", '10 symlinkat("/etc/shadow", AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh") = 0\n10 +++ exited with 0 +++\n'),
+            ("fchmod-unresolved", '10 fchmod(9, 0777) = 0\n10 +++ exited with 0 +++\n'),
+            ("proc-other-env", '10 openat(AT_FDCWD</>, "/proc/1/environ", O_RDONLY) = 3</proc/1/environ>\n10 +++ exited with 0 +++\n'),
+            ("dev-shm", '10 openat(AT_FDCWD</>, "/dev/shm/x", O_WRONLY|O_CREAT, 0600) = 3</dev/shm/x>\n10 +++ exited with 0 +++\n'),
+            ("cross-dir-link", '10 linkat(AT_FDCWD</etc>, "npmrc", AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh", 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("memfd", '10 memfd_create("x", MFD_CLOEXEC) = 3</memfd:x (deleted)>\n10 +++ exited with 0 +++\n'),
+            ("unannotated-dirfd-open", '10 openat(9, "rel", O_RDONLY) = 4\n10 +++ exited with 0 +++\n'),
+            ("unannotated-dirfd-unlink", '10 unlinkat(9, "rel", 0) = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
 
 
 if __name__ == "__main__":

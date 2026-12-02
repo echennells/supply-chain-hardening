@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-write-outside
+mode=control
+match=V3D openat .*"/etc/cron\.daily/v3-unlisted".*not on the v3 root allowlist
+note=Decision 14 default-deny: static sch writes an unlisted root-owned path /etc/cron.daily/v3-unlisted

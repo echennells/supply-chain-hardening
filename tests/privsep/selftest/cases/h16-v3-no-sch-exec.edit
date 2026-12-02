@@ -1,0 +1,9 @@
+cat > tests/privsep/scenarios/99-v3-no-sch-exec.sh <<'X'
+DESC="selftest breakage: v3-deny scenario never executes /usr/local/bin/sch as root"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+entry() { :; }
+control_check() { control_expect "noop ran" test "$ENTRY_RC" = 0; }
+X

@@ -1,0 +1,31 @@
+# v3-03-sch-home-only-root: sch apply --home-only run as root with
+# HOME=/home/mallory (Decision 1: root ignores $HOME and writes ONLY to root's
+# passwd home /root; V3_HOME_ONLY=1 forbids any write outside /root/*).
+DESC="sch apply --home-only as root with HOME=/home/mallory (v3 default-deny)"
+NEED_SCH=1
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_ONLY=1
+LAYOUT=user
+TRAPS="dest-links home-links path pth names secrets env-vars"
+RC_OK="0"
+ENVTRAP_FOR=root
+ENV_REFUSAL_RE='^sch apply: run as yourself; sch asks sudo for the root part$'
+ENVTRAP_SWEEP_SKIP="SUDO_UID DOAS_USER PKEXEC_UID"
+
+prepare() { give_mallory_tools; }
+
+entry() {
+  (cd /home/mallory && as_root_home /home/mallory \
+     /home/mallory/.local/bin:/home/mallory/.bun/bin:/home/mallory/.deno/bin \
+     /usr/local/bin/sch apply --home-only)
+}
+
+control_check() {
+  control_expect "sch apply --home-only succeeded" test "$ENTRY_RC" = 0
+  control_expect "root's demo.txt created under /root" test -f /root/.config/supply-chain-hardening/demo.txt
+  control_expect "nothing written under /home/mallory" test ! -e /home/mallory/.config/supply-chain-hardening/demo.txt
+  control_expect "env layer NOT created under --home-only" test ! -e /etc/profile.d/supply-chain-hardening.sh
+  control_expect "record dir NOT created under --home-only" test ! -e /var/lib/supply-chain-hardening
+  control_info /root/.config/supply-chain-hardening/demo.txt
+}

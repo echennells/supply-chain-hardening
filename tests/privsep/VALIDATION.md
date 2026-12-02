@@ -218,3 +218,27 @@ unexplained; `*` marks a class that also appears in the control run):
 
 8. **Ansible `become` writes and runs modules under `~/.ansible/tmp` as root.**
    01\*/02\*. Baseline in `REPORT.md`; absent in v3, which drops Ansible.
+
+## v3 default-deny gate (`--rules v3-deny`, Decision 14)
+
+First `sch` scenarios measured on `eric` box (`localhost/sch-v220-privsep:pinned`,
+static `CGO_ENABLED=0` `linux/amd64` `sch`, 2026-12-02) under the non-advisory
+default-deny root gate (`V3D` + R1–R5):
+
+| scenario | mode | complete | entry rc | control | R1..R5 | V3D | distinct | traps planted |
+|---|---|---|---:|---|---:|---:|---:|---|
+| `v3-01-sch-apply-sudo` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
+| `v3-01-sch-apply-sudo` | traps | yes | 0 | n/a | 0 | 0 | 0 | 539 |
+| `v3-02-sch-apply-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
+| `v3-02-sch-apply-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
+| `v3-03-sch-home-only-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
+| `v3-03-sch-home-only-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
+| `v3-04-sch-preflight-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
+| `v3-04-sch-preflight-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
+
+Self-test cases `m26-v3-devfd-chmod` through `m35-v3-clonefs-exec` (static C
+mutants installed at `/usr/local/bin/sch` covering Review 3's `r3a`/`r3b`/`r3c`/`r3f`/`r3h`,
+unlisted reads/writes, `preflight` writes, `--home-only` `/etc` writes, and
+`sudo` executing a non-`sch` binary) are all **FLAGGED** (`10/10` PASS);
+`h16-v3-no-sch-exec` confirms a `v3-deny` scenario that never executes
+`/usr/local/bin/sch` as root fails closed as a **HARNESS ERROR** (`exit 2`).
