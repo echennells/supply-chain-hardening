@@ -6,12 +6,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
 )
 
@@ -231,6 +233,40 @@ func TestRecordParentNeverMade(t *testing.T) {
 	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
 		"refused:the record directory", "refused:the record directory")
 	tr.SameSnapshot(before)
+}
+
+// I5-b (Decision 13): exercise walking /var -> private/var to reach RecordDir
+// on macOS CI using DefaultAllowlist(), and verify the alias logic + negative
+// controls on Linux as well.
+func TestRecordDirThroughDarwinVarAlias(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/etc/profile.d", "/private"+recordParent)
+	tr.Link("/var", "private/var", 0, 0)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	allow := DefaultAllowlist()
+	if runtime.GOOS != "darwin" {
+		allow.Aliases = map[string]string{"/var": "/private/var"}
+	}
+	ex := &Executor{Resolver: r, Allow: allow}
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
+	if !tr.Exists("/private"+RecordDir+"/"+RecordName) || !tr.Exists("/private"+RecordDir+"/"+LockName) {
+		t.Fatalf("record and lock were not created under /private%s", RecordDir)
+	}
+	// CONTROL: without the /var alias, walking /var -> private/var is refused.
+	noAlias := DefaultAllowlist()
+	noAlias.Aliases = nil
+	exNo := &Executor{Resolver: r, Allow: noAlias}
+	want(t, exNo.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
+		"refused:resolves to /private"+recordParent, "refused:resolves to /private"+recordParent)
+	// Non-root /var link is refused even with the alias.
+	os.Remove(tr.Path("/var"))
+	tr.Link("/var", "private/var", testfs.UID, testfs.UserGID)
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
+		"refused:link not owned by root", "refused:link not owned by root")
 }
 
 // mtime is a fake-root path's modification time.

@@ -67,12 +67,14 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 // wrapper, so it is called as a trap.
 const sysFreadlink = 551
 
-// freadlinkOK checks the kernel once: the trap is made only where the kernel
-// has the syscall, so an older macOS refuses with a line rather than crashing.
-var freadlinkOK = sync.OnceValue(func() bool {
+func probeFreadlink() bool {
 	release, err := unix.Sysctl("kern.osrelease")
 	return err == nil && freadlinkSupported(release)
-})
+}
+
+// freadlinkOK checks the kernel once: the trap is made only where the kernel
+// has the syscall, so an older macOS refuses with a line rather than crashing.
+var freadlinkOK = sync.OnceValue(probeFreadlink)
 
 // readLinkFD opens the link itself (O_SYMLINK), fstats that descriptor and
 // reads the target through it with freadlink(2), so the owner judged and the

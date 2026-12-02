@@ -3,11 +3,15 @@
 package safefs
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
@@ -272,5 +276,53 @@ func TestHashIsTheInspectedFiles(t *testing.T) {
 	wantRefused(t, err, "changed while being examined")
 	if c, _ := tr.Read("/etc/pip.conf"); c != "OURS" {
 		t.Fatalf("pip.conf = %q", c)
+	}
+}
+
+// I5-a: CopyBeside uses UTC so $TZ never chooses a file root opens (a FIFO in
+// TZ previously blocked CopyBeside in a fresh process before time.Local cached).
+func TestCopyBesideIgnoresTZ(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cfg"), []byte("secret=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "tz.fifo")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperCopyBesideTZ$")
+	cmd.Env = append(os.Environ(), "TZ="+fifo, "SCH_TEST_TZ_DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("CopyBeside with TZ=%s failed (ctx=%v): %v\n%s", fifo, ctx.Err(), err, out)
+	}
+}
+
+func TestHelperCopyBesideTZ(t *testing.T) {
+	dir := os.Getenv("SCH_TEST_TZ_DIR")
+	if dir == "" {
+		t.Skip("helper only")
+	}
+	r, err := trust.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	p := trust.Root()
+	if uid := os.Geteuid(); uid != 0 {
+		p = trust.User(uid)
+	}
+	h, err := r.OpenDir("/", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if _, err := CopyBeside(h, "cfg"); err != nil {
+		t.Fatalf("CopyBeside: %v", err)
 	}
 }

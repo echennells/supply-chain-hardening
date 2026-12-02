@@ -68,6 +68,7 @@ jobs:
       - name: Dependencies are the standard library and golang.org/x/sys only
         run: |
           set -euo pipefail
+          if [ -e vendor ]; then echo "::error::vendor/ directory must not exist (R5-2)"; exit 1; fi
           go mod verify
           go mod tidy -diff
           got=$(go list -m all | sort)
@@ -137,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/second-tree"
-          build() { (cd "$1" && GOCACHE="$(mktemp -d)" go build -trimpath -o "$2" ./cmd/sch); }
+          build() { (cd "$1" && GOCACHE="$(mktemp -d)" go build -mod=readonly -trimpath -o "$2" ./cmd/sch); }
           build "$GITHUB_WORKSPACE" "$RUNNER_TEMP/sch-1"
           build "$RUNNER_TEMP/second-tree" "$RUNNER_TEMP/sch-2"
           sha256sum "$RUNNER_TEMP/sch-1" "$RUNNER_TEMP/sch-2"
