@@ -709,7 +709,8 @@ func CopyBeside(dir *trust.Handle, name string) (string, error) {
 	if err := f.Sync(); err != nil {
 		return "", refusal(dir, name, "the copy could not be synced", err)
 	}
-	base := fmt.Sprintf("%s.%d.%s", name, os.Getpid(), time.Now().Format("2006-01-02@15:04:05"))
+	// UTC: time.Now().Format in local time opens whatever file $TZ names (I5-a).
+	base := fmt.Sprintf("%s.%d.%s", name, os.Getpid(), time.Now().UTC().Format("2006-01-02@15:04:05"))
 	for n := 1; n <= 20; n++ {
 		cand := base + "~"
 		if n > 1 {

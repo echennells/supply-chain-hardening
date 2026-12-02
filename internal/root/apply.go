@@ -193,10 +193,12 @@ func openLock(dirfd int) (int, error) {
 	}
 	if err := unix.Fchown(fd, rootUID, rootGID); err != nil {
 		unix.Close(fd)
+		unix.Unlinkat(dirfd, LockName, 0)
 		return -1, fmt.Errorf("its owner cannot be set: %v", err)
 	}
 	if err := unix.Fchmod(fd, uint32(lockMode)); err != nil {
 		unix.Close(fd)
+		unix.Unlinkat(dirfd, LockName, 0)
 		return -1, fmt.Errorf("its mode cannot be set: %v", err)
 	}
 	return fd, nil

@@ -51,7 +51,10 @@ var (
 // config files (merge only), the record and its directory, and wrappers for
 // the tools v2 wraps in root-owned bin directories. Nothing in
 // /usr/local/libexec yet: root installs no helper there until a pinned,
-// verified download exists, and then under exact names.
+// verified download exists, and then under exact names. Auxiliary files root
+// creates inside an already-allowlisted directory (RecordDir/.lock, .sch-*
+// staging temps, and 0600 overwrite copies) are reached through that
+// directory's handle under fixed or generated names and are not Match targets.
 var rootRules = []Rule{
 	{Path: "/etc/profile.d/supply-chain-hardening.sh", Ops: write},
 	{Path: "/etc/profile.d/npq-aliases.sh", Ops: write},

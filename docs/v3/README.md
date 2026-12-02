@@ -64,7 +64,7 @@ Go 1.25.14, the standard library and `golang.org/x/sys` only. The release
 build is reproducible:
 
 ```bash
-GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -trimpath -o sch ./cmd/sch
+GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -mod=readonly -trimpath -o sch ./cmd/sch
 ./sch version
 ./sch preflight
 ```
@@ -91,17 +91,21 @@ go test -run '^$' -fuzz FuzzRootInput -fuzztime 60s ./internal/root   # as root
 ```
 
 `TestRootSideReadsNoEnvironmentOrCwd` (`internal/root`) needs the `go`
-command: it lists the import graph of `cmd/sch` for Linux and macOS (`go list
--deps -export`), type-checks every package in it, and fails on any identifier
-used from `os`, `syscall`, `golang.org/x/sys/unix`, `os/exec`, `os/user`,
-`path/filepath`, `time` and the other watched packages that is not on the
-reviewed list in that test, each entry with its reason and the functions it
-may appear in. A path resolved against the working directory must be a
-constant absolute path, and no call may pass a constant directory descriptor
-(`AT_FDCWD`). `cmd/sch`'s `TestRootApplyIgnoresAmbientInput` is the
-behavioural half: root-apply under a hostile working directory and an
-environment that sets every upper-case string in the sources writes exactly
-what a clean run writes, from `/`.
+command: it lists the import graph of `cmd/sch` for all four release targets
+(`linux`/`darwin` × `amd64`/`arm64`, `-mod=readonly`, refusing any `vendor/`
+tree, unexpected module, or unbuilt `.go` file such as cgo), type-checks every
+package in it, and fails on any identifier used from `os`, `syscall`,
+`golang.org/x/sys/unix`, `os/exec`, `os/user`, `flag`, `path/filepath`, `time`
+and the other watched packages that is not on the reviewed list in that test,
+each entry with its reason, enforced argument/assignment invariants, and the
+functions it may appear in. Watched functions may not be leaked as values or
+through closures, deny-listed method names (`Chdir`, `Run`, …) may not be
+reached through interfaces, a path resolved against the working directory must
+be an allowed constant absolute path, and directory descriptors must come from
+a trusted handle or `openat` (never a constant or unreviewed `int`). `cmd/sch`'s
+`TestRootApplyIgnoresAmbientInput` is the behavioural half: root-apply under a
+hostile working directory and an environment that sets every upper-case string
+in the sources writes exactly what a clean run writes, from `/`.
 
 Fuzz targets: `FuzzOpenPath`, `FuzzLinkTarget` (`internal/trust`);
 `FuzzRootInput`, `FuzzRootOptions`, `FuzzAllowlistMatch` (`internal/root`);
