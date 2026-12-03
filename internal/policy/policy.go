@@ -1,0 +1,354 @@
+// Package policy holds the hardening policy's numbers: every per-tool value v2
+// derives from the one window, release_age_hours, and the version tiers that
+// decide which keys a tool's file gets. Each function cites the v2 expression it
+// reproduces; testdata/v2 holds what v2 itself computed (tests/v2golden), for
+// every window from 1 to 8760.
+//
+// Pure: no file, environment, clock or process. The time comes in as a value.
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The window's range (decisions.md 10: validation, not a policy change).
+const (
+	MinHours = 1
+	MaxHours = 8760
+)
+
+// CheckHours refuses a window outside MinHours..MaxHours.
+func CheckHours(h int) error {
+	if h < MinHours || h > MaxHours {
+		return fmt.Errorf("release_age_hours %d is outside %d..%d", h, MinHours, MaxHours)
+	}
+	return nil
+}
+
+// days is v2's `[1, (release_age_hours | int / 24) | int] | max`: whole days,
+// rounded down, and never 0, which npm, Bundler and Poetry read as no gate.
+func days(h int) int { return max(1, h/24) }
+
+// NpmMinReleaseAgeDays is min-release-age in the npmrc files and
+// NPM_CONFIG_MIN_RELEASE_AGE (defaults/main.yml:56 npm_minimum_release_age_days).
+func NpmMinReleaseAgeDays(h int) int { return days(h) }
+
+// PnpmMinReleaseAgeMinutes is pnpm's minimumReleaseAge, minutes
+// (defaults/main.yml:57 pnpm_minimum_release_age_minutes: release_age_hours * 60).
+func PnpmMinReleaseAgeMinutes(h int) int { return h * 60 }
+
+// BunMinReleaseAgeSeconds is bun's minimumReleaseAge, a bare integer of seconds
+// (defaults/main.yml:66 bun_minimum_release_age_seconds: release_age_hours * 3600).
+func BunMinReleaseAgeSeconds(h int) int { return h * 3600 }
+
+// ComposerCooldownSeconds is config.policy.cooldown.period and
+// COMPOSER_POLICY_COOLDOWN_PERIOD (defaults/main.yml:74 composer_cooldown_seconds).
+func ComposerCooldownSeconds(h int) int { return h * 3600 }
+
+// BundlerCooldownDays is BUNDLE_COOLDOWN (defaults/main.yml:79 bundler_cooldown_days).
+func BundlerCooldownDays(h int) int { return days(h) }
+
+// PoetryMinReleaseAgeDays is solver.min-release-age and
+// POETRY_SOLVER_MIN_RELEASE_AGE (defaults/main.yml:83 poetry_min_release_age_days).
+func PoetryMinReleaseAgeDays(h int) int { return days(h) }
+
+// YarnMinimalAgeGate is npmMinimalAgeGate, integer minutes
+// (defaults/main.yml:164 yarn_minimal_age_gate: release_age_hours * 60).
+func YarnMinimalAgeGate(h int) int { return h * 60 }
+
+// DenoMinimumDependencyAge is deno's --minimum-dependency-age, an ISO 8601 day
+// count floored at P1D (defaults/main.yml:174 deno_minimum_dependency_age:
+// "P{{ (release_age_hours | int // 24) if (release_age_hours | int) >= 24 else 1 }}D").
+func DenoMinimumDependencyAge(h int) string {
+	d := 1
+	if h >= 24 {
+		d = h / 24
+	}
+	return "P" + strconv.Itoa(d) + "D"
+}
+
+// CargoGlobalMinPublishAge is cargo-cooldown's global-min-publish-age
+// (templates/cargo-cooldown.toml.j2:64 "{{ release_age_hours | int }} hours").
+func CargoGlobalMinPublishAge(h int) string { return strconv.Itoa(h) + " hours" }
+
+// RollingCutoff is the uv and pip cutoff when it is "rolling": the window back
+// from now, rounded down to midnight UTC. defaults/main.yml:135-136
+// (sch_uv_cutoff, sch_pip_cutoff) run `date -u -d @<epoch - h*3600>
+// +%Y-%m-%dT00:00:00Z`, where epoch is whole seconds; the refresh timer
+// (templates/age-gate-refresh.sh.j2:43) uses the same formula. Only the
+// instant of now is used, never its zone.
+func RollingCutoff(now time.Time, h int) (string, error) {
+	if err := CheckHours(h); err != nil {
+		return "", err
+	}
+	y, m, d := civilDate(now.Unix() - int64(h)*3600)
+	// v2's preflight asserts four year digits (tasks/preflight.yml:509).
+	if y < 1970 || y > 9999 {
+		return "", fmt.Errorf("the clock gives a cutoff in year %d", y)
+	}
+	return fmt.Sprintf("%04d-%02d-%02dT00:00:00Z", y, m, d), nil
+}
+
+// CutoffPrecision is how a rolling cutoff is rounded. DECISION FOR ERIC: the
+// role rounds down to midnight UTC (CutoffToTheDay, the zero value);
+// action/harden.sh outside --home-only keeps it to the second
+// (CutoffToTheSecond, action/harden.sh:3037-3052).
+type CutoffPrecision int
+
+const (
+	CutoffToTheDay CutoffPrecision = iota
+	CutoffToTheSecond
+)
+
+// RollingCutoffToTheSecond is action/harden.sh's cutoff outside --home-only:
+// `date -u -d "N hours ago" +%Y-%m-%dT%H:%M:%SZ` (action/harden.sh:3037), the
+// window back from now to the whole second.
+func RollingCutoffToTheSecond(now time.Time, h int) (string, error) {
+	if err := CheckHours(h); err != nil {
+		return "", err
+	}
+	u := now.Unix() - int64(h)*3600
+	y, m, d := civilDate(u)
+	if y < 1970 || y > 9999 {
+		return "", fmt.Errorf("the clock gives a cutoff in year %d", y)
+	}
+	sec := u % 86400
+	if sec < 0 {
+		sec += 86400
+	}
+	return fmt.Sprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, sec/3600, sec/60%60, sec%60), nil
+}
+
+// civilDate is the UTC calendar date of a Unix time, by arithmetic alone
+// (H. Hinnant's days-to-civil), so no zone database is consulted.
+func civilDate(unix int64) (y int64, m, d int) {
+	days := unix / 86400
+	if unix%86400 < 0 {
+		days--
+	}
+	z := days + 719468
+	era := z / 146097
+	if z < 0 && z%146097 != 0 {
+		era--
+	}
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	y = yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	d = int(doy - (153*mp+2)/5 + 1)
+	if mp < 10 {
+		m = int(mp + 3)
+	} else {
+		m = int(mp - 9)
+	}
+	if m <= 2 {
+		y++
+	}
+	return y, m, d
+}
+
+// Rolling is the value of uv_exclude_newer and pip_uploaded_prior_to that
+// means the formula above, kept current; anything else is a pin.
+const Rolling = "rolling"
+
+var (
+	// tasks/preflight.yml:509, the pip cutoff: an absolute instant with a literal Z.
+	pipCutoffRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$`)
+	// defaults/main.yml:346 (sch_uv_env_cutoff) and the first form of
+	// tasks/preflight.yml:541: an absolute instant, Z or an offset.
+	instantRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+	// tasks/preflight.yml:542-544: the other uv forms.
+	uvOtherRe = []*regexp.Regexp{
+		regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`),
+		regexp.MustCompile(`^[0-9]+ ?(second|minute|hour|day|week)s?$`),
+		regexp.MustCompile(`^P(T[0-9]+[HMS]|[0-9]+[DW])$`),
+	}
+)
+
+// Cutoffs are the three cutoff values the files and the env layer carry.
+type Cutoffs struct {
+	UV    string // exclude-newer in uv.toml (sch_uv_cutoff)
+	Pip   string // uploaded-prior-to in pip.conf, PIP_UPLOADED_PRIOR_TO (sch_pip_cutoff)
+	UVEnv string // UV_EXCLUDE_NEWER in the env layer, "" for none (sch_uv_env_cutoff)
+}
+
+// ComputeCutoffs resolves the cutoffs as defaults/main.yml does, and refuses
+// what tasks/preflight.yml would stop the play on.
+//
+// uvExcludeNewer is uv_exclude_newer: Rolling or a pin. pipUploadedPriorTo is
+// pip_uploaded_prior_to; "" stands for its default, "{{ uv_exclude_newer }}".
+// uvEnv is uv_exclude_newer_env; pipGate is pip_age_gate (preflight checks the
+// pip value only when it is on); p is how "rolling" is rounded. A value is
+// matched whole: a trailing newline, which Python's `$` would let through, is
+// refused.
+func ComputeCutoffs(now time.Time, h int, uvExcludeNewer, pipUploadedPriorTo string, uvEnv, pipGate bool, p CutoffPrecision) (Cutoffs, error) {
+	var c Cutoffs
+	roll, err := RollingCutoff(now, h)
+	if p == CutoffToTheSecond {
+		roll, err = RollingCutoffToTheSecond(now, h)
+	}
+	if err != nil {
+		return c, err
+	}
+	if pipUploadedPriorTo == "" {
+		pipUploadedPriorTo = uvExcludeNewer
+	}
+	c.UV, c.Pip = uvExcludeNewer, pipUploadedPriorTo
+	if c.UV == Rolling {
+		c.UV = roll
+	}
+	if c.Pip == Rolling {
+		c.Pip = roll
+	}
+	if strings.ContainsAny(c.UV, "\n\r") || !validUV(c.UV) {
+		return Cutoffs{}, errors.New("uv_exclude_newer must be rolling, an absolute RFC 3339 instant, a date, or a span uv 0.9.17+ accepts")
+	}
+	if pipGate && !pipCutoffRe.MatchString(c.Pip) {
+		return Cutoffs{}, errors.New("pip_uploaded_prior_to must be rolling or an absolute RFC 3339 instant ending in a literal Z")
+	}
+	if uvEnv && instantRe.MatchString(c.UV) {
+		c.UVEnv = c.UV
+	}
+	return c, nil
+}
+
+func validUV(s string) bool {
+	if instantRe.MatchString(s) {
+		return true
+	}
+	for _, re := range uvOtherRe {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// Version is a tool version as its numeric components.
+type Version []int
+
+var versionRe = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
+
+// ParseVersion reads a dotted run of decimal numbers ("4.10.3"). Anything else
+// is refused: telling a version out of a tool's --version output is the probe's
+// job, and a suffix is never guessed at here.
+func ParseVersion(s string) (Version, error) {
+	if !versionRe.MatchString(s) {
+		return nil, fmt.Errorf("not a version: %q", s)
+	}
+	parts := strings.Split(s, ".")
+	v := make(Version, len(parts))
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n > 1<<30 {
+			return nil, fmt.Errorf("not a version: %q", s)
+		}
+		v[i] = n
+	}
+	return v, nil
+}
+
+// MustVersion is ParseVersion for constants.
+func MustVersion(s string) Version {
+	v, err := ParseVersion(s)
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func (v Version) String() string {
+	s := make([]string, len(v))
+	for i, n := range v {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ".")
+}
+
+// Less compares component by component, and a version that is a prefix of
+// another is the lesser, as Ansible's `version` test (LooseVersion, its
+// default) compares numeric versions.
+func (v Version) Less(w Version) bool {
+	for i := 0; i < len(v) && i < len(w); i++ {
+		if v[i] != w[i] {
+			return v[i] < w[i]
+		}
+	}
+	return len(v) < len(w)
+}
+
+func atLeast(v *Version, min string) bool { return !v.Less(MustVersion(min)) }
+
+// YarnHasHardenedMode: enableHardenedMode is written for Yarn 4.0.0 and later,
+// and when Yarn was not found (templates/yarnrc.yml.j2:2,
+// `v == ” or v is version('4.0.0', '>=')`). v is nil when not found.
+func YarnHasHardenedMode(v *Version) bool { return v == nil || atLeast(v, "4.0.0") }
+
+// BunHasTextLockfile: saveTextLockfile for bun 1.2.0 and later, or not found
+// (templates/bunfig.toml.j2:2).
+func BunHasTextLockfile(v *Version) bool { return v == nil || atLeast(v, "1.2.0") }
+
+// BunHasIgnoreScripts: ignoreScripts for bun 1.2.0 and later, or not found
+// (templates/bunfig.toml.j2:3).
+func BunHasIgnoreScripts(v *Version) bool { return v == nil || atLeast(v, "1.2.0") }
+
+// BunHasMinReleaseAge: minimumReleaseAge for bun 1.3.0 and later, or not found
+// (templates/bunfig.toml.j2:4).
+func BunHasMinReleaseAge(v *Version) bool { return v == nil || atLeast(v, "1.3.0") }
+
+// ComposerHasAudit: the audit block, for a FOUND Composer 2.7.0 or later only
+// (templates/composer-config.json.j2:42, `v != ” and v is version('2.7.0', '>=')`).
+func ComposerHasAudit(v *Version) bool { return v != nil && atLeast(v, "2.7.0") }
+
+// ComposerHasAuditBlock: block-insecure and block-abandoned, for a found
+// Composer 2.9.0 or later (templates/composer-config.json.j2:43).
+func ComposerHasAuditBlock(v *Version) bool { return v != nil && atLeast(v, "2.9.0") }
+
+var npmProbeRe = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+$`)
+
+// NpmVersionsFromProbe is sch_npm_versions (defaults/main.yml:207): the lines
+// tasks/npm_versions.yml prints, the npm in use first, "-" first when it gave
+// no version, and nothing when there is no npm. Lines that are not exactly
+// X.Y.Z are dropped.
+func NpmVersionsFromProbe(lines []string) []Version {
+	if len(lines) == 0 || lines[0] == "-" {
+		return nil
+	}
+	var vs []Version
+	for _, l := range lines {
+		if npmProbeRe.MatchString(l) {
+			if v, err := ParseVersion(l); err == nil {
+				vs = append(vs, v)
+			}
+		}
+	}
+	return vs
+}
+
+// npmWrites is the rule of defaults/main.yml:208-209: written when no npm said
+// its version, when the npm in use is older than 11.2.0 (it warns about no
+// unknown key), or when any npm found knows the key.
+func npmWrites(vs []Version, knows string) bool {
+	if len(vs) == 0 || vs[0].Less(MustVersion("11.2.0")) {
+		return true
+	}
+	for _, v := range vs {
+		if !v.Less(MustVersion(knows)) {
+			return true
+		}
+	}
+	return false
+}
+
+// NpmWritesMinReleaseAge is sch_npm_writes_min_release_age (npm 11.10.0 knows
+// min-release-age).
+func NpmWritesMinReleaseAge(vs []Version) bool { return npmWrites(vs, "11.10.0") }
+
+// NpmWritesAllowGit is sch_npm_writes_allow_git (npm 11.9.0 knows allow-git).
+func NpmWritesAllowGit(vs []Version) bool { return npmWrites(vs, "11.9.0") }
