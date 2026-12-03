@@ -1,4 +1,4 @@
-# Managed by ansible-supply-chain-security; self-check sha256:eef7f64f71ea78eb91f670beea14be20620842a5bccb19091e0b461bbc38582c
+# Managed by ansible-supply-chain-security; self-check sha256:30ab0fafa4ceadbd9d22dc97a5421a7db18c7419a62a555d21e6efe99a8bee11
 #
 # pnpm 11+ only reads settings from this YAML file (camelCase keys).
 # It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older
@@ -41,12 +41,9 @@
 # allowlist asked for approved builds to run, and under true no project's
 # allowBuilds can take effect. The names in the list only reach pnpm 10.
 ignoreScripts: true
-minimumReleaseAge: 2880
+minimumReleaseAge: 525660
 minimumReleaseAgeStrict: true
-minimumReleaseAgeExclude:
-  - "lodash"
-  - "@types/node"
-  - "@acme/*"
+minimumReleaseAgeExclude: []
 blockExoticSubdeps: true
 # Store integrity (see defaults/main.yml): hash-checks the store against the
 # lockfile. Readable from this global file, unlike onlyBuiltDependencies.

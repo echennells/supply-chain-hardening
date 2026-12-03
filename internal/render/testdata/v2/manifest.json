@@ -3,6 +3,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -56,6 +57,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-80eaea25aa89cd9b",
@@ -111,6 +113,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-89a789a9e1b9f8ec",
@@ -166,6 +169,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-30363409e0adb235",
@@ -221,6 +225,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-aa124add2c36b892",
@@ -276,6 +281,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-d67d9fe16cd056fe",
@@ -331,6 +337,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-98a3c004ec1ff65c",
@@ -386,6 +393,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -441,6 +449,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-e12f0f7c808efaea",
@@ -496,6 +505,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-3c5d65c3691e21f3",
@@ -551,6 +561,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-86e4e902f9435ceb",
@@ -606,6 +617,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-97805f24924b8e21",
@@ -661,6 +673,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-d34ae40d80c47f16",
@@ -716,6 +729,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-22ce2e179deb90ae",
@@ -771,6 +785,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-7cd25f3133b3e264",
@@ -826,6 +841,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-f4e336dcf9e6a145",
@@ -881,6 +897,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796257800,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-80eaea25aa89cd9b",
@@ -936,6 +953,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796342399,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-aa124add2c36b892",
@@ -991,6 +1009,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796256000,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-aa124add2c36b892",
@@ -1046,6 +1065,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1835352000,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1101,6 +1121,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1798765140,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-80eaea25aa89cd9b",
@@ -1156,6 +1177,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1835438400,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-f4e336dcf9e6a145",
@@ -1211,6 +1233,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1266,6 +1289,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1321,6 +1345,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1376,6 +1401,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1431,6 +1457,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1486,6 +1513,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1541,6 +1569,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1596,6 +1625,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1652,6 +1682,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1708,6 +1739,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1764,6 +1796,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1819,6 +1852,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1875,6 +1909,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -1931,6 +1966,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-80eaea25aa89cd9b",
@@ -1988,6 +2024,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2041,6 +2078,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2094,6 +2132,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2147,6 +2186,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2200,6 +2240,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2253,6 +2294,7 @@
   {
    "bun": "1.1.38",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2306,6 +2348,7 @@
   {
    "bun": "1.1.99",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2359,6 +2402,7 @@
   {
    "bun": "1.2.0",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2412,6 +2456,7 @@
   {
    "bun": "1.2.23",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2465,6 +2510,7 @@
   {
    "bun": "1.3.0",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2518,6 +2564,7 @@
   {
    "bun": "1.4.4",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2571,6 +2618,7 @@
   {
    "bun": "",
    "composer": "2.2.6",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2624,6 +2672,7 @@
   {
    "bun": "",
    "composer": "2.6.6",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2677,6 +2726,7 @@
   {
    "bun": "",
    "composer": "2.7.0",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2730,6 +2780,7 @@
   {
    "bun": "",
    "composer": "2.8.12",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2783,6 +2834,7 @@
   {
    "bun": "",
    "composer": "2.9.0",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2836,6 +2888,7 @@
   {
    "bun": "",
    "composer": "2.11.1",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2889,6 +2942,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2944,6 +2998,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -2999,6 +3054,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3054,6 +3110,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3109,6 +3166,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3164,6 +3222,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3219,6 +3278,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3274,6 +3334,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3329,6 +3390,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3384,6 +3446,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3439,6 +3502,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3494,6 +3558,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3549,6 +3614,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3604,6 +3670,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3659,6 +3726,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3714,6 +3782,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3769,6 +3838,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3824,6 +3894,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3879,6 +3950,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3934,6 +4006,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -3989,6 +4062,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4044,6 +4118,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4099,6 +4174,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4154,6 +4230,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4209,6 +4286,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4264,6 +4342,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4319,13 +4398,14 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
     "containers-policy.json": "containers-policy.json-f40290b27a240b83",
     "containers-registries.conf": "containers-registries.conf-ee1a5ab701ad3415",
     "deno-cooldown": "deno-cooldown-cee24a4dabd27321",
-    "env-block": "env-block-101cdc898d7a487c",
+    "env-block": "env-block-80dc97da86b9d7fa",
     "etc-npmrc": "etc-npmrc-c2d4a6e361708162",
     "etc-pip.conf": "etc-pip.conf-b40944c1dce5c529",
     "etc-uv.toml": "etc-uv.toml-b7582e528b76d3c2",
@@ -4333,7 +4413,7 @@
     "npmrc-settings": "npmrc-settings-630c617177498ce5",
     "npq-aliases": "npq-aliases-d3da404c7c62f7c8",
     "poetry": "poetry-42df5f229a9741d1",
-    "profile-supply-chain-hardening.sh": "profile-supply-chain-hardening.sh-335d70414044faaf",
+    "profile-supply-chain-hardening.sh": "profile-supply-chain-hardening.sh-6c91844882219254",
     "user-bun": "user-bun-2b90a4fa0b689f58",
     "user-bundler": "user-bundler-b79177ca7552d9f6",
     "user-cargo": "user-cargo-7f7825bb19bd1ae7",
@@ -4343,8 +4423,8 @@
     "user-npmrc-new": "user-npmrc-new-90a1766f22e52f54",
     "user-nuget": "user-nuget-00b3913da0b187a3",
     "user-pip": "user-pip-5e160da926c87571",
-    "user-pnpm-rc": "user-pnpm-rc-25a34a565af10a86",
-    "user-pnpm-yaml": "user-pnpm-yaml-8db0ceb74f0d8544",
+    "user-pnpm-rc": "user-pnpm-rc-b01b1c6ac1490f5b",
+    "user-pnpm-yaml": "user-pnpm-yaml-604f93f248de094b",
     "user-uv": "user-uv-63a8148a2f2be0d2",
     "user-yarn": "user-yarn-3ace47c259e7ae05"
    },
@@ -4361,7 +4441,7 @@
     "sch_npm_writes_allow_git": "True",
     "sch_npm_writes_min_release_age": "True",
     "sch_pip_cutoff": "2026-12-01T00:00:00Z",
-    "sch_pnpm_exclude_json": "[\"lodash\",\"@types/node\",\"@acme/*\"]",
+    "sch_pnpm_exclude_json": "[\"lodash\",\"@types/node\"]",
     "sch_uv_cutoff": "2026-12-01T00:00:00Z",
     "sch_uv_env_cutoff": "",
     "yarn_minimal_age_gate": "2880"
@@ -4369,8 +4449,7 @@
    "vars": {
     "pnpm_minimum_release_age_exclude": [
      "lodash",
-     "@types/node",
-     "@acme/*"
+     "@types/node"
     ]
    },
    "yarn": ""
@@ -4378,6 +4457,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4436,6 +4516,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4497,6 +4578,423 @@
    "bun": "",
    "composer": "",
    "epoch": 1796301296,
+   "name": "pnpm-exclude-glob",
+   "npm_probe": [],
+   "refused": "Validate pnpm package-name lists (defense against npmrc injection)",
+   "vars": {
+    "pnpm_minimum_release_age_exclude": [
+     "lodash",
+     "@acme/*"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-built-semicolon",
+   "npm_probe": [],
+   "refused": "Validate pnpm package-name lists (defense against npmrc injection)",
+   "vars": {
+    "pnpm_built_dependencies": [
+     "esbuild;x"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-built-injection",
+   "npm_probe": [],
+   "refused": "Validate pnpm package-name lists (defense against npmrc injection)",
+   "vars": {
+    "pnpm_built_dependencies": [
+     "a\nignore-scripts=false"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-built-space",
+   "npm_probe": [],
+   "refused": "Validate pnpm package-name lists (defense against npmrc injection)",
+   "vars": {
+    "pnpm_built_dependencies": [
+     "a b"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-built-empty",
+   "npm_probe": [],
+   "refused": "Validate pnpm package-name lists (defense against npmrc injection)",
+   "vars": {
+    "pnpm_built_dependencies": [
+     ""
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-built-at-only",
+   "npm_probe": [],
+   "refused": "Validate pnpm package-name lists (defense against npmrc injection)",
+   "vars": {
+    "pnpm_built_dependencies": [
+     "@"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "doubly_exempt": [],
+   "epoch": 1796301296,
+   "files": {
+    "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
+    "containers-policy.json": "containers-policy.json-f40290b27a240b83",
+    "containers-registries.conf": "containers-registries.conf-ee1a5ab701ad3415",
+    "deno-cooldown": "deno-cooldown-cee24a4dabd27321",
+    "env-block": "env-block-f9d49bd61d49a978",
+    "etc-npmrc": "etc-npmrc-c2d4a6e361708162",
+    "etc-pip.conf": "etc-pip.conf-b40944c1dce5c529",
+    "etc-uv.toml": "etc-uv.toml-b7582e528b76d3c2",
+    "gradle": "gradle-cb09ab1a3a88ff3d",
+    "npmrc-settings": "npmrc-settings-630c617177498ce5",
+    "npq-aliases": "npq-aliases-d3da404c7c62f7c8",
+    "poetry": "poetry-42df5f229a9741d1",
+    "profile-supply-chain-hardening.sh": "profile-supply-chain-hardening.sh-339c508cfa9cf1c0",
+    "user-bun": "user-bun-2b90a4fa0b689f58",
+    "user-bundler": "user-bundler-b79177ca7552d9f6",
+    "user-cargo": "user-cargo-7f7825bb19bd1ae7",
+    "user-composer": "user-composer-0ac46a95764fd351",
+    "user-maven": "user-maven-57408e1082fda7d8",
+    "user-npm-global": "user-npm-global-338f1e4e79ebf6e6",
+    "user-npmrc-new": "user-npmrc-new-90a1766f22e52f54",
+    "user-nuget": "user-nuget-00b3913da0b187a3",
+    "user-pip": "user-pip-5e160da926c87571",
+    "user-pnpm-rc": "user-pnpm-rc-56380d1a44712be1",
+    "user-pnpm-yaml": "user-pnpm-yaml-e2ab461b56705a7d",
+    "user-uv": "user-uv-63a8148a2f2be0d2",
+    "user-yarn": "user-yarn-3ace47c259e7ae05"
+   },
+   "name": "pnpm-exclude-final-newline",
+   "npm_probe": [],
+   "values": {
+    "bun_minimum_release_age_seconds": "172800",
+    "bundler_cooldown_days": "2",
+    "composer_cooldown_seconds": "172800",
+    "deno_minimum_dependency_age": "P2D",
+    "npm_minimum_release_age_days": "2",
+    "pnpm_minimum_release_age_minutes": "2880",
+    "poetry_min_release_age_days": "2",
+    "sch_npm_writes_allow_git": "True",
+    "sch_npm_writes_min_release_age": "True",
+    "sch_pip_cutoff": "2026-12-01T00:00:00Z",
+    "sch_pnpm_exclude_json": "[\"left-pad\\n\"]",
+    "sch_uv_cutoff": "2026-12-01T00:00:00Z",
+    "sch_uv_env_cutoff": "",
+    "yarn_minimal_age_gate": "2880"
+   },
+   "vars": {
+    "pnpm_minimum_release_age_exclude": [
+     "left-pad\n"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-conflict",
+   "npm_probe": [],
+   "refused": "Fail when a package is exempt from both script-blocking and the age gate",
+   "vars": {
+    "pnpm_built_dependencies": [
+     "esbuild",
+     "sharp"
+    ],
+    "pnpm_minimum_release_age_exclude": [
+     "sharp",
+     "esbuild",
+     "left-pad"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-conflict-fail",
+   "npm_probe": [],
+   "refused": "Fail when a package is exempt from both script-blocking and the age gate",
+   "vars": {
+    "pnpm_allowlist_conflict_action": "fail",
+    "pnpm_built_dependencies": [
+     "esbuild"
+    ],
+    "pnpm_minimum_release_age_exclude": [
+     "esbuild"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "doubly_exempt": [
+    "esbuild",
+    "sharp"
+   ],
+   "epoch": 1796301296,
+   "files": {
+    "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
+    "containers-policy.json": "containers-policy.json-f40290b27a240b83",
+    "containers-registries.conf": "containers-registries.conf-ee1a5ab701ad3415",
+    "deno-cooldown": "deno-cooldown-cee24a4dabd27321",
+    "env-block": "env-block-8ab54b5307a988b9",
+    "etc-npmrc": "etc-npmrc-c2d4a6e361708162",
+    "etc-pip.conf": "etc-pip.conf-b40944c1dce5c529",
+    "etc-uv.toml": "etc-uv.toml-b7582e528b76d3c2",
+    "gradle": "gradle-cb09ab1a3a88ff3d",
+    "npmrc-settings": "npmrc-settings-630c617177498ce5",
+    "npq-aliases": "npq-aliases-d3da404c7c62f7c8",
+    "poetry": "poetry-42df5f229a9741d1",
+    "profile-supply-chain-hardening.sh": "profile-supply-chain-hardening.sh-8ec21b105c111a04",
+    "user-bun": "user-bun-2b90a4fa0b689f58",
+    "user-bundler": "user-bundler-b79177ca7552d9f6",
+    "user-cargo": "user-cargo-7f7825bb19bd1ae7",
+    "user-composer": "user-composer-0ac46a95764fd351",
+    "user-maven": "user-maven-57408e1082fda7d8",
+    "user-npm-global": "user-npm-global-338f1e4e79ebf6e6",
+    "user-npmrc-new": "user-npmrc-new-90a1766f22e52f54",
+    "user-nuget": "user-nuget-00b3913da0b187a3",
+    "user-pip": "user-pip-5e160da926c87571",
+    "user-pnpm-rc": "user-pnpm-rc-c69c66543013da97",
+    "user-pnpm-yaml": "user-pnpm-yaml-ab6d34bb08167ac1",
+    "user-uv": "user-uv-63a8148a2f2be0d2",
+    "user-yarn": "user-yarn-3ace47c259e7ae05"
+   },
+   "name": "pnpm-conflict-warn",
+   "npm_probe": [],
+   "values": {
+    "bun_minimum_release_age_seconds": "172800",
+    "bundler_cooldown_days": "2",
+    "composer_cooldown_seconds": "172800",
+    "deno_minimum_dependency_age": "P2D",
+    "npm_minimum_release_age_days": "2",
+    "pnpm_minimum_release_age_minutes": "2880",
+    "poetry_min_release_age_days": "2",
+    "sch_npm_writes_allow_git": "True",
+    "sch_npm_writes_min_release_age": "True",
+    "sch_pip_cutoff": "2026-12-01T00:00:00Z",
+    "sch_pnpm_exclude_json": "[\"sharp\",\"esbuild\",\"left-pad\"]",
+    "sch_uv_cutoff": "2026-12-01T00:00:00Z",
+    "sch_uv_env_cutoff": "",
+    "yarn_minimal_age_gate": "2880"
+   },
+   "vars": {
+    "pnpm_allowlist_conflict_action": "warn",
+    "pnpm_built_dependencies": [
+     "esbuild",
+     "sharp",
+     "esbuild"
+    ],
+    "pnpm_minimum_release_age_exclude": [
+     "sharp",
+     "esbuild",
+     "left-pad"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "doubly_exempt": [],
+   "epoch": 1796301296,
+   "files": {
+    "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
+    "containers-policy.json": "containers-policy.json-f40290b27a240b83",
+    "containers-registries.conf": "containers-registries.conf-ee1a5ab701ad3415",
+    "deno-cooldown": "deno-cooldown-cee24a4dabd27321",
+    "env-block": "env-block-9b2ebe737bda91ec",
+    "etc-npmrc": "etc-npmrc-c2d4a6e361708162",
+    "etc-pip.conf": "etc-pip.conf-b40944c1dce5c529",
+    "etc-uv.toml": "etc-uv.toml-b7582e528b76d3c2",
+    "gradle": "gradle-cb09ab1a3a88ff3d",
+    "npmrc-settings": "npmrc-settings-630c617177498ce5",
+    "npq-aliases": "npq-aliases-d3da404c7c62f7c8",
+    "poetry": "poetry-42df5f229a9741d1",
+    "profile-supply-chain-hardening.sh": "profile-supply-chain-hardening.sh-2830d760da5099c1",
+    "user-bun": "user-bun-2b90a4fa0b689f58",
+    "user-bundler": "user-bundler-b79177ca7552d9f6",
+    "user-cargo": "user-cargo-7f7825bb19bd1ae7",
+    "user-composer": "user-composer-0ac46a95764fd351",
+    "user-maven": "user-maven-57408e1082fda7d8",
+    "user-npm-global": "user-npm-global-338f1e4e79ebf6e6",
+    "user-npmrc-new": "user-npmrc-new-90a1766f22e52f54",
+    "user-nuget": "user-nuget-00b3913da0b187a3",
+    "user-pip": "user-pip-5e160da926c87571",
+    "user-pnpm-rc": "user-pnpm-rc-cd1eb741e96d558e",
+    "user-pnpm-yaml": "user-pnpm-yaml-1c7e943fa92580df",
+    "user-uv": "user-uv-63a8148a2f2be0d2",
+    "user-yarn": "user-yarn-3ace47c259e7ae05"
+   },
+   "name": "pnpm-disjoint-warn",
+   "npm_probe": [],
+   "values": {
+    "bun_minimum_release_age_seconds": "172800",
+    "bundler_cooldown_days": "2",
+    "composer_cooldown_seconds": "172800",
+    "deno_minimum_dependency_age": "P2D",
+    "npm_minimum_release_age_days": "2",
+    "pnpm_minimum_release_age_minutes": "2880",
+    "poetry_min_release_age_days": "2",
+    "sch_npm_writes_allow_git": "True",
+    "sch_npm_writes_min_release_age": "True",
+    "sch_pip_cutoff": "2026-12-01T00:00:00Z",
+    "sch_pnpm_exclude_json": "[\"left-pad\"]",
+    "sch_uv_cutoff": "2026-12-01T00:00:00Z",
+    "sch_uv_env_cutoff": "",
+    "yarn_minimal_age_gate": "2880"
+   },
+   "vars": {
+    "pnpm_allowlist_conflict_action": "warn",
+    "pnpm_built_dependencies": [
+     "esbuild"
+    ],
+    "pnpm_minimum_release_age_exclude": [
+     "left-pad"
+    ]
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pnpm-action-typo",
+   "npm_probe": [],
+   "refused": "Validate pnpm_allowlist_conflict_action",
+   "vars": {
+    "pnpm_allowlist_conflict_action": "Fail"
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "h0",
+   "npm_probe": [],
+   "refused": "Validate release_age_hours is at least 1",
+   "vars": {
+    "release_age_hours": 0
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "doubly_exempt": [],
+   "epoch": 1796301296,
+   "files": {
+    "cargo-cooldown.toml": "cargo-cooldown.toml-69c0db16aedac070",
+    "containers-policy.json": "containers-policy.json-f40290b27a240b83",
+    "containers-registries.conf": "containers-registries.conf-ee1a5ab701ad3415",
+    "deno-cooldown": "deno-cooldown-dbe1c98ecae6d166",
+    "env-block": "env-block-1e100d4388e98650",
+    "etc-npmrc": "etc-npmrc-a0ee96000a0e3e4f",
+    "etc-pip.conf": "etc-pip.conf-9515e02f6104376e",
+    "etc-uv.toml": "etc-uv.toml-c1d357a0240fee5d",
+    "gradle": "gradle-cb09ab1a3a88ff3d",
+    "npmrc-settings": "npmrc-settings-07651b669d12d90e",
+    "npq-aliases": "npq-aliases-d3da404c7c62f7c8",
+    "poetry": "poetry-a7b6cd9f4c65ae70",
+    "profile-supply-chain-hardening.sh": "profile-supply-chain-hardening.sh-16ce1c34caa55a31",
+    "user-bun": "user-bun-f03dde4465be8b8b",
+    "user-bundler": "user-bundler-5c1db535d3a230a3",
+    "user-cargo": "user-cargo-7f7825bb19bd1ae7",
+    "user-composer": "user-composer-09649094ac13ed22",
+    "user-maven": "user-maven-57408e1082fda7d8",
+    "user-npm-global": "user-npm-global-307b83cd4e8b5821",
+    "user-npmrc-new": "user-npmrc-new-e64776ced22542c0",
+    "user-nuget": "user-nuget-00b3913da0b187a3",
+    "user-pip": "user-pip-87a49f664daf5fda",
+    "user-pnpm-rc": "user-pnpm-rc-9f089c2a0b85405a",
+    "user-pnpm-yaml": "user-pnpm-yaml-0b495d20d8dfdd09",
+    "user-uv": "user-uv-38366d75d5714148",
+    "user-yarn": "user-yarn-ef573d9886a67fd1"
+   },
+   "name": "h8761",
+   "npm_probe": [],
+   "values": {
+    "bun_minimum_release_age_seconds": "31539600",
+    "bundler_cooldown_days": "365",
+    "composer_cooldown_seconds": "31539600",
+    "deno_minimum_dependency_age": "P365D",
+    "npm_minimum_release_age_days": "365",
+    "pnpm_minimum_release_age_minutes": "525660",
+    "poetry_min_release_age_days": "365",
+    "sch_npm_writes_allow_git": "True",
+    "sch_npm_writes_min_release_age": "True",
+    "sch_pip_cutoff": "2025-12-03T00:00:00Z",
+    "sch_pnpm_exclude_json": "[]",
+    "sch_uv_cutoff": "2025-12-03T00:00:00Z",
+    "sch_uv_env_cutoff": "",
+    "yarn_minimal_age_gate": "525660"
+   },
+   "vars": {
+    "release_age_hours": 8761
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "uv-pin-bad",
+   "npm_probe": [],
+   "refused": "Assert the pip age-gate cutoff is an absolute Z-suffixed RFC 3339 instant",
+   "vars": {
+    "uv_exclude_newer": "yesterday"
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "epoch": 1796301296,
+   "name": "pip-pin-offset",
+   "npm_probe": [],
+   "refused": "Assert the pip age-gate cutoff is an absolute Z-suffixed RFC 3339 instant",
+   "vars": {
+    "pip_uploaded_prior_to": "2026-09-01T00:00:00+00:00"
+   },
+   "yarn": ""
+  },
+  {
+   "bun": "",
+   "composer": "",
+   "doubly_exempt": [],
+   "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
     "containers-policy.json": "containers-policy.json-f40290b27a240b83",
@@ -4551,6 +5049,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4606,6 +5105,7 @@
   {
    "bun": "1.1.38",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4661,6 +5161,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4716,6 +5217,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4774,6 +5276,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4829,6 +5332,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4884,6 +5388,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4942,6 +5447,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -4997,6 +5503,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5053,6 +5560,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5109,6 +5617,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5166,6 +5675,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5223,6 +5733,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5279,6 +5790,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5335,6 +5847,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5390,6 +5903,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5446,6 +5960,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5507,6 +6022,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5562,6 +6078,7 @@
   {
    "bun": "",
    "composer": "2.9.0",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5620,6 +6137,7 @@
   {
    "bun": "",
    "composer": "2.7.0",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5675,6 +6193,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-80fc24a56e2071d0",
@@ -5730,6 +6249,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-c590f43a71a00e96",
@@ -5794,6 +6314,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5849,6 +6370,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5906,6 +6428,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -5966,6 +6489,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",
@@ -6021,6 +6545,7 @@
   {
    "bun": "1.1.38",
    "composer": "2.2.6",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-80eaea25aa89cd9b",
@@ -6078,6 +6603,7 @@
   {
    "bun": "1.3.0",
    "composer": "2.11.1",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-30363409e0adb235",
@@ -6135,6 +6661,7 @@
   {
    "bun": "1.2.0",
    "composer": "2.7.0",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-f4e336dcf9e6a145",
@@ -6193,6 +6720,7 @@
   {
    "bun": "",
    "composer": "",
+   "doubly_exempt": [],
    "epoch": 1796301296,
    "files": {
     "cargo-cooldown.toml": "cargo-cooldown.toml-17da275ccd7ed3fd",

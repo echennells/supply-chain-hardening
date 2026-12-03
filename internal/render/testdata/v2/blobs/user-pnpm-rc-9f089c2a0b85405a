@@ -1,9 +1,6 @@
-; Managed by ansible-supply-chain-security; self-check sha256:1b2fe68618220a341d5501ab56e9da18ee318a19c428e82bac4032f313093f2f
-minimum-release-age=2880
+; Managed by ansible-supply-chain-security; self-check sha256:2c9782626d8c6108d7f972fcfddf77195ed964b5f88a47f3da70d542756a5b03
+minimum-release-age=525660
 minimum-release-age-strict=true
-minimum-release-age-exclude[]=lodash
-minimum-release-age-exclude[]=@types/node
-minimum-release-age-exclude[]=@acme/*
 ; block-exotic-subdeps is NOT emitted here (yet).
 ;
 ; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it

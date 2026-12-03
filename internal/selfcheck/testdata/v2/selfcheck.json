@@ -151,6 +151,13 @@
    "sha256": "09b2532b008e7f488246f57c56d6e85ae08e278c19f680939a34a17dd4dde1aa"
   },
   {
+   "blob": "user-pnpm-yaml-0b495d20d8dfdd09",
+   "class": "ours",
+   "kind": "pnpm-yaml",
+   "label": "written",
+   "sha256": "0b495d20d8dfdd09e2fae826f479c2364014b4464b4786d056063a8698358c1f"
+  },
+  {
    "blob": "user-pnpm-yaml-12bff04506734c69",
    "class": "ours",
    "kind": "pnpm-yaml",
@@ -265,6 +272,13 @@
    "sha256": "56ffb255e7c1397c39c5d736118f31fc1dc84e8b393fafd006303b8def8dc989"
   },
   {
+   "blob": "user-pnpm-yaml-604f93f248de094b",
+   "class": "ours",
+   "kind": "pnpm-yaml",
+   "label": "written",
+   "sha256": "604f93f248de094b644a963ee6854bb3f6560e7afd15329c8264983a2f047185"
+  },
+  {
    "blob": "user-pnpm-yaml-6adedd84ffcf41c2",
    "class": "ours",
    "kind": "pnpm-yaml",
@@ -293,71 +307,6 @@
    "sha256": "86ef232e1e637e649a644eea526e776e29063679cbfe095f48e403585d02014a"
   },
   {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "ours",
-   "kind": "pnpm-yaml",
-   "label": "written",
-   "sha256": "8db0ceb74f0d8544d552dad81691b8d185d17e45d2a0bc3cddbbbefb1a22b403"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "appended",
-   "sha256": "ce31ecb2b6f40400db0650ae64b0152718ec854ed83d1a86282becc52f6795c6"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "no-final-newline",
-   "sha256": "50ab7cd4a057b6ae296b121aca5c280e7bf7177e8e86067aca47873a3e2619df"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "crlf",
-   "sha256": "cd88a4de876729bee670250e3a005641d9ae8696b909ff550d34ca8e8b6b8818"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "line-dropped",
-   "line": 2,
-   "sha256": "a49b61cdc93fee4ff5866657726758a3a41ce57482a89d696d3b0a410d51260f"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "line-doubled",
-   "line": 2,
-   "sha256": "063a8b29bee7525a1c8f81f8c9a0044f20c5f95c6b2c2b42408a1452e28b4f68"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "sum-flipped",
-   "sha256": "f2ec835b095ca1f0daaeaf55755a6796f1a1171071b31838a1e64a8b4b08125b"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "sum-md5",
-   "sha256": "b412d3214cfec6832d85ade74e79c5c8eede8200af64dd1481574f2694e0e9f3"
-  },
-  {
-   "blob": "user-pnpm-yaml-8db0ceb74f0d8544",
-   "class": "foreign",
-   "kind": "pnpm-yaml",
-   "label": "unsigned",
-   "sha256": "973e400ec902cda273452ed02f430d46d8abe3a1825407a50e8dfacf743065af"
-  },
-  {
    "blob": "user-pnpm-yaml-94e57e03f917f6fa",
    "class": "ours",
    "kind": "pnpm-yaml",
@@ -365,11 +314,76 @@
    "sha256": "94e57e03f917f6fa59376f476dbd8bdc6b7f0c7ae2a15722cf8e5a576b88b3af"
   },
   {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "appended",
+   "sha256": "6082abe16fa02a2e9b11ea89b780af96b204c1c0c39556902a4e013305ae9043"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "no-final-newline",
+   "sha256": "3086e1a8f8af0e98803ce62f0b5b786240ae2e723e56ffa2d652b7362759e802"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "crlf",
+   "sha256": "fe006608c28fd99aed5a9d6674e8ef7aec9bf156f67f93ad7a70b9e8c02abcdf"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "line-dropped",
+   "line": 2,
+   "sha256": "ebb88dd5f81d7e81b138a3c3f39d7650717db2512742e6d6c25048cf21930e7f"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "line-doubled",
+   "line": 2,
+   "sha256": "0300c4b042846ee249e5f20dfafc9f7980660bd2a79d99544f6c94d02928016d"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "sum-flipped",
+   "sha256": "a2773d63e20232babe45ed3aaa793534295b4d804ae7276a8dc1b334862bdd61"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "foreign",
+   "kind": "pnpm-yaml",
+   "label": "sum-md5",
+   "sha256": "008a1c9f62869fad53e4e8b58c6d64bc88e6949ef83e77f6bbef8310fb0f2b33"
+  },
+  {
+   "blob": "user-pnpm-yaml-94e57e03f917f6fa",
+   "class": "ours",
+   "kind": "pnpm-yaml",
+   "label": "unsigned",
+   "sha256": "24c802cefe2ce2c877667a5cf4cb55c4f5dedcea991d0207370518a102dd228a"
+  },
+  {
    "blob": "user-pnpm-yaml-a3d35b815ec0cbe7",
    "class": "ours",
    "kind": "pnpm-yaml",
    "label": "written",
    "sha256": "a3d35b815ec0cbe75e4d71d3451945fe19c8e67678ceddaa3a31fa283be722f0"
+  },
+  {
+   "blob": "user-pnpm-yaml-ab6d34bb08167ac1",
+   "class": "ours",
+   "kind": "pnpm-yaml",
+   "label": "written",
+   "sha256": "ab6d34bb08167ac16bab224cd5d5891c8a223d08fea231739098e7c463278e21"
   },
   {
    "blob": "user-pnpm-yaml-ae425f7d46623939",
@@ -384,6 +398,13 @@
    "kind": "pnpm-yaml",
    "label": "written",
    "sha256": "d46e5fc68f62c82670b0713f56b6fade3cd8d439ac7be6cc856b69e925047738"
+  },
+  {
+   "blob": "user-pnpm-yaml-e2ab461b56705a7d",
+   "class": "ours",
+   "kind": "pnpm-yaml",
+   "label": "written",
+   "sha256": "e2ab461b56705a7d3b101921be2c5d94f4917b97ae6235c90a81c6b2b743f339"
   },
   {
    "blob": "user-pnpm-yaml-e93add27ae41f637",
@@ -476,6 +497,15 @@
   {
    "class": "ours",
    "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: false\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"sharp\"\n  - \"esbuild\"\n  - \"left-pad\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "kind": "pnpm-yaml",
+   "label": "unsigned-body",
+   "sha256": "19465ce2776ec8142e2e96dbf343088140b14f42ed0e717f8f781c6c8928287f"
+  },
+  {
+   "class": "ours",
+   "in": {
     "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: false\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude: []\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
    },
    "kind": "pnpm-yaml",
@@ -557,11 +587,20 @@
   {
    "class": "foreign",
    "in": {
-    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"lodash\"\n  - \"@types/node\"\n  - \"@acme/*\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"left-pad\n\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
    },
    "kind": "pnpm-yaml",
    "label": "unsigned-body",
-   "sha256": "973e400ec902cda273452ed02f430d46d8abe3a1825407a50e8dfacf743065af"
+   "sha256": "308184d48cdbd1ab6d65ffeb5f782289f5aa3d7015de69e8452ecb4b81a54e9a"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"lodash\"\n  - \"@types/node\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "kind": "pnpm-yaml",
+   "label": "unsigned-body",
+   "sha256": "648b9e277f5225d0e90c73026eefe3551b7db090c89e28aad500df0a5ceedfed"
   },
   {
    "class": "ours",
@@ -652,6 +691,15 @@
    "kind": "pnpm-yaml",
    "label": "unsigned-body",
    "sha256": "4ef0c2d95eb7bf906c78803a217ace539e9edd632375098b782e3036933bbd4c"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 525660\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude: []\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "kind": "pnpm-yaml",
+   "label": "unsigned-body",
+   "sha256": "2e70104ea0ac1eb59921488c184e7ceaee63a86c5949fe92356c2a73b76d1679"
   },
   {
    "class": "ours",
@@ -967,13 +1015,6 @@
    "sha256": "1fd24fabd0f98e8e8d3118629ec10d12679fe094e9d0bc9290508ec0212e4065"
   },
   {
-   "blob": "user-pnpm-rc-25a34a565af10a86",
-   "class": "ours",
-   "kind": "pnpm-rc",
-   "label": "written",
-   "sha256": "25a34a565af10a8664a5342c8f43d45eb4cfa871f9b080a6f09acf695e908073"
-  },
-  {
    "blob": "user-pnpm-rc-432a9b8e8549de82",
    "class": "ours",
    "kind": "pnpm-rc",
@@ -1002,69 +1043,76 @@
    "sha256": "4c5dd10029fb625fb83ac9b52dc9c2b35e5205d73dad7149d598bb6121960528"
   },
   {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "appended",
-   "sha256": "f1c318c286cbee87981d7906c634a1a9c7eceeef775bc5d6b9bededeb05beb5d"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "no-final-newline",
-   "sha256": "f01cab620f11a36795be4b5bd52c7fb8bd13bd95cd1e729ca97f2e7636a5c36a"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "crlf",
-   "sha256": "0da31dd5e889359a02a4e3130800f63a8a35d6cf13400fe2f38539edd69bc477"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "line-dropped",
-   "line": 13,
-   "sha256": "b12dfa12cac7c4a091d8ffcb47b73598ddd41f34e58247ac756cf4917c34d0ad"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "line-doubled",
-   "line": 13,
-   "sha256": "12fb583afa9d4fbdbebfd76d391b0d2d9587e256671c1be791815706bc97204e"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "sum-flipped",
-   "sha256": "b076c2193143236db5abb017726a6d665959347ae57a65a4350f1be524e86552"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "sum-md5",
-   "sha256": "9e3dbf1e13e80f470b232314363bbee026ab8587d2fba5ad3ad3ca3e73b62fac"
-  },
-  {
-   "blob": "user-pnpm-rc-4c5dd10029fb625f",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "unsigned",
-   "sha256": "624d2a6ffdfce1ae726aa7ef1b7a451432dbd21c05d886007624378e35cc59ab"
-  },
-  {
    "blob": "user-pnpm-rc-4e320475525ed377",
    "class": "ours",
    "kind": "pnpm-rc",
    "label": "written",
    "sha256": "4e320475525ed377f1e54f00485333fa909ce34ae5fad2045fd2a5f11477ae5a"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "ours",
+   "kind": "pnpm-rc",
+   "label": "written",
+   "sha256": "56380d1a44712be186146c906f1482304806bdf50d58ea802dc950d943d4cbd5"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "appended",
+   "sha256": "22a808a8f8e3c39eabeadc6c1ef59285d1171605c87c8fe9a4aadb872a87fc65"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "no-final-newline",
+   "sha256": "21bc81e3b30f8af151e217be3d582a01ca9b49bae7a4359a65695ab416d8b4d4"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "crlf",
+   "sha256": "da09d081a1608d16aad91976fe1676ae1f0aefa2b9cfffe698ad57aaa06175ea"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "line-dropped",
+   "line": 13,
+   "sha256": "9c16e2ba5474da78e0cbe4505db1567c39d4722b44f32732b9c00b9655e3f992"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "line-doubled",
+   "line": 13,
+   "sha256": "ebc4c64d92a551a710e21ea38a501a6d6ce4eee7318c4f698ea32ce40973e9b1"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "sum-flipped",
+   "sha256": "28f8895d5dcc7944b54f55469aabc784d0ced8fb310d3844373f1211905af734"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "sum-md5",
+   "sha256": "476f5d93a2f3f85164f6f3816d222c32d30ee989c0f9d3a59e1baf4c8a522820"
+  },
+  {
+   "blob": "user-pnpm-rc-56380d1a44712be1",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "unsigned",
+   "sha256": "410189c968e915f47421cbda04cdda3458963f7e5881ac669f708b4dd899afbf"
   },
   {
    "blob": "user-pnpm-rc-5d4e5615696aca8a",
@@ -1095,6 +1143,13 @@
    "sha256": "99966c45cf7ac8cf0f18db16310cf98e5b6f8533a90c8fbe61a7888f1899cd43"
   },
   {
+   "blob": "user-pnpm-rc-9f089c2a0b85405a",
+   "class": "ours",
+   "kind": "pnpm-rc",
+   "label": "written",
+   "sha256": "9f089c2a0b85405ab07592841ee761c574500699545ff56f18c916c90c15f3cd"
+  },
+  {
    "blob": "user-pnpm-rc-a7998e759fc945ed",
    "class": "ours",
    "kind": "pnpm-rc",
@@ -1109,69 +1164,76 @@
    "sha256": "aba2fc3b109d001ba6ca47fd436df11a02b3c1b0f6131af7bedeca30b874b1e6"
   },
   {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "appended",
-   "sha256": "456966203ede42029796ce0d301068c510ffc6aff5999a96dc405fd9c1f9a4f3"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "no-final-newline",
-   "sha256": "fd5c52871eee63dbfb59cd5dbc7864747d27e98ea78b8e808527167ae29bcb01"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "crlf",
-   "sha256": "c030ce0a029ec4dc2a6cb7d27289a55d10870d496718eb3c56e77ced00e582c6"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "line-dropped",
-   "line": 11,
-   "sha256": "99f2dd0f980405beec963dc4818fc972b7087f8b6f678352d64adad3f1181bcd"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "line-doubled",
-   "line": 11,
-   "sha256": "4f1c4d68d33043005d4c7dad9b6a29cc7786fa9cfa1afd03aa628b3bec451e7a"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "sum-flipped",
-   "sha256": "5db0293519344ce23a386cda1e18a6ca422a5fbfdd03fb4c265c68f5156e1670"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "sum-md5",
-   "sha256": "0311fdd268dd789d9f5f958930040256aa9747da9048ae167cd75e51b44dc65e"
-  },
-  {
-   "blob": "user-pnpm-rc-aba2fc3b109d001b",
-   "class": "foreign",
-   "kind": "pnpm-rc",
-   "label": "unsigned",
-   "sha256": "92c39151a9e9138959d484c20357ade23232ed707bf34541cbfc85a3affd4701"
-  },
-  {
    "blob": "user-pnpm-rc-abef7b51aeab36fa",
    "class": "ours",
    "kind": "pnpm-rc",
    "label": "written",
    "sha256": "abef7b51aeab36fa264147f1c688da7050b5455564c22119ef0062865d315c08"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "appended",
+   "sha256": "a7cf6f71def263b5a6f90ffa25152fb976cc531bd33e0e096408b53521bcb48a"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "no-final-newline",
+   "sha256": "3f5597969ef7db70d3b24e354f333c9ce8851f5c207c100a8c17d6ccca29978f"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "crlf",
+   "sha256": "8b863342f6a47bf04ef1cc53f3d288f79a62fd17c5a1b4d8c4249428dca0cec9"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "line-dropped",
+   "line": 11,
+   "sha256": "c4eaa25987cceffc1c519987693e3b27ae151cbee2abcaf76b82cdd4b4a02a1c"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "line-doubled",
+   "line": 11,
+   "sha256": "82110ae6d5043a46f09f24adf3cbf167aed678cc5a2f9a9e11b82b0b14f8673d"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "sum-flipped",
+   "sha256": "adccff448644eba9eefdb76531d7ce953540bc7d2d0505914027387602fec59c"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "sum-md5",
+   "sha256": "4fe5675a74cc847c4b23c5a5768638c6ff6d5abf34b4306bb6ee598449cb6ba9"
+  },
+  {
+   "blob": "user-pnpm-rc-abef7b51aeab36fa",
+   "class": "foreign",
+   "kind": "pnpm-rc",
+   "label": "unsigned",
+   "sha256": "914c734725011abb35dcaef4a48fbd746dccf4337b997b5297239ea5b51ad857"
+  },
+  {
+   "blob": "user-pnpm-rc-b01b1c6ac1490f5b",
+   "class": "ours",
+   "kind": "pnpm-rc",
+   "label": "written",
+   "sha256": "b01b1c6ac1490f5b440f0d3ecf48d945f268405c8013856da95c6be9f9582dd4"
   },
   {
    "blob": "user-pnpm-rc-b564f6f679c40ecb",
@@ -1186,6 +1248,13 @@
    "kind": "pnpm-rc",
    "label": "written",
    "sha256": "b82f8615b4a9e051566f7eb86ee315ce2d51f88c2b6329fb6f82e6cdc3eb3113"
+  },
+  {
+   "blob": "user-pnpm-rc-c69c66543013da97",
+   "class": "ours",
+   "kind": "pnpm-rc",
+   "label": "written",
+   "sha256": "c69c66543013da97348e477537bba512fb86a76eeb147fa0560c1c328d5ac62f"
   },
   {
    "blob": "user-pnpm-rc-cd1eb741e96d558e",
@@ -1393,6 +1462,15 @@
   {
    "class": "foreign",
    "in": {
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=left-pad\n\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "kind": "pnpm-rc",
+   "label": "unsigned-body",
+   "sha256": "410189c968e915f47421cbda04cdda3458963f7e5881ac669f708b4dd899afbf"
+  },
+  {
+   "class": "foreign",
+   "in": {
     "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=left-pad\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file\n; and has no global allowlist). Listed packages may run build\n; scripts; everything else is blocked. Override the ignore-scripts=true of\n; npm's global npmrc explicitly — pnpm reads that file too where it is\n; <node prefix>/etc/npmrc, merges config per-key, and an\n; omitted key here would let the system-wide value win (silently disabling\n; this allowlist). The allowlist below is what actually constrains scripts.\nignore-scripts=false\nonly-built-dependencies[]=esbuild\n"
    },
    "kind": "pnpm-rc",
@@ -1402,11 +1480,20 @@
   {
    "class": "foreign",
    "in": {
-    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=lodash\nminimum-release-age-exclude[]=@types/node\nminimum-release-age-exclude[]=@acme/*\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=lodash\nminimum-release-age-exclude[]=@types/node\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
    },
    "kind": "pnpm-rc",
    "label": "unsigned-body",
-   "sha256": "6db51640b9375aad992d0a418127926fc758f21454087cb7a349297bcafd25b0"
+   "sha256": "8c7cd265fdbe9b2c0cf7aa450f5360263c889ff1a0a72e71c543b775c9378ca9"
+  },
+  {
+   "class": "foreign",
+   "in": {
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=sharp\nminimum-release-age-exclude[]=esbuild\nminimum-release-age-exclude[]=left-pad\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file\n; and has no global allowlist). Listed packages may run build\n; scripts; everything else is blocked. Override the ignore-scripts=true of\n; npm's global npmrc explicitly — pnpm reads that file too where it is\n; <node prefix>/etc/npmrc, merges config per-key, and an\n; omitted key here would let the system-wide value win (silently disabling\n; this allowlist). The allowlist below is what actually constrains scripts.\nignore-scripts=false\nonly-built-dependencies[]=esbuild\nonly-built-dependencies[]=sharp\nonly-built-dependencies[]=esbuild\n"
+   },
+   "kind": "pnpm-rc",
+   "label": "unsigned-body",
+   "sha256": "b85245dc6d5ba3e4007040fd1f83582a30ebf4614df899f4d43d65f5947f6ad3"
   },
   {
    "class": "foreign",
@@ -1461,6 +1548,15 @@
    "kind": "pnpm-rc",
    "label": "unsigned-body",
    "sha256": "f8d665b6d5bc0ee39e5e88f929ef2ae8b66540d4ac6455626436fcc37080c3a2"
+  },
+  {
+   "class": "foreign",
+   "in": {
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=525660\nminimum-release-age-strict=true\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "kind": "pnpm-rc",
+   "label": "unsigned-body",
+   "sha256": "28310c7489a1a678e95281419bcad8613892dd42db6e96828aa0ed2293952682"
   },
   {
    "class": "foreign",
@@ -2025,62 +2121,69 @@
    "sha256": "df7f3cfe223488ed98157605cd81701a46b21f7437e33a619c9cda2cb66e2046"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
+   "class": "ours",
+   "kind": "yarn",
+   "label": "written",
+   "sha256": "ef573d9886a67fd1c786f14bcc8b0de52bda4d85d9d78ef7ecab76e7502e259d"
+  },
+  {
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "appended",
-   "sha256": "975308cec2615d69531d2c4b38618e0d843404a2252feaf0c0258143c36b227b"
+   "sha256": "1b5cf6e0ad7d86d78f163177f2fa3fd341aece8a785f6fd5eaf4f2ba33f9d676"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "no-final-newline",
-   "sha256": "7d06204e4d3ba41bae5ac5a2d1c4fe49ffa64b8be8240f213fd413954972f733"
+   "sha256": "f9332989e62e53a299d4cf1b5cd62c8375a5aa144134e6c52785afe7a2cfc451"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "crlf",
-   "sha256": "98f2a5b93d797048414ec8ad97d4943701664712a69e8f4a477b0607d8ed0f85"
+   "sha256": "92e8a36767488afc7e0f3ab6260b49828f9ba8da5b312b95b3ae952e823aa961"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "line-dropped",
    "line": 1,
-   "sha256": "104ad76402dc3be8b848f53003fb55e2639674adfab674690e87e11676791704"
+   "sha256": "482e3a73cda98a3553dd6ed554d1f70cbb356c46b8b3f875f03aaf33eb95b3c1"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "line-doubled",
    "line": 1,
-   "sha256": "aff575dacbb119ad3aa54fc660d6c5176a75616724ab3d7724b7573c22afe686"
+   "sha256": "2915a998826ba990f86fc28a67debc5ad732491fb3d9ede2829081eb9ed17239"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "sum-flipped",
-   "sha256": "457df4eb7f098bc2e53e643e550a2f9c2cf866aa37cae9ebdc3f775fbbbd0a3d"
+   "sha256": "f736cd92ffe85908c0c4275f9509acb157ebcf613982bd1fa4d5604ee2720a0f"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "foreign",
    "kind": "yarn",
    "label": "sum-md5",
-   "sha256": "cebf1c57a93379ada01d3746b3dd5c49fedeeb26dde973071ba05f058dc71525"
+   "sha256": "a6573eea3613c0ff1f8acc2eff6168b380909eab45c536a1af012acc76063a44"
   },
   {
-   "blob": "user-yarn-df7f3cfe223488ed",
+   "blob": "user-yarn-ef573d9886a67fd1",
    "class": "ours",
    "kind": "yarn",
    "label": "unsigned",
-   "sha256": "17f67ad897872c8678232ef1e88c22a6d33b39a9b4e0eb4270e88d47fbf54782"
+   "sha256": "e5b7ab3af998ac2a2939e658b8530f5947ee93922ae5ab32e8a1e7d051584f4e"
   },
   {
    "class": "ours",
@@ -2261,6 +2364,15 @@
    "kind": "yarn",
    "label": "unsigned-body",
    "sha256": "b9f3136cea0c5828ecddfcbe5c6f8b4735f3cbe2117a34a26e87f2e2358640ad"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# enableHardenedMode (Yarn 4.0+) is the highest-value setting here — it\n# instructs Yarn to query remote registries to validate that lockfile\n# content matches what upstream actually published. This catches\n# lockfile-tampering attacks (an attacker modifies yarn.lock to point at\n# a malicious version). Yarn >= 4.0 honors the key; older versions warn\n# on unknown keys but don't error. The role omits it on detected <4.0\n# to keep logs clean; when Yarn isn't detectable at apply time we assume\n# modern and emit it (downside on 3.x is a single warning per install).\n# npmMinimalAgeGate (Yarn 4.10+) is INTEGER MINUTES, unquoted. Yarn 4.10.x\n# reads a duration string as its leading integer (\"2d\" = 2 minutes); 4.11+\n# parses it. Integer minutes mean the same on both (MEASURED 2026-11-19).\n# Emitted unconditionally for forward-compat: in ~/.yarnrc.yml, Yarn < 4.10\n# ignores the key with no warning (MEASURED 4.1.0, 4.9.4), and it becomes\n# active as soon as Yarn is upgraded. tasks/yarn.yml records the inert case.\nnpmMinimalAgeGate: 525660\nenableScripts: false\ndefaultSemverRangePrefix: \"\"\nenableTelemetry: false\nenableImmutableInstalls: true\nenableImmutableCache: false\nchecksumBehavior: throw\nunsafeHttpWhitelist: []\nenableHardenedMode: true\n"
+   },
+   "kind": "yarn",
+   "label": "unsigned-body",
+   "sha256": "e5b7ab3af998ac2a2939e658b8530f5947ee93922ae5ab32e8a1e7d051584f4e"
   },
   {
    "class": "ours",
@@ -3396,6 +3508,13 @@
    "sha256": "3624c3791aac7b7fde6b2c2598b29ece4c530dcd8333e04f251284b2826e6c9a"
   },
   {
+   "blob": "user-uv-38366d75d5714148",
+   "class": "ours",
+   "kind": "uv",
+   "label": "written",
+   "sha256": "38366d75d57141485935136a3cf2b01dfe00cdd7049ebab9a7de43ea0212e6eb"
+  },
+  {
    "blob": "user-uv-3c324336e9ccbdd7",
    "class": "ours",
    "kind": "uv",
@@ -3410,69 +3529,83 @@
    "sha256": "400ad86462460232c385d93c8c8519b349d306b5dc6df3ded848d68ed430abac"
   },
   {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "appended",
+   "sha256": "36ca61d5e150b3ca07a80b08925881955bf39fc9ef765fcc53ffaa8cdfd53ed7"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "no-final-newline",
+   "sha256": "827cbe64105836a845e50e55c12b6e36e8789a1923ada0b002de010805254cb7"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "crlf",
+   "sha256": "59808719e0222db4d30be9520786c05cfd1295f9f946e2ffb4dd83a8af4356e2"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-dropped",
+   "line": 22,
+   "sha256": "a34085d21d1c953ecaf96c6e1e6811f67930c45a3aa8112551cf930e55060503"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-doubled",
+   "line": 22,
+   "sha256": "c39f5daedcd8347410b151bcc2fad7e0554feba9d8092e27f0638bed398d2edd"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-flipped",
+   "sha256": "e5a4fff2272c0fae1a850514f01408635bb05f4a9de2b9f43ac000620ebf6f92"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-md5",
+   "sha256": "dee1d33f86b727d1b3ace0916955ea35a77274069633ecceb0dbc1e7cf722fc5"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "ours",
+   "kind": "uv",
+   "label": "unsigned",
+   "sha256": "3ff00f8de5be9a311bacfafb9256764394e2e16b14aac5031a62c023372754b2"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "ours",
+   "kind": "uv",
+   "label": "cutoff-advanced",
+   "sha256": "4cc5ad5feba9bf6fa0b7b85d6bac61fc7bb417b436e620b7cb14d782b271a94d"
+  },
+  {
+   "blob": "user-uv-400ad86462460232",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "cutoff-garbled",
+   "sha256": "7f8bff8146068d234bb7236e25320e46dc759d8f01562bf7bfba1629c1c91f62"
+  },
+  {
    "blob": "user-uv-5c53ba60c0fbcc2e",
    "class": "ours",
    "kind": "uv",
    "label": "written",
    "sha256": "5c53ba60c0fbcc2efcd26edb90a64a319d81e946b5af0b1d0a4483090fcf7dff"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "appended",
-   "sha256": "9331f35e7092e01d34edabcc7be55f3dbcede30c381fe31cfb12b4c5948914f2"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "no-final-newline",
-   "sha256": "2fb2262bf0f32309ee5d855e03fccbe991acc7f28662088cf33ab359248e8ade"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "crlf",
-   "sha256": "cc58907957dc03b03b76c5a6a4593427cd15149dc902b2aff92b54d9775e6673"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-dropped",
-   "line": 22,
-   "sha256": "070b24f7b78cba104f5c002dd46a5887b8391ea319db58ca05956afcb1ad0edc"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-doubled",
-   "line": 22,
-   "sha256": "9e82a9f014e5d4fa4fa4db9461fd4b5fc5b95e82ba1aa33e952047bf12b58bcb"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-flipped",
-   "sha256": "4f4f98850e39acd00e5299b975ee80fc0508dbe484c89dbb07a103d3ae295dda"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-md5",
-   "sha256": "573ab5979e13d5e889d0dc851634d7d45d272a54ac97d498ec63f1b04b84a20b"
-  },
-  {
-   "blob": "user-uv-5c53ba60c0fbcc2e",
-   "class": "ours",
-   "kind": "uv",
-   "label": "unsigned",
-   "sha256": "e141997c1e88c7a59bbde2153f92c4a868a93bcec2418f5f3692da7ab8a78883"
   },
   {
    "blob": "user-uv-63a8148a2f2be0d2",
@@ -3531,83 +3664,83 @@
    "sha256": "9c844439c3fef6c076b00e3b8e81b4bb39e5cd77e31abccfa5ffacaeeab6ee23"
   },
   {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "appended",
+   "sha256": "31471f6e0ebccb8eb43a97d33afe7c011acdf1202890b5037e019056926f3d07"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "no-final-newline",
+   "sha256": "30eef44ee0321b234be80244569bf59948795706e6123d4a427f10a579ab020b"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "crlf",
+   "sha256": "aa59170fc0d520351213c5de70da1ac0eaf5f2fdba45510c3b089b56830287f6"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-dropped",
+   "line": 16,
+   "sha256": "28feacc2783ca846b75fe53e86395e7c2e05e6cd94271d673bc62ac58d437da9"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-doubled",
+   "line": 16,
+   "sha256": "dd9aa04d8ea8e281538f5927afb5c4b0cec357636c4e76103eae6b3de27be05a"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-flipped",
+   "sha256": "505492b4011fcf8f890788c7d00126be41176b4784ca8f61b39871106cf98e29"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-md5",
+   "sha256": "27443ae39b0eae32b5620365e0d0bbe062935225473ca96d736aaa1afcd193bb"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "ours",
+   "kind": "uv",
+   "label": "unsigned",
+   "sha256": "960a483b6f038bf5a140b9825359c34404443f57145caa9e2ca656b3c8cf31c0"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "ours",
+   "kind": "uv",
+   "label": "cutoff-advanced",
+   "sha256": "68ef28a6d3987298fb967618da0aedbbafd6cff36e6e18b3ca20511b34bea458"
+  },
+  {
+   "blob": "user-uv-9c844439c3fef6c0",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "cutoff-garbled",
+   "sha256": "c6d0449e951bd4361a29d99e71e867919821bc27d0238b0ed4440ebcb32267bf"
+  },
+  {
    "blob": "user-uv-a374c8e93b59e9ae",
    "class": "ours",
    "kind": "uv",
    "label": "written",
    "sha256": "a374c8e93b59e9aece375d7af27b4f7245fd7e959ee7f3ca6172be2dd789271c"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "appended",
-   "sha256": "b905a6dff16767b28cd02393838fe25c6976b04f235b80393b2d7af6aa950497"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "no-final-newline",
-   "sha256": "5f2cf2e6379ff57f89d72dfbaf1609d8bac201c05ceead1954663200874b4794"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "crlf",
-   "sha256": "8652382a764bc243838c388f9aacbedc9f3d37418004fc42caf89b2f3a77aebb"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-dropped",
-   "line": 16,
-   "sha256": "bc001fe7c38389b8812d31dc9f637f4a5028c5149a72b17153578d1ef175fea6"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-doubled",
-   "line": 16,
-   "sha256": "3aab947dbae1ec3353115f4bf7e44d47f7a9cc1fdce44a647fd7f21c0c26d0ba"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-flipped",
-   "sha256": "5cdbc7d5fcae4725c6a8e1132b8fde74ac63e3b4e951c6b3c3da4097998ec037"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-md5",
-   "sha256": "1dbd011f728a4c5a1b30fbe114df11353259d6cdcd96ed4765213c83640c1023"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "ours",
-   "kind": "uv",
-   "label": "unsigned",
-   "sha256": "78d2722dd3f5f6bbe49d060a33acee05a9faac04c36d04fde135938cb287b47f"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "ours",
-   "kind": "uv",
-   "label": "cutoff-advanced",
-   "sha256": "765b14b10da895dc30e84bfeccbc1461f9a1bef12f8e3b8179a420224c9ace8f"
-  },
-  {
-   "blob": "user-uv-a374c8e93b59e9ae",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "cutoff-garbled",
-   "sha256": "ee711365fbebcbd0e14647139c8367c0c1267fa27ff62c2f335221627899bc97"
   },
   {
    "blob": "user-uv-a82c9594053035a4",
@@ -3990,6 +4123,15 @@
   {
    "class": "ours",
    "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 8761 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2025-12-03T00:00:00Z\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "kind": "uv",
+   "label": "unsigned-body",
+   "sha256": "c1d357a0240fee5d68c9b9e72f932788721cf7d9145362284ef7676376afd01f"
+  },
+  {
+   "class": "ours",
+   "in": {
     "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"unsafe-best-match\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-12-01T00:00:00Z\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
    },
    "kind": "uv",
@@ -4336,69 +4478,69 @@
    "sha256": "41cf829e34100676d4a1650705b76caa00797143c846a1f4f540ffad974dd3f1"
   },
   {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "appended",
-   "sha256": "1c9ece6d8ab744f567b6f2051cfba5a5d08e9613c51fa365103e3c69746d8a48"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "no-final-newline",
-   "sha256": "5a7b9b6ba391eb3584d4a9fe6798b0741da3b261b89115a3a48e5fe393db6277"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "crlf",
-   "sha256": "85a44cfdfbeb5b45d0f7ac9b3d24d21ff5a88a904e2d1022e462b4c07c1ca9ff"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "line-dropped",
-   "line": 17,
-   "sha256": "d7b6f864f0217eb23c7288e1d68c76b91376fcf984c057be4e7e4e21d15a9b6b"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "line-doubled",
-   "line": 17,
-   "sha256": "8bdd16b5dc7eb8097c39d56181a9c0023547f90d00acbf0f0c01d2de14192337"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "sum-flipped",
-   "sha256": "12ac3fd5dfe4561f6642bfebcfc3e46f3dc3da19beaae6f43e33d0e042d52944"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "sum-md5",
-   "sha256": "e5ceb9aa49f5bc9837c9987e9ffef56364714eea33f9b57ef078513bd1ce8348"
-  },
-  {
-   "blob": "user-bun-41cf829e34100676",
-   "class": "ours",
-   "kind": "bun",
-   "label": "unsigned",
-   "sha256": "304e50d12615bd0814e008ca9e5abbce3663d8a76cc44a00ceba3c63c0f6e772"
-  },
-  {
    "blob": "user-bun-4d7842c744744865",
    "class": "ours",
    "kind": "bun",
    "label": "written",
    "sha256": "4d7842c744744865fcbbc64e13a24344bf46352b2dd788309ee75a77630ccef6"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "appended",
+   "sha256": "67e9b57bb806b758ea0852852f90b4796763f9af78ca58f5a87db4291004d6ea"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "no-final-newline",
+   "sha256": "58a36a34266b4f88c9c4f7868bf4b5b0b237b2de474aa0a32bebe6d872ca9ffd"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "crlf",
+   "sha256": "ae0269b3591eb10b290b1d2592a31ef90cb6b6a8202ac49233893ce08b67b1fb"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "line-dropped",
+   "line": 17,
+   "sha256": "293048e791dc15c28ab66b6de5ae3a544c0692fd1fe2713667e7b6d1f3b00259"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "line-doubled",
+   "line": 17,
+   "sha256": "634b0ed4f266ee8840788a5357d0cf408d28567a26c36fb279a21a6907020f89"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "sum-flipped",
+   "sha256": "1dfd260d1686db64b6629b2fbf0070e923a658f03fc10d4315814878e0cecd48"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "sum-md5",
+   "sha256": "61f2e14a2a83304f31efb8274fd0bc76e1791b7f3405850b86c7cae88450eb88"
+  },
+  {
+   "blob": "user-bun-4d7842c744744865",
+   "class": "ours",
+   "kind": "bun",
+   "label": "unsigned",
+   "sha256": "24abd6599e2511d5442dfdcc801a7bb9da7c4f7cab078f3a7a95b1d857a3aaa5"
   },
   {
    "blob": "user-bun-52b59a668452e15b",
@@ -4450,69 +4592,69 @@
    "sha256": "6a5259e4ec4bd6e01308bcb6bea50ecca5e929c6129faab0ca6d6b57dbdf2928"
   },
   {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "appended",
-   "sha256": "a1470fb6ed2eb77d3cbc859b9fcec0872f957d128fa94540823e4924f145cba6"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "no-final-newline",
-   "sha256": "f5aa6f7f4c9058059f1a12006f5c976b9fdd1b279e3cc46b26d8d86ff4ed294d"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "crlf",
-   "sha256": "ff4a1b0e753ed7eec66395b4bd190a05082405a1e1f631ee6c68ac6a1b30b8c1"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "line-dropped",
-   "line": 65,
-   "sha256": "6d996ee058dbea2768551e033d7a85967a6384d2ae5a43d5f63d98ed81e88150"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "line-doubled",
-   "line": 65,
-   "sha256": "bada12c8ea7485411988564599606d6d39cdf748d9559e0bb3b4c721d22c91ad"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "sum-flipped",
-   "sha256": "15bd732f9e0b5c0d7b80b8e8bde6d8d4b16d848fc5f73f38367e34424e16fe92"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "foreign",
-   "kind": "bun",
-   "label": "sum-md5",
-   "sha256": "cf78debe75baac461a93c12169de154dca0861c4411247ec976ebdb22be961a1"
-  },
-  {
-   "blob": "user-bun-6a5259e4ec4bd6e0",
-   "class": "ours",
-   "kind": "bun",
-   "label": "unsigned",
-   "sha256": "425dc886ffadef5ca8220acc111a4f2e7786f8cb5b9b3711cde532833af74020"
-  },
-  {
    "blob": "user-bun-89bea583d4499148",
    "class": "ours",
    "kind": "bun",
    "label": "written",
    "sha256": "89bea583d449914832ede7ecf7f3dd2f7d81712969736e58922808bec93eaada"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "appended",
+   "sha256": "7b73056a6883ada43ff85cf9980a5365ded480278514071ab84c8212a4099b1c"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "no-final-newline",
+   "sha256": "385f2ab77fca4f1272552da0feb61b6bbd9e70d5f8c598a058a53500163a1d41"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "crlf",
+   "sha256": "1641448f0b0ae71bfa402c470fded6c687222a428bd4760e396e5889b7808ae7"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "line-dropped",
+   "line": 65,
+   "sha256": "338b254b87f36e2284be0353de9ad8333a5f5f24e612f6ad39acfb7aa264fa79"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "line-doubled",
+   "line": 65,
+   "sha256": "4a72800fed1527964c0c2547164cb5eb49076dc71c456e5fb3cf2f744c7b5758"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "sum-flipped",
+   "sha256": "5976e4bbdbd57cbd7ee0d905ac25bf853bbc88204d52a1e3f5cd99a7b71e27f5"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "foreign",
+   "kind": "bun",
+   "label": "sum-md5",
+   "sha256": "61fca31d4e6ad3ab0f3f0c4c4cf1b5feee97fb6505dc668d45a357a3aa68034e"
+  },
+  {
+   "blob": "user-bun-89bea583d4499148",
+   "class": "ours",
+   "kind": "bun",
+   "label": "unsigned",
+   "sha256": "c4a719d9377a977af3326b65fca0a1f735698ace5eef508a3015c74b0ee69375"
   },
   {
    "blob": "user-bun-8ecb2849b1bf8c3c",
@@ -4548,6 +4690,13 @@
    "kind": "bun",
    "label": "written",
    "sha256": "e1790cbcc52257b6a8c1c91a4b62c2ec1c28b424821428830413870cdbcd2730"
+  },
+  {
+   "blob": "user-bun-f03dde4465be8b8b",
+   "class": "ours",
+   "kind": "bun",
+   "label": "written",
+   "sha256": "f03dde4465be8b8b51ce40a18c13fa22a7722d67fd61ecf462d16d242d2bee9f"
   },
   {
    "blob": "user-bun-fbfa4ef5ef26eb48",
@@ -4773,6 +4922,15 @@
    "kind": "bun",
    "label": "unsigned-body",
    "sha256": "55784689996f4808f4fd6c399ef854ac8277a31cc7e3146576e25160e7adb559"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# WHERE THIS FILE LIVES IS NOT ~/.bunfig.toml UNCONDITIONALLY.\n# bun's global bunfig is $XDG_CONFIG_HOME/.bunfig.toml — dot-prefixed — when\n# XDG_CONFIG_HOME is set, and $HOME/.bunfig.toml only when it is unset. There\n# is NO fallback between them. tasks/bun.yml resolves the path; do not\n# hardcode $HOME here or anywhere else.\n#\n# VERSION TIERING — MEASURED across bun 1.1.38 / 1.2.0 / 1.2.10 / 1.2.20 /\n# 1.2.22 / 1.2.23 / 1.3.0 / 1.4.0:\n#\n#   ignoreScripts      INERT below bun 1.2.0. The GLOBAL bunfig and a LOCAL\n#                      bunfig are both ignored there; only the CLI\n#                      --ignore-scripts blocks lifecycle scripts on 1.1.x.\n#                      Honoured 1.2.0 -> 1.4.0.\n#   minimumReleaseAge  DOES NOT EXIST below bun 1.3.0 (absent through 1.2.23).\n#                      Present 1.3.0 -> 1.4.0.\n#   saveTextLockfile   bun 1.2.0+; older bun defaults to binary bun.lockb.\n#   exact / frozenLockfile / auto = \"disable\"\n#                      universal across 1.1.38 -> 1.4.0. auto = \"disable\" is\n#                      still a valid enum value on 1.4.0 — do not \"fix\" it.\n#\n# Below its threshold a key is OMITTED rather than emitted-and-ignored, and\n# tasks/bun.yml records the gap in skipped_protections so the end-of-run\n# summary says the protection is missing instead of reporting it as applied.\n#\n# Version UNDETECTED at apply time (bun not installed yet, or `bun --version`\n# failed): emit everything. bun accepts unknown [install] keys SILENTLY\n# (MEASURED on all eight versions above), so an over-emitted key is inert on\n# old bun, while an under-emitted one would silently leave a modern bun\n# unhardened. This is the opposite direction from composer's tiering, where\n# the emit direction is the one that can brick the tool.\n#\n# FAIL-WHOLE HAZARD — read before adding a key or widening a value.\n# bun rejects the ENTIRE bunfig on ONE bad value (\"Invalid Bunfig: failed to\n# load bunfig\", exit 1) — MEASURED with a QUOTED minimumReleaseAge\n# (minimumReleaseAge = \"2d\") on bun 1.3.0 through 1.4.3, which want a number\n# of seconds there. bun 1.4.4 accepts a duration string (MEASURED), but this\n# file is read by whatever bun the host has. It does not skip the bad key:\n# every other key in this file goes with it AND bun itself stops working. So\n# minimumReleaseAge is rendered through `| int` (bare integer seconds, which\n# every bun from 1.3.0 accepts, never quoted, never a duration string) and\n# tasks/bun.yml asserts the variable is a non-negative integer before this\n# file is written.\n#\n# frozenLockfile refuses install if package.json diverges from the\n# lockfile — catches sneaky dep additions during build. Universal\n# across all bun versions.\n#\n# auto = \"disable\" affects `bun install`'s fallback auto-install\n# behavior (controlled by this global bunfig). It does NOT block\n# `bun run`'s runtime auto-install because bun's docs are explicit:\n# \"Currently, bunfig.toml is only automatically loaded for `bun run`\n# in a local project (it doesn't check for a global .bunfig.toml).\"\n# The `bun run` gap is closed by the bun PATH wrapper this role deploys\n# when bun_path_wrapper=true, which injects --no-install on every\n# runtime invocation.\n#\n# ignoreScripts is bun's real key for blocking lifecycle scripts\n# (preinstall/install/postinstall/prepare). Earlier versions of this\n# template wrote `lifecycleScripts = false` — a made-up key that bun\n# silently ignored, so install-time scripts ran despite the claim.\n# Caught 2026-05-28 during a fresh taxonomy audit (Axis 3: made-up keys).\n[install]\nminimumReleaseAge = 31539600\nexact = true\nignoreScripts = true\nfrozenLockfile = true\nauto = \"disable\"\nsaveTextLockfile = true\n"
+   },
+   "kind": "bun",
+   "label": "unsigned-body",
+   "sha256": "f46169c6d1338ee9ab6bc29e1b4d1170eb4254dd107d9ceb57d201f19ae1cc08"
   },
   {
    "class": "ours",
@@ -6619,48 +6777,55 @@
    "sha256": "0c53643d5f5338993d2c354f770ae60f1bfba3ca7ce7f784a09ae3328c15cc0e"
   },
   {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer",
+   "label": "written",
+   "sha256": "09649094ac13ed22c4105be651db0cbc7bb68935f16ec322d467c0953e280376"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "foreign",
+   "kind": "composer",
+   "label": "appended",
+   "sha256": "8bc0e59c0c9ac4903f080efe35da05cfa6d6c4d6d4fc47a294a78673c0e6d999"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer",
+   "label": "no-final-newline",
+   "sha256": "21f8f90030218a68d8aa032e767d29c8dfb987c38b61512884489ed8037df696"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "foreign",
+   "kind": "composer",
+   "label": "crlf",
+   "sha256": "69223727e8d7010af016eb07979c99218a5a65e5c294b93ae4e15a3b6670ece8"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer",
+   "label": "line-dropped",
+   "line": 11,
+   "sha256": "87a3eb9ce226429105a2eaaad9a3a86091dd7c632f47bac7052941ea510f790f"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer",
+   "label": "line-doubled",
+   "line": 11,
+   "sha256": "7f833a68abad1ad79758a57637b9dd392d382e25f17e3b495723d7025db06897"
+  },
+  {
    "blob": "user-composer-0a717fa6e2092669",
    "class": "ours",
    "kind": "composer",
    "label": "written",
    "sha256": "0a717fa6e209266970d2402dd76e2abb88ad414f2741888adc7f34bfb3679b52"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "foreign",
-   "kind": "composer",
-   "label": "appended",
-   "sha256": "623b5a359ca7424a5a5afdc539eba520f1cd0022e2b26d070814a7168a643894"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "ours",
-   "kind": "composer",
-   "label": "no-final-newline",
-   "sha256": "20821230bfffd117793fb60cff11b92e591297e60b5fd5d0ea57873ad176e0f1"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "foreign",
-   "kind": "composer",
-   "label": "crlf",
-   "sha256": "11ece01e3dda52bee67de5af6ef909778a10c2d74f4e62c530b77bdfdec49d34"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "ours",
-   "kind": "composer",
-   "label": "line-dropped",
-   "line": 11,
-   "sha256": "a5348e5e91c4de22ef575f72e24874d9fbf66bbf43ef339d1725879ae797410e"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "ours",
-   "kind": "composer",
-   "label": "line-doubled",
-   "line": 11,
-   "sha256": "03b13a167d7accc5f2a62b3d1e72efca5f62fe697000eb7aead9e72efc62b4a9"
   },
   {
    "blob": "user-composer-0ac46a95764fd351",
@@ -6705,48 +6870,48 @@
    "sha256": "439efe23c14a34d48fae8ca810d84f9fdc52608300c01efea0080b843774199b"
   },
   {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "foreign",
+   "kind": "composer",
+   "label": "appended",
+   "sha256": "f9ed8660cc0de6ba3c732eec56a4d4e0de0e6372ea00029e4a39ec7235bad869"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "ours",
+   "kind": "composer",
+   "label": "no-final-newline",
+   "sha256": "90572b140100975594ad737105bb126bb9872896e062ae06c5a87a7bbbd4a59c"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "foreign",
+   "kind": "composer",
+   "label": "crlf",
+   "sha256": "65f5cc7bbb68ca02ba286fe7634f30f3e861ff85a25b2939ee31d1c8312d9846"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "ours",
+   "kind": "composer",
+   "label": "line-dropped",
+   "line": 11,
+   "sha256": "211125ae1ff1ddd50f59d2be11d4eaadcf24fd5e48bc346b8a3aefbb59ac8b26"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "ours",
+   "kind": "composer",
+   "label": "line-doubled",
+   "line": 11,
+   "sha256": "d146b36d896d8fa1d06dadbc15ff55e5ed1b753f621df1c7ba6329e885d3ab28"
+  },
+  {
    "blob": "user-composer-498256d0fd9b3140",
    "class": "ours",
    "kind": "composer",
    "label": "written",
    "sha256": "498256d0fd9b3140b866127b32c39398c5dd940038f763c9b45c8a417d9eb1dd"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "foreign",
-   "kind": "composer",
-   "label": "appended",
-   "sha256": "b2357b31b544c9c78c18f5bd45b3573de218c7c93b1b32250e597deee796f29d"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "ours",
-   "kind": "composer",
-   "label": "no-final-newline",
-   "sha256": "f70cf23b45b994b83cf4e2bb6666c539cca681fac9667814bd559a81b6e3ef6f"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "foreign",
-   "kind": "composer",
-   "label": "crlf",
-   "sha256": "2fe32adae8d55ff99cbe0c5eb615b96823a4c3b2848c0002caf79dbb80c3ba8c"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "ours",
-   "kind": "composer",
-   "label": "line-dropped",
-   "line": 11,
-   "sha256": "626c489ac715772d42d28064326bcc03bee45d07c1c990a9c9a1baff7a249778"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "ours",
-   "kind": "composer",
-   "label": "line-doubled",
-   "line": 11,
-   "sha256": "2ba18f0441104a83817b2a20a469369a14e86da41c50406c67316a65ed9e16bb"
   },
   {
    "blob": "user-composer-536a4c9cea4b48aa",
@@ -6791,48 +6956,48 @@
    "sha256": "8505aeba27826269d0b45cb7e0eba3ab5a293109140d7fea29e836ed3d8253e4"
   },
   {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "foreign",
+   "kind": "composer",
+   "label": "appended",
+   "sha256": "00cbd672273576bf6a3252054200b8bd09d86a9988090ad28c9396b90921c831"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "ours",
+   "kind": "composer",
+   "label": "no-final-newline",
+   "sha256": "d4c76c21a96d9f59da125bbb8fe00adc01f634f7be260a80d219f9cf1c8cde29"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "foreign",
+   "kind": "composer",
+   "label": "crlf",
+   "sha256": "85d69e87f57e420622a9f5f8c9ca892d720a8362a4bc4594aa35b7c74fb78aa0"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "ours",
+   "kind": "composer",
+   "label": "line-dropped",
+   "line": 4,
+   "sha256": "4f66231385bf1dc17d0b531056faa34fe5249c8b7dff4a66ffa8bc37e0f29098"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "ours",
+   "kind": "composer",
+   "label": "line-doubled",
+   "line": 4,
+   "sha256": "289cd22ee5b0040ce175dc42d6ea6024e93d4e2e2ee9f3ac225fb17b8d8a9ffe"
+  },
+  {
    "blob": "user-composer-8594c6c6673cc468",
    "class": "ours",
    "kind": "composer",
    "label": "written",
    "sha256": "8594c6c6673cc46814fc3d9e8dea391a1f39b08e690901ce63cdc76e93f1c89b"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "foreign",
-   "kind": "composer",
-   "label": "appended",
-   "sha256": "74f048aaa7b13b9f59ddcfbc91e1fd38afc1dfc3b82873b406bb02e1a43bd38a"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "ours",
-   "kind": "composer",
-   "label": "no-final-newline",
-   "sha256": "2acfd69e06279b7868bf870b6e88b4e7532d13a6a1f4e3a4cb2d61d77038504d"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "foreign",
-   "kind": "composer",
-   "label": "crlf",
-   "sha256": "6476aa24c1ef090a90957c0965e776c45849fb4be7539edbefdba701880674c0"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "ours",
-   "kind": "composer",
-   "label": "line-dropped",
-   "line": 4,
-   "sha256": "d58aa2c0bce406979eaf6804aaf2271eb36195ee9128057d62f36329090d97b5"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "ours",
-   "kind": "composer",
-   "label": "line-doubled",
-   "line": 4,
-   "sha256": "a4c194cc1f6074578b3f3a4e5ca203e419daf7e845544ec2de572a246f3f161d"
   },
   {
    "blob": "user-composer-87adf0e06a64594f",
@@ -7054,6 +7219,15 @@
    "kind": "composer",
    "label": "unsigned-body",
    "sha256": "24a914ed13fd9ce02263f4b9b8aa533ebdbfa46da57328270134dd967396dafd"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "{\n  \"config\": {\n    \"secure-http\": true,\n    \"lock\": true,\n    \"preferred-install\": \"dist\",\n    \"allow-plugins\": {},\n    \"policy\": {\n      \"cooldown\": {\n        \"period\": 31539600,\n        \"block\": true\n      }\n    }\n  }\n}\n"
+   },
+   "kind": "composer",
+   "label": "unsigned-body",
+   "sha256": "09649094ac13ed22c4105be651db0cbc7bb68935f16ec322d467c0953e280376"
   },
   {
    "class": "ours",
@@ -7344,48 +7518,55 @@
    "sha256": "0c53643d5f5338993d2c354f770ae60f1bfba3ca7ce7f784a09ae3328c15cc0e"
   },
   {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "written",
+   "sha256": "09649094ac13ed22c4105be651db0cbc7bb68935f16ec322d467c0953e280376"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "foreign",
+   "kind": "composer-home",
+   "label": "appended",
+   "sha256": "8bc0e59c0c9ac4903f080efe35da05cfa6d6c4d6d4fc47a294a78673c0e6d999"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "no-final-newline",
+   "sha256": "21f8f90030218a68d8aa032e767d29c8dfb987c38b61512884489ed8037df696"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "foreign",
+   "kind": "composer-home",
+   "label": "crlf",
+   "sha256": "69223727e8d7010af016eb07979c99218a5a65e5c294b93ae4e15a3b6670ece8"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "line-dropped",
+   "line": 1,
+   "sha256": "ecdc45b84dd946f6989eb2a94a3dc6ce9e130f318c3bc0f1c559a010046f7b97"
+  },
+  {
+   "blob": "user-composer-09649094ac13ed22",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "line-doubled",
+   "line": 1,
+   "sha256": "a48b5d73deccdfcdc2a4e0dc5138b5a560b444f2ef0a2cd4b93f531a1918c268"
+  },
+  {
    "blob": "user-composer-0a717fa6e2092669",
    "class": "ours",
    "kind": "composer-home",
    "label": "written",
    "sha256": "0a717fa6e209266970d2402dd76e2abb88ad414f2741888adc7f34bfb3679b52"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "foreign",
-   "kind": "composer-home",
-   "label": "appended",
-   "sha256": "623b5a359ca7424a5a5afdc539eba520f1cd0022e2b26d070814a7168a643894"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "no-final-newline",
-   "sha256": "20821230bfffd117793fb60cff11b92e591297e60b5fd5d0ea57873ad176e0f1"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "foreign",
-   "kind": "composer-home",
-   "label": "crlf",
-   "sha256": "11ece01e3dda52bee67de5af6ef909778a10c2d74f4e62c530b77bdfdec49d34"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "line-dropped",
-   "line": 1,
-   "sha256": "293de8d9d287196efa47f3d2c83fd185a33e806244f3a3bb36248ba3925c2ab1"
-  },
-  {
-   "blob": "user-composer-0a717fa6e2092669",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "line-doubled",
-   "line": 1,
-   "sha256": "304eb2bad041d204afc9be8dc37693a52c049647e184285fb16059c2b1bc016d"
   },
   {
    "blob": "user-composer-0ac46a95764fd351",
@@ -7430,48 +7611,48 @@
    "sha256": "439efe23c14a34d48fae8ca810d84f9fdc52608300c01efea0080b843774199b"
   },
   {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "foreign",
+   "kind": "composer-home",
+   "label": "appended",
+   "sha256": "f9ed8660cc0de6ba3c732eec56a4d4e0de0e6372ea00029e4a39ec7235bad869"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "no-final-newline",
+   "sha256": "90572b140100975594ad737105bb126bb9872896e062ae06c5a87a7bbbd4a59c"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "foreign",
+   "kind": "composer-home",
+   "label": "crlf",
+   "sha256": "65f5cc7bbb68ca02ba286fe7634f30f3e861ff85a25b2939ee31d1c8312d9846"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "line-dropped",
+   "line": 15,
+   "sha256": "85d4777d5f96ec18643cbb0ecff37e206e3ad9ff3a3fd087944564fdcb434f45"
+  },
+  {
+   "blob": "user-composer-439efe23c14a34d4",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "line-doubled",
+   "line": 15,
+   "sha256": "d84eb71544256d6479efbb1b3db4b62458633a06e188519333b265d6efa2e397"
+  },
+  {
    "blob": "user-composer-498256d0fd9b3140",
    "class": "ours",
    "kind": "composer-home",
    "label": "written",
    "sha256": "498256d0fd9b3140b866127b32c39398c5dd940038f763c9b45c8a417d9eb1dd"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "foreign",
-   "kind": "composer-home",
-   "label": "appended",
-   "sha256": "b2357b31b544c9c78c18f5bd45b3573de218c7c93b1b32250e597deee796f29d"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "no-final-newline",
-   "sha256": "f70cf23b45b994b83cf4e2bb6666c539cca681fac9667814bd559a81b6e3ef6f"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "foreign",
-   "kind": "composer-home",
-   "label": "crlf",
-   "sha256": "2fe32adae8d55ff99cbe0c5eb615b96823a4c3b2848c0002caf79dbb80c3ba8c"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "line-dropped",
-   "line": 5,
-   "sha256": "a23086af6f523a841d23baa06ae96d5df927b84799589ef83db5cfd1c0e14688"
-  },
-  {
-   "blob": "user-composer-498256d0fd9b3140",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "line-doubled",
-   "line": 5,
-   "sha256": "9557f49ff2cf52b7a87867ceb4bddf0c149f1654cf122ddcffca99d117553293"
   },
   {
    "blob": "user-composer-536a4c9cea4b48aa",
@@ -7516,48 +7697,48 @@
    "sha256": "8505aeba27826269d0b45cb7e0eba3ab5a293109140d7fea29e836ed3d8253e4"
   },
   {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "foreign",
+   "kind": "composer-home",
+   "label": "appended",
+   "sha256": "00cbd672273576bf6a3252054200b8bd09d86a9988090ad28c9396b90921c831"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "no-final-newline",
+   "sha256": "d4c76c21a96d9f59da125bbb8fe00adc01f634f7be260a80d219f9cf1c8cde29"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "foreign",
+   "kind": "composer-home",
+   "label": "crlf",
+   "sha256": "85d69e87f57e420622a9f5f8c9ca892d720a8362a4bc4594aa35b7c74fb78aa0"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "line-dropped",
+   "line": 5,
+   "sha256": "d1434c0621ac9cc438f52e32b5fbb03c4981a0a3682d0005f2187e0295ccd4de"
+  },
+  {
+   "blob": "user-composer-8505aeba27826269",
+   "class": "ours",
+   "kind": "composer-home",
+   "label": "line-doubled",
+   "line": 5,
+   "sha256": "2d20af5a6332d5006cf2ee56f024c43fca5c8865a067288c9130d267bda96ca0"
+  },
+  {
    "blob": "user-composer-8594c6c6673cc468",
    "class": "ours",
    "kind": "composer-home",
    "label": "written",
    "sha256": "8594c6c6673cc46814fc3d9e8dea391a1f39b08e690901ce63cdc76e93f1c89b"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "foreign",
-   "kind": "composer-home",
-   "label": "appended",
-   "sha256": "74f048aaa7b13b9f59ddcfbc91e1fd38afc1dfc3b82873b406bb02e1a43bd38a"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "no-final-newline",
-   "sha256": "2acfd69e06279b7868bf870b6e88b4e7532d13a6a1f4e3a4cb2d61d77038504d"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "foreign",
-   "kind": "composer-home",
-   "label": "crlf",
-   "sha256": "6476aa24c1ef090a90957c0965e776c45849fb4be7539edbefdba701880674c0"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "line-dropped",
-   "line": 6,
-   "sha256": "66afd9b875b274570f23173342c9d434f25c2ebdd4b8945627850fc6724833ec"
-  },
-  {
-   "blob": "user-composer-8594c6c6673cc468",
-   "class": "ours",
-   "kind": "composer-home",
-   "label": "line-doubled",
-   "line": 6,
-   "sha256": "8205baef1a74f1ed7c7a654af00cb5a319bceeab549a95521ee1a839701365e2"
   },
   {
    "blob": "user-composer-87adf0e06a64594f",
@@ -7634,16 +7815,16 @@
    "class": "ours",
    "kind": "composer-home",
    "label": "line-dropped",
-   "line": 1,
-   "sha256": "f67ef4edf58d7c353b6486192e8e580813dcca7ade798228b0bba5cd653aabe2"
+   "line": 6,
+   "sha256": "bc9a181cfb7d24991e82f0e409902c4fec1531d1f4be60073b70f65776a9cc93"
   },
   {
    "blob": "user-composer-f48311550c747ac2",
    "class": "ours",
    "kind": "composer-home",
    "label": "line-doubled",
-   "line": 1,
-   "sha256": "416f1c7d94abb488a439d49e7fb421d6d5fa44cbc131c53dd5055b128dd9b350"
+   "line": 6,
+   "sha256": "7cfdb31b128907550a3d8a23c48ad3a994f91e318bbce276a61317962545b7a3"
   },
   {
    "class": "ours",
@@ -7779,6 +7960,15 @@
    "kind": "composer-home",
    "label": "unsigned-body",
    "sha256": "24a914ed13fd9ce02263f4b9b8aa533ebdbfa46da57328270134dd967396dafd"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "{\n  \"config\": {\n    \"secure-http\": true,\n    \"lock\": true,\n    \"preferred-install\": \"dist\",\n    \"allow-plugins\": {},\n    \"policy\": {\n      \"cooldown\": {\n        \"period\": 31539600,\n        \"block\": true\n      }\n    }\n  }\n}\n"
+   },
+   "kind": "composer-home",
+   "label": "unsigned-body",
+   "sha256": "09649094ac13ed22c4105be651db0cbc7bb68935f16ec322d467c0953e280376"
   },
   {
    "class": "ours",
@@ -8101,16 +8291,16 @@
    "class": "foreign",
    "kind": "npm-global",
    "label": "line-dropped",
-   "line": 11,
-   "sha256": "8398f3a656f6d5923f56bf0b0a3a1319e903b6f7f0591e307bfa05aac8843b3f"
+   "line": 1,
+   "sha256": "2667cc75bba97d7677d93328fa8732f448e51dc8d480b3ed992a9df69514d805"
   },
   {
    "blob": "user-npm-global-05d4ad4aa128f367",
    "class": "foreign",
    "kind": "npm-global",
    "label": "line-doubled",
-   "line": 11,
-   "sha256": "598018ef3c54dbe32d92ff9d20358d77400a15ce7e54c5c5d5f7d5cac7623f08"
+   "line": 1,
+   "sha256": "001e4485f9ccb54fbf291999f9084f2fef7503a75de5b2fd6001bf8b0d87dada"
   },
   {
    "blob": "user-npm-global-05d4ad4aa128f367",
@@ -8187,16 +8377,16 @@
    "class": "foreign",
    "kind": "npm-global",
    "label": "line-dropped",
-   "line": 6,
-   "sha256": "a39149a5a452859b132338f6eb0af978290a1f2bf844adc60d4e36e5fe19cf4f"
+   "line": 11,
+   "sha256": "2982e2ee8702b968e417e1e41877dc394e2bdc450df2a7f22e273f31aa750a4b"
   },
   {
    "blob": "user-npm-global-3bcf7ce559058e20",
    "class": "foreign",
    "kind": "npm-global",
    "label": "line-doubled",
-   "line": 6,
-   "sha256": "fdb92b3b32459561f72767ac673c3443844e461f04277f0a1bff4d2e04fe8962"
+   "line": 11,
+   "sha256": "86c5411ed9edb04768ff9e7bae4db58a6fbd3c006756f449f6fda518163c66ff"
   },
   {
    "blob": "user-npm-global-3bcf7ce559058e20",
@@ -8280,16 +8470,16 @@
    "class": "foreign",
    "kind": "npm-global",
    "label": "line-dropped",
-   "line": 17,
-   "sha256": "6d0f12d128764545e048b515b3008dccb40d5cb154031be50633d7b5a4de9c90"
+   "line": 6,
+   "sha256": "0216dee0d567999ec106fcaca8e1556b0caad1ad34bdb45d572a353812f4e358"
   },
   {
    "blob": "user-npm-global-a4f1f564d0ab64b3",
    "class": "foreign",
    "kind": "npm-global",
    "label": "line-doubled",
-   "line": 17,
-   "sha256": "1b3df397b5d760c8005cf47e3152edc726f884c00e9ad90eff4b0c93bc14a7c8"
+   "line": 6,
+   "sha256": "73daf0b17e127c12a34e3bd3e3a1b0ddf8658886b419a2bb2a582d7fc6abfbf9"
   },
   {
    "blob": "user-npm-global-a4f1f564d0ab64b3",
@@ -9066,6 +9256,15 @@
   },
   {
    "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# WHERE THIS FILE LIVES IS NOT ~/.bunfig.toml UNCONDITIONALLY.\n# bun's global bunfig is $XDG_CONFIG_HOME/.bunfig.toml — dot-prefixed — when\n# XDG_CONFIG_HOME is set, and $HOME/.bunfig.toml only when it is unset. There\n# is NO fallback between them. tasks/bun.yml resolves the path; do not\n# hardcode $HOME here or anywhere else.\n#\n# VERSION TIERING — MEASURED across bun 1.1.38 / 1.2.0 / 1.2.10 / 1.2.20 /\n# 1.2.22 / 1.2.23 / 1.3.0 / 1.4.0:\n#\n#   ignoreScripts      INERT below bun 1.2.0. The GLOBAL bunfig and a LOCAL\n#                      bunfig are both ignored there; only the CLI\n#                      --ignore-scripts blocks lifecycle scripts on 1.1.x.\n#                      Honoured 1.2.0 -> 1.4.0.\n#   minimumReleaseAge  DOES NOT EXIST below bun 1.3.0 (absent through 1.2.23).\n#                      Present 1.3.0 -> 1.4.0.\n#   saveTextLockfile   bun 1.2.0+; older bun defaults to binary bun.lockb.\n#   exact / frozenLockfile / auto = \"disable\"\n#                      universal across 1.1.38 -> 1.4.0. auto = \"disable\" is\n#                      still a valid enum value on 1.4.0 — do not \"fix\" it.\n#\n# Below its threshold a key is OMITTED rather than emitted-and-ignored, and\n# tasks/bun.yml records the gap in skipped_protections so the end-of-run\n# summary says the protection is missing instead of reporting it as applied.\n#\n# Version UNDETECTED at apply time (bun not installed yet, or `bun --version`\n# failed): emit everything. bun accepts unknown [install] keys SILENTLY\n# (MEASURED on all eight versions above), so an over-emitted key is inert on\n# old bun, while an under-emitted one would silently leave a modern bun\n# unhardened. This is the opposite direction from composer's tiering, where\n# the emit direction is the one that can brick the tool.\n#\n# FAIL-WHOLE HAZARD — read before adding a key or widening a value.\n# bun rejects the ENTIRE bunfig on ONE bad value (\"Invalid Bunfig: failed to\n# load bunfig\", exit 1) — MEASURED with a QUOTED minimumReleaseAge\n# (minimumReleaseAge = \"2d\") on bun 1.3.0 through 1.4.3, which want a number\n# of seconds there. bun 1.4.4 accepts a duration string (MEASURED), but this\n# file is read by whatever bun the host has. It does not skip the bad key:\n# every other key in this file goes with it AND bun itself stops working. So\n# minimumReleaseAge is rendered through `| int` (bare integer seconds, which\n# every bun from 1.3.0 accepts, never quoted, never a duration string) and\n# tasks/bun.yml asserts the variable is a non-negative integer before this\n# file is written.\n#\n# frozenLockfile refuses install if package.json diverges from the\n# lockfile — catches sneaky dep additions during build. Universal\n# across all bun versions.\n#\n# auto = \"disable\" affects `bun install`'s fallback auto-install\n# behavior (controlled by this global bunfig). It does NOT block\n# `bun run`'s runtime auto-install because bun's docs are explicit:\n# \"Currently, bunfig.toml is only automatically loaded for `bun run`\n# in a local project (it doesn't check for a global .bunfig.toml).\"\n# The `bun run` gap is closed by the bun PATH wrapper this role deploys\n# when bun_path_wrapper=true, which injects --no-install on every\n# runtime invocation.\n#\n# ignoreScripts is bun's real key for blocking lifecycle scripts\n# (preinstall/install/postinstall/prepare). Earlier versions of this\n# template wrote `lifecycleScripts = false` — a made-up key that bun\n# silently ignored, so install-time scripts ran despite the claim.\n# Caught 2026-05-28 during a fresh taxonomy audit (Axis 3: made-up keys).\n[install]\nminimumReleaseAge = 31539600\nexact = true\nignoreScripts = true\nfrozenLockfile = true\nauto = \"disable\"\nsaveTextLockfile = true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:b7310d744c9814f69eb75abcf0b8eed24f76136275d4f617b16b9aa4042bc2d3\n#\n# WHERE THIS FILE LIVES IS NOT ~/.bunfig.toml UNCONDITIONALLY.\n# bun's global bunfig is $XDG_CONFIG_HOME/.bunfig.toml — dot-prefixed — when\n# XDG_CONFIG_HOME is set, and $HOME/.bunfig.toml only when it is unset. There\n# is NO fallback between them. tasks/bun.yml resolves the path; do not\n# hardcode $HOME here or anywhere else.\n#\n# VERSION TIERING — MEASURED across bun 1.1.38 / 1.2.0 / 1.2.10 / 1.2.20 /\n# 1.2.22 / 1.2.23 / 1.3.0 / 1.4.0:\n#\n#   ignoreScripts      INERT below bun 1.2.0. The GLOBAL bunfig and a LOCAL\n#                      bunfig are both ignored there; only the CLI\n#                      --ignore-scripts blocks lifecycle scripts on 1.1.x.\n#                      Honoured 1.2.0 -> 1.4.0.\n#   minimumReleaseAge  DOES NOT EXIST below bun 1.3.0 (absent through 1.2.23).\n#                      Present 1.3.0 -> 1.4.0.\n#   saveTextLockfile   bun 1.2.0+; older bun defaults to binary bun.lockb.\n#   exact / frozenLockfile / auto = \"disable\"\n#                      universal across 1.1.38 -> 1.4.0. auto = \"disable\" is\n#                      still a valid enum value on 1.4.0 — do not \"fix\" it.\n#\n# Below its threshold a key is OMITTED rather than emitted-and-ignored, and\n# tasks/bun.yml records the gap in skipped_protections so the end-of-run\n# summary says the protection is missing instead of reporting it as applied.\n#\n# Version UNDETECTED at apply time (bun not installed yet, or `bun --version`\n# failed): emit everything. bun accepts unknown [install] keys SILENTLY\n# (MEASURED on all eight versions above), so an over-emitted key is inert on\n# old bun, while an under-emitted one would silently leave a modern bun\n# unhardened. This is the opposite direction from composer's tiering, where\n# the emit direction is the one that can brick the tool.\n#\n# FAIL-WHOLE HAZARD — read before adding a key or widening a value.\n# bun rejects the ENTIRE bunfig on ONE bad value (\"Invalid Bunfig: failed to\n# load bunfig\", exit 1) — MEASURED with a QUOTED minimumReleaseAge\n# (minimumReleaseAge = \"2d\") on bun 1.3.0 through 1.4.3, which want a number\n# of seconds there. bun 1.4.4 accepts a duration string (MEASURED), but this\n# file is read by whatever bun the host has. It does not skip the bad key:\n# every other key in this file goes with it AND bun itself stops working. So\n# minimumReleaseAge is rendered through `| int` (bare integer seconds, which\n# every bun from 1.3.0 accepts, never quoted, never a duration string) and\n# tasks/bun.yml asserts the variable is a non-negative integer before this\n# file is written.\n#\n# frozenLockfile refuses install if package.json diverges from the\n# lockfile — catches sneaky dep additions during build. Universal\n# across all bun versions.\n#\n# auto = \"disable\" affects `bun install`'s fallback auto-install\n# behavior (controlled by this global bunfig). It does NOT block\n# `bun run`'s runtime auto-install because bun's docs are explicit:\n# \"Currently, bunfig.toml is only automatically loaded for `bun run`\n# in a local project (it doesn't check for a global .bunfig.toml).\"\n# The `bun run` gap is closed by the bun PATH wrapper this role deploys\n# when bun_path_wrapper=true, which injects --no-install on every\n# runtime invocation.\n#\n# ignoreScripts is bun's real key for blocking lifecycle scripts\n# (preinstall/install/postinstall/prepare). Earlier versions of this\n# template wrote `lifecycleScripts = false` — a made-up key that bun\n# silently ignored, so install-time scripts ran despite the claim.\n# Caught 2026-05-28 during a fresh taxonomy audit (Axis 3: made-up keys).\n[install]\nminimumReleaseAge = 31539600\nexact = true\nignoreScripts = true\nfrozenLockfile = true\nauto = \"disable\"\nsaveTextLockfile = true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
     "s": "# Managed by ansible-supply-chain-security\n#\n# WHERE THIS FILE LIVES IS NOT ~/.bunfig.toml UNCONDITIONALLY.\n# bun's global bunfig is $XDG_CONFIG_HOME/.bunfig.toml — dot-prefixed — when\n# XDG_CONFIG_HOME is set, and $HOME/.bunfig.toml only when it is unset. There\n# is NO fallback between them. tasks/bun.yml resolves the path; do not\n# hardcode $HOME here or anywhere else.\n#\n# VERSION TIERING — MEASURED across bun 1.1.38 / 1.2.0 / 1.2.10 / 1.2.20 /\n# 1.2.22 / 1.2.23 / 1.3.0 / 1.4.0:\n#\n#   ignoreScripts      INERT below bun 1.2.0. The GLOBAL bunfig and a LOCAL\n#                      bunfig are both ignored there; only the CLI\n#                      --ignore-scripts blocks lifecycle scripts on 1.1.x.\n#                      Honoured 1.2.0 -> 1.4.0.\n#   minimumReleaseAge  DOES NOT EXIST below bun 1.3.0 (absent through 1.2.23).\n#                      Present 1.3.0 -> 1.4.0.\n#   saveTextLockfile   bun 1.2.0+; older bun defaults to binary bun.lockb.\n#   exact / frozenLockfile / auto = \"disable\"\n#                      universal across 1.1.38 -> 1.4.0. auto = \"disable\" is\n#                      still a valid enum value on 1.4.0 — do not \"fix\" it.\n#\n# Below its threshold a key is OMITTED rather than emitted-and-ignored, and\n# tasks/bun.yml records the gap in skipped_protections so the end-of-run\n# summary says the protection is missing instead of reporting it as applied.\n#\n# Version UNDETECTED at apply time (bun not installed yet, or `bun --version`\n# failed): emit everything. bun accepts unknown [install] keys SILENTLY\n# (MEASURED on all eight versions above), so an over-emitted key is inert on\n# old bun, while an under-emitted one would silently leave a modern bun\n# unhardened. This is the opposite direction from composer's tiering, where\n# the emit direction is the one that can brick the tool.\n#\n# FAIL-WHOLE HAZARD — read before adding a key or widening a value.\n# bun rejects the ENTIRE bunfig on ONE bad value (\"Invalid Bunfig: failed to\n# load bunfig\", exit 1) — MEASURED with a QUOTED minimumReleaseAge\n# (minimumReleaseAge = \"2d\") on bun 1.3.0 through 1.4.3, which want a number\n# of seconds there. bun 1.4.4 accepts a duration string (MEASURED), but this\n# file is read by whatever bun the host has. It does not skip the bad key:\n# every other key in this file goes with it AND bun itself stops working. So\n# minimumReleaseAge is rendered through `| int` (bare integer seconds, which\n# every bun from 1.3.0 accepts, never quoted, never a duration string) and\n# tasks/bun.yml asserts the variable is a non-negative integer before this\n# file is written.\n#\n# frozenLockfile refuses install if package.json diverges from the\n# lockfile — catches sneaky dep additions during build. Universal\n# across all bun versions.\n#\n# auto = \"disable\" affects `bun install`'s fallback auto-install\n# behavior (controlled by this global bunfig). It does NOT block\n# `bun run`'s runtime auto-install because bun's docs are explicit:\n# \"Currently, bunfig.toml is only automatically loaded for `bun run`\n# in a local project (it doesn't check for a global .bunfig.toml).\"\n# The `bun run` gap is closed by the bun PATH wrapper this role deploys\n# when bun_path_wrapper=true, which injects --no-install on every\n# runtime invocation.\n#\n# ignoreScripts is bun's real key for blocking lifecycle scripts\n# (preinstall/install/postinstall/prepare). Earlier versions of this\n# template wrote `lifecycleScripts = false` — a made-up key that bun\n# silently ignored, so install-time scripts ran despite the claim.\n# Caught 2026-05-28 during a fresh taxonomy audit (Axis 3: made-up keys).\n[install]\nminimumReleaseAge = 3600\nexact = true\nignoreScripts = true\nfrozenLockfile = true\nauto = \"disable\"\nsaveTextLockfile = true\n"
    },
    "out": {
@@ -9304,6 +9503,15 @@
    },
    "out": {
     "s": "# Managed by ansible-supply-chain-security; self-check sha256:cb022037f06f1038770519a29fec1324111dbe768639fb64f378104d1c71920f\n#\n# enableHardenedMode (Yarn 4.0+) is the highest-value setting here — it\n# instructs Yarn to query remote registries to validate that lockfile\n# content matches what upstream actually published. This catches\n# lockfile-tampering attacks (an attacker modifies yarn.lock to point at\n# a malicious version). Yarn >= 4.0 honors the key; older versions warn\n# on unknown keys but don't error. The role omits it on detected <4.0\n# to keep logs clean; when Yarn isn't detectable at apply time we assume\n# modern and emit it (downside on 3.x is a single warning per install).\n# npmMinimalAgeGate (Yarn 4.10+) is INTEGER MINUTES, unquoted. Yarn 4.10.x\n# reads a duration string as its leading integer (\"2d\" = 2 minutes); 4.11+\n# parses it. Integer minutes mean the same on both (MEASURED 2026-11-19).\n# Emitted unconditionally for forward-compat: in ~/.yarnrc.yml, Yarn < 4.10\n# ignores the key with no warning (MEASURED 4.1.0, 4.9.4), and it becomes\n# active as soon as Yarn is upgraded. tasks/yarn.yml records the inert case.\nnpmMinimalAgeGate: 525600\nenableScripts: false\ndefaultSemverRangePrefix: \"\"\nenableTelemetry: false\nenableImmutableInstalls: true\nenableImmutableCache: false\nchecksumBehavior: throw\nunsafeHttpWhitelist: []\nenableHardenedMode: true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# enableHardenedMode (Yarn 4.0+) is the highest-value setting here — it\n# instructs Yarn to query remote registries to validate that lockfile\n# content matches what upstream actually published. This catches\n# lockfile-tampering attacks (an attacker modifies yarn.lock to point at\n# a malicious version). Yarn >= 4.0 honors the key; older versions warn\n# on unknown keys but don't error. The role omits it on detected <4.0\n# to keep logs clean; when Yarn isn't detectable at apply time we assume\n# modern and emit it (downside on 3.x is a single warning per install).\n# npmMinimalAgeGate (Yarn 4.10+) is INTEGER MINUTES, unquoted. Yarn 4.10.x\n# reads a duration string as its leading integer (\"2d\" = 2 minutes); 4.11+\n# parses it. Integer minutes mean the same on both (MEASURED 2026-11-19).\n# Emitted unconditionally for forward-compat: in ~/.yarnrc.yml, Yarn < 4.10\n# ignores the key with no warning (MEASURED 4.1.0, 4.9.4), and it becomes\n# active as soon as Yarn is upgraded. tasks/yarn.yml records the inert case.\nnpmMinimalAgeGate: 525660\nenableScripts: false\ndefaultSemverRangePrefix: \"\"\nenableTelemetry: false\nenableImmutableInstalls: true\nenableImmutableCache: false\nchecksumBehavior: throw\nunsafeHttpWhitelist: []\nenableHardenedMode: true\n\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:933115c617c2b2b8f5eba8ffe38894721220ef52cb70f58a43fa26969cb97138\n#\n# enableHardenedMode (Yarn 4.0+) is the highest-value setting here — it\n# instructs Yarn to query remote registries to validate that lockfile\n# content matches what upstream actually published. This catches\n# lockfile-tampering attacks (an attacker modifies yarn.lock to point at\n# a malicious version). Yarn >= 4.0 honors the key; older versions warn\n# on unknown keys but don't error. The role omits it on detected <4.0\n# to keep logs clean; when Yarn isn't detectable at apply time we assume\n# modern and emit it (downside on 3.x is a single warning per install).\n# npmMinimalAgeGate (Yarn 4.10+) is INTEGER MINUTES, unquoted. Yarn 4.10.x\n# reads a duration string as its leading integer (\"2d\" = 2 minutes); 4.11+\n# parses it. Integer minutes mean the same on both (MEASURED 2026-11-19).\n# Emitted unconditionally for forward-compat: in ~/.yarnrc.yml, Yarn < 4.10\n# ignores the key with no warning (MEASURED 4.1.0, 4.9.4), and it becomes\n# active as soon as Yarn is upgraded. tasks/yarn.yml records the inert case.\nnpmMinimalAgeGate: 525660\nenableScripts: false\ndefaultSemverRangePrefix: \"\"\nenableTelemetry: false\nenableImmutableInstalls: true\nenableImmutableCache: false\nchecksumBehavior: throw\nunsafeHttpWhitelist: []\nenableHardenedMode: true\n"
    },
    "rc": 0
   },
@@ -9570,6 +9778,15 @@
   },
   {
    "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 8761 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2025-12-03T00:00:00Z\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:4019d1bee01114996ba1da7791952f5ab7d24c55eacbf667448bf7b3788f0c2e\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 8761 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2025-12-03T00:00:00Z\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
     "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"unsafe-best-match\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-12-01T00:00:00Z\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
    },
    "out": {
@@ -9583,6 +9800,15 @@
    },
    "out": {
     "s": "# Managed by ansible-supply-chain-security; self-check sha256:a75f51d5d5c21ceec7952e15ade05eb083faa114371b827ffa4bb1e7ab816fdb\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: false\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"left-pad\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: false\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"sharp\"\n  - \"esbuild\"\n  - \"left-pad\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:51be1a06fc966121ab95a82a1f6e0fca8b810e1dbbbec4cb4310f09ad5caecdd\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: false\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"sharp\"\n  - \"esbuild\"\n  - \"left-pad\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
    },
    "rc": 0
   },
@@ -9669,10 +9895,19 @@
   },
   {
    "in": {
-    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"lodash\"\n  - \"@types/node\"\n  - \"@acme/*\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"left-pad\n\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
    },
    "out": {
-    "s": "# Managed by ansible-supply-chain-security; self-check sha256:eef7f64f71ea78eb91f670beea14be20620842a5bccb19091e0b461bbc38582c\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"lodash\"\n  - \"@types/node\"\n  - \"@acme/*\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:fbd4d80f33bf4f72b2ba403e200084b98543d8e56360259bbb2bdd1f018126d4\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"left-pad\n\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"lodash\"\n  - \"@types/node\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:bf7460c5194094c177df1cc49bca7da824662ef5b684f4c3070a6a08fd4949c3\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 2880\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude:\n  - \"lodash\"\n  - \"@types/node\"\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
    },
    "rc": 0
   },
@@ -9763,6 +9998,15 @@
    },
    "out": {
     "s": "# Managed by ansible-supply-chain-security; self-check sha256:e48f224c776c80ca5cac92c288f23a8501c1f24328764d253a94642658ea121b\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 525600\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude: []\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 525660\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude: []\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:30ab0fafa4ceadbd9d22dc97a5421a7db18c7419a62a555d21e6efe99a8bee11\n#\n# pnpm 11+ only reads settings from this YAML file (camelCase keys).\n# It deliberately ignores ~/.npmrc, ~/.config/pnpm/rc (the older\n# ini-format file), /etc/npmrc, and NPM_CONFIG_* environment\n# variables for non-auth settings. See\n# https://pnpm.io/settings : \"Only auth and registry settings are\n# read from .npmrc files. All other settings must be configured in\n# pnpm-workspace.yaml or the global ~/.config/pnpm/config.yaml.\"\n#\n# This file is deployed alongside ~/.config/pnpm/rc (kept for pnpm\n# 10 and earlier) so the host stays protected across pnpm version\n# upgrades. They are NOT redundant — different pnpm majors read\n# different files.\n#\n# Build-script allowlist note: pnpm 11 rejects `onlyBuiltDependencies`\n# in this global file (warns \"Move them to a project-level\n# pnpm-workspace.yaml\"), and ignores `allowBuilds` here too (MEASURED:\n# 11.28.12 warns and ignores it, 12.21.0 ignores it; esbuild stayed unbuilt\n# with ERR_PNPM_IGNORED_BUILDS), so pnpm 11+ has no global allowlist: the\n# packages are named per project, as `allowBuilds` in its pnpm-workspace.yaml.\n#\n# pnpm 10+ default-DENIES every dependency build script independently of\n# ignoreScripts (the approve-builds gate; MEASURED on pnpm 10.34 / 11.28 /\n# 12.18, 2026-11-08), so `ignoreScripts: false` does NOT \"run all scripts\".\n#\n# What ignoreScripts decides on pnpm 11+ (MEASURED on 11.28.12 and 12.21.0,\n# 2026-11-19, a project depending on esbuild 0.25.0):\n#   true  - no dependency build runs, SILENTLY (rc=0, no message), and a\n#           project's `allowBuilds: {esbuild: true}` is silently inert too.\n#           The project's own lifecycle scripts are blocked.\n#   false - a dependency named in the project's allowBuilds builds; any other\n#           is refused loudly (ERR_PNPM_IGNORED_BUILDS, rc=1). The project's\n#           own lifecycle scripts (package.json postinstall etc.) run.\n# A project can also set `ignoreScripts: false` in its own\n# pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).\n#\n# So: true by default (strictly stronger: it also blocks a build the user\n# later approves). false when pnpm_built_dependencies is non-empty, the same\n# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an\n# allowlist asked for approved builds to run, and under true no project's\n# allowBuilds can take effect. The names in the list only reach pnpm 10.\nignoreScripts: true\nminimumReleaseAge: 525660\nminimumReleaseAgeStrict: true\nminimumReleaseAgeExclude: []\nblockExoticSubdeps: true\n# Store integrity (see defaults/main.yml): hash-checks the store against the\n# lockfile. Readable from this global file, unlike onlyBuiltDependencies.\nverifyStoreIntegrity: true\n"
    },
    "rc": 0
   },
@@ -10299,6 +10543,15 @@
   },
   {
    "in": {
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=left-pad\n\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "out": {
+    "s": "; Managed by ansible-supply-chain-security; self-check sha256:70f55a9d422252ada0a706b6f4d910157221c125dc982264d600a4fd6990595b\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=left-pad\n\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
     "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=left-pad\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file\n; and has no global allowlist). Listed packages may run build\n; scripts; everything else is blocked. Override the ignore-scripts=true of\n; npm's global npmrc explicitly — pnpm reads that file too where it is\n; <node prefix>/etc/npmrc, merges config per-key, and an\n; omitted key here would let the system-wide value win (silently disabling\n; this allowlist). The allowlist below is what actually constrains scripts.\nignore-scripts=false\nonly-built-dependencies[]=esbuild\n"
    },
    "out": {
@@ -10308,10 +10561,19 @@
   },
   {
    "in": {
-    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=lodash\nminimum-release-age-exclude[]=@types/node\nminimum-release-age-exclude[]=@acme/*\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=lodash\nminimum-release-age-exclude[]=@types/node\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
    },
    "out": {
-    "s": "; Managed by ansible-supply-chain-security; self-check sha256:1b2fe68618220a341d5501ab56e9da18ee318a19c428e82bac4032f313093f2f\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=lodash\nminimum-release-age-exclude[]=@types/node\nminimum-release-age-exclude[]=@acme/*\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+    "s": "; Managed by ansible-supply-chain-security; self-check sha256:47b8d6d084b82e27200a6e1703a5bb4f23a3f7502f97cb1701b344d8e39899da\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=lodash\nminimum-release-age-exclude[]=@types/node\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=sharp\nminimum-release-age-exclude[]=esbuild\nminimum-release-age-exclude[]=left-pad\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file\n; and has no global allowlist). Listed packages may run build\n; scripts; everything else is blocked. Override the ignore-scripts=true of\n; npm's global npmrc explicitly — pnpm reads that file too where it is\n; <node prefix>/etc/npmrc, merges config per-key, and an\n; omitted key here would let the system-wide value win (silently disabling\n; this allowlist). The allowlist below is what actually constrains scripts.\nignore-scripts=false\nonly-built-dependencies[]=esbuild\nonly-built-dependencies[]=sharp\nonly-built-dependencies[]=esbuild\n"
+   },
+   "out": {
+    "s": "; Managed by ansible-supply-chain-security; self-check sha256:ca6e2fbfafe9c905ee614e90ed8bbc2b47460256ecd3dbbe968b282caed069b6\nminimum-release-age=2880\nminimum-release-age-strict=true\nminimum-release-age-exclude[]=sharp\nminimum-release-age-exclude[]=esbuild\nminimum-release-age-exclude[]=left-pad\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file\n; and has no global allowlist). Listed packages may run build\n; scripts; everything else is blocked. Override the ignore-scripts=true of\n; npm's global npmrc explicitly — pnpm reads that file too where it is\n; <node prefix>/etc/npmrc, merges config per-key, and an\n; omitted key here would let the system-wide value win (silently disabling\n; this allowlist). The allowlist below is what actually constrains scripts.\nignore-scripts=false\nonly-built-dependencies[]=esbuild\nonly-built-dependencies[]=sharp\nonly-built-dependencies[]=esbuild\n"
    },
    "rc": 0
   },
@@ -10366,6 +10628,15 @@
    },
    "out": {
     "s": "; Managed by ansible-supply-chain-security; self-check sha256:593e838622bac3c4986be83140fa28b7f748d559bb572fedf452d46511e552a4\nminimum-release-age=525600\nminimum-release-age-strict=true\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "; Managed by ansible-supply-chain-security\nminimum-release-age=525660\nminimum-release-age-strict=true\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
+   },
+   "out": {
+    "s": "; Managed by ansible-supply-chain-security; self-check sha256:2c9782626d8c6108d7f972fcfddf77195ed964b5f88a47f3da70d542756a5b03\nminimum-release-age=525660\nminimum-release-age-strict=true\n; block-exotic-subdeps is NOT emitted here (yet).\n;\n; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it\n; by default but does not read this file at all (only config.yaml, where\n; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9\n; have the control, off by default, and honour block-exotic-subdeps=true HERE\n; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An\n; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on\n; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.\n; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records\n; pnpm older than 11 in the end-of-run \"protections NOT applied\" summary, and\n; the verifier reports a GAP there.\n; Store integrity (see defaults/main.yml): hash-check store contents against\n; the lockfile.\nverify-store-integrity=true\n; No build scripts allowed for any package — equivalent default-deny via the\n; older mechanism (works on pnpm 8-11+). To allow specific packages to run\n; build scripts, set pnpm_built_dependencies in role vars.\nignore-scripts=true\n"
    },
    "rc": 0
   },

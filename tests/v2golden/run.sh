@@ -40,12 +40,12 @@ import json, sys
 s = sys.argv[1]
 a = json.load(open(s + "/out/internal/render/testdata/v2/manifest.json"))
 b = json.load(open(s + "/out218/internal/render/testdata/v2/manifest.json"))
-fa = [(c["name"], c["files"]) for c in a["cases"]]
-fb = [(c["name"], c["files"]) for c in b["cases"]]
+fa = [(c["name"], c.get("files"), c.get("refused"), c.get("doubly_exempt")) for c in a["cases"]]
+fb = [(c["name"], c.get("files"), c.get("refused"), c.get("doubly_exempt")) for c in b["cases"]]
 if fa != fb:
-    sys.exit("ansible-core 2.18 and 2.21 rendered different files")
-va = [(c["name"], c["values"]) for c in a["cases"]]
-vb = [(c["name"], c["values"]) for c in b["cases"]]
+    sys.exit("ansible-core 2.18 and 2.21 rendered or refused different cases")
+va = [(c["name"], c.get("values")) for c in a["cases"]]
+vb = [(c["name"], c.get("values")) for c in b["cases"]]
 if va != vb:
     sys.exit("ansible-core 2.18 and 2.21 derived different values")
 print("cross-check: %d cases, ansible-core 2.18 == 2.21" % len(fa))

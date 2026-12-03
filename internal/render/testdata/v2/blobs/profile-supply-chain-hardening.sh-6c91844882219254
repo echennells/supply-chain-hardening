@@ -33,7 +33,7 @@ export NPM_CONFIG_ALLOW_GIT=none
 # `ignoreScripts: false` + allowBuilds (the route defaults/main.yml documents
 # for pnpm 11+), and false would override a project's own ignoreScripts: true.
 export pnpm_config_minimum_release_age=2880
-export pnpm_config_minimum_release_age_exclude='["lodash","@types/node","@acme/*"]'
+export pnpm_config_minimum_release_age_exclude='["lodash","@types/node"]'
 
 # === Python (pip / uv) ===
 export PYTHONDONTWRITEBYTECODE=1

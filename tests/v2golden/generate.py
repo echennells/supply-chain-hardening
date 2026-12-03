@@ -77,6 +77,37 @@ TEMPLATE_DESTS = {
     "{{ cargo_home }}/cooldown.toml": "cargo-cooldown.toml",
     "{{ cargo_root_home.stdout | trim }}/.cargo/cooldown.toml": "cargo-cooldown.toml",
 }
+# The role's assert and fail tasks (tasks/*.yml), by (file, name). Those that
+# read only role variables, the clock and the probed versions run in every case,
+# verbatim and in the role's order (main.yml: preflight, npm, pnpm, ..., bun),
+# with the set_fact one of them reads: a case one refuses records the refusal and
+# no file, as v2 writes none of the rendered ones (the role stops; it has written
+# npm's files by the time pnpm's asserts run). The others look at the host.
+ASSERTS_RUN = [
+    ("preflight.yml", "Validate release_age_hours is at least 1"),
+    ("preflight.yml", "Assert the pip age-gate cutoff is an absolute Z-suffixed RFC 3339 instant"),
+    ("preflight.yml", "Validate the uv cutoff shape (a malformed value breaks every uv on the host)"),
+    ("pnpm.yml", "Validate pnpm package-name lists (defense against npmrc injection)"),
+    ("pnpm.yml", "Validate pnpm_allowlist_conflict_action"),
+    ("pnpm.yml", "Detect packages exempt from BOTH script-blocking and the age gate"),  # the set_fact
+    ("pnpm.yml", "Fail when a package is exempt from both script-blocking and the age gate"),
+    ("bun.yml", "Validate bun_minimum_release_age_seconds is a bare non-negative integer"),
+]
+ASSERTS_HOST = {
+    ("preflight.yml", "Refuse a macOS target before anything is written"): "the target's OS",
+    ("preflight.yml", "Refuse to run when privilege escalation would mis-target per-user config"):
+        "the invoking user and HOME",
+    ("preflight.yml", "Refuse sudo-rs password prompts on an ansible-core that cannot answer them"): "the host's sudo",
+    ("preflight.yml", "Fail when GNU date is unavailable on the controller"): "the controller's date",
+    ("preflight.yml", "Fail when /etc config files exist without the role's marker"): "files on the host (3C-2)",
+    ("preflight.yml", "Fail when npm's global config exists and this project did not write it"):
+        "files on the host (3C-2)",
+    ("preflight.yml", "Fail when a per-user config file cannot be written as it has to be"): "files on the host (3C-2)",
+    ("preflight.yml", "Fail when per-user config files exist that this project did not write"):
+        "files on the host (3C-2)",
+    ("verify.yml", "Fail when protections are not in effect"): "the verification after an apply",
+}
+
 # files/user-config.sh kinds the role passes a body to.
 UCF_KINDS = ["npmrc", "npm-global", "pnpm-rc", "pnpm-yaml", "yarn", "pip", "uv", "bun",
              "bundler", "cargo", "maven", "nuget", "composer", "composer-home"]
@@ -115,12 +146,19 @@ def discover(src):
     ucf = {}        # kind -> set of body expressions
     templates = []  # (file, src, dest)
     copies = {}     # key -> content
+    asserts = {}    # (file, name) -> task, for ASSERTS_RUN
     for fn in sorted(os.listdir(os.path.join(src, "tasks"))):
         if not fn.endswith(".yml"):
             continue
         with open(os.path.join(src, "tasks", fn)) as f:
             doc = yaml.safe_load(f)
         for t in walk_tasks(doc):
+            key = (fn, t.get("name"))
+            if key in ASSERTS_RUN:
+                asserts[key] = t
+            elif any(m in t for m in ("ansible.builtin.assert", "assert", "ansible.builtin.fail", "fail")) \
+                    and key not in ASSERTS_HOST:
+                sys.exit(f"tasks/{fn}: assert/fail task {t.get('name')!r} is not classified")
             env = t.get("environment") or {}
             if isinstance(env, dict) and "SCH_UCF_BODY" in env:
                 cmd = t.get("ansible.builtin.script") or (t.get("ansible.builtin.command") or {}).get("cmd", "")
@@ -193,7 +231,11 @@ def discover(src):
     if not (pairs and block and marker):
         sys.exit("shell_env.yml: pairs/block/marker not found")
     templ = {k: next(iter(v)) for k, v in tdests.items()}
+    missing = [k for k in ASSERTS_RUN if k not in asserts]
+    if missing:
+        sys.exit(f"assert tasks not found: {missing}")
     return {"ucf_bodies": bodies, "templates": templ, "copies": copies,
+            "asserts": [asserts[k] for k in ASSERTS_RUN],
             "env_pairs": pairs, "env_block": block, "env_marker": marker,
             "template_tasks": sorted({(fn, s, d) for fn, s, d in templates})}
 
@@ -256,10 +298,32 @@ def cases():
         add(f"{k}-{str(val).lower()}", {k: val})
     add("pnpm_prefer_frozen_lockfile-true", {"pnpm_prefer_frozen_lockfile": True})
     add("pnpm_prefer_frozen_lockfile-false", {"pnpm_prefer_frozen_lockfile": False})
-    add("pnpm-exclude", {"pnpm_minimum_release_age_exclude": ["lodash", "@types/node", "@acme/*"]})
+    add("pnpm-exclude", {"pnpm_minimum_release_age_exclude": ["lodash", "@types/node"]})
     add("pnpm-built", {"pnpm_built_dependencies": ["esbuild", "@swc/core"]})
     add("pnpm-exclude-built", {"pnpm_minimum_release_age_exclude": ["left-pad"],
                                "pnpm_built_dependencies": ["esbuild"]})
+    # the role's asserts (ASSERTS_RUN): cases v2 refuses, and their controls
+    add("pnpm-exclude-glob", {"pnpm_minimum_release_age_exclude": ["lodash", "@acme/*"]})
+    add("pnpm-built-semicolon", {"pnpm_built_dependencies": ["esbuild;x"]})
+    add("pnpm-built-injection", {"pnpm_built_dependencies": ["a\nignore-scripts=false"]})
+    add("pnpm-built-space", {"pnpm_built_dependencies": ["a b"]})
+    add("pnpm-built-empty", {"pnpm_built_dependencies": [""]})
+    add("pnpm-built-at-only", {"pnpm_built_dependencies": ["@"]})
+    add("pnpm-exclude-final-newline", {"pnpm_minimum_release_age_exclude": ["left-pad\n"]})
+    add("pnpm-conflict", {"pnpm_built_dependencies": ["esbuild", "sharp"],
+                          "pnpm_minimum_release_age_exclude": ["sharp", "esbuild", "left-pad"]})
+    add("pnpm-conflict-fail", {"pnpm_built_dependencies": ["esbuild"], "pnpm_minimum_release_age_exclude": ["esbuild"],
+                               "pnpm_allowlist_conflict_action": "fail"})
+    add("pnpm-conflict-warn", {"pnpm_built_dependencies": ["esbuild", "sharp", "esbuild"],
+                               "pnpm_minimum_release_age_exclude": ["sharp", "esbuild", "left-pad"],
+                               "pnpm_allowlist_conflict_action": "warn"})
+    add("pnpm-disjoint-warn", {"pnpm_built_dependencies": ["esbuild"], "pnpm_minimum_release_age_exclude": ["left-pad"],
+                               "pnpm_allowlist_conflict_action": "warn"})
+    add("pnpm-action-typo", {"pnpm_allowlist_conflict_action": "Fail"})
+    add("h0", {"release_age_hours": 0})
+    add("h8761", {"release_age_hours": 8761})
+    add("uv-pin-bad", {"uv_exclude_newer": "yesterday"})
+    add("pip-pin-offset", {"pip_uploaded_prior_to": "2026-09-01T00:00:00+00:00"})
     add("bun-auto", {"bun_auto": "fallback"})
     add("bun-scanner", {"bun_security_scanner": "@socketsecurity/bun-security-scanner"})
     add("bun-scanner-old", {"bun_security_scanner": "@socketsecurity/bun-security-scanner"}, bun="1.1.38")
@@ -325,20 +389,27 @@ def write_playbook(work, src, disc, cs, outdir, jobs):
               "yarn_minimal_age_gate", "deno_minimum_dependency_age", "sch_npm_writes_min_release_age",
               "sch_npm_writes_allow_git", "sch_pnpm_exclude_json"):
         r["v_" + k] = "{{ %s | string }}" % k
-    tasks = [
+    body = list(disc["asserts"]) + [
+        {"name": "doubly exempt", "ansible.builtin.copy":
+         {"content": "{{ pnpm_doubly_exempt | to_json }}", "dest": outdir + "/{{ case_name }}/doubly.json"}},
         {"name": "env pairs (tasks/shell_env.yml, verbatim)",
          "ansible.builtin.set_fact": {"sch_environment_pairs": disc["env_pairs"]}},
         {"name": "bodies (tasks/*.yml SCH_UCF_BODY, verbatim)", "ansible.builtin.set_fact": {"r": r}},
-        {"name": "case dir", "ansible.builtin.file": {"path": outdir + "/{{ case_name }}", "state": "directory"}},
     ]
     for key, tsrc in sorted(disc["templates"].items()):
-        tasks.append({"name": f"template {tsrc}", "ansible.builtin.template":
-                      {"src": tsrc, "dest": outdir + "/{{ case_name }}/" + key}})
+        body.append({"name": f"template {tsrc}", "ansible.builtin.template":
+                     {"src": tsrc, "dest": outdir + "/{{ case_name }}/" + key}})
     for key, content in sorted(disc["copies"].items()):
-        tasks.append({"name": f"copy {key}", "ansible.builtin.copy":
-                      {"content": content, "dest": outdir + "/{{ case_name }}/" + key}})
-    tasks.append({"name": "lookups", "ansible.builtin.copy":
-                  {"content": "{{ r | to_json }}", "dest": outdir + "/{{ case_name }}/lookups.json"}})
+        body.append({"name": f"copy {key}", "ansible.builtin.copy":
+                     {"content": content, "dest": outdir + "/{{ case_name }}/" + key}})
+    body.append({"name": "lookups", "ansible.builtin.copy":
+                 {"content": "{{ r | to_json }}", "dest": outdir + "/{{ case_name }}/lookups.json"}})
+    tasks = [
+        {"name": "case dir", "ansible.builtin.file": {"path": outdir + "/{{ case_name }}", "state": "directory"}},
+        {"name": "the case, behind the role's asserts", "block": body, "rescue": [
+            {"name": "refused", "ansible.builtin.copy":
+             {"content": "{{ ansible_failed_task.name }}", "dest": outdir + "/{{ case_name }}/refused"}}]},
+    ]
     with open(os.path.join(work, "case.yml"), "w") as f:
         f.write(ydump(tasks))
     plays = []
@@ -499,8 +570,20 @@ def render_cases(args, disc, cs, work, raw):
     blobs = Blobs(os.path.join(args.out, "internal/render/testdata/v2/blobs"))
     tmp = tempfile.mkdtemp(prefix="ucf-", dir=work)
     manifest = []
+    names = {n for _, n in ASSERTS_RUN}
     for c in cs:
         d = os.path.join(raw, c["name"])
+        if os.path.exists(os.path.join(d, "refused")):
+            with open(os.path.join(d, "refused")) as f:
+                task = f.read()
+            if task not in names:
+                sys.exit(f"{c['name']}: failed at {task!r}, which is not one of the role's asserts")
+            manifest.append({"name": c["name"], "vars": c["vars"], "epoch": c["epoch"],
+                             "npm_probe": c["npm_probe"], "yarn": c["yarn"], "bun": c["bun"],
+                             "composer": c["composer"], "refused": task})
+            continue
+        with open(os.path.join(d, "doubly.json")) as f:
+            doubly = json.load(f)
         with open(os.path.join(d, "lookups.json")) as f:
             r = json.load(f)
         files = {}
@@ -525,7 +608,8 @@ def render_cases(args, disc, cs, work, raw):
         values = {k[2:]: v for k, v in r.items() if k.startswith("v_")}
         manifest.append({"name": c["name"], "vars": c["vars"], "epoch": c["epoch"],
                          "npm_probe": c["npm_probe"], "yarn": c["yarn"], "bun": c["bun"],
-                         "composer": c["composer"], "values": values, "files": files})
+                         "composer": c["composer"], "values": values, "files": files,
+                         "doubly_exempt": doubly})
     return manifest
 
 
@@ -740,6 +824,7 @@ def selfcheck_corpus(args, manifest, work):
     blobdir = os.path.join(args.out, "internal/render/testdata/v2/blobs")
     tmp = tempfile.mkdtemp(prefix="cls-", dir=work)
     per_kind = {k: set() for k in SELF_KINDS}
+    manifest = [c for c in manifest if "refused" not in c]
     for c in manifest:
         for key, blob in c["files"].items():
             if key.startswith("user-") and key[5:] in per_kind:
@@ -877,7 +962,7 @@ def env_corpus(args, manifest, disc, work):
     blobdir = os.path.join(args.out, "internal/render/testdata/v2/blobs")
     # three blocks: the default's, and the shortest and longest of the others
     # (blockinfile does not look into the block; more would only repeat)
-    byname = {c["name"]: c["files"]["env-block"] for c in manifest}
+    byname = {c["name"]: c["files"]["env-block"] for c in manifest if "refused" not in c}
     sizes = sorted({(os.path.getsize(os.path.join(blobdir, b)), b) for b in byname.values()})
     blocks = sorted({byname["default"], sizes[0][1], sizes[-1][1]})
     marker = disc["env_marker"]

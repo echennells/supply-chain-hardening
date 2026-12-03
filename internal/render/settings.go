@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -38,6 +40,12 @@ type Settings struct {
 	PnpmBuiltDependencies    []string // pnpm_built_dependencies (:431)
 	PnpmVerifyStoreIntegrity bool     // pnpm_verify_store_integrity (:440)
 	PnpmPreferFrozenLockfile *bool    // pnpm_prefer_frozen_lockfile (:449); nil is null: not written
+	// PnpmAllowlistConflictAction is pnpm_allowlist_conflict_action (:458):
+	// what to do about a package on both PnpmBuiltDependencies and
+	// PnpmMinReleaseAgeExclude, which leaves it no gate (tasks/pnpm.yml:43-88).
+	// "fail" refuses; "warn" renders, and DoublyExempt names the packages for
+	// the warning v2 prints. "" is its default, "fail".
+	PnpmAllowlistConflictAction string
 
 	BunExact            bool   // bun_exact (:461)
 	BunIgnoreScripts    bool   // bun_ignore_scripts (:474)
@@ -158,7 +166,12 @@ type derived struct {
 // as they are into YAML, TOML, JSON, ini and shell). A value outside these
 // would change the file's structure, not just its value, so it is refused.
 var (
-	pkgRe      = regexp.MustCompile(`^@?[A-Za-z0-9_.*/-]+$`)
+	// pkgRe is v2's assert on the pnpm package names (tasks/pnpm.yml:33-41),
+	// "^@?[a-zA-Z0-9_./-]+$". v2 checks it with Python's re.match, whose $
+	// also matches before a final newline: v2 takes "name\n" (and writes a
+	// blank line after it); Go's $ does not, so v3 refuses it (DECISION FOR
+	// ERIC). v3 checks bun_security_scanner against it too.
+	pkgRe      = regexp.MustCompile(`^@?[a-zA-Z0-9_./-]+$`)
 	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_-]+$`)
 	wordRe     = regexp.MustCompile(`^[a-z][a-z-]*$`)
 	registryRe = regexp.MustCompile(`^[A-Za-z0-9.:_-]+(/[A-Za-z0-9._-]+)*$`)
@@ -179,8 +192,21 @@ func (s Settings) validate() error {
 			}
 		}
 	}
-	check("pnpm_minimum_release_age_exclude", pkgRe, s.PnpmMinReleaseAgeExclude...)
 	check("pnpm_built_dependencies", pkgRe, s.PnpmBuiltDependencies...)
+	check("pnpm_minimum_release_age_exclude", pkgRe, s.PnpmMinReleaseAgeExclude...)
+	namesOK := len(errs) == 0
+	switch s.PnpmAllowlistConflictAction {
+	case "", "fail", "warn":
+		// tasks/pnpm.yml:43-88: "fail" (the default) refuses a package on both
+		// lists; v2 checks after the names, as here
+		if d := DoublyExempt(s); namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction != "warn" {
+			errs = append(errs, fmt.Errorf("pnpm: %s on both pnpm_built_dependencies (may run build scripts) and "+
+				"pnpm_minimum_release_age_exclude (skip the age gate), which leaves no supply-chain gate: take each off "+
+				"one list, or set pnpm_allowlist_conflict_action to warn", strings.Join(d, ", ")))
+		}
+	default:
+		errs = append(errs, errors.New("pnpm_allowlist_conflict_action must be fail or warn"))
+	}
 	check("bun_auto", wordRe, s.BunAuto)
 	if s.BunSecurityScanner != "" {
 		check("bun_security_scanner", pkgRe, s.BunSecurityScanner)
@@ -201,6 +227,21 @@ func (s Settings) validate() error {
 	}
 	check("podman_allowed_registries", registryRe, s.PodmanAllowedRegistries...)
 	return errors.Join(errs...)
+}
+
+// DoublyExempt is pnpm_doubly_exempt (tasks/pnpm.yml:55-62): the packages on
+// both PnpmBuiltDependencies and PnpmMinReleaseAgeExclude, each once, in the
+// order of the first (Ansible's intersect). Render refuses them unless
+// PnpmAllowlistConflictAction is "warn"; then the caller warns with them, as
+// v2's debug task does.
+func DoublyExempt(s Settings) []string {
+	var out []string
+	for _, b := range s.PnpmBuiltDependencies {
+		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 func (s Settings) derive(f Facts) (derived, error) {

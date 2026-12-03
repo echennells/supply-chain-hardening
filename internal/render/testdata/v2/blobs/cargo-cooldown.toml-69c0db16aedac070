@@ -1,0 +1,64 @@
+# Cargo publish-age gate — supply-chain-hardening.
+# Managed by ansible-supply-chain-security. Local edits are overwritten.
+#
+# Cargo runs build.rs and proc-macro code at COMPILE time with the building
+# user's full privileges, before any of your code is called, and has no
+# --ignore-scripts equivalent (see cargo-config.toml.j2). Refusing to RESOLVE
+# a too-new version is therefore the only control that prevents execution.
+#
+# Sizing the window: registry compromises of this class are caught and yanked
+# within hours — the 2026-08-20 crates.io incident poisoned three crates for
+# 86, 90 and 107 minutes respectively. A window of a day or more makes that
+# class unresolvable.
+#
+# CONFIG PRECEDENCE (cargo-cooldown, strongest first)
+#   1. environment variables (COOLDOWN_*)
+#   2. active member cooldown.toml
+#   3. workspace / crate root cooldown.toml
+#   4. $CARGO_HOME/cooldown.toml   <-- this file
+#
+# We deploy at level 4 deliberately. It is the only level that applies to
+# EVERY project on the host without per-repo opt-in. Note the corollary:
+# a repo that ships its own cooldown.toml overrides this file. That is
+# cargo-cooldown's design, not something the role can close — treat a
+# committed cooldown.toml in an untrusted repo as a hardening bypass.
+#
+# NO LONGER TRUE as of the cargo wrapper's environment pinning: the wrapper
+# exports COOLDOWN_MINUTES / _INCOMPATIBLE_PUBLISH_AGE / _LOCKFILE_BASELINE /
+# _ENFORCEMENT before dispatching, and the environment outranks all three file
+# levels, so this file's window wins over a repo-local one. Two residuals: the
+# repo file still supplies [[allow.exact]] rules (pinning does not touch those),
+# and a caller who reaches cargo WITHOUT the wrapper is back to file precedence.
+
+[cooldown]
+# "deny" = fail the command and restore the original Cargo.lock when a
+# resolved version is younger than the window. The alternative,
+# "fallback", downgrades to the newest acceptable version and only warns
+# — which is a fail-open posture and is NOT what we want as a default.
+incompatible-publish-age = "deny"
+
+# "floor": versions already present in an existing Cargo.lock are accepted
+# as a baseline even if they are younger than the window. Without this,
+# every existing lockfile on the host would start failing builds the first
+# time the gate is applied, which is how a security control gets disabled
+# by an irritated developer within the hour.
+#
+# Scope: the gate therefore applies to NEW OR CHANGED resolutions, not to
+# versions a lockfile already pins. A build reusing an existing Cargo.lock
+# succeeds even under a window wide enough to reject every crate on the
+# registry; the same build with the lockfile removed is refused. That split
+# is deliberate — resolving a newly published version is the gate's job,
+# and holding an already-pinned one is the wrapper's --locked half.
+lockfile-baseline = "floor"
+
+fallback-accept = "auto"
+
+[registry]
+# Derived from the role-wide `release_age_hours` knob (the same one that
+# drives the npm/pnpm/bun age gates), so one setting moves every ecosystem
+# together. Default 48h.
+#
+# Anything >= 24h defeats the incident class described above. Longer
+# windows trade freshness for safety; 14 days is cargo-cooldown's own
+# suggested default if you want to be conservative.
+global-min-publish-age = "8761 hours"

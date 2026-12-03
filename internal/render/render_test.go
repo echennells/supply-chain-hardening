@@ -25,6 +25,20 @@ type goldenCase struct {
 	Composer string            `json:"composer"`
 	Values   map[string]string `json:"values"`
 	Files    map[string]string `json:"files"`
+	// Refused: the role's assert task that refused the case (v2 wrote none
+	// of these files).
+	Refused string `json:"refused"`
+	// DoublyExempt: pnpm_doubly_exempt, the packages v2 warns about under
+	// pnpm_allowlist_conflict_action=warn.
+	DoublyExempt []string `json:"doubly_exempt"`
+}
+
+// stricterThanV2: the cases v2 renders and Render refuses, on purpose. Each is
+// a DECISION FOR ERIC.
+var stricterThanV2 = map[string]string{
+	"h8761": "release_age_hours above 8760 (v2 has no upper bound)",
+	"pnpm-exclude-final-newline": "a pnpm package name ending in a newline (v2's assert, Python's re.match, " +
+		"lets it through: $ matches before a final newline; v2 then writes a blank line after it)",
 }
 
 func loadManifest(t *testing.T) []goldenCase {
@@ -82,6 +96,8 @@ func apply(t *testing.T, s *Settings, name string, v any) {
 		s.PnpmMinReleaseAgeExclude = list()
 	case "pnpm_built_dependencies":
 		s.PnpmBuiltDependencies = list()
+	case "pnpm_allowlist_conflict_action":
+		s.PnpmAllowlistConflictAction = str()
 	case "bun_exact":
 		s.BunExact = b()
 	case "bun_ignore_scripts":
@@ -201,13 +217,30 @@ func TestRenderMatchesV2(t *testing.T) {
 	if len(cases) < 100 {
 		t.Fatalf("only %d cases", len(cases))
 	}
-	compared, distinct := 0, map[string]bool{}
+	compared, distinct, refused, stricter := 0, map[string]bool{}, 0, 0
 	for _, c := range cases {
 		s, f := caseInputs(t, c)
 		files, err := Render(s, f)
+		if why, ok := stricterThanV2[c.Name]; ok {
+			if err == nil || c.Refused != "" {
+				t.Errorf("%s: v2 refused %q, Render %v; listed as stricter than v2: %s", c.Name, c.Refused, err, why)
+			}
+			stricter++
+			continue
+		}
+		if c.Refused != "" {
+			if err == nil {
+				t.Errorf("%s: rendered; v2 refused it (%s)", c.Name, c.Refused)
+			}
+			refused++
+			continue
+		}
 		if err != nil {
 			t.Errorf("%s: %v", c.Name, err)
 			continue
+		}
+		if d := DoublyExempt(s); strings.Join(d, ",") != strings.Join(c.DoublyExempt, ",") {
+			t.Errorf("%s: DoublyExempt %q, v2 %q", c.Name, d, c.DoublyExempt)
 		}
 		got := map[string][]byte{}
 		for _, fl := range files {
@@ -244,13 +277,21 @@ func TestRenderMatchesV2(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d cases, %d files compared (%d distinct)", len(cases), compared, len(distinct))
+	// CONTROL: the matrix reaches the role's refusals and the stricter cases
+	if refused < 10 || stricter != len(stricterThanV2) {
+		t.Errorf("%d refused, %d stricter than v2", refused, stricter)
+	}
+	t.Logf("%d cases (%d refused as v2 refuses them, %d refused where v2 renders), %d files compared (%d distinct)",
+		len(cases), refused, stricter, compared, len(distinct))
 }
 
 // The derived values the cases recorded (defaults/main.yml's), as Render's
 // inputs give them.
 func TestDerivedValuesMatchV2(t *testing.T) {
 	for _, c := range loadManifest(t) {
+		if _, ok := stricterThanV2[c.Name]; ok || c.Refused != "" {
+			continue
+		}
 		s, f := caseInputs(t, c)
 		d, err := s.derive(f)
 		if err != nil {
@@ -324,6 +365,43 @@ func TestValidateRefuses(t *testing.T) {
 	}
 	if _, err := Render(Defaults(), now); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// tasks/pnpm.yml:43-88: a package on both pnpm lists is refused by default
+// ("fail", also the zero value); "warn" renders, and DoublyExempt names the
+// packages, once each, in pnpm_built_dependencies' order; lists with nothing
+// in common render under either (the control).
+func TestPnpmAllowlistConflict(t *testing.T) {
+	now := Facts{Now: time.Unix(1796301296, 0)}
+	both := Defaults()
+	both.PnpmBuiltDependencies = []string{"esbuild", "@swc/core", "esbuild", "sharp"}
+	both.PnpmMinReleaseAgeExclude = []string{"sharp", "left-pad", "esbuild"}
+	for _, action := range []string{"", "fail"} {
+		s := both
+		s.PnpmAllowlistConflictAction = action
+		_, err := Render(s, now)
+		if err == nil || !strings.Contains(err.Error(), "esbuild, sharp on both") {
+			t.Errorf("action %q: %v", action, err)
+		}
+	}
+	s := both
+	s.PnpmAllowlistConflictAction = "warn"
+	if _, err := Render(s, now); err != nil {
+		t.Errorf("warn: %v", err)
+	}
+	if d := DoublyExempt(s); strings.Join(d, ",") != "esbuild,sharp" {
+		t.Errorf("DoublyExempt %q", d)
+	}
+	// CONTROL: disjoint lists
+	for _, action := range []string{"", "fail", "warn"} {
+		s := Defaults()
+		s.PnpmBuiltDependencies = []string{"esbuild"}
+		s.PnpmMinReleaseAgeExclude = []string{"left-pad"}
+		s.PnpmAllowlistConflictAction = action
+		if _, err := Render(s, now); err != nil || len(DoublyExempt(s)) != 0 {
+			t.Errorf("disjoint, action %q: %v %q", action, err, DoublyExempt(s))
+		}
 	}
 }
 

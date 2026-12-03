@@ -68,8 +68,11 @@ type File struct {
 	Data []byte
 }
 
-// Render renders every file, sorted by name. It refuses a window outside
-// 1..8760 hours, a cutoff v2's preflight would refuse, and a tunable outside
+// Render renders every file, sorted by name. It refuses what the role's
+// asserts refuse (tests/v2golden runs them: a window below 1 hour, a cutoff
+// v2's preflight would refuse, a pnpm package name outside v2's characters, a
+// package exempt from both pnpm gates unless PnpmAllowlistConflictAction is
+// "warn"), and, as v3 only, a window above 8760 hours and a tunable outside
 // the characters that keep each file's structure (see validate).
 func Render(s Settings, f Facts) ([]File, error) {
 	d, err := s.derive(f)
