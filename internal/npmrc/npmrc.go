@@ -10,6 +10,17 @@
 // spelled key[], surrounded by Unicode spaces, or hold ${VAR}. Lines this cannot
 // judge stay, with a note.
 //
+// Where v2 keeps a line npm does read one of the block's keys from, Merge takes
+// it out and reports it (npmview.go; S3C1-1, S3C1-6): a dotted key whose value
+// is null or an object (allow-git.x=null); a [section] named after a dotted
+// key of the block's ([allow-git.x], with any of JavaScript's whitespace after
+// the ]) or after a key the block sets false ([fund]), with the lines under
+// it; a quoted key JSON.parse makes one of them; and, failing closed, a key holding
+// ${VAR} that npm may expand to one of them. This departs from v2 on purpose
+// (v2 keeps these lines, a v2 defect: npm then reads the user's value) and is
+// a DECISION FOR ERIC, as it takes out lines v2 keeps. tests/npmini holds
+// Merge's output to what npm 10, 11 and 12 themselves read.
+//
 // The block carries a checksum of its own lines, so an intact block (v2's or
 // v3's, the same bytes) is recognised and replaced, and a block someone edited
 // is read line by line like the user's text. A file an earlier version wrote
@@ -198,6 +209,8 @@ type scanner struct {
 	section  string // "", "maybe" or "in"
 	skip     bool   // inside the intact block
 	loose    bool   // a block that was not intact began: our comments go too
+	npm      npmSection
+	stricter bool // the line kept is a stricter min-release-age
 }
 
 func scan(content, want string, intact bool, old string) (notes []string, keep string, err error) {
@@ -280,8 +293,33 @@ func (s *scanner) unsure(what string) { s.note("unsure line " + strconv.Itoa(s.n
 
 // drop reports whether a line (one part of it, between carriage returns)
 // does not stay: because it is this project's, or because it is the user's and
-// sets one of the block's keys.
+// sets one of the block's keys. v2's rules decide first (dropV2); then a line
+// they keep goes when npm, reading it as npm does (view), sets one of the
+// block's keys from it, or may from its environment (S3C1-1, S3C1-6: v2 keeps
+// such lines, a v2 defect). A stricter min-release-age stays, as in v2.
 func (s *scanner) drop(seg string) bool {
+	if strings.HasPrefix(seg, BeginPrefix) || seg == End || s.skip {
+		return s.dropV2(seg)
+	}
+	nv := s.view(seg, &s.npm)
+	mark := len(s.notes)
+	s.stricter = false
+	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {
+		return d
+	}
+	// what v2 said about the line ("unsure ...") gives way to the removal
+	s.notes = s.notes[:mark]
+	for _, k := range nv.targets {
+		s.note("removed " + k)
+		if nv.dyn {
+			s.note("line " + strconv.Itoa(s.n) + " removed: npm expands its key from the environment when it runs, and it may be " + k)
+		}
+	}
+	return true
+}
+
+// dropV2 is ucf_npmrc_scan's verdict on a line.
+func (s *scanner) dropV2(seg string) bool {
 	if strings.HasPrefix(seg, BeginPrefix) {
 		if s.intact {
 			s.skip = true
@@ -411,6 +449,7 @@ func (s *scanner) drop(seg string) bool {
 				tn, _ := strconv.Atoi(t)
 				if vn > tn {
 					s.note("stricter min-release-age")
+					s.stricter = true
 					return false
 				}
 			}

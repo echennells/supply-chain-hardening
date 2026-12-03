@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -89,7 +91,8 @@ func TestMergeMatchesV2(t *testing.T) {
 	if len(g.Cases) < 500 {
 		t.Fatalf("only %d cases", len(g.Cases))
 	}
-	refused, removed, unsure := 0, 0, 0
+	refused, removed, unsure, diverged := 0, 0, 0, 0
+	var named []string
 	for i, c := range g.Cases {
 		body := g.Bodies[c.Body]
 		settings := body.bytes(t)
@@ -119,12 +122,15 @@ func TestMergeMatchesV2(t *testing.T) {
 			}
 			want = append(append(want, blk.bytes(t)...), c.Out.Keep.bytes(t)...)
 		}
-		if !bytes.Equal(r.Content, want) {
-			t.Errorf("%d %s/%s:\n got %q\nwant %q", i, c.Name, c.Body, r.Content, want)
-			continue
-		}
-		if got := v2Notes(r); strings.Join(got, "|") != strings.Join(c.Notes, "|") {
-			t.Errorf("%d %s/%s: notes %q, v2 %q", i, c.Name, c.Body, got, c.Notes)
+		if !bytes.Equal(r.Content, want) || strings.Join(v2Notes(r), "|") != strings.Join(c.Notes, "|") {
+			// DELIBERATE DIVERGENCE (S3C1-1, S3C1-6): Merge takes out lines v2
+			// keeps where npm reads one of the block's keys from them (a v2
+			// defect). Allowed only where v2's output is defeated in npm.
+			if why := v2Defect(in, settings, r, want, c.Notes); why != "" {
+				t.Errorf("%d %s/%s: %s\n got %q %q\nwant %q %q", i, c.Name, c.Body, why, r.Content, v2Notes(r), want, c.Notes)
+			} else if diverged++; !strings.HasPrefix(c.Name, "random-") {
+				named = append(named, c.Name)
+			}
 		}
 		if len(r.Removed) > 0 {
 			removed++
@@ -136,7 +142,7 @@ func TestMergeMatchesV2(t *testing.T) {
 		if err != nil || !bytes.Equal(r2.Content, r.Content) || !r2.Unchanged || len(r2.Removed) > 0 {
 			t.Errorf("%d %s/%s: second merge changed it: %v %q", i, c.Name, c.Body, err, r2.Notes)
 		}
-		if c.Again != nil && strings.Join(v2Notes(r2), "|") != strings.Join(c.Again.Notes, "|") {
+		if c.Again != nil && bytes.Equal(r.Content, want) && strings.Join(v2Notes(r2), "|") != strings.Join(c.Again.Notes, "|") {
 			t.Errorf("%d %s/%s: second notes %q, v2 %q", i, c.Name, c.Body, v2Notes(r2), c.Again.Notes)
 		}
 	}
@@ -144,7 +150,60 @@ func TestMergeMatchesV2(t *testing.T) {
 	if refused == 0 || removed == 0 || unsure == 0 {
 		t.Fatalf("corpus too thin: refused %d removed %d other notes %d", refused, removed, unsure)
 	}
-	t.Logf("%d cases: %d refused, %d with lines removed, %d with other notes", len(g.Cases), refused, removed, unsure)
+	// The hand-made cases where Merge departs from v2, on purpose: a quoted
+	// key with an escape, a [section] named after a dotted key of the block's,
+	// and keys that hold ${VAR}.
+	sort.Strings(named)
+	if want := "quoted-escape quoted-escape quoted-escape quoted-escape section-ours-dotted section-ours-dotted section-ours-dotted section-ours-dotted " +
+		"var-key-all var-key-all var-key-all var-key-all var-key-prefix var-key-prefix var-key-prefix var-key-prefix"; strings.Join(named, " ") != want {
+		t.Errorf("hand-made cases that depart from v2: %q", named)
+	}
+	t.Logf("%d cases: %d refused, %d with lines removed, %d with other notes; %d depart from v2 on purpose", len(g.Cases), refused, removed, unsure, diverged)
+}
+
+// v2Defect explains why Merge's result r may differ from v2's (want, with
+// notes v2): it is v2's output less lines v2 keeps that npm reads one of the
+// block's keys from (the model's matters), with v2's "unsure" notes about them
+// given way to "removed" ones, and npm does not get the block from v2's
+// output (inModel). It returns "" when that holds, else what does not.
+func v2Defect(in, settings []byte, r Result, want []byte, v2 []string) string {
+	blk, _ := Merge(nil, false, settings)
+	block := blk.Content[:blk.BlockLen]
+	if len(inModel(in, settings, Result{Content: want, Notes: v2})) == 0 {
+		return "npm gets the block from v2's output too"
+	}
+	got := r.Content[r.BlockLen:]
+	keep := want[bytes.Index(want, []byte(End+"\n"))+len(End)+1:]
+	segs := segments(bytes.TrimPrefix(in, []byte(bom)))
+	for i, sg := range segs {
+		line := []byte(sg.text + sg.end)
+		inGot, inKeep := bytes.HasPrefix(got, line), bytes.HasPrefix(keep, line)
+		switch {
+		case inGot && inKeep:
+			got, keep = got[len(line):], keep[len(line):]
+		case inKeep:
+			if !matters(block, segs, i) {
+				return fmt.Sprintf("takes out %q, which v2 keeps and npm reads no key of the block's from", sg.text)
+			}
+			keep = keep[len(line):]
+		case inGot:
+			return fmt.Sprintf("keeps %q, which v2 takes out", sg.text)
+		}
+	}
+	if len(got) != 0 || len(keep) != 0 {
+		return "not v2's output less some lines"
+	}
+	for _, n := range v2 {
+		if !containsStr(r.Notes, n) && n != "copy" && n != "ok" && n != "changed" && !strings.HasPrefix(n, "unsure line ") {
+			return fmt.Sprintf("drops v2's note %q", n)
+		}
+	}
+	for _, n := range r.Notes {
+		if !containsStr(v2, n) && !strings.HasPrefix(n, "removed ") && !strings.HasPrefix(n, "line ") {
+			return fmt.Sprintf("adds the note %q", n)
+		}
+	}
+	return ""
 }
 
 const testSettings = "; Managed by ansible-supply-chain-security\n; a comment\nignore-scripts=true\nmin-release-age=2\nallow-git=none\n"
@@ -186,10 +245,12 @@ func TestMergeBasics(t *testing.T) {
 //   - the merge is idempotent (a second one changes nothing and removes nothing);
 //   - the block is on top, once: one begin line and one end line in the file;
 //   - the rest is the input's lines (parts between line ends, each with its
-//     ending) in order, and a line that goes is ours or names one of the
-//     block's keys: no line of the user's is lost or altered;
-//   - before a [section], a kept line sets one of the block's keys only as a
-//     stricter min-release-age the result reports.
+//     ending) in order, and a line that goes is ours, names one of the block's
+//     keys, or matters to npm (the model of npmmodel_test.go): no line of the
+//     user's is lost or altered;
+//   - npm, as the model reads the output, gets the block's values (inModel).
+//     The model is not Merge's reader: TestNpmModelMatchesNpm pins it to what
+//     npm 10, 11 and 12 read from the differential's corpus.
 func FuzzMerge(f *testing.F) {
 	g := load(f)
 	for i, c := range g.Cases {
@@ -198,6 +259,7 @@ func FuzzMerge(f *testing.F) {
 		}
 	}
 	f.Add([]byte("ignore-scripts=false\r\n[x]\nfund=true\n"), true)
+	f.Add([]byte("allow-git.x=null\n[allow-git.y]\u2005\n\"ignore\\u002dscripts\"=false\nignore-scripts${X?}=false\n"), false)
 	settingsA := g.Bodies["default"].bytes(f)
 	settingsB := g.Bodies["npm-11.2.0"].bytes(f)
 	f.Fuzz(func(t *testing.T, in []byte, b bool) {
@@ -229,26 +291,22 @@ func FuzzMerge(f *testing.F) {
 		}
 		keys := blockKeys(settings)
 		tail := string(r.Content[r.BlockLen:])
-		for _, sg := range segments(bytes.TrimPrefix(in, []byte(bom))) {
+		segs := segments(bytes.TrimPrefix(in, []byte(bom)))
+		block := bytes.TrimPrefix(r.Content[:r.BlockLen], []byte(bom))
+		for i, sg := range segs {
 			if strings.HasPrefix(tail, sg.text+sg.end) {
 				tail = tail[len(sg.text+sg.end):]
 				continue
 			}
-			if !mayGo(sg.text, keys) {
+			if !mayGo(sg.text, keys) && !matters(block, segs, i) {
 				t.Fatalf("the user's line %q is gone:\nin  %q\nout %q", sg.text, in, r.Content)
 			}
 		}
 		if tail != "" {
 			t.Fatalf("output has %q, which is not the input's", tail)
 		}
-		for _, sg := range segments(r.Content[r.BlockLen:]) {
-			if isSection(sg.text) {
-				break
-			}
-			k, _, _ := strings.Cut(jsTrim(sg.text), "=")
-			if k = jsTrim(k); keys[k] && !(k == "min-release-age" && hasNote(r, "stricter min-release-age")) {
-				t.Fatalf("kept %q sets the block's %s: %q", sg.text, k, r.Content)
-			}
+		if why := inModel(in, settings, r); len(why) > 0 {
+			t.Fatalf("npm, as the model reads it, does not get the block: %v\nin  %q\nout %q", why, in, r.Content)
 		}
 	})
 }
@@ -315,10 +373,6 @@ func mayGo(text string, keys map[string]bool) bool {
 		}
 	}
 	return strings.Contains(text, "min-release-age") || strings.Contains(text, "allow-git")
-}
-
-func isSection(text string) bool {
-	return len(text) >= 2 && text[0] == '[' && text[len(text)-1] == ']' && !strings.Contains(text[1:len(text)-1], "]")
 }
 
 func hasNote(r Result, prefix string) bool {

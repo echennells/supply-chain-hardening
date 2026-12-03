@@ -1,0 +1,565 @@
+package npmrc
+
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+// npm's own reading of a line, which v2's scanner does not model in full
+// (S3C1-1, S3C1-6). npm (ini's decode, then @npmcli/config's #loadObject)
+// sets a top-level key from a line in ways v2 keeps silently or with an
+// "unsure" note:
+//
+//   - a dotted key whose value is null or an object (allow-git.x=null,
+//     allow-git.x='{}'): ini's decode turns allow-git into an object;
+//   - a [section] whose name's first dotted part is the key ([allow-git.x]),
+//     with JavaScript's whitespace after the ] (U+2005 too), or a [key]
+//     section where the block's value is false: the key becomes an object;
+//   - a quoted key, which ini reads with JSON.parse ("ignore-scripts");
+//   - a key holding ${VAR}, which npm expands from its environment when it
+//     runs: what it becomes cannot be known here.
+//
+// npmTargets returns the block's keys a line sets as npm reads it, given the
+// section the lines before it opened; dyn is true when a key depends on the
+// environment. Every top-level line npm reads is judged; the scanner removes
+// a line that targets a key (fail-closed for dyn), except where v2 keeps it on
+// purpose (a stricter min-release-age).
+
+// npmSection is the section state npm is in after the lines so far.
+type npmSection struct {
+	in      bool     // a section was opened: no line after it is top-level
+	targets []string // the block's keys the open section sets, nil for none
+	dyn     bool
+}
+
+// npmLine is what npm makes of one line (a part between \n and \r): its kind,
+// and for a section header or a top-level key line, the block's keys it sets.
+type npmLine struct {
+	kind    int // lineNone, lineSection, lineKey
+	targets []string
+	dyn     bool
+}
+
+const (
+	lineNone = iota
+	lineSection
+	lineKey
+)
+
+// jsSpace: the characters of ECMAScript's \s and String.prototype.trim().
+func jsSpace(r rune) bool {
+	switch {
+	case r == ' ' || (r >= '\t' && r <= '\r'):
+		return true
+	case r == 0xa0 || r == 0x1680 || r == 0x2028 || r == 0x2029 || r == 0x202f || r == 0x205f || r == 0x3000 || r == 0xfeff:
+		return true
+	case r >= 0x2000 && r <= 0x200a:
+		return true
+	}
+	return false
+}
+
+// allJSSpace: s is empty or only ECMAScript whitespace.
+func allJSSpace(s string) bool {
+	for _, r := range s {
+		if r == utf8.RuneError || !jsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// view reads one line as ini's decode does (the regular expressions of
+// ini 6.0.0, lib/ini.js decode) and updates the section state.
+func (s *scanner) view(seg string, sec *npmSection) npmLine {
+	t := jsTrim(seg)
+	if t == "" || t[0] == ';' || t[0] == '#' {
+		return npmLine{}
+	}
+	// ^\[([^\]]*)\]\s*$
+	if strings.HasPrefix(seg, "[") {
+		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {
+			name := jsString(iniUnsafe(seg[1:j]))
+			*sec = npmSection{in: true}
+			if name != "__proto__" {
+				top, single := topOfSplit(name)
+				if single && top == name {
+					// out[name] = out[name] || {}: only a falsy value of the
+					// block's is replaced by an object
+					if v := s.blockValue(name); s.ours(name) && (v == "false" || v == "null") {
+						sec.targets = []string{name}
+					} else if p, d := envPattern(name); d {
+						sec.targets, sec.dyn = s.mayBe(p), true
+					}
+				} else {
+					sec.targets, sec.dyn = s.resolveTop(top)
+				}
+			}
+			if sec.targets == nil {
+				sec.dyn = false
+			}
+			return npmLine{kind: lineSection, targets: sec.targets, dyn: sec.dyn}
+		}
+	}
+	// ^([^=]+)(=(.*))?$, where . matches no U+2028 or U+2029
+	keyText, valText, hasEq := seg, "", false
+	if i := strings.IndexByte(seg, '='); i == 0 {
+		return npmLine{}
+	} else if i > 0 {
+		keyText, valText, hasEq = seg[:i], seg[i+1:], true
+		if strings.Contains(valText, "\u2028") || strings.Contains(valText, "\u2029") {
+			return npmLine{}
+		}
+	}
+	if sec.in {
+		return npmLine{kind: lineKey, targets: sec.targets, dyn: sec.dyn}
+	}
+	keyRaw := iniUnsafe(keyText)
+	isArray := false
+	if keyRaw.kind == jsStr && len(keyRaw.s) > 2 && strings.HasSuffix(keyRaw.s, "[]") {
+		isArray, keyRaw = true, jsValue{kind: jsStr, s: keyRaw.s[:len(keyRaw.s)-2]}
+	}
+	key := jsString(keyRaw)
+	if keyRaw.kind == jsStr && key == "__proto__" {
+		return npmLine{}
+	}
+	val := jsValue{kind: jsBool, b: true}
+	if hasEq {
+		val = iniUnsafe(valText)
+		if val.kind == jsStr && val.s == "null" {
+			val = jsValue{kind: jsNull}
+		}
+	}
+	top := key
+	// ini's post-processing moves a top-level null or object (not an array)
+	// whose name has a dot into a nested object.
+	if !isArray && (val.kind == jsNull || val.kind == jsObj) {
+		top, _ = topOfSplit(key)
+	}
+	ts, dyn := s.resolveTop(top)
+	return npmLine{kind: lineKey, targets: ts, dyn: dyn}
+}
+
+// resolveTop: the block's keys a top-level name becomes once #loadObject has
+// expanded ${VAR} in it.
+func (s *scanner) resolveTop(top string) ([]string, bool) {
+	p, dyn := envPattern(top)
+	if dyn {
+		return s.mayBe(p), true
+	}
+	if s.ours(p[0]) {
+		return []string{p[0]}, false
+	}
+	return nil, false
+}
+
+// mayBe: the block's keys a name with wildcards (p, split at each ${VAR}) can
+// be.
+func (s *scanner) mayBe(p []string) []string {
+	var out []string
+	for _, k := range strings.Fields(s.keys) {
+		if wildMatch(p, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// wildMatch: k is p[0] + anything + p[1] + ... + anything + p[n-1].
+func wildMatch(p []string, k string) bool {
+	if !strings.HasPrefix(k, p[0]) {
+		return false
+	}
+	rest := k[len(p[0]):]
+	if len(p) == 1 {
+		return rest == ""
+	}
+	for _, m := range p[1 : len(p)-1] {
+		i := strings.Index(rest, m)
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len(m):]
+	}
+	return strings.HasSuffix(rest, p[len(p)-1])
+}
+
+// envPattern is @npmcli/config's envReplace (lib/env-replace.js:
+// /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g) with every substitution left open:
+// the literal parts around each ${NAME}, and whether there is any. An odd run
+// of backslashes keeps the expression, less (n+1)/2 of them; an even run
+// keeps half of them and substitutes.
+func envPattern(s string) ([]string, bool) {
+	var parts []string
+	var cur strings.Builder
+	dyn := false
+	i := 0
+	for i < len(s) {
+		if s[i] != '\\' && s[i] != '$' || (i > 0 && s[i-1] == '\\') {
+			cur.WriteByte(s[i])
+			i++
+			continue
+		}
+		b := 0
+		for i+b < len(s) && s[i+b] == '\\' {
+			b++
+		}
+		j := i + b
+		end := -1
+		if strings.HasPrefix(s[j:], "${") {
+			k := j + 2
+			for k < len(s) && !strings.ContainsRune("${}?", rune(s[k])) {
+				k++
+			}
+			if k > j+2 {
+				if k < len(s) && s[k] == '}' {
+					end = k + 1
+				} else if k+1 < len(s) && s[k] == '?' && s[k+1] == '}' {
+					end = k + 2
+				}
+			}
+		}
+		if end < 0 {
+			cur.WriteByte(s[i])
+			i++
+			continue
+		}
+		if b%2 == 1 {
+			cur.WriteString(s[i+(b+1)/2 : end])
+		} else {
+			cur.WriteString(strings.Repeat(`\`, b/2))
+			parts = append(parts, cur.String())
+			cur.Reset()
+			dyn = true
+		}
+		i = end
+	}
+	return append(parts, cur.String()), dyn
+}
+
+// splitSections is ini's: split at each "." not preceded by a backslash.
+func splitSections(s string) []string {
+	var out []string
+	last := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '.' && (i == 0 || s[i-1] != '\\') {
+			out = append(out, s[last:i])
+			last = i + 1
+		}
+	}
+	return append(out, s[last:])
+}
+
+// topOfSplit: the top-level name ini's post-processing files an object under
+// k at: the first part before the last that is not __proto__, or the last
+// part with "\." made "." when there is none. single is true when no part is
+// left before it.
+func topOfSplit(k string) (top string, single bool) {
+	parts := splitSections(k)
+	for _, p := range parts[:len(parts)-1] {
+		if p != "__proto__" {
+			return p, false
+		}
+	}
+	return strings.ReplaceAll(parts[len(parts)-1], `\.`, "."), true
+}
+
+// jsValue is a JavaScript value as far as a key or value read by ini can be
+// one: a string, or what JSON.parse makes of a quoted text.
+type jsValue struct {
+	kind int
+	s    string // jsStr; jsNum: its text
+	b    bool
+	arr  []jsValue
+}
+
+const (
+	jsStr = iota
+	jsNum
+	jsBool
+	jsNull
+	jsArr
+	jsObj
+)
+
+// jsString is ToString of a value used as a property name.
+func jsString(v jsValue) string {
+	switch v.kind {
+	case jsStr, jsNum:
+		return v.s
+	case jsBool:
+		if v.b {
+			return "true"
+		}
+		return "false"
+	case jsNull:
+		return "null"
+	case jsObj:
+		return "[object Object]"
+	}
+	var b strings.Builder
+	for i, e := range v.arr {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		if e.kind != jsNull {
+			b.WriteString(jsString(e))
+		}
+	}
+	return b.String()
+}
+
+// iniUnsafe is ini's unsafe(): trimmed; a quoted text ("..." or '...') is read
+// by JSON.parse (a single-quoted one without its quotes), and stays as it is
+// when that fails; any other is cut at the first ; or # not escaped by a
+// backslash, with \; \# and \\ unescaped, and trimmed again.
+func iniUnsafe(x string) jsValue {
+	v := jsTrim(x)
+	if (strings.HasPrefix(v, `"`) && strings.HasSuffix(v, `"`)) || (strings.HasPrefix(v, "'") && strings.HasSuffix(v, "'")) {
+		if v[0] == '\'' {
+			if len(v) >= 2 {
+				v = v[1 : len(v)-1]
+			} else {
+				v = ""
+			}
+		}
+		if j, ok := parseJSON(v); ok {
+			return j
+		}
+		return jsValue{kind: jsStr, s: v}
+	}
+	var b strings.Builder
+	esc := false
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case esc:
+			if c != '\\' && c != ';' && c != '#' {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(c)
+			esc = false
+		case c == ';' || c == '#':
+			return jsValue{kind: jsStr, s: jsTrim(b.String())}
+		case c == '\\':
+			esc = true
+		default:
+			b.WriteByte(c)
+		}
+	}
+	if esc {
+		b.WriteByte('\\')
+	}
+	return jsValue{kind: jsStr, s: jsTrim(b.String())}
+}
+
+// parseJSON is JSON.parse, as far as the kind of the result and the text of a
+// string or array go (an object's members are not kept).
+func parseJSON(s string) (jsValue, bool) {
+	p := &jsonParser{s: s}
+	p.ws()
+	v, ok := p.value()
+	if !ok {
+		return jsValue{}, false
+	}
+	p.ws()
+	return v, p.i == len(p.s)
+}
+
+type jsonParser struct {
+	s string
+	i int
+}
+
+func (p *jsonParser) ws() {
+	for p.i < len(p.s) && strings.IndexByte(" \t\n\r", p.s[p.i]) >= 0 {
+		p.i++
+	}
+}
+
+func (p *jsonParser) lit(w string) bool {
+	if strings.HasPrefix(p.s[p.i:], w) {
+		p.i += len(w)
+		return true
+	}
+	return false
+}
+
+func (p *jsonParser) value() (jsValue, bool) {
+	if p.i >= len(p.s) {
+		return jsValue{}, false
+	}
+	switch c := p.s[p.i]; {
+	case c == '"':
+		s, ok := p.str()
+		return jsValue{kind: jsStr, s: s}, ok
+	case c == '{':
+		p.i++
+		p.ws()
+		if p.lit("}") {
+			return jsValue{kind: jsObj}, true
+		}
+		for {
+			p.ws()
+			if p.i >= len(p.s) || p.s[p.i] != '"' {
+				return jsValue{}, false
+			}
+			if _, ok := p.str(); !ok {
+				return jsValue{}, false
+			}
+			p.ws()
+			if !p.lit(":") {
+				return jsValue{}, false
+			}
+			p.ws()
+			if _, ok := p.value(); !ok {
+				return jsValue{}, false
+			}
+			p.ws()
+			if p.lit("}") {
+				return jsValue{kind: jsObj}, true
+			}
+			if !p.lit(",") {
+				return jsValue{}, false
+			}
+		}
+	case c == '[':
+		p.i++
+		p.ws()
+		v := jsValue{kind: jsArr}
+		if p.lit("]") {
+			return v, true
+		}
+		for {
+			p.ws()
+			e, ok := p.value()
+			if !ok {
+				return jsValue{}, false
+			}
+			v.arr = append(v.arr, e)
+			p.ws()
+			if p.lit("]") {
+				return v, true
+			}
+			if !p.lit(",") {
+				return jsValue{}, false
+			}
+		}
+	case p.lit("true"):
+		return jsValue{kind: jsBool, b: true}, true
+	case p.lit("false"):
+		return jsValue{kind: jsBool}, true
+	case p.lit("null"):
+		return jsValue{kind: jsNull}, true
+	case c == '-' || (c >= '0' && c <= '9'):
+		st := p.i
+		p.lit("-")
+		if p.lit("0") {
+		} else if p.i < len(p.s) && p.s[p.i] >= '1' && p.s[p.i] <= '9' {
+			p.digits()
+		} else {
+			return jsValue{}, false
+		}
+		if p.lit(".") && !p.digits() {
+			return jsValue{}, false
+		}
+		if p.i < len(p.s) && (p.s[p.i] == 'e' || p.s[p.i] == 'E') {
+			p.i++
+			if p.i < len(p.s) && (p.s[p.i] == '+' || p.s[p.i] == '-') {
+				p.i++
+			}
+			if !p.digits() {
+				return jsValue{}, false
+			}
+		}
+		return jsValue{kind: jsNum, s: p.s[st:p.i]}, true
+	}
+	return jsValue{}, false
+}
+
+func (p *jsonParser) digits() bool {
+	st := p.i
+	for p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9' {
+		p.i++
+	}
+	return p.i > st
+}
+
+// str reads a JSON string. A lone surrogate becomes U+FFFD; it cannot be part
+// of one of the block's keys either way.
+func (p *jsonParser) str() (string, bool) {
+	p.i++
+	var b strings.Builder
+	for p.i < len(p.s) {
+		c := p.s[p.i]
+		switch {
+		case c == '"':
+			p.i++
+			return b.String(), true
+		case c < 0x20:
+			return "", false
+		case c == '\\':
+			if p.i+1 >= len(p.s) {
+				return "", false
+			}
+			e := p.s[p.i+1]
+			p.i += 2
+			switch e {
+			case '"', '\\', '/':
+				b.WriteByte(e)
+			case 'b':
+				b.WriteByte('\b')
+			case 'f':
+				b.WriteByte('\f')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case 'u':
+				r, ok := p.hex4()
+				if !ok {
+					return "", false
+				}
+				if r >= 0xd800 && r < 0xdc00 && strings.HasPrefix(p.s[p.i:], `\u`) {
+					save := p.i
+					p.i += 2
+					if r2, ok := p.hex4(); ok && r2 >= 0xdc00 && r2 < 0xe000 {
+						r = 0x10000 + (r-0xd800)<<10 + (r2 - 0xdc00)
+					} else {
+						p.i = save
+					}
+				}
+				b.WriteRune(r)
+			default:
+				return "", false
+			}
+		default:
+			b.WriteByte(c)
+			p.i++
+		}
+	}
+	return "", false
+}
+
+func (p *jsonParser) hex4() (rune, bool) {
+	if p.i+4 > len(p.s) {
+		return 0, false
+	}
+	var r rune
+	for _, c := range p.s[p.i : p.i+4] {
+		switch {
+		case c >= '0' && c <= '9':
+			r = r<<4 | (c - '0')
+		case c >= 'a' && c <= 'f':
+			r = r<<4 | (c - 'a' + 10)
+		case c >= 'A' && c <= 'F':
+			r = r<<4 | (c - 'A' + 10)
+		default:
+			return 0, false
+		}
+	}
+	p.i += 4
+	return r, true
+}
