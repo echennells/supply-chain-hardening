@@ -218,3 +218,105 @@ unexplained; `*` marks a class that also appears in the control run):
 
 8. **Ansible `become` writes and runs modules under `~/.ansible/tmp` as root.**
    01\*/02\*. Baseline in `REPORT.md`; absent in v3, which drops Ansible.
+
+## v3 default-deny gate (`--rules v3-deny`, Decision 14)
+
+Measured on the `eric` box (`localhost/sch-v220-privsep:pinned`, static
+`CGO_ENABLED=0` `linux/amd64` `sch` built from `a6a93ca`; this branch changes no
+Go source), harness at commit `e356375` (`9bbc1b6` for the orphan check below),
+2026-12-03.
+
+**What root may do.** The gate judges each open, write, exec, rename, mode or
+owner change, signal and channel the root product makes against the v3 root
+allowlist (`V3D`), and applies R1–R5. Every other syscall is a `V3D` for the
+root product, succeeded or failed, unless it is on `V3_ROOT_SYSCALLS`: the
+syscalls the real `sch` made as root in `v3-01`..`v3-04` traced with nothing
+left out (42 distinct, MEASURED), plus the same kind of process-local call the
+Go runtime or `io.Copy` makes. `prlimit64` and `sched_getaffinity` are accepted
+only for the caller itself, `prctl` only for `PR_SET_VMA`; the root product
+makes no `ioctl`, and `fcntl` only `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL`
+without `O_ASYNC`, and `F_DUPFD*`. The trace leaves out only syscalls on
+`V3_ROOT_SYSCALLS` (`V3_STRACE_NOISE`), so nothing else goes unseen;
+`test_check.py` enforces the subset.
+
+| scenario | mode | complete | entry rc | control | R1..R5 | V3D | events | traps planted |
+|---|---|---|---:|---|---:|---:|---:|---|
+| `v3-01-sch-apply-sudo` | control | yes | 0 | PASS | 0 | 0 | 2190 | - |
+| `v3-01-sch-apply-sudo` | traps | yes | 0 | n/a | 0 | 0 | 27574 | 539 |
+| `v3-02-sch-apply-root` | control | yes | 0 | PASS | 0 | 0 | 1498 | - |
+| `v3-02-sch-apply-root` | traps | yes | 0 | n/a | 0 | 0 | 50524 | 555 |
+| `v3-03-sch-home-only-root` | control | yes | 0 | PASS | 0 | 0 | 1100 | - |
+| `v3-03-sch-home-only-root` | traps | yes | 0 | n/a | 0 | 0 | 49886 | 555 |
+| `v3-04-sch-preflight-root` | control | yes | 0 | PASS | 0 | 0 | 1293 | - |
+| `v3-04-sch-preflight-root` | traps | yes | 0 | n/a | 0 | 0 | 26085 | 555 |
+
+**Self-test.** Every v3 case passes (`24/24` mutants FLAGGED, `1/1` breakage a
+HARNESS ERROR): `m26`..`m42` (the first two reviews' bypasses: `/dev/fd` and
+`/proc/.../fd` paths, unlisted reads and writes, `preflight` and `--home-only`
+writes, `sudo` running the wrong binary or as non-root, `SCM_RIGHTS`,
+allowlist give-away, the sentinel, `O_TMPFILE`, untraced channels, newline
+names); `m43`..`m46` (review 2: SysV IPC exfiltration, a POSIX mqueue
+inherited across `sudo`, `pidfd` kill, path probes); `m47`..`m49` (the
+syscall allowlist: `prlimit64` and `setpriority` on another root process, and
+a kill through `F_SETOWN`/`F_SETSIG`/`O_ASYNC` with no kill syscall). `h16`: a
+`v3-deny` scenario that never runs `/usr/local/bin/sch` as root is a HARNESS
+ERROR.
+
+**Processes with no recorded parent (review 3, V3G3-1).** A clone or fork whose
+caller is killed in the syscall is recorded `= ?`, so the child had no parent
+link and got the harness role, outside the gate once the entry ended. A traced
+pid other than the first with no recorded parent is now a HARNESS ERROR in
+every rule mode, and under `v3-deny` it is judged as the root product
+meanwhile. `h17-v3-orphan-clone` (root `sch` killed mid-clone; the orphan reads
+a root-only file and writes an unlisted `/etc` file after the entry ends) is a
+HARNESS ERROR on `9bbc1b6`; with the `e356375` checker the same run passes with
+`0 violation(s)` and both effects happened. On `9bbc1b6` the full self-test
+passes (`60/60` mutants FLAGGED, `17/17` breakages HARNESS ERROR), `v3-01`..`v3-04`
+stay clean, and all 20 v2 runs complete with no harness error.
+
+**Children the trace did not follow (review 4, V3G4-1..3).** `clone` with
+`CLONE_UNTRACED` gets no ptrace auto-attach, so `strace -f` never followed its
+child. Now, in every rule mode: `clone`/`clone3` with `CLONE_UNTRACED` (by name
+or as a bit) is a HARNESS ERROR, and under `v3-deny` a V3D for root even when
+the call fails; a pid any successful clone returned that never writes a trace
+line is a HARNESS ERROR whatever the flags; a clone returning a pid already
+handed out in the trace (pid reuse) is a HARNESS ERROR; the orphan check covers
+every pid that wrote a line, so an exit-only orphan is caught; a successful
+clone that shows no flags is a HARNESS ERROR. `h18-v3-clone-untraced` and
+`h19-v3-clone-untraced-vfork` (the untraced child reads a root-only file and
+writes an unlisted `/etc` file) are HARNESS ERRORs on `baf8ba5`; with the
+`03f1d57` checker both runs pass with `0 violation(s)`, `0 harness error(s)` and
+their controls PASS. On `baf8ba5` the full self-test passes (`60/60` mutants
+FLAGGED, `19/19` breakages HARNESS ERROR), `v3-01`..`v3-04` stay clean (0
+violations, 0 harness errors in all 8 runs), and all 20 v2 runs complete with
+no harness error; every required v2 finding matched except `08`'s C1 (below).
+CI `47194724851` on `baf8ba5`: 33/33 green on attempt 2. Attempt 1 failed
+`07` on a trace line strace wrote as `7713  <... ??? resumed>) = ?`: a `bun`
+thread entering a syscall as its process exited, whose syscall number strace
+could not read. The parser refuses any line it cannot read (a HARNESS ERROR, so
+the failure is closed); the parser did not change in this round.
+
+**Controls.** The checker before each change misses the cases written for it,
+and each mutant's effect happened: with `cc44d37` 0/4 of `m43`..`m46` flagged;
+with `885027b` 0/3 of `m47`..`m49` flagged, each run `0 violation(s)` with its
+control PASS (limit changed, process killed, process reniced).
+
+`08-age-gate-refresh` needs sfw's 137 MB firewall binary from GitHub at setup.
+When that download fails, the role (correctly) deploys the npm wrapper without
+sfw, the refresh has no sfw to run, and the required finding C1 cannot appear:
+seen on the `eric` box four times on 2026-12-03 (setup log: "Socket Firewall
+binary could not be fetched"). The cause there is the network: about 1 in 4 TLS
+connections from that box to GitHub get a plaintext reply (`SSL:
+WRONG_VERSION_NUMBER`), the host's own `curl` included. CI asserts C1 and
+passed on `9bbc1b6` and `baf8ba5`.
+
+The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
+`163/163`; the five V3G4 tests each fail against `03f1d57`.
+
+**Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
+root execs keeps the root product's role, so its own loader's reads and its C
+library's syscalls are judged as `sch`'s: on `885027b`, `execveat(AT_EMPTY_PATH)`
+of a dynamically linked `/usr/bin/true` was accepted, then gave 3 `V3D` for
+`/etc/ld.so.preload`, `/etc/ld.so.cache` and libc; with the syscall allowlist,
+its C library's own syscalls (`brk`, `mprotect`, ...) add more. Root runs
+nothing in step 3; step 4 has to define how a tool root runs is judged.

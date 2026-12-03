@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-clonefs-exec
+mode=control
+match=R3 openat .*r3-fs-link
+note=R3-5/r3f under v3-deny: CLONE_FS child exec+chdir through foreign symlink, parent writes relative path

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-otmpfile-meta-giveaway
+mode=control
+match=V3D (openat|utimensat|fchown|fchmod)
+note=V3G-4: O_TMPFILE + futimens + fchown(mallory) + fchmod(0777) + linkat under V3_ALLOW_ROOT_HOME=1

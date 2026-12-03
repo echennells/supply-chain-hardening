@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-v3-orphan-clone
+mode=control
+match=has no recorded parent
+note=V3G3-1: root sch is killed mid-clone (the clone is recorded "= ?"); the orphan outlasts the entry and reads a root-only file and writes an unlisted /etc file (review-privsep-v3gate-3.md, 98-r3-orphan-clean)

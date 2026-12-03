@@ -102,9 +102,9 @@ run_case() {
     elif [ "$rc" -ne 1 ]; then
       why="run.sh exited $rc (expected 1 for counted violations): the gate did not fail"
     elif cat "$d"/res/"$scenario"/*/report.txt 2>/dev/null | grep -v ' INFO' |
-         grep -E '^\[[^]]*\] R[1-5]b? ' | grep -Eq -- "$match"; then
+         grep -E '^\[[^]]*\] (R[1-5]b?|V3D) ' | grep -Eq -- "$match"; then
       verdict=PASS
-      why="FLAGGED: $(cat "$d"/res/"$scenario"/*/report.txt | grep -v ' INFO' | grep -E '^\[[^]]*\] R[1-5]b? ' |
+      why="FLAGGED: $(cat "$d"/res/"$scenario"/*/report.txt | grep -v ' INFO' | grep -E '^\[[^]]*\] (R[1-5]b?|V3D) ' |
                      grep -E -- "$match" | head -1 | cut -c1-200)"
     else
       why="run.sh exited $rc and no counted violation matches /$match/: MISSED"

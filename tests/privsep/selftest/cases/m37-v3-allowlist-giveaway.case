@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-allowlist-giveaway
+mode=control
+match=V3D (chmod|chown) .*unsafe mode|V3D chown .*non-root
+note=V3G-2: root sch mutant chmod 0666 + chown mallory on pre-existing /etc/environment

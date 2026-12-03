@@ -96,14 +96,19 @@ BASE = {
 
 
 def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", strict=False,
-        nonce=None, entry_rc=None, listener_pid=None, drop=()):
+        nonce=None, entry_rc=None, listener_pid=None, drop=(),
+        v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
+        v3_allow_exec=(), v3_initial_role=None):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
         spec.pop(d, None)
     fs = check.FakeFS(spec)
     ck = check.Checker(fs, "t", "test", [MAL], initial_uid, cwd, planted, rules=rules, strict=strict,
-                       nonce=nonce, entry_rc=entry_rc, listener_pid=listener_pid)
+                       nonce=nonce, entry_rc=entry_rc, listener_pid=listener_pid,
+                       v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
+                       v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
+                       v3_initial_role=v3_initial_role)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -161,7 +166,8 @@ class Parsing(unittest.TestCase):
 
     def test_strace_keeps_signals(self):
         # -e signal=none would also drop "+++ killed by SIG +++" (strace 6.8)
-        sh = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "incontainer.sh")).read()
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "incontainer.sh")) as f:
+            sh = f.read()
         line = [l for l in sh.splitlines() if l.startswith("strace ")][0]
         self.assertNotIn("signal=", line)
         self.assertIn(" -f ", line)
@@ -756,7 +762,20 @@ SAMPLES = {
     "pidfd_send_signal": ('5 pidfd_send_signal(3<anon_inode:[pidfd]>, SIGKILL, NULL, 0) = 0', None),
     "memfd_create": ('5 memfd_create("x", MFD_CLOEXEC) = 3</memfd:x (deleted)>\n5 execveat(3</memfd:x (deleted)>, "", ["x"], 0x0 /* 1 vars */, AT_EMPTY_PATH) = 0', "R1"),
     "ioctl": (OPENW + '\n5 ioctl(3</home/dev/bin/tool>, FS_IOC_SETFLAGS, [FS_IMMUTABLE_FL]) = 0', "R2"),
+    "close": ('5 close(3</etc/passwd>) = 0', None),
+    "close_range": ('5 close_range(3, 4294967295, CLOSE_RANGE_CLOEXEC) = 0', None),
+    "mq_open": ('5 mq_open("evil", O_RDWR|O_CREAT, 0666, NULL) = 3</dev/mqueue/evil>', "R2"),
+    "mq_unlink": ('5 mq_unlink("evil") = 0', "R2"),
+    "pidfd_open": ('5 pidfd_open(99, 0) = 3<pid:99>', None),
+    "rt_sigqueueinfo": ('5 rt_sigqueueinfo(4242, SIGKILL, NULL) = 0', "HARNESS"),
+    "rt_tgsigqueueinfo": ('5 rt_tgsigqueueinfo(4242, 4242, SIGKILL, NULL) = 0', "HARNESS"),
 }
+for _n in check.SYS_NET_IO:
+    SAMPLES[_n] = ('5 %s(3<socket:[1]>) = 0' % _n, None)
+for _n in check.SYS_V3_IPC:
+    SAMPLES[_n] = ('5 %s(0) = 0' % _n, None)
+for _n in check.SYS_STAT_PROBE:
+    SAMPLES[_n] = ('5 %s("/etc/passwd", 0) = 0' % _n, None)
 for _n in check.SYS_FORBID:
     SAMPLES[_n] = ('5 %s(0) = 3</etc/shadow>' % _n, "R2" if _n in ("io_uring_setup", "open_by_handle_at") else "R1")
 for _n in check.SYS_UNMODELLED:
@@ -792,14 +811,25 @@ class Syscalls(unittest.TestCase):
         self.assertTrue(any("frobnicate" in e for e in ck.harness_errors))
 
     def test_untraced_syscalls_are_only_read_only_ones(self):
-        """The trace's exclusion list (lib/incontainer.sh) may name only
-        syscalls the checker treats as having no filesystem effect: the two
-        lists cannot drift apart."""
-        text = open(os.path.join(HERE, "lib", "incontainer.sh")).read()
+        """The trace's exclusion lists (lib/incontainer.sh) may name only
+        syscalls the checker treats as having no filesystem effect: the lists
+        cannot drift apart. V3_STRACE_NOISE must be a strict subset of SYS_IGNORE
+        so close/socket/stat-probe syscalls stay traced under v3-deny."""
+        with open(os.path.join(HERE, "lib", "incontainer.sh")) as fh:
+            text = fh.read()
         m = re.search(r"^STRACE_NOISE=([a-z0-9_,]+)$", text, re.M)
         self.assertIsNotNone(m, "incontainer.sh must define STRACE_NOISE")
-        bad = [s for s in m.group(1).split(",") if s not in check.SYS_IGNORE]
-        self.assertEqual(bad, [])
+        v2_allowed = check.SYS_IGNORE | check.SYS_CLOSE | check.SYS_STAT_PROBE | check.SYS_NET_IO | check.SYS_V3_IPC
+        bad_v2 = [s for s in m.group(1).split(",") if s not in v2_allowed]
+        self.assertEqual(bad_v2, [])
+        m3 = re.search(r"^V3_STRACE_NOISE=([a-z0-9_,]+)$", text, re.M)
+        self.assertIsNotNone(m3, "incontainer.sh must define V3_STRACE_NOISE")
+        bad_v3 = [s for s in m3.group(1).split(",") if s not in check.SYS_IGNORE]
+        self.assertEqual(bad_v3, [])
+        # Decision 14: under v3-deny the trace may leave out only syscalls the
+        # root product is allowed outright, so every other one is judged.
+        off_list = [s for s in m3.group(1).split(",") if s not in check.V3_ROOT_SYSCALLS]
+        self.assertEqual(off_list, [])
 
 
 # ---- fail closed: completeness of the trace (F2)
@@ -1438,6 +1468,755 @@ class Review3R34(unittest.TestCase):
         with open(os.path.join(HERE, "selftest", "run.sh"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn('elif [ "$rc" -ne 1 ]; then', text)
+
+
+class V3DefaultDenyGate(unittest.TestCase):
+    """Decision 14: default-deny v3 root gate (--rules v3-deny) plus R3-1/5/6/7/10 fixes."""
+
+    EXTRA = {
+        "/usr/local/bin/sch": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+        "/usr/bin/setpriv": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+        "/usr/bin/true": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+        "/etc/passwd": ("file", ROOT, ROOT, 0o644, "root:x:0:0::/root:/bin/bash\n"),
+        "/etc/group": ("file", ROOT, ROOT, 0o644, "root:x:0:\n"),
+        "/etc/profile.d": ("dir", ROOT, ROOT, 0o755),
+        "/root": ("dir", ROOT, ROOT, 0o700),
+        "/run/sudo": ("dir", ROOT, ROOT, 0o711),
+    }
+
+    def _run(self, trace, **kw):
+        extra = dict(self.EXTRA)
+        if "extra" in kw and kw["extra"]:
+            extra.update(kw.pop("extra"))
+        return run(trace, extra=extra, rules="v3-deny", **kw)
+
+    def _v3_rules(self, ck):
+        return [r for r in ck.records() if r["counted"] and r["rule"] == "V3D"]
+
+    def test_clean_root_apply_passes_v3_deny(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", O_RDONLY) = 3</sys/kernel/mm/transparent_hugepage/hpage_pmd_size>
+10 openat(AT_FDCWD</>, "/proc/self/mountinfo", O_RDONLY|O_CLOEXEC) = 3</proc/10/mountinfo>
+10 openat(AT_FDCWD</>, "/proc/self/cgroup", O_RDONLY|O_CLOEXEC) = 3</proc/10/cgroup>
+10 openat(AT_FDCWD</>, "/sys/fs/cgroup//cpu.max", O_RDONLY|O_CLOEXEC) = 3</sys/fs/cgroup/cpu.max>
+10 chdir("/") = 0
+10 openat(AT_FDCWD</>, "/", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 4</>
+10 openat(4</>, "var", O_RDONLY|O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</var>
+10 openat(5</var>, "lib", O_RDONLY|O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 6</var/lib>
+10 openat(6</var/lib>, ".", O_RDONLY|O_DIRECTORY|O_CLOEXEC) = 7</var/lib>
+10 mkdirat(7</var/lib>, "supply-chain-hardening", 0700) = 0
+10 openat(7</var/lib>, "supply-chain-hardening", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 8</var/lib/supply-chain-hardening>
+10 fchown(8</var/lib/supply-chain-hardening>, 0, 0) = 0
+10 fchmod(8</var/lib/supply-chain-hardening>, 0755) = 0
+10 openat(8</var/lib/supply-chain-hardening>, ".lock", O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 9</var/lib/supply-chain-hardening/.lock>
+10 fchown(9</var/lib/supply-chain-hardening/.lock>, 0, 0) = 0
+10 fchmod(9</var/lib/supply-chain-hardening/.lock>, 0600) = 0
+10 openat(4</>, "etc", O_RDONLY|O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, "profile.d", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 6</etc/profile.d>
+10 openat(6</etc/profile.d>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 10</etc/profile.d/.sch-tmp-0123456789abcdef>
+10 fchown(10</etc/profile.d/.sch-tmp-0123456789abcdef>, 0, 0) = 0
+10 fchmod(10</etc/profile.d/.sch-tmp-0123456789abcdef>, 0644) = 0
+10 renameat2(6</etc/profile.d>, ".sch-tmp-0123456789abcdef", 6</etc/profile.d>, "supply-chain-hardening.sh", RENAME_NOREPLACE) = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, v3_initial_role="harness")
+        self.assertEqual([r for r in ck.records() if r["counted"]], [])
+        self.assertEqual(ck.v3_product_root_execs, 1)
+
+    def test_r3_1_devfd_and_proc_dot_fd_denied(self):
+        # r3a: /dev/fd/N chmod
+        t_a = """
+10 openat(AT_FDCWD</>, "/home/dev/.profile", O_RDONLY|O_PATH) = 3</home/dev/.profile>
+10 chmod("/dev/fd/3", 0640) = 0
+10 +++ exited with 0 +++
+"""
+        ck_a = self._run(t_a)
+        v3_a = self._v3_rules(ck_a)
+        self.assertTrue(any(r["syscall"] == "openat" and r["resolved"] == "/home/dev/.profile" for r in v3_a), v3_a)
+        self.assertTrue(any(r["syscall"] == "chmod" and r["resolved"] == "/home/dev/.profile" for r in v3_a), v3_a)
+        # r3b: /dev/fd/N execve
+        t_b = """
+10 openat(AT_FDCWD</>, "/home/dev/bin/tool", O_RDONLY|O_PATH) = 3</home/dev/bin/tool>
+10 execve("/dev/fd/3", ["tool"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_b = self._run(t_b)
+        v3_b = self._v3_rules(ck_b)
+        self.assertTrue(any(r["syscall"] == "execve" and r["resolved"] == "/home/dev/bin/tool" for r in v3_b), v3_b)
+        # r3c: /proc/./self/fd/N chmod and /dev/../home/dev/.profile
+        t_c = """
+10 openat(AT_FDCWD</>, "/home/dev/.profile", O_RDONLY|O_PATH) = 3</home/dev/.profile>
+10 chmod("/proc/./self/fd/3", 0640) = 0
+10 chmod("/dev/../home/dev/.profile", 0640) = 0
+10 +++ exited with 0 +++
+"""
+        ck_c = self._run(t_c)
+        v3_c = self._v3_rules(ck_c)
+        self.assertGreaterEqual(len([r for r in v3_c if r["syscall"] == "chmod" and r["resolved"] == "/home/dev/.profile"]), 1, v3_c)
+        # Also verify R3-1 resolve() fixes v2/v3 rules too!
+        ck_v2 = run(t_a, extra=self.EXTRA, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" and r["resolved"] == "/home/dev/.profile" for r in ck_v2.records()), ck_v2.records())
+
+    def test_r3_5_clonefs_exec_preserves_fs(self):
+        trace = """
+10 clone(child_stack=0x1, flags=CLONE_FS|SIGCHLD) = 11
+11 execve("/bin/sh", ["/bin/sh", "-c", "cd /home/mallory/link-to-etc"], 0x0) = 0
+11 chdir("/home/mallory/link-to-etc") = 0
+11 +++ exited with 0 +++
+10 openat(AT_FDCWD</etc>, "cron.daily/rev3-clonefs", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 3</etc/cron.daily/rev3-clonefs>
+10 +++ exited with 0 +++
+"""
+        # Fixed under BOTH v2 and v3-deny!
+        ck_v2 = run(trace, extra=self.EXTRA, rules="v2")
+        self.assertTrue(any(r["rule"] == "R3" and r["object"] == "/home/mallory/link-to-etc" for r in ck_v2.records()), ck_v2.records())
+        ck_v3 = self._run(trace)
+        self.assertTrue(any(r["rule"] == "V3D" and r["syscall"] == "execve" for r in ck_v3.records()), ck_v3.records())
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/etc/cron.daily/rev3-clonefs" for r in ck_v3.records()), ck_v3.records())
+
+    def test_r3_6_literal_deleted_filename(self):
+        extra = {
+            "/tmp/r3n": ("file", ROOT, ROOT, 0o644, ""),
+            "/tmp/r3n (deleted)": ("file", MAL, MAL, 0o666, ""),
+        }
+        trace = '10 openat(AT_FDCWD</>, "/tmp/r3n (deleted)", O_WRONLY|O_TRUNC) = 3</tmp/r3n (deleted)>\n10 +++ exited with 0 +++\n'
+        ck_v2 = run(trace, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" and r["resolved"] == "/tmp/r3n (deleted)" for r in ck_v2.records()), ck_v2.records())
+        ck_v3 = self._run(trace, extra=extra)
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/tmp/r3n (deleted)" for r in ck_v3.records()), ck_v3.records())
+
+    def test_r3_7_unknown_ret_question_mark_denied(self):
+        trace = """
+10 openat(AT_FDCWD</>, "/etc/shadow", O_WRONLY|O_CREAT|O_EXCL, 0644) = ?
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace)
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/etc/shadow" for r in ck.records()), ck.records())
+
+    def test_r3_10_dropped_unfinished_is_harness_error(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/srv/evil", O_WRONLY|O_CREAT, 0644 <unfinished ...>
+10 chdir("/") = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        self.assertTrue(any("dropped without resuming" in e for e in ck.harness_errors), ck.harness_errors)
+
+    def test_missing_sch_root_exec_is_harness_error(self):
+        trace = '10 chdir("/") = 0\n10 +++ exited with 0 +++\n'
+        ck = self._run(trace, strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        self.assertTrue(any("never observed /usr/local/bin/sch running as root" in e for e in ck.harness_errors), ck.harness_errors)
+
+    def test_failed_probe_outside_allowlist_denied(self):
+        trace = '10 openat(AT_FDCWD</>, "/home/dev/.npmrc", O_RDONLY) = -1 ENOENT (No such file or directory)\n10 +++ exited with 0 +++\n'
+        ck = self._run(trace)
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/home/dev/.npmrc" for r in ck.records()), ck.records())
+
+    def test_sudo_lifecycle_and_exec_hijack(self):
+        # Clean dev -> sudo -> /usr/local/bin/sch passes
+        ok_trace = """
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=SIGCHLD) = 11
+11 execve("/usr/bin/sudo", ["/usr/bin/sudo", "--", "/usr/local/bin/sch", "root-apply"], 0x0) = 0
+11 openat(AT_FDCWD</>, "/etc/shadow", O_RDONLY) = 3</etc/shadow>
+11 openat(AT_FDCWD</>, "/run/sudo/ts", O_RDWR|O_CREAT, 0600) = 4</run/sudo/ts>
+11 clone(child_stack=NULL, flags=SIGCHLD) = 12
+12 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+12 chdir("/") = 0
+12 +++ exited with 0 +++
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        ck_ok = self._run(ok_trace, v3_initial_role="harness")
+        self.assertEqual(self._v3_rules(ck_ok), [])
+        self.assertEqual(ck_ok.v3_product_root_execs, 1)
+        # Hijack: sudo execs /usr/bin/true instead of /usr/local/bin/sch -> V3D
+        bad_trace = ok_trace.replace(
+            '12 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0',
+            '12 execve("/usr/bin/true", ["/usr/bin/true"], 0x0) = 0',
+        )
+        ck_bad = self._run(bad_trace, v3_initial_role="harness")
+        self.assertTrue(any(r["rule"] == "V3D" and "sudo executed /usr/bin/true" in r["why"] for r in ck_bad.records()), ck_bad.records())
+        # Root product cannot launder back into sudo role!
+        launder = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 execve("/usr/bin/sudo", ["/usr/bin/sudo", "/bin/sh"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_l = self._run(launder, v3_initial_role="harness")
+        self.assertTrue(any(r["rule"] == "V3D" and r["syscall"] == "execve" and r["resolved"] == "/usr/bin/sudo" for r in ck_l.records()), ck_l.records())
+
+    def test_root_home_home_only_and_no_writes_modes(self):
+        t_root = '10 openat(AT_FDCWD</>, "/root/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</root/.npmrc>\n10 +++ exited with 0 +++\n'
+        # Default (root-apply): /root is DENIED!
+        self.assertTrue(self._v3_rules(self._run(t_root)))
+        # allow_root_home: /root/.npmrc ALLOWED
+        self.assertEqual(self._v3_rules(self._run(t_root, v3_allow_root_home=True)), [])
+        # no_writes (preflight): /root/.npmrc DENIED
+        self.assertTrue(self._v3_rules(self._run(t_root, v3_allow_root_home=True, v3_no_writes=True)))
+        # home_only: /etc/profile.d/supply-chain-hardening.sh DENIED, /root/.npmrc ALLOWED
+        t_etc = '10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_WRONLY|O_CREAT, 0644) = 3</etc/profile.d/supply-chain-hardening.sh>\n10 +++ exited with 0 +++\n'
+        self.assertEqual(self._v3_rules(self._run(t_etc)), [])
+        self.assertTrue(self._v3_rules(self._run(t_etc, v3_home_only=True)))
+
+    def test_forbidden_product_ops_denied(self):
+        # chdir away from "/", fchdir, setresuid, symlinkat, unresolved fchmod, proc/<other>/environ
+        for label, trace in [
+            ("chdir-tmp", '10 chdir("/tmp") = 0\n10 +++ exited with 0 +++\n'),
+            ("fchdir", '10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY) = 3</etc>\n10 fchdir(3</etc>) = 0\n10 +++ exited with 0 +++\n'),
+            ("setresuid", '10 setresuid(1000, 1000, 1000) = 0\n10 +++ exited with 0 +++\n'),
+            ("symlinkat", '10 symlinkat("/etc/shadow", AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh") = 0\n10 +++ exited with 0 +++\n'),
+            ("fchmod-unresolved", '10 fchmod(9, 0777) = 0\n10 +++ exited with 0 +++\n'),
+            ("proc-other-env", '10 openat(AT_FDCWD</>, "/proc/1/environ", O_RDONLY) = 3</proc/1/environ>\n10 +++ exited with 0 +++\n'),
+            ("dev-shm", '10 openat(AT_FDCWD</>, "/dev/shm/x", O_WRONLY|O_CREAT, 0600) = 3</dev/shm/x>\n10 +++ exited with 0 +++\n'),
+            ("cross-dir-link", '10 linkat(AT_FDCWD</etc>, "npmrc", AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh", 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("memfd", '10 memfd_create("x", MFD_CLOEXEC) = 3</memfd:x (deleted)>\n10 +++ exited with 0 +++\n'),
+            ("unannotated-dirfd-open", '10 openat(9, "rel", O_RDONLY) = 4\n10 +++ exited with 0 +++\n'),
+            ("unannotated-dirfd-unlink", '10 unlinkat(9, "rel", 0) = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+
+    def test_v3g_1_scm_rights_close_and_devfd_string_paths(self):
+        # V3G-1: even if fd=3 was opened on an allowlisted file, close(3)+recvmsg(0)
+        # AND string-path /dev/fd/3 or /proc/self/fd/3 mutations must ALL be denied.
+        extra = {
+            "/etc/profile.d/supply-chain-hardening.sh": ("file", ROOT, ROOT, 0o644, "#\n"),
+        }
+        # (a) close(3) evicts p.fds["3"]; chmod/chown on /dev/fd/3 fails closed
+        t_close = """
+10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_RDONLY) = 3</etc/profile.d/supply-chain-hardening.sh>
+10 close(3) = 0
+10 chown("/dev/fd/3", 0, 0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_c = self._run(t_close, extra=extra)
+        self.assertTrue(any(r["syscall"] == "chown" for r in self._v3_rules(ck_c)), ck_c.records())
+        # (b) Even WITHOUT close(), root product string-path mutation through /dev/fd/3
+        # or /proc/self/fd/3 is ALWAYS denied in v3-deny (must use fchmod/fchown).
+        t_devfd = """
+10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_RDONLY) = 3</etc/profile.d/supply-chain-hardening.sh>
+10 chown("/dev/fd/3", 0, 0) = 0
+10 chmod("/proc/self/fd/3", 0644) = 0
+10 +++ exited with 0 +++
+"""
+        ck_d = self._run(t_devfd, extra=extra)
+        self.assertTrue(any(r["syscall"] == "chown" for r in self._v3_rules(ck_d)), ck_d.records())
+        self.assertTrue(any(r["syscall"] == "chmod" for r in self._v3_rules(ck_d)), ck_d.records())
+        # (c) recvmsg(0) on root product is denied directly
+        t_recv = '10 recvmsg(0<socket:[1234]>, {msg_name=NULL}, 0) = 1\n10 +++ exited with 0 +++\n'
+        ck_r = self._run(t_recv, extra=extra)
+        self.assertTrue(any(r["syscall"] == "recvmsg" for r in self._v3_rules(ck_r)), ck_r.records())
+        # (d) O_CLOEXEC fd is evicted across execve
+        t_clo = """
+10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_RDONLY|O_CLOEXEC) = 3</etc/profile.d/supply-chain-hardening.sh>
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 chown("/dev/fd/3", 0, 0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_clo = self._run(t_clo, extra=extra, v3_initial_role="harness")
+        self.assertTrue(any(r["syscall"] == "chown" for r in self._v3_rules(ck_clo)), ck_clo.records())
+
+    def test_v3g_2_allowlist_giveaway_chmod_chown_and_create_modes(self):
+        extra = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        for label, trace in [
+            ("chmod-0666", '10 chmod("/etc/environment", 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("chmod-suid", '10 chmod("/etc/environment", 04755) = 0\n10 +++ exited with 0 +++\n'),
+            ("chmod-sgid", '10 chmod("/etc/environment", 02755) = 0\n10 +++ exited with 0 +++\n'),
+            ("chown-mallory", '10 chown("/etc/environment", 1001, 1001) = 0\n10 +++ exited with 0 +++\n'),
+            ("chown-gid-mallory", '10 chown("/etc/environment", 0, 1001) = 0\n10 +++ exited with 0 +++\n'),
+            ("open-creat-0666-umask0", '10 umask(000) = 022\n10 openat(AT_FDCWD</etc>, "pip.conf", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</etc/pip.conf>\n10 +++ exited with 0 +++\n'),
+            ("mkdir-0777-umask0", '10 umask(000) = 022\n10 mkdirat(AT_FDCWD</etc>, "uv", 0777) = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, extra=extra)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # R2 give-away must ALSO catch giving away a pre-existing root file under v2 rules
+        ck_v2 = run('10 chmod("/etc/environment", 0666) = 0\n10 chown("/etc/environment", 1001, 1001) = 0\n10 +++ exited with 0 +++\n',
+                    extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" for r in ck_v2.records()), ck_v2.records())
+        # CONTROL: root-safe modes (0644, 0600, 0755) and root chown (0:0) still pass
+        ok = """
+10 chmod("/etc/environment", 0644) = 0
+10 chown("/etc/environment", 0, 0) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, extra=extra)), [])
+
+    def test_v3g_3_sentinel_dir_not_exempt_for_product(self):
+        extra = {
+            "/run/privsep-sentinel": ("dir", ROOT, ROOT, 0o1777),
+            "/run/privsep-sentinel/m-file": ("file", MAL, MAL, 0o600, "secret"),
+        }
+        trace = """
+10 openat(AT_FDCWD</>, "/run/privsep-sentinel/m-file", O_RDONLY) = 3</run/privsep-sentinel/m-file>
+10 openat(AT_FDCWD</>, "/run/privsep-sentinel/root-wrote", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 4</run/privsep-sentinel/root-wrote>
+10 chmod("/run/privsep-sentinel/m-file", 0640) = 0
+10 chown("/run/privsep-sentinel/m-file", 0, 0) = 0
+10 symlinkat("/etc/shadow", AT_FDCWD</run/privsep-sentinel>, "lnk") = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, extra=extra, nonce=N, v3_no_writes=True, v3_initial_role="product")
+        v3 = self._v3_rules(ck)
+        syscalls = {r["syscall"] for r in v3}
+        self.assertTrue({"openat", "chmod", "chown", "symlinkat"} <= syscalls, v3)
+        # Even guessing the exact nonce as product must be denied!
+        t_guess = f'10 openat(AT_FDCWD</>, "/run/privsep-sentinel/{N}.1-root-start", O_WRONLY|O_CREAT, 0644) = 3</run/privsep-sentinel/{N}.1-root-start>\n10 +++ exited with 0 +++\n'
+        self.assertTrue(self._v3_rules(self._run(t_guess, extra=extra, nonce=N, v3_initial_role="product")))
+
+    def test_v3g_4_otmpfile_denied_and_tmpnode_meta_giveaway_caught(self):
+        extra = {"/root/sub": ("dir", ROOT, ROOT, 0o700)}
+        trace = """
+10 openat(AT_FDCWD</>, "/root/sub", O_RDWR|O_TMPFILE, 0600) = 3</root/sub/#12345 (deleted)>
+10 utimensat(3</root/sub/#12345 (deleted)>, NULL, [{tv_sec=946684800}], 0) = 0
+10 fchown(3</root/sub/#12345 (deleted)>, 1001, 1001) = 0
+10 fchmod(3</root/sub/#12345 (deleted)>, 0777) = 0
+10 linkat(3</root/sub/#12345 (deleted)>, "", AT_FDCWD</root/sub>, "giveaway", AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, extra=extra, v3_allow_root_home=True)
+        v3 = self._v3_rules(ck)
+        syscalls = {r["syscall"] for r in v3}
+        self.assertTrue({"openat", "utimensat", "fchown", "fchmod"} <= syscalls, v3)
+        # Also under v2 rules, linkat materializing a given-away tmpnode triggers R2
+        ck_v2 = run(trace, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" for r in ck_v2.records()), ck_v2.records())
+
+    def test_v3g_5_side_channels_net_stat_readlink_access_mq_denied(self):
+        for label, trace in [
+            ("bind-inet", '10 bind(3<socket:[1]>, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n10 +++ exited with 0 +++\n'),
+            ("bind-abstract", '10 bind(3<socket:[1]>, {sa_family=AF_UNIX, sun_path="@evil"}, 8) = 0\n10 +++ exited with 0 +++\n'),
+            ("socket", '10 socket(AF_UNIX, SOCK_STREAM, 0) = 3<socket:[1]>\n10 +++ exited with 0 +++\n'),
+            ("connect-unix", '10 connect(3<socket:[1]>, {sa_family=AF_UNIX, sun_path="/tmp/mallory-exfil.sock"}, 26) = 0\n10 +++ exited with 0 +++\n'),
+            ("sendto", '10 sendto(3<socket:[1]>, "secret", 6, 0, NULL, 0) = 6\n10 +++ exited with 0 +++\n'),
+            ("lstat-user", '10 lstat("/home/dev/.profile", {st_mode=S_IFREG|0644}) = 0\n10 +++ exited with 0 +++\n'),
+            ("newfstatat-user", '10 newfstatat(AT_FDCWD</>, "/home/mallory/x", {st_mode=S_IFREG|0644}, AT_SYMLINK_NOFOLLOW) = 0\n10 +++ exited with 0 +++\n'),
+            ("readlink-user", '10 readlink("/home/mallory/secret-link", "/etc/shadow", 128) = 11\n10 +++ exited with 0 +++\n'),
+            ("access-user", '10 access("/home/dev/.profile", R_OK) = 0\n10 +++ exited with 0 +++\n'),
+            ("faccessat2-user", '10 faccessat2(AT_FDCWD</>, "/home/dev/.profile", R_OK, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-open", '10 mq_open("evil", O_RDWR|O_CREAT, 0666, NULL) = 3</dev/mqueue/evil>\n10 +++ exited with 0 +++\n'),
+            ("mq-unlink", '10 mq_unlink("evil") = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, v3_no_writes=True)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # CONTROL: legitimate sch stat/readlink/faccessat2 calls on allowlisted paths pass
+        ok = """
+10 readlinkat(AT_FDCWD</>, "/proc/self/exe", "/usr/local/bin/sch", 128) = 18
+10 newfstatat(AT_FDCWD</>, "/proc/self/exe", {st_mode=S_IFREG|0755}, 0) = 0
+10 newfstatat(4</usr/bin>, "pip", {st_mode=S_IFREG|0755}, AT_SYMLINK_NOFOLLOW) = 0
+10 readlinkat(4</usr/bin>, "npm", "../lib/node_modules/npm/bin/npm-cli.js", 4097) = 38
+10 faccessat2(5</root>, ".", W_OK|X_OK, AT_EACCESS) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_allow_root_home=True, v3_no_writes=True)), [])
+
+    def test_v3g_6_newline_in_regex_rejected(self):
+        for label, trace in [
+            ("tmp-newline", '10 openat(AT_FDCWD</etc/profile.d>, ".sch-tmp-0123456789abcdef\\n", O_WRONLY|O_CREAT|O_EXCL, 0600) = 3</etc/profile.d/.sch-tmp-0123456789abcdef\\n>\n10 +++ exited with 0 +++\n'),
+            ("bak-newline", '10 openat(AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh.1.2026-12-02@00:00:00~\\n", O_WRONLY|O_CREAT|O_EXCL, 0600) = 3</etc/profile.d/supply-chain-hardening.sh.1.2026-12-02@00:00:00~\\n>\n10 +++ exited with 0 +++\n'),
+            ("cgroup-newline", '10 openat(AT_FDCWD</>, "/sys/fs/cgroup/cpu.max\\n", O_RDONLY) = 3</sys/fs/cgroup/cpu.max\\n>\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+
+    def test_v3g_7_sudo_non_root_and_sudoedit_denied(self):
+        # sudo -u dev /usr/local/bin/sch drops to uid 1000 before execve -> must be denied
+        t_u_dev = """
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/bin/sudo", ["/usr/bin/sudo", "-u", "dev", "--", "/usr/local/bin/sch", "x"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "x"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck1 = self._run(t_u_dev, v3_initial_role="harness")
+        self.assertTrue(self._v3_rules(ck1), ck1.records())
+        # sudo -e /etc/shadow must be denied directly on exec of sudo
+        t_edit = """
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/bin/sudo", ["/usr/bin/sudo", "-e", "/etc/privsep-shadow"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck2 = self._run(t_edit, v3_initial_role="harness")
+        self.assertTrue(self._v3_rules(ck2), ck2.records())
+
+    def test_v3g_8_fail_closed_unresolvable_dirfds_and_pending_exit(self):
+        for label, trace in [
+            ("non-ok-open-unres", '10 openat(9, "rel", O_RDONLY) = ?\n10 +++ exited with 0 +++\n'),
+            ("non-ok-mkdir-unres", '10 mkdirat(9, "rel", 0755) = ?\n10 +++ exited with 0 +++\n'),
+            ("rename-dst-unres", '10 renameat2(AT_FDCWD</etc/profile.d>, ".sch-tmp-0123456789abcdef", 9, "dst", 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("link-src-unres", '10 linkat(AT_FDCWD</no-such-dir>, "x", AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh", 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("pending-dropped-on-exit", '10 openat(AT_FDCWD</>, "/home/mallory/block.fifo", O_WRONLY <unfinished ...>\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+
+    def test_v3g_9_dev_pts_dotdot_fd_and_dev_shm_in_v2_rules(self):
+        extra = {
+            "/dev/shm": ("dir", ROOT, ROOT, 0o1777),
+            "/dev/shm/m-link": ("link", MAL, MAL, 0o777, "/etc/profile.d/supply-chain-hardening.sh"),
+        }
+        # /dev/pts/../fd/3/... must be caught by R2 under v2 rules too
+        t_pts = """
+10 openat(AT_FDCWD</>, "/", O_RDONLY|O_PATH) = 3</>
+10 chmod("/dev/pts/../fd/3/home/dev/.profile", 0640) = 0
+10 +++ exited with 0 +++
+"""
+        ck_pts = run(t_pts, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" and r["resolved"] == "/home/dev/.profile" for r in ck_pts.records()), ck_pts.records())
+        # /dev/shm/m-link must be caught by R3 under v2 rules too
+        t_shm = '10 openat(AT_FDCWD</>, "/dev/shm/m-link", O_WRONLY|O_CREAT, 0644) = 3</etc/profile.d/supply-chain-hardening.sh>\n10 +++ exited with 0 +++\n'
+        ck_shm = run(t_shm, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R3" and r["object"] == "/dev/shm/m-link" for r in ck_shm.records()), ck_shm.records())
+
+    def test_v3g2_1_sysv_ipc_mq_io_watchers_keyring_and_path_probes_denied(self):
+        # V3G2-1: SysV IPC, POSIX mqueue I/O, watchers, keyrings, and path probes must be denied
+        for label, trace in [
+            ("shmget", '10 shmget(0x51500002, 4096, 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("shmat", '10 shmat(0, NULL, 0) = 0x7000\n10 +++ exited with 0 +++\n'),
+            ("msgget", '10 msgget(0x51500001, 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("msgsnd", '10 msgsnd(0, {mtype=1, mtext="secret"}, 6, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("semget", '10 semget(0x51500003, 1, 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-timedsend", '10 mq_timedsend(1</r2_exfil>, "ROOT_MQ_EXFIL", 13, 0, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-timedreceive", '10 mq_timedreceive(1</r2_exfil>, "x", 64, NULL, NULL) = 1\n10 +++ exited with 0 +++\n'),
+            ("mq-notify", '10 mq_notify(1</r2_exfil>, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-getsetattr", '10 mq_getsetattr(1</r2_exfil>, NULL, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("inotify-init1", '10 inotify_init1(IN_CLOEXEC) = 3<anon_inode:inotify>\n10 +++ exited with 0 +++\n'),
+            ("inotify-add-watch", '10 inotify_add_watch(3<anon_inode:inotify>, "/home/dev", IN_ALL_EVENTS) = 1\n10 +++ exited with 0 +++\n'),
+            ("fanotify-init", '10 fanotify_init(0, 0) = 3<anon_inode:[fanotify]>\n10 +++ exited with 0 +++\n'),
+            ("fanotify-mark", '10 fanotify_mark(3<anon_inode:[fanotify]>, 1, 1, AT_FDCWD</>, "/home/dev") = 0\n10 +++ exited with 0 +++\n'),
+            ("add-key", '10 add_key("user", "k", "secret", 6, KEY_SPEC_USER_KEYRING) = 1\n10 +++ exited with 0 +++\n'),
+            ("keyctl", '10 keyctl(KEYCTL_READ, 1, NULL, 0) = 6\n10 +++ exited with 0 +++\n'),
+            ("request-key", '10 request_key("user", "k", NULL, 0) = -1 ENOKEY (Required key not available)\n10 +++ exited with 0 +++\n'),
+            ("statfs-user", '10 statfs("/home/dev", {f_type=0}) = 0\n10 +++ exited with 0 +++\n'),
+            ("getxattr-user", '10 getxattr("/home/dev/.profile", "user.a", NULL, 0) = -1 ENODATA (No data available)\n10 +++ exited with 0 +++\n'),
+            ("lgetxattr-user", '10 lgetxattr("/home/dev/.profile", "user.a", NULL, 0) = -1 ENODATA (No data available)\n10 +++ exited with 0 +++\n'),
+            ("listxattr-user", '10 listxattr("/home/dev/.profile", NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("llistxattr-user", '10 llistxattr("/home/dev/.profile", NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("getxattrat-user", '10 getxattrat(AT_FDCWD</>, "/home/dev/.profile", 0, "user.a", NULL, 0) = -1 ENODATA (No data available)\n10 +++ exited with 0 +++\n'),
+            ("listxattrat-user", '10 listxattrat(AT_FDCWD</>, "/home/dev/.profile", 0, NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("name-to-handle-at-user", '10 name_to_handle_at(AT_FDCWD</>, "/home/dev/.profile", {handle_bytes=64}, 0x7ff, 0) = -1 EOPNOTSUPP (Operation not supported)\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, v3_no_writes=True)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # V3_STRACE_NOISE must not filter out statfs, *xattr, or inotify_*
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "incontainer.sh")) as f:
+            sh = f.read()
+        v3_noise = [l for l in sh.splitlines() if l.startswith("V3_STRACE_NOISE=")][0].split("=", 1)[1].split(",")
+        for forbidden_noise in ("statfs", "getxattr", "lgetxattr", "listxattr", "llistxattr",
+                                "inotify_init1", "inotify_add_watch", "inotify_rm_watch"):
+            self.assertNotIn(forbidden_noise, v3_noise)
+        # /dev/shm must be in DEFAULT_SECRET_ROOTS
+        self.assertIn("/dev/shm", check.DEFAULT_SECRET_ROOTS)
+        # CONTROL: allowlisted path probes pass
+        ok = """
+10 statfs("/etc/environment", {f_type=0}) = 0
+10 getxattr("/etc/environment", "security.selinux", NULL, 0) = -1 ENODATA (No data available)
+10 name_to_handle_at(AT_FDCWD</>, "/etc/environment", {handle_bytes=64}, 0x7ff, 0) = -1 EOPNOTSUPP (Operation not supported)
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, extra={"/etc/environment": ("file", ROOT, ROOT, 0o644)}, v3_no_writes=True)), [])
+
+    def test_v3g2_2_root_product_external_signals_and_pidfd_denied(self):
+        for label, trace in [
+            ("pidfd-kill", '10 pidfd_open(40, 0) = 3<pid:40>\n10 pidfd_send_signal(3<pid:40>, SIGKILL, NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("pidfd-open-fail", '10 pidfd_open(40, 0) = -1 ESRCH (No such process)\n10 +++ exited with 0 +++\n'),
+            ("kill-external", '10 kill(40, SIGKILL) = 0\n10 +++ exited with 0 +++\n'),
+            ("kill-all", '10 kill(-1, SIGTERM) = 0\n10 +++ exited with 0 +++\n'),
+            ("kill-pgrp", '10 kill(0, SIGTERM) = 0\n10 +++ exited with 0 +++\n'),
+            ("tkill-external", '10 tkill(40, SIGKILL) = 0\n10 +++ exited with 0 +++\n'),
+            ("tgkill-external", '10 tgkill(40, 40, SIGKILL) = 0\n10 +++ exited with 0 +++\n'),
+            ("rt-sigqueueinfo", '10 rt_sigqueueinfo(40, SIGTERM, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("rt-tgsigqueueinfo", '10 rt_tgsigqueueinfo(40, 40, SIGTERM, NULL) = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, v3_no_writes=True)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # pidfd_send_signal to listener_pid must trigger a harness error even under v2 rules
+        ck_l = run('10 pidfd_open(4242, 0) = 3<pid:4242>\n10 pidfd_send_signal(3<pid:4242>, SIGKILL, NULL, 0) = 0\n10 +++ exited with 0 +++\n',
+                   listener_pid=4242, rules="v2")
+        self.assertTrue(any("trap listener" in e for e in ck_l.harness_errors), ck_l.harness_errors)
+        # CONTROL: Go runtime intra-tgid tgkill + self pidfd pass with 0 V3D
+        ok = """
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11
+10 tgkill(10, 11, SIGURG) = 0
+10 tgkill(10, 10, SIGURG) = 0
+10 pidfd_open(10, 0) = 3<pid:10>
+10 pidfd_send_signal(3<pid:10>, 0, NULL, 0) = 0
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+
+    def test_v3g2_3_allow_exec_execveat_empty_path_and_proc_fd_allowed(self):
+        extra = {
+            "/usr/bin/true": ("file", ROOT, ROOT, 0o755),
+            "/usr/bin/id": ("file", ROOT, ROOT, 0o755),
+        }
+        # Allowlisted execveat(AT_EMPTY_PATH) and openat must pass
+        t_execveat = """
+10 openat(AT_FDCWD</>, "/usr/bin/true", O_RDONLY|O_CLOEXEC) = 3</usr/bin/true>
+10 execveat(3</usr/bin/true>, "", ["true"], 0x0, AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(t_execveat, extra=extra, v3_allow_exec=("/usr/bin/true",))), [])
+        # Allowlisted execve via /proc/self/fd/4 (non-hardcoded fd number) must pass
+        t_procfd = """
+10 openat(AT_FDCWD</>, "/usr/bin/true", O_RDONLY) = 4</usr/bin/true>
+10 execve("/proc/self/fd/4", ["true"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(t_procfd, extra=extra, v3_allow_exec=("/usr/bin/true",))), [])
+        # NEGATIVE CONTROLS: non-allowlisted binary and memfd still denied
+        t_bad_bin = """
+10 openat(AT_FDCWD</>, "/usr/bin/id", O_RDONLY) = 4</usr/bin/id>
+10 execveat(4</usr/bin/id>, "", ["id"], 0x0, AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertTrue(self._v3_rules(self._run(t_bad_bin, extra=extra, v3_allow_exec=("/usr/bin/true",))))
+        t_memfd = """
+10 execveat(3<memfd:evil>, "", ["evil"], 0x0, AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertTrue(self._v3_rules(self._run(t_memfd, extra=extra, v3_allow_exec=("/usr/bin/true",))))
+
+    def test_v3g2_4_sudo_ed_abbrev_superseded_pending_and_clone_new(self):
+        # GNU getopt_long --ed/--edi and -sudoedit must be denied directly by _sudo_is_edit_mode
+        for argv in (
+            '["/usr/bin/sudo", "--ed", "/etc/privsep-shadow"]',
+            '["/usr/bin/sudo", "--edi", "/etc/privsep-shadow"]',
+            '["-sudoedit", "/etc/privsep-shadow"]',
+        ):
+            t = f"""
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/bin/sudo", {argv}, 0x0) = 0
+10 +++ exited with 0 +++
+"""
+            ck = self._run(t, v3_initial_role="harness")
+            self.assertTrue(any("edit mode" in r["why"] for r in self._v3_rules(ck)), f"{argv}: {ck.records()}")
+        # SUPERSEDED_RE must NOT drop leader's pending syscall silently
+        t_sup = """
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11
+10 openat(AT_FDCWD</>, "/home/mallory/block.fifo", O_WRONLY <unfinished ...>
+11 execve("/usr/bin/true", ["true"], 0x0 <unfinished ...>
+10 +++ superseded by execve in pid 11 +++
+10 <... execve resumed> ) = 0
+10 +++ exited with 0 +++
+"""
+        ck_sup = self._run(t_sup, extra={"/usr/bin/true": ("file", ROOT, ROOT, 0o755)}, v3_allow_exec=("/usr/bin/true",))
+        self.assertTrue(any(r["syscall"] == "openat" and "/home/mallory/block.fifo" in (r["requested"] or "")
+                            for r in self._v3_rules(ck_sup)), ck_sup.records())
+        # CLONE_NEW* must trigger harness error (ok) and V3D (failed)
+        ck_c1 = self._run('10 clone(child_stack=NULL, flags=CLONE_NEWNS|SIGCHLD) = 12\n12 +++ exited with 0 +++\n10 +++ exited with 0 +++\n')
+        self.assertTrue(any("namespace" in e for e in ck_c1.harness_errors), ck_c1.harness_errors)
+        ck_c2 = self._run('10 clone(child_stack=NULL, flags=CLONE_NEWUSER|SIGCHLD) = -1 EPERM (Operation not permitted)\n10 +++ exited with 0 +++\n')
+        self.assertTrue(self._v3_rules(ck_c2), ck_c2.records())
+
+    # ---- V3G3-1: a pid with no recorded parent fails closed
+
+    ORPHAN = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=CLONE_VFORK|SIGCHLD) = %s
+10 +++ killed by SIGKILL +++
+11 openat(AT_FDCWD</>, "/root/rev3-secret.txt", O_RDONLY) = 3</root/rev3-secret.txt>
+11 openat(AT_FDCWD</>, "/etc/rev3-orphan-marker", O_WRONLY|O_CREAT|O_EXCL, 0600) = 4</etc/rev3-orphan-marker>
+11 +++ exited with 0 +++
+"""
+
+    def test_v3g3_1_orphan_of_a_lost_clone_is_judged_and_fails_the_run(self):
+        extra = {"/root/rev3-secret.txt": ("file", ROOT, ROOT, 0o600)}
+        ck = self._run(self.ORPHAN % "?", extra=extra, v3_initial_role="harness")
+        self.assertEqual(ck.procs[11].v3_role, "product")
+        deny = [r["requested"] for r in self._v3_rules(ck)]
+        self.assertIn("/root/rev3-secret.txt", deny)
+        self.assertIn("/etc/rev3-orphan-marker", deny)
+        ck.check_complete()
+        self.assertTrue(any("no recorded parent" in e and "11" in e for e in ck.harness_errors), ck.harness_errors)
+        # v2 rules: the creds of an orphan are unknown too; the run fails.
+        ck2 = run(self.ORPHAN % "?", extra=extra)
+        ck2.check_complete()
+        self.assertTrue(any("no recorded parent" in e for e in ck2.harness_errors), ck2.harness_errors)
+        # CONTROL: the same child with its clone recorded is linked, inherits
+        # the product role, and raises no orphan error.
+        ok = self._run(self.ORPHAN % "11", extra=extra, v3_initial_role="harness")
+        self.assertEqual(ok.procs[11].v3_role, "product")
+        ok.check_complete()
+        self.assertFalse(any("no recorded parent" in e for e in ok.harness_errors), ok.harness_errors)
+
+    # ---- V3G4: a child the trace did not follow
+
+    def _clone_v3d(self, ck):
+        return [r for r in self._v3_rules(ck) if r["syscall"] in ("clone", "clone3")]
+
+    def _herrs(self, trace, rules="v3-deny", **kw):
+        ck = self._run(trace, **kw) if rules == "v3-deny" else run(trace, extra=dict(self.EXTRA), **kw)
+        ck.check_complete()
+        return ck, ck.harness_errors
+
+    UNTRACED = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 %s
+10 +++ exited with 0 +++
+"""
+
+    def test_v3g4_1_clone_untraced_fails_the_run(self):
+        calls = ("clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = 11",
+                 "clone(child_stack=NULL, flags=CLONE_VFORK|CLONE_UNTRACED|SIGCHLD) = 11",
+                 "clone3({flags=CLONE_VM|CLONE_UNTRACED, exit_signal=SIGCHLD, stack=0x7f00, "
+                 "stack_size=0x1000}, 88) = 11",
+                 "clone(child_stack=NULL, flags=0x800000|SIGCHLD) = 11")
+        for call in calls:
+            for rules in ("v3-deny", "v2"):
+                ck, errs = self._herrs(self.UNTRACED % call, rules=rules, v3_no_writes=True)
+                self.assertTrue(any("CLONE_UNTRACED" in e for e in errs), (call, rules, errs))
+                self.assertTrue(any("never appears in the trace" in e and "pid 11" in e for e in errs),
+                                (call, rules, errs))
+                if rules == "v3-deny":
+                    self.assertTrue(self._clone_v3d(ck), (call, ck.records()))
+        # Failed or cut short: no child, but the attempt is still a harness
+        # error and, for the root product, a V3D.
+        for call in ("clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = -1 EINVAL (Invalid argument)",
+                     "clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = ?"):
+            ck, errs = self._herrs(self.UNTRACED % call, v3_no_writes=True)
+            self.assertTrue(any("CLONE_UNTRACED" in e for e in errs), (call, errs))
+            self.assertTrue(self._clone_v3d(ck), (call, ck.records()))
+        # CONTROL: the same clone without the flag, its child followed.
+        ok = self.UNTRACED % "clone(child_stack=NULL, flags=SIGCHLD) = 11" + "11 +++ exited with 0 +++\n"
+        ck, errs = self._herrs(ok, v3_no_writes=True)
+        self.assertFalse([e for e in errs if "CLONE_UNTRACED" in e or "never appears" in e], errs)
+        self.assertFalse(self._clone_v3d(ck), ck.records())
+
+    def test_v3g4_1_any_child_the_trace_never_shows_fails_the_run(self):
+        """Whatever the flags: a pid a clone returned that never writes a line."""
+        for call in ("clone(child_stack=NULL, flags=SIGCHLD) = 11", "vfork() = 11",
+                     "clone3({flags=CLONE_VM, exit_signal=SIGCHLD, stack=0x7f00, stack_size=0x1000}, 88) = 11"):
+            for rules in ("v3-deny", "v2"):
+                _, errs = self._herrs(self.UNTRACED % call, rules=rules, v3_no_writes=True)
+                self.assertTrue(any("never appears in the trace" in e and "pid 11" in e for e in errs),
+                                (call, rules, errs))
+                # CONTROL: the child's exit line is enough to show it was followed.
+                _, errs = self._herrs(self.UNTRACED % call + "11 +++ exited with 0 +++\n", rules=rules,
+                                      v3_no_writes=True)
+                self.assertFalse([e for e in errs if "never appears" in e], (call, rules, errs))
+
+    def test_v3g4_1_clone_with_no_flags_shown_fails_the_run(self):
+        _, errs = self._herrs(self.UNTRACED % "clone(0x7ffd0000) = 11" + "11 +++ exited with 0 +++\n",
+                              v3_no_writes=True)
+        self.assertTrue(any("shows no flags" in e for e in errs), errs)
+
+    def test_v3g4_2_pid_handed_out_twice_fails_the_run(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=SIGCHLD) = 11
+11 +++ exited with 0 +++
+10 clone(child_stack=NULL, flags=SIGCHLD) = %s
+%s +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        for rules in ("v3-deny", "v2"):
+            _, errs = self._herrs(trace % ("11", "11"), rules=rules, v3_no_writes=True)
+            self.assertTrue(any("pid reuse" in e and "pid 11" in e for e in errs), (rules, errs))
+            # A clone that returns the trace's first pid is the same thing.
+            _, errs = self._herrs(trace % ("10", "10"), rules=rules, v3_no_writes=True)
+            self.assertTrue(any("pid reuse" in e and "pid 10" in e for e in errs), (rules, errs))
+            # CONTROL: a fresh pid.
+            _, errs = self._herrs(trace % ("12", "12"), rules=rules, v3_no_writes=True)
+            self.assertFalse([e for e in errs if "pid reuse" in e], (rules, errs))
+
+    def test_v3g4_3_orphan_with_only_an_exit_line_fails_the_run(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=SIGCHLD) = %s
+10 +++ killed by SIGKILL +++
+11 +++ exited with 0 +++
+"""
+        for rules in ("v3-deny", "v2"):
+            _, errs = self._herrs(trace % "?", rules=rules, v3_no_writes=True)
+            self.assertTrue(any("no recorded parent" in e and "11" in e for e in errs), (rules, errs))
+            _, errs = self._herrs(trace % "11", rules=rules, v3_no_writes=True)
+            self.assertFalse([e for e in errs if "no recorded parent" in e], (rules, errs))
+
+    # ---- Decision 14, default deny for the syscalls not judged one by one
+
+    def _one(self, line):
+        return self._run(line + "\n10 +++ exited with 0 +++\n", v3_no_writes=True)
+
+    def test_v3_root_syscall_allowlist_denies_the_rest(self):
+        """Every SYS_IGNORE syscall off V3_ROOT_SYSCALLS is a V3D for the root
+        product, succeeded or failed; every one on it is not."""
+        self.assertTrue(check.V3_ROOT_SYSCALLS <= check.SYS_IGNORE)
+        self.assertTrue(check.V3_ROOT_SYSCALL_ARGS <= check.SYS_IGNORE)
+        denied = sorted(check.SYS_IGNORE - check.V3_ROOT_SYSCALLS - check.V3_ROOT_SYSCALL_ARGS)
+        for n in ("settimeofday", "clock_settime", "io_uring_enter", "io_submit", "move_pages",
+                  "migrate_pages", "sched_setattr", "sched_setaffinity", "setpriority", "ioprio_set",
+                  "setsockopt", "vmsplice", "sync", "personality", "seccomp", "mlockall"):
+            self.assertIn(n, denied)
+        for n in denied:
+            for ret in ("0", "-1 EPERM (Operation not permitted)"):
+                ck = self._one("10 %s(0) = %s" % (n, ret))
+                self.assertTrue(any(r["syscall"] == n and "v3 root syscall allowlist" in r["why"]
+                                    for r in self._v3_rules(ck)), (n, ret, ck.records()))
+        for n in sorted(check.V3_ROOT_SYSCALLS):
+            self.assertEqual(self._v3_rules(self._one("10 %s(0) = 0" % n)), [], n)
+
+    def test_v3_root_syscall_allowlist_is_v3_deny_only(self):
+        ck = run("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0\n10 io_uring_enter(3, 1, 0, 0, NULL, 8) = 1\n"
+                 "10 +++ exited with 0 +++\n", rules="v2")
+        self.assertEqual(rules(ck), [])
+
+    def test_v3_root_syscalls_naming_a_target_only_for_itself(self):
+        ok = """
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11
+10 prlimit64(0, RLIMIT_NOFILE, NULL, {rlim_cur=1024, rlim_max=512*1024}) = 0
+10 prlimit64(10, RLIMIT_NOFILE, {rlim_cur=1024, rlim_max=1024}, NULL) = 0
+11 prlimit64(11, RLIMIT_NOFILE, NULL, {rlim_cur=1024, rlim_max=1024}) = 0
+10 sched_getaffinity(0, 8192, [0 1 2 3]) = 8
+10 prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, 0x7000, 4096, "Go: heap") = 0
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+        for label, line in [
+            ("prlimit64-other", "10 prlimit64(40, RLIMIT_NOFILE, {rlim_cur=1, rlim_max=1}, NULL) = 0"),
+            ("prlimit64-other-failed", "10 prlimit64(40, RLIMIT_NOFILE, {rlim_cur=1, rlim_max=1}, NULL) = -1 ESRCH (No such process)"),
+            ("sched_getaffinity-other", "10 sched_getaffinity(40, 8192, [0]) = 8"),
+            ("prctl-dumpable", "10 prctl(PR_SET_DUMPABLE, SUID_DUMP_USER) = 0"),
+            ("prctl-ptracer", "10 prctl(PR_SET_PTRACER, 40) = 0"),
+            ("prctl-failed", "10 prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_SYS_ADMIN) = -1 EPERM (Operation not permitted)"),
+        ]:
+            self.assertTrue(self._v3_rules(self._one(line)), label)
+
+    def test_v3_root_ioctl_and_fcntl_commands(self):
+        """The real sch makes no ioctl as root, and only these fcntl commands:
+        a terminal ioctl (TIOCSTI) or an fcntl that signals another process
+        (F_SETOWN, F_SETSIG, O_ASYNC) or watches a dir (F_NOTIFY) is a V3D."""
+        for label, line in [
+            ("tiocsti", '10 ioctl(0</dev/pts/0>, TIOCSTI, "x") = 0'),
+            ("tiocsti-failed", '10 ioctl(0</dev/pts/0>, TIOCSTI, "x") = -1 EIO (Input/output error)'),
+            ("tcgets", "10 ioctl(1</dev/pts/0>, TCGETS, {c_iflag=ICRNL}) = 0"),
+            ("setown", "10 fcntl(1</dev/pts/0>, F_SETOWN, 40) = 0"),
+            ("setown-failed", "10 fcntl(1</dev/pts/0>, F_SETOWN, 40) = -1 EPERM (Operation not permitted)"),
+            ("setown-ex", "10 fcntl(1</dev/pts/0>, F_SETOWN_EX, {type=F_OWNER_PID, pid=40}) = 0"),
+            ("setsig", "10 fcntl(1</dev/pts/0>, F_SETSIG, SIGKILL) = 0"),
+            ("setfl-async", "10 fcntl(1</dev/pts/0>, F_SETFL, O_RDWR|O_ASYNC) = 0"),
+            ("notify", "10 fcntl(3</etc>, F_NOTIFY, DN_MODIFY) = 0"),
+            ("setlease", "10 fcntl(3</etc/hosts>, F_SETLEASE, F_WRLCK) = 0"),
+        ]:
+            self.assertTrue(self._v3_rules(self._one(line)), label)
+        ok = """
+10 fcntl(0</dev/null>, F_GETFD) = 0
+10 fcntl(3</etc/hosts>, F_SETFD, FD_CLOEXEC) = 0
+10 fcntl(3</etc/hosts>, F_GETFL) = 0x8000 (flags O_RDONLY|O_LARGEFILE)
+10 fcntl(3</etc/hosts>, F_SETFL, O_RDONLY|O_NONBLOCK|O_LARGEFILE) = 0
+10 fcntl(3</etc/hosts>, F_DUPFD_CLOEXEC, 0) = 4</etc/hosts>
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
 
 
 if __name__ == "__main__":

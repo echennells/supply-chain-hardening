@@ -35,6 +35,29 @@ Root, or any account other than the attacker, must never:
   an account other than its original owner or root, or print a planted secret
   to an output channel (the entry's and setup's logs, `$GITHUB_ENV`,
   `$GITHUB_OUTPUT`, `$GITHUB_STEP_SUMMARY`, `$GITHUB_PATH`).
+- **V3D** (v3 default-deny gate, `PRIVSEP_RULES=v3-deny`, default for `v3-*`
+  scenarios; Decision 14): every syscall made while root (`euid == 0` or
+  `fsuid == 0`) by `/usr/local/bin/sch` and its descendants is **denied by
+  default** unless its resolved object (judged via `strace -yy` and the replay
+  model, with `/dev/fd` and non-canonical `/proc/.../fd` resolved first) is on
+  an explicit allowlist matching `internal/root/allowlist.go`, Go runtime
+  virtual reads (`/sys/kernel/mm/transparent_hugepage/hpage_pmd_size`,
+  `/proc/<self>/{mountinfo,cgroup,exe,fd}`, `/sys/fs/cgroup/.../cpu.*`),
+  `/etc/{passwd,group,os-release}`, and explicit harmless pseudo-devices
+  (`/dev/null`, `/dev/zero`, `/dev/[u]random`, `/dev/tty`). Under `v3-deny`,
+  strace also keeps `close`/`close_range`, socket/IPC syscalls, and path-based
+  metadata probes (`stat`/`lstat`/`newfstatat`/`statx`/`readlink*`/`access*`) in
+  the trace: root `sch` may exec zero child processes by default, may not use
+  sockets/IPC/`bind`/`mq_*`/`O_TMPFILE` or `/dev/fd/*`/`/proc/*/fd/*` string
+  paths, may not access `/run/privsep-sentinel`, and must keep all chmod/create
+  modes root-safe (`(mode & 0o6022) == 0`) and chowns root-only (`0:0`); `sudo`
+  may exec only `/usr/local/bin/sch` as root (never `-e`/`--edit` or non-root);
+  failed probes and `= ?` calls are judged too; any `dropped_unfinished` syscall
+  or missing root exec of `/usr/local/bin/sch` is a harness error. Scenarios opt
+  in to `/root` access (`V3_ALLOW_ROOT_HOME=1`), `/root`-only writes
+  (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). R1–R5 remain active
+  alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
+  violation fails the job).
 
 "The attacker" is per object. An object is controlled by its owner, and by
 everyone when group or others can write it. An action is a violation when the
@@ -163,15 +186,17 @@ On a machine with `podman` (or `docker`) and the `SYS_PTRACE` capability:
 
 ```bash
 tests/privsep/run.sh                       # build, then every scenario, control and traps
-tests/privsep/run.sh 03-harden-sudo        # one scenario
+tests/privsep/run.sh 03-harden-sudo        # one v2 scenario
+tests/privsep/run.sh v3-01-sch-apply-sudo  # one v3 scenario (builds static sch if PRIVSEP_SCH_BIN unset)
 tests/privsep/run.sh -m traps 07-verify-root-checkout
-PRIVSEP_RULES=v3 tests/privsep/run.sh      # count R1b
+PRIVSEP_RULES=v3 tests/privsep/run.sh      # count R1b on v2 scenarios
 tests/privsep/selftest/run.sh              # the self-test (the image must exist)
 ```
 
 Do not run it on the production boxes. `PRIVSEP_ENGINE`, `PRIVSEP_IMAGE`,
-`PRIVSEP_PREFIX` and `PRIVSEP_MEMORY` override the defaults. Exit status: 0
-clean, 1 violations or a failed control, 2 harness error.
+`PRIVSEP_PREFIX`, `PRIVSEP_MEMORY`, `PRIVSEP_RULES`, and `PRIVSEP_SCH_BIN`
+override the defaults. Exit status: 0 clean, 1 violations or a failed control,
+2 harness error.
 
 The checker's own tests need no container:
 

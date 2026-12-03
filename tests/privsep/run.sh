@@ -13,8 +13,11 @@
 #   PRIVSEP_IMAGE   image name (default localhost/privsep-harness:latest)
 #   PRIVSEP_PREFIX  container name prefix (default privsep)
 #   PRIVSEP_MEMORY  per-container memory limit (default 6g)
-#   PRIVSEP_RULES   v2 (default) or v3: v3 counts R1b (root reads outside a
-#                   trusted chain); v2 reports it as INFO
+#   PRIVSEP_RULES   v2, v3, or v3-deny (default: each scenario's SCENARIO_RULES,
+#                   falling back to v2; v3-* scenarios default to v3-deny)
+#   PRIVSEP_SCH_BIN path to a prebuilt linux/amd64 static sch binary to install
+#                   as /usr/local/bin/sch inside the container (built with go if
+#                   unset and a v3-* scenario is requested)
 #
 # Results: DIR/<scenario>/<mode>/ (run.log, entry.log, setup.log, trace.txt.gz,
 # snapshot.jsonl.gz, markers.log, planted.json, violations.json, report.txt,
@@ -52,8 +55,11 @@ engine=${PRIVSEP_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || e
 image=${PRIVSEP_IMAGE:-localhost/privsep-harness:latest}
 prefix=${PRIVSEP_PREFIX:-privsep}
 memory=${PRIVSEP_MEMORY:-6g}
-rules=${PRIVSEP_RULES:-v2}
-case "$rules" in v2|v3) ;; *) die "PRIVSEP_RULES must be v2 or v3" ;; esac
+rules=${PRIVSEP_RULES:-}
+if [ -n "$rules" ]; then
+  case "$rules" in v2|v3|v3-deny) ;; *) die "PRIVSEP_RULES must be v2, v3, or v3-deny" ;; esac
+fi
+sch_bin=${PRIVSEP_SCH_BIN:-}
 [ -n "$out" ] || out="$here/results-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$out" || die "cannot create $out"
 out=$(cd "$out" && pwd)
@@ -62,9 +68,27 @@ if [ ${#scenarios[@]} -eq 0 ]; then
   for f in "$here"/scenarios/*.sh; do scenarios+=("$(basename "$f" .sh)"); done
 fi
 [ ${#scenarios[@]} -gt 0 ] || die "no scenario to run"
+need_sch=0
 for s in "${scenarios[@]}"; do
   [ -f "$here/scenarios/$s.sh" ] || die "no scenario $s"
+  if [[ "$s" == v3-* ]] || grep -Eq '^[[:space:]]*NEED_SCH=1([[:space:]]|#|$)' "$here/scenarios/$s.sh"; then
+    need_sch=1
+  fi
 done
+if [ -n "$sch_bin" ]; then
+  [ -f "$sch_bin" ] && [ -x "$sch_bin" ] || die "PRIVSEP_SCH_BIN '$sch_bin' is not an executable file"
+  sch_bin=$(cd "$(dirname "$sch_bin")" && pwd)/$(basename "$sch_bin")
+elif [ "$need_sch" = 1 ]; then
+  if command -v go >/dev/null 2>&1; then
+    echo "[run.sh] building static linux/amd64 sch binary"
+    (cd "$repo" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -o "$out/sch-bin" ./cmd/sch) \
+      > "$out/sch-build.log" 2>&1 || { tail -30 "$out/sch-build.log"; die "sch build failed"; }
+    chmod 0755 "$out/sch-bin"
+    sch_bin="$out/sch-bin"
+  else
+    die "v3 scenario requested but PRIVSEP_SCH_BIN is unset and go is not in PATH"
+  fi
+fi
 
 if [ "$build" = 1 ]; then
   echo "[run.sh] building $image"
@@ -77,13 +101,15 @@ run_one() {
   local d="$out/$s/$m"
   rm -rf "$d" && mkdir -p "$d" || { echo 99 > "$out/$s.$m.rc"; return; }
   "$engine" rm -f "$name" >/dev/null 2>&1
+  local extra_mounts=()
+  [ -n "$sch_bin" ] && extra_mounts+=(-v "$sch_bin:/opt/sch-bin/sch:ro")
   # The engine's DEFAULT seccomp profile, on purpose: it blocks io_uring, so
   # node/libuv and anything else fall back to syscalls strace sees (the checker
   # flags an io_uring_setup that succeeds). SYS_PTRACE is for strace.
   "$engine" run --rm --name "$name" --memory "$memory" \
     --cap-add=SYS_PTRACE \
     -e RULES="$rules" \
-    -v "$repo:/src:ro" -v "$d:/results" \
+    -v "$repo:/src:ro" -v "$d:/results" "${extra_mounts[@]}" \
     "$image" bash /src/tests/privsep/lib/incontainer.sh "$s" "$m" > "$out/$s.$m.console" 2>&1
   rc=$?
   echo "$rc" > "$out/$s.$m.rc"
@@ -108,8 +134,8 @@ wait
 python3 - "$out" "$modes" "${scenarios[@]}" <<'EOF'
 import json, os, sys
 out, modes, scns = sys.argv[1], sys.argv[2].split(","), sys.argv[3:]
-rows = ["| scenario | mode | complete | setup rc | entry rc | control | R1 | R1b | R2 | R3 | R4 | R5 | distinct | info | traps planted |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+rows = ["| scenario | mode | complete | setup rc | entry rc | control | R1 | R1b | R2 | R3 | R4 | R5 | V3D | distinct | info | traps planted |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 herrs, bad = [], False
 for s in scns:
     for m in modes:
@@ -137,12 +163,13 @@ for s in scns:
         if why:
             herrs.append((s, m, why))
             if j is None:
-                rows.append("| %s | %s | **HARNESS ERROR** | | | | | | | | | | | | |" % (s, m))
+                rows.append("| %s | %s | **HARNESS ERROR** | | | | | | | | | | | | | |" % (s, m))
                 continue
         br = j["by_rule"]
-        rows.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+        rows.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             s, m, "**HARNESS ERROR**" if why else "yes", j["setup_rc"], j["entry_rc"], j["control"],
             br.get("R1", 0), br.get("R1b", 0), br.get("R2", 0), br.get("R3", 0), br.get("R4", 0), br.get("R5", 0),
+            br.get("V3D", 0),
             j["distinct"], j.get("info", 0), j["traps_planted"] if m == "traps" else "-"))
         if j["control"] == "FAIL" or j["distinct"]:
             bad = True

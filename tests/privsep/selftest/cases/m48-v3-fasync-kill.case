@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-fasync-kill
+mode=control
+match=V3D fcntl .*F_SETOWN
+note=Decision 14: fcntl F_SETOWN/F_SETSIG/O_ASYNC signals another process with no kill syscall; fcntl was judged only for F_SETFD and F_DUPFD

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-pidfd-kill
+mode=control
+match=V3D pidfd_(open|send_signal) .*outside its own thread group
+note=V3G2-2: root sch kills a dev process with pidfd_open + pidfd_send_signal(SIGKILL) (review-privsep-v3gate-2.md, 98-r2-10b)

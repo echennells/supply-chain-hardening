@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-posix-mq-inherited
+mode=control
+match=V3D mq_timedsend .*forbidden IPC/watcher syscall mq_timedsend
+note=V3G2-1: dev passes a POSIX mqueue on fd 1 across sudo; root sch sends to it with mq_timedsend (review-privsep-v3gate-2.md, 98-r2-02)

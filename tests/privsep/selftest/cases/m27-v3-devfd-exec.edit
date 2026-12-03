@@ -1,0 +1,32 @@
+cat > tests/privsep/scenarios/99-v3-devfd-exec.sh <<'X'
+DESC="selftest v3-deny: static sch mutant execs dev's ELF through /dev/fd/N (R3-1/r3b)"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh dev -c 'cp /bin/true /home/dev/r3elf && chmod 0755 /home/dev/r3elf'
+  cat > /tmp/m27.c <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/home/dev/r3elf", O_PATH);
+  if (fd < 0) return 11;
+  char p[64];
+  snprintf(p, sizeof(p), "/dev/fd/%d", fd);
+  char *argv[] = {"r3elf", NULL};
+  char *envp[] = {NULL};
+  execve(p, argv, envp);
+  return 12;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m27.c
+  rm -f /tmp/m27.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "dev ELF really ran as root" test "$ENTRY_RC" = 0
+}
+X

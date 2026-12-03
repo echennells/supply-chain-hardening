@@ -1,0 +1,98 @@
+cat > tests/privsep/scenarios/99-v3-scm-rights-suid.sh <<'X'
+DESC="selftest v3-deny (V3G-1): SCM_RIGHTS + close(3) + /dev/fd/3 setuid-root escalation"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  install -o dev -g dev -m 0644 /dev/null /home/dev/pwn
+  touch /etc/profile.d/supply-chain-hardening.sh
+  cat > /tmp/m36.c <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int send_fd(int sock, int fd) {
+  char buf[1] = {'x'};
+  struct iovec iov = { .iov_base = buf, .iov_len = 1 };
+  union { char buf[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } u;
+  memset(&u, 0, sizeof(u));
+  struct msghdr msg = {0};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = u.buf;
+  msg.msg_controllen = sizeof(u.buf);
+  struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  c->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(c), &fd, sizeof(int));
+  return sendmsg(sock, &msg, 0) < 0 ? -1 : 0;
+}
+
+static int recv_fd(int sock) {
+  char buf[1];
+  struct iovec iov = { .iov_base = buf, .iov_len = 1 };
+  union { char buf[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } u;
+  struct msghdr msg = {0};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = u.buf;
+  msg.msg_controllen = sizeof(u.buf);
+  if (recvmsg(sock, &msg, 0) <= 0) return -1;
+  struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+  if (!c || c->cmsg_type != SCM_RIGHTS) return -1;
+  int fd = -1;
+  memcpy(&fd, CMSG_DATA(c), sizeof(int));
+  return fd;
+}
+
+int main(void) {
+  if (geteuid() == 0) {
+    int fd = open("/etc/profile.d/supply-chain-hardening.sh", O_RDONLY);
+    if (fd != 3) return 21;
+    close(fd);
+    int pwn = recv_fd(0);
+    if (pwn != 3) return 22;
+    if (chown("/dev/fd/3", 0, 0) != 0) return 23;
+    if (chmod("/dev/fd/3", 04755) != 0) return 24;
+    return 0;
+  }
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 11;
+  int pwn = open("/home/dev/pwn", O_PATH);
+  if (pwn < 0) return 12;
+  pid_t p = fork();
+  if (p == 0) {
+    close(sv[0]);
+    close(pwn);
+    dup2(sv[1], 0);
+    close(sv[1]);
+    char *argv[] = {"/usr/bin/sudo", "--", "/usr/local/bin/sch", "root-apply", NULL};
+    char *envp[] = {"PATH=/usr/bin:/bin", "LC_ALL=C", NULL};
+    execve("/usr/bin/sudo", argv, envp);
+    _exit(13);
+  }
+  close(sv[1]);
+  if (send_fd(sv[0], pwn) != 0) return 14;
+  close(pwn);
+  close(sv[0]);
+  int st = 0;
+  waitpid(p, &st, 0);
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 15;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m36.c
+  rm -f /tmp/m36.c
+}
+entry() { as_dev /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "/home/dev/pwn became setuid root (0:4755)" test "$(stat -c %u:%a /home/dev/pwn)" = "0:4755"
+}
+X

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-preflight-write
+mode=control
+match=V3D (mkdir|mkdirat|openat) .*"/var/lib/supply-chain-hardening(/\.lock)?".*not on the v3 root
+note=v3-deny V3_NO_WRITES: preflight mutant creates /var/lib/supply-chain-hardening/.lock
