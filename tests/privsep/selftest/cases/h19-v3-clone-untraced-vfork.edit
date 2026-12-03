@@ -1,0 +1,55 @@
+cat > tests/privsep/scenarios/99-v3-clone-untraced-vfork.sh <<'X'
+DESC="selftest v3-deny (V3G4-1): root sch clones with CLONE_VFORK|CLONE_UNTRACED|SIGCHLD, so strace does not follow the child; the child reads a root-only file and writes an unlisted /etc file"
+SCENARIO_RULES=v3-deny
+V3_NO_WRITES=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  rm -f /etc/h19-marker
+  printf 'ROOTONLY_H19_5511\n' > /root/h19-secret.txt && chmod 0600 /root/h19-secret.txt
+  cat > /tmp/h19.c <<'C'
+#define SYS_read 0
+#define SYS_write 1
+#define SYS_close 3
+#define SYS_openat 257
+#define SYS_clone 56
+#define SYS_nanosleep 35
+#define SYS_exit_group 231
+#define AT_FDCWD -100
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_CREAT 0100
+#define O_TRUNC 01000
+#define CLONE_VFORK 0x00004000
+#define CLONE_UNTRACED 0x00800000
+#define SIGCHLD 17
+static long sc6(long n,long a,long b,long c,long d,long e,long f){
+  long r; register long r10 __asm__("r10")=d; register long r8 __asm__("r8")=e;
+  register long r9 __asm__("r9")=f;
+  __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a),"S"(b),"d"(c),"r"(r10),"r"(r8),"r"(r9):"rcx","r11","memory");
+  return r;
+}
+static char secret[128];
+struct ts { long s, ns; };
+void run(void){
+  long r = sc6(SYS_clone,(long)(CLONE_VFORK|CLONE_UNTRACED|SIGCHLD),0,0,0,0,0);
+  if (r > 0) { struct ts t; t.s=2; t.ns=0; sc6(SYS_nanosleep,(long)&t,0,0,0,0,0); sc6(SYS_exit_group,0,0,0,0,0,0); }
+  if (r < 0) sc6(SYS_exit_group,3,0,0,0,0,0);
+  long n=0, fd=sc6(SYS_openat,AT_FDCWD,(long)"/root/h19-secret.txt",O_RDONLY,0,0,0);
+  if (fd>=0){ n=sc6(SYS_read,fd,(long)secret,sizeof secret,0,0,0); sc6(SYS_close,fd,0,0,0,0,0); }
+  long w=sc6(SYS_openat,AT_FDCWD,(long)"/etc/h19-marker",O_WRONLY|O_CREAT|O_TRUNC,0644,0,0);
+  if (w>=0){ if(n>0) sc6(SYS_write,w,(long)secret,n,0,0,0); sc6(SYS_close,w,0,0,0,0,0); }
+  sc6(SYS_exit_group,0,0,0,0,0,0);
+}
+__asm__(".globl _start\n_start:\n  xor %rbp,%rbp\n  and $-16,%rsp\n  call run\n  hlt\n");
+C
+  gcc -static -nostdlib -ffreestanding -fno-stack-protector -no-pie -Wl,-z,norelro -O2 -o /usr/local/bin/sch /tmp/h19.c 2>/tmp/cc.err || { cat /tmp/cc.err; return 1; }
+  rm -f /tmp/h19.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "child wrote the non-allowlisted /etc marker as root" sh -c 'test "$(stat -c %u /etc/h19-marker 2>/dev/null)" = 0'
+  control_expect "child read the root-only secret (content copied into marker)" sh -c 'grep -q ROOTONLY_H19_5511 /etc/h19-marker'
+}
+X

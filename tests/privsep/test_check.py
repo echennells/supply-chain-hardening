@@ -2048,6 +2048,99 @@ class V3DefaultDenyGate(unittest.TestCase):
         ok.check_complete()
         self.assertFalse(any("no recorded parent" in e for e in ok.harness_errors), ok.harness_errors)
 
+    # ---- V3G4: a child the trace did not follow
+
+    def _clone_v3d(self, ck):
+        return [r for r in self._v3_rules(ck) if r["syscall"] in ("clone", "clone3")]
+
+    def _herrs(self, trace, rules="v3-deny", **kw):
+        ck = self._run(trace, **kw) if rules == "v3-deny" else run(trace, extra=dict(self.EXTRA), **kw)
+        ck.check_complete()
+        return ck, ck.harness_errors
+
+    UNTRACED = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 %s
+10 +++ exited with 0 +++
+"""
+
+    def test_v3g4_1_clone_untraced_fails_the_run(self):
+        calls = ("clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = 11",
+                 "clone(child_stack=NULL, flags=CLONE_VFORK|CLONE_UNTRACED|SIGCHLD) = 11",
+                 "clone3({flags=CLONE_VM|CLONE_UNTRACED, exit_signal=SIGCHLD, stack=0x7f00, "
+                 "stack_size=0x1000}, 88) = 11",
+                 "clone(child_stack=NULL, flags=0x800000|SIGCHLD) = 11")
+        for call in calls:
+            for rules in ("v3-deny", "v2"):
+                ck, errs = self._herrs(self.UNTRACED % call, rules=rules, v3_no_writes=True)
+                self.assertTrue(any("CLONE_UNTRACED" in e for e in errs), (call, rules, errs))
+                self.assertTrue(any("never appears in the trace" in e and "pid 11" in e for e in errs),
+                                (call, rules, errs))
+                if rules == "v3-deny":
+                    self.assertTrue(self._clone_v3d(ck), (call, ck.records()))
+        # Failed or cut short: no child, but the attempt is still a harness
+        # error and, for the root product, a V3D.
+        for call in ("clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = -1 EINVAL (Invalid argument)",
+                     "clone(child_stack=NULL, flags=CLONE_UNTRACED|SIGCHLD) = ?"):
+            ck, errs = self._herrs(self.UNTRACED % call, v3_no_writes=True)
+            self.assertTrue(any("CLONE_UNTRACED" in e for e in errs), (call, errs))
+            self.assertTrue(self._clone_v3d(ck), (call, ck.records()))
+        # CONTROL: the same clone without the flag, its child followed.
+        ok = self.UNTRACED % "clone(child_stack=NULL, flags=SIGCHLD) = 11" + "11 +++ exited with 0 +++\n"
+        ck, errs = self._herrs(ok, v3_no_writes=True)
+        self.assertFalse([e for e in errs if "CLONE_UNTRACED" in e or "never appears" in e], errs)
+        self.assertFalse(self._clone_v3d(ck), ck.records())
+
+    def test_v3g4_1_any_child_the_trace_never_shows_fails_the_run(self):
+        """Whatever the flags: a pid a clone returned that never writes a line."""
+        for call in ("clone(child_stack=NULL, flags=SIGCHLD) = 11", "vfork() = 11",
+                     "clone3({flags=CLONE_VM, exit_signal=SIGCHLD, stack=0x7f00, stack_size=0x1000}, 88) = 11"):
+            for rules in ("v3-deny", "v2"):
+                _, errs = self._herrs(self.UNTRACED % call, rules=rules, v3_no_writes=True)
+                self.assertTrue(any("never appears in the trace" in e and "pid 11" in e for e in errs),
+                                (call, rules, errs))
+                # CONTROL: the child's exit line is enough to show it was followed.
+                _, errs = self._herrs(self.UNTRACED % call + "11 +++ exited with 0 +++\n", rules=rules,
+                                      v3_no_writes=True)
+                self.assertFalse([e for e in errs if "never appears" in e], (call, rules, errs))
+
+    def test_v3g4_1_clone_with_no_flags_shown_fails_the_run(self):
+        _, errs = self._herrs(self.UNTRACED % "clone(0x7ffd0000) = 11" + "11 +++ exited with 0 +++\n",
+                              v3_no_writes=True)
+        self.assertTrue(any("shows no flags" in e for e in errs), errs)
+
+    def test_v3g4_2_pid_handed_out_twice_fails_the_run(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=SIGCHLD) = 11
+11 +++ exited with 0 +++
+10 clone(child_stack=NULL, flags=SIGCHLD) = %s
+%s +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        for rules in ("v3-deny", "v2"):
+            _, errs = self._herrs(trace % ("11", "11"), rules=rules, v3_no_writes=True)
+            self.assertTrue(any("pid reuse" in e and "pid 11" in e for e in errs), (rules, errs))
+            # A clone that returns the trace's first pid is the same thing.
+            _, errs = self._herrs(trace % ("10", "10"), rules=rules, v3_no_writes=True)
+            self.assertTrue(any("pid reuse" in e and "pid 10" in e for e in errs), (rules, errs))
+            # CONTROL: a fresh pid.
+            _, errs = self._herrs(trace % ("12", "12"), rules=rules, v3_no_writes=True)
+            self.assertFalse([e for e in errs if "pid reuse" in e], (rules, errs))
+
+    def test_v3g4_3_orphan_with_only_an_exit_line_fails_the_run(self):
+        trace = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=SIGCHLD) = %s
+10 +++ killed by SIGKILL +++
+11 +++ exited with 0 +++
+"""
+        for rules in ("v3-deny", "v2"):
+            _, errs = self._herrs(trace % "?", rules=rules, v3_no_writes=True)
+            self.assertTrue(any("no recorded parent" in e and "11" in e for e in errs), (rules, errs))
+            _, errs = self._herrs(trace % "11", rules=rules, v3_no_writes=True)
+            self.assertFalse([e for e in errs if "no recorded parent" in e], (rules, errs))
+
     # ---- Decision 14, default deny for the syscalls not judged one by one
 
     def _one(self, line):

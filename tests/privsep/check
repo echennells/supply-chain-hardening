@@ -157,6 +157,10 @@ SYS_STAT_PROBE = {"stat", "lstat", "newfstatat", "statx", "statfs",
                   "getxattr", "lgetxattr", "listxattr", "llistxattr",
                   "getxattrat", "listxattrat", "name_to_handle_at"}
 CLONE_NS_RE = re.compile(r"\bCLONE_NEW(?:NS|USER|PID|NET|IPC|UTS|CGROUP|TIME)\b")
+# V3G4-1: a clone with CLONE_UNTRACED gets no ptrace auto-attach, so `strace -f`
+# never follows its child. Matched by name or as a bit in a numeric flags word.
+CLONE_UNTRACED_BIT = 0x00800000
+CLONE_FLAGS_RE = re.compile(r"\bflags=([^,}]*)")
 DEFAULT_SECRET_ROOTS = ["/home", "/root", "/etc", "/tmp", "/var/tmp", "/dev/shm", "/opt", "/usr/local", "/work"]
 # A policed account using these is a violation of its own: file work the
 # trace cannot see path by path, or a change to the kernel or another process.
@@ -1513,6 +1517,8 @@ class Checker:
         self.harness_errors = []
         self.unknown_syscalls = {}
         self.orphans = {}
+        self.clone_children = {}   # pid a successful clone returned -> its line
+        self.pid_reuse = {}        # pid a clone returned a second time -> that line
         self.sentinels = []        # (k, uid, pid, line)
         self.mark_execs = {}       # pid -> line: traced execs of privsep-mark
         self.exec_candidates = []  # (ev, proc, path, node): root exec/loads, for provenance
@@ -1560,6 +1566,28 @@ class Checker:
             return (False, False, False)
         txt = " ".join(str(a[1]) for a in ev.args if len(a) > 1 and a[1] is not None)
         return ("CLONE_FILES" in txt, "CLONE_FS" in txt, "CLONE_THREAD" in txt)
+
+    @staticmethod
+    def _clone_flag_tokens(ev):
+        """The `flags=` tokens of a clone/clone3 event, or None if it shows none."""
+        toks = None
+        for a in ev.args:
+            if len(a) < 2 or a[1] is None:
+                continue
+            for m in CLONE_FLAGS_RE.finditer(str(a[1])):
+                toks = (toks or []) + [x.strip() for x in m.group(1).split("|")]
+        return toks
+
+    @classmethod
+    def _clone_untraced(cls, ev):
+        for tok in cls._clone_flag_tokens(ev) or ():
+            if tok == "CLONE_UNTRACED":
+                return True
+            if re.fullmatch(r"0[xX][0-9a-fA-F]+", tok) and int(tok, 16) & CLONE_UNTRACED_BIT:
+                return True
+            if re.fullmatch(r"[0-9]+", tok) and int(tok, 10) & CLONE_UNTRACED_BIT:
+                return True
+        return False
 
     def proc(self, pid):
         p = self.procs.get(pid)
@@ -3044,6 +3072,16 @@ class Checker:
             if a[0] == "fd" and a[1] == "AT_FDCWD" and a[2] and a[2] != p.cwd:
                 p.cwd, p.cwd_links = a[2], []
         n = ev.name
+        if n in ("clone", "clone3") and self._clone_untraced(ev):
+            # V3G4-1: judged before success is known: the flag alone means a
+            # child the trace would not follow. Neither the harness nor sch uses it.
+            self.herr("%s with CLONE_UNTRACED at line %d: its child would run outside the trace"
+                      % (n, ev.lineno))
+            if self.rules == "v3-deny" and (p.euid == 0 or p.fsuid == 0) and (
+                    p.v3_role == "product" or ev.unknown_ret):
+                self._v3_deny(ev, p, p.euid, n, None,
+                              "v3-deny: root called %s with CLONE_UNTRACED, which hides its child "
+                              "from the trace" % n, obj=n)
         if not ev.ok:
             if self.rules == "v3-deny":
                 self._v3_check_non_ok(ev, p)
@@ -3057,6 +3095,9 @@ class Checker:
             if nsm:
                 self.herr("saw %s with namespace flag %s (line %d), which the model cannot follow"
                           % (n, nsm.group(0), ev.lineno))
+            if n in ("clone", "clone3") and ev.ret and ev.ret > 0 and self._clone_flag_tokens(ev) is None:
+                self.herr("%s at line %d shows no flags, so whether its child was followed is unknown"
+                          % (n, ev.lineno))
             if ev.ret and ev.ret > 0:
                 cf, cfs, ct = self._parse_clone_flags(ev)
                 self.parent_of.setdefault(ev.ret, ev.pid)
@@ -3590,6 +3631,11 @@ class Checker:
         self.parse = tp
         for ev in tp.events:
             if ev.name in SYS_CLONE and ev.ok and ev.ret and ev.ret > 0:
+                # V3G4-2: a pid handed out twice in one trace would inherit the
+                # first holder's Proc and role; it is a harness error instead.
+                if ev.ret in self.clone_children or ev.ret == tp.first_pid:
+                    self.pid_reuse.setdefault(ev.ret, ev.lineno)
+                self.clone_children.setdefault(ev.ret, ev.lineno)
                 self.parent_of.setdefault(ev.ret, ev.pid)
                 self.clone_flags.setdefault(ev.ret, self._parse_clone_flags(ev))
         if tp.first_pid is not None:
@@ -3634,6 +3680,20 @@ class Checker:
                 self.herr("the entry exited %s but the trace's first process exited %s" % (self.entry_rc, got))
         for name, line in sorted(self.unknown_syscalls.items(), key=lambda x: x[1]):
             self.herr("syscall %s (first at line %d) is not one the checker knows" % (name, line))
+        # V3G4-1: every child a clone returned must be one the trace followed,
+        # whatever the flags said.
+        unfollowed = sorted((line, pid) for pid, line in self.clone_children.items() if pid not in tp.pids)
+        if unfollowed:
+            self.herr("%d clone(s) returned a pid that never appears in the trace (first: pid %d at line %d): "
+                      "a child strace did not follow" % (len(unfollowed), unfollowed[0][1], unfollowed[0][0]))
+        reuse = sorted((line, pid) for pid, line in self.pid_reuse.items())
+        if reuse:
+            self.herr("%d clone(s) returned a pid an earlier process in this trace already had (first: pid %d "
+                      "at line %d): pid reuse, so roles cannot be told apart" % (len(reuse), reuse[0][1], reuse[0][0]))
+        # V3G4-3: any pid that wrote a line, not only one that reached proc().
+        for pid in tp.pids:
+            if pid != tp.first_pid and pid not in self.parent_of:
+                self.orphans.setdefault(pid, None)
         for pid in sorted(self.orphans):
             self.herr("pid %d has no recorded parent (a clone or fork whose result the trace lost), "
                       "so its credentials and role are unknown" % pid)
