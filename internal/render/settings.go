@@ -95,9 +95,29 @@ type Settings struct {
 	Decisions Decisions
 }
 
-// Decisions are the points where action/harden.sh writes something other than
-// the role, and v2 has no single answer. Each is a DECISION FOR ERIC; the zero
-// value is the role's behaviour, which is what the goldens hold.
+// Decisions switch, where step 3C-2 needs it, to what action/harden.sh writes
+// where it differs from the role: v2 has no single answer, so each is a
+// DECISION FOR ERIC. The zero value is the role's behaviour, which is what the
+// goldens hold.
+//
+// The other points where harden.sh differs, with no switch (Render writes the
+// role's):
+//   - --home-only writes exclude-newer = "<h> hours" to the user's uv.toml
+//     when every uv found is 0.9.17 or later (action/harden.sh:3980-3993,
+//     4036-4045), and writes no /etc file in that mode: Settings say it as
+//     UVExcludeNewer "<h> hours" and PipUploadedPriorTo policy.Rolling.
+//   - harden.sh exports no pnpm_config_* (the comment after
+//     action/harden.sh:3752: in CI the project's own pnpm settings stand);
+//     Render writes the role's two exports, in supply-chain-env.sh and the
+//     /etc/environment block (tasks/shell_env.yml:61-63), files harden.sh
+//     does not write: it has its own env file (action/harden.sh:2913-2938).
+//   - Maven settings.xml (role: mirrorOf *, tasks/maven.yml:55-119; harden.sh:
+//     external:http:* blocked, :6060-6113), Gradle (role: a Groovy init.d
+//     script, tasks/gradle.yml:101-104; harden.sh: init.gradle.kts,
+//     :6201-6211), COMPOSER_SKIP_SCRIPTS (role: 24 events; harden.sh: 15,
+//     :4202-4203), cargo's cooldown.toml (role: cargo_cooldown_violation_action
+//     and [[allow.exact]]; harden.sh: deny or fallback, :4934-4935), and the
+//     uv/pip pins harden.sh does not take (:3037).
 type Decisions struct {
 	// CutoffPrecision rounds a rolling uv/pip cutoff: the role to midnight
 	// UTC (defaults/main.yml:135-136), action/harden.sh outside --home-only to
@@ -165,6 +185,8 @@ type derived struct {
 // Charsets for the values that land in files unescaped (v2 interpolates them
 // as they are into YAML, TOML, JSON, ini and shell). A value outside these
 // would change the file's structure, not just its value, so it is refused.
+// v2 refuses only the pnpm package names (pkgRe); every other refusal here is
+// v3's (DECISION FOR ERIC: v2 writes such values as given).
 var (
 	// pkgRe is v2's assert on the pnpm package names (tasks/pnpm.yml:33-41),
 	// "^@?[a-zA-Z0-9_./-]+$". v2 checks it with Python's re.match, whose $

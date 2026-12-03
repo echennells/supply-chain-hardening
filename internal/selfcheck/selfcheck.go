@@ -229,6 +229,8 @@ func fileLines(content []byte) [][]byte {
 // Content holding a NUL byte is foreign. v2's bash and grep cannot judge it
 // (read drops the byte, and grep calls the file binary and prints none of its
 // lines, so a file whose only other lines are a token could pass as ours).
+// DECISION FOR ERIC: this fixes a v2 defect (user_cfg_class calls 44 of the
+// corpus's 52 NUL inputs ours, and v2 then replaces them with no copy).
 func Classify(k Kind, content []byte) Class {
 	if !known(k) || bytes.IndexByte(content, 0) >= 0 {
 		return Foreign

@@ -22,7 +22,9 @@ const (
 	MaxHours = 8760
 )
 
-// CheckHours refuses a window outside MinHours..MaxHours.
+// CheckHours refuses a window outside MinHours..MaxHours. DECISION FOR ERIC:
+// v2 refuses below 1 only (tasks/preflight.yml:31-34; action/harden.sh
+// :2885-2894); the upper bound is the brief's.
 func CheckHours(h int) error {
 	if h < MinHours || h > MaxHours {
 		return fmt.Errorf("release_age_hours %d is outside %d..%d", h, MinHours, MaxHours)
@@ -88,6 +90,7 @@ func RollingCutoff(now time.Time, h int) (string, error) {
 	}
 	y, m, d := civilDate(now.Unix() - int64(h)*3600)
 	// v2's preflight asserts four year digits (tasks/preflight.yml:509).
+	// DECISION FOR ERIC: v3 also refuses a year before 1970, which v2 takes.
 	if y < 1970 || y > 9999 {
 		return "", fmt.Errorf("the clock gives a cutoff in year %d", y)
 	}
@@ -237,7 +240,9 @@ var versionRe = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
 
 // ParseVersion reads a dotted run of decimal numbers ("4.10.3"). Anything else
 // is refused: telling a version out of a tool's --version output is the probe's
-// job, and a suffix is never guessed at here.
+// job, and a suffix is never guessed at here. DECISION FOR ERIC: v2 compares
+// with LooseVersion and takes "1.2.3-rc.1" as at least 1.2.3; action/harden.sh
+// strips such a version to X.Y.Z first.
 func ParseVersion(s string) (Version, error) {
 	if !versionRe.MatchString(s) {
 		return nil, fmt.Errorf("not a version: %q", s)
