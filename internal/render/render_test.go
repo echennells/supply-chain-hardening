@@ -30,7 +30,7 @@ type goldenCase struct {
 	// of these files).
 	Refused string `json:"refused"`
 	// DoublyExempt: pnpm_doubly_exempt, the packages v2 warns about under
-	// pnpm_allowlist_conflict_action=warn.
+	// pnpm_allowlist_conflict_action=warn, sorted (v2's order is not stable).
 	DoublyExempt []string `json:"doubly_exempt"`
 }
 
@@ -456,8 +456,8 @@ func TestValidateRanges(t *testing.T) {
 
 // tasks/pnpm.yml:43-88: a package on both pnpm lists is refused by default
 // ("fail", also the zero value); "warn" renders, and DoublyExempt names the
-// packages, once each, in pnpm_built_dependencies' order; lists with nothing
-// in common render under either (the control).
+// packages, once each, sorted (v2's order is not stable, see DoublyExempt);
+// lists with nothing in common render under either (the control).
 func TestPnpmAllowlistConflict(t *testing.T) {
 	now := Facts{Now: time.Unix(1796301296, 0)}
 	both := Defaults()
@@ -478,6 +478,10 @@ func TestPnpmAllowlistConflict(t *testing.T) {
 	}
 	if d := DoublyExempt(s); strings.Join(d, ",") != "esbuild,sharp" {
 		t.Errorf("DoublyExempt %q", d)
+	}
+	s.PnpmBuiltDependencies = []string{"sharp", "esbuild", "sharp"}
+	if d := DoublyExempt(s); strings.Join(d, ",") != "esbuild,sharp" {
+		t.Errorf("DoublyExempt %q, want it sorted", d)
 	}
 	// CONTROL: disjoint lists
 	for _, action := range []string{"", "fail", "warn"} {

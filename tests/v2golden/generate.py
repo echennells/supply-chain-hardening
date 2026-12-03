@@ -582,8 +582,11 @@ def render_cases(args, disc, cs, work, raw):
                              "npm_probe": c["npm_probe"], "yarn": c["yarn"], "bun": c["bun"],
                              "composer": c["composer"], "refused": task})
             continue
+        # pnpm_doubly_exempt is list(set(a) & set(b)) (ansible's intersect):
+        # its order follows Python's string hashing and changes from run to
+        # run, so the golden holds the set, sorted.
         with open(os.path.join(d, "doubly.json")) as f:
-            doubly = json.load(f)
+            doubly = sorted(json.load(f))
         with open(os.path.join(d, "lookups.json")) as f:
             r = json.load(f)
         files = {}

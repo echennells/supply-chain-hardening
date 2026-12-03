@@ -260,10 +260,11 @@ func (s Settings) validate() error {
 }
 
 // DoublyExempt is pnpm_doubly_exempt (tasks/pnpm.yml:55-62): the packages on
-// both PnpmBuiltDependencies and PnpmMinReleaseAgeExclude, each once, in the
-// order of the first (Ansible's intersect). Render refuses them unless
-// PnpmAllowlistConflictAction is "warn"; then the caller warns with them, as
-// v2's debug task does.
+// both PnpmBuiltDependencies and PnpmMinReleaseAgeExclude, each once, sorted.
+// Only the set is v2's: Ansible's intersect is list(set(a) & set(b)), whose
+// order follows Python's per-process string hashing and changes from run to
+// run. Render refuses them unless PnpmAllowlistConflictAction is "warn"; then
+// the caller warns with them, as v2's debug task does.
 func DoublyExempt(s Settings) []string {
 	var out []string
 	for _, b := range s.PnpmBuiltDependencies {
@@ -271,6 +272,7 @@ func DoublyExempt(s Settings) []string {
 			out = append(out, b)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 

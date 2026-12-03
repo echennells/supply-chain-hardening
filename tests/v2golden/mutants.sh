@@ -84,6 +84,7 @@ V22|~|render|~|settings.go|~|		errs = append(errs, errors.New("pnpm_allowlist_co
 V23|~|render|~|settings.go|~|namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction != "warn"|~|namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction == "never"
 V24|~|render|~|settings.go|~|`^@?[a-zA-Z0-9_./-]+$`|~|`^@?[a-zA-Z0-9_.*/-]+$`
 V25|~|render|~|settings.go|~|		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) && !slices.Contains(out, b) {|~|		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) {
+V26|~|render|~|settings.go|~|	slices.Sort(out)|~|	_ = out
 U01|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = now.Year(); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
 U02|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = now.Local(); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
 U03|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = time.Local; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
