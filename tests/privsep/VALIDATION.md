@@ -223,7 +223,8 @@ unexplained; `*` marks a class that also appears in the control run):
 
 Measured on the `eric` box (`localhost/sch-v220-privsep:pinned`, static
 `CGO_ENABLED=0` `linux/amd64` `sch` built from `a6a93ca`; this branch changes no
-Go source), harness at commit `e356375`, 2026-12-03.
+Go source), harness at commit `e356375` (`9bbc1b6` for the orphan check below),
+2026-12-03.
 
 **What root may do.** The gate judges each open, write, exec, rename, mode or
 owner change, signal and channel the root product makes against the v3 root
@@ -261,13 +262,31 @@ a kill through `F_SETOWN`/`F_SETSIG`/`O_ASYNC` with no kill syscall). `h16`: a
 `v3-deny` scenario that never runs `/usr/local/bin/sch` as root is a HARNESS
 ERROR.
 
+**Processes with no recorded parent (review 3, V3G3-1).** A clone or fork whose
+caller is killed in the syscall is recorded `= ?`, so the child had no parent
+link and got the harness role, outside the gate once the entry ended. A traced
+pid other than the first with no recorded parent is now a HARNESS ERROR in
+every rule mode, and under `v3-deny` it is judged as the root product
+meanwhile. `h17-v3-orphan-clone` (root `sch` killed mid-clone; the orphan reads
+a root-only file and writes an unlisted `/etc` file after the entry ends) is a
+HARNESS ERROR on `9bbc1b6`; with the `e356375` checker the same run passes with
+`0 violation(s)` and both effects happened. On `9bbc1b6` the full self-test
+passes (`60/60` mutants FLAGGED, `17/17` breakages HARNESS ERROR), `v3-01`..`v3-04`
+stay clean, and all 20 v2 runs complete with no harness error.
+
 **Controls.** The checker before each change misses the cases written for it,
 and each mutant's effect happened: with `cc44d37` 0/4 of `m43`..`m46` flagged;
 with `885027b` 0/3 of `m47`..`m49` flagged, each run `0 violation(s)` with its
 control PASS (limit changed, process killed, process reniced).
 
+`08-age-gate-refresh` needs sfw's 137 MB firewall binary from GitHub at setup.
+When that download fails, the role (correctly) deploys the npm wrapper without
+sfw, the refresh has no sfw to run, and the required finding C1 cannot appear:
+seen on the `eric` box three times on 2026-12-03 (setup log: "Socket Firewall
+binary could not be fetched"). CI asserts C1 and passed on `9bbc1b6`.
+
 The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
-`157/157`.
+`158/158`.
 
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
