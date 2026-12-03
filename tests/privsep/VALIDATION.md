@@ -274,6 +274,28 @@ HARNESS ERROR on `9bbc1b6`; with the `e356375` checker the same run passes with
 passes (`60/60` mutants FLAGGED, `17/17` breakages HARNESS ERROR), `v3-01`..`v3-04`
 stay clean, and all 20 v2 runs complete with no harness error.
 
+**Children the trace did not follow (review 4, V3G4-1..3).** `clone` with
+`CLONE_UNTRACED` gets no ptrace auto-attach, so `strace -f` never followed its
+child. Now, in every rule mode: `clone`/`clone3` with `CLONE_UNTRACED` (by name
+or as a bit) is a HARNESS ERROR, and under `v3-deny` a V3D for root even when
+the call fails; a pid any successful clone returned that never writes a trace
+line is a HARNESS ERROR whatever the flags; a clone returning a pid already
+handed out in the trace (pid reuse) is a HARNESS ERROR; the orphan check covers
+every pid that wrote a line, so an exit-only orphan is caught; a successful
+clone that shows no flags is a HARNESS ERROR. `h18-v3-clone-untraced` and
+`h19-v3-clone-untraced-vfork` (the untraced child reads a root-only file and
+writes an unlisted `/etc` file) are HARNESS ERRORs on `baf8ba5`; with the
+`03f1d57` checker both runs pass with `0 violation(s)`, `0 harness error(s)` and
+their controls PASS. On `baf8ba5` the full self-test passes (`60/60` mutants
+FLAGGED, `19/19` breakages HARNESS ERROR), `v3-01`..`v3-04` stay clean (0
+violations, 0 harness errors in all 8 runs), and all 20 v2 runs complete with
+no harness error; every required v2 finding matched except `08`'s C1 (below).
+CI `47194724851` on `baf8ba5`: 33/33 green on attempt 2. Attempt 1 failed
+`07` on a trace line strace wrote as `7713  <... ??? resumed>) = ?`: a `bun`
+thread entering a syscall as its process exited, whose syscall number strace
+could not read. The parser refuses any line it cannot read (a HARNESS ERROR, so
+the failure is closed); the parser did not change in this round.
+
 **Controls.** The checker before each change misses the cases written for it,
 and each mutant's effect happened: with `cc44d37` 0/4 of `m43`..`m46` flagged;
 with `885027b` 0/3 of `m47`..`m49` flagged, each run `0 violation(s)` with its
@@ -282,11 +304,14 @@ control PASS (limit changed, process killed, process reniced).
 `08-age-gate-refresh` needs sfw's 137 MB firewall binary from GitHub at setup.
 When that download fails, the role (correctly) deploys the npm wrapper without
 sfw, the refresh has no sfw to run, and the required finding C1 cannot appear:
-seen on the `eric` box three times on 2026-12-03 (setup log: "Socket Firewall
-binary could not be fetched"). CI asserts C1 and passed on `9bbc1b6`.
+seen on the `eric` box four times on 2026-12-03 (setup log: "Socket Firewall
+binary could not be fetched"). The cause there is the network: about 1 in 4 TLS
+connections from that box to GitHub get a plaintext reply (`SSL:
+WRONG_VERSION_NUMBER`), the host's own `curl` included. CI asserts C1 and
+passed on `9bbc1b6` and `baf8ba5`.
 
 The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
-`158/158`.
+`163/163`; the five V3G4 tests each fail against `03f1d57`.
 
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
