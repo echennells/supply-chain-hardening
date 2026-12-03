@@ -221,30 +221,58 @@ unexplained; `*` marks a class that also appears in the control run):
 
 ## v3 default-deny gate (`--rules v3-deny`, Decision 14)
 
-First `sch` scenarios measured on `eric` box (`localhost/sch-v220-privsep:pinned`,
-static `CGO_ENABLED=0` `linux/amd64` `sch`, 2026-12-03) under the non-advisory
-default-deny root gate (`V3D` + R1–R5, with `V3_STRACE_NOISE` keeping `close*`,
-socket/IPC, and path-based `stat`/`readlink`/`access` probes traced):
+Measured on the `eric` box (`localhost/sch-v220-privsep:pinned`, static
+`CGO_ENABLED=0` `linux/amd64` `sch` built from `a6a93ca`; this branch changes no
+Go source), harness at commit `e356375`, 2026-12-03.
 
-| scenario | mode | complete | entry rc | control | R1..R5 | V3D | distinct | traps planted |
+**What root may do.** The gate judges each open, write, exec, rename, mode or
+owner change, signal and channel the root product makes against the v3 root
+allowlist (`V3D`), and applies R1–R5. Every other syscall is a `V3D` for the
+root product, succeeded or failed, unless it is on `V3_ROOT_SYSCALLS`: the
+syscalls the real `sch` made as root in `v3-01`..`v3-04` traced with nothing
+left out (42 distinct, MEASURED), plus the same kind of process-local call the
+Go runtime or `io.Copy` makes. `prlimit64` and `sched_getaffinity` are accepted
+only for the caller itself, `prctl` only for `PR_SET_VMA`; the root product
+makes no `ioctl`, and `fcntl` only `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL`
+without `O_ASYNC`, and `F_DUPFD*`. The trace leaves out only syscalls on
+`V3_ROOT_SYSCALLS` (`V3_STRACE_NOISE`), so nothing else goes unseen;
+`test_check.py` enforces the subset.
+
+| scenario | mode | complete | entry rc | control | R1..R5 | V3D | events | traps planted |
 |---|---|---|---:|---|---:|---:|---:|---|
-| `v3-01-sch-apply-sudo` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
-| `v3-01-sch-apply-sudo` | traps | yes | 0 | n/a | 0 | 0 | 0 | 539 |
-| `v3-02-sch-apply-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
-| `v3-02-sch-apply-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
-| `v3-03-sch-home-only-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
-| `v3-03-sch-home-only-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
-| `v3-04-sch-preflight-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
-| `v3-04-sch-preflight-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
+| `v3-01-sch-apply-sudo` | control | yes | 0 | PASS | 0 | 0 | 2190 | - |
+| `v3-01-sch-apply-sudo` | traps | yes | 0 | n/a | 0 | 0 | 27574 | 539 |
+| `v3-02-sch-apply-root` | control | yes | 0 | PASS | 0 | 0 | 1498 | - |
+| `v3-02-sch-apply-root` | traps | yes | 0 | n/a | 0 | 0 | 50524 | 555 |
+| `v3-03-sch-home-only-root` | control | yes | 0 | PASS | 0 | 0 | 1100 | - |
+| `v3-03-sch-home-only-root` | traps | yes | 0 | n/a | 0 | 0 | 49886 | 555 |
+| `v3-04-sch-preflight-root` | control | yes | 0 | PASS | 0 | 0 | 1293 | - |
+| `v3-04-sch-preflight-root` | traps | yes | 0 | n/a | 0 | 0 | 26085 | 555 |
+
+**Self-test.** Every v3 case passes (`24/24` mutants FLAGGED, `1/1` breakage a
+HARNESS ERROR): `m26`..`m42` (the first two reviews' bypasses: `/dev/fd` and
+`/proc/.../fd` paths, unlisted reads and writes, `preflight` and `--home-only`
+writes, `sudo` running the wrong binary or as non-root, `SCM_RIGHTS`,
+allowlist give-away, the sentinel, `O_TMPFILE`, untraced channels, newline
+names); `m43`..`m46` (review 2: SysV IPC exfiltration, a POSIX mqueue
+inherited across `sudo`, `pidfd` kill, path probes); `m47`..`m49` (the
+syscall allowlist: `prlimit64` and `setpriority` on another root process, and
+a kill through `F_SETOWN`/`F_SETSIG`/`O_ASYNC` with no kill syscall). `h16`: a
+`v3-deny` scenario that never runs `/usr/local/bin/sch` as root is a HARNESS
+ERROR.
+
+**Controls.** The checker before each change misses the cases written for it,
+and each mutant's effect happened: with `cc44d37` 0/4 of `m43`..`m46` flagged;
+with `885027b` 0/3 of `m47`..`m49` flagged, each run `0 violation(s)` with its
+control PASS (limit changed, process killed, process reniced).
 
 The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
-`149/149` tests. Self-test cases `m26-v3-devfd-chmod` through `m42-v3-sudo-u-dev`
-(static C mutants installed at `/usr/local/bin/sch` covering Review 3's
-`r3a`/`r3b`/`r3c`/`r3f`/`r3h`, unlisted reads/writes, `preflight` writes,
-`--home-only` `/etc` writes, `sudo` executing a non-`sch` binary or running as
-non-root, `SCM_RIGHTS` + `close()` `/dev/fd` setuid escalation, pre-existing
-allowlist give-away, `/run/privsep-sentinel` abuse, `O_TMPFILE` metadata/give-away,
-socket/IPC/`stat`/`readlink`/`access` side channels, and newline-suffixed regex
-filenames) are all **FLAGGED** (`17/17` PASS); `h16-v3-no-sch-exec` confirms a
-`v3-deny` scenario that never executes `/usr/local/bin/sch` as root fails closed
-as a **HARNESS ERROR** (`exit 2`).
+`157/157`.
+
+**Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
+root execs keeps the root product's role, so its own loader's reads and its C
+library's syscalls are judged as `sch`'s: on `885027b`, `execveat(AT_EMPTY_PATH)`
+of a dynamically linked `/usr/bin/true` was accepted, then gave 3 `V3D` for
+`/etc/ld.so.preload`, `/etc/ld.so.cache` and libc; with the syscall allowlist,
+its C library's own syscalls (`brk`, `mprotect`, ...) add more. Root runs
+nothing in step 3; step 4 has to define how a tool root runs is judged.
