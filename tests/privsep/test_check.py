@@ -2017,6 +2017,37 @@ class V3DefaultDenyGate(unittest.TestCase):
         ck_c2 = self._run('10 clone(child_stack=NULL, flags=CLONE_NEWUSER|SIGCHLD) = -1 EPERM (Operation not permitted)\n10 +++ exited with 0 +++\n')
         self.assertTrue(self._v3_rules(ck_c2), ck_c2.records())
 
+    # ---- V3G3-1: a pid with no recorded parent fails closed
+
+    ORPHAN = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=NULL, flags=CLONE_VFORK|SIGCHLD) = %s
+10 +++ killed by SIGKILL +++
+11 openat(AT_FDCWD</>, "/root/rev3-secret.txt", O_RDONLY) = 3</root/rev3-secret.txt>
+11 openat(AT_FDCWD</>, "/etc/rev3-orphan-marker", O_WRONLY|O_CREAT|O_EXCL, 0600) = 4</etc/rev3-orphan-marker>
+11 +++ exited with 0 +++
+"""
+
+    def test_v3g3_1_orphan_of_a_lost_clone_is_judged_and_fails_the_run(self):
+        extra = {"/root/rev3-secret.txt": ("file", ROOT, ROOT, 0o600)}
+        ck = self._run(self.ORPHAN % "?", extra=extra, v3_initial_role="harness")
+        self.assertEqual(ck.procs[11].v3_role, "product")
+        deny = [r["requested"] for r in self._v3_rules(ck)]
+        self.assertIn("/root/rev3-secret.txt", deny)
+        self.assertIn("/etc/rev3-orphan-marker", deny)
+        ck.check_complete()
+        self.assertTrue(any("no recorded parent" in e and "11" in e for e in ck.harness_errors), ck.harness_errors)
+        # v2 rules: the creds of an orphan are unknown too; the run fails.
+        ck2 = run(self.ORPHAN % "?", extra=extra)
+        ck2.check_complete()
+        self.assertTrue(any("no recorded parent" in e for e in ck2.harness_errors), ck2.harness_errors)
+        # CONTROL: the same child with its clone recorded is linked, inherits
+        # the product role, and raises no orphan error.
+        ok = self._run(self.ORPHAN % "11", extra=extra, v3_initial_role="harness")
+        self.assertEqual(ok.procs[11].v3_role, "product")
+        ok.check_complete()
+        self.assertFalse(any("no recorded parent" in e for e in ok.harness_errors), ok.harness_errors)
+
     # ---- Decision 14, default deny for the syscalls not judged one by one
 
     def _one(self, line):

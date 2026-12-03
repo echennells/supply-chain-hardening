@@ -1512,6 +1512,7 @@ class Checker:
         self.listener_pid = listener_pid
         self.harness_errors = []
         self.unknown_syscalls = {}
+        self.orphans = {}
         self.sentinels = []        # (k, uid, pid, line)
         self.mark_execs = {}       # pid -> line: traced execs of privsep-mark
         self.exec_candidates = []  # (ev, proc, path, node): root exec/loads, for provenance
@@ -1571,6 +1572,14 @@ class Checker:
         else:
             p = Proc(pid, self.initial_uid, self.initial_cwd, v3_role=self.v3_initial_role)
             p.groups = {0} if self.initial_uid == 0 else set()
+            if self.first_pid is not None and pid != self.first_pid:
+                # V3G3-1: a traced pid with no recorded parent (its clone or fork
+                # ended `= ?` when the caller was killed, or the line was lost).
+                # Who it is cannot be known: check_complete fails the run, and
+                # under v3-deny it is judged as the root product meanwhile.
+                self.orphans.setdefault(pid, None)
+                if self.rules == "v3-deny":
+                    p.v3_role = "product"
         self.procs[pid] = p
         return p
 
@@ -3625,6 +3634,9 @@ class Checker:
                 self.herr("the entry exited %s but the trace's first process exited %s" % (self.entry_rc, got))
         for name, line in sorted(self.unknown_syscalls.items(), key=lambda x: x[1]):
             self.herr("syscall %s (first at line %d) is not one the checker knows" % (name, line))
+        for pid in sorted(self.orphans):
+            self.herr("pid %d has no recorded parent (a clone or fork whose result the trace lost), "
+                      "so its credentials and role are unknown" % pid)
         if self.nonce:
             got = [(k, uid, pid) for (k, uid, pid, line) in self.sentinels]
             want = [k for (k, _, _) in self.SENTINELS]
