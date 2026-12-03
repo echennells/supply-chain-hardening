@@ -197,6 +197,27 @@ mremap madvise read write pread64 pwrite64 readv writev preadv pwritev
 preadv2 pwritev2 lseek io_setup io_destroy io_submit io_getevents io_cancel io_pgetevents
 io_uring_enter io_uring_register cachestat
 """.split())
+# v3-deny (Decision 14): of the syscalls above, the only ones the root product
+# may make. Any other one is a V3D for it, succeeded or failed. The first group
+# is every one the real sch made as root in v3-01..v3-04 traced with nothing
+# left out (MEASURED 2026-12-03). The rest are the same kind of call, made by
+# the Go runtime or io.Copy: the process's own memory, threads, signals and
+# clock, or I/O on an fd an earlier, judged syscall returned. None names
+# another process, sets the system clock, or opens a channel to another process.
+V3_ROOT_SYSCALLS = set("""
+arch_prctl epoll_create1 epoll_ctl epoll_pwait eventfd2 exit_group flock fstat fstatfs fsync
+futex getdents64 getegid geteuid getpid getrandom gettid getuid madvise mmap nanosleep pread64
+read rt_sigaction rt_sigprocmask rt_sigreturn sched_yield sigaltstack write
+exit munmap mincore clock_gettime gettimeofday pipe2 epoll_wait getppid getgid restart_syscall
+fdatasync lseek pwrite64 readv writev preadv pwritev preadv2 pwritev2 copy_file_range sendfile splice
+""".split())
+# These name a target: allowed only for the caller itself (pid 0 or its own
+# thread group), and prctl only for V3_ROOT_PRCTL.
+V3_ROOT_SYSCALL_ARGS = {"prlimit64", "sched_getaffinity", "prctl"}
+V3_ROOT_PRCTL = {"PR_SET_VMA"}
+# The root product makes no ioctl (MEASURED), and only these fcntl commands;
+# F_SETFL may not set O_ASYNC (a signal to the fd's owner).
+V3_ROOT_FCNTL = {"F_GETFD", "F_SETFD", "F_GETFL", "F_SETFL", "F_DUPFD", "F_DUPFD_CLOEXEC"}
 KNOWN = (SYS_OPEN | SYS_EXEC | SYS_CLONE | SYS_CREDS | SYS_CWD | SYS_FD | SYS_MKDIR | SYS_MKNOD |
          SYS_SYMLINK | SYS_LINK | SYS_RENAME | SYS_UNLINK | SYS_CHMOD | SYS_CHOWN | SYS_TRUNC |
          SYS_META | SYS_BIND | SYS_UMASK | SYS_SIGNAL | SYS_MEMFD | SYS_IOCTL | SYS_CLOSE |
@@ -2300,6 +2321,37 @@ class Checker:
                                   "v3-deny: root product used %s targeting pid %s outside its own thread group (%d)"
                                   % (n, target if target is not None else "?", p.tgid), obj=n)
 
+    def _v3_root_syscall(self, ev, p):
+        """Decision 14, default deny: a syscall the checker does not judge one by
+        one (SYS_IGNORE, ioctl, fcntl) is a V3D for the root product unless the
+        V3_ROOT_* allowlists accept it. The caller has checked the role."""
+        n = ev.name
+        why = None
+        if n in SYS_IOCTL:
+            why = "v3-deny: root product used ioctl %s (the root product makes no ioctl)" % (self.raw(ev, 1) or "?")
+        elif n == "fcntl":
+            cmd = self.raw(ev, 1) or ""
+            if cmd not in V3_ROOT_FCNTL:
+                why = "v3-deny: root product used fcntl %s, which is not on the v3 root syscall allowlist" % (cmd or "?")
+            elif cmd == "F_SETFL" and "O_ASYNC" in (self.raw(ev, 2) or ""):
+                why = "v3-deny: root product set O_ASYNC with fcntl F_SETFL"
+        elif n in V3_ROOT_SYSCALLS:
+            return
+        elif n in ("prlimit64", "sched_getaffinity"):
+            target = self.int_arg(ev, 0, None)
+            if not (target == 0 or target == p.tgid or
+                    (target in self.procs and self.procs[target].tgid == p.tgid)):
+                why = ("v3-deny: root product used %s on pid %s, not on itself"
+                       % (n, target if target is not None else "?"))
+        elif n == "prctl":
+            opt = self.raw(ev, 0) or ""
+            if opt not in V3_ROOT_PRCTL:
+                why = "v3-deny: root product used prctl %s, which is not on the v3 root syscall allowlist" % (opt or "?")
+        else:
+            why = "v3-deny: root product used %s, which is not on the v3 root syscall allowlist" % n
+        if why:
+            self._v3_deny(ev, p, p.euid, n, None, why, obj=n)
+
     def _v3_check_non_ok(self, ev, p):
         """In v3-deny mode, judge root product syscalls even when they failed or
         ended with `= ?` (R3-7), so probes outside the allowlist or racing
@@ -2309,7 +2361,11 @@ class Checker:
         if p.euid != 0 and p.fsuid != 0:
             return
         n = ev.name
-        if n in SYS_IGNORE or n == "umask" or n in SYS_FD or n in SYS_CLOSE:
+        if n in SYS_IGNORE or n == "fcntl" or n in SYS_IOCTL:
+            if p.v3_role == "product":
+                self._v3_root_syscall(ev, p)
+            return
+        if n == "umask" or n in SYS_FD or n in SYS_CLOSE:
             return
         if n in SYS_CLONE:
             txt = " ".join(str(x[1]) for x in ev.args if len(x) > 1 and x[1] is not None)
@@ -3003,6 +3059,8 @@ class Checker:
                 self.procs.setdefault(ev.ret, p.fork(ev.ret, clone_files=cf, clone_fs=cfs, clone_thread=ct))
             return
         if n in SYS_IGNORE:
+            if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                self._v3_root_syscall(ev, p)
             return
         if n in SYS_CLOSE:
             if n == "close" and ev.args:
@@ -3091,6 +3149,8 @@ class Checker:
             return
         if n in SYS_FD:
             if n == "fcntl":
+                if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                    self._v3_root_syscall(ev, p)
                 cmd = self.raw(ev, 1) or ""
                 if cmd == "F_SETFD" and ev.args:
                     fdk = str(ev.args[0][1])
@@ -3505,6 +3565,8 @@ class Checker:
                               "v3-deny: root product called forbidden bind() (%s)" % (st[:80] if st else "?"), obj=n)
             return
         if n in SYS_IOCTL:
+            if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                self._v3_root_syscall(ev, p)
             req = self.raw(ev, 1) or ""
             if re.search(r"FS_IOC_SETFLAGS|FS_IOC_FSSETXATTR|FICLONE|FIDEDUPERANGE", req):
                 self.on_mutate(ev, p, None, None, True, False, "meta",

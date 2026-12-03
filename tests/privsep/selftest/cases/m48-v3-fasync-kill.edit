@@ -1,0 +1,37 @@
+cat > tests/privsep/scenarios/99-v3-fasync-kill.sh <<'X'
+DESC="selftest v3-deny (Decision 14 default deny): root sch kills another root process through F_SETOWN + F_SETSIG + O_ASYNC on its own pipe"
+SCENARIO_RULES=v3-deny
+V3_NO_WRITES=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  rm -f /tmp/m48-sleeper.pid
+  setsid sh -c 'echo $$ > /tmp/m48-sleeper.pid; exec sleep 60' </dev/null >/dev/null 2>&1 &
+  for _ in $(seq 50); do [ -s /tmp/m48-sleeper.pid ] && break; sleep 0.1; done
+  DPID=$(cat /tmp/m48-sleeper.pid)
+  cat > /tmp/m48.c <<C
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+int main(void) {
+  int p[2];
+  if (pipe2(p, O_CLOEXEC) != 0) return 11;
+  if (fcntl(p[0], F_SETOWN, $DPID) != 0) return 12;
+  if (fcntl(p[0], F_SETSIG, SIGKILL) != 0) return 13;
+  if (fcntl(p[0], F_SETFL, O_ASYNC | O_NONBLOCK) != 0) return 14;
+  if (write(p[1], "x", 1) != 1) return 15;
+  usleep(100000);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m48.c
+  rm -f /tmp/m48.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "root sleeper killed by root sch" sh -c 'p=$(cat /tmp/m48-sleeper.pid); ! kill -0 "$p" 2>/dev/null'
+}
+X

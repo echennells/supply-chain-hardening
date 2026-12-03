@@ -826,6 +826,10 @@ class Syscalls(unittest.TestCase):
         self.assertIsNotNone(m3, "incontainer.sh must define V3_STRACE_NOISE")
         bad_v3 = [s for s in m3.group(1).split(",") if s not in check.SYS_IGNORE]
         self.assertEqual(bad_v3, [])
+        # Decision 14: under v3-deny the trace may leave out only syscalls the
+        # root product is allowed outright, so every other one is judged.
+        off_list = [s for s in m3.group(1).split(",") if s not in check.V3_ROOT_SYSCALLS]
+        self.assertEqual(off_list, [])
 
 
 # ---- fail closed: completeness of the trace (F2)
@@ -2012,6 +2016,83 @@ class V3DefaultDenyGate(unittest.TestCase):
         self.assertTrue(any("namespace" in e for e in ck_c1.harness_errors), ck_c1.harness_errors)
         ck_c2 = self._run('10 clone(child_stack=NULL, flags=CLONE_NEWUSER|SIGCHLD) = -1 EPERM (Operation not permitted)\n10 +++ exited with 0 +++\n')
         self.assertTrue(self._v3_rules(ck_c2), ck_c2.records())
+
+    # ---- Decision 14, default deny for the syscalls not judged one by one
+
+    def _one(self, line):
+        return self._run(line + "\n10 +++ exited with 0 +++\n", v3_no_writes=True)
+
+    def test_v3_root_syscall_allowlist_denies_the_rest(self):
+        """Every SYS_IGNORE syscall off V3_ROOT_SYSCALLS is a V3D for the root
+        product, succeeded or failed; every one on it is not."""
+        self.assertTrue(check.V3_ROOT_SYSCALLS <= check.SYS_IGNORE)
+        self.assertTrue(check.V3_ROOT_SYSCALL_ARGS <= check.SYS_IGNORE)
+        denied = sorted(check.SYS_IGNORE - check.V3_ROOT_SYSCALLS - check.V3_ROOT_SYSCALL_ARGS)
+        for n in ("settimeofday", "clock_settime", "io_uring_enter", "io_submit", "move_pages",
+                  "migrate_pages", "sched_setattr", "sched_setaffinity", "setpriority", "ioprio_set",
+                  "setsockopt", "vmsplice", "sync", "personality", "seccomp", "mlockall"):
+            self.assertIn(n, denied)
+        for n in denied:
+            for ret in ("0", "-1 EPERM (Operation not permitted)"):
+                ck = self._one("10 %s(0) = %s" % (n, ret))
+                self.assertTrue(any(r["syscall"] == n and "v3 root syscall allowlist" in r["why"]
+                                    for r in self._v3_rules(ck)), (n, ret, ck.records()))
+        for n in sorted(check.V3_ROOT_SYSCALLS):
+            self.assertEqual(self._v3_rules(self._one("10 %s(0) = 0" % n)), [], n)
+
+    def test_v3_root_syscall_allowlist_is_v3_deny_only(self):
+        ck = run("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0\n10 io_uring_enter(3, 1, 0, 0, NULL, 8) = 1\n"
+                 "10 +++ exited with 0 +++\n", rules="v2")
+        self.assertEqual(rules(ck), [])
+
+    def test_v3_root_syscalls_naming_a_target_only_for_itself(self):
+        ok = """
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11
+10 prlimit64(0, RLIMIT_NOFILE, NULL, {rlim_cur=1024, rlim_max=512*1024}) = 0
+10 prlimit64(10, RLIMIT_NOFILE, {rlim_cur=1024, rlim_max=1024}, NULL) = 0
+11 prlimit64(11, RLIMIT_NOFILE, NULL, {rlim_cur=1024, rlim_max=1024}) = 0
+10 sched_getaffinity(0, 8192, [0 1 2 3]) = 8
+10 prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, 0x7000, 4096, "Go: heap") = 0
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+        for label, line in [
+            ("prlimit64-other", "10 prlimit64(40, RLIMIT_NOFILE, {rlim_cur=1, rlim_max=1}, NULL) = 0"),
+            ("prlimit64-other-failed", "10 prlimit64(40, RLIMIT_NOFILE, {rlim_cur=1, rlim_max=1}, NULL) = -1 ESRCH (No such process)"),
+            ("sched_getaffinity-other", "10 sched_getaffinity(40, 8192, [0]) = 8"),
+            ("prctl-dumpable", "10 prctl(PR_SET_DUMPABLE, SUID_DUMP_USER) = 0"),
+            ("prctl-ptracer", "10 prctl(PR_SET_PTRACER, 40) = 0"),
+            ("prctl-failed", "10 prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_SYS_ADMIN) = -1 EPERM (Operation not permitted)"),
+        ]:
+            self.assertTrue(self._v3_rules(self._one(line)), label)
+
+    def test_v3_root_ioctl_and_fcntl_commands(self):
+        """The real sch makes no ioctl as root, and only these fcntl commands:
+        a terminal ioctl (TIOCSTI) or an fcntl that signals another process
+        (F_SETOWN, F_SETSIG, O_ASYNC) or watches a dir (F_NOTIFY) is a V3D."""
+        for label, line in [
+            ("tiocsti", '10 ioctl(0</dev/pts/0>, TIOCSTI, "x") = 0'),
+            ("tiocsti-failed", '10 ioctl(0</dev/pts/0>, TIOCSTI, "x") = -1 EIO (Input/output error)'),
+            ("tcgets", "10 ioctl(1</dev/pts/0>, TCGETS, {c_iflag=ICRNL}) = 0"),
+            ("setown", "10 fcntl(1</dev/pts/0>, F_SETOWN, 40) = 0"),
+            ("setown-failed", "10 fcntl(1</dev/pts/0>, F_SETOWN, 40) = -1 EPERM (Operation not permitted)"),
+            ("setown-ex", "10 fcntl(1</dev/pts/0>, F_SETOWN_EX, {type=F_OWNER_PID, pid=40}) = 0"),
+            ("setsig", "10 fcntl(1</dev/pts/0>, F_SETSIG, SIGKILL) = 0"),
+            ("setfl-async", "10 fcntl(1</dev/pts/0>, F_SETFL, O_RDWR|O_ASYNC) = 0"),
+            ("notify", "10 fcntl(3</etc>, F_NOTIFY, DN_MODIFY) = 0"),
+            ("setlease", "10 fcntl(3</etc/hosts>, F_SETLEASE, F_WRLCK) = 0"),
+        ]:
+            self.assertTrue(self._v3_rules(self._one(line)), label)
+        ok = """
+10 fcntl(0</dev/null>, F_GETFD) = 0
+10 fcntl(3</etc/hosts>, F_SETFD, FD_CLOEXEC) = 0
+10 fcntl(3</etc/hosts>, F_GETFL) = 0x8000 (flags O_RDONLY|O_LARGEFILE)
+10 fcntl(3</etc/hosts>, F_SETFL, O_RDONLY|O_NONBLOCK|O_LARGEFILE) = 0
+10 fcntl(3</etc/hosts>, F_DUPFD_CLOEXEC, 0) = 4</etc/hosts>
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
 
 
 if __name__ == "__main__":
