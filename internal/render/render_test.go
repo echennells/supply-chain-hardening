@@ -39,7 +39,7 @@ type goldenCase struct {
 var stricterThanV2 = map[string]string{
 	"h8761": "release_age_hours above 8760 (v2 has no upper bound)",
 	"pnpm-exclude-final-newline": "a pnpm package name ending in a newline (v2's assert, Python's re.match, " +
-		"lets it through: $ matches before a final newline; v2 then writes a blank line after it)",
+		"lets it through: $ matches before a final newline; v2 writes the break inside the quoted YAML, read as \"name \")",
 }
 
 func loadManifest(t *testing.T) []goldenCase {

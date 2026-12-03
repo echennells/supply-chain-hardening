@@ -190,9 +190,11 @@ type derived struct {
 var (
 	// pkgRe is v2's assert on the pnpm package names (tasks/pnpm.yml:33-41),
 	// "^@?[a-zA-Z0-9_./-]+$". v2 checks it with Python's re.match, whose $
-	// also matches before a final newline: v2 takes "name\n" (and writes a
-	// blank line after it); Go's $ does not, so v3 refuses it (DECISION FOR
-	// ERIC). v3 checks bun_security_scanner against it too.
+	// also matches before a final newline: v2 takes "name\n" and writes the
+	// line break inside the quoted YAML scalar, which a YAML reader folds to
+	// "name " (an exclusion that matches no package). Go's $ does not, so v3
+	// refuses it (DECISION FOR ERIC). v3 checks bun_security_scanner against
+	// it too.
 	pkgRe      = regexp.MustCompile(`^@?[a-zA-Z0-9_./-]+$`)
 	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_-]+$`)
 	wordRe     = regexp.MustCompile(`^[a-z][a-z-]*$`)
