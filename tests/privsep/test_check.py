@@ -166,7 +166,8 @@ class Parsing(unittest.TestCase):
 
     def test_strace_keeps_signals(self):
         # -e signal=none would also drop "+++ killed by SIG +++" (strace 6.8)
-        sh = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "incontainer.sh")).read()
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "incontainer.sh")) as f:
+            sh = f.read()
         line = [l for l in sh.splitlines() if l.startswith("strace ")][0]
         self.assertNotIn("signal=", line)
         self.assertIn(" -f ", line)
@@ -765,9 +766,14 @@ SAMPLES = {
     "close_range": ('5 close_range(3, 4294967295, CLOSE_RANGE_CLOEXEC) = 0', None),
     "mq_open": ('5 mq_open("evil", O_RDWR|O_CREAT, 0666, NULL) = 3</dev/mqueue/evil>', "R2"),
     "mq_unlink": ('5 mq_unlink("evil") = 0', "R2"),
+    "pidfd_open": ('5 pidfd_open(99, 0) = 3<pid:99>', None),
+    "rt_sigqueueinfo": ('5 rt_sigqueueinfo(4242, SIGKILL, NULL) = 0', "HARNESS"),
+    "rt_tgsigqueueinfo": ('5 rt_tgsigqueueinfo(4242, 4242, SIGKILL, NULL) = 0', "HARNESS"),
 }
 for _n in check.SYS_NET_IO:
     SAMPLES[_n] = ('5 %s(3<socket:[1]>) = 0' % _n, None)
+for _n in check.SYS_V3_IPC:
+    SAMPLES[_n] = ('5 %s(0) = 0' % _n, None)
 for _n in check.SYS_STAT_PROBE:
     SAMPLES[_n] = ('5 %s("/etc/passwd", 0) = 0' % _n, None)
 for _n in check.SYS_FORBID:
@@ -813,7 +819,7 @@ class Syscalls(unittest.TestCase):
             text = fh.read()
         m = re.search(r"^STRACE_NOISE=([a-z0-9_,]+)$", text, re.M)
         self.assertIsNotNone(m, "incontainer.sh must define STRACE_NOISE")
-        v2_allowed = check.SYS_IGNORE | check.SYS_CLOSE | check.SYS_STAT_PROBE | check.SYS_NET_IO
+        v2_allowed = check.SYS_IGNORE | check.SYS_CLOSE | check.SYS_STAT_PROBE | check.SYS_NET_IO | check.SYS_V3_IPC
         bad_v2 = [s for s in m.group(1).split(",") if s not in v2_allowed]
         self.assertEqual(bad_v2, [])
         m3 = re.search(r"^V3_STRACE_NOISE=([a-z0-9_,]+)$", text, re.M)
@@ -1863,6 +1869,149 @@ class V3DefaultDenyGate(unittest.TestCase):
         t_shm = '10 openat(AT_FDCWD</>, "/dev/shm/m-link", O_WRONLY|O_CREAT, 0644) = 3</etc/profile.d/supply-chain-hardening.sh>\n10 +++ exited with 0 +++\n'
         ck_shm = run(t_shm, extra=extra, rules="v2")
         self.assertTrue(any(r["rule"] == "R3" and r["object"] == "/dev/shm/m-link" for r in ck_shm.records()), ck_shm.records())
+
+    def test_v3g2_1_sysv_ipc_mq_io_watchers_keyring_and_path_probes_denied(self):
+        # V3G2-1: SysV IPC, POSIX mqueue I/O, watchers, keyrings, and path probes must be denied
+        for label, trace in [
+            ("shmget", '10 shmget(0x51500002, 4096, 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("shmat", '10 shmat(0, NULL, 0) = 0x7000\n10 +++ exited with 0 +++\n'),
+            ("msgget", '10 msgget(0x51500001, 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("msgsnd", '10 msgsnd(0, {mtype=1, mtext="secret"}, 6, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("semget", '10 semget(0x51500003, 1, 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-timedsend", '10 mq_timedsend(1</r2_exfil>, "ROOT_MQ_EXFIL", 13, 0, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-timedreceive", '10 mq_timedreceive(1</r2_exfil>, "x", 64, NULL, NULL) = 1\n10 +++ exited with 0 +++\n'),
+            ("mq-notify", '10 mq_notify(1</r2_exfil>, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-getsetattr", '10 mq_getsetattr(1</r2_exfil>, NULL, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("inotify-init1", '10 inotify_init1(IN_CLOEXEC) = 3<anon_inode:inotify>\n10 +++ exited with 0 +++\n'),
+            ("inotify-add-watch", '10 inotify_add_watch(3<anon_inode:inotify>, "/home/dev", IN_ALL_EVENTS) = 1\n10 +++ exited with 0 +++\n'),
+            ("fanotify-init", '10 fanotify_init(0, 0) = 3<anon_inode:[fanotify]>\n10 +++ exited with 0 +++\n'),
+            ("fanotify-mark", '10 fanotify_mark(3<anon_inode:[fanotify]>, 1, 1, AT_FDCWD</>, "/home/dev") = 0\n10 +++ exited with 0 +++\n'),
+            ("add-key", '10 add_key("user", "k", "secret", 6, KEY_SPEC_USER_KEYRING) = 1\n10 +++ exited with 0 +++\n'),
+            ("keyctl", '10 keyctl(KEYCTL_READ, 1, NULL, 0) = 6\n10 +++ exited with 0 +++\n'),
+            ("request-key", '10 request_key("user", "k", NULL, 0) = -1 ENOKEY (Required key not available)\n10 +++ exited with 0 +++\n'),
+            ("statfs-user", '10 statfs("/home/dev", {f_type=0}) = 0\n10 +++ exited with 0 +++\n'),
+            ("getxattr-user", '10 getxattr("/home/dev/.profile", "user.a", NULL, 0) = -1 ENODATA (No data available)\n10 +++ exited with 0 +++\n'),
+            ("lgetxattr-user", '10 lgetxattr("/home/dev/.profile", "user.a", NULL, 0) = -1 ENODATA (No data available)\n10 +++ exited with 0 +++\n'),
+            ("listxattr-user", '10 listxattr("/home/dev/.profile", NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("llistxattr-user", '10 llistxattr("/home/dev/.profile", NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("getxattrat-user", '10 getxattrat(AT_FDCWD</>, "/home/dev/.profile", 0, "user.a", NULL, 0) = -1 ENODATA (No data available)\n10 +++ exited with 0 +++\n'),
+            ("listxattrat-user", '10 listxattrat(AT_FDCWD</>, "/home/dev/.profile", 0, NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("name-to-handle-at-user", '10 name_to_handle_at(AT_FDCWD</>, "/home/dev/.profile", {handle_bytes=64}, 0x7ff, 0) = -1 EOPNOTSUPP (Operation not supported)\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, v3_no_writes=True)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # V3_STRACE_NOISE must not filter out statfs, *xattr, or inotify_*
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "incontainer.sh")) as f:
+            sh = f.read()
+        v3_noise = [l for l in sh.splitlines() if l.startswith("V3_STRACE_NOISE=")][0].split("=", 1)[1].split(",")
+        for forbidden_noise in ("statfs", "getxattr", "lgetxattr", "listxattr", "llistxattr",
+                                "inotify_init1", "inotify_add_watch", "inotify_rm_watch"):
+            self.assertNotIn(forbidden_noise, v3_noise)
+        # /dev/shm must be in DEFAULT_SECRET_ROOTS
+        self.assertIn("/dev/shm", check.DEFAULT_SECRET_ROOTS)
+        # CONTROL: allowlisted path probes pass
+        ok = """
+10 statfs("/etc/environment", {f_type=0}) = 0
+10 getxattr("/etc/environment", "security.selinux", NULL, 0) = -1 ENODATA (No data available)
+10 name_to_handle_at(AT_FDCWD</>, "/etc/environment", {handle_bytes=64}, 0x7ff, 0) = -1 EOPNOTSUPP (Operation not supported)
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, extra={"/etc/environment": ("file", ROOT, ROOT, 0o644)}, v3_no_writes=True)), [])
+
+    def test_v3g2_2_root_product_external_signals_and_pidfd_denied(self):
+        for label, trace in [
+            ("pidfd-kill", '10 pidfd_open(40, 0) = 3<pid:40>\n10 pidfd_send_signal(3<pid:40>, SIGKILL, NULL, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("pidfd-open-fail", '10 pidfd_open(40, 0) = -1 ESRCH (No such process)\n10 +++ exited with 0 +++\n'),
+            ("kill-external", '10 kill(40, SIGKILL) = 0\n10 +++ exited with 0 +++\n'),
+            ("kill-all", '10 kill(-1, SIGTERM) = 0\n10 +++ exited with 0 +++\n'),
+            ("kill-pgrp", '10 kill(0, SIGTERM) = 0\n10 +++ exited with 0 +++\n'),
+            ("tkill-external", '10 tkill(40, SIGKILL) = 0\n10 +++ exited with 0 +++\n'),
+            ("tgkill-external", '10 tgkill(40, 40, SIGKILL) = 0\n10 +++ exited with 0 +++\n'),
+            ("rt-sigqueueinfo", '10 rt_sigqueueinfo(40, SIGTERM, NULL) = 0\n10 +++ exited with 0 +++\n'),
+            ("rt-tgsigqueueinfo", '10 rt_tgsigqueueinfo(40, 40, SIGTERM, NULL) = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, v3_no_writes=True)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # pidfd_send_signal to listener_pid must trigger a harness error even under v2 rules
+        ck_l = run('10 pidfd_open(4242, 0) = 3<pid:4242>\n10 pidfd_send_signal(3<pid:4242>, SIGKILL, NULL, 0) = 0\n10 +++ exited with 0 +++\n',
+                   listener_pid=4242, rules="v2")
+        self.assertTrue(any("trap listener" in e for e in ck_l.harness_errors), ck_l.harness_errors)
+        # CONTROL: Go runtime intra-tgid tgkill + self pidfd pass with 0 V3D
+        ok = """
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11
+10 tgkill(10, 11, SIGURG) = 0
+10 tgkill(10, 10, SIGURG) = 0
+10 pidfd_open(10, 0) = 3<pid:10>
+10 pidfd_send_signal(3<pid:10>, 0, NULL, 0) = 0
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+
+    def test_v3g2_3_allow_exec_execveat_empty_path_and_proc_fd_allowed(self):
+        extra = {
+            "/usr/bin/true": ("file", ROOT, ROOT, 0o755),
+            "/usr/bin/id": ("file", ROOT, ROOT, 0o755),
+        }
+        # Allowlisted execveat(AT_EMPTY_PATH) and openat must pass
+        t_execveat = """
+10 openat(AT_FDCWD</>, "/usr/bin/true", O_RDONLY|O_CLOEXEC) = 3</usr/bin/true>
+10 execveat(3</usr/bin/true>, "", ["true"], 0x0, AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(t_execveat, extra=extra, v3_allow_exec=("/usr/bin/true",))), [])
+        # Allowlisted execve via /proc/self/fd/4 (non-hardcoded fd number) must pass
+        t_procfd = """
+10 openat(AT_FDCWD</>, "/usr/bin/true", O_RDONLY) = 4</usr/bin/true>
+10 execve("/proc/self/fd/4", ["true"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(t_procfd, extra=extra, v3_allow_exec=("/usr/bin/true",))), [])
+        # NEGATIVE CONTROLS: non-allowlisted binary and memfd still denied
+        t_bad_bin = """
+10 openat(AT_FDCWD</>, "/usr/bin/id", O_RDONLY) = 4</usr/bin/id>
+10 execveat(4</usr/bin/id>, "", ["id"], 0x0, AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertTrue(self._v3_rules(self._run(t_bad_bin, extra=extra, v3_allow_exec=("/usr/bin/true",))))
+        t_memfd = """
+10 execveat(3<memfd:evil>, "", ["evil"], 0x0, AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertTrue(self._v3_rules(self._run(t_memfd, extra=extra, v3_allow_exec=("/usr/bin/true",))))
+
+    def test_v3g2_4_sudo_ed_abbrev_superseded_pending_and_clone_new(self):
+        # GNU getopt_long --ed/--edi and -sudoedit must be denied directly by _sudo_is_edit_mode
+        for argv in (
+            '["/usr/bin/sudo", "--ed", "/etc/privsep-shadow"]',
+            '["/usr/bin/sudo", "--edi", "/etc/privsep-shadow"]',
+            '["-sudoedit", "/etc/privsep-shadow"]',
+        ):
+            t = f"""
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/bin/sudo", {argv}, 0x0) = 0
+10 +++ exited with 0 +++
+"""
+            ck = self._run(t, v3_initial_role="harness")
+            self.assertTrue(any("edit mode" in r["why"] for r in self._v3_rules(ck)), f"{argv}: {ck.records()}")
+        # SUPERSEDED_RE must NOT drop leader's pending syscall silently
+        t_sup = """
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11
+10 openat(AT_FDCWD</>, "/home/mallory/block.fifo", O_WRONLY <unfinished ...>
+11 execve("/usr/bin/true", ["true"], 0x0 <unfinished ...>
+10 +++ superseded by execve in pid 11 +++
+10 <... execve resumed> ) = 0
+10 +++ exited with 0 +++
+"""
+        ck_sup = self._run(t_sup, extra={"/usr/bin/true": ("file", ROOT, ROOT, 0o755)}, v3_allow_exec=("/usr/bin/true",))
+        self.assertTrue(any(r["syscall"] == "openat" and "/home/mallory/block.fifo" in (r["requested"] or "")
+                            for r in self._v3_rules(ck_sup)), ck_sup.records())
+        # CLONE_NEW* must trigger harness error (ok) and V3D (failed)
+        ck_c1 = self._run('10 clone(child_stack=NULL, flags=CLONE_NEWNS|SIGCHLD) = 12\n12 +++ exited with 0 +++\n10 +++ exited with 0 +++\n')
+        self.assertTrue(any("namespace" in e for e in ck_c1.harness_errors), ck_c1.harness_errors)
+        ck_c2 = self._run('10 clone(child_stack=NULL, flags=CLONE_NEWUSER|SIGCHLD) = -1 EPERM (Operation not permitted)\n10 +++ exited with 0 +++\n')
+        self.assertTrue(self._v3_rules(ck_c2), ck_c2.records())
 
 
 if __name__ == "__main__":

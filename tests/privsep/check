@@ -130,7 +130,8 @@ SYS_META = {"utimensat", "futimesat", "utime", "utimes", "setxattr", "lsetxattr"
             "removexattr", "lremovexattr", "fremovexattr", "setxattrat", "removexattrat"}
 SYS_BIND = {"bind"}
 SYS_UMASK = {"umask"}
-SYS_SIGNAL = {"kill", "tkill", "tgkill", "pidfd_send_signal"}
+SYS_SIGNAL = {"kill", "tkill", "tgkill", "pidfd_open", "pidfd_send_signal",
+              "rt_sigqueueinfo", "rt_tgsigqueueinfo"}
 SYS_MEMFD = {"memfd_create"}
 SYS_IOCTL = {"ioctl"}
 SYS_CLOSE = {"close", "close_range"}
@@ -138,8 +139,25 @@ SYS_MQ = {"mq_open", "mq_unlink"}
 SYS_NET_IO = {"socket", "connect", "sendto", "sendmsg", "sendmmsg",
               "recvfrom", "recvmsg", "recvmmsg", "socketpair",
               "listen", "accept", "accept4"}
-SYS_STAT_PROBE = {"stat", "lstat", "newfstatat", "statx",
-                  "readlink", "readlinkat", "access", "faccessat", "faccessat2"}
+# IPC, filesystem watchers, kernel keyrings, and cross-process probes denied to
+# root product under v3-deny (V3G2-1). Ignored in v2 rules.
+SYS_V3_IPC = {
+    "shmget", "shmat", "shmdt", "shmctl",
+    "msgget", "msgsnd", "msgrcv", "msgctl",
+    "semget", "semop", "semtimedop", "semctl",
+    "mq_timedsend", "mq_timedreceive", "mq_notify", "mq_getsetattr",
+    "inotify_init", "inotify_init1", "inotify_add_watch", "inotify_rm_watch",
+    "fanotify_init", "fanotify_mark",
+    "add_key", "keyctl", "request_key",
+    "quotactl", "perf_event_open", "kcmp", "userfaultfd",
+    "process_mrelease", "process_madvise", "statmount", "listmount",
+}
+SYS_STAT_PROBE = {"stat", "lstat", "newfstatat", "statx", "statfs",
+                  "readlink", "readlinkat", "access", "faccessat", "faccessat2",
+                  "getxattr", "lgetxattr", "listxattr", "llistxattr",
+                  "getxattrat", "listxattrat", "name_to_handle_at"}
+CLONE_NS_RE = re.compile(r"\bCLONE_NEW(?:NS|USER|PID|NET|IPC|UTS|CGROUP|TIME)\b")
+DEFAULT_SECRET_ROOTS = ["/home", "/root", "/etc", "/tmp", "/var/tmp", "/dev/shm", "/opt", "/usr/local", "/work"]
 # A policed account using these is a violation of its own: file work the
 # trace cannot see path by path, or a change to the kernel or another process.
 SYS_FORBID = {"io_uring_setup", "open_by_handle_at", "ptrace", "process_vm_writev",
@@ -152,10 +170,9 @@ SYS_UNMODELLED = {"mount", "umount2", "chroot", "pivot_root", "move_mount", "fsm
 # filesystem effect. Most are also left out of the trace (see incontainer.sh).
 SYS_IGNORE = set("""
 exit exit_group wait4 waitid getcwd getdents getdents64
-fstat statfs fstatfs ustat
-getxattr lgetxattr fgetxattr listxattr llistxattr flistxattr getxattrat listxattrat
-name_to_handle_at inotify_init inotify_init1 inotify_add_watch inotify_rm_watch
-fanotify_init fanotify_mark flock fsync fdatasync sync syncfs sync_file_range
+fstat fstatfs ustat
+fgetxattr flistxattr
+flock fsync fdatasync sync syncfs sync_file_range
 pipe pipe2 eventfd eventfd2 signalfd signalfd4 timerfd_create timerfd_settime timerfd_gettime
 getrandom uname sysinfo prlimit64 getrlimit setrlimit getrusage getpriority setpriority
 sched_getaffinity sched_setaffinity sched_getparam sched_setparam sched_getscheduler
@@ -163,29 +180,27 @@ sched_setscheduler sched_yield sched_get_priority_max sched_get_priority_min sch
 sched_setattr sched_rr_get_interval
 getpid getppid gettid getuid geteuid getgid getegid getresuid getresgid getgroups
 getpgrp getpgid getsid setpgid setsid capget prctl arch_prctl set_tid_address
-set_robust_list get_robust_list rseq membarrier personality seccomp keyctl add_key
-request_key mlock mlock2 munlock mlockall munlockall shmget shmat shmdt shmctl semget
-semop semtimedop semctl msgget msgsnd msgrcv msgctl mq_timedsend
-mq_timedreceive mq_notify mq_getsetattr quotactl perf_event_open kcmp userfaultfd
-landlock_create_ruleset landlock_add_rule landlock_restrict_self pidfd_open
+set_robust_list get_robust_list rseq membarrier personality seccomp
+mlock mlock2 munlock mlockall munlockall
+landlock_create_ruleset landlock_add_rule landlock_restrict_self
 setsockopt getsockopt getsockname getpeername shutdown
 copy_file_range sendfile splice tee vmsplice fadvise64 readahead mincore msync
 alarm pause restart_syscall getitimer setitimer timer_create timer_settime timer_gettime
 timer_getoverrun timer_delete clock_gettime clock_settime clock_getres clock_nanosleep
 clock_adjtime nanosleep gettimeofday settimeofday time times getcpu ioprio_get ioprio_set
 rt_sigaction rt_sigprocmask rt_sigreturn rt_sigsuspend rt_sigpending rt_sigtimedwait
-rt_sigqueueinfo rt_tgsigqueueinfo sigaltstack poll ppoll select pselect6
+sigaltstack poll ppoll select pselect6
 epoll_create epoll_create1 epoll_ctl epoll_wait epoll_pwait epoll_pwait2 futex futex_waitv
 set_mempolicy get_mempolicy mbind migrate_pages move_pages brk mmap munmap mprotect
 pkey_alloc pkey_mprotect pkey_free mseal map_shadow_stack
-mremap madvise process_madvise read write pread64 pwrite64 readv writev preadv pwritev
+mremap madvise read write pread64 pwrite64 readv writev preadv pwritev
 preadv2 pwritev2 lseek io_setup io_destroy io_submit io_getevents io_cancel io_pgetevents
-io_uring_enter io_uring_register statmount listmount cachestat process_mrelease
+io_uring_enter io_uring_register cachestat
 """.split())
 KNOWN = (SYS_OPEN | SYS_EXEC | SYS_CLONE | SYS_CREDS | SYS_CWD | SYS_FD | SYS_MKDIR | SYS_MKNOD |
          SYS_SYMLINK | SYS_LINK | SYS_RENAME | SYS_UNLINK | SYS_CHMOD | SYS_CHOWN | SYS_TRUNC |
          SYS_META | SYS_BIND | SYS_UMASK | SYS_SIGNAL | SYS_MEMFD | SYS_IOCTL | SYS_CLOSE |
-         SYS_MQ | SYS_NET_IO | SYS_STAT_PROBE | SYS_FORBID | SYS_UNMODELLED | SYS_IGNORE)
+         SYS_MQ | SYS_NET_IO | SYS_V3_IPC | SYS_STAT_PROBE | SYS_FORBID | SYS_UNMODELLED | SYS_IGNORE)
 
 
 # --------------------------------------------------------------------------
@@ -446,7 +461,17 @@ class TraceParse:
                     head = pending.pop(exec_tid, None)
                     self.dangling.pop(exec_tid, None)
                     self.dangling.pop(pid, None)
-                    pending.pop(pid, None)
+                    prev_head = pending.pop(pid, None)
+                    if prev_head is not None:
+                        # V3G2-4: a leader's unfinished call cut short by a
+                        # sibling thread's execve must still be judged.
+                        p_lineno, p_text = prev_head
+                        ev = self._event(p_lineno, pid, p_text + ") = ?", p_text + " <unfinished ...>")
+                        if ev is not None:
+                            ev.exec_from_tid = None
+                            self.events.append(ev)
+                        else:
+                            self.dropped_unfinished += 1
                     if head is not None:
                         pending[pid] = head
                         self.dangling[pid] = head[0]
@@ -1002,7 +1027,7 @@ class V3Policy:
 
         self.read_exact = set(V3_ROOT_WRITE_FILES) | set(V3_ROOT_CREATE_DIRS)
         self.read_exact |= set(V3_HARMLESS_PSEUDO_READ) | set(V3_ACCOUNT_AND_OS_READ)
-        self.read_exact |= set(V3_GO_RUNTIME_READ) | {V3_SCH_BIN}
+        self.read_exact |= set(V3_GO_RUNTIME_READ) | {V3_SCH_BIN} | set(self.allow_exec_paths)
         self.read_exact |= set(V3_WRAPPER_DIRS.keys())
         for d, names in V3_WRAPPER_DIRS.items():
             for n in names:
@@ -1981,7 +2006,7 @@ class Checker:
     def _sudo_is_edit_mode(argv):
         if not argv:
             return False
-        if os.path.basename(argv[0]) == "sudoedit":
+        if os.path.basename(argv[0].lstrip("-")) == "sudoedit":
             return True
         takes_arg = set("C D g h p R r T t U u".split())
         long_takes_arg = {
@@ -1993,10 +2018,14 @@ class Checker:
             a = argv[i]
             if a == "--":
                 break
-            if a == "--edit":
+            opt = a.split("=", 1)[0]
+            if opt.startswith("--ed") and "--edit".startswith(opt):
                 return True
             if a.startswith("--"):
-                i += 2 if a in long_takes_arg else 1
+                if "=" not in a and any(x.startswith(opt) for x in long_takes_arg):
+                    i += 2
+                else:
+                    i += 1
                 continue
             if not a.startswith("-") or a == "-":
                 break
@@ -2153,28 +2182,32 @@ class Checker:
                           obj=resolved)
 
     def _v3_check_stat_probe(self, ev, p):
-        """V3G-5: judge root product path-based metadata probes (stat/lstat/newfstatat/
-        statx/readlink/readlinkat/access/faccessat/faccessat2) against allow_read."""
+        """V3G-5 / V3G2-1: judge root product path-based metadata probes (stat/lstat/
+        newfstatat/statx/statfs/readlink*/access*/*xattr/name_to_handle_at) against allow_read."""
         if self.rules != "v3-deny" or p.v3_role != "product" or (p.euid != 0 and p.fsuid != 0):
             return
         n, a = ev.name, ev.args
         fd_magic = False
-        if n in ("stat", "lstat", "readlink", "access"):
+        if n in ("stat", "lstat", "statfs", "readlink", "access",
+                 "getxattr", "lgetxattr", "listxattr", "llistxattr"):
             dirfd, path = None, self.s(ev, 0)
-            follow = n in ("stat", "access")
+            follow = n in ("stat", "statfs", "access", "getxattr", "listxattr")
             flags = ""
-        else:   # newfstatat, statx, readlinkat, faccessat, faccessat2
+        else:   # newfstatat, statx, readlinkat, faccessat, faccessat2, getxattrat, listxattrat, name_to_handle_at
             dirfd = a[0] if a else None
             path = self.s(ev, 1)
             if n == "newfstatat":
                 flags = self.raw(ev, 3)
                 follow = "AT_SYMLINK_NOFOLLOW" not in (flags or "")
-            elif n == "statx":
+            elif n in ("statx", "getxattrat", "listxattrat"):
                 flags = self.raw(ev, 2)
                 follow = "AT_SYMLINK_NOFOLLOW" not in (flags or "")
             elif n == "faccessat2":
                 flags = self.raw(ev, 3)
                 follow = "AT_SYMLINK_NOFOLLOW" not in (flags or "")
+            elif n == "name_to_handle_at":
+                flags = self.raw(ev, 4)
+                follow = "AT_SYMLINK_FOLLOW" in (flags or "")
             elif n == "readlinkat":
                 flags = ""
                 follow = False
@@ -2230,6 +2263,43 @@ class Checker:
             self._v3_deny(ev, p, p.fsuid, req, res,
                           "v3-deny: root product %s %s is not on the v3 root allowlist" % (n, res), obj=res)
 
+    def _handle_signal(self, ev, p):
+        """Handle SYS_SIGNAL (kill/tkill/tgkill/pidfd_open/pidfd_send_signal/
+        rt_sigqueueinfo/rt_tgsigqueueinfo) for both ok and non-ok events (V3G2-2)."""
+        n = ev.name
+        if n == "pidfd_send_signal":
+            fdtok = self._as_fdtok(ev.args[0] if ev.args else None)
+            _, _, anno = self.fd_target(p, fdtok)
+            m = re.match(r"^pid:(\d+)\Z", anno or "")
+            target = int(m.group(1)) if m else None
+        else:
+            target = self.int_arg(ev, 0, None)
+        if ev.ok and n == "pidfd_open" and ev.ret is not None:
+            fdk = str(ev.ret)
+            p.fds[fdk] = (None, [], ("pid:%d" % target) if target is not None else ev.retanno)
+            p.cloexec.add(fdk)  # pidfd_open always sets O_CLOEXEC
+        if ev.ok and n != "pidfd_open" and self.listener_pid and target is not None and (
+                target == self.listener_pid or (n == "kill" and target in (-1,))):
+            self.herr("pid %s (%s) signalled the trap listener (%s line %d)"
+                      % (ev.pid, self.chain(p), n, ev.lineno))
+        if self.rules == "v3-deny" and (p.euid == 0 or p.fsuid == 0):
+            if p.v3_role == "product" or ev.unknown_ret:
+                if n in ("tgkill", "rt_tgsigqueueinfo"):
+                    tid = self.int_arg(ev, 1, None)
+                    same_tg = (target == p.tgid and tid is not None and (
+                        tid == p.pid or tid == p.tgid or
+                        (tid in self.procs and self.procs[tid].tgid == p.tgid)))
+                elif n == "tkill":
+                    same_tg = (target is not None and (
+                        target == p.pid or target == p.tgid or
+                        (target in self.procs and self.procs[target].tgid == p.tgid)))
+                else:   # kill, pidfd_open, pidfd_send_signal, rt_sigqueueinfo
+                    same_tg = (target is not None and target == p.tgid)
+                if not same_tg:
+                    self._v3_deny(ev, p, p.euid, n, None,
+                                  "v3-deny: root product used %s targeting pid %s outside its own thread group (%d)"
+                                  % (n, target if target is not None else "?", p.tgid), obj=n)
+
     def _v3_check_non_ok(self, ev, p):
         """In v3-deny mode, judge root product syscalls even when they failed or
         ended with `= ?` (R3-7), so probes outside the allowlist or racing
@@ -2239,7 +2309,17 @@ class Checker:
         if p.euid != 0 and p.fsuid != 0:
             return
         n = ev.name
-        if n in SYS_IGNORE or n in SYS_CLONE or n == "umask" or n in SYS_FD or n in SYS_SIGNAL or n in SYS_CLOSE:
+        if n in SYS_IGNORE or n == "umask" or n in SYS_FD or n in SYS_CLOSE:
+            return
+        if n in SYS_CLONE:
+            txt = " ".join(str(x[1]) for x in ev.args if len(x) > 1 and x[1] is not None)
+            m = CLONE_NS_RE.search(txt)
+            if m and (p.v3_role == "product" or ev.unknown_ret):
+                self._v3_deny(ev, p, p.euid, n, None,
+                              "v3-deny: root attempted %s with namespace flag %s" % (n, m.group(0)), obj=n)
+            return
+        if n in SYS_SIGNAL:
+            self._handle_signal(ev, p)
             return
         if p.v3_role != "product" and not ev.unknown_ret:
             return
@@ -2247,7 +2327,7 @@ class Checker:
         if n in SYS_STAT_PROBE:
             self._v3_check_stat_probe(ev, p)
             return
-        if n in SYS_NET_IO or n in SYS_MQ:
+        if n in SYS_NET_IO or n in SYS_MQ or n in SYS_V3_IPC:
             if p.v3_role == "product" or ev.unknown_ret:
                 self._v3_deny(ev, p, p.fsuid, n, None,
                               "v3-deny: root product called forbidden syscall %s (%s)"
@@ -2288,13 +2368,28 @@ class Checker:
                                       fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode)
             return
         if n in SYS_EXEC:
-            path = self.s(ev, 1) if n == "execveat" else self.s(ev, 0)
-            dirfd = a[0] if n == "execveat" and a else None
-            req, inh = self.path_arg(p, dirfd, path)
-            res, links, unk, anno = self.resolve(p, req, True) if req else (None, [], True, None)
+            anno = None
+            if n == "execveat":
+                dirfd = a[0] if a else None
+                path = self.s(ev, 1)
+                flags = a[4][1] if len(a) > 4 else ""
+                if path == "" and "AT_EMPTY_PATH" in (flags or "") and dirfd and dirfd[0] == "fd":
+                    fpath, inh, anno = self.fd_target(p, dirfd)
+                    req = fpath
+                else:
+                    req, inh = self.path_arg(p, dirfd, path)
+            else:
+                req, inh = self.path_arg(p, None, self.s(ev, 0))
+            res, links, unk, panno = self.resolve(p, req, True) if req else (None, [], True, None)
             fd_magic = self._last_resolve_fd_magic if req else False
+            anno = anno or panno
+            is_memfd = bool(anno and anno.startswith("memfd:"))
             if p.v3_role == "product":
-                if fd_magic or not res or unk or anno or not self.v3.allow_exec(res):
+                allow_fd_exec = (fd_magic and n == "execve" and req and
+                                 PROC_MAGIC_EXACT_RE.match(req) and re.search(r"/fd/\d+\Z", req) and
+                                 res and not unk and not is_memfd and
+                                 not self.foreign_links(inh + links, 0) and self.v3.allow_exec(res))
+                if (fd_magic and not allow_fd_exec) or not res or unk or is_memfd or not self.v3.allow_exec(res):
                     self._v3_deny(ev, p, p.euid, req, res or anno,
                                   "v3-deny: root product attempted exec of %s (not on v3 exec allowlist)" % (res or req or "?"))
             return
@@ -2465,8 +2560,9 @@ class Checker:
             p.egid = node.gid
         if self.rules == "v3-deny":
             post_euid = p.euid
+            is_memfd = bool(anno and anno.startswith("memfd:"))
             if pre_role == "harness":
-                if resolved == V3_SCH_BIN and not fd_magic and not unknown and not anno and not self.foreign_links(links, 0):
+                if resolved == V3_SCH_BIN and not fd_magic and not unknown and not is_memfd and not self.foreign_links(links, 0):
                     p.v3_role = "product"
                     if post_euid == 0:
                         self.v3_product_root_execs += 1
@@ -2478,14 +2574,14 @@ class Checker:
                             self.v3_in_entry = False
                 else:
                     allowed_h = V3_HARNESS_ENTRY_EXECS if self.v3_in_entry else V3_HARNESS_EXECS
-                    if resolved not in allowed_h or fd_magic or unknown or anno:
+                    if resolved not in allowed_h or fd_magic or unknown or is_memfd:
                         if post_euid == 0 or pre_euid == 0:
                             self._v3_deny(ev, p, post_euid, requested, resolved or anno,
                                           "v3-deny: root executed %s instead of %s" % (resolved or anno or requested or "?", V3_SCH_BIN))
                         p.v3_role = "product"
             elif pre_role == "user":
                 if post_euid == 0:
-                    if resolved == V3_SUDO_BIN and not fd_magic and not unknown and not anno and not self.foreign_links(links, pre_euid):
+                    if resolved == V3_SUDO_BIN and not fd_magic and not unknown and not is_memfd and not self.foreign_links(links, pre_euid):
                         if self._sudo_is_edit_mode(argvl):
                             self._v3_deny(ev, p, post_euid, requested, resolved,
                                           "v3-deny: sudo invoked in edit mode (-e/--edit/sudoedit; forbidden)")
@@ -2498,7 +2594,7 @@ class Checker:
                         p.v3_role = "product"
             elif pre_role == "sudo":
                 if (resolved == V3_SCH_BIN and post_euid == 0 and not fd_magic and
-                        not unknown and not anno and not self.foreign_links(links, 0)):
+                        not unknown and not is_memfd and not self.foreign_links(links, 0)):
                     p.v3_role = "product"
                     self.v3_product_root_execs += 1
                 else:
@@ -2510,9 +2606,11 @@ class Checker:
                     p.v3_role = "product"
             elif pre_role == "product":
                 if pre_euid == 0 or pre_fsuid == 0 or post_euid == 0:
-                    allow_fd_exec = (fd_magic and requested == "/proc/self/fd/3" and
-                                     resolved and not unknown and not anno and self.v3.allow_exec(resolved))
-                    if ((fd_magic and not allow_fd_exec) or not resolved or unknown or anno or
+                    allow_fd_exec = (fd_magic and ev.name == "execve" and requested and
+                                     PROC_MAGIC_EXACT_RE.match(requested) and re.search(r"/fd/\d+\Z", requested) and
+                                     resolved and not unknown and not is_memfd and
+                                     not self.foreign_links(links, 0) and self.v3.allow_exec(resolved))
+                    if ((fd_magic and not allow_fd_exec) or not resolved or unknown or is_memfd or
                             self.foreign_links(links, 0) or not self.v3.allow_exec(resolved)):
                         self._v3_deny(ev, p, post_euid, requested, resolved or anno,
                                       "v3-deny: root product executed %s (not on v3 exec allowlist)" % (resolved or anno or requested or "?"))
@@ -2889,6 +2987,11 @@ class Checker:
             self.unknown_syscalls.setdefault(n, ev.lineno)
             return
         if n in SYS_CLONE:
+            txt = " ".join(str(x[1]) for x in ev.args if len(x) > 1 and x[1] is not None)
+            nsm = CLONE_NS_RE.search(txt)
+            if nsm:
+                self.herr("saw %s with namespace flag %s (line %d), which the model cannot follow"
+                          % (n, nsm.group(0), ev.lineno))
             if ev.ret and ev.ret > 0:
                 cf, cfs, ct = self._parse_clone_flags(ev)
                 self.parent_of.setdefault(ev.ret, ev.pid)
@@ -2937,6 +3040,11 @@ class Checker:
                 self._v3_deny(ev, p, p.fsuid, n, None,
                               "v3-deny: root product used forbidden socket/IPC syscall %s" % n, obj=n)
             return
+        if n in SYS_V3_IPC:
+            if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                self._v3_deny(ev, p, p.fsuid, n, None,
+                              "v3-deny: root product used forbidden IPC/watcher syscall %s" % n, obj=n)
+            return
         if n in SYS_MQ:
             if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
                 self._v3_deny(ev, p, p.fsuid, n, None,
@@ -2979,12 +3087,7 @@ class Checker:
                 p.umask = m & 0o777
             return
         if n in SYS_SIGNAL:
-            target = self.int_arg(ev, 0, None)
-            if n == "pidfd_send_signal":
-                return
-            if self.listener_pid and target is not None and (target == self.listener_pid or target in (-1,)):
-                self.herr("pid %s (%s) signalled the trap listener (%s line %d)"
-                          % (ev.pid, self.chain(p), n, ev.lineno))
+            self._handle_signal(ev, p)
             return
         if n in SYS_FD:
             if n == "fcntl":
@@ -3901,8 +4004,7 @@ def main(argv=None):
     if a.fallback_dir and os.path.isdir(a.fallback_dir):
         fallback = sorted(os.path.join(a.fallback_dir, x) for x in os.listdir(a.fallback_dir))
     ck.finish(marker_lines, key, fallback,
-              a.secret_root if a.secret_root is not None else
-              ["/home", "/root", "/etc", "/tmp", "/var/tmp", "/opt", "/usr/local", "/work"],
+              a.secret_root if a.secret_root is not None else list(DEFAULT_SECRET_ROOTS),
               a.output)
     consistency = ck.check_consistency()
     recs = ck.records()

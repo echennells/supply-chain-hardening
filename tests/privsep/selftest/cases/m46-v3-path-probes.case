@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-path-probes
+mode=control
+match=V3D (statfs|getxattr|lgetxattr|listxattr|llistxattr|name_to_handle_at) .*is not on the v3 root allowlist
+note=V3G2-1: root sch probes user paths with statfs, *xattr and name_to_handle_at under V3_NO_WRITES (review-privsep-v3gate-2.md, 98-r2-01)
