@@ -5,7 +5,8 @@
 # there is none) must then fail. Prints one line per mutant and exits non-zero if
 # any survives. Run from the repo root, with Go:
 #   bash tests/v2golden/mutants.sh [id-prefix]
-# W*: Merge's npm view (S3C1-1, S3C1-6).
+# W*: Merge's npm view (S3C1-1, S3C1-6); V*: render's checks, each deleted
+# (S3C1-2, S3C1-3, S3C1-5).
 set -u
 root=$(pwd)
 only="${1:-}"
@@ -57,6 +58,31 @@ S4|~|selfcheck|~|selfcheck.go|~|	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 S5|~|selfcheck|~|selfcheck.go|~|	for i := 0; i < 2 && i < len(ls); i++ {|~|	for i := 0; i < 1 && i < len(ls); i++ {
 E1|~|envfile|~|envfile.go|~|	if at > 0 && !strings.HasSuffix(lines[at-1], "\n") {|~|	if false {
 E2|~|envfile|~|envfile.go|~|		lines = append(lines[:n0:n0], lines[n1+1:]...)|~|		lines = append(lines[:n1+1:n1+1], lines[n1+1:]...)
+V01|~|render|~|settings.go|~|	check("bun_auto", wordRe, s.BunAuto)|~|
+V02|~|render|~|settings.go|~|	check("uv_allow_insecure_host", hostRe, s.UVAllowInsecureHost...)|~|
+V03|~|render|~|settings.go|~|	check("pnpm_built_dependencies", pkgRe, s.PnpmBuiltDependencies...)|~|
+V04|~|render|~|settings.go|~|	check("composer_audit_abandoned", wordRe, s.ComposerAuditAbandoned)|~|
+V05|~|render|~|settings.go|~|	check("go_sumdb", goRe, s.GoSumDB)|~|
+V06|~|render|~|settings.go|~|	check("go_proxy", goRe, s.GoProxy)|~|
+V07|~|render|~|settings.go|~|	check("go_private", goRe, s.GoPrivate)|~|
+V08|~|render|~|settings.go|~|	check("go_noproxy", goRe, s.GoNoProxy)|~|
+V09|~|render|~|settings.go|~|	check("go_insecure", goRe, s.GoInsecure)|~|
+V10|~|render|~|settings.go|~|	check("go_nosumdb", goRe, s.GoNoSumDB)|~|
+V11|~|render|~|settings.go|~|	check("goflags_mod", goRe, s.GoFlagsMod)|~|
+V12|~|render|~|settings.go|~|	check("pnpm_minimum_release_age_exclude", pkgRe, s.PnpmMinReleaseAgeExclude...)|~|
+V13|~|render|~|settings.go|~|		check("bun_security_scanner", pkgRe, s.BunSecurityScanner)|~|
+V14|~|render|~|settings.go|~|	check("yarn_checksum_behavior", wordRe, s.YarnChecksumBehavior)|~|
+V15|~|render|~|settings.go|~|	check("yarn_unsafe_http_whitelist", hostRe, s.YarnUnsafeHTTPWhitelist...)|~|
+V16|~|render|~|settings.go|~|	check("uv_index_strategy", wordRe, s.UVIndexStrategy)|~|
+V17|~|render|~|settings.go|~|	check("cargo_cooldown_violation_action", wordRe, s.CargoCooldownViolationAction)|~|
+V18|~|render|~|settings.go|~|		check("cargo_cooldown_allow_exact crate", crateRe, a.Crate)|~|
+V19|~|render|~|settings.go|~|		check("cargo_cooldown_allow_exact version", versionRe, a.Version)|~|
+V20|~|render|~|settings.go|~|		check("cargo_install_root", pathRe, s.CargoInstallRoot)|~|
+V21|~|render|~|settings.go|~|	check("podman_allowed_registries", registryRe, s.PodmanAllowedRegistries...)|~|
+V22|~|render|~|settings.go|~|		errs = append(errs, errors.New("pnpm_allowlist_conflict_action must be fail or warn"))|~|		_ = 0
+V23|~|render|~|settings.go|~|namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction != "warn"|~|namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction == "never"
+V24|~|render|~|settings.go|~|`^@?[a-zA-Z0-9_./-]+$`|~|`^@?[a-zA-Z0-9_.*/-]+$`
+V25|~|render|~|settings.go|~|		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) && !slices.Contains(out, b) {|~|		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) {
 W01|~|npmrc|~|npmrc.go|~|	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {|~|	if d := s.dropV2(seg); d || len(nv.targets) >= 0 || s.stricter {
 W02|~|npmrc|~|npmview.go|~|		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {|~|		if j := strings.IndexByte(seg, ']'); j > 0 && strings.Trim(seg[j+1:], " \t") == "" {
 W03|~|npmrc|~|npmview.go|~|		if j, ok := parseJSON(v); ok {|~|		if j, ok := parseJSON(v); false && ok {

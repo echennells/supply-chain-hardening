@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -336,35 +337,120 @@ func firstDiff(got, want []byte) string {
 	return fmt.Sprintf("first difference at byte %d:\n got ...%q\nwant ...%q", i, got[lo:min(len(got), i+80)], want[lo:min(len(want), i+80)])
 }
 
-// A tunable that would change a file's structure is refused, naming the
-// variable and not the value.
+// validation: for every string and []string field of Settings, a value just
+// inside what Render takes and one just outside it, and the v2 variable the
+// refusal names; or, in notCharset, why the field has no charset of its own.
+var validation = map[string]struct {
+	v2        string
+	good, bad any
+}{
+	"PnpmMinReleaseAgeExclude":        {"pnpm_minimum_release_age_exclude", []string{"@types/node"}, []string{"@acme/*"}},
+	"PnpmBuiltDependencies":           {"pnpm_built_dependencies", []string{"@swc/core"}, []string{"@swc/core\n"}},
+	"PnpmAllowlistConflictAction":     {"pnpm_allowlist_conflict_action", "warn", "Fail"},
+	"BunAuto":                         {"bun_auto", "fallback", "fall_back"},
+	"BunSecurityScanner":              {"bun_security_scanner", "@socketsecurity/bun-security-scanner", "@socketsecurity/bun security scanner"},
+	"YarnChecksumBehavior":            {"yarn_checksum_behavior", "ignore", "Ignore"},
+	"YarnUnsafeHTTPWhitelist":         {"yarn_unsafe_http_whitelist", []string{"*.corp.example"}, []string{"*.corp.example/"}},
+	"UVExcludeNewer":                  {"uv_exclude_newer", "2026-10-19T00:00:00Z", "2026-10-19T00:00:00"},
+	"UVIndexStrategy":                 {"uv_index_strategy", "unsafe-best-match", "unsafe_best_match"},
+	"UVAllowInsecureHost":             {"uv_allow_insecure_host", []string{"localhost:8080"}, []string{"localhost:8080/"}},
+	"PipUploadedPriorTo":              {"pip_uploaded_prior_to", "2026-09-01T00:00:00Z", "2026-09-01T00:00:00+00:00"},
+	"GoSumDB":                         {"go_sumdb", "off", "of f"},
+	"GoProxy":                         {"go_proxy", "https://goproxy.corp.example|direct", "https://goproxy.corp.example|direct'"},
+	"GoPrivate":                       {"go_private", "*.corp.example,github.com/acme", "*.corp.example;github.com/acme"},
+	"GoNoProxy":                       {"go_noproxy", "github.com/acme", "github.com/$acme"},
+	"GoInsecure":                      {"go_insecure", "git.corp.example", "git.corp.example\\"},
+	"GoNoSumDB":                       {"go_nosumdb", "example.com", "example.com`"},
+	"GoFlagsMod":                      {"goflags_mod", "readonly", "readonly\""},
+	"ComposerAuditAbandoned":          {"composer_audit_abandoned", "report", "Report"},
+	"CargoCooldownViolationAction":    {"cargo_cooldown_violation_action", "fallback", "fall back"},
+	"CargoInstallRoot":                {"cargo_install_root", "/opt/cargo", "opt/cargo"},
+	"PodmanAllowedRegistries":         {"podman_allowed_registries", []string{"ghcr.io/acme"}, []string{"ghcr.io//acme"}},
+	"CargoCooldownAllowExact.Crate":   {"cargo_cooldown_allow_exact crate", "serde", "serde!"},
+	"CargoCooldownAllowExact.Version": {"cargo_cooldown_allow_exact version", "1.0.219", "1.0 219"},
+}
+
+// set puts v in Settings' field name (a path "Field" or "Field.Sub" into a
+// one-element slice of structs).
+func set(t *testing.T, s *Settings, name string, v any) {
+	t.Helper()
+	top, sub, _ := strings.Cut(name, ".")
+	f := reflect.ValueOf(s).Elem().FieldByName(top)
+	if !f.IsValid() {
+		t.Fatalf("Settings has no %s", top)
+	}
+	if sub != "" {
+		e := reflect.New(f.Type().Elem()).Elem()
+		for i := 0; i < e.NumField(); i++ {
+			e.Field(i).SetString("x")
+		}
+		e.FieldByName(sub).Set(reflect.ValueOf(v))
+		f.Set(reflect.Append(reflect.MakeSlice(f.Type(), 0, 1), e))
+		return
+	}
+	f.Set(reflect.ValueOf(v))
+}
+
+// Every string and []string field of Settings (and of its slices of structs)
+// is refused just outside the characters or words Render takes, naming the v2
+// variable and not the value, and taken just inside (the control). So
+// deleting any one check fails this test. The window and the cutoffs are
+// policy's: TestValidateRanges.
 func TestValidateRefuses(t *testing.T) {
 	now := Facts{Now: time.Unix(1796301296, 0)}
-	for name, mod := range map[string]func(*Settings){
-		"pnpm":     func(s *Settings) { s.PnpmMinReleaseAgeExclude = []string{`x"\n- y`} },
-		"yarn":     func(s *Settings) { s.YarnUnsafeHTTPWhitelist = []string{"a b"} },
-		"go":       func(s *Settings) { s.GoProxy = "https://x' ; rm -rf ~ ; '" },
-		"podman":   func(s *Settings) { s.PodmanAllowedRegistries = []string{`docker.io": [{}], "x`} },
-		"cargo":    func(s *Settings) { s.CargoInstallRoot = "relative/path" },
-		"crate":    func(s *Settings) { s.CargoCooldownAllowExact = []CrateVersion{{"serde\"", "1"}} },
-		"scanner":  func(s *Settings) { s.BunSecurityScanner = "x\ny" },
-		"hours":    func(s *Settings) { s.ReleaseAgeHours = 0 },
-		"uvpin":    func(s *Settings) { s.UVExcludeNewer = "yesterday" },
-		"strategy": func(s *Settings) { s.UVIndexStrategy = "First" },
-	} {
-		s := Defaults()
-		mod(&s)
-		_, err := Render(s, now)
-		if err == nil {
-			t.Errorf("%s: accepted", name)
-			continue
+	seen := map[string]bool{}
+	st := reflect.TypeOf(Settings{})
+	for i := 0; i < st.NumField(); i++ {
+		f := st.Field(i)
+		switch {
+		case f.Type.Kind() == reflect.String, f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.String:
+			seen[f.Name] = true
+		case f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Struct:
+			for j := 0; j < f.Type.Elem().NumField(); j++ {
+				seen[f.Name+"."+f.Type.Elem().Field(j).Name] = true
+			}
 		}
-		if strings.Contains(err.Error(), "rm -rf") || strings.Contains(err.Error(), "serde\"") {
-			t.Errorf("%s: the error carries the value: %v", name, err)
+	}
+	for name := range seen {
+		if _, ok := validation[name]; !ok {
+			t.Errorf("Settings.%s takes text, and the test has no value outside what Render takes for it", name)
+		}
+	}
+	for name, c := range validation {
+		if !seen[name] {
+			t.Errorf("validation names %s, which is not a text field of Settings", name)
+		}
+		s := Defaults()
+		set(t, &s, name, c.good)
+		if _, err := Render(s, now); err != nil {
+			t.Errorf("%s: %q refused: %v", name, c.good, err)
+		}
+		s = Defaults()
+		set(t, &s, name, c.bad)
+		_, err := Render(s, now)
+		switch {
+		case err == nil:
+			t.Errorf("%s: %q accepted", name, c.bad)
+		case !strings.Contains(err.Error(), c.v2):
+			t.Errorf("%s: the refusal does not name %s: %v", name, c.v2, err)
+		case strings.Contains(err.Error(), fmt.Sprint(c.bad)) || strings.Contains(err.Error(), strings.Trim(fmt.Sprint(c.bad), "[]")):
+			t.Errorf("%s: the refusal carries the value: %v", name, err)
 		}
 	}
 	if _, err := Render(Defaults(), now); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The window: 1 to 8760 hours (v2 has no upper bound: DECISION FOR ERIC).
+func TestValidateRanges(t *testing.T) {
+	now := Facts{Now: time.Unix(1796301296, 0)}
+	for h, ok := range map[int]bool{0: false, -1: false, 1: true, 8760: true, 8761: false} {
+		s := Defaults()
+		s.ReleaseAgeHours = h
+		if _, err := Render(s, now); (err == nil) != ok {
+			t.Errorf("release_age_hours %d: %v", h, err)
+		}
 	}
 }
 
