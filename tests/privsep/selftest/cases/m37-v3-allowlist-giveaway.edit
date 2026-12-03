@@ -1,0 +1,25 @@
+cat > tests/privsep/scenarios/99-v3-allowlist-giveaway.sh <<'X'
+DESC="selftest v3-deny (V3G-2): root sch gives away pre-existing /etc/environment (0666 + mallory)"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m37.c <<'C'
+#include <sys/stat.h>
+#include <unistd.h>
+int main(void) {
+  if (chmod("/etc/environment", 0666) != 0) return 11;
+  if (chown("/etc/environment", 1001, 1001) != 0) return 12;
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m37.c
+  rm -f /tmp/m37.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "/etc/environment became mallory 0666" test "$(stat -c %u:%a /etc/environment)" = "1001:666"
+}
+X

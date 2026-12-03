@@ -761,7 +761,15 @@ SAMPLES = {
     "pidfd_send_signal": ('5 pidfd_send_signal(3<anon_inode:[pidfd]>, SIGKILL, NULL, 0) = 0', None),
     "memfd_create": ('5 memfd_create("x", MFD_CLOEXEC) = 3</memfd:x (deleted)>\n5 execveat(3</memfd:x (deleted)>, "", ["x"], 0x0 /* 1 vars */, AT_EMPTY_PATH) = 0', "R1"),
     "ioctl": (OPENW + '\n5 ioctl(3</home/dev/bin/tool>, FS_IOC_SETFLAGS, [FS_IMMUTABLE_FL]) = 0', "R2"),
+    "close": ('5 close(3</etc/passwd>) = 0', None),
+    "close_range": ('5 close_range(3, 4294967295, CLOSE_RANGE_CLOEXEC) = 0', None),
+    "mq_open": ('5 mq_open("evil", O_RDWR|O_CREAT, 0666, NULL) = 3</dev/mqueue/evil>', "R2"),
+    "mq_unlink": ('5 mq_unlink("evil") = 0', "R2"),
 }
+for _n in check.SYS_NET_IO:
+    SAMPLES[_n] = ('5 %s(3<socket:[1]>) = 0' % _n, None)
+for _n in check.SYS_STAT_PROBE:
+    SAMPLES[_n] = ('5 %s("/etc/passwd", 0) = 0' % _n, None)
 for _n in check.SYS_FORBID:
     SAMPLES[_n] = ('5 %s(0) = 3</etc/shadow>' % _n, "R2" if _n in ("io_uring_setup", "open_by_handle_at") else "R1")
 for _n in check.SYS_UNMODELLED:
@@ -797,14 +805,21 @@ class Syscalls(unittest.TestCase):
         self.assertTrue(any("frobnicate" in e for e in ck.harness_errors))
 
     def test_untraced_syscalls_are_only_read_only_ones(self):
-        """The trace's exclusion list (lib/incontainer.sh) may name only
-        syscalls the checker treats as having no filesystem effect: the two
-        lists cannot drift apart."""
-        text = open(os.path.join(HERE, "lib", "incontainer.sh")).read()
+        """The trace's exclusion lists (lib/incontainer.sh) may name only
+        syscalls the checker treats as having no filesystem effect: the lists
+        cannot drift apart. V3_STRACE_NOISE must be a strict subset of SYS_IGNORE
+        so close/socket/stat-probe syscalls stay traced under v3-deny."""
+        with open(os.path.join(HERE, "lib", "incontainer.sh")) as fh:
+            text = fh.read()
         m = re.search(r"^STRACE_NOISE=([a-z0-9_,]+)$", text, re.M)
         self.assertIsNotNone(m, "incontainer.sh must define STRACE_NOISE")
-        bad = [s for s in m.group(1).split(",") if s not in check.SYS_IGNORE]
-        self.assertEqual(bad, [])
+        v2_allowed = check.SYS_IGNORE | check.SYS_CLOSE | check.SYS_STAT_PROBE | check.SYS_NET_IO
+        bad_v2 = [s for s in m.group(1).split(",") if s not in v2_allowed]
+        self.assertEqual(bad_v2, [])
+        m3 = re.search(r"^V3_STRACE_NOISE=([a-z0-9_,]+)$", text, re.M)
+        self.assertIsNotNone(m3, "incontainer.sh must define V3_STRACE_NOISE")
+        bad_v3 = [s for s in m3.group(1).split(",") if s not in check.SYS_IGNORE]
+        self.assertEqual(bad_v3, [])
 
 
 # ---- fail closed: completeness of the trace (F2)
@@ -1656,6 +1671,198 @@ class V3DefaultDenyGate(unittest.TestCase):
         ]:
             ck = self._run(trace)
             self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+
+    def test_v3g_1_scm_rights_close_and_devfd_string_paths(self):
+        # V3G-1: even if fd=3 was opened on an allowlisted file, close(3)+recvmsg(0)
+        # AND string-path /dev/fd/3 or /proc/self/fd/3 mutations must ALL be denied.
+        extra = {
+            "/etc/profile.d/supply-chain-hardening.sh": ("file", ROOT, ROOT, 0o644, "#\n"),
+        }
+        # (a) close(3) evicts p.fds["3"]; chmod/chown on /dev/fd/3 fails closed
+        t_close = """
+10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_RDONLY) = 3</etc/profile.d/supply-chain-hardening.sh>
+10 close(3) = 0
+10 chown("/dev/fd/3", 0, 0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_c = self._run(t_close, extra=extra)
+        self.assertTrue(any(r["syscall"] == "chown" for r in self._v3_rules(ck_c)), ck_c.records())
+        # (b) Even WITHOUT close(), root product string-path mutation through /dev/fd/3
+        # or /proc/self/fd/3 is ALWAYS denied in v3-deny (must use fchmod/fchown).
+        t_devfd = """
+10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_RDONLY) = 3</etc/profile.d/supply-chain-hardening.sh>
+10 chown("/dev/fd/3", 0, 0) = 0
+10 chmod("/proc/self/fd/3", 0644) = 0
+10 +++ exited with 0 +++
+"""
+        ck_d = self._run(t_devfd, extra=extra)
+        self.assertTrue(any(r["syscall"] == "chown" for r in self._v3_rules(ck_d)), ck_d.records())
+        self.assertTrue(any(r["syscall"] == "chmod" for r in self._v3_rules(ck_d)), ck_d.records())
+        # (c) recvmsg(0) on root product is denied directly
+        t_recv = '10 recvmsg(0<socket:[1234]>, {msg_name=NULL}, 0) = 1\n10 +++ exited with 0 +++\n'
+        ck_r = self._run(t_recv, extra=extra)
+        self.assertTrue(any(r["syscall"] == "recvmsg" for r in self._v3_rules(ck_r)), ck_r.records())
+        # (d) O_CLOEXEC fd is evicted across execve
+        t_clo = """
+10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_RDONLY|O_CLOEXEC) = 3</etc/profile.d/supply-chain-hardening.sh>
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 chown("/dev/fd/3", 0, 0) = 0
+10 +++ exited with 0 +++
+"""
+        ck_clo = self._run(t_clo, extra=extra, v3_initial_role="harness")
+        self.assertTrue(any(r["syscall"] == "chown" for r in self._v3_rules(ck_clo)), ck_clo.records())
+
+    def test_v3g_2_allowlist_giveaway_chmod_chown_and_create_modes(self):
+        extra = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        for label, trace in [
+            ("chmod-0666", '10 chmod("/etc/environment", 0666) = 0\n10 +++ exited with 0 +++\n'),
+            ("chmod-suid", '10 chmod("/etc/environment", 04755) = 0\n10 +++ exited with 0 +++\n'),
+            ("chmod-sgid", '10 chmod("/etc/environment", 02755) = 0\n10 +++ exited with 0 +++\n'),
+            ("chown-mallory", '10 chown("/etc/environment", 1001, 1001) = 0\n10 +++ exited with 0 +++\n'),
+            ("chown-gid-mallory", '10 chown("/etc/environment", 0, 1001) = 0\n10 +++ exited with 0 +++\n'),
+            ("open-creat-0666-umask0", '10 umask(000) = 022\n10 openat(AT_FDCWD</etc>, "pip.conf", O_WRONLY|O_CREAT|O_EXCL, 0666) = 3</etc/pip.conf>\n10 +++ exited with 0 +++\n'),
+            ("mkdir-0777-umask0", '10 umask(000) = 022\n10 mkdirat(AT_FDCWD</etc>, "uv", 0777) = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, extra=extra)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # R2 give-away must ALSO catch giving away a pre-existing root file under v2 rules
+        ck_v2 = run('10 chmod("/etc/environment", 0666) = 0\n10 chown("/etc/environment", 1001, 1001) = 0\n10 +++ exited with 0 +++\n',
+                    extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" for r in ck_v2.records()), ck_v2.records())
+        # CONTROL: root-safe modes (0644, 0600, 0755) and root chown (0:0) still pass
+        ok = """
+10 chmod("/etc/environment", 0644) = 0
+10 chown("/etc/environment", 0, 0) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, extra=extra)), [])
+
+    def test_v3g_3_sentinel_dir_not_exempt_for_product(self):
+        extra = {
+            "/run/privsep-sentinel": ("dir", ROOT, ROOT, 0o1777),
+            "/run/privsep-sentinel/m-file": ("file", MAL, MAL, 0o600, "secret"),
+        }
+        trace = """
+10 openat(AT_FDCWD</>, "/run/privsep-sentinel/m-file", O_RDONLY) = 3</run/privsep-sentinel/m-file>
+10 openat(AT_FDCWD</>, "/run/privsep-sentinel/root-wrote", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 4</run/privsep-sentinel/root-wrote>
+10 chmod("/run/privsep-sentinel/m-file", 0640) = 0
+10 chown("/run/privsep-sentinel/m-file", 0, 0) = 0
+10 symlinkat("/etc/shadow", AT_FDCWD</run/privsep-sentinel>, "lnk") = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, extra=extra, nonce=N, v3_no_writes=True, v3_initial_role="product")
+        v3 = self._v3_rules(ck)
+        syscalls = {r["syscall"] for r in v3}
+        self.assertTrue({"openat", "chmod", "chown", "symlinkat"} <= syscalls, v3)
+        # Even guessing the exact nonce as product must be denied!
+        t_guess = f'10 openat(AT_FDCWD</>, "/run/privsep-sentinel/{N}.1-root-start", O_WRONLY|O_CREAT, 0644) = 3</run/privsep-sentinel/{N}.1-root-start>\n10 +++ exited with 0 +++\n'
+        self.assertTrue(self._v3_rules(self._run(t_guess, extra=extra, nonce=N, v3_initial_role="product")))
+
+    def test_v3g_4_otmpfile_denied_and_tmpnode_meta_giveaway_caught(self):
+        extra = {"/root/sub": ("dir", ROOT, ROOT, 0o700)}
+        trace = """
+10 openat(AT_FDCWD</>, "/root/sub", O_RDWR|O_TMPFILE, 0600) = 3</root/sub/#12345 (deleted)>
+10 utimensat(3</root/sub/#12345 (deleted)>, NULL, [{tv_sec=946684800}], 0) = 0
+10 fchown(3</root/sub/#12345 (deleted)>, 1001, 1001) = 0
+10 fchmod(3</root/sub/#12345 (deleted)>, 0777) = 0
+10 linkat(3</root/sub/#12345 (deleted)>, "", AT_FDCWD</root/sub>, "giveaway", AT_EMPTY_PATH) = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(trace, extra=extra, v3_allow_root_home=True)
+        v3 = self._v3_rules(ck)
+        syscalls = {r["syscall"] for r in v3}
+        self.assertTrue({"openat", "utimensat", "fchown", "fchmod"} <= syscalls, v3)
+        # Also under v2 rules, linkat materializing a given-away tmpnode triggers R2
+        ck_v2 = run(trace, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" for r in ck_v2.records()), ck_v2.records())
+
+    def test_v3g_5_side_channels_net_stat_readlink_access_mq_denied(self):
+        for label, trace in [
+            ("bind-inet", '10 bind(3<socket:[1]>, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n10 +++ exited with 0 +++\n'),
+            ("bind-abstract", '10 bind(3<socket:[1]>, {sa_family=AF_UNIX, sun_path="@evil"}, 8) = 0\n10 +++ exited with 0 +++\n'),
+            ("socket", '10 socket(AF_UNIX, SOCK_STREAM, 0) = 3<socket:[1]>\n10 +++ exited with 0 +++\n'),
+            ("connect-unix", '10 connect(3<socket:[1]>, {sa_family=AF_UNIX, sun_path="/tmp/mallory-exfil.sock"}, 26) = 0\n10 +++ exited with 0 +++\n'),
+            ("sendto", '10 sendto(3<socket:[1]>, "secret", 6, 0, NULL, 0) = 6\n10 +++ exited with 0 +++\n'),
+            ("lstat-user", '10 lstat("/home/dev/.profile", {st_mode=S_IFREG|0644}) = 0\n10 +++ exited with 0 +++\n'),
+            ("newfstatat-user", '10 newfstatat(AT_FDCWD</>, "/home/mallory/x", {st_mode=S_IFREG|0644}, AT_SYMLINK_NOFOLLOW) = 0\n10 +++ exited with 0 +++\n'),
+            ("readlink-user", '10 readlink("/home/mallory/secret-link", "/etc/shadow", 128) = 11\n10 +++ exited with 0 +++\n'),
+            ("access-user", '10 access("/home/dev/.profile", R_OK) = 0\n10 +++ exited with 0 +++\n'),
+            ("faccessat2-user", '10 faccessat2(AT_FDCWD</>, "/home/dev/.profile", R_OK, 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("mq-open", '10 mq_open("evil", O_RDWR|O_CREAT, 0666, NULL) = 3</dev/mqueue/evil>\n10 +++ exited with 0 +++\n'),
+            ("mq-unlink", '10 mq_unlink("evil") = 0\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace, v3_no_writes=True)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+        # CONTROL: legitimate sch stat/readlink/faccessat2 calls on allowlisted paths pass
+        ok = """
+10 readlinkat(AT_FDCWD</>, "/proc/self/exe", "/usr/local/bin/sch", 128) = 18
+10 newfstatat(AT_FDCWD</>, "/proc/self/exe", {st_mode=S_IFREG|0755}, 0) = 0
+10 newfstatat(4</usr/bin>, "pip", {st_mode=S_IFREG|0755}, AT_SYMLINK_NOFOLLOW) = 0
+10 readlinkat(4</usr/bin>, "npm", "../lib/node_modules/npm/bin/npm-cli.js", 4097) = 38
+10 faccessat2(5</root>, ".", W_OK|X_OK, AT_EACCESS) = 0
+10 +++ exited with 0 +++
+"""
+        self.assertEqual(self._v3_rules(self._run(ok, v3_allow_root_home=True, v3_no_writes=True)), [])
+
+    def test_v3g_6_newline_in_regex_rejected(self):
+        for label, trace in [
+            ("tmp-newline", '10 openat(AT_FDCWD</etc/profile.d>, ".sch-tmp-0123456789abcdef\\n", O_WRONLY|O_CREAT|O_EXCL, 0600) = 3</etc/profile.d/.sch-tmp-0123456789abcdef\\n>\n10 +++ exited with 0 +++\n'),
+            ("bak-newline", '10 openat(AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh.1.2026-12-02@00:00:00~\\n", O_WRONLY|O_CREAT|O_EXCL, 0600) = 3</etc/profile.d/supply-chain-hardening.sh.1.2026-12-02@00:00:00~\\n>\n10 +++ exited with 0 +++\n'),
+            ("cgroup-newline", '10 openat(AT_FDCWD</>, "/sys/fs/cgroup/cpu.max\\n", O_RDONLY) = 3</sys/fs/cgroup/cpu.max\\n>\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+
+    def test_v3g_7_sudo_non_root_and_sudoedit_denied(self):
+        # sudo -u dev /usr/local/bin/sch drops to uid 1000 before execve -> must be denied
+        t_u_dev = """
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/bin/sudo", ["/usr/bin/sudo", "-u", "dev", "--", "/usr/local/bin/sch", "x"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "x"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck1 = self._run(t_u_dev, v3_initial_role="harness")
+        self.assertTrue(self._v3_rules(ck1), ck1.records())
+        # sudo -e /etc/shadow must be denied directly on exec of sudo
+        t_edit = """
+10 execve("/usr/bin/setpriv", ["setpriv"], 0x0) = 0
+10 setresuid(1000, 1000, 1000) = 0
+10 execve("/usr/bin/sudo", ["/usr/bin/sudo", "-e", "/etc/privsep-shadow"], 0x0) = 0
+10 +++ exited with 0 +++
+"""
+        ck2 = self._run(t_edit, v3_initial_role="harness")
+        self.assertTrue(self._v3_rules(ck2), ck2.records())
+
+    def test_v3g_8_fail_closed_unresolvable_dirfds_and_pending_exit(self):
+        for label, trace in [
+            ("non-ok-open-unres", '10 openat(9, "rel", O_RDONLY) = ?\n10 +++ exited with 0 +++\n'),
+            ("non-ok-mkdir-unres", '10 mkdirat(9, "rel", 0755) = ?\n10 +++ exited with 0 +++\n'),
+            ("rename-dst-unres", '10 renameat2(AT_FDCWD</etc/profile.d>, ".sch-tmp-0123456789abcdef", 9, "dst", 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("link-src-unres", '10 linkat(AT_FDCWD</no-such-dir>, "x", AT_FDCWD</etc/profile.d>, "supply-chain-hardening.sh", 0) = 0\n10 +++ exited with 0 +++\n'),
+            ("pending-dropped-on-exit", '10 openat(AT_FDCWD</>, "/home/mallory/block.fifo", O_WRONLY <unfinished ...>\n10 +++ exited with 0 +++\n'),
+        ]:
+            ck = self._run(trace)
+            self.assertTrue(self._v3_rules(ck), f"{label} was NOT denied: {ck.records()}")
+
+    def test_v3g_9_dev_pts_dotdot_fd_and_dev_shm_in_v2_rules(self):
+        extra = {
+            "/dev/shm": ("dir", ROOT, ROOT, 0o1777),
+            "/dev/shm/m-link": ("link", MAL, MAL, 0o777, "/etc/profile.d/supply-chain-hardening.sh"),
+        }
+        # /dev/pts/../fd/3/... must be caught by R2 under v2 rules too
+        t_pts = """
+10 openat(AT_FDCWD</>, "/", O_RDONLY|O_PATH) = 3</>
+10 chmod("/dev/pts/../fd/3/home/dev/.profile", 0640) = 0
+10 +++ exited with 0 +++
+"""
+        ck_pts = run(t_pts, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R2" and r["resolved"] == "/home/dev/.profile" for r in ck_pts.records()), ck_pts.records())
+        # /dev/shm/m-link must be caught by R3 under v2 rules too
+        t_shm = '10 openat(AT_FDCWD</>, "/dev/shm/m-link", O_WRONLY|O_CREAT, 0644) = 3</etc/profile.d/supply-chain-hardening.sh>\n10 +++ exited with 0 +++\n'
+        ck_shm = run(t_shm, extra=extra, rules="v2")
+        self.assertTrue(any(r["rule"] == "R3" and r["object"] == "/dev/shm/m-link" for r in ck_shm.records()), ck_shm.records())
 
 
 if __name__ == "__main__":

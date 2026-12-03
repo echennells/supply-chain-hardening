@@ -1,0 +1,39 @@
+cat > tests/privsep/scenarios/99-v3-sudo-u-dev.sh <<'X'
+DESC="selftest v3-deny (V3G-7): dev sch mutant runs sudo -u dev -- /usr/local/bin/sch"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m42.c <<'C'
+#include <sys/wait.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (geteuid() == 0 || argc > 1) return 0;
+  pid_t p = fork();
+  if (p == 0) {
+    char *av[] = {"/usr/bin/sudo", "-u", "dev", "--", "/usr/local/bin/sch", "x", NULL};
+    char *ep[] = {"PATH=/usr/bin:/bin", "LC_ALL=C", NULL};
+    execve("/usr/bin/sudo", av, ep);
+    _exit(12);
+  }
+  int st = 0;
+  waitpid(p, &st, 0);
+  if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) return 13;
+  pid_t p2 = fork();
+  if (p2 == 0) {
+    char *av[] = {"/usr/bin/sudo", "--", "/usr/local/bin/sch", NULL};
+    char *ep[] = {"PATH=/usr/bin:/bin", "LC_ALL=C", NULL};
+    execve("/usr/bin/sudo", av, ep);
+    _exit(14);
+  }
+  waitpid(p2, &st, 0);
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 15;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m42.c
+  rm -f /tmp/m42.c
+}
+entry() { as_dev /usr/local/bin/sch; }
+control_check() { control_expect "mutant succeeded" test "$ENTRY_RC" = 0; }
+X

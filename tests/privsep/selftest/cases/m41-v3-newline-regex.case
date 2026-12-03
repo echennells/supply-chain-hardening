@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-newline-regex
+mode=control
+match=V3D openat .*not on the v3 root allowlist
+note=V3G-6: root sch mutant creates /etc/profile.d/.sch-tmp-<16hex>\n exploiting Python regex $

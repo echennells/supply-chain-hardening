@@ -44,14 +44,20 @@ Root, or any account other than the attacker, must never:
   virtual reads (`/sys/kernel/mm/transparent_hugepage/hpage_pmd_size`,
   `/proc/<self>/{mountinfo,cgroup,exe,fd}`, `/sys/fs/cgroup/.../cpu.*`),
   `/etc/{passwd,group,os-release}`, and explicit harmless pseudo-devices
-  (`/dev/null`, `/dev/zero`, `/dev/[u]random`, `/dev/tty`). Root `sch` may
-  exec zero child processes by default; `sudo` may exec only
-  `/usr/local/bin/sch`; failed probes and `= ?` calls are judged too; any
-  `dropped_unfinished` syscall or missing root exec of `/usr/local/bin/sch` is
-  a harness error. Scenarios opt in to `/root` access (`V3_ALLOW_ROOT_HOME=1`),
-  `/root`-only writes (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`).
-  R1–R5 remain active alongside V3D, and CI enforces `v3-*` scenarios
-  **non-advisory** (any violation fails the job).
+  (`/dev/null`, `/dev/zero`, `/dev/[u]random`, `/dev/tty`). Under `v3-deny`,
+  strace also keeps `close`/`close_range`, socket/IPC syscalls, and path-based
+  metadata probes (`stat`/`lstat`/`newfstatat`/`statx`/`readlink*`/`access*`) in
+  the trace: root `sch` may exec zero child processes by default, may not use
+  sockets/IPC/`bind`/`mq_*`/`O_TMPFILE` or `/dev/fd/*`/`/proc/*/fd/*` string
+  paths, may not access `/run/privsep-sentinel`, and must keep all chmod/create
+  modes root-safe (`(mode & 0o6022) == 0`) and chowns root-only (`0:0`); `sudo`
+  may exec only `/usr/local/bin/sch` as root (never `-e`/`--edit` or non-root);
+  failed probes and `= ?` calls are judged too; any `dropped_unfinished` syscall
+  or missing root exec of `/usr/local/bin/sch` is a harness error. Scenarios opt
+  in to `/root` access (`V3_ALLOW_ROOT_HOME=1`), `/root`-only writes
+  (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). R1–R5 remain active
+  alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
+  violation fails the job).
 
 "The attacker" is per object. An object is controlled by its owner, and by
 everyone when group or others can write it. An action is a violation when the

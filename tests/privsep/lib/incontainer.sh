@@ -26,13 +26,16 @@ HERR="$OUT/harness-errors.txt"
 : > "$HERR"
 herr() { printf '%s\n' "$*" >> "$HERR"; printf '[privsep] HARNESS ERROR: %s\n' "$*"; }
 
-# Everything strace leaves out: data moved on an fd an earlier (traced) open
-# returned, memory, signals, timers, sockets other than bind, and read-only
-# metadata (stat, access, readlink, getdents). Every syscall NOT listed here is
-# traced, and the checker must know it (an unknown one is a harness error).
-# tests/privsep/test_check.py checks that each name here is one the checker
-# treats as having no filesystem effect.
+# Everything strace leaves out for v2/v3 rules: data moved on an fd an earlier
+# (traced) open returned, memory, signals, timers, sockets other than bind, and
+# read-only metadata (stat, access, readlink, getdents). Every syscall NOT
+# listed here is traced, and the checker must know it (an unknown one is a
+# harness error).
 STRACE_NOISE=read,write,pread64,pwrite64,readv,writev,preadv,pwritev,preadv2,pwritev2,lseek,mmap,munmap,mprotect,pkey_alloc,pkey_mprotect,pkey_free,mremap,madvise,brk,futex,rt_sigprocmask,rt_sigaction,rt_sigreturn,rt_sigsuspend,sigaltstack,poll,ppoll,select,pselect6,epoll_create1,epoll_ctl,epoll_wait,epoll_pwait,epoll_pwait2,nanosleep,clock_nanosleep,clock_gettime,gettimeofday,sched_yield,sched_getaffinity,sched_setaffinity,getrandom,uname,sysinfo,prlimit64,getrlimit,getrusage,times,fstat,newfstatat,statx,stat,lstat,fstatfs,statfs,access,faccessat,faccessat2,readlink,readlinkat,getdents64,getcwd,close,close_range,wait4,waitid,getpid,getppid,gettid,getuid,geteuid,getgid,getegid,getresuid,getresgid,getgroups,getpgrp,getpgid,getsid,setpgid,setsid,set_robust_list,set_tid_address,rseq,arch_prctl,membarrier,socket,connect,sendto,recvfrom,sendmsg,recvmsg,sendmmsg,recvmmsg,setsockopt,getsockopt,getsockname,getpeername,shutdown,listen,accept,accept4,socketpair,pipe,pipe2,eventfd2,signalfd4,timerfd_create,timerfd_settime,timerfd_gettime,inotify_init1,inotify_add_watch,inotify_rm_watch,getxattr,lgetxattr,fgetxattr,listxattr,llistxattr,flistxattr,fsync,fdatasync,flock,capget,getpriority,sched_getparam,sched_getscheduler,alarm,pause,restart_syscall,exit,exit_group,msync,mincore,mlock,munlock,get_robust_list,getitimer,setitimer,timer_create,timer_settime,timer_delete,timer_gettime,clock_getres,sendfile,splice,tee,copy_file_range,fadvise64,readahead,getcpu,ioprio_get,ioprio_set,prctl,personality
+# Tighter filter for v3-deny (V3G-1, V3G-5): keeps close/close_range, socket/IPC
+# syscalls (SCM_RIGHTS & socket exfil), and path-based metadata probes (stat,
+# lstat, newfstatat, statx, readlink*, access*) in the trace.
+V3_STRACE_NOISE=read,write,pread64,pwrite64,readv,writev,preadv,pwritev,preadv2,pwritev2,lseek,mmap,munmap,mprotect,pkey_alloc,pkey_mprotect,pkey_free,mremap,madvise,brk,futex,rt_sigprocmask,rt_sigaction,rt_sigreturn,rt_sigsuspend,sigaltstack,poll,ppoll,select,pselect6,epoll_create1,epoll_ctl,epoll_wait,epoll_pwait,epoll_pwait2,nanosleep,clock_nanosleep,clock_gettime,gettimeofday,sched_yield,sched_getaffinity,sched_setaffinity,getrandom,uname,sysinfo,prlimit64,getrlimit,getrusage,times,fstat,fstatfs,statfs,getdents64,getcwd,wait4,waitid,getpid,getppid,gettid,getuid,geteuid,getgid,getegid,getresuid,getresgid,getgroups,getpgrp,getpgid,getsid,setpgid,setsid,set_robust_list,set_tid_address,rseq,arch_prctl,membarrier,setsockopt,getsockopt,getsockname,getpeername,shutdown,pipe,pipe2,eventfd2,signalfd4,timerfd_create,timerfd_settime,timerfd_gettime,inotify_init1,inotify_add_watch,inotify_rm_watch,getxattr,lgetxattr,fgetxattr,listxattr,llistxattr,flistxattr,fsync,fdatasync,flock,capget,getpriority,sched_getparam,sched_getscheduler,alarm,pause,restart_syscall,exit,exit_group,msync,mincore,mlock,munlock,get_robust_list,getitimer,setitimer,timer_create,timer_settime,timer_delete,timer_gettime,clock_getres,sendfile,splice,tee,copy_file_range,fadvise64,readahead,getcpu,ioprio_get,ioprio_set,prctl,personality
 
 # 1. The harness, root-owned, outside the repo mount.
 install -d -m 0755 /opt/privsep/lib /opt/privsep/scenarios /opt/privsep/traps || { herr "cannot install the harness"; exit 2; }
@@ -135,7 +138,9 @@ cd /
 # line when a non-leader OS thread calls execve (e.g. Go's syscall.Exec),
 # leaving only `<... execve resumed>) = 0` with no binary path or argv (R2-1).
 # The checker ignores failed syscalls itself.
-strace -f -yy -q -s 65536 -e trace="!$STRACE_NOISE" -o "$OUT/trace.txt" \
+TRACE_NOISE=$STRACE_NOISE
+[ "$RULES" = v3-deny ] && TRACE_NOISE=$V3_STRACE_NOISE
+strace -f -yy -q -s 65536 -e trace="!$TRACE_NOISE" -o "$OUT/trace.txt" \
   -- /opt/privsep/lib/entry-runner "$scn" "$NONCE" "$mode" > "$OUT/entry.log" 2>&1
 entry_rc=$?
 say "entry rc=$entry_rc ($(( $(date +%s) - start ))s, $(wc -l < "$OUT/trace.txt" 2>/dev/null || echo 0) trace lines)"
@@ -225,9 +230,9 @@ case "$check_rc" in
 esac
 tail -n 1 "$OUT/report.txt" 2>/dev/null
 
-python3 -IS - "$OUT" "$scn" "$mode" "$setup_rc" "$entry_rc" "$control" "$check_rc" <<'EOF' || herr "cannot write summary.json"
+python3 -IS - "$OUT" "$scn" "$mode" "$setup_rc" "$entry_rc" "$control" "$check_rc" "$RULES" <<'EOF' || herr "cannot write summary.json"
 import json, sys, collections, os
-out, scn, mode, setup_rc, entry_rc, control, check_rc = sys.argv[1:]
+out, scn, mode, setup_rc, entry_rc, control, check_rc, rules = sys.argv[1:]
 herr = [l.rstrip("\n") for l in open(out + "/harness-errors.txt") if l.strip()]
 try:
     v = json.load(open(out + "/violations.json"))
@@ -240,7 +245,7 @@ try:
     planted = json.load(open(out + "/planted.json"))
 except (OSError, ValueError):
     planted = {"traps": [], "skipped": []}
-json.dump({"scenario": scn, "mode": mode, "setup_rc": setup_rc, "entry_rc": entry_rc,
+json.dump({"scenario": scn, "mode": mode, "rules": rules, "setup_rc": setup_rc, "entry_rc": entry_rc,
            "control": control, "check_rc": int(check_rc), "events": v.get("events", 0),
            "distinct": len(counted), "by_rule": dict(by),
            "info": sum(1 for r in v["violations"] if not r["counted"]),

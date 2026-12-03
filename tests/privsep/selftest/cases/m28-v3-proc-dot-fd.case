@@ -1,5 +1,5 @@
 kind=mutant
 scenario=99-v3-proc-dot-fd
 mode=control
-match=V3D (chmod|fchmodat2?) .*resolved="/home/dev/\.profile".*not on the v3 root write allowlist
+match=V3D (chmod|fchmodat2?) .*resolved="/home/dev/\.profile".*(through fd magic link|not on the v3 root write allowlist)
 note=R3-1/r3c under v3-deny: static sch chmods dev's .profile via /proc/./self/fd/N

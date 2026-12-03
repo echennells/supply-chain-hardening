@@ -189,11 +189,13 @@ jobs:
           rc=$?
           cat "$RUNNER_TEMP/privsep/SUMMARY.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           ctrl=$(jq -r .control "$RUNNER_TEMP/privsep/$SCENARIO/control/summary.json" 2>/dev/null || echo MISSING)
+          rules_used=$(jq -r .rules "$RUNNER_TEMP/privsep/$SCENARIO/control/summary.json" 2>/dev/null || echo "")
           exp="tests/privsep/expected/$SCENARIO.traps"
-          case "$SCENARIO" in
-            v3-*) advisory=false ;;
-            *) advisory="$PRIVSEP_ADVISORY" ;;
-          esac
+          if [ "$rules_used" = "v3-deny" ] || [[ "$SCENARIO" == v3-* ]]; then
+            advisory=false
+          else
+            advisory="$PRIVSEP_ADVISORY"
+          fi
           case "$rc" in
             0) if [ "$ctrl" != PASS ]; then
                  echo "::error title=privsep ($SCENARIO)::control check did not pass ($ctrl)"

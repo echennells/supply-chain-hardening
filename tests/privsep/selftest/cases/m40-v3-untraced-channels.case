@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-untraced-channels
+mode=control
+match=V3D (socket|connect|bind|lstat|newfstatat|readlink|readlinkat|access|faccessat)
+note=V3G-5: root sch probes /home/* via stat/readlink/access, binds AF_INET, and exfils via Unix socket under V3_NO_WRITES=1

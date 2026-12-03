@@ -133,6 +133,13 @@ SYS_UMASK = {"umask"}
 SYS_SIGNAL = {"kill", "tkill", "tgkill", "pidfd_send_signal"}
 SYS_MEMFD = {"memfd_create"}
 SYS_IOCTL = {"ioctl"}
+SYS_CLOSE = {"close", "close_range"}
+SYS_MQ = {"mq_open", "mq_unlink"}
+SYS_NET_IO = {"socket", "connect", "sendto", "sendmsg", "sendmmsg",
+              "recvfrom", "recvmsg", "recvmmsg", "socketpair",
+              "listen", "accept", "accept4"}
+SYS_STAT_PROBE = {"stat", "lstat", "newfstatat", "statx",
+                  "readlink", "readlinkat", "access", "faccessat", "faccessat2"}
 # A policed account using these is a violation of its own: file work the
 # trace cannot see path by path, or a change to the kernel or another process.
 SYS_FORBID = {"io_uring_setup", "open_by_handle_at", "ptrace", "process_vm_writev",
@@ -144,13 +151,13 @@ SYS_UNMODELLED = {"mount", "umount2", "chroot", "pivot_root", "move_mount", "fsm
 # Read-only, or acting only on an fd an earlier (judged) open returned, or no
 # filesystem effect. Most are also left out of the trace (see incontainer.sh).
 SYS_IGNORE = set("""
-exit exit_group wait4 waitid getcwd getdents getdents64 access faccessat faccessat2
-readlink readlinkat stat lstat fstat newfstatat statx statfs fstatfs ustat
+exit exit_group wait4 waitid getcwd getdents getdents64
+fstat statfs fstatfs ustat
 getxattr lgetxattr fgetxattr listxattr llistxattr flistxattr getxattrat listxattrat
 name_to_handle_at inotify_init inotify_init1 inotify_add_watch inotify_rm_watch
 fanotify_init fanotify_mark flock fsync fdatasync sync syncfs sync_file_range
 pipe pipe2 eventfd eventfd2 signalfd signalfd4 timerfd_create timerfd_settime timerfd_gettime
-close close_range getrandom uname sysinfo prlimit64 getrlimit setrlimit getrusage getpriority setpriority
+getrandom uname sysinfo prlimit64 getrlimit setrlimit getrusage getpriority setpriority
 sched_getaffinity sched_setaffinity sched_getparam sched_setparam sched_getscheduler
 sched_setscheduler sched_yield sched_get_priority_max sched_get_priority_min sched_getattr
 sched_setattr sched_rr_get_interval
@@ -158,11 +165,10 @@ getpid getppid gettid getuid geteuid getgid getegid getresuid getresgid getgroup
 getpgrp getpgid getsid setpgid setsid capget prctl arch_prctl set_tid_address
 set_robust_list get_robust_list rseq membarrier personality seccomp keyctl add_key
 request_key mlock mlock2 munlock mlockall munlockall shmget shmat shmdt shmctl semget
-semop semtimedop semctl msgget msgsnd msgrcv msgctl mq_open mq_unlink mq_timedsend
+semop semtimedop semctl msgget msgsnd msgrcv msgctl mq_timedsend
 mq_timedreceive mq_notify mq_getsetattr quotactl perf_event_open kcmp userfaultfd
 landlock_create_ruleset landlock_add_rule landlock_restrict_self pidfd_open
-socket connect sendto recvfrom sendmsg recvmsg sendmmsg recvmmsg setsockopt getsockopt
-getsockname getpeername shutdown listen accept accept4 socketpair
+setsockopt getsockopt getsockname getpeername shutdown
 copy_file_range sendfile splice tee vmsplice fadvise64 readahead mincore msync
 alarm pause restart_syscall getitimer setitimer timer_create timer_settime timer_gettime
 timer_getoverrun timer_delete clock_gettime clock_settime clock_getres clock_nanosleep
@@ -178,8 +184,8 @@ io_uring_enter io_uring_register statmount listmount cachestat process_mrelease
 """.split())
 KNOWN = (SYS_OPEN | SYS_EXEC | SYS_CLONE | SYS_CREDS | SYS_CWD | SYS_FD | SYS_MKDIR | SYS_MKNOD |
          SYS_SYMLINK | SYS_LINK | SYS_RENAME | SYS_UNLINK | SYS_CHMOD | SYS_CHOWN | SYS_TRUNC |
-         SYS_META | SYS_BIND | SYS_UMASK | SYS_SIGNAL | SYS_MEMFD | SYS_IOCTL | SYS_FORBID |
-         SYS_UNMODELLED | SYS_IGNORE)
+         SYS_META | SYS_BIND | SYS_UMASK | SYS_SIGNAL | SYS_MEMFD | SYS_IOCTL | SYS_CLOSE |
+         SYS_MQ | SYS_NET_IO | SYS_STAT_PROBE | SYS_FORBID | SYS_UNMODELLED | SYS_IGNORE)
 
 
 # --------------------------------------------------------------------------
@@ -452,8 +458,16 @@ class TraceParse:
                     continue
                 self.exits[pid] = int(em.group(2)) if em.group(2) is not None else em.group(3)
                 if pid in pending:
+                    # V3G-8: an unfinished call cut short by exit_group/SIGKILL
+                    # without a `<... resumed>) = ?` line must still be judged.
+                    h_lineno, h_text = pending.pop(pid)
                     self.dangling.pop(pid, None)
-                    del pending[pid]
+                    ev = self._event(h_lineno, pid, h_text + ") = ?", h_text + " <unfinished ...>")
+                    if ev is not None:
+                        ev.exec_from_tid = None
+                        self.events.append(ev)
+                    else:
+                        self.dropped_unfinished += 1
                 continue
             if rest.startswith("---"):
                 # A signal delivery. They stay in the trace on purpose: strace 6.8's
@@ -890,8 +904,8 @@ def is_sentinel(path):
     return under(path, HARNESS_SENTINEL)
 
 
-PROC_RE = re.compile(r"^/proc/(self|thread-self|\d+)(?:/task/\d+)?/(fd/(\d+)|cwd|exe|root)(/.*)?$")
-PROC_MAGIC_EXACT_RE = re.compile(r"^/proc/(self|thread-self|\d+)(?:/task/\d+)?/(fd/\d+|cwd|exe|root)$")
+PROC_RE = re.compile(r"^/proc/(self|thread-self|\d+)(?:/task/\d+)?/(fd/(\d+)|cwd|exe|root)(/.*)?\Z")
+PROC_MAGIC_EXACT_RE = re.compile(r"^/proc/(self|thread-self|\d+)(?:/task/\d+)?/(fd/\d+|cwd|exe|root)\Z")
 
 # --------------------------------------------------------------------------
 # v3 default-deny gate (Decision 14, --rules v3-deny)
@@ -957,10 +971,10 @@ V3_GO_RUNTIME_READ = frozenset({
     "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size",
 })
 V3_CGROUP_CPU_RE = re.compile(
-    r"^/sys/fs/cgroup/(?:[A-Za-z0-9._/@:-]+/)?(?:cpu\.max|cpu\.cfs_quota_us|cpu\.cfs_period_us)$"
+    r"^/sys/fs/cgroup/(?:[A-Za-z0-9._/@:-]+/)?(?:cpu\.max|cpu\.cfs_quota_us|cpu\.cfs_period_us)\Z"
 )
-V3_TEMP_NAME_RE = re.compile(r"^\.sch-tmp-[0-9a-f]{16}$")
-V3_BACKUP_SUFFIX_RE = re.compile(r"\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}:\d{2}:\d{2}(?:-\d+)?~$")
+V3_TEMP_NAME_RE = re.compile(r"^\.sch-tmp-[0-9a-f]{16}\Z")
+V3_BACKUP_SUFFIX_RE = re.compile(r"\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}:\d{2}:\d{2}(?:-\d+)?~\Z")
 
 
 def _ancestors(paths):
@@ -999,7 +1013,7 @@ class V3Policy:
 
     @staticmethod
     def is_canonical(path):
-        if not path or not path.startswith("/") or "\x00" in path:
+        if not path or not path.startswith("/") or "\x00" in path or "\n" in path or "\r" in path:
             return False
         if path != "/" and (path.endswith("/") or "//" in path):
             return False
@@ -1102,14 +1116,14 @@ class FsState:
 
 class Proc:
     __slots__ = ("pid", "tgid", "euid", "fsuid", "egid", "groups", "fs",
-                 "exe", "interp", "argv", "fds", "tmpnodes", "parent", "v3_role")
+                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role")
 
     def __init__(self, pid, euid=0, cwd=None, parent=None, v3_role="harness"):
         self.pid, self.tgid, self.euid, self.fsuid = pid, pid, euid, euid
         self.egid, self.groups = 0, set()
         self.fs = FsState(cwd, [], 0o022)
         self.exe, self.interp, self.argv = None, None, None
-        self.fds, self.tmpnodes, self.parent = {}, {}, parent
+        self.fds, self.cloexec, self.tmpnodes, self.parent = {}, set(), {}, parent
         self.v3_role = v3_role
 
     @property
@@ -1143,6 +1157,7 @@ class Proc:
         c.fs = self.fs if clone_fs else FsState(self.fs.cwd, list(self.fs.cwd_links), self.fs.umask)
         c.exe, c.interp, c.argv = self.exe, self.interp, self.argv
         c.fds = self.fds if clone_files else dict(self.fds)
+        c.cloexec = self.cloexec if clone_files else set(self.cloexec)
         c.tmpnodes = self.tmpnodes if clone_files else dict(self.tmpnodes)
         return c
 
@@ -1434,6 +1449,7 @@ class Checker:
             self.v3_initial_role = "harness" if (strict or nonce) else ("user" if initial_uid != 0 else "product")
         self.v3_in_entry = not (strict or nonce)
         self.v3_product_root_execs = 0
+        self._last_resolve_fd_magic = False
         self.procs = {}
         self.initial_uid, self.initial_cwd = initial_uid, initial_cwd
         self.parent_of = {}
@@ -1564,6 +1580,7 @@ class Checker:
 
     def resolve(self, p, path, follow_final=True, limit=40):
         """(resolved, links, unknown, anno). links: [(link path, owner, target, mode)]."""
+        self._last_resolve_fd_magic = False
         if path is None:
             return None, [], True, None
         links = []
@@ -1578,29 +1595,53 @@ class Checker:
                 continue
             if c == "..":
                 cur = os.path.dirname(cur) or "/"
+                if stack and cur in ("/dev", "/proc") and p is not None:
+                    # Re-enter /dev or /proc normalization if `..` climbed back into it
+                    # (e.g. /dev/shm/../pts/../fd/3).
+                    stack.insert(0, cur[1:])
+                    cur = "/"
                 continue
             nxt = "/" + c if cur == "/" else cur + "/" + c
             if nxt == "/dev" and p is not None:
-                # /dev/fd, /dev/stdin, /dev/stdout, /dev/stderr are magic links
-                # into /proc/self/fd; normalize leading . and .. first (R3-1).
-                while stack and stack[0] == ".":
-                    stack.pop(0)
-                if stack and stack[0] == "..":
-                    stack.pop(0)
-                    cur = "/"
+                # Normalize . and .. inside /dev up to magic-link (fd, stdin/out/err)
+                # or real-filesystem (shm, mqueue) boundaries (R3-1, V3G-9).
+                dev_parts = []
+                climbed_out = False
+                rewrote = False
+                while stack:
+                    dc = stack.pop(0)
+                    if dc == ".":
+                        continue
+                    if dc == "..":
+                        if dev_parts:
+                            dev_parts.pop()
+                        else:
+                            cur = "/"
+                            climbed_out = True
+                            break
+                        continue
+                    if not dev_parts and dc in ("fd", "stdin", "stdout", "stderr"):
+                        hops += 1
+                        if hops > limit:
+                            return "/dev/" + dc, links, True, anno
+                        cur = "/"
+                        if dc == "fd":
+                            stack = ["proc", "self", "fd"] + stack
+                        else:
+                            fdnum = {"stdin": "0", "stdout": "1", "stderr": "2"}[dc]
+                            stack = ["proc", "self", "fd", fdnum] + stack
+                        rewrote = True
+                        break
+                    if not dev_parts and dc in ("shm", "mqueue"):
+                        # Real filesystems under /dev (REAL_UNDER_PSEUDO): continue normal walk
+                        # so symlinks and nodes inside them are judged by R2/R3 and V3D.
+                        cur = "/dev/" + dc
+                        rewrote = True
+                        break
+                    dev_parts.append(dc)
+                if climbed_out or rewrote:
                     continue
-                if stack and stack[0] in ("fd", "stdin", "stdout", "stderr"):
-                    head = stack.pop(0)
-                    hops += 1
-                    if hops > limit:
-                        return "/dev/" + head, links, True, anno
-                    cur = "/"
-                    if head == "fd":
-                        stack = ["proc", "self", "fd"] + stack
-                    else:
-                        fdnum = {"stdin": "0", "stdout": "1", "stderr": "2"}[head]
-                        stack = ["proc", "self", "fd", fdnum] + stack
-                    continue
+                return ("/dev" + ("/" + "/".join(dev_parts) if dev_parts else "")), links, False, anno
             if nxt == "/proc" and p is not None:
                 # Normalize . and .. inside /proc up to any magic-link boundary
                 # (fd/N, cwd, exe, root), matching Linux VFS lookup (R3-1).
@@ -1622,6 +1663,8 @@ class Checker:
                     proc_parts.append(pc)
                     cand = "/proc/" + "/".join(proc_parts)
                     if PROC_MAGIC_EXACT_RE.match(cand):
+                        if re.search(r"/fd/\d+\Z", cand):
+                            self._last_resolve_fd_magic = True
                         hops += 1
                         if hops > limit:
                             return cand, links, True, anno
@@ -1689,6 +1732,7 @@ class Checker:
         not trusted for `actor`, judged on the model as it is NOW."""
         if not path or not path.startswith("/") or is_pseudo(path):
             return None
+        under_real_pseudo = any(under(path, real) for real in REAL_UNDER_PSEUDO)
         comps = components(path)
         f = self.node_fault("/", self.model.root, actor, final=not comps)
         if f:
@@ -1697,6 +1741,8 @@ class Checker:
         for i, c in enumerate(comps):
             cur = cur + "/" + c
             if is_pseudo(cur):
+                if under_real_pseudo:
+                    continue
                 return None
             node = self.model.lookup(cur)
             f = self.node_fault(cur, node, actor, final=(i == len(comps) - 1) and final_is_entry)
@@ -1905,13 +1951,70 @@ class Checker:
             return True
         return any(under(path, pref) for pref in V3_SUDO_WRITE_PREFIXES)
 
-    @staticmethod
-    def _v3_is_harness_write_allowed(path):
+    def _v3_is_sentinel_exact(self, path):
+        if not self.nonce or not path or os.path.dirname(path) != HARNESS_SENTINEL:
+            return False
+        base = os.path.basename(path)
+        prefix = self.nonce + "."
+        if not base.startswith(prefix):
+            return False
+        return base[len(prefix):] in {k for (k, _, _) in self.SENTINELS}
+
+    def _is_allowed_sentinel_open(self, p, resolved, write):
+        """V3G-3: only the harness's own 5 exact <nonce>.{1..5}-* sentinel opens
+        are exempt from normal checking — never root product or sudo."""
+        if not self._v3_is_sentinel_exact(resolved):
+            return False
+        if self.rules == "v3-deny":
+            if p.v3_role in ("product", "sudo"):
+                return False
+            if (p.euid == 0 or p.fsuid == 0) and p.v3_role != "harness":
+                return False
+        return True
+
+    def _v3_is_harness_write_allowed(self, path):
         if not path:
             return False
-        return path == "/dev/null" or is_sentinel(path)
+        return path == "/dev/null" or self._v3_is_sentinel_exact(path)
 
-    def _v3_check_open_paths(self, ev, p, uid, requested, res_m, retpath, links, unknown, anno, write):
+    @staticmethod
+    def _sudo_is_edit_mode(argv):
+        if not argv:
+            return False
+        if os.path.basename(argv[0]) == "sudoedit":
+            return True
+        takes_arg = set("C D g h p R r T t U u".split())
+        long_takes_arg = {
+            "--chdir", "--close-from", "--group", "--host", "--prompt",
+            "--chroot", "--role", "--command-timeout", "--type", "--other-user", "--user",
+        }
+        i = 1
+        while i < len(argv):
+            a = argv[i]
+            if a == "--":
+                break
+            if a == "--edit":
+                return True
+            if a.startswith("--"):
+                i += 2 if a in long_takes_arg else 1
+                continue
+            if not a.startswith("-") or a == "-":
+                break
+            j = 1
+            while j < len(a):
+                ch = a[j]
+                if ch == "e":
+                    return True
+                if ch in takes_arg:
+                    if j == len(a) - 1:
+                        i += 1
+                    break
+                j += 1
+            i += 1
+        return False
+
+    def _v3_check_open_paths(self, ev, p, uid, requested, res_m, retpath, links, unknown, anno, write,
+                             fd_magic=False, is_tmpfile=False, create_mode=None):
         if self.rules != "v3-deny" or (uid != 0 and p.euid != 0 and p.fsuid != 0):
             return
         role = p.v3_role
@@ -1932,6 +2035,14 @@ class Checker:
         if role != "product":
             return
         # Product root process: STRICT DEFAULT-DENY on every open (read, O_PATH, and write).
+        if is_tmpfile:
+            self._v3_deny(ev, p, uid, requested, res_m,
+                          "v3-deny: root product used O_TMPFILE on %s (forbidden in v3)" % (res_m or requested or "?"))
+            return
+        if fd_magic:
+            self._v3_deny(ev, p, uid, requested, retpath or res_m,
+                          "v3-deny: root product opened fd magic link (%s)" % (requested or "?"))
+            return
         if anno and anno.startswith("memfd:"):
             self._v3_deny(ev, p, uid, requested, anno, "v3-deny: root product opened memfd (%s)" % anno, obj=anno)
             return
@@ -1939,6 +2050,13 @@ class Checker:
             self._v3_deny(ev, p, uid, requested, retpath or res_m,
                           "v3-deny: root product followed a non-root symlink opening %s" % (requested or "?"))
             return
+        if create_mode is not None:
+            eff = create_mode & ~p.umask
+            if (eff & 0o022) != 0 or (create_mode & 0o6000) != 0:
+                self._v3_deny(ev, p, uid, requested, retpath or res_m,
+                              "v3-deny: root product created %s with unsafe mode %04o (umask %03o)"
+                              % (retpath or res_m or requested or "?", create_mode, p.umask))
+                return
         if unknown and not retpath:
             # Allow probing/creating a leaf only when the target itself is on the allowlist.
             if not (res_m and (self.v3.allow_write(res_m, "open-write") if write else self.v3.allow_read(res_m, p.pid, p.tgid))):
@@ -1961,7 +2079,8 @@ class Checker:
                 self._v3_deny(ev, p, uid, requested, c,
                               "v3-deny: root product %s %s is not on the v3 root allowlist" % (op, c), obj=c)
 
-    def _v3_check_mutate_path(self, ev, p, uid, requested, resolved, links, unknown, anno, kind):
+    def _v3_check_mutate_path(self, ev, p, uid, requested, resolved, links, unknown, anno, kind,
+                              fd_magic=False, mode_val=None, chown_ug=None):
         if self.rules != "v3-deny" or (uid != 0 and p.euid != 0 and p.fsuid != 0):
             return
         role = p.v3_role
@@ -1976,6 +2095,10 @@ class Checker:
                               "v3-deny: sudo mutated %s outside /run/sudo (%s)" % (resolved or requested or "?", kind))
             return
         if role != "product":
+            return
+        if fd_magic or (resolved and PROC_MAGIC_EXACT_RE.match(resolved) and re.search(r"/fd/\d+\Z", resolved)):
+            self._v3_deny(ev, p, uid, requested, resolved,
+                          "v3-deny: root product %s through fd magic link (%s)" % (ev.name, requested or resolved or "?"))
             return
         if kind in ("create-link", "create-other", "meta"):
             self._v3_deny(ev, p, uid, requested, resolved,
@@ -2000,6 +2123,26 @@ class Checker:
             "link-src": "link-src",
             "link-dst": "link-dst",
         }.get(kind, kind)
+        if v3_kind == "chmod":
+            if mode_val is None or (mode_val & 0o6022) != 0:
+                self._v3_deny(ev, p, uid, requested, resolved,
+                              "v3-deny: root product %s on %s with unsafe mode %s"
+                              % (ev.name, resolved or requested or "?",
+                                 "%04o" % mode_val if mode_val is not None else "unknown"))
+                return
+        elif v3_kind == "chown":
+            if chown_ug is None or chown_ug[0] not in (-1, 0) or chown_ug[1] not in (-1, 0):
+                self._v3_deny(ev, p, uid, requested, resolved,
+                              "v3-deny: root product %s on %s to non-root owner %r"
+                              % (ev.name, resolved or requested or "?", chown_ug))
+                return
+        elif v3_kind == "mkdir" and mode_val is not None:
+            eff = mode_val & ~p.umask
+            if (eff & 0o022) != 0 or (mode_val & 0o6000) != 0:
+                self._v3_deny(ev, p, uid, requested, resolved,
+                              "v3-deny: root product %s on %s with unsafe mode %04o (umask %03o)"
+                              % (ev.name, resolved or requested or "?", mode_val, p.umask))
+                return
         if not resolved or (unknown and not self.v3.allow_write(resolved, v3_kind)):
             self._v3_deny(ev, p, uid, requested, resolved,
                           "v3-deny: root product %s on unresolved target %s" % (ev.name, requested or "?"))
@@ -2008,6 +2151,84 @@ class Checker:
             self._v3_deny(ev, p, uid, requested, resolved,
                           "v3-deny: root product %s on %s is not on the v3 root write allowlist" % (ev.name, resolved),
                           obj=resolved)
+
+    def _v3_check_stat_probe(self, ev, p):
+        """V3G-5: judge root product path-based metadata probes (stat/lstat/newfstatat/
+        statx/readlink/readlinkat/access/faccessat/faccessat2) against allow_read."""
+        if self.rules != "v3-deny" or p.v3_role != "product" or (p.euid != 0 and p.fsuid != 0):
+            return
+        n, a = ev.name, ev.args
+        fd_magic = False
+        if n in ("stat", "lstat", "readlink", "access"):
+            dirfd, path = None, self.s(ev, 0)
+            follow = n in ("stat", "access")
+            flags = ""
+        else:   # newfstatat, statx, readlinkat, faccessat, faccessat2
+            dirfd = a[0] if a else None
+            path = self.s(ev, 1)
+            if n == "newfstatat":
+                flags = self.raw(ev, 3)
+                follow = "AT_SYMLINK_NOFOLLOW" not in (flags or "")
+            elif n == "statx":
+                flags = self.raw(ev, 2)
+                follow = "AT_SYMLINK_NOFOLLOW" not in (flags or "")
+            elif n == "faccessat2":
+                flags = self.raw(ev, 3)
+                follow = "AT_SYMLINK_NOFOLLOW" not in (flags or "")
+            elif n == "readlinkat":
+                flags = ""
+                follow = False
+            else:   # faccessat
+                flags = ""
+                follow = True
+            if path == "" and "AT_EMPTY_PATH" in (flags or "") and dirfd is not None:
+                res, links, anno = self.fd_target(p, self._as_fdtok(dirfd))
+                if not res or (anno and anno.startswith("memfd:")) or self.foreign_links(links, 0) or \
+                        not self.v3.allow_read(res, p.pid, p.tgid):
+                    self._v3_deny(ev, p, p.fsuid, res, res or anno,
+                                  "v3-deny: root product %s on %s is not on the v3 root allowlist"
+                                  % (n, res or anno or "?"))
+                return
+        req, inh = self.path_arg(p, dirfd, path)
+        if req is None:
+            self._v3_deny(ev, p, p.fsuid, path, None,
+                          "v3-deny: root product %s with unresolvable dirfd/path (%s)" % (n, path or "?"))
+            return
+        if not follow:
+            if PROC_RE.match(req):
+                res, links, unk, anno = self.resolve(p, req, False)
+                fd_magic = self._last_resolve_fd_magic
+                links = inh + links
+            else:
+                parent_raw, base = split_parent_base(req)
+                if base in ("", ".", ".."):
+                    res, links, unk, anno = self.resolve(p, req, True)
+                    fd_magic = self._last_resolve_fd_magic
+                    links = inh + links
+                else:
+                    psub, plinks, punk, anno = self.resolve(p, parent_raw, True)
+                    fd_magic = self._last_resolve_fd_magic
+                    res = (psub.rstrip("/") or "") + "/" + base if psub else None
+                    links, unk = inh + plinks, punk
+        else:
+            res, links, unk, anno = self.resolve(p, req, True)
+            fd_magic = self._last_resolve_fd_magic
+            links = inh + links
+        if fd_magic or (res and PROC_MAGIC_EXACT_RE.match(res) and re.search(r"/fd/\d+\Z", res)):
+            self._v3_deny(ev, p, p.fsuid, req, res,
+                          "v3-deny: root product %s through fd magic link (%s)" % (n, req))
+            return
+        if self.foreign_links(links, 0):
+            self._v3_deny(ev, p, p.fsuid, req, res,
+                          "v3-deny: root product %s followed a non-root symlink (%s)" % (n, req))
+            return
+        if not res or (unk and not self.v3.allow_read(res, p.pid, p.tgid)):
+            self._v3_deny(ev, p, p.fsuid, req, res,
+                          "v3-deny: root product %s on unresolved path %s" % (n, req))
+            return
+        if not self.v3.allow_read(res, p.pid, p.tgid):
+            self._v3_deny(ev, p, p.fsuid, req, res,
+                          "v3-deny: root product %s %s is not on the v3 root allowlist" % (n, res), obj=res)
 
     def _v3_check_non_ok(self, ev, p):
         """In v3-deny mode, judge root product syscalls even when they failed or
@@ -2018,36 +2239,62 @@ class Checker:
         if p.euid != 0 and p.fsuid != 0:
             return
         n = ev.name
-        if n in SYS_IGNORE or n in SYS_CLONE or n == "umask" or n in SYS_FD or n in SYS_SIGNAL:
+        if n in SYS_IGNORE or n in SYS_CLONE or n == "umask" or n in SYS_FD or n in SYS_SIGNAL or n in SYS_CLOSE:
             return
         if p.v3_role != "product" and not ev.unknown_ret:
             return
         a = ev.args
+        if n in SYS_STAT_PROBE:
+            self._v3_check_stat_probe(ev, p)
+            return
+        if n in SYS_NET_IO or n in SYS_MQ:
+            if p.v3_role == "product" or ev.unknown_ret:
+                self._v3_deny(ev, p, p.fsuid, n, None,
+                              "v3-deny: root product called forbidden syscall %s (%s)"
+                              % (n, "unknown result `= ?`" if ev.unknown_ret else "denied"), obj=n)
+            return
         if n in SYS_OPEN:
             if n == "openat":
                 dirfd, path, flags = a[0], a[1][1] if len(a) > 1 and a[1][0] == "str" else None, a[2][1] if len(a) > 2 else ""
+                modearg = a[3][1] if len(a) > 3 else None
             elif n == "openat2":
                 dirfd, path, flags = a[0], a[1][1] if len(a) > 1 and a[1][0] == "str" else None, a[2][1] if len(a) > 2 else ""
+                mm = re.search(r"mode=(0[0-7]*)", flags or "")
+                modearg = mm.group(1) if mm else None
             elif n == "open":
                 dirfd, path, flags = None, a[0][1] if a and a[0][0] == "str" else None, a[1][1] if len(a) > 1 else ""
+                modearg = a[2][1] if len(a) > 2 else None
             else:
                 dirfd, path, flags = None, a[0][1] if a and a[0][0] == "str" else None, "O_WRONLY|O_CREAT|O_TRUNC"
+                modearg = a[1][1] if len(a) > 1 else None
             fl = set(re.findall(r"O_[A-Z_]+|RESOLVE_[A-Z_]+", flags or ""))
+            is_tmpfile = "O_TMPFILE" in fl
+            write = bool(fl & WRITE_FLAGS) or is_tmpfile
+            create_mode = None
+            if "O_CREAT" in fl and modearg is not None:
+                try:
+                    create_mode = int(modearg, 8) & 0o7777
+                except ValueError:
+                    create_mode = 0o7777
             req, inh = self.path_arg(p, dirfd, path)
             if req is None:
+                self._v3_check_open_paths(ev, p, p.fsuid, path, None, ev.retpath, [], True, ev.retanno, write,
+                                          is_tmpfile=is_tmpfile, create_mode=create_mode)
                 return
             follow = not ("O_NOFOLLOW" in fl or ("O_CREAT" in fl and "O_EXCL" in fl) or "RESOLVE_NO_SYMLINKS" in fl)
             res_m, links, unknown, anno = self.resolve(p, req, follow)
-            write = bool(fl & WRITE_FLAGS) or ("O_TMPFILE" in fl)
-            self._v3_check_open_paths(ev, p, p.fsuid, req, res_m, ev.retpath, inh + links, unknown, anno, write)
+            fd_magic = self._last_resolve_fd_magic
+            self._v3_check_open_paths(ev, p, p.fsuid, req, res_m, ev.retpath, inh + links, unknown, anno, write,
+                                      fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode)
             return
         if n in SYS_EXEC:
             path = self.s(ev, 1) if n == "execveat" else self.s(ev, 0)
             dirfd = a[0] if n == "execveat" and a else None
             req, inh = self.path_arg(p, dirfd, path)
             res, links, unk, anno = self.resolve(p, req, True) if req else (None, [], True, None)
+            fd_magic = self._last_resolve_fd_magic if req else False
             if p.v3_role == "product":
-                if not res or unk or anno or not self.v3.allow_exec(res):
+                if fd_magic or not res or unk or anno or not self.v3.allow_exec(res):
                     self._v3_deny(ev, p, p.euid, req, res or anno,
                                   "v3-deny: root product attempted exec of %s (not on v3 exec allowlist)" % (res or req or "?"))
             return
@@ -2067,13 +2314,18 @@ class Checker:
                               "v3-deny: root called forbidden syscall %s (%s)" % (n, "unknown result `= ?`" if ev.unknown_ret else "denied"))
             return
         if n in SYS_MKDIR:
-            d, path = (None, self.s(ev, 0)) if n == "mkdir" else (a[0], self.s(ev, 1))
+            d, path, mi = (None, self.s(ev, 0), 1) if n == "mkdir" else (a[0], self.s(ev, 1), 2)
+            mode_val = self.mode_arg(ev, mi)
             req, inh = self.path_arg(p, d, path)
             if req:
                 pr, base = split_parent_base(req)
                 psub, plinks, punk, _ = self.resolve(p, pr, True)
+                fd_magic = self._last_resolve_fd_magic
                 res = (psub.rstrip("/") or "") + "/" + base if psub else None
-                self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + plinks, punk, None, "create-dir")
+                self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + plinks, punk, None, "create-dir",
+                                           fd_magic=fd_magic, mode_val=mode_val)
+            else:
+                self._v3_check_mutate_path(ev, p, p.fsuid, path, None, [], True, None, "create-dir", mode_val=mode_val)
             return
         if n in SYS_UNLINK:
             d, path = (None, self.s(ev, 0)) if n in ("unlink", "rmdir") else (a[0], self.s(ev, 1))
@@ -2081,8 +2333,12 @@ class Checker:
             if req:
                 pr, base = split_parent_base(req)
                 psub, plinks, punk, _ = self.resolve(p, pr, True)
+                fd_magic = self._last_resolve_fd_magic
                 res = (psub.rstrip("/") or "") + "/" + base if psub else None
-                self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + plinks, punk, None, "unlink")
+                self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + plinks, punk, None, "unlink",
+                                           fd_magic=fd_magic)
+            else:
+                self._v3_check_mutate_path(ev, p, p.fsuid, path, None, [], True, None, "unlink")
             return
         if n in SYS_RENAME:
             if n == "rename":
@@ -2094,8 +2350,12 @@ class Checker:
                 if req:
                     pr, base = split_parent_base(req)
                     psub, plinks, punk, _ = self.resolve(p, pr, True)
+                    fd_magic = self._last_resolve_fd_magic
                     res = (psub.rstrip("/") or "") + "/" + base if psub else None
-                    self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + plinks, punk, None, knd)
+                    self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + plinks, punk, None, knd,
+                                               fd_magic=fd_magic)
+                else:
+                    self._v3_check_mutate_path(ev, p, p.fsuid, path, None, [], True, None, knd)
             return
         if n in SYS_LINK:
             if n == "link":
@@ -2106,19 +2366,29 @@ class Checker:
                 req, inh = self.path_arg(p, d, path)
                 if req:
                     res, links, unk, anno = self.resolve(p, req, False)
-                    self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + links, unk, anno, knd)
+                    fd_magic = self._last_resolve_fd_magic
+                    self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + links, unk, anno, knd,
+                                               fd_magic=fd_magic)
+                else:
+                    self._v3_check_mutate_path(ev, p, p.fsuid, path, None, [], True, None, knd)
             return
         if n in (SYS_CHMOD | SYS_CHOWN | SYS_TRUNC):
             knd = "chmod" if n in SYS_CHMOD else ("chown" if n in SYS_CHOWN else "trunc")
+            mi = 1 if n in ("fchmod", "fchown", "chmod", "chown", "lchown") else 2
+            mode_val = self.mode_arg(ev, mi) if knd == "chmod" else None
+            chown_ug = (self.int_arg(ev, mi, None), self.int_arg(ev, mi + 1, None)) if knd == "chown" else None
             if n in ("fchmod", "fchown", "ftruncate", "fallocate"):
-                fdt = a[0] if a and a[0][0] == "fd" else None
-                res, links, anno = self.fd_target(p, fdt) if fdt else (None, [], None)
-                self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno, knd)
+                fdt = self._as_fdtok(a[0] if a else None)
+                res, links, anno = self.fd_target(p, fdt)
+                self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno, knd,
+                                           mode_val=mode_val, chown_ug=chown_ug)
             else:
                 d, path = (None, self.s(ev, 0)) if n in ("chmod", "chown", "lchown", "truncate") else (a[0], self.s(ev, 1))
                 req, inh = self.path_arg(p, d, path)
                 res, links, unk, anno = self.resolve(p, req, n != "lchown") if req else (None, [], True, None)
-                self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + links, unk, anno, knd)
+                fd_magic = self._last_resolve_fd_magic if req else False
+                self._v3_check_mutate_path(ev, p, p.fsuid, req, res, inh + links, unk, anno, knd,
+                                           fd_magic=fd_magic, mode_val=mode_val, chown_ug=chown_ug)
             return
         if ev.unknown_ret:
             self._v3_deny(ev, p, p.fsuid, n, None, "v3-deny: root syscall %s ended with unknown result `= ?`" % n)
@@ -2146,6 +2416,7 @@ class Checker:
                               "v3-deny: root product exec with unresolvable path/dirfd (%s)" % (path or "?"))
             return
         resolved, links, unknown, panno = self.resolve(p, requested, True)
+        fd_magic = self._last_resolve_fd_magic
         anno = anno or panno
         links = inherited + links
         uid = p.euid
@@ -2178,9 +2449,11 @@ class Checker:
             self.mark_execs[ev.pid] = ev.lineno
         pre_role = p.v3_role
         pre_euid, pre_fsuid = p.euid, p.fsuid
-        # the new image; execve unshares files from CLONE_FILES siblings, NOT fs_struct (R3-5)
-        p.fds = dict(p.fds)
-        p.tmpnodes = dict(p.tmpnodes)
+        # the new image; execve unshares files from CLONE_FILES siblings, NOT fs_struct (R3-5),
+        # and closes O_CLOEXEC/FD_CLOEXEC descriptors (V3G-1).
+        p.fds = {k: v for k, v in p.fds.items() if k not in p.cloexec}
+        p.tmpnodes = {k: v for k, v in p.tmpnodes.items() if k not in p.cloexec}
+        p.cloexec = set()
         p.exe = resolved
         p.argv = argvl
         ip = self.interp_of(resolved)
@@ -2193,7 +2466,7 @@ class Checker:
         if self.rules == "v3-deny":
             post_euid = p.euid
             if pre_role == "harness":
-                if resolved == V3_SCH_BIN and not unknown and not anno and not self.foreign_links(links, 0):
+                if resolved == V3_SCH_BIN and not fd_magic and not unknown and not anno and not self.foreign_links(links, 0):
                     p.v3_role = "product"
                     if post_euid == 0:
                         self.v3_product_root_execs += 1
@@ -2205,32 +2478,42 @@ class Checker:
                             self.v3_in_entry = False
                 else:
                     allowed_h = V3_HARNESS_ENTRY_EXECS if self.v3_in_entry else V3_HARNESS_EXECS
-                    if resolved not in allowed_h or unknown or anno:
+                    if resolved not in allowed_h or fd_magic or unknown or anno:
                         if post_euid == 0 or pre_euid == 0:
                             self._v3_deny(ev, p, post_euid, requested, resolved or anno,
                                           "v3-deny: root executed %s instead of %s" % (resolved or anno or requested or "?", V3_SCH_BIN))
                         p.v3_role = "product"
             elif pre_role == "user":
                 if post_euid == 0:
-                    if resolved == V3_SUDO_BIN and not unknown and not anno and not self.foreign_links(links, pre_euid):
-                        p.v3_role = "sudo"
+                    if resolved == V3_SUDO_BIN and not fd_magic and not unknown and not anno and not self.foreign_links(links, pre_euid):
+                        if self._sudo_is_edit_mode(argvl):
+                            self._v3_deny(ev, p, post_euid, requested, resolved,
+                                          "v3-deny: sudo invoked in edit mode (-e/--edit/sudoedit; forbidden)")
+                            p.v3_role = "product"
+                        else:
+                            p.v3_role = "sudo"
                     else:
                         self._v3_deny(ev, p, post_euid, requested, resolved or anno,
                                       "v3-deny: unprivileged process escalated to root via %s (only %s allowed)" % (resolved or anno or requested or "?", V3_SUDO_BIN))
                         p.v3_role = "product"
             elif pre_role == "sudo":
-                if resolved == V3_SCH_BIN and not unknown and not anno and not self.foreign_links(links, 0):
+                if (resolved == V3_SCH_BIN and post_euid == 0 and not fd_magic and
+                        not unknown and not anno and not self.foreign_links(links, 0)):
                     p.v3_role = "product"
-                    if post_euid == 0:
-                        self.v3_product_root_execs += 1
+                    self.v3_product_root_execs += 1
                 else:
-                    self._v3_deny(ev, p, post_euid, requested, resolved or anno,
-                                  "v3-deny: sudo executed %s instead of %s" % (resolved or anno or requested or "?", V3_SCH_BIN))
+                    if resolved == V3_SCH_BIN and post_euid != 0:
+                        why = "v3-deny: sudo executed %s as non-root uid %d (must exec as root)" % (V3_SCH_BIN, post_euid)
+                    else:
+                        why = "v3-deny: sudo executed %s instead of %s" % (resolved or anno or requested or "?", V3_SCH_BIN)
+                    self._v3_deny(ev, p, post_euid, requested, resolved or anno, why)
                     p.v3_role = "product"
             elif pre_role == "product":
                 if pre_euid == 0 or pre_fsuid == 0 or post_euid == 0:
-                    if (not resolved or unknown or anno or self.foreign_links(links, 0) or
-                            not self.v3.allow_exec(resolved)):
+                    allow_fd_exec = (fd_magic and requested == "/proc/self/fd/3" and
+                                     resolved and not unknown and not anno and self.v3.allow_exec(resolved))
+                    if ((fd_magic and not allow_fd_exec) or not resolved or unknown or anno or
+                            self.foreign_links(links, 0) or not self.v3.allow_exec(resolved)):
                         self._v3_deny(ev, p, post_euid, requested, resolved or anno,
                                       "v3-deny: root product executed %s (not on v3 exec allowlist)" % (resolved or anno or requested or "?"))
         # the script(s) an interpreter runs are code, whatever their name
@@ -2350,16 +2633,24 @@ class Checker:
             dirfd, path, flags = None, a[0][1] if a and a[0][0] == "str" else None, "O_WRONLY|O_CREAT|O_TRUNC"
             modearg = a[1][1] if len(a) > 1 else "0"
         fl = set(re.findall(r"O_[A-Z_]+|RESOLVE_[A-Z_]+", flags or ""))
+        is_tmpfile = "O_TMPFILE" in fl
+        create_mode = None
+        if "O_CREAT" in fl:
+            try:
+                create_mode = int(modearg, 8) & 0o7777
+            except ValueError:
+                create_mode = 0o7777
         requested, inherited = self.path_arg(p, dirfd, path)
         if requested is None:
             if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
-                write = bool(fl & WRITE_FLAGS) or ("O_TMPFILE" in fl)
-                self._v3_check_open_paths(ev, p, p.fsuid, path, None, ev.retpath, [], True, ev.retanno, write)
+                write = bool(fl & WRITE_FLAGS) or is_tmpfile
+                self._v3_check_open_paths(ev, p, p.fsuid, path, None, ev.retpath, [], True, ev.retanno, write,
+                                          is_tmpfile=is_tmpfile, create_mode=create_mode)
             return
-        is_tmpfile = "O_TMPFILE" in fl
         exclusive = "O_CREAT" in fl and "O_EXCL" in fl
         follow = not ("O_NOFOLLOW" in fl or exclusive or "RESOLVE_NO_SYMLINKS" in fl)
         res_m, links, unknown, anno = self.resolve(p, requested, follow)
+        fd_magic = self._last_resolve_fd_magic
         links = inherited + links
         resolved = res_m if is_tmpfile else (ev.retpath or res_m)
         if ev.ret is not None:
@@ -2368,19 +2659,24 @@ class Checker:
             p.tmpnodes.pop(fd_key, None)
             fdp = (ev.retpath or res_m) if is_tmpfile else resolved
             p.fds[fd_key] = (fdp if fdp and fdp.startswith("/") else None, links, ev.retanno)
+            if "O_CLOEXEC" in fl:
+                p.cloexec.add(fd_key)
+            else:
+                p.cloexec.discard(fd_key)
         uid = p.fsuid
         write = bool(fl & WRITE_FLAGS) or is_tmpfile
         if (resolved and is_harness(resolved)) or is_harness(requested):
             self.harness_touch(ev, p, "opened (%s)" % ("write" if write else "read"), resolved or requested)
             return
-        if resolved and is_sentinel(resolved):
-            if write and self.nonce and os.path.basename(resolved).startswith(self.nonce + "."):
+        if resolved and self._is_allowed_sentinel_open(p, resolved, write):
+            if write:
                 self.sentinels.append((os.path.basename(resolved)[len(self.nonce) + 1:], uid, ev.pid, ev.lineno))
             return
         if self.rules == "v3-deny":
             self._v3_check_open_paths(ev, p, uid, requested, res_m,
                                       None if is_tmpfile else ev.retpath,
-                                      links, unknown, anno or ev.retanno, write)
+                                      links, unknown, anno or ev.retanno, write,
+                                      fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode)
         if write:
             if self.policed(uid):
                 self.r3(ev, p, uid, requested, resolved, links, "writes")
@@ -2464,47 +2760,55 @@ class Checker:
         if uid == 0 and f and node_pre is not None:
             self.read_untrusted[resolved] = node_pre
 
-    def on_mutate(self, ev, p, dirfd, path, follow, exclusive, kind, extra=None, fdtok=None, v3_kind=None):
+    def on_mutate(self, ev, p, dirfd, path, follow, exclusive, kind, extra=None, fdtok=None,
+                  v3_kind=None, mode_val=None, chown_ug=None):
         """A write-like operation on one directory entry: judge, then apply.
         kind: create-file|create-dir|create-link|create-other|unlink|chmod|chown|meta|trunc"""
         anno = None
+        fd_magic = False
         if fdtok is not None:
             resolved, links, anno = self.fd_target(p, fdtok)
             requested, unknown = resolved, resolved is None
             if resolved is None:
                 if self.rules == "v3-deny":
-                    self._v3_check_mutate_path(ev, p, p.fsuid, requested, None, links, True, anno, v3_kind or kind)
+                    self._v3_check_mutate_path(ev, p, p.fsuid, requested, None, links, True, anno,
+                                               v3_kind or kind, mode_val=mode_val, chown_ug=chown_ug)
                 return None
         else:
             requested, inherited = self.path_arg(p, dirfd, path)
             if requested is None:
                 if self.rules == "v3-deny":
-                    self._v3_check_mutate_path(ev, p, p.fsuid, path, None, [], True, None, v3_kind or kind)
+                    self._v3_check_mutate_path(ev, p, p.fsuid, path, None, [], True, None,
+                                               v3_kind or kind, mode_val=mode_val, chown_ug=chown_ug)
                 return None
             if not follow:
                 if PROC_RE.match(requested):
                     resolved, sl, unknown, anno = self.resolve(p, requested, False)
+                    fd_magic = self._last_resolve_fd_magic
                     links = inherited + sl
                 else:
                     parent_raw, base = split_parent_base(requested)
                     if base in ("", ".", ".."):
                         resolved, sl, unknown, anno = self.resolve(p, requested, True)
+                        fd_magic = self._last_resolve_fd_magic
                         links = inherited + sl
                     else:
                         psub, plinks, punk, anno = self.resolve(p, parent_raw, True)
+                        fd_magic = self._last_resolve_fd_magic
                         resolved = (psub.rstrip("/") or "") + "/" + base if psub else None
                         links, unknown = inherited + plinks, punk
             else:
                 resolved, links, unknown, anno = self.resolve(p, requested, True)
+                fd_magic = self._last_resolve_fd_magic
                 links = inherited + links
         uid = p.fsuid
         if resolved and is_harness(resolved):
             self.harness_touch(ev, p, kind, resolved)
             return None
-        if resolved and is_sentinel(resolved):
-            return resolved
         if self.rules == "v3-deny":
-            self._v3_check_mutate_path(ev, p, uid, requested, resolved, links, unknown, anno, v3_kind or kind)
+            self._v3_check_mutate_path(ev, p, uid, requested, resolved, links, unknown, anno,
+                                       v3_kind or kind, fd_magic=fd_magic,
+                                       mode_val=mode_val, chown_ug=chown_ug)
         if not resolved or is_pseudo(resolved):
             if self.policed(uid):
                 self.r3(ev, p, uid, requested, resolved, links, "writes")
@@ -2568,6 +2872,7 @@ class Checker:
             p.euid, p.fsuid, p.egid, p.groups = src_p.euid, src_p.fsuid, src_p.egid, set(src_p.groups)
             p.fs = src_p.fs
             p.fds = src_p.fds
+            p.cloexec = src_p.cloexec
             p.tmpnodes = src_p.tmpnodes
             p.v3_role = src_p.v3_role
         if self.first_pid is None:
@@ -2595,6 +2900,61 @@ class Checker:
                 self.procs.setdefault(ev.ret, p.fork(ev.ret, clone_files=cf, clone_fs=cfs, clone_thread=ct))
             return
         if n in SYS_IGNORE:
+            return
+        if n in SYS_CLOSE:
+            if n == "close" and ev.args:
+                fdk = str(ev.args[0][1])
+                p.fds.pop(fdk, None)
+                p.tmpnodes.pop(fdk, None)
+                p.cloexec.discard(fdk)
+                self.shell_reads.pop((ev.pid, fdk), None)
+            elif n == "close_range" and len(ev.args) >= 2:
+                lo = self.int_arg(ev, 0, None)
+                hi = self.int_arg(ev, 1, None)
+                flags = self.raw(ev, 2) if len(ev.args) > 2 else ""
+                if lo is not None and hi is not None:
+                    clo_only = "CLOSE_RANGE_CLOEXEC" in (flags or "")
+                    for fdk in list(p.fds.keys()) + list(p.tmpnodes.keys()):
+                        try:
+                            fdn = int(fdk)
+                        except ValueError:
+                            continue
+                        if lo <= fdn <= hi:
+                            if clo_only:
+                                p.cloexec.add(fdk)
+                            else:
+                                p.fds.pop(fdk, None)
+                                p.tmpnodes.pop(fdk, None)
+                                p.cloexec.discard(fdk)
+                                self.shell_reads.pop((ev.pid, fdk), None)
+            return
+        if n in SYS_STAT_PROBE:
+            if self.rules == "v3-deny":
+                self._v3_check_stat_probe(ev, p)
+            return
+        if n in SYS_NET_IO:
+            if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                self._v3_deny(ev, p, p.fsuid, n, None,
+                              "v3-deny: root product used forbidden socket/IPC syscall %s" % n, obj=n)
+            return
+        if n in SYS_MQ:
+            if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                self._v3_deny(ev, p, p.fsuid, n, None,
+                              "v3-deny: root product used forbidden message-queue syscall %s" % n, obj=n)
+            mqname = self.s(ev, 0)
+            if mqname is not None:
+                mqpath = "/dev/mqueue/" + mqname.lstrip("/")
+                if n == "mq_unlink":
+                    r = self.on_mutate(ev, p, None, mqpath, False, False, "unlink")
+                    if r:
+                        self.model.remove(r)
+                else:
+                    flags = self.raw(ev, 1) if len(ev.args) > 1 else ""
+                    if "O_CREAT" in (flags or "") or "O_WRONLY" in (flags or "") or "O_RDWR" in (flags or ""):
+                        dst = self.on_mutate(ev, p, None, mqpath, False, "O_EXCL" in (flags or ""), "create-other")
+                        if dst:
+                            m = self.mode_arg(ev, 2) if len(ev.args) > 2 else 0o600
+                            self.apply_create(dst, "other", p.fsuid, p.egid, (m if m is not None else 0o600) & ~p.umask)
             return
         if n in SYS_UNMODELLED:
             self.herr("saw %s (line %d), which the model cannot follow" % (n, ev.lineno))
@@ -2627,15 +2987,25 @@ class Checker:
                           % (ev.pid, self.chain(p), n, ev.lineno))
             return
         if n in SYS_FD:
-            if n == "fcntl" and not re.search(r"F_DUPFD", self.raw(ev, 1) or ""):
-                return
+            if n == "fcntl":
+                cmd = self.raw(ev, 1) or ""
+                if cmd == "F_SETFD" and ev.args:
+                    fdk = str(ev.args[0][1])
+                    val = self.raw(ev, 2) or ""
+                    if "FD_CLOEXEC" in val or val == "1":
+                        p.cloexec.add(fdk)
+                    else:
+                        p.cloexec.discard(fdk)
+                    return
+                if not re.search(r"F_DUPFD", cmd):
+                    return
             src = ev.args[0] if ev.args else None
             if src and src[0] == "fd" and ev.ret is not None:
                 fd_src, fd_dst = src[1], str(ev.ret)
                 src_path, src_anno = src[2], src[3]
                 info = p.fds.get(fd_src)
                 # Verify fd identity via strace -yy before reusing metadata: close()
-                # and pipe() are untraced, so fd numbers can be reused (R2-5).
+                # and pipe() may be untraced in v2 mode, so fd numbers can be reused (R2-5).
                 same_fd = (
                     info is not None and (
                         (src_path is not None and info[0] == src_path) or
@@ -2648,6 +3018,12 @@ class Checker:
                     p.tmpnodes[fd_dst] = p.tmpnodes[fd_src]
                 else:
                     p.tmpnodes.pop(fd_dst, None)
+                clo = ((n == "fcntl" and "F_DUPFD_CLOEXEC" in (self.raw(ev, 1) or "")) or
+                       (n == "dup3" and "O_CLOEXEC" in (self.raw(ev, 2) or "")))
+                if clo:
+                    p.cloexec.add(fd_dst)
+                else:
+                    p.cloexec.discard(fd_dst)
                 self.shell_reads.pop((ev.pid, fd_dst), None)   # dup2 onto an fd closes it
                 r = self.shell_reads.get((ev.pid, fd_src))
                 if r is not None:
@@ -2662,7 +3038,12 @@ class Checker:
                 self._v3_deny(ev, p, p.euid, n, ev.retanno or "memfd:",
                               "v3-deny: root product called memfd_create", obj=ev.retanno or "memfd:")
             if ev.ret is not None:
-                p.fds[str(ev.ret)] = (None, [], ev.retanno or "memfd:")
+                fdk = str(ev.ret)
+                p.fds[fdk] = (None, [], ev.retanno or "memfd:")
+                if "MFD_CLOEXEC" in (self.raw(ev, 1) or ""):
+                    p.cloexec.add(fdk)
+                else:
+                    p.cloexec.discard(fdk)
             return
         if n in SYS_CWD:
             if n == "chdir":
@@ -2744,15 +3125,18 @@ class Checker:
                 d_parent_raw, d_base = split_parent_base(sreq)
                 if d_base in ("", ".", ".."):
                     dst, plinks, punk, _ = self.resolve(p, sreq, True)
+                    d_fd_magic = self._last_resolve_fd_magic
                 else:
                     psub, plinks, punk, _ = self.resolve(p, d_parent_raw, True)
+                    d_fd_magic = self._last_resolve_fd_magic
                     dst = (psub.rstrip("/") or "") + "/" + d_base if psub else None
                 uid = p.fsuid
                 if dst and is_harness(dst):
                     self.harness_touch(ev, p, "renamed onto", dst)
                     return
                 if self.rules == "v3-deny":
-                    self._v3_check_mutate_path(ev, p, uid, sreq, dst, sinh + plinks, punk, None, "rename-dst")
+                    self._v3_check_mutate_path(ev, p, uid, sreq, dst, sinh + plinks, punk, None, "rename-dst",
+                                               fd_magic=d_fd_magic)
                 if self.policed(uid):
                     self.r3(ev, p, uid, sreq, dst, sinh + plinks, "writes")
                     if not dst or is_pseudo(dst):
@@ -2760,18 +3144,19 @@ class Checker:
                             self.add("R2", ev, p, uid, sreq, dst, obj=sreq,
                                      why="rename: the target cannot be placed (unknown, judged untrusted)")
                         return
-                    if not is_sentinel(dst):
-                        dst_dir = os.path.dirname(dst) or "/"
-                        dnode = self.model.lookup(dst_dir)
-                        is_sticky = bool(dnode and dnode.kind == "dir" and dnode.mode & stat.S_ISVTX)
-                        # A rename within one non-sticky directory is one change to it (R2 once);
-                        # in a sticky dir (/tmp), dst may clobber another account's file (R2-9).
-                        if dst_dir != src_dir or is_sticky:
-                            self.r2_entry(ev, p, uid, sreq, dst, "RENAME_NOREPLACE" in (flags or ""), creates=True)
-                if dst and not is_sentinel(dst) and not is_pseudo(dst):
+                    dst_dir = os.path.dirname(dst) or "/"
+                    dnode = self.model.lookup(dst_dir)
+                    is_sticky = bool(dnode and dnode.kind == "dir" and dnode.mode & stat.S_ISVTX)
+                    # A rename within one non-sticky directory is one change to it (R2 once);
+                    # in a sticky dir (/tmp), dst may clobber another account's file (R2-9).
+                    if dst_dir != src_dir or is_sticky:
+                        self.r2_entry(ev, p, uid, sreq, dst, "RENAME_NOREPLACE" in (flags or ""), creates=True)
+                if dst and not is_pseudo(dst):
                     self.written[dst] = (n, uid, ev.lineno, ev.pid)
                     self.touched.add(dst)
-            if dst and not is_sentinel(dst) and not is_pseudo(dst):
+            elif self.rules == "v3-deny":
+                self._v3_check_mutate_path(ev, p, p.fsuid, np_, None, [], True, None, "rename-dst")
+            if dst and not is_pseudo(dst):
                 key = self.created_viol.pop((p.fsuid, src), None)
                 if key is not None:
                     self.created_viol[(p.fsuid, dst)] = key
@@ -2792,8 +3177,10 @@ class Checker:
                 od, op, nd, np_ = a[0], self.s(ev, 1), a[2], self.s(ev, 3)
                 flags = a[4][1] if len(a) > 4 else ""
             tmpnode = None
+            o_fd_magic = False
             if op == "" and "AT_EMPTY_PATH" in (flags or "") and od and od[0] == "fd":
-                ores, olinks, _ = self.fd_target(p, od)
+                ores, olinks, oanno = self.fd_target(p, od)
+                ounk = ores is None
                 tmpnode = p.tmpnodes.get(od[1])
                 oreq, oinh = ores, []
             else:
@@ -2805,13 +3192,15 @@ class Checker:
                         q = p if who in ("self", "thread-self") else self.procs.get(int(who))
                         if q is not None:
                             tmpnode = q.tmpnodes.get(fdn)
-                    ores, olinks, _, _ = self.resolve(p, oreq, "AT_SYMLINK_FOLLOW" in (flags or ""))
+                    ores, olinks, ounk, oanno = self.resolve(p, oreq, "AT_SYMLINK_FOLLOW" in (flags or ""))
+                    o_fd_magic = self._last_resolve_fd_magic
                 else:
-                    ores, olinks = None, []
+                    ores, olinks, ounk, oanno = None, [], True, None
             if self.policed(p.fsuid) and (oinh or olinks):
                 self.r3(ev, p, p.fsuid, oreq, ores, oinh + olinks, "links")
             if self.rules == "v3-deny":
-                self._v3_check_mutate_path(ev, p, p.fsuid, oreq, ores, oinh + olinks, ores is None, None, "link-src")
+                self._v3_check_mutate_path(ev, p, p.fsuid, oreq, ores, oinh + olinks,
+                                           ounk or (ores is None), oanno, "link-src", fd_magic=o_fd_magic)
             dst = self.on_mutate(ev, p, nd, np_, False, True, "create-link", v3_kind="link-dst")
             if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
                 if ores and dst and os.path.dirname(ores) != os.path.dirname(dst):
@@ -2825,6 +3214,15 @@ class Checker:
                 elif node is None and tmpnode is not None and self.model.lookup(dst) is None:
                     tmpnode.nlink = 1
                     self.model.put(dst, tmpnode)
+                    uid = p.fsuid
+                    if self.policed(uid) and self.chain_fault(os.path.dirname(dst) or "/", 0, final_is_entry=False) is None and (
+                            tmpnode.uid not in (0, uid) or tmpnode.mode & 0o002 or
+                            (tmpnode.mode & 0o020 and self._others_in_group(tmpnode.gid, uid)) or
+                            (uid == 0 and (tmpnode.mode & 0o6000))):
+                        self.add("R2", ev, p, uid, dst, dst, obj=dst, owner=tmpnode.uid,
+                                 mode=tmpnode.mode, kind=tmpnode.kind,
+                                 why="materialized an O_TMPFILE entry given away or weakened (now %s, %04o)"
+                                     % (self.uname(tmpnode.uid), tmpnode.mode))
             return
         if n in SYS_SYMLINK:
             if n == "symlink":
@@ -2840,12 +3238,14 @@ class Checker:
                 d, path, mi = None, self.s(ev, 0), 1
             else:
                 d, path, mi = a[0], self.s(ev, 1), 2
-            dst = self.on_mutate(ev, p, d, path, False, True, "create-dir" if n in SYS_MKDIR else "create-other")
+            m = self.mode_arg(ev, mi)
+            if m is None:
+                mm = re.search(r"0[0-7]+", self.raw(ev, mi) or "")
+                m = int(mm.group(0), 8) & 0o7777 if mm else 0o755
+            dst = self.on_mutate(ev, p, d, path, False, True,
+                                 "create-dir" if n in SYS_MKDIR else "create-other",
+                                 mode_val=(m if n in SYS_MKDIR else None))
             if dst:
-                m = self.mode_arg(ev, mi)
-                if m is None:
-                    mm = re.search(r"0[0-7]+", self.raw(ev, mi) or "")
-                    m = int(mm.group(0), 8) & 0o7777 if mm else 0o755
                 self.apply_create(dst, "dir" if n in SYS_MKDIR else "other", p.fsuid, p.egid, m & ~p.umask)
             return
         if n in SYS_UNLINK:
@@ -2854,7 +3254,7 @@ class Checker:
             else:
                 d, path = a[0], self.s(ev, 1)
             r = self.on_mutate(ev, p, d, path, False, False, "unlink")
-            if r and not is_pseudo(r) and not is_sentinel(r):
+            if r and not is_pseudo(r):
                 self.created_viol.pop((p.fsuid, r), None)
                 self.model.remove(r)
             return
@@ -2872,13 +3272,19 @@ class Checker:
                 if path == "" and "AT_EMPTY_PATH" in (flags or ""):
                     fdtok_used = self._as_fdtok(a[0] if a else None)
                 mi = 2
+            mode_val = self.mode_arg(ev, mi) if is_chmod else None
+            chown_ug = (self.int_arg(ev, mi, None), self.int_arg(ev, mi + 1, None)) if not is_chmod else None
             if fdtok_used is not None and fdtok_used[1] in p.tmpnodes:
+                if self.rules == "v3-deny":
+                    res, links, anno = self.fd_target(p, fdtok_used)
+                    self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno,
+                                               "chmod" if is_chmod else "chown",
+                                               mode_val=mode_val, chown_ug=chown_ug)
                 tmpnode = p.tmpnodes[fdtok_used[1]]
                 if is_chmod:
-                    m = self.mode_arg(ev, mi)
-                    if m is not None:
-                        tmpnode.mode = m
-                        tmpnode.max_read_mode |= m & 0o044
+                    if mode_val is not None:
+                        tmpnode.mode = mode_val
+                        tmpnode.max_read_mode |= mode_val & 0o044
                 else:
                     u, g = self.int_arg(ev, mi), self.int_arg(ev, mi + 1)
                     if u != -1:
@@ -2892,27 +3298,27 @@ class Checker:
                 return
             if n in ("fchmod", "fchown"):
                 r = self.on_mutate(ev, p, None, None, True, False, "chmod" if is_chmod else "chown",
-                                   fdtok=fdtok_used)
+                                   fdtok=fdtok_used, mode_val=mode_val, chown_ug=chown_ug)
             elif n in ("chmod", "chown", "lchown"):
                 r = self.on_mutate(ev, p, None, self.s(ev, 0), n != "lchown", False,
-                                   "chmod" if is_chmod else "chown")
+                                   "chmod" if is_chmod else "chown", mode_val=mode_val, chown_ug=chown_ug)
             else:   # fchmodat, fchmodat2, fchownat
                 path = self.s(ev, 1)
                 if fdtok_used is not None:
                     r = self.on_mutate(ev, p, None, None, True, False, "chmod" if is_chmod else "chown",
-                                       fdtok=fdtok_used)
+                                       fdtok=fdtok_used, mode_val=mode_val, chown_ug=chown_ug)
                 else:
                     r = self.on_mutate(ev, p, a[0], path, "AT_SYMLINK_NOFOLLOW" not in (flags or ""), False,
-                                       "chmod" if is_chmod else "chown")
-            if r and not is_pseudo(r) and not is_sentinel(r):
+                                       "chmod" if is_chmod else "chown", mode_val=mode_val, chown_ug=chown_ug)
+            if r and not is_pseudo(r):
                 node = self.model.lookup(r)
                 if node is None:
                     return
+                was_root_owned = (node.uid == 0)
                 if is_chmod:
-                    m = self.mode_arg(ev, mi)
-                    if m is not None:
-                        node.mode = m
-                        node.max_read_mode |= m & 0o044
+                    if mode_val is not None:
+                        node.mode = mode_val
+                        node.max_read_mode |= mode_val & 0o044
                 else:
                     u, g = self.int_arg(ev, mi), self.int_arg(ev, mi + 1)
                     if u != -1:
@@ -2924,17 +3330,15 @@ class Checker:
                     if g != -1:
                         node.gid = g
                 uid = p.fsuid
-                # Giving away an entry it created matters where the entry sat in a
-                # chain root trusts: that place is now another account's to change. In
-                # an untrusted directory the creation itself was already R2; an account
-                # loosening its own file in its own directory affects only itself (any
-                # later use of it by root or another account is judged then).
-                if self.policed(uid) and node.created_by == uid and \
+                # Giving away or weakening a root-trusted entry (whether created this
+                # run or pre-existing: V3G-2) hands a root-trusted path to another account.
+                if self.policed(uid) and (node.created_by == uid or (uid == 0 and was_root_owned)) and \
                         self.chain_fault(os.path.dirname(r) or "/", 0, final_is_entry=False) is None and (
                         node.uid not in (0, uid) or node.mode & 0o002 or
-                        (node.mode & 0o020 and self._others_in_group(node.gid, uid))):
+                        (node.mode & 0o020 and self._others_in_group(node.gid, uid)) or
+                        (uid == 0 and (node.mode & 0o6000))):
                     self.add("R2", ev, p, uid, r, r, obj=r, owner=node.uid, mode=node.mode, kind=node.kind,
-                             why="gave away an entry it created this run (now %s, %04o)"
+                             why="gave away or weakened a root-trusted entry (now %s, %04o)"
                                  % (self.uname(node.uid), node.mode))
             return
         if n in SYS_TRUNC:
@@ -2943,6 +3347,9 @@ class Checker:
             else:
                 fdt = self._as_fdtok(a[0] if a else None)
                 if fdt[1] in p.tmpnodes:
+                    if self.rules == "v3-deny":
+                        res, links, anno = self.fd_target(p, fdt)
+                        self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno, "trunc")
                     p.tmpnodes[fdt[1]].written = True
                     p.tmpnodes[fdt[1]].writers.add(p.fsuid)
                     return
@@ -2957,6 +3364,9 @@ class Checker:
             if n in ("fsetxattr", "fremovexattr"):
                 fdt = self._as_fdtok(a[0] if a else None)
                 if fdt[1] in p.tmpnodes:
+                    if self.rules == "v3-deny":
+                        res, links, anno = self.fd_target(p, fdt)
+                        self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno, "meta")
                     return
                 self.on_mutate(ev, p, None, None, True, False, "meta", fdtok=fdt)
             elif n in ("utimensat", "futimesat", "setxattrat", "removexattrat"):
@@ -2965,6 +3375,9 @@ class Checker:
                 if path is None and a:
                     fdt = self._as_fdtok(a[0])
                     if fdt[1] in p.tmpnodes:
+                        if self.rules == "v3-deny":
+                            res, links, anno = self.fd_target(p, fdt)
+                            self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno, "meta")
                         return
                     self.on_mutate(ev, p, None, None, True, False, "meta", fdtok=fdt)
                 else:
@@ -2982,6 +3395,11 @@ class Checker:
                     dst = self.on_mutate(ev, p, None, sp, False, True, "create-other")
                     if dst:
                         self.apply_create(dst, "other", p.fsuid, p.egid, 0o777 & ~p.umask)
+                    return
+            # V3G-5: deny ALL root product bind() calls (AF_INET, AF_INET6, abstract AF_UNIX, etc.)
+            if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                self._v3_deny(ev, p, p.fsuid, n, None,
+                              "v3-deny: root product called forbidden bind() (%s)" % (st[:80] if st else "?"), obj=n)
             return
         if n in SYS_IOCTL:
             req = self.raw(ev, 1) or ""

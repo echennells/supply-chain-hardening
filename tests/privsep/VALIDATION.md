@@ -222,8 +222,9 @@ unexplained; `*` marks a class that also appears in the control run):
 ## v3 default-deny gate (`--rules v3-deny`, Decision 14)
 
 First `sch` scenarios measured on `eric` box (`localhost/sch-v220-privsep:pinned`,
-static `CGO_ENABLED=0` `linux/amd64` `sch`, 2026-12-02) under the non-advisory
-default-deny root gate (`V3D` + R1–R5):
+static `CGO_ENABLED=0` `linux/amd64` `sch`, 2026-12-03) under the non-advisory
+default-deny root gate (`V3D` + R1–R5, with `V3_STRACE_NOISE` keeping `close*`,
+socket/IPC, and path-based `stat`/`readlink`/`access` probes traced):
 
 | scenario | mode | complete | entry rc | control | R1..R5 | V3D | distinct | traps planted |
 |---|---|---|---:|---|---:|---:|---:|---|
@@ -236,9 +237,14 @@ default-deny root gate (`V3D` + R1–R5):
 | `v3-04-sch-preflight-root` | control | yes | 0 | PASS | 0 | 0 | 0 | - |
 | `v3-04-sch-preflight-root` | traps | yes | 0 | n/a | 0 | 0 | 0 | 555 |
 
-Self-test cases `m26-v3-devfd-chmod` through `m35-v3-clonefs-exec` (static C
-mutants installed at `/usr/local/bin/sch` covering Review 3's `r3a`/`r3b`/`r3c`/`r3f`/`r3h`,
-unlisted reads/writes, `preflight` writes, `--home-only` `/etc` writes, and
-`sudo` executing a non-`sch` binary) are all **FLAGGED** (`10/10` PASS);
-`h16-v3-no-sch-exec` confirms a `v3-deny` scenario that never executes
-`/usr/local/bin/sch` as root fails closed as a **HARNESS ERROR** (`exit 2`).
+The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
+`149/149` tests. Self-test cases `m26-v3-devfd-chmod` through `m42-v3-sudo-u-dev`
+(static C mutants installed at `/usr/local/bin/sch` covering Review 3's
+`r3a`/`r3b`/`r3c`/`r3f`/`r3h`, unlisted reads/writes, `preflight` writes,
+`--home-only` `/etc` writes, `sudo` executing a non-`sch` binary or running as
+non-root, `SCM_RIGHTS` + `close()` `/dev/fd` setuid escalation, pre-existing
+allowlist give-away, `/run/privsep-sentinel` abuse, `O_TMPFILE` metadata/give-away,
+socket/IPC/`stat`/`readlink`/`access` side channels, and newline-suffixed regex
+filenames) are all **FLAGGED** (`17/17` PASS); `h16-v3-no-sch-exec` confirms a
+`v3-deny` scenario that never executes `/usr/local/bin/sch` as root fails closed
+as a **HARNESS ERROR** (`exit 2`).

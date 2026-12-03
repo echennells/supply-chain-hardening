@@ -71,7 +71,9 @@ fi
 need_sch=0
 for s in "${scenarios[@]}"; do
   [ -f "$here/scenarios/$s.sh" ] || die "no scenario $s"
-  case "$s" in v3-*) need_sch=1 ;; esac
+  if [[ "$s" == v3-* ]] || grep -Eq '^[[:space:]]*NEED_SCH=1([[:space:]]|#|$)' "$here/scenarios/$s.sh"; then
+    need_sch=1
+  fi
 done
 if [ -n "$sch_bin" ]; then
   [ -f "$sch_bin" ] && [ -x "$sch_bin" ] || die "PRIVSEP_SCH_BIN '$sch_bin' is not an executable file"
