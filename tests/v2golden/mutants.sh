@@ -5,8 +5,9 @@
 # there is none) must then fail. Prints one line per mutant and exits non-zero if
 # any survives. Run from the repo root, with Go:
 #   bash tests/v2golden/mutants.sh [id-prefix]
-# W*: Merge's npm view (S3C1-1, S3C1-6); V*: render's checks, each deleted
-# (S3C1-2, S3C1-3, S3C1-5).
+# V*: render's checks, each deleted (S3C1-2, S3C1-3, S3C1-5); U*: output or
+# ambient state planted in a pure package (S3C1-4); W*: Merge's npm view
+# (S3C1-1, S3C1-6).
 set -u
 root=$(pwd)
 only="${1:-}"
@@ -83,6 +84,14 @@ V22|~|render|~|settings.go|~|		errs = append(errs, errors.New("pnpm_allowlist_co
 V23|~|render|~|settings.go|~|namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction != "warn"|~|namesOK && len(d) > 0 && s.PnpmAllowlistConflictAction == "never"
 V24|~|render|~|settings.go|~|`^@?[a-zA-Z0-9_./-]+$`|~|`^@?[a-zA-Z0-9_.*/-]+$`
 V25|~|render|~|settings.go|~|		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) && !slices.Contains(out, b) {|~|		if slices.Contains(s.PnpmMinReleaseAgeExclude, b) {
+U01|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = now.Year(); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U02|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = now.Local(); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U03|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = time.Local; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U04|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = now.Format(time.RFC3339); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U05|~|render|~|settings.go|~|	var errs []error|~|	var errs []error; fmt.Println(s.GoProxy)
+U06|~|render|~|settings.go|~|	var errs []error|~|	var errs []error; fmt.Printf("%s", s.GoProxy)
+U07|~|npmrc|~|npmrc.go|~|	if bytes.IndexByte(existing, 0) >= 0 {|~|	println(string(existing)); if bytes.IndexByte(existing, 0) >= 0 {|~|render
+U08|~|npmrc|~|npmrc.go|~|	if bytes.IndexByte(existing, 0) >= 0 {|~|	print(string(existing)); if bytes.IndexByte(existing, 0) >= 0 {|~|render
 W01|~|npmrc|~|npmrc.go|~|	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {|~|	if d := s.dropV2(seg); d || len(nv.targets) >= 0 || s.stricter {
 W02|~|npmrc|~|npmview.go|~|		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {|~|		if j := strings.IndexByte(seg, ']'); j > 0 && strings.Trim(seg[j+1:], " \t") == "" {
 W03|~|npmrc|~|npmview.go|~|		if j, ok := parseJSON(v); ok {|~|		if j, ok := parseJSON(v); false && ok {
