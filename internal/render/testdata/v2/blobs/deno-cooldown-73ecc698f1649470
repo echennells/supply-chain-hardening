@@ -1,0 +1,3 @@
+#!/bin/sh
+# Managed by ansible-supply-chain-security
+alias deno='command deno --minimum-dependency-age=P6D'

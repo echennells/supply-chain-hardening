@@ -1,0 +1,18 @@
+; Managed by ansible-supply-chain-security; self-check sha256:443376cbc549b8dc06f837f9aaca09287171de4298ce86f22f8415c871339160
+; npm config — npm-RECOGNISED keys only. Deployed both as per-user ~/.npmrc and
+; as npm's resolved global config on non-apt layouts (e.g. /usr/etc/npmrc on
+; NodeSource/nvm/fnm/volta). The pnpm-only keys (minimum-release-age*) are
+; deliberately NOT emitted here: npm warns `Unknown global config` about them on
+; every command (measured npm 11.19). pnpm 9 and 10 do read that global file, so
+; `ignore-scripts` reaches them there and their age gate does not. See
+; templates/etc-npmrc.j2 (ECH-196).
+ignore-scripts=false
+; audit: install-time vulnerability REPORT only. It prints counts and blocks
+; nothing, and POSTs the dependency tree to the registry. Observability, not a
+; gate — do not count it among the protections. See defaults/main.yml (npm_audit).
+audit=true
+save-exact=true
+fund=false
+update-notifier=false
+min-release-age=2
+allow-git=none

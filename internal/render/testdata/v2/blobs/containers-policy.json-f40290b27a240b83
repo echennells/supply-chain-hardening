@@ -1,0 +1,28 @@
+{
+  "default": [
+    { "type": "insecureAcceptAnything" }
+  ],
+  "transports": {
+    "docker": {
+      "": [{ "type": "reject" }],
+      "docker.io": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "docker.io/library": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "ghcr.io": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "quay.io": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "mcr.microsoft.com": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "gcr.io": [
+        { "type": "insecureAcceptAnything" }
+      ]
+    }
+  }
+}

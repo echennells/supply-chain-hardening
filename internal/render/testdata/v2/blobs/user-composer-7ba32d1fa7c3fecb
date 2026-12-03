@@ -1,0 +1,18 @@
+{
+  "config": {
+    "secure-http": true,
+    "lock": true,
+    "preferred-install": "dist",
+    "allow-plugins": true,
+    "audit": {
+      "abandoned": "report",
+      "block-insecure": false,
+      "block-abandoned": false    },
+    "policy": {
+      "cooldown": {
+        "period": 172800,
+        "block": true
+      }
+    }
+  }
+}

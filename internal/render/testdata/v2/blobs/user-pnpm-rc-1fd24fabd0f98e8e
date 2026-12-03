@@ -1,0 +1,28 @@
+; Managed by ansible-supply-chain-security; self-check sha256:5a883d9411c45241094de6e608e8f60dad1832e9c0bc683533fcfa63eefd6a37
+minimum-release-age=2880
+minimum-release-age-strict=true
+; block-exotic-subdeps is NOT emitted here (yet).
+;
+; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it
+; by default but does not read this file at all (only config.yaml, where
+; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9
+; have the control, off by default, and honour block-exotic-subdeps=true HERE
+; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An
+; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on
+; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.
+; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records
+; pnpm older than 11 in the end-of-run "protections NOT applied" summary, and
+; the verifier reports a GAP there.
+; Store integrity (see defaults/main.yml): hash-check store contents against
+; the lockfile.
+verify-store-integrity=true
+; Written only because pnpm_prefer_frozen_lockfile was set explicitly:
+; an explicit value turns OFF pnpm's own CI frozen-lockfile default on pnpm 10.x
+; (10.34.9 still), 11 before 11.28.1 and 12 before 12.8.0. MEASURED with CI=true
+; and an out-of-sync lockfile: those versions rewrote the lockfile with the key
+; set and refused without it (ERR_PNPM_OUTDATED_LOCKFILE).
+prefer-frozen-lockfile=false
+; No build scripts allowed for any package — equivalent default-deny via the
+; older mechanism (works on pnpm 8-11+). To allow specific packages to run
+; build scripts, set pnpm_built_dependencies in role vars.
+ignore-scripts=true

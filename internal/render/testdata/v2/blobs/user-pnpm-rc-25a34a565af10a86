@@ -1,0 +1,25 @@
+; Managed by ansible-supply-chain-security; self-check sha256:1b2fe68618220a341d5501ab56e9da18ee318a19c428e82bac4032f313093f2f
+minimum-release-age=2880
+minimum-release-age-strict=true
+minimum-release-age-exclude[]=lodash
+minimum-release-age-exclude[]=@types/node
+minimum-release-age-exclude[]=@acme/*
+; block-exotic-subdeps is NOT emitted here (yet).
+;
+; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it
+; by default but does not read this file at all (only config.yaml, where
+; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9
+; have the control, off by default, and honour block-exotic-subdeps=true HERE
+; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An
+; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on
+; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.
+; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records
+; pnpm older than 11 in the end-of-run "protections NOT applied" summary, and
+; the verifier reports a GAP there.
+; Store integrity (see defaults/main.yml): hash-check store contents against
+; the lockfile.
+verify-store-integrity=true
+; No build scripts allowed for any package — equivalent default-deny via the
+; older mechanism (works on pnpm 8-11+). To allow specific packages to run
+; build scripts, set pnpm_built_dependencies in role vars.
+ignore-scripts=true
