@@ -340,6 +340,20 @@ error ("no traps were planted"); secret files now count.
 The env-var scan now also takes `env["NAME"]` in a Go file that reads
 `os.Environ()` (the probe's reads, which it listed only as a passthrough).
 
+**Fix round 2 of step 3C-2 (2026-12-04).** Two judge gaps that review 2
+found in round 1's loosening are closed. R5 now judges a planted original
+against every other planted original's token it holds, not only its own
+(S3C2R2-1): root's 0600 `/root/.npmrc` token appended to the planted root:adm
+0640 `/etc/npmrc` gave 0 violations, and now gives "holds the secret of
+/root/.npmrc, now readable by group 4". The chown door for a new `.sch-tmp-*`
+is open only while the file has one name, and a file root made with a
+non-root group gains a name only by the bound rename, so neither hard-link
+variant gets round the binding (S3C2R2-2). Self-test `m52` (review 2's
+`r1c`), `m54` (`r2c`) and `m55` (`r3c`) are FLAGGED on this harness and were
+not on `9f2fc73`'s (`run.sh exited 0`); `m53` (`r1b`, the unplanted
+`/etc/npmrc`) is the control, FLAGGED on both. The checker unit suite passes
+`172/172`.
+
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
 library's syscalls are judged as `sch`'s: on `885027b`, `execveat(AT_EMPTY_PATH)`
