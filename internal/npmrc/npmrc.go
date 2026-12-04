@@ -208,17 +208,18 @@ type scanner struct {
 	valLines []string        // the same, in order
 	body     map[string]bool // every line of the new block
 	notes    []string
-	seen     string // " k ...": keys given up once already
-	n        int    // line number
-	section  string // "", "maybe" or "in"
-	skip     bool   // inside the intact block
-	loose    bool   // a block that was not intact began: our comments go too
+	noted    map[string]bool // the notes, as a set (S3C1V6-2)
+	seen     string          // " k ...": keys given up once already
+	n        int             // line number
+	section  string          // "", "maybe" or "in"
+	skip     bool            // inside the intact block
+	loose    bool            // a block that was not intact began: our comments go too
 	npm      npmSection
 	stricter bool // the line kept is a stricter min-release-age
 }
 
 func scan(content, want string, intact bool, old string) (notes []string, keep string, err error) {
-	s := &scanner{intact: intact, old: old, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " "}
+	s := &scanner{intact: intact, old: old, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
 	for _, l := range strings.Split(want, "\n") {
 		s.body[l] = true
 		if l == "" || l[0] == ';' || l[0] == '#' {
@@ -290,13 +291,24 @@ func (s *scanner) ours(k string) bool {
 	return strings.Contains(s.keys, " "+k+" ")
 }
 
+// note adds a note once, in the order notes are first made. A set, not a
+// scan of the notes so far: notes that name a line number are all distinct,
+// so a scan made Merge quadratic in such lines (S3C1V6-2: 100,000 "before"
+// lines took 91 s, 1.8 million did not finish).
 func (s *scanner) note(t string) {
-	for _, n := range s.notes {
-		if n == t {
-			return
-		}
+	if s.noted[t] {
+		return
 	}
+	s.noted[t] = true
 	s.notes = append(s.notes, t)
+}
+
+// truncNotes takes back the notes made since mark.
+func (s *scanner) truncNotes(mark int) {
+	for _, n := range s.notes[mark:] {
+		delete(s.noted, n)
+	}
+	s.notes = s.notes[:mark]
 }
 
 func (s *scanner) unsure(what string) { s.unsureAt(s.n, what) }
@@ -316,6 +328,17 @@ func (s *scanner) drop(seg string) bool {
 		return s.dropV2(seg)
 	}
 	nv := s.view(seg, &s.npm)
+	if nv.deep {
+		// Too deep to read (S3C1V6-1): it may set any of the block's keys,
+		// so it goes, fail-closed, as a line whose key the environment may
+		// make one of them does.
+		for _, k := range strings.Fields(s.keys) {
+			s.note("removed " + k)
+		}
+		s.note("line " + strconv.Itoa(s.n) + " removed: it nests arrays or objects more than " +
+			strconv.Itoa(maxJSONDepth) + " levels deep, which sch does not read, so it may set any of the block's keys")
+		return true
+	}
 	if nv.inSection && len(nv.targets) > 0 {
 		// Inside a removed [section]: npm nests this line under that section,
 		// so dropV2 must not parse it as a top-level key (S3C1R5-1).
@@ -338,7 +361,7 @@ func (s *scanner) drop(seg string) bool {
 	}
 	// what v2 said about the line ("unsure ...") and any section state it
 	// entered on this removed line give way to the removal (S3C1R4-2)
-	s.notes = s.notes[:mark]
+	s.truncNotes(mark)
 	s.section = prevSection
 	for _, k := range nv.targets {
 		s.note("removed " + k)

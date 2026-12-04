@@ -43,6 +43,7 @@ type npmLine struct {
 	dyn       bool
 	before    bool
 	inSection bool // line is a key inside an active [section] (S3C1R5-1)
+	deep      bool // its key, value or section name nests too deep to read (S3C1V6-1)
 }
 
 const (
@@ -85,7 +86,12 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 	// ^\[([^\]]*)\]\s*$
 	if strings.HasPrefix(seg, "[") {
 		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {
-			name := jsString(iniUnsafe(seg[1:j]))
+			secRaw := iniUnsafe(seg[1:j])
+			if secRaw.deep {
+				// Removed, so the section state stays as it was before it.
+				return npmLine{kind: lineSection, deep: true}
+			}
+			name := jsString(secRaw)
 			*sec = npmSection{in: true}
 			secBefore := false
 			if name != "__proto__" {
@@ -134,6 +140,9 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 		return npmLine{kind: lineKey, targets: sec.targets, dyn: sec.dyn, inSection: true}
 	}
 	keyRaw := iniUnsafe(keyText)
+	if keyRaw.deep {
+		return npmLine{kind: lineKey, deep: true}
+	}
 	isArray := false
 	if keyRaw.kind == jsStr && len(keyRaw.s) > 2 && strings.HasSuffix(keyRaw.s, "[]") {
 		isArray, keyRaw = true, jsValue{kind: jsStr, s: keyRaw.s[:len(keyRaw.s)-2]}
@@ -145,6 +154,9 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 	val := jsValue{kind: jsBool, b: true}
 	if hasEq {
 		val = iniUnsafe(valText)
+		if val.deep {
+			return npmLine{kind: lineKey, deep: true}
+		}
 		if val.kind == jsStr && val.s == "null" {
 			val = jsValue{kind: jsNull}
 		}
@@ -318,6 +330,7 @@ type jsValue struct {
 	s    string // jsStr; jsNum: its text
 	b    bool
 	arr  []jsValue
+	deep bool // a quoted text nesting deeper than maxJSONDepth: not read
 }
 
 const (
@@ -373,10 +386,11 @@ func iniUnsafe(x string) jsValue {
 				v = ""
 			}
 		}
-		if j, ok := parseJSON(v); ok {
+		j, ok, deep := parseJSON(v)
+		if ok {
 			return j
 		}
-		return jsValue{kind: jsStr, s: v}
+		return jsValue{kind: jsStr, s: v, deep: deep}
 	}
 	var b strings.Builder
 	esc := false
@@ -404,21 +418,35 @@ func iniUnsafe(x string) jsValue {
 }
 
 // parseJSON is JSON.parse, as far as the kind of the result and the text of a
-// string or array go (an object's members are not kept).
-func parseJSON(s string) (jsValue, bool) {
+// string or array go (an object's members are not kept). deep: the text nests
+// arrays or objects deeper than maxJSONDepth, so it was not read (ok is false).
+func parseJSON(s string) (v jsValue, ok, deep bool) {
 	p := &jsonParser{s: s}
 	p.ws()
-	v, ok := p.value()
+	v, ok = p.value()
 	if !ok {
-		return jsValue{}, false
+		return jsValue{}, false, p.deep
 	}
 	p.ws()
-	return v, p.i == len(p.s)
+	return v, p.i == len(p.s), false
 }
 
+// maxJSONDepth bounds how deeply parseJSON (and jsString after it) follow
+// nested arrays and objects. V8's JSON.parse has no such bound, so npm reads
+// an object value of any depth; this parser recursed once per level and a
+// ~10 MB ~/.npmrc nesting 2,000,000 levels overflowed Go's stack, which no
+// recover() catches (S3C1V6-1). A line nesting deeper than this is not read:
+// it is removed after the 0600 copy, as one that may set any of the block's
+// keys (fail-closed, like a key npm expands from the environment). npm itself
+// cannot stringify an array nested more than about 3,137 levels (MEASURED,
+// node 22), so every array npm can use as a key or a value is still read.
+const maxJSONDepth = 10000
+
 type jsonParser struct {
-	s string
-	i int
+	s     string
+	i     int
+	depth int
+	deep  bool // maxJSONDepth was passed
 }
 
 func (p *jsonParser) ws() {
@@ -438,6 +466,14 @@ func (p *jsonParser) lit(w string) bool {
 func (p *jsonParser) value() (jsValue, bool) {
 	if p.i >= len(p.s) {
 		return jsValue{}, false
+	}
+	if c := p.s[p.i]; c == '{' || c == '[' {
+		if p.depth >= maxJSONDepth {
+			p.deep = true
+			return jsValue{}, false
+		}
+		p.depth++
+		defer func() { p.depth-- }()
 	}
 	switch c := p.s[p.i]; {
 	case c == '"':
@@ -919,6 +955,8 @@ func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
 			for _, n := range s.notes {
 				if !strings.HasPrefix(n, prefix) {
 					filtered = append(filtered, n)
+				} else {
+					delete(s.noted, n)
 				}
 			}
 			s.notes = filtered
