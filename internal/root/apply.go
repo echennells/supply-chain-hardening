@@ -74,6 +74,12 @@ func compute(o Options, f Facts) ([]step, error) {
 					reason: "root's yarn config (sudo coverage)",
 				},
 				step{op: OpEnsureDir, dest: RootHome + "/.cargo", mode: configDirMode, reason: "root's cargo config directory (sudo coverage)"},
+				// DECISION FOR ERIC (D4): v2 renders root's cooldown.toml as a
+				// template every run (tasks/cargo.yml:44-57), whatever the file
+				// held. Here it is replaced only if root's record says root
+				// wrote it (or --accept-overwrite, after a 0600 copy), as every
+				// other file root writes; a foreign one is refused. Parity
+				// would overwrite a file root did not write with no copy.
 				step{
 					op: OpWriteFile, dest: RootHome + "/.cargo/cooldown.toml", mode: configFileMode,
 					content: files[render.CargoCooldown], reason: "root's cargo cooldown config (sudo coverage)",

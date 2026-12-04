@@ -471,6 +471,11 @@ func enrichRootOptions(o *root.Options, pr probe.Result, homeOnly bool) string {
 		if _, ok := root.DefaultAllowlist().Match(root.OpMergeNpmrc, pr.NpmGlobalConfig); ok {
 			o.NpmGlobalPath = pr.NpmGlobalConfig
 		} else {
+			// DECISION FOR ERIC (D5): v2 writes npm's resolved global config
+			// wherever root alone controls the path (tasks/npm.yml:138-160).
+			// Root here writes only the allowlisted two, so root's write set
+			// does not depend on what the user's npm says; any other path
+			// gets this note.
 			return fmt.Sprintf("npm global config: %s is outside root's allowlist (/usr/etc/npmrc, /usr/local/etc/npmrc) and was not modified", pr.NpmGlobalConfig)
 		}
 	}
@@ -686,6 +691,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 
 	// 9. Cargo (<CARGO_HOME>/config.toml + cooldown.toml).
 	addWrite(filepath.Join(cargoHome, "config.toml"), render.UserPrefix+string(selfcheck.Cargo), "0644", string(selfcheck.Cargo), "", "cargo hardening", false)
+	// DECISION FOR ERIC (D4): v2 renders $CARGO_HOME/cooldown.toml as a
+	// template every run (tasks/cargo.yml:87-97). Here one without our marker
+	// line is refused unless --accept-user-overwrite (then copied 0600 first).
 	addWrite(filepath.Join(cargoHome, "cooldown.toml"), render.CargoCooldown, "0644", "", cargoCooldownMarker, "cargo publish-age gate", false)
 
 	// 10. Composer (base config.json + optional extra COMPOSER_HOME when composer is installed).
