@@ -300,6 +300,7 @@ func TestMergeOutputsInNpm(t *testing.T) {
 	silent := 0
 	outs := 0
 	mraExcludeDiffs := 0
+	ignExtDiffs := 0
 	for _, o := range g.Outputs {
 		if o.Err != "" {
 			continue
@@ -344,9 +345,11 @@ func TestMergeOutputsInNpm(t *testing.T) {
 				if env.FlatError != "" {
 					// npm refuses to run (fail-closed). Moving a leading BOM to
 					// byte 0 (v2 behavior) can turn a first-line \ufeff[sec] for
-					// a non-block key into a real [sec] that npm fails to flatten.
+					// a non-block key into a real [sec] that npm fails to flatten;
+					// verify the first line of the kept tail is actually that
+					// unmasked [section] for a non-block key (S3C1R3-4).
 					if in.A.Error == "" && in.A.FlatError == "" && (in.B == nil || (in.B.Error == "" && in.B.FlatError == "")) &&
-						!bytes.HasPrefix(g.in[o.In], []byte(bom+"[")) {
+						!bomUnmasksNonBlockSection(g.in[o.In], r.Content[r.BlockLen:], blk.A.Vals) {
 						why = append(why, fmt.Sprintf("npm %s fails to flatten it (%s), and not the input", v.Version, env.FlatError))
 					}
 					continue
@@ -357,7 +360,14 @@ func TestMergeOutputsInNpm(t *testing.T) {
 					}
 				}
 				if blk.A.Flat["ignoreExtension"] != "" && env.Flat["ignoreExtension"] != blk.A.Flat["ignoreExtension"] && !anyUnsure(o.Notes) {
-					why = append(why, fmt.Sprintf("npm %s flat.ignoreExtension=%s, the block has %s", v.Version, env.Flat["ignoreExtension"], blk.A.Flat["ignoreExtension"]))
+					// S3C1R2-5 / S3C1R3-4: user ignore-extension overrides stay at v2
+					// parity pending Eric's Checkpoint 2 decision; any other drift in
+					// ignoreExtension (without own ignore-extension) still fails.
+					if npmHasKey(r.Content, "ignore-extension", npmMajor(v.Version), ep.lookup) {
+						ignExtDiffs++
+					} else {
+						why = append(why, fmt.Sprintf("npm %s flat.ignoreExtension=%s, the block has %s", v.Version, env.Flat["ignoreExtension"], blk.A.Flat["ignoreExtension"]))
+					}
 				}
 				if env.Flat["minReleaseAgeExclude"] != blk.A.Flat["minReleaseAgeExclude"] {
 					mraExcludeDiffs++
@@ -391,7 +401,46 @@ func TestMergeOutputsInNpm(t *testing.T) {
 	if len(bad) > 0 {
 		t.Fatalf("%d of %d outputs leave npm with another value for a block key or unnoted flat.before (%d of them with no \"unsure\" note)", len(bad), outs, silent)
 	}
-	t.Logf("all %d outputs give the block's values (and noted flat.before) in npm %s, %s and %s (%d minReleaseAgeExclude diffs kept per v2 policy)", outs, g.Npm[0].Version, g.Npm[1].Version, g.Npm[2].Version, mraExcludeDiffs)
+	t.Logf("all %d outputs give the block's values (and noted flat.before) in npm %s, %s and %s (%d minReleaseAgeExclude, %d ignoreExtension diffs kept per v2 policy)", outs, g.Npm[0].Version, g.Npm[1].Version, g.Npm[2].Version, mraExcludeDiffs, ignExtDiffs)
+}
+
+func npmHasKey(text []byte, target string, major int, lookup func(string) (string, bool)) bool {
+	out, bad := iniDecode(whatwgUTF8(text))
+	if bad {
+		return false
+	}
+	for _, k := range out.obj.order() {
+		if envReplaceJS(k, lookup, major) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// bomUnmasksNonBlockSection reports whether in starts with a UTF-8 BOM
+// immediately followed by a [section] line that Merge kept at the start of
+// kept, and ini decodes that line as a non-block top-level object (e.g.
+// min-release-age or min-release-age-exclude, whose flatten() throws on {}).
+func bomUnmasksNonBlockSection(in, kept []byte, blockVals map[string]string) bool {
+	if !bytes.HasPrefix(in, []byte(bom+"[")) {
+		return false
+	}
+	rest := in[len(bom):]
+	end := bytes.IndexAny(rest, "\r\n")
+	first := rest
+	if end >= 0 {
+		first = rest[:end]
+	}
+	if len(first) == 0 || !bytes.HasPrefix(kept, first) {
+		return false
+	}
+	out, bad := iniDecode(whatwgUTF8(first))
+	if bad || len(out.obj.order()) != 1 {
+		return false
+	}
+	k := out.obj.order()[0]
+	_, isBlock := blockVals[k]
+	return !isBlock && out.get(k).kind == jObj
 }
 
 func hasBeforeNote(notes []string) bool {

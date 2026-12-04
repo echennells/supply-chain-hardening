@@ -230,7 +230,7 @@ func scan(content, want string, intact bool, old string) (notes []string, keep s
 			s.valLines = append(s.valLines, l)
 		}
 	}
-	var kb strings.Builder
+	var kept []keptSeg
 	rest := content
 	for rest != "" {
 		s.n++
@@ -245,7 +245,7 @@ func scan(content, want string, intact bool, old string) (notes []string, keep s
 			i := strings.IndexByte(line, '\r')
 			if i < 0 {
 				if !s.drop(line) {
-					kb.WriteString(line + end)
+					kept = append(kept, keptSeg{line: s.n, text: line, end: end})
 				}
 				break
 			}
@@ -253,18 +253,24 @@ func scan(content, want string, intact bool, old string) (notes []string, keep s
 			line = line[i+1:]
 			if line == "" {
 				if !s.drop(seg) {
-					kb.WriteString(seg + "\r" + end)
+					kept = append(kept, keptSeg{line: s.n, text: seg, end: "\r" + end})
 				}
 				break
 			}
 			if !s.drop(seg) {
-				kb.WriteString(seg + "\r")
+				kept = append(kept, keptSeg{line: s.n, text: seg, end: "\r"})
 			}
 		}
 	}
 	// Never drop to the end of the file: a block that did not end was not intact.
 	if s.skip {
 		return nil, "", errOpenEnd
+	}
+	kept = s.dropCascades(kept)
+	var kb strings.Builder
+	for _, ks := range kept {
+		kb.WriteString(ks.text)
+		kb.WriteString(ks.end)
 	}
 	return s.notes, kb.String(), nil
 }
@@ -293,7 +299,11 @@ func (s *scanner) note(t string) {
 	s.notes = append(s.notes, t)
 }
 
-func (s *scanner) unsure(what string) { s.note("unsure line " + strconv.Itoa(s.n) + ", " + what) }
+func (s *scanner) unsure(what string) { s.unsureAt(s.n, what) }
+
+func (s *scanner) unsureAt(line int, what string) {
+	s.note("unsure line " + strconv.Itoa(line) + ", " + what)
+}
 
 // drop reports whether a line (one part of it, between carriage returns)
 // does not stay: because it is this project's, or because it is the user's and

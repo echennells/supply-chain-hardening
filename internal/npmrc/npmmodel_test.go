@@ -1204,7 +1204,7 @@ func inModel(in, settings []byte, r Result) []string {
 // It is read twice: with the block as it is, and with each of the block's
 // values a stand-in no line of the user's gives, so that a line setting a key
 // to the block's own value matters too (v2 takes such a line out as well).
-func matters(block []byte, segs []segment, i int) bool {
+func matters(block []byte, segs []segment, i int, kept []byte) bool {
 	hdr := ""
 	for j := i - 1; j >= 0; j-- {
 		if sectionLine(segs[j].text) {
@@ -1215,6 +1215,35 @@ func matters(block []byte, segs []segment, i int) bool {
 	for _, b := range []string{string(block), standIns(block)} {
 		if modelPrint([]byte(b+hdr)) != modelPrint([]byte(b+hdr+segs[i].text+"\n")) {
 			return true
+		}
+	}
+	// Multi-line cascades (S3C1R3-1): a removed line may only overwrite a
+	// block key in combination with the surviving lines before it (e.g.
+	// allow-git\.x=null followed by allow-git.x=1). Re-insert segs[i] at its
+	// original position among kept and check whether that changes modelPrint.
+	if len(kept) > 0 {
+		var before, after strings.Builder
+		tail := string(kept)
+		for j, sg := range segs {
+			if j == i {
+				continue
+			}
+			if strings.HasPrefix(tail, sg.text+sg.end) {
+				if j < i {
+					before.WriteString(sg.text + sg.end)
+				} else {
+					after.WriteString(sg.text + sg.end)
+				}
+				tail = tail[len(sg.text+sg.end):]
+			}
+		}
+		if tail == "" {
+			with := before.String() + segs[i].text + segs[i].end + after.String()
+			for _, b := range []string{string(block), standIns(block)} {
+				if modelPrint([]byte(b+string(kept))) != modelPrint([]byte(b+with)) {
+					return true
+				}
+			}
 		}
 	}
 	return false

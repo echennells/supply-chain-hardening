@@ -128,6 +128,7 @@ func (im *pureImporter) check(path string, files map[string]string) (*types.Pack
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Instances:  map[*ast.Ident]types.Instance{},
 	}
 	conf := types.Config{Importer: im}
 	p, err := conf.Check(path, im.fset, fs, info)
@@ -165,7 +166,7 @@ func containsTime(t types.Type, seen map[types.Type]bool) bool {
 	seen[t] = true
 	switch u := t.(type) {
 	case *types.Named:
-		if obj := u.Obj(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "time" && obj.Name() == "Time" {
+		if obj := u.Obj(); obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "time" && (obj.Name() == "Time" || obj.Name() == "Location") {
 			return true
 		}
 		return containsTime(u.Underlying(), seen)
@@ -181,6 +182,12 @@ func containsTime(t types.Type, seen map[types.Type]bool) bool {
 		return containsTime(u.Key(), seen) || containsTime(u.Elem(), seen)
 	case *types.Chan:
 		return containsTime(u.Elem(), seen)
+	case *types.Tuple:
+		for i := 0; i < u.Len(); i++ {
+			if containsTime(u.At(i).Type(), seen) {
+				return true
+			}
+		}
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
 			if containsTime(u.Field(i).Type(), seen) {
@@ -229,6 +236,20 @@ func checkPure(t *testing.T, im *pureImporter, path string, files map[string]str
 			name, internal := strings.CutPrefix(p, modulePath)
 			if !pureImports[p] && !(internal && contains(purePackages, name)) {
 				bad = append(bad, where(imp)+": imports "+p)
+			}
+		}
+		// Refuse instantiating any generic function or type with a type argument
+		// containing time.Time (S3C1R3-2: closes implicit generics, generic
+		// structs, and constrained Stringer generics).
+		for id, inst := range info.Instances {
+			if im.fset.File(id.Pos()) != im.fset.File(f.Pos()) {
+				continue
+			}
+			for i := 0; i < inst.TypeArgs.Len(); i++ {
+				if containsTime(inst.TypeArgs.At(i), map[types.Type]bool{}) {
+					bad = append(bad, where(id)+": generic instantiated with time.Time")
+					break
+				}
 			}
 		}
 		var retStack []*types.Tuple
@@ -337,6 +358,26 @@ func checkPure(t *testing.T, im *pureImporter, path string, files map[string]str
 				for i, arg := range n.Args {
 					paramIface := false
 					if sig != nil && sig.Params().Len() > 0 {
+						if len(n.Args) == 1 && sig.Params().Len() > 1 {
+							if tup, ok := info.TypeOf(arg).(*types.Tuple); ok {
+								for j := 0; j < tup.Len(); j++ {
+									pIdx := j
+									var pt types.Type
+									if sig.Variadic() && pIdx >= sig.Params().Len()-1 {
+										if sl, ok := sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice); ok {
+											pt = sl.Elem()
+										}
+									} else if pIdx < sig.Params().Len() {
+										pt = sig.Params().At(pIdx).Type()
+									}
+									if (external || isInterfaceType(pt)) && containsTime(tup.At(j).Type(), map[types.Type]bool{}) {
+										bad = append(bad, where(arg)+": time.Time passed via tuple outside pure packages or as interface without .UTC()")
+										break
+									}
+								}
+								continue
+							}
+						}
 						pIdx := i
 						if sig.Variadic() && pIdx >= sig.Params().Len()-1 {
 							pIdx = sig.Params().Len() - 1
@@ -364,6 +405,49 @@ func checkPure(t *testing.T, im *pureImporter, path string, files map[string]str
 							checkTimeEscape(n.Rhs[i], "time.Time assigned to interface without .UTC()")
 						}
 					}
+				} else if len(n.Rhs) == 1 {
+					if tup, ok := info.TypeOf(n.Rhs[0]).(*types.Tuple); ok && tup.Len() == len(n.Lhs) {
+						for i, lhs := range n.Lhs {
+							if isInterfaceType(info.TypeOf(lhs)) && containsTime(tup.At(i).Type(), map[types.Type]bool{}) {
+								bad = append(bad, where(n.Rhs[0])+": time.Time unpacked into interface without .UTC()")
+							}
+						}
+					}
+				}
+			case *ast.RangeStmt:
+				if xt := info.TypeOf(n.X); xt != nil {
+					var kt, vt types.Type
+					u := xt.Underlying()
+					if p, ok := u.(*types.Pointer); ok {
+						u = p.Elem().Underlying()
+					}
+					switch u := u.(type) {
+					case *types.Slice:
+						vt = u.Elem()
+					case *types.Array:
+						vt = u.Elem()
+					case *types.Map:
+						kt, vt = u.Key(), u.Elem()
+					case *types.Chan:
+						kt = u.Elem()
+					case *types.Signature:
+						if u.Params().Len() == 1 {
+							if yield, ok := u.Params().At(0).Type().Underlying().(*types.Signature); ok {
+								if yield.Params().Len() >= 1 {
+									kt = yield.Params().At(0).Type()
+								}
+								if yield.Params().Len() >= 2 {
+									vt = yield.Params().At(1).Type()
+								}
+							}
+						}
+					}
+					if n.Key != nil && isInterfaceType(info.TypeOf(n.Key)) && containsTime(kt, map[types.Type]bool{}) {
+						bad = append(bad, where(n.Key)+": time.Time ranged into interface without .UTC()")
+					}
+					if n.Value != nil && isInterfaceType(info.TypeOf(n.Value)) && containsTime(vt, map[types.Type]bool{}) {
+						bad = append(bad, where(n.Value)+": time.Time ranged into interface without .UTC()")
+					}
 				}
 			case *ast.ReturnStmt:
 				if len(retStack) > 0 {
@@ -374,6 +458,14 @@ func checkPure(t *testing.T, im *pureImporter, path string, files map[string]str
 								checkTimeEscape(r, "time.Time returned as interface without .UTC()")
 							}
 						}
+					} else if res != nil && len(n.Results) == 1 && res.Len() > 1 {
+						if tup, ok := info.TypeOf(n.Results[0]).(*types.Tuple); ok && tup.Len() == res.Len() {
+							for i := 0; i < tup.Len(); i++ {
+								if isInterfaceType(res.At(i).Type()) && containsTime(tup.At(i).Type(), map[types.Type]bool{}) {
+									bad = append(bad, where(n.Results[0])+": time.Time returned via tuple as interface without .UTC()")
+								}
+							}
+						}
 					}
 				}
 			case *ast.CompositeLit:
@@ -381,7 +473,11 @@ func checkPure(t *testing.T, im *pureImporter, path string, files map[string]str
 				if litType == nil {
 					break
 				}
-				switch u := litType.Underlying().(type) {
+				u := litType.Underlying()
+				if p, ok := u.(*types.Pointer); ok {
+					u = p.Elem().Underlying()
+				}
+				switch u := u.(type) {
 				case *types.Slice:
 					if isInterfaceType(u.Elem()) {
 						for _, elt := range n.Elts {
@@ -517,6 +613,17 @@ func TestConfigPackagesArePure(t *testing.T) {
 		"ctx-WithTimeout":    {"package x\nimport \"context\"\nvar _ = context.WithTimeout\n", 1},
 		"json-time":          {"package x\nimport (\n\t\"encoding/json\"\n\t\"time\"\n)\nfunc f(now time.Time) ([]byte, error) { return json.Marshal(now) }\n", 1},
 		"json-struct-time":   {"package x\nimport (\n\t\"encoding/json\"\n\t\"time\"\n)\ntype w struct { T time.Time }\nfunc f(x w) ([]byte, error) { return json.Marshal(x) }\n", 1},
+		"multi-ret-assign":   {head + "func id(t time.Time) (int, time.Time) { return 0, t }\nfunc f(now time.Time) any { var i int; var a any; i, a = id(now); _ = i; return a }\n", 1},
+		"multi-ret-return":   {head + "func id(t time.Time) (int, time.Time) { return 0, t }\nfunc f(now time.Time) (int, any) { return id(now) }\n", 1},
+		"multi-ret-var":      {head + "func id(t time.Time) (int, time.Time) { return 0, t }\nfunc f(now time.Time) { var _, _ any = id(now) }\n", 1},
+		"multi-ret-call":     {head + "func id(t time.Time) (string, time.Time) { return \"%v\", t }\nfunc f(now time.Time) string { return fmt.Sprintf(id(now)) }\n", 1},
+		"generic-implicit":   {head + "func wrap[T any](x T) string { return fmt.Sprint(x) }\nfunc f(now time.Time) string { return wrap(now) }\n", 1},
+		"generic-stringer":   {head + "func callStr[T fmt.Stringer](x T) string { return x.String() }\nfunc f(now time.Time) string { return callStr(now) }\n", 1},
+		"generic-box":        {head + "type box[T any] struct { v T }\nfunc (b box[T]) s() string { return fmt.Sprint(b.v) }\nfunc f(now time.Time) string { return box[time.Time]{v: now}.s() }\n", 1},
+		"range-assign":       {head + "func f(now time.Time) any { var a any; for _, a = range []time.Time{now} {}; return a }\n", 1},
+		"map-comma-ok":       {head + "func f(m map[int]time.Time) any { var a any; var ok bool; a, ok = m[0]; _ = ok; return a }\n", 1},
+		"ptr-struct-complit": {head + "type s struct { a any }\nfunc f(now time.Time) []*s { return []*s{{now}} }\n", 1},
+		"defined-time-type":  {head + "type T time.Time\nfunc f(now time.Time) string { return fmt.Sprint(T(now)) }\n", 1},
 		"allowed-UTC":        {head + "func f(now time.Time) int { return now.UTC().Year() + now.UTC().YearDay() }\n", 0},
 		"allowed-Unix":       {head + "func f(now time.Time) int64 { return now.Unix() + now.Add(0).UTC().Unix() }\n", 0},
 		"allowed-Sprint-UTC": {head + "func f(now time.Time) string { return fmt.Sprint(now.UTC()) }\n", 0},

@@ -240,6 +240,54 @@
   "s": "[${A?B}]\ny=1\n"
  },
  {
+  "name": "cascade-allow-git-2line",
+  "s": "allow-git\\.x=null\nallow-git.x=1\n"
+ },
+ {
+  "name": "cascade-ignore-scripts-jsonarr",
+  "s": "ignore-scripts\\.x=null\n'[\"ignore-scripts.x\"]'=2099-12-31\n"
+ },
+ {
+  "name": "cascade-allow-git-array",
+  "s": "allow-git\\.x=null\nallow-git.x[]=1\n"
+ },
+ {
+  "name": "cascade-3line-deep",
+  "s": "allow-git\\.a.b=null\nallow-git\\.a=1\nallow-git.a=1\n"
+ },
+ {
+  "name": "cascade-falsy-section",
+  "s": "allow-git\\.x=false\nallow-git.x=1\n[allow-git\\.x]\n"
+ },
+ {
+  "name": "cascade-falsy-zero-section",
+  "s": "allow-git\\.x='0'\nallow-git.x=1\n[allow-git\\.x]\n"
+ },
+ {
+  "name": "cascade-proto-esc",
+  "s": "__proto__.allow-git\\.x=null\nallow-git.x=1\n"
+ },
+ {
+  "name": "cascade-env-esc",
+  "s": "allow-${X?}git\\.x=null\nallow-${X?}git.x=1\n"
+ },
+ {
+  "name": "cascade-multi-bs-quoted",
+  "s": "\"allow-git\\\\\\\\.x\"=null\nallow-git\\.x=1\nallow-git.x=1\n"
+ },
+ {
+  "name": "cascade-multi-bs-unquoted",
+  "s": "allow-git\\\\\\.x=null\nallow-git\\.x=1\nallow-git.x=1\n"
+ },
+ {
+  "name": "cascade-before-2line",
+  "s": "before\\.x=null\nbefore.x=1\n"
+ },
+ {
+  "name": "cascade-before-env",
+  "s": "bef${X?}ore\\.x=null\nbef${X?}ore.x=1\n"
+ },
+ {
   "name": "rev43-adv-00140",
   "b64": "W2Z1bmRdIOKAqA==",
   "bodies": [

@@ -182,7 +182,7 @@ func v2Defect(in, settings []byte, r Result, want []byte, v2 []string) string {
 		case inGot && inKeep:
 			got, keep = got[len(line):], keep[len(line):]
 		case inKeep:
-			if !matters(block, segs, i) {
+			if !matters(block, segs, i, r.Content[r.BlockLen:]) {
 				return fmt.Sprintf("takes out %q, which v2 keeps and npm reads no key of the block's from", sg.text)
 			}
 			keep = keep[len(line):]
@@ -341,6 +341,84 @@ func TestMergeBeforeSpellings(t *testing.T) {
 	}
 }
 
+// S3C1R3-1: multi-line escaped-dot cascades in ini.decode post-processing.
+// Single-line allow-git\.x=null (control) must stay; cascading multi-line
+// chains targeting a block key must have their cascading line(s) removed with
+// a "removed <key>" note and satisfy inModel; chains targeting "before" must
+// carry the "before" unsure note.
+func TestMergeEscapedDotCascade(t *testing.T) {
+	settings := load(t).Bodies["default"].bytes(t)
+	blk, err := Merge(nil, false, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := string(blk.Content)
+	// CONTROL: single-line escaped-dot key does NOT overwrite allow-git and stays.
+	ctrl, err := Merge([]byte(block+"allow-git\\.x=null\n"), true, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctrl.Removed) != 0 || !strings.Contains(string(ctrl.Content), "allow-git\\.x=null\n") {
+		t.Errorf("control single-line escaped-dot removed unexpectedly: removed=%q notes=%q", ctrl.Removed, ctrl.Notes)
+	}
+	blockCases := []struct {
+		name, body, wantKey string
+	}{
+		{"2line-allow-git", "allow-git\\.x=null\nallow-git.x=1\n", "allow-git"},
+		{"2line-ignore-scripts-jsonarr", "ignore-scripts\\.x=null\n'[\"ignore-scripts.x\"]'=2099-12-31\n", "ignore-scripts"},
+		{"2line-array-val", "allow-git\\.x=null\nallow-git.x[]=1\n", "allow-git"},
+		{"3line-deep-chain", "allow-git\\.a.b=null\nallow-git\\.a=1\nallow-git.a=1\n", "allow-git"},
+		{"falsy-section-chain", "allow-git\\.x=false\nallow-git.x=1\n[allow-git\\.x]\n", "allow-git"},
+		{"falsy-zero-section-chain", "allow-git\\.x='0'\nallow-git.x=1\n[allow-git\\.x]\n", "allow-git"},
+		{"proto-esc-chain", "__proto__.allow-git\\.x=null\nallow-git.x=1\n", "allow-git"},
+		{"env-esc-chain", "allow-${X?}git\\.x=null\nallow-${X?}git.x=1\n", "allow-git"},
+		{"multi-backslash-quoted", "\"allow-git\\\\\\\\.x\"=null\nallow-git\\.x=1\nallow-git.x=1\n", "allow-git"},
+		{"multi-backslash-unquoted", "allow-git\\\\\\.x=null\nallow-git\\.x=1\nallow-git.x=1\n", "allow-git"},
+		{"dup-cascading-lines", "allow-git\\.x=null\nallow-git.x=1\nallow-git.x=2\n", "allow-git"},
+		{"mra-cascade", "min-release-age\\.x=null\nmin-release-age.x=1\n", "min-release-age"},
+		{"fund-cascade", "fund\\.x=null\nfund.x=1\n", "fund"},
+	}
+	for _, c := range blockCases {
+		in := []byte(block + c.body)
+		r, err := Merge(in, true, settings)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !containsStr(r.Removed, c.wantKey) {
+			t.Errorf("%s: expected removed %q, got removed=%q notes=%q", c.name, c.wantKey, r.Removed, r.Notes)
+		}
+		if why := inModel(in, settings, r); len(why) > 0 {
+			t.Errorf("%s: breaks inModel: %v", c.name, why)
+		}
+		r2, err := Merge(r.Content, true, settings)
+		if err != nil || !r2.Unchanged || len(r2.Removed) != 0 {
+			t.Errorf("%s: not idempotent: err=%v unchanged=%v removed=%q", c.name, err, r2.Unchanged, r2.Removed)
+		}
+	}
+	// Cascades targeting "before" must carry the "before" unsure note when min-release-age is in the block.
+	for _, c := range []struct {
+		name, body string
+	}{
+		{"before-2line", "before\\.x=null\nbefore.x=1\n"},
+		{"before-env-2line", "bef${X?}ore\\.x=null\nbef${X?}ore.x=1\n"},
+		{"before-falsy-section", "before\\.x=false\nbefore.x=1\n[before\\.x]\n"},
+	} {
+		in := []byte(block + c.body)
+		r, err := Merge(in, true, settings)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !hasBeforeNote(r.Notes) {
+			t.Errorf("%s: missing before note; notes=%q", c.name, r.Notes)
+		}
+		if why := inModel(in, settings, r); len(why) > 0 {
+			t.Errorf("%s: breaks inModel: %v", c.name, why)
+		}
+	}
+}
+
 // FuzzMerge checks, for any file and two sets of settings:
 //   - the merge is idempotent (a second one changes nothing and removes nothing);
 //   - the block is on top, once: one begin line and one end line in the file;
@@ -398,7 +476,7 @@ func FuzzMerge(f *testing.F) {
 				tail = tail[len(sg.text+sg.end):]
 				continue
 			}
-			if !mayGo(sg.text, keys) && !matters(block, segs, i) {
+			if !mayGo(sg.text, keys) && !matters(block, segs, i, r.Content[r.BlockLen:]) {
 				t.Fatalf("the user's line %q is gone:\nin  %q\nout %q", sg.text, in, r.Content)
 			}
 		}

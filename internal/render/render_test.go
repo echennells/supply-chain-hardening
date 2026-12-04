@@ -443,11 +443,11 @@ func TestValidateRefuses(t *testing.T) {
 			}
 		}
 		checkBad(c.bad)
-		// S3C1R2-3: every text field must also refuse structural characters
-		// (\n, ', ", space) attached to a valid value, so weakening a regex
-		// charset or adding (?m) fails this test.
+		// S3C1R2-3 & S3C1R3-3: every text field must also refuse structural
+		// characters (\n, \r, ', ", space, #, ;, $, `) attached to a valid
+		// value, so weakening a regex charset or adding (?m) fails this test.
 		inject := func(g string) []string {
-			return []string{g + "\n" + g, g + "\n", g + "'", g + "\"", g + " "}
+			return []string{g + "\n" + g, g + "\n", g + "\r", g + "'", g + "\"", g + " ", g + "#", g + ";", g + "$", g + "`"}
 		}
 		switch g := c.good.(type) {
 		case string:

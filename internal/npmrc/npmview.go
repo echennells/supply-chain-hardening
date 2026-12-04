@@ -1,6 +1,8 @@
 package npmrc
 
 import (
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -605,4 +607,306 @@ func (p *jsonParser) hex4() (rune, bool) {
 	}
 	p.i += 4
 	return r, true
+}
+
+// keptSeg is one kept segment (between \n or \r) of the input file, with its
+// 1-based line number and original line ending.
+type keptSeg struct {
+	line int
+	text string
+	end  string
+}
+
+// cascadeVal models a top-level value in ini.decode's `out` object as far as
+// section-upgrade truthiness and post-processing eligibility go (S3C1R3-1).
+type cascadeVal int
+
+const (
+	cvFalsy  cascadeVal = iota // false, "", 0 (not null)
+	cvTruthy                   // true, non-empty string, non-zero number
+	cvArray                    // array (skipped by ini post-processing)
+	cvNull                     // null (falsy, typeof === 'object', post-processed)
+	cvObj                      // object (truthy, typeof === 'object', post-processed)
+)
+
+func jsTruthyVal(v jsValue) cascadeVal {
+	switch v.kind {
+	case jsNull:
+		return cvNull
+	case jsObj:
+		return cvObj
+	case jsArr:
+		return cvArray
+	case jsBool:
+		if v.b {
+			return cvTruthy
+		}
+		return cvFalsy
+	case jsStr:
+		switch v.s {
+		case "true":
+			return cvTruthy
+		case "false", "":
+			return cvFalsy
+		case "null":
+			return cvNull
+		}
+		return cvTruthy
+	case jsNum:
+		if f, err := strconv.ParseFloat(v.s, 64); err == nil && f == 0 {
+			return cvFalsy
+		}
+		return cvTruthy
+	}
+	return cvTruthy
+}
+
+func isCanonicalArrayIndex(k string) (uint64, bool) {
+	if k == "" || len(k) > 10 || (len(k) > 1 && k[0] == '0') {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(k, 10, 64)
+	return n, err == nil && n < 4294967295
+}
+
+// dropCascades closes multi-line escaped-dot cascades in ini.decode's
+// post-processing loop (S3C1R3-1). In ini 5/6/7, post-processing mutates `out`
+// in place while iterating Object.keys(out): an earlier escaped-dot key with
+// null/object (or a falsy value upgraded by [section]) unescapes onto a later
+// unescaped dotted key (e.g. `allow-git\.x=null` then `allow-git.x=1`), turning
+// that later key into null/object before the loop reaches it and splits it onto
+// `out["allow-git"] = { x: null }`.
+//
+// We replay ini.decode's top-level phase and post-processing over the kept
+// segments (with the block's keys seeded first) to fixed point: any kept lines
+// owning a cascading key that writes onto a block key are removed and reported;
+// once no block-key cascade remains, any cascade onto "before" gets the
+// "before" unsure note when the block sets min-release-age.
+func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
+	for {
+		type cascadeHit struct {
+			targets []string
+			dyn     bool
+		}
+		// Seed `out` with the block's own keys (none contains "." or "\.").
+		order := make([]string, 0, len(s.valLines)+len(kept))
+		vals := make(map[string]cascadeVal, len(s.valLines)+len(kept))
+		owners := make(map[string][]int)
+		secChildren := make(map[int][]int)
+		setKey := func(k string, v cascadeVal, segIdx int) {
+			if _, exists := vals[k]; !exists {
+				order = append(order, k)
+			}
+			vals[k] = v
+			if segIdx >= 0 {
+				owners[k] = append(owners[k], segIdx)
+			}
+		}
+		for _, l := range s.valLines {
+			if k, v, ok := strings.Cut(l, "="); ok {
+				cv := cvTruthy
+				if v == "false" {
+					cv = cvFalsy
+				} else if v == "null" {
+					cv = cvNull
+				}
+				setKey(k, cv, -1)
+			}
+		}
+
+		// Phase 1: replay kept user lines as ini.decode builds `out`.
+		secIn := false
+		curSec := -1
+		for i, ks := range kept {
+			seg := ks.text
+			t := jsTrim(seg)
+			if t == "" || t[0] == ';' || t[0] == '#' {
+				continue
+			}
+			if strings.HasPrefix(seg, "[") {
+				if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {
+					secIn = true
+					curSec = i
+					name := jsString(iniUnsafe(seg[1:j]))
+					if name != "__proto__" {
+						cur, exists := vals[name]
+						if !exists || cur == cvFalsy || cur == cvNull {
+							setKey(name, cvObj, i)
+						}
+					}
+					continue
+				}
+			}
+			keyText, valText, hasEq := seg, "", false
+			if eq := strings.IndexByte(seg, '='); eq == 0 {
+				continue
+			} else if eq > 0 {
+				keyText, valText, hasEq = seg[:eq], seg[eq+1:], true
+				if strings.Contains(valText, "\u2028") || strings.Contains(valText, "\u2029") {
+					continue
+				}
+			}
+			if secIn {
+				secChildren[curSec] = append(secChildren[curSec], i)
+				continue
+			}
+			keyRaw := iniUnsafe(keyText)
+			if keyRaw.kind == jsNull {
+				continue
+			}
+			isArray := false
+			if keyRaw.kind == jsStr && len(keyRaw.s) > 2 && strings.HasSuffix(keyRaw.s, "[]") {
+				isArray, keyRaw = true, jsValue{kind: jsStr, s: keyRaw.s[:len(keyRaw.s)-2]}
+			}
+			key := jsString(keyRaw)
+			if keyRaw.kind == jsStr && key == "__proto__" {
+				continue
+			}
+			cv := cvTruthy
+			if hasEq {
+				cv = jsTruthyVal(iniUnsafe(valText))
+			}
+			if isArray || vals[key] == cvArray {
+				setKey(key, cvArray, i)
+			} else {
+				setKey(key, cv, i)
+			}
+		}
+
+		// JavaScript's Object.keys(out) order: canonical array indices first
+		// (ascending), then string keys in insertion order.
+		var ints, strs []string
+		for _, k := range order {
+			if _, ok := isCanonicalArrayIndex(k); ok {
+				ints = append(ints, k)
+			} else {
+				strs = append(strs, k)
+			}
+		}
+		sort.Slice(ints, func(i, j int) bool {
+			a, _ := isCanonicalArrayIndex(ints[i])
+			b, _ := isCanonicalArrayIndex(ints[j])
+			return a < b
+		})
+		keys := append(ints, strs...)
+
+		// Phase 2: ini.decode's in-place post-processing loop.
+		remove := map[int]cascadeHit{}
+		beforeSegs := map[int]bool{}
+		for _, k := range keys {
+			v, ok := vals[k]
+			if !ok || (v != cvNull && v != cvObj) {
+				continue
+			}
+			parts := splitSections(k)
+			l := parts[len(parts)-1]
+			parts = parts[:len(parts)-1]
+			nl := strings.ReplaceAll(l, `\.`, ".")
+			topPart := ""
+			hasPart := false
+			for _, p := range parts {
+				if p != "__proto__" {
+					topPart = p
+					hasPart = true
+					break
+				}
+			}
+			var dest string
+			if hasPart {
+				dest = topPart
+			} else if nl != l {
+				dest = nl
+			} else {
+				continue
+			}
+			ts, dyn, bef := s.resolveTop(dest)
+			if len(ts) > 0 {
+				for _, idx := range owners[k] {
+					h := remove[idx]
+					for _, tk := range ts {
+						if !containsKey(h.targets, tk) {
+							h.targets = append(h.targets, tk)
+						}
+					}
+					h.dyn = h.dyn || dyn
+					remove[idx] = h
+					for _, child := range secChildren[idx] {
+						if _, exists := remove[child]; !exists {
+							remove[child] = cascadeHit{}
+						}
+					}
+				}
+			} else if bef && s.ours("min-release-age") {
+				for _, idx := range owners[k] {
+					beforeSegs[idx] = true
+				}
+			}
+			if hasPart {
+				cur, exists := vals[dest]
+				if !exists || (cur != cvNull && cur != cvObj && cur != cvArray) {
+					vals[dest] = cvObj
+				}
+			} else {
+				vals[dest] = v
+			}
+			delete(vals, k)
+		}
+
+		if len(remove) == 0 {
+			if len(beforeSegs) > 0 {
+				idxs := make([]int, 0, len(beforeSegs))
+				for idx := range beforeSegs {
+					idxs = append(idxs, idx)
+				}
+				sort.Ints(idxs)
+				for _, idx := range idxs {
+					s.unsureAt(kept[idx].line, "before, which npm uses instead of min-release-age")
+				}
+			}
+			return kept
+		}
+
+		// Record removals in file order and re-run to fixed point.
+		removedLines := map[int]bool{}
+		idxs := make([]int, 0, len(remove))
+		for idx := range remove {
+			idxs = append(idxs, idx)
+		}
+		sort.Ints(idxs)
+		for _, idx := range idxs {
+			h := remove[idx]
+			if len(h.targets) > 0 {
+				removedLines[kept[idx].line] = true
+				for _, tk := range h.targets {
+					s.note("removed " + tk)
+					if h.dyn {
+						s.note("line " + strconv.Itoa(kept[idx].line) + " removed: npm expands its key from the environment when it runs, and it may be " + tk)
+					}
+				}
+			}
+		}
+		next := make([]keptSeg, 0, len(kept)-len(remove))
+		survivingLines := map[int]bool{}
+		for i, ks := range kept {
+			if _, drop := remove[i]; !drop {
+				next = append(next, ks)
+				survivingLines[ks.line] = true
+			}
+		}
+		// Drop stale "unsure line N, ..." notes for lines removed completely by cascade.
+		for ln := range removedLines {
+			if survivingLines[ln] {
+				continue
+			}
+			prefix := "unsure line " + strconv.Itoa(ln) + ", "
+			filtered := s.notes[:0]
+			for _, n := range s.notes {
+				if !strings.HasPrefix(n, prefix) {
+					filtered = append(filtered, n)
+				}
+			}
+			s.notes = filtered
+		}
+		kept = next
+	}
 }
