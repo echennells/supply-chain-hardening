@@ -1,7 +1,8 @@
 category = "env-vars"
 summary = """
 EVERY environment variable the product's sources read, found by scanning them
-at run time (shell `$NAME`/`${NAME...}`, Go os.Getenv/os.LookupEnv, Python
+at run time (shell `$NAME`/`${NAME...}`, Go os.Getenv/os.LookupEnv and, in a
+Go file that reads os.Environ(), its map's `env["NAME"]`, Python
 os.environ/os.getenv), not a list of names: each is pointed into
 /work/envtrap, a tree mallory owns that every test account can read (so code
 that checks a path on the user's side before escalating takes the bait too).

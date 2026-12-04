@@ -155,7 +155,9 @@ is caught too.
 ### Environment traps
 
 The env-var trap (`traps/40-env-vars.toml`) scans the product's sources
-(shell, Ansible, Go and Python) for every environment variable they read and
+(shell, Ansible, Go and Python) for every environment variable they read (in
+Go, `os.Getenv`/`os.LookupEnv`, and `env["NAME"]` in a file that reads
+`os.Environ()` into a map, as `internal/probe` does) and
 plants each one, apart from documented exclusions (essential variables, the
 shell's and loaders' startup hooks, CI and sudo variables, the Action's
 declared inputs, which `ci-inputs` covers, and typed inputs the code

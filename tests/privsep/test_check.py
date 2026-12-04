@@ -1434,6 +1434,22 @@ class Review2Fixes(unittest.TestCase):
             self.assertEqual(found.get("SCH_TEST_FLAG"), "file")
             self.assertEqual(found.get("SCH_SH_TOOLS"), "dir")
             self.assertIn("SCH_SH_DEFAULT_TOOL", found)
+            # S3C2-6: a Go file that reads os.Environ() into a map and indexes
+            # it (internal/probe) has its names found; the same index in a file
+            # that does not read the environment is not an env read (CONTROL).
+            os.makedirs(os.path.join(src, "internal", "probe"))
+            with open(os.path.join(src, "internal", "probe", "probe.go"), "w") as f:
+                f.write('package probe\nimport ("os"; "strings")\n'
+                        'func readUserEnv() map[string]string { out := map[string]string{}\n'
+                        '  for _, kv := range os.Environ() { k, v, _ := strings.Cut(kv, "="); out[k] = v }; return out }\n'
+                        'func F(env map[string]string) string { return env["SCH_PROBE_HOME"] + env["SCH_PROBE_FLAG"] }\n')
+            with open(os.path.join(src, "pkg", "tool", "maps.go"), "w") as f:
+                f.write('package tool\nvar m = map[string]string{}\nfunc G() string { return m["SCH_NOT_ENV"] }\n')
+            found2, _, passthrough = p.scan_env_vars(["internal/**/*.go", "pkg/**/*.go"])
+            self.assertEqual(found2.get("SCH_PROBE_HOME"), "dir")
+            self.assertEqual(found2.get("SCH_PROBE_FLAG"), "file")
+            self.assertNotIn("SCH_NOT_ENV", found2)
+            self.assertEqual(passthrough, ["internal/probe/probe.go"])
             # R2-8: unknown category must fail non-zero
             r = subprocess.run(
                 ["python3", plant_py, "--catalogue", os.path.join(HERE, "traps"),

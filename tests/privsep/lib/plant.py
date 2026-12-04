@@ -616,6 +616,10 @@ class Planter:
         go_dir_rx = re.compile(r'(?:file)?path\.Join\(\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
         go_bind_rx = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)?\s*:?=\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)')
         py_rx = re.compile(r"""os\.(?:environ(?:\.get)?\s*[\[(]|getenv\s*\()\s*["']([A-Za-z_][A-Za-z0-9_]*)["']""")
+        # A Go file that reads the whole environment (os.Environ()) into a map
+        # and then indexes it: env["CARGO_HOME"] (S3C2-6: internal/probe reads
+        # every name this way, which the patterns above do not see).
+        go_map_rx = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\[\s*"([A-Z_][A-Z0-9_]*)"\s*\]')
         uses = {}
         passthrough = []
         files = set()
@@ -640,6 +644,9 @@ class Planter:
                         uses.setdefault(envname, set()).add("dir")
                 if "os.Environ()" in text:
                     passthrough.append(os.path.relpath(f, self.a.source))
+                    for m in go_map_rx.finditer(text):
+                        n = m.group(1)
+                        uses.setdefault(n, set()).add("dir" if self.DIR_NAME_RE.search(n) else "file")
             elif f.endswith(".py"):
                 for m in py_rx.finditer(text):
                     uses.setdefault(m.group(1), set()).add("dir")
@@ -695,7 +702,9 @@ class Planter:
         a directory of fake tools when the code uses it as a directory
         (`$NAME/...`, `"${NAME}"/...`, assigned var used with `/`, Go
         filepath.Join, or a directory-shaped env name), a fake tool file
-        otherwise. os.Environ() passthroughs are listed for review."""
+        otherwise. A Go file that calls os.Environ() is listed as a
+        passthrough, and the names it indexes its map with (env["NAME"]) are
+        taken too."""
         names, excluded, passthrough = self.scan_env_vars(t["sources"])
         if not names:
             self.skipped(t["id"], "the scan found no environment variable in %s: the source layout is not "
