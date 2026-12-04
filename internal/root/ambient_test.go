@@ -259,8 +259,11 @@ var ambientAllow = map[string]allow{
 
 	// Time (UTC only: never reads $TZ or opens a zone file, I5-a).
 	"time.Second":      {why: "a duration constant"},
-	"time.Now":         {why: "the wall clock, for a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
-	"time.Time.UTC":    {why: "converts to UTC so Format never reads $TZ or opens a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside"}},
+	"time.Time":        {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
+	"time.Time.Unix":   {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
+	"time.Time.IsZero": {why: "pure zero-value check on Facts.Now", in: []string{"internal/root.renderAll"}},
+	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll"}},
+	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll"}},
 	"time.Time.Format": {why: "renders the copy's UTC timestamp (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside"}},
 
 	// Path strings.
@@ -1376,5 +1379,27 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	), "\n")
 	if !strings.Contains(probs, "internal/root/zz_cgo.go") || strings.Contains(probs, "apply.go") || strings.Contains(probs, "_test.go") {
 		t.Errorf("CONTROL X02/S06: unbuilt Go file check wrong: %q", probs)
+	}
+}
+
+// TestRootNeverImportsProbe verifies that internal/probe (which reads user env
+// and runs user-side tool probes) is NEVER reachable from internal/root or any
+// root-side helper package across all 4 release targets.
+func TestRootNeverImportsProbe(t *testing.T) {
+	modRoot := moduleRoot(t)
+	for _, tgt := range releaseTargets {
+		goos, goarch := tgt[0], tgt[1]
+		cmd := exec.Command("go", "list", "-mod=readonly", "-deps", "./internal/root", "./internal/plan", "./internal/safefs", "./internal/trust", "./internal/proc")
+		cmd.Dir = modRoot
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s/%s: go list: %v\n%s", goos, goarch, err, out)
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.TrimSpace(line) == modulePath+"/internal/probe" {
+				t.Fatalf("%s/%s: root-side packages must never import internal/probe", goos, goarch)
+			}
+		}
 	}
 }

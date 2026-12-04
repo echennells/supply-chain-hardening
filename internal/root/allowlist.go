@@ -16,6 +16,7 @@ const (
 	OpEnsureDir  Op = "ensure_dir"
 	OpWrap       Op = "wrap" // move the tool aside and put the sch wrapper in its place
 	OpMergeNpmrc Op = "merge_npmrc"
+	OpMergeEnv   Op = "merge_env"
 )
 
 // Rule allows ops on one exact path, or (Dir) on entries directly inside one
@@ -59,7 +60,7 @@ var rootRules = []Rule{
 	{Path: "/etc/profile.d/supply-chain-hardening.sh", Ops: write},
 	{Path: "/etc/profile.d/npq-aliases.sh", Ops: write},
 	{Path: "/etc/profile.d/deno-cooldown.sh", Ops: write},
-	{Path: "/etc/environment", Ops: write},
+	{Path: "/etc/environment", Ops: []Op{OpWriteFile, OpMergeEnv}},
 	{Path: "/etc/pip.conf", Ops: write},
 	{Path: "/etc/uv/uv.toml", Ops: write},
 	{Path: "/etc/containers/policy.json", Ops: write},
@@ -67,10 +68,19 @@ var rootRules = []Rule{
 	{Path: "/etc/npmrc", Ops: []Op{OpWriteFile, OpMergeNpmrc}},
 	{Path: "/usr/etc/npmrc", Ops: merge},
 	{Path: "/usr/local/etc/npmrc", Ops: merge},
+	{Path: RootHome + "/.yarnrc.yml", Ops: write},
+	{Path: RootHome + "/.cargo/cooldown.toml", Ops: write},
+	{Path: RootHome + "/.config/composer/config.json", Ops: write},
+	{Path: RootHome + "/.composer/config.json", Ops: write},
 	{Path: RecordDir + "/" + RecordName, Ops: write},
 
 	{Path: "/etc/uv", Ops: mkdir},
 	{Path: "/etc/containers", Ops: mkdir},
+	{Path: "/usr/etc", Ops: mkdir},
+	{Path: "/usr/local/etc", Ops: mkdir},
+	{Path: RootHome + "/.cargo", Ops: mkdir},
+	{Path: RootHome + "/.config", Ops: mkdir},
+	{Path: RootHome + "/.config/composer", Ops: mkdir},
 	{Path: RecordDir, Ops: mkdir},
 
 	{Path: "/usr/local/bin", Dir: true, Names: wrapper.Names, Ops: wrap},

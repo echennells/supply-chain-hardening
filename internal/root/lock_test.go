@@ -26,7 +26,7 @@ import (
 func TestLockOutsideHardLinkDoesNotBlock(t *testing.T) {
 	tr, ex := hostTree(t)
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "created", "updated")
 	userDir := filepath.Join(filepath.Dir(tr.Root), "userdir") // same filesystem as the tree
 	if err := os.Mkdir(userDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestLockOutsideHardLinkDoesNotBlock(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		os.Remove(tr.Path(envLayerPath))
-		want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+		want(t, ex.Apply(context.Background(), o, Facts{}), "created", "unchanged", "updated")
 	}
 	st1, _ := tr.Stat(lockAbs)
 	if st1.Nlink != 2 || st1.Mode != st0.Mode || st1.Uid != 0 || st1.Gid != 0 || st1.Size != 0 || st1.Ino != st0.Ino {
@@ -70,7 +70,7 @@ func TestLockPreplanted(t *testing.T) {
 			t.Fatalf("setup: %s is not three levels deep", RecordDir)
 		}
 		tr.Link(lockAbs, "../../../etc/created-by-root", 0, 0)
-		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:the lock file:", "refused:the lock file:")
+		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:the lock file:", "refused:the lock file:", "refused:the lock file:")
 		if tr.Exists("/etc/created-by-root") {
 			t.Fatal("root created the link target")
 		}
@@ -92,14 +92,14 @@ func TestLockPreplanted(t *testing.T) {
 	t.Run("directory: refused", func(t *testing.T) {
 		tr, ex := setup(t)
 		tr.Dir(lockAbs, 0, 0, 0o700)
-		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:the lock file", "refused:the lock file")
+		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:the lock file", "refused:the lock file", "refused:the lock file")
 	})
 	t.Run("hard link to a root file: judged by that file, never changed", func(t *testing.T) {
 		tr, ex := setup(t)
 		before, _ := tr.Read("/etc/shadow")
 		tr.HardLink(lockAbs, "/etc/shadow") // root:42 0640: refused for its group
 		m0 := mtime(t, tr, "/etc/shadow")
-		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:unexpected owner or mode (uid 0, gid 42, mode 0640)", "refused:unexpected owner or mode")
+		want(t, ex.Apply(context.Background(), o, Facts{}), "refused:unexpected owner or mode (uid 0, gid 42, mode 0640)", "refused:unexpected owner or mode", "refused:unexpected owner or mode")
 		if got := ownerOf(t, tr, "/etc/shadow"); got != (owner{0o640, 0, 42}) || !mtime(t, tr, "/etc/shadow").Equal(m0) {
 			t.Fatalf("the hard-linked file was changed: %+v", got)
 		}
@@ -111,7 +111,7 @@ func TestLockPreplanted(t *testing.T) {
 		}
 		m1 := mtime(t, tr, "/etc/shadow")
 		// 0:0 0600: root locks that inode and writes nothing through it.
-		want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+		want(t, ex.Apply(context.Background(), o, Facts{}), "created", "created", "updated")
 		after, _ := tr.Read("/etc/shadow")
 		if got := ownerOf(t, tr, "/etc/shadow"); after != before || got != (owner{0o600, 0, 0}) || !mtime(t, tr, "/etc/shadow").Equal(m1) {
 			t.Fatalf("the hard-linked file changed: %+v %q", got, after)
@@ -120,7 +120,7 @@ func TestLockPreplanted(t *testing.T) {
 	t.Run("existing content kept (no O_TRUNC), accepted", func(t *testing.T) {
 		tr, ex := setup(t)
 		tr.File(lockAbs, "KEEP", 0, 0, 0o600)
-		want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+		want(t, ex.Apply(context.Background(), o, Facts{}), "created", "created", "updated")
 		if c, _ := tr.Read(lockAbs); c != "KEEP" {
 			t.Fatalf("lock content changed to %q", c)
 		}
@@ -133,7 +133,7 @@ func TestLockPreplanted(t *testing.T) {
 			tr, ex := setup(t)
 			tr.File(lockAbs, "", c.uid, c.gid, uint32(c.mod))
 			before := tr.Snapshot()
-			want(t, ex.Apply(context.Background(), o, Facts{}), "refused:has an unexpected owner or mode", "refused:has an unexpected owner or mode")
+			want(t, ex.Apply(context.Background(), o, Facts{}), "refused:has an unexpected owner or mode", "refused:has an unexpected owner or mode", "refused:has an unexpected owner or mode")
 			tr.SameSnapshot(before) // an existing lock file is never repaired
 		})
 	}
@@ -144,7 +144,7 @@ func TestLockPreplanted(t *testing.T) {
 func TestLockIsExclusive(t *testing.T) {
 	tr, ex := hostTree(t)
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "created", "updated")
 	fd, err := unix.Open(tr.Path(lockAbs), unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -153,9 +153,9 @@ func TestLockIsExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Remove(tr.Path(envLayerPath))
-	want(t, ex.Apply(context.Background(), o, Facts{}), "refused:another sch root-apply is running", "refused:another sch root-apply is running")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "refused:another sch root-apply is running", "refused:another sch root-apply is running", "refused:another sch root-apply is running")
 	unix.Close(fd) // CONTROL
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "unchanged", "updated")
 }
 
 // I4-c: a lock file root creates is 0:0 0600 whatever the umask and the
@@ -171,13 +171,13 @@ func TestLockOwnerAndModeSetOnCreate(t *testing.T) {
 	if err := syscall.Setegid(0); err != nil {
 		t.Fatal(err)
 	}
-	want(t, rs, "created", "updated")
+	want(t, rs, "created", "created", "updated")
 	if got := ownerOf(t, tr, lockAbs); got != (owner{0o600, 0, 0}) {
 		t.Fatalf("lock file %+v; want 0600 0:0", got)
 	}
 	syscall.Umask(old)
 	os.Remove(tr.Path(envLayerPath))
-	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "unchanged", "updated")
 }
 
 // I3-b: a run with no step makes neither the record directory nor .lock, and
@@ -197,7 +197,7 @@ func TestZeroStepRunWritesNothing(t *testing.T) {
 	}
 	tr.SameSnapshot(before)
 	// CONTROL: a run with a step makes both, and rewrites the record.
-	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "created", "updated")
 	if !tr.Exists(lockAbs) || readRecord(t, tr).Schema != recordSchema {
 		t.Fatal("CONTROL: a run with a step wrote no lock file or record")
 	}
@@ -231,7 +231,7 @@ func TestRecordParentNeverMade(t *testing.T) {
 	os.Remove(tr.Path(recordParent))
 	before := tr.Snapshot()
 	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
-		"refused:the record directory", "refused:the record directory")
+		"refused:the record directory", "refused:the record directory", "refused:the record directory")
 	tr.SameSnapshot(before)
 }
 
@@ -252,7 +252,7 @@ func TestRecordDirThroughDarwinVarAlias(t *testing.T) {
 		allow.Aliases = map[string]string{"/var": "/private/var"}
 	}
 	ex := &Executor{Resolver: r, Allow: allow}
-	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "created", "updated")
 	if !tr.Exists("/private"+RecordDir+"/"+RecordName) || !tr.Exists("/private"+RecordDir+"/"+LockName) {
 		t.Fatalf("record and lock were not created under /private%s", RecordDir)
 	}
@@ -261,12 +261,12 @@ func TestRecordDirThroughDarwinVarAlias(t *testing.T) {
 	noAlias.Aliases = nil
 	exNo := &Executor{Resolver: r, Allow: noAlias}
 	want(t, exNo.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
-		"refused:resolves to /private"+recordParent, "refused:resolves to /private"+recordParent)
+		"refused:resolves to /private"+recordParent, "refused:resolves to /private"+recordParent, "refused:resolves to /private"+recordParent)
 	// Non-root /var link is refused even with the alias.
 	os.Remove(tr.Path("/var"))
 	tr.Link("/var", "private/var", testfs.UID, testfs.UserGID)
 	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}),
-		"refused:link not owned by root", "refused:link not owned by root")
+		"refused:link not owned by root", "refused:link not owned by root", "refused:link not owned by root")
 }
 
 // I6-a: openLock error-cleanup path closes the newly created fd and unlinks

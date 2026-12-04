@@ -10,9 +10,12 @@ const (
 	rootUID = 0
 	rootGID = 0
 
-	envLayerMode  fs.FileMode = 0o644
-	wrapperMode   fs.FileMode = 0o755
-	recordMode    fs.FileMode = 0o644
-	recordDirMode fs.FileMode = 0o755
-	lockMode      fs.FileMode = 0o600
+	envLayerMode   fs.FileMode = 0o644
+	configFileMode fs.FileMode = 0o644
+	secretFileMode fs.FileMode = 0o600
+	configDirMode  fs.FileMode = 0o755
+	wrapperMode    fs.FileMode = 0o755
+	recordMode     fs.FileMode = 0o644
+	recordDirMode  fs.FileMode = 0o755
+	lockMode       fs.FileMode = 0o600
 )

@@ -16,7 +16,7 @@ func FuzzAllowlistMatch(f *testing.F) {
 		"/usr/local/bin/../bin/npm", "/usr/local/bin/npm/x", "/usr/local/libexec/supply-chain-hardening/a", "/"} {
 		f.Add(s, uint8(0))
 	}
-	ops := []Op{OpWriteFile, OpEnsureDir, OpWrap, OpMergeNpmrc, "other"}
+	ops := []Op{OpWriteFile, OpEnsureDir, OpWrap, OpMergeNpmrc, OpMergeEnv, "other"}
 	a := DefaultAllowlist()
 	f.Fuzz(func(t *testing.T, dest string, opi uint8) {
 		op := ops[int(opi)%len(ops)]

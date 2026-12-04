@@ -1,27 +1,60 @@
 package root
 
 import (
-	"bytes"
-	"fmt"
+	"time"
+
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 )
 
-// The env layer root writes. Its bytes are this template, the validated
-// window, and the names and paths of the tools root found (inspected, never
-// run). In this milestone it sets nothing: the real settings come with step 3.
 const envLayerPath = "/etc/profile.d/supply-chain-hardening.sh"
 
-const envLayerHeader = `# supply-chain-hardening v3: the env layer for login shells.
-# Written by sch root-apply from a template compiled into sch; do not edit.
-# This milestone sets nothing yet.
-`
-
-// renderEnvLayer is the env layer's whole content.
-func renderEnvLayer(o Options, f Facts) []byte {
-	var b bytes.Buffer
-	b.WriteString(envLayerHeader)
-	fmt.Fprintf(&b, "# release window: %d hours\n", o.ReleaseAgeHours)
-	for _, t := range f.Tools {
-		fmt.Fprintf(&b, "# found: %s at %s\n", t.Name, t.Path)
+// renderAll renders every config file root may write from Options and Facts
+// using the pure render package (byte-identical to v2's templates).
+func renderAll(o Options, f Facts) (map[string][]byte, error) {
+	now := f.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
 	}
-	return b.Bytes()
+	s := render.Defaults()
+	s.ReleaseAgeHours = o.ReleaseAgeHours
+	s.AgentHost = o.AgentHost
+	s.PythonSafePath = o.PythonSafePath
+	s.UVExcludeNewerEnv = o.UVExcludeNewerEnv
+
+	rf := render.Facts{
+		Now:         now,
+		NpmVersions: policy.NpmVersionsFromProbe(o.NpmVersions),
+	}
+	if o.YarnVersion != "" {
+		if v, err := policy.ParseVersion(o.YarnVersion); err == nil {
+			rf.Yarn = &v
+		}
+	}
+	if o.ComposerVersion != "" {
+		if v, err := policy.ParseVersion(o.ComposerVersion); err == nil {
+			rf.Composer = &v
+		}
+	}
+	files, err := render.Render(s, rf)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(files))
+	for _, file := range files {
+		out[file.Name] = file.Data
+	}
+	return out, nil
+}
+
+// renderEnvLayer renders /etc/profile.d/supply-chain-hardening.sh (for unit
+// tests and callers inspecting the rendered env layer).
+func renderEnvLayer(o Options, f Facts) []byte {
+	files, err := renderAll(o, f)
+	if err != nil {
+		return nil
+	}
+	return files[render.ProfileEnv]
 }
