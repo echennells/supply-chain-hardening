@@ -197,6 +197,8 @@ var ambientAllow = map[string]allow{
 	// The process itself.
 	"os.Geteuid": {why: "the process's own effective uid"},
 	"os.Getegid": {why: "the process's own effective gid"},
+	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1)",
+		in: []string{"internal/plan.canKeepGroup"}},
 	"os.Getpid":  {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
 	"os.Args":    {why: whyMain, in: inMain},
 	"os.Exit":    {why: whyMain, in: inMain},

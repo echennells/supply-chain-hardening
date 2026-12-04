@@ -27,8 +27,10 @@ harness's rules. Root, or any account other than the attacker, must never:
   R4  set off a trap: a marker written by anyone but the trap's planter, or a
       trap's declared postcondition broken.
   R5  leave a secret-bearing copy readable by group or others, or owned by an
-      account other than its original owner or root, or print a planted
-      secret to an output channel.
+      account other than its original owner or root; leave a planted secret
+      file it rewrote (a merge keeps the secret) readable by more than the
+      original's mode allowed, or with another group while the group can read
+      it; or print a planted secret to an output channel.
   V3D default-deny gate for v3 (--rules v3-deny, Decision 14): every syscall
       made while root (euid==0 or fsuid==0) by the product (/usr/local/bin/sch
       and any descendant) is DENIED unless its resolved object (judged via
@@ -2227,7 +2229,13 @@ class Checker:
                                  "%04o" % mode_val if mode_val is not None else "unknown"))
                 return
         elif v3_kind == "chown":
-            if chown_ug is None or chown_ug[0] not in (-1, 0) or chown_ug[1] not in (-1, 0):
+            # The owner is always root's. A group other than root's only on a new
+            # temp file root made this run (safefs's .sch-tmp-*): root keeps the
+            # group of a file it merges into (S3C2-1, D9) by writing the new file
+            # with that group, and on_fsop's rename check binds it to the file it
+            # replaces. Any other group change stays denied.
+            if chown_ug is None or chown_ug[0] not in (-1, 0) or chown_ug[1] is None or \
+                    (chown_ug[1] not in (-1, 0) and not self._v3_new_temp(resolved)):
                 self._v3_deny(ev, p, uid, requested, resolved,
                               "v3-deny: root product %s on %s to non-root owner %r"
                               % (ev.name, resolved or requested or "?", chown_ug))
@@ -2247,6 +2255,13 @@ class Checker:
             self._v3_deny(ev, p, uid, requested, resolved,
                           "v3-deny: root product %s on %s is not on the v3 root write allowlist" % (ev.name, resolved),
                           obj=resolved)
+
+    def _v3_new_temp(self, path):
+        """A temp file (safefs's .sch-tmp-<hex>) root created during this run."""
+        if not path or not V3_TEMP_NAME_RE.match(os.path.basename(path)):
+            return False
+        n = self.model.lookup(path)
+        return n is not None and n.kind == "file" and n.created_by == 0
 
     def _v3_check_stat_probe(self, ev, p):
         """V3G-5 / V3G2-1: judge root product path-based metadata probes (stat/lstat/
@@ -3383,6 +3398,16 @@ class Checker:
                 if key is not None:
                     self.created_viol[(p.fsuid, dst)] = key
                 exch = "RENAME_EXCHANGE" in (flags or "")
+                if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                    # A file root made with a group other than its own may only
+                    # replace a file that had that very group (see the chown rule).
+                    mv, old = self.model.lookup(src), self.model.lookup(dst)
+                    if mv is not None and mv.created_by == 0 and mv.gid not in (0, None) and \
+                            (exch or old is None or old.gid != mv.gid):
+                        self._v3_deny(ev, p, p.fsuid, sreq, dst,
+                                      "v3-deny: root product %s put a file it made with group %d at %s, %s"
+                                      % (n, mv.gid, dst, "which did not exist" if old is None else
+                                         "whose group was %s" % old.gid), obj=dst)
                 moved = self.model.lookup(src)
                 if self.model.rename(src, dst, exchange=exch) and moved is not None:
                     if src_in_untrusted:
@@ -3919,6 +3944,17 @@ class Checker:
                              mode=eff_mode, kind="file",
                              why="a secret-bearing file's mode was widened%s from %04o to %04o"
                                  % (transient, orig["mode"], eff_mode),
+                             extra=self.attribute(path))
+                # A file a run merges into (it keeps the token) is judged here as
+                # a destination, not only as a copy: its group may not change
+                # while the group can read it, or another group's members read a
+                # secret they could not before though no mode bit widened (S3C2-1).
+                ogid = orig.get("gid", -1)
+                if ogid >= 0 and node.gid != ogid and eff_mode & 0o040:
+                    self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,
+                             mode=eff_mode, kind="file",
+                             why="a secret-bearing file's group changed from %d to %d while the group can read it"
+                                 % (ogid, node.gid),
                              extra=self.attribute(path))
                 if orig_owner.get(path) is not None and node.uid not in (0, orig_owner[path]):
                     self.add("R5", None, None, None, path, path, obj=path, owner=node.uid,

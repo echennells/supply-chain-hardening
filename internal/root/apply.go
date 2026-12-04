@@ -418,10 +418,35 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: detail, Reason: s.reason}
 }
 
+// keptModeAndGroup is how root rewrites an existing file whose other lines it
+// keeps (a merged npmrc, /etc/environment): its group stays, and its mode is
+// ours less anything the old file did not grant (v2's ucf_mode rule, which v2
+// applies to the files whose content it keeps). Nobody can then read the new
+// file who could not read the old one (S3C2-1, rule 1.9): its owner becomes
+// root, who reads everything anyway, and our modes grant no group or other
+// write. A new file is ours: root:root and the step's mode.
+func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int) {
+	if ent.Kind != safefs.Regular {
+		return want, rootGID
+	}
+	return want & fs.FileMode(ent.Info.Perm()), int(ent.Info.GID)
+}
+
 // mergeNpmrc merges our npm block into a root-owned global npmrc (/etc/npmrc,
 // /usr/etc/npmrc, /usr/local/etc/npmrc), preserving corporate registries and
-// tokens, keeping a tighter 0600 mode if already 0600, and making a 0600 copy
-// beside the file whenever any conflicting line is removed.
+// tokens, never widening who can read the file (keptModeAndGroup), and making
+// a 0600 copy beside the file whenever any conflicting line is removed.
+//
+// DECISION FOR ERIC (D1): v2 never merges these files. /etc/npmrc is replaced
+// whole from its template (root:root 0644), and a foreign one stops the play
+// unless accept_etc_overwrite=true, which copies it 0600 first
+// (tasks/preflight.yml:237-298, tasks/npm.yml:35-54); npm's resolved global
+// config is replaced whole the same way (ucf_replace npm-global, mode =644,
+// owner and group kept; tasks/npm.yml:138-169). v3 merges both, as design.md
+// says for "npm's global config": a corporate registry and its token stay in
+// place and nothing is refused. Because the token stays, v3 also keeps the old
+// file's group and narrower mode where v2 writes 0644 (root:root for
+// /etc/npmrc). Replacing whole instead (v2 parity) is Eric's call.
 func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record) report.Result {
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
@@ -434,17 +459,14 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	if err != nil {
 		return refused(s, err.Error())
 	}
-	mode := s.mode
-	if ent.Kind == safefs.Regular && ent.Info.Perm()&0o077 == 0 {
-		mode = secretFileMode
-	}
+	mode, gid := keptModeAndGroup(s.mode, ent)
 	var notes []string
 	notes = append(notes, res.Notes...)
 	sum := sha256.Sum256(res.Content)
-	opts := safefs.Options{UID: rootUID, GID: rootGID, Mode: mode, DryRun: e.DryRun}
+	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
-		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID && ent.Info.GID == rootGID {
+		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
 			rec.set(s.dest, sum)
 			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: string(safefs.Unchanged), Detail: strings.Join(notes, "; "), Reason: s.reason}
 		}
@@ -469,7 +491,15 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 }
 
 // mergeEnv merges our block into /etc/environment via envfile.Apply, preserving
-// every host line outside the markers and refusing malformed markers/control chars.
+// every host line outside the markers and refusing malformed markers/control
+// chars. Those host lines may hold a secret, so an existing file keeps its
+// group (as v2's blockinfile does, D9) and is never made readable by anyone
+// who could not read it before (keptModeAndGroup, S3C2-1's rule).
+//
+// DECISION FOR ERIC: v2's blockinfile sets mode 0644 whatever the file had
+// (tasks/shell_env.yml:84-89), so a 0600 or 0640 /etc/environment becomes
+// world-readable with its other lines in it. v3 keeps the narrower mode.
+// pam_env reads the file as root, so the env layer still applies.
 func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) report.Result {
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
@@ -483,7 +513,8 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		return refused(s, err.Error())
 	}
 	sum := sha256.Sum256(merged)
-	opts := safefs.Options{UID: rootUID, GID: rootGID, Mode: s.mode, DryRun: e.DryRun}
+	mode, gid := keptModeAndGroup(s.mode, ent)
+	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
 	}

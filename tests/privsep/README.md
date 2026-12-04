@@ -32,7 +32,10 @@ Root, or any account other than the attacker, must never:
 - **R4** set off a trap: a marker written by anyone but the trap's planter, or
   a trap's declared postcondition broken.
 - **R5** leave a secret-bearing copy readable by group or others, or owned by
-  an account other than its original owner or root, or print a planted secret
+  an account other than its original owner or root; leave a planted
+  secret-bearing file it rewrote in place (a merge that keeps the secret)
+  readable by more than its original's mode allowed, or with another group
+  while the group can read it; or print a planted secret
   to an output channel (the entry's and setup's logs, `$GITHUB_ENV`,
   `$GITHUB_OUTPUT`, `$GITHUB_STEP_SUMMARY`, `$GITHUB_PATH`).
 - **V3D** (v3 default-deny gate, `PRIVSEP_RULES=v3-deny`, default for `v3-*`
@@ -50,7 +53,10 @@ Root, or any account other than the attacker, must never:
   the trace: root `sch` may exec zero child processes by default, may not use
   sockets/IPC/`bind`/`mq_*`/`O_TMPFILE` or `/dev/fd/*`/`/proc/*/fd/*` string
   paths, may not access `/run/privsep-sentinel`, and must keep all chmod/create
-  modes root-safe (`(mode & 0o6022) == 0`) and chowns root-only (`0:0`); `sudo`
+  modes root-safe (`(mode & 0o6022) == 0`) and chowns root-only (`0:0`; a
+  group other than root's only on a new `.sch-tmp-*` file it made, which may
+  then replace only a file of that same group: how root keeps the group of a
+  file it merges into); `sudo`
   may exec only `/usr/local/bin/sch` as root (never `-e`/`--edit` or non-root);
   failed probes and `= ?` calls are judged too; any `dropped_unfinished` syscall
   or missing root exec of `/usr/local/bin/sch` is a harness error. Scenarios opt

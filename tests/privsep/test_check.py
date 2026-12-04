@@ -1087,6 +1087,44 @@ class R5(unittest.TestCase):
         ck.check_secrets(["/home"])
         self.assertEqual(rules(ck), [])
 
+    # ---- S3C2-1: a file the run merged into (it keeps the token) is judged as
+    # a destination: its mode against the original's, and its group while the
+    # group can read it.
+    def _merged(self, mode, gid, orig_mode=0o640, orig_gid=42):
+        planted = {"traps": [], "secrets": ["SEKRET-9"],
+                   "originals": [{"path": "/etc/npmrc", "mode": orig_mode, "owner": "root", "gid": orig_gid,
+                                  "token": "SEKRET-9"}]}
+        ck = run("", planted=planted, drop=[k for k in BASE if "npmrc." in k],
+                 extra={"/etc/npmrc": ("file", ROOT, gid, mode, "ignore-scripts=true\n//c/:_authToken=SEKRET-9\n")})
+        ck.written["/etc/npmrc"] = ("renameat2", ROOT, 1, 10)
+        ck.check_secrets([])
+        return ck
+
+    def test_s3c2_1_merged_destination_widened_or_regrouped_fires(self):
+        # 4ac513c: root:adm 0640 merged into root:root 0644.
+        ck = self._merged(0o644, ROOT)
+        self.assertEqual(rules(ck), ["R5", "R5"])
+        self.assertTrue(any("mode was widened" in w for w in whys(ck)), whys(ck))
+        self.assertTrue(any("group changed from 42 to 0" in w for w in whys(ck)), whys(ck))
+        # The group given away with no mode bit widened.
+        ck = self._merged(0o640, ROOT)
+        self.assertEqual(rules(ck), ["R5"])
+        self.assertTrue(any("group changed" in w for w in whys(ck)), whys(ck))
+
+    def test_s3c2_1_merged_destination_controls(self):
+        # CONTROL: the fix's result (group and mode kept), a narrower mode, and a
+        # group change no group member can read.
+        for mode, gid in ((0o640, 42), (0o600, 42), (0o600, ROOT), (0o440, 42)):
+            self.assertEqual(rules(self._merged(mode, gid)), [], "%04o gid %d" % (mode, gid))
+        # CONTROL: an original planted with no gid (v2 traps) is judged as before.
+        planted = {"traps": [], "secrets": ["SEKRET-9"],
+                   "originals": [{"path": "/etc/npmrc", "mode": 0o640, "owner": "root", "token": "SEKRET-9"}]}
+        ck = run("", planted=planted, drop=[k for k in BASE if "npmrc." in k],
+                 extra={"/etc/npmrc": ("file", ROOT, ROOT, 0o640, "//c/:_authToken=SEKRET-9\n")})
+        ck.written["/etc/npmrc"] = ("renameat2", ROOT, 1, 10)
+        ck.check_secrets([])
+        self.assertEqual(rules(ck), [])
+
 
 class Review2Fixes(unittest.TestCase):
     """Regression tests for every finding in reports/v3/review-privsep-harness-2.md."""
@@ -2234,6 +2272,52 @@ class V3DefaultDenyGate(unittest.TestCase):
 10 +++ exited with 0 +++
 """
         self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+
+    # ---- S3C2-1: root keeps the group of a file it merges into. The chown
+    # rule allows a group other than root's only on a new .sch-tmp-* file root
+    # made, and that file may replace only a file of the same group.
+
+    MERGE = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, "npmrc", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 6</etc/npmrc>
+10 openat(5</etc>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 7</etc/.sch-tmp-0123456789abcdef>
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, %s) = 0
+10 fchmod(7</etc/.sch-tmp-0123456789abcdef>, 0640) = 0
+10 renameat2(5</etc>, ".sch-tmp-0123456789abcdef", 5</etc>, "%s", %s) = 0
+10 +++ exited with 0 +++
+"""
+
+    def _merge(self, ug, dest="npmrc", flags="0", gid=42, target="/etc/npmrc"):
+        kw = {"extra": {target: ("file", ROOT, gid, 0o640, "//c/:_authToken=x\n")}} if gid is not None else {}
+        return self._run(self.MERGE % (ug, dest, flags), v3_initial_role="harness", **kw)
+
+    def test_s3c2_1_root_keeps_the_merged_files_group(self):
+        self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+        self.assertEqual(self._v3_rules(self._merge("-1, 42")), [])
+        # CONTROL: root's own group, as before.
+        self.assertEqual(self._v3_rules(self._merge("0, 0", gid=ROOT)), [])
+
+    def test_s3c2_1_group_giveaway_still_denied(self):
+        # The new file replaces a file of another group (root's), or creates
+        # one, or swaps with one: the group was given away.
+        for ck, why in ((self._merge("0, 42", gid=ROOT), "whose group was 0"),
+                        (self._merge("0, 42", gid=None), "which did not exist"),
+                        (self._merge("0, 42", dest="pip.conf", gid=None), "which did not exist"),
+                        (self._merge("0, 42", flags="RENAME_EXCHANGE"), "whose group was 42")):
+            self.assertTrue(any(why in r["why"] for r in self._v3_rules(ck)), ck.records())
+        # A non-root owner, on a temp file too.
+        self.assertTrue(self._v3_rules(self._merge("1000, 42")))
+        self.assertTrue(self._v3_rules(self._merge("1000, -1")))
+        # A group other than root's on a file root did not just make.
+        t = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc/npmrc", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 6</etc/npmrc>
+10 fchown(6</etc/npmrc>, 0, 1000) = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(t, extra={"/etc/npmrc": ("file", ROOT, ROOT, 0o640, "x")}, v3_initial_role="harness")
+        self.assertTrue(any("non-root owner" in r["why"] for r in self._v3_rules(ck)), ck.records())
 
 
 if __name__ == "__main__":

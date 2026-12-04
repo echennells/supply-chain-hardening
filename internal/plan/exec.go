@@ -5,8 +5,10 @@ package plan
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -280,9 +282,8 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	if err != nil {
 		return "", "", err
 	}
-	// Never widen permissions on a secret-bearing npmrc.
-	if ent.Kind == safefs.Regular && opts.Mode == 0o644 && ent.Info.Perm()&0o077 == 0 {
-		opts.Mode = 0o600
+	if ent.Kind == safefs.Regular {
+		opts.Mode, opts.GID = keptModeAndGroup(opts.Mode, opts.GID, ent.Info)
 	}
 	var notes []string
 	notes = append(notes, res.Notes...)
@@ -306,6 +307,34 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	}
 	out, err := safefs.CreateOrReplace(h, name, res.Content, opts)
 	return out, strings.Join(notes, "; "), err
+}
+
+// keptModeAndGroup is how an npmrc whose other lines (tokens) stay is
+// rewritten: nobody may read the new file who could not read the old one
+// (S3C2-1, rule 1.9). The mode is the step's less anything the old file did
+// not grant (v2's ucf_mode), and the old group stays where this process may
+// keep it; where it may not, no other group gets what the old group had,
+// unless everyone could read it (v2's ucf_put). gid is the group the step
+// asked for (-1: none), used only for a group that cannot be kept.
+func keptModeAndGroup(mode fs.FileMode, gid int, old trust.Info) (fs.FileMode, int) {
+	mode &= fs.FileMode(old.Perm())
+	if canKeepGroup(int(old.GID)) {
+		return mode, int(old.GID)
+	}
+	if mode&0o004 == 0 {
+		mode &^= 0o070
+	}
+	return mode, gid
+}
+
+// canKeepGroup: may this process give a file group gid? Root may give any
+// group; anyone else only its own groups.
+func canKeepGroup(gid int) bool {
+	if os.Geteuid() == 0 || gid == os.Getegid() {
+		return true
+	}
+	groups, err := unix.Getgroups()
+	return err == nil && slices.Contains(groups, gid)
 }
 
 func (e *Executor) markPending(dir string) {
