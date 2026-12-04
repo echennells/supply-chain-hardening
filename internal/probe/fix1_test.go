@@ -126,3 +126,84 @@ func TestChildEnvWritesNoBytecode(t *testing.T) {
 		t.Fatalf("PYTHONDONTWRITEBYTECODE set %d times in %q", n, env)
 	}
 }
+
+// S3C2-7 (D7, v2 parity): the npm version lines are tasks/npm_versions.yml's.
+// The first npm's first line counts when it looks like a version
+// ([0-9]*.[0-9]*.[0-9]*), else the answer is "-"; only X.Y.Z lines are kept
+// as versions (sch_npm_versions), so a pre-release npm is dropped and the next
+// one is the first, not read as its X.Y.Z. package.json versions are cut as
+// v2's sed cuts them. The npm named in the skipped-protection note is the one
+// whose whole answer is X.Y.Z (tasks/npm.yml). On 4ac513c 11.10.0-rc.1 was
+// read as 11.10.0.
+func TestNpmVersionLinesAreV2s(t *testing.T) {
+	for _, c := range []struct {
+		name, first, second, pkg string
+		lines, versions          string
+		note                     string
+	}{
+		{"release", "11.10.0", "", "", "11.10.0", "11.10.0", "11.10.0"},
+		{"pre-release first", "11.10.0-rc.1", "", "", "11.10.0-rc.1", "", ""},
+		{"pre-release first, then a release", "11.10.0-rc.1", "11.5.0", "", "11.10.0-rc.1 11.5.0", "11.5.0", ""},
+		{"pre-release second", "11.5.0", "11.9.0-beta.0", "", "11.5.0 11.9.0-beta.0", "11.5.0", "11.5.0"},
+		{"not a version", "v11.0.0", "11.5.0", "", "-", "", ""},
+		{"nothing", "", "11.5.0", "", "-", "", ""},
+		{"blank first line", "\n11.5.0", "", "", "-", "", ""},
+		{"trailing space", "11.5.0 ", "", "", "11.5.0 ", "", "11.5.0"},
+		{"package.json pre-release", "11.5.0", "", "11.4.0-next.1", "11.5.0 11.4.0", "11.5.0 11.4.0", "11.5.0"},
+		{"package.json two parts", "11.5.0", "", "11.4", "11.5.0 11.4", "11.5.0", "11.5.0"},
+		{"package.json four parts", "11.5.0", "", "11.4.0.1", "11.5.0 11.4.0.1", "11.5.0", "11.5.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{"bin", "sbin", "home/u/.nvm/versions/node/v24.0.0/lib/node_modules/npm"} {
+				if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			say := func(s string) string {
+				return "if [ \"$1\" = --version ]; then printf '%s\\n' '" + strings.ReplaceAll(s, "\n", "' '") + "'; fi"
+			}
+			if c.first == "" {
+				writeFakeTool(t, filepath.Join(root, "bin"), "npm", "exit 0")
+			} else {
+				writeFakeTool(t, filepath.Join(root, "bin"), "npm", say(c.first))
+			}
+			sys := &sysDirs{etcXDG: "/no", binDirs: []string{"/bin"}, npmBins: []string{"/bin/npm"}, pnpmDirs: []string{"/bin"}, nPrefixRoot: "/no"}
+			if c.second != "" {
+				writeFakeTool(t, filepath.Join(root, "sbin"), "npm", say(c.second))
+				sys.npmBins = append(sys.npmBins, "/sbin/npm")
+			}
+			if c.pkg != "" {
+				p := filepath.Join(root, "home/u/.nvm/versions/node/v24.0.0/lib/node_modules/npm/package.json")
+				if err := os.WriteFile(p, []byte("{\n  \"name\": \"npm\",\n  \"version\": \""+c.pkg+"\"\n}\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolver, err := trust.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resolver.Close()
+			uid := os.Geteuid()
+			pol := trust.User(uid)
+			if uid == 0 {
+				pol = trust.Root()
+			}
+			r := runWith(resolver, pol, "/home/u", uid, map[string]string{"PATH": "/bin"}, sys)
+			var vs []string
+			for _, v := range r.NpmVersions {
+				vs = append(vs, v.String())
+			}
+			note := ""
+			if r.NpmVersion != nil {
+				note = r.NpmVersion.String()
+			}
+			if got := strings.Join(r.NpmVersionLines, " "); got != c.lines || strings.Join(vs, " ") != c.versions || note != c.note {
+				t.Fatalf("lines %q versions %q note %q; want %q %q %q", got, vs, note, c.lines, c.versions, c.note)
+			}
+		})
+	}
+}

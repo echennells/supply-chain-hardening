@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -89,5 +91,65 @@ func TestApplySudoRootRefusalWritesNothing(t *testing.T) {
 	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply")
 	if !strings.Contains(out, "EXIT 0") || !strings.Contains(out, "ROOT-HELPER sch=/usr/local/bin/sch dry=false") || !tr.Exists("/home/u/.npmrc") {
 		t.Fatalf("CONTROL:\n%s", out)
+	}
+}
+
+// S3C2-8 (Z22): npm's global config that the user's npm names but root may
+// not write (anything but /usr/etc/npmrc and /usr/local/etc/npmrc) is not
+// passed to root: it gets a note, and the options still validate (Validate
+// refuses such a path, which ends the run with exit 2). CONTROL: an
+// allowlisted one is passed, with no note.
+// S3C2-7: the npm versions root gets are the X.Y.Z ones in the probe's order,
+// not its raw lines (a pre-release line is dropped, as v2 does, and Validate
+// would refuse it); root's policy then gives the same versions.
+func TestEnrichRootOptionsAllowlistAndVersions(t *testing.T) {
+	lines := []string{"11.10.0-rc.1", "11.5.0", "11.5.0", "11.4"}
+	vers := policy.NpmVersionsFromProbe(lines)
+	for _, c := range []struct {
+		path, want string
+		note       bool
+	}{
+		{"/opt/node/etc/npmrc", "", true},
+		{"/usr/local/etc/npmrc", "/usr/local/etc/npmrc", false}, // CONTROL
+	} {
+		o := root.Options{ReleaseAgeHours: 48}
+		pr := probe.Result{Probed: true, NpmGlobalConfig: c.path, NpmVersionLines: lines, NpmVersions: vers}
+		note := enrichRootOptions(&o, pr, false)
+		if o.NpmGlobalPath != c.want || (note != "") != c.note || c.note && !strings.Contains(note, c.path) {
+			t.Fatalf("%s: path %q, note %q", c.path, o.NpmGlobalPath, note)
+		}
+		if err := o.Validate(); err != nil {
+			t.Fatalf("%s: %v", c.path, err)
+		}
+		if strings.Join(o.NpmVersions, " ") != "11.5.0" {
+			t.Fatalf("%s: npm versions %q", c.path, o.NpmVersions)
+		}
+		got := policy.NpmVersionsFromProbe(o.NpmVersions)
+		if len(got) != 1 || got[0].String() != "11.5.0" || policy.NpmWritesAllowGit(got) != policy.NpmWritesAllowGit(vers) {
+			t.Fatalf("%s: root reads %v", c.path, got)
+		}
+	}
+}
+
+// S3C2-9 (D8, DECISION FOR ERIC): root as the invoker runs no tool, so its
+// npmrc files get both version-tier keys; the run says so. CONTROL: the
+// user's run, whose npm the probe asks, has no such note.
+func TestRootInvokerNpmNote(t *testing.T) {
+	tr := fakeHost(t)
+	t.Setenv("SUDO_UID", "")
+	tr.Dirs("/etc")
+	code, out, errs := runSch("", "sch", "preflight")
+	if code != 0 || !strings.Contains(out, "npm version not known: sch runs no tool as root") {
+		t.Fatalf("%d\n%s%s", code, out, errs)
+	}
+	f, ok := parseFlags("preflight", nil, io.Discard, false)
+	r, err := trust.Open(tr.Root)
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	defer r.Close()
+	_, notes, err := buildUserPlan(r, trust.User(testfs.UID), testfs.UID, testfs.UserGID, "/home/u", f, probe.Result{Probed: true})
+	if err != nil || strings.Contains(strings.Join(notes, "\n"), "npm version not known") {
+		t.Fatalf("CONTROL: %v %q", err, notes)
 	}
 }

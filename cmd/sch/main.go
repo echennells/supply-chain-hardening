@@ -447,13 +447,17 @@ func exit(failed bool) int {
 // enrichRootOptions passes validated probed tool versions (and an allowlisted
 // root npm globalconfig path, when present) into root's typed Options.
 func enrichRootOptions(o *root.Options, pr probe.Result, homeOnly bool) string {
+	// The versions sch_npm_versions keeps (X.Y.Z only, in order): the probe's
+	// lines can hold a pre-release or other line v2 drops (S3C2-7), which
+	// Validate would refuse. Root's policy.NpmVersionsFromProbe of this list
+	// gives the same versions, the first one included.
 	var vers []string
-	for _, v := range pr.NpmVersionLines {
+	for _, v := range pr.NpmVersions {
 		if len(vers) >= 32 {
 			break
 		}
-		if !slices.Contains(vers, v) {
-			vers = append(vers, v)
+		if s := v.String(); !slices.Contains(vers, s) {
+			vers = append(vers, s)
 		}
 	}
 	o.NpmVersions = vers
@@ -712,8 +716,24 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
 	}
 
-	return &plan.Plan{Schema: plan.Schema, Steps: steps}, probe.SkippedProtections(settings, pr), nil
+	notes := probe.SkippedProtections(settings, pr)
+	if uid == 0 {
+		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
+		// as root (tasks/npm_versions.yml) and leaves out a key the npm it
+		// finds would warn about. sch runs no tool as root (decision 1), so
+		// the root invoker's npmrc files get both keys, as for an npm that
+		// does not say its version, and this note says so. Reading the
+		// version from .../node_modules/npm/package.json through the trust
+		// walk (no exec) would close most of the gap, at the cost of a list
+		// of paths root reads.
+		notes = append(notes, rootNpmVersionNote)
+	}
+	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil
 }
+
+// rootNpmVersionNote is the root invoker's note about npm (S3C2-9).
+const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so min-release-age and allow-git are written, " +
+	"as for an npm that does not say its version; npm 11.2.0 to 11.9.0 warns about one or both on every command"
 
 func pnpmConfigDir(home, xdg string, inHome bool) string {
 	if !inHome && xdg != "" {

@@ -311,29 +311,34 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 	if first == "" {
 		return
 	}
+	// The lines are tasks/npm_versions.yml's, as it prints them (S3C2-7, D7:
+	// v2 parity): the first npm's first line when it looks like a version
+	// (`[0-9]*.[0-9]*.[0-9]*`), else "-"; then the other system npms' first
+	// lines and the package.json versions. policy.NpmVersionsFromProbe keeps
+	// only the X.Y.Z ones, as sch_npm_versions does, so a pre-release line
+	// (11.10.0-rc.1) is dropped, not read as 11.10.0, and the next npm is the
+	// first. The npm named in the skipped-protection note is the one whose
+	// whole answer is X.Y.Z (tasks/npm.yml).
 	var lines []string
 	out, ok := runTool(first, childEnv, "--version")
-	if !ok {
+	l := headLine(out)
+	if !ok || !npmVersionGlobRe.MatchString(l) {
 		res.NpmVersionLines = []string{"-"}
 		res.NpmVersions = policy.NpmVersionsFromProbe(res.NpmVersionLines)
 		return
 	}
-	v, vs, vok := extractSemver(firstLine(out))
-	if !vok {
-		res.NpmVersionLines = []string{"-"}
-		res.NpmVersions = policy.NpmVersionsFromProbe(res.NpmVersionLines)
-		return
+	lines = append(lines, l)
+	if t := strings.TrimSpace(out); npmExactRe.MatchString(t) {
+		if v, err := policy.ParseVersion(t); err == nil {
+			res.NpmVersion = &v
+		}
 	}
-	lines = append(lines, vs)
-	res.NpmVersion = &v
 
 	// Check remaining system npms.
 	for _, p := range sys.npmBins {
 		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" && bin != first {
 			if o, ok := runTool(bin, childEnv, "--version"); ok {
-				if _, s, ok := extractSemver(firstLine(o)); ok {
-					lines = append(lines, s)
-				}
+				lines = append(lines, headLine(o))
 			}
 		}
 	}
@@ -704,11 +709,25 @@ func readSmallFile(r *trust.Resolver, pol trust.Policy, path string, max int64) 
 }
 
 var (
-	semverRe      = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`)
-	majorMinorRe  = regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
-	composerVerRe = regexp.MustCompile(`^Composer (?:version )?([0-9]+\.[0-9]+\.[0-9]+)`)
-	pkgJSONVerRe  = regexp.MustCompile(`(?m)^[ \t]*"version"[ \t]*:[ \t]*"([0-9]+\.[0-9]+\.[0-9]+)`)
+	// npmVersionGlobRe is npm_versions.yml's `case "$v" in [0-9]*.[0-9]*.[0-9]*)`
+	// and npmExactRe its `select('match', '^[0-9]+[.][0-9]+[.][0-9]+$')`.
+	npmVersionGlobRe = regexp.MustCompile(`(?s)^[0-9].*\.[0-9].*\.[0-9].*$`)
+	npmExactRe       = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+$`)
+	semverRe         = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`)
+	majorMinorRe     = regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
+	composerVerRe    = regexp.MustCompile(`^Composer (?:version )?([0-9]+\.[0-9]+\.[0-9]+)`)
+	// pkgJSONVerRe is npm_versions.yml's sed, line by line:
+	// `s/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\).*/\1/p`
+	// (11.4.0-next.1 gives 11.4.0; 11.4 gives 11.4, which is then dropped).
+	pkgJSONVerRe = regexp.MustCompile(`(?m)^[\t\v\f\r ]*"version"[\t\v\f\r ]*:[\t\v\f\r ]*"([0-9][0-9.]*)`)
 )
+
+// headLine is `head -n 1` inside `$(...)`: the text before the first newline,
+// as printed.
+func headLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return line
+}
 
 func firstLine(s string) string {
 	s = strings.TrimLeft(s, "\r\n")
@@ -727,8 +746,9 @@ func lastNonEmptyLine(s string) string {
 	return last
 }
 
-// extractSemver strips pre-release/build suffixes (decision 16) and parses the
-// first X.Y.Z component via policy.ParseVersion.
+// extractSemver parses the first X.Y.Z in s via policy.ParseVersion; a suffix
+// after it is not read. pnpm, yarn, bun, poetry and bundler use it; npm's
+// lines follow tasks/npm_versions.yml instead (probeNpm).
 func extractSemver(s string) (policy.Version, string, bool) {
 	m := semverRe.FindStringSubmatch(s)
 	if m == nil {

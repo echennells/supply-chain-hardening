@@ -75,7 +75,8 @@ func TestProbeToolsPreReleaseAndCleanEnv(t *testing.T) {
 	hostBin := filepath.Join(root, "bin")
 	hostRel := filepath.Join(root, "rel")
 
-	// Decision 16: pre-release versions must strip cleanly to X.Y.Z.
+	// npm: a pre-release line is dropped, as v2 drops it (S3C2-7,
+	// TestNpmVersionLinesAreV2s); the other tools read the X.Y.Z in theirs.
 	writeFakeTool(t, hostBin, "npm", `
 if [ "$1" = "--version" ]; then
   /usr/bin/env > "`+envDump+`"
@@ -151,7 +152,9 @@ exit 1
 			t.Errorf("%s = %v; want %s", name, got, want)
 		}
 	}
-	checkVer("npm", r.NpmVersion, "11.19.1")
+	if r.NpmVersion != nil {
+		t.Errorf("npm = %v; a pre-release npm is not named in the note", r.NpmVersion)
+	}
 	checkVer("pnpm", r.PnpmVersion, "10.34.6")
 	checkVer("yarn", r.YarnVersion, "4.9.4")
 	checkVer("bun", r.BunVersion, "1.2.23")
@@ -163,8 +166,10 @@ exit 1
 	if !r.PipChecked || r.PipHasUploadedPriorTo {
 		t.Errorf("pip check = (%v, %v); want (true, false)", r.PipChecked, r.PipHasUploadedPriorTo)
 	}
-	if len(r.NpmVersions) != 2 || r.NpmVersions[0].String() != "11.19.1" || r.NpmVersions[1].String() != "11.4.0" {
-		t.Errorf("NpmVersions = %v; want [11.19.1 11.4.0]", r.NpmVersions)
+	if len(r.NpmVersions) != 1 || r.NpmVersions[0].String() != "11.4.0" ||
+		strings.Join(r.NpmVersionLines, " ") != "11.19.1-rc.2 11.4.0" {
+		t.Errorf("NpmVersions = %v (lines %q); want [11.4.0] (11.19.1-rc.2 dropped, package.json's 11.4.0-next.1 cut as v2's sed cuts it)",
+			r.NpmVersions, r.NpmVersionLines)
 	}
 	if r.NpmGlobalConfig != filepath.Join(home, ".nvm", "etc", "npmrc") || !r.NpmGlobalIsUser {
 		t.Errorf("NpmGlobal = (%q, %v)", r.NpmGlobalConfig, r.NpmGlobalIsUser)
