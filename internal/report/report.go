@@ -15,7 +15,7 @@ const (
 	// Refused: the step was not applied, and the run fails.
 	Refused = "refused"
 	// Skipped: the step was not applied because another step was refused
-	// (decision 23: a run that refuses anything writes nothing).
+	// (check before write: a run that refuses anything writes nothing).
 	Skipped = "skipped"
 	// Kept: a file that is not ours was left alone by design, and the run
 	// does not fail for it (D3: root's own yarn and composer config, as v2).

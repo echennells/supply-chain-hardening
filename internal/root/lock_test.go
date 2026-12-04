@@ -342,3 +342,28 @@ func mtime(t *testing.T, tr *testfs.Tree, p string) time.Time {
 	}
 	return fi.ModTime()
 }
+
+// S3C2R2-8: root's dry run (the check sch apply runs, through sudo, before the
+// user half writes) refuses while another run holds the lock, so the user half
+// writes nothing; review 2 measured the user half written and every root step
+// refused by the real run. The dry run makes nothing: with no record
+// directory, it is not made. CONTROL: the lock released, the same dry run
+// passes.
+func TestDryRunSeesHeldLock(t *testing.T) {
+	tr, ex := hostTree(t)
+	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
+	dry := &Executor{Resolver: ex.Resolver, Allow: ex.Allow, DryRun: true}
+	before := tr.Snapshot()
+	want(t, dry.Apply(context.Background(), o, Facts{}), "would create", "would create", "would update")
+	tr.SameSnapshot(before)
+	unlock, err := ex.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = tr.Snapshot()
+	rs := dry.Apply(context.Background(), o, Facts{})
+	want(t, rs, "refused:another sch root-apply is running", "refused:another sch root-apply is running", "refused:another sch root-apply is running")
+	tr.SameSnapshot(before)
+	unlock() // CONTROL
+	want(t, dry.Apply(context.Background(), o, Facts{}), "would create", "would create", "would update")
+}

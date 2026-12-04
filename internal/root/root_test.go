@@ -272,7 +272,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		}
 	}
 	envWritten := o.EnvLayer && o.accepts(envLayerPath)
-	// Decision 23 (S3C2-2): the admin's own env layer, not accepted, is
+	// Check before write (S3C2-2): the admin's own env layer, not accepted, is
 	// refused, so nothing at all is written.
 	if o.EnvLayer && !envWritten {
 		if len(changed) != 0 {
@@ -474,7 +474,7 @@ func TestRecordTrust(t *testing.T) {
 		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, testfs.UID, testfs.UID, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		// The user's record makes nothing ours, so the check refuses the env
-		// layer and nothing is written (decision 23).
+		// layer and nothing is written (check before write, S3C2-2).
 		want(t, ex.Apply(context.Background(), o, f), "refused:not in root's record", "skipped", "skipped")
 		if c, _ := tr.Read(envLayerPath); c != string(other) {
 			t.Fatal("replaced on a user's record's word")

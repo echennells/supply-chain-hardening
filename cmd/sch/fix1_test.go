@@ -17,7 +17,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-// S3C2-2 (decision 23, v2 parity): sch apply checks both halves before it
+// S3C2-2 (check before write, v2 parity): sch apply checks both halves before it
 // writes anything, and one refusal in either means nothing is written, the
 // other half included. Root as the invoker (both halves in this process).
 // On 4ac513c the user half and every other root file were written around the
@@ -151,5 +151,44 @@ func TestRootInvokerNpmNote(t *testing.T) {
 	_, notes, err := buildUserPlan(r, trust.User(testfs.UID), testfs.UID, testfs.UserGID, "/home/u", f, probe.Result{Probed: true})
 	if err != nil || strings.Contains(strings.Join(notes, "\n"), "npm version not known") {
 		t.Fatalf("CONTROL: %v %q", err, notes)
+	}
+}
+
+// TestHelperRunAsUserRefusedOnWrite is TestHelperRunAsUser with a file of the
+// user's changed after both checks passed and before the user half writes:
+// a foreign ~/.yarnrc.yml, which the user half refuses as it writes.
+func TestHelperRunAsUserRefusedOnWrite(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
+	homeOf = func(int) (string, error) { return "/home/u", nil }
+	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
+		fmt.Printf("ROOT-HELPER dry=%v\n", dry) // every call, whatever sch apply prints
+		return nil
+	}
+	betweenCheckAndWrite = func() {
+		os.WriteFile(filepath.Join(args[0], "home/u/.yarnrc.yml"), []byte("npmAuthToken: SECRET-1\n"), 0o600)
+	}
+	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
+	selfPath = func() (string, error) { return args[1], nil }
+	code, out, errs := runSch("", append([]string{"sch"}, args[2:]...)...)
+	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
+}
+
+// S3C2R2-7: a step of the user half refused as it writes, after both checks
+// passed (a file changed in between), means root's half is not applied: root
+// is asked only for its check (dry=true), never to apply, and the run fails.
+// Review 2's mutant C06 (the guard removed) survived every test. CONTROL:
+// TestApplySudoRootRefusalWritesNothing's control, the same apply with no
+// change in between, asks root to apply (dry=false).
+func TestApplyUserRefusedOnWriteSkipsRoot(t *testing.T) {
+	tr := fakeHost(t)
+	tr.Dirs("/etc")
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+	out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUserRefusedOnWrite", tr.Root, "/usr/local/bin/sch", "apply")
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "ROOT-HELPER dry=true") || strings.Contains(out, "ROOT-HELPER dry=false") ||
+		!strings.Contains(out, "== root's files: skipped (a step of yours was refused while it was applied)") ||
+		!strings.Contains(out, ".yarnrc.yml") || strings.Contains(out, "SECRET") {
+		t.Fatalf("%s", out)
 	}
 }

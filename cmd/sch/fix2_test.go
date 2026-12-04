@@ -412,7 +412,7 @@ func TestHomeOnlyStaysInHome(t *testing.T) {
 	os.WriteFile(tr.Path("/srv/u/plan.json"), []byte(plan), 0o644)
 	os.Chown(tr.Path("/srv/u/plan.json"), testfs.UID, testfs.UID)
 	out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply", "--home-only", "--plan", tr.Path("/srv/u/plan.json"))
-	// Decision 23 (S3C2-2): the refusal means nothing is written, the step
+	// Check before write (S3C2-2): the refusal means nothing is written, the step
 	// inside home included.
 	if !strings.Contains(out, "outside the home directory") || !strings.Contains(out, "EXIT 1") || tr.Exists("/srv/u/x") || tr.Exists("/home/u/y") {
 		t.Fatalf("--home-only:\n%s", out)

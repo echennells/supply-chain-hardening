@@ -345,7 +345,7 @@ var ambientAllow = map[string]allow{
 	"unix.AT_SYMLINK_NOFOLLOW": {why: whyFlag}, "unix.AT_REMOVEDIR": {why: whyFlag}, "unix.AT_EACCESS": {why: whyFlag},
 	"unix.W_OK": {why: whyFlag}, "unix.X_OK": {why: whyFlag},
 	"unix.RENAME_NOREPLACE": {why: whyFlag}, "unix.RENAME_EXCL": {why: whyFlag},
-	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag},
+	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag}, "unix.LOCK_SH": {why: whyFlag},
 	"unix.F_SETFD": {why: whyFlag}, "unix.FD_CLOEXEC": {why: whyFlag}, "unix.F_DUPFD_CLOEXEC": {why: whyFlag},
 	"unix.CLOSE_RANGE_CLOEXEC": {why: whyFlag}, "unix.RLIMIT_NOFILE": {why: whyFlag},
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},

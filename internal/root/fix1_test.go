@@ -94,7 +94,7 @@ func TestMergeNewFileIsOurs(t *testing.T) {
 	}
 }
 
-// S3C2-2 (decision 23, v2 parity; the review's TestZZRevPartialApply): one
+// S3C2-2 (check before write, v2 parity; the review's TestZZRevPartialApply): one
 // refused step means nothing is written at all, not the record directory or
 // its lock either, and every step that would have changed something is
 // reported skipped. On 4ac513c /etc/npmrc, uv.toml, the env layer,

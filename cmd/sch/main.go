@@ -102,6 +102,9 @@ var (
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
 	runProbe      = probe.Run
+	// betweenCheckAndWrite runs after both halves' checks passed and before
+	// the user half writes (a test changes a file there, S3C2R2-7).
+	betweenCheckAndWrite = func() {}
 )
 
 // sch names: "sch" or a release file name such as sch-linux-amd64.
@@ -326,7 +329,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		}
 	}
 
-	// Decision 23 (S3C2-2, v2 parity): every check of both halves runs before
+	// Check before write (S3C2-2, v2 parity: v2's preflight stops the play
+	// before any task writes): every check of both halves runs before
 	// anything is written. Each half is first run as a dry run (root's
 	// through sudo root-apply --dry-run); if either refuses anything, the run
 	// stops there with nothing written. A preflight or --dry-run is that check
@@ -380,10 +384,11 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			}
 		}
-		fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed (decision 23); the refused lines say why")
+		fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 		printNotes(stdout, notes)
 		return 1
 	default:
+		betweenCheckAndWrite()
 		userRs = ex.Apply(p)
 		userRefused = report.AnyRefused(userRs)
 		rootRs, rootOut = nil, bytes.Buffer{}
@@ -567,7 +572,7 @@ func selfBytes() ([]byte, error) {
 	return io.ReadAll(io.NewSectionReader(h.File(), 0, h.Info().Size))
 }
 
-// buildUserPlan renders every per-user config file (decision 23: validate and
+// buildUserPlan renders every per-user config file (check before write: validate and
 // render everything before touching any file) and emits the user's steps.
 func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
 	settings := render.Defaults()

@@ -144,7 +144,7 @@ var afterCheck = func() {}
 // Apply computes root's steps and applies each in order, then writes the
 // record. A context cancelled (a signal) stops it between steps.
 //
-// Decision 23 (S3C2-2, v2 parity): every step is checked, as a dry run, before
+// Check before write (S3C2-2, v2 parity): every step is checked, as a dry run, before
 // anything is written, the record directory and lock file included; if any is
 // refused, nothing is written and every other step is reported skipped. Each
 // step then checks again as it writes, so a file another account changes in
@@ -162,6 +162,13 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 			Reason:  "root options/templates cannot be rendered",
 		}}
 	}
+	if e.DryRun && len(steps) > 0 && e.lockHeld() {
+		// S3C2R2-8: the check sch apply runs before the user half writes
+		// (sudo sch root-apply --dry-run). Passing it while another run
+		// holds the lock would let the user half write and root then refuse
+		// every step.
+		return allRefused(steps, "another sch root-apply is running; nothing was changed")
+	}
 	if !e.DryRun && len(steps) > 0 {
 		check := &Executor{Resolver: e.Resolver, Allow: e.Allow, DryRun: true}
 		if rs := check.run(ctx, steps, o, f); report.AnyRefused(rs) {
@@ -177,26 +184,55 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		// this run's temporary files. The lock is the record directory's.
 		unlock, err := e.lock()
 		if err != nil {
-			rs := make([]report.Result, 0, len(steps)+1)
-			for i, s := range steps {
-				r := refused(s, err.Error())
-				r.Index = i + 1
-				rs = append(rs, r)
-			}
-			// The record step is reported too: it was not written either.
-			rs = append(rs, report.Result{
-				Index:   len(rs) + 1,
-				Op:      string(OpWriteFile),
-				Dest:    RecordDir + "/" + RecordName,
-				Outcome: report.Refused,
-				Detail:  err.Error(),
-				Reason:  "root's record of what it wrote",
-			})
-			return rs
+			return allRefused(steps, err.Error())
 		}
 		defer unlock()
 	}
 	return e.run(ctx, steps, o, f)
+}
+
+// allRefused reports every step refused for one reason, and the record step
+// too: it was not written either.
+func allRefused(steps []step, why string) []report.Result {
+	rs := make([]report.Result, 0, len(steps)+1)
+	for i, s := range steps {
+		r := refused(s, why)
+		r.Index = i + 1
+		rs = append(rs, r)
+	}
+	return append(rs, report.Result{
+		Index:   len(rs) + 1,
+		Op:      string(OpWriteFile),
+		Dest:    RecordDir + "/" + RecordName,
+		Outcome: report.Refused,
+		Detail:  why,
+		Reason:  "root's record of what it wrote",
+	})
+}
+
+// lockHeld: does another run hold root's lock now? Asked by a dry run, which
+// writes nothing: it opens an existing lock file read-only (making neither it
+// nor the record directory) and tries a shared lock without waiting, released
+// at once. A missing record directory or lock file says no (a run holding the
+// lock made both), and so does one this process may not open (a preview as a
+// user): the real run's lock() decides. The shared lock is held for a moment
+// only; a real run starting in that moment refuses as if a run held it.
+func (e *Executor) lockHeld() bool {
+	d, err := e.openAllowedDir(OpWriteFile, RecordDir+"/"+RecordName)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	fd, err := unix.Openat(d.Fd(), LockName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || !trust.StatInfo(&st).IsRegular() {
+		return false
+	}
+	return errors.Is(unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK)
 }
 
 // run applies (or, as a dry run, checks) every step, then the record. A real
