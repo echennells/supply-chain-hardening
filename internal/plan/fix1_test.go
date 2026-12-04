@@ -87,7 +87,7 @@ func TestMergeNpmrcNeverWidensReaders(t *testing.T) {
 				continue
 			}
 			st, _ := tr.Stat(p)
-			if st.Mode&0o7777 != c.wantMode || int(st.Gid) != c.wantGID || st.Uid != u {
+			if uint32(st.Mode)&0o7777 != c.wantMode || int(st.Gid) != c.wantGID || st.Uid != u {
 				t.Errorf("%s (%04o gid %d) run %d: ended %04o %d:%d; want %04o %d:%d",
 					c.name, c.mode, c.gid, run, st.Mode&0o7777, st.Uid, st.Gid, c.wantMode, u, c.wantGID)
 			}
@@ -118,7 +118,7 @@ func TestMergeNpmrcRootKeepsGroup(t *testing.T) {
 		rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
 		wantOutcomes(t, rs, "replaced")
 		st, _ := tr.Stat(p)
-		if st.Mode&0o7777 != c.want || st.Gid != 42 {
+		if uint32(st.Mode)&0o7777 != c.want || st.Gid != 42 {
 			t.Fatalf("%s: ended %04o gid %d; want %04o gid 42", p, st.Mode&0o7777, st.Gid, c.want)
 		}
 	}
