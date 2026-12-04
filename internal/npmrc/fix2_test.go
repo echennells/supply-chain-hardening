@@ -13,24 +13,42 @@ import (
 // cascade removed by scanning every note for every removed line, quadratic in
 // escaped-key or "before" lines (one note each) mixed with cascade pairs: a
 // 16.7 MB ~/.npmrc took 1,466 s and printed 49 MB of notes. It must be
-// linear, and the notes it gives back bounded. A generous bound: this takes a
-// second or two without -race. No line's text is in a note (rule 1.9).
+// linear: four times the lines may take at most eight times as long (MEASURED
+// on 9f2fc73: 150,000 of each took 141 s; here 2.6 s). The best of two runs
+// is timed, and a merge under 5 s is never judged, so a slow or -race run
+// does not fail it. The notes it gives back are bounded, and no line's text
+// is in one (rule 1.9).
 func TestMergeCascadeNoteFilterIsLinear(t *testing.T) {
-	const n = 150000
-	var b strings.Builder
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&b, "\"a\\\"b%d\"=SEKRET-%d\n", i, i)
+	file := func(n int) []byte {
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "\"a\\\"b%d\"=SEKRET-%d\n", i, i)
+		}
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "allow-git\\.x%d=null\nallow-git.x%d=1\n", i, i)
+		}
+		return []byte(b.String())
 	}
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&b, "allow-git\\.x%d=null\nallow-git.x%d=1\n", i, i)
+	merge := func(n int) (Result, time.Duration) {
+		in := file(n)
+		var r Result
+		best := time.Duration(1<<63 - 1)
+		for range 2 {
+			start := time.Now()
+			var err error
+			if r, err = Merge(in, true, []byte(fix1Settings)); err != nil {
+				t.Fatal(err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return r, best
 	}
-	start := time.Now()
-	r, err := Merge([]byte(b.String()), true, []byte(fix1Settings))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 60*time.Second {
-		t.Fatalf("a merge of %d escaped-key lines and %d cascade pairs took %v", n, n, d)
+	const n = 100000
+	_, d1 := merge(n / 4)
+	r, d4 := merge(n)
+	t.Logf("%d of each: %v; %d of each: %v", n/4, d1, n, d4)
+	if d4 > 5*time.Second && d4 > 8*d1 {
+		t.Fatalf("four times the lines took %.1f times as long (%v, %v): not linear", float64(d4)/float64(d1), d1, d4)
 	}
 	// Each pair's second line is what turns allow-git into an object (npm reads
 	// allow-git\.xN=null as the key "allow-git.xN"); it goes, the rest stay.
