@@ -2368,6 +2368,50 @@ class V3DefaultDenyGate(unittest.TestCase):
         # CONTROL: root's own group, as before.
         self.assertEqual(self._v3_rules(self._merge("0, 0", gid=ROOT)), [])
 
+    # ---- S3C2R2-2: the chown door is for a new temp file's only name, and a
+    # file root gave another group gains a name only by the bound rename, never
+    # by a hard link (review 2's r2c and r3c).
+    LINK_GIVEAWAY = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 7</etc/.sch-tmp-0123456789abcdef>
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, 0, %s) = 0
+10 fchmod(7</etc/.sch-tmp-0123456789abcdef>, 0640) = 0
+10 linkat(5</etc>, ".sch-tmp-0123456789abcdef", 5</etc>, "pip.conf", 0) = 0
+10 unlinkat(5</etc>, ".sch-tmp-0123456789abcdef", 0) = 0
+10 +++ exited with 0 +++
+"""
+    LINK_RENAME_CHOWN = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 7</etc/.sch-tmp-0123456789abcdef>
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, 0, 0) = 0
+10 fchmod(7</etc/.sch-tmp-0123456789abcdef>, 0640) = 0
+10 linkat(5</etc>, ".sch-tmp-0123456789abcdef", 5</etc>, ".sch-tmp-fedcba9876543210", 0) = 0
+10 renameat(5</etc>, ".sch-tmp-fedcba9876543210", 5</etc>, "environment") = 0
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, 0, %s) = 0
+10 unlinkat(5</etc>, ".sch-tmp-0123456789abcdef", 0) = 0
+10 +++ exited with 0 +++
+"""
+
+    def test_s3c2r2_2_link_giveaways_denied(self):
+        ck = self._run(self.LINK_GIVEAWAY % "1001", v3_initial_role="harness")
+        self.assertTrue(any("pip.conf" in r["why"] and "group 1001" in r["why"] for r in self._v3_rules(ck)),
+                        ck.records())
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        ck = self._run(self.LINK_RENAME_CHOWN % "1001", extra=env, v3_initial_role="harness")
+        self.assertTrue(any("non-root owner (0, 1001) (it has 2 names" in r["why"] for r in self._v3_rules(ck)),
+                        ck.records())
+
+    def test_s3c2r2_2_link_controls(self):
+        # CONTROL: the same programs keeping root's group, and the product's
+        # own merge (one name, then the bound rename) are not denied.
+        self.assertEqual(self._v3_rules(self._run(self.LINK_GIVEAWAY % "0", v3_initial_role="harness")), [])
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        self.assertEqual(self._v3_rules(self._run(self.LINK_RENAME_CHOWN % "0", extra=env,
+                                                  v3_initial_role="harness")), [])
+        self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+
     def test_s3c2_1_group_giveaway_still_denied(self):
         # The new file replaces a file of another group (root's), or creates
         # one, or swaps with one: the group was given away.

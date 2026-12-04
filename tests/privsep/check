@@ -2243,9 +2243,12 @@ class Checker:
             # replaces. Any other group change stays denied.
             if chown_ug is None or chown_ug[0] not in (-1, 0) or chown_ug[1] is None or \
                     (chown_ug[1] not in (-1, 0) and not self._v3_new_temp(resolved)):
+                tn = self.model.lookup(resolved) if resolved else None
+                links = (" (it has %d names: a hard link)" % tn.nlink
+                         if tn is not None and tn.kind == "file" and tn.nlink > 1 else "")
                 self._v3_deny(ev, p, uid, requested, resolved,
-                              "v3-deny: root product %s on %s to non-root owner %r"
-                              % (ev.name, resolved or requested or "?", chown_ug))
+                              "v3-deny: root product %s on %s to non-root owner %r%s"
+                              % (ev.name, resolved or requested or "?", chown_ug, links))
                 return
         elif v3_kind == "mkdir" and mode_val is not None:
             eff = mode_val & ~p.umask
@@ -2264,11 +2267,14 @@ class Checker:
                           obj=resolved)
 
     def _v3_new_temp(self, path):
-        """A temp file (safefs's .sch-tmp-<hex>) root created during this run."""
+        """A temp file (safefs's .sch-tmp-<hex>) root created during this run,
+        while that is its only name (S3C2R2-2: safefs refuses to set the owner
+        of a file with more than one link, so the product never needs more; a
+        hard link made first would let the group reach a file it replaced)."""
         if not path or not V3_TEMP_NAME_RE.match(os.path.basename(path)):
             return False
         n = self.model.lookup(path)
-        return n is not None and n.kind == "file" and n.created_by == 0
+        return n is not None and n.kind == "file" and n.created_by == 0 and n.nlink == 1
 
     def _v3_check_stat_probe(self, ev, p):
         """V3G-5 / V3G2-1: judge root product path-based metadata probes (stat/lstat/
@@ -3462,6 +3468,15 @@ class Checker:
                                   "v3-deny: root product hard-linked across directories (%s -> %s)" % (ores, dst))
             if dst:
                 node = self.model.lookup(ores) if ores else None
+                if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
+                    # The rename binding's other door (S3C2R2-2): a file root
+                    # made with a group other than its own gains a name only by
+                    # replacing a file of that group, never by a hard link.
+                    ln = node if node is not None else tmpnode
+                    if ln is not None and ln.created_by == 0 and ln.gid not in (0, None):
+                        self._v3_deny(ev, p, p.fsuid, dst, dst,
+                                      "v3-deny: root product %s gave a file it made with group %d the name %s"
+                                      % (n, ln.gid, dst), obj=dst)
                 if node is not None and self.model.lookup(dst) is None:
                     node.nlink += 1
                     self.model.put(dst, node)
