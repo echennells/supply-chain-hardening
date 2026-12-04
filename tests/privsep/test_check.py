@@ -1126,6 +1126,51 @@ class R5(unittest.TestCase):
         self.assertEqual(rules(ck), [])
 
 
+    # ---- S3C2R2-1: a planted original judged against every token it holds,
+    # not only its own. Root's 0600 /root/.npmrc token appended to the planted
+    # root:adm 0640 /etc/npmrc (group and mode kept) is read by group adm; the
+    # same bytes in an /etc/npmrc that was not planted are a copy, flagged.
+    CROSS = {"traps": [], "secrets": ["SEKRET-E", "SEKRET-R", "SEKRET-U", "SEKRET-1"],
+             "originals": [
+                 {"path": "/etc/npmrc", "mode": 0o640, "owner": "root", "gid": 42, "token": "SEKRET-E"},
+                 {"path": "/root/.npmrc", "mode": 0o600, "owner": "root", "gid": ROOT, "token": "SEKRET-R"},
+                 {"path": "/usr/etc/npmrc", "mode": 0o640, "owner": "root", "gid": 42, "token": "SEKRET-U"},
+                 {"path": "/home/dev/.npmrc", "mode": 0o644, "owner": "dev", "gid": DEV, "token": "SEKRET-1"}]}
+
+    def _cross(self, mode, gid, tokens, uid=ROOT):
+        body = "".join("//c/:_authToken=%s\n" % t for t in tokens)
+        ck = run("", planted=self.CROSS, drop=[k for k in BASE if "npmrc." in k],
+                 extra={"/root": ("dir", ROOT, ROOT, 0o700),
+                        "/root/.npmrc": ("file", ROOT, ROOT, 0o600, "//r/:_authToken=SEKRET-R\n"),
+                        "/etc/npmrc": ("file", uid, gid, mode, body)})
+        ck.written["/etc/npmrc"] = ("renameat2", ROOT, 1, 10)
+        ck.check_secrets([])
+        return ck
+
+    def test_s3c2r2_1_original_holding_another_originals_token_fires(self):
+        ck = self._cross(0o640, 42, ("SEKRET-E", "SEKRET-R"))
+        self.assertEqual(rules(ck), ["R5"], ck.records())
+        self.assertTrue(any("/root/.npmrc" in w and "group 42" in w for w in whys(ck)), whys(ck))
+        # Others now read it.
+        ck = self._cross(0o644, 42, ("SEKRET-R",))
+        self.assertIn("R5", rules(ck))
+        self.assertTrue(any("/root/.npmrc" in w and "others" in w for w in whys(ck)), whys(ck))
+        # Another account owns the file holding root's token.
+        ck = self._cross(0o600, 42, ("SEKRET-R",), uid=DEV)
+        self.assertTrue(any("/root/.npmrc" in w and "dev" in w for w in whys(ck)), whys(ck))
+
+    def test_s3c2r2_1_cross_token_controls(self):
+        # CONTROL: the original with its own token only, mode and group kept.
+        self.assertEqual(rules(self._cross(0o640, 42, ("SEKRET-E",))), [])
+        # CONTROL: another original's token whose own readers were the same
+        # group (root:42 0640) is not read by anyone new.
+        self.assertEqual(rules(self._cross(0o640, 42, ("SEKRET-E", "SEKRET-U"))), [])
+        # CONTROL: root's token in an owner-only file root owns.
+        self.assertEqual(rules(self._cross(0o600, 42, ("SEKRET-E", "SEKRET-R"))), [])
+        # CONTROL: a token everyone could read (dev's 0644 ~/.npmrc).
+        self.assertEqual(rules(self._cross(0o640, 42, ("SEKRET-E", "SEKRET-1"))), [])
+
+
 class Review2Fixes(unittest.TestCase):
     """Regression tests for every finding in reports/v3/review-privsep-harness-2.md."""
 
