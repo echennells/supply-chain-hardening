@@ -26,20 +26,22 @@ func hasNoteWith(r Result, part string) bool {
 // S3C1V6-1: a ~/.npmrc holding allow-git=all and then a quoted object value
 // nested 2,000,000 levels deep (10 MB, under the 16 MiB read cap; npm 11 and
 // 12 load it and obey allow-git=all) killed Merge with "fatal error: stack
-// overflow". It must merge: allow-git=all removed, and the deep line, which
-// Merge cannot read, removed too as one that may set any of the block's keys
-// (fail-closed), with a 0600 copy (Removed is not empty). The same for a deep
-// key and a deep section name. Fast: the parser stops at maxJSONDepth.
+// overflow". It must merge, fast (the parser stops at maxJSONDepth), with
+// allow-git=all removed. What happens to the deep line itself (S3C2R2-5): one
+// whose value is deep but whose key is plain stays (it sets only foo); a deep
+// key, which may be any key, goes after the 0600 copy, as does a deep section
+// header with the lines under it, which npm read as that section's.
 func TestMergeDeepNestingFailsClosed(t *testing.T) {
 	const levels = 2000000
-	deep := map[string]string{
-		"object value": "allow-git=all\nfoo='" + nest(`{"":`, "1", "}", levels) + "'\nkeep=1\n",
-		"array key":    "allow-git=all\n'" + nest("[", `"x"`, "]", levels) + "'=1\nkeep=1\n",
-		"section name": "allow-git=all\n['" + nest(`{"":`, "1", "}", levels) + "']\nfund=true\nkeep=1\n",
+	deep := map[string]struct{ in, out string }{
+		"object value": {"allow-git=all\nfoo='" + nest(`{"":`, "1", "}", levels) + "'\nkeep=1\n",
+			"foo='" + nest(`{"":`, "1", "}", levels) + "'\nkeep=1\n"},
+		"array key":    {"allow-git=all\n'" + nest("[", `"x"`, "]", levels) + "'=1\nkeep=1\n", "keep=1\n"},
+		"section name": {"allow-git=all\n['" + nest(`{"":`, "1", "}", levels) + "']\nfund=true\nkeep=1\n[s]\nk=1\n", "[s]\nk=1\n"},
 	}
-	for name, in := range deep {
+	for name, c := range deep {
 		start := time.Now()
-		r, err := Merge([]byte(in), true, []byte(fix1Settings))
+		r, err := Merge([]byte(c.in), true, []byte(fix1Settings))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -47,19 +49,12 @@ func TestMergeDeepNestingFailsClosed(t *testing.T) {
 			t.Fatalf("%s: %v", name, d)
 		}
 		out := string(r.Content[r.BlockLen:])
-		if strings.Contains(out, "allow-git") || strings.Contains(out, `{"":`) || strings.Contains(out, "[[") {
+		if out != c.out {
 			t.Fatalf("%s: kept %q", name, out[:min(len(out), 200)])
 		}
-		if !hasNote(r, "removed allow-git") || !hasNoteWith(r, "line 2 removed: it nests arrays or objects more than 10000 levels deep") || len(r.Removed) == 0 {
+		if !hasNote(r, "removed allow-git") || hasNote(r, "removed fund") || !r.Copy ||
+			hasNoteWith(r, "levels deep") == (name == "object value") {
 			t.Fatalf("%s: notes %q removed %q", name, r.Notes, r.Removed)
-		}
-		// The section's own line goes, so the lines after it are read as
-		// top-level ones, as npm reads the file Merge leaves.
-		if name == "section name" && (strings.Contains(out, "fund=true") || !hasNote(r, "removed fund")) {
-			t.Fatalf("%s: %q %q", name, out, r.Notes)
-		}
-		if !strings.Contains(out, "keep=1\n") {
-			t.Fatalf("%s: a line of the user's after it was lost: %q", name, out)
 		}
 		again, err := Merge(r.Content, true, []byte(fix1Settings))
 		if err != nil || !again.Unchanged {
@@ -69,8 +64,9 @@ func TestMergeDeepNestingFailsClosed(t *testing.T) {
 }
 
 // CONTROL for TestMergeDeepNestingFailsClosed: nesting up to maxJSONDepth is
-// read as before. A value maxJSONDepth deep stays with no note (allow-git=all
-// before it is removed as always); one level deeper goes. An array key 3,000
+// read as before. A dotted key's object value maxJSONDepth deep stays with no
+// note (it files under "a", none of the block's keys); one level deeper goes,
+// as the value decides where a dotted key's object goes. An array key 3,000
 // deep (npm stringifies arrays up to about 3,137) is read as the string npm
 // makes of it.
 func TestMergeDeepNestingControl(t *testing.T) {
@@ -78,14 +74,14 @@ func TestMergeDeepNestingControl(t *testing.T) {
 		levels int
 		gone   bool
 	}{{maxJSONDepth, false}, {maxJSONDepth + 1, true}} {
-		in := "allow-git=all\nfoo='" + nest(`{"":`, "1", "}", c.levels) + "'\n"
+		in := "allow-git=all\na.b='" + nest(`{"":`, "1", "}", c.levels) + "'\n"
 		r, err := Merge([]byte(in), true, []byte(fix1Settings))
 		if err != nil {
 			t.Fatal(err)
 		}
 		out := string(r.Content[r.BlockLen:])
-		if strings.Contains(out, "foo=") == c.gone || hasNoteWith(r, "levels deep") != c.gone || !hasNote(r, "removed allow-git") {
-			t.Fatalf("%d levels: kept %v, notes %q", c.levels, strings.Contains(out, "foo="), r.Notes)
+		if strings.Contains(out, "a.b=") == c.gone || hasNoteWith(r, "levels deep") != c.gone || !hasNote(r, "removed allow-git") {
+			t.Fatalf("%d levels: kept %v, notes %q", c.levels, strings.Contains(out, "a.b="), r.Notes)
 		}
 	}
 	in := "'" + nest("[", `"x"`, "]", 3000) + "'=1\n"
@@ -113,7 +109,9 @@ func TestMergeManyNotesIsLinear(t *testing.T) {
 	if d := time.Since(start); d > 60*time.Second {
 		t.Fatalf("two merges of %d before lines took %v", lines, d)
 	}
-	if len(r.Notes) != lines || r.Notes[lines-1] != "unsure line "+strconv.Itoa(lines)+", before, which npm uses instead of min-release-age" {
+	// Bounded (S3C2R2-3): the first maxLineNotes, then a count of the rest.
+	if len(r.Notes) != maxLineNotes+1 || r.Notes[maxLineNotes-1] != "unsure line "+strconv.Itoa(maxLineNotes)+", before, which npm uses instead of min-release-age" ||
+		r.Notes[maxLineNotes] != "and "+strconv.Itoa(lines-maxLineNotes)+" more lines with notes like these, not listed" {
 		t.Fatalf("%d notes; last %q", len(r.Notes), r.Notes[len(r.Notes)-1])
 	}
 }

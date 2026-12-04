@@ -293,7 +293,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	}
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
-		if len(res.Removed) > 0 {
+		if res.Copy {
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {

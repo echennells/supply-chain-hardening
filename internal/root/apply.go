@@ -528,7 +528,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 			rec.set(s.dest, sum)
 			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: string(safefs.Unchanged), Detail: strings.Join(notes, "; "), Reason: s.reason}
 		}
-		if len(res.Removed) > 0 {
+		if res.Copy {
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {

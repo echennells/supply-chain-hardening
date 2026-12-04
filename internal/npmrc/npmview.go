@@ -32,6 +32,7 @@ type npmSection struct {
 	in      bool     // a section was opened: no line after it is top-level
 	targets []string // the block's keys the open section sets, nil for none
 	dyn     bool
+	deep    bool // its header nests too deep to read: it goes, with its lines (S3C2R2-5)
 }
 
 // npmLine is what npm makes of one line (a part between \n and \r): its kind,
@@ -44,6 +45,7 @@ type npmLine struct {
 	before    bool
 	inSection bool // line is a key inside an active [section] (S3C1R5-1)
 	deep      bool // its key, value or section name nests too deep to read (S3C1V6-1)
+	underDeep bool // a line under a section header too deep to read (S3C2R2-5)
 }
 
 const (
@@ -88,7 +90,10 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {
 			secRaw := iniUnsafe(seg[1:j])
 			if secRaw.deep {
-				// Removed, so the section state stays as it was before it.
+				// Removed with the lines under it (S3C2R2-5): npm read them
+				// as this section's, and alone they would move up to the
+				// section before it, where npm would read them.
+				*sec = npmSection{in: true, deep: true}
 				return npmLine{kind: lineSection, deep: true}
 			}
 			name := jsString(secRaw)
@@ -137,7 +142,7 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 		}
 	}
 	if sec.in {
-		return npmLine{kind: lineKey, targets: sec.targets, dyn: sec.dyn, inSection: true}
+		return npmLine{kind: lineKey, targets: sec.targets, dyn: sec.dyn, inSection: true, underDeep: sec.deep}
 	}
 	keyRaw := iniUnsafe(keyText)
 	if keyRaw.deep {
@@ -155,7 +160,15 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 	if hasEq {
 		val = iniUnsafe(valText)
 		if val.deep {
-			return npmLine{kind: lineKey, deep: true}
+			// A value too deep to read decides nothing for a plain key: it
+			// sets what its name says whatever the value is, so it is judged
+			// by its name, as v2 judges every line (S3C2R2-5). Any other key
+			// may file the value elsewhere when it is an object (a dotted
+			// key) or is itself unreadable: the line goes, fail-closed.
+			if !plainKey(jsTrim(keyText)) {
+				return npmLine{kind: lineKey, deep: true}
+			}
+			val = jsValue{kind: jsStr}
 		}
 		if val.kind == jsStr && val.s == "null" {
 			val = jsValue{kind: jsNull}
@@ -169,6 +182,22 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 	}
 	ts, dyn, before := s.resolveTop(top)
 	return npmLine{kind: lineKey, targets: ts, dyn: dyn, before: before}
+}
+
+// plainKey: a key ini reads as itself and npm uses as it is, whatever its
+// value: letters, digits, "_" and "-" only (no dot, escape, quote, ${...},
+// [] or ; #), and not __proto__.
+func plainKey(k string) bool {
+	if k == "" || k == "__proto__" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveTop: the block's keys a top-level name becomes (or may become) once
@@ -436,8 +465,9 @@ func parseJSON(s string) (v jsValue, ok, deep bool) {
 // an object value of any depth; this parser recursed once per level and a
 // ~10 MB ~/.npmrc nesting 2,000,000 levels overflowed Go's stack, which no
 // recover() catches (S3C1V6-1). A line nesting deeper than this is not read:
-// it is removed after the 0600 copy, as one that may set any of the block's
-// keys (fail-closed, like a key npm expands from the environment). npm itself
+// a plain key's value decides nothing and is let be; any other such line is
+// removed after the 0600 copy (fail-closed), a [section] header with the
+// lines under it (S3C2R2-5; scanner.drop). npm itself
 // cannot stringify an array nested more than about 3,137 levels (MEASURED,
 // node 22), so every array npm can use as a key or a value is still read.
 const maxJSONDepth = 10000
@@ -945,24 +975,42 @@ func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
 				survivingLines[ks.line] = true
 			}
 		}
-		// Drop stale "unsure line N, ..." notes for lines removed completely by cascade.
+		// Drop stale "unsure line N, ..." notes for lines removed completely by
+		// cascade, in one pass over the notes (S3C2R2-3: a pass per removed
+		// line was quadratic).
+		stale := map[int]bool{}
 		for ln := range removedLines {
-			if survivingLines[ln] {
-				continue
+			if !survivingLines[ln] {
+				stale[ln] = true
 			}
-			prefix := "unsure line " + strconv.Itoa(ln) + ", "
+		}
+		if len(stale) > 0 {
 			filtered := s.notes[:0]
 			for _, n := range s.notes {
-				if !strings.HasPrefix(n, prefix) {
-					filtered = append(filtered, n)
-				} else {
+				if ln, ok := unsureLineOf(n); ok && stale[ln] {
 					delete(s.noted, n)
+					continue
 				}
+				filtered = append(filtered, n)
 			}
 			s.notes = filtered
 		}
 		kept = next
 	}
+}
+
+// unsureLineOf: the line number an "unsure line N, ..." note names.
+func unsureLineOf(n string) (int, bool) {
+	rest, ok := strings.CutPrefix(n, "unsure line ")
+	if !ok {
+		return 0, false
+	}
+	num, _, ok := strings.Cut(rest, ", ")
+	if !ok {
+		return 0, false
+	}
+	ln, err := strconv.Atoi(num)
+	return ln, err == nil
 }
 
 // decodeUTF8 decodes raw bytes as Node's fs.readFileSync(..., 'utf8') does
