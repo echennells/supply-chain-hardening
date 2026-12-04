@@ -995,12 +995,21 @@ V3_ROOT_WRITE_FILES = frozenset({
     "/etc/npmrc",
     "/usr/etc/npmrc",
     "/usr/local/etc/npmrc",
+    "/root/.yarnrc.yml",
+    "/root/.cargo/cooldown.toml",
+    "/root/.config/composer/config.json",
+    "/root/.composer/config.json",
     "/var/lib/supply-chain-hardening/record.json",
     "/var/lib/supply-chain-hardening/.lock",
 })
 V3_ROOT_CREATE_DIRS = frozenset({
     "/etc/uv",
     "/etc/containers",
+    "/usr/etc",
+    "/usr/local/etc",
+    "/root/.cargo",
+    "/root/.config",
+    "/root/.config/composer",
     "/var/lib/supply-chain-hardening",
 })
 V3_WRAPPER_NAMES = frozenset({

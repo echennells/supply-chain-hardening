@@ -4,9 +4,10 @@
 // name it is the CLI; under a wrapped tool's name (argv[0]) it is that tool's
 // wrapper; under any other name it refuses.
 //
-//   - sch apply runs as the person being hardened (decision 1). It writes their
-//     own files itself, then asks sudo for the root half: sudo sch root-apply,
-//     with a few typed options on stdin.
+//   - sch apply runs as the person being hardened (decision 1). It probes
+//     installed tools as that user, renders and writes their own files itself,
+//     then asks sudo for the root half: sudo sch root-apply, with a few typed
+//     options on stdin.
 //   - sch root-apply is the root half. It reads only those options (stdin, never
 //     a path: decision 7), computes its own steps from templates compiled into
 //     sch, and applies the allowlisted ones (H1).
@@ -17,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,16 +30,22 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/proc"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
+	"golang.org/x/sys/unix"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -46,6 +54,13 @@ var version = "dev"
 // wrappersReady: the wrappers' tool logic is step 4. Until then root-apply
 // refuses to install them on a host (tests exercise the mechanism directly).
 const wrappersReady = false
+
+// Managed header lines carried by unsigned per-user files so re-applies
+// converge cleanly when --release-age-hours changes without overwriting foreign files.
+const (
+	cargoCooldownMarker = "# Managed by ansible-supply-chain-security. Local edits are overwritten."
+	gradleInitMarker    = "// Managed by ansible-supply-chain-security"
+)
 
 // sudoPath is the only sudo sch apply runs, after the trust walk judged it.
 var sudoPath = "/usr/bin/sudo"
@@ -72,6 +87,8 @@ func mainWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return run(args, stdin, stdout, stderr)
 }
 
+func defaultNowUTC() time.Time { return time.Now().UTC() }
+
 // Hooks a test may replace.
 var (
 	newResolver = trust.System // where every trust walk starts
@@ -80,6 +97,8 @@ var (
 	homeOf      = passwdHome // an account's home, from the account database
 	// runRootHelper runs the root half as root for a non-root sch apply.
 	runRootHelper = sudoRootApply
+	nowUTC        = defaultNowUTC
+	runProbe      = probe.Run
 )
 
 // sch names: "sch" or a release file name such as sch-linux-amd64.
@@ -130,12 +149,18 @@ func usage(w io.Writer) {
   root-apply   the root half (run by apply through sudo; options on stdin)
 
 apply and preflight take:
-  --release-age-hours N      the release window (default 48)
-  --env-layer                write /etc/profile.d/supply-chain-hardening.sh
-  --accept-overwrite PATH    let root replace PATH after a 0600 copy (repeatable)
-  --home-only                your own files only: no sudo, nothing outside home
-  --plan FILE|-              your files from a plan instead of the built-in planner (not as root)
-  --dry-run                  (apply) check every step and change nothing
+  --release-age-hours N         the release window in hours (default 48)
+  --env-layer                   write /etc/profile.d/supply-chain-hardening.sh and /etc/environment (default true)
+  --podman                      write /etc/containers/policy.json and registries.conf
+  --agent-host                  enable agent-host defaults (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
+  --python-safe-path            override PYTHONSAFEPATH=1 in /etc/profile.d (bool)
+  --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in /etc/profile.d (bool)
+  --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
+  --accept-overwrite PATH       let root replace PATH after a 0600 copy (repeatable)
+  --accept-user-overwrite       let the user half replace foreign user configs after a 0600 copy
+  --home-only                   your own files only: no sudo, nothing outside home
+  --plan FILE|-                 your files from a plan instead of the built-in planner (not as root)
+  --dry-run                     (apply) check every step and change nothing
 `)
 }
 
@@ -165,22 +190,49 @@ type multi []string
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
+type optBool struct{ v **bool }
+
+func (o optBool) IsBoolFlag() bool { return true }
+func (o optBool) String() string {
+	if o.v == nil || *o.v == nil {
+		return ""
+	}
+	return strconv.FormatBool(**o.v)
+}
+func (o optBool) Set(s string) error {
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*o.v = &b
+	return nil
+}
+
 type flags struct {
-	opts     root.Options
-	planPath string
-	homeOnly bool
-	dryRun   bool
+	opts                     root.Options
+	planPath                 string
+	homeOnly                 bool
+	dryRun                   bool
+	acceptUserOverwrite      bool
+	pnpmRCBlockExoticSubdeps bool
 }
 
 func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (flags, bool) {
 	var f flags
+	f.opts.Configs = true
 	var accept multi
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
-	fs.BoolVar(&f.opts.EnvLayer, "env-layer", false, "write the env layer in /etc/profile.d")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write /etc/profile.d/supply-chain-hardening.sh and /etc/environment")
+	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
+	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "enable agent-host defaults")
+	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in /etc/profile.d")
+	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in /etc/profile.d")
+	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
 	fs.BoolVar(&f.opts.Wrappers, "wrappers", false, "install wrappers (not built yet)")
 	fs.Var(&accept, "accept-overwrite", "let root replace this file after a 0600 copy")
+	fs.BoolVar(&f.acceptUserOverwrite, "accept-user-overwrite", false, "let the user half replace foreign user configs after a 0600 copy")
 	fs.StringVar(&f.planPath, "plan", "", "your files from this plan (- for stdin)")
 	fs.BoolVar(&f.homeOnly, "home-only", false, "your own files only")
 	if withDryRun {
@@ -257,41 +309,74 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	failed := false
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
-	p, ex, err := userHalf(r, f, stdin)
+	p, ex, pr, notes, err := userHalf(r, f, stdin)
 	if err != nil {
 		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 2
 	}
-	rs := ex.Apply(p)
-	report.Print(stdout, rs)
-	failed = report.AnyRefused(rs)
+	userRs := ex.Apply(p)
+	report.Print(stdout, userRs)
+	failed = report.AnyRefused(userRs)
+	userChecked, userChanged, _ := report.Summary(userRs)
 
+	if pr.Probed {
+		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
+			notes = append(notes, extra)
+		}
+		if err := f.opts.Validate(); err != nil {
+			fmt.Fprintln(stderr, "sch: "+err.Error())
+			return 2
+		}
+	}
+
+	var rootChecked, rootChanged int
 	if f.homeOnly {
 		fmt.Fprintln(stdout, "== root's files: skipped (--home-only)")
-		return exit(failed)
+	} else {
+		switch {
+		case euid == 0 || preflight:
+			// Root as the invoker applies its half itself; preflight previews it
+			// as whoever runs it, reading /etc.
+			label := "== root's files"
+			if preflight && euid != 0 {
+				label += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+			}
+			fmt.Fprintln(stdout, label)
+			rs := rootHalf(r, f.opts, f.dryRun)
+			report.Print(stdout, rs)
+			failed = failed || report.AnyRefused(rs)
+			rootChecked, rootChanged, _ = report.Summary(rs)
+		default:
+			fmt.Fprintln(stdout, "== root's files (sudo sch root-apply)")
+			sch, err := rootSch(r)
+			if err != nil {
+				fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
+				return 1
+			}
+			var rootOut bytes.Buffer
+			if err := runRootHelper(sch, f.opts, f.dryRun, io.MultiWriter(stdout, &rootOut), stderr); err != nil {
+				fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
+				failed = true
+			}
+			var rootRefused int
+			rootChecked, rootChanged, rootRefused = parseReportSummary(rootOut.String())
+			if rootRefused > 0 {
+				failed = true
+			}
+		}
 	}
-	switch {
-	case euid == 0 || preflight:
-		// Root as the invoker applies its half itself; preflight previews it
-		// as whoever runs it, reading /etc.
-		label := "== root's files"
-		if preflight && euid != 0 {
-			label += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+
+	if len(notes) > 0 {
+		fmt.Fprintln(stdout, "== notes")
+		for _, note := range notes {
+			fmt.Fprintln(stdout, "note: "+report.Quote(note))
 		}
-		fmt.Fprintln(stdout, label)
-		rs := rootHalf(r, f.opts, f.dryRun)
-		report.Print(stdout, rs)
-		failed = failed || report.AnyRefused(rs)
-	default:
-		fmt.Fprintln(stdout, "== root's files (sudo sch root-apply)")
-		sch, err := rootSch(r)
-		if err != nil {
-			fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
-			return 1
-		}
-		if err := runRootHelper(sch, f.opts, f.dryRun, stdout, stderr); err != nil {
-			fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
-			failed = true
+	}
+	if !preflight && !f.dryRun && !failed {
+		totalChecked := userChecked + rootChecked
+		totalChanged := userChanged + rootChanged
+		if totalChecked > 0 && totalChanged == 0 {
+			fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 		}
 	}
 	return exit(failed)
@@ -304,15 +389,84 @@ func exit(failed bool) int {
 	return 0
 }
 
+// enrichRootOptions passes validated probed tool versions (and an allowlisted
+// root npm globalconfig path, when present) into root's typed Options.
+func enrichRootOptions(o *root.Options, pr probe.Result, homeOnly bool) string {
+	var vers []string
+	for _, v := range pr.NpmVersionLines {
+		if len(vers) >= 32 {
+			break
+		}
+		if !slices.Contains(vers, v) {
+			vers = append(vers, v)
+		}
+	}
+	o.NpmVersions = vers
+	if pr.YarnVersion != nil {
+		o.YarnVersion = pr.YarnVersion.String()
+	}
+	if pr.ComposerVersion != nil {
+		o.ComposerVersion = pr.ComposerVersion.String()
+	}
+	if !homeOnly && pr.NpmGlobalConfig != "" && !pr.NpmGlobalIsUser && pr.NpmGlobalConfig != "/etc/npmrc" {
+		if _, ok := root.DefaultAllowlist().Match(root.OpMergeNpmrc, pr.NpmGlobalConfig); ok {
+			o.NpmGlobalPath = pr.NpmGlobalConfig
+		} else {
+			return fmt.Sprintf("npm global config: %s is outside root's allowlist (/usr/etc/npmrc, /usr/local/etc/npmrc) and was not modified", pr.NpmGlobalConfig)
+		}
+	}
+	return ""
+}
+
+// parseReportSummary counts file steps printed by report.Print in a subprocess.
+func parseReportSummary(out string) (checked, changed, refused int) {
+	for _, line := range strings.Split(out, "\n") {
+		fs := strings.Fields(line)
+		if len(fs) < 3 {
+			continue
+		}
+		outcome, op := fs[0], fs[1]
+		if outcome == "would" && len(fs) >= 4 {
+			outcome = "would " + fs[1]
+			op = fs[2]
+		}
+		switch outcome {
+		case "unchanged", "created", "replaced", "moved", "updated", report.Refused,
+			"would create", "would replace", "would move", "would update":
+		default:
+			continue
+		}
+		if op == "ensure_dir" || op == "record" {
+			continue
+		}
+		checked++
+		switch outcome {
+		case report.Refused:
+			refused++
+		case "unchanged":
+		default:
+			changed++
+		}
+	}
+	return checked, changed, refused
+}
+
 // userHalf builds the user's plan (the built-in planner, or --plan as that
 // user) and its executor.
-func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, error) {
+func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, probe.Result, []string, error) {
 	uid, gid := os.Geteuid(), os.Getegid()
 	home, err := homeOf(uid)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, probe.Result{}, nil, err
 	}
-	ex := &plan.Executor{Resolver: r, UID: uid, GID: gid, DryRun: f.dryRun, Self: selfBytes}
+	ex := &plan.Executor{
+		Resolver:      r,
+		UID:           uid,
+		GID:           gid,
+		DryRun:        f.dryRun,
+		AcceptForeign: f.acceptUserOverwrite,
+		Self:          selfBytes,
+	}
 	if uid == 0 {
 		ex.Policy, ex.Home = trust.Root(), home // root's own files, at root's passwd home
 	} else {
@@ -322,19 +476,24 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		}
 	}
 	if f.planPath == "" {
-		return demoPlan(uid, gid, home), ex, nil
+		var pr probe.Result
+		if uid != 0 {
+			pr = runProbe(r, ex.Policy, home)
+		}
+		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, f, pr)
+		return p, ex, pr, notes, err
 	}
 	var in io.Reader = stdin
 	if f.planPath != "-" {
 		fh, err := os.Open(f.planPath) // as the user, with the user's own rights
 		if err != nil {
-			return nil, nil, fmt.Errorf("the plan cannot be opened: %v", err)
+			return nil, nil, probe.Result{}, nil, fmt.Errorf("the plan cannot be opened: %v", err)
 		}
 		defer fh.Close()
 		in = fh
 	}
 	p, err := plan.Parse(in)
-	return p, ex, err
+	return p, ex, probe.Result{}, nil, err
 }
 
 func selfBytes() ([]byte, error) {
@@ -346,18 +505,219 @@ func selfBytes() ([]byte, error) {
 	return io.ReadAll(io.NewSectionReader(h.File(), 0, h.Info().Size))
 }
 
-// demoPlan is the user planner until the config writers exist: a demo file in
-// the user's passwd home (decision 1: never $HOME).
-func demoPlan(uid, gid int, home string) *plan.Plan {
+// buildUserPlan renders every per-user config file (decision 23: validate and
+// render everything before touching any file) and emits the user's steps.
+func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
+	settings := render.Defaults()
+	settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
+	settings.AgentHost = f.opts.AgentHost
+	settings.PythonSafePath = f.opts.PythonSafePath
+	settings.UVExcludeNewerEnv = f.opts.UVExcludeNewerEnv
+	settings.Decisions.PnpmRCBlockExoticSubdeps = f.pnpmRCBlockExoticSubdeps
+
+	rendered, err := render.Render(settings, pr.Facts(nowUTC()))
+	if err != nil {
+		return nil, nil, err
+	}
+	byName := make(map[string]string, len(rendered))
+	for _, rf := range rendered {
+		byName[rf.Name] = string(rf.Data)
+	}
+	strPtr := func(name string) *string {
+		s := byName[name]
+		return &s
+	}
+
+	inHome := uid == 0 || f.homeOnly
 	own := &plan.Owner{UID: uid, GID: gid}
-	cfg := filepath.Join(home, ".config")
-	dir := filepath.Join(cfg, "supply-chain-hardening")
-	note := "supply-chain-hardening v3 core milestone: written by your own account.\n"
-	return &plan.Plan{Schema: plan.Schema, Steps: []plan.Step{
-		{Op: plan.EnsureDir, Dest: cfg, Owner: own, Mode: "0755", Reason: "demo: your config directory"},
-		{Op: plan.EnsureDir, Dest: dir, Owner: own, Mode: "0700", Reason: "demo: this project's per-user directory"},
-		{Op: plan.WriteFile, Dest: filepath.Join(dir, "demo.txt"), Content: &note, Owner: own, Mode: "0600", Reason: "demo: a file written as you"},
-	}}
+	var steps []plan.Step
+	seenDirs := map[string]bool{}
+
+	ensureParent := func(dest string) {
+		dir := filepath.Dir(dest)
+		var missing []string
+		for cur := dir; cur != "" && cur != "/" && !seenDirs[cur]; cur = filepath.Dir(cur) {
+			h, err := r.OpenDir(cur, pol)
+			if err == nil {
+				h.Close()
+				break
+			}
+			if !errors.Is(err, unix.ENOENT) {
+				// Non-ENOENT (e.g. untrusted dir or ENOTDIR): stop walking up
+				// so the file step itself reports the exact refusal.
+				break
+			}
+			missing = append(missing, cur)
+		}
+		for i := len(missing) - 1; i >= 0; i-- {
+			d := missing[i]
+			seenDirs[d] = true
+			steps = append(steps, plan.Step{
+				Op:     plan.EnsureDir,
+				Dest:   d,
+				Owner:  own,
+				Mode:   "0755",
+				Reason: "config directory",
+			})
+		}
+	}
+	addWrite := func(dest, contentName, mode, scKind, marker, reason string, createOnly bool) {
+		ensureParent(dest)
+		steps = append(steps, plan.Step{
+			Op:            plan.WriteFile,
+			Dest:          dest,
+			Content:       strPtr(contentName),
+			Owner:         own,
+			Mode:          mode,
+			SelfCheck:     scKind,
+			ManagedMarker: marker,
+			CreateOnly:    createOnly,
+			Reason:        reason,
+		})
+	}
+	addNpmrc := func(dest, mode, reason string) {
+		ensureParent(dest)
+		steps = append(steps, plan.Step{
+			Op:      plan.MergeNpmrc,
+			Dest:    dest,
+			Content: strPtr(render.NpmrcSettings),
+			Owner:   own,
+			Mode:    mode,
+			Reason:  reason,
+		})
+	}
+
+	xdg := filepath.Join(home, ".config")
+	if !inHome && pr.XDGConfigHome != "" {
+		xdg = pr.XDGConfigHome
+	}
+	pnpmDir := pnpmConfigDir(home, pr.XDGConfigHome, inHome)
+	cargoHome := filepath.Join(home, ".cargo")
+	if !inHome && pr.CargoHome != "" {
+		cargoHome = pr.CargoHome
+	}
+	bunDir := home
+	if !inHome && pr.XDGConfigHome != "" {
+		bunDir = pr.XDGConfigHome
+	}
+	compBase, compExtra := composerConfigDirs(r, pol, home, pr, inHome)
+
+	// 1. npm (~/.npmrc, merged preserving user tokens, tightened to 0600).
+	addNpmrc(filepath.Join(home, ".npmrc"), "0600", "npm user hardening")
+
+	// 2. pnpm (config.yaml + rc).
+	addWrite(filepath.Join(pnpmDir, "config.yaml"), render.UserPrefix+string(selfcheck.PnpmYAML), "0644", string(selfcheck.PnpmYAML), "", "pnpm 11+ hardening", false)
+	addWrite(filepath.Join(pnpmDir, "rc"), render.UserPrefix+string(selfcheck.PnpmRC), "0644", string(selfcheck.PnpmRC), "", "pnpm 10 hardening", false)
+
+	// 3. Yarn (~/.yarnrc.yml).
+	addWrite(filepath.Join(home, ".yarnrc.yml"), render.UserPrefix+string(selfcheck.Yarn), "0644", string(selfcheck.Yarn), "", "yarn hardening", false)
+
+	// 4. pip (~/.config/pip/pip.conf — fixed path matching v2 ucf_path).
+	addWrite(filepath.Join(home, ".config", "pip", "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening", false)
+
+	// 5. Poetry (~/.config/pypoetry/config.toml — create-only).
+	addWrite(filepath.Join(home, ".config", "pypoetry", "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate", true)
+
+	// 6. uv (<xdg>/uv/uv.toml).
+	addWrite(filepath.Join(xdg, "uv", "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening", false)
+
+	// 7. Bun (<XDG_CONFIG_HOME or home>/.bunfig.toml).
+	addWrite(filepath.Join(bunDir, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), "0644", string(selfcheck.Bun), "", "bun hardening", false)
+
+	// 8. Bundler (~/.bundle/config).
+	addWrite(filepath.Join(home, ".bundle", "config"), render.UserPrefix+string(selfcheck.Bundler), "0644", string(selfcheck.Bundler), "", "bundler hardening", false)
+
+	// 9. Cargo (<CARGO_HOME>/config.toml + cooldown.toml).
+	addWrite(filepath.Join(cargoHome, "config.toml"), render.UserPrefix+string(selfcheck.Cargo), "0644", string(selfcheck.Cargo), "", "cargo hardening", false)
+	addWrite(filepath.Join(cargoHome, "cooldown.toml"), render.CargoCooldown, "0644", "", cargoCooldownMarker, "cargo publish-age gate", false)
+
+	// 10. Composer (base config.json + optional extra COMPOSER_HOME when composer is installed).
+	addWrite(filepath.Join(compBase, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.Composer), "", "composer hardening", false)
+	if compExtra != "" {
+		addWrite(filepath.Join(compExtra, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.ComposerHome), "", "composer home hardening", false)
+	}
+
+	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
+	if pr.HasMaven {
+		addWrite(filepath.Join(home, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven HTTPS enforcement", false)
+	}
+	if pr.HasGradle {
+		gradleHome := filepath.Join(home, ".gradle")
+		if !inHome && pr.GradleUserHome != "" {
+			gradleHome = pr.GradleUserHome
+		}
+		addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
+	}
+	if pr.HasDotnet {
+		dotnetHome := home
+		if !inHome && pr.DotnetCLIHome != "" {
+			dotnetHome = pr.DotnetCLIHome
+		}
+		addWrite(filepath.Join(dotnetHome, ".nuget", "NuGet", "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget signature verification", false)
+	}
+	if !inHome && pr.NpmGlobalConfig != "" && pr.NpmGlobalIsUser {
+		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
+	}
+
+	return &plan.Plan{Schema: plan.Schema, Steps: steps}, probe.SkippedProtections(settings, pr), nil
+}
+
+func pnpmConfigDir(home, xdg string, inHome bool) string {
+	if !inHome && xdg != "" {
+		return filepath.Join(xdg, "pnpm")
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Preferences", "pnpm")
+	}
+	return filepath.Join(home, ".config", "pnpm")
+}
+
+func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
+	h, err := r.OpenDir(dir, pol)
+	if err != nil {
+		return false
+	}
+	h.Close()
+	return true
+}
+
+// composerConfigDirs implements files/user-config.sh's ucf_composer_base and
+// ucf_composer_home rules so creating ~/.config/composer never hides an
+// existing ~/.composer/auth.json.
+func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr probe.Result, inHome bool) (base, extra string) {
+	cfgDir := filepath.Join(home, ".config", "composer")
+	dotDir := filepath.Join(home, ".composer")
+	hasConfig := pr.HasConfigComposer || trustedDirExists(r, pol, cfgDir)
+	hasDot := pr.HasDotComposer || trustedDirExists(r, pol, dotDir)
+	base = cfgDir
+	if !hasConfig && hasDot {
+		base = dotDir
+	}
+	if inHome || pr.ComposerVersion == nil {
+		return base, ""
+	}
+	var ch string
+	switch {
+	case pr.ComposerHome != "":
+		ch = pr.ComposerHome
+	case pr.HasEtcXDG || pr.HasXDGEnv:
+		xdg := pr.XDGConfigHome
+		if xdg == "" {
+			xdg = filepath.Join(home, ".config")
+		}
+		d := filepath.Join(xdg, "composer")
+		if trustedDirExists(r, pol, d) || d == base || !hasDot {
+			ch = d
+		} else {
+			ch = dotDir
+		}
+	default:
+		ch = dotDir
+	}
+	if ch != base {
+		extra = ch
+	}
+	return base, extra
 }
 
 func passwdHome(uid int) (string, error) {

@@ -3,18 +3,21 @@
 // Package probe detects installed package managers, their versions, and the
 // invoking user's XDG/tool config directories for the user half of sch.
 //
-// Security invariant (rule 1.4, decision 1): root MUST NEVER call this
+// Security invariant (rules 1.1, 1.4, decision 1): root MUST NEVER call this
 // package. Run() checks os.Geteuid() == 0 and returns an empty Result without
 // reading any environment variable, inspecting any path, or starting any
-// process. Every child process Run() starts for a non-root user runs in "/"
-// with a freshly built minimal environment (no caller NPM_CONFIG_*, PREFIX,
-// DESTDIR, NODE_OPTIONS, or relative PATH entries) and a bounded timeout and
-// stdout cap.
+// process. Every path inspected or binary executed for a non-root user is
+// judged through the ONE fd-based trust walk (internal/trust) under the user's
+// policy (root or uid, never another account or world-writable directory), and
+// every child process runs in "/" with a freshly built minimal environment
+// (trusted PATH directories only, no caller NPM_CONFIG_*, PREFIX, DESTDIR,
+// NODE_OPTIONS, or relative PATH entries), bounded timeout, and stdout cap.
 package probe
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,11 +26,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/render"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -90,17 +94,18 @@ func (r Result) Facts(now time.Time) render.Facts {
 	}
 }
 
-// Run probes the host as the invoking non-root user. When euid == 0 it returns
-// an empty Result immediately (decision 1, rule 1.4).
-func Run(home string) Result {
-	if os.Geteuid() == 0 {
+// Run probes the host as the invoking non-root user, judging every directory,
+// file, and executable through r under pol. When euid == 0 or r == nil it
+// returns an empty Result immediately (decision 1, rule 1.4).
+func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
+	if os.Geteuid() == 0 || r == nil {
 		return Result{}
 	}
 	env := readUserEnv()
 	if env == nil {
 		return Result{}
 	}
-	return runWith(home, os.Geteuid(), env, nil)
+	return runWith(r, pol, home, os.Geteuid(), env, nil)
 }
 
 // readUserEnv is the single place allowed to read the invoking user's
@@ -118,10 +123,20 @@ func readUserEnv() map[string]string {
 	return out
 }
 
-// runWith performs probing against an explicit home, uid, env map, and
-// optional override for system search directories (nil uses standard Linux/macOS
-// system locations).
-func runWith(home string, uid int, env map[string]string, sysOverride *sysDirs) Result {
+// runWith performs probing against an explicit resolver, policy, home, uid,
+// env map, and optional override for system search directories (nil uses
+// standard Linux/macOS system locations).
+func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[string]string, sysOverride *sysDirs) Result {
+	if r == nil {
+		return Result{}
+	}
+	rootH, err := r.OpenDir("/", pol)
+	if err != nil {
+		return Result{}
+	}
+	rootHost := rootH.HostPath()
+	rootH.Close()
+
 	res := Result{Probed: true}
 	if sysOverride == nil {
 		sysOverride = defaultSysDirs()
@@ -139,37 +154,43 @@ func runWith(home string, uid int, env map[string]string, sysOverride *sysDirs) 
 			break
 		}
 	}
-	res.HasEtcXDG = isDir(sysOverride.etcXDG)
+	res.HasEtcXDG = isTrustedDir(r, pol, sysOverride.etcXDG)
 	if home != "" {
-		res.HasDotComposer = isDir(filepath.Join(home, ".composer"))
-		res.HasConfigComposer = isDir(filepath.Join(home, ".config", "composer"))
+		res.HasDotComposer = isTrustedDir(r, pol, filepath.Join(home, ".composer"))
+		res.HasConfigComposer = isTrustedDir(r, pol, filepath.Join(home, ".config", "composer"))
 	}
 
-	// Build safe PATH (absolute, clean directories only — never "." or relative entries).
+	// Build safe PATH: absolute, clean, and trusted under pol (root or uid,
+	// never another account or world-writable directory).
 	pathDirs := safePathDirs(env["PATH"])
 	defaultSearch := append([]string{}, sysOverride.binDirs...)
 	if home != "" {
 		defaultSearch = append(defaultSearch, filepath.Join(home, ".local", "bin"))
 	}
-	searchPath := mergeUniqueDirs(defaultSearch, pathDirs)
-	childEnv := buildChildEnv(home, searchPath)
+	rawSearch := mergeUniqueDirs(defaultSearch, pathDirs)
+	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
+	childHome := ""
+	if home != "" {
+		childHome = hostJoin(rootHost, home)
+	}
+	childEnv := buildChildEnv(childHome, hostPath)
 
 	// 1. npm (tasks/npm_versions.yml + ucf_npm_global).
-	probeNpm(&res, home, uid, env, sysOverride, searchPath, childEnv)
+	probeNpm(&res, r, pol, rootHost, home, uid, env, sysOverride, searchPath, childEnv)
 
 	// 2. pnpm (tasks/pnpm.yml).
 	pnpmCandidates := append([]string{}, joinEach(sysOverride.pnpmDirs, "pnpm")...)
 	if home != "" {
 		pnpmCandidates = append(pnpmCandidates, filepath.Join(home, ".local", "share", "pnpm", "pnpm"))
 	}
-	if bin := firstExec(pnpmCandidates, "pnpm", searchPath); bin != "" {
+	if bin := firstExec(r, pol, rootHost, pnpmCandidates, "pnpm", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PnpmVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 3. yarn (tasks/yarn.yml).
-	if bin := lookPath("yarn", searchPath); bin != "" {
+	if bin := lookPath(r, pol, rootHost, "yarn", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.YarnVersion = parseSemverPtr(firstLine(out))
 		}
@@ -181,35 +202,35 @@ func runWith(home string, uid int, env map[string]string, sysOverride *sysDirs) 
 		bunCandidates = append(bunCandidates, filepath.Join(home, ".bun", "bin", "bun"))
 	}
 	bunCandidates = append(bunCandidates, joinEach(sysOverride.pnpmDirs, "bun")...)
-	if bin := firstExec(bunCandidates, "bun", searchPath); bin != "" {
+	if bin := firstExec(r, pol, rootHost, bunCandidates, "bun", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.BunVersion = parseSemverPtr(firstLine(out))
 		}
 	}
 
 	// 5. composer (tasks/composer.yml: --no-ansi --no-plugins in "/").
-	if bin := lookPath("composer", searchPath); bin != "" {
+	if bin := lookPath(r, pol, rootHost, "composer", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version", "--no-ansi", "--no-plugins"); ok {
 			res.ComposerVersion = parseComposerVersion(out)
 		}
 	}
 
 	// 6. poetry (tasks/pip.yml).
-	if bin := lookPath("poetry", searchPath); bin != "" {
+	if bin := lookPath(r, pol, rootHost, "poetry", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PoetryVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 7. bundler (tasks/bundler.yml).
-	if bin := lookPath("bundle", searchPath); bin != "" {
+	if bin := lookPath(r, pol, rootHost, "bundle", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.BundlerVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 8. python3 + pip (tasks/pip.yml).
-	if bin := lookPath("python3", searchPath); bin != "" {
+	if bin := lookPath(r, pol, rootHost, "python3", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PythonVersion = parseMajorMinorPtr(out)
 		}
@@ -229,21 +250,18 @@ func runWith(home string, uid int, env map[string]string, sysOverride *sysDirs) 
 	if home != "" {
 		uvCandidates = append(uvCandidates, filepath.Join(home, ".local", "bin", "uv"))
 	}
-	res.HasUV = firstExec(uvCandidates, "uv", searchPath) != ""
+	res.HasUV = firstExec(r, pol, rootHost, uvCandidates, "uv", searchPath) != ""
 
 	// 10. Maven, Gradle, NuGet tool gates (tasks/{maven,gradle,nuget}.yml).
-	javaBin := lookPath("java", searchPath)
+	javaBin := lookPath(r, pol, rootHost, "java", searchPath)
 	if javaBin == "" {
 		if jh := cleanAbsEnv(env["JAVA_HOME"]); jh != "" {
-			cand := filepath.Join(jh, "bin", "java")
-			if isExecutable(cand) {
-				javaBin = cand
-			}
+			javaBin = resolveUserExec(r, pol, rootHost, filepath.Join(jh, "bin", "java"))
 		}
 	}
-	res.HasMaven = lookPath("mvn", searchPath) != "" || javaBin != ""
-	res.HasGradle = lookPath("gradle", searchPath) != "" || javaBin != ""
-	res.HasDotnet = lookPath("dotnet", searchPath) != ""
+	res.HasMaven = lookPath(r, pol, rootHost, "mvn", searchPath) != "" || javaBin != ""
+	res.HasGradle = lookPath(r, pol, rootHost, "gradle", searchPath) != "" || javaBin != ""
+	res.HasDotnet = lookPath(r, pol, rootHost, "dotnet", searchPath) != ""
 
 	return res
 }
@@ -266,7 +284,7 @@ func defaultSysDirs() *sysDirs {
 	}
 }
 
-func probeNpm(res *Result, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string) {
+func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string) {
 	// Canonical order matching tasks/npm_versions.yml:19-25.
 	var candidates []string
 	candidates = append(candidates, sys.npmBins...)
@@ -276,16 +294,16 @@ func probeNpm(res *Result, home string, uid int, env map[string]string, sys *sys
 			filepath.Join(home, ".asdf", "shims", "npm"),
 			filepath.Join(home, ".nodenv", "shims", "npm"),
 		)
-		candidates = append(candidates, globSorted(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "npm"))...)
+		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "npm"))...)
 		fnmDir := cleanAbsEnv(env["FNM_DIR"])
 		if fnmDir == "" {
 			fnmDir = filepath.Join(home, ".local", "share", "fnm")
 		}
-		candidates = append(candidates, globSorted(filepath.Join(fnmDir, "node-versions", "*", "installation", "bin", "npm"))...)
-		candidates = append(candidates, globSorted(filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin", "npm"))...)
-		candidates = append(candidates, globSorted(filepath.Join(home, ".fnm", "node-versions", "*", "installation", "bin", "npm"))...)
+		candidates = append(candidates, globSorted(rootHost, filepath.Join(fnmDir, "node-versions", "*", "installation", "bin", "npm"))...)
+		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin", "npm"))...)
+		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".fnm", "node-versions", "*", "installation", "bin", "npm"))...)
 	}
-	first := firstExec(candidates, "npm", searchPath)
+	first := firstExec(r, pol, rootHost, candidates, "npm", searchPath)
 	if first == "" {
 		return
 	}
@@ -307,8 +325,8 @@ func probeNpm(res *Result, home string, uid int, env map[string]string, sys *sys
 
 	// Check remaining system npms.
 	for _, p := range sys.npmBins {
-		if p != first && isExecutable(p) {
-			if o, ok := runTool(p, childEnv, "--version"); ok {
+		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" && bin != first {
+			if o, ok := runTool(bin, childEnv, "--version"); ok {
 				if _, s, ok := extractSemver(firstLine(o)); ok {
 					lines = append(lines, s)
 				}
@@ -319,8 +337,8 @@ func probeNpm(res *Result, home string, uid int, env map[string]string, sys *sys
 	// Read package.json versions of manager-installed npms without executing them
 	// (tasks/npm_versions.yml:38-51).
 	for _, pattern := range npmPackageJSONGlobs(home, env, sys) {
-		for _, f := range globSorted(pattern) {
-			if data, err := readSmallFile(f, maxOutput); err == nil {
+		for _, f := range globSorted(rootHost, pattern) {
+			if data, err := readSmallFile(r, pol, f, maxOutput); err == nil {
 				if s := extractPackageJSONVersion(data); s != "" {
 					lines = append(lines, s)
 				}
@@ -335,7 +353,7 @@ func probeNpm(res *Result, home string, uid int, env map[string]string, sys *sys
 		gpath := lastNonEmptyLine(gout)
 		if gpath != "" && gpath != "/etc/npmrc" && isCleanAbsPath(gpath) {
 			res.NpmGlobalConfig = gpath
-			res.NpmGlobalIsUser = isUserOwnedPath(gpath, home, uid)
+			res.NpmGlobalIsUser = isUserOwnedPath(r, pol, gpath, home, uid)
 		}
 	}
 }
@@ -390,7 +408,7 @@ func npmPackageJSONGlobs(home string, env map[string]string, sys *sysDirs) []str
 	return globs
 }
 
-func isUserOwnedPath(p, home string, uid int) bool {
+func isUserOwnedPath(r *trust.Resolver, pol trust.Policy, p, home string, uid int) bool {
 	if uid == 0 {
 		return false
 	}
@@ -401,21 +419,22 @@ func isUserOwnedPath(p, home string, uid int) bool {
 		}
 	}
 	d := filepath.Dir(p)
-	for !isDir(d) && d != "/" {
+	for {
+		h, err := r.OpenDir(d, pol)
+		if err == nil {
+			owner := int(h.Info().UID)
+			h.Close()
+			return owner == uid
+		}
+		if !errors.Is(err, unix.ENOENT) || d == "/" {
+			return false
+		}
 		next := filepath.Dir(d)
 		if next == d {
-			break
+			return false
 		}
 		d = next
 	}
-	fi, err := os.Stat(d)
-	if err != nil {
-		return false
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return int(st.Uid) == uid
-	}
-	return false
 }
 
 func buildChildEnv(home string, pathDirs []string) []string {
@@ -428,6 +447,7 @@ func buildChildEnv(home string, pathDirs []string) []string {
 		"LC_ALL=C",
 		"LANG=C",
 		"NO_COLOR=1",
+		"PYTHONSAFEPATH=1",
 		"npm_config_userconfig=/dev/null",
 		"npm_config_logs_max=0",
 		"npm_config_cache=/dev/null/x",
@@ -512,6 +532,22 @@ func mergeUniqueDirs(a, b []string) []string {
 	return out
 }
 
+func filterTrustedDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relDirs, hostDirs []string) {
+	for _, d := range dirs {
+		if !isCleanAbsPath(d) {
+			continue
+		}
+		h, err := r.OpenDir(d, pol)
+		if err != nil {
+			continue
+		}
+		relDirs = append(relDirs, d)
+		hostDirs = append(hostDirs, h.HostPath())
+		h.Close()
+	}
+	return relDirs, hostDirs
+}
+
 func hasDotDot(p string) bool {
 	for _, part := range strings.Split(p, "/") {
 		if part == ".." {
@@ -540,40 +576,67 @@ func isCleanAbsPath(p string) bool {
 	return true
 }
 
-func isDir(p string) bool {
-	if p == "" {
-		return false
+func hostJoin(rootHost, p string) string {
+	if rootHost == "" || rootHost == "/" {
+		return p
 	}
-	fi, err := os.Stat(p)
-	return err == nil && fi.IsDir()
+	return filepath.Join(rootHost, strings.TrimPrefix(p, "/"))
 }
 
-func isExecutable(p string) bool {
-	if p == "" {
+func isTrustedDir(r *trust.Resolver, pol trust.Policy, p string) bool {
+	if !isCleanAbsPath(p) {
 		return false
 	}
-	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
+	h, err := r.OpenDir(p, pol)
+	if err != nil {
+		return false
+	}
+	h.Close()
+	return true
 }
 
-func lookPath(name string, dirs []string) string {
+// resolveUserExec validates p through the fd-based trust walk under pol and
+// returns the executable host path when p is a trusted regular executable.
+func resolveUserExec(r *trust.Resolver, pol trust.Policy, rootHost, p string) string {
+	if !isCleanAbsPath(p) {
+		return ""
+	}
+	h, err := r.OpenFile(p, pol)
+	if err != nil {
+		return ""
+	}
+	info := h.Info()
+	host := h.HostPath()
+	h.Close()
+	if !info.IsRegular() || info.Mode&0o111 == 0 {
+		return ""
+	}
+	// On the real root preserve the symlink path (e.g. volta/venv shims rely on
+	// argv[0]); inside a fake-root test use h.HostPath() so an absolute symlink
+	// cannot leave the fake root.
+	if rootHost == "/" {
+		return p
+	}
+	return host
+}
+
+func lookPath(r *trust.Resolver, pol trust.Policy, rootHost, name string, dirs []string) string {
 	for _, d := range dirs {
-		p := filepath.Join(d, name)
-		if isExecutable(p) {
-			return p
+		if bin := resolveUserExec(r, pol, rootHost, filepath.Join(d, name)); bin != "" {
+			return bin
 		}
 	}
 	return ""
 }
 
-func firstExec(candidates []string, fallbackName string, pathDirs []string) string {
+func firstExec(r *trust.Resolver, pol trust.Policy, rootHost string, candidates []string, fallbackName string, pathDirs []string) string {
 	for _, p := range candidates {
-		if isExecutable(p) {
-			return p
+		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" {
+			return bin
 		}
 	}
 	if fallbackName != "" {
-		return lookPath(fallbackName, pathDirs)
+		return lookPath(r, pol, rootHost, fallbackName, pathDirs)
 	}
 	return ""
 }
@@ -586,21 +649,41 @@ func joinEach(dirs []string, name string) []string {
 	return out
 }
 
-func globSorted(pattern string) []string {
-	ms, err := filepath.Glob(pattern)
+func globSorted(rootHost, pattern string) []string {
+	ms, err := filepath.Glob(hostJoin(rootHost, pattern))
 	if err != nil {
 		return nil
+	}
+	if rootHost != "" && rootHost != "/" {
+		prefix := strings.TrimRight(rootHost, "/")
+		for i, m := range ms {
+			if strings.HasPrefix(m, prefix+"/") {
+				ms[i] = strings.TrimPrefix(m, prefix)
+			}
+		}
 	}
 	slices.Sort(ms)
 	return ms
 }
 
-func readSmallFile(path string, max int64) ([]byte, error) {
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > max {
+func readSmallFile(r *trust.Resolver, pol trust.Policy, path string, max int64) ([]byte, error) {
+	if !isCleanAbsPath(path) {
 		return nil, io.EOF
 	}
-	return os.ReadFile(path)
+	h, err := r.OpenFile(path, pol)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	info := h.Info()
+	if !info.IsRegular() || info.Size > max {
+		return nil, io.EOF
+	}
+	data, err := io.ReadAll(io.LimitReader(h.File(), max+1))
+	if err != nil || int64(len(data)) > max {
+		return nil, io.EOF
+	}
+	return data, nil
 }
 
 var (

@@ -204,7 +204,7 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 	if !reflect.DeepEqual(clean, hostile) {
 		t.Fatalf("root-apply's writes depend on the environment or cwd:\nclean   %+v\nhostile %+v", clean, hostile)
 	}
-	if clean.code != "0" || !strings.Contains(clean.layer, "# release window: 72 hours") || clean.mode != "644 uid 0 gid 0" {
+	if clean.code != "0" || !strings.Contains(clean.layer, "export NPM_CONFIG_MIN_RELEASE_AGE=3\n") || clean.mode != "644 uid 0 gid 0" {
 		t.Fatalf("CONTROL: the clean run did not write the env layer: %+v", clean)
 	}
 	if hostile.wd != "/" {
@@ -217,7 +217,7 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 // started, a user's native binary included (adopted from the second review's
 // TestPoC2RootRunsToolsUnasked and TestPoC2UserOwnedNativeToolNeverRun).
 func TestRootApplyRunsNoTool(t *testing.T) {
-	for _, opts := range []string{`{"release_age_hours":48}`, `{"release_age_hours":48,"env_layer":true}`} {
+	for _, opts := range []string{`{"release_age_hours":48,"configs":true}`, `{"release_age_hours":48,"configs":true,"env_layer":true}`} {
 		os.Remove(toolMarker)
 		tr := fakeHost(t)
 		copySelf(t, tr, "/usr/local/bin/bun", 0, 0)
@@ -231,8 +231,11 @@ func TestRootApplyRunsNoTool(t *testing.T) {
 		if r.code != "0" {
 			t.Fatalf("%s: %+v", opts, r)
 		}
-		if strings.Contains(opts, "env_layer") && (!strings.Contains(r.layer, "# found: bun at /usr/local/bin/bun") || !strings.Contains(r.layer, "# found: deno at /usr/local/bin/deno")) {
-			t.Fatalf("CONTROL: the tools were not found:\n%s", r.layer)
+		if strings.Contains(opts, "env_layer") && !strings.Contains(r.layer, "export NPM_CONFIG_IGNORE_SCRIPTS=true\n") {
+			t.Fatalf("CONTROL: the env layer was not written:\n%s", r.layer)
+		}
+		if npmc, ok := tr.Read("/etc/npmrc"); !ok || !strings.Contains(npmc, "ignore-scripts=true\n") {
+			t.Fatalf("CONTROL: /etc/npmrc was not written:\n%s", npmc)
 		}
 	}
 	// CONTROL: the planted tool really leaves the marker when run.

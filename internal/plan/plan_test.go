@@ -121,11 +121,25 @@ func TestStepValidate(t *testing.T) {
 		{Op: InstallWrapper, Dest: "/home/u/.local/bin/npm", Owner: rootOwner, Mode: "0755", Reason: "r"},
 		{Op: MergeNpmrc, Dest: "/etc/npmrc", Content: str("ignore-scripts=true\n"), Owner: rootOwner, Mode: "0644", Reason: "r"},
 		mod(func(s *Step) { s.SelfCheck = "pip" }),
+		mod(func(s *Step) {
+			s.ManagedMarker = "# Managed by ansible-supply-chain-security. Local edits are overwritten."
+		}),
 		mod(func(s *Step) { s.CreateOnly = true }),
 	}
 	for _, s := range good {
 		if err := s.Validate(); err != nil {
 			t.Errorf("%+v: %v", s, err)
+		}
+	}
+	badExtra := []Step{
+		mod(func(s *Step) { s.Op = EnsureDir; s.Content = nil; s.ManagedMarker = "# Managed" }),
+		mod(func(s *Step) { s.SelfCheck = "pip"; s.ManagedMarker = "# Managed" }),
+		mod(func(s *Step) { s.CreateOnly = true; s.ManagedMarker = "# Managed" }),
+		mod(func(s *Step) { s.ManagedMarker = "line1\nline2" }),
+	}
+	for _, s := range badExtra {
+		if err := s.Validate(); err == nil {
+			t.Errorf("expected error for %+v", s)
 		}
 	}
 }

@@ -52,6 +52,25 @@ func AnyRefused(rs []Result) bool {
 	return false
 }
 
+// Summary counts file steps checked, changed, and refused (excluding ensure_dir
+// and record bookkeeping steps).
+func Summary(rs []Result) (checked, changed, refused int) {
+	for _, r := range rs {
+		if r.Op == "ensure_dir" || r.Op == "record" {
+			continue
+		}
+		checked++
+		switch r.Outcome {
+		case Refused:
+			refused++
+		case "unchanged":
+		default:
+			changed++
+		}
+	}
+	return checked, changed, refused
+}
+
 // Print writes one line per result.
 func Print(w io.Writer, rs []Result) {
 	for _, r := range rs {

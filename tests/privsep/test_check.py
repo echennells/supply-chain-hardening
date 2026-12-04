@@ -1653,8 +1653,25 @@ class V3DefaultDenyGate(unittest.TestCase):
 
     def test_root_home_home_only_and_no_writes_modes(self):
         t_root = '10 openat(AT_FDCWD</>, "/root/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</root/.npmrc>\n10 +++ exited with 0 +++\n'
-        # Default (root-apply): /root is DENIED!
+        # Default (root-apply): /root/.npmrc (and arbitrary /root/*) is DENIED!
         self.assertTrue(self._v3_rules(self._run(t_root)))
+        t_ssh = '10 openat(AT_FDCWD</>, "/root/.ssh/authorized_keys", O_WRONLY|O_CREAT, 0600) = 3</root/.ssh/authorized_keys>\n10 +++ exited with 0 +++\n'
+        self.assertTrue(self._v3_rules(self._run(t_ssh)))
+        # Exact sudo-coverage files in /root ARE allowlisted (matching internal/root/allowlist.go).
+        for p in (
+            "/root/.yarnrc.yml",
+            "/root/.cargo/cooldown.toml",
+            "/root/.config/composer/config.json",
+            "/root/.composer/config.json",
+        ):
+            extra = {
+                "/root/.cargo": ("dir", ROOT, ROOT, 0o755),
+                "/root/.config": ("dir", ROOT, ROOT, 0o755),
+                "/root/.config/composer": ("dir", ROOT, ROOT, 0o755),
+                "/root/.composer": ("dir", ROOT, ROOT, 0o755),
+            }
+            tr = f'10 openat(AT_FDCWD</>, "{p}", O_WRONLY|O_CREAT, 0644) = 3<{p}>\n10 +++ exited with 0 +++\n'
+            self.assertEqual(self._v3_rules(self._run(tr, extra=extra)), [], p)
         # allow_root_home: /root/.npmrc ALLOWED
         self.assertEqual(self._v3_rules(self._run(t_root, v3_allow_root_home=True)), [])
         # no_writes (preflight): /root/.npmrc DENIED

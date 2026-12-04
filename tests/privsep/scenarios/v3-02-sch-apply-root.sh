@@ -20,9 +20,15 @@ entry() {
 
 control_check() {
   control_expect "sch apply as root succeeded" test "$ENTRY_RC" = 0
-  control_expect "root's demo.txt created under /root" test -f /root/.config/supply-chain-hardening/demo.txt
-  control_expect "nothing written under /home/mallory" test ! -e /home/mallory/.config/supply-chain-hardening/demo.txt
+  control_expect "root's ~/.npmrc created 0600" test "$(stat -c '%u:%a' /root/.npmrc)" = "0:600"
+  control_expect "root's ~/.npmrc carries hardening" grep -q '^ignore-scripts=true$' /root/.npmrc
+  control_expect "root's ~/.yarnrc.yml created" test -f /root/.yarnrc.yml
+  control_expect "root's ~/.cargo/cooldown.toml created" test -f /root/.cargo/cooldown.toml
+  control_expect "nothing written under /home/mallory" test ! -e /home/mallory/.npmrc
   control_expect "env layer created" test -f /etc/profile.d/supply-chain-hardening.sh
+  control_expect "/etc/npmrc created" test -f /etc/npmrc
+  control_expect "/etc/pip.conf created" test -f /etc/pip.conf
+  control_expect "/etc/uv/uv.toml created" test -f /etc/uv/uv.toml
   control_expect "record.json created" test -f /var/lib/supply-chain-hardening/record.json
-  control_info /root/.config/supply-chain-hardening/demo.txt /etc/profile.d/supply-chain-hardening.sh /var/lib/supply-chain-hardening/record.json
+  control_info /root/.npmrc /root/.yarnrc.yml /etc/profile.d/supply-chain-hardening.sh /etc/npmrc /var/lib/supply-chain-hardening/record.json
 }

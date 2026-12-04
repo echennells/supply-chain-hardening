@@ -155,6 +155,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		return out, "", err
 	}
+	if s.ManagedMarker != "" {
+		return e.writeManagedMarker(h, name, s, want, opts)
+	}
 	if s.SelfCheck == "" {
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		return out, "", err
@@ -207,6 +210,62 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	}
 	out, err := safefs.CreateOrReplace(h, name, want, opts)
 	return out, detail, err
+}
+
+func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want []byte, opts safefs.Options) (safefs.Outcome, string, error) {
+	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if ent.Kind == safefs.Missing {
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", err
+	}
+	if ent.Kind != safefs.Regular {
+		return "", "", fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
+		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
+		return safefs.Unchanged, "", nil
+	}
+	detail := ""
+	if hasManagedHeader(existing, s.ManagedMarker) {
+		opts.Prev = &ent.SHA256
+	} else {
+		if !e.AcceptForeign {
+			return "", "", fmt.Errorf("exists and does not carry our managed header; move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
+		}
+		opts.Prev = &ent.SHA256
+		if e.DryRun {
+			detail = "after a 0600 copy (--accept-user-overwrite)"
+		} else {
+			cp, err := safefs.CopyBeside(h, name)
+			if err != nil {
+				return "", "", err
+			}
+			detail = "the old file was copied to " + cp + " (0600)"
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, want, opts)
+	return out, detail, err
+}
+
+func hasManagedHeader(data []byte, marker string) bool {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	rest := string(data)
+	for i := 0; i < 2; i++ {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		if strings.TrimSuffix(line, "\r") == marker {
+			return true
+		}
+		if !hasNL {
+			break
+		}
+		rest = after
+	}
+	return false
 }
 
 func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.Options) (safefs.Outcome, string, error) {

@@ -23,9 +23,12 @@ entry() {
 
 control_check() {
   control_expect "sch apply --home-only succeeded" test "$ENTRY_RC" = 0
-  control_expect "root's demo.txt created under /root" test -f /root/.config/supply-chain-hardening/demo.txt
-  control_expect "nothing written under /home/mallory" test ! -e /home/mallory/.config/supply-chain-hardening/demo.txt
+  control_expect "root's ~/.npmrc created 0600" test "$(stat -c '%u:%a' /root/.npmrc)" = "0:600"
+  control_expect "root's ~/.npmrc carries hardening" grep -q '^ignore-scripts=true$' /root/.npmrc
+  control_expect "root's ~/.yarnrc.yml created" test -f /root/.yarnrc.yml
+  control_expect "nothing written under /home/mallory" test ! -e /home/mallory/.npmrc
   control_expect "env layer NOT created under --home-only" test ! -e /etc/profile.d/supply-chain-hardening.sh
+  control_expect "/etc/npmrc NOT created under --home-only" test ! -e /etc/npmrc
   control_expect "record dir NOT created under --home-only" test ! -e /var/lib/supply-chain-hardening
-  control_info /root/.config/supply-chain-hardening/demo.txt
+  control_info /root/.npmrc /root/.yarnrc.yml
 }

@@ -10,6 +10,8 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/render"
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 func writeFakeTool(t *testing.T, dir, name, body string) string {
@@ -27,13 +29,19 @@ func TestRunAsRootReturnsEmpty(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-only guard check")
 	}
-	binDir := t.TempDir()
+	tr := testfs.New(t)
+	tr.Dirs("/usr/bin")
 	marker := filepath.Join(t.TempDir(), "ran")
-	writeFakeTool(t, binDir, "npm", "touch "+marker+"\necho 11.19.1")
-	t.Setenv("PATH", binDir)
+	tr.File("/usr/bin/npm", "#!/bin/sh\ntouch "+marker+"\necho 11.19.1\n", 0, 0, 0o755)
+	res, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	t.Setenv("PATH", "/usr/bin")
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/should-not-read")
 
-	r := Run("/root")
+	r := Run(res, trust.Root(), "/root")
 	if r.Probed || r.NpmVersion != nil || r.XDGConfigHome != "" || r.HasMaven {
 		t.Fatalf("Run as root returned non-empty result: %+v", r)
 	}
@@ -44,20 +52,31 @@ func TestRunAsRootReturnsEmpty(t *testing.T) {
 
 func TestProbeToolsPreReleaseAndCleanEnv(t *testing.T) {
 	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	binDir := filepath.Join(root, "bin")
-	relDir := filepath.Join(root, "rel")
-	for _, d := range []string{home, binDir, relDir, filepath.Join(home, ".composer")} {
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := "/home/u"
+	binDir := "/bin"
+	for _, d := range []string{
+		filepath.Join(root, "home", "u", ".composer"),
+		filepath.Join(root, "bin"),
+		filepath.Join(root, "rel"),
+	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	envDump := filepath.Join(root, "npm-env.txt")
-	cwdDump := filepath.Join(root, "npm-cwd.txt")
-	relMarker := filepath.Join(root, "rel-ran")
+	// Create dump dir outside fake root so tool scripts can write evidence.
+	outDir := t.TempDir()
+	envDump := filepath.Join(outDir, "npm-env.txt")
+	cwdDump := filepath.Join(outDir, "npm-cwd.txt")
+	relMarker := filepath.Join(outDir, "rel-ran")
+
+	hostBin := filepath.Join(root, "bin")
+	hostRel := filepath.Join(root, "rel")
 
 	// Decision 16: pre-release versions must strip cleanly to X.Y.Z.
-	writeFakeTool(t, binDir, "npm", `
+	writeFakeTool(t, hostBin, "npm", `
 if [ "$1" = "--version" ]; then
   /usr/bin/env > "`+envDump+`"
   pwd > "`+cwdDump+`"
@@ -70,29 +89,40 @@ if [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "globalconfig" ]; then
 fi
 exit 1
 `)
-	writeFakeTool(t, binDir, "pnpm", `echo "10.34.6-beta.1"`)
-	writeFakeTool(t, binDir, "yarn", `echo "4.9.4-canary.0"`)
-	writeFakeTool(t, binDir, "bun", `echo "1.2.23-rc.1"`)
+	writeFakeTool(t, hostBin, "pnpm", `echo "10.34.6-beta.1"`)
+	writeFakeTool(t, hostBin, "yarn", `echo "4.9.4-canary.0"`)
+	writeFakeTool(t, hostBin, "bun", `echo "1.2.23-rc.1"`)
 	// Apt Composer format (omits "version") with a leading warning line.
-	writeFakeTool(t, binDir, "composer", `echo "Do not run Composer as root!"; echo "Composer 2.7.1 2024-02-09 15:26:28"`)
-	writeFakeTool(t, binDir, "poetry", `echo "Poetry (version 2.3.1-alpha.1)"`)
-	writeFakeTool(t, binDir, "bundle", `echo "Bundler version 2.4.20"`)
-	writeFakeTool(t, binDir, "python3", `
+	writeFakeTool(t, hostBin, "composer", `echo "Do not run Composer as root!"; echo "Composer 2.7.1 2024-02-09 15:26:28"`)
+	writeFakeTool(t, hostBin, "poetry", `echo "Poetry (version 2.3.1-alpha.1)"`)
+	writeFakeTool(t, hostBin, "bundle", `echo "Bundler version 2.4.20"`)
+	writeFakeTool(t, hostBin, "python3", `
 if [ "$1" = "--version" ]; then echo "Python 3.10.12"; exit 0; fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "--version" ]; then echo "pip 24.0 from /usr/lib"; exit 0; fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then echo "Usage: pip install [options]"; exit 0; fi
 exit 1
 `)
 	// Relative PATH entry must NEVER be executed.
-	writeFakeTool(t, relDir, "dotnet", `touch "`+relMarker+`"`)
+	writeFakeTool(t, hostRel, "dotnet", `touch "`+relMarker+`"`)
 
 	// Also plant an nvm package.json to verify passive npm version discovery.
-	nvmPkg := filepath.Join(home, ".nvm", "versions", "node", "v24.0.0", "lib", "node_modules", "npm")
+	nvmPkg := filepath.Join(root, "home", "u", ".nvm", "versions", "node", "v24.0.0", "lib", "node_modules", "npm")
 	if err := os.MkdirAll(nvmPkg, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(nvmPkg, "package.json"), []byte("{\n  \"name\": \"npm\",\n  \"version\": \"11.4.0-next.1\"\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+
+	resolver, err := trust.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resolver.Close()
+	uid := os.Geteuid()
+	pol := trust.User(uid)
+	if uid == 0 {
+		pol = trust.Root()
 	}
 
 	env := map[string]string{
@@ -104,14 +134,14 @@ exit 1
 		"CARGO_HOME":        "relative/bad", // must be rejected
 	}
 	sys := &sysDirs{
-		etcXDG:      filepath.Join(root, "no-etc-xdg"),
+		etcXDG:      "/no-etc-xdg",
 		binDirs:     []string{binDir},
 		npmBins:     []string{filepath.Join(binDir, "npm")},
 		pnpmDirs:    []string{binDir},
-		nPrefixRoot: filepath.Join(root, "no-n"),
+		nPrefixRoot: "/no-n",
 	}
 
-	r := runWith(home, 1000, env, sys)
+	r := runWith(resolver, pol, home, 1000, env, sys)
 	if !r.Probed {
 		t.Fatal("expected Probed=true")
 	}
@@ -170,8 +200,8 @@ exit 1
 			t.Errorf("hostile env %q leaked to child:\n%s", bad, eds)
 		}
 	}
-	if !strings.Contains(eds, "npm_config_userconfig=/dev/null") {
-		t.Errorf("clean npm env missing:\n%s", eds)
+	if !strings.Contains(eds, "npm_config_userconfig=/dev/null") || !strings.Contains(eds, "PYTHONSAFEPATH=1") {
+		t.Errorf("clean child env missing expected pins:\n%s", eds)
 	}
 
 	// Verify SkippedProtections reports every version-tier gap for these old tools.
@@ -194,5 +224,69 @@ exit 1
 		if !strings.Contains(joined, want) {
 			t.Errorf("SkippedProtections missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+// Rule 1.1: probe MUST refuse to execute binaries owned by another unprivileged
+// account (e.g. mallory's PATH entry), in world-writable directories (0777),
+// or reached through untrusted symlinks, while still probing trusted root- and
+// user-owned tools.
+func TestProbeRefusesUntrustedTools(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/home")
+	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/home/u/.local", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/home/u/.local/bin", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/home/u/bin", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/home/mallory", testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.Dir("/home/mallory/bin", testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.Dir("/usr/local/world", 0, 0, 0o777)
+
+	marker := filepath.Join(t.TempDir(), "evil-ran")
+	trapScript := "#!/bin/sh\ntouch " + marker + "\necho 99.0.0\n"
+	// Mallory-owned tools on PATH (50-path.toml attack).
+	tr.File("/home/mallory/bin/pnpm", trapScript, testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.File("/home/mallory/bin/mvn", trapScript, testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.File("/home/mallory/bin/bun", trapScript, testfs.Nobody, testfs.OtherGID, 0o755)
+	// World-writable directory (10-tool-dirs.toml attack).
+	tr.File("/usr/local/world/yarn", trapScript, 0, 0, 0o755)
+	// Symlink in user's bin pointing to mallory's binary.
+	tr.Link("/home/u/bin/bun", "/home/mallory/bin/bun", testfs.UID, testfs.UserGID)
+	// CONTROL: trusted root-owned and user-owned binaries.
+	tr.File("/usr/bin/yarn", "#!/bin/sh\necho 4.10.2\n", 0, 0, 0o755)
+	tr.File("/home/u/.local/bin/pnpm", "#!/bin/sh\necho 11.2.0\n", testfs.UID, testfs.UserGID, 0o755)
+
+	res, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	pol := trust.User(testfs.UID)
+	env := map[string]string{
+		"PATH": "/home/mallory/bin:/usr/local/world:/home/u/bin:/usr/bin:/home/u/.local/bin",
+	}
+	sys := &sysDirs{
+		etcXDG:      "/etc/xdg",
+		binDirs:     []string{"/usr/local/bin", "/usr/bin"},
+		npmBins:     []string{"/usr/bin/npm"},
+		pnpmDirs:    []string{"/usr/local/bin", "/usr/bin"},
+		nPrefixRoot: "/usr/local",
+	}
+
+	got := runWith(res, pol, "/home/u", testfs.UID, env, sys)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("untrusted binary was executed during probe")
+	}
+	if got.BunVersion != nil {
+		t.Fatalf("symlink to mallory's bun probed: %v", got.BunVersion)
+	}
+	if got.HasMaven {
+		t.Fatal("mallory's mvn triggered HasMaven")
+	}
+	if got.YarnVersion == nil || got.YarnVersion.String() != "4.10.2" {
+		t.Fatalf("trusted root yarn = %v; want 4.10.2", got.YarnVersion)
+	}
+	if got.PnpmVersion == nil || got.PnpmVersion.String() != "11.2.0" {
+		t.Fatalf("trusted user pnpm = %v; want 11.2.0", got.PnpmVersion)
 	}
 }

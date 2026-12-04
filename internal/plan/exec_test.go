@@ -355,4 +355,31 @@ func TestSelfCheckAndCreateOnly(t *testing.T) {
 	if got, _ := tr.Read("/home/u/config.toml"); got != "[virtualenvs]\nin-project = true\n" {
 		t.Fatalf("create_only overwrote existing file: %q", got)
 	}
+
+	// 4. ManagedMarker (cargo cooldown.toml / gradle init script):
+	//    - creates when missing;
+	//    - replaces cleanly when existing carries our marker on line 1 or 2;
+	//    - refuses foreign file without marker (or with NUL) unless AcceptForeign (0600 copy).
+	marker := "# Managed by ansible-supply-chain-security. Local edits are overwritten."
+	v1 := "# Cargo publish-age gate\n" + marker + "\nglobal-min-publish-age = \"48h\"\n"
+	v2 := "# Cargo publish-age gate\n" + marker + "\nglobal-min-publish-age = \"72h\"\n"
+	mStep1 := Step{Op: WriteFile, Dest: "/home/u/cooldown.toml", Content: str(v1), Owner: own, Mode: "0644", ManagedMarker: marker, Reason: "cargo cooldown"}
+	mStep2 := Step{Op: WriteFile, Dest: "/home/u/cooldown.toml", Content: str(v2), Owner: own, Mode: "0644", ManagedMarker: marker, Reason: "cargo cooldown"}
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep1}}), "created")
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep1}}), "unchanged")
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}}), "replaced")
+	if got, _ := tr.Read("/home/u/cooldown.toml"); got != v2 {
+		t.Fatalf("managed replace failed: %q", got)
+	}
+	tr.File("/home/u/cooldown.toml", "[cooldown]\ncustom = true\n", 0, 0, 0o644)
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}}), "refused:does not carry our managed header")
+	tr.File("/home/u/cooldown.toml", marker+"\n\x00evil\n", 0, 0, 0o644)
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}}), "refused:does not carry our managed header")
+	tr.File("/home/u/cooldown.toml", "token = \"SECRET-COOLDOWN\"\n", 0, 0, 0o644)
+	ex.AcceptForeign = true
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}})
+	wantOutcomes(t, rs, "replaced")
+	if strings.Contains(rs[0].Detail, "SECRET-COOLDOWN") || !strings.Contains(rs[0].Detail, "(0600)") {
+		t.Fatalf("managed AcceptForeign detail: %q", rs[0].Detail)
+	}
 }

@@ -57,15 +57,16 @@ type Owner struct {
 
 // Step is one change.
 type Step struct {
-	Op         Op      `json:"op"`
-	Dest       string  `json:"dest"`
-	Content    *string `json:"content,omitempty"`
-	Owner      *Owner  `json:"owner"`
-	Mode       string  `json:"mode,omitempty"`           // "0644": four octal digits, leading 0
-	Replace    string  `json:"replace_sha256,omitempty"` // our earlier version, which may be replaced
-	SelfCheck  string  `json:"self_check,omitempty"`     // selfcheck.Kind: judge an existing file before replacing
-	CreateOnly bool    `json:"create_only,omitempty"`    // keep an existing regular file untouched (Poetry)
-	Reason     string  `json:"reason"`
+	Op            Op      `json:"op"`
+	Dest          string  `json:"dest"`
+	Content       *string `json:"content,omitempty"`
+	Owner         *Owner  `json:"owner"`
+	Mode          string  `json:"mode,omitempty"`           // "0644": four octal digits, leading 0
+	Replace       string  `json:"replace_sha256,omitempty"` // our earlier version, which may be replaced
+	SelfCheck     string  `json:"self_check,omitempty"`     // selfcheck.Kind: judge an existing file before replacing
+	ManagedMarker string  `json:"managed_marker,omitempty"` // exact line 1 or 2 header proving an unsigned managed file is ours
+	CreateOnly    bool    `json:"create_only,omitempty"`    // keep an existing regular file untouched (Poetry)
+	Reason        string  `json:"reason"`
 }
 
 // Plan is what preflight prints and apply takes.
@@ -171,11 +172,22 @@ func (s *Step) Validate() error {
 		if s.Op != WriteFile {
 			return fmt.Errorf("%s takes no self_check", s.Op)
 		}
-		if s.CreateOnly || s.Replace != "" {
-			return errors.New("self_check cannot be combined with create_only or replace_sha256")
+		if s.CreateOnly || s.Replace != "" || s.ManagedMarker != "" {
+			return errors.New("self_check cannot be combined with create_only, managed_marker, or replace_sha256")
 		}
 		if !slices.Contains(selfcheck.Kinds, selfcheck.Kind(s.SelfCheck)) {
 			return errors.New("unknown self_check kind")
+		}
+	}
+	if s.ManagedMarker != "" {
+		if s.Op != WriteFile {
+			return fmt.Errorf("%s takes no managed_marker", s.Op)
+		}
+		if s.CreateOnly || s.Replace != "" {
+			return errors.New("managed_marker cannot be combined with create_only or replace_sha256")
+		}
+		if !report.Printable(s.ManagedMarker) || len(s.ManagedMarker) > 200 {
+			return errors.New("managed_marker must be one line of printable ASCII, at most 200 bytes")
 		}
 	}
 	if s.CreateOnly {
