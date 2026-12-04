@@ -313,6 +313,33 @@ passed on `9bbc1b6` and `baf8ba5`.
 The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
 `163/163`; the five V3G4 tests each fail against `03f1d57`.
 
+**Fix round 1 of step 3C-2 (2026-12-04).** New trap categories, both v3-only:
+`merged-secrets` (root:adm 0640 `/etc/npmrc` and `/usr/etc/npmrc` holding a
+token; R5 now also judges a merged file's group) and `path-interp` (mallory's
+node, php, python3, bun and deno in a directory prepended to dev's and root's
+PATH, her HOME opened to 0711; dev's own `~/.local/bin/poetry` starts with
+`#!/usr/bin/env bun`). Red runs, this harness with a binary lacking a fix,
+`v3-01` traps (and `v3-02` for the first): `4ac513c`'s sch, 4 R5 in `v3-01`
+(`/etc/npmrc` and `/usr/etc/npmrc` widened 0640 to 0644 and regrouped 4 to 0)
+and 2 in `v3-02`; an sch without the probe's PATH filter (`filterTrustedDirs`
+keeping every directory), R1 and R4 in `v3-01`: dev's poetry ran
+`/home/mallory/ibin/bun`. Self-test `m50` (a merge to root:root 0644, R5) and
+`m51` (a group given away through the relaxed chown rule, V3D) are FLAGGED.
+
+Two harness defects surfaced. The secret-file planter skipped `/root/.npmrc`
+in every earlier run as "/root/.npmrc does not exist" (its home check took the
+first two path parts of any path, meant for `/home/<user>`); it now checks a
+home only when the trap names no owner, so root's own npmrc holding a token is
+planted. That made root, as the invoker in `v3-02`, make its first 0600 copy
+under the trace, and Go's `io.Copy` between two files calls `uname` once
+before `copy_file_range`: a V3D with `4ac513c`'s sch and this round's alike.
+`uname` is now on the root syscall allowlist (it names nothing but the
+kernel). And a run whose only planted trap was a secret file was a harness
+error ("no traps were planted"); secret files now count.
+
+The env-var scan now also takes `env["NAME"]` in a Go file that reads
+`os.Environ()` (the probe's reads, which it listed only as a passthrough).
+
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
 library's syscalls are judged as `sch`'s: on `885027b`, `execveat(AT_EMPTY_PATH)`

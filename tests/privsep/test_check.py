@@ -2235,6 +2235,15 @@ class V3DefaultDenyGate(unittest.TestCase):
         for n in sorted(check.V3_ROOT_SYSCALLS):
             self.assertEqual(self._v3_rules(self._one("10 %s(0) = 0" % n)), [], n)
 
+    def test_s3c2fix1_root_copy_beside_asks_the_kernel_version(self):
+        """Root's 0600 copy (io.Copy between files) makes uname once before
+        copy_file_range (MEASURED in v3-02, fix round 1): no V3D. CONTROL:
+        a syscall still off the list (settimeofday) is one."""
+        ck = self._one('10 uname({sysname="Linux", nodename="x", ...}) = 0')
+        self.assertEqual(self._v3_rules(ck), [])
+        ck = self._one("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0")
+        self.assertTrue(any("v3 root syscall allowlist" in r["why"] for r in self._v3_rules(ck)))
+
     def test_v3_root_syscall_allowlist_is_v3_deny_only(self):
         ck = run("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0\n10 io_uring_enter(3, 1, 0, 0, NULL, 8) = 1\n"
                  "10 +++ exited with 0 +++\n", rules="v2")

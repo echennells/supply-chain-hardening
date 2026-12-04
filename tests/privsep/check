@@ -216,7 +216,14 @@ futex getdents64 getegid geteuid getpid getrandom gettid getuid madvise mmap nan
 read rt_sigaction rt_sigprocmask rt_sigreturn sched_yield sigaltstack write
 exit munmap mincore clock_gettime gettimeofday pipe2 epoll_wait getppid getgid restart_syscall
 fdatasync lseek pwrite64 readv writev preadv pwritev preadv2 pwritev2 copy_file_range sendfile splice
+uname
 """.split())
+# uname: Go's io.Copy between two files asks the kernel's version once
+# (internal/syscall/unix.KernelVersion) before its first copy_file_range.
+# Root reaches that in a 0600 copy beside a file it changes (safefs.CopyBeside),
+# first traced in v3-02 once the secrets trap's /root/.npmrc was planted
+# (MEASURED 2026-12-04, fix round 1 of step 3C-2). It reads the kernel's name
+# and version and names nothing else.
 # These name a target: allowed only for the caller itself (pid 0 or its own
 # thread group), and prctl only for V3_ROOT_PRCTL.
 V3_ROOT_SYSCALL_ARGS = {"prlimit64", "sched_getaffinity", "prctl"}
