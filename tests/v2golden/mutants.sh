@@ -129,7 +129,7 @@ K08|~|render|~|settings.go|~|	goRe = regexp.MustCompile(`^[A-Za-z0-9.,:/|*_+=@%~
 K09|~|render|~|settings.go|~|	goRe = regexp.MustCompile(`^[A-Za-z0-9.,:/|*_+=@%~-]*$`)|~|	goRe = regexp.MustCompile(`(?m)^[A-Za-z0-9.,:/|*_+=@%~-]*$`)
 W01|~|npmrc|~|npmrc.go|~|	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {|~|	if d := s.dropV2(seg); d || len(nv.targets) >= 0 || s.stricter {
 W02|~|npmrc|~|npmview.go|~|		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {|~|		if j := strings.IndexByte(seg, ']'); j > 0 && strings.Trim(seg[j+1:], " \t") == "" {
-W03|~|npmrc|~|npmview.go|~|		if j, ok := parseJSON(v); ok {|~|		if j, ok := parseJSON(v); false && ok {
+W03|~|npmrc|~|npmview.go|~|		j, ok, deep := parseJSON(v)|~|		j, ok, deep := parseJSON(v); ok = false && ok
 W04|~|npmrc|~|npmview.go|~|			if ms := s.mayBe(p); len(ms) > 0 {|~|			if ms := []string(nil); len(ms) > 0 {
 W05|~|npmrc|~|npmview.go|~|	if !isArray && (val.kind == jsNull || val.kind == jsObj) {|~|	if !isArray && val.kind == jsObj {
 W06|~|npmrc|~|npmview.go|~|(v == "false" || v == "null")|~|(v == "null")
