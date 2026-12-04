@@ -40,7 +40,11 @@ host v2 hardened: its env layer sets nothing.
   replaced only if root's record (`record.json` there, root-owned 0644) says
   root wrote it, or it already holds the new content, or you passed
   `--accept-overwrite=<path>` (then a 0600 copy is made first).
-- **`sch preflight`** runs both halves as a dry run and writes nothing.
+- **`sch preflight`** runs both halves as a dry run, and `sch` writes nothing.
+  The package managers the user half asks their version (never as root) run
+  as you, in `/`, with a fixed environment: Python with
+  `PYTHONDONTWRITEBYTECODE=1`, so a pip under your HOME gets no bytecode;
+  Composer creates and removes a temporary file in `/tmp`.
 - Under a wrapped tool's name (`npm`, `pip`, `cargo`, ...) `sch` is that tool's
   wrapper; for now every wrapper refuses and exits 126. Under any other name
   that is not `sch` (or `sch-*`, `sch_*`, `sch.*`) it refuses with 126.

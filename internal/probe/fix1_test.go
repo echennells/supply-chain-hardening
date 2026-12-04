@@ -5,7 +5,11 @@ package probe
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -74,5 +78,51 @@ func TestProbeChildPathKeepsHostileInterpreterOut(t *testing.T) {
 				t.Errorf("CONTROL: npm through the user's own node = %v; want 11.12.0", got.NpmVersion)
 			}
 		})
+	}
+}
+
+// S3C2-5: a tool that exits but leaves something running that holds its
+// stdout (a daemon, a background job) no longer holds the run until that
+// exits: after toolWaitDelay the pipe is closed, and what the tool printed is
+// kept, as it exited 0. On 4ac513c this took the full 30 s (41 s MEASURED with
+// a 40 s job in the review). CONTROLs: without WaitDelay the bound fails;
+// without taking ErrWaitDelay as the tool's success the version is lost.
+func TestRunToolDoesNotWaitForWhatTheToolLeftRunning(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	bin := writeFakeTool(t, dir, "npm", "sleep 30 &\necho $! > "+pidFile+"\necho 11.12.0")
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	start := time.Now()
+	out, ok := runTool(bin, buildChildEnv("", []string{"/usr/bin", "/bin"}), "--version")
+	took := time.Since(start)
+	if took > toolWaitDelay+3*time.Second {
+		t.Fatalf("runTool took %v: it waited for the tool's background job", took)
+	}
+	if !ok || strings.TrimSpace(out) != "11.12.0" {
+		t.Fatalf("runTool = %q, %v; want the version the tool printed", out, ok)
+	}
+}
+
+// S3C2-4: a probed python3 writes no bytecode (pip under HOME got 344 .pyc
+// files from one preflight in the review): its environment says so.
+func TestChildEnvWritesNoBytecode(t *testing.T) {
+	env := buildChildEnv("/home/u", []string{"/usr/bin"})
+	n := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PYTHONDONTWRITEBYTECODE=") {
+			n++
+			if kv != "PYTHONDONTWRITEBYTECODE=1" {
+				t.Fatalf("%q", kv)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("PYTHONDONTWRITEBYTECODE set %d times in %q", n, env)
 	}
 }

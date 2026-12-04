@@ -11,7 +11,10 @@
 //   - sch root-apply is the root half. It reads only those options (stdin, never
 //     a path: decision 7), computes its own steps from templates compiled into
 //     sch, and applies the allowlisted ones (H1).
-//   - sch preflight runs both halves as a dry run and writes nothing.
+//   - sch preflight runs both halves as a dry run, and sch writes nothing. The
+//     package managers the user half asks their version run as the user, in
+//     "/", with a fixed environment (internal/probe); Composer creates and
+//     removes a temporary file in /tmp.
 package main
 
 import (
@@ -144,7 +147,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: sch <command>
 
   version      print the version
-  preflight    both halves as a dry run; writes nothing
+  preflight    both halves as a dry run; sch writes nothing (the tools it asks their version run as you)
   apply        harden: your own files as you, then the root half through sudo
   root-apply   the root half (run by apply through sudo; options on stdin)
 

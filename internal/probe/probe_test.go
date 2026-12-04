@@ -200,7 +200,8 @@ exit 1
 			t.Errorf("hostile env %q leaked to child:\n%s", bad, eds)
 		}
 	}
-	if !strings.Contains(eds, "npm_config_userconfig=/dev/null") || !strings.Contains(eds, "PYTHONSAFEPATH=1") {
+	if !strings.Contains(eds, "npm_config_userconfig=/dev/null") || !strings.Contains(eds, "PYTHONSAFEPATH=1") ||
+		!strings.Contains(eds, "PYTHONDONTWRITEBYTECODE=1") {
 		t.Errorf("clean child env missing expected pins:\n%s", eds)
 	}
 

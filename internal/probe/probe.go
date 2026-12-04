@@ -37,6 +37,10 @@ import (
 const (
 	toolTimeout = 5 * time.Second
 	maxOutput   = 64 << 10
+	// toolWaitDelay bounds how long a tool's output pipe is waited for after
+	// the tool itself has exited or been killed: a grandchild that keeps it
+	// open (a daemon, a background job) no longer holds the run (S3C2-5).
+	toolWaitDelay = 2 * time.Second
 )
 
 // Result is everything the user half learned about installed tools and user
@@ -437,6 +441,13 @@ func isUserOwnedPath(r *trust.Resolver, pol trust.Policy, p, home string, uid in
 	}
 }
 
+// buildChildEnv is a probed tool's whole environment. PYTHONDONTWRITEBYTECODE
+// keeps python3 (`python3 -m pip --version`) from writing bytecode next to a
+// pip the user installed under HOME (S3C2-4: 344 .pyc files after one
+// preflight, MEASURED in the step 3C-2 review). TMPDIR is not set: a tool
+// keeps its own temporary files where it always does, and Composer creates a
+// /tmp/temp-* file for `--version` and removes it (MEASURED there). sch itself
+// writes nothing in a preflight.
 func buildChildEnv(home string, pathDirs []string) []string {
 	p := strings.Join(pathDirs, ":")
 	if p == "" {
@@ -448,6 +459,7 @@ func buildChildEnv(home string, pathDirs []string) []string {
 		"LANG=C",
 		"NO_COLOR=1",
 		"PYTHONSAFEPATH=1",
+		"PYTHONDONTWRITEBYTECODE=1",
 		"npm_config_userconfig=/dev/null",
 		"npm_config_logs_max=0",
 		"npm_config_cache=/dev/null/x",
@@ -462,7 +474,11 @@ func buildChildEnv(home string, pathDirs []string) []string {
 }
 
 // runTool executes bin at an explicit absolute path in "/" with childEnv and
-// bounded time and output size.
+// bounded time and output size. A tool killed at the timeout is a failure. A
+// tool that exits 0 while something it started still holds its stdout keeps
+// what it printed: after toolWaitDelay the pipe is closed and the run goes on
+// (ErrWaitDelay is returned only when the tool itself succeeded). What it
+// left running is left alone, as any other run of the tool would leave it.
 func runTool(bin string, childEnv []string, args ...string) (string, bool) {
 	if !isCleanAbsPath(bin) {
 		return "", false
@@ -475,7 +491,8 @@ func runTool(bin string, childEnv []string, args ...string) (string, bool) {
 	lw := &limitWriter{max: maxOutput}
 	cmd.Stdout = lw
 	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
+	cmd.WaitDelay = toolWaitDelay
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", false
 	}
 	return lw.buf.String(), true
