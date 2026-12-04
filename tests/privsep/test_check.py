@@ -2289,6 +2289,52 @@ class V3DefaultDenyGate(unittest.TestCase):
         ck = self._one("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0")
         self.assertTrue(any("v3 root syscall allowlist" in r["why"] for r in self._v3_rules(ck)))
 
+    XATTR = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc/npmrc", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW|O_NOCTTY) = 3</etc/npmrc>
+%s
+10 close(3</etc/npmrc>) = 0
+10 +++ exited with 0 +++
+"""
+
+    def _xattr_v3d(self, line):
+        return [r for r in self._v3_rules(self._run(self.XATTR % line, v3_no_writes=True)) if r["syscall"] == "fgetxattr"]
+
+    def test_s3c2fix2_root_reads_only_acl_xattrs_of_its_own_fds(self):
+        """Root's merges ask whether the file they read has a POSIX ACL
+        (S3C2R2-4): fgetxattr of system.posix_acl_access, or _default, on the
+        fd root just opened, is no V3D, failed or not (MEASURED in v3-01..04 on
+        cd58b4a, one V3D each). CONTROLS: any other name, on the same fd, is
+        one; so is an ACL name on an fd root did not open (inherited, dup'd,
+        or already closed), or a forked child's read of its parent's fd."""
+        for name in ("system.posix_acl_access", "system.posix_acl_default"):
+            for ret in ("-1 ENODATA (No data available)", "44"):
+                self.assertEqual(self._xattr_v3d('10 fgetxattr(3</etc/npmrc>, "%s", NULL, 0) = %s' % (name, ret)), [], (name, ret))
+        for name in ("security.capability", "user.foo", "trusted.overlay.opaque", "security.selinux", "system.posix_acl_accessX"):
+            got = self._xattr_v3d('10 fgetxattr(3</etc/npmrc>, "%s", NULL, 0) = -1 ENODATA (No data available)' % name)
+            self.assertTrue(got and "only system.posix_acl_access and system.posix_acl_default" in got[0]["why"], (name, got))
+        # An fd root did not open: one it inherited (never opened in the trace).
+        got = self._xattr_v3d('10 fgetxattr(5</etc/shadow>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # A dup of its own fd is not an fd it opened.
+        got = self._xattr_v3d('10 dup(3</etc/npmrc>) = 4</etc/npmrc>\n'
+                              '10 fgetxattr(4</etc/npmrc>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # Closed, then the number names something else (strace's view differs).
+        got = self._xattr_v3d('10 close(3</etc/npmrc>) = 0\n'
+                              '10 fgetxattr(3</etc/shadow>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # A forked child (no CLONE_FILES) reading its parent's fd.
+        got = self._xattr_v3d('10 clone(child_stack=NULL, flags=SIGCHLD) = 11\n'
+                              '11 fgetxattr(3</etc/npmrc>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n'
+                              '11 +++ exited with 0 +++')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # A thread (CLONE_FILES) shares the fd table: its read is the process's own.
+        got = self._xattr_v3d('10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11\n'
+                              '11 fgetxattr(3</etc/npmrc>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n'
+                              '11 +++ exited with 0 +++')
+        self.assertEqual(got, [])
+
     def test_v3_root_syscall_allowlist_is_v3_deny_only(self):
         ck = run("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0\n10 io_uring_enter(3, 1, 0, 0, NULL, 8) = 1\n"
                  "10 +++ exited with 0 +++\n", rules="v2")

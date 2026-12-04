@@ -225,9 +225,18 @@ uname
 # (MEASURED 2026-12-04, fix round 1 of step 3C-2). It reads the kernel's name
 # and version and names nothing else.
 # These name a target: allowed only for the caller itself (pid 0 or its own
-# thread group), and prctl only for V3_ROOT_PRCTL.
-V3_ROOT_SYSCALL_ARGS = {"prlimit64", "sched_getaffinity", "prctl"}
+# thread group), and prctl only for V3_ROOT_PRCTL; fgetxattr only for
+# V3_ROOT_XATTR, on an fd the process opened itself.
+V3_ROOT_SYSCALL_ARGS = {"prlimit64", "sched_getaffinity", "prctl", "fgetxattr"}
 V3_ROOT_PRCTL = {"PR_SET_VMA"}
+# fgetxattr: root's merges ask whether the file they read has a POSIX ACL
+# (trust.HasACL; S3C2R2-4, fix round 2 of step 3C-2), through the descriptor
+# safefs.ReadFile opened, and refuse a file that has one. MEASURED in
+# v3-01..v3-04 on cd58b4a (privsep CI 47438270207): one V3D each, all
+# "system.posix_acl_access" on a file root had just opened. Only the ACL
+# names are allowed, so no other xattr (security.*, user.*, trusted.*) is
+# read, and only through an fd this process opened itself (Proc.opened).
+V3_ROOT_XATTR = {"system.posix_acl_access", "system.posix_acl_default"}
 # The root product makes no ioctl (MEASURED), and only these fcntl commands;
 # F_SETFL may not set O_ASYNC (a signal to the fd's owner).
 V3_ROOT_FCNTL = {"F_GETFD", "F_SETFD", "F_GETFL", "F_SETFL", "F_DUPFD", "F_DUPFD_CLOEXEC"}
@@ -1184,7 +1193,7 @@ class FsState:
 
 class Proc:
     __slots__ = ("pid", "tgid", "euid", "fsuid", "egid", "groups", "fs",
-                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role")
+                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role", "opened")
 
     def __init__(self, pid, euid=0, cwd=None, parent=None, v3_role="harness"):
         self.pid, self.tgid, self.euid, self.fsuid = pid, pid, euid, euid
@@ -1193,6 +1202,9 @@ class Proc:
         self.exe, self.interp, self.argv = None, None, None
         self.fds, self.cloexec, self.tmpnodes, self.parent = {}, set(), {}, parent
         self.v3_role = v3_role
+        # fd keys this thread group got from its own open since its exec (not
+        # inherited, not dup'd): what fgetxattr may name (V3_ROOT_XATTR).
+        self.opened = set()
 
     @property
     def cwd(self):
@@ -1227,6 +1239,7 @@ class Proc:
         c.fds = self.fds if clone_files else dict(self.fds)
         c.cloexec = self.cloexec if clone_files else set(self.cloexec)
         c.tmpnodes = self.tmpnodes if clone_files else dict(self.tmpnodes)
+        c.opened = self.opened if clone_files else set()
         return c
 
 
@@ -2372,6 +2385,7 @@ class Checker:
         if ev.ok and n == "pidfd_open" and ev.ret is not None:
             fdk = str(ev.ret)
             p.fds[fdk] = (None, [], ("pid:%d" % target) if target is not None else ev.retanno)
+            p.opened.discard(fdk)
             p.cloexec.add(fdk)  # pidfd_open always sets O_CLOEXEC
         if ev.ok and n != "pidfd_open" and self.listener_pid and target is not None and (
                 target == self.listener_pid or (n == "kill" and target in (-1,))):
@@ -2417,6 +2431,16 @@ class Checker:
                     (target in self.procs and self.procs[target].tgid == p.tgid)):
                 why = ("v3-deny: root product used %s on pid %s, not on itself"
                        % (n, target if target is not None else "?"))
+        elif n == "fgetxattr":
+            fdt = self._as_fdtok(ev.args[0] if ev.args else None)
+            name = self.s(ev, 1)
+            info = p.fds.get(fdt[1])
+            if name not in V3_ROOT_XATTR:
+                why = ("v3-deny: root product used fgetxattr for %s, which is not on the v3 root syscall allowlist "
+                       "(only %s)" % (name if name is not None else "?", " and ".join(sorted(V3_ROOT_XATTR))))
+            elif fdt[1] not in p.opened or info is None or (fdt[2] is not None and info[0] != fdt[2]):
+                why = ("v3-deny: root product used fgetxattr on fd %s, which it did not open itself "
+                       "(the v3 root syscall allowlist allows only its own)" % fdt[1])
         elif n == "prctl":
             opt = self.raw(ev, 0) or ""
             if opt not in V3_ROOT_PRCTL:
@@ -2679,6 +2703,7 @@ class Checker:
         p.fds = {k: v for k, v in p.fds.items() if k not in p.cloexec}
         p.tmpnodes = {k: v for k, v in p.tmpnodes.items() if k not in p.cloexec}
         p.cloexec = set()
+        p.opened = set()
         p.exe = resolved
         p.argv = argvl
         ip = self.interp_of(resolved)
@@ -2887,6 +2912,7 @@ class Checker:
             p.tmpnodes.pop(fd_key, None)
             fdp = (ev.retpath or res_m) if is_tmpfile else resolved
             p.fds[fd_key] = (fdp if fdp and fdp.startswith("/") else None, links, ev.retanno)
+            p.opened.add(fd_key)
             if "O_CLOEXEC" in fl:
                 p.cloexec.add(fd_key)
             else:
@@ -3102,6 +3128,7 @@ class Checker:
             p.fds = src_p.fds
             p.cloexec = src_p.cloexec
             p.tmpnodes = src_p.tmpnodes
+            p.opened = set()
             p.v3_role = src_p.v3_role
         if self.first_pid is None:
             self.first_pid = ev.pid
@@ -3155,6 +3182,7 @@ class Checker:
                 p.fds.pop(fdk, None)
                 p.tmpnodes.pop(fdk, None)
                 p.cloexec.discard(fdk)
+                p.opened.discard(fdk)
                 self.shell_reads.pop((ev.pid, fdk), None)
             elif n == "close_range" and len(ev.args) >= 2:
                 lo = self.int_arg(ev, 0, None)
@@ -3174,6 +3202,7 @@ class Checker:
                                 p.fds.pop(fdk, None)
                                 p.tmpnodes.pop(fdk, None)
                                 p.cloexec.discard(fdk)
+                                p.opened.discard(fdk)
                                 self.shell_reads.pop((ev.pid, fdk), None)
             return
         if n in SYS_STAT_PROBE:
@@ -3222,6 +3251,7 @@ class Checker:
                                               if rule == "R2" else "changes the kernel or another process"))
             if n == "open_by_handle_at" and ev.ret is not None:
                 p.fds[str(ev.ret)] = (ev.retpath, [], ev.retanno)
+                p.opened.discard(str(ev.ret))
             return
         if n in SYS_CREDS:
             self.on_creds(ev, p)
@@ -3264,6 +3294,7 @@ class Checker:
                     )
                 )
                 p.fds[fd_dst] = info if same_fd else (src_path, [], src_anno)
+                p.opened.discard(fd_dst)
                 if same_fd and fd_src in p.tmpnodes:
                     p.tmpnodes[fd_dst] = p.tmpnodes[fd_src]
                 else:
@@ -3290,6 +3321,7 @@ class Checker:
             if ev.ret is not None:
                 fdk = str(ev.ret)
                 p.fds[fdk] = (None, [], ev.retanno or "memfd:")
+                p.opened.discard(fdk)
                 if "MFD_CLOEXEC" in (self.raw(ev, 1) or ""):
                     p.cloexec.add(fdk)
                 else:

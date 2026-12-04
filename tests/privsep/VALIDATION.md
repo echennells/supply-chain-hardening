@@ -351,8 +351,20 @@ non-root group gains a name only by the bound rename, so neither hard-link
 variant gets round the binding (S3C2R2-2). Self-test `m52` (review 2's
 `r1c`), `m54` (`r2c`) and `m55` (`r3c`) are FLAGGED on this harness and were
 not on `9f2fc73`'s (`run.sh exited 0`); `m53` (`r1b`, the unplanted
-`/etc/npmrc`) is the control, FLAGGED on both. The checker unit suite passes
-`172/172`.
+`/etc/npmrc`) is the control, FLAGGED on both.
+
+Root's merges now ask whether the file they read has a POSIX ACL (S3C2R2-4,
+`trust.HasACL` through the descriptor `safefs.ReadFile` opened), and the first
+privsep CI run of that tree (`cd58b4a`, run 47438270207) failed: one `V3D
+fgetxattr` in each of v3-01..v3-04, the gate working as designed. `fgetxattr`
+is now allowed to the root product only for `system.posix_acl_access` and
+`system.posix_acl_default`, and only on an fd the process got from its own
+open since its exec (not inherited, not dup'd, not a closed number reused);
+any other name (`security.capability`, `user.*`, `trusted.*`) is still a V3D.
+The user half needs no change: the root syscall allowlist judges only a uid-0
+product process. Self-test `m56` (another name on root's own fd) and `m57`
+(an ACL name on inherited fd 0) are FLAGGED. The checker unit suite passes
+`173/173`.
 
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
