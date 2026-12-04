@@ -10,15 +10,34 @@ import (
 	"strconv"
 )
 
-// Refused is the outcome of a step that was not applied.
-const Refused = "refused"
+// Outcomes that change nothing.
+const (
+	// Refused: the step was not applied, and the run fails.
+	Refused = "refused"
+	// Skipped: the step was not applied because another step was refused
+	// (decision 23: a run that refuses anything writes nothing).
+	Skipped = "skipped"
+	// Kept: a file that is not ours was left alone by design, and the run
+	// does not fail for it (D3: root's own yarn and composer config, as v2).
+	Kept = "kept"
+)
+
+// Changes reports whether an outcome changed (or, in a dry run, would
+// change) something.
+func Changes(outcome string) bool {
+	switch outcome {
+	case Refused, Skipped, Kept, "unchanged":
+		return false
+	}
+	return true
+}
 
 // Result is what happened to one step.
 type Result struct {
 	Index   int    `json:"index"` // 1-based position
 	Op      string `json:"op"`
 	Dest    string `json:"dest"`
-	Outcome string `json:"outcome"` // created, replaced, unchanged, moved, refused; "would ..." under a dry run
+	Outcome string `json:"outcome"` // created, replaced, unchanged, moved, refused, skipped, kept; "would ..." under a dry run
 	Detail  string `json:"detail,omitempty"`
 	Reason  string `json:"reason"`
 }
@@ -60,11 +79,9 @@ func Summary(rs []Result) (checked, changed, refused int) {
 			continue
 		}
 		checked++
-		switch r.Outcome {
-		case Refused:
+		if r.Outcome == Refused {
 			refused++
-		case "unchanged":
-		default:
+		} else if Changes(r.Outcome) {
 			changed++
 		}
 	}

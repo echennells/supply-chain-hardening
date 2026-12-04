@@ -272,6 +272,14 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		}
 	}
 	envWritten := o.EnvLayer && o.accepts(envLayerPath)
+	// Decision 23 (S3C2-2): the admin's own env layer, not accepted, is
+	// refused, so nothing at all is written.
+	if o.EnvLayer && !envWritten {
+		if len(changed) != 0 {
+			t.Fatalf("%s: a run that refused the env layer changed %v", label, changed)
+		}
+		return false
+	}
 	copies := 0
 	for p := range changed {
 		content, _ := tr.Read(p)
@@ -465,13 +473,21 @@ func TestRecordTrust(t *testing.T) {
 		tr.Dir(RecordDir, testfs.UID, testfs.UID, 0o755)
 		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, testfs.UID, testfs.UID, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
-		// Nothing runs at all: the run cannot even lock the record directory.
+		// The user's record makes nothing ours, so the check refuses the env
+		// layer and nothing is written (decision 23).
+		want(t, ex.Apply(context.Background(), o, f), "refused:not in root's record", "skipped", "skipped")
+		if c, _ := tr.Read(envLayerPath); c != string(other) {
+			t.Fatal("replaced on a user's record's word")
+		}
+		// With nothing for the check to refuse, nothing runs at all: the run
+		// cannot even lock the record directory.
+		os.Remove(tr.Path(envLayerPath))
 		want(t, ex.Apply(context.Background(), o, f),
 			"refused:the record directory: "+RecordDir+": not owned by root",
 			"refused:the record directory: "+RecordDir+": not owned by root",
 			"refused:the record directory: "+RecordDir+": not owned by root")
-		if c, _ := tr.Read(envLayerPath); c != string(other) {
-			t.Fatal("replaced on a user's record's word")
+		if tr.Exists(envLayerPath) {
+			t.Fatal("written with a user's record directory")
 		}
 	})
 	t.Run("record that does not parse", func(t *testing.T) {
@@ -480,7 +496,7 @@ func TestRecordTrust(t *testing.T) {
 		tr.File(recordAbs, "{not json", 0, 0, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		rs := ex.Apply(context.Background(), o, f)
-		want(t, rs, "refused:not in root's record", "created", "updated")
+		want(t, rs, "refused:not in root's record", "skipped", "skipped")
 		if !strings.Contains(rs[2].Detail, "cannot be parsed") {
 			t.Fatalf("detail %q", rs[2].Detail)
 		}
@@ -847,8 +863,8 @@ func TestRootConfigsAndMerges(t *testing.T) {
 			t.Fatalf("secret leaked in result %+v", r)
 		}
 		if r.Dest == RootHome+"/.yarnrc.yml" {
-			if r.Outcome != report.Refused || !strings.Contains(r.Detail, "not ours") {
-				t.Fatalf("foreign root yarnrc not refused: %+v", r)
+			if r.Outcome != report.Kept || !strings.Contains(r.Detail, "not ours") {
+				t.Fatalf("foreign root yarnrc not kept (D3): %+v", r)
 			}
 			continue
 		}

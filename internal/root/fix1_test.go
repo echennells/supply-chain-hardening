@@ -92,3 +92,155 @@ func TestMergeNewFileIsOurs(t *testing.T) {
 		}
 	}
 }
+
+// S3C2-2 (decision 23, v2 parity; the review's TestZZRevPartialApply): one
+// refused step means nothing is written at all, not the record directory or
+// its lock either, and every step that would have changed something is
+// reported skipped. On 4ac513c /etc/npmrc, uv.toml, the env layer,
+// /etc/environment and the record were written around the refusal.
+// CONTROL: with the foreign file accepted, everything is written.
+func TestRefusalWritesNothing(t *testing.T) {
+	tr, ex := hostTree(t)
+	foreign := "[global]\nindex-url = https://corp.example/simple\n"
+	tr.File("/etc/pip.conf", foreign, 0, 0, 0o644)
+	o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
+	before := tr.Snapshot()
+	rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+	tr.SameSnapshot(before)
+	if tr.Exists(RecordDir) {
+		t.Fatal("the record directory was made by a run that refused")
+	}
+	n := 0
+	for _, r := range rs {
+		switch {
+		case r.Dest == "/etc/pip.conf":
+			if r.Outcome != report.Refused {
+				t.Fatalf("foreign pip.conf: %+v", r)
+			}
+		case r.Outcome == report.Skipped:
+			n++
+			if !strings.Contains(r.Detail, "nothing was changed") {
+				t.Fatalf("skipped without saying why: %+v", r)
+			}
+		default:
+			t.Fatalf("a step other than the refused one was not skipped: %+v", r)
+		}
+	}
+	if n != len(rs)-1 {
+		t.Fatalf("%d skipped of %d", n, len(rs))
+	}
+	// CONTROL: accepted, the same run writes every file.
+	o.AcceptOverwrite = []string{"/etc/pip.conf"}
+	for _, r := range ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}) {
+		if !report.Changes(r.Outcome) {
+			t.Fatalf("CONTROL: %+v", r)
+		}
+	}
+	for _, p := range []string{"/etc/npmrc", "/etc/uv/uv.toml", envLayerPath, "/etc/environment", recordAbs} {
+		if !tr.Exists(p) {
+			t.Fatalf("CONTROL: %s not written", p)
+		}
+	}
+}
+
+// S3C2-2: root checks again as it writes. A file another account changes
+// between the check and the write is refused, not written; the run stops
+// there and the steps after it are skipped. Those before it stay written and
+// are recorded. CONTROL: with no change in between, all are written (the
+// TestRefusalWritesNothing control).
+func TestRaceBetweenCheckAndWrite(t *testing.T) {
+	tr, ex := hostTree(t)
+	racer := "[global]\nindex-url = https://racer.example/simple\n"
+	saved := afterCheck
+	t.Cleanup(func() { afterCheck = saved })
+	afterCheck = func() { tr.File("/etc/pip.conf", racer, 0, 0, 0o644) }
+	o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
+	rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+	want(t, rs, "created", "refused:not in root's record", "skipped", "skipped", "skipped", "skipped", "updated")
+	if c, _ := tr.Read("/etc/pip.conf"); c != racer {
+		t.Fatalf("the racing file was written over: %q", c)
+	}
+	for _, p := range []string{"/etc/uv", envLayerPath, "/etc/environment"} {
+		if tr.Exists(p) {
+			t.Fatalf("%s written after the refusal", p)
+		}
+	}
+	rec := readRecord(t, tr)
+	if _, ok := rec.Files["/etc/npmrc"]; !ok || len(rec.Files) != 1 {
+		t.Fatalf("record %+v; want only /etc/npmrc", rec.Files)
+	}
+	// Dry runs check every step; they never stop at a refusal.
+	afterCheck = func() {}
+	ex.DryRun = true
+	tr.Dirs("/etc/uv")
+	tr.File("/etc/uv/uv.toml", "foreign\n", 0, 0, 0o644)
+	rs = ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+	want(t, rs, "unchanged", "refused:", "unchanged", "refused:", "would create", "would create", "would update")
+}
+
+// D3, v2 parity (tasks/yarn.yml:100-138, tasks/composer.yml:159-224): root's
+// own yarn and composer config that is not ours is kept, the run succeeds,
+// and --accept-overwrite does not reach it. On 4ac513c both were refused
+// (exit 1) and an accept replaced them. CONTROL: a file of ours (the marker)
+// is replaced.
+func TestRootOwnForeignConfigKept(t *testing.T) {
+	for _, accept := range []bool{false, true} {
+		tr, ex := hostTree(t)
+		tr.Dirs(RootHome, RootHome+"/.config", RootHome+"/.config/composer")
+		yarn := "npmAuthToken: SECRET-Y\n"
+		comp := `{"config":{"github-oauth":{"github.com":"SECRET-C"}}}` + "\n"
+		tr.File(RootHome+"/.yarnrc.yml", yarn, 0, 0, 0o600)
+		tr.File(RootHome+"/.config/composer/config.json", comp, 0, 0, 0o600)
+		o := Options{ReleaseAgeHours: 48, Configs: true}
+		if accept {
+			o.AcceptOverwrite = []string{RootHome + "/.yarnrc.yml", RootHome + "/.config/composer/config.json"}
+		}
+		f := Facts{Now: fixedTestNow, HasRootHome: true}
+		before := map[string]string{}
+		for _, r := range ex.Apply(context.Background(), o, f) {
+			if r.Outcome == report.Refused || strings.Contains(r.Detail, "SECRET") {
+				t.Fatalf("accept=%v: %+v", accept, r)
+			}
+			if r.Dest == RootHome+"/.yarnrc.yml" || r.Dest == RootHome+"/.config/composer/config.json" {
+				before[r.Dest] = r.Outcome
+				if r.Outcome != report.Kept || !strings.Contains(r.Detail, "left alone") {
+					t.Fatalf("accept=%v: %+v", accept, r)
+				}
+			}
+		}
+		if len(before) != 2 {
+			t.Fatalf("accept=%v: kept %v", accept, before)
+		}
+		if c, _ := tr.Read(RootHome + "/.yarnrc.yml"); c != yarn {
+			t.Fatalf("accept=%v: yarnrc %q", accept, c)
+		}
+		if c, _ := tr.Read(RootHome + "/.config/composer/config.json"); c != comp {
+			t.Fatalf("accept=%v: composer %q", accept, c)
+		}
+		for _, n := range tr.Entries(RootHome) {
+			if strings.HasSuffix(n, "~") {
+				t.Fatalf("accept=%v: a copy was made: %s", accept, n)
+			}
+		}
+		if !tr.Exists("/etc/npmrc") || !tr.Exists(RootHome+"/.cargo/cooldown.toml") {
+			t.Fatalf("accept=%v: the rest was not written", accept)
+		}
+	}
+	// CONTROL: a file of ours (root wrote it) is replaced for a new window.
+	tr, ex := hostTree(t)
+	tr.Dirs(RootHome)
+	f := Facts{Now: fixedTestNow, HasRootHome: true}
+	ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f)
+	n := 0
+	for _, r := range ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true}, f) {
+		if r.Dest == RootHome+"/.yarnrc.yml" || r.Dest == RootHome+"/.config/composer/config.json" {
+			n++
+			if r.Outcome != string(safefs.Replaced) && (r.Dest == RootHome+"/.yarnrc.yml" || r.Outcome != string(safefs.Unchanged)) {
+				t.Fatalf("CONTROL: ours not replaced: %+v", r)
+			}
+		}
+	}
+	if n != 2 {
+		t.Fatalf("CONTROL: %d of root's own configs seen", n)
+	}
+}

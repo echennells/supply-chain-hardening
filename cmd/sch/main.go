@@ -306,19 +306,13 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		return 1
 	}
 	defer r.Close()
-	failed := false
 
-	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 	p, ex, pr, notes, err := userHalf(r, f, stdin)
 	if err != nil {
+		fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 2
 	}
-	userRs := ex.Apply(p)
-	report.Print(stdout, userRs)
-	failed = report.AnyRefused(userRs)
-	userChecked, userChanged, _ := report.Summary(userRs)
-
 	if pr.Probed {
 		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
 			notes = append(notes, extra)
@@ -329,49 +323,98 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		}
 	}
 
-	var rootChecked, rootChanged int
+	// Decision 23 (S3C2-2, v2 parity): every check of both halves runs before
+	// anything is written. Each half is first run as a dry run (root's
+	// through sudo root-apply --dry-run); if either refuses anything, the run
+	// stops there with nothing written. A preflight or --dry-run is that check
+	// and nothing more. A real run then applies the user half, and the root
+	// half only if no step of the user half was refused; root checks every
+	// step again itself before it writes (root.Executor.Apply).
+	dry := ex.DryRun
+	ex.DryRun = true
+	userRs := ex.Apply(p)
+	ex.DryRun = dry
+	var rootRs []report.Result
+	var rootOut bytes.Buffer
+	rootLabel, rootErr, rootRefused := "", error(nil), false
+	var sch string
 	if f.homeOnly {
-		fmt.Fprintln(stdout, "== root's files: skipped (--home-only)")
+		rootLabel = "== root's files: skipped (--home-only)"
+	} else if euid == 0 || preflight {
+		// Root as the invoker applies its half itself; preflight previews it
+		// as whoever runs it, reading /etc.
+		rootLabel = "== root's files"
+		if preflight && euid != 0 {
+			rootLabel += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+		}
+		rootRs = rootHalf(r, f.opts, true)
+		rootRefused = report.AnyRefused(rootRs)
 	} else {
+		rootLabel = "== root's files (sudo sch root-apply)"
+		if sch, rootErr = rootSch(r); rootErr == nil {
+			rootErr = runRootHelper(sch, f.opts, true, &rootOut, stderr)
+		}
+		_, _, n := parseReportSummary(rootOut.String())
+		rootRefused = rootErr != nil || n > 0
+	}
+	userRefused := report.AnyRefused(userRs)
+	var rootChecked, rootChanged int
+	switch {
+	case f.dryRun:
+		// The check is the whole of a preflight or a dry run.
+	case userRefused || rootRefused:
+		// Nothing was written. The check's lines say what each step would
+		// have done, and which were refused.
+		fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
+		report.Print(stdout, userRs)
+		if f.homeOnly {
+			fmt.Fprintln(stdout, rootLabel)
+		} else {
+			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
+			report.Print(stdout, rootRs)
+			io.Copy(stdout, &rootOut)
+			if rootErr != nil {
+				fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
+			}
+		}
+		fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed (decision 23); the refused lines say why")
+		printNotes(stdout, notes)
+		return 1
+	default:
+		userRs = ex.Apply(p)
+		userRefused = report.AnyRefused(userRs)
+		rootRs, rootOut = nil, bytes.Buffer{}
 		switch {
-		case euid == 0 || preflight:
-			// Root as the invoker applies its half itself; preflight previews it
-			// as whoever runs it, reading /etc.
-			label := "== root's files"
-			if preflight && euid != 0 {
-				label += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
-			}
-			fmt.Fprintln(stdout, label)
-			rs := rootHalf(r, f.opts, f.dryRun)
-			report.Print(stdout, rs)
-			failed = failed || report.AnyRefused(rs)
-			rootChecked, rootChanged, _ = report.Summary(rs)
+		case f.homeOnly:
+		case userRefused:
+			rootLabel = "== root's files: skipped (a step of yours was refused while it was applied)"
+		case euid == 0:
+			rootRs = rootHalf(r, f.opts, false)
+			rootRefused = report.AnyRefused(rootRs)
 		default:
-			fmt.Fprintln(stdout, "== root's files (sudo sch root-apply)")
-			sch, err := rootSch(r)
-			if err != nil {
-				fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
-				return 1
-			}
-			var rootOut bytes.Buffer
-			if err := runRootHelper(sch, f.opts, f.dryRun, io.MultiWriter(stdout, &rootOut), stderr); err != nil {
-				fmt.Fprintln(stderr, "sch: the root half: "+err.Error())
-				failed = true
-			}
-			var rootRefused int
-			rootChecked, rootChanged, rootRefused = parseReportSummary(rootOut.String())
-			if rootRefused > 0 {
-				failed = true
-			}
+			rootErr = runRootHelper(sch, f.opts, false, &rootOut, stderr)
+			_, _, n := parseReportSummary(rootOut.String())
+			rootRefused = rootErr != nil || n > 0
 		}
 	}
 
-	if len(notes) > 0 {
-		fmt.Fprintln(stdout, "== notes")
-		for _, note := range notes {
-			fmt.Fprintln(stdout, "note: "+report.Quote(note))
-		}
+	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
+	report.Print(stdout, userRs)
+	failed := userRefused || rootRefused
+	userChecked, userChanged, _ := report.Summary(userRs)
+	fmt.Fprintln(stdout, rootLabel)
+	if rootRs != nil {
+		report.Print(stdout, rootRs)
+		rootChecked, rootChanged, _ = report.Summary(rootRs)
+	} else if rootOut.Len() > 0 {
+		rootChecked, rootChanged, _ = parseReportSummary(rootOut.String())
+		io.Copy(stdout, &rootOut)
 	}
+	if rootErr != nil {
+		fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
+	}
+
+	printNotes(stdout, notes)
 	if !preflight && !f.dryRun && !failed {
 		totalChecked := userChecked + rootChecked
 		totalChanged := userChanged + rootChanged
@@ -380,6 +423,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		}
 	}
 	return exit(failed)
+}
+
+func printNotes(stdout io.Writer, notes []string) {
+	if len(notes) > 0 {
+		fmt.Fprintln(stdout, "== notes")
+		for _, note := range notes {
+			fmt.Fprintln(stdout, "note: "+report.Quote(note))
+		}
+	}
 }
 
 func exit(failed bool) int {
@@ -431,8 +483,8 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			op = fs[2]
 		}
 		switch outcome {
-		case "unchanged", "created", "replaced", "moved", "updated", report.Refused,
-			"would create", "would replace", "would move", "would update":
+		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", report.Refused, report.Skipped, report.Kept,
+			"would create", "would replace", "would move", "would update", "would wrap":
 		default:
 			continue
 		}
@@ -440,11 +492,9 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			continue
 		}
 		checked++
-		switch outcome {
-		case report.Refused:
+		if outcome == report.Refused {
 			refused++
-		case "unchanged":
-		default:
+		} else if report.Changes(outcome) {
 			changed++
 		}
 	}

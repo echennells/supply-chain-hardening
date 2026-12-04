@@ -131,8 +131,19 @@ type Executor struct {
 // fail after the tool has moved (I8: the move is then undone).
 var installWrapper = safefs.CreateOrReplace
 
+// afterCheck runs between the check of every step and the first write; a
+// test makes a racing account change a file there (S3C2-2).
+var afterCheck = func() {}
+
 // Apply computes root's steps and applies each in order, then writes the
 // record. A context cancelled (a signal) stops it between steps.
+//
+// Decision 23 (S3C2-2, v2 parity): every step is checked, as a dry run, before
+// anything is written, the record directory and lock file included; if any is
+// refused, nothing is written and every other step is reported skipped. Each
+// step then checks again as it writes, so a file another account changes in
+// between is refused, not written; the run stops there, and the steps after
+// it are skipped (those before it stay written, and are recorded).
 func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {
 	steps, err := compute(o, f)
 	if err != nil {
@@ -144,6 +155,13 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 			Detail:  err.Error(),
 			Reason:  "root options/templates cannot be rendered",
 		}}
+	}
+	if !e.DryRun && len(steps) > 0 {
+		check := &Executor{Resolver: e.Resolver, Allow: e.Allow, DryRun: true}
+		if rs := check.run(ctx, steps, o, f); report.AnyRefused(rs) {
+			return notApplied(rs, "not applied: another step was refused, so nothing was changed")
+		}
+		afterCheck()
 	}
 	// A run with no step changes nothing, so it takes no lock and makes
 	// neither the record directory nor the lock file (I3-b); a damaged record
@@ -172,21 +190,35 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		}
 		defer unlock()
 	}
+	return e.run(ctx, steps, o, f)
+}
+
+// run applies (or, as a dry run, checks) every step, then the record. A real
+// run stops at the first refusal; a dry run checks every step.
+func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []report.Result {
 	rec, prev, recProblem := loadRecord(e)
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
 	pending := map[string]bool{}
 	changed := recProblem != nil && len(steps) > 0
+	stopped := 0
 	for i, s := range steps {
 		var r report.Result
-		if ctx.Err() != nil {
+		switch {
+		case stopped > 0:
+			r = report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Skipped, Reason: s.reason,
+				Detail: fmt.Sprintf("not applied: step %d was refused", stopped)}
+		case ctx.Err() != nil:
 			r = refused(s, "interrupted before this step; nothing was changed for it")
-		} else {
+		default:
 			r = e.step(s, o, f, &rec, swept, pending)
 		}
 		r.Index = i + 1
-		if r.Outcome != report.Refused && r.Outcome != string(safefs.Unchanged) {
+		if report.Changes(r.Outcome) {
 			changed = true
+		}
+		if r.Outcome == report.Refused && !e.DryRun && stopped == 0 {
+			stopped = i + 1
 		}
 		results = append(results, r)
 	}
@@ -207,6 +239,19 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		rr.Detail = recProblem.Error()
 	}
 	return append(results, rr)
+}
+
+// notApplied turns a check's results into a run's that wrote nothing: each
+// refusal stays, and each step that would have changed something is skipped.
+func notApplied(rs []report.Result, why string) []report.Result {
+	out := make([]report.Result, len(rs))
+	for i, r := range rs {
+		if report.Changes(r.Outcome) {
+			r.Outcome, r.Detail = report.Skipped, strings.TrimSuffix(why+"; "+r.Detail, "; ")
+		}
+		out[i] = r
+	}
+	return out
 }
 
 // lock makes the record directory if it is missing and takes an exclusive,
@@ -380,7 +425,8 @@ func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending 
 // writeFile replaces an existing file only when the record says root wrote
 // it, it already holds the new content, selfcheck classifies it as ours (for
 // root home sudo-coverage files), or the person passed --accept-overwrite for
-// it (then a 0600 copy is made first).
+// it (then a 0600 copy is made first). Root's own yarn or composer config that
+// is not ours is kept, whatever is passed (D3).
 func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, rec *Record) report.Result {
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
@@ -392,10 +438,16 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	if ent.Kind == safefs.Regular && ent.SHA256 != sum && !rec.ours(s.dest, ent.SHA256) {
 		if s.selfCheck != "" && selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours {
 			opts.Prev = &ent.SHA256
+		} else if s.selfCheck != "" {
+			// D3, v2 parity (tasks/yarn.yml:100-138, tasks/composer.yml:159-224,
+			// SCH_UCF_FOREIGN=refuse): root's own config is what `sudo yarn` or
+			// `sudo composer` reads, and may hold a registry and its token. One
+			// that is not ours is left alone, the run does not fail for it, and
+			// there is no override (--accept-overwrite does not reach it).
+			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Kept, Reason: s.reason,
+				Detail: "exists and is not ours, so it was left alone (it may hold a registry and its token); root's own " +
+					string(s.selfCheck) + " reads it, not these settings: move it aside, or add them to it, and re-apply"}
 		} else if !o.accepts(s.dest) {
-			if s.selfCheck != "" {
-				return refused(s, "exists and is not ours; left alone (pass --accept-overwrite="+s.dest+" to replace it after a 0600 copy)")
-			}
 			return refused(s, "exists and is not in root's record; pass --accept-overwrite="+s.dest+" to replace it after a 0600 copy")
 		} else {
 			if e.DryRun {
