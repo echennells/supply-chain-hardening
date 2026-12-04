@@ -528,6 +528,12 @@ func checkPure(t *testing.T, im *pureImporter, path string, files map[string]str
 						checkTimeEscape(n.Value, "time.Time sent on interface channel without .UTC()")
 					}
 				}
+			case *ast.IndexExpr:
+				if xt := info.TypeOf(n.X); xt != nil {
+					if m, ok := xt.Underlying().(*types.Map); ok && isInterfaceType(m.Key()) {
+						checkTimeEscape(n.Index, "time.Time used as interface map index without .UTC()")
+					}
+				}
 			}
 			ast.Inspect(n, func(child ast.Node) bool {
 				if child == nil || child == n {
@@ -624,6 +630,8 @@ func TestConfigPackagesArePure(t *testing.T) {
 		"map-comma-ok":       {head + "func f(m map[int]time.Time) any { var a any; var ok bool; a, ok = m[0]; _ = ok; return a }\n", 1},
 		"ptr-struct-complit": {head + "type s struct { a any }\nfunc f(now time.Time) []*s { return []*s{{now}} }\n", 1},
 		"defined-time-type":  {head + "type T time.Time\nfunc f(now time.Time) string { return fmt.Sprint(T(now)) }\n", 1},
+		"map-any-index":      {head + "func f(now time.Time) { m := map[any]int{}; m[now] = 1 }\n", 1},
+		"map-stringer-index": {head + "func f(now time.Time) { m := map[fmt.Stringer]int{}; m[now] = 1 }\n", 1},
 		"allowed-UTC":        {head + "func f(now time.Time) int { return now.UTC().Year() + now.UTC().YearDay() }\n", 0},
 		"allowed-Unix":       {head + "func f(now time.Time) int64 { return now.Unix() + now.Add(0).UTC().Unix() }\n", 0},
 		"allowed-Sprint-UTC": {head + "func f(now time.Time) string { return fmt.Sprint(now.UTC()) }\n", 0},

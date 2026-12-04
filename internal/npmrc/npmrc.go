@@ -317,6 +317,7 @@ func (s *scanner) drop(seg string) bool {
 	}
 	nv := s.view(seg, &s.npm)
 	mark := len(s.notes)
+	prevSection := s.section
 	s.stricter = false
 	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {
 		if !d && nv.before && s.ours("min-release-age") {
@@ -324,8 +325,10 @@ func (s *scanner) drop(seg string) bool {
 		}
 		return d
 	}
-	// what v2 said about the line ("unsure ...") gives way to the removal
+	// what v2 said about the line ("unsure ...") and any section state it
+	// entered on this removed line give way to the removal (S3C1R4-2)
 	s.notes = s.notes[:mark]
+	s.section = prevSection
 	for _, k := range nv.targets {
 		s.note("removed " + k)
 		if nv.dyn {

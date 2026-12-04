@@ -76,6 +76,7 @@ func allJSSpace(s string) bool {
 // view reads one line as ini's decode does (the regular expressions of
 // ini 6.0.0, lib/ini.js decode) and updates the section state.
 func (s *scanner) view(seg string, sec *npmSection) npmLine {
+	seg = decodeUTF8(seg)
 	t := jsTrim(seg)
 	if t == "" || t[0] == ';' || t[0] == '#' {
 		return npmLine{}
@@ -330,8 +331,11 @@ const (
 // jsString is ToString of a value used as a property name.
 func jsString(v jsValue) string {
 	switch v.kind {
-	case jsStr, jsNum:
+	case jsStr:
 		return v.s
+	case jsNum:
+		f, _ := strconv.ParseFloat(v.s, 64)
+		return jsNumString(f)
 	case jsBool:
 		if v.b {
 			return "true"
@@ -576,7 +580,15 @@ func (p *jsonParser) str() (string, bool) {
 						p.i = save
 					}
 				}
-				b.WriteRune(r)
+				if r >= 0xd800 && r < 0xe000 {
+					// WTF-8 for a lone UTF-16 surrogate: keep distinct from
+					// other lone surrogates and from U+FFFD (S3C1R4-1).
+					b.WriteByte(byte(0xe0 | r>>12))
+					b.WriteByte(byte(0x80 | (r>>6)&0x3f))
+					b.WriteByte(byte(0x80 | r&0x3f))
+				} else {
+					b.WriteRune(r)
+				}
 			default:
 				return "", false
 			}
@@ -653,7 +665,8 @@ func jsTruthyVal(v jsValue) cascadeVal {
 		}
 		return cvTruthy
 	case jsNum:
-		if f, err := strconv.ParseFloat(v.s, 64); err == nil && f == 0 {
+		f, _ := strconv.ParseFloat(v.s, 64)
+		if f == 0 {
 			return cvFalsy
 		}
 		return cvTruthy
@@ -718,7 +731,7 @@ func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
 		secIn := false
 		curSec := -1
 		for i, ks := range kept {
-			seg := ks.text
+			seg := decodeUTF8(ks.text)
 			t := jsTrim(seg)
 			if t == "" || t[0] == ';' || t[0] == '#' {
 				continue
@@ -727,8 +740,9 @@ func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
 				if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {
 					secIn = true
 					curSec = i
-					name := jsString(iniUnsafe(seg[1:j]))
-					if name != "__proto__" {
+					secRaw := iniUnsafe(seg[1:j])
+					name := jsString(secRaw)
+					if !(secRaw.kind == jsStr && name == "__proto__") {
 						cur, exists := vals[name]
 						if !exists || cur == cvFalsy || cur == cvNull {
 							setKey(name, cvObj, i)
@@ -909,4 +923,113 @@ func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
 		}
 		kept = next
 	}
+}
+
+// decodeUTF8 decodes raw bytes as Node's fs.readFileSync(..., 'utf8') does
+// (WHATWG UTF-8): each maximal invalid subsequence becomes one U+FFFD (S3C1R4-1).
+func decodeUTF8(s string) string {
+	valid := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			valid = false
+			break
+		}
+	}
+	if valid {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < 0x80 {
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		need, lo, hi := 0, byte(0x80), byte(0xbf)
+		switch {
+		case c >= 0xc2 && c <= 0xdf:
+			need = 1
+		case c >= 0xe0 && c <= 0xef:
+			need = 2
+			if c == 0xe0 {
+				lo = 0xa0
+			} else if c == 0xed {
+				hi = 0x9f
+			}
+		case c >= 0xf0 && c <= 0xf4:
+			need = 3
+			if c == 0xf0 {
+				lo = 0x90
+			} else if c == 0xf4 {
+				hi = 0x8f
+			}
+		default:
+			out.WriteString("\ufffd")
+			i++
+			continue
+		}
+		j := i + 1
+		ok := true
+		for k := 0; k < need; k++ {
+			if j >= len(s) || s[j] < lo || s[j] > hi {
+				ok = false
+				break
+			}
+			lo, hi = 0x80, 0xbf
+			j++
+		}
+		if !ok {
+			out.WriteString("\ufffd")
+			i = j
+			continue
+		}
+		out.WriteString(s[i:j])
+		i = j
+	}
+	return out.String()
+}
+
+// jsNumString is ECMAScript Number::toString (S3C1R4-1).
+func jsNumString(x float64) string {
+	if x == 0 {
+		return "0"
+	}
+	if x != x {
+		return "NaN"
+	}
+	if x > 0 && x == x*2 {
+		return "Infinity"
+	}
+	if x < 0 && x == x*2 {
+		return "-Infinity"
+	}
+	sign := ""
+	if x < 0 {
+		sign, x = "-", -x
+	}
+	e := strconv.FormatFloat(x, 'e', -1, 64) // d.ddde±XX
+	mant, exp, _ := strings.Cut(e, "e")
+	digits := strings.Replace(mant, ".", "", 1)
+	ex, _ := strconv.Atoi(exp)
+	n, k := ex+1, len(digits)
+	switch {
+	case k <= n && n <= 21:
+		return sign + digits + strings.Repeat("0", n-k)
+	case 0 < n && n <= 21:
+		return sign + digits[:n] + "." + digits[n:]
+	case -6 < n && n <= 0:
+		return sign + "0." + strings.Repeat("0", -n) + digits
+	}
+	m := digits[:1]
+	if k > 1 {
+		m += "." + digits[1:]
+	}
+	es := "+"
+	exVal := n - 1
+	if exVal < 0 {
+		es, exVal = "-", -exVal
+	}
+	return sign + m + "e" + es + strconv.Itoa(exVal)
 }

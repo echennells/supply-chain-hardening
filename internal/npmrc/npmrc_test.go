@@ -377,6 +377,17 @@ func TestMergeEscapedDotCascade(t *testing.T) {
 		{"dup-cascading-lines", "allow-git\\.x=null\nallow-git.x=1\nallow-git.x=2\n", "allow-git"},
 		{"mra-cascade", "min-release-age\\.x=null\nmin-release-age.x=1\n", "min-release-age"},
 		{"fund-cascade", "fund\\.x=null\nfund.x=1\n", "fund"},
+		// S3C1R4-1: key canonicalisation (JS Number::toString, WTF-8 lone surrogates, WHATWG UTF-8).
+		{"jsnum-1e0", "'[\"allow-git\\\\.x\", 1e0]'=null\nallow-git.x,1=1\n", "allow-git"},
+		{"jsnum-0.0", "'[\"allow-git\\\\.x\", 0.0]'=null\nallow-git.x,0=1\n", "allow-git"},
+		{"jsnum-neg0", "'[\"allow-git\\\\.x\", -0]'=null\nallow-git.x,0=1\n", "allow-git"},
+		{"jsnum-inf", "'[\"allow-git\\\\.x\", 1e999]'=null\nallow-git.x,Infinity=1\n", "allow-git"},
+		{"jsnum-falsy-sec", "'[\"allow-git\\\\.x\", 1e0]'=false\nallow-git.x,1=1\n[allow-git\\.x,1]\n", "allow-git"},
+		{"surr-distinct", `'["allow-git\\.\ud800"]'=null` + "\n" + `'["allow-git\\.\ud801"]'=1` + "\n" + `'["allow-git.\ud800"]'=1` + "\n", "allow-git"},
+		{"surr-vs-fffd", `'["allow-git\\.\ud800"]'=null` + "\n" + "allow-git\\.\ufffd=1\n" + `'["allow-git.\ud800"]'=1` + "\n", "allow-git"},
+		{"utf8-invalid-80-81", "allow-git\\.\x80=null\nallow-git.\x81=1\n", "allow-git"},
+		{"utf8-invalid-80-fffd", "allow-git\\.\x80=null\nallow-git.\ufffd=1\n", "allow-git"},
+		{"utf8-invalid-falsy-sec", "allow-git\\.\x80=false\nallow-git.\x81=1\n[allow-git\\.\x82]\n", "allow-git"},
 	}
 	for _, c := range blockCases {
 		in := []byte(block + c.body)
@@ -396,6 +407,15 @@ func TestMergeEscapedDotCascade(t *testing.T) {
 			t.Errorf("%s: not idempotent: err=%v unchanged=%v removed=%q", c.name, err, r2.Unchanged, r2.Removed)
 		}
 	}
+	// CONTROL (S3C1R4-1): distinct lone surrogates \ud800 and \ud801 do NOT
+	// collide in V8, so this 2-line input must NOT trigger a false removal.
+	surrCtrl, err := Merge([]byte(block+`'["allow-git\\.\ud800"]'=null`+"\n"+`'["allow-git.\ud801"]'=1`+"\n"), true, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(surrCtrl.Removed) != 0 {
+		t.Errorf("surr-non-cascade control removed unexpectedly: removed=%q notes=%q", surrCtrl.Removed, surrCtrl.Notes)
+	}
 	// Cascades targeting "before" must carry the "before" unsure note when min-release-age is in the block.
 	for _, c := range []struct {
 		name, body string
@@ -403,6 +423,9 @@ func TestMergeEscapedDotCascade(t *testing.T) {
 		{"before-2line", "before\\.x=null\nbefore.x=1\n"},
 		{"before-env-2line", "bef${X?}ore\\.x=null\nbef${X?}ore.x=1\n"},
 		{"before-falsy-section", "before\\.x=false\nbefore.x=1\n[before\\.x]\n"},
+		{"before-jsnum", "'[\"before\\\\.x\", 1e0]'=null\nbefore.x,1=1\n"},
+		{"before-surr", `'["before\\.\ud800"]'=null` + "\n" + `'["before\\.\ud801"]'=1` + "\n" + `'["before.\ud800"]'=1` + "\n"},
+		{"before-utf8", "before\\.\x80=null\nbefore.\x81=1\n"},
 	} {
 		in := []byte(block + c.body)
 		r, err := Merge(in, true, settings)
@@ -415,6 +438,30 @@ func TestMergeEscapedDotCascade(t *testing.T) {
 		}
 		if why := inModel(in, settings, r); len(why) > 0 {
 			t.Errorf("%s: breaks inModel: %v", c.name, why)
+		}
+	}
+	// S3C1R4-2: removing a [section] header must not leave v2's s.section = "in"
+	// dirty and break idempotency on a subsequent kept "[foo] " + key/before.
+	for _, c := range []struct {
+		name, body string
+	}{
+		{"removed-sec-then-maybe-fund", "[allow-git.x]\n[foo] \nfund=true\n"},
+		{"removed-sec-then-maybe-before", "[allow-git.x]\n[foo] \nbefore=2099-01-01\n"},
+		{"kept-sec-then-removed-sec-then-maybe", "[other]\n[allow-git.x]\n[foo] \nfund=true\n"},
+	} {
+		in := []byte(block + c.body)
+		r1, err := Merge(in, true, settings)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		r2, err := Merge(r1.Content, true, settings)
+		if err != nil || !r2.Unchanged || !bytes.Equal(r2.Content, r1.Content) || len(r2.Removed) != 0 {
+			t.Errorf("%s: not idempotent: r1.Removed=%q r1.Notes=%q; r2.Unchanged=%v r2.Removed=%q r2.Notes=%q",
+				c.name, r1.Removed, r1.Notes, r2.Unchanged, r2.Removed, r2.Notes)
+		}
+		if c.name == "removed-sec-then-maybe-before" && !hasBeforeNote(r1.Notes) {
+			t.Errorf("%s: missing before note on first run: r1.Notes=%q r2.Notes=%q", c.name, r1.Notes, r2.Notes)
 		}
 	}
 }

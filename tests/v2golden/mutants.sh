@@ -117,6 +117,7 @@ U16|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	
 U17|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	var _a any; for _, _a = range []time.Time{now} {}; _ = _a; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
 U18|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	type _T time.Time; _ = fmt.Sprint(_T(now)); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
 U19|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	var _a any; var _ok bool; _a, _ok = map[int]time.Time{0: now}[0]; _, _ = _a, _ok; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U20|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_m := map[any]int{}; _m[now] = 1; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
 K01|~|render|~|settings.go|~|	wordRe     = regexp.MustCompile(`^[a-z][a-z-]*$`)|~|	wordRe     = regexp.MustCompile(`(?m)^[a-z][a-z-]*$`)
 K02|~|render|~|settings.go|~|	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_-]+$`)|~|	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_'"-]+$`)
 K03|~|render|~|settings.go|~|	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_-]+$`)|~|	hostRe     = regexp.MustCompile(`(?m)^[A-Za-z0-9*.:_-]+$`)
@@ -139,5 +140,9 @@ W10|~|npmrc|~|npmview.go|~|		if strings.Contains(valText, "\u2028") || strings.C
 W11|~|npmrc|~|npmrc.go|~|		if !d && nv.before && s.ours("min-release-age") {|~|		if false && !d && nv.before && s.ours("min-release-age") {
 W12|~|npmrc|~|npmview.go|~|&& (npm10 || s[k] != '?') {|~|&& (s[k] != '?') {
 W13|~|npmrc|~|npmrc.go|~|	kept = s.dropCascades(kept)|~|	_ = s.dropCascades
+W14|~|npmrc|~|npmview.go|~|		return jsNumString(f)|~|		_ = f; return v.s
+W15|~|npmrc|~|npmview.go|~|				if r >= 0xd800 && r < 0xe000 {|~|				if false && r >= 0xd800 && r < 0xe000 {
+W16|~|npmrc|~|npmview.go|~|			seg := decodeUTF8(ks.text)|~|			seg := ks.text
+W17|~|npmrc|~|npmrc.go|~|	s.section = prevSection|~|	_ = prevSection
 LIST
 exit "$survived"
