@@ -20,6 +20,7 @@ import (
 func withHooks(t *testing.T) {
 	t.Cleanup(func() {
 		testHookAfterWrite, testHookRename, testHookAfterMkdir, testHookBeforeHash = nil, nil, nil, nil
+		testHookBeforeRead = nil
 	})
 }
 
@@ -324,5 +325,35 @@ func TestHelperCopyBesideTZ(t *testing.T) {
 	defer h.Close()
 	if _, err := CopyBeside(h, "cfg"); err != nil {
 		t.Fatalf("CopyBeside: %v", err)
+	}
+}
+
+// S3C2-8 (Z20): ReadFile returns the bytes of the file it examined. Another
+// regular file renamed over it between its lstat and its open (here a 0600
+// one holding a token) is refused, not read: the caller judged the first
+// file's owner and mode, not this one's. CONTROL: a read with the hook doing
+// nothing returns the file.
+func TestReadFileRefusesAFileSwappedIn(t *testing.T) {
+	tr, r := setup(t)
+	withHooks(t)
+	d := openDir(t, r, "/etc", trust.Root())
+	tr.File("/etc/npmrc", "ours\n", 0, 0, 0o644)
+	tr.File("/etc/other", "//r/:_authToken=SECRET\n", 0, 0, 0o600)
+	testHookBeforeRead = func(dirfd int, name string) {
+		if name == "npmrc" {
+			os.Rename(tr.Path("/etc/other"), tr.Path("/etc/npmrc"))
+		}
+	}
+	_, b, err := ReadFile(d, "npmrc", 1<<20)
+	wantRefused(t, err, "changed while being examined")
+	if b != nil {
+		t.Fatalf("read %q", b)
+	}
+	// CONTROL
+	testHookBeforeRead = func(int, string) {}
+	tr.File("/etc/pip.conf", "[global]\n", 0, 0, 0o644)
+	e, b, err := ReadFile(d, "pip.conf", 1<<20)
+	if err != nil || e.Kind != Regular || string(b) != "[global]\n" {
+		t.Fatalf("CONTROL: %v %+v %q", err, e, b)
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 )
 
 // S3C2-1 (rule 1.9): a merge keeps every foreign line, a token included, so it
@@ -242,5 +243,51 @@ func TestRootOwnForeignConfigKept(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatalf("CONTROL: %d of root's own configs seen", n)
+	}
+}
+
+// S3C2-8 (Z24): root's own ~/.yarnrc.yml that v2 wrote (its self-check
+// marker matches; here the file for a 72 h window) but that root's record does
+// not name is ours (user_cfg_class), so it is replaced with the new window,
+// with no copy and no note: the D3 "left alone" rule is for a file that is
+// not ours. CONTROL: one line changed after the marker makes it foreign, and
+// it is kept.
+func TestRootHomeFileV2WroteIsOurs(t *testing.T) {
+	f := Facts{Now: fixedTestNow, HasRootHome: true}
+	src, ex := hostTree(t)
+	src.Dirs(RootHome)
+	ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true}, f)
+	v2, ok := src.Read(RootHome + "/.yarnrc.yml")
+	if !ok || selfcheck.Classify(selfcheck.Yarn, []byte(v2)) != selfcheck.Ours {
+		t.Fatalf("setup: %v %q", ok, v2)
+	}
+	for _, c := range []struct {
+		name, content, want string
+	}{
+		{"v2's file", v2, string(safefs.Replaced)},
+		{"CONTROL: edited", v2 + "npmRegistryServer: https://corp.invalid\n", report.Kept},
+	} {
+		tr, ex := hostTree(t)
+		tr.Dirs(RootHome)
+		tr.File(RootHome+"/.yarnrc.yml", c.content, 0, 0, 0o644)
+		var got *report.Result
+		rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f)
+		for i := range rs {
+			if rs[i].Dest == RootHome+"/.yarnrc.yml" {
+				got = &rs[i]
+			}
+		}
+		if got == nil || got.Outcome != c.want {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
+		now, _ := tr.Read(RootHome + "/.yarnrc.yml")
+		if (c.want == report.Kept) != (now == c.content) {
+			t.Fatalf("%s: the file is now %q", c.name, now)
+		}
+		for _, n := range tr.Entries(RootHome) {
+			if strings.HasSuffix(n, "~") {
+				t.Fatalf("%s: a copy was made: %s", c.name, n)
+			}
+		}
 	}
 }

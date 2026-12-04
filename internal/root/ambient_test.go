@@ -1435,28 +1435,204 @@ func TestRootNeverImportsProbe(t *testing.T) {
 		}
 	}
 	// Also prove cmd/sch's root entry points (cmdRootApply, rootHalf) never
-	// reference internal/probe or the runProbe hook.
-	fset := token.NewFileSet()
-	mainPath := filepath.Join(modRoot, "cmd", "sch", "main.go")
-	f, err := parser.ParseFile(fset, mainPath, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checked := map[string]bool{}
-	for _, d := range f.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || (fd.Name.Name != "cmdRootApply" && fd.Name.Name != "rootHalf") {
-			continue
+	// reach internal/probe, following calls (S3C2-8, Z26): every function,
+	// method and package-level variable of cmd/sch they use, what those use in
+	// turn, and every value such a variable is given outside tests. Resolved by
+	// the type checker, on every release target.
+	for _, tgt := range releaseTargets {
+		goos, goarch := tgt[0], tgt[1]
+		pkgs := rootSidePackages(t, modRoot, goos, goarch)
+		exports := map[string]string{}
+		var main *listedPkg
+		for i, p := range pkgs {
+			exports[p.ImportPath] = p.Export
+			if p.ImportPath == modulePath+"/cmd/sch" {
+				main = &pkgs[i]
+			}
 		}
-		checked[fd.Name.Name] = true
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && (id.Name == "probe" || id.Name == "runProbe") {
-				t.Errorf("%s: root function %s must never reference %s", fset.Position(id.Pos()), fd.Name.Name, id.Name)
+		if main == nil {
+			t.Fatalf("%s/%s: cmd/sch not listed", goos, goarch)
+		}
+		s := newScanner(exports, goarch)
+		var files []*ast.File
+		for _, name := range main.GoFiles {
+			f, err := parser.ParseFile(s.fset, filepath.Join(main.Dir, name), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, f)
+		}
+		bad, seen, err := probeReach(s, main.ImportPath, files, "cmdRootApply", "rootHalf")
+		if err != nil {
+			t.Fatalf("%s/%s: %v", goos, goarch, err)
+		}
+		for _, b := range bad {
+			t.Errorf("%s/%s: %s", goos, goarch, b)
+		}
+		if !seen["cmdRootApply"] || !seen["rootHalf"] || !seen["exit"] {
+			t.Fatalf("CONTROL %s/%s: the walk did not start at cmdRootApply and rootHalf or reach exit (saw %v)", goos, goarch, seen)
+		}
+	}
+	probeReachControls(t, modRoot)
+}
+
+// probeReach type-checks a package main and walks from the named functions
+// through every function, method and package-level variable of the package
+// they use (a variable's initializer and every value assigned to it), and
+// returns each use of internal/probe reached, with the chain that reaches it.
+func probeReach(s *scanner, pkgPath string, files []*ast.File, entries ...string) (bad []string, seen map[string]bool, err error) {
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: s.imp, Sizes: s.sizes}
+	pkg, err := conf.Check(pkgPath, s.fset, files, info)
+	if err != nil {
+		return nil, nil, err
+	}
+	bodies := map[types.Object][]ast.Node{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if obj := info.Defs[d.Name]; obj != nil && d.Body != nil {
+					bodies[obj] = append(bodies[obj], d.Body)
+				}
+			case *ast.GenDecl:
+				for _, sp := range d.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						for _, n := range vs.Names {
+							if obj := info.Defs[n]; obj != nil {
+								for _, v := range vs.Values {
+									bodies[obj] = append(bodies[obj], v)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
+				for i, l := range as.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						if v, ok := info.Uses[id].(*types.Var); ok && v.Parent() == pkg.Scope() {
+							bodies[v] = append(bodies[v], as.Rhs[i])
+						}
+					}
+				}
 			}
 			return true
 		})
 	}
-	if !checked["cmdRootApply"] || !checked["rootHalf"] {
-		t.Fatalf("CONTROL: did not find cmdRootApply and rootHalf in %s (saw %v)", mainPath, checked)
+	probePath := modulePath + "/internal/probe"
+	seen = map[string]bool{}
+	type item struct {
+		obj   types.Object
+		chain string
+	}
+	var queue []item
+	visited := map[types.Object]bool{}
+	for _, e := range entries {
+		obj := pkg.Scope().Lookup(e)
+		if obj == nil {
+			return nil, seen, fmt.Errorf("%s has no %s", pkgPath, e)
+		}
+		visited[obj] = true
+		queue = append(queue, item{obj, e})
+	}
+	for len(queue) > 0 {
+		it := queue[0]
+		queue = queue[1:]
+		seen[declName(it.obj)] = true
+		for _, body := range bodies[it.obj] {
+			ast.Inspect(body, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				obj := info.Uses[id]
+				if obj == nil {
+					return true
+				}
+				if pn, ok := obj.(*types.PkgName); ok && pn.Imported().Path() == probePath {
+					bad = append(bad, fmt.Sprintf("%s: %s reaches internal/probe", s.fset.Position(id.Pos()), it.chain))
+					return true
+				}
+				if obj.Pkg() == nil {
+					return true
+				}
+				if obj.Pkg().Path() == probePath {
+					bad = append(bad, fmt.Sprintf("%s: %s reaches probe.%s", s.fset.Position(id.Pos()), it.chain, obj.Name()))
+					return true
+				}
+				if obj.Pkg() == pkg && !visited[obj] && bodies[obj] != nil {
+					visited[obj] = true
+					queue = append(queue, item{obj, it.chain + " -> " + declName(obj)})
+				}
+				return true
+			})
+		}
+	}
+	return bad, seen, nil
+}
+
+// declName is a function's or variable's name, a method's as T.m.
+func declName(o types.Object) string {
+	if f, ok := o.(*types.Func); ok {
+		if r := f.Type().(*types.Signature).Recv(); r != nil {
+			t := r.Type()
+			if p, ok := t.(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			if n, ok := t.(*types.Named); ok {
+				return n.Obj().Name() + "." + f.Name()
+			}
+		}
+	}
+	return o.Name()
+}
+
+// probeReachControls: the walk finds internal/probe behind a helper, a
+// package-level variable assigned a function, a method and a variable set in
+// another function (Z26: rootHalf calling runProbe through a helper), and does
+// not report a function the entry points never reach.
+func probeReachControls(t *testing.T, modRoot string) {
+	pkgs := rootSidePackages(t, modRoot, "linux", "amd64")
+	exports := map[string]string{}
+	for _, p := range pkgs {
+		exports[p.ImportPath] = p.Export
+	}
+	src := `package main
+import "` + modulePath + `/internal/probe"
+var runProbe = probe.Run
+var hook func()
+type T struct{}
+func (T) m() { _ = runProbe }
+func setHook() { hook = func() { _ = probe.SkippedProtections } }
+func helper() { hook() }
+func cmdRootApply() { helper(); T{}.m() }
+func rootHalf() { setHook() }
+func exit() {}
+func userOnly() { _ = probe.Run }
+func main() { userOnly() }
+`
+	s := newScanner(exports, "amd64")
+	f, err := parser.ParseFile(s.fset, "control.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, seen, err := probeReach(s, "control/main", []*ast.File{f}, "cmdRootApply", "rootHalf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(bad, "\n")
+	for _, want := range []string{
+		"cmdRootApply -> T.m -> runProbe reaches internal/probe",
+		"rootHalf -> setHook reaches probe.SkippedProtections",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("CONTROL: the walk missed %q:\n%s", want, got)
+		}
+	}
+	if seen["userOnly"] || strings.Contains(got, "userOnly") {
+		t.Errorf("CONTROL: an unreached function was walked:\n%s", got)
 	}
 }

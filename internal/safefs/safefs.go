@@ -149,6 +149,9 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	default:
 		return Entry{Kind: Other, Info: info}, nil, nil
 	}
+	if testHookBeforeRead != nil {
+		testHookBeforeRead(dir.Fd(), name)
+	}
 	fd, err := unix.Openat(dir.Fd(), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
 		return Entry{}, nil, refusal(dir, name, "cannot be opened", err)
@@ -423,6 +426,7 @@ var (
 	testHookRename     func(replace bool) error
 	testHookAfterMkdir func(dirfd int, name string)
 	testHookBeforeHash func(dirfd int, name string)
+	testHookBeforeRead func(dirfd int, name string) // ReadFile, between its lstat and its open
 )
 
 // randName makes temporary names; a variable so a test can force a collision.
