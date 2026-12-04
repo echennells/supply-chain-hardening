@@ -1,0 +1,272 @@
+package render
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
+)
+
+// The files Render returns, by name. The /etc and profile.d files are the
+// template's output as Ansible's template and copy modules write it; the
+// per-user ones (User...) as files/user-config.sh writes them, signed.
+const (
+	EtcNpmrc             = "etc-npmrc"                         // /etc/npmrc
+	EtcPipConf           = "etc-pip.conf"                      // /etc/pip.conf
+	EtcUVToml            = "etc-uv.toml"                       // /etc/uv/uv.toml
+	ProfileEnv           = "profile-supply-chain-hardening.sh" // /etc/profile.d/supply-chain-hardening.sh
+	ContainersPolicy     = "containers-policy.json"            // /etc/containers/policy.json
+	ContainersRegistries = "containers-registries.conf"        // /etc/containers/registries.conf
+	CargoCooldown        = "cargo-cooldown.toml"               // $CARGO_HOME/cooldown.toml (and root's)
+	GradleInit           = "gradle"                            // $GRADLE_USER_HOME/init.d/supply-chain-security.gradle
+	PoetryConfig         = "poetry"                            // ~/.config/pypoetry/config.toml (v2 writes it only where there is none)
+	DenoCooldown         = "deno-cooldown"                     // /etc/profile.d/deno-cooldown.sh (alias mode only)
+	NpqAliases           = "npq-aliases"                       // /etc/profile.d/npq-aliases.sh
+	EnvBlock             = "env-block"                         // the block package envfile puts in /etc/environment
+	NpmrcSettings        = "npmrc-settings"                    // the settings package npmrc merges into ~/.npmrc
+
+	UserPrefix = "user-" // + a selfcheck.Kind: a per-user file
+)
+
+// userFiles maps each per-user kind to its renderer.
+var userFiles = map[selfcheck.Kind]func(*writer, Settings, derived, Facts){
+	selfcheck.PnpmYAML:  pnpmYAML,
+	selfcheck.PnpmRC:    pnpmRC,
+	selfcheck.Yarn:      yarnrc,
+	selfcheck.Pip:       pipConf,
+	selfcheck.UV:        uvToml,
+	selfcheck.Bun:       bunfig,
+	selfcheck.Bundler:   bundlerConfig,
+	selfcheck.Cargo:     cargoConfig,
+	selfcheck.Maven:     text(mavenBody),
+	selfcheck.NuGet:     text(nugetBody),
+	selfcheck.Composer:  composerConfig,
+	selfcheck.NpmGlobal: npmrcSettings,
+}
+
+var systemFiles = map[string]func(*writer, Settings, derived, Facts){
+	EtcNpmrc:             etcNpmrc,
+	EtcPipConf:           pipConf,
+	EtcUVToml:            uvToml,
+	ProfileEnv:           profileEnv,
+	ContainersPolicy:     containersPolicy,
+	ContainersRegistries: containersRegistries,
+	CargoCooldown:        cargoCooldown,
+	GradleInit:           text(gradleInit),
+	PoetryConfig:         poetryConfig,
+	DenoCooldown:         denoCooldownAlias,
+	NpqAliases:           text(npqAliases),
+	EnvBlock:             envBlock,
+	NpmrcSettings:        npmrcSettings,
+}
+
+// File is one rendered file.
+type File struct {
+	Name string
+	Data []byte
+}
+
+// Render renders every file, sorted by name. It refuses what the role's
+// asserts refuse (tests/v2golden runs them: a window below 1 hour, a cutoff
+// v2's preflight would refuse, a pnpm package name outside v2's characters, a
+// package exempt from both pnpm gates unless PnpmAllowlistConflictAction is
+// "warn"), and, as v3 only, a window above 8760 hours and a tunable outside
+// the characters that keep each file's structure (see validate).
+func Render(s Settings, f Facts) ([]File, error) {
+	d, err := s.derive(f)
+	if err != nil {
+		return nil, err
+	}
+	var out []File
+	for name, fn := range systemFiles {
+		var w writer
+		fn(&w, s, d, f)
+		out = append(out, File{name, w.bytes()})
+	}
+	for kind, fn := range userFiles {
+		var w writer
+		fn(&w, s, d, f)
+		data, err := selfcheck.Written(kind, w.bytes())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, File{UserPrefix + string(kind), data})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+type writer struct{ b strings.Builder }
+
+func (w *writer) text(s string) { w.b.WriteString(s) }
+
+func (w *writer) line(parts ...string) {
+	for _, p := range parts {
+		w.b.WriteString(p)
+	}
+	w.b.WriteByte('\n')
+}
+
+func (w *writer) bytes() []byte { return []byte(w.b.String()) }
+
+func text(s string) func(*writer, Settings, derived, Facts) {
+	return func(w *writer, _ Settings, _ derived, _ Facts) { w.text(s) }
+}
+
+// tf is Jinja's `| bool | lower` (and `| lower` of a boolean).
+func tf(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// b01 is `| int` of a boolean.
+func b01(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// shellQuote is Ansible's `quote` filter, Python's shlex.quote: the text as it
+// is when it holds only [A-Za-z0-9_@%+=:,./-] (and is not empty), else in
+// single quotes, each ' written '"'"'.
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_@%+=:,./-", c) >= 0) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+// bundlerConfig is the ~/.bundle/config body of tasks/bundler.yml.
+func bundlerConfig(w *writer, _ Settings, d derived, _ Facts) {
+	w.text("---\n# Managed by ansible-supply-chain-security\nBUNDLE_FROZEN: \"true\"\n")
+	w.line(`BUNDLE_COOLDOWN: "`, itoa(policy.BundlerCooldownDays(d.h)), `"`)
+	w.text("BUNDLE_DISABLE_CHECKSUM_VALIDATION: \"false\"\n")
+}
+
+// poetryConfig is the ~/.config/pypoetry/config.toml content of tasks/pip.yml.
+func poetryConfig(w *writer, _ Settings, d derived, _ Facts) {
+	w.text("[solver]\n")
+	w.line("min-release-age = ", itoa(policy.PoetryMinReleaseAgeDays(d.h)))
+}
+
+// denoCooldownAlias is /etc/profile.d/deno-cooldown.sh of tasks/deno.yml, which
+// v2 writes only with deno_path_wrapper off.
+func denoCooldownAlias(w *writer, _ Settings, d derived, _ Facts) {
+	w.text("#!/bin/sh\n# Managed by ansible-supply-chain-security\n")
+	w.line("alias deno='command deno --minimum-dependency-age=", policy.DenoMinimumDependencyAge(d.h), "'")
+}
+
+// composerConfig is templates/composer-config.json.j2, Composer's config.json
+// (both COMPOSER_HOME's and ~/.composer's; the role's leading "x" is transport
+// and not here). The template's inline tags are followed as they render:
+// the line break after `{% endif %}` is eaten (trim_blocks), so the audit
+// block's closing brace follows its last value on the same line.
+func composerConfig(w *writer, s Settings, d derived, f Facts) {
+	w.text("{\n  \"config\": {\n    \"secure-http\": true,\n    \"lock\": true,\n    \"preferred-install\": \"dist\",\n    \"allow-plugins\": ")
+	if s.ComposerAllowPlugins {
+		w.text("true")
+	} else {
+		w.text("{}")
+	}
+	if policy.ComposerHasAudit(f.Composer) {
+		w.text(",\n    \"audit\": {\n      \"abandoned\": \"" + s.ComposerAuditAbandoned + "\"")
+		if policy.ComposerHasAuditBlock(f.Composer) {
+			w.text(",\n      \"block-insecure\": " + tf(s.ComposerAuditBlockInsecure) +
+				",\n      \"block-abandoned\": " + tf(s.ComposerAuditBlockAbandoned))
+		}
+		w.text("    }")
+	}
+	w.text(",\n    \"policy\": {\n      \"cooldown\": {\n        \"period\": " + itoa(policy.ComposerCooldownSeconds(d.h)) +
+		",\n        \"block\": true\n      }\n    }\n  }\n}\n")
+}
+
+// containersPolicy is templates/containers-policy.json.j2: registry pulls only
+// from the allowed registries (a path-qualified entry allows that path).
+func containersPolicy(w *writer, s Settings, _ derived, _ Facts) {
+	w.text("{\n  \"default\": [\n    { \"type\": \"insecureAcceptAnything\" }\n  ],\n  \"transports\": {\n    \"docker\": {\n      \"\": [{ \"type\": \"reject\" }]")
+	if len(s.PodmanAllowedRegistries) > 0 {
+		w.text(",")
+	}
+	w.text("\n")
+	for i, r := range s.PodmanAllowedRegistries {
+		w.text("      \"" + r + "\": [\n        { \"type\": \"insecureAcceptAnything\" }\n      ]")
+		if i < len(s.PodmanAllowedRegistries)-1 {
+			w.text(",")
+		}
+		w.text("\n")
+	}
+	w.text("    }\n  }\n}\n")
+}
+
+// composerSkipScripts is COMPOSER_SKIP_SCRIPTS (templates/supply-chain-env.sh.j2
+// and tasks/shell_env.yml): every Composer script event.
+const composerSkipScripts = "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create"
+
+// envBlock is tasks/shell_env.yml's block for /etc/environment:
+// sch_environment_pairs without the pairs that end in "=" (reject('match',
+// '.*=$')), joined by newlines, with no newline at the end.
+func envBlock(w *writer, s Settings, d derived, _ Facts) {
+	age, git := "", ""
+	if d.npmAge {
+		age = itoa(policy.NpmMinReleaseAgeDays(d.h))
+	}
+	if d.npmAllowGit {
+		git = "none"
+	}
+	goflags := ""
+	if s.GoFlagsMod != "" {
+		goflags = "-mod=" + s.GoFlagsMod
+	}
+	pairs := []string{
+		"NPM_CONFIG_IGNORE_SCRIPTS=" + tf(s.NpmIgnoreScripts),
+		"NPM_CONFIG_AUDIT=" + tf(s.NpmAudit),
+		"NPM_CONFIG_SAVE_EXACT=" + tf(s.NpmSaveExact),
+		"NPM_CONFIG_FUND=" + tf(s.NpmFund),
+		"NPM_CONFIG_UPDATE_NOTIFIER=" + tf(s.NpmUpdateNotifier),
+		"NPM_CONFIG_MIN_RELEASE_AGE=" + age,
+		"NPM_CONFIG_ALLOW_GIT=" + git,
+		"pnpm_config_minimum_release_age=" + itoa(policy.PnpmMinReleaseAgeMinutes(d.h)),
+		"pnpm_config_minimum_release_age_exclude=" + d.pnpmExcludes,
+		"PYTHONDONTWRITEBYTECODE=" + b01(s.PythonDontWriteBytecode),
+		"PIP_DISABLE_PIP_VERSION_CHECK=" + b01(s.PipDisableVersionCheck),
+		"UV_LINK_MODE=copy",
+		"GOSUMDB=" + s.GoSumDB,
+		"GOPROXY=" + s.GoProxy,
+		"GOFLAGS=" + goflags,
+		"GOPRIVATE=" + s.GoPrivate,
+		"GONOPROXY=" + s.GoNoProxy,
+		"GOINSECURE=" + s.GoInsecure,
+		"GOTOOLCHAIN=local",
+		"COMPOSER_SKIP_SCRIPTS=" + composerSkipScripts,
+		"COMPOSER_POLICY_COOLDOWN_PERIOD=" + itoa(policy.ComposerCooldownSeconds(d.h)),
+		"COMPOSER_POLICY_COOLDOWN_BLOCK=1",
+		"BUNDLE_COOLDOWN=" + itoa(policy.BundlerCooldownDays(d.h)),
+		"POETRY_SOLVER_MIN_RELEASE_AGE=" + itoa(policy.PoetryMinReleaseAgeDays(d.h)),
+		"DOTNET_NUGET_SIGNATURE_VERIFICATION=true",
+	}
+	var kept []string
+	for _, p := range pairs {
+		if !strings.HasSuffix(p, "=") {
+			kept = append(kept, p)
+		}
+	}
+	w.text(strings.Join(kept, "\n"))
+}

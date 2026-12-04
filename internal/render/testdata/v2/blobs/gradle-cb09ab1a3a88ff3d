@@ -1,0 +1,81 @@
+// Managed by ansible-supply-chain-security
+// Reject any HTTP (non-HTTPS) repository in EVERY scope gradle fetches
+// from, not just project repositories (ECH-171). buildscript{} and the
+// settings pluginManagement{} fetch and EXECUTE plugin / build-classpath
+// code at CONFIGURATION time — exactly the install-time-admission threat
+// this project scopes itself to — so leaving them on plaintext http was a
+// silent hole. MEASURED (gradle 8.14.3): before this, an http repo in
+// buildscript{}, pluginManagement{} or an ivy{} block was accepted while
+// only a project maven{} http repo was refused. Ivy repos are now covered
+// alongside Maven (the old check matched MavenArtifactRepository only).
+def rejectHttp = { repo ->
+    if ((repo instanceof MavenArtifactRepository || repo instanceof IvyArtifactRepository)
+            && repo.url != null && repo.url.scheme == 'http') {
+        throw new GradleException("Insecure HTTP repository blocked: ${repo.url}")
+    }
+}
+
+// Settings-level repositories: pluginManagement (plugin resolution) and
+// the centralized dependencyResolutionManagement (gradle 6.8+).
+// beforeSettings is gradle 6+. Guarded by respondsTo() rather than a
+// version tier: an init script is CODE, and calling a method this gradle
+// lacks is a hard error that fails EVERY build (design-principles Axis 3).
+// An older gradle keeps the project + buildscript coverage below.
+// Refuse dynamic / changing version selectors (1.+, latest.release,
+// -SNAPSHOT): parity with action/harden.sh, which has emitted these two
+// since it was written while this file emitted only the HTTP refusal.
+//
+// Applied to EVERY configuration gradle resolves code from, not only to
+// project configurations (CMP 4.6). A plugin is resolved into a SCRIPT
+// classpath: plugins{} and buildscript{} in a build script resolve into
+// that project's buildscript.configurations, and the same blocks in
+// settings.gradle into the settings script's. allprojects{configurations}
+// reaches none of them. MEASURED (gradle 8.14.3 and 9.1.0, file:// repo):
+// with only project configurations covered, `id '...' version '1.+'` in
+// plugins{}, a 1.+ buildscript classpath entry, and both forms in
+// settings.gradle all resolved and the plugin's code RAN, while a 1.+
+// project dependency was refused.
+//
+// When this fires gradle reports "Resolution strategy disallows usage
+// of dynamic versions" (or "... of changing versions"); that refusal
+// comes from this file.
+//
+// Guarded by respondsTo() rather than by a version tier. An init
+// script is CODE, not a key/value file: a method this gradle does not
+// implement is a hard evaluation error that fails EVERY build on the
+// host, not a silently-ignored key (design-principles Axis 3). Asking
+// the object what it implements needs no version number at all and
+// cannot brick a distro gradle old enough to lack the methods.
+def refuseDynamic = { conf ->
+    def rs = conf.resolutionStrategy
+    if (rs.metaClass.respondsTo(rs, 'failOnDynamicVersions')) {
+        rs.failOnDynamicVersions()
+    }
+    if (rs.metaClass.respondsTo(rs, 'failOnChangingVersions')) {
+        rs.failOnChangingVersions()
+    }
+}
+
+if (gradle.metaClass.respondsTo(gradle, 'beforeSettings')) {
+    gradle.beforeSettings { settings ->
+        settings.pluginManagement.repositories.all(rejectHttp)
+        if (settings.metaClass.respondsTo(settings, 'getDependencyResolutionManagement')) {
+            settings.dependencyResolutionManagement.repositories.all(rejectHttp)
+        }
+        // settings plugins{} / buildscript{}: the settings script classpath
+        if (settings.metaClass.respondsTo(settings, 'getBuildscript')) {
+            settings.buildscript.configurations.all(refuseDynamic)
+        }
+    }
+}
+
+allprojects {
+    // project repositories AND the buildscript (plugin) classpath
+    repositories.all(rejectHttp)
+    buildscript.repositories.all(rejectHttp)
+
+    // project dependencies, and the plugin classpath plugins{} and
+    // buildscript{} resolve into
+    configurations.all(refuseDynamic)
+    buildscript.configurations.all(refuseDynamic)
+}
