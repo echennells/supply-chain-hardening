@@ -142,6 +142,27 @@ func platformJudge(fd int, path string, info Info) error {
 	return nil
 }
 
+// HasACL reports whether the file under fd has an extended ACL with any
+// entry, allow or deny: a rewrite that sets only owner, group and mode drops
+// it and changes who may read the file (S3C2R2-4). Like platformJudge it reads
+// com.apple.system.Security, which only root can: a non-root process reports
+// no ACL, so the user half does not see one on a Mac (a known limit).
+func HasACL(fd int) (bool, error) {
+	if os.Geteuid() != 0 {
+		return false, nil
+	}
+	buf := make([]byte, 64<<10)
+	n, err := unix.Fgetxattr(fd, filesecXattr, buf)
+	switch {
+	case errors.Is(err, unix.ENOATTR), errors.Is(err, unix.ENOTSUP):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	entries, ok := aclEntries(buf[:n])
+	return !ok || entries > 0, nil
+}
+
 // onNosuidMount reports whether the file under fd is on a filesystem mounted
 // nosuid (every user mount is).
 func onNosuidMount(fd int) (bool, error) {

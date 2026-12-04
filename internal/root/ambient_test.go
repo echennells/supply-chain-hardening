@@ -327,7 +327,7 @@ var ambientAllow = map[string]allow{
 	"unix.Fchown":     {why: whyFD + " (a file this process created, or one the hard-link rule allows)"},
 	"unix.Flock":      {why: whyFD + " (root's lock file)"},
 	"unix.FcntlInt":   {why: whyFD + " (close-on-exec, dup)"},
-	"unix.Fgetxattr":  {why: whyFD + " (macOS: its ACL)"},
+	"unix.Fgetxattr":  {why: whyFD + " (its ACL: macOS, and Linux's system.posix_acl_access)"},
 	"unix.CloseRange": {why: "marks inherited descriptors close-on-exec", in: inProc},
 	"unix.Getrlimit":  {why: "the open-file limit, to mark descriptors close-on-exec", in: inProc},
 	"unix.Rlimit":     {why: whyStat, in: inProc},
@@ -354,9 +354,9 @@ var ambientAllow = map[string]allow{
 	// Errnos.
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
 	"unix.EEXIST": {why: whyErrno}, "unix.EINVAL": {why: whyErrno}, "unix.EISDIR": {why: whyErrno},
-	"unix.ELOOP": {why: whyErrno}, "unix.ENOATTR": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
+	"unix.ELOOP": {why: whyErrno}, "unix.ENOATTR": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
 	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
-	"unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
+	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
 }
 
 // pathParam and fdParam classify parameters by name: x/sys and os name them

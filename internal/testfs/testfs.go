@@ -9,11 +9,13 @@ package testfs
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -227,6 +229,12 @@ func itoa(n int) string { return strconv.Itoa(n) }
 // it must be where uid can reach it (CI puts test binaries in /tmp/sch-tests).
 func RunAs(t testing.TB, uid, gid int, test string, args ...string) (string, error) {
 	t.Helper()
+	return RunAsGroups(t, uid, gid, []uint32{}, test, args...)
+}
+
+// RunAsGroups is RunAs with these supplementary groups.
+func RunAsGroups(t testing.TB, uid, gid int, groups []uint32, test string, args ...string) (string, error) {
+	t.Helper()
 	exe := "/proc/self/exe"
 	if runtime.GOOS != "linux" {
 		var err error
@@ -237,7 +245,7 @@ func RunAs(t testing.TB, uid, gid int, test string, args ...string) (string, err
 	cmd := exec.Command(exe, append([]string{"-test.run=^" + test + "$", "-test.count=1", "--"}, args...)...)
 	cmd.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
 	cmd.Dir = "/"
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -250,4 +258,64 @@ func ChildArgs(t testing.TB) []string {
 		t.Skip("helper: runs only as testfs.RunAs's child")
 	}
 	return flag.Args()
+}
+
+// Account is someone whose read access Readers asks the kernel about.
+type Account struct {
+	Name     string
+	UID, GID int
+	Groups   []uint32
+}
+
+// Readers asks the kernel who can read each of paths: for each account, a
+// child of this test binary running helper (a test that calls ReadersChild)
+// opens each path and reads a byte. The answer per account is one '0' or '1'
+// per path. An ACL counts as the kernel applies it.
+func Readers(t testing.TB, helper string, accts []Account, paths []string) map[string]string {
+	t.Helper()
+	list, err := os.CreateTemp("/tmp", "sch-readers-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(list.Name())
+	for _, p := range paths {
+		list.WriteString(p + "\n")
+	}
+	list.Close()
+	must(t, os.Chmod(list.Name(), 0o644))
+	out := map[string]string{}
+	for _, a := range accts {
+		got, _ := RunAsGroups(t, a.UID, a.GID, a.Groups, helper, list.Name())
+		i := strings.Index(got, "READERS ")
+		if i < 0 {
+			t.Fatalf("readers child %s: %s", a.Name, got)
+		}
+		line, _, _ := strings.Cut(got[i+len("READERS "):], "\n")
+		if len(line) != len(paths) {
+			t.Fatalf("readers child %s: %d answers for %d paths", a.Name, len(line), len(paths))
+		}
+		out[a.Name] = line
+	}
+	return out
+}
+
+// ReadersChild is Readers' helper test body.
+func ReadersChild(t testing.TB) {
+	args := ChildArgs(t)
+	b, err := os.ReadFile(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ans strings.Builder
+	for _, p := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		ok := byte('0')
+		if f, err := os.Open(p); err == nil {
+			if _, err := f.Read(make([]byte, 1)); err == nil {
+				ok = '1'
+			}
+			f.Close()
+		}
+		ans.WriteByte(ok)
+	}
+	fmt.Println("READERS " + ans.String())
 }

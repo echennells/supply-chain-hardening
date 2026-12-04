@@ -4,6 +4,7 @@ package plan
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -283,7 +284,9 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		return "", "", err
 	}
 	if ent.Kind == safefs.Regular {
-		opts.Mode, opts.GID = keptModeAndGroup(opts.Mode, opts.GID, ent.Info)
+		if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+			return "", "", fmt.Errorf("%s: %w", trust.Quote(s.Dest), err)
+		}
 	}
 	var notes []string
 	notes = append(notes, res.Notes...)
@@ -313,18 +316,38 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 // rewritten: nobody may read the new file who could not read the old one
 // (S3C2-1, rule 1.9). The mode is the step's less anything the old file did
 // not grant (v2's ucf_mode), and the old group stays where this process may
-// keep it; where it may not, no other group gets what the old group had,
-// unless everyone could read it (v2's ucf_put). gid is the group the step
-// asked for (-1: none), used only for a group that cannot be kept.
-func keptModeAndGroup(mode fs.FileMode, gid int, old trust.Info) (fs.FileMode, int) {
+// keep it. Where it may not, the file takes gid (the group the step asked
+// for; -1: this process's), so the old group's members fall to the other
+// bits and the new group's to the group bits: each keeps only what both the
+// old group and others had (S3C2R2-4: a 0604 file of a group the user is not
+// in became 0604 of the user's group, and the old group's members, denied
+// before, read it as others). v2's ucf_put clears only the group bits, and
+// only when others could not read the file; this also clears the other bits
+// when the old group could not: DECISION FOR ERIC (narrower than v2, never
+// wider).
+//
+// Refused, as the mode bits do not describe them: a file with an ACL, which
+// the rewrite would drop; and someone else's file whose owner may not read it
+// while its group or others may, which becomes uid's (its old owner would
+// then read it as group or other).
+func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.FileMode, int, error) {
+	old := ent.Info
+	if uid < 0 {
+		uid = os.Geteuid()
+	}
 	mode &= fs.FileMode(old.Perm())
+	switch {
+	case ent.ACL:
+		return 0, 0, errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
+	case int(old.UID) != uid && old.Perm()&0o400 == 0 && mode&0o044 != 0:
+		return 0, 0, fmt.Errorf("its owner (uid %d) may not read it but others may (mode %04o): made uid %d's, uid %d could read it; left as it is",
+			old.UID, old.Perm()&0o777, uid, old.UID)
+	}
 	if canKeepGroup(int(old.GID)) {
-		return mode, int(old.GID)
+		return mode, int(old.GID), nil
 	}
-	if mode&0o004 == 0 {
-		mode &^= 0o070
-	}
-	return mode, gid
+	both := (mode >> 3) & mode & 0o007
+	return mode&^0o077 | both<<3 | both, gid, nil
 }
 
 // canKeepGroup: may this process give a file group gid? Root may give any

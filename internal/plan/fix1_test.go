@@ -59,7 +59,7 @@ func TestMergeNpmrcNeverWidensReaders(t *testing.T) {
 		{"g640own", "0644", 0o640, testfs.UserGID, 0o640, testfs.UserGID},
 		{"g640other", "0644", 0o640, testfs.OtherGID, 0o600, testfs.UserGID}, // not the user's group
 		{"g440", "0644", 0o440, testfs.UserGID, 0o440, testfs.UserGID},
-		{"g604other", "0644", 0o604, testfs.OtherGID, 0o604, testfs.UserGID},
+		{"g604other", "0644", 0o604, testfs.OtherGID, 0o600, testfs.UserGID}, // its group could not read it (S3C2R2-4)
 		{"g644other", "0644", 0o644, testfs.OtherGID, 0o644, testfs.UserGID}, // everyone could read it already
 		{"g600", "0644", 0o600, testfs.UserGID, 0o600, testfs.UserGID},       // CONTROL, S3C2-3(b)
 		{"g644", "0644", 0o644, testfs.UserGID, 0o644, testfs.UserGID},       // CONTROL

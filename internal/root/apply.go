@@ -483,11 +483,28 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 // file who could not read the old one (S3C2-1, rule 1.9): its owner becomes
 // root, who reads everything anyway, and our modes grant no group or other
 // write. A new file is ours: root:root and the step's mode.
-func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int) {
+//
+// Two files the mode bits do not describe are refused, with the reason
+// (S3C2R2-4, asked of the kernel per account in readers_linux_test.go): one
+// with an ACL, which the rewrite would drop (a group the ACL denied could then
+// read it), and one whose owner may not read it while its group or others may
+// (0044 of uid 1000): made root's, its old owner would read it as group or
+// other. Root does not know who is in the group, so it refuses whether or
+// not the old owner is.
+func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, string) {
 	if ent.Kind != safefs.Regular {
-		return want, rootGID
+		return want, rootGID, ""
 	}
-	return want & fs.FileMode(ent.Info.Perm()), int(ent.Info.GID)
+	perm := ent.Info.Perm()
+	mode := want & fs.FileMode(perm)
+	switch {
+	case ent.ACL:
+		return 0, 0, "has an ACL, which a rewrite would not keep, so who may read it could change; left as it is"
+	case int(ent.Info.UID) != rootUID && perm&0o400 == 0 && mode&0o044 != 0:
+		return 0, 0, fmt.Sprintf("its owner (uid %d) may not read it but others may (mode %04o): made root's, uid %d could read it; left as it is",
+			ent.Info.UID, perm&0o777, ent.Info.UID)
+	}
+	return mode, int(ent.Info.GID), ""
 }
 
 // mergeNpmrc merges our npm block into a root-owned global npmrc (/etc/npmrc,
@@ -517,7 +534,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	if err != nil {
 		return refused(s, err.Error())
 	}
-	mode, gid := keptModeAndGroup(s.mode, ent)
+	mode, gid, why := keptModeAndGroup(s.mode, ent)
+	if why != "" {
+		return refused(s, why)
+	}
 	var notes []string
 	notes = append(notes, res.Notes...)
 	sum := sha256.Sum256(res.Content)
@@ -558,6 +578,12 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 // (tasks/shell_env.yml:84-89), so a 0600 or 0640 /etc/environment becomes
 // world-readable with its other lines in it. v3 keeps the narrower mode.
 // pam_env reads the file as root, so the env layer still applies.
+//
+// DECISION FOR ERIC (D9, the owner): blockinfile keeps the file's owner; v3
+// writes a new file, which root owns. Root reads it anyway; the old owner
+// keeps only what the group or other bits give it (a file whose owner was
+// denied while its group or others were not is refused, keptModeAndGroup).
+// Keeping the owner would mean handing a file root wrote to another account.
 func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) report.Result {
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
@@ -571,7 +597,10 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		return refused(s, err.Error())
 	}
 	sum := sha256.Sum256(merged)
-	mode, gid := keptModeAndGroup(s.mode, ent)
+	mode, gid, why := keptModeAndGroup(s.mode, ent)
+	if why != "" {
+		return refused(s, why)
+	}
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256

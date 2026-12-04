@@ -213,6 +213,36 @@ func TestACLParser(t *testing.T) {
 	}
 }
 
+// S3C2R2-4, macOS: HasACL counts any entry, allow or deny (a rewrite drops a
+// deny entry too, and whoever it denied could then read the file); "no ACL"
+// and an empty one count none; anything unparseable counts as an ACL.
+func TestACLEntries(t *testing.T) {
+	build := func(order binary.ByteOrder, count uint32, n int) []byte {
+		b := make([]byte, 44+24*n)
+		order.PutUint32(b, 0x012cc16d)
+		order.PutUint32(b[36:], count)
+		return b
+	}
+	for _, c := range []struct {
+		name string
+		b    []byte
+		n    int
+		ok   bool
+	}{
+		{"one entry", build(binary.BigEndian, 1, 1), 1, true},
+		{"two entries, little-endian", build(binary.LittleEndian, 2, 2), 2, true},
+		{"no ACL", build(binary.BigEndian, 0xffffffff, 0), 0, true},
+		{"empty ACL", build(binary.BigEndian, 0, 0), 0, true},
+		{"truncated", build(binary.BigEndian, 3, 1), 0, false},
+		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), 0, false},
+		{"short", []byte{1, 2}, 0, false},
+	} {
+		if n, ok := trust.ACLEntries(c.b); n != c.n || ok != c.ok {
+			t.Errorf("%s: %d %v; want %d %v", c.name, n, ok, c.n, c.ok)
+		}
+	}
+}
+
 // I-a: freadlink is trapped only on a kernel that has it (macOS 13 = Darwin 22).
 func TestFreadlinkGate(t *testing.T) {
 	for rel, ok := range map[string]bool{"22.6.0": true, "23.0.0": true, "24.1.0": true, "25.0.0": true,
