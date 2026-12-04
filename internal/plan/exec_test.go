@@ -36,7 +36,7 @@ func userPlan() *Plan {
 		wf("/home/n/x", "x", userOwner, "0644"),             // another account's directory
 		wf("/home/u/.yarnrc.yml/x", "x", userOwner, "0644"), // another account's link
 		wf("/home/u/other", "x", &Owner{UID: 1001, GID: 1001}, "0644"),
-		{Op: MergeNpmrc, Dest: "/home/u/.npmrc", Content: str("a=1\n"), Owner: userOwner, Mode: "0600", Reason: "r"},
+		{Op: MergeNpmrc, Dest: "/home/u/.npmrc", Content: str("; Managed by ansible-supply-chain-security\nignore-scripts=true\n"), Owner: userOwner, Mode: "0600", Reason: "r"},
 	}}
 }
 
@@ -102,20 +102,23 @@ func TestUserHalfRunsAsTheUser(t *testing.T) {
 	out, _ := testfs.RunAs(t, u, testfs.UserGID, "TestHelperUserApply", tr.Root, "dry")
 	wantOutcomes(t, childResults(t, out), "would create", "would create", "would create", "would create",
 		"refused:cannot be written by this account", "refused:owned by neither root nor uid 1000",
-		"refused:a link owned by neither root nor uid 1000", "refused:belongs to uid 1001", "refused:merge_npmrc is not implemented")
+		"refused:a link owned by neither root nor uid 1000", "refused:belongs to uid 1001", "would create")
 	tr.SameSnapshot(before)
 
 	out, _ = testfs.RunAs(t, u, testfs.UserGID, "TestHelperUserApply", tr.Root, "real")
 	wantOutcomes(t, childResults(t, out), "created", "created", "created", "created",
 		"refused:permission denied", "refused:owned by neither root nor uid 1000",
-		"refused:a link owned by neither root nor uid 1000", "refused:belongs to uid 1001", "refused:merge_npmrc is not implemented")
-	for _, p := range []string{"/home/u/.config", "/home/u/.config/pip", "/home/u/.config/pip/pip.conf", "/home/u/upg/f"} {
+		"refused:a link owned by neither root nor uid 1000", "refused:belongs to uid 1001", "created")
+	for _, p := range []string{"/home/u/.config", "/home/u/.config/pip", "/home/u/.config/pip/pip.conf", "/home/u/upg/f", "/home/u/.npmrc"} {
 		st, ok := tr.Stat(p)
 		if !ok {
 			t.Fatalf("%s missing", p)
 		}
 		if st.Uid != u {
 			t.Fatalf("%s owner %d; want 1000", p, st.Uid)
+		}
+		if p == "/home/u/.npmrc" && st.Mode&0o777 != 0o600 {
+			t.Fatalf(".npmrc mode %o; want 0600", st.Mode&0o777)
 		}
 	}
 	if tr.Exists("/etc/created-by-user") {
@@ -206,4 +209,150 @@ func TestHomeConfinementBoundary(t *testing.T) {
 		wf("/home/u2/pending/f", "x", own, "0644"),
 	}})
 	wantOutcomes(t, rs, "refused:outside the home directory", "refused:does not exist")
+}
+
+// TestMergeNpmrc exercises MergeNpmrc end to end: creates 0600 when missing,
+// preserves tokens while removing conflicting keys after a 0600 copy beside
+// the file, never leaks secrets in Result fields, tightens 0644 to 0600,
+// stays idempotent, writes nothing on dry run, and refuses NUL / symlinks.
+func TestMergeNpmrc(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/home")
+	tr.Dir("/home/u", u, testfs.UserGID, 0o755)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	own := &Owner{UID: 0, GID: 0}
+	settings := "; Managed by ansible-supply-chain-security\nignore-scripts=true\nfund=false\n"
+	step := Step{Op: MergeNpmrc, Dest: "/home/u/.npmrc", Content: str(settings), Owner: own, Mode: "0600", Reason: "npmrc"}
+
+	// Seed an existing 0644 file with a secret authToken and a conflicting key.
+	secret := "npm_SUPERSECRET_TOKEN_987654321"
+	orig := "//registry.npmjs.org/:_authToken=" + secret + "\nignore-scripts=false\n"
+	tr.File("/home/u/.npmrc", orig, 0, 0, 0o644)
+
+	ex := &Executor{Resolver: r, Policy: trust.User(u), UID: 0, GID: 0, DryRun: true}
+	before := tr.Snapshot()
+	rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+	wantOutcomes(t, rs, "would replace")
+	if !strings.Contains(rs[0].Detail, "removed ignore-scripts") || !strings.Contains(rs[0].Detail, "0600 copy") {
+		t.Fatalf("dry detail %q", rs[0].Detail)
+	}
+	if strings.Contains(rs[0].Detail, secret) {
+		t.Fatalf("secret leaked in dry detail: %q", rs[0].Detail)
+	}
+	tr.SameSnapshot(before)
+
+	// Real merge: 0600 copy made first, token kept, conflicting line removed, mode tightened to 0600.
+	ex.DryRun = false
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+	wantOutcomes(t, rs, "replaced")
+	if strings.Contains(rs[0].Detail, secret) {
+		t.Fatalf("secret leaked in detail: %q", rs[0].Detail)
+	}
+	got, ok := tr.Read("/home/u/.npmrc")
+	if !ok || !strings.Contains(got, secret) || !strings.Contains(got, "ignore-scripts=true\n") || strings.Contains(got, "ignore-scripts=false") {
+		t.Fatalf("merged content wrong:\n%s", got)
+	}
+	st, _ := tr.Stat("/home/u/.npmrc")
+	if st.Mode&0o777 != 0o600 {
+		t.Fatalf(".npmrc mode %o; want 0600", st.Mode&0o777)
+	}
+	// Verify exactly one 0600 backup copy exists with the original content.
+	var cp string
+	for _, n := range tr.Entries("/home/u") {
+		if strings.HasPrefix(n, ".npmrc.") && strings.HasSuffix(n, "~") {
+			cp = n
+		}
+	}
+	if cp == "" {
+		t.Fatalf("no 0600 copy made: %v", tr.Entries("/home/u"))
+	}
+	if c, _ := tr.Read("/home/u/" + cp); c != orig {
+		t.Fatalf("copy content = %q; want %q", c, orig)
+	}
+	if cst, _ := tr.Stat("/home/u/" + cp); cst.Mode&0o777 != 0o600 {
+		t.Fatalf("copy mode %o; want 0600", cst.Mode&0o777)
+	}
+
+	// Second run is idempotent and creates no extra copy.
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+	wantOutcomes(t, rs, "unchanged")
+
+	// NUL bytes refused without touching file.
+	tr.File("/home/u/.npmrc", "a\x00b\n", 0, 0, 0o600)
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+	wantOutcomes(t, rs, "refused:NUL")
+
+	// Symlink refused.
+	os.Remove(tr.Path("/home/u/.npmrc"))
+	tr.Link("/home/u/.npmrc", "/etc/shadow", 0, 0)
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+	wantOutcomes(t, rs, "refused:symbolic link")
+}
+
+// TestSelfCheckAndCreateOnly covers selfcheck-guarded per-user files (ours,
+// stock NuGet, foreign refused vs AcceptForeign 0600 copy, NUL = foreign) and
+// Poetry's create-only rule.
+func TestSelfCheckAndCreateOnly(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/home", "/home/u")
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	own := &Owner{UID: 0, GID: 0}
+	ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0}
+
+	// 1. SelfCheck: foreign refused by default, replaced after 0600 copy with AcceptForeign.
+	secret := "MY-PRIVATE-KEY-123"
+	tr.File("/home/u/.yarnrc.yml", "npmAuthToken: "+secret+"\n", 0, 0, 0o644)
+	newYarn := "# Managed by ansible-supply-chain-security; self-check sha256:0000\nenableScripts: false\n"
+	yarnStep := Step{Op: WriteFile, Dest: "/home/u/.yarnrc.yml", Content: str(newYarn), Owner: own, Mode: "0644", SelfCheck: "yarn", Reason: "yarn"}
+	before := tr.Snapshot()
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{yarnStep}}), "refused:not ours (foreign)")
+	tr.SameSnapshot(before)
+
+	ex.AcceptForeign = true
+	rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{yarnStep}})
+	wantOutcomes(t, rs, "replaced")
+	if strings.Contains(rs[0].Detail, secret) {
+		t.Fatalf("secret leaked: %q", rs[0].Detail)
+	}
+	var cp string
+	for _, n := range tr.Entries("/home/u") {
+		if strings.HasPrefix(n, ".yarnrc.yml.") && strings.HasSuffix(n, "~") {
+			cp = n
+		}
+	}
+	if cp == "" {
+		t.Fatalf("no 0600 copy made: %v", tr.Entries("/home/u"))
+	}
+	if cst, _ := tr.Stat("/home/u/" + cp); cst.Mode&0o777 != 0o600 {
+		t.Fatalf("copy mode %o; want 0600", cst.Mode&0o777)
+	}
+
+	// 2. Stock dotnet NuGet.Config replaced with 0600 copy even when AcceptForeign is false.
+	ex.AcceptForeign = false
+	stockNuget := "\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration>\n  <packageSources>\n    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" protocolVersion=\"3\" />\n  </packageSources>\n</configuration>"
+	tr.File("/home/u/NuGet.Config", stockNuget, 0, 0, 0o644)
+	nugetStep := Step{Op: WriteFile, Dest: "/home/u/NuGet.Config", Content: str("<configuration/>\n"), Owner: own, Mode: "0644", SelfCheck: "nuget", Reason: "nuget"}
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{nugetStep}})
+	wantOutcomes(t, rs, "replaced")
+	if !strings.Contains(rs[0].Detail, "stock config copied") {
+		t.Fatalf("nuget detail %q", rs[0].Detail)
+	}
+
+	// 3. CreateOnly (Poetry): creates when missing, keeps existing user file untouched.
+	poetryStep := Step{Op: WriteFile, Dest: "/home/u/config.toml", Content: str("[solver]\nmin-release-age = 2\n"), Owner: own, Mode: "0644", CreateOnly: true, Reason: "poetry"}
+	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{poetryStep}}), "created")
+	tr.File("/home/u/config.toml", "[virtualenvs]\nin-project = true\n", 0, 0, 0o644)
+	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{poetryStep}})
+	wantOutcomes(t, rs, "unchanged")
+	if got, _ := tr.Read("/home/u/config.toml"); got != "[virtualenvs]\nin-project = true\n" {
+		t.Fatalf("create_only overwrote existing file: %q", got)
+	}
 }

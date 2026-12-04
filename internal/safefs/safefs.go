@@ -120,6 +120,62 @@ func Inspect(dir *trust.Handle, name string) (Entry, error) {
 	return inspect(dir, name, true)
 }
 
+// ReadFile inspects name in dir without following links and, when it is a
+// regular file no larger than maxBytes, reads its bytes and hashes them from
+// the same descriptor so callers never suffer a TOCTOU between read and sha256.
+// For missing or non-regular entries, data is nil and Entry.Kind tells what was
+// found (matching Inspect).
+func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, error) {
+	if err := checkDir(dir, name); err != nil {
+		return Entry{}, nil, err
+	}
+	if maxBytes <= 0 || maxBytes > maxHashed {
+		maxBytes = maxHashed
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(dir.Fd(), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return Entry{Kind: Missing}, nil, nil
+		}
+		return Entry{}, nil, refusal(dir, name, "cannot be examined", err)
+	}
+	info := trust.StatInfo(&st)
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+	case unix.S_IFDIR:
+		return Entry{Kind: Directory, Info: info}, nil, nil
+	case unix.S_IFLNK:
+		return Entry{Kind: Symlink, Info: info}, nil, nil
+	default:
+		return Entry{Kind: Other, Info: info}, nil, nil
+	}
+	fd, err := unix.Openat(dir.Fd(), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err != nil {
+		return Entry{}, nil, refusal(dir, name, "cannot be opened", err)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st2 unix.Stat_t
+	if err := unix.Fstat(fd, &st2); err != nil {
+		return Entry{}, nil, refusal(dir, name, "cannot be examined", err)
+	}
+	info2 := trust.StatInfo(&st2)
+	if !info2.IsRegular() || !info2.SameFile(info) {
+		return Entry{}, nil, refusal(dir, name, "changed while being examined", nil)
+	}
+	if info2.Size > maxBytes {
+		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return Entry{}, nil, refusal(dir, name, "cannot be read", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
+	}
+	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data)}, data, nil
+}
+
 func inspect(dir *trust.Handle, name string, hash bool) (Entry, error) {
 	if err := checkDir(dir, name); err != nil {
 		return Entry{}, err
