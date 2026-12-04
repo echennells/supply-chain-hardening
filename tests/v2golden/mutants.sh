@@ -144,5 +144,6 @@ W14|~|npmrc|~|npmview.go|~|		return jsNumString(f)|~|		_ = f; return v.s
 W15|~|npmrc|~|npmview.go|~|				if r >= 0xd800 && r < 0xe000 {|~|				if false && r >= 0xd800 && r < 0xe000 {
 W16|~|npmrc|~|npmview.go|~|			seg := decodeUTF8(ks.text)|~|			seg := ks.text
 W17|~|npmrc|~|npmrc.go|~|	s.section = prevSection|~|	_ = prevSection
+W18|~|npmrc|~|npmrc.go|~|	if nv.inSection && len(nv.targets) > 0 {|~|	if false && nv.inSection && len(nv.targets) > 0 {
 LIST
 exit "$survived"

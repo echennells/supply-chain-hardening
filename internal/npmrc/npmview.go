@@ -38,10 +38,11 @@ type npmSection struct {
 // and for a section header or a top-level key line, the block's keys it sets
 // and whether it sets (or may expand to) top-level "before" (S3C1R2-1).
 type npmLine struct {
-	kind    int // lineNone, lineSection, lineKey
-	targets []string
-	dyn     bool
-	before  bool
+	kind      int // lineNone, lineSection, lineKey
+	targets   []string
+	dyn       bool
+	before    bool
+	inSection bool // line is a key inside an active [section] (S3C1R5-1)
 }
 
 const (
@@ -130,7 +131,7 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 		}
 	}
 	if sec.in {
-		return npmLine{kind: lineKey, targets: sec.targets, dyn: sec.dyn}
+		return npmLine{kind: lineKey, targets: sec.targets, dyn: sec.dyn, inSection: true}
 	}
 	keyRaw := iniUnsafe(keyText)
 	isArray := false
@@ -534,8 +535,9 @@ func (p *jsonParser) digits() bool {
 	return p.i > st
 }
 
-// str reads a JSON string. A lone surrogate becomes U+FFFD; it cannot be part
-// of one of the block's keys either way.
+// str reads a JSON string. Lone UTF-16 surrogates (0xd800..0xdfff) are
+// preserved as distinct WTF-8 3-byte sequences (matching V8 UTF-16 key
+// identity; S3C1R4-1, S3C1R5-2).
 func (p *jsonParser) str() (string, bool) {
 	p.i++
 	var b strings.Builder

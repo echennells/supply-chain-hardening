@@ -316,6 +316,17 @@ func (s *scanner) drop(seg string) bool {
 		return s.dropV2(seg)
 	}
 	nv := s.view(seg, &s.npm)
+	if nv.inSection && len(nv.targets) > 0 {
+		// Inside a removed [section]: npm nests this line under that section,
+		// so dropV2 must not parse it as a top-level key (S3C1R5-1).
+		for _, k := range nv.targets {
+			s.note("removed " + k)
+			if nv.dyn {
+				s.note("line " + strconv.Itoa(s.n) + " removed: npm expands its key from the environment when it runs, and it may be " + k)
+			}
+		}
+		return true
+	}
 	mark := len(s.notes)
 	prevSection := s.section
 	s.stricter = false

@@ -179,6 +179,21 @@ func (e *Executor) lock() (func(), error) {
 // through it, and there is no O_TRUNC.
 const lockOpen = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY | unix.O_CLOEXEC
 
+// lockFchown and lockFchmod are hooks so unit tests can exercise openLock's
+// error-cleanup path (closing fd and unlinking .lock on failure; I6-a).
+var (
+	lockFchown = defaultLockFchown
+	lockFchmod = defaultLockFchmod
+)
+
+func defaultLockFchown(fd, uid, gid int) error {
+	return unix.Fchown(fd, uid, gid)
+}
+
+func defaultLockFchmod(fd int, mode uint32) error {
+	return unix.Fchmod(fd, mode)
+}
+
 // openLock opens the lock file in the record directory dirfd. A lock file
 // this run creates (O_EXCL) gets owner 0:0 and mode 0600 on its descriptor
 // before use, so neither the umask nor the process's group decides them
@@ -191,12 +206,12 @@ func openLock(dirfd int) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	if err := unix.Fchown(fd, rootUID, rootGID); err != nil {
+	if err := lockFchown(fd, rootUID, rootGID); err != nil {
 		unix.Close(fd)
 		unix.Unlinkat(dirfd, LockName, 0)
 		return -1, fmt.Errorf("its owner cannot be set: %v", err)
 	}
-	if err := unix.Fchmod(fd, uint32(lockMode)); err != nil {
+	if err := lockFchmod(fd, uint32(lockMode)); err != nil {
 		unix.Close(fd)
 		unix.Unlinkat(dirfd, LockName, 0)
 		return -1, fmt.Errorf("its mode cannot be set: %v", err)

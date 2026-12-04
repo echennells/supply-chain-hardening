@@ -269,6 +269,70 @@ func TestRecordDirThroughDarwinVarAlias(t *testing.T) {
 		"refused:link not owned by root", "refused:link not owned by root")
 }
 
+// I6-a: openLock error-cleanup path closes the newly created fd and unlinks
+// .lock if Fchown or Fchmod fails, leaving no half-initialised lock file behind.
+func TestOpenLockErrorCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failHook func(fd *int) func()
+		wantErr  string
+	}{
+		{
+			name: "fchown fails",
+			failHook: func(gotFD *int) func() {
+				saved := lockFchown
+				lockFchown = func(fd, uid, gid int) error {
+					*gotFD = fd
+					return unix.EPERM
+				}
+				return func() { lockFchown = saved }
+			},
+			wantErr: "its owner cannot be set",
+		},
+		{
+			name: "fchmod fails",
+			failHook: func(gotFD *int) func() {
+				saved := lockFchmod
+				lockFchmod = func(fd int, mode uint32) error {
+					*gotFD = fd
+					return unix.EPERM
+				}
+				return func() { lockFchmod = saved }
+			},
+			wantErr: "its mode cannot be set",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, ex := hostTree(t)
+			tr.Dir(RecordDir, 0, 0, 0o755)
+			d, err := ex.Resolver.OpenDir(RecordDir, trust.Root())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			gotFD := -1
+			restore := tc.failHook(&gotFD)
+			defer restore()
+			fd, err := openLock(d.Fd())
+			if err == nil || fd != -1 || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("openLock = (%d, %v); want (-1, %q)", fd, err, tc.wantErr)
+			}
+			if gotFD < 0 {
+				t.Fatal("hook was never invoked")
+			}
+			// Verify the created file was unlinked.
+			if tr.Exists(lockAbs) {
+				t.Fatalf("%s left behind after error", lockAbs)
+			}
+			// Verify the descriptor was closed (Fstat must fail with EBADF).
+			var st unix.Stat_t
+			if ferr := unix.Fstat(gotFD, &st); ferr != unix.EBADF {
+				t.Fatalf("fd %d still open after openLock error: fstat err=%v", gotFD, ferr)
+			}
+		})
+	}
+}
+
 // mtime is a fake-root path's modification time.
 func mtime(t *testing.T, tr *testfs.Tree, p string) time.Time {
 	t.Helper()

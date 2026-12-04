@@ -185,7 +185,7 @@ var ambientAllow = map[string]allow{
 	"os.Stdin":   {why: whyMain, in: inMain},
 	"os.Stdout":  {why: whyMain, in: inMain},
 	"os.Stderr":  {why: whyMain, in: inMain},
-	"os.Getenv":  {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}},
+	"os.Getenv":  {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
 	"os.Chdir":   {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",
 		in: []string{"internal/root.SelfExe", "cmd/sch.(package)"}, valueIn: []string{"cmd/sch.(package)"}},
@@ -381,12 +381,21 @@ func funcScope(d ast.Decl) string {
 		if s, ok := t.(*ast.StarExpr); ok {
 			t = s.X
 		}
-		if ix, ok := t.(*ast.IndexExpr); ok {
+		switch ix := t.(type) {
+		case *ast.IndexExpr:
+			t = ix.X
+		case *ast.IndexListExpr:
 			t = ix.X
 		}
 		if id, ok := t.(*ast.Ident); ok {
 			return id.Name + "." + fd.Name.Name
 		}
+		// Never strip a method receiver on fallback (R6-1): otherwise a method
+		// could masquerade as a package-level function with a narrow grant.
+		return "?." + fd.Name.Name
+	}
+	if fd.Recv != nil {
+		return "?." + fd.Name.Name
 	}
 	return fd.Name.Name
 }
@@ -635,39 +644,55 @@ func (s *scanner) collectTrustedFDs(info *types.Info, d ast.Decl) map[types.Obje
 			}
 		}
 	}
-	// Check every assignment in the function body: any non-trusted assignment to
-	// a variable taints it; a variable assigned only from unix.Open/Openat/Handle.Fd
-	// becomes trusted.
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		as, ok := n.(*ast.AssignStmt)
-		if !ok {
-			return true
+	// Check every assignment and var ValueSpec in the function body: any
+	// non-trusted assignment or declaration (including zero-initialized `var d int`
+	// or `var d = -100`) taints it (R6-1); a variable assigned only from
+	// unix.Open/Openat/Handle.Fd becomes trusted.
+	record := func(id *ast.Ident, rhs ast.Expr) {
+		if id == nil || id.Name == "_" {
+			return
 		}
-		for i, lhs := range as.Lhs {
-			id, ok := ast.Unparen(lhs).(*ast.Ident)
-			if !ok || id.Name == "_" {
-				continue
+		obj := info.Defs[id]
+		if obj == nil {
+			obj = info.Uses[id]
+		}
+		if obj == nil {
+			return
+		}
+		if rhs != nil && s.isTrustedDirFDExpr(info, rhs, trusted) {
+			if !tainted[obj] {
+				trusted[obj] = true
 			}
-			obj := info.Defs[id]
-			if obj == nil {
-				obj = info.Uses[id]
-			}
-			if obj == nil {
-				continue
-			}
-			var rhs ast.Expr
-			if len(as.Rhs) == len(as.Lhs) {
-				rhs = as.Rhs[i]
-			} else if len(as.Rhs) == 1 && i == 0 {
-				rhs = as.Rhs[0] // multi-value return like fd, err := unix.Openat(...)
-			}
-			if rhs != nil && s.isTrustedDirFDExpr(info, rhs, trusted) {
-				if !tainted[obj] {
-					trusted[obj] = true
+		} else {
+			delete(trusted, obj)
+			tainted[obj] = true
+		}
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ValueSpec:
+			for i, name := range x.Names {
+				var rhs ast.Expr
+				if len(x.Values) == len(x.Names) {
+					rhs = x.Values[i]
+				} else if len(x.Values) == 1 && i == 0 {
+					rhs = x.Values[0]
 				}
-			} else {
-				delete(trusted, obj)
-				tainted[obj] = true
+				record(name, rhs)
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				id, ok := ast.Unparen(lhs).(*ast.Ident)
+				if !ok {
+					continue
+				}
+				var rhs ast.Expr
+				if len(x.Rhs) == len(x.Lhs) {
+					rhs = x.Rhs[i]
+				} else if len(x.Rhs) == 1 && i == 0 {
+					rhs = x.Rhs[0] // multi-value return like fd, err := unix.Openat(...)
+				}
+				record(id, rhs)
 			}
 		}
 		return true
@@ -1264,6 +1289,13 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"B31-flag-parse", m + "cmd/sch", "package main\nimport \"flag\"\nfunc poc5() { flag.Parse() }\n", "flag.Parse"},
 		{"X11-blank-watched", m + "internal/root", "package root\nimport _ \"os/exec\"\n", "blank import of watched package"},
 		{"I5a-format-local", m + "internal/safefs", "package safefs\nimport \"time\"\nfunc CopyBeside() string { return time.Now().Format(\"2006\") }\n", "must be called on .UTC()"},
+		// Review 6 R6-1 controls: 2-type-param method receiver masquerading as
+		// package-level function, non-allowlisted os.Getenv key in cmdApply, and
+		// untrusted fd initialized via var ValueSpec.
+		{"R6-1a-indexlist-recv", m + "cmd/sch", "package main\nimport \"os\"\ntype G[A, B any] struct{}\nfunc (G[A, B]) cmdApply() string { return os.Getenv(\"SUDO_UID\") }\n", "os.Getenv is allowed only in"},
+		{"R6-1b-getenv-key", m + "cmd/sch", "package main\nimport \"os\"\nfunc cmdApply() string { return os.Getenv(\"HOME\") }\n", "must be one of"},
+		{"R6-1c-valuespec-fd", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc poc6(dirfd int, cond bool) { var d = -100; if cond { d, _ = unix.Openat(dirfd, \"x\", unix.O_RDONLY, 0) }; unix.Openat(d, \"y\", unix.O_RDONLY, 0) }\n", "not a trusted handle or openat descriptor"},
+		{"R6-1d-valuespec-const-fd", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc poc6() { var d = -100; unix.Openat(d, \"x\", unix.O_RDONLY, 0) }\n", "not a trusted handle or openat descriptor"},
 	}
 	for _, c := range cases {
 		f, err := parser.ParseFile(s.fset, c.id+".go", c.src, parser.ParseComments)
