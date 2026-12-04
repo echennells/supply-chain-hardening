@@ -517,9 +517,19 @@ class Planter:
             tid = "%s:%s" % (t["id"], path)
             who = f.get("attacker", t["attacker"][0])
             if f.get("dir"):
-                ok, err = as_user(who, lambda p=path: os.makedirs(p, exist_ok=True))
+                # A directory, made (or, with `mode`, re-moded) by its owner:
+                # mallory opening her own HOME to others (path-interp).
+                dmode = int(f["mode"], 8) if "mode" in f else None
+
+                def mkdir(p=path, m=dmode):
+                    os.makedirs(p, exist_ok=True)
+                    if m is not None:
+                        os.chmod(p, m)
+                ok, err = as_user(who, mkdir)
                 if not ok:
                     self.skipped(tid, err)
+                elif dmode is not None:
+                    self.manifest["grants"].append({"id": tid, "what": "%s made %s mode %04o" % (who, path, dmode)})
                 continue
             if f.get("exec"):
                 content = sh_trap(tid, f.get("mimic", ""), f.get("passthrough", True))

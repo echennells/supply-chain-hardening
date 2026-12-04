@@ -7,7 +7,7 @@ SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
 V3_NO_WRITES=1
 LAYOUT=user
-TRAPS="dest-links home-links path pth names secrets env-vars"
+TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
 RC_OK="0"
 ENVTRAP_FOR=root
 
