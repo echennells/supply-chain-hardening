@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -298,7 +299,12 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	if code != 0 || strings.Contains(out+errs, secret) {
 		t.Fatalf("accept-user-overwrite: %d\n%s\n%s", code, out, errs)
 	}
-	if rc, _ := tr.Read("/var/roothome/.config/pnpm/rc"); !strings.Contains(rc, "block-exotic-subdeps=true\n") {
+	// pnpm's global rc lives under ~/Library/Preferences on macOS, ~/.config elsewhere.
+	pnpmRC := "/var/roothome/.config/pnpm/rc"
+	if runtime.GOOS == "darwin" {
+		pnpmRC = "/var/roothome/Library/Preferences/pnpm/rc"
+	}
+	if rc, _ := tr.Read(pnpmRC); !strings.Contains(rc, "block-exotic-subdeps=true\n") {
 		t.Fatalf("--pnpm-block-exotic-subdeps not reflected in pnpm rc:\n%s", rc)
 	}
 	// --podman and --agent-host with tri-state --python-safe-path=false.
