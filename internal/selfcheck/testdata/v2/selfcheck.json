@@ -2704,6 +2704,20 @@
    "sha256": "05ba16d7829435a24f2ce7b5dccd3144b61f1da88d74db407745ad71d0061548"
   },
   {
+   "blob": "user-pip-07499e8e886e0cd8",
+   "class": "ours",
+   "kind": "pip",
+   "label": "written",
+   "sha256": "07499e8e886e0cd8df7c098f5fc7328951dc40a9b899bb5f7fe749e4cdbd12eb"
+  },
+  {
+   "blob": "user-pip-1d7b776a7360a2da",
+   "class": "ours",
+   "kind": "pip",
+   "label": "written",
+   "sha256": "1d7b776a7360a2da5355cadde640329ddb590ed47227001092b03dec639a0ab4"
+  },
+  {
    "blob": "user-pip-29ce8c4783aa5db7",
    "class": "ours",
    "kind": "pip",
@@ -2718,6 +2732,78 @@
    "sha256": "31de669949da3c4e0d7dbe7b118738b9ca35977c649dd0f7abcc1c775453faf6"
   },
   {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "appended",
+   "sha256": "4ca5e1b6605508f50028b769bf40e967725361fbfc4a03ed37c5a91ab7a49e42"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "no-final-newline",
+   "sha256": "71462761399cec7e01160611e1bdad2cefd5c493380abd9fda75b12fa00ff757"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "crlf",
+   "sha256": "0558540f544eb731dd7c5e8f0a09de352c7ef586b2c27f50307e6a84d9eeb4e1"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "line-dropped",
+   "line": 6,
+   "sha256": "203f76705e287cc0efd2880ca20a3b929545129620c4a36a1f80b051be94fbdf"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "line-doubled",
+   "line": 6,
+   "sha256": "b01d2ee5d54b81f1f90ad80d048c8339f8baafa306532ab4556baf96faab07b6"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "sum-flipped",
+   "sha256": "eeb28fd9bcee9309af2d7de0ce6781d5fa6fe46a92dbf64d560887043e843b16"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "sum-md5",
+   "sha256": "6cd0b95156a14653cfdbb003b5b0fb86e2af7d0ad2c09a18a16dd0f1ca732078"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "ours",
+   "kind": "pip",
+   "label": "unsigned",
+   "sha256": "b27056bcd140c8ecde885cc3a591c9527de2074d7fbb11fdd79f4b58280f1814"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "ours",
+   "kind": "pip",
+   "label": "cutoff-advanced",
+   "sha256": "2273fc76a53184d9419cabd3660adfdfd8d881c2a446e9cd66e54437754f57b2"
+  },
+  {
+   "blob": "user-pip-31de669949da3c4e",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "cutoff-garbled",
+   "sha256": "e2b32f47e14b9c8d86c80c1edfb3545b4148868be07e793af6288fef2f91ee8b"
+  },
+  {
    "blob": "user-pip-42c88bc60617cd75",
    "class": "ours",
    "kind": "pip",
@@ -2730,78 +2816,6 @@
    "kind": "pip",
    "label": "written",
    "sha256": "5c34c9b6cc9077f0c1b8eef9b74fa1f0980a97a984d5d51ad0dea2b87f78b632"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "appended",
-   "sha256": "1f4965c199f2327ce190da9ab1953b6e57433ee04f883ce10ba5629ef5e4d4a2"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "no-final-newline",
-   "sha256": "4e9db3f2af03a651e3c2dc04edbe5d439547455e1f523286438a883ee9e44418"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "crlf",
-   "sha256": "8be06229969a6d04a592940e7c38db16ccc34b44e7dd12369f2d9cdde868f6b4"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "line-dropped",
-   "line": 6,
-   "sha256": "24c287134f2f66513503b368171927c25641038f9315ae78e4fc3e539efb7691"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "line-doubled",
-   "line": 6,
-   "sha256": "60d31122d10a87fffe13fa14a9c8481bc4f227fe96d89489b9cf5870833275d0"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "sum-flipped",
-   "sha256": "feac1b218fb25a7c64dc1ece98d1bde794680ec50bdb0c2b84f296d382b65e55"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "sum-md5",
-   "sha256": "12d12735187378ee6618ab4570813590b41932bd63877e7270a0b97a0b0c3765"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "ours",
-   "kind": "pip",
-   "label": "unsigned",
-   "sha256": "bacbb6c52799c3147a1077505c45dcd9855db2422b6828ef8a47afea2d335fe4"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "ours",
-   "kind": "pip",
-   "label": "cutoff-advanced",
-   "sha256": "2273fc76a53184d9419cabd3660adfdfd8d881c2a446e9cd66e54437754f57b2"
-  },
-  {
-   "blob": "user-pip-5c34c9b6cc9077f0",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "cutoff-garbled",
-   "sha256": "e2b32f47e14b9c8d86c80c1edfb3545b4148868be07e793af6288fef2f91ee8b"
   },
   {
    "blob": "user-pip-5e160da926c87571",
@@ -2832,83 +2846,83 @@
    "sha256": "7665199bd1cf245139646cdee75bdfe0d6a5d21191ca565425d34773ad0843c7"
   },
   {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "appended",
+   "sha256": "82e068e0a75c260b7aedc0c1addf1c4a69c811a0e81bd92b77550b86e4854d7e"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "no-final-newline",
+   "sha256": "49bc36e5bd436e3f871b0b3f48d809aa157877da2bf9cfa529c211f7cdcfd03a"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "crlf",
+   "sha256": "75ef4d143a5d0917a58d9c9c5111218306d037b8cd26fac158c04ca52321b4e6"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "line-dropped",
+   "line": 5,
+   "sha256": "45f7c4b7d0de508710de48a4a054f86c7a6668d4b870c51a83be598c64a75fda"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "line-doubled",
+   "line": 5,
+   "sha256": "583d82f115e8a9495f1c568f3efe01d3b57dd06494e660be7fb75864680dd989"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "sum-flipped",
+   "sha256": "8ce9bc1436ad4b9848c39f576e3a69ac63cb96387630cc1f95cb7c837af6525d"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "sum-md5",
+   "sha256": "dcf928f8ac3a798af16fc8fa409dbbf974a5f8ae4607b541e47d88cac756e598"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "ours",
+   "kind": "pip",
+   "label": "unsigned",
+   "sha256": "ceb6117ff91c6d04d977a18a6ba0ddb4ceaff68e358872c2288062af9869679b"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "ours",
+   "kind": "pip",
+   "label": "cutoff-advanced",
+   "sha256": "26aa8cb25e9e853943096f3ab0d308cbcbcdac14f7771425f140308360f0ec9a"
+  },
+  {
+   "blob": "user-pip-7665199bd1cf2451",
+   "class": "foreign",
+   "kind": "pip",
+   "label": "cutoff-garbled",
+   "sha256": "d716b318cf59004781af09eea6a19640f8284bb962c9e22cc224cdfbe94dc865"
+  },
+  {
    "blob": "user-pip-78cad3f36ed60c79",
    "class": "ours",
    "kind": "pip",
    "label": "written",
    "sha256": "78cad3f36ed60c79cb937cead8a4bd375df989c31239524429de6235f2ca3bdb"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "appended",
-   "sha256": "535d2665cd2c76214cfe2756aad9b816f3ca63c6036f8bb87237f99bc79703a5"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "no-final-newline",
-   "sha256": "af90aef02c3f0d9a2f1fe07fc6d07a51edf320585da6919a958ec96e723f4e97"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "crlf",
-   "sha256": "16ce08be4dde6ecaf3c79734a46eb9e40a0e7b55b52d9511a379d5916566dc24"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "line-dropped",
-   "line": 5,
-   "sha256": "6e07d5e8cd15887b6d1bb017ab2c30841dc7b6daf78fd46f2b4b9ff08098f711"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "line-doubled",
-   "line": 5,
-   "sha256": "b8d316027b14c301d311d98f818f266f727bb7b4214d5e4f8d90cece2a5b0d5c"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "sum-flipped",
-   "sha256": "0f5c0454e492f8c8f9052efa1c42e684ee88f8c5a606ecbcdb4acf767d2c02fe"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "sum-md5",
-   "sha256": "62ccccb30213efde254c619b566399a243638295fbe7c5d26e3e4868bce7fcad"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "ours",
-   "kind": "pip",
-   "label": "unsigned",
-   "sha256": "0acaa79e45b3ebfc66c90ed5e5c14aa1b3ce9b408d3f2a8facc0eeeb2fae4a4f"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "ours",
-   "kind": "pip",
-   "label": "cutoff-advanced",
-   "sha256": "2273fc76a53184d9419cabd3660adfdfd8d881c2a446e9cd66e54437754f57b2"
-  },
-  {
-   "blob": "user-pip-78cad3f36ed60c79",
-   "class": "foreign",
-   "kind": "pip",
-   "label": "cutoff-garbled",
-   "sha256": "e2b32f47e14b9c8d86c80c1edfb3545b4148868be07e793af6288fef2f91ee8b"
   },
   {
    "blob": "user-pip-85552d810c505c10",
@@ -3047,6 +3061,15 @@
   {
    "class": "ours",
    "in": {
+    "s": "; Managed by ansible-supply-chain-security\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-09-01T00:00:00Z\n\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
+   },
+   "kind": "pip",
+   "label": "unsigned-body",
+   "sha256": "36360dd02b0ed11c650a7204613d91208592cda746cc0ff231b98a25ee2c2b75"
+  },
+  {
+   "class": "ours",
+   "in": {
     "s": "; Managed by ansible-supply-chain-security\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-09-01T00:00:00Z\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
    },
    "kind": "pip",
@@ -3061,6 +3084,15 @@
    "kind": "pip",
    "label": "unsigned-body",
    "sha256": "8d523bb0a93d4dc963f8712a39083fedc2756f16ebfff2c6ec7944d7c43d9182"
+  },
+  {
+   "class": "ours",
+   "in": {
+    "s": "; Managed by ansible-supply-chain-security\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-10-19T00:00:00Z\n\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
+   },
+   "kind": "pip",
+   "label": "unsigned-body",
+   "sha256": "adfb1dd27598bd6322e72cc8986dcb235572b000f29899dc6cb04158b727f760"
   },
   {
    "class": "ours",
@@ -3529,83 +3561,69 @@
    "sha256": "400ad86462460232c385d93c8c8519b349d306b5dc6df3ded848d68ed430abac"
   },
   {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "appended",
-   "sha256": "36ca61d5e150b3ca07a80b08925881955bf39fc9ef765fcc53ffaa8cdfd53ed7"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "no-final-newline",
-   "sha256": "827cbe64105836a845e50e55c12b6e36e8789a1923ada0b002de010805254cb7"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "crlf",
-   "sha256": "59808719e0222db4d30be9520786c05cfd1295f9f946e2ffb4dd83a8af4356e2"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-dropped",
-   "line": 22,
-   "sha256": "a34085d21d1c953ecaf96c6e1e6811f67930c45a3aa8112551cf930e55060503"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-doubled",
-   "line": 22,
-   "sha256": "c39f5daedcd8347410b151bcc2fad7e0554feba9d8092e27f0638bed398d2edd"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-flipped",
-   "sha256": "e5a4fff2272c0fae1a850514f01408635bb05f4a9de2b9f43ac000620ebf6f92"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-md5",
-   "sha256": "dee1d33f86b727d1b3ace0916955ea35a77274069633ecceb0dbc1e7cf722fc5"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "ours",
-   "kind": "uv",
-   "label": "unsigned",
-   "sha256": "3ff00f8de5be9a311bacfafb9256764394e2e16b14aac5031a62c023372754b2"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "ours",
-   "kind": "uv",
-   "label": "cutoff-advanced",
-   "sha256": "4cc5ad5feba9bf6fa0b7b85d6bac61fc7bb417b436e620b7cb14d782b271a94d"
-  },
-  {
-   "blob": "user-uv-400ad86462460232",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "cutoff-garbled",
-   "sha256": "7f8bff8146068d234bb7236e25320e46dc759d8f01562bf7bfba1629c1c91f62"
-  },
-  {
    "blob": "user-uv-5c53ba60c0fbcc2e",
    "class": "ours",
    "kind": "uv",
    "label": "written",
    "sha256": "5c53ba60c0fbcc2efcd26edb90a64a319d81e946b5af0b1d0a4483090fcf7dff"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "appended",
+   "sha256": "9331f35e7092e01d34edabcc7be55f3dbcede30c381fe31cfb12b4c5948914f2"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "no-final-newline",
+   "sha256": "2fb2262bf0f32309ee5d855e03fccbe991acc7f28662088cf33ab359248e8ade"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "crlf",
+   "sha256": "cc58907957dc03b03b76c5a6a4593427cd15149dc902b2aff92b54d9775e6673"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-dropped",
+   "line": 22,
+   "sha256": "070b24f7b78cba104f5c002dd46a5887b8391ea319db58ca05956afcb1ad0edc"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-doubled",
+   "line": 22,
+   "sha256": "9e82a9f014e5d4fa4fa4db9461fd4b5fc5b95e82ba1aa33e952047bf12b58bcb"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-flipped",
+   "sha256": "4f4f98850e39acd00e5299b975ee80fc0508dbe484c89dbb07a103d3ae295dda"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-md5",
+   "sha256": "573ab5979e13d5e889d0dc851634d7d45d272a54ac97d498ec63f1b04b84a20b"
+  },
+  {
+   "blob": "user-uv-5c53ba60c0fbcc2e",
+   "class": "ours",
+   "kind": "uv",
+   "label": "unsigned",
+   "sha256": "e141997c1e88c7a59bbde2153f92c4a868a93bcec2418f5f3692da7ab8a78883"
   },
   {
    "blob": "user-uv-63a8148a2f2be0d2",
@@ -3664,78 +3682,6 @@
    "sha256": "9c844439c3fef6c076b00e3b8e81b4bb39e5cd77e31abccfa5ffacaeeab6ee23"
   },
   {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "appended",
-   "sha256": "31471f6e0ebccb8eb43a97d33afe7c011acdf1202890b5037e019056926f3d07"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "no-final-newline",
-   "sha256": "30eef44ee0321b234be80244569bf59948795706e6123d4a427f10a579ab020b"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "crlf",
-   "sha256": "aa59170fc0d520351213c5de70da1ac0eaf5f2fdba45510c3b089b56830287f6"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-dropped",
-   "line": 16,
-   "sha256": "28feacc2783ca846b75fe53e86395e7c2e05e6cd94271d673bc62ac58d437da9"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "line-doubled",
-   "line": 16,
-   "sha256": "dd9aa04d8ea8e281538f5927afb5c4b0cec357636c4e76103eae6b3de27be05a"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-flipped",
-   "sha256": "505492b4011fcf8f890788c7d00126be41176b4784ca8f61b39871106cf98e29"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "sum-md5",
-   "sha256": "27443ae39b0eae32b5620365e0d0bbe062935225473ca96d736aaa1afcd193bb"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "ours",
-   "kind": "uv",
-   "label": "unsigned",
-   "sha256": "960a483b6f038bf5a140b9825359c34404443f57145caa9e2ca656b3c8cf31c0"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "ours",
-   "kind": "uv",
-   "label": "cutoff-advanced",
-   "sha256": "68ef28a6d3987298fb967618da0aedbbafd6cff36e6e18b3ca20511b34bea458"
-  },
-  {
-   "blob": "user-uv-9c844439c3fef6c0",
-   "class": "foreign",
-   "kind": "uv",
-   "label": "cutoff-garbled",
-   "sha256": "c6d0449e951bd4361a29d99e71e867919821bc27d0238b0ed4440ebcb32267bf"
-  },
-  {
    "blob": "user-uv-a374c8e93b59e9ae",
    "class": "ours",
    "kind": "uv",
@@ -3748,6 +3694,78 @@
    "kind": "uv",
    "label": "written",
    "sha256": "a82c9594053035a45df9b0e2a169c2422d826b8ea42c33fe1b864e900e1bc770"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "appended",
+   "sha256": "0bf9beb4e6e9fa97a0f1bec4adb9be67fd1dc3f8ad52718c07cf8a71109db922"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "no-final-newline",
+   "sha256": "c17e5d17a50984081bfb66be9b0ea840475b759f5676b5072a2768109bfe3365"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "crlf",
+   "sha256": "7e1d27a8656d5f34ee27ea5d68984aa00a3f66fa7163dc1d87d5f1e019d8db32"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-dropped",
+   "line": 31,
+   "sha256": "14595fe16b49360da28e7fe4203d15f5286ad0ddf10dafdb4bc4ae2fbcd8d6db"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "line-doubled",
+   "line": 31,
+   "sha256": "910aad9e62a423ee55c803f063c58487a1d528f2202e1eaaa8383b0c24fbe9e6"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-flipped",
+   "sha256": "c0b482c52608b0926892f562f92523dc4cdc161958cbe2a4f49d4790d15de27a"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "sum-md5",
+   "sha256": "4bbfb41a5c12e526d9dc1214d7cf3c68848a6dcd6ff58d15527a7dec744e88b3"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "ours",
+   "kind": "uv",
+   "label": "unsigned",
+   "sha256": "8000dccdbde9f3a178ea1779371adadd461ac74c7e4d1761b43bce8597408687"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "ours",
+   "kind": "uv",
+   "label": "cutoff-advanced",
+   "sha256": "7444c4d6049b90510af3070b78a443a3b1457b36cce82756d75d0be8653a1ed8"
+  },
+  {
+   "blob": "user-uv-a82c9594053035a4",
+   "class": "foreign",
+   "kind": "uv",
+   "label": "cutoff-garbled",
+   "sha256": "acbf00975a67039903d844470c6835ba298bca49494d23dd585094b060043257"
   },
   {
    "blob": "user-uv-a9514d695ae4b7d9",
@@ -3778,6 +3796,13 @@
    "sha256": "cb0a173beb13c5343d25788976f159adf40c5dc2f949880a67146d10e1e6a9d4"
   },
   {
+   "blob": "user-uv-d490e2602aedafe2",
+   "class": "ours",
+   "kind": "uv",
+   "label": "written",
+   "sha256": "d490e2602aedafe29bcbd9aedba7b8aa092c288cae40fc4e45f7f6437a236302"
+  },
+  {
    "blob": "user-uv-de4bf960e2b86ff3",
    "class": "ours",
    "kind": "uv",
@@ -3806,76 +3831,83 @@
    "sha256": "f27415b06cdfbcb456ce35ac6d9c0d4763577fa8390889959428ad33a08e3766"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
+   "class": "ours",
+   "kind": "uv",
+   "label": "written",
+   "sha256": "f4b4b964718cee5a1b61242e52b13b18b64eb78bcf0c0cf62914a45fb5638e9f"
+  },
+  {
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "appended",
-   "sha256": "ba42373152bc94f5fa836d146ec09ded34fa91773b92123e15fc942323aab48c"
+   "sha256": "fc8cb570a975602f1c29476250bc7046d097e4f063e0c1a8190b8706d8e55c15"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "no-final-newline",
-   "sha256": "2235f7d52b2a9665cf724f3e06118384b04d0e6d867ec6121a263573519da8e8"
+   "sha256": "ed15681f7ef56754045f36ef763f368a18ec4715887c78bdd4bc273ab941e64d"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "crlf",
-   "sha256": "b8eec0eb6dfce4c5bd816f7428d7927b396d3e4f15fccfa021c57dc2f23ff17a"
+   "sha256": "3dc4d55cb46241d93cf7c93fd37dfba2e73b04026a62d58506a6ba2eb5b7aba3"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "line-dropped",
    "line": 4,
-   "sha256": "706ed08d74d234d590f93a2eb869f800c3703e375c650b0d8246771a5c1d4441"
+   "sha256": "a6fa47f6ec15114cbaba2449a75d3ec82ecc128027f6e46622c66b3eb385b4e5"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "line-doubled",
    "line": 4,
-   "sha256": "14f1ea4b8515a900bbd8c1a2f85e75110bf8ca63fa6e332acce1019887f7e09a"
+   "sha256": "5ea6d066027c43f3faf3ccdd2a5d2e74a15b46af771d00c47286a01713ac015e"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "sum-flipped",
-   "sha256": "3e05b6284ce1e9dabdcb6171d837feb9534fb82b7408374e1d452c7591cbc659"
+   "sha256": "181bb4e6b58b25eb7edcc36944f399171bd46fa05b8658378cd5522647e85a45"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "sum-md5",
-   "sha256": "dd7b00934e81b261fb3d25532f2ebae74b5eddd0e8513650a386a84a630f51dd"
+   "sha256": "e573277d9cf978f437403e143946660965f62f4e69dec60616d0e8687cc3fef7"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
-   "class": "ours",
+   "blob": "user-uv-f4b4b964718cee5a",
+   "class": "foreign",
    "kind": "uv",
    "label": "unsigned",
-   "sha256": "14e02c68c41b0d058d13b09ca512db566eafa2522feb0117e7b831b8801b37cb"
+   "sha256": "445eb854d64df7d5b3cc56d98000f989b33e1528d4ebcad638c3bed4f1e8cdb7"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
-   "class": "ours",
+   "blob": "user-uv-f4b4b964718cee5a",
+   "class": "foreign",
    "kind": "uv",
    "label": "cutoff-advanced",
-   "sha256": "c782a10902fd1031d8ff759a06e34ee23c91032a0e7bc7941e11614f7797a98b"
+   "sha256": "63d42ceddaa3b37b605269438071f8f0ec3989b1974a625c9671849cd6222ce4"
   },
   {
-   "blob": "user-uv-f27415b06cdfbcb4",
+   "blob": "user-uv-f4b4b964718cee5a",
    "class": "foreign",
    "kind": "uv",
    "label": "cutoff-garbled",
-   "sha256": "4027738992bf3173faefd33e7c75944d16ee68914bbd1c1db3b858522354ff14"
+   "sha256": "c5fbc00a3766863d27a45f134c5dcbef2f4bc7ebc26bf73ed73f837865dace6c"
   },
   {
    "class": "ours",
@@ -3986,6 +4018,15 @@
    "sha256": "b4d8458d80c76339a65170eac8cf3e70c508cd1c217b7d139b85e00842c1f617"
   },
   {
+   "class": "foreign",
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19\n\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "kind": "uv",
+   "label": "unsigned-body",
+   "sha256": "877a7c421d82ed5cded635e339bab784c2dda6927cbbe6c813dbf55f0990e23b"
+  },
+  {
    "class": "ours",
    "in": {
     "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
@@ -4011,6 +4052,15 @@
    "kind": "uv",
    "label": "unsigned-body",
    "sha256": "1b7c82ed0c46ef9ce8edd651ce5a3a44c663cd9df43139890380410793b1d868"
+  },
+  {
+   "class": "foreign",
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19T00:00:00Z\n\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "kind": "uv",
+   "label": "unsigned-body",
+   "sha256": "445eb854d64df7d5b3cc56d98000f989b33e1528d4ebcad638c3bed4f1e8cdb7"
   },
   {
    "class": "ours",
@@ -9643,6 +9693,15 @@
   },
   {
    "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19\n\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:340786489597b288834ddbb31a136d1c8b92999410bc183a644cd3253703a75a\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19\n\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
     "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
    },
    "out": {
@@ -9665,6 +9724,15 @@
    },
    "out": {
     "s": "# Managed by ansible-supply-chain-security; self-check sha256:ae9ab649f77f5bf085a3fe538f3194932105305651c2321e3c507404ca8944de\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19T00:00:00.5Z\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "# Managed by ansible-supply-chain-security\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19T00:00:00Z\n\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
+   },
+   "out": {
+    "s": "# Managed by ansible-supply-chain-security; self-check sha256:73636d0499a53c0d8452c46d18a5a2e239623ab43d9bcb041a5f17e2ed260b8c\n#\n# index-strategy = \"first-index\" closes the dependency-confusion attack\n# class: if a package exists on the primary index, uv refuses to fall\n# through to a secondary index even when the name matches. Without this,\n# extra-index-url configurations can be exploited by an attacker\n# publishing a same-named package to a public index. Universal across\n# all current uv versions.\nindex-strategy = \"first-index\"\n\n# Empty allow-insecure-host explicitly documents intent that no host\n# gets TLS verification bypass. Override via the uv_allow_insecure_host\n# role var if you have a private registry behind a self-signed cert.\nallow-insecure-host = []\n\n# Reject packages published after this instant\n# (release_age_hours = 48 back from the clock, rounded down to midnight UTC).\n# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)\n# only from 0.9.17; older uv rejects it and with it this whole file, which is\n# also written to /etc/uv/uv.toml for every uv on the host. It is set at\n# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is\n# advanced in place, otherwise re-apply the role to advance it.\nexclude-newer = \"2026-10-19T00:00:00Z\n\"\n\n# Force wheels only — blocks setup.py execution from source distributions.\nno-build = true\n\n[pip]\n# Verify hashes when present (lockfiles), but don't require them for\n# ad-hoc installs.\nverify-hashes = true\n"
    },
    "rc": 0
   },
@@ -10309,6 +10377,15 @@
   },
   {
    "in": {
+    "s": "; Managed by ansible-supply-chain-security\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-09-01T00:00:00Z\n\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
+   },
+   "out": {
+    "s": "; Managed by ansible-supply-chain-security; self-check sha256:a94194163b07e8c4f12ba3ad0269b207661afde4f7cc3841dfbe392c21577214\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-09-01T00:00:00Z\n\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
     "s": "; Managed by ansible-supply-chain-security\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-09-01T00:00:00Z\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
    },
    "out": {
@@ -10322,6 +10399,15 @@
    },
    "out": {
     "s": "; Managed by ansible-supply-chain-security; self-check sha256:129e88182c83d349c1a32c1a18a5e571b85936fdfcec5a126a179be9a0a3a016\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-10-19T00:00:00.5Z\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
+   },
+   "rc": 0
+  },
+  {
+   "in": {
+    "s": "; Managed by ansible-supply-chain-security\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-10-19T00:00:00Z\n\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
+   },
+   "out": {
+    "s": "; Managed by ansible-supply-chain-security; self-check sha256:a94194163b07e8c4f12ba3ad0269b207661afde4f7cc3841dfbe392c21577214\n[global]\ndisable-pip-version-check = true\n; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on\n; ten pre-26 pips). MUST live under [global]: under [install] it does not cover\n; `pip download`, `pip wheel` or `pip index`. Silently OPEN for --find-links,\n; direct path/URL installs, and any simple index without PEP 700 upload-time\n; metadata -- which is why supply-chain-verify never reports a parsed value as\n; proof of enforcement on its own.\nuploaded-prior-to = 2026-10-19T00:00:00Z\n\n\n[install]\n; Refuses sdists (source distributions) that pip RESOLVES, from an index or\n; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack\n; where setup.py executes arbitrary code at install time. NOT an sdist named\n; by path or URL: `pip install ./x.tar.gz` still runs its setup.py (MEASURED on\n; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM\n; compromise, which shipped its payload inside the WHEEL (.pth +\n; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:\n; sdist-only packages (rare for popular libs, common for niche/old/pre-release)\n; will fail to install. Set pip_only_binary: false to disable.\nonly-binary = :all:\n"
    },
    "rc": 0
   },

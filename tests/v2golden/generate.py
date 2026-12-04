@@ -142,6 +142,25 @@ def walk_tasks(items):
                 yield from walk_tasks(t[k])
 
 
+def is_probe_failed_when(t):
+    """True when a task's failed_when only suppresses failure (False) or checks
+    its own registered probe's .rc (S3C1R2-7)."""
+    fw = t.get("failed_when")
+    reg = t.get("register")
+    conds = fw if isinstance(fw, list) else [fw]
+    for c in conds:
+        if c is False:
+            continue
+        if not (isinstance(c, str) and isinstance(reg, str) and reg):
+            return False
+        if not re.search(rf"\b{re.escape(reg)}\.rc\b", c):
+            return False
+        idents = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", c))
+        if not idents <= {reg, "rc", "default", "not", "in"}:
+            return False
+    return True
+
+
 def discover(src):
     ucf = {}        # kind -> set of body expressions
     templates = []  # (file, src, dest)
@@ -156,9 +175,11 @@ def discover(src):
             key = (fn, t.get("name"))
             if key in ASSERTS_RUN:
                 asserts[key] = t
-            elif any(m in t for m in ("ansible.builtin.assert", "assert", "ansible.builtin.fail", "fail")) \
+            elif any(m in ("assert", "fail") or m.endswith(".assert") or m.endswith(".fail") for m in t) \
                     and key not in ASSERTS_HOST:
                 sys.exit(f"tasks/{fn}: assert/fail task {t.get('name')!r} is not classified")
+            if "failed_when" in t and key not in ASSERTS_HOST and not is_probe_failed_when(t):
+                sys.exit(f"tasks/{fn}: failed_when on {t.get('name')!r} is not a probe rc check: {t['failed_when']!r}")
             env = t.get("environment") or {}
             if isinstance(env, dict) and "SCH_UCF_BODY" in env:
                 cmd = t.get("ansible.builtin.script") or (t.get("ansible.builtin.command") or {}).get("cmd", "")
@@ -324,6 +345,11 @@ def cases():
     add("h8761", {"release_age_hours": 8761})
     add("uv-pin-bad", {"uv_exclude_newer": "yesterday"})
     add("pip-pin-offset", {"pip_uploaded_prior_to": "2026-09-01T00:00:00+00:00"})
+    # S3C1R2-4: trailing-newline cutoffs v2's Python `$` lets through (v2 writes
+    # invalid TOML for uv, valid pip.conf for pip; v3 refuses all three).
+    add("uvZ-nl", {"uv_exclude_newer": "2026-10-19T00:00:00Z\n"})
+    add("pip-nl", {"pip_uploaded_prior_to": "2026-09-01T00:00:00Z\n"})
+    add("uvdate-nl-nopip", {"uv_exclude_newer": "2026-10-19\n", "pip_age_gate": False})
     add("bun-auto", {"bun_auto": "fallback"})
     add("bun-scanner", {"bun_security_scanner": "@socketsecurity/bun-security-scanner"})
     add("bun-scanner-old", {"bun_security_scanner": "@socketsecurity/bun-security-scanner"}, bun="1.1.38")

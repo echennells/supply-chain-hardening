@@ -5,9 +5,9 @@
 # there is none) must then fail. Prints one line per mutant and exits non-zero if
 # any survives. Run from the repo root, with Go:
 #   bash tests/v2golden/mutants.sh [id-prefix]
-# V*: render's checks, each deleted (S3C1-2, S3C1-3, S3C1-5); U*: output or
-# ambient state planted in a pure package (S3C1-4); W*: Merge's npm view
-# (S3C1-1, S3C1-6).
+# V*: render's checks, each deleted (S3C1-2, S3C1-3, S3C1-5); K*: regex
+# weakening (S3C1R2-3); U*: output or ambient state planted in a pure package
+# (S3C1-4, S3C1R2-2); W*: Merge's npm view (S3C1-1, S3C1-6, S3C1R2-1, S3C1R2-6).
 set -u
 root=$(pwd)
 only="${1:-}"
@@ -15,18 +15,31 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 survived=0
 # Fields are separated by |~| (code holds |): id, package, file, the text to
-# replace (its first occurrence), the replacement, and the package to test.
+# replace (its first occurrence), the replacement, optional package to test,
+# and optional stdlib import to inject into `import (` (e.g. context, encoding/json).
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   id=${line%%"|~|"*}; rest=${line#*"|~|"}
   pkg=${rest%%"|~|"*}; rest=${rest#*"|~|"}
   file=${rest%%"|~|"*}; rest=${rest#*"|~|"}
   from=${rest%%"|~|"*}; rest=${rest#*"|~|"}
-  case "$rest" in *"|~|"*) to=${rest%%"|~|"*}; tpkg=${rest#*"|~|"} ;; *) to=$rest; tpkg="" ;; esac
+  tpkg=""; imp=""
+  case "$rest" in
+    *"|~|"*)
+      to=${rest%%"|~|"*}; rest=${rest#*"|~|"}
+      case "$rest" in
+        *"|~|"*) tpkg=${rest%%"|~|"*}; imp=${rest#*"|~|"} ;;
+        *) tpkg=$rest ;;
+      esac ;;
+    *) to=$rest ;;
+  esac
   case "$id" in "$only"*) ;; *) continue ;; esac
   tpkg="${tpkg:-$pkg}"
   rm -rf "$work/t" && cp -r "$root" "$work/t"
   f="$work/t/internal/$pkg/$file"
+  if [ -n "$imp" ]; then
+    IMP="$imp" perl -0pi -e 's/^import \(/import (\n\t"$ENV{IMP}"/m or die "no import\n"' "$f" || { echo "$id: import failed"; survived=1; continue; }
+  fi
   FROM="$from" TO="$to" perl -0pi -e 'my $n = s/\Q$ENV{FROM}\E/$ENV{TO}/; die "no match\n" unless $n' "$f" || { echo "$id: pattern not found"; survived=1; continue; }
   if ! (cd "$work/t" && go vet "./internal/$pkg" >/dev/null 2>&1); then
     echo "$id does not build ($pkg/$file)"; survived=1; continue
@@ -93,15 +106,34 @@ U05|~|render|~|settings.go|~|	var errs []error|~|	var errs []error; fmt.Println(
 U06|~|render|~|settings.go|~|	var errs []error|~|	var errs []error; fmt.Printf("%s", s.GoProxy)
 U07|~|npmrc|~|npmrc.go|~|	if bytes.IndexByte(existing, 0) >= 0 {|~|	println(string(existing)); if bytes.IndexByte(existing, 0) >= 0 {|~|render
 U08|~|npmrc|~|npmrc.go|~|	if bytes.IndexByte(existing, 0) >= 0 {|~|	print(string(existing)); if bytes.IndexByte(existing, 0) >= 0 {|~|render
+U09|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = now.AddDate(0, 0, -2); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U10|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = fmt.Sprint(now); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U11|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = fmt.Errorf("%v", now); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U12|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	var _ fmt.Stringer = now; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U13|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	var _s string; _, _ = fmt.Scanln(&_s); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U14|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	var _t time.Time; _ = _t.UnmarshalText(nil); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render
+U15|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_ = context.WithTimeout; y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render|~|context
+U16|~|policy|~|policy.go|~|	y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|	_, _ = json.Marshal(now); y, m, d := civilDate(now.Unix() - int64(h)*3600)|~|render|~|encoding/json
+K01|~|render|~|settings.go|~|	wordRe     = regexp.MustCompile(`^[a-z][a-z-]*$`)|~|	wordRe     = regexp.MustCompile(`(?m)^[a-z][a-z-]*$`)
+K02|~|render|~|settings.go|~|	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_-]+$`)|~|	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_'"-]+$`)
+K03|~|render|~|settings.go|~|	hostRe     = regexp.MustCompile(`^[A-Za-z0-9*.:_-]+$`)|~|	hostRe     = regexp.MustCompile(`(?m)^[A-Za-z0-9*.:_-]+$`)
+K04|~|render|~|settings.go|~|	registryRe = regexp.MustCompile(`^[A-Za-z0-9.:_-]+(/[A-Za-z0-9._-]+)*$`)|~|	registryRe = regexp.MustCompile(`^[A-Za-z0-9.:_"-]+(/[A-Za-z0-9._"-]+)*$`)
+K05|~|render|~|settings.go|~|	pathRe     = regexp.MustCompile(`^/[A-Za-z0-9._/-]*$`)|~|	pathRe     = regexp.MustCompile(`^/[A-Za-z0-9._'"/-]*$`)
+K06|~|render|~|settings.go|~|	crateRe    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)|~|	crateRe    = regexp.MustCompile(`^[A-Za-z0-9_"-]+$`)
+K07|~|render|~|settings.go|~|	versionRe  = regexp.MustCompile(`^[0-9A-Za-z.+-]+$`)|~|	versionRe  = regexp.MustCompile(`^[0-9A-Za-z."+-]+$`)
+K08|~|render|~|settings.go|~|	goRe = regexp.MustCompile(`^[A-Za-z0-9.,:/|*_+=@%~-]*$`)|~|	goRe = regexp.MustCompile("^[A-Za-z0-9.,:/|*_+=@%~\\n-]*$")
+K09|~|render|~|settings.go|~|	goRe = regexp.MustCompile(`^[A-Za-z0-9.,:/|*_+=@%~-]*$`)|~|	goRe = regexp.MustCompile(`(?m)^[A-Za-z0-9.,:/|*_+=@%~-]*$`)
 W01|~|npmrc|~|npmrc.go|~|	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {|~|	if d := s.dropV2(seg); d || len(nv.targets) >= 0 || s.stricter {
 W02|~|npmrc|~|npmview.go|~|		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {|~|		if j := strings.IndexByte(seg, ']'); j > 0 && strings.Trim(seg[j+1:], " \t") == "" {
 W03|~|npmrc|~|npmview.go|~|		if j, ok := parseJSON(v); ok {|~|		if j, ok := parseJSON(v); false && ok {
-W04|~|npmrc|~|npmview.go|~|		return s.mayBe(p), true|~|		return nil, true
+W04|~|npmrc|~|npmview.go|~|			if ms := s.mayBe(p); len(ms) > 0 {|~|			if ms := []string(nil); len(ms) > 0 {
 W05|~|npmrc|~|npmview.go|~|	if !isArray && (val.kind == jsNull || val.kind == jsObj) {|~|	if !isArray && val.kind == jsObj {
 W06|~|npmrc|~|npmview.go|~|(v == "false" || v == "null")|~|(v == "null")
 W07|~|npmrc|~|npmrc.go|~|					s.stricter = true|~|					s.stricter = false
 W08|~|npmrc|~|npmview.go|~|		if p != "__proto__" {|~|		if true {
-W09|~|npmrc|~|npmview.go|~|					sec.targets, sec.dyn = s.resolveTop(top)|~|					sec.targets, sec.dyn = nil, false
+W09|~|npmrc|~|npmview.go|~|					sec.targets, sec.dyn, secBefore = s.resolveTop(top)|~|					sec.targets, sec.dyn, secBefore = nil, false, false
 W10|~|npmrc|~|npmview.go|~|		if strings.Contains(valText, "\u2028") || strings.Contains(valText, "\u2029") {|~|		if false {
+W11|~|npmrc|~|npmrc.go|~|		if !d && nv.before && s.ours("min-release-age") {|~|		if false && !d && nv.before && s.ours("min-release-age") {
+W12|~|npmrc|~|npmview.go|~|&& (npm10 || s[k] != '?') {|~|&& (s[k] != '?') {
 LIST
 exit "$survived"

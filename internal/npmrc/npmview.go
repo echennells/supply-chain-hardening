@@ -33,11 +33,13 @@ type npmSection struct {
 }
 
 // npmLine is what npm makes of one line (a part between \n and \r): its kind,
-// and for a section header or a top-level key line, the block's keys it sets.
+// and for a section header or a top-level key line, the block's keys it sets
+// and whether it sets (or may expand to) top-level "before" (S3C1R2-1).
 type npmLine struct {
 	kind    int // lineNone, lineSection, lineKey
 	targets []string
 	dyn     bool
+	before  bool
 }
 
 const (
@@ -81,24 +83,37 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 		if j := strings.IndexByte(seg, ']'); j > 0 && allJSSpace(seg[j+1:]) {
 			name := jsString(iniUnsafe(seg[1:j]))
 			*sec = npmSection{in: true}
+			secBefore := false
 			if name != "__proto__" {
 				top, single := topOfSplit(name)
 				if single && top == name {
 					// out[name] = out[name] || {}: only a falsy value of the
-					// block's is replaced by an object
+					// block's is replaced by an object; dynamic names expand in
+					// #loadObject and overwrite any block key. "before" is never
+					// in the block, so [before] always sets out["before"] = {}.
 					if v := s.blockValue(name); s.ours(name) && (v == "false" || v == "null") {
 						sec.targets = []string{name}
-					} else if p, d := envPattern(name); d {
-						sec.targets, sec.dyn = s.mayBe(p), true
+					} else {
+						for _, npm10 := range []bool{false, true} {
+							if p, d := envPattern(name, npm10); d {
+								for _, k := range s.mayBe(p) {
+									if !containsKey(sec.targets, k) {
+										sec.targets = append(sec.targets, k)
+									}
+								}
+								sec.dyn = true
+							}
+						}
 					}
+					_, _, secBefore = s.resolveTop(name)
 				} else {
-					sec.targets, sec.dyn = s.resolveTop(top)
+					sec.targets, sec.dyn, secBefore = s.resolveTop(top)
 				}
 			}
 			if sec.targets == nil {
 				sec.dyn = false
 			}
-			return npmLine{kind: lineSection, targets: sec.targets, dyn: sec.dyn}
+			return npmLine{kind: lineSection, targets: sec.targets, dyn: sec.dyn, before: secBefore}
 		}
 	}
 	// ^([^=]+)(=(.*))?$, where . matches no U+2028 or U+2029
@@ -136,21 +151,47 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 	if !isArray && (val.kind == jsNull || val.kind == jsObj) {
 		top, _ = topOfSplit(key)
 	}
-	ts, dyn := s.resolveTop(top)
-	return npmLine{kind: lineKey, targets: ts, dyn: dyn}
+	ts, dyn, before := s.resolveTop(top)
+	return npmLine{kind: lineKey, targets: ts, dyn: dyn, before: before}
 }
 
-// resolveTop: the block's keys a top-level name becomes once #loadObject has
-// expanded ${VAR} in it.
-func (s *scanner) resolveTop(top string) ([]string, bool) {
-	p, dyn := envPattern(top)
-	if dyn {
-		return s.mayBe(p), true
+// resolveTop: the block's keys a top-level name becomes (or may become) once
+// #loadObject has expanded ${VAR} in it (under npm 11/12 or npm 10 rules),
+// and whether it is or may become "before" (S3C1R2-1, S3C1R2-6).
+func (s *scanner) resolveTop(top string) (targets []string, dyn bool, before bool) {
+	for _, npm10 := range []bool{false, true} {
+		p, d := envPattern(top, npm10)
+		if d {
+			if ms := s.mayBe(p); len(ms) > 0 {
+				for _, k := range ms {
+					if !containsKey(targets, k) {
+						targets = append(targets, k)
+					}
+				}
+				dyn = true
+			}
+			if wildMatch(p, "before") {
+				before = true
+			}
+		} else {
+			if s.ours(p[0]) && !containsKey(targets, p[0]) {
+				targets = append(targets, p[0])
+			}
+			if p[0] == "before" {
+				before = true
+			}
+		}
 	}
-	if s.ours(p[0]) {
-		return []string{p[0]}, false
+	return targets, dyn, before
+}
+
+func containsKey(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
 	}
-	return nil, false
+	return false
 }
 
 // mayBe: the block's keys a name with wildcards (p, split at each ${VAR}) can
@@ -184,12 +225,14 @@ func wildMatch(p []string, k string) bool {
 	return strings.HasSuffix(rest, p[len(p)-1])
 }
 
-// envPattern is @npmcli/config's envReplace (lib/env-replace.js:
-// /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g) with every substitution left open:
-// the literal parts around each ${NAME}, and whether there is any. An odd run
+// envPattern is @npmcli/config's envReplace (lib/env-replace.js) with every
+// substitution left open: the literal parts around each ${NAME}, and whether
+// there is any. For npm 11 and 12 (npm10=false), the pattern is
+// /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g; for npm 10 (npm10=true), "?" is part
+// of the variable name (/(?<!\\)(\\*)\$\{([^${}]+)\}/g, S3C1R2-6). An odd run
 // of backslashes keeps the expression, less (n+1)/2 of them; an even run
 // keeps half of them and substitutes.
-func envPattern(s string) ([]string, bool) {
+func envPattern(s string, npm10 bool) ([]string, bool) {
 	var parts []string
 	var cur strings.Builder
 	dyn := false
@@ -208,13 +251,13 @@ func envPattern(s string) ([]string, bool) {
 		end := -1
 		if strings.HasPrefix(s[j:], "${") {
 			k := j + 2
-			for k < len(s) && !strings.ContainsRune("${}?", rune(s[k])) {
+			for k < len(s) && s[k] != '$' && s[k] != '{' && s[k] != '}' && (npm10 || s[k] != '?') {
 				k++
 			}
-			if k > j+2 {
-				if k < len(s) && s[k] == '}' {
+			if k > j+2 && k < len(s) {
+				if s[k] == '}' {
 					end = k + 1
-				} else if k+1 < len(s) && s[k] == '?' && s[k+1] == '}' {
+				} else if !npm10 && s[k] == '?' && k+1 < len(s) && s[k+1] == '}' {
 					end = k + 2
 				}
 			}

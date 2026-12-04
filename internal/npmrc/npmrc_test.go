@@ -241,6 +241,106 @@ func TestMergeBasics(t *testing.T) {
 	}
 }
 
+// S3C1R2-1 and S3C1R2-6: every spelling npm resolves to top-level "before"
+// (or may expand to "before" from the environment) carries the "before" unsure
+// note when the block sets min-release-age, matching plain before=... (the
+// control); npm 10's ${A?B} forms are removed when they may become a block key.
+func TestMergeBeforeSpellings(t *testing.T) {
+	blk, err := Merge(nil, false, []byte(testSettings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := string(blk.Content)
+	mustNote := []struct {
+		name, line string
+	}{
+		{"control-plain", "before=2099-12-31\n"},
+		{"env-prefix", "${X?}before=2099-12-31\n"},
+		{"env-mid", "bef${X?}ore=2099-12-31\n"},
+		{"env-null", "${X?}before=null\n"},
+		{"env-npm10", "${A?B}before=2099-12-31\n"},
+		{"json-array", "'[\"before\"]'=2099-12-31\n"},
+		{"json-nested-array", "'[[\"before\"]]'=2099-12-31\n"},
+		{"json-escape", "\"bef\\u006fre\"=2099-12-31\n"},
+		{"dotted-null", "before.x=null\n"},
+		{"dotted-obj", "before.x='{}'\n"},
+		{"dotted-proto", "__proto__.before.x=null\n"},
+		{"array-key", "before[]=2099-12-31\n"},
+		{"section", "[before]\na=1\n"},
+		{"section-uspace", "[before]\u2005\na=1\n"},
+		{"section-dotted", "[before.x]\na=1\n"},
+		{"section-env", "[${X?}before]\na=1\n"},
+	}
+	hasBefore := func(notes []string) bool {
+		for _, n := range notes {
+			if strings.HasPrefix(n, "unsure line ") && strings.Contains(n, "before, which npm uses instead of min-release-age") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range mustNote {
+		r, err := Merge([]byte(block+c.line), true, []byte(testSettings))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !hasBefore(r.Notes) {
+			t.Errorf("%s (%q): missing before note; notes=%q", c.name, c.line, r.Notes)
+		}
+		if !strings.Contains(string(r.Content), c.line) {
+			t.Errorf("%s: before line should be kept and noted, not removed", c.name)
+		}
+	}
+	// CONTROL: lines that do NOT set top-level before get no before note.
+	for _, c := range []struct {
+		name, line string
+	}{
+		{"dotted-string", "before.x=1\n"},
+		{"escaped-dot", "before\\.x=null\n"},
+		{"in-other-section", "[other]\nbefore=2099-12-31\n"},
+		{"unrelated", "registry=https://r.example/\n"},
+	} {
+		r, err := Merge([]byte(block+c.line), true, []byte(testSettings))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if hasBefore(r.Notes) {
+			t.Errorf("%s (%q): unexpected before note: %q", c.name, c.line, r.Notes)
+		}
+	}
+	// CONTROL: a body without min-release-age emits no before note.
+	noMRA := "; Managed by ansible-supply-chain-security\nignore-scripts=true\n"
+	for _, c := range mustNote {
+		r, err := Merge([]byte(c.line), true, []byte(noMRA))
+		if err != nil {
+			t.Errorf("no-mra %s: %v", c.name, err)
+			continue
+		}
+		if hasBefore(r.Notes) {
+			t.Errorf("no-mra %s: unexpected before note when block has no min-release-age: %q", c.name, r.Notes)
+		}
+	}
+	// S3C1R2-6: npm 10's ${A?B} forms that may expand to a block key are removed fail-closed.
+	for _, c := range []struct {
+		name, line string
+	}{
+		{"npm10-key", "${A?B}=false\n"},
+		{"npm10-sec-dotted", "[${A?B}.x]\ny=1\n"},
+		{"npm10-sec-plain", "[${A?B}]\ny=1\n"},
+	} {
+		r, err := Merge([]byte(block+c.line), true, []byte(testSettings))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if len(r.Removed) == 0 || strings.Contains(string(r.Content), c.line) {
+			t.Errorf("%s (%q): expected fail-closed removal; removed=%q notes=%q", c.name, c.line, r.Removed, r.Notes)
+		}
+	}
+}
+
 // FuzzMerge checks, for any file and two sets of settings:
 //   - the merge is idempotent (a second one changes nothing and removes nothing);
 //   - the block is on top, once: one begin line and one end line in the file;

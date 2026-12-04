@@ -18,8 +18,12 @@
 // it; a quoted key JSON.parse makes one of them; and, failing closed, a key holding
 // ${VAR} that npm may expand to one of them. This departs from v2 on purpose
 // (v2 keeps these lines, a v2 defect: npm then reads the user's value) and is
-// a DECISION FOR ERIC, as it takes out lines v2 keeps. tests/npmini holds
-// Merge's output to what npm 10, 11 and 12 themselves read.
+// a DECISION FOR ERIC, as it takes out lines v2 keeps. Any spelling npm reads
+// as (or may expand to) top-level "before" is kept and carries the "before"
+// unsure note when the block sets min-release-age (S3C1R2-1; whether to remove
+// "before" lines instead, and how to treat npm 12's ignore-extension, are
+// DECISIONS FOR ERIC). tests/npmini holds Merge's output to what npm 10, 11
+// and 12 themselves read.
 //
 // The block carries a checksum of its own lines, so an intact block (v2's or
 // v3's, the same bytes) is recognised and replaced, and a block someone edited
@@ -305,6 +309,9 @@ func (s *scanner) drop(seg string) bool {
 	mark := len(s.notes)
 	s.stricter = false
 	if d := s.dropV2(seg); d || len(nv.targets) == 0 || s.stricter {
+		if !d && nv.before && s.ours("min-release-age") {
+			s.unsure("before, which npm uses instead of min-release-age")
+		}
 		return d
 	}
 	// what v2 said about the line ("unsure ...") gives way to the removal

@@ -6,6 +6,7 @@ package npmrc
 // npmmodel_test.go to npm's reading, so that FuzzMerge can rely on the model.
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
@@ -25,8 +26,10 @@ import (
 const regenerate = "regenerate the npm differential: tests/npmini/run.sh <scratch-dir> on a host with podman, then copy <scratch-dir>/resolve.json.gz to internal/npmrc/testdata/npm/"
 
 type npmRead struct {
-	Vals  map[string]string `json:"vals"`
-	Error string            `json:"error"`
+	Vals      map[string]string `json:"vals"`
+	Flat      map[string]string `json:"flat"`
+	FlatError string            `json:"flatError,omitempty"`
+	Error     string            `json:"error"`
 }
 
 type npmEnvs struct {
@@ -284,25 +287,41 @@ func TestNpmModelMatchesNpm(t *testing.T) {
 // TestMergeOutputsInNpm: npm, reading each of Merge's outputs, gets the
 // block's value for every one of the block's keys (a stricter min-release-age
 // kept with its note excepted), in both environments, and can load the file.
-// And no top-level key of an output may become one of the block's keys in
-// some other environment (the model's mayBecome).
+// Where flat.before differs from the block's (npm 11/12 flatten user "before"
+// over min-release-age), an unsure note must name "before" (unless a stricter
+// min-release-age shifted it with no own "before"). Flat ignoreExtension must
+// also match the block (unless noted; npm 12 ignore-extension user overrides
+// are DECISION FOR ERIC S3C1R2-5, and minReleaseAgeExclude is recorded for
+// visibility, DECISION FOR ERIC S3C1R2-9). And no top-level key of an output
+// may become one of the block's keys (or "before", unnoted) in another env.
 func TestMergeOutputsInNpm(t *testing.T) {
 	g := loadNpm(t)
 	var bad []string
 	silent := 0
 	outs := 0
+	mraExcludeDiffs := 0
 	for _, o := range g.Outputs {
 		if o.Err != "" {
 			continue
 		}
 		outs++
 		id := fmt.Sprintf("out:%d:%s", o.In, o.Body)
+		r, _ := Merge(g.in[o.In], true, g.bodies[o.Body])
+		names := envNames(whatwgUTF8(r.Content))
+		stricter := hasNote(Result{Notes: o.Notes}, "stricter min-release-age")
+		beforeNoted := hasBeforeNote(o.Notes)
 		var why []string
 		for _, v := range g.Npm {
 			blk, _ := g.read("block:"+o.Body, v.Version)
 			got, _ := g.read(id, v.Version)
 			in, _ := g.read(fmt.Sprintf("in:%d", o.In), v.Version)
-			for _, env := range []*npmRead{&got.A, got.B} {
+			_, hasMRA := blk.A.Vals["min-release-age"]
+			type envPair struct {
+				read   *npmRead
+				lookup func(string) (string, bool)
+			}
+			for _, ep := range []envPair{{&got.A, envA}, {got.B, envB(names)}} {
+				env := ep.read
 				if env == nil {
 					continue
 				}
@@ -315,22 +334,46 @@ func TestMergeOutputsInNpm(t *testing.T) {
 					continue
 				}
 				for _, k := range sortedKeys(blk.A.Vals) {
-					if k == "min-release-age" && hasNote(Result{Notes: o.Notes}, "stricter min-release-age") {
+					if k == "min-release-age" && stricter {
 						continue
 					}
 					if env.Vals[k] != blk.A.Vals[k] {
 						why = append(why, fmt.Sprintf("npm %s reads %s=%s, the block has %s", v.Version, k, env.Vals[k], blk.A.Vals[k]))
 					}
 				}
+				if env.FlatError != "" {
+					// npm refuses to run (fail-closed). Moving a leading BOM to
+					// byte 0 (v2 behavior) can turn a first-line \ufeff[sec] for
+					// a non-block key into a real [sec] that npm fails to flatten.
+					if in.A.Error == "" && in.A.FlatError == "" && (in.B == nil || (in.B.Error == "" && in.B.FlatError == "")) &&
+						!bytes.HasPrefix(g.in[o.In], []byte(bom+"[")) {
+						why = append(why, fmt.Sprintf("npm %s fails to flatten it (%s), and not the input", v.Version, env.FlatError))
+					}
+					continue
+				}
+				if hasMRA && env.Flat["before"] != blk.A.Flat["before"] {
+					if !beforeNoted && !(stricter && !npmHasBefore(r.Content, npmMajor(v.Version), ep.lookup)) {
+						why = append(why, fmt.Sprintf("npm %s flat.before=%s, the block has %s (no before note)", v.Version, env.Flat["before"], blk.A.Flat["before"]))
+					}
+				}
+				if blk.A.Flat["ignoreExtension"] != "" && env.Flat["ignoreExtension"] != blk.A.Flat["ignoreExtension"] && !anyUnsure(o.Notes) {
+					why = append(why, fmt.Sprintf("npm %s flat.ignoreExtension=%s, the block has %s", v.Version, env.Flat["ignoreExtension"], blk.A.Flat["ignoreExtension"]))
+				}
+				if env.Flat["minReleaseAgeExclude"] != blk.A.Flat["minReleaseAgeExclude"] {
+					mraExcludeDiffs++
+				}
 			}
 		}
-		r, _ := Merge(g.in[o.In], true, g.bodies[o.Body])
 		blk, _ := g.read("block:"+o.Body, g.Npm[len(g.Npm)-1].Version)
+		_, hasMRA := blk.A.Vals["min-release-age"]
 		for _, k := range topKeys(r.Content) {
 			for _, m := range mayBecome(k) {
 				if _, ok := blk.A.Vals[m]; ok {
 					why = append(why, fmt.Sprintf("its key %q may become %s", k, m))
 				}
+			}
+			if hasMRA && mayBecomeBefore(k) && !beforeNoted {
+				why = append(why, fmt.Sprintf("its key %q may become before (no before note)", k))
 			}
 		}
 		if len(why) > 0 {
@@ -346,9 +389,18 @@ func TestMergeOutputsInNpm(t *testing.T) {
 		}
 	}
 	if len(bad) > 0 {
-		t.Fatalf("%d of %d outputs leave npm with another value for a block key (%d of them with no \"unsure\" note)", len(bad), outs, silent)
+		t.Fatalf("%d of %d outputs leave npm with another value for a block key or unnoted flat.before (%d of them with no \"unsure\" note)", len(bad), outs, silent)
 	}
-	t.Logf("all %d outputs give the block's values in npm %s, %s and %s", outs, g.Npm[0].Version, g.Npm[1].Version, g.Npm[2].Version)
+	t.Logf("all %d outputs give the block's values (and noted flat.before) in npm %s, %s and %s (%d minReleaseAgeExclude diffs kept per v2 policy)", outs, g.Npm[0].Version, g.Npm[1].Version, g.Npm[2].Version, mraExcludeDiffs)
+}
+
+func hasBeforeNote(notes []string) bool {
+	for _, n := range notes {
+		if strings.HasPrefix(n, "unsure line ") && strings.Contains(n, "before") {
+			return true
+		}
+	}
+	return false
 }
 
 func anyUnsure(notes []string) bool {

@@ -40,6 +40,9 @@ var stricterThanV2 = map[string]string{
 	"h8761": "release_age_hours above 8760 (v2 has no upper bound)",
 	"pnpm-exclude-final-newline": "a pnpm package name ending in a newline (v2's assert, Python's re.match, " +
 		"lets it through: $ matches before a final newline; v2 writes the break inside the quoted YAML, read as \"name \")",
+	"uvZ-nl":          "uv_exclude_newer ending in a newline (v2's assert uses Python $, so v2 writes invalid TOML)",
+	"pip-nl":          "pip_uploaded_prior_to ending in a newline (v2's assert uses Python $, and v2's pip.conf is valid)",
+	"uvdate-nl-nopip": "uv_exclude_newer date ending in a newline with pip_age_gate off (v2's assert uses Python $, so v2 writes invalid TOML)",
 }
 
 func loadManifest(t *testing.T) []goldenCase {
@@ -425,16 +428,36 @@ func TestValidateRefuses(t *testing.T) {
 		if _, err := Render(s, now); err != nil {
 			t.Errorf("%s: %q refused: %v", name, c.good, err)
 		}
-		s = Defaults()
-		set(t, &s, name, c.bad)
-		_, err := Render(s, now)
-		switch {
-		case err == nil:
-			t.Errorf("%s: %q accepted", name, c.bad)
-		case !strings.Contains(err.Error(), c.v2):
-			t.Errorf("%s: the refusal does not name %s: %v", name, c.v2, err)
-		case strings.Contains(err.Error(), fmt.Sprint(c.bad)) || strings.Contains(err.Error(), strings.Trim(fmt.Sprint(c.bad), "[]")):
-			t.Errorf("%s: the refusal carries the value: %v", name, err)
+		checkBad := func(val any) {
+			t.Helper()
+			s := Defaults()
+			set(t, &s, name, val)
+			_, err := Render(s, now)
+			switch {
+			case err == nil:
+				t.Errorf("%s: %q accepted", name, val)
+			case !strings.Contains(err.Error(), c.v2):
+				t.Errorf("%s: the refusal does not name %s: %v", name, c.v2, err)
+			case strings.Contains(err.Error(), fmt.Sprint(val)) || strings.Contains(err.Error(), strings.Trim(fmt.Sprint(val), "[]")):
+				t.Errorf("%s: the refusal carries the value: %v", name, err)
+			}
+		}
+		checkBad(c.bad)
+		// S3C1R2-3: every text field must also refuse structural characters
+		// (\n, ', ", space) attached to a valid value, so weakening a regex
+		// charset or adding (?m) fails this test.
+		inject := func(g string) []string {
+			return []string{g + "\n" + g, g + "\n", g + "'", g + "\"", g + " "}
+		}
+		switch g := c.good.(type) {
+		case string:
+			for _, bad := range inject(g) {
+				checkBad(bad)
+			}
+		case []string:
+			for _, bad := range inject(g[0]) {
+				checkBad([]string{bad})
+			}
 		}
 	}
 	if _, err := Render(Defaults(), now); err != nil {

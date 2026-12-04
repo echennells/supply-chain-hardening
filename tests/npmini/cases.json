@@ -168,6 +168,78 @@
   "s": "\u0085allow-git=all\n"
  },
  {
+  "name": "before-plain",
+  "s": "before=2099-12-31\n"
+ },
+ {
+  "name": "before-env-prefix",
+  "s": "${X?}before=2099-12-31\n"
+ },
+ {
+  "name": "before-env-mid",
+  "s": "bef${X?}ore=2099-12-31\n"
+ },
+ {
+  "name": "before-env-null",
+  "s": "${X?}before=null\n"
+ },
+ {
+  "name": "before-env-npm10",
+  "s": "${A?B}before=2099-12-31\n"
+ },
+ {
+  "name": "before-json-array",
+  "s": "'[\"before\"]'=2099-12-31\n"
+ },
+ {
+  "name": "before-json-nested-array",
+  "s": "'[[\"before\"]]'=2099-12-31\n"
+ },
+ {
+  "name": "before-json-escape",
+  "s": "\"bef\\u006fre\"=2099-12-31\n"
+ },
+ {
+  "name": "before-dotted-null",
+  "s": "before.x=null\n"
+ },
+ {
+  "name": "before-dotted-obj",
+  "s": "before.x='{}'\n"
+ },
+ {
+  "name": "before-dotted-proto",
+  "s": "__proto__.before.x=null\n"
+ },
+ {
+  "name": "before-section",
+  "s": "[before]\na=1\n"
+ },
+ {
+  "name": "before-section-uspace",
+  "s": "[before]\u2005\na=1\n"
+ },
+ {
+  "name": "before-section-dotted",
+  "s": "[before.x]\na=1\n"
+ },
+ {
+  "name": "before-section-env",
+  "s": "[${X?}before]\na=1\n"
+ },
+ {
+  "name": "npm10-env-key",
+  "s": "${A?B}=false\n"
+ },
+ {
+  "name": "npm10-env-section-dotted",
+  "s": "[${A?B}.x]\ny=1\n"
+ },
+ {
+  "name": "npm10-env-section-plain",
+  "s": "[${A?B}]\ny=1\n"
+ },
+ {
   "name": "rev43-adv-00140",
   "b64": "W2Z1bmRdIOKAqA==",
   "bodies": [

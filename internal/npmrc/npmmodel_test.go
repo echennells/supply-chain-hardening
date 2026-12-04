@@ -1027,7 +1027,8 @@ func (p *jp) str() (string, bool) {
 }
 
 // envNames: every name text references as ${NAME} (resolve.js's second
-// environment sets each to "").
+// environment sets each to ""). Matches both npm 10 (${A?B} -> "A?B",
+// ${X?} -> "X?") and npm 11/12 (${X?} -> "X").
 func envNames(text string) map[string]bool {
 	names := map[string]bool{}
 	for i := 0; ; {
@@ -1037,23 +1038,52 @@ func envNames(text string) map[string]bool {
 		}
 		j += i + 2
 		k := j
-		for k < len(text) && strings.IndexByte("${}?", text[k]) < 0 {
+		for k < len(text) && strings.IndexByte("${}", text[k]) < 0 {
 			k++
 		}
-		if k > j && k < len(text) && (text[k] == '}' || (text[k] == '?' && k+1 < len(text) && text[k+1] == '}')) {
-			names[text[j:k]] = true
+		if k > j && k < len(text) && text[k] == '}' {
+			raw := text[j:k]
+			names[raw] = true
+			if len(raw) > 1 && raw[len(raw)-1] == '?' && strings.IndexByte(raw[:len(raw)-1], '?') < 0 {
+				names[raw[:len(raw)-1]] = true
+			}
 		}
 		i = j
 	}
+}
+
+// npmHasBefore reports whether npm's user layer has an own top-level "before"
+// property (which disables min-release-age in npm 11 and 12).
+func npmHasBefore(text []byte, major int, lookup func(string) (string, bool)) bool {
+	out, bad := iniDecode(whatwgUTF8(text))
+	if bad {
+		return false
+	}
+	for _, k := range out.obj.order() {
+		if envReplaceJS(k, lookup, major) == "before" {
+			return true
+		}
+	}
+	return false
 }
 
 // mayBecome: the block keys a top-level key of a file can be in some
 // environment, for npm 10 or for npm 11 and 12 (each ${NAME} substitution
 // matches any text).
 func mayBecome(key string) []string {
+	return mayBecomeTargets(key, npmKeys)
+}
+
+// mayBecomeBefore reports whether a top-level key can expand to "before" in
+// some environment (npm 10, 11, or 12).
+func mayBecomeBefore(key string) bool {
+	return len(mayBecomeTargets(key, []string{"before"})) > 0
+}
+
+func mayBecomeTargets(key string, targets []string) []string {
 	var out []string
 	for _, major := range []int{10, 11} {
-		for _, k := range mayBecomeIn(key, major) {
+		for _, k := range mayBecomeIn(key, major, targets) {
 			if !containsStr(out, k) {
 				out = append(out, k)
 			}
@@ -1062,7 +1092,7 @@ func mayBecome(key string) []string {
 	return out
 }
 
-func mayBecomeIn(key string, major int) []string {
+func mayBecomeIn(key string, major int, targets []string) []string {
 	const hole = "\xff" // no key holds it: text is decoded UTF-8 (WTF-8 for JSON escapes)
 	r := envReplaceJS(key, func(string) (string, bool) { return hole, true }, major)
 	if !strings.Contains(r, hole) {
@@ -1070,7 +1100,7 @@ func mayBecomeIn(key string, major int) []string {
 	}
 	parts := strings.Split(r, hole)
 	var out []string
-	for _, k := range npmKeys {
+	for _, k := range targets {
 		if !strings.HasPrefix(k, parts[0]) || !strings.HasSuffix(k, parts[len(parts)-1]) || len(k) < len(parts[0])+len(parts[len(parts)-1]) {
 			continue
 		}
@@ -1112,8 +1142,10 @@ func inModel(in, settings []byte, r Result) []string {
 	blk, _ := Merge(nil, false, settings)
 	block := blk.Content[:blk.BlockLen]
 	stricter := false
+	beforeNoted := false
 	for _, n := range r.Notes {
 		stricter = stricter || n == "stricter min-release-age"
+		beforeNoted = beforeNoted || (strings.HasPrefix(n, "unsure line ") && strings.Contains(n, "before"))
 	}
 	names := envNames(whatwgUTF8(r.Content))
 	keys := map[string]bool{}
@@ -1144,6 +1176,9 @@ func inModel(in, settings []byte, r Result) []string {
 				}
 				why = append(why, fmt.Sprintf("npm %d reads %s=%s, the block has %s", major, k, got[k], want[k]))
 			}
+			if _, hasMRA := want["min-release-age"]; hasMRA && npmHasBefore(r.Content, major, env) && !beforeNoted {
+				why = append(why, fmt.Sprintf("npm %d has own before with no before note", major))
+			}
 		}
 	}
 	for _, k := range topKeys(r.Content) {
@@ -1151,6 +1186,9 @@ func inModel(in, settings []byte, r Result) []string {
 			if keys[m] {
 				why = append(why, fmt.Sprintf("the key %q may become %s", k, m))
 			}
+		}
+		if keys["min-release-age"] && mayBecomeBefore(k) && !beforeNoted {
+			why = append(why, fmt.Sprintf("the key %q may become before with no before note", k))
 		}
 	}
 	return dedup(why)

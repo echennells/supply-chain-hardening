@@ -188,8 +188,9 @@ type Cutoffs struct {
 // pip_uploaded_prior_to; "" stands for its default, "{{ uv_exclude_newer }}".
 // uvEnv is uv_exclude_newer_env; pipGate is pip_age_gate (preflight checks the
 // pip value only when it is on); p is how "rolling" is rounded. A value is
-// matched whole: a trailing newline, which Python's `$` would let through, is
-// refused.
+// matched whole: DECISION FOR ERIC: a trailing newline, which Python's `$`
+// would let through (writing invalid TOML for uv and valid pip.conf for pip),
+// is refused.
 func ComputeCutoffs(now time.Time, h int, uvExcludeNewer, pipUploadedPriorTo string, uvEnv, pipGate bool, p CutoffPrecision) (Cutoffs, error) {
 	var c Cutoffs
 	roll, err := RollingCutoff(now, h)
