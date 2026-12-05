@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-fgetxattr-other-name
+mode=control
+match=V3D fgetxattr .*fgetxattr for security\.capability, which is not on the v3 root syscall allowlist
+note=S3C2R2-4 follow-up (privsep CI 47438270207): root may read only the POSIX ACL xattrs of a file it opened itself. The program reads system.posix_acl_access of /etc/passwd (allowed), then security.capability of the same fd: the second is a V3D

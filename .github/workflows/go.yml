@@ -196,7 +196,11 @@ jobs:
           set -euo pipefail
           go mod download
           # A -fuzz pattern that matches nothing passes silently: refuse that.
-          go test -list "^${TARGET}\$" "./${PKG}" | grep -qx "$TARGET" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
+          # The list goes to a file first: piped into grep -q under pipefail,
+          # grep exits at the first match, go test dies of SIGPIPE writing its
+          # "ok" line, and the guard failed for every target (rc 141).
+          go test -list "^${TARGET}\$" "./${PKG}" > "$RUNNER_TEMP/fuzz-list.txt"
+          grep -qx "$TARGET" "$RUNNER_TEMP/fuzz-list.txt" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
           fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m "./${PKG}")
           if [ "$AS_ROOT" = true ]; then
             sudo env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$RUNNER_TEMP/root-gocache" \

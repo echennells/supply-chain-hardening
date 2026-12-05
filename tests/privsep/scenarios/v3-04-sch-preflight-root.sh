@@ -7,7 +7,7 @@ SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
 V3_NO_WRITES=1
 LAYOUT=user
-TRAPS="dest-links home-links path pth names secrets env-vars"
+TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
 RC_OK="0"
 ENVTRAP_FOR=root
 
@@ -21,7 +21,8 @@ control_check() {
   control_expect "sch preflight succeeded" test "$ENTRY_RC" = 0
   control_expect "preflight printed user section" grep -q '^== your files' /results/entry.log
   control_expect "preflight printed root section" grep -q "^== root's files" /results/entry.log
-  control_expect "preflight wrote no /root demo file" test ! -e /root/.config/supply-chain-hardening/demo.txt
+  control_expect "preflight wrote no /root/.yarnrc.yml" test ! -e /root/.yarnrc.yml
   control_expect "preflight wrote no env layer" test ! -e /etc/profile.d/supply-chain-hardening.sh
+  control_expect "preflight wrote no /etc/npmrc" test ! -e /etc/npmrc
   control_expect "preflight created no record dir" test ! -e /var/lib/supply-chain-hardening
 }

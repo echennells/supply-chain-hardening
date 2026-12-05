@@ -67,9 +67,12 @@ type Result struct {
 	// user's longer window stays and beats the block's), and "unsure line <n>,
 	// ..." (a line that stays and may set or defeat one of the block's keys).
 	Notes []string
-	// Removed are the keys of the "removed" notes. When there is one, the
-	// caller keeps a 0600 copy of the old file before writing Content.
+	// Removed are the keys of the "removed" notes.
 	Removed []string
+	// Copy: a line of the user's was taken out (one of Removed's, or a line
+	// too deep to read), so the caller keeps a 0600 copy of the old file
+	// before writing Content.
+	Copy bool
 	// Unchanged: the file exists and is already Content.
 	Unchanged bool
 }
@@ -124,20 +127,47 @@ func Merge(existing []byte, exists bool, settings []byte) (Result, error) {
 			old = "action"
 		}
 	}
-	notes, keep, err := scan(cur, want, intact, old)
+	notes, keep, cut, err := scan(cur, want, intact, old)
 	if err != nil {
 		return Result{}, err
 	}
 	block := bomText + BeginPrefix + "Managed by " + who + "; self-check " + selfcheck.Sum("sha256", []byte(want+"\n")) + "\n" +
 		want + "\n" + End + "\n"
-	r := Result{Content: []byte(block + keep), BlockLen: len(block), Notes: notes}
+	r := Result{Content: []byte(block + keep), BlockLen: len(block), Notes: capLineNotes(notes)}
 	for _, n := range notes {
 		if k, ok := strings.CutPrefix(n, "removed "); ok {
 			r.Removed = append(r.Removed, k)
 		}
 	}
+	r.Copy = len(r.Removed) > 0 || cut
 	r.Unchanged = exists && string(r.Content) == bomText+cur
 	return r, nil
+}
+
+// maxLineNotes bounds the notes that name a line ("unsure line N, ..." and
+// "line N removed: ..."), which a file can have one of per line: past it they
+// are counted, not listed, so what a run prints stays small however large the
+// file (S3C2R2-3: 49 MB of notes for a 16.7 MB file). The notes that name a
+// key ("removed <key>", "stricter min-release-age") are few and all kept.
+const maxLineNotes = 50
+
+func capLineNotes(notes []string) []string {
+	if len(notes) <= maxLineNotes {
+		return notes
+	}
+	out, n := make([]string, 0, maxLineNotes+16), 0
+	for _, t := range notes {
+		if strings.HasPrefix(t, "unsure line ") || strings.HasPrefix(t, "line ") {
+			if n++; n > maxLineNotes {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	if n > maxLineNotes {
+		out = append(out, "and "+strconv.Itoa(n-maxLineNotes)+" more lines with notes like these, not listed")
+	}
+	return out
 }
 
 // sedLines splits text into the lines sed reads: a last line without a newline
@@ -208,17 +238,19 @@ type scanner struct {
 	valLines []string        // the same, in order
 	body     map[string]bool // every line of the new block
 	notes    []string
-	seen     string // " k ...": keys given up once already
-	n        int    // line number
-	section  string // "", "maybe" or "in"
-	skip     bool   // inside the intact block
-	loose    bool   // a block that was not intact began: our comments go too
+	noted    map[string]bool // the notes, as a set (S3C1V6-2)
+	seen     string          // " k ...": keys given up once already
+	n        int             // line number
+	section  string          // "", "maybe" or "in"
+	skip     bool            // inside the intact block
+	loose    bool            // a block that was not intact began: our comments go too
 	npm      npmSection
 	stricter bool // the line kept is a stricter min-release-age
+	cut      bool // a line went that names no key (too deep to read): copy the file
 }
 
-func scan(content, want string, intact bool, old string) (notes []string, keep string, err error) {
-	s := &scanner{intact: intact, old: old, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " "}
+func scan(content, want string, intact bool, old string) (notes []string, keep string, cut bool, err error) {
+	s := &scanner{intact: intact, old: old, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
 	for _, l := range strings.Split(want, "\n") {
 		s.body[l] = true
 		if l == "" || l[0] == ';' || l[0] == '#' {
@@ -264,7 +296,7 @@ func scan(content, want string, intact bool, old string) (notes []string, keep s
 	}
 	// Never drop to the end of the file: a block that did not end was not intact.
 	if s.skip {
-		return nil, "", errOpenEnd
+		return nil, "", false, errOpenEnd
 	}
 	kept = s.dropCascades(kept)
 	var kb strings.Builder
@@ -272,7 +304,7 @@ func scan(content, want string, intact bool, old string) (notes []string, keep s
 		kb.WriteString(ks.text)
 		kb.WriteString(ks.end)
 	}
-	return s.notes, kb.String(), nil
+	return s.notes, kb.String(), s.cut, nil
 }
 
 func cSpace(c byte) bool { return c == ' ' || (c >= '\t' && c <= '\r') }
@@ -290,13 +322,24 @@ func (s *scanner) ours(k string) bool {
 	return strings.Contains(s.keys, " "+k+" ")
 }
 
+// note adds a note once, in the order notes are first made. A set, not a
+// scan of the notes so far: notes that name a line number are all distinct,
+// so a scan made Merge quadratic in such lines (S3C1V6-2: 100,000 "before"
+// lines took 91 s, 1.8 million did not finish).
 func (s *scanner) note(t string) {
-	for _, n := range s.notes {
-		if n == t {
-			return
-		}
+	if s.noted[t] {
+		return
 	}
+	s.noted[t] = true
 	s.notes = append(s.notes, t)
+}
+
+// truncNotes takes back the notes made since mark.
+func (s *scanner) truncNotes(mark int) {
+	for _, n := range s.notes[mark:] {
+		delete(s.noted, n)
+	}
+	s.notes = s.notes[:mark]
 }
 
 func (s *scanner) unsure(what string) { s.unsureAt(s.n, what) }
@@ -316,6 +359,37 @@ func (s *scanner) drop(seg string) bool {
 		return s.dropV2(seg)
 	}
 	nv := s.view(seg, &s.npm)
+	if nv.deep || nv.underDeep {
+		// Too deep to read (S3C1V6-1): a key, a value under a key that is
+		// not plain, or a [section] header with the lines under it. It goes,
+		// fail-closed, after the 0600 copy, with one note naming the line and
+		// none naming a key: which key it sets, if any, is not known
+		// (S3C2R2-5). DECISION FOR ERIC: v2 keeps any line that sets none of
+		// the block's keys, and some of these may set none; keeping one
+		// instead would leave a line sch cannot judge, and keeping a section
+		// header alone made npm read the lines under it.
+		s.cut = true
+		if nv.deep {
+			t := "line " + strconv.Itoa(s.n) + " removed: it nests arrays or objects more than " +
+				strconv.Itoa(maxJSONDepth) + " levels deep, which sch does not read"
+			if nv.kind == lineSection {
+				t += "; the lines under it, to the next [section], went with it"
+			}
+			s.note(t)
+		}
+		return true
+	}
+	if nv.inSection && len(nv.targets) > 0 {
+		// Inside a removed [section]: npm nests this line under that section,
+		// so dropV2 must not parse it as a top-level key (S3C1R5-1).
+		for _, k := range nv.targets {
+			s.note("removed " + k)
+			if nv.dyn {
+				s.note("line " + strconv.Itoa(s.n) + " removed: npm expands its key from the environment when it runs, and it may be " + k)
+			}
+		}
+		return true
+	}
 	mark := len(s.notes)
 	prevSection := s.section
 	s.stricter = false
@@ -327,7 +401,7 @@ func (s *scanner) drop(seg string) bool {
 	}
 	// what v2 said about the line ("unsure ...") and any section state it
 	// entered on this removed line give way to the removal (S3C1R4-2)
-	s.notes = s.notes[:mark]
+	s.truncNotes(mark)
 	s.section = prevSection
 	for _, k := range nv.targets {
 		s.note("removed " + k)

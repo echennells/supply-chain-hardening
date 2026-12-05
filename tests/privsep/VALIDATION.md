@@ -313,6 +313,59 @@ passed on `9bbc1b6` and `baf8ba5`.
 The checker unit suite (`python3 -I tests/privsep/test_check.py`) passes
 `163/163`; the five V3G4 tests each fail against `03f1d57`.
 
+**Fix round 1 of step 3C-2 (2026-12-04).** New trap categories, both v3-only:
+`merged-secrets` (root:adm 0640 `/etc/npmrc` and `/usr/etc/npmrc` holding a
+token; R5 now also judges a merged file's group) and `path-interp` (mallory's
+node, php, python3, bun and deno in a directory prepended to dev's and root's
+PATH, her HOME opened to 0711; dev's own `~/.local/bin/poetry` starts with
+`#!/usr/bin/env bun`). Red runs, this harness with a binary lacking a fix,
+`v3-01` traps (and `v3-02` for the first): `4ac513c`'s sch, 4 R5 in `v3-01`
+(`/etc/npmrc` and `/usr/etc/npmrc` widened 0640 to 0644 and regrouped 4 to 0)
+and 2 in `v3-02`; an sch without the probe's PATH filter (`filterTrustedDirs`
+keeping every directory), R1 and R4 in `v3-01`: dev's poetry ran
+`/home/mallory/ibin/bun`. Self-test `m50` (a merge to root:root 0644, R5) and
+`m51` (a group given away through the relaxed chown rule, V3D) are FLAGGED.
+
+Two harness defects surfaced. The secret-file planter skipped `/root/.npmrc`
+in every earlier run as "/root/.npmrc does not exist" (its home check took the
+first two path parts of any path, meant for `/home/<user>`); it now checks a
+home only when the trap names no owner, so root's own npmrc holding a token is
+planted. That made root, as the invoker in `v3-02`, make its first 0600 copy
+under the trace, and Go's `io.Copy` between two files calls `uname` once
+before `copy_file_range`: a V3D with `4ac513c`'s sch and this round's alike.
+`uname` is now on the root syscall allowlist (it names nothing but the
+kernel). And a run whose only planted trap was a secret file was a harness
+error ("no traps were planted"); secret files now count.
+
+The env-var scan now also takes `env["NAME"]` in a Go file that reads
+`os.Environ()` (the probe's reads, which it listed only as a passthrough).
+
+**Fix round 2 of step 3C-2 (2026-12-04).** Two judge gaps that review 2
+found in round 1's loosening are closed. R5 now judges a planted original
+against every other planted original's token it holds, not only its own
+(S3C2R2-1): root's 0600 `/root/.npmrc` token appended to the planted root:adm
+0640 `/etc/npmrc` gave 0 violations, and now gives "holds the secret of
+/root/.npmrc, now readable by group 4". The chown door for a new `.sch-tmp-*`
+is open only while the file has one name, and a file root made with a
+non-root group gains a name only by the bound rename, so neither hard-link
+variant gets round the binding (S3C2R2-2). Self-test `m52` (review 2's
+`r1c`), `m54` (`r2c`) and `m55` (`r3c`) are FLAGGED on this harness and were
+not on `9f2fc73`'s (`run.sh exited 0`); `m53` (`r1b`, the unplanted
+`/etc/npmrc`) is the control, FLAGGED on both.
+
+Root's merges now ask whether the file they read has a POSIX ACL (S3C2R2-4,
+`trust.HasACL` through the descriptor `safefs.ReadFile` opened), and the first
+privsep CI run of that tree (`cd58b4a`, run 47438270207) failed: one `V3D
+fgetxattr` in each of v3-01..v3-04, the gate working as designed. `fgetxattr`
+is now allowed to the root product only for `system.posix_acl_access` and
+`system.posix_acl_default`, and only on an fd the process got from its own
+open since its exec (not inherited, not dup'd, not a closed number reused);
+any other name (`security.capability`, `user.*`, `trusted.*`) is still a V3D.
+The user half needs no change: the root syscall allowlist judges only a uid-0
+product process. Self-test `m56` (another name on root's own fd) and `m57`
+(an ACL name on inherited fd 0) are FLAGGED. The checker unit suite passes
+`173/173`.
+
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
 library's syscalls are judged as `sch`'s: on `885027b`, `execveat(AT_EMPTY_PATH)`

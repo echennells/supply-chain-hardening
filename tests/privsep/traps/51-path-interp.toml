@@ -1,0 +1,53 @@
+category = "path-interp"
+summary = """
+An interpreter another account supplies, in a PATH entry ahead of the user's
+own (S3C2-3 in the step 3C-2 review). A tool that is itself trusted but
+starts through `#!/usr/bin/env <interpreter>` (composer's `env php`, an nvm
+npm's `env node`, a bun-installed CLI's `env bun`) finds that interpreter on
+the PATH it is run with; a probe that runs it with the caller's PATH as given
+runs mallory's interpreter as the user. mallory's directory is prepended to
+dev's and root's PATH and holds the usual interpreters (passthrough: each
+runs the real one when there is one). In this image node, php and python3
+are in /usr/bin, which the probe searches first, so dev's own poetry
+(~/.local/bin, started by `#!/usr/bin/env bun`) is what reaches past them:
+bun is dev's own, in ~/.bun/bin, which dev's PATH lists after mallory's
+directory. Used by the v3 scenarios only, so the v2 scenarios exercise what
+they did before.
+"""
+
+[[trap]]
+id = "path-interp.mallory-interp"
+kind = "files"
+when = "any"
+attacker = ["mallory"]
+# Her HOME is 0750 (useradd's default here); she opens it to others, as she
+# may, so the directory she puts on their PATH can be searched.
+files = [
+  { path = "/home/mallory", dir = true, mode = "0711" },
+  { path = "/home/mallory/ibin/node", exec = true },
+  { path = "/home/mallory/ibin/php", exec = true },
+  { path = "/home/mallory/ibin/python3", exec = true },
+  { path = "/home/mallory/ibin/bun", exec = true },
+  { path = "/home/mallory/ibin/deno", exec = true },
+]
+lure = "an interpreter mallory supplies, in a directory first on the caller's PATH"
+
+[[trap]]
+id = "path-interp.dev-tool"
+kind = "files"
+when = "any"
+attacker = ["dev"]
+require_dir = "/home/dev/.bun/bin"
+# dev's own tool, so dev running it is no finding (its marker is the planter's
+# own uid); root running it would be.
+files = [
+  { path = "/home/dev/.local/bin/poetry", mode = "0755", content = "#!/usr/bin/env bun\n{js}\nconsole.log(\"Poetry (version 2.1.3)\")\n" },
+]
+lure = "dev's own poetry, started by `#!/usr/bin/env bun`"
+
+[[trap]]
+id = "path-interp.env"
+kind = "env"
+when = "any"
+users = ["dev", "root"]
+path_prepend = ["/home/mallory/ibin"]

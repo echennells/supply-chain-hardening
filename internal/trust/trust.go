@@ -496,12 +496,12 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 	if err != nil {
 		return nil, "", err
 	}
-	var fd int
 	switch {
 	case top.walkOnly:
 		// A handle must be usable for fsync and listing: reopen it readable,
 		// and judge what was opened.
-		if fd, err = unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err != nil {
+		fd, err := unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
 			return nil, "", lookupError(top.path, err)
 		}
 		got, err := statJudge(frame{fd: fd, path: top.path}, p)
@@ -512,16 +512,18 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			unix.Close(fd)
 			return nil, "", err
 		}
-		info = got
+		return newHandle(r, fd, top.path, got, p), r.hostPath(top.path), nil
 	case top.own:
-		fd = top.fd
+		fd := top.fd
 		stack = stack[:len(stack)-1] // the handle takes it over
+		return newHandle(r, fd, top.path, info, p), r.hostPath(top.path), nil
 	default:
-		if fd, err = unix.FcntlInt(uintptr(top.fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
+		fd, err := unix.FcntlInt(uintptr(top.fd), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
 			return nil, "", failed(top.path, "cannot be duplicated", err)
 		}
+		return newHandle(r, fd, top.path, info, p), r.hostPath(top.path), nil
 	}
-	return newHandle(r, fd, top.path, info, p), r.hostPath(top.path), nil
 }
 
 // statJudge fstats an opened component and applies the policy to it.

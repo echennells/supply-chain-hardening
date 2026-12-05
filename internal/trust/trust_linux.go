@@ -65,6 +65,21 @@ func readLinkFD(dirfd int, name, path string) (string, Info, error) {
 // grants anyone write raises the group bits (the mask), which Judge refuses.
 func platformJudge(fd int, path string, info Info) error { return nil }
 
+// HasACL reports whether the file under fd has a POSIX access ACL. Linux
+// stores one only when it grants more than the mode bits show (the group bits
+// are then its mask), so a rewrite that sets only owner, group and mode would
+// change who may read the file (S3C2R2-4).
+func HasACL(fd int) (bool, error) {
+	_, err := unix.Fgetxattr(fd, "system.posix_acl_access", nil)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, unix.ENODATA), errors.Is(err, unix.EOPNOTSUPP):
+		return false, nil
+	}
+	return false, err
+}
+
 // onNosuidMount reports whether the file under fd is on a filesystem mounted
 // nosuid. Every mount an unprivileged user can make (udisks, fstab "user")
 // carries nosuid.

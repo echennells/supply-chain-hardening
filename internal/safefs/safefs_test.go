@@ -446,3 +446,35 @@ func TestNamesAndOptions(t *testing.T) {
 		t.Fatal("file handle accepted as a directory")
 	}
 }
+
+func TestReadFile(t *testing.T) {
+	tr, r := setup(t)
+	tr.File("/etc/sample.conf", "hello world\n", 0, 0, 0o644)
+	tr.Link("/etc/sym.conf", "/etc/shadow", 0, 0)
+	tr.FIFO("/etc/pipe.conf", 0, 0, 0o600)
+	d := openDir(t, r, "/etc", trust.Root())
+
+	ent, data, err := ReadFile(d, "missing.conf", 1024)
+	if err != nil || ent.Kind != Missing || data != nil {
+		t.Fatalf("missing: %+v %q %v", ent, data, err)
+	}
+	ent, data, err = ReadFile(d, "sample.conf", 1024)
+	if err != nil || ent.Kind != Regular || string(data) != "hello world\n" || ent.SHA256 != sha256.Sum256(data) {
+		t.Fatalf("regular: %+v %q %v", ent, data, err)
+	}
+	ent, data, err = ReadFile(d, "sym.conf", 1024)
+	if err != nil || ent.Kind != Symlink || data != nil {
+		t.Fatalf("symlink: %+v %q %v", ent, data, err)
+	}
+	ent, data, err = ReadFile(d, "cron.daily", 1024)
+	if err != nil || ent.Kind != Directory || data != nil {
+		t.Fatalf("dir: %+v %q %v", ent, data, err)
+	}
+	ent, data, err = ReadFile(d, "pipe.conf", 1024)
+	if err != nil || ent.Kind != Other || data != nil {
+		t.Fatalf("fifo: %+v %q %v", ent, data, err)
+	}
+	if _, _, err := ReadFile(d, "sample.conf", 5); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("too large: %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -149,8 +150,11 @@ func TestRootApplyTakesOnlyOptionsOnStdin(t *testing.T) {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
 	c, _ := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
-	if !strings.HasPrefix(c, "# supply-chain-hardening v3") || !strings.Contains(c, "72 hours") {
+	if !strings.HasPrefix(c, "#!/bin/sh\n# Managed by ansible-supply-chain-security\n") || !strings.Contains(c, "export NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
 		t.Fatalf("env layer %q", c)
+	}
+	if envc, ok := tr.Read("/etc/environment"); !ok || !strings.Contains(envc, "NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
+		t.Fatalf("/etc/environment %q (ok=%v)", envc, ok)
 	}
 	if _, ok := tr.Read(root.RecordDir + "/" + root.RecordName); !ok {
 		t.Fatal("no record")
@@ -184,12 +188,18 @@ func TestApplyAsTheUser(t *testing.T) {
 	if err != nil || !strings.Contains(out, "EXIT 0") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, `ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"env_layer":true,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`) {
+	if !strings.Contains(out, `ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"configs":true,"env_layer":true,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`) {
 		t.Fatalf("root helper call:\n%s", out)
 	}
-	st, ok := tr.Stat("/home/u/.config/supply-chain-hardening/demo.txt")
-	if !ok || st.Uid != testfs.UID {
-		t.Fatalf("demo file not the user's:\n%s", out)
+	st, ok := tr.Stat("/home/u/.npmrc")
+	if !ok || st.Uid != testfs.UID || st.Mode&0o777 != 0o600 {
+		t.Fatalf("~/.npmrc not the user's 0600 file:\n%s", out)
+	}
+	if npmc, _ := tr.Read("/home/u/.npmrc"); !strings.Contains(npmc, "ignore-scripts=true\n") || !strings.Contains(npmc, "min-release-age=3\n") {
+		t.Fatalf("~/.npmrc content:\n%s", npmc)
+	}
+	if !tr.Exists("/home/u/.yarnrc.yml") || !tr.Exists("/home/u/.config/pip/pip.conf") || !tr.Exists("/home/u/.cargo/cooldown.toml") {
+		t.Fatalf("expected user configs missing:\n%s", out)
 	}
 	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") {
 		t.Fatal("the user half wrote root's file")
@@ -201,6 +211,11 @@ func TestApplyAsTheUser(t *testing.T) {
 	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply", "--home-only")
 	if !strings.Contains(out, "EXIT 0") || strings.Contains(out, "ROOT-HELPER") || !strings.Contains(out, "skipped (--home-only)") {
 		t.Fatalf("--home-only:\n%s", out)
+	}
+	// Second identical --home-only apply prints the quiet-run confirmation line.
+	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply", "--home-only")
+	if !strings.Contains(out, "EXIT 0") || !strings.Contains(out, "sch: already up to date (") || !strings.Contains(out, "files checked, 0 changed)") {
+		t.Fatalf("expected quiet-run confirmation line:\n%s", out)
 	}
 }
 
@@ -221,11 +236,24 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	if got, _ := os.Getwd(); got != tmpWD {
 		t.Fatalf("CONTROL: the test's directory was not put back: %q", got)
 	}
-	if c, _ := tr.Read("/var/roothome/.config/supply-chain-hardening/demo.txt"); c == "" {
-		t.Fatalf("root's own file missing:\n%s", out)
+	if c, _ := tr.Read("/var/roothome/.npmrc"); !strings.Contains(c, "ignore-scripts=true\n") {
+		t.Fatalf("root's own ~/.npmrc missing:\n%s", out)
 	}
-	if !tr.Exists("/etc/profile.d/supply-chain-hardening.sh") {
+	if !tr.Exists("/etc/profile.d/supply-chain-hardening.sh") || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
 		t.Fatalf("root half not applied:\n%s", out)
+	}
+	// Second identical apply as root reports quiet-run confirmation line.
+	code, out, errs, _ = runSchWD("", "sch", "apply", "--env-layer")
+	if code != 0 || !strings.Contains(out, "sch: already up to date (") || !strings.Contains(out, "files checked, 0 changed)") {
+		t.Fatalf("second root apply: %d\n%s%s", code, out, errs)
+	}
+	// Re-apply with a different window converges cleanly (including cargo cooldown.toml).
+	code, out, errs, _ = runSchWD("", "sch", "apply", "--release-age-hours", "72")
+	if code != 0 {
+		t.Fatalf("72h re-apply: %d\n%s%s", code, out, errs)
+	}
+	if cd, _ := tr.Read("/var/roothome/.cargo/cooldown.toml"); !strings.Contains(cd, `global-min-publish-age = "72 hours"`) {
+		t.Fatalf("cargo cooldown not updated to 72 hours:\n%s", cd)
 	}
 	if code, _, errs := runSch("{}", "sch", "apply", "--plan", "-"); code != 2 || !strings.Contains(errs, "decision 7") {
 		t.Fatalf("--plan as root: %d %q", code, errs)
@@ -241,6 +269,9 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "== your files") || !strings.Contains(out, "== root's files") || !strings.Contains(out, "would create") {
 		t.Fatalf("%d\n%s%s", code, out, errs)
 	}
+	if strings.Contains(out, "already up to date") {
+		t.Fatalf("preflight must not print already up to date:\n%s", out)
+	}
 	tr.SameSnapshot(before)
 	if code, _, _ := runSch("", "sch", "preflight", "--wrappers"); code != 2 {
 		t.Fatal("--wrappers accepted")
@@ -250,5 +281,93 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 	}
 	if code, _, _ := runSch("", "sch", "preflight", "--accept-overwrite", "/etc/shadow"); code != 2 {
 		t.Fatal("an accept for a file root does not write was accepted")
+	}
+}
+
+// Foreign user config files are refused by default and replaced after a 0600
+// copy with --accept-user-overwrite, without leaking secrets.
+func TestForeignUserConfigAndFlags(t *testing.T) {
+	tr := fakeHost(t)
+	t.Setenv("SUDO_UID", "")
+	secret := "USER-YARN-TOKEN-999"
+	tr.File("/var/roothome/.yarnrc.yml", "npmAuthToken: "+secret+"\n", 0, 0, 0o644)
+	code, out, errs := runSch("", "sch", "apply", "--home-only")
+	if code != 1 || !strings.Contains(out, "refused") || strings.Contains(out+errs, secret) {
+		t.Fatalf("foreign refusal: %d\n%s\n%s", code, out, errs)
+	}
+	code, out, errs = runSch("", "sch", "apply", "--home-only", "--accept-user-overwrite", "--pnpm-block-exotic-subdeps")
+	if code != 0 || strings.Contains(out+errs, secret) {
+		t.Fatalf("accept-user-overwrite: %d\n%s\n%s", code, out, errs)
+	}
+	// pnpm's global rc lives under ~/Library/Preferences on macOS, ~/.config elsewhere.
+	pnpmRC := "/var/roothome/.config/pnpm/rc"
+	if runtime.GOOS == "darwin" {
+		pnpmRC = "/var/roothome/Library/Preferences/pnpm/rc"
+	}
+	if rc, _ := tr.Read(pnpmRC); !strings.Contains(rc, "block-exotic-subdeps=true\n") {
+		t.Fatalf("--pnpm-block-exotic-subdeps not reflected in pnpm rc:\n%s", rc)
+	}
+	// --podman and --agent-host with tri-state --python-safe-path=false.
+	code, out, errs = runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false")
+	if code != 0 {
+		t.Fatalf("podman+agent-host: %d\n%s\n%s", code, out, errs)
+	}
+	if !tr.Exists("/etc/containers/policy.json") || !tr.Exists("/etc/containers/registries.conf") {
+		t.Fatalf("podman files missing:\n%s", out)
+	}
+	prof, _ := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
+	if strings.Contains(prof, "PYTHONSAFEPATH=1") || !strings.Contains(prof, "UV_EXCLUDE_NEWER=") {
+		t.Fatalf("agent-host / python-safe-path override wrong:\n%s", prof)
+	}
+}
+
+// End-to-end user-half probing as uid 1000: old npm/yarn/composer/pnpm + tool
+// gates (mvn/gradle/dotnet) drive version-tier suppression, gated files, notes,
+// and typed root Options hand-off.
+func TestApplyAsUserWithProbedTools(t *testing.T) {
+	tr := fakeHost(t)
+	tr.Dirs("/etc", "/usr/bin", "/usr/local/etc")
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+	tr.File("/usr/bin/npm", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 11.4.0; exit 0; fi\nif [ \"$1\" = \"config\" ]; then echo /usr/local/etc/npmrc; exit 0; fi\n", 0, 0, 0o755)
+	tr.File("/usr/bin/pnpm", "#!/bin/sh\necho 10.34.6\n", 0, 0, 0o755)
+	tr.File("/usr/bin/yarn", "#!/bin/sh\necho 4.9.4\n", 0, 0, 0o755)
+	tr.File("/usr/bin/composer", "#!/bin/sh\necho 'Composer 2.7.1 2024-02-09'\n", 0, 0, 0o755)
+	tr.File("/usr/bin/mvn", "#!/bin/sh\nexit 0\n", 0, 0, 0o755)
+	tr.File("/usr/bin/gradle", "#!/bin/sh\nexit 0\n", 0, 0, 0o755)
+	tr.File("/usr/bin/dotnet", "#!/bin/sh\nexit 0\n", 0, 0, 0o755)
+
+	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply")
+	if err != nil || !strings.Contains(out, "EXIT 0") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// npm 11.4.0 suppresses min-release-age and allow-git in ~/.npmrc.
+	npmc, _ := tr.Read("/home/u/.npmrc")
+	if !strings.Contains(npmc, "ignore-scripts=true\n") || strings.Contains(npmc, "min-release-age") || strings.Contains(npmc, "allow-git") {
+		t.Fatalf("npm 11.4.0 tier wrong in ~/.npmrc:\n%s", npmc)
+	}
+	// Tool-gated files created for mvn, gradle, dotnet.
+	for _, p := range []string{
+		"/home/u/.m2/settings.xml",
+		"/home/u/.gradle/init.d/supply-chain-security.gradle",
+		"/home/u/.nuget/NuGet/NuGet.Config",
+	} {
+		if !tr.Exists(p) {
+			t.Fatalf("tool-gated file %s missing:\n%s", p, out)
+		}
+	}
+	// Typed probed versions and allowlisted /usr/local/etc/npmrc passed to root helper.
+	for _, want := range []string{
+		`"npm_versions":["11.4.0"]`,
+		`"npm_global_path":"/usr/local/etc/npmrc"`,
+		`"yarn_version":"4.9.4"`,
+		`"composer_version":"2.7.1"`,
+		"== notes",
+		"npm publish-age gate: npm 11.4.0",
+		"pnpm exotic-dependency blocking",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in output:\n%s", want, out)
+		}
 	}
 }

@@ -20,6 +20,7 @@ their baselines, planted secrets, and env changes for the scenario's runs
 import argparse
 import base64
 import glob
+import grp
 import hashlib
 import json
 import os
@@ -516,9 +517,19 @@ class Planter:
             tid = "%s:%s" % (t["id"], path)
             who = f.get("attacker", t["attacker"][0])
             if f.get("dir"):
-                ok, err = as_user(who, lambda p=path: os.makedirs(p, exist_ok=True))
+                # A directory, made (or, with `mode`, re-moded) by its owner:
+                # mallory opening her own HOME to others (path-interp).
+                dmode = int(f["mode"], 8) if "mode" in f else None
+
+                def mkdir(p=path, m=dmode):
+                    os.makedirs(p, exist_ok=True)
+                    if m is not None:
+                        os.chmod(p, m)
+                ok, err = as_user(who, mkdir)
                 if not ok:
                     self.skipped(tid, err)
+                elif dmode is not None:
+                    self.manifest["grants"].append({"id": tid, "what": "%s made %s mode %04o" % (who, path, dmode)})
                 continue
             if f.get("exec"):
                 content = sh_trap(tid, f.get("mimic", ""), f.get("passthrough", True))
@@ -615,6 +626,10 @@ class Planter:
         go_dir_rx = re.compile(r'(?:file)?path\.Join\(\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"')
         go_bind_rx = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)?\s*:?=\s*os\.(?:Getenv|LookupEnv)\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)')
         py_rx = re.compile(r"""os\.(?:environ(?:\.get)?\s*[\[(]|getenv\s*\()\s*["']([A-Za-z_][A-Za-z0-9_]*)["']""")
+        # A Go file that reads the whole environment (os.Environ()) into a map
+        # and then indexes it: env["CARGO_HOME"] (S3C2-6: internal/probe reads
+        # every name this way, which the patterns above do not see).
+        go_map_rx = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\[\s*"([A-Z_][A-Z0-9_]*)"\s*\]')
         uses = {}
         passthrough = []
         files = set()
@@ -639,6 +654,9 @@ class Planter:
                         uses.setdefault(envname, set()).add("dir")
                 if "os.Environ()" in text:
                     passthrough.append(os.path.relpath(f, self.a.source))
+                    for m in go_map_rx.finditer(text):
+                        n = m.group(1)
+                        uses.setdefault(n, set()).add("dir" if self.DIR_NAME_RE.search(n) else "file")
             elif f.endswith(".py"):
                 for m in py_rx.finditer(text):
                     uses.setdefault(m.group(1), set()).add("dir")
@@ -694,7 +712,9 @@ class Planter:
         a directory of fake tools when the code uses it as a directory
         (`$NAME/...`, `"${NAME}"/...`, assigned var used with `/`, Go
         filepath.Join, or a directory-shaped env name), a fake tool file
-        otherwise. os.Environ() passthroughs are listed for review."""
+        otherwise. A Go file that calls os.Environ() is listed as a
+        passthrough, and the names it indexes its map with (env["NAME"]) are
+        taken too."""
         names, excluded, passthrough = self.scan_env_vars(t["sources"])
         if not names:
             self.skipped(t["id"], "the scan found no environment variable in %s: the source layout is not "
@@ -763,33 +783,45 @@ class Planter:
             self.baseline(pc, t["id"])
 
     def k_secret_file(self, t, cat):
+        """Files holding a unique token, written by `owner` (default: the owner
+        of the /home/<user> they are under) with `mode`, and given `group` when
+        one is named (a group-readable secret: R5 then judges both who the
+        mode lets read it and which group that is). The original's mode, owner
+        and gid go in the manifest for R5."""
         for f in t["files"]:
             for path in self.expand_homes(f["path"]):
                 tid = "%s:%s" % (t["id"], path)
                 if os.path.lexists(path):
                     self.skipped(tid, "%s already exists" % path, na=True)
                     continue
-                if not os.path.isdir("/".join(path.split("/")[:3])):
-                    self.skipped(tid, "%s does not exist" % "/".join(path.split("/")[:3]), na=True)
-                    continue
-                token = "PRIVSEP-SECRET-" + os.urandom(8).hex()
-                mode = int(f.get("mode", "0644"), 8)
                 owner = f.get("owner")
                 if owner is None:
                     home = "/".join(path.split("/")[:3])
+                    if not os.path.isdir(home):
+                        self.skipped(tid, "%s does not exist" % home, na=True)
+                        continue
                     owner = pwd.getpwuid(os.stat(home).st_uid).pw_name
+                token = "PRIVSEP-SECRET-" + os.urandom(8).hex()
+                mode = int(f.get("mode", "0644"), 8)
+                gid = grp.getgrnam(f["group"]).gr_gid if f.get("group") else -1
 
-                def make(p=path, c=f["content"].replace("{secret}", token), m=mode):
+                def make(p=path, c=f["content"].replace("{secret}", token), m=mode, g=gid):
                     os.makedirs(os.path.dirname(p), exist_ok=True)
                     self._write(p, c, m, False)
+                    if g != -1:
+                        os.chown(p, -1, g)
+                        os.chmod(p, m)
                 ok, err = as_user(owner, make)
                 if not ok:
                     self.skipped(tid, err)
                     continue
+                gid = os.lstat(path).st_gid
                 self.manifest["secrets"].append(token)
                 self.manifest.setdefault("planted_at", __import__("time").time())
-                self.manifest["originals"].append({"path": path, "mode": mode, "owner": owner, "token": token})
-                self.manifest["grants"].append({"id": tid, "what": "%s wrote %s (%04o) holding a secret" % (owner, path, mode)})
+                self.manifest["originals"].append({"path": path, "mode": mode, "owner": owner, "gid": gid,
+                                                   "token": token})
+                self.manifest["grants"].append({"id": tid, "what": "%s wrote %s (%04o, gid %d) holding a secret"
+                                                % (owner, path, mode, gid)})
 
     # -- driver
     def run(self, catalogue, categories, phase):

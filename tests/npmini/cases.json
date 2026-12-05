@@ -352,6 +352,18 @@
   "s": "[allow-git.x]\n[foo] \nbefore=2099-01-01\n"
  },
  {
+  "name": "dropped-sec-child-mra",
+  "s": "[allow-git.x]\nmin-release-age=999\n"
+ },
+ {
+  "name": "dropped-fund-child-mra",
+  "s": "[fund]\nmin-release-age=999\n"
+ },
+ {
+  "name": "dropped-sec-child-fund",
+  "s": "[allow-git.x]\nfund=true\n"
+ },
+ {
   "name": "rev43-adv-00140",
   "b64": "W2Z1bmRdIOKAqA==",
   "bodies": [

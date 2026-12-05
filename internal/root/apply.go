@@ -9,29 +9,113 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/envfile"
+	"github.com/echennells/supply-chain-hardening/internal/npmrc"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
 )
 
+// maxConfigFile caps existing config files root reads for merging/self-check.
+const maxConfigFile = 16 << 20
+
 // step is one change root computed. It has no JSON form: nothing outside
 // this package can make one, and nothing decodes one.
 type step struct {
-	op      Op
-	dest    string
-	mode    fs.FileMode
-	content []byte
-	reason  string
+	op        Op
+	dest      string
+	mode      fs.FileMode
+	content   []byte
+	selfCheck selfcheck.Kind // non-empty for root home sudo-coverage files (refuse foreign)
+	reason    string
 }
 
 // compute is the whole of root's plan: templates, Options, Facts.
-func compute(o Options, f Facts) []step {
+func compute(o Options, f Facts) ([]step, error) {
+	if !o.Configs && !o.EnvLayer && !o.Podman && !o.Wrappers {
+		return nil, nil
+	}
+	var files map[string][]byte
+	if o.Configs || o.EnvLayer || o.Podman {
+		var err error
+		files, err = renderAll(o, f)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var steps []step
+	if o.Configs {
+		steps = append(steps, step{
+			op: OpMergeNpmrc, dest: "/etc/npmrc", mode: configFileMode,
+			content: files[render.EtcNpmrc], reason: "system-wide npm hardening (merged)",
+		})
+		if o.NpmGlobalPath != "" {
+			dir := filepath.Dir(o.NpmGlobalPath)
+			steps = append(steps,
+				step{op: OpEnsureDir, dest: dir, mode: configDirMode, reason: "npm global config directory"},
+				step{op: OpMergeNpmrc, dest: o.NpmGlobalPath, mode: configFileMode, content: files[render.NpmrcSettings], reason: "npm resolved global config (merged)"},
+			)
+		}
+		steps = append(steps,
+			step{op: OpWriteFile, dest: "/etc/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},
+			step{op: OpEnsureDir, dest: "/etc/uv", mode: configDirMode, reason: "system-wide uv config directory"},
+			step{op: OpWriteFile, dest: "/etc/uv/uv.toml", mode: configFileMode, content: files[render.EtcUVToml], reason: "system-wide uv hardening"},
+		)
+		if f.HasRootHome {
+			steps = append(steps,
+				step{
+					op: OpWriteFile, dest: RootHome + "/.yarnrc.yml", mode: configFileMode,
+					content: files[render.UserPrefix+string(selfcheck.Yarn)], selfCheck: selfcheck.Yarn,
+					reason: "root's yarn config (sudo coverage)",
+				},
+				step{op: OpEnsureDir, dest: RootHome + "/.cargo", mode: configDirMode, reason: "root's cargo config directory (sudo coverage)"},
+				// DECISION FOR ERIC (D4): v2 renders root's cooldown.toml as a
+				// template every run (tasks/cargo.yml:44-57), whatever the file
+				// held. Here it is replaced only if root's record says root
+				// wrote it (or --accept-overwrite, after a 0600 copy), as every
+				// other file root writes; a foreign one is refused. Parity
+				// would overwrite a file root did not write with no copy.
+				step{
+					op: OpWriteFile, dest: RootHome + "/.cargo/cooldown.toml", mode: configFileMode,
+					content: files[render.CargoCooldown], reason: "root's cargo cooldown config (sudo coverage)",
+				},
+			)
+			if f.RootHasDotComposer && !f.RootHasConfigComposer {
+				steps = append(steps, step{
+					op: OpWriteFile, dest: RootHome + "/.composer/config.json", mode: configFileMode,
+					content: files[render.UserPrefix+string(selfcheck.Composer)], selfCheck: selfcheck.Composer,
+					reason: "root's composer config (sudo coverage)",
+				})
+			} else {
+				steps = append(steps,
+					step{op: OpEnsureDir, dest: RootHome + "/.config", mode: configDirMode, reason: "root's config directory (sudo coverage)"},
+					step{op: OpEnsureDir, dest: RootHome + "/.config/composer", mode: configDirMode, reason: "root's composer config directory (sudo coverage)"},
+					step{
+						op: OpWriteFile, dest: RootHome + "/.config/composer/config.json", mode: configFileMode,
+						content: files[render.UserPrefix+string(selfcheck.Composer)], selfCheck: selfcheck.Composer,
+						reason: "root's composer config (sudo coverage)",
+					},
+				)
+			}
+		}
+	}
 	if o.EnvLayer {
-		steps = append(steps, step{op: OpWriteFile, dest: envLayerPath, mode: envLayerMode,
-			content: renderEnvLayer(o, f), reason: "the env layer for login shells"})
+		steps = append(steps,
+			step{op: OpWriteFile, dest: envLayerPath, mode: envLayerMode, content: files[render.ProfileEnv], reason: "the env layer for login shells"},
+			step{op: OpMergeEnv, dest: "/etc/environment", mode: configFileMode, content: files[render.EnvBlock], reason: "the env layer for non-login shells"},
+		)
+	}
+	if o.Podman {
+		steps = append(steps,
+			step{op: OpEnsureDir, dest: "/etc/containers", mode: configDirMode, reason: "containers policy directory"},
+			step{op: OpWriteFile, dest: "/etc/containers/policy.json", mode: configFileMode, content: files[render.ContainersPolicy], reason: "container image registry policy"},
+			step{op: OpWriteFile, dest: "/etc/containers/registries.conf", mode: configFileMode, content: files[render.ContainersRegistries], reason: "container registries restriction"},
+		)
 	}
 	if o.Wrappers {
 		for _, t := range f.Tools {
@@ -39,7 +123,7 @@ func compute(o Options, f Facts) []step {
 				reason: "the sch wrapper for " + t.Name})
 		}
 	}
-	return steps
+	return steps, nil
 }
 
 // Executor applies root's steps.
@@ -53,10 +137,45 @@ type Executor struct {
 // fail after the tool has moved (I8: the move is then undone).
 var installWrapper = safefs.CreateOrReplace
 
+// afterCheck runs between the check of every step and the first write; a
+// test makes a racing account change a file there (S3C2-2).
+var afterCheck = func() {}
+
 // Apply computes root's steps and applies each in order, then writes the
 // record. A context cancelled (a signal) stops it between steps.
+//
+// Check before write (S3C2-2, v2 parity): every step is checked, as a dry run, before
+// anything is written, the record directory and lock file included; if any is
+// refused, nothing is written and every other step is reported skipped. Each
+// step then checks again as it writes, so a file another account changes in
+// between is refused, not written; the run stops there, and the steps after
+// it are skipped (those before it stay written, and are recorded).
 func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {
-	steps := compute(o, f)
+	steps, err := compute(o, f)
+	if err != nil {
+		return []report.Result{{
+			Index:   1,
+			Op:      string(OpWriteFile),
+			Dest:    RecordDir + "/" + RecordName,
+			Outcome: report.Refused,
+			Detail:  err.Error(),
+			Reason:  "root options/templates cannot be rendered",
+		}}
+	}
+	if e.DryRun && len(steps) > 0 && e.lockHeld() {
+		// S3C2R2-8: the check sch apply runs before the user half writes
+		// (sudo sch root-apply --dry-run). Passing it while another run
+		// holds the lock would let the user half write and root then refuse
+		// every step.
+		return allRefused(steps, "another sch root-apply is running; nothing was changed")
+	}
+	if !e.DryRun && len(steps) > 0 {
+		check := &Executor{Resolver: e.Resolver, Allow: e.Allow, DryRun: true}
+		if rs := check.run(ctx, steps, o, f); report.AnyRefused(rs) {
+			return notApplied(rs, "not applied: another step was refused, so nothing was changed")
+		}
+		afterCheck()
+	}
 	// A run with no step changes nothing, so it takes no lock and makes
 	// neither the record directory nor the lock file (I3-b); a damaged record
 	// is left for the next run that writes.
@@ -65,39 +184,83 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		// this run's temporary files. The lock is the record directory's.
 		unlock, err := e.lock()
 		if err != nil {
-			rs := make([]report.Result, 0, len(steps)+1)
-			for i, s := range steps {
-				r := refused(s, err.Error())
-				r.Index = i + 1
-				rs = append(rs, r)
-			}
-			// The record step is reported too: it was not written either.
-			rs = append(rs, report.Result{
-				Index:   len(rs) + 1,
-				Op:      string(OpWriteFile),
-				Dest:    RecordDir + "/" + RecordName,
-				Outcome: report.Refused,
-				Detail:  err.Error(),
-				Reason:  "root's record of what it wrote",
-			})
-			return rs
+			return allRefused(steps, err.Error())
 		}
 		defer unlock()
 	}
+	return e.run(ctx, steps, o, f)
+}
+
+// allRefused reports every step refused for one reason, and the record step
+// too: it was not written either.
+func allRefused(steps []step, why string) []report.Result {
+	rs := make([]report.Result, 0, len(steps)+1)
+	for i, s := range steps {
+		r := refused(s, why)
+		r.Index = i + 1
+		rs = append(rs, r)
+	}
+	return append(rs, report.Result{
+		Index:   len(rs) + 1,
+		Op:      string(OpWriteFile),
+		Dest:    RecordDir + "/" + RecordName,
+		Outcome: report.Refused,
+		Detail:  why,
+		Reason:  "root's record of what it wrote",
+	})
+}
+
+// lockHeld: does another run hold root's lock now? Asked by a dry run, which
+// writes nothing: it opens an existing lock file read-only (making neither it
+// nor the record directory) and tries a shared lock without waiting, released
+// at once. A missing record directory or lock file says no (a run holding the
+// lock made both), and so does one this process may not open (a preview as a
+// user): the real run's lock() decides. The shared lock is held for a moment
+// only; a real run starting in that moment refuses as if a run held it.
+func (e *Executor) lockHeld() bool {
+	d, err := e.openAllowedDir(OpWriteFile, RecordDir+"/"+RecordName)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	fd, err := unix.Openat(d.Fd(), LockName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || !trust.StatInfo(&st).IsRegular() {
+		return false
+	}
+	return errors.Is(unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK)
+}
+
+// run applies (or, as a dry run, checks) every step, then the record. A real
+// run stops at the first refusal; a dry run checks every step.
+func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []report.Result {
 	rec, prev, recProblem := loadRecord(e)
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
+	pending := map[string]bool{}
 	changed := recProblem != nil && len(steps) > 0
+	stopped := 0
 	for i, s := range steps {
 		var r report.Result
-		if ctx.Err() != nil {
+		switch {
+		case stopped > 0:
+			r = report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Skipped, Reason: s.reason,
+				Detail: fmt.Sprintf("not applied: step %d was refused", stopped)}
+		case ctx.Err() != nil:
 			r = refused(s, "interrupted before this step; nothing was changed for it")
-		} else {
-			r = e.step(s, o, f, &rec, swept)
+		default:
+			r = e.step(s, o, f, &rec, swept, pending)
 		}
 		r.Index = i + 1
-		if r.Outcome != report.Refused && r.Outcome != string(safefs.Unchanged) {
+		if report.Changes(r.Outcome) {
 			changed = true
+		}
+		if r.Outcome == report.Refused && !e.DryRun && stopped == 0 {
+			stopped = i + 1
 		}
 		results = append(results, r)
 	}
@@ -118,6 +281,19 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 		rr.Detail = recProblem.Error()
 	}
 	return append(results, rr)
+}
+
+// notApplied turns a check's results into a run's that wrote nothing: each
+// refusal stays, and each step that would have changed something is skipped.
+func notApplied(rs []report.Result, why string) []report.Result {
+	out := make([]report.Result, len(rs))
+	for i, r := range rs {
+		if report.Changes(r.Outcome) {
+			r.Outcome, r.Detail = report.Skipped, strings.TrimSuffix(why+"; "+r.Detail, "; ")
+		}
+		out[i] = r
+	}
+	return out
 }
 
 // lock makes the record directory if it is missing and takes an exclusive,
@@ -179,6 +355,21 @@ func (e *Executor) lock() (func(), error) {
 // through it, and there is no O_TRUNC.
 const lockOpen = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY | unix.O_CLOEXEC
 
+// lockFchown and lockFchmod are hooks so unit tests can exercise openLock's
+// error-cleanup path (closing fd and unlinking .lock on failure; I6-a).
+var (
+	lockFchown = defaultLockFchown
+	lockFchmod = defaultLockFchmod
+)
+
+func defaultLockFchown(fd, uid, gid int) error {
+	return unix.Fchown(fd, uid, gid)
+}
+
+func defaultLockFchmod(fd int, mode uint32) error {
+	return unix.Fchmod(fd, mode)
+}
+
 // openLock opens the lock file in the record directory dirfd. A lock file
 // this run creates (O_EXCL) gets owner 0:0 and mode 0600 on its descriptor
 // before use, so neither the umask nor the process's group decides them
@@ -191,12 +382,12 @@ func openLock(dirfd int) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	if err := unix.Fchown(fd, rootUID, rootGID); err != nil {
+	if err := lockFchown(fd, rootUID, rootGID); err != nil {
 		unix.Close(fd)
 		unix.Unlinkat(dirfd, LockName, 0)
 		return -1, fmt.Errorf("its owner cannot be set: %v", err)
 	}
-	if err := unix.Fchmod(fd, uint32(lockMode)); err != nil {
+	if err := lockFchmod(fd, uint32(lockMode)); err != nil {
 		unix.Close(fd)
 		unix.Unlinkat(dirfd, LockName, 0)
 		return -1, fmt.Errorf("its mode cannot be set: %v", err)
@@ -227,7 +418,17 @@ func (e *Executor) openAllowedDir(op Op, dest string) (*trust.Handle, error) {
 	return h, nil
 }
 
-func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept map[string]bool) report.Result {
+func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending map[string]bool) report.Result {
+	dir := filepath.Dir(s.dest)
+	if e.DryRun && pending[dir] {
+		if _, ok := e.Allow.Match(s.op, s.dest); !ok {
+			return refused(s, fmt.Sprintf("%s on %s is not on the root allowlist", s.op, trust.Quote(s.dest)))
+		}
+		if s.op == OpEnsureDir {
+			pending[s.dest] = true
+		}
+		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(safefs.Created), Reason: s.reason}
+	}
 	h, err := e.openAllowedDir(s.op, s.dest)
 	if err != nil {
 		return refused(s, err.Error())
@@ -239,8 +440,21 @@ func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept map[strin
 	}
 	name := filepath.Base(s.dest)
 	switch s.op {
+	case OpEnsureDir:
+		out, err := safefs.EnsureDir(h, name, safefs.Options{UID: rootUID, GID: rootGID, Mode: s.mode, DryRun: e.DryRun})
+		if err != nil {
+			return refused(s, err.Error())
+		}
+		if e.DryRun && out == safefs.Created {
+			pending[s.dest] = true
+		}
+		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 	case OpWriteFile:
 		return e.writeFile(h, name, s, o, rec)
+	case OpMergeNpmrc:
+		return e.mergeNpmrc(h, name, s, rec)
+	case OpMergeEnv:
+		return e.mergeEnv(h, name, s, rec)
 	case OpWrap:
 		if f.Self == nil {
 			return refused(s, "no wrapper bytes: "+fmt.Sprint(f.SelfErr))
@@ -251,10 +465,12 @@ func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept map[strin
 }
 
 // writeFile replaces an existing file only when the record says root wrote
-// it, it already holds the new content, or the person passed
-// --accept-overwrite for it (then a 0600 copy is made first).
+// it, it already holds the new content, selfcheck classifies it as ours (for
+// root home sudo-coverage files), or the person passed --accept-overwrite for
+// it (then a 0600 copy is made first). Root's own yarn or composer config that
+// is not ours is kept, whatever is passed (D3).
 func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, rec *Record) report.Result {
-	ent, err := safefs.Inspect(h, name)
+	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
 		return refused(s, err.Error())
 	}
@@ -262,19 +478,31 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	sum := sha256.Sum256(s.content)
 	detail := ""
 	if ent.Kind == safefs.Regular && ent.SHA256 != sum && !rec.ours(s.dest, ent.SHA256) {
-		if !o.accepts(s.dest) {
+		if s.selfCheck != "" && selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours {
+			opts.Prev = &ent.SHA256
+		} else if s.selfCheck != "" {
+			// D3, v2 parity (tasks/yarn.yml:100-138, tasks/composer.yml:159-224,
+			// SCH_UCF_FOREIGN=refuse): root's own config is what `sudo yarn` or
+			// `sudo composer` reads, and may hold a registry and its token. One
+			// that is not ours is left alone, the run does not fail for it, and
+			// there is no override (--accept-overwrite does not reach it).
+			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Kept, Reason: s.reason,
+				Detail: "exists and is not ours, so it was left alone (it may hold a registry and its token); root's own " +
+					string(s.selfCheck) + " reads it, not these settings: move it aside, or add them to it, and re-apply"}
+		} else if !o.accepts(s.dest) {
 			return refused(s, "exists and is not in root's record; pass --accept-overwrite="+s.dest+" to replace it after a 0600 copy")
-		}
-		if e.DryRun {
-			detail = "after a 0600 copy (--accept-overwrite)"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
-			if err != nil {
-				return refused(s, err.Error())
+			if e.DryRun {
+				detail = "after a 0600 copy (--accept-overwrite)"
+			} else {
+				cp, err := safefs.CopyBeside(h, name)
+				if err != nil {
+					return refused(s, err.Error())
+				}
+				detail = "the old file was copied to " + cp + " (0600)"
 			}
-			detail = "the old file was copied to " + cp + " (0600)"
+			opts.Prev = &ent.SHA256
 		}
-		opts.Prev = &ent.SHA256
 	}
 	out, err := safefs.CreateOrReplace(h, name, s.content, opts)
 	if err != nil {
@@ -282,6 +510,143 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	}
 	rec.set(s.dest, sum)
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: detail, Reason: s.reason}
+}
+
+// keptModeAndGroup is how root rewrites an existing file whose other lines it
+// keeps (a merged npmrc, /etc/environment): its group stays, and its mode is
+// ours less anything the old file did not grant (v2's ucf_mode rule, which v2
+// applies to the files whose content it keeps). Nobody can then read the new
+// file who could not read the old one (S3C2-1, rule 1.9): its owner becomes
+// root, who reads everything anyway, and our modes grant no group or other
+// write. A new file is ours: root:root and the step's mode.
+//
+// Two files the mode bits do not describe are refused, with the reason
+// (S3C2R2-4, asked of the kernel per account in readers_linux_test.go): one
+// with an ACL, which the rewrite would drop (a group the ACL denied could then
+// read it), and one whose owner may not read it while its group or others may
+// (0044 of uid 1000): made root's, its old owner would read it as group or
+// other. Root does not know who is in the group, so it refuses whether or
+// not the old owner is.
+func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, string) {
+	if ent.Kind != safefs.Regular {
+		return want, rootGID, ""
+	}
+	perm := ent.Info.Perm()
+	mode := want & fs.FileMode(perm)
+	switch {
+	case ent.ACL:
+		return 0, 0, "has an ACL, which a rewrite would not keep, so who may read it could change; left as it is"
+	case int(ent.Info.UID) != rootUID && perm&0o400 == 0 && mode&0o044 != 0:
+		return 0, 0, fmt.Sprintf("its owner (uid %d) may not read it but others may (mode %04o): made root's, uid %d could read it; left as it is",
+			ent.Info.UID, perm&0o777, ent.Info.UID)
+	}
+	return mode, int(ent.Info.GID), ""
+}
+
+// mergeNpmrc merges our npm block into a root-owned global npmrc (/etc/npmrc,
+// /usr/etc/npmrc, /usr/local/etc/npmrc), preserving corporate registries and
+// tokens, never widening who can read the file (keptModeAndGroup), and making
+// a 0600 copy beside the file whenever any conflicting line is removed.
+//
+// DECISION FOR ERIC (D1): v2 never merges these files. /etc/npmrc is replaced
+// whole from its template (root:root 0644), and a foreign one stops the play
+// unless accept_etc_overwrite=true, which copies it 0600 first
+// (tasks/preflight.yml:237-298, tasks/npm.yml:35-54); npm's resolved global
+// config is replaced whole the same way (ucf_replace npm-global, mode =644,
+// owner and group kept; tasks/npm.yml:138-169). v3 merges both, as design.md
+// says for "npm's global config": a corporate registry and its token stay in
+// place and nothing is refused. Because the token stays, v3 also keeps the old
+// file's group and narrower mode where v2 writes 0644 (root:root for
+// /etc/npmrc). Replacing whole instead (v2 parity) is Eric's call.
+func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record) report.Result {
+	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
+	if err != nil {
+		return refused(s, err.Error())
+	}
+	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
+		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
+	}
+	res, err := npmrc.Merge(existing, ent.Kind == safefs.Regular, s.content)
+	if err != nil {
+		return refused(s, err.Error())
+	}
+	mode, gid, why := keptModeAndGroup(s.mode, ent)
+	if why != "" {
+		return refused(s, why)
+	}
+	var notes []string
+	notes = append(notes, res.Notes...)
+	sum := sha256.Sum256(res.Content)
+	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
+	if ent.Kind == safefs.Regular {
+		opts.Prev = &ent.SHA256
+		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
+			rec.set(s.dest, sum)
+			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: string(safefs.Unchanged), Detail: strings.Join(notes, "; "), Reason: s.reason}
+		}
+		if res.Copy {
+			if e.DryRun {
+				notes = append(notes, "after a 0600 copy")
+			} else {
+				cp, err := safefs.CopyBeside(h, name)
+				if err != nil {
+					return refused(s, err.Error())
+				}
+				notes = append(notes, "the old file was copied to "+cp+" (0600)")
+			}
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, res.Content, opts)
+	if err != nil {
+		return refused(s, err.Error())
+	}
+	rec.set(s.dest, sum)
+	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: strings.Join(notes, "; "), Reason: s.reason}
+}
+
+// mergeEnv merges our block into /etc/environment via envfile.Apply, preserving
+// every host line outside the markers and refusing malformed markers/control
+// chars. Those host lines may hold a secret, so an existing file keeps its
+// group (as v2's blockinfile does, D9) and is never made readable by anyone
+// who could not read it before (keptModeAndGroup, S3C2-1's rule).
+//
+// DECISION FOR ERIC: v2's blockinfile sets mode 0644 whatever the file had
+// (tasks/shell_env.yml:84-89), so a 0600 or 0640 /etc/environment becomes
+// world-readable with its other lines in it. v3 keeps the narrower mode.
+// pam_env reads the file as root, so the env layer still applies.
+//
+// DECISION FOR ERIC (D9, the owner): blockinfile keeps the file's owner; v3
+// writes a new file, which root owns. Root reads it anyway; the old owner
+// keeps only what the group or other bits give it (a file whose owner was
+// denied while its group or others were not is refused, keptModeAndGroup).
+// Keeping the owner would mean handing a file root wrote to another account.
+func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) report.Result {
+	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
+	if err != nil {
+		return refused(s, err.Error())
+	}
+	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
+		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
+	}
+	merged, err := envfile.Apply(existing, ent.Kind == safefs.Regular, s.content)
+	if err != nil {
+		return refused(s, err.Error())
+	}
+	sum := sha256.Sum256(merged)
+	mode, gid, why := keptModeAndGroup(s.mode, ent)
+	if why != "" {
+		return refused(s, why)
+	}
+	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
+	if ent.Kind == safefs.Regular {
+		opts.Prev = &ent.SHA256
+	}
+	out, err := safefs.CreateOrReplace(h, name, merged, opts)
+	if err != nil {
+		return refused(s, err.Error())
+	}
+	rec.set(s.dest, sum)
+	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 }
 
 // wrap puts the sch wrapper at a tool's name, as one unit (I8): an existing

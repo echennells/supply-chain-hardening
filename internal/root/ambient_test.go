@@ -69,7 +69,22 @@ var releaseTargets = [][2]string{
 
 // rootSideFloor must all be in the graph: a CONTROL against a graph computed
 // wrongly or packages silently lost.
-var rootSideFloor = []string{"cmd/sch", "internal/plan", "internal/proc", "internal/report", "internal/root", "internal/safefs", "internal/trust", "internal/wrapper"}
+var rootSideFloor = []string{
+	"cmd/sch",
+	"internal/envfile",
+	"internal/npmrc",
+	"internal/plan",
+	"internal/policy",
+	"internal/probe",
+	"internal/proc",
+	"internal/render",
+	"internal/report",
+	"internal/root",
+	"internal/safefs",
+	"internal/selfcheck",
+	"internal/trust",
+	"internal/wrapper",
+}
 
 // watchedPkgs: every identifier used from one of these needs an ambientAllow
 // entry. The value is the key prefix.
@@ -133,17 +148,18 @@ var denyInterfaceMethods = map[string]bool{
 
 // allow is one reviewed use.
 type allow struct {
-	why         string   // one line: why root may use it
-	in          []string // where: a package ("internal/proc") or a function ("cmd/sch.sudoRootApply"); none: any
-	cwdPath     int      // the 1-based argument resolved against the working directory when relative
-	varPathIn   []string // functions where that argument may be a variable; why says why it is absolute there
-	notPath     bool     // its path-named string parameter names no file
-	constArg    int      // a 1-based argument that must be a compile-time constant
-	constVals   []string // if set, the constant string or exact int value for cwdPath/constArg must match one of these
-	constIdent  string   // if set, constArg must be this named constant identifier
-	valueIn     []string // scopes where a watched function may be used as a value (not immediately called)
-	assignConst string   // for a watched struct field: may only be assigned this exact constant string
-	assignVars  []string // for a watched struct field: may only be assigned one of these package-level vars ("pkg.Var")
+	why            string   // one line: why root may use it
+	in             []string // where: a package ("internal/proc") or a function ("cmd/sch.sudoRootApply"); none: any
+	cwdPath        int      // the 1-based argument resolved against the working directory when relative
+	varPathIn      []string // functions where that argument may be a variable; why says why it is absolute there
+	notPath        bool     // its path-named string parameter names no file
+	constArg       int      // a 1-based argument that must be a compile-time constant
+	constVals      []string // if set, the constant string or exact int value for cwdPath/constArg must match one of these
+	constIdent     string   // if set, constArg must be this named constant identifier
+	valueIn        []string // scopes where a watched function may be used as a value (not immediately called)
+	assignConst    string   // for a watched struct field: may only be assigned this exact constant string
+	assignVars     []string // for a watched struct field: may only be assigned one of these package-level vars ("pkg.Var")
+	assignNonNilIn []string // scopes where assignVars may instead be any non-nil value (user-half childEnv)
 }
 
 // Reasons shared by many entries.
@@ -163,13 +179,15 @@ const (
 
 // Where the uses that matter may be.
 var (
-	inProc    = []string{"internal/proc"}
-	inCmdProc = []string{"internal/proc", "cmd/sch.sudoRootApply"}
-	inCmdRun  = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply"}
-	inMain    = []string{"cmd/sch.main"}
-	inVer     = []string{"cmd/sch.versionLine"}
-	inDarwinR = []string{"internal/trust.readLinkFD"}
-	inCmd     = []string{"cmd/sch"}
+	inProc     = []string{"internal/proc"}
+	inCmdProc  = []string{"internal/proc", "cmd/sch.sudoRootApply"}
+	inCmdAny   = []string{"internal/proc", "cmd/sch.sudoRootApply", "internal/probe.runTool"}
+	inCmdRun   = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "internal/probe.runTool"}
+	inMain     = []string{"cmd/sch.main"}
+	inVer      = []string{"cmd/sch.versionLine"}
+	inDarwinR  = []string{"internal/trust.readLinkFD"}
+	inCmd      = []string{"cmd/sch"}
+	inProbeRun = []string{"internal/probe.runTool"}
 )
 
 // ambientAllow is the reviewed list. Keys: <prefix>.<Name> for a package-level
@@ -179,13 +197,16 @@ var ambientAllow = map[string]allow{
 	// The process itself.
 	"os.Geteuid": {why: "the process's own effective uid"},
 	"os.Getegid": {why: "the process's own effective gid"},
+	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1)",
+		in: []string{"internal/plan.canKeepGroup"}},
 	"os.Getpid":  {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
 	"os.Args":    {why: whyMain, in: inMain},
 	"os.Exit":    {why: whyMain, in: inMain},
 	"os.Stdin":   {why: whyMain, in: inMain},
 	"os.Stdout":  {why: whyMain, in: inMain},
 	"os.Stderr":  {why: whyMain, in: inMain},
-	"os.Getenv":  {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}},
+	"os.Getenv":  {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.Environ": {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
 	"os.Chdir":   {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",
 		in: []string{"internal/root.SelfExe", "cmd/sch.(package)"}, valueIn: []string{"cmd/sch.(package)"}},
@@ -214,23 +235,23 @@ var ambientAllow = map[string]allow{
 	"flag.(*FlagSet).Parse":     {why: whyFlags, in: inCmd},
 	"flag.(*FlagSet).NArg":      {why: whyFlags, in: inCmd},
 
-	// Child processes: exactly two places.
+	// Child processes: proc (root), sudoRootApply (user -> sudo), and probe.runTool (non-root user tool probes).
 	"exec.Command": {why: "sudo, run by the user half at the absolute host path ResolveExec returned (no PATH search)",
 		in: []string{"cmd/sch.sudoRootApply"}, cwdPath: 1, varPathIn: []string{"cmd/sch.sudoRootApply"}},
-	"exec.CommandContext": {why: "proc's child: Linux /proc/self/fd/3 (the judged descriptor), macOS the judged binary's absolute host path",
-		in: []string{"internal/proc.command"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command"}},
-	"exec.Cmd":                      {why: whyCmd, in: inCmdProc},
+	"exec.CommandContext": {why: "proc's child (Linux /proc/self/fd/3, macOS judged host path) or probe's user-half trust-walked tool binary",
+		in: []string{"internal/proc.command", "internal/probe.runTool"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command", "internal/probe.runTool"}},
+	"exec.Cmd":                      {why: whyCmd, in: inCmdAny},
 	"exec.(*Cmd).Run":               {why: whyCmd + " (Dir and Env assignments enforced in the same function)", in: inCmdRun},
 	"exec.Cmd.Args":                 {why: whyCmd, in: inCmdProc},
 	"exec.Cmd.Dir":                  {why: whyCmd + `; enforced constant "/"`, in: inCmdRun, assignConst: "/"},
-	"exec.Cmd.Env":                  {why: whyCmd + "; enforced fixed package-level Env/sudoEnv", in: inCmdRun, assignVars: []string{"internal/proc.Env", "cmd/sch.sudoEnv"}},
+	"exec.Cmd.Env":                  {why: whyCmd + "; enforced fixed package-level Env/sudoEnv (or non-nil childEnv in user-half probe.runTool)", in: inCmdRun, assignVars: []string{"internal/proc.Env", "cmd/sch.sudoEnv"}, assignNonNilIn: inProbeRun},
 	"exec.Cmd.ExtraFiles":           {why: "passes the judged descriptor as the child's fd 3", in: []string{"internal/proc.command"}},
 	"exec.Cmd.Stdin":                {why: whyCmd, in: inCmdProc},
-	"exec.Cmd.Stdout":               {why: whyCmd, in: inCmdProc},
-	"exec.Cmd.Stderr":               {why: whyCmd, in: inCmdProc},
+	"exec.Cmd.Stdout":               {why: whyCmd, in: inCmdAny},
+	"exec.Cmd.Stderr":               {why: whyCmd, in: inCmdAny},
 	"exec.Cmd.SysProcAttr":          {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
-	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed child's pipes are waited for", in: inProc},
-	"exec.ErrWaitDelay":             {why: "the error WaitDelay gives", in: inProc},
+	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed or exited child's pipes are waited for (S3C2-5 for probe.runTool)", in: append([]string{"internal/probe.runTool"}, inProc...)},
+	"exec.ErrWaitDelay":             {why: "the error WaitDelay gives", in: append([]string{"internal/probe.runTool"}, inProc...)},
 	"syscall.SysProcAttr":           {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Setsid":    {why: "the child gets no controlling terminal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Pdeathsig": {why: "the child never outlives root-apply", in: []string{"internal/proc.command"}},
@@ -249,7 +270,7 @@ var ambientAllow = map[string]allow{
 	"user.User.HomeDir": {why: "that passwd home", in: []string{"cmd/sch.passwdHome"}},
 
 	// Build facts.
-	"runtime.GOOS":             {why: whyVer, in: inVer},
+	"runtime.GOOS":             {why: whyVer + " and Darwin pnpm Library/Preferences path in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir"}},
 	"runtime.GOARCH":           {why: whyVer, in: inVer},
 	"runtime.Version":          {why: whyVer, in: inVer},
 	"debug.ReadBuildInfo":      {why: whyVer, in: inVer},
@@ -259,8 +280,11 @@ var ambientAllow = map[string]allow{
 
 	// Time (UTC only: never reads $TZ or opens a zone file, I5-a).
 	"time.Second":      {why: "a duration constant"},
-	"time.Now":         {why: "the wall clock, for a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
-	"time.Time.UTC":    {why: "converts to UTC so Format never reads $TZ or opens a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside"}},
+	"time.Time":        {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
+	"time.Time.Unix":   {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
+	"time.Time.IsZero": {why: "pure zero-value check on Facts.Now", in: []string{"internal/root.renderAll"}},
+	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC"}},
+	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC", "internal/probe.Result.Facts"}},
 	"time.Time.Format": {why: "renders the copy's UTC timestamp (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside"}},
 
 	// Path strings.
@@ -268,6 +292,7 @@ var ambientAllow = map[string]allow{
 	"filepath.Clean": {why: whyString, notPath: true},
 	"filepath.Dir":   {why: whyString, notPath: true},
 	"filepath.Join":  {why: whyString},
+	"filepath.Glob":  {why: "locates user-side node-manager npm directories in the non-root user half; every match is opened through internal/trust", in: []string{"internal/probe.globSorted"}},
 
 	// Raw syscalls (macOS freadlink).
 	"syscall.Syscall": {why: "freadlink(2), syscall 551, on the link's own descriptor (macOS 13+); enforced constant sysFreadlink (551)",
@@ -302,7 +327,7 @@ var ambientAllow = map[string]allow{
 	"unix.Fchown":     {why: whyFD + " (a file this process created, or one the hard-link rule allows)"},
 	"unix.Flock":      {why: whyFD + " (root's lock file)"},
 	"unix.FcntlInt":   {why: whyFD + " (close-on-exec, dup)"},
-	"unix.Fgetxattr":  {why: whyFD + " (macOS: its ACL)"},
+	"unix.Fgetxattr":  {why: whyFD + " (its ACL: macOS, and Linux's system.posix_acl_access)"},
 	"unix.CloseRange": {why: "marks inherited descriptors close-on-exec", in: inProc},
 	"unix.Getrlimit":  {why: "the open-file limit, to mark descriptors close-on-exec", in: inProc},
 	"unix.Rlimit":     {why: whyStat, in: inProc},
@@ -320,7 +345,7 @@ var ambientAllow = map[string]allow{
 	"unix.AT_SYMLINK_NOFOLLOW": {why: whyFlag}, "unix.AT_REMOVEDIR": {why: whyFlag}, "unix.AT_EACCESS": {why: whyFlag},
 	"unix.W_OK": {why: whyFlag}, "unix.X_OK": {why: whyFlag},
 	"unix.RENAME_NOREPLACE": {why: whyFlag}, "unix.RENAME_EXCL": {why: whyFlag},
-	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag},
+	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag}, "unix.LOCK_SH": {why: whyFlag},
 	"unix.F_SETFD": {why: whyFlag}, "unix.FD_CLOEXEC": {why: whyFlag}, "unix.F_DUPFD_CLOEXEC": {why: whyFlag},
 	"unix.CLOSE_RANGE_CLOEXEC": {why: whyFlag}, "unix.RLIMIT_NOFILE": {why: whyFlag},
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
@@ -329,9 +354,9 @@ var ambientAllow = map[string]allow{
 	// Errnos.
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
 	"unix.EEXIST": {why: whyErrno}, "unix.EINVAL": {why: whyErrno}, "unix.EISDIR": {why: whyErrno},
-	"unix.ELOOP": {why: whyErrno}, "unix.ENOATTR": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
+	"unix.ELOOP": {why: whyErrno}, "unix.ENOATTR": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
 	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
-	"unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
+	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
 }
 
 // pathParam and fdParam classify parameters by name: x/sys and os name them
@@ -381,12 +406,21 @@ func funcScope(d ast.Decl) string {
 		if s, ok := t.(*ast.StarExpr); ok {
 			t = s.X
 		}
-		if ix, ok := t.(*ast.IndexExpr); ok {
+		switch ix := t.(type) {
+		case *ast.IndexExpr:
+			t = ix.X
+		case *ast.IndexListExpr:
 			t = ix.X
 		}
 		if id, ok := t.(*ast.Ident); ok {
 			return id.Name + "." + fd.Name.Name
 		}
+		// Never strip a method receiver on fallback (R6-1): otherwise a method
+		// could masquerade as a package-level function with a narrow grant.
+		return "?." + fd.Name.Name
+	}
+	if fd.Recv != nil {
+		return "?." + fd.Name.Name
 	}
 	return fd.Name.Name
 }
@@ -635,39 +669,55 @@ func (s *scanner) collectTrustedFDs(info *types.Info, d ast.Decl) map[types.Obje
 			}
 		}
 	}
-	// Check every assignment in the function body: any non-trusted assignment to
-	// a variable taints it; a variable assigned only from unix.Open/Openat/Handle.Fd
-	// becomes trusted.
-	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		as, ok := n.(*ast.AssignStmt)
-		if !ok {
-			return true
+	// Check every assignment and var ValueSpec in the function body: any
+	// non-trusted assignment or declaration (including zero-initialized `var d int`
+	// or `var d = -100`) taints it (R6-1); a variable assigned only from
+	// unix.Open/Openat/Handle.Fd becomes trusted.
+	record := func(id *ast.Ident, rhs ast.Expr) {
+		if id == nil || id.Name == "_" {
+			return
 		}
-		for i, lhs := range as.Lhs {
-			id, ok := ast.Unparen(lhs).(*ast.Ident)
-			if !ok || id.Name == "_" {
-				continue
+		obj := info.Defs[id]
+		if obj == nil {
+			obj = info.Uses[id]
+		}
+		if obj == nil {
+			return
+		}
+		if rhs != nil && s.isTrustedDirFDExpr(info, rhs, trusted) {
+			if !tainted[obj] {
+				trusted[obj] = true
 			}
-			obj := info.Defs[id]
-			if obj == nil {
-				obj = info.Uses[id]
-			}
-			if obj == nil {
-				continue
-			}
-			var rhs ast.Expr
-			if len(as.Rhs) == len(as.Lhs) {
-				rhs = as.Rhs[i]
-			} else if len(as.Rhs) == 1 && i == 0 {
-				rhs = as.Rhs[0] // multi-value return like fd, err := unix.Openat(...)
-			}
-			if rhs != nil && s.isTrustedDirFDExpr(info, rhs, trusted) {
-				if !tainted[obj] {
-					trusted[obj] = true
+		} else {
+			delete(trusted, obj)
+			tainted[obj] = true
+		}
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ValueSpec:
+			for i, name := range x.Names {
+				var rhs ast.Expr
+				if len(x.Values) == len(x.Names) {
+					rhs = x.Values[i]
+				} else if len(x.Values) == 1 && i == 0 {
+					rhs = x.Values[0]
 				}
-			} else {
-				delete(trusted, obj)
-				tainted[obj] = true
+				record(name, rhs)
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				id, ok := ast.Unparen(lhs).(*ast.Ident)
+				if !ok {
+					continue
+				}
+				var rhs ast.Expr
+				if len(x.Rhs) == len(x.Lhs) {
+					rhs = x.Rhs[i]
+				} else if len(x.Rhs) == 1 && i == 0 {
+					rhs = x.Rhs[0] // multi-value return like fd, err := unix.Openat(...)
+				}
+				record(id, rhs)
 			}
 		}
 		return true
@@ -866,16 +916,22 @@ func (s *scanner) check(pkgPath string, files []*ast.File) (hits []string, uses 
 					rhs, ok := assigned[id]
 					matched := false
 					if ok && rhs != nil {
-						var rhsObj types.Object
-						switch rx := ast.Unparen(rhs).(type) {
-						case *ast.Ident:
-							rhsObj = info.Uses[rx]
-						case *ast.SelectorExpr:
-							rhsObj = info.Uses[rx.Sel]
-						}
-						if v, ok := rhsObj.(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-							vKey := rel(v.Pkg().Path()) + "." + v.Name()
-							matched = slices.Contains(a.assignVars, vKey)
+						if inScope(a.assignNonNilIn, r, decl) {
+							if tv, ok := info.Types[rhs]; ok && !tv.IsNil() {
+								matched = true
+							}
+						} else {
+							var rhsObj types.Object
+							switch rx := ast.Unparen(rhs).(type) {
+							case *ast.Ident:
+								rhsObj = info.Uses[rx]
+							case *ast.SelectorExpr:
+								rhsObj = info.Uses[rx.Sel]
+							}
+							if v, ok := rhsObj.(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+								vKey := rel(v.Pkg().Path()) + "." + v.Name()
+								matched = slices.Contains(a.assignVars, vKey)
+							}
 						}
 					}
 					if !matched {
@@ -1264,6 +1320,17 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"B31-flag-parse", m + "cmd/sch", "package main\nimport \"flag\"\nfunc poc5() { flag.Parse() }\n", "flag.Parse"},
 		{"X11-blank-watched", m + "internal/root", "package root\nimport _ \"os/exec\"\n", "blank import of watched package"},
 		{"I5a-format-local", m + "internal/safefs", "package safefs\nimport \"time\"\nfunc CopyBeside() string { return time.Now().Format(\"2006\") }\n", "must be called on .UTC()"},
+		// Review 6 R6-1 controls: 2-type-param method receiver masquerading as
+		// package-level function, non-allowlisted os.Getenv key in cmdApply, and
+		// untrusted fd initialized via var ValueSpec.
+		{"R6-1a-indexlist-recv", m + "cmd/sch", "package main\nimport \"os\"\ntype G[A, B any] struct{}\nfunc (G[A, B]) cmdApply() string { return os.Getenv(\"SUDO_UID\") }\n", "os.Getenv is allowed only in"},
+		{"R6-1b-getenv-key", m + "cmd/sch", "package main\nimport \"os\"\nfunc cmdApply() string { return os.Getenv(\"HOME\") }\n", "must be one of"},
+		{"R6-1c-valuespec-fd", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc poc6(dirfd int, cond bool) { var d = -100; if cond { d, _ = unix.Openat(dirfd, \"x\", unix.O_RDONLY, 0) }; unix.Openat(d, \"y\", unix.O_RDONLY, 0) }\n", "not a trusted handle or openat descriptor"},
+		{"R6-1d-valuespec-const-fd", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc poc6() { var d = -100; unix.Openat(d, \"x\", unix.O_RDONLY, 0) }\n", "not a trusted handle or openat descriptor"},
+		// Step 3C-2 controls: probe.runTool cannot pass nil Env; os.Environ only in probe.readUserEnv.
+		{"P01-probe-cmd-env-nil", m + "internal/probe", "package probe\nimport \"os/exec\"\nfunc runTool(cmd *exec.Cmd) { cmd.Dir = \"/\"; cmd.Env = nil; cmd.Run() }\n", "must be assigned one of"},
+		{"P02-environ-in-root", m + "internal/root", "package root\nimport \"os\"\nfunc f() []string { return os.Environ() }\n", "os.Environ is allowed only in"},
+		{"P03-environ-in-probe-other", m + "internal/probe", "package probe\nimport \"os\"\nfunc Run() []string { return os.Environ() }\n", "os.Environ is allowed only in"},
 	}
 	for _, c := range cases {
 		f, err := parser.ParseFile(s.fset, c.id+".go", c.src, parser.ParseComments)
@@ -1344,5 +1411,228 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	), "\n")
 	if !strings.Contains(probs, "internal/root/zz_cgo.go") || strings.Contains(probs, "apply.go") || strings.Contains(probs, "_test.go") {
 		t.Errorf("CONTROL X02/S06: unbuilt Go file check wrong: %q", probs)
+	}
+}
+
+// TestRootNeverImportsProbe verifies that internal/probe (which reads user env
+// and runs user-side tool probes) is NEVER reachable from internal/root or any
+// root-side helper package across all 4 release targets.
+func TestRootNeverImportsProbe(t *testing.T) {
+	modRoot := moduleRoot(t)
+	for _, tgt := range releaseTargets {
+		goos, goarch := tgt[0], tgt[1]
+		cmd := exec.Command("go", "list", "-mod=readonly", "-deps", "./internal/root", "./internal/plan", "./internal/safefs", "./internal/trust", "./internal/proc")
+		cmd.Dir = modRoot
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s/%s: go list: %v\n%s", goos, goarch, err, out)
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.TrimSpace(line) == modulePath+"/internal/probe" {
+				t.Fatalf("%s/%s: root-side packages must never import internal/probe", goos, goarch)
+			}
+		}
+	}
+	// Also prove cmd/sch's root entry points (cmdRootApply, rootHalf) never
+	// reach internal/probe, following calls (S3C2-8, Z26): every function,
+	// method and package-level variable of cmd/sch they use, what those use in
+	// turn, and every value such a variable is given outside tests. Resolved by
+	// the type checker, on every release target.
+	for _, tgt := range releaseTargets {
+		goos, goarch := tgt[0], tgt[1]
+		pkgs := rootSidePackages(t, modRoot, goos, goarch)
+		exports := map[string]string{}
+		var main *listedPkg
+		for i, p := range pkgs {
+			exports[p.ImportPath] = p.Export
+			if p.ImportPath == modulePath+"/cmd/sch" {
+				main = &pkgs[i]
+			}
+		}
+		if main == nil {
+			t.Fatalf("%s/%s: cmd/sch not listed", goos, goarch)
+		}
+		s := newScanner(exports, goarch)
+		var files []*ast.File
+		for _, name := range main.GoFiles {
+			f, err := parser.ParseFile(s.fset, filepath.Join(main.Dir, name), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, f)
+		}
+		bad, seen, err := probeReach(s, main.ImportPath, files, "cmdRootApply", "rootHalf")
+		if err != nil {
+			t.Fatalf("%s/%s: %v", goos, goarch, err)
+		}
+		for _, b := range bad {
+			t.Errorf("%s/%s: %s", goos, goarch, b)
+		}
+		if !seen["cmdRootApply"] || !seen["rootHalf"] || !seen["exit"] {
+			t.Fatalf("CONTROL %s/%s: the walk did not start at cmdRootApply and rootHalf or reach exit (saw %v)", goos, goarch, seen)
+		}
+	}
+	probeReachControls(t, modRoot)
+}
+
+// probeReach type-checks a package main and walks from the named functions
+// through every function, method and package-level variable of the package
+// they use (a variable's initializer and every value assigned to it), and
+// returns each use of internal/probe reached, with the chain that reaches it.
+func probeReach(s *scanner, pkgPath string, files []*ast.File, entries ...string) (bad []string, seen map[string]bool, err error) {
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: s.imp, Sizes: s.sizes}
+	pkg, err := conf.Check(pkgPath, s.fset, files, info)
+	if err != nil {
+		return nil, nil, err
+	}
+	bodies := map[types.Object][]ast.Node{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if obj := info.Defs[d.Name]; obj != nil && d.Body != nil {
+					bodies[obj] = append(bodies[obj], d.Body)
+				}
+			case *ast.GenDecl:
+				for _, sp := range d.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						for _, n := range vs.Names {
+							if obj := info.Defs[n]; obj != nil {
+								for _, v := range vs.Values {
+									bodies[obj] = append(bodies[obj], v)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
+				for i, l := range as.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						if v, ok := info.Uses[id].(*types.Var); ok && v.Parent() == pkg.Scope() {
+							bodies[v] = append(bodies[v], as.Rhs[i])
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	probePath := modulePath + "/internal/probe"
+	seen = map[string]bool{}
+	type item struct {
+		obj   types.Object
+		chain string
+	}
+	var queue []item
+	visited := map[types.Object]bool{}
+	for _, e := range entries {
+		obj := pkg.Scope().Lookup(e)
+		if obj == nil {
+			return nil, seen, fmt.Errorf("%s has no %s", pkgPath, e)
+		}
+		visited[obj] = true
+		queue = append(queue, item{obj, e})
+	}
+	for len(queue) > 0 {
+		it := queue[0]
+		queue = queue[1:]
+		seen[declName(it.obj)] = true
+		for _, body := range bodies[it.obj] {
+			ast.Inspect(body, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				obj := info.Uses[id]
+				if obj == nil {
+					return true
+				}
+				if pn, ok := obj.(*types.PkgName); ok && pn.Imported().Path() == probePath {
+					bad = append(bad, fmt.Sprintf("%s: %s reaches internal/probe", s.fset.Position(id.Pos()), it.chain))
+					return true
+				}
+				if obj.Pkg() == nil {
+					return true
+				}
+				if obj.Pkg().Path() == probePath {
+					bad = append(bad, fmt.Sprintf("%s: %s reaches probe.%s", s.fset.Position(id.Pos()), it.chain, obj.Name()))
+					return true
+				}
+				if obj.Pkg() == pkg && !visited[obj] && bodies[obj] != nil {
+					visited[obj] = true
+					queue = append(queue, item{obj, it.chain + " -> " + declName(obj)})
+				}
+				return true
+			})
+		}
+	}
+	return bad, seen, nil
+}
+
+// declName is a function's or variable's name, a method's as T.m.
+func declName(o types.Object) string {
+	if f, ok := o.(*types.Func); ok {
+		if r := f.Type().(*types.Signature).Recv(); r != nil {
+			t := r.Type()
+			if p, ok := t.(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			if n, ok := t.(*types.Named); ok {
+				return n.Obj().Name() + "." + f.Name()
+			}
+		}
+	}
+	return o.Name()
+}
+
+// probeReachControls: the walk finds internal/probe behind a helper, a
+// package-level variable assigned a function, a method and a variable set in
+// another function (Z26: rootHalf calling runProbe through a helper), and does
+// not report a function the entry points never reach.
+func probeReachControls(t *testing.T, modRoot string) {
+	pkgs := rootSidePackages(t, modRoot, "linux", "amd64")
+	exports := map[string]string{}
+	for _, p := range pkgs {
+		exports[p.ImportPath] = p.Export
+	}
+	src := `package main
+import "` + modulePath + `/internal/probe"
+var runProbe = probe.Run
+var hook func()
+type T struct{}
+func (T) m() { _ = runProbe }
+func setHook() { hook = func() { _ = probe.SkippedProtections } }
+func helper() { hook() }
+func cmdRootApply() { helper(); T{}.m() }
+func rootHalf() { setHook() }
+func exit() {}
+func userOnly() { _ = probe.Run }
+func main() { userOnly() }
+`
+	s := newScanner(exports, "amd64")
+	f, err := parser.ParseFile(s.fset, "control.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, seen, err := probeReach(s, "control/main", []*ast.File{f}, "cmdRootApply", "rootHalf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(bad, "\n")
+	for _, want := range []string{
+		"cmdRootApply -> T.m -> runProbe reaches internal/probe",
+		"rootHalf -> setHook reaches probe.SkippedProtections",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("CONTROL: the walk missed %q:\n%s", want, got)
+		}
+	}
+	if seen["userOnly"] || strings.Contains(got, "userOnly") {
+		t.Errorf("CONTROL: an unreached function was walked:\n%s", got)
 	}
 }

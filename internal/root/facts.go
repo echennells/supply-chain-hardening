@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -31,16 +32,21 @@ type Tool struct {
 // Facts is what root learns by itself; steps depend on nothing else besides
 // Options.
 type Facts struct {
-	Self    []byte // the running sch binary (OpenExec-trusted); nil if not trusted
-	SelfErr error
-	Tools   []Tool
+	Now                   time.Time // UTC instant for rolling cutoffs (never reads $TZ)
+	Self                  []byte    // the running sch binary (OpenExec-trusted); nil if not trusted
+	SelfErr               error
+	Tools                 []Tool
+	HasRootHome           bool // RootHome exists and is root-trusted
+	RootHasDotComposer    bool // RootHome/.composer exists as a directory
+	RootHasConfigComposer bool // RootHome/.config/composer exists as a directory
 }
 
 // Gather finds the wrapped tools in the allowlisted bin directories (judged by
-// the trust walk under the root policy; inspected, never run), and reads the
+// the trust walk under the root policy; inspected, never run), inspects root's
+// home layout for sudo-coverage configs, records the UTC clock, and reads the
 // running sch binary through self.
 func Gather(r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, error)) Facts {
-	var f Facts
+	f := Facts{Now: time.Now().UTC()}
 	if h, err := self(); err != nil {
 		f.SelfErr = err
 	} else {
@@ -70,6 +76,25 @@ func Gather(r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, erro
 			f.Tools = append(f.Tools, t)
 		}
 		d.Close()
+	}
+	if rh, err := r.OpenDir(RootHome, trust.Root()); err == nil {
+		if allow.Resolves(RootHome, rh.Path()) {
+			f.HasRootHome = true
+			if e, err := safefs.Inspect(rh, ".composer"); err == nil && e.Kind == safefs.Directory {
+				f.RootHasDotComposer = true
+			}
+			if e, err := safefs.Inspect(rh, ".config"); err == nil && e.Kind == safefs.Directory {
+				if cfg, err := r.OpenDir(RootHome+"/.config", trust.Root()); err == nil {
+					if allow.Resolves(RootHome+"/.config", cfg.Path()) {
+						if ce, err := safefs.Inspect(cfg, "composer"); err == nil && ce.Kind == safefs.Directory {
+							f.RootHasConfigComposer = true
+						}
+					}
+					cfg.Close()
+				}
+			}
+		}
+		rh.Close()
 	}
 	return f
 }

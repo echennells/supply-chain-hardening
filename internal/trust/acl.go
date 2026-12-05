@@ -16,6 +16,31 @@ const (
 	aceWriteRights = 1<<2 | 1<<4 | 1<<5 | 1<<6 | 1<<8 | 1<<10 | 1<<12 | 1<<13 | 1<<21 | 1<<23
 )
 
+// aclEntries parses a kauth_filesec's header (big-endian on disk; either
+// order is accepted): how many entries it has. ok is false when it cannot be
+// parsed.
+func aclEntries(b []byte) (n int, ok bool) {
+	const head = 4 + 16 + 16 + 4 + 4
+	if len(b) < head {
+		return 0, false
+	}
+	var order binary.ByteOrder = binary.BigEndian
+	if order.Uint32(b) != aclFilesecMag {
+		order = binary.LittleEndian
+		if order.Uint32(b) != aclFilesecMag {
+			return 0, false
+		}
+	}
+	count := order.Uint32(b[36:])
+	if count == aclNoACL {
+		return 0, true
+	}
+	if count > 1024 || len(b) < head+int(count)*(16+4+4) {
+		return 0, false
+	}
+	return int(count), true
+}
+
 // aclPermitsWrite parses a kauth_filesec (big-endian on disk; either order is
 // accepted) and reports whether any entry permits a write right. ok is false
 // when it cannot be parsed.

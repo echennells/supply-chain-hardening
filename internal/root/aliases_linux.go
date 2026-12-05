@@ -7,4 +7,5 @@ package root
 // directory (the allowlist names /usr/bin), so it needs no alias.
 var platformAliases = map[string]string{
 	"/usr/local": "/var/usrlocal",
+	"/root":      "/var/roothome",
 }

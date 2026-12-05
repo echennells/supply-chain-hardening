@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-link-rename-chown
+mode=control
+match=V3D fchown .*non-root owner \(0, 1001\) \(it has 2 names: a hard link\)
+note=S3C2R2-2 (review 2's r3c, without libc): a root-group temp file is hard-linked to a second temp name, that name is renamed over /etc/environment (same group, so the binding passes), then the first name (the same inode) is given mallory's group; before the fix the chown door looked only at the name (0 violations)

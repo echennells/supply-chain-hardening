@@ -3,14 +3,20 @@
 package plan
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
 )
@@ -27,6 +33,9 @@ type Executor struct {
 	// trust walk finds it (root as invoker: root's passwd home, decision 1).
 	Home   string
 	DryRun bool
+	// AcceptForeign allows replacing a foreign self_check user file after
+	// making a 0600 copy beside it (--accept-user-overwrite).
+	AcceptForeign bool
 	// Self returns the running sch binary's bytes for install_wrapper.
 	Self func() ([]byte, error)
 
@@ -74,9 +83,6 @@ func (e *Executor) step(s Step) report.Result {
 	if s.Owner.UID != e.UID {
 		return refused(s, "belongs to uid "+strconv.Itoa(s.Owner.UID)+"; this process applies uid "+strconv.Itoa(e.UID)+"'s files only")
 	}
-	if s.Op == MergeNpmrc {
-		return refused(s, "merge_npmrc is not implemented in this milestone")
-	}
 	dir, name := filepath.Dir(s.Dest), filepath.Base(s.Dest)
 	if e.DryRun && e.pending[dir] {
 		return e.inPendingDir(s)
@@ -107,9 +113,12 @@ func (e *Executor) step(s Step) report.Result {
 	}
 	opts.Prev, _ = s.prev()
 	var out safefs.Outcome
+	detail := ""
 	switch s.Op {
 	case WriteFile:
-		out, err = safefs.CreateOrReplace(h, name, []byte(*s.Content), opts)
+		out, detail, err = e.writeFile(h, name, s, opts)
+	case MergeNpmrc:
+		out, detail, err = e.mergeNpmrc(h, name, s, opts)
 	case EnsureDir:
 		out, err = safefs.EnsureDir(h, name, opts)
 	case MoveAside:
@@ -130,7 +139,225 @@ func (e *Executor) step(s Step) report.Result {
 	if e.DryRun && s.Op == EnsureDir && out == safefs.Created {
 		e.markPending(s.Dest)
 	}
-	return report.Result{Op: string(s.Op), Dest: s.Dest, Outcome: e.outcome(out), Reason: s.Reason}
+	return report.Result{Op: string(s.Op), Dest: s.Dest, Outcome: e.outcome(out), Detail: detail, Reason: s.Reason}
+}
+
+func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.Options) (safefs.Outcome, string, error) {
+	want := []byte(*s.Content)
+	if s.CreateOnly {
+		ent, err := safefs.Inspect(h, name)
+		if err != nil {
+			return "", "", err
+		}
+		if ent.Kind == safefs.Regular {
+			return safefs.Unchanged, "exists; kept (create-only)", nil
+		}
+		if ent.Kind != safefs.Missing {
+			return "", "", fmt.Errorf("%s: exists and is %s", trust.Quote(s.Dest), ent.Kind)
+		}
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", err
+	}
+	if s.ManagedMarker != "" {
+		return e.writeManagedMarker(h, name, s, want, opts)
+	}
+	if s.SelfCheck == "" {
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", err
+	}
+	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if ent.Kind == safefs.Missing {
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", err
+	}
+	if ent.Kind != safefs.Regular {
+		return "", "", fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
+		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
+		return safefs.Unchanged, "", nil
+	}
+	cls := selfcheck.Classify(selfcheck.Kind(s.SelfCheck), existing)
+	detail := ""
+	switch cls {
+	case selfcheck.Ours:
+		opts.Prev = &ent.SHA256
+	case selfcheck.Stock:
+		opts.Prev = &ent.SHA256
+		if e.DryRun {
+			detail = "stock config; after a 0600 copy"
+		} else {
+			cp, err := safefs.CopyBeside(h, name)
+			if err != nil {
+				return "", "", err
+			}
+			detail = "stock config copied to " + cp + " (0600)"
+		}
+	default:
+		if !e.AcceptForeign {
+			return "", "", fmt.Errorf("exists and is not ours (foreign); move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
+		}
+		opts.Prev = &ent.SHA256
+		if e.DryRun {
+			detail = "after a 0600 copy (--accept-user-overwrite)"
+		} else {
+			cp, err := safefs.CopyBeside(h, name)
+			if err != nil {
+				return "", "", err
+			}
+			detail = "the old file was copied to " + cp + " (0600)"
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, want, opts)
+	return out, detail, err
+}
+
+func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want []byte, opts safefs.Options) (safefs.Outcome, string, error) {
+	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if ent.Kind == safefs.Missing {
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", err
+	}
+	if ent.Kind != safefs.Regular {
+		return "", "", fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
+		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
+		return safefs.Unchanged, "", nil
+	}
+	detail := ""
+	if hasManagedHeader(existing, s.ManagedMarker) {
+		opts.Prev = &ent.SHA256
+	} else {
+		if !e.AcceptForeign {
+			return "", "", fmt.Errorf("exists and does not carry our managed header; move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
+		}
+		opts.Prev = &ent.SHA256
+		if e.DryRun {
+			detail = "after a 0600 copy (--accept-user-overwrite)"
+		} else {
+			cp, err := safefs.CopyBeside(h, name)
+			if err != nil {
+				return "", "", err
+			}
+			detail = "the old file was copied to " + cp + " (0600)"
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, want, opts)
+	return out, detail, err
+}
+
+func hasManagedHeader(data []byte, marker string) bool {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	rest := string(data)
+	for i := 0; i < 2; i++ {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		if strings.TrimSuffix(line, "\r") == marker {
+			return true
+		}
+		if !hasNL {
+			break
+		}
+		rest = after
+	}
+	return false
+}
+
+func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.Options) (safefs.Outcome, string, error) {
+	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
+		return "", "", fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	res, err := npmrc.Merge(existing, ent.Kind == safefs.Regular, []byte(*s.Content))
+	if err != nil {
+		return "", "", err
+	}
+	if ent.Kind == safefs.Regular {
+		if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+			return "", "", fmt.Errorf("%s: %w", trust.Quote(s.Dest), err)
+		}
+	}
+	var notes []string
+	notes = append(notes, res.Notes...)
+	if res.Unchanged && ent.Kind == safefs.Regular && ent.Info.Perm() == uint32(opts.Mode) &&
+		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
+		return safefs.Unchanged, strings.Join(notes, "; "), nil
+	}
+	if ent.Kind == safefs.Regular {
+		opts.Prev = &ent.SHA256
+		if res.Copy {
+			if e.DryRun {
+				notes = append(notes, "after a 0600 copy")
+			} else {
+				cp, err := safefs.CopyBeside(h, name)
+				if err != nil {
+					return "", "", err
+				}
+				notes = append(notes, "the old file was copied to "+cp+" (0600)")
+			}
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, res.Content, opts)
+	return out, strings.Join(notes, "; "), err
+}
+
+// keptModeAndGroup is how an npmrc whose other lines (tokens) stay is
+// rewritten: nobody may read the new file who could not read the old one
+// (S3C2-1, rule 1.9). The mode is the step's less anything the old file did
+// not grant (v2's ucf_mode), and the old group stays where this process may
+// keep it. Where it may not, the file takes gid (the group the step asked
+// for; -1: this process's), so the old group's members fall to the other
+// bits and the new group's to the group bits: each keeps only what both the
+// old group and others had (S3C2R2-4: a 0604 file of a group the user is not
+// in became 0604 of the user's group, and the old group's members, denied
+// before, read it as others). v2's ucf_put clears only the group bits, and
+// only when others could not read the file; this also clears the other bits
+// when the old group could not: DECISION FOR ERIC (narrower than v2, never
+// wider).
+//
+// Refused, as the mode bits do not describe them: a file with an ACL, which
+// the rewrite would drop; and someone else's file whose owner may not read it
+// while its group or others may, which becomes uid's (its old owner would
+// then read it as group or other).
+func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.FileMode, int, error) {
+	old := ent.Info
+	if uid < 0 {
+		uid = os.Geteuid()
+	}
+	mode &= fs.FileMode(old.Perm())
+	switch {
+	case ent.ACL:
+		return 0, 0, errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
+	case int(old.UID) != uid && old.Perm()&0o400 == 0 && mode&0o044 != 0:
+		return 0, 0, fmt.Errorf("its owner (uid %d) may not read it but others may (mode %04o): made uid %d's, uid %d could read it; left as it is",
+			old.UID, old.Perm()&0o777, uid, old.UID)
+	}
+	if canKeepGroup(int(old.GID)) {
+		return mode, int(old.GID), nil
+	}
+	both := (mode >> 3) & mode & 0o007
+	return mode&^0o077 | both<<3 | both, gid, nil
+}
+
+// canKeepGroup: may this process give a file group gid? Root may give any
+// group; anyone else only its own groups.
+func canKeepGroup(gid int) bool {
+	if os.Geteuid() == 0 || gid == os.Getegid() {
+		return true
+	}
+	groups, err := unix.Getgroups()
+	return err == nil && slices.Contains(groups, gid)
 }
 
 func (e *Executor) markPending(dir string) {
@@ -148,6 +375,11 @@ func (e *Executor) inPendingDir(s Step) report.Result {
 		e.markPending(s.Dest)
 		fallthrough
 	case WriteFile, InstallWrapper:
+		return report.Result{Op: string(s.Op), Dest: s.Dest, Outcome: e.outcome(safefs.Created), Reason: s.Reason}
+	case MergeNpmrc:
+		if _, err := npmrc.Merge(nil, false, []byte(*s.Content)); err != nil {
+			return refused(s, err.Error())
+		}
 		return report.Result{Op: string(s.Op), Dest: s.Dest, Outcome: e.outcome(safefs.Created), Reason: s.Reason}
 	}
 	return refused(s, "its directory does not exist yet")

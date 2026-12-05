@@ -13,11 +13,13 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/report"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 )
 
 // Schema names this plan format.
@@ -39,8 +41,8 @@ const (
 	// InstallWrapper puts a copy of the running sch binary (trusted under the
 	// user policy at apply time) at Dest, where it runs as Dest's wrapper.
 	InstallWrapper Op = "install_wrapper"
-	// MergeNpmrc merges our block into an npmrc. Not implemented in this
-	// milestone: every executor refuses it.
+	// MergeNpmrc merges our block into an npmrc (npmrc.Merge), making a 0600
+	// copy beside the file whenever a conflicting user line is removed.
 	MergeNpmrc Op = "merge_npmrc"
 )
 
@@ -55,13 +57,16 @@ type Owner struct {
 
 // Step is one change.
 type Step struct {
-	Op      Op      `json:"op"`
-	Dest    string  `json:"dest"`
-	Content *string `json:"content,omitempty"`
-	Owner   *Owner  `json:"owner"`
-	Mode    string  `json:"mode,omitempty"`           // "0644": four octal digits, leading 0
-	Replace string  `json:"replace_sha256,omitempty"` // our earlier version, which may be replaced
-	Reason  string  `json:"reason"`
+	Op            Op      `json:"op"`
+	Dest          string  `json:"dest"`
+	Content       *string `json:"content,omitempty"`
+	Owner         *Owner  `json:"owner"`
+	Mode          string  `json:"mode,omitempty"`           // "0644": four octal digits, leading 0
+	Replace       string  `json:"replace_sha256,omitempty"` // our earlier version, which may be replaced
+	SelfCheck     string  `json:"self_check,omitempty"`     // selfcheck.Kind: judge an existing file before replacing
+	ManagedMarker string  `json:"managed_marker,omitempty"` // exact line 1 or 2 header proving an unsigned managed file is ours
+	CreateOnly    bool    `json:"create_only,omitempty"`    // keep an existing regular file untouched (Poetry)
+	Reason        string  `json:"reason"`
 }
 
 // Plan is what preflight prints and apply takes.
@@ -161,6 +166,36 @@ func (s *Step) Validate() error {
 		}
 		if _, err := s.prev(); err != nil {
 			return err
+		}
+	}
+	if s.SelfCheck != "" {
+		if s.Op != WriteFile {
+			return fmt.Errorf("%s takes no self_check", s.Op)
+		}
+		if s.CreateOnly || s.Replace != "" || s.ManagedMarker != "" {
+			return errors.New("self_check cannot be combined with create_only, managed_marker, or replace_sha256")
+		}
+		if !slices.Contains(selfcheck.Kinds, selfcheck.Kind(s.SelfCheck)) {
+			return errors.New("unknown self_check kind")
+		}
+	}
+	if s.ManagedMarker != "" {
+		if s.Op != WriteFile {
+			return fmt.Errorf("%s takes no managed_marker", s.Op)
+		}
+		if s.CreateOnly || s.Replace != "" {
+			return errors.New("managed_marker cannot be combined with create_only or replace_sha256")
+		}
+		if !report.Printable(s.ManagedMarker) || len(s.ManagedMarker) > 200 {
+			return errors.New("managed_marker must be one line of printable ASCII, at most 200 bytes")
+		}
+	}
+	if s.CreateOnly {
+		if s.Op != WriteFile {
+			return fmt.Errorf("%s takes no create_only", s.Op)
+		}
+		if s.Replace != "" {
+			return errors.New("create_only cannot be combined with replace_sha256")
 		}
 	}
 	return nil

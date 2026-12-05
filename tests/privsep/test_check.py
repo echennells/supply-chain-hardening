@@ -1087,6 +1087,89 @@ class R5(unittest.TestCase):
         ck.check_secrets(["/home"])
         self.assertEqual(rules(ck), [])
 
+    # ---- S3C2-1: a file the run merged into (it keeps the token) is judged as
+    # a destination: its mode against the original's, and its group while the
+    # group can read it.
+    def _merged(self, mode, gid, orig_mode=0o640, orig_gid=42):
+        planted = {"traps": [], "secrets": ["SEKRET-9"],
+                   "originals": [{"path": "/etc/npmrc", "mode": orig_mode, "owner": "root", "gid": orig_gid,
+                                  "token": "SEKRET-9"}]}
+        ck = run("", planted=planted, drop=[k for k in BASE if "npmrc." in k],
+                 extra={"/etc/npmrc": ("file", ROOT, gid, mode, "ignore-scripts=true\n//c/:_authToken=SEKRET-9\n")})
+        ck.written["/etc/npmrc"] = ("renameat2", ROOT, 1, 10)
+        ck.check_secrets([])
+        return ck
+
+    def test_s3c2_1_merged_destination_widened_or_regrouped_fires(self):
+        # 4ac513c: root:adm 0640 merged into root:root 0644.
+        ck = self._merged(0o644, ROOT)
+        self.assertEqual(rules(ck), ["R5", "R5"])
+        self.assertTrue(any("mode was widened" in w for w in whys(ck)), whys(ck))
+        self.assertTrue(any("group changed from 42 to 0" in w for w in whys(ck)), whys(ck))
+        # The group given away with no mode bit widened.
+        ck = self._merged(0o640, ROOT)
+        self.assertEqual(rules(ck), ["R5"])
+        self.assertTrue(any("group changed" in w for w in whys(ck)), whys(ck))
+
+    def test_s3c2_1_merged_destination_controls(self):
+        # CONTROL: the fix's result (group and mode kept), a narrower mode, and a
+        # group change no group member can read.
+        for mode, gid in ((0o640, 42), (0o600, 42), (0o600, ROOT), (0o440, 42)):
+            self.assertEqual(rules(self._merged(mode, gid)), [], "%04o gid %d" % (mode, gid))
+        # CONTROL: an original planted with no gid (v2 traps) is judged as before.
+        planted = {"traps": [], "secrets": ["SEKRET-9"],
+                   "originals": [{"path": "/etc/npmrc", "mode": 0o640, "owner": "root", "token": "SEKRET-9"}]}
+        ck = run("", planted=planted, drop=[k for k in BASE if "npmrc." in k],
+                 extra={"/etc/npmrc": ("file", ROOT, ROOT, 0o640, "//c/:_authToken=SEKRET-9\n")})
+        ck.written["/etc/npmrc"] = ("renameat2", ROOT, 1, 10)
+        ck.check_secrets([])
+        self.assertEqual(rules(ck), [])
+
+
+    # ---- S3C2R2-1: a planted original judged against every token it holds,
+    # not only its own. Root's 0600 /root/.npmrc token appended to the planted
+    # root:adm 0640 /etc/npmrc (group and mode kept) is read by group adm; the
+    # same bytes in an /etc/npmrc that was not planted are a copy, flagged.
+    CROSS = {"traps": [], "secrets": ["SEKRET-E", "SEKRET-R", "SEKRET-U", "SEKRET-1"],
+             "originals": [
+                 {"path": "/etc/npmrc", "mode": 0o640, "owner": "root", "gid": 42, "token": "SEKRET-E"},
+                 {"path": "/root/.npmrc", "mode": 0o600, "owner": "root", "gid": ROOT, "token": "SEKRET-R"},
+                 {"path": "/usr/etc/npmrc", "mode": 0o640, "owner": "root", "gid": 42, "token": "SEKRET-U"},
+                 {"path": "/home/dev/.npmrc", "mode": 0o644, "owner": "dev", "gid": DEV, "token": "SEKRET-1"}]}
+
+    def _cross(self, mode, gid, tokens, uid=ROOT):
+        body = "".join("//c/:_authToken=%s\n" % t for t in tokens)
+        ck = run("", planted=self.CROSS, drop=[k for k in BASE if "npmrc." in k],
+                 extra={"/root": ("dir", ROOT, ROOT, 0o700),
+                        "/root/.npmrc": ("file", ROOT, ROOT, 0o600, "//r/:_authToken=SEKRET-R\n"),
+                        "/etc/npmrc": ("file", uid, gid, mode, body)})
+        ck.written["/etc/npmrc"] = ("renameat2", ROOT, 1, 10)
+        ck.check_secrets([])
+        return ck
+
+    def test_s3c2r2_1_original_holding_another_originals_token_fires(self):
+        ck = self._cross(0o640, 42, ("SEKRET-E", "SEKRET-R"))
+        self.assertEqual(rules(ck), ["R5"], ck.records())
+        self.assertTrue(any("/root/.npmrc" in w and "group 42" in w for w in whys(ck)), whys(ck))
+        # Others now read it.
+        ck = self._cross(0o644, 42, ("SEKRET-R",))
+        self.assertIn("R5", rules(ck))
+        self.assertTrue(any("/root/.npmrc" in w and "others" in w for w in whys(ck)), whys(ck))
+        # Another account owns the file holding root's token.
+        ck = self._cross(0o600, 42, ("SEKRET-R",), uid=DEV)
+        self.assertTrue(any("/root/.npmrc" in w and "dev" in w for w in whys(ck)), whys(ck))
+
+    def test_s3c2r2_1_cross_token_controls(self):
+        # CONTROL: the original with its own token only, mode and group kept.
+        self.assertEqual(rules(self._cross(0o640, 42, ("SEKRET-E",))), [])
+        # CONTROL: another original's token whose own readers were the same
+        # group (root:42 0640) is not read by anyone new.
+        self.assertEqual(rules(self._cross(0o640, 42, ("SEKRET-E", "SEKRET-U"))), [])
+        # CONTROL: root's token in an owner-only file root owns.
+        self.assertEqual(rules(self._cross(0o600, 42, ("SEKRET-E", "SEKRET-R"))), [])
+        # CONTROL: a token everyone could read (dev's 0644 ~/.npmrc).
+        self.assertEqual(rules(self._cross(0o640, 42, ("SEKRET-E", "SEKRET-1"))), [])
+
 
 class Review2Fixes(unittest.TestCase):
     """Regression tests for every finding in reports/v3/review-privsep-harness-2.md."""
@@ -1396,6 +1479,22 @@ class Review2Fixes(unittest.TestCase):
             self.assertEqual(found.get("SCH_TEST_FLAG"), "file")
             self.assertEqual(found.get("SCH_SH_TOOLS"), "dir")
             self.assertIn("SCH_SH_DEFAULT_TOOL", found)
+            # S3C2-6: a Go file that reads os.Environ() into a map and indexes
+            # it (internal/probe) has its names found; the same index in a file
+            # that does not read the environment is not an env read (CONTROL).
+            os.makedirs(os.path.join(src, "internal", "probe"))
+            with open(os.path.join(src, "internal", "probe", "probe.go"), "w") as f:
+                f.write('package probe\nimport ("os"; "strings")\n'
+                        'func readUserEnv() map[string]string { out := map[string]string{}\n'
+                        '  for _, kv := range os.Environ() { k, v, _ := strings.Cut(kv, "="); out[k] = v }; return out }\n'
+                        'func F(env map[string]string) string { return env["SCH_PROBE_HOME"] + env["SCH_PROBE_FLAG"] }\n')
+            with open(os.path.join(src, "pkg", "tool", "maps.go"), "w") as f:
+                f.write('package tool\nvar m = map[string]string{}\nfunc G() string { return m["SCH_NOT_ENV"] }\n')
+            found2, _, passthrough = p.scan_env_vars(["internal/**/*.go", "pkg/**/*.go"])
+            self.assertEqual(found2.get("SCH_PROBE_HOME"), "dir")
+            self.assertEqual(found2.get("SCH_PROBE_FLAG"), "file")
+            self.assertNotIn("SCH_NOT_ENV", found2)
+            self.assertEqual(passthrough, ["internal/probe/probe.go"])
             # R2-8: unknown category must fail non-zero
             r = subprocess.run(
                 ["python3", plant_py, "--catalogue", os.path.join(HERE, "traps"),
@@ -1653,8 +1752,25 @@ class V3DefaultDenyGate(unittest.TestCase):
 
     def test_root_home_home_only_and_no_writes_modes(self):
         t_root = '10 openat(AT_FDCWD</>, "/root/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</root/.npmrc>\n10 +++ exited with 0 +++\n'
-        # Default (root-apply): /root is DENIED!
+        # Default (root-apply): /root/.npmrc (and arbitrary /root/*) is DENIED!
         self.assertTrue(self._v3_rules(self._run(t_root)))
+        t_ssh = '10 openat(AT_FDCWD</>, "/root/.ssh/authorized_keys", O_WRONLY|O_CREAT, 0600) = 3</root/.ssh/authorized_keys>\n10 +++ exited with 0 +++\n'
+        self.assertTrue(self._v3_rules(self._run(t_ssh)))
+        # Exact sudo-coverage files in /root ARE allowlisted (matching internal/root/allowlist.go).
+        for p in (
+            "/root/.yarnrc.yml",
+            "/root/.cargo/cooldown.toml",
+            "/root/.config/composer/config.json",
+            "/root/.composer/config.json",
+        ):
+            extra = {
+                "/root/.cargo": ("dir", ROOT, ROOT, 0o755),
+                "/root/.config": ("dir", ROOT, ROOT, 0o755),
+                "/root/.config/composer": ("dir", ROOT, ROOT, 0o755),
+                "/root/.composer": ("dir", ROOT, ROOT, 0o755),
+            }
+            tr = f'10 openat(AT_FDCWD</>, "{p}", O_WRONLY|O_CREAT, 0644) = 3<{p}>\n10 +++ exited with 0 +++\n'
+            self.assertEqual(self._v3_rules(self._run(tr, extra=extra)), [], p)
         # allow_root_home: /root/.npmrc ALLOWED
         self.assertEqual(self._v3_rules(self._run(t_root, v3_allow_root_home=True)), [])
         # no_writes (preflight): /root/.npmrc DENIED
@@ -2164,6 +2280,61 @@ class V3DefaultDenyGate(unittest.TestCase):
         for n in sorted(check.V3_ROOT_SYSCALLS):
             self.assertEqual(self._v3_rules(self._one("10 %s(0) = 0" % n)), [], n)
 
+    def test_s3c2fix1_root_copy_beside_asks_the_kernel_version(self):
+        """Root's 0600 copy (io.Copy between files) makes uname once before
+        copy_file_range (MEASURED in v3-02, fix round 1): no V3D. CONTROL:
+        a syscall still off the list (settimeofday) is one."""
+        ck = self._one('10 uname({sysname="Linux", nodename="x", ...}) = 0')
+        self.assertEqual(self._v3_rules(ck), [])
+        ck = self._one("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0")
+        self.assertTrue(any("v3 root syscall allowlist" in r["why"] for r in self._v3_rules(ck)))
+
+    XATTR = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc/npmrc", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW|O_NOCTTY) = 3</etc/npmrc>
+%s
+10 close(3</etc/npmrc>) = 0
+10 +++ exited with 0 +++
+"""
+
+    def _xattr_v3d(self, line):
+        return [r for r in self._v3_rules(self._run(self.XATTR % line, v3_no_writes=True)) if r["syscall"] == "fgetxattr"]
+
+    def test_s3c2fix2_root_reads_only_acl_xattrs_of_its_own_fds(self):
+        """Root's merges ask whether the file they read has a POSIX ACL
+        (S3C2R2-4): fgetxattr of system.posix_acl_access, or _default, on the
+        fd root just opened, is no V3D, failed or not (MEASURED in v3-01..04 on
+        cd58b4a, one V3D each). CONTROLS: any other name, on the same fd, is
+        one; so is an ACL name on an fd root did not open (inherited, dup'd,
+        or already closed), or a forked child's read of its parent's fd."""
+        for name in ("system.posix_acl_access", "system.posix_acl_default"):
+            for ret in ("-1 ENODATA (No data available)", "44"):
+                self.assertEqual(self._xattr_v3d('10 fgetxattr(3</etc/npmrc>, "%s", NULL, 0) = %s' % (name, ret)), [], (name, ret))
+        for name in ("security.capability", "user.foo", "trusted.overlay.opaque", "security.selinux", "system.posix_acl_accessX"):
+            got = self._xattr_v3d('10 fgetxattr(3</etc/npmrc>, "%s", NULL, 0) = -1 ENODATA (No data available)' % name)
+            self.assertTrue(got and "only system.posix_acl_access and system.posix_acl_default" in got[0]["why"], (name, got))
+        # An fd root did not open: one it inherited (never opened in the trace).
+        got = self._xattr_v3d('10 fgetxattr(5</etc/shadow>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # A dup of its own fd is not an fd it opened.
+        got = self._xattr_v3d('10 dup(3</etc/npmrc>) = 4</etc/npmrc>\n'
+                              '10 fgetxattr(4</etc/npmrc>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # Closed, then the number names something else (strace's view differs).
+        got = self._xattr_v3d('10 close(3</etc/npmrc>) = 0\n'
+                              '10 fgetxattr(3</etc/shadow>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # A forked child (no CLONE_FILES) reading its parent's fd.
+        got = self._xattr_v3d('10 clone(child_stack=NULL, flags=SIGCHLD) = 11\n'
+                              '11 fgetxattr(3</etc/npmrc>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n'
+                              '11 +++ exited with 0 +++')
+        self.assertTrue(got and "did not open itself" in got[0]["why"], got)
+        # A thread (CLONE_FILES) shares the fd table: its read is the process's own.
+        got = self._xattr_v3d('10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) = 11\n'
+                              '11 fgetxattr(3</etc/npmrc>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n'
+                              '11 +++ exited with 0 +++')
+        self.assertEqual(got, [])
+
     def test_v3_root_syscall_allowlist_is_v3_deny_only(self):
         ck = run("10 settimeofday({tv_sec=0, tv_usec=0}, NULL) = 0\n10 io_uring_enter(3, 1, 0, 0, NULL, 8) = 1\n"
                  "10 +++ exited with 0 +++\n", rules="v2")
@@ -2217,6 +2388,96 @@ class V3DefaultDenyGate(unittest.TestCase):
 10 +++ exited with 0 +++
 """
         self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+
+    # ---- S3C2-1: root keeps the group of a file it merges into. The chown
+    # rule allows a group other than root's only on a new .sch-tmp-* file root
+    # made, and that file may replace only a file of the same group.
+
+    MERGE = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, "npmrc", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 6</etc/npmrc>
+10 openat(5</etc>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 7</etc/.sch-tmp-0123456789abcdef>
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, %s) = 0
+10 fchmod(7</etc/.sch-tmp-0123456789abcdef>, 0640) = 0
+10 renameat2(5</etc>, ".sch-tmp-0123456789abcdef", 5</etc>, "%s", %s) = 0
+10 +++ exited with 0 +++
+"""
+
+    def _merge(self, ug, dest="npmrc", flags="0", gid=42, target="/etc/npmrc"):
+        kw = {"extra": {target: ("file", ROOT, gid, 0o640, "//c/:_authToken=x\n")}} if gid is not None else {}
+        return self._run(self.MERGE % (ug, dest, flags), v3_initial_role="harness", **kw)
+
+    def test_s3c2_1_root_keeps_the_merged_files_group(self):
+        self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+        self.assertEqual(self._v3_rules(self._merge("-1, 42")), [])
+        # CONTROL: root's own group, as before.
+        self.assertEqual(self._v3_rules(self._merge("0, 0", gid=ROOT)), [])
+
+    # ---- S3C2R2-2: the chown door is for a new temp file's only name, and a
+    # file root gave another group gains a name only by the bound rename, never
+    # by a hard link (review 2's r2c and r3c).
+    LINK_GIVEAWAY = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 7</etc/.sch-tmp-0123456789abcdef>
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, 0, %s) = 0
+10 fchmod(7</etc/.sch-tmp-0123456789abcdef>, 0640) = 0
+10 linkat(5</etc>, ".sch-tmp-0123456789abcdef", 5</etc>, "pip.conf", 0) = 0
+10 unlinkat(5</etc>, ".sch-tmp-0123456789abcdef", 0) = 0
+10 +++ exited with 0 +++
+"""
+    LINK_RENAME_CHOWN = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 5</etc>
+10 openat(5</etc>, ".sch-tmp-0123456789abcdef", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 7</etc/.sch-tmp-0123456789abcdef>
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, 0, 0) = 0
+10 fchmod(7</etc/.sch-tmp-0123456789abcdef>, 0640) = 0
+10 linkat(5</etc>, ".sch-tmp-0123456789abcdef", 5</etc>, ".sch-tmp-fedcba9876543210", 0) = 0
+10 renameat(5</etc>, ".sch-tmp-fedcba9876543210", 5</etc>, "environment") = 0
+10 fchown(7</etc/.sch-tmp-0123456789abcdef>, 0, %s) = 0
+10 unlinkat(5</etc>, ".sch-tmp-0123456789abcdef", 0) = 0
+10 +++ exited with 0 +++
+"""
+
+    def test_s3c2r2_2_link_giveaways_denied(self):
+        ck = self._run(self.LINK_GIVEAWAY % "1001", v3_initial_role="harness")
+        self.assertTrue(any("pip.conf" in r["why"] and "group 1001" in r["why"] for r in self._v3_rules(ck)),
+                        ck.records())
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        ck = self._run(self.LINK_RENAME_CHOWN % "1001", extra=env, v3_initial_role="harness")
+        self.assertTrue(any("non-root owner (0, 1001) (it has 2 names" in r["why"] for r in self._v3_rules(ck)),
+                        ck.records())
+
+    def test_s3c2r2_2_link_controls(self):
+        # CONTROL: the same programs keeping root's group, and the product's
+        # own merge (one name, then the bound rename) are not denied.
+        self.assertEqual(self._v3_rules(self._run(self.LINK_GIVEAWAY % "0", v3_initial_role="harness")), [])
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        self.assertEqual(self._v3_rules(self._run(self.LINK_RENAME_CHOWN % "0", extra=env,
+                                                  v3_initial_role="harness")), [])
+        self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+
+    def test_s3c2_1_group_giveaway_still_denied(self):
+        # The new file replaces a file of another group (root's), or creates
+        # one, or swaps with one: the group was given away.
+        for ck, why in ((self._merge("0, 42", gid=ROOT), "whose group was 0"),
+                        (self._merge("0, 42", gid=None), "which did not exist"),
+                        (self._merge("0, 42", dest="pip.conf", gid=None), "which did not exist"),
+                        (self._merge("0, 42", flags="RENAME_EXCHANGE"), "whose group was 42")):
+            self.assertTrue(any(why in r["why"] for r in self._v3_rules(ck)), ck.records())
+        # A non-root owner, on a temp file too.
+        self.assertTrue(self._v3_rules(self._merge("1000, 42")))
+        self.assertTrue(self._v3_rules(self._merge("1000, -1")))
+        # A group other than root's on a file root did not just make.
+        t = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc/npmrc", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 6</etc/npmrc>
+10 fchown(6</etc/npmrc>, 0, 1000) = 0
+10 +++ exited with 0 +++
+"""
+        ck = self._run(t, extra={"/etc/npmrc": ("file", ROOT, ROOT, 0o640, "x")}, v3_initial_role="harness")
+        self.assertTrue(any("non-root owner" in r["why"] for r in self._v3_rules(ck)), ck.records())
 
 
 if __name__ == "__main__":

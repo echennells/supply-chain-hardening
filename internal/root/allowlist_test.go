@@ -20,7 +20,13 @@ func TestAllowlist(t *testing.T) {
 		dest string
 	}{
 		{OpWriteFile, "/etc/pip.conf"}, {OpWriteFile, envLayerPath}, {OpWriteFile, "/etc/uv/uv.toml"},
-		{OpMergeNpmrc, "/usr/local/etc/npmrc"}, {OpEnsureDir, "/etc/uv"}, {OpEnsureDir, RecordDir},
+		{OpMergeEnv, "/etc/environment"}, {OpMergeNpmrc, "/etc/npmrc"},
+		{OpMergeNpmrc, "/usr/etc/npmrc"}, {OpMergeNpmrc, "/usr/local/etc/npmrc"},
+		{OpEnsureDir, "/etc/uv"}, {OpEnsureDir, "/etc/containers"}, {OpEnsureDir, "/usr/etc"}, {OpEnsureDir, "/usr/local/etc"},
+		{OpEnsureDir, RootHome + "/.cargo"}, {OpEnsureDir, RootHome + "/.config"}, {OpEnsureDir, RootHome + "/.config/composer"},
+		{OpWriteFile, RootHome + "/.yarnrc.yml"}, {OpWriteFile, RootHome + "/.cargo/cooldown.toml"},
+		{OpWriteFile, RootHome + "/.config/composer/config.json"}, {OpWriteFile, RootHome + "/.composer/config.json"},
+		{OpEnsureDir, RecordDir},
 		{OpWriteFile, RecordDir + "/" + RecordName}, {OpWrap, "/usr/local/bin/npm"}, {OpWrap, "/usr/bin/pip3"},
 		{OpWrap, "/usr/local/cargo/bin/cargo"},
 	}
@@ -42,6 +48,10 @@ func TestAllowlist(t *testing.T) {
 		{OpWriteFile, "/usr/local/libexec/supply-chain-hardening/cargo-cooldown"},
 		{OpEnsureDir, "/usr/local/libexec/supply-chain-hardening"},
 		{OpWriteFile, "/home/u/.npmrc"},
+		{OpWriteFile, RootHome + "/.ssh/authorized_keys"},
+		{OpWriteFile, RootHome + "/.bashrc"},
+		{OpEnsureDir, RootHome + "/.composer"},
+		{OpMergeEnv, "/etc/profile.d/supply-chain-hardening.sh"},
 	}
 	// Decision 13: the record lives in /var/db on macOS and /var/lib on Linux;
 	// root may make that directory, never its parent, and nothing of the

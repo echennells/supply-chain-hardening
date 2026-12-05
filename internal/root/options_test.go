@@ -17,10 +17,19 @@ var reviewedOptions = map[string]struct {
 	kind    reflect.Kind
 	purpose string
 }{
-	"ReleaseAgeHours": {reflect.Int, "the release window, 1..8760 hours (decision 10); reaches template text only"},
-	"EnvLayer":        {reflect.Bool, "whether root writes the env layer"},
-	"Wrappers":        {reflect.Bool, "whether root installs wrappers (refused until step 4)"},
-	"AcceptOverwrite": {reflect.Slice, "allowlisted write paths root may replace after a 0600 copy"},
+	"ReleaseAgeHours":   {reflect.Int, "the release window, 1..8760 hours (decision 10); reaches template text only"},
+	"Configs":           {reflect.Bool, "whether root writes system and root-home config files"},
+	"EnvLayer":          {reflect.Bool, "whether root writes /etc/profile.d/supply-chain-hardening.sh and /etc/environment"},
+	"Podman":            {reflect.Bool, "whether root writes /etc/containers/policy.json and registries.conf"},
+	"Wrappers":          {reflect.Bool, "whether root installs wrappers (refused until step 4)"},
+	"AgentHost":         {reflect.Bool, "default for PythonSafePath and UVExcludeNewerEnv (agent_host)"},
+	"PythonSafePath":    {reflect.Ptr, "optional override for PYTHONSAFEPATH=1 in the env layer (*bool)"},
+	"UVExcludeNewerEnv": {reflect.Ptr, "optional override for UV_EXCLUDE_NEWER in the env layer (*bool)"},
+	"NpmVersions":       {reflect.Slice, "probed X.Y.Z npm versions; reaches boolean key-tier flags only"},
+	"NpmGlobalPath":     {reflect.String, "allowlisted global npmrc path (/usr/etc/npmrc or /usr/local/etc/npmrc)"},
+	"YarnVersion":       {reflect.String, "probed Yarn X.Y.Z version; reaches enableHardenedMode tier only"},
+	"ComposerVersion":   {reflect.String, "probed Composer X.Y.Z version; reaches audit-block tier only"},
+	"AcceptOverwrite":   {reflect.Slice, "allowlisted write paths root may replace after a 0600 copy"},
 }
 
 func TestOptionsFieldsAreReviewed(t *testing.T) {
@@ -36,6 +45,8 @@ func TestOptionsFieldsAreReviewed(t *testing.T) {
 			t.Errorf("Options.%s is a %s; reviewed as a %s", f.Name, f.Type, r.kind)
 		case r.kind == reflect.Slice && f.Type.Elem().Kind() != reflect.String:
 			t.Errorf("Options.%s is a %s", f.Name, f.Type)
+		case r.kind == reflect.Ptr && f.Type.Elem().Kind() != reflect.Bool:
+			t.Errorf("Options.%s is a %s; want *bool", f.Name, f.Type)
 		}
 		seen[f.Name] = true
 	}
@@ -53,6 +64,15 @@ func TestOptionsFieldsAreReviewed(t *testing.T) {
 		{Options{ReleaseAgeHours: 0}, false}, {Options{ReleaseAgeHours: 8761}, false}, {Options{ReleaseAgeHours: -48}, false},
 		{Options{ReleaseAgeHours: 48, AcceptOverwrite: []string{envLayerPath}}, true},
 		{Options{ReleaseAgeHours: 48, AcceptOverwrite: []string{"/etc/profile.d/x.sh"}}, false},
+		{Options{ReleaseAgeHours: 48, NpmVersions: []string{"11.19.1", "10.9.9"}}, true},
+		{Options{ReleaseAgeHours: 48, NpmVersions: []string{"11.19.1-rc.1"}}, false},
+		{Options{ReleaseAgeHours: 48, NpmGlobalPath: "/usr/etc/npmrc"}, true},
+		{Options{ReleaseAgeHours: 48, NpmGlobalPath: "/usr/local/etc/npmrc"}, true},
+		{Options{ReleaseAgeHours: 48, NpmGlobalPath: "/etc/npmrc"}, false},
+		{Options{ReleaseAgeHours: 48, NpmGlobalPath: "/etc/shadow"}, false},
+		{Options{ReleaseAgeHours: 48, YarnVersion: "4.10.3", ComposerVersion: "2.9.0"}, true},
+		{Options{ReleaseAgeHours: 48, YarnVersion: "4.10.3; rm -rf /"}, false},
+		{Options{ReleaseAgeHours: 48, ComposerVersion: "bad"}, false},
 	} {
 		if err := c.o.Validate(); (err == nil) != c.ok {
 			t.Errorf("%+v: %v", c.o, err)
@@ -95,6 +115,10 @@ func TestParseOptions(t *testing.T) {
 		`{"release_age_hours":48,"accept_overwrite":["/etc/../etc/pip.conf"]}`,
 		`{"release_age_hours":48,"accept_overwrite":["/usr/local/bin/npm"]}`,
 		`{"release_age_hours":48,"accept_overwrite":"/etc/pip.conf"}`,
+		`{"release_age_hours":48,"npm_global_path":"/etc/shadow"}`,
+		`{"release_age_hours":48,"npm_versions":["curl | sh"]}`,
+		`{"release_age_hours":48,"yarn_version":"evil"}`,
+		`{"release_age_hours":48,"composer_version":"evil"}`,
 		`{"release_age_hours":48} {"release_age_hours":49}`,
 		`{"release_age_hours":48,"env_layer":"yes"}`,
 		strings.Repeat(" ", MaxOptionsBytes+1),

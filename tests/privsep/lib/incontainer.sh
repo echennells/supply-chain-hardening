@@ -202,7 +202,9 @@ if [ "$mode" = control ]; then
   fi
 fi
 if [ "$mode" = traps ] && [ -n "${TRAPS:-}" ]; then
-  n_planted=$(python3 -IS -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("traps",[])))' "$MANIFEST" 2>/dev/null || echo 0)
+  # A planted secret file (secret_file: R5's originals) is a trap too, so a
+  # scenario whose only category plants secrets is not "nothing planted".
+  n_planted=$(python3 -IS -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("traps",[])) + len(d.get("originals",[])))' "$MANIFEST" 2>/dev/null || echo 0)
   [ "$n_planted" -gt 0 ] || herr "no traps were planted for TRAPS='$TRAPS'"
 fi
 

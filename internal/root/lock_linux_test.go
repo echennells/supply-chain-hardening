@@ -95,7 +95,7 @@ func TestHelperLockUnpriv(t *testing.T) {
 func TestLockUnprivilegedAvenues(t *testing.T) {
 	tr, ex := hostTree(t)
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "created", "updated")
 	userDir := filepath.Join(filepath.Dir(tr.Root), "userdir") // same filesystem as the tree
 	if err := os.Mkdir(userDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestLockUnprivilegedAvenues(t *testing.T) {
 			t.Errorf("expected %q in helper output", w)
 		}
 	}
-	want(t, rs, "created", "updated")
+	want(t, rs, "created", "unchanged", "updated")
 	b, _ := os.ReadFile("/proc/sys/fs/protected_hardlinks")
 	t.Logf("fs.protected_hardlinks=%s (link() result above depends on it)", strings.TrimSpace(string(b)))
 }

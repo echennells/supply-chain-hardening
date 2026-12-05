@@ -464,6 +464,34 @@ func TestMergeEscapedDotCascade(t *testing.T) {
 			t.Errorf("%s: missing before note on first run: r1.Notes=%q r2.Notes=%q", c.name, r1.Notes, r2.Notes)
 		}
 	}
+	// S3C1R5-1: lines directly inside a removed [section] must NOT be parsed as
+	// top-level by dropV2 (otherwise min-release-age=999 becomes an orphaned
+	// top-level "stricter min-release-age" and fund=true emits a spurious
+	// "removed fund" note).
+	for _, c := range []struct {
+		name, body, wantRemoved string
+		wantEmptyKeep           bool
+	}{
+		{"dropped-sec-child-mra", "[allow-git.x]\nmin-release-age=999\n", "allow-git", true},
+		{"dropped-fund-child-mra", "[fund]\nmin-release-age=999\n", "fund", true},
+		{"dropped-sec-child-fund", "[allow-git.x]\nfund=true\n", "allow-git", true},
+	} {
+		in := []byte(block + c.body)
+		r1, err := Merge(in, true, settings)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if c.wantEmptyKeep && len(r1.Content) != r1.BlockLen {
+			t.Errorf("%s: child line leaked out of dropped section: keep=%q notes=%q", c.name, r1.Content[r1.BlockLen:], r1.Notes)
+		}
+		if len(r1.Removed) != 1 || r1.Removed[0] != c.wantRemoved {
+			t.Errorf("%s: removed=%q want [%s]; notes=%q", c.name, r1.Removed, c.wantRemoved, r1.Notes)
+		}
+		if why := inModel(in, settings, r1); len(why) > 0 {
+			t.Errorf("%s: breaks inModel: %v", c.name, why)
+		}
+	}
 }
 
 // FuzzMerge checks, for any file and two sets of settings:

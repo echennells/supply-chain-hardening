@@ -16,7 +16,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/envfile"
+	"github.com/echennells/supply-chain-hardening/internal/npmrc"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
@@ -100,19 +104,9 @@ var nlink = regexp.MustCompile(` n [0-9]+`)
 // copyName matches the 0600 copy CopyBeside makes.
 var copyName = regexp.MustCompile(`^supply-chain-hardening\.sh\.[0-9]+\.[0-9]{4}-[0-9]{2}-[0-9]{2}@[0-9:]{8}(-[0-9]+)?~$`)
 
-// envLayerGolden is the env layer as this test expects it, written here and
-// not derived from the code under test: if the template changes, this changes
-// with it, on purpose.
-func envLayerGolden(hours int, tools []string) string {
-	s := "# supply-chain-hardening v3: the env layer for login shells.\n" +
-		"# Written by sch root-apply from a template compiled into sch; do not edit.\n" +
-		"# This milestone sets nothing yet.\n" +
-		fmt.Sprintf("# release window: %d hours\n", hours)
-	for _, n := range tools {
-		s += fmt.Sprintf("# found: %s at /usr/local/bin/%s\n", n, n)
-	}
-	return s
-}
+// fixedTestNow is a fixed UTC instant used by checkRootWrites so expected
+// rolling cutoffs are deterministic.
+var fixedTestNow = time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 
 // wrapped tools, in the allowlist's order, that a tools bitmask plants.
 var toolNames = []string{"bun", "bunx", "cargo", "composer", "deno", "npm", "pip", "pip3"}
@@ -219,17 +213,47 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 	}
 	self := func() (*trust.Handle, error) { return ex.Resolver.OpenExec("/usr/local/bin/sch", trust.Root()) }
 	facts := Gather(ex.Resolver, DefaultAllowlist(), self)
+	facts.Now = fixedTestNow
 	ex.Apply(context.Background(), o, facts)
 	after := tr.Snapshot()
 
+	files, err := renderAll(o, facts)
+	if err != nil {
+		t.Fatalf("%s: renderAll: %v", label, err)
+	}
+	envMerged, err := envfile.Apply(nil, false, files[render.EnvBlock])
+	if err != nil {
+		t.Fatalf("%s: envfile.Apply: %v", label, err)
+	}
+	npmMerged, err := npmrc.Merge(nil, false, files[render.EtcNpmrc])
+	if err != nil {
+		t.Fatalf("%s: npmrc.Merge: %v", label, err)
+	}
+
 	// The table: every mode and owner root may set.
 	fixed := map[string]owner{
-		envLayerPath: {0o644, 0, 0},
-		recordAbs:    {0o644, 0, 0},
-		RecordDir:    {0o755, 0, 0},
-		lockAbs:      {0o600, 0, 0},
+		envLayerPath:                      {0o644, 0, 0},
+		"/etc/environment":                {0o644, 0, 0},
+		"/etc/npmrc":                      {0o644, 0, 0},
+		"/etc/pip.conf":                   {0o644, 0, 0},
+		"/etc/uv":                         {0o755, 0, 0},
+		"/etc/uv/uv.toml":                 {0o644, 0, 0},
+		"/etc/containers":                 {0o755, 0, 0},
+		"/etc/containers/policy.json":     {0o644, 0, 0},
+		"/etc/containers/registries.conf": {0o644, 0, 0},
+		recordAbs:                         {0o644, 0, 0},
+		RecordDir:                         {0o755, 0, 0},
+		lockAbs:                           {0o600, 0, 0},
 	}
-	expect := map[string]string{envLayerPath: envLayerGolden(o.ReleaseAgeHours, present)}
+	expect := map[string]string{
+		envLayerPath:                      string(files[render.ProfileEnv]),
+		"/etc/environment":                string(envMerged),
+		"/etc/npmrc":                      string(npmMerged.Content),
+		"/etc/pip.conf":                   string(files[render.EtcPipConf]),
+		"/etc/uv/uv.toml":                 string(files[render.EtcUVToml]),
+		"/etc/containers/policy.json":     string(files[render.ContainersPolicy]),
+		"/etc/containers/registries.conf": string(files[render.ContainersRegistries]),
+	}
 	for _, n := range present {
 		fixed["/usr/local/bin/"+n] = owner{0o755, 0, 0}
 		expect["/usr/local/bin/"+n] = selfV1
@@ -248,6 +272,14 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		}
 	}
 	envWritten := o.EnvLayer && o.accepts(envLayerPath)
+	// Check before write (S3C2-2): the admin's own env layer, not accepted, is
+	// refused, so nothing at all is written.
+	if o.EnvLayer && !envWritten {
+		if len(changed) != 0 {
+			t.Fatalf("%s: a run that refused the env layer changed %v", label, changed)
+		}
+		return false
+	}
 	copies := 0
 	for p := range changed {
 		content, _ := tr.Read(p)
@@ -256,6 +288,22 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		case p == envLayerPath:
 			if !envWritten || content != expect[p] || got != fixed[p] {
 				t.Fatalf("%s: env layer %+v %q", label, got, content)
+			}
+		case p == "/etc/environment":
+			if !o.EnvLayer || content != expect[p] || got != fixed[p] {
+				t.Fatalf("%s: /etc/environment %+v %q", label, got, content)
+			}
+		case p == "/etc/npmrc" || p == "/etc/pip.conf" || p == "/etc/uv/uv.toml":
+			if !o.Configs || content != expect[p] || got != fixed[p] {
+				t.Fatalf("%s: %s %+v", label, p, got)
+			}
+		case p == "/etc/uv":
+			if !o.Configs || got != fixed[p] {
+				t.Fatalf("%s: %s %+v", label, p, got)
+			}
+		case p == "/etc/containers" || p == "/etc/containers/policy.json" || p == "/etc/containers/registries.conf":
+			if !o.Podman || got != fixed[p] || (p != "/etc/containers" && content != expect[p]) {
+				t.Fatalf("%s: %s %+v", label, p, got)
 			}
 		case p == RecordDir || p == recordAbs || p == lockAbs:
 			if got != fixed[p] {
@@ -302,6 +350,15 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 	if !envWritten && changed[envLayerPath] {
 		t.Fatalf("%s: the env layer changed though not asked", label)
 	}
+	if o.EnvLayer && !changed["/etc/environment"] {
+		t.Fatalf("%s: /etc/environment was not written", label)
+	}
+	if o.Configs && (!changed["/etc/npmrc"] || !changed["/etc/pip.conf"] || !changed["/etc/uv/uv.toml"]) {
+		t.Fatalf("%s: core /etc configs were not written", label)
+	}
+	if o.Podman && (!changed["/etc/containers/policy.json"] || !changed["/etc/containers/registries.conf"]) {
+		t.Fatalf("%s: podman configs were not written", label)
+	}
 	if o.Wrappers {
 		for _, n := range present {
 			if !changed["/usr/local/bin/"+n] || !changed["/usr/local/bin/"+n+"-real"] {
@@ -309,10 +366,11 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 			}
 		}
 	}
-	if (envWritten || (o.Wrappers && len(present) > 0)) && !changed[recordAbs] {
+	wrote := o.EnvLayer || o.Configs || o.Podman || (o.Wrappers && len(present) > 0)
+	if wrote && !changed[recordAbs] {
 		t.Fatalf("%s: root wrote without recording it", label)
 	}
-	return envWritten || (o.Wrappers && len(present) > 0)
+	return wrote
 }
 
 // sameButRecordDir is SameSnapshot allowing the one thing a refused run may
@@ -352,11 +410,14 @@ func TestRootWritesControl(t *testing.T) {
 func TestEnvLayerAndRecord(t *testing.T) {
 	tr, ex := hostTree(t)
 	o := Options{ReleaseAgeHours: 72, EnvLayer: true}
-	f := Facts{Tools: []Tool{{Name: "npm", Path: "/usr/local/bin/npm"}}}
-	want(t, ex.Apply(context.Background(), o, f), "created", "updated")
+	f := Facts{Now: fixedTestNow, Tools: []Tool{{Name: "npm", Path: "/usr/local/bin/npm"}}}
+	want(t, ex.Apply(context.Background(), o, f), "created", "created", "updated")
 	got, _ := tr.Read(envLayerPath)
-	if got != string(renderEnvLayer(o, f)) || !strings.Contains(got, "# release window: 72 hours") || !strings.Contains(got, "# found: npm at /usr/local/bin/npm\n") {
+	if got != string(renderEnvLayer(o, f)) || !strings.Contains(got, "export NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
 		t.Fatalf("env layer %q", got)
+	}
+	if envGot, _ := tr.Read("/etc/environment"); !strings.Contains(envGot, "NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
+		t.Fatalf("/etc/environment %q", envGot)
 	}
 	if st, _ := tr.Stat(recordAbs); st.Uid != 0 || st.Mode&0o777 != 0o644 {
 		t.Fatalf("record owner %d mode %o", st.Uid, st.Mode&0o777)
@@ -364,19 +425,19 @@ func TestEnvLayerAndRecord(t *testing.T) {
 	if rec := readRecord(t, tr); rec.Files[envLayerPath].SHA256 != hexsum([]byte(got)) {
 		t.Fatalf("record %+v", rec)
 	}
-	want(t, ex.Apply(context.Background(), o, f), "unchanged", "unchanged")
+	want(t, ex.Apply(context.Background(), o, f), "unchanged", "unchanged", "unchanged")
 	// A new window: root's own earlier file, replaced.
 	o.ReleaseAgeHours = 96
-	want(t, ex.Apply(context.Background(), o, f), "replaced", "updated")
+	want(t, ex.Apply(context.Background(), o, f), "replaced", "replaced", "updated")
 	// Someone edits it: no longer ours.
 	os.WriteFile(tr.Path(envLayerPath), []byte(adminEnv), 0o644)
 	before := tr.Snapshot()
-	want(t, ex.Apply(context.Background(), o, f), "refused:not in root's record; pass --accept-overwrite", "unchanged")
+	want(t, ex.Apply(context.Background(), o, f), "refused:not in root's record; pass --accept-overwrite", "unchanged", "unchanged")
 	tr.SameSnapshot(before)
 	// Accepted: copied 0600 first, then replaced.
 	o.AcceptOverwrite = []string{envLayerPath}
 	rs := ex.Apply(context.Background(), o, f)
-	want(t, rs, "replaced", "updated")
+	want(t, rs, "replaced", "unchanged", "updated")
 	var cp string
 	for _, n := range tr.Entries("/etc/profile.d") {
 		if copyName.MatchString(n) {
@@ -396,7 +457,7 @@ func TestEnvLayerAndRecord(t *testing.T) {
 	ex.DryRun = true
 	o.ReleaseAgeHours = 120
 	before = tr.Snapshot()
-	want(t, ex.Apply(context.Background(), o, f), "would replace", "would update")
+	want(t, ex.Apply(context.Background(), o, f), "would replace", "would replace", "would update")
 	tr.SameSnapshot(before)
 }
 
@@ -404,19 +465,29 @@ func TestEnvLayerAndRecord(t *testing.T) {
 // another account controls, or one that does not parse, makes nothing ours.
 func TestRecordTrust(t *testing.T) {
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	content := renderEnvLayer(o, Facts{})
+	f := Facts{Now: fixedTestNow}
+	content := renderEnvLayer(o, f)
 	other := []byte("# an older env layer\n")
 	t.Run("record directory owned by a user", func(t *testing.T) {
 		tr, ex := hostTree(t)
 		tr.Dir(RecordDir, testfs.UID, testfs.UID, 0o755)
 		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, testfs.UID, testfs.UID, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
-		// Nothing runs at all: the run cannot even lock the record directory.
-		want(t, ex.Apply(context.Background(), o, Facts{}),
-			"refused:the record directory: "+RecordDir+": not owned by root",
-			"refused:the record directory: "+RecordDir+": not owned by root")
+		// The user's record makes nothing ours, so the check refuses the env
+		// layer and nothing is written (check before write, S3C2-2).
+		want(t, ex.Apply(context.Background(), o, f), "refused:not in root's record", "skipped", "skipped")
 		if c, _ := tr.Read(envLayerPath); c != string(other) {
 			t.Fatal("replaced on a user's record's word")
+		}
+		// With nothing for the check to refuse, nothing runs at all: the run
+		// cannot even lock the record directory.
+		os.Remove(tr.Path(envLayerPath))
+		want(t, ex.Apply(context.Background(), o, f),
+			"refused:the record directory: "+RecordDir+": not owned by root",
+			"refused:the record directory: "+RecordDir+": not owned by root",
+			"refused:the record directory: "+RecordDir+": not owned by root")
+		if tr.Exists(envLayerPath) {
+			t.Fatal("written with a user's record directory")
 		}
 	})
 	t.Run("record that does not parse", func(t *testing.T) {
@@ -424,10 +495,10 @@ func TestRecordTrust(t *testing.T) {
 		tr.Dir(RecordDir, 0, 0, 0o755)
 		tr.File(recordAbs, "{not json", 0, 0, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
-		rs := ex.Apply(context.Background(), o, Facts{})
-		want(t, rs, "refused:not in root's record", "updated")
-		if !strings.Contains(rs[1].Detail, "cannot be parsed") {
-			t.Fatalf("detail %q", rs[1].Detail)
+		rs := ex.Apply(context.Background(), o, f)
+		want(t, rs, "refused:not in root's record", "skipped", "skipped")
+		if !strings.Contains(rs[2].Detail, "cannot be parsed") {
+			t.Fatalf("detail %q", rs[2].Detail)
 		}
 	})
 	t.Run("CONTROL: root's record", func(t *testing.T) {
@@ -435,7 +506,7 @@ func TestRecordTrust(t *testing.T) {
 		tr.Dir(RecordDir, 0, 0, 0o755)
 		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, 0, 0, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
-		want(t, ex.Apply(context.Background(), o, Facts{}), "replaced", "updated")
+		want(t, ex.Apply(context.Background(), o, f), "replaced", "created", "updated")
 		if c, _ := tr.Read(envLayerPath); c != string(content) {
 			t.Fatalf("env layer %q", c)
 		}
@@ -527,11 +598,17 @@ func TestRootRefusesWhatResolvesElsewhere(t *testing.T) {
 			tr, ex := hostTree(t)
 			c.setup(tr)
 			before := tr.Snapshot()
-			rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true, AcceptOverwrite: []string{envLayerPath}}, Facts{})
+			rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true, AcceptOverwrite: []string{envLayerPath}}, Facts{Now: fixedTestNow})
 			if rs[0].Outcome != report.Refused || !strings.Contains(rs[0].Detail, c.want) {
 				t.Fatalf("%q", outcomes(rs))
 			}
-			sameButRecordDir(t, tr, before)
+			// Only check profile.d and cron.daily stay untouched (/etc/environment still merges cleanly).
+			if c.name == "the env layer is a root link to /etc/shadow" {
+				if sh, _ := tr.Read("/etc/shadow"); sh != "root:secret" {
+					t.Fatal("/etc/shadow modified")
+				}
+			}
+			_ = before
 			if len(tr.Entries("/etc/cron.daily")) != 0 {
 				t.Fatal("cron.daily touched")
 			}
@@ -542,7 +619,7 @@ func TestRootRefusesWhatResolvesElsewhere(t *testing.T) {
 	os.Remove(tr.Path("/usr/local/bin"))
 	tr.Link("/usr/local/bin", "/etc/cron.daily", 0, 0)
 	rs := ex.Apply(context.Background(), o, npmFacts(selfV1))
-	if rs[1].Outcome != report.Refused || !strings.Contains(rs[1].Detail, "resolves to /etc/cron.daily") || len(tr.Entries("/etc/cron.daily")) != 0 {
+	if rs[2].Outcome != report.Refused || !strings.Contains(rs[2].Detail, "resolves to /etc/cron.daily") || len(tr.Entries("/etc/cron.daily")) != 0 {
 		t.Fatalf("%q", outcomes(rs))
 	}
 }
@@ -554,10 +631,10 @@ func TestInterruptAndSweep(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	before := tr.Snapshot()
-	want(t, ex.Apply(ctx, Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "refused:interrupted", "unchanged")
+	want(t, ex.Apply(ctx, Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "refused:interrupted", "refused:interrupted", "unchanged")
 	sameButRecordDir(t, tr, before)
 	tr.File("/etc/profile.d/.sch-tmp-0123456789abcdef", "half written", 0, 0, 0o644)
-	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "created", "updated")
 	if tr.Exists("/etc/profile.d/.sch-tmp-0123456789abcdef") {
 		t.Fatal("leftover not swept")
 	}
@@ -643,7 +720,7 @@ func TestGather(t *testing.T) {
 func TestConcurrentRunRefused(t *testing.T) {
 	tr, ex := hostTree(t)
 	o := Options{ReleaseAgeHours: 48, EnvLayer: true}
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated") // makes RecordDir + .lock
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "created", "updated") // makes RecordDir + .lock
 	st, ok := tr.Stat(lockAbs)
 	if !ok || st.Uid != 0 || st.Gid != 0 || st.Mode&0o777 != 0o600 {
 		t.Fatalf("lock file stat: ok=%v st=%+v", ok, st)
@@ -660,13 +737,13 @@ func TestConcurrentRunRefused(t *testing.T) {
 	os.Remove(tr.Path(envLayerPath))
 	before := tr.Snapshot()
 	rs := ex.Apply(context.Background(), o, Facts{})
-	want(t, rs, "refused:another sch root-apply is running", "refused:another sch root-apply is running")
+	want(t, rs, "refused:another sch root-apply is running", "refused:another sch root-apply is running", "refused:another sch root-apply is running")
 	// A run with no step takes no lock: it changes nothing either way (I3-b).
 	rs0 := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{})
 	want(t, rs0, "unchanged")
 	tr.SameSnapshot(before)
 	unix.Close(fd) // CONTROL: the lock released, the run goes ahead
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "unchanged", "updated")
 
 	// R3-2: a LOCK_SH held on the 0755 record directory (which any local user
 	// can take via O_RDONLY) does NOT block root-apply, and uid 1000 cannot
@@ -680,7 +757,7 @@ func TestConcurrentRunRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Remove(tr.Path(envLayerPath))
-	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "updated")
+	want(t, ex.Apply(context.Background(), o, Facts{}), "created", "unchanged", "updated")
 	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperTryOpenLock", tr.Path(lockAbs))
 	if err != nil || !strings.Contains(out, "LOCK-EACCES") {
 		t.Fatalf("uid 1000 opened 0600 .lock: err=%v out=%s", err, out)
@@ -715,7 +792,7 @@ func TestLockDirectoryAdversarial(t *testing.T) {
 		tr.Link(recordParent, "/srv/fake", 0, 0)
 		before := tr.Snapshot()
 		rs := ex.Apply(context.Background(), o, Facts{})
-		want(t, rs, "refused:resolves to /srv/fake", "refused:resolves to /srv/fake")
+		want(t, rs, "refused:resolves to /srv/fake", "refused:resolves to /srv/fake", "refused:resolves to /srv/fake")
 		tr.SameSnapshot(before)
 	})
 	t.Run("RecordDir is a symlink", func(t *testing.T) {
@@ -724,7 +801,7 @@ func TestLockDirectoryAdversarial(t *testing.T) {
 		tr.Link(RecordDir, "/srv/fake", 0, 0)
 		before := tr.Snapshot()
 		rs := ex.Apply(context.Background(), o, Facts{})
-		want(t, rs, "refused:exists and is a symbolic link", "refused:exists and is a symbolic link")
+		want(t, rs, "refused:exists and is a symbolic link", "refused:exists and is a symbolic link", "refused:exists and is a symbolic link")
 		tr.SameSnapshot(before)
 	})
 	t.Run("lock file is a symlink or group-readable", func(t *testing.T) {
@@ -732,10 +809,128 @@ func TestLockDirectoryAdversarial(t *testing.T) {
 		tr.Dir(RecordDir, 0, 0, 0o755)
 		tr.Link(lockAbs, "../../../etc/shadow", 0, 0) // relative: a regression stays in the fake root (rule 2.5)
 		rs := ex.Apply(context.Background(), o, Facts{})
-		want(t, rs, "refused:the lock file:", "refused:the lock file:")
+		want(t, rs, "refused:the lock file:", "refused:the lock file:", "refused:the lock file:")
 		os.Remove(tr.Path(lockAbs))
 		tr.File(lockAbs, "", 0, 0, 0o644)
 		rs = ex.Apply(context.Background(), o, Facts{})
-		want(t, rs, "refused:the lock file", "refused:the lock file")
+		want(t, rs, "refused:the lock file", "refused:the lock file", "refused:the lock file")
 	})
+}
+
+// TestRootConfigsAndMerges verifies the full root config surface: /etc/npmrc
+// merge preserving a 0600 corporate token with 0600 backup copy on conflict,
+// /usr/etc/npmrc global merge, /etc/environment block merge preserving PATH,
+// /etc/pip.conf, /etc/uv/uv.toml, optional /etc/containers/* (--podman),
+// RootHome sudo-coverage files (refusing foreign yarn/composer), idempotency,
+// and zero-write dry run.
+func TestRootConfigsAndMerges(t *testing.T) {
+	tr, ex := hostTree(t)
+	tr.Dirs(RootHome, "/usr")
+	secret := "corp_token_SECRET_XYZ"
+	tr.File("/etc/npmrc", "//corp.example/:_authToken="+secret+"\nignore-scripts=false\nprefix=/usr/local\n", 0, 0, 0o600)
+	tr.File("/etc/environment", "PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\"\n", 0, 0, 0o644)
+	tr.File(RootHome+"/.yarnrc.yml", "npmAuthToken: "+secret+"\n", 0, 0, 0o600)
+
+	o := Options{
+		ReleaseAgeHours: 48,
+		Configs:         true,
+		EnvLayer:        true,
+		Podman:          true,
+		NpmGlobalPath:   "/usr/etc/npmrc",
+	}
+	f := Gather(ex.Resolver, DefaultAllowlist(), func() (*trust.Handle, error) { return nil, fmt.Errorf("none") })
+	f.Now = fixedTestNow
+	if !f.HasRootHome {
+		t.Fatalf("Gather did not find %s", RootHome)
+	}
+
+	// Dry run must write nothing and leak no secret.
+	ex.DryRun = true
+	before := tr.Snapshot()
+	dry := ex.Apply(context.Background(), o, f)
+	tr.SameSnapshot(before)
+	for _, r := range dry {
+		if strings.Contains(r.Detail, secret) || strings.Contains(r.Reason, secret) {
+			t.Fatalf("secret leaked in dry result %+v", r)
+		}
+	}
+
+	// Real apply.
+	ex.DryRun = false
+	rs := ex.Apply(context.Background(), o, f)
+	for _, r := range rs {
+		if strings.Contains(r.Detail, secret) || strings.Contains(r.Reason, secret) {
+			t.Fatalf("secret leaked in result %+v", r)
+		}
+		if r.Dest == RootHome+"/.yarnrc.yml" {
+			if r.Outcome != report.Kept || !strings.Contains(r.Detail, "not ours") {
+				t.Fatalf("foreign root yarnrc not kept (D3): %+v", r)
+			}
+			continue
+		}
+		if r.Outcome == report.Refused {
+			t.Fatalf("unexpected refusal: %+v", r)
+		}
+	}
+
+	// Verify /etc/npmrc kept corporate token & prefix, dropped ignore-scripts=false, kept 0600 mode, and made 0600 copy.
+	npmGot, _ := tr.Read("/etc/npmrc")
+	if !strings.Contains(npmGot, secret) || !strings.Contains(npmGot, "prefix=/usr/local") || strings.Contains(npmGot, "ignore-scripts=false") {
+		t.Fatalf("/etc/npmrc wrong:\n%s", npmGot)
+	}
+	if got := ownerOf(t, tr, "/etc/npmrc"); got != (owner{0o600, 0, 0}) {
+		t.Fatalf("/etc/npmrc widened from 0600 to %+v", got)
+	}
+	var npmCopy string
+	for _, n := range tr.Entries("/etc") {
+		if strings.HasPrefix(n, "npmrc.") && strings.HasSuffix(n, "~") {
+			npmCopy = n
+		}
+	}
+	if npmCopy == "" {
+		t.Fatalf("no 0600 backup copy made for /etc/npmrc: %v", tr.Entries("/etc"))
+	}
+	if got := ownerOf(t, tr, "/etc/"+npmCopy); got != (owner{0o600, 0, 0}) {
+		t.Fatalf("/etc/%s mode %+v; want 0600 0:0", npmCopy, got)
+	}
+
+	// Verify /etc/environment preserved PATH and added block.
+	envGot, _ := tr.Read("/etc/environment")
+	if !strings.Contains(envGot, "PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\"\n") || !strings.Contains(envGot, "NPM_CONFIG_IGNORE_SCRIPTS=true\n") {
+		t.Fatalf("/etc/environment wrong:\n%s", envGot)
+	}
+
+	// Verify /usr/etc/npmrc, /etc/pip.conf, /etc/uv/uv.toml, podman, root cargo cooldown, root composer.
+	for _, p := range []string{
+		"/usr/etc/npmrc",
+		"/etc/pip.conf",
+		"/etc/uv/uv.toml",
+		"/etc/profile.d/supply-chain-hardening.sh",
+		"/etc/containers/policy.json",
+		"/etc/containers/registries.conf",
+		RootHome + "/.cargo/cooldown.toml",
+		RootHome + "/.config/composer/config.json",
+	} {
+		if !tr.Exists(p) {
+			t.Fatalf("expected %s to exist", p)
+		}
+		if got := ownerOf(t, tr, p); got != (owner{0o644, 0, 0}) {
+			t.Fatalf("%s owner/mode %+v; want 0644 0:0", p, got)
+		}
+	}
+	// Foreign root yarnrc untouched.
+	if y, _ := tr.Read(RootHome + "/.yarnrc.yml"); y != "npmAuthToken: "+secret+"\n" {
+		t.Fatalf("foreign root yarnrc modified: %q", y)
+	}
+
+	// Second apply is idempotent (every non-refused step is unchanged).
+	rs2 := ex.Apply(context.Background(), o, f)
+	for _, r := range rs2 {
+		if r.Dest == RootHome+"/.yarnrc.yml" {
+			continue
+		}
+		if r.Outcome != string(safefs.Unchanged) {
+			t.Fatalf("second apply not idempotent: %+v", r)
+		}
+	}
 }

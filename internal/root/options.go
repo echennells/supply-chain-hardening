@@ -14,8 +14,11 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 )
 
 // MaxOptionsBytes caps what root-apply reads from stdin.
@@ -28,18 +31,32 @@ const (
 	MaxReleaseAgeHours = 8760
 )
 
+var npmVerLineRe = regexp.MustCompile(`^(?:-|[0-9]+\.[0-9]+\.[0-9]+)$`)
+
 // Options is everything root takes from whoever starts it. Each field has one
 // reviewed purpose and range (TestOptionsFieldsAreReviewed fails on any other
-// field): the window (an int, 1..8760, decision 10), two switches, and
+// field): the window (an int, 1..8760, decision 10), typed feature/policy
+// switches, strictly validated probed tool versions (which reach boolean
+// version-tier predicates only, never interpolated as text), an optional
+// allowlisted global npmrc path (/usr/etc/npmrc or /usr/local/etc/npmrc), and
 // AcceptOverwrite, whose entries must each be a file on the root allowlist; it
 // only lets root replace a file root was going to write anyway, after a 0600
-// copy (decision 2). No option reaches a path, a mode or an owner: those are
-// constants (modes.go), and the root fuzzers check every one root sets.
+// copy (decision 2). No option reaches a mode or an owner: those are constants
+// (modes.go), and the root fuzzers check every one root sets.
 type Options struct {
-	ReleaseAgeHours int      `json:"release_age_hours"`
-	EnvLayer        bool     `json:"env_layer"`
-	Wrappers        bool     `json:"wrappers"`
-	AcceptOverwrite []string `json:"accept_overwrite,omitempty"`
+	ReleaseAgeHours   int      `json:"release_age_hours"`
+	Configs           bool     `json:"configs,omitempty"`
+	EnvLayer          bool     `json:"env_layer"`
+	Podman            bool     `json:"podman,omitempty"`
+	Wrappers          bool     `json:"wrappers"`
+	AgentHost         bool     `json:"agent_host,omitempty"`
+	PythonSafePath    *bool    `json:"python_safe_path,omitempty"`
+	UVExcludeNewerEnv *bool    `json:"uv_exclude_newer_env,omitempty"`
+	NpmVersions       []string `json:"npm_versions,omitempty"`
+	NpmGlobalPath     string   `json:"npm_global_path,omitempty"`
+	YarnVersion       string   `json:"yarn_version,omitempty"`
+	ComposerVersion   string   `json:"composer_version,omitempty"`
+	AcceptOverwrite   []string `json:"accept_overwrite,omitempty"`
 }
 
 // ParseOptions reads Options as JSON. Unknown fields, a missing window, a
@@ -54,10 +71,19 @@ func ParseOptions(r io.Reader) (Options, error) {
 		return Options{}, fmt.Errorf("options: larger than %d bytes", MaxOptionsBytes)
 	}
 	var raw struct {
-		ReleaseAgeHours *int     `json:"release_age_hours"`
-		EnvLayer        bool     `json:"env_layer"`
-		Wrappers        bool     `json:"wrappers"`
-		AcceptOverwrite []string `json:"accept_overwrite"`
+		ReleaseAgeHours   *int     `json:"release_age_hours"`
+		Configs           bool     `json:"configs"`
+		EnvLayer          bool     `json:"env_layer"`
+		Podman            bool     `json:"podman"`
+		Wrappers          bool     `json:"wrappers"`
+		AgentHost         bool     `json:"agent_host"`
+		PythonSafePath    *bool    `json:"python_safe_path"`
+		UVExcludeNewerEnv *bool    `json:"uv_exclude_newer_env"`
+		NpmVersions       []string `json:"npm_versions"`
+		NpmGlobalPath     string   `json:"npm_global_path"`
+		YarnVersion       string   `json:"yarn_version"`
+		ComposerVersion   string   `json:"composer_version"`
+		AcceptOverwrite   []string `json:"accept_overwrite"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -67,7 +93,7 @@ func ParseOptions(r io.Reader) (Options, error) {
 			return Options{}, fmt.Errorf("options: field %q has the wrong type", typ.Field)
 		}
 		if strings.HasPrefix(err.Error(), "json: unknown field ") {
-			return Options{}, errors.New("options: unknown field (root-apply takes only release_age_hours, env_layer, wrappers and accept_overwrite)")
+			return Options{}, errors.New("options: unknown field")
 		}
 		return Options{}, errors.New("options: not a JSON object of options")
 	}
@@ -77,7 +103,21 @@ func ParseOptions(r io.Reader) (Options, error) {
 	if raw.ReleaseAgeHours == nil {
 		return Options{}, errors.New("options: release_age_hours is required")
 	}
-	o := Options{ReleaseAgeHours: *raw.ReleaseAgeHours, EnvLayer: raw.EnvLayer, Wrappers: raw.Wrappers, AcceptOverwrite: raw.AcceptOverwrite}
+	o := Options{
+		ReleaseAgeHours:   *raw.ReleaseAgeHours,
+		Configs:           raw.Configs,
+		EnvLayer:          raw.EnvLayer,
+		Podman:            raw.Podman,
+		Wrappers:          raw.Wrappers,
+		AgentHost:         raw.AgentHost,
+		PythonSafePath:    raw.PythonSafePath,
+		UVExcludeNewerEnv: raw.UVExcludeNewerEnv,
+		NpmVersions:       raw.NpmVersions,
+		NpmGlobalPath:     raw.NpmGlobalPath,
+		YarnVersion:       raw.YarnVersion,
+		ComposerVersion:   raw.ComposerVersion,
+		AcceptOverwrite:   raw.AcceptOverwrite,
+	}
 	if err := o.Validate(); err != nil {
 		return Options{}, err
 	}
@@ -92,9 +132,42 @@ func (o Options) Validate() error {
 	if len(o.AcceptOverwrite) > 64 {
 		return errors.New("options: too many accept_overwrite entries")
 	}
+	allow := DefaultAllowlist()
 	for _, p := range o.AcceptOverwrite {
-		if _, ok := DefaultAllowlist().Match(OpWriteFile, p); !ok {
+		if _, ok := allow.Match(OpWriteFile, p); !ok {
 			return errors.New("options: an accept_overwrite entry is not a file root writes")
+		}
+	}
+	if len(o.NpmVersions) > 32 {
+		return errors.New("options: too many npm_versions entries")
+	}
+	for _, v := range o.NpmVersions {
+		if len(v) > 32 || !npmVerLineRe.MatchString(v) {
+			return errors.New("options: npm_versions entry must be X.Y.Z or -")
+		}
+	}
+	if o.NpmGlobalPath != "" {
+		if o.NpmGlobalPath == "/etc/npmrc" {
+			return errors.New("options: npm_global_path must not duplicate /etc/npmrc")
+		}
+		if _, ok := allow.Match(OpMergeNpmrc, o.NpmGlobalPath); !ok {
+			return errors.New("options: npm_global_path is not an allowlisted global npmrc path")
+		}
+	}
+	if o.YarnVersion != "" {
+		if len(o.YarnVersion) > 32 {
+			return errors.New("options: yarn_version is invalid")
+		}
+		if _, err := policy.ParseVersion(o.YarnVersion); err != nil {
+			return errors.New("options: yarn_version is invalid")
+		}
+	}
+	if o.ComposerVersion != "" {
+		if len(o.ComposerVersion) > 32 {
+			return errors.New("options: composer_version is invalid")
+		}
+		if _, err := policy.ParseVersion(o.ComposerVersion); err != nil {
+			return errors.New("options: composer_version is invalid")
 		}
 	}
 	return nil

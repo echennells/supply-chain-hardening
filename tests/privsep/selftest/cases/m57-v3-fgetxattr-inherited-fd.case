@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-fgetxattr-inherited-fd
+mode=control
+match=V3D fgetxattr .*fgetxattr on fd 0, which it did not open itself
+note=S3C2R2-4 follow-up (privsep CI 47438270207): an ACL name, but on fd 0, which root inherited and did not open: a V3D
