@@ -302,8 +302,9 @@ var ambientAllow = map[string]allow{
 	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
 	// Paths resolved against the working directory: constant absolute only.
-	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\")",
-		in: []string{"internal/trust.Open"}, cwdPath: 1, varPathIn: []string{"internal/trust.Open"}},
+	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID"},
+		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid"}, varPathIn: []string{"internal/trust.Open"}},
 	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
 	// Descriptor-relative calls.
@@ -317,6 +318,8 @@ var ambientAllow = map[string]allow{
 	"unix.RenameatxNp": {why: whyAt},
 	"unix.Linkat":      {why: whyAt},
 	"unix.Faccessat":   {why: whyAt},
+	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); owner and group stay as they are",
+		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner"}},
 
 	// Descriptor calls.
 	"unix.Close":      {why: whyFD},
@@ -343,6 +346,7 @@ var ambientAllow = map[string]allow{
 	"unix.O_NONBLOCK": {why: whyFlag}, "unix.O_NOCTTY": {why: whyFlag}, "unix.O_CLOEXEC": {why: whyFlag},
 	"unix.O_DIRECTORY": {why: whyFlag}, "unix.O_PATH": {why: whyFlag}, "unix.O_SYMLINK": {why: whyFlag},
 	"unix.AT_SYMLINK_NOFOLLOW": {why: whyFlag}, "unix.AT_REMOVEDIR": {why: whyFlag}, "unix.AT_EACCESS": {why: whyFlag},
+	"unix.AT_EMPTY_PATH": {why: whyFlag}, "unix.PROC_SUPER_MAGIC": {why: whyFlag},
 	"unix.W_OK": {why: whyFlag}, "unix.X_OK": {why: whyFlag},
 	"unix.RENAME_NOREPLACE": {why: whyFlag}, "unix.RENAME_EXCL": {why: whyFlag},
 	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag}, "unix.LOCK_SH": {why: whyFlag},

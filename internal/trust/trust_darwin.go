@@ -172,3 +172,7 @@ func onNosuidMount(fd int) (bool, error) {
 	}
 	return st.Flags&unix.MNT_NOSUID != 0, nil
 }
+
+// platformGroupOutsideIDMap: macOS has no user namespaces, so no group is
+// outside an id map (decision 17 is Linux only).
+func platformGroupOutsideIDMap(fd int, info Info) bool { return false }

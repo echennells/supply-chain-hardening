@@ -533,10 +533,27 @@ func statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
-	if err := p.Judge(f.path, info); err != nil {
+	if err := p.Judge(f.path, info); err != nil && !p.groupOutsideIDMap(f.fd, info) {
 		return info, err
 	}
 	return info, platformJudge(f.fd, f.path, info)
+}
+
+// groupOutsideIDMap is decision 17: root accepts a directory whose only fault
+// is its group write bit when that group is outside the id map of the user
+// namespace this process runs in (idmap_linux.go has the test and why it is
+// safe). Everything else Judge refuses stays refused: the entry is judged
+// again with that one bit cleared, and the kernel is asked only if it passes.
+func (p Policy) groupOutsideIDMap(fd int, info Info) bool {
+	if p.uid > 0 || !info.IsDir() || info.Mode&0o020 == 0 {
+		return false
+	}
+	rest := info
+	rest.Mode &^= 0o020
+	if p.Judge("", rest) != nil {
+		return false
+	}
+	return platformGroupOutsideIDMap(fd, info)
 }
 
 // linkTarget checks a link target read into buf[:n].
