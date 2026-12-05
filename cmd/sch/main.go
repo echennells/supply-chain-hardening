@@ -891,6 +891,8 @@ func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 	switch {
 	case errors.Is(pwErr, errNoAccount):
 		return homes{dir: env, jvm: env, note: fmt.Sprintf("uid %d has no entry in the account database; its files go under HOME, %s", uid, trust.Quote(env))}, nil
+	case errors.Is(pwErr, errAccountUnread):
+		return homes{dir: env, jvm: env, note: fmt.Sprintf("%v, so whether the account has another home is not known; its files go under HOME, %s", pwErr, trust.Quote(env))}, nil
 	case pwErr != nil:
 		// The account has a home that cannot be one ("/", or not a clean
 		// path). The JVM tools read there, and sch writes nothing there.
@@ -903,17 +905,37 @@ func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 }
 
 // errNoAccount: the uid has no entry in the account database.
-var errNoAccount = errors.New("no entry in the account database")
+// errAccountUnread: the account database could not be asked, so whether the
+// uid has an entry is not known. The files go under HOME either way; the two
+// are told apart so the note says which happened (rule 1.8; review 2 of
+// v3/env-fixes, EF2-7: an unreadable /etc/passwd was reported as "no entry").
+var (
+	errNoAccount     = errors.New("no entry in the account database")
+	errAccountUnread = errors.New("the account database could not be read")
+)
 
 func passwdHome(uid int) (string, error) {
 	u, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil {
-		return "", fmt.Errorf("uid %d: %w: %v", uid, errNoAccount, err)
+		return accountHome(uid, "", err)
 	}
-	if err := plan.CheckPath(u.HomeDir); err != nil {
-		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(u.HomeDir), err)
+	return accountHome(uid, u.HomeDir, nil)
+}
+
+// accountHome is passwdHome's rule, on the account database's answer: the
+// home it gave, or why the lookup gave none.
+func accountHome(uid int, home string, lookupErr error) (string, error) {
+	var unknown user.UnknownUserIdError
+	switch {
+	case errors.As(lookupErr, &unknown):
+		return "", fmt.Errorf("uid %d: %w", uid, errNoAccount)
+	case lookupErr != nil:
+		return "", fmt.Errorf("uid %d: %w (%v)", uid, errAccountUnread, lookupErr)
 	}
-	return u.HomeDir, nil
+	if err := plan.CheckPath(home); err != nil {
+		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(home), err)
+	}
+	return home, nil
 }
 
 // rootHalf computes and applies root's steps (or previews them).

@@ -220,7 +220,11 @@ below.
   executed by its path after the trust walk.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
   no NSS): an LDAP or sssd account has no passwd home here. `sch apply` then
-  uses `$HOME` and says so in a note; with no `$HOME` either, it refuses.
+  uses `$HOME` and says so in a note; with no `$HOME` either, it refuses. The
+  same holds where `/etc/passwd` cannot be read, and the note says that
+  instead. In both cases Maven's and Gradle's files go below `$HOME` too; a
+  JVM that takes another home for the account (its NSS home) does not read
+  them there.
 - Gradle and Maven take their home from the passwd entry, not from `$HOME`,
   so their two files go below the passwd home. They are not written, and a
   note says so, where `$HOME` is another directory and the run writes below

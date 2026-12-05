@@ -272,6 +272,8 @@ var ambientAllow = map[string]allow{
 	// once, by cmd/sch.callerHome (os.LookupEnv above).
 	"user.LookupId":     {why: "a uid's passwd home from the account database; user.Current would fall back to $HOME and is not allowed", in: []string{"cmd/sch.passwdHome"}},
 	"user.User.HomeDir": {why: "that passwd home", in: []string{"cmd/sch.passwdHome"}},
+	"user.UnknownUserIdError": {why: "telling a uid with no entry in the account database from a lookup that failed (rule 1.8: the note says which)",
+		in: []string{"cmd/sch.accountHome"}},
 
 	// Build facts.
 	"runtime.GOOS":             {why: whyVer + " and Darwin pnpm Library/Preferences path in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir"}},

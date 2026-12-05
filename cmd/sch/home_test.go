@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/user"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -124,6 +126,60 @@ func TestHomesForAnAccountHomeThatCannotBeOne(t *testing.T) {
 	}
 	if _, err := passwdHome(nobody); !errors.Is(err, errNoAccount) {
 		t.Errorf("passwdHome for a uid with no account: %v", err)
+	}
+}
+
+// passwdHome's rule, for each answer the account database can give. Review 2
+// of v3/env-fixes (EF2-7): the test above hands homesFor errors it builds, so
+// the rule could call an unusable home "no entry" again and nothing failed;
+// and a lookup that failed (an unreadable /etc/passwd) was reported as "no
+// entry" too.
+func TestAccountHomeTellsItsAnswersApart(t *testing.T) {
+	for _, bad := range []string{"/", "", "relative", "/home/u/"} {
+		_, pwErr := accountHome(1000, bad, nil)
+		if pwErr == nil || errors.Is(pwErr, errNoAccount) || errors.Is(pwErr, errAccountUnread) || !strings.Contains(pwErr.Error(), "cannot be a home directory") {
+			t.Errorf("account home %q: %v; want an error that says it cannot be a home directory", bad, pwErr)
+		}
+		hs, err := homesFor(1000, "/work", "", pwErr)
+		if err != nil || hs.dir != "/work" || hs.jvm != "" || strings.Contains(hs.note, "no entry") || strings.Contains(hs.note, "could not be read") {
+			t.Errorf("account home %q, HOME=/work: %+v %v; want the files under /work, no JVM home, and the reason", bad, hs, err)
+		}
+	}
+
+	_, pwErr := accountHome(1000, "", user.UnknownUserIdError(1000))
+	if !errors.Is(pwErr, errNoAccount) || errors.Is(pwErr, errAccountUnread) {
+		t.Errorf("no entry: %v", pwErr)
+	}
+	hs, err := homesFor(1000, "/work", "", pwErr)
+	if err != nil || hs.dir != "/work" || hs.jvm != "/work" || !strings.Contains(hs.note, "no entry in the account database") {
+		t.Errorf("no entry, HOME=/work: %+v %v", hs, err)
+	}
+
+	_, pwErr = accountHome(1000, "", &fs.PathError{Op: "open", Path: "/etc/passwd", Err: syscall.EACCES})
+	if !errors.Is(pwErr, errAccountUnread) || errors.Is(pwErr, errNoAccount) {
+		t.Errorf("a lookup that failed: %v; want the account database could not be read", pwErr)
+	}
+	hs, err = homesFor(1000, "/work", "", pwErr)
+	if err != nil || hs.dir != "/work" || hs.jvm != "/work" {
+		t.Errorf("a lookup that failed, HOME=/work: %+v %v; want the files under /work", hs, err)
+	}
+	if strings.Contains(hs.note, "no entry") || !strings.Contains(hs.note, "could not be read") || !strings.Contains(hs.note, "permission denied") {
+		t.Errorf("a lookup that failed: the note is %q", hs.note)
+	}
+	if hs, err := homesFor(1000, "", "", pwErr); err == nil || hs.dir != "" {
+		t.Errorf("a lookup that failed, no HOME: %+v %v; want an error", hs, err)
+	}
+
+	// CONTROL: a usable home comes back as it is.
+	if got, err := accountHome(1000, "/home/u", nil); err != nil || got != "/home/u" {
+		t.Errorf("CONTROL, a usable account home: %q %v", got, err)
+	}
+	// And the real lookup reaches the rule: this process's own account.
+	if u, err := user.LookupId(strconv.Itoa(os.Getuid())); err == nil {
+		want, wantErr := accountHome(os.Getuid(), u.HomeDir, nil)
+		if got, err := passwdHome(os.Getuid()); got != want || (err == nil) != (wantErr == nil) {
+			t.Errorf("passwdHome for this account: %q %v; want %q %v", got, err, want, wantErr)
+		}
 	}
 }
 
