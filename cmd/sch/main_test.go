@@ -96,11 +96,11 @@ func fakeHost(t *testing.T) *testfs.Tree {
 		r, _ := trust.Open(tr.Root)
 		return r.OpenExec("/usr/local/bin/sch", trust.Root())
 	}
-	homeOf = func(uid int) (string, error) {
+	homeOf = func(uid int) (homes, error) {
 		if uid == 0 {
-			return "/root", nil
+			return homes{dir: "/root", jvm: "/root"}, nil
 		}
-		return "/home/u", nil
+		return homes{dir: "/home/u", jvm: "/home/u"}, nil
 	}
 	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error {
 		t.Fatal("the root helper must not run here")
@@ -165,7 +165,7 @@ func TestRootApplyTakesOnlyOptionsOnStdin(t *testing.T) {
 func TestHelperRunAsUser(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
-	homeOf = func(int) (string, error) { return "/home/u", nil }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
 		b, _ := json.Marshal(o)
 		fmt.Fprintf(stdout, "ROOT-HELPER sch=%s dry=%v %s\n", strings.TrimPrefix(sch, args[0]), dry, b)

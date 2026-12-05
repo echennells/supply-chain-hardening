@@ -30,7 +30,7 @@ type Executor struct {
 	UID    int // the uid applying the plan; every step must be owned by it
 	GID    int
 	// Home, when set, confines every dest's directory to this directory as the
-	// trust walk finds it (root as invoker: root's passwd home, decision 1).
+	// trust walk finds it (root as invoker: its home, decisions 1 and 16).
 	Home   string
 	DryRun bool
 	// AcceptForeign allows replacing a foreign self_check user file after

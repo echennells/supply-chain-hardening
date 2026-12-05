@@ -199,13 +199,15 @@ var ambientAllow = map[string]allow{
 	"os.Getegid": {why: "the process's own effective gid"},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1)",
 		in: []string{"internal/plan.canKeepGroup"}},
-	"os.Getpid":  {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
-	"os.Args":    {why: whyMain, in: inMain},
-	"os.Exit":    {why: whyMain, in: inMain},
-	"os.Stdin":   {why: whyMain, in: inMain},
-	"os.Stdout":  {why: whyMain, in: inMain},
-	"os.Stderr":  {why: whyMain, in: inMain},
-	"os.Getenv":  {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.Getpid": {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
+	"os.Args":   {why: whyMain, in: inMain},
+	"os.Exit":   {why: whyMain, in: inMain},
+	"os.Stdin":  {why: whyMain, in: inMain},
+	"os.Stdout": {why: whyMain, in: inMain},
+	"os.Stderr": {why: whyMain, in: inMain},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
+		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ": {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
 	"os.Chdir":   {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",
@@ -265,7 +267,8 @@ var ambientAllow = map[string]allow{
 	"syscall.SIGTERM":      {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
 	"syscall.SIGHUP":       {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
 
-	// The account database (a static build reads /etc/passwd; never $HOME).
+	// The account database (a static build reads /etc/passwd). $HOME is read
+	// once, by cmd/sch.callerHome (os.LookupEnv above).
 	"user.LookupId":     {why: "a uid's passwd home from the account database; user.Current would fall back to $HOME and is not allowed", in: []string{"cmd/sch.passwdHome"}},
 	"user.User.HomeDir": {why: "that passwd home", in: []string{"cmd/sch.passwdHome"}},
 

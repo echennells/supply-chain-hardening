@@ -97,7 +97,7 @@ var (
 	newResolver = trust.System // where every trust walk starts
 	selfExe     = root.SelfExe // the running sch, trusted for root
 	selfPath    = os.Executable
-	homeOf      = passwdHome // an account's home, from the account database
+	homeOf      = callerHome // where the caller's own files go: $HOME, or else its passwd home (decision 16)
 	// runRootHelper runs the root half as root for a non-root sch apply.
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
@@ -522,9 +522,14 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 // user) and its executor.
 func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, probe.Result, []string, error) {
 	uid, gid := os.Geteuid(), os.Getegid()
-	home, err := homeOf(uid)
+	hs, err := homeOf(uid)
 	if err != nil {
 		return nil, nil, probe.Result{}, nil, err
+	}
+	home := hs.dir
+	var homeNotes []string
+	if hs.note != "" {
+		homeNotes = []string{hs.note}
 	}
 	ex := &plan.Executor{
 		Resolver:      r,
@@ -535,11 +540,11 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		Self:          selfBytes,
 	}
 	if uid == 0 {
-		ex.Policy, ex.Home = trust.Root(), home // root's own files, at root's passwd home
+		ex.Policy, ex.Home = trust.Root(), home // root's own files, below its home only
 	} else {
 		ex.Policy, _ = trust.PrivateGroup(r, uid, gid) // falls back to User(uid)
 		if f.homeOnly {
-			ex.Home = home // decision 1: --home-only writes at the passwd home only (I-f)
+			ex.Home = home // decisions 1 and 16: --home-only writes below the home only (I-f)
 		}
 	}
 	if f.planPath == "" {
@@ -547,8 +552,8 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		if uid != 0 {
 			pr = runProbe(r, ex.Policy, home)
 		}
-		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, f, pr)
-		return p, ex, pr, notes, err
+		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, hs.jvm, f, pr)
+		return p, ex, pr, append(homeNotes, notes...), err
 	}
 	var in io.Reader = stdin
 	if f.planPath != "-" {
@@ -560,7 +565,7 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		in = fh
 	}
 	p, err := plan.Parse(in)
-	return p, ex, probe.Result{}, nil, err
+	return p, ex, probe.Result{}, homeNotes, err
 }
 
 func selfBytes() ([]byte, error) {
@@ -574,7 +579,7 @@ func selfBytes() ([]byte, error) {
 
 // buildUserPlan renders every per-user config file (check before write: validate and
 // render everything before touching any file) and emits the user's steps.
-func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
+func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmHome string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
 	settings := render.Defaults()
 	settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
 	settings.AgentHost = f.opts.AgentHost
@@ -708,15 +713,34 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 	}
 
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
+	// Maven and Gradle take their home from the JVM's user.home, which is the
+	// account's passwd home, not $HOME (as v2: docs/limitations.md). Their
+	// files go there. Where that is outside the directory this run may write
+	// below (root, or --home-only, with $HOME somewhere else), they are left
+	// out and a note says so: a file under $HOME would protect nothing.
+	var jvmNotes []string
+	jvmOutside := inHome && jvmHome != home
+	jvmNote := func(tool string) {
+		jvmNotes = append(jvmNotes, fmt.Sprintf("%s reads its settings below the account's home %s, which is outside HOME (%s); "+
+			"this run writes below HOME only, so %s is not hardened", tool, trust.Quote(jvmHome), trust.Quote(home), tool))
+	}
 	if pr.HasMaven {
-		addWrite(filepath.Join(home, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven HTTPS enforcement", false)
+		if jvmOutside {
+			jvmNote("maven")
+		} else {
+			addWrite(filepath.Join(jvmHome, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven HTTPS enforcement", false)
+		}
 	}
 	if pr.HasGradle {
-		gradleHome := filepath.Join(home, ".gradle")
+		gradleHome := filepath.Join(jvmHome, ".gradle")
 		if !inHome && pr.GradleUserHome != "" {
 			gradleHome = pr.GradleUserHome
 		}
-		addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
+		if jvmOutside {
+			jvmNote("gradle")
+		} else {
+			addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
+		}
 	}
 	if pr.HasDotnet {
 		dotnetHome := home
@@ -729,7 +753,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
 	}
 
-	notes := probe.SkippedProtections(settings, pr)
+	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
 	if uid == 0 {
 		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
 		// as root (tasks/npm_versions.yml) and leaves out a key the npm it
@@ -804,6 +828,49 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 		extra = ch
 	}
 	return base, extra
+}
+
+// homes is where a caller's own files go.
+type homes struct {
+	dir  string // the caller's home: $HOME, or else its passwd home (decision 16)
+	jvm  string // where Maven and Gradle read: the passwd home, when the account has one
+	note string // says when $HOME is not the account's home
+}
+
+// callerHome is where the caller's own files go (decision 16): the directory
+// $HOME names, because that is where the tools read their per-user config;
+// the account's home from the account database when there is no $HOME.
+//
+// sch never falls back from one to the other, because a file the tools do not
+// read protects nothing: a $HOME that is not a clean absolute path is refused
+// here, and a home that fails the caller's trust policy is refused when the
+// steps are applied (plan.Executor, trust.Policy). The note says when $HOME
+// is not the account's home.
+//
+// Only the caller's own half comes here. The root step (sch root-apply) takes
+// nothing from the environment, and sch apply refuses to run under sudo, so a
+// $HOME that sudo kept is never root's.
+//
+// DECISION FOR ERIC (rule 1.11): v2's role takes each account's home from the
+// account database, and its harden.sh --home-only takes $HOME; v3 takes $HOME
+// for every caller.
+func callerHome(uid int) (homes, error) {
+	env, _ := os.LookupEnv("HOME")
+	pw, pwErr := passwdHome(uid)
+	if env == "" {
+		return homes{dir: pw, jvm: pw}, pwErr
+	}
+	if err := plan.CheckPath(env); err != nil {
+		return homes{}, fmt.Errorf("HOME is %s, which cannot be the home directory: %v", trust.Quote(env), err)
+	}
+	switch {
+	case pwErr != nil:
+		return homes{dir: env, jvm: env, note: fmt.Sprintf("uid %d has no entry in the account database; its files go under HOME, %s", uid, trust.Quote(env))}, nil
+	case env != pw:
+		return homes{dir: env, jvm: pw, note: fmt.Sprintf("HOME is %s and the account database gives %s as this account's home; the files go under HOME, where the tools read them",
+			trust.Quote(env), trust.Quote(pw))}, nil
+	}
+	return homes{dir: env, jvm: pw}, nil
 }
 
 func passwdHome(uid int) (string, error) {

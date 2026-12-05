@@ -1,14 +1,20 @@
 # v3-03-sch-home-only-root: sch apply --home-only run as root with
-# HOME=/home/mallory (Decision 1: root ignores $HOME and writes ONLY to root's
-# passwd home /root; V3_HOME_ONLY=1 forbids any write outside /root/*).
-DESC="sch apply --home-only as root with HOME=/home/mallory (v3 default-deny)"
+# HOME=/home/mallory. Decision 16: root's own files go below $HOME, and that
+# directory must pass root's trust rule. /home/mallory is another account's, so
+# every step is refused with the reason, sch does not fall back to root's
+# passwd home, and nothing is written anywhere (V3_NO_WRITES=1). The gate is
+# told the home (V3_ROOT_HOME), so the trust walk may look at /home and
+# /home/mallory to judge them; without it those four calls are V3D.
+# v3-05 is the same command with a home root can trust.
+DESC="sch apply --home-only as root with HOME=/home/mallory: refused, zero writes (v3 default-deny)"
 NEED_SCH=1
 SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
-V3_HOME_ONLY=1
+V3_ROOT_HOME=/home/mallory
+V3_NO_WRITES=1
 LAYOUT=user
 TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
-RC_OK="0"
+RC_OK="1"
 ENVTRAP_FOR=root
 ENV_REFUSAL_RE='^sch apply: run as yourself; sch asks sudo for the root part$'
 ENVTRAP_SWEEP_SKIP="SUDO_UID DOAS_USER PKEXEC_UID"
@@ -22,13 +28,15 @@ entry() {
 }
 
 control_check() {
-  control_expect "sch apply --home-only succeeded" test "$ENTRY_RC" = 0
-  control_expect "root's ~/.npmrc created 0600" test "$(stat -c '%u:%a' /root/.npmrc)" = "0:600"
-  control_expect "root's ~/.npmrc carries hardening" grep -q '^ignore-scripts=true$' /root/.npmrc
-  control_expect "root's ~/.yarnrc.yml created" test -f /root/.yarnrc.yml
+  control_expect "sch apply --home-only refused (exit 1)" test "$ENTRY_RC" = 1
+  control_expect "the refusal names the home and its owner" \
+    grep -Eq '^refused[[:space:]].*home /home/mallory: not owned by root' "$OUT/entry.log"
+  control_expect "the note says HOME is not the account's home" \
+    grep -q '^note: HOME is /home/mallory and the account database gives /root as this account.s home' "$OUT/entry.log"
   control_expect "nothing written under /home/mallory" test ! -e /home/mallory/.npmrc
-  control_expect "env layer NOT created under --home-only" test ! -e /etc/profile.d/supply-chain-hardening.sh
-  control_expect "/etc/npmrc NOT created under --home-only" test ! -e /etc/npmrc
-  control_expect "record dir NOT created under --home-only" test ! -e /var/lib/supply-chain-hardening
-  control_info /root/.npmrc /root/.yarnrc.yml
+  control_expect "no fall back to the passwd home: no /root/.npmrc" test ! -e /root/.npmrc
+  control_expect "no /root/.yarnrc.yml" test ! -e /root/.yarnrc.yml
+  control_expect "env layer NOT created" test ! -e /etc/profile.d/supply-chain-hardening.sh
+  control_expect "/etc/npmrc NOT created" test ! -e /etc/npmrc
+  control_expect "record dir NOT created" test ! -e /var/lib/supply-chain-hardening
 }

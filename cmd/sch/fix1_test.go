@@ -56,7 +56,7 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 func TestHelperRunAsUserRootRefuses(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
-	homeOf = func(int) (string, error) { return "/home/u", nil }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
 		if dry {
 			fmt.Fprintln(stdout, "refused       write_file      /etc/pip.conf: exists and is not in root's record")
@@ -148,7 +148,7 @@ func TestRootInvokerNpmNote(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	defer r.Close()
-	_, notes, err := buildUserPlan(r, trust.User(testfs.UID), testfs.UID, testfs.UserGID, "/home/u", f, probe.Result{Probed: true})
+	_, notes, err := buildUserPlan(r, trust.User(testfs.UID), testfs.UID, testfs.UserGID, "/home/u", "/home/u", f, probe.Result{Probed: true})
 	if err != nil || strings.Contains(strings.Join(notes, "\n"), "npm version not known") {
 		t.Fatalf("CONTROL: %v %q", err, notes)
 	}
@@ -160,7 +160,7 @@ func TestRootInvokerNpmNote(t *testing.T) {
 func TestHelperRunAsUserRefusedOnWrite(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
-	homeOf = func(int) (string, error) { return "/home/u", nil }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
 		fmt.Printf("ROOT-HELPER dry=%v\n", dry) // every call, whatever sch apply prints
 		return nil

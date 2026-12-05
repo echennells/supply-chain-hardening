@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -367,20 +366,6 @@ func TestMainMarksInheritedFDs(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "FD3 cloexec=true err=<nil>") {
 		t.Fatalf("%v: %s", err, out)
-	}
-}
-
-// M44, decision 1: the person's home comes from the account database, never
-// from $HOME.
-func TestPasswdHomeNotHOME(t *testing.T) {
-	u, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil {
-		t.Skipf("no account database entry for this uid: %v", err)
-	}
-	t.Setenv("HOME", "/tmp/hostile-home")
-	got, err := passwdHome(os.Getuid())
-	if err != nil || got != u.HomeDir || got == "/tmp/hostile-home" {
-		t.Fatalf("home %q %v; want the passwd home %q", got, err, u.HomeDir)
 	}
 }
 

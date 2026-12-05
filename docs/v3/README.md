@@ -9,19 +9,25 @@ host v2 hardened: its env layer sets nothing.
 ## How it splits the work
 
 - **`sch apply` runs as you.** It writes your own files in its own process,
-  under the user trust policy, at your passwd home (never `$HOME`). Then it asks
-  sudo for the root half: `sudo sch root-apply`, with a few typed options on
+  under the user trust policy, below your home. Your home is the directory
+  `$HOME` names, because that is where the tools read their per-user config;
+  with no `$HOME` it is your passwd home. When the two differ, `sch` says so in
+  a note. It never falls back from one to the other: a `$HOME` that is not a
+  clean absolute path, or a home that fails the trust policy, is refused with
+  the reason. Then it asks sudo for the root half: `sudo sch root-apply`, with a few typed options on
   stdin, a minimal environment, and `/` as the working directory. It hands sudo
   only a root-trusted `sch` (itself if root-trusted, else an installed
   root-trusted copy such as `/usr/local/bin/sch`); without one, the root half is
   refused with an instruction to install `sch` as root. Started under sudo,
   doas or pkexec, `sch apply` refuses ("run as yourself"). Root running it
-  directly (a container, CI) writes root's own files at root's passwd home
-  (never in place through a mount), then applies its half itself — refusing up
-  front unless its own executable is root-trusted. `--home-only` skips the root
-  half and keeps user writes inside the passwd home.
+  directly (a container, CI) writes root's own files below its home, chosen
+  the same way and judged by root's trust policy (never in place through a
+  mount), then applies its half itself — refusing up front unless its own
+  executable is root-trusted. `--home-only` skips the root half and keeps user
+  writes inside the home.
 - **`sch root-apply` takes no content from anyone.** It changes directory to `/`
-  and refuses unless its own executable is root-trusted. Its only input is
+  and refuses unless its own executable is root-trusted. It reads nothing from
+  the environment, `$HOME` included. Its only input is
   `{"release_age_hours": N, "env_layer": bool, "wrappers": bool,
   "accept_overwrite": [...]}` on stdin (never a path), with `release_age_hours`
   in `1..8760`. It computes every step itself, from templates compiled into
@@ -154,7 +160,11 @@ group it has no number for.
   non-root walk, such as `sch apply` judging sudo, sees no ACL); a binary is
   executed by its path after the trust walk.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
-  no NSS): an LDAP or sssd account has no passwd home here, and `sch apply`
-  refuses for it.
+  no NSS): an LDAP or sssd account has no passwd home here. `sch apply` then
+  uses `$HOME` and says so in a note; with no `$HOME` either, it refuses.
+- Gradle and Maven take their home from the passwd entry, not from `$HOME`,
+  so their two files go below the passwd home. Where `$HOME` is another
+  directory and the run writes below `$HOME` only (`--home-only`, or root as
+  the caller), those two files are not written and a note says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).
