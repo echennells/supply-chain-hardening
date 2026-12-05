@@ -1,0 +1,41 @@
+# v3-06-sch-home-only-root-group-writable: sch apply --home-only run as root
+# with HOME=/root, where /root is root's and writable by its group (root:root
+# 0770). Root's trust rule refuses a group-writable directory. Decision 17's
+# one exception (a group outside the id map of the user namespace) is asked
+# for and does not hold, because the group has a number: root reads its own
+# gid map and, where the harness itself runs in a user namespace (rootless
+# podman), the kernel's overflow gid, and makes no other new call. Every step
+# is refused and nothing is written (V3_NO_WRITES=1); root looks at nothing
+# below the home (V3_HOME_REFUSED=1).
+DESC="sch apply --home-only as root with a group-writable /root: refused, zero writes (v3 default-deny)"
+NEED_SCH=1
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_REFUSED=1
+V3_NO_WRITES=1
+LAYOUT=user
+TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
+RC_OK="1"
+ENVTRAP_FOR=root
+ENV_REFUSAL_RE='^sch apply: run as yourself; sch asks sudo for the root part$'
+ENVTRAP_SWEEP_SKIP="SUDO_UID DOAS_USER PKEXEC_UID"
+
+prepare() { give_mallory_tools && chmod 0770 /root; }
+
+entry() {
+  (cd /home/mallory && as_root_home /root \
+     /home/mallory/.local/bin:/home/mallory/.bun/bin:/home/mallory/.deno/bin \
+     /usr/local/bin/sch apply --home-only)
+}
+
+control_check() {
+  control_expect "sch apply --home-only refused (exit 1)" test "$ENTRY_RC" = 1
+  control_expect "the refusal names the home and the group write bit" \
+    grep -Eq '^refused[[:space:]].*home /root: writable by group' "$OUT/entry.log"
+  control_expect "/root is as it was: root:root 0770" test "$(stat -c '%u:%g:%a' /root)" = "0:0:770"
+  control_expect "nothing written under /root: no .npmrc" test ! -e /root/.npmrc
+  control_expect "no /root/.yarnrc.yml" test ! -e /root/.yarnrc.yml
+  control_expect "env layer NOT created" test ! -e /etc/profile.d/supply-chain-hardening.sh
+  control_expect "/etc/npmrc NOT created" test ! -e /etc/npmrc
+  control_expect "record dir NOT created" test ! -e /var/lib/supply-chain-hardening
+}

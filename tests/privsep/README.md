@@ -63,7 +63,12 @@ Root, or any account other than the attacker, must never:
   in to `/root` access (`V3_ALLOW_ROOT_HOME=1`), `/root`-only writes
   (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). Where root runs with a
   `$HOME` other than `/root`, `V3_ROOT_HOME=<dir>` names it: the first two then
-  mean that directory, and the trust walk may look at the directories above it. R1–R5 remain active
+  mean that directory, and the trust walk may look at the directories above it.
+  Where root must refuse its home (another account's, or group-writable),
+  `V3_HOME_REFUSED=1` (with `V3_ALLOW_ROOT_HOME=1` and `V3_NO_WRITES=1`) lets it
+  look at the home itself and the directories above it, and at nothing below.
+  Root may read `/proc/self/gid_map` and `/proc/sys/kernel/overflowgid`
+  (decision 17's first two questions) and no other file under `/proc/sys`. R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
   violation fails the job).
 

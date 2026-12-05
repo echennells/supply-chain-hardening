@@ -4,13 +4,17 @@
 # every step is refused with the reason, sch does not fall back to root's
 # passwd home, and nothing is written anywhere (V3_NO_WRITES=1). The gate is
 # told the home (V3_ROOT_HOME), so the trust walk may look at /home and
-# /home/mallory to judge them; without it those four calls are V3D.
-# v3-05 is the same command with a home root can trust.
+# /home/mallory to judge them; without it those four calls are V3D. It is also
+# told that the home must be refused (V3_HOME_REFUSED): root looks at nothing
+# below it.
+# v3-05 is the same command with a home root can trust; v3-06 has a home that
+# is root's and group-writable.
 DESC="sch apply --home-only as root with HOME=/home/mallory: refused, zero writes (v3 default-deny)"
 NEED_SCH=1
 SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
 V3_ROOT_HOME=/home/mallory
+V3_HOME_REFUSED=1
 V3_NO_WRITES=1
 LAYOUT=user
 TRAPS="dest-links home-links path path-interp pth names secrets env-vars"

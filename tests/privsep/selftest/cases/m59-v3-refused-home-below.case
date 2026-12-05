@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-refused-home-below
+mode=control
+match=V3D (newfstatat|openat|readlinkat) .*/home/mallory/
+note=EF1-3 (review-env-fixes-1.md): where root must refuse its home (V3_HOME_REFUSED, as v3-03), it may look at the home and the directories above it, and at nothing below. The program stats /home and /home/mallory (allowed), then an entry below the home, a subdirectory (O_PATH) and a link there: each is a V3D

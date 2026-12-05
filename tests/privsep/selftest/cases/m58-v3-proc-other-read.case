@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-proc-other-read
+mode=control
+match=V3D openat .*root product read /proc/(self|[0-9]+)/uid_map is not on the v3 root allowlist
+note=EF1-5 (review-env-fixes-1.md): decision 17 lets root read /proc/self/gid_map and /proc/sys/kernel/overflowgid, and no other file under /proc for it. The program reads those two (allowed), then /proc/self/uid_map: the third is a V3D

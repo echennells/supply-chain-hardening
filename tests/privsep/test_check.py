@@ -98,7 +98,7 @@ BASE = {
 def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", strict=False,
         nonce=None, entry_rc=None, listener_pid=None, drop=(),
         v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
-        v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root"):
+        v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
@@ -108,7 +108,8 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
                        nonce=nonce, entry_rc=entry_rc, listener_pid=listener_pid,
                        v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
                        v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
-                       v3_initial_role=v3_initial_role, v3_root_home=v3_root_home)
+                       v3_initial_role=v3_initial_role, v3_root_home=v3_root_home,
+                       v3_home_refused=v3_home_refused)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -1631,6 +1632,78 @@ class V3DefaultDenyGate(unittest.TestCase):
         for bad in ("/", "home/mallory", "/home/mallory/", "/home/../root", "/home//mallory"):
             with self.assertRaises(ValueError):
                 check.V3Policy(allow_root_home=True, root_home=bad)
+
+    def test_refused_root_home(self):
+        """Review 1 of v3/env-fixes, EF1-3. Where the root product must refuse
+        its home (v3-03: another account's), it judges the home and the
+        directories above it and stops. --v3-home-refused holds it to that:
+        nothing below the home is on its read list. Without the flag every
+        line below passes (the CONTROL), which is what the review measured."""
+        home = "/home/mallory"
+        walk = (
+            '10 newfstatat(4</>, "home", {st_mode=S_IFDIR|0755, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'
+            '10 openat(4</>, "home", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH|O_DIRECTORY) = 5</home>\n'
+            '10 newfstatat(5</home>, "mallory", {st_mode=S_IFDIR|0750, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'
+            '10 openat(5</home>, "mallory", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH|O_DIRECTORY) = 8</home/mallory>\n')
+        end = '10 +++ exited with 0 +++\n'
+        kw = dict(v3_allow_root_home=True, v3_no_writes=True, v3_root_home=home)
+        # The walk itself is allowed, with and without the flag.
+        self.assertEqual(self._v3_rules(self._run(walk + end, **kw)), [])
+        self.assertEqual(self._v3_rules(self._run(walk + end, v3_home_refused=True, **kw)), [])
+        below = {
+            "stat of an entry": '10 newfstatat(8</home/mallory>, ".npmrc", {st_mode=S_IFREG|0644, st_size=10, ...}, AT_SYMLINK_NOFOLLOW) = 0\n',
+            "O_PATH open of a subdirectory":
+                '10 openat(8</home/mallory>, ".config", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH|O_DIRECTORY) = 9</home/mallory/.config>\n',
+            "reading a link": '10 readlinkat(8</home/mallory>, "link", "/etc/shadow", 4096) = 11\n',
+            "opening a file": '10 openat(8</home/mallory>, ".npmrc", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 9</home/mallory/.npmrc>\n',
+        }
+        for what, line in below.items():
+            with self.subTest(what=what):
+                self.assertTrue(self._v3_rules(self._run(walk + line + end, v3_home_refused=True, **kw)), what)
+        # CONTROL: without the flag the first three are on the read list (the
+        # home is root's own in the scenarios that write there).
+        for what in ("stat of an entry", "O_PATH open of a subdirectory", "reading a link"):
+            with self.subTest(control=what):
+                self.assertEqual(self._v3_rules(self._run(walk + below[what] + end, **kw)), [], what)
+        # The flag belongs to a run that writes nothing and has a home to refuse.
+        for bad in (dict(home_refused=True), dict(home_refused=True, allow_root_home=True),
+                    dict(home_refused=True, no_writes=True),
+                    dict(home_refused=True, home_only=True, no_writes=True)):
+            with self.assertRaises(ValueError):
+                check.V3Policy(**bad)
+
+    def test_id_map_reads(self):
+        """Decision 17: root as the caller may read its own gid map and the
+        kernel's overflow gid (the first two questions about a group-writable
+        directory of its home path), read-only, by those names, and nothing
+        else under /proc for it."""
+        end = '10 +++ exited with 0 +++\n'
+        ok = ('10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/gid_map>\n'
+              '10 fstatfs(3</proc/10/gid_map>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
+              '10 pread64(3</proc/10/gid_map>, "         0          0 4294967295\\n", 4096, 0) = 33\n'
+              '10 close(3</proc/10/gid_map>) = 0\n'
+              '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowgid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/sys/kernel/overflowgid>\n'
+              '10 fstatfs(3</proc/sys/kernel/overflowgid>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
+              '10 pread64(3</proc/sys/kernel/overflowgid>, "65534\\n", 4096, 0) = 6\n'
+              '10 close(3</proc/sys/kernel/overflowgid>) = 0\n')
+        self.assertEqual(self._v3_rules(self._run(ok + end)), [])
+        for path, ret in (("/proc/self/uid_map", "/proc/10/uid_map"), ("/proc/1/gid_map", "/proc/1/gid_map"),
+                          ("/proc/self/environ", "/proc/10/environ"),
+                          ("/proc/sys/kernel/hostname", "/proc/sys/kernel/hostname"),
+                          ("/proc/sys/kernel/overflowuid", "/proc/sys/kernel/overflowuid")):
+            with self.subTest(path=path):
+                line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3<%s>\n' % (path, ret)
+                self.assertTrue(self._v3_rules(self._run(line + end)), path)
+        # The directories above them are not readable.
+        for path in ("/proc", "/proc/sys", "/proc/sys/kernel"):
+            with self.subTest(path=path):
+                line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_DIRECTORY|O_CLOEXEC) = 3<%s>\n' % (path, path)
+                self.assertTrue(self._v3_rules(self._run(line + end)), path)
+        # Read-only: a write open is denied.
+        for path in ("/proc/self/gid_map", "/proc/sys/kernel/overflowgid"):
+            with self.subTest(write=path):
+                line = '10 openat(AT_FDCWD</>, "%s", O_WRONLY|O_CLOEXEC) = 3<%s>\n' % (path, path.replace("self", "10"))
+                self.assertTrue(self._v3_rules(self._run(line + end)), path)
 
     def test_clean_root_apply_passes_v3_deny(self):
         trace = """
