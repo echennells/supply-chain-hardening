@@ -36,10 +36,26 @@ const maxLinkTarget = 4096
 type Policy struct {
 	uid    int // also accepted owner; -1: root only
 	upgGID int // the user's private group, whose write bit is accepted; -1: none
+	// outsideGroup: decision 17's exception applies (RootCaller only).
+	outsideGroup bool
 }
 
 // Root is the policy for root: every component must be root's.
 func Root() Policy { return Policy{uid: -1, upgGID: -1} }
+
+// RootCaller is the policy for root's own per-user files when root itself is
+// the caller of "sch apply": Root(), plus decision 17's one exception, a
+// directory whose group is outside the id map of the user namespace
+// (idmap_linux.go). It is for nothing else: root's system half
+// (sch root-apply) is judged with Root(), and an executable never gets the
+// exception, whatever policy asks (OpenExec, ResolveExec).
+func RootCaller() Policy { return Policy{uid: -1, upgGID: -1, outsideGroup: true} }
+
+// plain is the policy without decision 17's exception.
+func (p Policy) plain() Policy {
+	p.outsideGroup = false
+	return p
+}
 
 // User is the policy for a non-root caller: components owned by root or by uid.
 // User(0) is Root().
@@ -240,8 +256,11 @@ func (r *Resolver) OpenFile(path string, p Policy) (*Handle, error) {
 // /media, fstab "user") is nosuid, and its owners and modes are whatever the
 // user put in the image. Configuration destinations are not held to this:
 // hardened hosts mount /var nosuid.
+//
+// Decision 17's exception never applies here: what root executes sits below
+// directories that pass the plain rule.
 func (r *Resolver) OpenExec(path string, p Policy) (*Handle, error) {
-	h, err := r.OpenFile(path, p)
+	h, err := r.OpenFile(path, p.plain())
 	if err != nil {
 		return nil, err
 	}
@@ -260,12 +279,17 @@ func (r *Resolver) OpenExec(path string, p Policy) (*Handle, error) {
 // (O_PATH) judges an execute-only binary the caller cannot read; macOS
 // refuses it, since its no-read fallback is for the root policy only.
 func (r *Resolver) ResolveExec(path string, p Policy) (string, error) {
-	_, hostPath, err := r.lookup(path, p, wantExec)
+	_, hostPath, err := r.lookup(path, p.plain(), wantExec)
 	return hostPath, err
 }
 
-// CheckExec applies OpenExec's extra rule to a file handle.
+// CheckExec applies OpenExec's extra rule to a file handle. A handle that was
+// looked up with decision 17's exception is refused: it may sit below a
+// directory the plain rule refuses.
 func (h *Handle) CheckExec() error {
+	if h.policy.outsideGroup {
+		return failed(h.path, "was not looked up as an executable", nil)
+	}
 	return checkExecFD(h.Fd(), h.path, h.info)
 }
 
@@ -539,13 +563,14 @@ func statJudge(f frame, p Policy) (Info, error) {
 	return info, platformJudge(f.fd, f.path, info)
 }
 
-// groupOutsideIDMap is decision 17: root accepts a directory whose only fault
-// is its group write bit when that group is outside the id map of the user
-// namespace this process runs in (idmap_linux.go has the test and why it is
-// safe). Everything else Judge refuses stays refused: the entry is judged
-// again with that one bit cleared, and the kernel is asked only if it passes.
+// groupOutsideIDMap is decision 17: for its own per-user files (RootCaller),
+// root accepts a directory whose only fault is its group write bit when that
+// group is outside the id map of the user namespace this process runs in
+// (idmap_linux.go has the test, and what it cannot see). Everything else
+// Judge refuses stays refused: the entry is judged again with that one bit
+// cleared, and the kernel is asked only if it passes.
 func (p Policy) groupOutsideIDMap(fd int, info Info) bool {
-	if p.uid > 0 || !info.IsDir() || info.Mode&0o020 == 0 {
+	if !p.outsideGroup || p.uid > 0 || !info.IsDir() || info.Mode&0o020 == 0 {
 		return false
 	}
 	rest := info

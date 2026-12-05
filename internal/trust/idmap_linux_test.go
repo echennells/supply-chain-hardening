@@ -20,16 +20,17 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		idmapEUID = func() int { return 0 }
 		gidMapIsIdentity = func() (bool, error) { return false, nil }
 		overflowGID = func() (uint32, error) { return 65534, nil }
+		ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
 		dirHasACL = func(int) (bool, error) { return false, nil }
 		setSameGroup = func(int, uint32) error { return unix.EPERM }
 		setSameOwner = func(int, uint32) error { return nil }
 	}
 	home := Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 65534}
 	inPlace()
-	if !Root().groupOutsideIDMap(-1, home) {
+	if !RootCaller().groupOutsideIDMap(-1, home) {
 		t.Fatal("CONTROL: with every part in place the directory must be accepted")
 	}
-	if err := Root().Judge("/home/agent", home); err == nil {
+	if err := RootCaller().Judge("/home/agent", home); err == nil {
 		t.Fatal("CONTROL: Judge alone accepts a group-writable directory")
 	}
 	boom := errors.New("cannot be read")
@@ -40,28 +41,48 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		take func()
 	}{
 		{"a user policy", User(1000), home, func() {}},
-		{"this process is not root", Root(), home, func() { idmapEUID = func() int { return 1000 } }},
-		{"root does not own it", Root(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 1000, GID: 65534}, func() {}},
-		{"others may write it too", Root(), Info{Mode: unix.S_IFDIR | 0o2772, UID: 0, GID: 65534}, func() {}},
-		{"a regular file", Root(), Info{Mode: unix.S_IFREG | 0o660, UID: 0, GID: 65534}, func() {}},
-		{"the initial namespace", Root(), home, func() { gidMapIsIdentity = func() (bool, error) { return true, nil } }},
-		{"the id map cannot be read", Root(), home, func() { gidMapIsIdentity = func() (bool, error) { return false, boom } }},
-		{"the overflow id cannot be read", Root(), home, func() { overflowGID = func() (uint32, error) { return 65534, boom } }},
-		{"the group has a number of its own", Root(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 4242}, func() {}},
-		{"the kernel sets the group", Root(), home, func() { setSameGroup = func(int, uint32) error { return nil } }},
-		{"the kernel refuses for another reason: EACCES", Root(), home, func() { setSameGroup = func(int, uint32) error { return unix.EACCES } }},
-		{"the kernel refuses for another reason: EROFS", Root(), home, func() { setSameGroup = func(int, uint32) error { return unix.EROFS } }},
-		{"the kernel refuses for another reason: EBADF", Root(), home, func() { setSameGroup = func(int, uint32) error { return unix.EBADF } }},
-		{"the overflow id has no number here either: EINVAL", Root(), home, func() { setSameGroup = func(int, uint32) error { return unix.EINVAL } }},
-		{"the directory has an ACL", Root(), home, func() { dirHasACL = func(int) (bool, error) { return true, nil } }},
-		{"the ACL cannot be read", Root(), home, func() { dirHasACL = func(int) (bool, error) { return false, boom } }},
-		{"the kernel refuses the owner it already has too (immutable, append-only, a filter)", Root(), home, func() { setSameOwner = func(int, uint32) error { return unix.EPERM } }},
+		{"root's plain policy: the system half, and every executable", Root(), home, func() {}},
+		{"the policy an executable is looked up with", RootCaller().plain(), home, func() {}},
+		{"this process is not root", RootCaller(), home, func() { idmapEUID = func() int { return 1000 } }},
+		{"root does not own it", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 1000, GID: 65534}, func() {}},
+		{"others may write it too", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2772, UID: 0, GID: 65534}, func() {}},
+		{"a regular file", RootCaller(), Info{Mode: unix.S_IFREG | 0o660, UID: 0, GID: 65534}, func() {}},
+		{"the initial namespace", RootCaller(), home, func() { gidMapIsIdentity = func() (bool, error) { return true, nil } }},
+		{"the id map cannot be read", RootCaller(), home, func() { gidMapIsIdentity = func() (bool, error) { return false, boom } }},
+		{"the overflow id cannot be read", RootCaller(), home, func() { overflowGID = func() (uint32, error) { return 65534, boom } }},
+		{"the group has a number of its own", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 4242}, func() {}},
+		{"the kernel sets the group", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return nil } }},
+		{"the kernel refuses for another reason: EACCES", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return unix.EACCES } }},
+		{"the kernel refuses for another reason: EROFS", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return unix.EROFS } }},
+		{"the kernel refuses for another reason: EBADF", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return unix.EBADF } }},
+		{"the overflow id has no number here either: EINVAL", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return unix.EINVAL } }},
+		{"this process kept a group from outside the map, or is in the namespace's group of that number", RootCaller(), home, func() { ownGroups = func() ([]int, error) { return []int{4, 65534, 0, 0}, nil } }},
+		{"its effective gid reads as the overflow id", RootCaller(), home, func() { ownGroups = func() ([]int, error) { return []int{0, 65534}, nil } }},
+		{"its own groups cannot be read", RootCaller(), home, func() { ownGroups = func() ([]int, error) { return nil, boom } }},
+		{"one of its own groups is not a group id", RootCaller(), home, func() { ownGroups = func() ([]int, error) { return []int{-1}, nil } }},
+		{"the directory has an ACL", RootCaller(), home, func() { dirHasACL = func(int) (bool, error) { return true, nil } }},
+		{"the ACL cannot be read", RootCaller(), home, func() { dirHasACL = func(int) (bool, error) { return false, boom } }},
+		{"the kernel refuses the owner it already has too (immutable, append-only, a filter)", RootCaller(), home, func() { setSameOwner = func(int, uint32) error { return unix.EPERM } }},
 	}
 	for _, c := range cases {
 		inPlace()
 		c.take()
 		if c.pol.groupOutsideIDMap(-1, c.info) {
 			t.Errorf("%s: accepted", c.name)
+		}
+	}
+	// The kernel's half alone holds the same parts: it does not rely on its
+	// caller having judged the owner.
+	inPlace()
+	if !platformGroupOutsideIDMap(-1, home) {
+		t.Fatal("CONTROL: the kernel's half accepts the home")
+	}
+	for _, info := range []Info{
+		{Mode: unix.S_IFDIR | 0o2770, UID: 1000, GID: 65534},
+		{Mode: unix.S_IFREG | 0o660, UID: 0, GID: 65534},
+	} {
+		if platformGroupOutsideIDMap(-1, info) {
+			t.Errorf("the kernel's half accepted %+v", info)
 		}
 	}
 }
@@ -75,6 +96,7 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	idmapEUID = func() int { return 0 }
 	gidMapIsIdentity = func() (bool, error) { asked++; return false, nil }
 	overflowGID = func() (uint32, error) { asked++; return 65534, nil }
+	ownGroups = func() ([]int, error) { asked++; return []int{0, 0}, nil }
 	dirHasACL = func(int) (bool, error) { asked++; return false, nil }
 	setSameGroup = func(int, uint32) error { asked++; return unix.EPERM }
 	setSameOwner = func(int, uint32) error { asked++; return nil }
@@ -83,8 +105,10 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 		{Mode: unix.S_IFDIR | 0o2770, UID: 1000, GID: 65534},
 		{Mode: unix.S_IFDIR | 0o2772, UID: 0, GID: 65534},
 	} {
-		Root().groupOutsideIDMap(-1, info)
+		RootCaller().groupOutsideIDMap(-1, info)
 	}
+	// Root's plain policy never asks, whatever the directory.
+	Root().groupOutsideIDMap(-1, Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 65534})
 	if asked != 0 {
 		t.Fatalf("the kernel was asked %d times for directories the group bit does not decide", asked)
 	}
@@ -95,11 +119,16 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	setSameOwner = func(int, uint32) error { touched++; return nil }
 	home := Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 65534}
 	gidMapIsIdentity = func() (bool, error) { return true, nil }
-	Root().groupOutsideIDMap(-1, home)
+	RootCaller().groupOutsideIDMap(-1, home)
 	gidMapIsIdentity = func() (bool, error) { return false, nil }
-	Root().groupOutsideIDMap(-1, Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 50})
+	RootCaller().groupOutsideIDMap(-1, Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 50})
 	dirHasACL = func(int) (bool, error) { return true, nil }
-	Root().groupOutsideIDMap(-1, home)
+	RootCaller().groupOutsideIDMap(-1, home)
+	// A process that is in a group reading as the overflow id: for it the
+	// chown could be granted and change the directory's group (EF1-2).
+	dirHasACL = func(int) (bool, error) { return false, nil }
+	ownGroups = func() ([]int, error) { return []int{65534, 0, 0}, nil }
+	RootCaller().groupOutsideIDMap(-1, home)
 	if touched != 0 {
 		t.Fatalf("a chown was tried %d times where an earlier part already refused", touched)
 	}
@@ -107,9 +136,9 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 
 func saveIDMapHooks(t *testing.T) {
 	t.Helper()
-	sEUID, sMap, sOverflow, sACL, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, dirHasACL, setSameGroup, setSameOwner
+	sEUID, sMap, sOverflow, sOwn, sACL, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, setSameGroup, setSameOwner
 	t.Cleanup(func() {
-		idmapEUID, gidMapIsIdentity, overflowGID, dirHasACL, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sACL, sGroup, sOwner
+		idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sOwn, sACL, sGroup, sOwner
 	})
 }
 
@@ -143,6 +172,9 @@ func TestReadsItsOwnIDMap(t *testing.T) {
 	}
 	if og, err := readOverflowGID(); err != nil || og == 0 {
 		t.Fatalf("overflow gid %d %v", og, err)
+	}
+	if own, err := readOwnGroups(); err != nil || len(own) < 2 || own[len(own)-1] != os.Getegid() || own[len(own)-2] != os.Getgid() {
+		t.Fatalf("own groups %v %v", own, err)
 	}
 	// CONTROL: a file that is not on procfs is refused.
 	p := filepath.Join(t.TempDir(), "gid_map")

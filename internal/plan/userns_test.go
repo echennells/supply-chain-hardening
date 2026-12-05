@@ -4,6 +4,7 @@ package plan
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"strings"
 	"syscall"
@@ -32,15 +33,20 @@ func TestRootHomeWithGroupOutsideTheIDMap(t *testing.T) {
 	settings := "; Managed by ansible-supply-chain-security\nignore-scripts=true\n"
 	conf := "enableScripts: false\n"
 	own := &Owner{UID: 0, GID: 0}
-	applySteps := func(root, home string, steps ...Step) []report.Result {
+	applyAs := func(pol trust.Policy, root, home string, steps ...Step) []report.Result {
 		t.Helper()
 		r, err := trust.Open(root)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0, Home: home}
+		ex := &Executor{Resolver: r, Policy: pol, UID: 0, GID: 0, Home: home}
 		return ex.Apply(&Plan{Schema: Schema, Steps: steps})
+	}
+	// Root as the caller, writing its own files below its home.
+	applySteps := func(root, home string, steps ...Step) []report.Result {
+		t.Helper()
+		return applyAs(trust.RootCaller(), root, home, steps...)
 	}
 	apply := func(root, home string) []report.Result {
 		t.Helper()
@@ -90,20 +96,35 @@ func TestRootHomeWithGroupOutsideTheIDMap(t *testing.T) {
 		// inside the map (uid 1000 in the child).
 		tr.Dir("/home/acl", r0, testfs.NSOutside, 0o2770)
 		tr.Dir("/home/acl/.config", r0, r0, 0o755)
+		// And one with a default ACL only, which every entry made in it
+		// inherits.
+		tr.Dir("/home/dacl", r0, testfs.NSOutside, 0o2770)
+		tr.Dir("/home/dacl/.config", r0, r0, 0o755)
 		acl := "1"
-		if err := unix.Setxattr(tr.Root+"/home/acl", "system.posix_acl_access", accessACL(r0+1000), 0); err != nil {
-			if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
-				t.Fatalf("an ACL cannot be set on the test tree: %v", err)
+		for dir, name := range map[string]string{"/home/acl": "system.posix_acl_access", "/home/dacl": "system.posix_acl_default"} {
+			if err := unix.Setxattr(tr.Root+dir, name, accessACL(r0+1000), 0); err != nil {
+				if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
+					t.Fatalf("an ACL cannot be set on the test tree: %v", err)
+				}
+				t.Logf("no ACL control: %v", err)
+				acl = ""
 			}
-			t.Logf("no ACL control: %v", err)
-			acl = ""
+			if err := syscall.Chmod(tr.Root+dir, syscall.S_ISGID|0o770); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := syscall.Chmod(tr.Root+"/home/acl", syscall.S_ISGID|0o770); err != nil {
-			t.Fatal(err)
-		}
+		// A program below the home.
+		tr.Dir("/home/agent/bin", r0, r0, 0o755)
+		tr.File("/home/agent/bin/tool", "#!/bin/sh\n", r0, r0, 0o755)
 		out, err := testfs.RunInUserNamespace(t, "TestRootHomeWithGroupOutsideTheIDMap", "SCH_USERNS_TREE="+tr.Root, "SCH_USERNS_ACL="+acl)
 		if err != nil || !strings.Contains(out, "--- PASS: TestRootHomeWithGroupOutsideTheIDMap") {
 			t.Fatalf("as root of a user namespace: %v\n%s", err, out)
+		}
+		// The child cannot see this: no question it asked the kernel changed
+		// the home's group, which only this namespace has a number for.
+		var st syscall.Stat_t
+		if err := syscall.Stat(tr.Root+"/home/agent", &st); err != nil || st.Uid != r0 || st.Gid != testfs.NSOutside || st.Mode&0o7777 != 0o2770 {
+			t.Errorf("after the run the home is %d:%d %04o (%v); want %d:%d 2770", st.Uid, st.Gid, st.Mode&0o7777, err, r0, testfs.NSOutside)
 		}
 		return
 	}
@@ -136,7 +157,45 @@ func TestRootHomeWithGroupOutsideTheIDMap(t *testing.T) {
 			t.Fatalf("CONTROL: /home/acl is %d:%d %04o here", st.Uid, st.Gid, st.Mode&0o7777)
 		}
 		allRefused(apply(root, "/home/acl"), "in the namespace, with an ACL on a home whose group is outside the map")
+		if st := stat("/home/dacl"); st.Uid != 0 || st.Gid != shown || st.Mode&0o7777 != 0o2770 {
+			t.Fatalf("CONTROL: /home/dacl is %d:%d %04o here", st.Uid, st.Gid, st.Mode&0o7777)
+		}
+		allRefused(apply(root, "/home/dacl"), "in the namespace, with a default ACL on a home whose group is outside the map")
 	}
+	// CONTROL: the exception is for root's own files as the caller. Root's
+	// plain policy, which judges its system half and every program it trusts,
+	// refuses the same home, and so does a program looked up below it under
+	// either policy.
+	one := Step{Op: WriteFile, Dest: "/home/agent/.plain", Content: &conf, Owner: own, Mode: "0644", Reason: "root's plain policy"}
+	allRefused(applyAs(trust.Root(), root, "/home/agent", one), "in the namespace, under root's plain policy")
+	if _, err := os.Lstat(root + "/home/agent/.plain"); err == nil {
+		t.Fatal("CONTROL: root's plain policy wrote in the home")
+	}
+	res, err := trust.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	for name, pol := range map[string]trust.Policy{"root's plain policy": trust.Root(), "root as the caller": trust.RootCaller()} {
+		if h, err := res.OpenExec("/home/agent/bin/tool", pol); err == nil {
+			h.Close()
+			t.Errorf("CONTROL: %s trusts a program below the home (OpenExec)", name)
+		} else if !strings.Contains(err.Error(), "writable by group") {
+			t.Errorf("CONTROL: %s, OpenExec: %v; want writable by group", name, err)
+		}
+		if p, err := res.ResolveExec("/home/agent/bin/tool", pol); err == nil {
+			t.Errorf("CONTROL: %s trusts a program below the home (ResolveExec): %s", name, p)
+		}
+	}
+	// The same file is root's to read as its own, and still not to run.
+	h, err := res.OpenFile("/home/agent/bin/tool", trust.RootCaller())
+	if err != nil {
+		t.Fatalf("root as the caller cannot read its own file below the home: %v", err)
+	}
+	if err := h.CheckExec(); err == nil {
+		t.Error("CONTROL: a handle looked up with the exception passes as a program")
+	}
+	h.Close()
 
 	rs := apply(root, "/home/agent")
 	for _, r := range rs {
@@ -211,4 +270,84 @@ func accessACL(uid uint32) []byte {
 		b = binary.LittleEndian.AppendUint32(b, e.id)
 	}
 	return b
+}
+
+// Review 1 of v3/env-fixes, EF1-1 and EF1-2. The exception holds only for a
+// process that itself has no group reading as the overflow id.
+//
+//   - A process keeps the groups it held when it entered the namespace, and the
+//     kernel grants it their access: where the namespace was made without
+//     dropping groups, the home's "outside" group is one every process has.
+//   - A process that is in the namespace's own group 65534 would be granted
+//     the chown that asks the kernel about the home, and the home's group would
+//     change to that group, for good: root there has no number for the old one.
+//
+// The parent builds the accepted shape each time (the CONTROL shows it is
+// accepted when the process has neither), runs the child with the groups under
+// test, and then looks at the home's group itself: the child cannot tell the
+// two groups apart.
+func TestOutsideGroupIsRefusedToAProcessThatHoldsOne(t *testing.T) {
+	testfs.RequireRoot(t)
+	conf := "enableScripts: false\n"
+	if root := os.Getenv("SCH_USERNS_TREE"); root != "" {
+		// The child, as root of the namespace.
+		r, err := trust.Open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		ex := &Executor{Resolver: r, Policy: trust.RootCaller(), UID: 0, GID: 0, Home: "/home/agent"}
+		rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{{Op: WriteFile, Dest: "/home/agent/.yarnrc.yml", Content: &conf,
+			Owner: &Owner{UID: 0, GID: 0}, Mode: "0644", Reason: "a new file in the home"}}})
+		groups, err := syscall.Getgroups()
+		if err != nil || len(rs) != 1 {
+			t.Fatal(err, rs)
+		}
+		fmt.Printf("OUTCOME=%s gid=%d groups=%v detail=%q\n", rs[0].Outcome, os.Getgid(), groups, rs[0].Detail)
+		return
+	}
+	const r0 = testfs.NSRoot
+	for _, c := range []struct {
+		name    string
+		cred    testfs.NSCred
+		creds   string // what the child must report of itself
+		refused bool
+	}{
+		{"CONTROL: gid 0 and no other group", testfs.NSCred{}, "gid=0 groups=[]", false},
+		{"it kept a group from outside the map", testfs.NSCred{Kept: []int{testfs.NSOutside}}, "gid=0 groups=[65534]", true},
+		{"it is in the namespace's own group 65534", testfs.NSCred{Groups: []uint32{65534}}, "gid=0 groups=[65534]", true},
+		{"its gid is the namespace's own 65534", testfs.NSCred{GID: 65534}, "gid=65534 groups=[]", true},
+	} {
+		tr := testfs.New(t)
+		if err := os.Lchown(tr.Root, r0, r0); err != nil {
+			t.Fatal(err)
+		}
+		tr.Dir("/home", r0, r0, 0o755)
+		tr.Dir("/home/agent", r0, testfs.NSOutside, 0o2770)
+		out, err := testfs.RunInUserNamespaceAs(t, "TestOutsideGroupIsRefusedToAProcessThatHoldsOne", c.cred, "SCH_USERNS_TREE="+tr.Root)
+		if err != nil || !strings.Contains(out, "OUTCOME=") {
+			t.Fatalf("%s: as root of a user namespace: %v\n%s", c.name, err, out)
+		}
+		line := out[strings.Index(out, "OUTCOME="):]
+		line = line[:strings.IndexByte(line, '\n')]
+		if !strings.Contains(line, c.creds) {
+			t.Fatalf("%s: not the process under test: %s", c.name, line)
+		}
+		_, statErr := os.Lstat(tr.Root + "/home/agent/.yarnrc.yml")
+		if c.refused {
+			if !strings.HasPrefix(line, "OUTCOME="+report.Refused+" ") || !strings.Contains(line, "writable by group") {
+				t.Errorf("%s: %s; want refused, writable by group", c.name, line)
+			}
+			if statErr == nil {
+				t.Errorf("%s: a file was written in the home", c.name)
+			}
+		} else if !strings.HasPrefix(line, "OUTCOME="+string(safefs.Created)+" ") || statErr != nil {
+			t.Errorf("%s: %s (%v); want created", c.name, line, statErr)
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(tr.Root+"/home/agent", &st); err != nil || st.Uid != r0 || st.Gid != testfs.NSOutside || st.Mode&0o7777 != 0o2770 {
+			t.Errorf("%s: after the run the home is %d:%d %04o (%v); want %d:%d 2770: asking the kernel changed it",
+				c.name, st.Uid, st.Gid, st.Mode&0o7777, err, r0, testfs.NSOutside)
+		}
+	}
 }

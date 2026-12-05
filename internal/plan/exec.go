@@ -24,8 +24,9 @@ import (
 // Executor applies a user's plan, in the user's own process.
 type Executor struct {
 	Resolver *trust.Resolver
-	// Policy is the user's (trust.PrivateGroup or trust.User), or trust.Root()
-	// when root itself is the invoker (a container or CI as root).
+	// Policy is the user's (trust.PrivateGroup or trust.User), or
+	// trust.RootCaller() when root itself is the invoker (a container or CI
+	// as root).
 	Policy trust.Policy
 	UID    int // the uid applying the plan; every step must be owned by it
 	GID    int

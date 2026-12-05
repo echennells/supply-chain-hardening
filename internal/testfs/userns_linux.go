@@ -3,6 +3,7 @@
 package testfs
 
 import (
+	"bytes"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -34,21 +35,66 @@ const (
 // So the child sees this process's own files, and the test binary, as the
 // overflow id's.
 //
+// The child has gid 0 and no supplementary group, as that VM's root has.
+//
 // Test-only: production code never makes a namespace.
 func RunInUserNamespace(t testing.TB, test string, env ...string) (string, error) {
+	t.Helper()
+	return RunInUserNamespaceAs(t, test, NSCred{}, env...)
+}
+
+// NSCred is the groups RunInUserNamespaceAs's child, uid 0 of the new
+// namespace, has there.
+type NSCred struct {
+	// GID and Groups are its gid and its supplementary groups, as ids of the
+	// new namespace.
+	GID    uint32
+	Groups []uint32
+	// Kept, when not nil, is used and Groups is not: the child makes no
+	// setgroups call on its way in and keeps these groups of THIS namespace,
+	// held before it entered. One that the map leaves out reads as the
+	// overflow id in the child, and the kernel still grants what it grants.
+	Kept []int
+}
+
+// RunInUserNamespaceAs is RunInUserNamespace with the child's groups chosen.
+func RunInUserNamespaceAs(t testing.TB, test string, cred NSCred, env ...string) (string, error) {
 	t.Helper()
 	RequireRoot(t)
 	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: NSRoot, Size: NSNobody}}
 	cmd := exec.Command("/proc/self/exe", "-test.run=^"+test+"$", "-test.count=1", "-test.v")
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "SCH_REQUIRE_ROOT_TESTS=1"}, env...)
 	cmd.Dir = "/"
+	c := &syscall.Credential{Uid: 0, Gid: cred.GID, Groups: cred.Groups}
+	if c.Groups == nil {
+		c.Groups = []uint32{}
+	}
+	if cred.Kept != nil {
+		// The child inherits this process's groups, so this process takes
+		// them for as long as it takes to start the child.
+		old, err := syscall.Getgroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Setgroups(cred.Kept); err != nil {
+			t.Fatalf("this process cannot take the groups %v: %v", cred.Kept, err)
+		}
+		defer func() {
+			if err := syscall.Setgroups(old); err != nil {
+				t.Fatalf("this process's groups were not put back: %v", err)
+			}
+		}()
+		c.Groups, c.NoSetGroups = nil, true
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER,
 		UidMappings:                ids,
 		GidMappings:                ids,
 		GidMappingsEnableSetgroups: true,
-		Credential:                 &syscall.Credential{Uid: 0, Gid: 0, Groups: []uint32{}},
+		Credential:                 c,
 	}
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	return out.String(), err
 }

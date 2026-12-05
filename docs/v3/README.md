@@ -59,7 +59,7 @@ host v2 hardened: its env layer sets nothing.
 
 | Package | What it does |
 |---|---|
-| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. Root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below). `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
+| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. For its own per-user files as the caller (`RootCaller`), root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below); `root-apply` and every executable keep the plain rule. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
 | `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
@@ -131,20 +131,40 @@ that fuzzes each target for 10 minutes.
 
 Some agent VMs run every command as root inside a user namespace, with a home
 that root owns, that is writable by its group (mode `2770`), and whose group is
-outside the namespace's id map. No process inside the namespace can hold that
-group, so root's trust rule accepts such a directory. Every part of this must
-hold, and anything else is refused as "writable by group":
+outside the namespace's id map. That group has no number inside the namespace,
+so no process can take it there. For **root's own per-user files, when root is
+the caller of `sch apply`**, the trust rule accepts such a directory. Every
+part of this must hold, and anything else is refused as "writable by group":
 
 - `sch` runs as root, and root owns the directory;
 - `sch` is in a user namespace (`/proc/self/gid_map` is not the identity map);
 - the directory's group reads as the kernel's overflow id
   (`/proc/sys/kernel/overflowgid`, normally 65534);
-- the directory has no POSIX ACL;
-- the kernel refuses (`EPERM`) to set that same group on the directory, and
-  does set the owner the directory already has.
+- none of `sch`'s own groups (real gid, effective gid, supplementary groups)
+  reads as the overflow id;
+- the directory has no POSIX ACL, access or default;
+- the kernel refuses (`EPERM`) to set on the directory the group number it
+  reads as, and does set the owner the directory already has.
 
-The last part asks the kernel with `fchownat` on the directory. It changes no
-owner or group; where the call succeeds, the directory's change time moves.
+What it is not used for:
+
+- **`sch root-apply`** (root's system files) never accepts such a directory.
+- **No executable is trusted through it.** Root as the caller, with `sch`
+  under such a home and without `--home-only`, is refused up front: the running
+  `sch` is not one root trusts. Use `--home-only` there.
+
+What `sch` cannot see: a process keeps the groups it held when it entered the
+namespace, and the kernel grants it their access. `sch` can read only its own
+groups. It refuses when it holds such a group itself, which is the case where
+the namespace was made without dropping groups. Beyond that it relies on no
+other process in the namespace having been given a group from outside the map.
+A process that has one can write root's home there, with or without `sch`.
+
+The last part asks the kernel with `fchownat` on the directory. It cannot
+change the group: for a group inside the map the call names the group the
+directory already has, and for one outside it the kernel grants the call only
+to a member of the group named, which the part above rules out. The owner
+question succeeds and changes nothing but the directory's change time.
 
 A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a

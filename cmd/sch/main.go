@@ -540,7 +540,9 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		Self:          selfBytes,
 	}
 	if uid == 0 {
-		ex.Policy, ex.Home = trust.Root(), home // root's own files, below its home only
+		// Root's own files, below its home only. This is the one place
+		// decision 17's exception applies (trust.RootCaller).
+		ex.Policy, ex.Home = trust.RootCaller(), home
 	} else {
 		ex.Policy, _ = trust.PrivateGroup(r, uid, gid) // falls back to User(uid)
 		if f.homeOnly {

@@ -13,11 +13,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Decision 17: the one exception to "not writable by group" for root. A
-// directory whose group is outside the id map of the user namespace this
-// process runs in is accepted: that group has no number inside the namespace,
-// so no process in it can take the group, and the write bit gives nobody here
-// anything.
+// Decision 17: the one exception to "not writable by group", for root's own
+// per-user files when root is the caller (RootCaller). A directory whose group
+// is outside the id map of the user namespace this process runs in is
+// accepted: that group has no number inside the namespace, so no process can
+// take it there, and nothing in the account database can name it.
+//
+// What this cannot see: a process keeps the groups it held when it entered
+// the namespace, and the kernel grants it their access. sch can read only its
+// own groups. So it refuses when it holds such a group itself (a namespace
+// made without dropping groups hands them to every process), and for the rest
+// it relies on the namespace having been made with its groups dropped, as
+// container runtimes do unless told otherwise. That is why the exception is
+// kept to root's own files below its own home, and never reaches root's
+// system half or an executable (review 1 of v3/env-fixes, EF1-1).
 //
 // The test is positive, and every part must hold:
 //   - this process is root, and root owns the directory;
@@ -27,28 +36,37 @@ import (
 //   - fstat shows the directory's group as the kernel's overflow id
 //     (/proc/sys/kernel/overflowgid), which is how an id outside the map
 //     reads;
-//   - the directory has no POSIX ACL. With one, the group bits are the ACL's
-//     mask, and an entry for a user or group inside the map could write;
-//   - the kernel refuses, with EPERM, to set that same group on the
-//     directory. For a group inside the map this call changes nothing and
-//     succeeds, because an owner may always set the group a file already has;
-//     for one outside it root has no capability over the inode at all;
+//   - none of this process's own groups (real gid, effective gid,
+//     supplementary groups) reads as the overflow id. One that does is either
+//     a group from outside the map that the process kept, or the namespace's
+//     own group of that number; with the second, the question below would be
+//     granted and would change the directory's group (EF1-2);
+//   - the directory has no POSIX ACL, access or default. With an access ACL
+//     the group bits are its mask, and an entry for a user or group inside
+//     the map could write;
+//   - the kernel refuses, with EPERM, to set on the directory the group
+//     number it reads as. Nothing here can make that call change the group:
+//     for a directory whose group is inside the map it names the group the
+//     directory already has, and succeeds; for one outside it root has no
+//     capability over the inode, and an owner may only set a group it is in,
+//     which the part above has ruled out;
 //   - CONTROL: the kernel does set the owner the directory already has. So
 //     the refusal above is about the group, not about the directory (the
 //     immutable or append-only flag) or the call (a filter that refuses every
-//     chown).
+//     chown). It cannot rule out a filter that refuses only a chown that
+//     names a group.
 //
 // Anything else refuses, and so does any part that cannot be read.
 //
 // MEASURED 2026-12-05 on an agent VM of this shape (home root:<outside> 2770,
 // id maps "0 131072 65536": chgrp 65534 on a file there is EPERM, chgrp 0
-// succeeds) and by internal/plan's TestRootHomeWithGroupOutsideTheIDMap, which
-// runs in a user namespace with one home whose group is outside the map and
-// one whose group is the namespace's own 65534.
+// succeeds) and by internal/plan's user-namespace tests, which run each part
+// against the kernel: a home whose group is outside the map, one whose group
+// is the namespace's own 65534, one with each kind of ACL, a process that
+// kept an outside group, and a process that is in the namespace's 65534.
 //
-// Side effect: a call that succeeds changes no owner or group but moves the
-// directory's ctime. The calls are made only for a root-owned directory in a
-// user namespace whose group reads as the overflow id.
+// Side effect: the control succeeds, changes no owner or group, and moves the
+// directory's ctime.
 //
 // DECISION FOR ERIC (rule 1.11): v2's --home-only never applied the trust
 // rule to the home. v3 applies it, with this exception.
@@ -58,6 +76,7 @@ var (
 	idmapEUID        = effectiveUID
 	gidMapIsIdentity = readGIDMapIsIdentity
 	overflowGID      = readOverflowGID
+	ownGroups        = readOwnGroups
 	dirHasACL        = readDirACL
 	setSameGroup     = fchownSameGroup
 	setSameOwner     = fchownSameOwner
@@ -69,9 +88,21 @@ var (
 // looks for a root-trusted sch to hand to sudo).
 func effectiveUID() int { return os.Geteuid() }
 
+// readOwnGroups is every gid this process acts with: its supplementary
+// groups, and its real and effective gid. The gid the kernel checks file
+// access with follows the effective one: both are set at exec, and sch never
+// sets one alone.
+func readOwnGroups() ([]int, error) {
+	gs, err := unix.Getgroups()
+	if err != nil {
+		return nil, err
+	}
+	return append(gs, os.Getgid(), os.Getegid()), nil
+}
+
 // fchownSameGroup asks the kernel to set, on the directory fd is open on, the
-// group fstat showed for it. fd is the trust walk's own descriptor (O_PATH),
-// so no name is resolved.
+// group number fstat showed for it. fd is the trust walk's own descriptor
+// (O_PATH), so no name is resolved.
 func fchownSameGroup(fd int, gid uint32) error {
 	return unix.Fchownat(fd, "", -1, int(gid), unix.AT_EMPTY_PATH)
 }
@@ -81,16 +112,19 @@ func fchownSameOwner(fd int, uid uint32) error {
 	return unix.Fchownat(fd, "", int(uid), -1, unix.AT_EMPTY_PATH)
 }
 
-// readDirACL reports whether the directory fd is open on has a POSIX access
-// ACL. The walk's descriptor is O_PATH, which cannot read an attribute, so the
-// directory is opened again through it for reading.
+// readDirACL reports whether the directory fd is open on has a POSIX ACL,
+// access or default. The walk's descriptor is O_PATH, which cannot read an
+// attribute, so the directory is opened again through it for reading.
 func readDirACL(fd int) (bool, error) {
 	rd, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return false, err
 	}
 	defer unix.Close(rd)
-	return HasACL(rd)
+	if acl, err := HasACL(rd); err != nil || acl {
+		return acl, err
+	}
+	return hasDefaultACL(rd)
 }
 
 func platformGroupOutsideIDMap(fd int, info Info) bool {
@@ -106,6 +140,17 @@ func platformGroupOutsideIDMap(fd int, info Info) bool {
 	og, err := overflowGID()
 	if err != nil || info.GID != og {
 		return false
+	}
+	// Before the kernel is asked anything about the directory: this process
+	// holds no group that reads as the overflow id.
+	own, err := ownGroups()
+	if err != nil {
+		return false
+	}
+	for _, g := range own {
+		if g < 0 || uint64(g) == uint64(og) {
+			return false
+		}
 	}
 	if acl, err := dirHasACL(fd); err != nil || acl {
 		return false
