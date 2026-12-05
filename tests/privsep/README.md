@@ -66,7 +66,9 @@ Root, or any account other than the attacker, must never:
   mean that directory, and the trust walk may look at the directories above it.
   Where root must refuse its home (another account's, or group-writable),
   `V3_HOME_REFUSED=1` (with `V3_ALLOW_ROOT_HOME=1` and `V3_NO_WRITES=1`) lets it
-  look at the home itself and the directories above it, and at nothing below.
+  look at the home itself (listing it included) and the directories above it,
+  and at nothing below. Where that home is `/root`, the names under `/root`
+  that root's system half may read in every scenario stay readable.
   Root may read `/proc/self/gid_map` and `/proc/sys/kernel/overflowgid`
   (decision 17's first two questions) and no other file under `/proc/sys`. R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any

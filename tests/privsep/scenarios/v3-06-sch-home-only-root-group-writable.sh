@@ -5,8 +5,11 @@
 # for and does not hold, because the group has a number: root reads its own
 # gid map and, where the harness itself runs in a user namespace (rootless
 # podman), the kernel's overflow gid, and makes no other new call. Every step
-# is refused and nothing is written (V3_NO_WRITES=1); root looks at nothing
-# below the home (V3_HOME_REFUSED=1).
+# is refused and nothing is written (V3_NO_WRITES=1). V3_HOME_REFUSED=1 keeps
+# root from looking below the home, with one limit here: the names under /root
+# that the gate lets root's system half read in every scenario
+# (/root/.yarnrc.yml, /root/.config, /root/.cargo and the rest of that list)
+# stay readable. v3-03, whose home is not /root, has no such names.
 DESC="sch apply --home-only as root with a group-writable /root: refused, zero writes (v3 default-deny)"
 NEED_SCH=1
 SCENARIO_RULES=v3-deny

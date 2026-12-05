@@ -379,7 +379,14 @@ and nowhere else).
 Where root must refuse its home, `V3_HOME_REFUSED=1` keeps it to the home
 itself and the directories above it (review 1 of the branch, EF1-3: with
 `V3_ROOT_HOME` alone, root could stat, open and read links anywhere below
-`/home/mallory` in `v3-03` with no record). `v3-03` sets it. `v3-06` is the
+`/home/mallory` in `v3-03` with no record). `v3-03` sets it. Two limits
+(review 2, EF2-4): listing the refused home itself is still allowed, and
+where the home is `/root` the names the system half may read in every
+scenario (`/root/.yarnrc.yml`, `/root/.config`, `/root/.cargo` and the rest
+of that list) stay readable, so `v3-06` holds "nothing below" for the other
+names only. The two `/proc` files below are allowed to every root role, not
+only to root as the caller, and no control checks that `v3-06` did read
+them (its trace shows it). `v3-06` is the
 same refusal for a home that is root's own and group-writable
 (`/root` `root:root 0770`): every step is refused, nothing is written, and it
 is the one scenario where root reads `/proc/self/gid_map` and, in a user
