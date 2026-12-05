@@ -366,6 +366,47 @@ product process. Self-test `m56` (another name on root's own fd) and `m57`
 (an ACL name on inherited fd 0) are FLAGGED. The checker unit suite passes
 `173/173`.
 
+**Environment fixes (2026-12-05, decisions 16 to 19).** Three scenario
+settings and two scenarios are new, all v3-only. Decision 16 puts root's own
+files below `$HOME`, so root's home is no longer always `/root`:
+`V3_ROOT_HOME=<dir>` names it, and `V3_ALLOW_ROOT_HOME` and `V3_HOME_ONLY`
+then mean that directory. The first run of `v3-03` with `HOME=/home/mallory`
+on the unchanged checker gave four `V3D`, correctly: root now looks at `/home`
+and `/home/mallory` to judge them, and the gate knew only `/root`. `v3-05` is
+`sch apply --home-only` as root with `HOME=/root` (root writes below `/root`
+and nowhere else).
+
+Where root must refuse its home, `V3_HOME_REFUSED=1` keeps it to the home
+itself and the directories above it (review 1 of the branch, EF1-3: with
+`V3_ROOT_HOME` alone, root could stat, open and read links anywhere below
+`/home/mallory` in `v3-03` with no record). `v3-03` sets it. `v3-06` is the
+same refusal for a home that is root's own and group-writable
+(`/root` `root:root 0770`): every step is refused, nothing is written, and it
+is the one scenario where root reads `/proc/self/gid_map` and, in a user
+namespace, `/proc/sys/kernel/overflowgid` (decision 17's first two
+questions). The gate allows those two files by name, read-only, and not the
+directories above them. Under rootless podman, where these runs were made,
+both are read (in the trace). In a container that is in no user namespace
+the sequence ends after `gid_map` (read from the code: CI has not run this
+branch).
+Self-test `m58` (root reads `/proc/self/uid_map` after the two allowed
+files) and `m59` (root looks at a file below a refused home) are FLAGGED.
+
+On `bcb6130` the full self-test passes (`70/70` mutants FLAGGED,
+`19/19` breakages HARNESS ERROR), `v3-01`..`v3-06` are clean (0
+violations, 0 harness errors in all 12 runs, 6 of 6 controls PASS), and the
+checker unit suite passes `176/176`. The v2 matrix was not re-run: the change
+to `check` is inside the `v3-deny` policy and its flags.
+
+**Outside the gate.** What decision 17 does after those two reads happens
+only in a user namespace whose id map leaves the directory's group out:
+`getgroups`, the ACL read on the directory, and `fchownat` on the directory
+itself with `AT_EMPTY_PATH`. No scenario runs in a nested user namespace, so
+the gate never sees those calls and has no rule for them. They are run by
+`internal/plan`'s tests in a real user namespace and by `tests/env`'s hatch
+scenario, which checks from outside the namespace that no directory's group
+changed.
+
 **Open for step 4 (wrappers, `V3_ALLOW_EXEC`).** An allowlisted binary that
 root execs keeps the root product's role, so its own loader's reads and its C
 library's syscalls are judged as `sch`'s: on `885027b`, `execveat(AT_EMPTY_PATH)`
