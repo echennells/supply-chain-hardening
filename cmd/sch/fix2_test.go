@@ -385,7 +385,7 @@ func TestApplyUnderDoasOrPkexecRefuses(t *testing.T) {
 	tr.SameSnapshot(before)
 }
 
-// I-f: --home-only writes only inside the passwd home.
+// I-f: --home-only writes only inside the home.
 func TestHomeOnlyStaysInHome(t *testing.T) {
 	tr := fakeHost(t)
 	tr.Dirs("/etc", "/srv")

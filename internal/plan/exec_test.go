@@ -127,7 +127,7 @@ func TestUserHalfRunsAsTheUser(t *testing.T) {
 }
 
 // Root as the invoker (a container or CI as root): root's own files, written
-// by root under the root policy, only inside root's passwd home as the trust
+// by root under the root policy, only inside root's home as the trust
 // walk finds it (here /root is ostree's link to /var/roothome).
 func TestRootInvokerStaysInItsHome(t *testing.T) {
 	tr := testfs.New(t)

@@ -718,11 +718,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// Maven and Gradle take their home from the JVM's user.home, which is the
 	// account's passwd home, not $HOME (as v2: docs/limitations.md). Their
 	// files go there. Where that is outside the directory this run may write
-	// below (root, or --home-only, with $HOME somewhere else), they are left
-	// out and a note says so: a file under $HOME would protect nothing.
+	// below (--home-only with $HOME somewhere else), or the account database
+	// gives a home that cannot be one (jvmHome is empty), they are left out
+	// and a note says so: a file under $HOME would protect nothing. Root as
+	// the caller never comes here with a tool found: it runs none
+	// (rootToolFilesNote).
 	var jvmNotes []string
-	jvmOutside := inHome && jvmHome != home
+	jvmOutside := jvmHome == "" || (inHome && jvmHome != home)
 	jvmNote := func(tool string) {
+		if jvmHome == "" {
+			jvmNotes = append(jvmNotes, fmt.Sprintf("%s reads its settings below the account's home, and the account database gives none that can be a home directory; "+
+				"%s is not hardened", tool, tool))
+			return
+		}
 		jvmNotes = append(jvmNotes, fmt.Sprintf("%s reads its settings below the account's home %s, which is outside HOME (%s); "+
 			"this run writes below HOME only, so %s is not hardened", tool, trust.Quote(jvmHome), trust.Quote(home), tool))
 	}
@@ -734,11 +742,14 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		}
 	}
 	if pr.HasGradle {
-		gradleHome := filepath.Join(jvmHome, ".gradle")
-		if !inHome && pr.GradleUserHome != "" {
-			gradleHome = pr.GradleUserHome
+		gradleHome := ""
+		switch {
+		case !inHome && pr.GradleUserHome != "":
+			gradleHome = pr.GradleUserHome // the directory gradle itself names
+		case !jvmOutside:
+			gradleHome = filepath.Join(jvmHome, ".gradle")
 		}
-		if jvmOutside {
+		if gradleHome == "" {
 			jvmNote("gradle")
 		} else {
 			addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
@@ -765,7 +776,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		// version from .../node_modules/npm/package.json through the trust
 		// walk (no exec) would close most of the gap, at the cost of a list
 		// of paths root reads.
-		notes = append(notes, rootNpmVersionNote)
+		notes = append(notes, rootNpmVersionNote, rootToolFilesNote)
 	}
 	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil
 }
@@ -773,6 +784,12 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 // rootNpmVersionNote is the root invoker's note about npm (S3C2-9).
 const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so min-release-age and allow-git are written, " +
 	"as for an npm that does not say its version; npm 11.2.0 to 11.9.0 warns about one or both on every command"
+
+// rootToolFilesNote: the per-user files that are written only for a tool the
+// probe found. Root as the caller runs no probe (decision 1), so it writes
+// none of them, wherever its home is, and says so (review 1 of v3/env-fixes,
+// EF1-4).
+const rootToolFilesNote = "maven, gradle and nuget: sch runs no tool as root, so it does not look for them, and their per-user files are not written"
 
 func pnpmConfigDir(home, xdg string, inHome bool) string {
 	if !inHome && xdg != "" {
@@ -835,7 +852,7 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 // homes is where a caller's own files go.
 type homes struct {
 	dir  string // the caller's home: $HOME, or else its passwd home (decision 16)
-	jvm  string // where Maven and Gradle read: the passwd home, when the account has one
+	jvm  string // where Maven and Gradle read: the passwd home; $HOME for a uid with no account; empty when the account's home cannot be one
 	note string // says when $HOME is not the account's home
 }
 
@@ -859,6 +876,12 @@ type homes struct {
 func callerHome(uid int) (homes, error) {
 	env, _ := os.LookupEnv("HOME")
 	pw, pwErr := passwdHome(uid)
+	return homesFor(uid, env, pw, pwErr)
+}
+
+// homesFor is callerHome's rule, on what it read: $HOME (empty when unset)
+// and the account's home, or why there is none.
+func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 	if env == "" {
 		return homes{dir: pw, jvm: pw}, pwErr
 	}
@@ -866,8 +889,12 @@ func callerHome(uid int) (homes, error) {
 		return homes{}, fmt.Errorf("HOME is %s, which cannot be the home directory: %v", trust.Quote(env), err)
 	}
 	switch {
-	case pwErr != nil:
+	case errors.Is(pwErr, errNoAccount):
 		return homes{dir: env, jvm: env, note: fmt.Sprintf("uid %d has no entry in the account database; its files go under HOME, %s", uid, trust.Quote(env))}, nil
+	case pwErr != nil:
+		// The account has a home that cannot be one ("/", or not a clean
+		// path). The JVM tools read there, and sch writes nothing there.
+		return homes{dir: env, note: fmt.Sprintf("%v; the files go under HOME, %s", pwErr, trust.Quote(env))}, nil
 	case env != pw:
 		return homes{dir: env, jvm: pw, note: fmt.Sprintf("HOME is %s and the account database gives %s as this account's home; the files go under HOME, where the tools read them",
 			trust.Quote(env), trust.Quote(pw))}, nil
@@ -875,13 +902,16 @@ func callerHome(uid int) (homes, error) {
 	return homes{dir: env, jvm: pw}, nil
 }
 
+// errNoAccount: the uid has no entry in the account database.
+var errNoAccount = errors.New("no entry in the account database")
+
 func passwdHome(uid int) (string, error) {
 	u, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil {
-		return "", fmt.Errorf("no account for uid %d in the account database: %v", uid, err)
+		return "", fmt.Errorf("uid %d: %w: %v", uid, errNoAccount, err)
 	}
-	if plan.CheckPath(u.HomeDir) != nil {
-		return "", fmt.Errorf("uid %d: its home %s is not a clean absolute path", uid, trust.Quote(u.HomeDir))
+	if err := plan.CheckPath(u.HomeDir); err != nil {
+		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(u.HomeDir), err)
 	}
 	return u.HomeDir, nil
 }

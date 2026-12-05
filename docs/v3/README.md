@@ -183,8 +183,13 @@ group it has no number for.
   no NSS): an LDAP or sssd account has no passwd home here. `sch apply` then
   uses `$HOME` and says so in a note; with no `$HOME` either, it refuses.
 - Gradle and Maven take their home from the passwd entry, not from `$HOME`,
-  so their two files go below the passwd home. Where `$HOME` is another
-  directory and the run writes below `$HOME` only (`--home-only`, or root as
-  the caller), those two files are not written and a note says so.
+  so their two files go below the passwd home. They are not written, and a
+  note says so, where `$HOME` is another directory and the run writes below
+  `$HOME` only (`--home-only`), and where the passwd entry's home cannot be a
+  home directory (`/`, or a path that is not clean). If the passwd home fails
+  the trust rule, that step is refused, and with it the whole run.
+- Root as the caller runs no tool, so it does not look for Maven, Gradle or
+  NuGet and writes none of their per-user files, wherever its home is. A note
+  says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).

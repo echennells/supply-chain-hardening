@@ -3,6 +3,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/user"
@@ -83,6 +85,45 @@ func TestCallerHome(t *testing.T) {
 	os.Unsetenv("HOME")
 	if hs, err := callerHome(nobody); err == nil || hs.dir != "" {
 		t.Errorf("no account, no HOME: %+v %v; want an error", hs, err)
+	}
+}
+
+// An account whose home in the account database cannot be a home directory
+// ("/", or a path that is not clean) is not an account without an entry: the
+// note says what is wrong, and the JVM tools, which read there, get no home
+// sch could write below (review 1 of v3/env-fixes, EF1-7).
+func TestHomesForAnAccountHomeThatCannotBeOne(t *testing.T) {
+	// The account database itself: CheckPath's reason reaches the error.
+	for _, bad := range []string{"/", "", "relative", "/home/u/"} {
+		pwErr := fmt.Errorf("uid 1000: its home in the account database, %q, cannot be a home directory", bad)
+		hs, err := homesFor(1000, "/work", "", pwErr)
+		if err != nil || hs.dir != "/work" || hs.jvm != "" {
+			t.Errorf("passwd home %q, HOME=/work: %+v %v; want the files under /work and no JVM home", bad, hs, err)
+		}
+		if strings.Contains(hs.note, "no entry") || !strings.Contains(hs.note, "cannot be a home directory") || !strings.Contains(hs.note, "/work") {
+			t.Errorf("passwd home %q: the note is %q", bad, hs.note)
+		}
+		if hs, err := homesFor(1000, "", "", pwErr); err == nil || hs.dir != "" {
+			t.Errorf("passwd home %q, no HOME: %+v %v; want an error", bad, hs, err)
+		}
+	}
+	// CONTROL: a uid with no entry says so, and its JVM home is HOME.
+	hs, err := homesFor(4242, "/work", "", fmt.Errorf("uid 4242: %w: unknown", errNoAccount))
+	if err != nil || hs.dir != "/work" || hs.jvm != "/work" || !strings.Contains(hs.note, "no entry in the account database") {
+		t.Errorf("CONTROL, no account: %+v %v", hs, err)
+	}
+	// CONTROL: a usable account home.
+	hs, err = homesFor(1000, "/work", "/home/u", nil)
+	if err != nil || hs.dir != "/work" || hs.jvm != "/home/u" {
+		t.Errorf("CONTROL, a usable account home: %+v %v", hs, err)
+	}
+	// passwdHome tells the two apart for the real lookup.
+	const nobody = 4242
+	if _, err := user.LookupId(strconv.Itoa(nobody)); err == nil {
+		t.Skipf("uid %d has an account here", nobody)
+	}
+	if _, err := passwdHome(nobody); !errors.Is(err, errNoAccount) {
+		t.Errorf("passwdHome for a uid with no account: %v", err)
 	}
 }
 
@@ -207,6 +248,24 @@ func TestJVMToolsReadThePasswdHome(t *testing.T) {
 	for _, tool := range []string{"maven", "gradle"} {
 		if !strings.Contains(notes, tool+" reads its settings below the account's home /home/u") {
 			t.Errorf("--home-only: no note for %s: %q", tool, notes)
+		}
+	}
+	// The account's home cannot be one (EF1-7): no JVM file anywhere, with or
+	// without --home-only, and a note for each tool.
+	for _, args := range [][]string{nil, {"--home-only"}} {
+		d, notes = build("/srv/agent", "", args...)
+		for dest := range d {
+			if strings.HasSuffix(dest, maven) || strings.HasSuffix(dest, gradle) {
+				t.Errorf("%v: a JVM file was planned with no usable account home: %s", args, dest)
+			}
+		}
+		if !d["/srv/agent/.npmrc"] {
+			t.Errorf("%v: the rest is not planned under HOME: %v", args, d)
+		}
+		for _, tool := range []string{"maven", "gradle"} {
+			if !strings.Contains(notes, tool+" reads its settings below the account's home, and the account database gives none") {
+				t.Errorf("%v: no note for %s: %q", args, tool, notes)
+			}
 		}
 	}
 }

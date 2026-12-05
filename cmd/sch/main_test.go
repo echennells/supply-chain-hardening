@@ -219,7 +219,7 @@ func TestApplyAsTheUser(t *testing.T) {
 	}
 }
 
-// Root as the invoker (no sudo): its own files at its passwd home, then its
+// Root as the invoker (no sudo): its own files at its home, then its
 // half in-process; --plan is refused (decision 7).
 func TestApplyAsRootInvoker(t *testing.T) {
 	tr := fakeHost(t)
