@@ -483,7 +483,7 @@ func setOwnerMode(fd int, o Options, created bool) error {
 		return errors.New("is not a regular file or directory")
 	}
 	if o.UID >= 0 || o.GID >= 0 {
-		if err := unix.Fchown(fd, o.UID, o.GID); err != nil {
+		if err := unix.Fchown(fd, o.UID, o.GID); err != nil && !(errors.Is(err, unix.EPERM) && hasOwner(info, o)) {
 			return fmt.Errorf("its owner cannot be set to %d:%d: %v", o.UID, o.GID, err)
 		}
 	}
@@ -492,6 +492,19 @@ func setOwnerMode(fd int, o Options, created bool) error {
 		return fmt.Errorf("its mode cannot be set: %v", err)
 	}
 	return nil
+}
+
+// hasOwner reports whether fstat already shows the owner and group asked for.
+// It decides one case only: the kernel refused the chown with EPERM. In a user
+// namespace a group outside the id map reads as the overflow id, and the
+// kernel will not set that number on a file even when the file already shows
+// it: a new file in a setgid directory of such a group is the case (MEASURED
+// 2026-12-05 on an agent VM: a new file in the home comes out 0:65534, and
+// chgrp 65534 on it is EPERM). Nothing is left to set there, so the file is
+// kept as the kernel made it. The file then has either the group asked for or
+// one no process in the namespace can hold, so nobody gains access by this.
+func hasOwner(info trust.Info, o Options) bool {
+	return (o.UID < 0 || uint64(info.UID) == uint64(o.UID)) && (o.GID < 0 || uint64(info.GID) == uint64(o.GID))
 }
 
 func syncDir(dir *trust.Handle) { _ = unix.Fsync(dir.Fd()) }
