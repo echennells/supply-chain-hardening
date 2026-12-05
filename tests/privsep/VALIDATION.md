@@ -405,6 +405,15 @@ violations, 0 harness errors in all 12 runs, 6 of 6 controls PASS), and the
 checker unit suite passes `176/176`. The v2 matrix was not re-run: the change
 to `check` is inside the `v3-deny` policy and its flags.
 
+On `3cfef66` (four later commits: tests, texts, and one note of `sch` that
+changed; `check` is unchanged, so the self-test was not re-run) `v3-01`..
+`v3-06` give 0 violations and 6 of 6 controls PASS. 11 of the 12 runs were
+complete on the first attempt. `v3-01` control was a HARNESS ERROR: strace
+wrote one line of a `sch` thread as `???( <unfinished ...>` as the process
+exited, the artifact described above for `07`, and the checker refuses a
+line it cannot read. A re-run of `v3-01` was complete in both modes, with 0
+violations.
+
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
 `getgroups`, the ACL read on the directory, and `fchownat` on the directory
