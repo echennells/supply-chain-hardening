@@ -219,6 +219,7 @@ v3_flags=()
 [ "${V3_ALLOW_ROOT_HOME:-0}" = 1 ] && v3_flags+=(--v3-allow-root-home)
 [ "${V3_HOME_ONLY:-0}" = 1 ] && v3_flags+=(--v3-home-only)
 [ "${V3_NO_WRITES:-0}" = 1 ] && v3_flags+=(--v3-no-writes)
+[ -n "${V3_ROOT_HOME:-}" ] && v3_flags+=(--v3-root-home "$V3_ROOT_HOME")
 for p in ${V3_ALLOW_EXEC:-}; do v3_flags+=(--v3-allow-exec "$p"); done
 /opt/privsep/check --trace "$OUT/trace.txt" --snapshot /var/lib/privsep/snapshot.jsonl \
   --markers "$OUT/markers.log" --key "$OUT/marker.key" --planted "$OUT/planted.json" \

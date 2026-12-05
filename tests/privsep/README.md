@@ -61,7 +61,9 @@ Root, or any account other than the attacker, must never:
   failed probes and `= ?` calls are judged too; any `dropped_unfinished` syscall
   or missing root exec of `/usr/local/bin/sch` is a harness error. Scenarios opt
   in to `/root` access (`V3_ALLOW_ROOT_HOME=1`), `/root`-only writes
-  (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). R1–R5 remain active
+  (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). Where root runs with a
+  `$HOME` other than `/root`, `V3_ROOT_HOME=<dir>` names it: the first two then
+  mean that directory, and the trust walk may look at the directories above it. R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
   violation fails the job).
 

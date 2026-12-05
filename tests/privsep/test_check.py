@@ -98,7 +98,7 @@ BASE = {
 def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", strict=False,
         nonce=None, entry_rc=None, listener_pid=None, drop=(),
         v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
-        v3_allow_exec=(), v3_initial_role=None):
+        v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root"):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
@@ -108,7 +108,7 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
                        nonce=nonce, entry_rc=entry_rc, listener_pid=listener_pid,
                        v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
                        v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
-                       v3_initial_role=v3_initial_role)
+                       v3_initial_role=v3_initial_role, v3_root_home=v3_root_home)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -1591,6 +1591,46 @@ class V3DefaultDenyGate(unittest.TestCase):
 
     def _v3_rules(self, ck):
         return [r for r in ck.records() if r["counted"] and r["rule"] == "V3D"]
+
+    def test_root_home_other_than_root(self):
+        """Decision 16: the root product's home is the directory its $HOME
+        names. --v3-root-home moves what allow_root_home and home_only mean
+        from /root to that directory, and lets the trust walk look at the
+        directories above it. The first trace is what the real sch made in
+        v3-03 (HOME=/home/mallory) on a7295cf: 4 distinct V3D with the home
+        left at /root."""
+        walk = (
+            '10 newfstatat(4</>, "home", {st_mode=S_IFDIR|0755, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'
+            '10 openat(4</>, "home", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH|O_DIRECTORY) = 5</home>\n'
+            '10 newfstatat(5</home>, "mallory", {st_mode=S_IFDIR|0750, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'
+            '10 openat(5</home>, "mallory", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH|O_DIRECTORY) = 8</home/mallory>\n'
+            '10 +++ exited with 0 +++\n')
+        home = "/home/mallory"
+        # CONTROL: with the home at /root, the walk is denied (as measured).
+        self.assertEqual(len(self._v3_rules(self._run(walk, v3_allow_root_home=True, v3_no_writes=True))), 4)
+        # The home named: the walk to it is allowed.
+        self.assertEqual(self._v3_rules(self._run(walk, v3_allow_root_home=True, v3_no_writes=True, v3_root_home=home)), [])
+        # Naming a home does nothing without allow_root_home or home_only.
+        self.assertEqual(len(self._v3_rules(self._run(walk, v3_root_home=home))), 4)
+        # Only that home and the directories above it: another home stays denied.
+        other = ('10 newfstatat(5</home>, "dev", {st_mode=S_IFDIR|0755, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'
+                 '10 +++ exited with 0 +++\n')
+        self.assertTrue(self._v3_rules(self._run(other, v3_allow_root_home=True, v3_root_home=home)))
+        # Writes follow the home too.
+        w_home = ('10 openat(AT_FDCWD</>, "/home/mallory/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</home/mallory/.npmrc>\n'
+                  '10 +++ exited with 0 +++\n')
+        w_root = ('10 openat(AT_FDCWD</>, "/root/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</root/.npmrc>\n'
+                  '10 +++ exited with 0 +++\n')
+        self.assertEqual(self._v3_rules(self._run(w_home, v3_home_only=True, v3_root_home=home)), [])
+        self.assertTrue(self._v3_rules(self._run(w_root, v3_home_only=True, v3_root_home=home)))
+        self.assertTrue(self._v3_rules(self._run(w_home, v3_allow_root_home=True, v3_no_writes=True, v3_root_home=home)))
+        # CONTROL: the default is unchanged.
+        self.assertEqual(self._v3_rules(self._run(w_root, v3_home_only=True)), [])
+        self.assertTrue(self._v3_rules(self._run(w_home, v3_home_only=True)))
+        # A home that is not a canonical absolute path below / is a harness error.
+        for bad in ("/", "home/mallory", "/home/mallory/", "/home/../root", "/home//mallory"):
+            with self.assertRaises(ValueError):
+                check.V3Policy(allow_root_home=True, root_home=bad)
 
     def test_clean_root_apply_passes_v3_deny(self):
         trace = """
