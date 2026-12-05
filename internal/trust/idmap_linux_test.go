@@ -4,11 +4,16 @@ package trust
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // Decision 17: every part of the test must hold. With all of them the
@@ -166,6 +171,45 @@ func TestIDMapIsIdentity(t *testing.T) {
 
 // The real files: this process's own map and the kernel's overflow id read
 // without error, from procfs.
+// The kernel decides a group change by the gid a process acts with, which
+// follows its effective gid, and by its supplementary groups. readOwnGroups
+// must hold all of them, and the real gid. Review 2 of v3/env-fixes (EF2-5):
+// every test process had its real and effective gid equal, so leaving either
+// out passed. The child here has three different ones.
+func TestOwnGroupsAreRealEffectiveAndSupplementary(t *testing.T) {
+	testfs.RequireRoot(t)
+	out, err := testfs.RunAsGroups(t, 0, 4141, []uint32{4040}, "TestOwnGroupsChild")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	_, line, ok := strings.Cut(out, "OWN ")
+	if !ok {
+		t.Fatalf("no answer from the child:\n%s", out)
+	}
+	line, _, _ = strings.Cut(line, "\n")
+	for _, want := range []string{"real=4141", "effective=4242", "own=", " 4040 ", " 4141 ", " 4242 "} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the child's groups: %q; want %q in it", line, want)
+		}
+	}
+}
+
+func TestOwnGroupsChild(t *testing.T) {
+	testfs.ChildArgs(t)
+	if err := syscall.Setegid(4242); err != nil {
+		t.Fatal(err)
+	}
+	own, err := readOwnGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, g := range own {
+		fmt.Fprintf(&b, " %d", g)
+	}
+	fmt.Printf("OWN real=%d effective=%d own=%s \n", os.Getgid(), os.Getegid(), b.String())
+}
+
 func TestReadsItsOwnIDMap(t *testing.T) {
 	if _, err := readGIDMapIsIdentity(); err != nil {
 		t.Fatal(err)
