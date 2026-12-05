@@ -1,32 +1,62 @@
 #!/bin/bash
 # tests/env/in/hatch.sh: the Hatch VM shape (reports/v3/environments.md).
-# MEASURED on that VM, 2026-12-05: every command runs as root inside a user
-# namespace; HOME=/home/hatch while root's passwd home is /root; the home is
-# root's, mode 2770, and its group is outside the namespace's id map; a new
-# file there comes out group 65534 and "chgrp 65534" on it is refused; each
-# command is "bash --norc --noprofile -c" with umask 0007; only the home
-# survives a rebuild, so sch is kept under it.
+# From that VM's probe output of 2026-12-05, as its agent printed it: every
+# command runs as root inside a user namespace, with gid 0 and no other group;
+# HOME=/home/hatch while root's passwd home is /root; the home is root's, mode
+# 2770, and its group is outside the namespace's id map; a new file there
+# comes out group 65534, mode 660, and "chgrp 65534" on it is refused; each
+# command is "bash --norc --noprofile -c".
+# Not in the probe: the umask (0007 here, inferred from that mode 660), and
+# that only the home survives a rebuild (what is said of the platform; no
+# rebuild was observed). sch is kept under the home for that reason.
 #
 # Stage 1 (the container's root) builds that shape and re-runs this script as
 # root of a new user namespace that maps ids 0..65534 to this namespace's
-# 1..65535. Group 65536 is then outside the map.
+# 1..65535. Group 65536 is then outside the map. It does so twice: once with
+# the groups dropped on the way in, as on that VM ("inside"), and once keeping
+# group 65536 ("kept"), which a namespace made without dropping groups gives
+# every process. Afterwards it looks at each home's group itself: inside the
+# namespace a group outside the map and the namespace's own 65534 read alike.
 . /in/common.sh
 NS_ROOT=1 OUTSIDE=65536 NS_NOGROUP=65535
 AGENT_PATH=/home/hatch/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-if [ "${1:-}" != inside ]; then
-  set -e
-  chown "$NS_ROOT:$NS_ROOT" / /home /root
-  mkdir /home/hatch /home/shared
-  printf 'registry=https://registry.npmjs.org/\n' > /home/hatch/.npmrc
-  chown "$NS_ROOT:$OUTSIDE" /home/hatch /home/hatch/.npmrc; chmod 2770 /home/hatch; chmod 600 /home/hatch/.npmrc
-  chown "$NS_ROOT:$NS_NOGROUP" /home/shared; chmod 2770 /home/shared
-  exec python3 /in/nsroot.py "$NS_ROOT" 65535 \
-    env -i HOME=/home/hatch PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh inside
-fi
-
 # The agent's runner: a fresh shell per command, no startup files, umask 0007.
 agent() { env -i HOME="${AGENT_HOME:-/home/hatch}" PATH="$AGENT_PATH" /bin/bash --norc --noprofile -c "umask 0007; $1"; }
+
+case ${1:-} in
+"")
+  chown "$NS_ROOT:$NS_ROOT" / /home /root &&
+  mkdir /home/hatch /home/shared /home/member /home/kept &&
+  printf 'registry=https://registry.npmjs.org/\n' > /home/hatch/.npmrc &&
+  chown "$NS_ROOT:$OUTSIDE" /home/hatch /home/hatch/.npmrc /home/member /home/kept &&
+  chmod 2770 /home/hatch /home/member /home/kept && chmod 600 /home/hatch/.npmrc &&
+  chown "$NS_ROOT:$NS_NOGROUP" /home/shared && chmod 2770 /home/shared || { say "the shape could not be built"; exit 2; }
+  python3 /in/nsroot.py "$NS_ROOT" 65535 \
+    env -i HOME=/home/hatch PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh inside
+  FAILS=$((FAILS + $?))
+  setpriv --groups "$OUTSIDE" python3 /in/nsroot.py --keep-groups "$NS_ROOT" 65535 \
+    env -i HOME=/home/kept PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh kept
+  FAILS=$((FAILS + $?))
+  say "== seen from outside the namespace: no question sch asked the kernel changed a home's group"
+  for h in hatch member kept; do
+    expect_eq "/home/$h: owner, group, mode" "$NS_ROOT:$OUTSIDE:2770" "$(stat -c %u:%g:%a "/home/$h")"
+  done
+  finish ;;
+kept)
+  say "== CONTROL: a process that kept a group from outside the map"
+  expect_eq "root inside the namespace" 0 "$(id -u)"
+  expect_eq "its groups, as shown" "0 65534" "$(id -G)"
+  expect_eq "the home: owner, group as shown, mode" "0:65534:2770" "$(stat -c %u:%g:%a /home/kept)"
+  out=$(AGENT_HOME=/home/kept agent 'cd / && /home/hatch/.local/bin/sch apply --home-only' 2>&1); rc=$?
+  say "$out" | cut -c1-200
+  expect_eq "sch apply --home-only exit status" 1 "$rc"
+  expect "the reason" has_line "home /home/kept: writable by group" "$out"
+  expect "nothing was written there" sh -c '[ -z "$(ls -A /home/kept)" ]'
+  exit "$FAILS" ;;
+inside) ;;
+*) say "usage: hatch.sh"; exit 2 ;;
+esac
 
 say "== the shape"
 expect_eq "root inside the namespace" 0 "$(id -u)"
@@ -61,14 +91,31 @@ expect_eq "the passwd home has what it had, and nothing new" "$root_before" "$(l
 expect "no ~/.npmrc at the passwd home" sh -c '[ ! -e /root/.npmrc ]'
 expect "nothing was written under /etc" sh -c '[ ! -e /etc/npmrc ] && [ ! -e /etc/pip.conf ] && [ ! -e /etc/profile.d/supply-chain-hardening.sh ]'
 
+expect "root is told which per-user files it does not write" has_line "^note: maven, gradle and nuget: sch runs no tool as root" "$out"
+
 say "== a second run changes nothing"
 out=$(agent 'cd / && sch apply --home-only' 2>&1); rc=$?
 expect_eq "exit status" 0 "$rc"
 expect "it says so" has_line "already up to date" "$out"
+
+say "== CONTROL: the exception is for root's own files, not for the program root runs its system half from"
+out=$(agent 'cd / && sch apply' 2>&1); rc=$?
+say "$out" | cut -c1-200
+expect_eq "sch apply without --home-only: exit status" 1 "$rc"
+expect "the copy under the home is not trusted for root" has_line "the root half: refused: the running sch is not trusted for root: .*writable by group" "$out"
+expect "nothing was written under /etc" sh -c '[ ! -e /etc/npmrc ] && [ ! -e /etc/pip.conf ] && [ ! -e /etc/profile.d/supply-chain-hardening.sh ]'
 
 say "== CONTROL: a home whose group is inside the map is refused"
 out=$(AGENT_HOME=/home/shared agent 'cd / && sch apply --home-only' 2>&1); rc=$?
 expect_eq "exit status" 1 "$rc"
 expect "the reason" has_line "home /home/shared: writable by group" "$out"
 expect "nothing was written there" sh -c '[ -z "$(ls -A /home/shared)" ]'
-finish
+
+say "== CONTROL: a process that is in the namespace's own group 65534 is refused"
+out=$(setpriv --groups 65534 env -i HOME=/home/member PATH="$AGENT_PATH" /bin/bash --norc --noprofile -c 'umask 0007; id -G; cd / && sch apply --home-only' 2>&1); rc=$?
+say "$out" | cut -c1-200
+expect "its groups" has_line "^0 65534$" "$out"
+expect_eq "exit status" 1 "$rc"
+expect "the reason" has_line "home /home/member: writable by group" "$out"
+expect "nothing was written there" sh -c '[ -z "$(ls -A /home/member)" ]'
+exit "$FAILS"

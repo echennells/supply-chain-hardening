@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nsroot.py OUTER COUNT command...: run a command as uid 0 of a new user namespace.
+"""nsroot.py [--keep-groups] OUTER COUNT command...: run a command as uid 0 of a new user namespace.
 
 The namespace maps its ids 0..COUNT-1 to this namespace's OUTER..OUTER+COUNT-1,
 for users and for groups. With OUTER=1 and COUNT=65535 that is the shape of the
@@ -11,10 +11,17 @@ so owns the namespace, writes the maps; the child then becomes uid 0 and runs
 the command. Nothing is executed between making the namespace and becoming its
 uid 0, so the child keeps the capabilities it needs for that. (unshare(1) can do
 this with --map-users, but some versions need newuidmap for it.)
+
+The command gets gid 0 and no other group. With --keep-groups it keeps the
+supplementary groups this process has: a group the map leaves out then reads as
+the overflow id inside, and the kernel still grants what that group grants.
 """
 import os
 import sys
 
+keep_groups = sys.argv[1:2] == ["--keep-groups"]
+if keep_groups:
+    del sys.argv[1]
 outer, count = int(sys.argv[1]), int(sys.argv[2])
 ready_r, ready_w = os.pipe()
 go_r, go_w = os.pipe()
@@ -28,7 +35,8 @@ if pid == 0:
     if os.read(go_r, 1) != b"x":
         os._exit(125)
     os.close(go_r)
-    os.setgroups([])
+    if not keep_groups:
+        os.setgroups([])
     os.setgid(0)
     os.setuid(0)
     os.execvp(sys.argv[3], sys.argv[3:])

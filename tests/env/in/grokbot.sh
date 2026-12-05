@@ -1,10 +1,11 @@
 #!/bin/bash
 # tests/env/in/grokbot.sh first|rebuilt: the shape of Grokbot's VM
-# (reports/v3/environments.md). MEASURED there, 2026-12-05: an ordinary user
-# with passwordless sudo; HOME is its passwd home, private (mode 710); each
-# command is "bash -O extglob -c" (not a login shell) with ~/.local/bin first
-# on PATH; a rebuild keeps only the home, restored with new file times, and
-# nothing root wrote.
+# (reports/v3/environments.md). From that VM's probe output of 2026-12-05, as
+# its agent printed it: an ordinary user with passwordless sudo; HOME is its
+# passwd home, private (mode 710); each command is "bash -O extglob -c" (not a
+# login shell) with ~/.local/bin first on PATH.
+# Inferred by that agent from file times, not observed: a rebuild keeps only
+# the home, restored with new file times, and nothing root wrote.
 #
 #   first:   root installs sch in /usr/local/bin; the user runs "sch apply".
 #   rebuilt: a NEW container with the same home volume. Every file in the home
@@ -65,6 +66,16 @@ rebuilt)
   expect_eq "exit status" 0 "$rc"
   expect "the system level is written again" system_level
   expect_eq "a project's install script" blocked "$(postinstall box)"
+
+  say "== from then on plain \"sch apply\" works: the copy under the home hands sudo the installed one"
+  expect_eq "which sch runs" /home/dev/.local/bin/sch "$(box 'command -v sch')"
+  rm -f /etc/npmrc
+  out=$(box 'cd ~ && sch apply' 2>&1); rc=$?
+  expect_eq "exit status" 0 "$rc"
+  expect "the system level is written again" system_level
+  out=$(box 'cd ~ && sch apply' 2>&1); rc=$?
+  expect_eq "again: exit status" 0 "$rc"
+  expect "again: nothing changes" has_line "already up to date" "$out"
   ;;
 *) say "usage: grokbot.sh first|rebuilt"; exit 2 ;;
 esac
