@@ -170,6 +170,37 @@ A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a
 group it has no number for.
 
+## Hosts where only the home survives
+
+Some agent VMs are rebuilt between sessions and keep only the home directory.
+What `sch` wrote under the home is still there afterwards; what root wrote is
+not, and neither is `/usr/local/bin/sch`. Nothing runs on a schedule there, so
+the agent runs `sch` itself at the start of a session. Keep a copy of `sch`
+under the home, for example `~/.local/bin/sch`. `tests/env` runs both shapes
+below.
+
+- **Root is the only account, and nothing outside the home lasts** (root in a
+  user namespace, as above):
+
+  ```bash
+  ~/.local/bin/sch apply --home-only
+  ```
+
+  Exit status 0 means the files under the home are in place. The system files
+  and the env layer are not written: they would be gone at the next boot.
+
+- **An ordinary user with sudo:**
+
+  ```bash
+  sudo install -o root -g 0 -m 0755 ~/.local/bin/sch /usr/local/bin/sch
+  sch apply
+  ```
+
+  The first line gives root a copy it can trust; `sch apply` from the copy
+  under the home then hands that one to sudo. Without it, `sch apply` exits 1
+  and prints that line. Both lines can be run at every start: a run with
+  nothing to do changes nothing.
+
 ## Known limits
 
 - macOS: no `O_PATH`, so a directory on the way must be readable; `freadlink`
