@@ -501,8 +501,8 @@ func setOwnerMode(fd int, o Options, created bool) error {
 // it: a new file in a setgid directory of such a group is the case (MEASURED
 // 2026-12-05 on an agent VM: a new file in the home comes out 0:65534, and
 // chgrp 65534 on it is EPERM). Nothing is left to set there, so the file is
-// kept as the kernel made it. The file then has either the group asked for or
-// one no process in the namespace can hold, so nobody gains access by this.
+// kept as the kernel made it. Keeping it changes nothing about the file, so
+// nobody gains access by this.
 func hasOwner(info trust.Info, o Options) bool {
 	return (o.UID < 0 || uint64(info.UID) == uint64(o.UID)) && (o.GID < 0 || uint64(info.GID) == uint64(o.GID))
 }

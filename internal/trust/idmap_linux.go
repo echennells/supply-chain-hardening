@@ -19,14 +19,17 @@ import (
 // accepted: that group has no number inside the namespace, so no process can
 // take it there, and nothing in the account database can name it.
 //
-// What this cannot see: a process keeps the groups it held when it entered
-// the namespace, and the kernel grants it their access. sch can read only its
-// own groups. So it refuses when it holds such a group itself (a namespace
-// made without dropping groups hands them to every process), and for the rest
-// it relies on the namespace having been made with its groups dropped, as
-// container runtimes do unless told otherwise. That is why the exception is
-// kept to root's own files below its own home, and never reaches root's
-// system half or an executable (review 1 of v3/env-fixes, EF1-1).
+// What this cannot see: who else holds that group. A process keeps the groups
+// it held when it entered the namespace, and the kernel grants it their
+// access. Outside the namespace the group is an ordinary one: an account
+// there that is in it, and can reach the directory, can write it too. sch can
+// read only its own groups. So it refuses when it holds such a group itself,
+// and for the rest it relies on nobody but root holding the group: no other
+// process in the namespace, and no account outside it that can reach the
+// directory. Whoever holds it can write root's home with or without sch.
+// That is why the exception is kept to root's own files below its own home,
+// and never reaches root's system half or an executable (reviews 1 and 2 of
+// v3/env-fixes, EF1-1, EF2-2).
 //
 // The test is positive, and every part must hold:
 //   - this process is root, and root owns the directory;
@@ -45,11 +48,16 @@ import (
 //     the group bits are its mask, and an entry for a user or group inside
 //     the map could write;
 //   - the kernel refuses, with EPERM, to set on the directory the group
-//     number it reads as. Nothing here can make that call change the group:
-//     for a directory whose group is inside the map it names the group the
-//     directory already has, and succeeds; for one outside it root has no
-//     capability over the inode, and an owner may only set a group it is in,
-//     which the part above has ruled out;
+//     number it reads as. Where the kernel's own permission check decides the
+//     call (MEASURED: a local filesystem shared in from outside the
+//     namespace), nothing here can make it change the group: for a directory
+//     whose group is inside the map it names the group the directory already
+//     has, and succeeds; for one outside it root has no capability over the
+//     inode, and an owner may only set a group it is in, which the part above
+//     has ruled out. Not measured, and it may not hold: a filesystem whose
+//     server decides (NFS, FUSE without default_permissions), or one mounted
+//     inside the namespace. There the answer is not EPERM, so the directory
+//     is refused, but its group may have changed (review 2, EF2-6);
 //   - CONTROL: the kernel does set the owner the directory already has. So
 //     the refusal above is about the group, not about the directory (the
 //     immutable or append-only flag) or the call (a filter that refuses every

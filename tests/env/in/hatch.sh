@@ -2,10 +2,11 @@
 # tests/env/in/hatch.sh: the Hatch VM shape (reports/v3/environments.md).
 # From that VM's probe output of 2026-12-05, as its agent printed it: every
 # command runs as root inside a user namespace, with gid 0 and no other group;
-# HOME=/home/hatch while root's passwd home is /root; the home is root's, mode
-# 2770, and its group is outside the namespace's id map; a new file there
-# comes out group 65534, mode 660, and "chgrp 65534" on it is refused; each
-# command is "bash --norc --noprofile -c".
+# HOME=/home/hatch while root's passwd home is /root; the home reads
+# 0:65534, mode 2770; a new file there comes out group 65534, mode 660, and
+# "chgrp 65534" on it is refused; each command is "bash --norc --noprofile -c".
+# Follows from what it printed (the id maps and the chgrp results): the home's
+# group is outside the namespace's id map.
 # Not in the probe: the umask (0007 here, inferred from that mode 660), and
 # that only the home survives a rebuild (what is said of the platform; no
 # rebuild was observed). sch is kept under the home for that reason.

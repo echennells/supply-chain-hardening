@@ -132,7 +132,8 @@ that fuzzes each target for 10 minutes.
 Some agent VMs run every command as root inside a user namespace, with a home
 that root owns, that is writable by its group (mode `2770`), and whose group is
 outside the namespace's id map. That group has no number inside the namespace,
-so no process can take it there. For **root's own per-user files, when root is
+so no process can take it there (who can still hold it is below). For
+**root's own per-user files, when root is
 the caller of `sch apply`**, the trust rule accepts such a directory. Every
 part of this must hold, and anything else is refused as "writable by group":
 
@@ -153,18 +154,25 @@ What it is not used for:
   under such a home and without `--home-only`, is refused up front: the running
   `sch` is not one root trusts. Use `--home-only` there.
 
-What `sch` cannot see: a process keeps the groups it held when it entered the
-namespace, and the kernel grants it their access. `sch` can read only its own
-groups. It refuses when it holds such a group itself, which is the case where
-the namespace was made without dropping groups. Beyond that it relies on no
-other process in the namespace having been given a group from outside the map.
-A process that has one can write root's home there, with or without `sch`.
+What `sch` cannot see: who else holds that group. A process keeps the groups
+it held when it entered the namespace, and the kernel grants it their access.
+Outside the namespace the group is an ordinary one: an account there that is
+in it, and can reach the directory, can write it too. `sch` can read only its
+own groups. It refuses when it holds such a group itself. Beyond that it
+relies on nobody but root holding the group: no other process in the
+namespace, and no account outside it that can reach the directory. Whoever
+holds it can write root's home there, with or without `sch`.
 
-The last part asks the kernel with `fchownat` on the directory. It cannot
-change the group: for a group inside the map the call names the group the
-directory already has, and for one outside it the kernel grants the call only
-to a member of the group named, which the part above rules out. The owner
-question succeeds and changes nothing but the directory's change time.
+The last part asks the kernel with `fchownat` on the directory. Where the
+kernel's own permission check decides the call (measured: a local filesystem
+shared in from outside the namespace), it cannot change the group: for a
+group inside the map the call names the group the directory already has, and
+for one outside it the kernel grants the call only to a member of the group
+named, which the part above rules out. The owner question succeeds and
+changes nothing but the directory's change time. Not measured: a filesystem
+whose server decides (NFS, FUSE without `default_permissions`), or one mounted
+inside the namespace. There the directory is refused, but its group may have
+changed.
 
 A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a
