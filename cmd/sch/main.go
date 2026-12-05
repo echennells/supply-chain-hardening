@@ -852,7 +852,7 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 // homes is where a caller's own files go.
 type homes struct {
 	dir  string // the caller's home: $HOME, or else its passwd home (decision 16)
-	jvm  string // where Maven and Gradle read: the passwd home; $HOME for a uid with no account; empty when the account's home cannot be one
+	jvm  string // where Maven and Gradle read: the passwd home; $HOME for a uid with no account or when the lookup failed; empty when the account's home cannot be one
 	note string // says when $HOME is not the account's home
 }
 

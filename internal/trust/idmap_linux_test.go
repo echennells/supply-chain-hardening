@@ -169,8 +169,6 @@ func TestIDMapIsIdentity(t *testing.T) {
 	}
 }
 
-// The real files: this process's own map and the kernel's overflow id read
-// without error, from procfs.
 // The kernel decides a group change by the gid a process acts with, which
 // follows its effective gid, and by its supplementary groups. readOwnGroups
 // must hold all of them, and the real gid. Review 2 of v3/env-fixes (EF2-5):
@@ -210,6 +208,8 @@ func TestOwnGroupsChild(t *testing.T) {
 	fmt.Printf("OWN real=%d effective=%d own=%s \n", os.Getgid(), os.Getegid(), b.String())
 }
 
+// The real files: this process's own map and the kernel's overflow id read
+// without error, from procfs.
 func TestReadsItsOwnIDMap(t *testing.T) {
 	if _, err := readGIDMapIsIdentity(); err != nil {
 		t.Fatal(err)

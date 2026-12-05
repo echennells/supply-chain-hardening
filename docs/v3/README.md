@@ -171,8 +171,8 @@ for one outside it the kernel grants the call only to a member of the group
 named, which the part above rules out. The owner question succeeds and
 changes nothing but the directory's change time. Not measured: a filesystem
 whose server decides (NFS, FUSE without `default_permissions`), or one mounted
-inside the namespace. There the directory is refused, but its group may have
-changed.
+inside the namespace. There the call may be granted. `sch` then refuses the
+directory, because the answer is not `EPERM`, but the group has been changed.
 
 A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a
