@@ -528,7 +528,12 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 // what both had: the old group's members are others now, and root's group
 // was among the others before. DECISION FOR ERIC (narrower, never wider): a
 // file that really belongs to the namespace's own group of that number loses
-// its group access too, because root cannot tell the two apart.
+// its group access too. Root does not ask the kernel which of the two it is.
+// It could: a chown of the old file to the number it shows is refused for a
+// group outside the map and granted for the namespace's own (MEASURED by
+// review 1 of v3/kept-group-userns, KG1-2, as root of a user namespace). That
+// question is a write to a file root has not yet decided to change, so root
+// drops the group in both cases instead.
 //
 // Two files the mode bits do not describe are refused, with the reason
 // (S3C2R2-4, asked of the kernel per account in readers_linux_test.go): one

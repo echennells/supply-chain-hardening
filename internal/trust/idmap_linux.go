@@ -141,8 +141,10 @@ func readDirACL(fd int) (bool, error) {
 // the kernel: a group outside the map reads as the overflow id, and a chown
 // to that number sets the namespace's own group of that number, which is
 // another group. Its members would then have the access the old group had
-// (review 2 of v3/env-fixes, EF2-3. MEASURED on b35617e: root's merge made a
-// system npmrc root:<outside> 0640 readable to the namespace's group 65534).
+// (review 2 of v3/env-fixes, EF2-3. MEASURED 2026-12-05 on b35617e, as root
+// of a user namespace made by the Go tests in a rootless container: root's
+// merge made a system npmrc root:<outside> 0640 readable to the namespace's
+// group 65534).
 //
 // It asks nothing about the file itself. In the initial namespace every
 // group has a number, so the answer is no. In a user namespace the overflow

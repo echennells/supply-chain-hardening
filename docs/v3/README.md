@@ -179,15 +179,21 @@ that same group from the kernel. `sch` leaves it: the kernel will not set a
 group it has no number for.
 
 A file `sch` rewrites and keeps lines of (a merged npmrc, `/etc/environment`)
-keeps its old group, and nobody can read it who could not before. One group
-is not kept, in `sch apply` and in `sch root-apply` alike: inside a user
-namespace, a group that reads as the overflow id. That number may stand for a
-group outside the id map, and setting it would give the file the namespace's
-own group of that number, which is another group. The rewritten file gets the
-group a new file gets (root's, for a system file), and its group and other
-bits keep only what both had. A file that really belongs to the namespace's
-own group of that number is treated the same way and loses its group access:
-`sch` cannot tell the two apart.
+keeps its old group where `sch` may give it one, and nobody can read it who
+could not before. Run by an ordinary account, `sch apply` cannot give a file
+a group that account is not in. One more group is not kept, in `sch apply`
+and in `sch root-apply` alike:
+inside a user namespace, a group that reads as the overflow id. That number
+may stand for a group outside the id map, and setting it would give the file
+the namespace's own group of that number, which is another group. A file
+whose group is not kept gets the group a new file gets (root's, for a system
+file), and its group and other bits keep only what both had. A file that
+really belongs to the namespace's own group of that number is treated the
+same way and loses its group access: `sch` does not ask the kernel which of
+the two it is, because the only question that tells is a write to the old
+file. Where the kernel's overflow id cannot be read and the id map does not
+show the initial namespace, the number an outside group reads as is not
+known, and no group is kept.
 
 ## Hosts where only the home survives
 

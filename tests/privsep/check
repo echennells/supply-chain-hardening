@@ -1050,7 +1050,9 @@ V3_GO_RUNTIME_READ = frozenset({
 # Decision 17: when root, as the caller, meets a directory of its own home
 # path that is root's and group-writable, it reads its own gid map and, in a
 # user namespace, the kernel's overflow gid, to find out whether the group is
-# outside the map. Only these two files, by these names, read-only. What the
+# outside the map. Root's system half reads the same two before it keeps the
+# group of a file it merges into (a group outside the map is not kept). Only
+# these two files, by these names, read-only. What the
 # test does next in a user namespace (getgroups, the ACL, fchownat on the
 # directory) is not allowed here: no scenario runs in a nested user namespace.
 # The directories above the two files are not readable: allow_read names the

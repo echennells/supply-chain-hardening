@@ -70,7 +70,9 @@ Root, or any account other than the attacker, must never:
   and at nothing below. Where that home is `/root`, the names under `/root`
   that root's system half may read in every scenario stay readable.
   Root may read `/proc/self/gid_map` and `/proc/sys/kernel/overflowgid`
-  (decision 17's first two questions) and no other file under `/proc/sys`. R1–R5 remain active
+  (decision 17's first two questions; root's system half asks the same two
+  before it keeps the group of a file it merges into) and no other file
+  under `/proc/sys`. R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
   violation fails the job).
 

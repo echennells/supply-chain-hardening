@@ -1676,7 +1676,8 @@ class V3DefaultDenyGate(unittest.TestCase):
         """Decision 17: root as the caller may read its own gid map and the
         kernel's overflow gid (the first two questions about a group-writable
         directory of its home path), read-only, by those names, and nothing
-        else under /proc for it."""
+        else under /proc for it. Root's system half reads the same two before
+        it keeps the group of a file it merges into."""
         end = '10 +++ exited with 0 +++\n'
         ok = ('10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/gid_map>\n'
               '10 fstatfs(3</proc/10/gid_map>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
