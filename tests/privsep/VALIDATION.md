@@ -414,6 +414,18 @@ exited, the artifact described above for `07`, and the checker refuses a
 line it cannot read. A re-run of `v3-01` was complete in both modes, with 0
 violations.
 
+On `fb909e9` (branch `v3/kept-group-userns`: a merge no longer keeps a group
+that may be outside the id map; `check` is unchanged there, so the self-test
+was not re-run) `v3-01`..`v3-06` give 0 violations and 6 of 6 controls PASS,
+and all 12 runs were complete on the first attempt. Since that commit `v3-06`
+is no longer the one scenario where root reads the two `/proc` files: root's
+system half reads them before it keeps the group of a file it merges into.
+In `v3-01` control 12 trace lines name the two files; on `351437b` none did.
+The gate already allowed both to every root role, so its rules did not
+change. A later commit of that branch changes one comment in `check`: the
+program is the same (`ast.dump` of the two texts is equal) and the checker
+unit suite passes `176/176`.
+
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
 `getgroups`, the ACL read on the directory, and `fchownat` on the directory
