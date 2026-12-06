@@ -4,6 +4,7 @@ package plan
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -430,6 +431,141 @@ func TestCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T) {
 				t.Errorf("run %d %s: %+v", run, home, rs)
 			case run == 2 && rs[0].Outcome != string(safefs.Unchanged):
 				t.Errorf("run 2 %s: %s %q; want unchanged", home, rs[0].Outcome, rs[0].Detail)
+			}
+		}
+	}
+}
+
+// The caller's half again, for a caller who is not root (review 1 of
+// v3/kept-group-userns, KG1-1). Root may give a file any group; this caller
+// only a group it is in, and one who is in the namespace's own group 65534
+// is allowed to hand that number back. Two callers of uid 1000 in the
+// namespace: one has that group as a supplementary group, the other as its
+// gid. Each merges, with a step mode of 0644, an npmrc 0640 of a group
+// outside the id map, one of the namespace's own 65534, and one of a group
+// it is in that has a number (the CONTROL). The parent asks the kernel per
+// account who can read each file, before and after.
+func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T) {
+	testfs.RequireRoot(t)
+	const name = "TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap"
+	const tok = "KEPT_GROUP_USER_TOKEN"
+	callers := []struct {
+		home   string
+		gid    int
+		groups []uint32
+	}{
+		{"/home/sup", 1000, []uint32{2000, 65534}},
+		{"/home/own", 65534, []uint32{1000, 2000}},
+	}
+	files := []string{"out.npmrc", "nog.npmrc", "in.npmrc"}
+	root := os.Getenv("SCH_USERNS_TREE")
+	if root == "" {
+		const r0 = testfs.NSRoot
+		gid := map[string]int{"out.npmrc": testfs.NSOutside, "nog.npmrc": testfs.NSNobody, "in.npmrc": r0 + 2000}
+		tr := testfs.New(t)
+		if err := os.Lchown(tr.Root, r0, r0); err != nil {
+			t.Fatal(err)
+		}
+		tr.Dir("/home", r0, r0, 0o755)
+		tr.Dir("/lists", r0, r0, 0o755)
+		var paths []string
+		for _, c := range callers {
+			tr.Dir(c.home, r0+u, r0+testfs.UserGID, 0o755)
+			list := ""
+			for _, f := range files {
+				tr.File(c.home+"/"+f, fmt.Sprintf("//corp.example/:_authToken=%s%d\n", tok, len(paths)), r0+u, gid[f], 0o640)
+				paths = append(paths, tr.Path(c.home+"/"+f))
+				list += c.home + "/" + f + ":0644\n"
+			}
+			tr.File("/lists/"+strings.TrimPrefix(c.home, "/home/"), list, r0, r0, 0o644)
+		}
+		// One answer per file, in the order sup/out, sup/nog, sup/in, own/out,
+		// own/nog, own/in.
+		accts := []testfs.Account{
+			{Name: "in the namespace's group 65534", UID: r0 + 2001, GID: r0 + 2001, Groups: []uint32{testfs.NSNobody}},
+			{Name: "in the namespace's group 2000", UID: r0 + 2002, GID: r0 + 2002, Groups: []uint32{r0 + 2000}},
+			{Name: "in the namespace's group 1000", UID: r0 + 2003, GID: r0 + 2003, Groups: []uint32{r0 + 1000}},
+			{Name: "in no group", UID: r0 + 2004, GID: r0 + 2004, Groups: []uint32{}},
+			{Name: "in the outside group", UID: r0 + 2005, GID: r0 + 2005, Groups: []uint32{testfs.NSOutside}},
+		}
+		wantBefore := map[string]string{
+			"in the namespace's group 65534": "010010",
+			"in the namespace's group 2000":  "001001",
+			"in the namespace's group 1000":  "000000",
+			"in no group":                    "000000",
+			"in the outside group":           "100100",
+		}
+		// After: the group that has a number still reads its files (the
+		// CONTROL), and nobody else reads any.
+		wantAfter := map[string]string{
+			"in the namespace's group 65534": "000000",
+			"in the namespace's group 2000":  "001001",
+			"in the namespace's group 1000":  "000000",
+			"in no group":                    "000000",
+			"in the outside group":           "000000",
+		}
+		before := testfs.Readers(t, "TestReadersChild", accts, paths)
+		for who, want := range wantBefore {
+			if before[who] != want {
+				t.Fatalf("CONTROL: before the merge an account %s reads %s; want %s", who, before[who], want)
+			}
+		}
+		out, err := testfs.RunInUserNamespace(t, name, "SCH_USERNS_TREE="+tr.Root)
+		if err != nil || !strings.Contains(out, "--- PASS: "+name) {
+			t.Fatalf("as root of a user namespace: %v\n%s", err, out)
+		}
+		after := testfs.Readers(t, "TestReadersChild", accts, paths)
+		for who, want := range wantAfter {
+			if after[who] != want {
+				t.Errorf("after the merge an account %s reads %s; want %s (before: %s)", who, after[who], want, before[who])
+			}
+		}
+		for i, p := range paths {
+			var st syscall.Stat_t
+			if err := syscall.Stat(p, &st); err != nil {
+				t.Fatal(err)
+			}
+			rel := strings.TrimPrefix(p, tr.Root)
+			wantGID, wantMode := r0+testfs.UserGID, uint32(0o600)
+			if strings.HasSuffix(p, "/in.npmrc") {
+				wantGID, wantMode = r0+2000, 0o640 // CONTROL: its group and its bits stay
+			}
+			if int(st.Uid) != r0+u || int(st.Gid) != wantGID || st.Mode&0o7777 != wantMode {
+				t.Errorf("%s is %d:%d %04o; want %d:%d %04o", rel, st.Uid, st.Gid, st.Mode&0o7777, r0+u, wantGID, wantMode)
+			}
+			if int(st.Gid) == testfs.NSNobody {
+				t.Errorf("%s has the namespace's own group 65534", rel)
+			}
+			if b, _ := tr.Read(rel); !strings.Contains(b, fmt.Sprintf("%s%d\n", tok, i)) || !strings.Contains(b, "ignore-scripts=true\n") {
+				t.Errorf("%s after the merge:\n%s", rel, b)
+			}
+		}
+		return
+	}
+
+	// Root of the namespace starts each caller as uid 1000.
+	for run := 1; run <= 2; run++ {
+		for _, c := range callers {
+			out, _ := testfs.RunAsGroups(t, u, c.gid, c.groups, "TestHelperMergeList", root, root+"/lists/"+strings.TrimPrefix(c.home, "/home/"))
+			i := strings.Index(out, "RESULTS ")
+			if i < 0 {
+				t.Fatalf("run %d %s: the merge child: %s", run, c.home, out)
+			}
+			line, _, _ := strings.Cut(out[i+len("RESULTS "):], "\n")
+			var rs []report.Result
+			if err := json.Unmarshal([]byte(line), &rs); err != nil || len(rs) != len(files) {
+				t.Fatalf("run %d %s: %v, %d results for %d files", run, c.home, err, len(rs), len(files))
+			}
+			for k, r := range rs {
+				switch {
+				case r.Outcome == report.Refused:
+					t.Errorf("run %d %s/%s: refused: %s", run, c.home, files[k], r.Detail)
+				case run == 2 && r.Outcome != string(safefs.Unchanged):
+					t.Errorf("run 2 %s/%s: %s %q; want unchanged", c.home, files[k], r.Outcome, r.Detail)
+				}
+				if strings.Contains(r.Detail, tok) {
+					t.Errorf("%s/%s: the secret is in the detail", c.home, files[k])
+				}
 			}
 		}
 	}
