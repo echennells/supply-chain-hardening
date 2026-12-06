@@ -520,6 +520,16 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 // root, who reads everything anyway, and our modes grant no group or other
 // write. A new file is ours: root:root and the step's mode.
 //
+// One group does not stay: a number that may stand for a group outside the
+// id map of the user namespace root runs in (trust.GroupMayBeOutsideIDMap).
+// Handing that number back to the kernel would give the file the namespace's
+// own group of that number, and its members the old group's access. The file
+// becomes root:root instead, and the group and other bits each keep only
+// what both had: the old group's members are others now, and root's group
+// was among the others before. DECISION FOR ERIC (narrower, never wider): a
+// file that really belongs to the namespace's own group of that number loses
+// its group access too, because root cannot tell the two apart.
+//
 // Two files the mode bits do not describe are refused, with the reason
 // (S3C2R2-4, asked of the kernel per account in readers_linux_test.go): one
 // with an ACL, which the rewrite would drop (a group the ACL denied could then
@@ -539,6 +549,10 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 	case int(ent.Info.UID) != rootUID && perm&0o400 == 0 && mode&0o044 != 0:
 		return 0, 0, fmt.Sprintf("its owner (uid %d) may not read it but others may (mode %04o): made root's, uid %d could read it; left as it is",
 			ent.Info.UID, perm&0o777, ent.Info.UID)
+	}
+	if trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+		both := (mode >> 3) & mode & 0o007
+		return mode&^0o077 | both<<3 | both, rootGID, ""
 	}
 	return mode, int(ent.Info.GID), ""
 }

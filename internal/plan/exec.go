@@ -317,7 +317,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 // rewritten: nobody may read the new file who could not read the old one
 // (S3C2-1, rule 1.9). The mode is the step's less anything the old file did
 // not grant (v2's ucf_mode), and the old group stays where this process may
-// keep it. Where it may not, the file takes gid (the group the step asked
+// keep it (canKeepGroup: not a group it is not in, and not a number that may
+// stand for a group outside the id map of its user namespace, which the
+// kernel would turn into another group). Where it may not, the file takes
+// gid (the group the step asked
 // for; -1: this process's), so the old group's members fall to the other
 // bits and the new group's to the group bits: each keeps only what both the
 // old group and others had (S3C2R2-4: a 0604 file of a group the user is not
@@ -352,8 +355,16 @@ func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 }
 
 // canKeepGroup: may this process give a file group gid? Root may give any
-// group; anyone else only its own groups.
+// group; anyone else only its own groups. Nobody may give back a number that
+// may stand for a group outside the id map of the user namespace the process
+// runs in (trust.GroupMayBeOutsideIDMap): the kernel would set the
+// namespace's own group of that number, which is another group. The file
+// then gets the group a new file gets: the step's, or the one the kernel
+// hands it (its directory's, where that is setgid).
 func canKeepGroup(gid int) bool {
+	if gid < 0 || trust.GroupMayBeOutsideIDMap(uint32(gid)) {
+		return false
+	}
 	if os.Geteuid() == 0 || gid == os.Getegid() {
 		return true
 	}

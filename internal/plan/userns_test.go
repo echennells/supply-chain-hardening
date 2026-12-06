@@ -351,3 +351,86 @@ func TestOutsideGroupIsRefusedToAProcessThatHoldsOne(t *testing.T) {
 		}
 	}
 }
+
+// The caller's half keeps the group of an npmrc it merges, by its number.
+// For a group outside the id map of the caller's user namespace that number
+// is the overflow id, and handing it back to the kernel sets the namespace's
+// own group of that number (review 2 of v3/env-fixes, EF2-3: a home
+// root:<outside> 0770 that is not setgid, .npmrc root:<outside> 0640, and
+// after the merge the file was the namespace's 65534's). The merged file gets
+// the group a new file gets instead: this process's, or, in a setgid
+// directory, the one the kernel hands it.
+func TestCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T) {
+	testfs.RequireRoot(t)
+	const name = "TestCallerMergeHandsBackNoGroupFromOutsideTheIDMap"
+	settings := "; Managed by ansible-supply-chain-security\nignore-scripts=true\n"
+	homes := []string{"/home/plain", "/home/setgid", "/home/inside"}
+	root := os.Getenv("SCH_USERNS_TREE")
+	if root == "" {
+		const r0 = testfs.NSRoot
+		tr := testfs.New(t)
+		if err := os.Lchown(tr.Root, r0, r0); err != nil {
+			t.Fatal(err)
+		}
+		tr.Dir("/home", r0, r0, 0o755)
+		line := "registry=https://registry.npmjs.org/\n"
+		tr.Dir("/home/plain", r0, testfs.NSOutside, 0o770)
+		tr.File("/home/plain/.npmrc", line, r0, testfs.NSOutside, 0o640)
+		tr.Dir("/home/setgid", r0, testfs.NSOutside, 0o2770)
+		tr.File("/home/setgid/.npmrc", line, r0, testfs.NSOutside, 0o660)
+		// CONTROL: a group that has a number in the namespace stays.
+		tr.Dir("/home/inside", r0, r0, 0o700)
+		tr.File("/home/inside/.npmrc", line, r0, r0+42, 0o640)
+		out, err := testfs.RunInUserNamespace(t, name, "SCH_USERNS_TREE="+tr.Root)
+		if err != nil || !strings.Contains(out, "--- PASS: "+name) {
+			t.Fatalf("as root of a user namespace: %v\n%s", err, out)
+		}
+		for _, c := range []struct {
+			home string
+			gid  int
+			why  string
+		}{
+			{"/home/plain", r0, "this process's group, as for a new file"},
+			{"/home/setgid", testfs.NSOutside, "the group the setgid directory hands on"},
+			{"/home/inside", r0 + 42, "CONTROL: a group that has a number stays"},
+		} {
+			var st syscall.Stat_t
+			if err := syscall.Stat(tr.Root+c.home+"/.npmrc", &st); err != nil || int(st.Uid) != r0 || int(st.Gid) != c.gid || st.Mode&0o7777 != 0o600 {
+				t.Errorf("%s/.npmrc is %d:%d %04o (%v); want %d:%d 0600 (%s)", c.home, st.Uid, st.Gid, st.Mode&0o7777, err, r0, c.gid, c.why)
+			}
+			if int(st.Gid) == testfs.NSNobody {
+				t.Errorf("%s/.npmrc was given the namespace's own group 65534", c.home)
+			}
+			if b, _ := tr.Read(c.home + "/.npmrc"); !strings.Contains(b, "ignore-scripts=true\n") || !strings.Contains(b, line) {
+				t.Errorf("%s/.npmrc after the merge:\n%s", c.home, b)
+			}
+		}
+		return
+	}
+
+	// The child, root of the namespace.
+	if canKeepGroup(65534) {
+		t.Error("the overflow id counts as a group this process may give")
+	}
+	if !canKeepGroup(42) {
+		t.Error("CONTROL: root may not give group 42, which has a number here")
+	}
+	r, err := trust.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for run := 1; run <= 2; run++ {
+		for _, home := range homes {
+			ex := &Executor{Resolver: r, Policy: trust.RootCaller(), UID: 0, GID: 0, Home: home}
+			rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{{Op: MergeNpmrc, Dest: home + "/.npmrc", Content: &settings,
+				Owner: &Owner{UID: 0, GID: 0}, Mode: "0600", Reason: "an existing file"}}})
+			switch {
+			case len(rs) != 1 || rs[0].Outcome == report.Refused:
+				t.Errorf("run %d %s: %+v", run, home, rs)
+			case run == 2 && rs[0].Outcome != string(safefs.Unchanged):
+				t.Errorf("run 2 %s: %s %q; want unchanged", home, rs[0].Outcome, rs[0].Detail)
+			}
+		}
+	}
+}

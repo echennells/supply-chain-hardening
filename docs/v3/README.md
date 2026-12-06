@@ -178,6 +178,17 @@ A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a
 group it has no number for.
 
+A file `sch` rewrites and keeps lines of (a merged npmrc, `/etc/environment`)
+keeps its old group, and nobody can read it who could not before. One group
+is not kept, in `sch apply` and in `sch root-apply` alike: inside a user
+namespace, a group that reads as the overflow id. That number may stand for a
+group outside the id map, and setting it would give the file the namespace's
+own group of that number, which is another group. The rewritten file gets the
+group a new file gets (root's, for a system file), and its group and other
+bits keep only what both had. A file that really belongs to the namespace's
+own group of that number is treated the same way and loses its group access:
+`sch` cannot tell the two apart.
+
 ## Hosts where only the home survives
 
 Some agent VMs are rebuilt between sessions and keep only the home directory.

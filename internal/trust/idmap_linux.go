@@ -135,6 +135,32 @@ func readDirACL(fd int) (bool, error) {
 	return hasDefaultACL(rd)
 }
 
+// GroupMayBeOutsideIDMap reports whether gid, a group number fstat showed for
+// an existing file, may stand for a group outside the id map of the user
+// namespace this process runs in. Such a number must not be handed back to
+// the kernel: a group outside the map reads as the overflow id, and a chown
+// to that number sets the namespace's own group of that number, which is
+// another group. Its members would then have the access the old group had
+// (review 2 of v3/env-fixes, EF2-3. MEASURED on b35617e: root's merge made a
+// system npmrc root:<outside> 0640 readable to the namespace's group 65534).
+//
+// It asks nothing about the file itself. In the initial namespace every
+// group has a number, so the answer is no. In a user namespace the overflow
+// id is ambiguous: the namespace's own group of that number reads the same.
+// The answer is yes for it, and the caller does not keep the group, which is
+// narrower for a file that really has the namespace's own group and never
+// wider. Where the id map cannot be read, the process may be in a user
+// namespace, so the overflow id is treated the same way. Where the overflow
+// id cannot be read either, the number an outside group reads as is not
+// known, and the answer is yes for every group.
+func GroupMayBeOutsideIDMap(gid uint32) bool {
+	if identity, err := gidMapIsIdentity(); err == nil && identity {
+		return false
+	}
+	og, err := overflowGID()
+	return err != nil || gid == og
+}
+
 func platformGroupOutsideIDMap(fd int, info Info) bool {
 	if idmapEUID() != 0 || info.UID != 0 || !info.IsDir() {
 		return false

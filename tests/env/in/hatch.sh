@@ -43,6 +43,10 @@ case ${1:-} in
   for h in hatch member kept; do
     expect_eq "/home/$h: owner, group, mode" "$NS_ROOT:$OUTSIDE:2770" "$(stat -c %u:%g:%a "/home/$h")"
   done
+  say "== seen from outside the namespace: a file sch rewrote did not get the namespace's own group 65534"
+  expect_eq "~/.npmrc after the merge: owner, group, mode" "$NS_ROOT:$OUTSIDE:600" "$(stat -c %u:%g:%a /home/hatch/.npmrc)"
+  expect "nothing under /home has the namespace's group 65534, but the home made with it" \
+    sh -c '[ "$(find /home -gid '"$NS_NOGROUP"' | sort | tr "\n" " ")" = "/home/shared " ]'
   finish ;;
 kept)
   say "== CONTROL: a process that kept a group from outside the map"

@@ -147,6 +147,45 @@ func saveIDMapHooks(t *testing.T) {
 	})
 }
 
+// A group number fstat showed goes back to the kernel only when it stands
+// for the group it names (GroupMayBeOutsideIDMap). In the initial namespace
+// it always does; in a user namespace the overflow id does not.
+func TestGroupMayBeOutsideIDMap(t *testing.T) {
+	saveIDMapHooks(t)
+	unreadable := errors.New("unreadable")
+	for _, c := range []struct {
+		name     string
+		identity bool
+		mapErr   error
+		og       uint32
+		ogErr    error
+		gid      uint32
+		want     bool
+	}{
+		{"CONTROL: the initial namespace, the overflow id", true, nil, 65534, nil, 65534, false},
+		{"CONTROL: the initial namespace, another group", true, nil, 65534, nil, 42, false},
+		{"CONTROL: the initial namespace, and the overflow id cannot be read", true, nil, 0, unreadable, 65534, false},
+		{"a user namespace, the overflow id", false, nil, 65534, nil, 65534, true},
+		{"CONTROL: a user namespace, a group that has a number", false, nil, 65534, nil, 42, false},
+		{"a user namespace with another overflow id", false, nil, 60000, nil, 60000, true},
+		{"CONTROL: a user namespace with another overflow id, where 65534 has a number", false, nil, 60000, nil, 65534, false},
+		{"the id map cannot be read, the overflow id", false, unreadable, 65534, nil, 65534, true},
+		{"CONTROL: the id map cannot be read, another group", false, unreadable, 65534, nil, 42, false},
+		{"a user namespace, and the overflow id cannot be read", false, nil, 0, unreadable, 42, true},
+		{"neither can be read", false, unreadable, 0, unreadable, 42, true},
+	} {
+		asked := 0
+		gidMapIsIdentity = func() (bool, error) { return c.identity, c.mapErr }
+		overflowGID = func() (uint32, error) { asked++; return c.og, c.ogErr }
+		if got := GroupMayBeOutsideIDMap(c.gid); got != c.want {
+			t.Errorf("%s: gid %d: %v; want %v", c.name, c.gid, got, c.want)
+		}
+		if c.identity && c.mapErr == nil && asked != 0 {
+			t.Errorf("%s: the overflow id was read; in the initial namespace one read is enough", c.name)
+		}
+	}
+}
+
 func TestIDMapIsIdentity(t *testing.T) {
 	for _, c := range []struct {
 		text string
