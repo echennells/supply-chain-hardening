@@ -1708,9 +1708,9 @@ func (c *runCtx) checkMavenGradleNuget() {
 }
 
 var (
-	xmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
-	mvnFailRe    = regexp.MustCompile(`(?i)<checksumPolicy>\s*fail\s*</checksumPolicy>`)
-	mvnWeakRe    = regexp.MustCompile(`(?i)<checksumPolicy>\s*(?:warn|ignore)\s*</checksumPolicy>`)
+	xmlCommentRe  = regexp.MustCompile(`(?s)<!--.*?-->`)
+	mvnFailRe     = regexp.MustCompile(`(?i)<checksumPolicy>\s*fail\s*</checksumPolicy>`)
+	mvnWeakRe     = regexp.MustCompile(`(?i)<checksumPolicy>\s*(?:warn|ignore)\s*</checksumPolicy>`)
 	nugetSigRe    = regexp.MustCompile(`(?is)<add\s+[^>]*key\s*=\s*"signatureValidationMode"[^>]*value\s*=\s*"require"[^>]*>`)
 	nugetSigRevRe = regexp.MustCompile(`(?is)<add\s+[^>]*value\s*=\s*"require"[^>]*key\s*=\s*"signatureValidationMode"[^>]*>`)
 	nugetClearRe  = regexp.MustCompile(`(?i)<clear\s*/?>`)
