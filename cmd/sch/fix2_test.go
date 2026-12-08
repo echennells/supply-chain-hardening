@@ -263,7 +263,7 @@ func TestRootApplyRefusesUntrustedSelf(t *testing.T) {
 	}
 	tr.SameSnapshot(before)
 	// Root as the invoker too: refuses before writing anything (including root's own home).
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 	code, _, errs = runSch("", "sch", "apply", "--env-layer")
 	if code != 1 || !strings.Contains(errs, "install sch as root") {
 		t.Fatalf("root invoker with an untrusted sch: %d %q", code, errs)
@@ -374,7 +374,7 @@ func TestApplyUnderDoasOrPkexecRefuses(t *testing.T) {
 	tr := fakeHost(t)
 	before := tr.Snapshot()
 	for _, v := range []string{"DOAS_USER", "PKEXEC_UID"} {
-		t.Setenv("SUDO_UID", "")
+		clearPrivEnv(t)
 		t.Setenv(v, "1000")
 		code, _, errs := runSch("", "sch", "apply")
 		if code != 2 || !strings.Contains(errs, "run as yourself") {

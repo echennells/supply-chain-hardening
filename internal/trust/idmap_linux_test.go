@@ -239,6 +239,25 @@ func TestResolverCachesOutsideIDMapProbe(t *testing.T) {
 	if got := r2.OutsideAcceptedDirs(); len(got) != 1 || got[0] != "/home" {
 		t.Fatalf("OutsideAcceptedDirs after accept = %v; want [/home]", got)
 	}
+	// P1R3-2 (sub-p12-drop-delete-unverified-cachehit): when a read-only preview
+	// marks the path unverified after idmapCache is already warm, a subsequent
+	// cached RootCaller accept clears outsideUnverified without re-probing.
+	if !r2.checkOutsideIDMap(int(f.Fd()), "/home", fakeInfo, RootCallerReadOnly()) {
+		t.Fatal("second read-only preview refused")
+	}
+	if got := r2.OutsideUnverifiedDirs(); len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("OutsideUnverifiedDirs before cache-hit accept = %v; want [/home]", got)
+	}
+	prevGroup := groupCalls
+	if !r2.checkOutsideIDMap(int(f.Fd()), "/home", fakeInfo, RootCaller()) {
+		t.Fatal("cache-hit real verify refused")
+	}
+	if groupCalls != prevGroup {
+		t.Fatalf("expected cache hit (groupCalls=%d); got %d", prevGroup, groupCalls)
+	}
+	if got := r2.OutsideUnverifiedDirs(); len(got) != 0 {
+		t.Fatalf("OutsideUnverifiedDirs after cache-hit accept = %v; want empty", got)
+	}
 }
 
 // P1R2-2 (r2-p10-drop-new-magics): verify every refused remote filesystem magic

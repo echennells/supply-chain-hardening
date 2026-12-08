@@ -229,7 +229,7 @@ func TestApplyWritesUnderHOME(t *testing.T) {
 	tr.Dir("/srv", 0, 0, 0o755)
 	tr.Dir("/srv/agent", 0, 0, 0o755)
 	homeOf = callerHome // the real rule; fakeHost puts the hook back
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 
 	// CONTROL: with no HOME, the passwd home.
 	t.Setenv("HOME", "")
@@ -264,7 +264,7 @@ func TestHomeThatFailsTheTrustRuleIsRefused(t *testing.T) {
 	}
 	tr := fakeHost(t)
 	homeOf = callerHome
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 	t.Setenv("HOME", "/home/u") // another account's directory: not root's to trust
 	before := tr.Snapshot()
 	code, out, errs := runSch("", "sch", "apply")
