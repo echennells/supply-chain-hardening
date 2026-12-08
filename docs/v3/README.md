@@ -190,8 +190,8 @@ whose group is not kept gets the group a new file gets (root's, for a system
 file), and its group and other bits keep only what both had. A file that
 really belongs to the namespace's own group of that number is treated the
 same way and loses its group access: `sch` does not ask the kernel which of
-the two it is, because the only question that tells is a write to the old
-file. Where the kernel's overflow id cannot be read and the id map does not
+the two it is, because the one question `sch` could ask as itself is a write to
+the old file. Where the kernel's overflow id cannot be read and the id map does not
 show the initial namespace, the number an outside group reads as is not
 known, and no group is kept.
 

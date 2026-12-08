@@ -914,12 +914,23 @@ var (
 	errAccountUnread = errors.New("the account database could not be read")
 )
 
+var lookupUserHome func(string) (string, error) // test hook for passwdHome (nil uses user.LookupId)
+
 func passwdHome(uid int) (string, error) {
-	u, err := user.LookupId(strconv.Itoa(uid))
+	id := strconv.Itoa(uid)
+	var home string
+	var err error
+	if lookupUserHome != nil {
+		home, err = lookupUserHome(id)
+	} else if u, lerr := user.LookupId(id); lerr != nil {
+		err = lerr
+	} else {
+		home = u.HomeDir
+	}
 	if err != nil {
 		return accountHome(uid, "", err)
 	}
-	return accountHome(uid, u.HomeDir, nil)
+	return accountHome(uid, home, nil)
 }
 
 // accountHome is passwdHome's rule, on the account database's answer: the

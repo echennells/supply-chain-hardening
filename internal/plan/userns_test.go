@@ -450,12 +450,14 @@ func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T
 	const name = "TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap"
 	const tok = "KEPT_GROUP_USER_TOKEN"
 	callers := []struct {
-		home   string
-		gid    int
-		groups []uint32
+		home    string
+		gid     int
+		groups  []uint32
+		ownStep bool // step Owner carries caller's own gid (cmd/sch's shape; KG1-9)
 	}{
-		{"/home/sup", 1000, []uint32{2000, 65534}},
-		{"/home/own", 65534, []uint32{1000, 2000}},
+		{"/home/sup", 1000, []uint32{2000, 65534}, false},
+		{"/home/own", 65534, []uint32{1000, 2000}, false},
+		{"/home/ownstep", 65534, []uint32{1000, 2000}, true},
 	}
 	files := []string{"out.npmrc", "nog.npmrc", "in.npmrc"}
 	root := os.Getenv("SCH_USERNS_TREE")
@@ -479,8 +481,8 @@ func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T
 			}
 			tr.File("/lists/"+strings.TrimPrefix(c.home, "/home/"), list, r0, r0, 0o644)
 		}
-		// One answer per file, in the order sup/out, sup/nog, sup/in, own/out,
-		// own/nog, own/in.
+		// One answer per file, in the order sup/{out,nog,in}, own/{out,nog,in},
+		// ownstep/{out,nog,in}.
 		accts := []testfs.Account{
 			{Name: "in the namespace's group 65534", UID: r0 + 2001, GID: r0 + 2001, Groups: []uint32{testfs.NSNobody}},
 			{Name: "in the namespace's group 2000", UID: r0 + 2002, GID: r0 + 2002, Groups: []uint32{r0 + 2000}},
@@ -489,20 +491,20 @@ func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T
 			{Name: "in the outside group", UID: r0 + 2005, GID: r0 + 2005, Groups: []uint32{testfs.NSOutside}},
 		}
 		wantBefore := map[string]string{
-			"in the namespace's group 65534": "010010",
-			"in the namespace's group 2000":  "001001",
-			"in the namespace's group 1000":  "000000",
-			"in no group":                    "000000",
-			"in the outside group":           "100100",
+			"in the namespace's group 65534": "010010010",
+			"in the namespace's group 2000":  "001001001",
+			"in the namespace's group 1000":  "000000000",
+			"in no group":                    "000000000",
+			"in the outside group":           "100100100",
 		}
 		// After: the group that has a number still reads its files (the
 		// CONTROL), and nobody else reads any.
 		wantAfter := map[string]string{
-			"in the namespace's group 65534": "000000",
-			"in the namespace's group 2000":  "001001",
-			"in the namespace's group 1000":  "000000",
-			"in no group":                    "000000",
-			"in the outside group":           "000000",
+			"in the namespace's group 65534": "000000000",
+			"in the namespace's group 2000":  "001001001",
+			"in the namespace's group 1000":  "000000000",
+			"in no group":                    "000000000",
+			"in the outside group":           "000000000",
 		}
 		before := testfs.Readers(t, "TestReadersChild", accts, paths)
 		for who, want := range wantBefore {
@@ -526,14 +528,18 @@ func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T
 				t.Fatal(err)
 			}
 			rel := strings.TrimPrefix(p, tr.Root)
+			isOwnStep := strings.HasPrefix(rel, "/home/ownstep/")
 			wantGID, wantMode := r0+testfs.UserGID, uint32(0o600)
+			if isOwnStep {
+				wantGID = testfs.NSNobody // caller's own primary gid; bits narrowed to 0600
+			}
 			if strings.HasSuffix(p, "/in.npmrc") {
 				wantGID, wantMode = r0+2000, 0o640 // CONTROL: its group and its bits stay
 			}
 			if int(st.Uid) != r0+u || int(st.Gid) != wantGID || st.Mode&0o7777 != wantMode {
 				t.Errorf("%s is %d:%d %04o; want %d:%d %04o", rel, st.Uid, st.Gid, st.Mode&0o7777, r0+u, wantGID, wantMode)
 			}
-			if int(st.Gid) == testfs.NSNobody {
+			if !isOwnStep && int(st.Gid) == testfs.NSNobody {
 				t.Errorf("%s has the namespace's own group 65534", rel)
 			}
 			if b, _ := tr.Read(rel); !strings.Contains(b, fmt.Sprintf("%s%d\n", tok, i)) || !strings.Contains(b, "ignore-scripts=true\n") {
@@ -546,7 +552,11 @@ func TestUnprivilegedCallerMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T
 	// Root of the namespace starts each caller as uid 1000.
 	for run := 1; run <= 2; run++ {
 		for _, c := range callers {
-			out, _ := testfs.RunAsGroups(t, u, c.gid, c.groups, "TestHelperMergeList", root, root+"/lists/"+strings.TrimPrefix(c.home, "/home/"))
+			childArgs := []string{root, root + "/lists/" + strings.TrimPrefix(c.home, "/home/")}
+			if c.ownStep {
+				childArgs = append(childArgs, "own")
+			}
+			out, _ := testfs.RunAsGroups(t, u, c.gid, c.groups, "TestHelperMergeList", childArgs...)
 			i := strings.Index(out, "RESULTS ")
 			if i < 0 {
 				t.Fatalf("run %d %s: the merge child: %s", run, c.home, out)

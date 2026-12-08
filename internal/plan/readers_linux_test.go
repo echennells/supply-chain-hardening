@@ -39,10 +39,14 @@ func TestHelperMergeList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	owner := userOwner
+	if len(args) > 2 && args[2] == "own" {
+		owner = &Owner{UID: os.Getuid(), GID: os.Getgid()}
+	}
 	var steps []Step
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		dest, mode, _ := strings.Cut(l, ":")
-		steps = append(steps, Step{Op: MergeNpmrc, Dest: dest, Owner: userOwner, Mode: mode, Reason: "npmrc",
+		steps = append(steps, Step{Op: MergeNpmrc, Dest: dest, Owner: owner, Mode: mode, Reason: "npmrc",
 			Content: str("; Managed by ansible-supply-chain-security\nignore-scripts=true\n")})
 	}
 	ex := &Executor{Resolver: r, Policy: trust.User(os.Getuid()), UID: os.Getuid(), GID: os.Getgid()}

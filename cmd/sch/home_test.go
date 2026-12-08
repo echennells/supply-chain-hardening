@@ -174,11 +174,44 @@ func TestAccountHomeTellsItsAnswersApart(t *testing.T) {
 	if got, err := accountHome(1000, "/home/u", nil); err != nil || got != "/home/u" {
 		t.Errorf("CONTROL, a usable account home: %q %v", got, err)
 	}
-	// And the real lookup reaches the rule: this process's own account.
+	// EF3-1: verify passwdHome itself routes the lookup's error and HomeDir
+	// through accountHome (both unreadable /etc/passwd and unusable "/").
+	savedLookup := lookupUserHome
+	defer func() { lookupUserHome = savedLookup }()
+
+	lookupUserHome = func(string) (string, error) {
+		return "", user.UnknownUserIdError(1000)
+	}
+	if _, err := passwdHome(1000); !errors.Is(err, errNoAccount) || errors.Is(err, errAccountUnread) {
+		t.Errorf("passwdHome(unknown): %v; want errNoAccount", err)
+	}
+
+	lookupUserHome = func(string) (string, error) {
+		return "", &fs.PathError{Op: "open", Path: "/etc/passwd", Err: syscall.EACCES}
+	}
+	if _, err := passwdHome(1000); !errors.Is(err, errAccountUnread) || errors.Is(err, errNoAccount) {
+		t.Errorf("passwdHome(EACCES): %v; want errAccountUnread", err)
+	}
+
+	lookupUserHome = func(string) (string, error) {
+		return "/", nil
+	}
+	if got, err := passwdHome(1000); err == nil || got != "" {
+		t.Errorf("passwdHome('/'): got %q err %v; want refusal", got, err)
+	}
+
+	lookupUserHome = func(string) (string, error) {
+		return "/home/u", nil
+	}
+	if got, err := passwdHome(1000); err != nil || got != "/home/u" {
+		t.Errorf("CONTROL passwdHome('/home/u'): got %q err %v", got, err)
+	}
+
+	lookupUserHome = nil
 	if u, err := user.LookupId(strconv.Itoa(os.Getuid())); err == nil {
 		want, wantErr := accountHome(os.Getuid(), u.HomeDir, nil)
 		if got, err := passwdHome(os.Getuid()); got != want || (err == nil) != (wantErr == nil) {
-			t.Errorf("passwdHome for this account: %q %v; want %q %v", got, err, want, wantErr)
+			t.Errorf("passwdHome real lookup: %q %v; want %q %v", got, err, want, wantErr)
 		}
 	}
 }
