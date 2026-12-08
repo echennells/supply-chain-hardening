@@ -471,6 +471,10 @@ func buildChildEnv(home string, pathDirs []string) []string {
 		"npm_config_update_notifier=false",
 		"NODE_DISABLE_COMPILE_CACHE=1",
 		"RUSTUP_AUTO_INSTALL=0",
+		"COREPACK_ENABLE_NETWORK=0",
+		"COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
+		"COMPOSER_DISABLE_NETWORK=1",
+		"DO_NOT_TRACK=1",
 	}
 	if home != "" {
 		env = append(env, "HOME="+home)

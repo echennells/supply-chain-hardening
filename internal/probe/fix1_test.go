@@ -127,6 +127,34 @@ func TestChildEnvWritesNoBytecode(t *testing.T) {
 	}
 }
 
+// Checkpoint 2 demo found yarn/pnpm corepack shims performing 54 outbound
+// connect() calls and writing 618 cache files during preflight. Ensure
+// buildChildEnv sets offline/no-prompt flags so probing never downloads.
+func TestChildEnvDisablesCorepackAndNetwork(t *testing.T) {
+	env := buildChildEnv("/home/u", []string{"/usr/bin"})
+	want := []string{
+		"COREPACK_ENABLE_NETWORK=0",
+		"COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
+		"COMPOSER_DISABLE_NETWORK=1",
+		"DO_NOT_TRACK=1",
+	}
+	for _, w := range want {
+		key, _, _ := strings.Cut(w, "=")
+		count := 0
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				count++
+				if kv != w {
+					t.Errorf("got %q; want %q", kv, w)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s set %d times in %q; want 1", key, count, env)
+		}
+	}
+}
+
 // S3C2-7 (D7, v2 parity): the npm version lines are tasks/npm_versions.yml's.
 // The first npm's first line counts when it looks like a version
 // ([0-9]*.[0-9]*.[0-9]*), else the answer is "-"; only X.Y.Z lines are kept
