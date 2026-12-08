@@ -175,7 +175,11 @@ func isRemoteFS(fd int) (bool, error) {
 	}
 	// Mask to uint32 so 32-bit architectures (where Statfs_t.Type is int32) do
 	// not sign-extend 0xff534d42 / 0xfe534d42 (P1R1-10).
-	switch uint32(st.Type) {
+	return isRemoteFSMagic(uint32(st.Type)), nil
+}
+
+func isRemoteFSMagic(magic uint32) bool {
+	switch magic {
 	case 0x6969, // NFS_SUPER_MAGIC
 		0xff534d42, // CIFS_SUPER_MAGIC
 		0x517b,     // SMB_SUPER_MAGIC
@@ -186,9 +190,9 @@ func isRemoteFS(fd int) (bool, error) {
 		0x00c36400, // CEPH_SUPER_MAGIC
 		0x01021997, // V9FS_MAGIC (9p)
 		0x564c:     // NCP_SUPER_MAGIC
-		return true, nil
+		return true
 	}
-	return false, nil
+	return false
 }
 
 func statCtime(fd int) (int64, int64, bool) {

@@ -228,6 +228,36 @@ func TestResolverCachesOutsideIDMapProbe(t *testing.T) {
 	if got := r2.OutsideUnverifiedDirs(); len(got) != 1 || got[0] != "/home" {
 		t.Fatalf("OutsideUnverifiedDirs = %v; want [/home]", got)
 	}
+	// P1R2-2 (r2-p12-drop-delete-unverified): accepting on the same Resolver
+	// clears the prior unverified entry.
+	if !r2.checkOutsideIDMap(int(f.Fd()), "/home", fakeInfo, RootCaller()) {
+		t.Fatal("real verify on same resolver refused")
+	}
+	if got := r2.OutsideUnverifiedDirs(); len(got) != 0 {
+		t.Fatalf("OutsideUnverifiedDirs after accept = %v; want empty", got)
+	}
+	if got := r2.OutsideAcceptedDirs(); len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("OutsideAcceptedDirs after accept = %v; want [/home]", got)
+	}
+}
+
+// P1R2-2 (r2-p10-drop-new-magics): verify every refused remote filesystem magic
+// (including kAFS, 9p, NCP) and local filesystem controls.
+func TestIsRemoteFSMagic(t *testing.T) {
+	for _, m := range []uint32{
+		0x6969, 0xff534d42, 0x517b, 0xfe534d42,
+		0x5346414f, 0x6b414653, 0x73757245, 0x00c36400,
+		0x01021997, 0x564c,
+	} {
+		if !isRemoteFSMagic(m) {
+			t.Errorf("isRemoteFSMagic(0x%x) = false; want true", m)
+		}
+	}
+	for _, local := range []uint32{0xef53, 0x794c7630, 0x01021994, 0x58465342} {
+		if isRemoteFSMagic(local) {
+			t.Errorf("CONTROL isRemoteFSMagic(0x%x) = true; want false", local)
+		}
+	}
 }
 
 func saveIDMapHooks(t *testing.T) {

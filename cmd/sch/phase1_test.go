@@ -117,6 +117,13 @@ func TestHomeOnlyHonorsInsideHomeToolDirs(t *testing.T) {
 	if _, extraOut := composerConfigDirs(r, trust.Root(), "/home/u", prCompXDGOut, true); extraOut != "" {
 		t.Errorf("CONTROL --home-only Composer outside XDG extra = %q; want empty", extraOut)
 	}
+	// P1R2-2 (r2-p1-composer-out-fallthrough): COMPOSER_HOME outside $HOME must
+	// NOT fall through to XDG_CONFIG_HOME inside $HOME under --home-only.
+	prCompOutWithXDGIn := prCompXDG
+	prCompOutWithXDGIn.ComposerHome = "/opt/comp"
+	if _, extraFall := composerConfigDirs(r, trust.Root(), "/home/u", prCompOutWithXDGIn, true); extraFall != "" {
+		t.Errorf("COMPOSER_HOME outside fell through to inside XDG: extra=%q; want empty", extraFall)
+	}
 }
 
 func TestComposerFallbackWithoutEtcXDG(t *testing.T) {
@@ -263,7 +270,53 @@ func TestPassiveBareRootNpmGlobalSymlinksAndNodeSource(t *testing.T) {
 	if got := passiveBareRootNpmGlobal(r3, root.DefaultAllowlist()); got != "/usr/etc/npmrc" {
 		t.Errorf("NodeSource /usr/bin/npm returned %q; want /usr/etc/npmrc", got)
 	}
+	// P1R2-4: existing root-owned /usr/local/etc/npmrc takes precedence over
+	// the absent-/usr/etc NodeSource heuristic (e.g. RHEL prefix=/usr/local).
+	tr3.Dirs("/usr/local/etc")
+	tr3.File("/usr/local/etc/npmrc", "prefix=/usr/local\n", 0, 0, 0o644)
+	if got := passiveBareRootNpmGlobal(r3, root.DefaultAllowlist()); got != "/usr/local/etc/npmrc" {
+		t.Errorf("P1R2-4 RHEL /usr/local/etc/npmrc returned %q; want /usr/local/etc/npmrc", got)
+	}
+	// P1R2-2 (r2-p5-drop-local-uid0): non-root /usr/local/etc/npmrc is ignored.
+	_ = os.Lchown(tr3.Path("/usr/local/etc/npmrc"), 1000, 1000)
+	_ = os.Remove(tr3.Path("/usr/bin/npm"))
+	if got := passiveBareRootNpmGlobal(r3, root.DefaultAllowlist()); got != "" {
+		t.Errorf("non-root /usr/local/etc/npmrc returned %q; want empty", got)
+	}
+	// P1R2-2 (r2-p5-drop-missing-check): regular file at /usr/etc alongside
+	// /usr/bin/npm must NOT trigger /usr/etc/npmrc.
+	tr3.File("/usr/bin/npm", "#!/bin/sh\nexit 0\n", 0, 0, 0o755)
+	tr3.File("/usr/etc", "not-a-dir\n", 0, 0, 0o644)
+	if got := passiveBareRootNpmGlobal(r3, root.DefaultAllowlist()); got != "" {
+		t.Errorf("regular file /usr/etc + /usr/bin/npm returned %q; want empty", got)
+	}
 	r3.Close()
+
+	// P1R2-5: non-root /usr/bin/npm is ignored when /usr/etc is absent.
+	tr4 := fakeHost(t)
+	tr4.Dirs("/usr/bin")
+	tr4.File("/usr/bin/npm", "#!/bin/sh\nexit 0\n", 1000, 1000, 0o755)
+	r4, err := trust.Open(tr4.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := passiveBareRootNpmGlobal(r4, root.DefaultAllowlist()); got != "" {
+		t.Errorf("non-root /usr/bin/npm returned %q; want empty", got)
+	}
+	r4.Close()
+
+	// P1R2-2 (r2-p8-drop-parse-ensure-refused, r2-p8-drop-countAllRefused):
+	// parseReportSummary and countAllRefused count refused ensure_dir/record steps.
+	_, _, parsedRef := parseReportSummary("refused       ensure_dir      /etc/uv: blocked\nrefused       record          /var/lib/x: blocked\nunchanged     write_file      /etc/pip.conf\n")
+	if parsedRef != 2 {
+		t.Errorf("parseReportSummary ensure_dir+record refused = %d; want 2", parsedRef)
+	}
+	tr5 := fakeHost(t)
+	tr5.File("/etc/uv", "blocker\n", 0, 0, 0o644) // causes ensure_dir /etc/uv + write_file /etc/uv/uv.toml refusal (2, not 1)
+	code5, out5, _ := runSch("", "sch", "preflight")
+	if code5 != 1 || !strings.Contains(out5, ", 2 refused)") {
+		t.Errorf("P1R2-2 preflight with refused ensure_dir /etc/uv: want ', 2 refused)', code=%d\n%s", code5, out5)
+	}
 }
 
 // P1R1-6 & P1R1-7 (npm-ext-false-main, d21-main-drop-readonly): verify npm 12
