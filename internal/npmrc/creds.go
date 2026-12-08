@@ -1,6 +1,7 @@
 package npmrc
 
 import (
+	"bytes"
 	"sort"
 	"strings"
 )
@@ -90,7 +91,7 @@ func WildcardExcludeLines(data []byte) []int {
 	seen := map[int]bool{}
 	inSection := false
 	lineNo := 0
-	rest := string(data)
+	rest := strings.TrimPrefix(string(data), bom)
 	for rest != "" {
 		lineNo++
 		line, nlRest, hasNL := strings.Cut(rest, "\n")
@@ -257,4 +258,232 @@ func isPortDigits(s string) bool {
 		n = n*10 + int(s[i]-'0')
 	}
 	return n <= 65535
+}
+
+// EffectiveIgnoreScripts returns the effective top-level boolean value of
+// ignore-scripts in an npmrc file using npm's ini 6.0.0 line splitting (CRLF,
+// LF, lone CR), UTF-8 BOM stripping, JSON-escaped key decoding, [section]
+// scoping, and last-line-wins semantics (P2B1-13). Returns (false, false) when
+// absent or when any dynamic ${VAR}, deep, NUL, or ambiguous construct is seen.
+func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return false, false
+	}
+	seen := false
+	inSection := false
+	for _, rawSeg := range splitNpmLines(strings.TrimPrefix(string(data), bom)) {
+		seg := decodeUTF8(rawSeg)
+		t := jsTrim(seg)
+		if t == "" || t[0] == ';' || t[0] == '#' {
+			continue
+		}
+		if isIniSectionHeader(seg) {
+			inSection = true
+			rb := strings.IndexByte(seg, ']')
+			sec := strings.ToLower(seg[1:rb])
+			if strings.Contains(sec, "ignore") || strings.Contains(sec, "${") {
+				return false, false
+			}
+			continue
+		}
+		if inSection {
+			continue
+		}
+		i := strings.IndexByte(seg, '=')
+		if i < 0 {
+			k := decodeKeyForScan(seg)
+			if k == "" || strings.Contains(k, "${") {
+				return false, false
+			}
+			lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
+			switch {
+			case lk == "ignore-scripts" || lk == "ignore_scripts" || lk == "ignorescripts":
+				seen, val = true, true
+			case lk == "no-ignore-scripts":
+				seen, val = true, false
+			case strings.HasPrefix(lk, "ignore-scripts."):
+				return false, false
+			}
+			continue
+		}
+		kRaw, vRaw := seg[:i], seg[i+1:]
+		if strings.Contains(vRaw, "\u2028") || strings.Contains(vRaw, "\u2029") {
+			return false, false
+		}
+		k := decodeKeyForScan(kRaw)
+		if k == "" || strings.Contains(k, "${") {
+			return false, false
+		}
+		lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
+		if strings.HasPrefix(lk, "ignore-scripts.") {
+			return false, false
+		}
+		if lk == "ignore-scripts" || lk == "ignore_scripts" || lk == "ignorescripts" {
+			v, decOK := decodeIniValue(vRaw)
+			if !decOK || strings.Contains(v, "${") {
+				return false, false
+			}
+			switch strings.ToLower(jsTrim(v)) {
+			case "true":
+				seen, val = true, true
+			case "false", "null", "":
+				seen, val = true, false
+			default:
+				return false, false
+			}
+		} else if lk == "no-ignore-scripts" {
+			v, decOK := decodeIniValue(vRaw)
+			if !decOK || strings.Contains(v, "${") {
+				return false, false
+			}
+			switch strings.ToLower(jsTrim(v)) {
+			case "true":
+				seen, val = true, false
+			case "false":
+				seen, val = true, true
+			default:
+				return false, false
+			}
+		}
+	}
+	return val, seen
+}
+
+var projectOverrideProbeSettings = []byte("; Managed by sch verify\n" +
+	"ignore-scripts=true\n" +
+	"ignore_scripts=true\n" +
+	"ignoreScripts=true\n" +
+	"no-ignore-scripts=false\n" +
+	"min-release-age=1\n" +
+	"min_release_age=1\n" +
+	"ignore-extension=true\n" +
+	"allow-git=none\n" +
+	"script-shell=true\n" +
+	"logs-dir=true\n")
+
+var projectSensitiveKeys = map[string]string{
+	"ignore-scripts":     "ignore-scripts",
+	"ignore_scripts":     "ignore-scripts",
+	"ignorescripts":      "ignore-scripts",
+	"no-ignore-scripts":  "no-ignore-scripts",
+	"min-release-age":    "min-release-age",
+	"min_release_age":    "min-release-age",
+	"minreleaseage":      "min-release-age",
+	"before":             "before",
+	"ignore-extension":   "ignore-extension",
+	"allow-git":          "allow-git",
+	"script-shell":       "script-shell",
+	"logs-dir":           "logs-dir",
+	"foreground-scripts": "foreground-scripts",
+	"rebuild-bundle":     "rebuild-bundle",
+	"strict-ssl":         "strict-ssl",
+	"userconfig":         "userconfig",
+	"globalconfig":       "globalconfig",
+	"cafile":             "cafile",
+}
+
+// ScanProjectOverrides inspects a repository-local .npmrc using ini 6.0.0
+// decoding and MergeWithOptions (P2B1-5). Returns sorted canonical key names
+// (never values; rule 1.9) and uncertain=true whenever a line cannot be judged
+// safely (NUL bytes, ${VAR} dynamic key, deep nesting, or unparsed section).
+func ScanProjectOverrides(data []byte) (keys []string, uncertain bool) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, true
+	}
+	found := map[string]bool{}
+	res, err := MergeWithOptions(data, true, projectOverrideProbeSettings, Options{
+		RemoveBefore:        true,
+		WarnWildcardExclude: true,
+	})
+	if err != nil {
+		uncertain = true
+	} else {
+		for _, rk := range res.Removed {
+			if canon, ok := projectSensitiveKeys[strings.ToLower(rk)]; ok {
+				found[canon] = true
+			} else {
+				found[rk] = true
+			}
+		}
+		for _, note := range res.Notes {
+			switch {
+			case strings.HasPrefix(note, "unsure "):
+				uncertain = true
+			case strings.HasPrefix(note, "stricter "):
+				found["min-release-age"] = true
+			case strings.HasPrefix(note, "removed "):
+				rk := strings.TrimPrefix(note, "removed ")
+				if canon, ok := projectSensitiveKeys[strings.ToLower(rk)]; ok {
+					found[canon] = true
+				} else {
+					found[rk] = true
+				}
+			case strings.Contains(note, "min-release-age-exclude"):
+				found["min-release-age-exclude(*)"] = true
+			}
+		}
+		if res.Copy && len(found) == 0 {
+			uncertain = true
+		}
+	}
+	if len(WildcardExcludeLines(data)) > 0 {
+		found["min-release-age-exclude(*)"] = true
+	}
+	inSection := false
+	for _, rawSeg := range splitNpmLines(strings.TrimPrefix(string(data), bom)) {
+		seg := decodeUTF8(rawSeg)
+		t := jsTrim(seg)
+		if t == "" || t[0] == ';' || t[0] == '#' {
+			continue
+		}
+		if isIniSectionHeader(seg) {
+			inSection = true
+			rb := strings.IndexByte(seg, ']')
+			sec := strings.ToLower(decodeKeyForScan(seg[1:rb]))
+			if sec == "" || strings.Contains(sec, "${") {
+				uncertain = true
+				continue
+			}
+			head, _, _ := strings.Cut(sec, ".")
+			if canon, ok := projectSensitiveKeys[head]; ok {
+				found[canon] = true
+			}
+			continue
+		}
+		if inSection {
+			continue
+		}
+		kRaw := seg
+		if i := strings.IndexByte(seg, '='); i >= 0 {
+			kRaw = seg[:i]
+			if strings.Contains(seg[i+1:], "\u2028") || strings.Contains(seg[i+1:], "\u2029") {
+				uncertain = true
+			}
+		}
+		k := decodeKeyForScan(kRaw)
+		if k == "" || strings.Contains(k, "${") {
+			uncertain = true
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
+		if canon, ok := projectSensitiveKeys[lk]; ok {
+			found[canon] = true
+			continue
+		}
+		head, _, hasDot := strings.Cut(lk, ".")
+		if hasDot {
+			if canon, ok := projectSensitiveKeys[head]; ok {
+				found[canon] = true
+			}
+		}
+	}
+	if len(found) == 0 {
+		return nil, uncertain
+	}
+	keys = make([]string, 0, len(found))
+	for k := range found {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys, uncertain
 }
