@@ -1,0 +1,220 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/echennells/supply-chain-hardening/internal/plan"
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/verify"
+)
+
+func cmdVerify(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var (
+		strict   bool
+		verbose  bool
+		asJSON   bool
+		quiet    bool
+		applyRun bool
+		failOn   string
+		ageHours int
+	)
+	fs.BoolVar(&strict, "strict", false, "also exit 1 on any WEAK row")
+	fs.BoolVar(&verbose, "verbose", false, "print full rationale for every row")
+	fs.BoolVar(&verbose, "v", false, "shorthand for --verbose")
+	fs.BoolVar(&asJSON, "json", false, "print machine-readable JSON on stdout")
+	fs.BoolVar(&quiet, "quiet", false, "suppress table output")
+	fs.BoolVar(&applyRun, "apply-run", false, "omit shell PATH and env-layer caveats")
+	fs.StringVar(&failOn, "fail-on", "any", "which GAP rows fail: any, config, or never")
+	fs.IntVar(&ageHours, "release-age-hours", 0, "override recorded release window in hours")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "sch verify: unexpected argument(s)")
+		return 2
+	}
+	switch failOn {
+	case "any", "config", "never":
+	default:
+		fmt.Fprintf(stderr, "sch verify: invalid --fail-on %s (want any, config, or never)\n", trust.Quote(failOn))
+		return 2
+	}
+	if ageHours != 0 {
+		if err := policy.CheckHours(ageHours); err != nil {
+			fmt.Fprintf(stderr, "sch verify: --release-age-hours: %v\n", err)
+			return 2
+		}
+	}
+
+	r, err := newResolver()
+	if err != nil {
+		fmt.Fprintln(stderr, "sch verify: "+err.Error())
+		return 2
+	}
+	defer r.Close()
+
+	euid := os.Geteuid()
+	opts := verify.Options{
+		Resolver:        r,
+		Allow:           root.DefaultAllowlist(),
+		Policy:          trust.Root(),
+		EUID:            euid,
+		Now:             nowUTC(),
+		Surface:         "role",
+		ApplyRun:        applyRun,
+		ReleaseAgeHours: ageHours,
+	}
+	// Decision 1 / rule 1.4: root reads ZERO caller env, cwd, or hostname.
+	if euid != 0 {
+		egid := os.Getegid()
+		opts.Policy, _ = trust.PrivateGroup(r, euid, egid)
+		if hs, herr := homeOf(euid); herr == nil {
+			opts.Home = hs.dir
+			opts.JVMHome = hs.jvm
+		}
+		if wd, werr := os.Getwd(); werr == nil {
+			opts.WorkDir = wd
+		}
+		if host, herr := os.Hostname(); herr == nil {
+			opts.Hostname = host
+		}
+	}
+
+	rep := verify.Run(opts)
+	if asJSON {
+		if err := verify.FormatJSON(stdout, rep); err != nil {
+			fmt.Fprintln(stderr, "sch verify: "+err.Error())
+			return 2
+		}
+	} else if !quiet {
+		verify.FormatTable(stdout, rep, verify.FormatOptions{Verbose: verbose})
+	}
+	return rep.ExitCode(strict, failOn)
+}
+
+// saveUserRecord records the per-user declared policy intent and file hashes
+// under <xdg>/supply-chain-hardening/record.json (zero secrets). Unchanged
+// repeat applies skip writing so `sch apply` stays idempotent.
+func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid, egid int, pr probe.Result, f flags, p *plan.Plan) string {
+	_ = egid
+	hs, err := homeOf(euid)
+	if err != nil || hs.dir == "" {
+		return ""
+	}
+	xdg := filepath.Join(hs.dir, ".config")
+	if pr.XDGConfigHome != "" && (!f.homeOnly || underHome(hs.dir, pr.XDGConfigHome)) {
+		xdg = pr.XDGConfigHome
+	}
+	recDir := filepath.Join(xdg, verify.UserRecordSubdir)
+	if ex.Home != "" && !underHome(ex.Home, recDir) {
+		return ""
+	}
+	xdgH, err := r.OpenDir(xdg, ex.Policy)
+	if err != nil {
+		return ""
+	}
+	defer xdgH.Close()
+	if _, err := safefs.EnsureDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: -1, GID: -1, Mode: 0o755}); err != nil {
+		return fmt.Sprintf("user intent record not written: %v", err)
+	}
+	dirH, err := r.OpenDir(recDir, ex.Policy)
+	if err != nil {
+		return fmt.Sprintf("user intent record not written: %v", err)
+	}
+	defer dirH.Close()
+
+	files := map[string]root.RecordEntry{}
+	for _, s := range p.Steps {
+		if s.Op != plan.WriteFile && s.Op != plan.MergeNpmrc {
+			continue
+		}
+		if fh, ferr := r.OpenFile(s.Dest, ex.Policy); ferr == nil {
+			fi := fh.Info()
+			if fi.IsRegular() && fi.Size <= 4<<20 {
+				if raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (4<<20)+1)); rerr == nil && len(raw) <= 4<<20 {
+					sum := sha256.Sum256(raw)
+					files[s.Dest] = root.RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+				}
+			}
+			fh.Close()
+		}
+	}
+
+	wantIntent := root.Intent{
+		AppliedAt:              nowUTC().UTC().Format(time.RFC3339),
+		ReleaseAgeHours:        f.opts.ReleaseAgeHours,
+		Configs:                f.opts.Configs,
+		EnvLayer:               f.opts.EnvLayer,
+		Podman:                 f.opts.Podman,
+		AgentHost:              f.opts.AgentHost,
+		PythonSafePath:         f.opts.PythonSafePath,
+		UVExcludeNewerEnv:      f.opts.UVExcludeNewerEnv,
+		Wrappers:               f.opts.Wrappers,
+		HomeOnly:               f.homeOnly,
+		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
+	}
+
+	var prevSum *[32]byte
+	if meta, serr := safefs.Stat(dirH, root.RecordName); serr == nil && meta.Kind == safefs.Regular && meta.Info.Size <= 1<<20 {
+		if fh, ferr := dirH.OpenFileAt(root.RecordName); ferr == nil {
+			raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (1<<20)+1))
+			fh.Close()
+			if rerr == nil && len(raw) <= 1<<20 {
+				s := sha256.Sum256(raw)
+				prevSum = &s
+				if prevRec, perr := root.ParseRecord(raw); perr == nil {
+					if prevRec.Intent.SamePolicy(&wantIntent) && recordFilesEqual(prevRec.Files, files) {
+						return ""
+					}
+				}
+			}
+		}
+	}
+
+	rec := root.Record{
+		Schema: root.RecordSchema,
+		Intent: &wantIntent,
+		Files:  files,
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("user intent record not written: %v", err)
+	}
+	data = append(data, '\n')
+	if _, err := safefs.CreateOrReplace(dirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: 0o644, Prev: prevSum}); err != nil {
+		return fmt.Sprintf("user intent record not written: %v", err)
+	}
+	return ""
+}
+
+func recordFilesEqual(a, b map[string]root.RecordEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		if vb, ok := b[k]; !ok || va != vb {
+			return false
+		}
+	}
+	return true
+}

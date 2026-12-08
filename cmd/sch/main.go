@@ -136,6 +136,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdPreflight(args[2:], stdout, stderr)
 	case "apply":
 		return cmdApply(args[2:], stdin, stdout, stderr)
+	case "verify":
+		return cmdVerify(args[2:], stdout, stderr)
 	case "root-apply":
 		return cmdRootApply(args[2:], stdin, stdout, stderr)
 	case "help", "-h", "--help":
@@ -153,6 +155,7 @@ func usage(w io.Writer) {
   version      print the version
   preflight    both halves as a dry run; sch writes nothing (the tools it asks their version run as you)
   apply        harden: your own files as you, then the root half through sudo
+  verify       check what package-manager protections are actually enforcing right now
   root-apply   the root half (run by apply through sudo; options on stdin)
 
 apply and preflight take:
@@ -168,6 +171,15 @@ apply and preflight take:
   --home-only                   your own files only: no sudo, nothing outside home
   --plan FILE|-                 your files from a plan instead of the built-in planner (not as root)
   --dry-run                     (apply) check every step and change nothing
+
+verify takes:
+  --strict                      also exit 1 on any WEAK row
+  --verbose, -v                 print full rationale for every row
+  --json                        emit machine-readable JSON document on stdout
+  --quiet                       suppress table output (exit code still reflects findings)
+  --apply-run                   omit shell PATH and env-layer propagation caveats
+  --fail-on any|config|never    which GAP rows produce exit 1 (default any)
+  --release-age-hours N         override recorded release window in hours
 `)
 }
 
@@ -402,6 +414,11 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		betweenCheckAndWrite()
 		userRs = ex.Apply(p)
 		userRefused = report.AnyRefused(userRs)
+		if !userRefused && f.planPath == "" && (euid != 0 || f.homeOnly) {
+			if note := saveUserRecord(r, ex, euid, os.Getegid(), pr, f, p); note != "" {
+				notes = append(notes, note)
+			}
+		}
 		rootRs, rootOut = nil, bytes.Buffer{}
 		switch {
 		case f.homeOnly:
