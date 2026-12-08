@@ -45,12 +45,25 @@ func TestCredentialKeys(t *testing.T) {
 			t.Errorf("secret/host/user leaked in credential label %q", k)
 		}
 	}
-	// CONTROL: clean RHEL/corporate file and query-param @ without path slash return nil (P1R1-4).
-	clean := "prefix=/usr/local\nregistry=https://registry.npmjs.org?email=a@b.example\ncafile=/etc/ssl/corp.pem\nignore-scripts=true\n"
+	// CONTROL: clean RHEL/corporate file and slashless query/fragment @ on plain,
+	// host:port, and IPv6 authorities return nil (P1R1-4, P1R2-1).
+	clean := strings.Join([]string{
+		"prefix=/usr/local",
+		"registry=https://registry.npmjs.org?email=a@b.example",
+		"registry=https://host.example:8443?email=a@b.example",
+		"registry=\"https://host.example:8443#a@b.example\"",
+		"registry=https://[::1]:8443?email=a@b.example",
+		"registry=https://[::1]?email=a@b.example",
+		"registry=https://@host.example/",
+		"cafile=/etc/ssl/corp.pem",
+		"ignore-scripts=true",
+		"",
+	}, "\n")
 	if got := CredentialKeys([]byte(clean)); len(got) != 0 {
 		t.Fatalf("CONTROL clean file: got %v; want empty", got)
 	}
-	// P1R1-4: escaped semicolon and @org:registry[] array key.
+	// P1R1-4 & P1R2-1: escaped semicolon, array keys, scoped proxy, and
+	// slashless token-as-username URLs with '@' in query/fragment.
 	for _, tc := range []struct {
 		name, line, want string
 	}{
@@ -60,6 +73,9 @@ func TestCredentialKeys(t *testing.T) {
 		{"scoped-reg-array", "@org:registry[]=https://u:p@h.example/\n", "scoped registry (URL credentials)"},
 		{"scoped-proxy", "//h.example/:proxy=http://u:p@p.example/\n", "scoped proxy (URL credentials)"},
 		{"bracket-key-before-cred", "[x]=1\nregistry=https://u:p@h.example/\n", "registry (URL credentials)"},
+		{"token-query-at", "registry=https://ghp_SECRET@host.example?email=a@b.example\n", "registry (URL credentials)"},
+		{"token-frag-at-quoted", "registry=\"https://ghp_SECRET@host.example#a@b.example\"\n", "registry (URL credentials)"},
+		{"token-frag-at-escaped", "registry=https://ghp_SECRET@host.example\\#a@b.example\n", "registry (URL credentials)"},
 	} {
 		g := CredentialKeys([]byte(tc.line))
 		if !slices.Equal(g, []string{tc.want}) {

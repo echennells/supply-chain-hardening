@@ -205,15 +205,55 @@ func hasURLCredentials(v string) bool {
 	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
 		rest = rest[:slash]
 	}
-	at := strings.LastIndexByte(rest, '@')
-	if at <= 0 {
+	q := strings.IndexAny(rest, "?#")
+	if q < 0 {
+		return strings.LastIndexByte(rest, '@') > 0
+	}
+	before := rest[:q]
+	// P1R2-1: catch passwordless token-as-username (and user:pass) before ?/#,
+	// even when the query or fragment contains another '@' (e.g.
+	// https://ghp_SECRET@host?email=a@b or #a@b).
+	if strings.IndexByte(before, '@') > 0 {
+		return true
+	}
+	// Distinguish passwords containing literal '?' or '#' (decoded from \#,
+	// e.g. https://u:p\#ss@host/) from host:port / [ipv6]:port followed by
+	// ?email=a@b or #a@b.
+	if strings.LastIndexByte(rest[q+1:], '@') < 0 {
 		return false
 	}
-	userinfo := rest[:at]
-	// Distinguish host?email=a@b / host#a@b from passwords containing literal
-	// '?' or '#' (e.g. decoded from \# in https://u:p\#ss@host/).
-	if q := strings.IndexAny(userinfo, "?#"); q >= 0 && strings.IndexByte(userinfo[:q], ':') < 0 {
+	return strings.IndexByte(before, ':') > 0 && !isPlainHostPort(before)
+}
+
+func isPlainHostPort(s string) bool {
+	if strings.HasPrefix(s, "[") {
+		rb := strings.IndexByte(s, ']')
+		if rb <= 1 {
+			return false
+		}
+		tail := s[rb+1:]
+		if tail == "" {
+			return true
+		}
+		return len(tail) > 1 && tail[0] == ':' && isPortDigits(tail[1:])
+	}
+	c := strings.IndexByte(s, ':')
+	if c <= 0 || strings.IndexByte(s[c+1:], ':') >= 0 {
 		return false
 	}
-	return true
+	return isPortDigits(s[c+1:])
+}
+
+func isPortDigits(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n <= 65535
 }
