@@ -510,6 +510,31 @@ func TestRecordTrust(t *testing.T) {
 		if c, _ := tr.Read(envLayerPath); c != string(content) {
 			t.Fatalf("env layer %q", c)
 		}
+		gotRec, found, err := ReadRecord(ex.Resolver, DefaultAllowlist())
+		if err != nil || !found || gotRec.Intent == nil {
+			t.Fatalf("ReadRecord after apply: found=%v err=%v intent=%+v", found, err, gotRec.Intent)
+		}
+		if gotRec.Intent.ReleaseAgeHours != 48 || !gotRec.Intent.EnvLayer || gotRec.Intent.AppliedAt != fixedTestNow.Format(time.RFC3339) {
+			t.Fatalf("unexpected intent: %+v", gotRec.Intent)
+		}
+		// Repeat identical apply with a later clock leaves record.json unchanged.
+		fLater := Facts{Now: fixedTestNow.Add(2 * time.Hour)}
+		want(t, ex.Apply(context.Background(), o, fLater), "unchanged", "unchanged", "unchanged")
+	})
+	t.Run("ReadRecord refuses non-root file and missing returns found=false", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err != nil {
+			t.Fatalf("missing record: found=%v err=%v", found, err)
+		}
+		tr.Dir(RecordDir, 0, 0, 0o755)
+		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, testfs.UID, testfs.UID, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("non-root record should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}{"extra":1}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("trailing JSON should fail: found=%v err=%v", found, err)
+		}
 	})
 }
 
