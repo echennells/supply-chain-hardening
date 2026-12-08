@@ -83,6 +83,9 @@ func TestHomeOnlySavesUserRecordIdempotently(t *testing.T) {
 	if err != nil || rec.Intent == nil || !rec.Intent.HomeOnly || rec.Intent.ReleaseAgeHours != 96 {
 		t.Fatalf("bad user record: err=%v rec=%+v", err, rec)
 	}
+	if rec.Intent.EnvLayer || rec.Intent.Podman || rec.Intent.Wrappers {
+		t.Fatalf("--home-only user record must record system-only switches as false: %+v", rec.Intent)
+	}
 	if len(rec.Files) == 0 {
 		t.Fatalf("user record Files map is empty")
 	}
