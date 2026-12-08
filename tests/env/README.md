@@ -28,9 +28,9 @@ with passwordless sudo. The default is the image `tests/privsep/run.sh` builds.
 with `go`. No network is used. The header of `run.sh` lists every setting.
 
 The `hatch` scenario makes a user namespace inside the container
-(`in/nsroot.py`). Rootless podman allows that. Docker's default seccomp profile
-may not; pass what your engine needs in `ENV_RUN_ARGS`. It is not wired into CI
-yet.
+(`in/nsroot.py`). Rootless podman allows that. Docker's default seccomp/AppArmor
+profile may not; pass what your engine needs in `ENV_RUN_ARGS` (CI runs both
+scenarios in `.github/workflows/privsep.yml` reusing `privsep-harness:ci`).
 
 Each scenario prints one `PASS` or `FAIL` line per check and ends with
 `RESULT: PASS` or `RESULT: FAIL (n)`. The driver exits 0 when every scenario

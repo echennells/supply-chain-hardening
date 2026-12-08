@@ -60,7 +60,7 @@ jobs:
         run: |
           # Product code in v2 and v3 layouts, and the harness. Anything we
           # cannot diff (a new branch, a force push, a manual run) runs.
-          re='^(action|files|defaults|tasks|templates|inventories|meta|handlers|vars|cmd|internal|pkg|tests/privsep)/'
+          re='^(action|files|defaults|tasks|templates|inventories|meta|handlers|vars|cmd|internal|pkg|tests/privsep|tests/env)/'
           re="$re"'|^(ansible\.cfg|site\.yml|go\.mod|go\.sum|[^/]+\.go|\.github/workflows/privsep\.yml)$'
           case "$EVENT" in
             pull_request) range="$PR_BASE...$PR_HEAD" ;;
@@ -274,9 +274,48 @@ jobs:
           cat "$RUNNER_TEMP/selftest/SELFTEST.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           exit "$rc"
 
+  env:
+    name: "env scenarios (hatch, grokbot)"
+    needs: [plan, image, build-sch]
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: privsep-image
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: privsep-sch-bin
+          path: ${{ runner.temp }}
+      - name: Load the image
+        run: |
+          chmod 0755 "$RUNNER_TEMP/sch"
+          zstd -dc "$RUNNER_TEMP/privsep-image.tar.zst" | docker load
+      - name: Run hatch and grokbot scenarios
+        env:
+          ENV_ENGINE: docker
+          ENV_IMAGE: ${{ env.PRIVSEP_IMAGE }}
+          ENV_SCH_BIN: ${{ runner.temp }}/sch
+          # hatch creates a user namespace inside the container (tests/env/in/nsroot.py).
+          ENV_RUN_ARGS: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+        run: |
+          set -euo pipefail
+          bash tests/env/run.sh -o "$RUNNER_TEMP/env" hatch grokbot
+      - name: Logs on failure
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP/env"/*.log; do
+            [ -f "$f" ] && { echo "== $f"; cat "$f"; }
+          done
+
   gate:
     name: "privsep gate"
-    needs: [plan, checker-unit, image, build-sch, scenarios, selftest]
+    needs: [plan, checker-unit, image, build-sch, scenarios, selftest, env]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -290,13 +329,14 @@ jobs:
           BUILD_SCH: ${{ needs.build-sch.result }}
           SCN: ${{ needs.scenarios.result }}
           SELF: ${{ needs.selftest.result }}
+          ENV_SCN: ${{ needs.env.result }}
         run: |
-          echo "plan=$PLAN run=$RUN unit=$UNIT image=$IMAGE build_sch=$BUILD_SCH scenarios=$SCN selftest=$SELF"
+          echo "plan=$PLAN run=$RUN unit=$UNIT image=$IMAGE build_sch=$BUILD_SCH scenarios=$SCN selftest=$SELF env=$ENV_SCN"
           [ "$PLAN" = success ] || { echo "the plan job did not succeed"; exit 1; }
           if [ "$RUN" != true ]; then
             echo "no product or harness path changed: nothing to run"
             exit 0
           fi
-          for r in "$UNIT" "$IMAGE" "$BUILD_SCH" "$SCN" "$SELF"; do
+          for r in "$UNIT" "$IMAGE" "$BUILD_SCH" "$SCN" "$SELF" "$ENV_SCN"; do
             [ "$r" = success ] || { echo "a privsep job did not succeed"; exit 1; }
           done
