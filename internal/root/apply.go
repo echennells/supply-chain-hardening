@@ -495,11 +495,15 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 			if e.DryRun {
 				detail = "after a 0600 copy (--accept-overwrite)"
 			} else {
-				cp, err := safefs.CopyBeside(h, name)
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
 				if err != nil {
 					return refused(s, err.Error())
 				}
-				detail = "the old file was copied to " + cp + " (0600)"
+				if reused {
+					detail = "an identical 0600 copy already exists at " + cp
+				} else {
+					detail = "the old file was copied to " + cp + " (0600)"
+				}
 			}
 			opts.Prev = &ent.SHA256
 		}
@@ -520,13 +524,35 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 // root, who reads everything anyway, and our modes grant no group or other
 // write. A new file is ours: root:root and the step's mode.
 //
-// Two files the mode bits do not describe are refused, with the reason
-// (S3C2R2-4, asked of the kernel per account in readers_linux_test.go): one
-// with an ACL, which the rewrite would drop (a group the ACL denied could then
-// read it), and one whose owner may not read it while its group or others may
-// (0044 of uid 1000): made root's, its old owner would read it as group or
-// other. Root does not know who is in the group, so it refuses whether or
-// not the old owner is.
+// One group does not stay: a number that may stand for a group outside the
+// id map of the user namespace root runs in (trust.GroupMayBeOutsideIDMap).
+// Handing that number back to the kernel would give the file the namespace's
+// own group of that number, and its members the old group's access. The file
+// becomes root:root instead, and the group and other bits each keep only
+// what both had: the old group's members are others now, and root's group
+// was among the others before. DECISION FOR ERIC (narrower, never wider): a
+// file that really belongs to the namespace's own group of that number loses
+// its group access too. Root does not ask the kernel which of the two it is.
+// It could: a chown of the old file to the number it shows is refused for a
+// group outside the map and granted for the namespace's own (MEASURED by
+// review 1 of v3/kept-group-userns, KG1-2, as root of a user namespace). That
+// question is a write to a file root has not yet decided to change, so root
+// drops the group in both cases instead.
+//
+// Three files the mode bits alone do not keep safe on rewrite are refused,
+// with the reason (S3C2R2-4, S3C2R3-2, asked of the kernel per account in
+// readers_linux_test.go):
+//   - one with an access ACL, which the rewrite would drop (a group the ACL
+//     denied could then read it);
+//   - one in a directory with a default POSIX ACL, which the new temp file
+//     would inherit and fchmod would unmask (exposing a 0640/0440 file to
+//     named ACL entries, S3C2R3-2);
+//   - one whose owner may not read it while its group or others may (0044 of
+//     uid 1000): made root's, its old owner would read it as group or other.
+//
+// DECISION FOR ERIC (S3C2R3-3): v2 does not inspect ACLs or owner-denied modes
+// before rewriting merged files. Here any of these three stops the apply
+// cleanly before writing (rule 1.8, rule 1.9, D2).
 func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, string) {
 	if ent.Kind != safefs.Regular {
 		return want, rootGID, ""
@@ -536,9 +562,15 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 	switch {
 	case ent.ACL:
 		return 0, 0, "has an ACL, which a rewrite would not keep, so who may read it could change; left as it is"
+	case ent.DirDefaultACL:
+		return 0, 0, "parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is"
 	case int(ent.Info.UID) != rootUID && perm&0o400 == 0 && mode&0o044 != 0:
 		return 0, 0, fmt.Sprintf("its owner (uid %d) may not read it but others may (mode %04o): made root's, uid %d could read it; left as it is",
 			ent.Info.UID, perm&0o777, ent.Info.UID)
+	}
+	if trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+		both := (mode >> 3) & mode & 0o007
+		return mode&^0o077 | both<<3 | both, rootGID, ""
 	}
 	return mode, int(ent.Info.GID), ""
 }
@@ -566,7 +598,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
 	}
-	res, err := npmrc.Merge(existing, ent.Kind == safefs.Regular, s.content)
+	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, s.content, npmrc.Options{
+		RemoveBefore:        true,
+		WarnWildcardExclude: true,
+	})
 	if err != nil {
 		return refused(s, err.Error())
 	}
@@ -576,6 +611,17 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	}
 	var notes []string
 	notes = append(notes, res.Notes...)
+	// DECISION FOR ERIC (decision 22, B+): keep merging system npmrc files
+	// (preserving RHEL prefix=/usr/local, corporate registries/proxies/CAs,
+	// and narrower 0600/0640 modes), and warn loudly — key names only, never
+	// printing secret values (rule 1.9) — when a world-readable file carries
+	// credential keys or auth-bearing URLs.
+	if mode&0o004 != 0 {
+		if creds := npmrc.CredentialKeys(res.Content); len(creds) > 0 {
+			notes = append(notes, fmt.Sprintf("warning: world-readable (%04o) file contains credential key(s) [%s]; move tokens to per-user ~/.npmrc (0600) or restrict file mode",
+				mode, strings.Join(creds, ", ")))
+		}
+	}
 	sum := sha256.Sum256(res.Content)
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {
@@ -588,11 +634,15 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {
-				cp, err := safefs.CopyBeside(h, name)
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
 				if err != nil {
 					return refused(s, err.Error())
 				}
-				notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				if reused {
+					notes = append(notes, "an identical 0600 copy already exists at "+cp)
+				} else {
+					notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				}
 			}
 		}
 	}

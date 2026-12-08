@@ -39,6 +39,10 @@ func npmrcSettings(w *writer, s Settings, d derived, f Facts) {
 		w.text(`allow-git=none
 `)
 	}
+	if d.npmIgnoreExtension {
+		w.text(`ignore-extension=true
+`)
+	}
 }
 
 // etcNpmrc is templates/etc-npmrc.j2: /etc/npmrc.
@@ -65,6 +69,10 @@ func etcNpmrc(w *writer, s Settings, d derived, f Facts) {
 	}
 	if d.npmAllowGit {
 		w.text(`allow-git=none
+`)
+	}
+	if d.npmIgnoreExtension {
+		w.text(`ignore-extension=true
 `)
 	}
 }

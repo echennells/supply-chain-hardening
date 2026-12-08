@@ -197,15 +197,18 @@ var ambientAllow = map[string]allow{
 	// The process itself.
 	"os.Geteuid": {why: "the process's own effective uid"},
 	"os.Getegid": {why: "the process's own effective gid"},
-	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1)",
-		in: []string{"internal/plan.canKeepGroup"}},
-	"os.Getpid":  {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
-	"os.Args":    {why: whyMain, in: inMain},
-	"os.Exit":    {why: whyMain, in: inMain},
-	"os.Stdin":   {why: whyMain, in: inMain},
-	"os.Stdout":  {why: whyMain, in: inMain},
-	"os.Stderr":  {why: whyMain, in: inMain},
-	"os.Getenv":  {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.Getgid":  {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
+	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
+		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups"}},
+	"os.Getpid": {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
+	"os.Args":   {why: whyMain, in: inMain},
+	"os.Exit":   {why: whyMain, in: inMain},
+	"os.Stdin":  {why: whyMain, in: inMain},
+	"os.Stdout": {why: whyMain, in: inMain},
+	"os.Stderr": {why: whyMain, in: inMain},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
+		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ": {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
 	"os.Chdir":   {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",
@@ -265,12 +268,15 @@ var ambientAllow = map[string]allow{
 	"syscall.SIGTERM":      {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
 	"syscall.SIGHUP":       {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
 
-	// The account database (a static build reads /etc/passwd; never $HOME).
+	// The account database (a static build reads /etc/passwd). $HOME is read
+	// once, by cmd/sch.callerHome (os.LookupEnv above).
 	"user.LookupId":     {why: "a uid's passwd home from the account database; user.Current would fall back to $HOME and is not allowed", in: []string{"cmd/sch.passwdHome"}},
 	"user.User.HomeDir": {why: "that passwd home", in: []string{"cmd/sch.passwdHome"}},
+	"user.UnknownUserIdError": {why: "telling a uid with no entry in the account database from a lookup that failed (rule 1.8: the note says which)",
+		in: []string{"cmd/sch.accountHome"}},
 
 	// Build facts.
-	"runtime.GOOS":             {why: whyVer + " and Darwin pnpm Library/Preferences path in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir"}},
+	"runtime.GOOS":             {why: whyVer + " and Darwin Library paths (pnpm, go/env) in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath"}},
 	"runtime.GOARCH":           {why: whyVer, in: inVer},
 	"runtime.Version":          {why: whyVer, in: inVer},
 	"debug.ReadBuildInfo":      {why: whyVer, in: inVer},
@@ -302,8 +308,9 @@ var ambientAllow = map[string]allow{
 	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
 	// Paths resolved against the working directory: constant absolute only.
-	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\")",
-		in: []string{"internal/trust.Open"}, cwdPath: 1, varPathIn: []string{"internal/trust.Open"}},
+	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID"},
+		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid"}, varPathIn: []string{"internal/trust.Open"}},
 	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
 	// Descriptor-relative calls.
@@ -317,6 +324,8 @@ var ambientAllow = map[string]allow{
 	"unix.RenameatxNp": {why: whyAt},
 	"unix.Linkat":      {why: whyAt},
 	"unix.Faccessat":   {why: whyAt},
+	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); owner and group stay as they are",
+		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner"}},
 
 	// Descriptor calls.
 	"unix.Close":      {why: whyFD},
@@ -327,7 +336,7 @@ var ambientAllow = map[string]allow{
 	"unix.Fchown":     {why: whyFD + " (a file this process created, or one the hard-link rule allows)"},
 	"unix.Flock":      {why: whyFD + " (root's lock file)"},
 	"unix.FcntlInt":   {why: whyFD + " (close-on-exec, dup)"},
-	"unix.Fgetxattr":  {why: whyFD + " (its ACL: macOS, and Linux's system.posix_acl_access)"},
+	"unix.Fgetxattr":  {why: whyFD + " (its ACL: macOS, and Linux's system.posix_acl_access and, for decision 17's directory, system.posix_acl_default)"},
 	"unix.CloseRange": {why: "marks inherited descriptors close-on-exec", in: inProc},
 	"unix.Getrlimit":  {why: "the open-file limit, to mark descriptors close-on-exec", in: inProc},
 	"unix.Rlimit":     {why: whyStat, in: inProc},
@@ -337,12 +346,16 @@ var ambientAllow = map[string]allow{
 	"unix.Statfs_t.*": {why: whyStat},
 	"unix.Rlimit.*":   {why: whyStat},
 
+	"unix.Timespec.Sec":  {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
+	"unix.Timespec.Nsec": {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
+
 	// Flags and constants.
 	"unix.O_RDONLY": {why: whyFlag}, "unix.O_WRONLY": {why: whyFlag}, "unix.O_RDWR": {why: whyFlag},
 	"unix.O_CREAT": {why: whyFlag}, "unix.O_EXCL": {why: whyFlag}, "unix.O_NOFOLLOW": {why: whyFlag},
 	"unix.O_NONBLOCK": {why: whyFlag}, "unix.O_NOCTTY": {why: whyFlag}, "unix.O_CLOEXEC": {why: whyFlag},
 	"unix.O_DIRECTORY": {why: whyFlag}, "unix.O_PATH": {why: whyFlag}, "unix.O_SYMLINK": {why: whyFlag},
 	"unix.AT_SYMLINK_NOFOLLOW": {why: whyFlag}, "unix.AT_REMOVEDIR": {why: whyFlag}, "unix.AT_EACCESS": {why: whyFlag},
+	"unix.AT_EMPTY_PATH": {why: whyFlag}, "unix.PROC_SUPER_MAGIC": {why: whyFlag},
 	"unix.W_OK": {why: whyFlag}, "unix.X_OK": {why: whyFlag},
 	"unix.RENAME_NOREPLACE": {why: whyFlag}, "unix.RENAME_EXCL": {why: whyFlag},
 	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag}, "unix.LOCK_SH": {why: whyFlag},

@@ -61,7 +61,18 @@ Root, or any account other than the attacker, must never:
   failed probes and `= ?` calls are judged too; any `dropped_unfinished` syscall
   or missing root exec of `/usr/local/bin/sch` is a harness error. Scenarios opt
   in to `/root` access (`V3_ALLOW_ROOT_HOME=1`), `/root`-only writes
-  (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). R1–R5 remain active
+  (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). Where root runs with a
+  `$HOME` other than `/root`, `V3_ROOT_HOME=<dir>` names it: the first two then
+  mean that directory, and the trust walk may look at the directories above it.
+  Where root must refuse its home (another account's, or group-writable),
+  `V3_HOME_REFUSED=1` (with `V3_ALLOW_ROOT_HOME=1` and `V3_NO_WRITES=1`) lets it
+  look at the home itself (listing it included) and the directories above it,
+  and at nothing below. Where that home is `/root`, the names under `/root`
+  that root's system half may read in every scenario stay readable.
+  Root may read `/proc/self/gid_map` and `/proc/sys/kernel/overflowgid`
+  (decision 17's first two questions; root's system half asks the same two
+  before it keeps the group of a file it merges into) and no other file
+  under `/proc/sys`. R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
   violation fails the job).
 

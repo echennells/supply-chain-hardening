@@ -127,6 +127,51 @@ func TestChildEnvWritesNoBytecode(t *testing.T) {
 	}
 }
 
+// Checkpoint 2 demo found yarn/pnpm corepack shims performing 54 outbound
+// connect() calls and writing 618 cache files during preflight. Ensure
+// buildChildEnv sets offline/no-prompt flags so probing never downloads.
+func TestChildEnvDisablesCorepackAndNetwork(t *testing.T) {
+	env := buildChildEnv("/home/u", []string{"/usr/bin"})
+	want := []string{
+		"COREPACK_ENABLE_NETWORK=0",
+		"COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
+		"COMPOSER_DISABLE_NETWORK=1",
+		"DO_NOT_TRACK=1",
+	}
+	for _, w := range want {
+		key, _, _ := strings.Cut(w, "=")
+		count := 0
+		for _, kv := range env {
+			if strings.HasPrefix(kv, key+"=") {
+				count++
+				if kv != w {
+					t.Errorf("got %q; want %q", kv, w)
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s set %d times in %q; want 1", key, count, env)
+		}
+	}
+}
+
+// P1R2-2 (r2-p9-probe-raw-gpath): NpmGlobalConfig is normalized via cleanAbsEnv.
+func TestProbeCleansNpmGlobalConfig(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr/bin", "/usr/local/etc", "/home/u")
+	tr.File("/usr/bin/npm", "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 11.10.0; exit 0; fi\necho /usr/local//etc/./npmrc\n", 0, 0, 0o755)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	sys := &sysDirs{binDirs: []string{"/usr/bin"}, etcXDG: "/etc/xdg"}
+	got := runWith(r, trust.Root(), "/home/u", 0, map[string]string{"PATH": "/usr/bin"}, sys)
+	if got.NpmGlobalConfig != "/usr/local/etc/npmrc" {
+		t.Fatalf("NpmGlobalConfig = %q; want /usr/local/etc/npmrc", got.NpmGlobalConfig)
+	}
+}
+
 // S3C2-7 (D7, v2 parity): the npm version lines are tasks/npm_versions.yml's.
 // The first npm's first line counts when it looks like a version
 // ([0-9]*.[0-9]*.[0-9]*), else the answer is "-"; only X.Y.Z lines are kept

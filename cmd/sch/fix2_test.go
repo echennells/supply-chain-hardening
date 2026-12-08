@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -370,20 +369,6 @@ func TestMainMarksInheritedFDs(t *testing.T) {
 	}
 }
 
-// M44, decision 1: the person's home comes from the account database, never
-// from $HOME.
-func TestPasswdHomeNotHOME(t *testing.T) {
-	u, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil {
-		t.Skipf("no account database entry for this uid: %v", err)
-	}
-	t.Setenv("HOME", "/tmp/hostile-home")
-	got, err := passwdHome(os.Getuid())
-	if err != nil || got != u.HomeDir || got == "/tmp/hostile-home" {
-		t.Fatalf("home %q %v; want the passwd home %q", got, err, u.HomeDir)
-	}
-}
-
 // I-c: under doas or pkexec too, sch apply refuses to run as root.
 func TestApplyUnderDoasOrPkexecRefuses(t *testing.T) {
 	tr := fakeHost(t)
@@ -400,7 +385,7 @@ func TestApplyUnderDoasOrPkexecRefuses(t *testing.T) {
 	tr.SameSnapshot(before)
 }
 
-// I-f: --home-only writes only inside the passwd home.
+// I-f: --home-only writes only inside the home.
 func TestHomeOnlyStaysInHome(t *testing.T) {
 	tr := fakeHost(t)
 	tr.Dirs("/etc", "/srv")

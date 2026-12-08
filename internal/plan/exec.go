@@ -24,13 +24,14 @@ import (
 // Executor applies a user's plan, in the user's own process.
 type Executor struct {
 	Resolver *trust.Resolver
-	// Policy is the user's (trust.PrivateGroup or trust.User), or trust.Root()
-	// when root itself is the invoker (a container or CI as root).
+	// Policy is the user's (trust.PrivateGroup or trust.User), or
+	// trust.RootCaller() when root itself is the invoker (a container or CI
+	// as root).
 	Policy trust.Policy
 	UID    int // the uid applying the plan; every step must be owned by it
 	GID    int
 	// Home, when set, confines every dest's directory to this directory as the
-	// trust walk finds it (root as invoker: root's passwd home, decision 1).
+	// trust walk finds it (root as invoker: its home, decisions 1 and 16).
 	Home   string
 	DryRun bool
 	// AcceptForeign allows replacing a foreign self_check user file after
@@ -190,11 +191,15 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		if e.DryRun {
 			detail = "stock config; after a 0600 copy"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
 				return "", "", err
 			}
-			detail = "stock config copied to " + cp + " (0600)"
+			if reused {
+				detail = "stock config; an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "stock config copied to " + cp + " (0600)"
+			}
 		}
 	default:
 		if !e.AcceptForeign {
@@ -204,11 +209,15 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		if e.DryRun {
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
 				return "", "", err
 			}
-			detail = "the old file was copied to " + cp + " (0600)"
+			if reused {
+				detail = "an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "the old file was copied to " + cp + " (0600)"
+			}
 		}
 	}
 	out, err := safefs.CreateOrReplace(h, name, want, opts)
@@ -234,6 +243,24 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 	detail := ""
 	if hasManagedHeader(existing, s.ManagedMarker) {
 		opts.Prev = &ent.SHA256
+		// Save a deduplicated 0600 copy when content differs so local edits
+		// added under an unsigned managed header (e.g. [[allow.exact]] in
+		// cooldown.toml or custom Gradle rules) are never silently lost.
+		if !bytes.Equal(existing, want) {
+			if e.DryRun {
+				detail = "after a 0600 copy"
+			} else {
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
+				if err != nil {
+					return "", "", err
+				}
+				if reused {
+					detail = "an identical 0600 copy already exists at " + cp
+				} else {
+					detail = "the old file was copied to " + cp + " (0600)"
+				}
+			}
+		}
 	} else {
 		if !e.AcceptForeign {
 			return "", "", fmt.Errorf("exists and does not carry our managed header; move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
@@ -242,11 +269,15 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		if e.DryRun {
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
 				return "", "", err
 			}
-			detail = "the old file was copied to " + cp + " (0600)"
+			if reused {
+				detail = "an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "the old file was copied to " + cp + " (0600)"
+			}
 		}
 	}
 	out, err := safefs.CreateOrReplace(h, name, want, opts)
@@ -279,7 +310,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return "", "", fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
 	}
-	res, err := npmrc.Merge(existing, ent.Kind == safefs.Regular, []byte(*s.Content))
+	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, []byte(*s.Content), npmrc.Options{
+		RemoveBefore:        true,
+		WarnWildcardExclude: true,
+	})
 	if err != nil {
 		return "", "", err
 	}
@@ -300,11 +334,15 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {
-				cp, err := safefs.CopyBeside(h, name)
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
 				if err != nil {
 					return "", "", err
 				}
-				notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				if reused {
+					notes = append(notes, "an identical 0600 copy already exists at "+cp)
+				} else {
+					notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				}
 			}
 		}
 	}
@@ -316,7 +354,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 // rewritten: nobody may read the new file who could not read the old one
 // (S3C2-1, rule 1.9). The mode is the step's less anything the old file did
 // not grant (v2's ucf_mode), and the old group stays where this process may
-// keep it. Where it may not, the file takes gid (the group the step asked
+// keep it (canKeepGroup: not a group it is not in, and not a number that may
+// stand for a group outside the id map of its user namespace, which the
+// kernel would turn into another group). Where it may not, the file takes
+// gid (the group the step asked
 // for; -1: this process's), so the old group's members fall to the other
 // bits and the new group's to the group bits: each keeps only what both the
 // old group and others had (S3C2R2-4: a 0604 file of a group the user is not
@@ -326,10 +367,16 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 // when the old group could not: DECISION FOR ERIC (narrower than v2, never
 // wider).
 //
-// Refused, as the mode bits do not describe them: a file with an ACL, which
-// the rewrite would drop; and someone else's file whose owner may not read it
-// while its group or others may, which becomes uid's (its old owner would
-// then read it as group or other).
+// Refused, as the mode bits alone do not keep them safe on rewrite: a file
+// with an access ACL, which the rewrite would drop; a file in a directory with
+// a default POSIX ACL, which the new temp file would inherit and fchmod would
+// unmask (S3C2R3-2); and someone else's file whose owner may not read it while
+// its group or others may, which becomes uid's (its old owner would then read
+// it as group or other).
+//
+// DECISION FOR ERIC (S3C2R3-3): v2 does not inspect ACLs or owner-denied modes
+// before rewriting merged files. Here any of these stops the apply cleanly
+// before writing (rule 1.8, rule 1.9, D2).
 func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.FileMode, int, error) {
 	old := ent.Info
 	if uid < 0 {
@@ -339,6 +386,8 @@ func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 	switch {
 	case ent.ACL:
 		return 0, 0, errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
+	case ent.DirDefaultACL:
+		return 0, 0, errors.New("parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is")
 	case int(old.UID) != uid && old.Perm()&0o400 == 0 && mode&0o044 != 0:
 		return 0, 0, fmt.Errorf("its owner (uid %d) may not read it but others may (mode %04o): made uid %d's, uid %d could read it; left as it is",
 			old.UID, old.Perm()&0o777, uid, old.UID)
@@ -351,8 +400,16 @@ func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 }
 
 // canKeepGroup: may this process give a file group gid? Root may give any
-// group; anyone else only its own groups.
+// group; anyone else only its own groups. Nobody may give back a number that
+// may stand for a group outside the id map of the user namespace the process
+// runs in (trust.GroupMayBeOutsideIDMap): the kernel would set the
+// namespace's own group of that number, which is another group. The file
+// then gets the group a new file gets: the step's, or the one the kernel
+// hands it (its directory's, where that is setgid).
 func canKeepGroup(gid int) bool {
+	if gid < 0 || trust.GroupMayBeOutsideIDMap(uint32(gid)) {
+		return false
+	}
 	if os.Geteuid() == 0 || gid == os.Getegid() {
 		return true
 	}

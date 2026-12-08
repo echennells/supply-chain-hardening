@@ -127,6 +127,11 @@ type Decisions struct {
 	// file, as action/harden.sh does (action/harden.sh:3742). The role leaves
 	// it out and says why in the file (templates/pnpm-rc.j2).
 	PnpmRCBlockExoticSubdeps bool
+	// NpmIgnoreExtension writes ignore-extension=true to npmrc files to block
+	// npm 12 extension scripts (.npm-extension.cjs) even when a user or project
+	// file tried to set ignore-extension=false (DECISION FOR ERIC, checkpoint 2
+	// item 26; zero value false keeps v2 golden byte parity).
+	NpmIgnoreExtension bool
 }
 
 // CrateVersion is one cargo_cooldown_allow_exact entry.
@@ -175,11 +180,12 @@ type Facts struct {
 
 // derived holds what defaults/main.yml computes from Settings and Facts.
 type derived struct {
-	h            int
-	cut          policy.Cutoffs
-	npmAge       bool // sch_npm_writes_min_release_age
-	npmAllowGit  bool // sch_npm_writes_allow_git
-	pnpmExcludes string
+	h                  int
+	cut                policy.Cutoffs
+	npmAge             bool // sch_npm_writes_min_release_age
+	npmAllowGit        bool // sch_npm_writes_allow_git
+	npmIgnoreExtension bool // NpmIgnoreExtension && policy.NpmWritesIgnoreExtension (P1R1-6)
+	pnpmExcludes       string
 }
 
 // Charsets for the values that land in files unescaped (v2 interpolates them
@@ -289,9 +295,10 @@ func (s Settings) derive(f Facts) (derived, error) {
 	}
 	return derived{
 		h: s.ReleaseAgeHours, cut: cut,
-		npmAge:       policy.NpmWritesMinReleaseAge(f.NpmVersions),
-		npmAllowGit:  policy.NpmWritesAllowGit(f.NpmVersions),
-		pnpmExcludes: jsonList(s.PnpmMinReleaseAgeExclude),
+		npmAge:             policy.NpmWritesMinReleaseAge(f.NpmVersions),
+		npmAllowGit:        policy.NpmWritesAllowGit(f.NpmVersions),
+		npmIgnoreExtension: s.Decisions.NpmIgnoreExtension && policy.NpmWritesIgnoreExtension(f.NpmVersions),
+		pnpmExcludes:       jsonList(s.PnpmMinReleaseAgeExclude),
 	}, nil
 }
 

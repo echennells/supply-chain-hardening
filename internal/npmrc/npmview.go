@@ -125,6 +125,14 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 					sec.targets, sec.dyn, secBefore = s.resolveTop(top)
 				}
 			}
+			if secBefore && s.removeBefore && s.ours("min-release-age") && !containsKey(sec.targets, "before") {
+				sec.targets = append(sec.targets, "before")
+				secTop, _ := topOfSplit(name)
+				if secTop != "before" && strings.Contains(secTop, "${") {
+					sec.dyn = true
+				}
+				secBefore = false
+			}
 			if sec.targets == nil {
 				sec.dyn = false
 			}
@@ -181,6 +189,13 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 		top, _ = topOfSplit(key)
 	}
 	ts, dyn, before := s.resolveTop(top)
+	if before && s.removeBefore && s.ours("min-release-age") && !containsKey(ts, "before") {
+		ts = append(ts, "before")
+		if top != "before" && strings.Contains(top, "${") {
+			dyn = true
+		}
+		before = false
+	}
 	return npmLine{kind: lineKey, targets: ts, dyn: dyn, before: before}
 }
 
@@ -902,6 +917,13 @@ func (s *scanner) dropCascades(kept []keptSeg) []keptSeg {
 				continue
 			}
 			ts, dyn, bef := s.resolveTop(dest)
+			if bef && s.removeBefore && s.ours("min-release-age") && !containsKey(ts, "before") {
+				ts = append(ts, "before")
+				if dest != "before" && strings.Contains(dest, "${") {
+					dyn = true
+				}
+				bef = false
+			}
 			if len(ts) > 0 {
 				for _, idx := range owners[k] {
 					h := remove[idx]

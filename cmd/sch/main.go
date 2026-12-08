@@ -45,6 +45,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
@@ -97,7 +98,7 @@ var (
 	newResolver = trust.System // where every trust walk starts
 	selfExe     = root.SelfExe // the running sch, trusted for root
 	selfPath    = os.Executable
-	homeOf      = passwdHome // an account's home, from the account database
+	homeOf      = callerHome // where the caller's own files go: $HOME, or else its passwd home (decision 16)
 	// runRootHelper runs the root half as root for a non-root sch apply.
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
@@ -327,6 +328,11 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			fmt.Fprintln(stderr, "sch: "+err.Error())
 			return 2
 		}
+	} else if euid == 0 && !f.homeOnly && f.opts.NpmGlobalPath == "" {
+		// Passive, non-executing discovery for bare-root runs (rule 1.4: zero
+		// execs; uses only paths already on the root allowlist and verifies
+		// Allowlist.Resolves so symlinks outside the allowlist are never followed).
+		f.opts.NpmGlobalPath = passiveBareRootNpmGlobal(r, root.DefaultAllowlist())
 	}
 
 	// Check before write (S3C2-2, v2 parity: v2's preflight stops the play
@@ -353,6 +359,11 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		rootLabel = "== root's files"
 		if preflight && euid != 0 {
 			rootLabel += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+			if rh, rerr := r.OpenDir(root.RootHome, trust.Root()); rerr == nil {
+				rh.Close()
+			} else if errors.Is(rerr, unix.EACCES) || errors.Is(rerr, unix.EPERM) {
+				notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
+			}
 		}
 		rootRs = rootHalf(r, f.opts, true)
 		rootRefused = report.AnyRefused(rootRs)
@@ -385,7 +396,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			}
 		}
 		fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
-		printNotes(stdout, notes)
+		printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 		return 1
 	default:
 		betweenCheckAndWrite()
@@ -410,27 +421,49 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	report.Print(stdout, userRs)
 	failed := userRefused || rootRefused
 	userChecked, userChanged, _ := report.Summary(userRs)
+	userRefusedN := countAllRefused(userRs)
+	var rootRefusedN int
 	fmt.Fprintln(stdout, rootLabel)
 	if rootRs != nil {
 		report.Print(stdout, rootRs)
 		rootChecked, rootChanged, _ = report.Summary(rootRs)
+		rootRefusedN = countAllRefused(rootRs)
 	} else if rootOut.Len() > 0 {
-		rootChecked, rootChanged, _ = parseReportSummary(rootOut.String())
+		rootChecked, rootChanged, rootRefusedN = parseReportSummary(rootOut.String())
 		io.Copy(stdout, &rootOut)
 	}
 	if rootErr != nil {
 		fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 	}
 
-	printNotes(stdout, notes)
-	if !preflight && !f.dryRun && !failed {
-		totalChecked := userChecked + rootChecked
-		totalChanged := userChanged + rootChanged
-		if totalChecked > 0 && totalChanged == 0 {
-			fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
-		}
+	printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+	totalChecked := userChecked + rootChecked
+	totalChanged := userChanged + rootChanged
+	totalRefused := userRefusedN + rootRefusedN
+	rootFailSuffix := ""
+	if rootErr != nil {
+		rootFailSuffix = "; root half failed"
+	}
+	switch {
+	case preflight:
+		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
+	case f.dryRun:
+		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
+	case !failed && totalChecked > 0 && totalChanged == 0:
+		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 	}
 	return exit(failed)
+}
+
+func outsideGroupNotes(r *trust.Resolver) []string {
+	var out []string
+	for _, d := range r.OutsideUnverifiedDirs() {
+		out = append(out, fmt.Sprintf("%s is group-writable with the user-namespace overflow group; read-only preflight/dry-run skipped fchownat verification (sch apply verifies before writing)", trust.Quote(d)))
+	}
+	for _, d := range r.OutsideAcceptedDirs() {
+		out = append(out, fmt.Sprintf("%s is group-writable with a group outside this user namespace; accepted for caller home files only assuming no other process or host account holds that group", trust.Quote(d)))
+	}
+	return out
 }
 
 func printNotes(stdout io.Writer, notes []string) {
@@ -506,6 +539,9 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			continue
 		}
 		if op == "ensure_dir" || op == "record" {
+			if outcome == report.Refused {
+				refused++
+			}
 			continue
 		}
 		checked++
@@ -522,9 +558,14 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 // user) and its executor.
 func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, probe.Result, []string, error) {
 	uid, gid := os.Geteuid(), os.Getegid()
-	home, err := homeOf(uid)
+	hs, err := homeOf(uid)
 	if err != nil {
 		return nil, nil, probe.Result{}, nil, err
+	}
+	home := hs.dir
+	var homeNotes []string
+	if hs.note != "" {
+		homeNotes = []string{hs.note}
 	}
 	ex := &plan.Executor{
 		Resolver:      r,
@@ -535,11 +576,18 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		Self:          selfBytes,
 	}
 	if uid == 0 {
-		ex.Policy, ex.Home = trust.Root(), home // root's own files, at root's passwd home
+		// Root's own files, below its home only. This is the one place
+		// decision 17/21's exception applies (trust.RootCaller). Read-only
+		// preflight and --dry-run skip fchownat so no ctime is bumped.
+		pol := trust.RootCaller()
+		if f.dryRun {
+			pol = trust.RootCallerReadOnly()
+		}
+		ex.Policy, ex.Home = pol, home
 	} else {
 		ex.Policy, _ = trust.PrivateGroup(r, uid, gid) // falls back to User(uid)
 		if f.homeOnly {
-			ex.Home = home // decision 1: --home-only writes at the passwd home only (I-f)
+			ex.Home = home // decisions 1 and 16: --home-only writes below the home only (I-f)
 		}
 	}
 	if f.planPath == "" {
@@ -547,8 +595,8 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		if uid != 0 {
 			pr = runProbe(r, ex.Policy, home)
 		}
-		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, f, pr)
-		return p, ex, pr, notes, err
+		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, hs.jvm, f, pr)
+		return p, ex, pr, append(homeNotes, notes...), err
 	}
 	var in io.Reader = stdin
 	if f.planPath != "-" {
@@ -560,7 +608,7 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		in = fh
 	}
 	p, err := plan.Parse(in)
-	return p, ex, probe.Result{}, nil, err
+	return p, ex, probe.Result{}, homeNotes, err
 }
 
 func selfBytes() ([]byte, error) {
@@ -574,8 +622,9 @@ func selfBytes() ([]byte, error) {
 
 // buildUserPlan renders every per-user config file (check before write: validate and
 // render everything before touching any file) and emits the user's steps.
-func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
+func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmHome string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
 	settings := render.Defaults()
+	settings.Decisions.NpmIgnoreExtension = true
 	settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
 	settings.AgentHost = f.opts.AgentHost
 	settings.PythonSafePath = f.opts.PythonSafePath
@@ -586,16 +635,24 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 	if err != nil {
 		return nil, nil, err
 	}
-	byName := make(map[string]string, len(rendered))
+	goEnvData, err := render.GoEnv(settings)
+	if err != nil {
+		return nil, nil, err
+	}
+	byName := make(map[string]string, len(rendered)+1)
 	for _, rf := range rendered {
 		byName[rf.Name] = string(rf.Data)
 	}
+	byName["go-env"] = string(goEnvData)
 	strPtr := func(name string) *string {
 		s := byName[name]
 		return &s
 	}
 
 	inHome := uid == 0 || f.homeOnly
+	allowDir := func(p string) bool {
+		return p != "" && (!inHome || underHome(home, p))
+	}
 	own := &plan.Owner{UID: uid, GID: gid}
 	var steps []plan.Step
 	seenDirs := map[string]bool{}
@@ -655,16 +712,16 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 	}
 
 	xdg := filepath.Join(home, ".config")
-	if !inHome && pr.XDGConfigHome != "" {
+	if allowDir(pr.XDGConfigHome) {
 		xdg = pr.XDGConfigHome
 	}
-	pnpmDir := pnpmConfigDir(home, pr.XDGConfigHome, inHome)
+	pnpmDir := pnpmConfigDir(home, pr.XDGConfigHome, allowDir(pr.XDGConfigHome))
 	cargoHome := filepath.Join(home, ".cargo")
-	if !inHome && pr.CargoHome != "" {
+	if allowDir(pr.CargoHome) {
 		cargoHome = pr.CargoHome
 	}
 	bunDir := home
-	if !inHome && pr.XDGConfigHome != "" {
+	if allowDir(pr.XDGConfigHome) {
 		bunDir = pr.XDGConfigHome
 	}
 	compBase, compExtra := composerConfigDirs(r, pol, home, pr, inHome)
@@ -707,29 +764,63 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 		addWrite(filepath.Join(compExtra, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.ComposerHome), "", "composer home hardening", false)
 	}
 
+	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
+	// and non-login/non-PAM shells; omits GOFLAGS=-mod=readonly).
+	addWrite(goEnvPath(home, xdg), "go-env", "0644", "", render.GoEnvMarker, "go toolchain and checksum hardening", false)
+
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
+	// Maven and Gradle take their home from the JVM's user.home, which is the
+	// account's passwd home, not $HOME (as v2: docs/limitations.md). Their
+	// files go there. Where that is outside the directory this run may write
+	// below (--home-only with $HOME somewhere else), or the account database
+	// gives a home that cannot be one (jvmHome is empty), they are left out
+	// and a note says so: a file under $HOME would protect nothing. Root as
+	// the caller never comes here with a tool found: it runs none
+	// (rootToolFilesNote).
+	var jvmNotes []string
+	jvmOutside := jvmHome == "" || (inHome && jvmHome != home)
+	jvmNote := func(tool string) {
+		if jvmHome == "" {
+			jvmNotes = append(jvmNotes, fmt.Sprintf("%s reads its settings below the account's home, and the account database gives none that can be a home directory; "+
+				"%s is not hardened", tool, tool))
+			return
+		}
+		jvmNotes = append(jvmNotes, fmt.Sprintf("%s reads its settings below the account's home %s, which is outside HOME (%s); "+
+			"this run writes below HOME only, so %s is not hardened", tool, trust.Quote(jvmHome), trust.Quote(home), tool))
+	}
 	if pr.HasMaven {
-		addWrite(filepath.Join(home, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven HTTPS enforcement", false)
+		if jvmOutside {
+			jvmNote("maven")
+		} else {
+			addWrite(filepath.Join(jvmHome, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven HTTPS enforcement", false)
+		}
 	}
 	if pr.HasGradle {
-		gradleHome := filepath.Join(home, ".gradle")
-		if !inHome && pr.GradleUserHome != "" {
-			gradleHome = pr.GradleUserHome
+		gradleHome := ""
+		switch {
+		case allowDir(pr.GradleUserHome):
+			gradleHome = pr.GradleUserHome // the directory gradle itself names
+		case !jvmOutside:
+			gradleHome = filepath.Join(jvmHome, ".gradle")
 		}
-		addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
+		if gradleHome == "" {
+			jvmNote("gradle")
+		} else {
+			addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
+		}
 	}
 	if pr.HasDotnet {
 		dotnetHome := home
-		if !inHome && pr.DotnetCLIHome != "" {
+		if allowDir(pr.DotnetCLIHome) {
 			dotnetHome = pr.DotnetCLIHome
 		}
 		addWrite(filepath.Join(dotnetHome, ".nuget", "NuGet", "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget signature verification", false)
 	}
-	if !inHome && pr.NpmGlobalConfig != "" && pr.NpmGlobalIsUser {
+	if allowDir(pr.NpmGlobalConfig) && pr.NpmGlobalIsUser {
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
 	}
 
-	notes := probe.SkippedProtections(settings, pr)
+	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
 	if uid == 0 {
 		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
 		// as root (tasks/npm_versions.yml) and leaves out a key the npm it
@@ -739,17 +830,113 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home strin
 		// version from .../node_modules/npm/package.json through the trust
 		// walk (no exec) would close most of the gap, at the cost of a list
 		// of paths root reads.
-		notes = append(notes, rootNpmVersionNote)
+		notes = append(notes, rootNpmVersionNote, rootToolFilesNote)
 	}
 	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil
 }
 
-// rootNpmVersionNote is the root invoker's note about npm (S3C2-9).
-const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so min-release-age and allow-git are written, " +
-	"as for an npm that does not say its version; npm 11.2.0 to 11.9.0 warns about one or both on every command"
+// rootNpmVersionNote is the root invoker's note about npm (S3C2-9, P1R1-6).
+const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so min-release-age, allow-git and ignore-extension are written, " +
+	"as for an npm that does not say its version; npm 11.2.0 to 11.x warns about keys it does not know on every command"
 
-func pnpmConfigDir(home, xdg string, inHome bool) string {
-	if !inHome && xdg != "" {
+// rootToolFilesNote: the per-user files that are written only for a tool the
+// probe found. Root as the caller runs no probe (decision 1), so it writes
+// none of them, wherever its home is, and says so (review 1 of v3/env-fixes,
+// EF1-4).
+const rootToolFilesNote = "maven, gradle and nuget: sch runs no tool as root, so it does not look for them, and their per-user files are not written"
+
+func countAllRefused(rs []report.Result) int {
+	n := 0
+	for _, r := range rs {
+		if r.Outcome == report.Refused {
+			n++
+		}
+	}
+	return n
+}
+
+// passiveBareRootNpmGlobal inspects allowlisted locations with zero execs and
+// zero file opens (safefs.Stat / fstatat only) for bare-root runs (P1R1-5).
+// It stats child directory names via their parent before calling OpenDir so a
+// root-owned symlink (e.g. /usr/local/etc -> /opt/secret) never even triggers
+// a transient openat on the symlink target directory (P1R2-3). Precedence
+// checks an existing root-owned /usr/local/etc/npmrc before the absent-/usr/etc
+// NodeSource heuristic so RHEL/Fedora prefix=/usr/local hosts stay covered
+// (P1R2-4).
+func passiveBareRootNpmGlobal(r *trust.Resolver, allow root.Allowlist) string {
+	openChildDir := func(parent, child string) (*trust.Handle, safefs.Kind, bool) {
+		ph, err := r.OpenDir(parent, trust.Root())
+		if err != nil {
+			return nil, 0, false
+		}
+		if !allow.Resolves(parent, ph.Path()) {
+			ph.Close()
+			return nil, 0, false
+		}
+		ent, serr := safefs.Stat(ph, child)
+		ph.Close()
+		if serr != nil {
+			return nil, 0, false
+		}
+		if ent.Kind != safefs.Directory {
+			return nil, ent.Kind, true
+		}
+		full := parent + "/" + child
+		ch, err := r.OpenDir(full, trust.Root())
+		if err != nil {
+			return nil, ent.Kind, true
+		}
+		if !allow.Resolves(full, ch.Path()) {
+			ch.Close()
+			return nil, ent.Kind, true
+		}
+		return ch, ent.Kind, true
+	}
+
+	usrEtc, usrEtcKind, usrOK := openChildDir("/usr", "etc")
+	if usrEtc != nil {
+		usrEtc.Close()
+		return "/usr/etc/npmrc"
+	}
+	if localEtc, _, ok := openChildDir("/usr/local", "etc"); ok && localEtc != nil {
+		e, err := safefs.Stat(localEtc, "npmrc")
+		localEtc.Close()
+		if err == nil && e.Kind == safefs.Regular && e.Info.UID == 0 {
+			return "/usr/local/etc/npmrc"
+		}
+	}
+	// On NodeSource Debian/Ubuntu containers npm reads /usr/etc/npmrc even when
+	// /usr/etc has not been created yet. Only trigger when /usr/etc is absent
+	// (not a symlink or file) and a root-owned /usr/bin/npm exists inside /usr/bin.
+	if usrOK && usrEtcKind == safefs.Missing {
+		if ub, _, ok := openChildDir("/usr", "bin"); ok && ub != nil {
+			npmEnt, npmErr := safefs.Stat(ub, "npm")
+			ub.Close()
+			if npmErr == nil && npmEnt.Info.UID == 0 && (npmEnt.Kind == safefs.Regular || npmEnt.Kind == safefs.Symlink) {
+				return "/usr/etc/npmrc"
+			}
+		}
+	}
+	return ""
+}
+
+func underHome(home, p string) bool {
+	if plan.CheckPath(home) != nil || plan.CheckPath(p) != nil {
+		return false
+	}
+	return p == home || strings.HasPrefix(p, home+"/")
+}
+
+func goEnvPath(home, xdg string) string {
+	// Go's os.UserConfigDir() ignores XDG_CONFIG_HOME on macOS.
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support", "go", "env")
+	}
+	return filepath.Join(xdg, "go", "env")
+}
+
+func pnpmConfigDir(home, xdg string, useXDG bool) string {
+	if useXDG && xdg != "" {
 		return filepath.Join(xdg, "pnpm")
 	}
 	if runtime.GOOS == "darwin" {
@@ -776,10 +963,12 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	hasConfig := pr.HasConfigComposer || trustedDirExists(r, pol, cfgDir)
 	hasDot := pr.HasDotComposer || trustedDirExists(r, pol, dotDir)
 	base = cfgDir
-	if !hasConfig && hasDot {
+	if !hasConfig && (hasDot || (pr.Probed && !pr.HasXDGEnv && !pr.HasEtcXDG)) {
+		// On minimal images without /etc/xdg or XDG_* vars, Composer reads
+		// ~/.composer/config.json rather than ~/.config/composer/config.json.
 		base = dotDir
 	}
-	if inHome || pr.ComposerVersion == nil {
+	if pr.ComposerVersion == nil {
 		return base, ""
 	}
 	var ch string
@@ -800,21 +989,110 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	default:
 		ch = dotDir
 	}
-	if ch != base {
+	if ch != base && (!inHome || underHome(home, ch)) {
 		extra = ch
 	}
 	return base, extra
 }
 
+// homes is where a caller's own files go.
+type homes struct {
+	dir  string // the caller's home: $HOME, or else its passwd home (decision 16)
+	jvm  string // where Maven and Gradle read: the passwd home; $HOME for a uid with no account or when the lookup failed; empty when the account's home cannot be one
+	note string // says when $HOME is not the account's home
+}
+
+// callerHome is where the caller's own files go (decision 16): the directory
+// $HOME names, because that is where the tools read their per-user config;
+// the account's home from the account database when there is no $HOME.
+//
+// sch never falls back from one to the other, because a file the tools do not
+// read protects nothing: a $HOME that is not a clean absolute path is refused
+// here, and a home that fails the caller's trust policy is refused when the
+// steps are applied (plan.Executor, trust.Policy). The note says when $HOME
+// is not the account's home.
+//
+// Only the caller's own half comes here. The root step (sch root-apply) takes
+// nothing from the environment, and sch apply refuses to run under sudo, so a
+// $HOME that sudo kept is never root's.
+//
+// DECISION FOR ERIC (rule 1.11): v2's role takes each account's home from the
+// account database, and its harden.sh --home-only takes $HOME; v3 takes $HOME
+// for every caller.
+func callerHome(uid int) (homes, error) {
+	env, _ := os.LookupEnv("HOME")
+	pw, pwErr := passwdHome(uid)
+	return homesFor(uid, env, pw, pwErr)
+}
+
+// homesFor is callerHome's rule, on what it read: $HOME (empty when unset)
+// and the account's home, or why there is none.
+func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
+	if env == "" {
+		return homes{dir: pw, jvm: pw}, pwErr
+	}
+	if err := plan.CheckPath(env); err != nil {
+		return homes{}, fmt.Errorf("HOME is %s, which cannot be the home directory: %v", trust.Quote(env), err)
+	}
+	switch {
+	case errors.Is(pwErr, errNoAccount):
+		return homes{dir: env, jvm: env, note: fmt.Sprintf("uid %d has no entry in the account database; its files go under HOME, %s", uid, trust.Quote(env))}, nil
+	case errors.Is(pwErr, errAccountUnread):
+		return homes{dir: env, jvm: env, note: fmt.Sprintf("%v, so whether the account has another home is not known; its files go under HOME, %s", pwErr, trust.Quote(env))}, nil
+	case pwErr != nil:
+		// The account has a home that cannot be one ("/", or not a clean
+		// path). The JVM tools read there, and sch writes nothing there.
+		return homes{dir: env, note: fmt.Sprintf("%v; the files go under HOME, %s", pwErr, trust.Quote(env))}, nil
+	case env != pw:
+		return homes{dir: env, jvm: pw, note: fmt.Sprintf("HOME is %s and the account database gives %s as this account's home; the files go under HOME, where the tools read them",
+			trust.Quote(env), trust.Quote(pw))}, nil
+	}
+	return homes{dir: env, jvm: pw}, nil
+}
+
+// errNoAccount: the uid has no entry in the account database.
+// errAccountUnread: the account database could not be asked, so whether the
+// uid has an entry is not known. The files go under HOME either way; the two
+// are told apart so the note says which happened (rule 1.8; review 2 of
+// v3/env-fixes, EF2-7: an unreadable /etc/passwd was reported as "no entry").
+var (
+	errNoAccount     = errors.New("no entry in the account database")
+	errAccountUnread = errors.New("the account database could not be read")
+)
+
+var lookupUserHome func(string) (string, error) // test hook for passwdHome (nil uses user.LookupId)
+
 func passwdHome(uid int) (string, error) {
-	u, err := user.LookupId(strconv.Itoa(uid))
+	id := strconv.Itoa(uid)
+	var home string
+	var err error
+	if lookupUserHome != nil {
+		home, err = lookupUserHome(id)
+	} else if u, lerr := user.LookupId(id); lerr != nil {
+		err = lerr
+	} else {
+		home = u.HomeDir
+	}
 	if err != nil {
-		return "", fmt.Errorf("no account for uid %d in the account database: %v", uid, err)
+		return accountHome(uid, "", err)
 	}
-	if plan.CheckPath(u.HomeDir) != nil {
-		return "", fmt.Errorf("uid %d: its home %s is not a clean absolute path", uid, trust.Quote(u.HomeDir))
+	return accountHome(uid, home, nil)
+}
+
+// accountHome is passwdHome's rule, on the account database's answer: the
+// home it gave, or why the lookup gave none.
+func accountHome(uid int, home string, lookupErr error) (string, error) {
+	var unknown user.UnknownUserIdError
+	switch {
+	case errors.As(lookupErr, &unknown):
+		return "", fmt.Errorf("uid %d: %w", uid, errNoAccount)
+	case lookupErr != nil:
+		return "", fmt.Errorf("uid %d: %w (%v)", uid, errAccountUnread, lookupErr)
 	}
-	return u.HomeDir, nil
+	if err := plan.CheckPath(home); err != nil {
+		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(home), err)
+	}
+	return home, nil
 }
 
 // rootHalf computes and applies root's steps (or previews them).

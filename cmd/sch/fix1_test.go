@@ -56,7 +56,7 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 func TestHelperRunAsUserRootRefuses(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
-	homeOf = func(int) (string, error) { return "/home/u", nil }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
 		if dry {
 			fmt.Fprintln(stdout, "refused       write_file      /etc/pip.conf: exists and is not in root's record")
@@ -142,14 +142,18 @@ func TestRootInvokerNpmNote(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "npm version not known: sch runs no tool as root") {
 		t.Fatalf("%d\n%s%s", code, out, errs)
 	}
+	// Root is also told which per-user files it never writes (EF1-4).
+	if !strings.Contains(out, "maven, gradle and nuget: sch runs no tool as root") {
+		t.Fatalf("no note about the tool files root does not write:\n%s%s", out, errs)
+	}
 	f, ok := parseFlags("preflight", nil, io.Discard, false)
 	r, err := trust.Open(tr.Root)
 	if !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	defer r.Close()
-	_, notes, err := buildUserPlan(r, trust.User(testfs.UID), testfs.UID, testfs.UserGID, "/home/u", f, probe.Result{Probed: true})
-	if err != nil || strings.Contains(strings.Join(notes, "\n"), "npm version not known") {
+	_, notes, err := buildUserPlan(r, trust.User(testfs.UID), testfs.UID, testfs.UserGID, "/home/u", "/home/u", f, probe.Result{Probed: true})
+	if err != nil || strings.Contains(strings.Join(notes, "\n"), "npm version not known") || strings.Contains(strings.Join(notes, "\n"), "sch runs no tool as root") {
 		t.Fatalf("CONTROL: %v %q", err, notes)
 	}
 }
@@ -160,7 +164,7 @@ func TestRootInvokerNpmNote(t *testing.T) {
 func TestHelperRunAsUserRefusedOnWrite(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
-	homeOf = func(int) (string, error) { return "/home/u", nil }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
 		fmt.Printf("ROOT-HELPER dry=%v\n", dry) // every call, whatever sch apply prints
 		return nil

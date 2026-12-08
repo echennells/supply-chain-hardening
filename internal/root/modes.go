@@ -6,7 +6,8 @@ import "io/fs"
 // option or input reaches them. FuzzRootInput and FuzzRootOptions check each
 // mode, uid and gid root sets against a table written in the test (F1 in the
 // second review). One fact narrows them: a file root merges into (an npmrc,
-// /etc/environment) keeps its group and loses any mode bit it did not have
+// /etc/environment) keeps its group, but for one that may be outside the id
+// map of root's user namespace, and loses any mode bit it did not have
 // (keptModeAndGroup in apply.go), so a merge never widens who can read it.
 const (
 	rootUID = 0

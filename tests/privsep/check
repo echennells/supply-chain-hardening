@@ -1047,6 +1047,19 @@ V3_ACCOUNT_AND_OS_READ = frozenset({
 V3_GO_RUNTIME_READ = frozenset({
     "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size",
 })
+# Decision 17: when root, as the caller, meets a directory of its own home
+# path that is root's and group-writable, it reads its own gid map and, in a
+# user namespace, the kernel's overflow gid, to find out whether the group is
+# outside the map. Root's system half reads the same two before it keeps the
+# group of a file it merges into (a group outside the map is not kept). Only
+# these two files, by these names, read-only. What the
+# test does next in a user namespace (getgroups, the ACL, fchownat on the
+# directory) is not allowed here: no scenario runs in a nested user namespace.
+# The directories above the two files are not readable: allow_read names the
+# files alone.
+V3_ID_MAP_READ = frozenset({
+    "/proc/self/gid_map", "/proc/sys/kernel/overflowgid",
+})
 V3_CGROUP_CPU_RE = re.compile(
     r"^/sys/fs/cgroup/(?:[A-Za-z0-9._/@:-]+/)?(?:cpu\.max|cpu\.cfs_quota_us|cpu\.cfs_period_us)\Z"
 )
@@ -1067,11 +1080,24 @@ def _ancestors(paths):
 class V3Policy:
     """Default-deny allowlist for v3 root (euid==0 or fsuid==0) syscalls."""
 
-    def __init__(self, allow_root_home=False, home_only=False, no_writes=False, allow_exec=()):
+    def __init__(self, allow_root_home=False, home_only=False, no_writes=False, allow_exec=(),
+                 root_home="/root", home_refused=False):
         self.home_only = bool(home_only)
         self.allow_root_home = bool(allow_root_home or home_only)
         self.no_writes = bool(no_writes)
+        # The home is one the root product must refuse (another account's, or
+        # group-writable): it may look at the home itself and at the
+        # directories above it to judge them, and at nothing below it.
+        self.home_refused = bool(home_refused)
+        if self.home_refused and (self.home_only or not self.no_writes or not self.allow_root_home):
+            raise ValueError("a refused v3 root home needs allow_root_home and no_writes, and excludes home_only")
         self.allow_exec_paths = frozenset(allow_exec or ())
+        # The home the root product runs with: the directory its $HOME names
+        # (decision 16), which is /root unless the scenario says otherwise. It
+        # counts only with allow_root_home or home_only.
+        self.root_home = root_home or "/root"
+        if not self.is_canonical(self.root_home) or self.root_home == "/":
+            raise ValueError("the v3 root home must be a canonical absolute path below /: %r" % (root_home,))
 
         self.write_files_by_dir = {}
         for p in V3_ROOT_WRITE_FILES:
@@ -1086,6 +1112,9 @@ class V3Policy:
                 self.read_exact.add(d + "/" + n)
                 self.read_exact.add(d + "/" + n + "-real")
         self.read_exact |= _ancestors(self.read_exact)
+        if self.allow_root_home:
+            # The trust walk judges every directory above the home.
+            self.read_exact |= _ancestors({self.root_home})
         self.read_exact = frozenset(self.read_exact)
 
     @staticmethod
@@ -1100,9 +1129,11 @@ class V3Policy:
     def _is_root_home_entry(self, path, include_root_dir=False):
         if not self.allow_root_home:
             return False
-        if path == "/root":
+        if path == self.root_home:
             return include_root_dir
-        return path.startswith("/root/")
+        if self.home_refused:
+            return False
+        return path.startswith(self.root_home + "/")
 
     def _is_aux_in_write_dir(self, path):
         parent = os.path.dirname(path)
@@ -1128,9 +1159,12 @@ class V3Policy:
             return True
         if path in ("/proc/self/mountinfo", "/proc/self/cgroup", "/proc/self/exe", "/proc/self/fd", "/dev/fd"):
             return True
+        if path in V3_ID_MAP_READ:
+            # Not in read_exact: that would make /proc and /proc/sys readable too.
+            return True
         for who in {str(x) for x in (pid, tgid) if x is not None}:
             if path in ("/proc/%s/mountinfo" % who, "/proc/%s/cgroup" % who,
-                        "/proc/%s/exe" % who, "/proc/%s/fd" % who):
+                        "/proc/%s/exe" % who, "/proc/%s/fd" % who, "/proc/%s/gid_map" % who):
                 return True
         if V3_CGROUP_CPU_RE.match(path) and "/.." not in path:
             return True
@@ -1509,7 +1543,7 @@ class Checker:
                  snapshot=None, content_fs=None, users_fs=None, strict=False,
                  nonce=None, entry_rc=None, dev_uid=1000, listener_pid=None,
                  v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
-                 v3_allow_exec=(), v3_initial_role=None):
+                 v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False):
         # fs: a FakeFS (tests) used as snapshot, content and end state; or None
         # with snapshot (entries), content_fs (RealFS) and users_fs given.
         self.content = content_fs or fs
@@ -1523,7 +1557,8 @@ class Checker:
         self.attackers = set(attacker_uids)
         self.rules = rules
         self.v3 = V3Policy(allow_root_home=v3_allow_root_home, home_only=v3_home_only,
-                           no_writes=v3_no_writes, allow_exec=v3_allow_exec)
+                           no_writes=v3_no_writes, allow_exec=v3_allow_exec, root_home=v3_root_home,
+                           home_refused=v3_home_refused)
         if v3_initial_role is not None:
             self.v3_initial_role = v3_initial_role
         else:
@@ -4187,9 +4222,16 @@ def main(argv=None):
     ap.add_argument("--rules", choices=("v2", "v3", "v3-deny"), default="v2",
                     help="v2: R1b is INFO; v3: counts R1b; v3-deny: default-deny root allowlist gate (Decision 14)")
     ap.add_argument("--v3-allow-root-home", action="store_true",
-                    help="v3-deny: allow root to access /root (for real-root-is-user runs)")
+                    help="v3-deny: allow root to access its home, /root (for real-root-is-user runs)")
     ap.add_argument("--v3-home-only", action="store_true",
-                    help="v3-deny: restrict root writes to /root/* only (implies --v3-allow-root-home)")
+                    help="v3-deny: restrict root writes to its home, /root/*, only (implies --v3-allow-root-home)")
+    ap.add_argument("--v3-root-home", default="/root",
+                    help="v3-deny: the home the root product runs with (its $HOME, decision 16), where it is "
+                         "not /root; --v3-allow-root-home and --v3-home-only then mean this directory")
+    ap.add_argument("--v3-home-refused", action="store_true",
+                    help="v3-deny: the root product must refuse its home: it may look at the home itself and "
+                         "the directories above it, and at nothing below it (needs --v3-allow-root-home and "
+                         "--v3-no-writes)")
     ap.add_argument("--v3-no-writes", action="store_true",
                     help="v3-deny: forbid all root filesystem writes/mutations (preflight)")
     ap.add_argument("--v3-allow-exec", action="append", default=[],
@@ -4245,7 +4287,8 @@ def main(argv=None):
                  nonce=a.nonce, entry_rc=a.entry_rc,
                  dev_uid=names.get(a.dev_user, 1000), listener_pid=a.listener_pid,
                  v3_allow_root_home=a.v3_allow_root_home, v3_home_only=a.v3_home_only,
-                 v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec)
+                 v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
+                 v3_home_refused=a.v3_home_refused)
     for e in errors:
         ck.herr(e)
     try:

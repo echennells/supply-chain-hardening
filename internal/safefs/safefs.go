@@ -108,17 +108,24 @@ func (k Kind) String() string {
 
 // Entry is what Inspect found at a name.
 type Entry struct {
-	Kind   Kind
-	Info   trust.Info
-	SHA256 [32]byte // Regular, when hashed
-	Target string   // Symlink
-	ACL    bool     // Regular, from ReadFile: it has an access ACL (trust.HasACL)
+	Kind          Kind
+	Info          trust.Info
+	SHA256        [32]byte // Regular, when hashed
+	Target        string   // Symlink
+	ACL           bool     // Regular, from ReadFile: it has an access ACL (trust.HasACL)
+	DirDefaultACL bool     // Regular, from ReadFile: parent directory has a default POSIX ACL (trust.HasDefaultACL, S3C2R3-2)
 }
 
 // Inspect looks at name in dir without following it. A regular file's content
 // is hashed; a link's target is read.
 func Inspect(dir *trust.Handle, name string) (Entry, error) {
 	return inspect(dir, name, true)
+}
+
+// Stat looks at name in dir without following links and without opening or
+// hashing regular files (fstatat AT_SYMLINK_NOFOLLOW only; readlinkat for links).
+func Stat(dir *trust.Handle, name string) (Entry, error) {
+	return inspect(dir, name, false)
 }
 
 // ReadFile inspects name in dir without following links and, when it is a
@@ -171,6 +178,10 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	if err != nil {
 		return Entry{}, nil, refusal(dir, name, "its ACL cannot be read", err)
 	}
+	dacl, err := trust.HasDefaultACL(dir.Fd())
+	if err != nil {
+		return Entry{}, nil, refusal(dir, name, "its parent directory's default ACL cannot be read", err)
+	}
 	if info2.Size > maxBytes {
 		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
 	}
@@ -181,7 +192,7 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	if int64(len(data)) > maxBytes {
 		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
 	}
-	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl}, data, nil
+	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl, DirDefaultACL: dacl}, data, nil
 }
 
 func inspect(dir *trust.Handle, name string, hash bool) (Entry, error) {
@@ -483,7 +494,7 @@ func setOwnerMode(fd int, o Options, created bool) error {
 		return errors.New("is not a regular file or directory")
 	}
 	if o.UID >= 0 || o.GID >= 0 {
-		if err := unix.Fchown(fd, o.UID, o.GID); err != nil {
+		if err := unix.Fchown(fd, o.UID, o.GID); err != nil && !(errors.Is(err, unix.EPERM) && hasOwner(info, o)) {
 			return fmt.Errorf("its owner cannot be set to %d:%d: %v", o.UID, o.GID, err)
 		}
 	}
@@ -492,6 +503,19 @@ func setOwnerMode(fd int, o Options, created bool) error {
 		return fmt.Errorf("its mode cannot be set: %v", err)
 	}
 	return nil
+}
+
+// hasOwner reports whether fstat already shows the owner and group asked for.
+// It decides one case only: the kernel refused the chown with EPERM. In a user
+// namespace a group outside the id map reads as the overflow id, and the
+// kernel will not set that number on a file even when the file already shows
+// it: a new file in a setgid directory of such a group is the case (MEASURED
+// 2026-12-05 on an agent VM: a new file in the home comes out 0:65534, and
+// chgrp 65534 on it is EPERM). Nothing is left to set there, so the file is
+// kept as the kernel made it. Keeping it changes nothing about the file, so
+// nobody gains access by this.
+func hasOwner(info trust.Info, o Options) bool {
+	return (o.UID < 0 || uint64(info.UID) == uint64(o.UID)) && (o.GID < 0 || uint64(info.GID) == uint64(o.GID))
 }
 
 func syncDir(dir *trust.Handle) { _ = unix.Fsync(dir.Fd()) }
@@ -727,6 +751,74 @@ func SweepTemps(dir *trust.Handle) ([]string, error) {
 		}
 	}
 	return removed, nil
+}
+
+var backupSuffixRe = regexp.MustCompile(`\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}:\d{2}:\d{2}(?:-\d+)?~$`)
+
+// CopyBesideDedup returns an existing 0600 single-link backup owned by this
+// process beside name when its content matches name byte-for-byte (avoiding
+// accumulating duplicate backups holding old secrets, matching v2 ucf_copy).
+// Otherwise it creates a new 0600 copy via CopyBeside. The bool reports
+// whether an existing backup was reused.
+func CopyBesideDedup(dir *trust.Handle, name string) (string, bool, error) {
+	if err := checkDir(dir, name); err != nil {
+		return "", false, err
+	}
+	ent, err := inspect(dir, name, true)
+	if err != nil {
+		return "", false, err
+	}
+	if ent.Kind != Regular {
+		if ent.Kind == Symlink {
+			return "", false, refusal(dir, name, "is a symbolic link; it is not copied", nil)
+		}
+		return "", false, refusal(dir, name, "is not a regular file; it is not copied", nil)
+	}
+	// Open "." fresh so directory listing never shifts dir.Fd()'s offset.
+	lfd, err := unix.Openat(dir.Fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err == nil {
+		df := os.NewFile(uintptr(lfd), dir.Path())
+		names, rerr := df.Readdirnames(-1)
+		df.Close()
+		if rerr == nil {
+			myUID := uint64(os.Geteuid())
+			best := ""
+			for _, n := range names {
+				loc := backupSuffixRe.FindStringIndex(n)
+				if loc == nil || n[:loc[0]] != name {
+					continue
+				}
+				// P1R1-2: filter metadata via fstatat(AT_SYMLINK_NOFOLLOW)
+				// BEFORE opening or hashing so root never reads a foreign or
+				// untrusted candidate in /etc (prevents R1b violations).
+				meta, merr := inspect(dir, n, false)
+				if merr != nil || meta.Kind != Regular {
+					continue
+				}
+				if uint64(meta.Info.UID) != myUID || meta.Info.Perm() != 0o600 || meta.Info.Nlink != 1 || meta.Info.Size != ent.Info.Size {
+					continue
+				}
+				cand, cerr := inspect(dir, n, true)
+				if cerr != nil || cand.Kind != Regular || !cand.Info.SameFile(meta.Info) {
+					continue
+				}
+				if uint64(cand.Info.UID) != myUID || cand.Info.Perm() != 0o600 || cand.Info.Nlink != 1 {
+					continue
+				}
+				if cand.Info.Size == ent.Info.Size && cand.SHA256 == ent.SHA256 && n > best {
+					best = n
+				}
+			}
+			if best != "" {
+				return best, true, nil
+			}
+		}
+	}
+	cp, err := CopyBeside(dir, name)
+	if err != nil {
+		return "", false, err
+	}
+	return cp, false, nil
 }
 
 // CopyBeside makes a 0600 copy of the regular file name, next to it, named as

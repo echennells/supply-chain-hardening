@@ -347,6 +347,86 @@ func TestCopyBeside(t *testing.T) {
 	noTemps(t, tr, "/home/u")
 }
 
+func TestCopyBesideDedup(t *testing.T) {
+	tr, r := setup(t)
+	tr.Dir("/home", 0, 0, 0o755)
+	tr.Dir("/home/u", u, u, 0o755)
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=SECRET1\n", u, u, 0o600)
+	h := openDir(t, r, "/home/u", trust.User(u))
+
+	cp1, reused1, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused1 {
+		t.Fatalf("first CopyBesideDedup: %q reused=%v err=%v", cp1, reused1, err)
+	}
+	cp2, reused2, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || !reused2 || cp2 != cp1 {
+		t.Fatalf("second identical CopyBesideDedup: %q reused=%v err=%v; want reuse of %q", cp2, reused2, err, cp1)
+	}
+	// CONTROL: changed content makes a new backup.
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=SECRET2\n", u, u, 0o600)
+	cp3, reused3, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused3 || cp3 == cp1 {
+		t.Fatalf("changed content CopyBesideDedup: %q reused=%v err=%v; want new copy", cp3, reused3, err)
+	}
+	// CONTROL: a backup with wider mode (0644) is NOT reused and NOT opened/hashed (P1R2-2).
+	if err := os.Chmod(tr.Path("/home/u/"+cp3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var hashed []string
+	savedHook := testHookBeforeHash
+	testHookBeforeHash = func(_ int, n string) { hashed = append(hashed, n) }
+	defer func() { testHookBeforeHash = savedHook }()
+	cp4, reused4, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused4 || cp4 == cp3 {
+		t.Fatalf("0644 backup reused: %q reused=%v err=%v", cp4, reused4, err)
+	}
+	for _, hn := range hashed {
+		if hn == cp3 {
+			t.Fatalf("0644 candidate %q was opened/hashed despite metadata pre-filter", cp3)
+		}
+	}
+	// CONTROL (P1R1-7, P1R2-2): hardlinked backup (Nlink > 1) is NOT reused and NOT opened/hashed.
+	if err := os.Link(tr.Path("/home/u/"+cp4), tr.Path("/home/u/hardlink-hold")); err != nil {
+		t.Fatal(err)
+	}
+	hashed = nil
+	cp5, reused5, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused5 || cp5 == cp4 {
+		t.Fatalf("hardlinked backup reused: %q reused=%v err=%v", cp5, reused5, err)
+	}
+	for _, hn := range hashed {
+		if hn == cp4 {
+			t.Fatalf("hardlinked candidate %q was opened/hashed despite metadata pre-filter", cp4)
+		}
+	}
+	// CONTROL (P1R1-7, P1R1-2, P1R2-2): wrong-UID backup is NOT reused and NOT opened/hashed.
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(tr.Path("/home/u/"+cp5), u, u); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(tr.Path("/home/u/" + cp4))
+		hashed = nil
+		cp6, reused6, err := CopyBesideDedup(h, ".npmrc")
+		if err != nil || reused6 || cp6 == cp5 {
+			t.Fatalf("wrong-UID backup reused: %q reused=%v err=%v", cp6, reused6, err)
+		}
+		for _, hn := range hashed {
+			if hn == cp5 {
+				t.Fatalf("wrong-UID candidate %q was opened/hashed despite metadata pre-filter (R1b)", cp5)
+			}
+		}
+		_ = os.Remove(tr.Path("/home/u/" + cp6))
+	}
+	testHookBeforeHash = savedHook
+	// CONTROL (P1R1-7): prefix collision (.npmrc.extra.<pid>.<ts>~) is NOT reused.
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=PREFIX_COLLIDE\n", u, u, 0o600)
+	tr.File("/home/u/.npmrc.extra.1.2026-01-01@00:00:00~", "//registry/:_authToken=PREFIX_COLLIDE\n", os.Geteuid(), os.Getegid(), 0o600)
+	cp7, reused7, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused7 || strings.HasPrefix(cp7, ".npmrc.extra.") {
+		t.Fatalf("prefix-collision backup reused: %q reused=%v err=%v", cp7, reused7, err)
+	}
+}
+
 func TestEnsureDir(t *testing.T) {
 	tr, r := setup(t)
 	d := openDir(t, r, "/etc", trust.Root())

@@ -1,6 +1,6 @@
 # v3-02-sch-apply-root: sch apply --env-layer run directly as root from an
 # untrusted working directory (/home/mallory) with hostile env traps in pass 2
-# (Decision 1: real root writes root's own files at /root, never $HOME).
+# (root's own files go below its home, here HOME=/root, its passwd home too).
 DESC="sch apply --env-layer as real root from /home/mallory (v3 default-deny)"
 NEED_SCH=1
 SCENARIO_RULES=v3-deny

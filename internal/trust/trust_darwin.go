@@ -163,6 +163,11 @@ func HasACL(fd int) (bool, error) {
 	return !ok || entries > 0, nil
 }
 
+// HasDefaultACL reports false on macOS: POSIX default ACLs are Linux-only.
+// APFS inheritable ACLs live in com.apple.system.Security (root-readable only;
+// non-root user-half inspection remains a documented known limit).
+func HasDefaultACL(fd int) (bool, error) { return false, nil }
+
 // onNosuidMount reports whether the file under fd is on a filesystem mounted
 // nosuid (every user mount is).
 func onNosuidMount(fd int) (bool, error) {
@@ -172,3 +177,15 @@ func onNosuidMount(fd int) (bool, error) {
 	}
 	return st.Flags&unix.MNT_NOSUID != 0, nil
 }
+
+// platformGroupOutsideIDMap: macOS has no user namespaces, so no group is
+// outside an id map (decision 17 is Linux only).
+func platformGroupOutsideIDMapReadOnly(fd int, info Info) bool { return false }
+
+func platformGroupOutsideIDMap(fd int, info Info) bool { return false }
+
+func statCtime(fd int) (int64, int64, bool) { return 0, 0, false }
+
+// GroupMayBeOutsideIDMap: no user namespaces here, so every group number
+// stands for the group it names.
+func GroupMayBeOutsideIDMap(gid uint32) bool { return false }

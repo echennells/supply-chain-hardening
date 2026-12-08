@@ -9,19 +9,25 @@ host v2 hardened: its env layer sets nothing.
 ## How it splits the work
 
 - **`sch apply` runs as you.** It writes your own files in its own process,
-  under the user trust policy, at your passwd home (never `$HOME`). Then it asks
-  sudo for the root half: `sudo sch root-apply`, with a few typed options on
+  under the user trust policy, below your home. Your home is the directory
+  `$HOME` names, because that is where the tools read their per-user config;
+  with no `$HOME` it is your passwd home. When the two differ, `sch` says so in
+  a note. It never falls back from one to the other: a `$HOME` that is not a
+  clean absolute path, or a home that fails the trust policy, is refused with
+  the reason. Then it asks sudo for the root half: `sudo sch root-apply`, with a few typed options on
   stdin, a minimal environment, and `/` as the working directory. It hands sudo
   only a root-trusted `sch` (itself if root-trusted, else an installed
   root-trusted copy such as `/usr/local/bin/sch`); without one, the root half is
   refused with an instruction to install `sch` as root. Started under sudo,
   doas or pkexec, `sch apply` refuses ("run as yourself"). Root running it
-  directly (a container, CI) writes root's own files at root's passwd home
-  (never in place through a mount), then applies its half itself — refusing up
-  front unless its own executable is root-trusted. `--home-only` skips the root
-  half and keeps user writes inside the passwd home.
+  directly (a container, CI) writes root's own files below its home, chosen
+  the same way and judged by root's trust policy (never in place through a
+  mount), then applies its half itself — refusing up front unless its own
+  executable is root-trusted. `--home-only` skips the root half and keeps user
+  writes inside the home.
 - **`sch root-apply` takes no content from anyone.** It changes directory to `/`
-  and refuses unless its own executable is root-trusted. Its only input is
+  and refuses unless its own executable is root-trusted. It reads nothing from
+  the environment, `$HOME` included. Its only input is
   `{"release_age_hours": N, "env_layer": bool, "wrappers": bool,
   "accept_overwrite": [...]}` on stdin (never a path), with `release_age_hours`
   in `1..8760`. It computes every step itself, from templates compiled into
@@ -53,7 +59,7 @@ host v2 hardened: its env layer sets nothing.
 
 | Package | What it does |
 |---|---|
-| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
+| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. For its own per-user files as the caller (`RootCaller`), root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below); `root-apply` and every executable keep the plain rule. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
 | `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
@@ -121,6 +127,126 @@ gofmt, the dependency check, the tests as the runner user and again as root on
 Linux and macOS, reproducible double builds of every target, and a weekly job
 that fuzzes each target for 10 minutes.
 
+## Root in a user namespace
+
+Some agent VMs run every command as root inside a user namespace, with a home
+that root owns, that is writable by its group (mode `2770`), and whose group is
+outside the namespace's id map. That group has no number inside the namespace,
+so no process can take it there (who can still hold it is below). For
+**root's own per-user files, when root is
+the caller of `sch apply`**, the trust rule accepts such a directory. Every
+part of this must hold, and anything else is refused as "writable by group":
+
+- `sch` runs as root, and root owns the directory;
+- `sch` is in a user namespace (`/proc/self/gid_map` is not the identity map);
+- the directory's group reads as the kernel's overflow id
+  (`/proc/sys/kernel/overflowgid`, normally 65534);
+- none of `sch`'s own groups (real gid, effective gid, supplementary groups)
+  reads as the overflow id;
+- the directory has no POSIX ACL, access or default;
+- the kernel refuses (`EPERM`) to set on the directory the group number it
+  reads as, and does set the owner the directory already has.
+
+What it is not used for:
+
+- **`sch root-apply`** (root's system files) never accepts such a directory.
+- **No executable is trusted through it.** Root as the caller, with `sch`
+  under such a home and without `--home-only`, is refused up front: the running
+  `sch` is not one root trusts. Use `--home-only` there.
+
+What `sch` cannot see: who else holds that group. A process keeps the groups
+it held when it entered the namespace, and the kernel grants it their access.
+Outside the namespace the group is an ordinary one: an account there that is
+in it, and can reach the directory, can write it too. `sch` can read only its
+own groups. It refuses when it holds such a group itself. Beyond that it
+relies on nobody but root holding the group: no other process in the
+namespace, and no account outside it that can reach the directory. Whoever
+holds it can write root's home there, with or without `sch`.
+
+The last part asks the kernel with `fchownat` on the directory. Known network
+filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `kAFS`, `CODA`, `CEPH`, `9p`,
+`NCP`) are refused before `fchownat` via `fstatfs` (decision 21; FUSE awaits
+measurement of the Hatch VM's filesystem type). Read-only `sch preflight` and
+`sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
+so directory change times are untouched (note: a directory whose `65534` group
+is actually mapped inside the namespace previews with an unverified note on
+preflight/dry-run and is refused by real `sch apply` before writing). Real
+`sch apply` caches each verified `fchownat` result on the resolver keyed by
+`(dev, ino, uid, gid, mode, ctime)` — one `fchownat` pair on a steady-state
+re-apply, or re-probed when creating top-level entries advances the home's
+`ctime`.
+Where the kernel's own permission check decides the call (measured: a local
+filesystem shared in from outside the namespace), it cannot change the group:
+for a group inside the map the call names the group the directory already has,
+and for one outside it the kernel grants the call only to a member of the group
+named, which the part above rules out. The owner question succeeds and changes
+nothing but the directory's change time. Not measured: FUSE without
+`default_permissions`, or a filesystem mounted inside the namespace; if the
+call is granted there, `sch` refuses the directory (not `EPERM`), and its group
+may have changed.
+
+A file `sch` creates in such a directory, when the directory is setgid, gets
+that same group from the kernel. `sch` leaves it: the kernel will not set a
+group it has no number for.
+
+A file `sch` rewrites and keeps lines of (a merged npmrc, `/etc/environment`)
+keeps its old group where `sch` may give it one, and nobody can read it who
+could not before. Run by an ordinary account, `sch apply` cannot give a file
+a group that account is not in. One more group is not kept, in `sch apply`
+and in `sch root-apply` alike:
+inside a user namespace, a group that reads as the overflow id. That number
+may stand for a group outside the id map, and setting it would give the file
+the namespace's own group of that number, which is another group. A file
+whose group is not kept gets the group a new file gets (root's, for a system
+file), and its group and other bits keep only what both had. A file that
+really belongs to the namespace's own group of that number is treated the
+same way and loses its group access: `sch` does not ask the kernel which of
+the two it is, because the one question `sch` could ask as itself is a write to
+the old file. Where the kernel's overflow id cannot be read and the id map does not
+show the initial namespace, the number an outside group reads as is not
+known, and no group is kept.
+
+## Hosts where only the home survives
+
+Some agent VMs are rebuilt between sessions and keep only the home directory.
+What `sch` wrote under the home is still there afterwards; what root wrote is
+not, and neither is `/usr/local/bin/sch`. Nothing runs on a schedule there, so
+the agent runs `sch` itself at the start of a session. Keep a copy of `sch`
+under the home, for example `~/.local/bin/sch`. `tests/env` runs both shapes
+below.
+
+- **Root is the only account, and nothing outside the home lasts** (root in a
+  user namespace, as above):
+
+  ```bash
+  ~/.local/bin/sch apply --home-only
+  ```
+
+  Exit status 0 means the files under the home are in place. The system files
+  and the env layer are not written: they would be gone at the next boot.
+
+- **An ordinary user with sudo:**
+
+  ```bash
+  sudo install -o root -g 0 -m 0755 ~/.local/bin/sch /usr/local/bin/sch
+  sch apply
+  ```
+
+  The first line gives root a copy it can trust; `sch apply` from the copy
+  under the home then hands that one to sudo. Without it, `sch apply` exits 1
+  and prints that line. Both lines can be run at every start: a run with
+  nothing to do changes nothing.
+
+  - **Other phase-1 hardening defaults:** system npmrc merges preserve existing
+    non-conflicting settings and narrower modes (`0600`/`0640`) without widening,
+    warning with key labels only when a world-readable file carries credentials
+    (decision 22, `B+`); `npmrc` merges strip `before` spellings (with a `0600`
+    copy), emit `ignore-extension=true` on npm 12+ / `< 11.2` / unknown versions,
+    and warn on wildcard `min-release-age-exclude` globs; user applies write
+    file-backed `go/env` (`~/.config/go/env` on Linux, `~/Library/Application Support/go/env`
+    on macOS) with `GOTOOLCHAIN=local` and checksum defaults, omitting `GOFLAGS`
+    (decision 24).
+
 ## Known limits
 
 - macOS: no `O_PATH`, so a directory on the way must be readable; `freadlink`
@@ -131,7 +257,20 @@ that fuzzes each target for 10 minutes.
   non-root walk, such as `sch apply` judging sudo, sees no ACL); a binary is
   executed by its path after the trust walk.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
-  no NSS): an LDAP or sssd account has no passwd home here, and `sch apply`
-  refuses for it.
+  no NSS): an LDAP or sssd account has no passwd home here. `sch apply` then
+  uses `$HOME` and says so in a note; with no `$HOME` either, it refuses. The
+  same holds where `/etc/passwd` cannot be read, and the note says that
+  instead. In both cases Maven's and Gradle's files go below `$HOME` too; a
+  JVM that takes another home for the account (its NSS home) does not read
+  them there.
+- Gradle and Maven take their home from the passwd entry, not from `$HOME`,
+  so their two files go below the passwd home. They are not written, and a
+  note says so, where `$HOME` is another directory and the run writes below
+  `$HOME` only (`--home-only`), and where the passwd entry's home cannot be a
+  home directory (`/`, or a path that is not clean). If the passwd home fails
+  the trust rule, that step is refused, and with it the whole run.
+- Root as the caller runs no tool, so it does not look for Maven, Gradle or
+  NuGet and writes none of their per-user files, wherever its home is. A note
+  says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).

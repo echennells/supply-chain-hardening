@@ -19,6 +19,7 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 		now = now.UTC()
 	}
 	s := render.Defaults()
+	s.Decisions.NpmIgnoreExtension = true
 	s.ReleaseAgeHours = o.ReleaseAgeHours
 	s.AgentHost = o.AgentHost
 	s.PythonSafePath = o.PythonSafePath
