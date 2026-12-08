@@ -67,12 +67,21 @@ func Gather(r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, erro
 			continue
 		}
 		for _, name := range rule.Names {
-			e, err := safefs.Inspect(d, name)
-			if err != nil || (e.Kind != safefs.Regular && e.Kind != safefs.Symlink) {
+			meta, err := safefs.Stat(d, name)
+			if err != nil || (meta.Kind != safefs.Regular && meta.Kind != safefs.Symlink) {
 				continue
 			}
 			t := Tool{Name: name, Path: rule.Path + "/" + name}
-			t.Wrapped = e.Kind == safefs.Regular && f.Self != nil && e.SHA256 == selfSum
+			// P1R3-5: never open/hash non-root or group/world-writable binaries
+			// (R1b), or root files whose size cannot match sch itself.
+			if meta.Kind == safefs.Regular && meta.Info.UID == 0 && meta.Info.Mode&0o022 == 0 &&
+				f.Self != nil && meta.Info.Size == int64(len(f.Self)) {
+				if e, err := safefs.Inspect(d, name); err == nil &&
+					e.Kind == safefs.Regular && e.Info.UID == 0 && e.Info.Mode&0o022 == 0 &&
+					e.Info.SameFile(meta.Info) && e.SHA256 == selfSum {
+					t.Wrapped = true
+				}
+			}
 			f.Tools = append(f.Tools, t)
 		}
 		d.Close()
@@ -80,13 +89,13 @@ func Gather(r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, erro
 	if rh, err := r.OpenDir(RootHome, trust.Root()); err == nil {
 		if allow.Resolves(RootHome, rh.Path()) {
 			f.HasRootHome = true
-			if e, err := safefs.Inspect(rh, ".composer"); err == nil && e.Kind == safefs.Directory {
+			if e, err := safefs.Stat(rh, ".composer"); err == nil && e.Kind == safefs.Directory {
 				f.RootHasDotComposer = true
 			}
-			if e, err := safefs.Inspect(rh, ".config"); err == nil && e.Kind == safefs.Directory {
+			if e, err := safefs.Stat(rh, ".config"); err == nil && e.Kind == safefs.Directory {
 				if cfg, err := r.OpenDir(RootHome+"/.config", trust.Root()); err == nil {
 					if allow.Resolves(RootHome+"/.config", cfg.Path()) {
-						if ce, err := safefs.Inspect(cfg, "composer"); err == nil && ce.Kind == safefs.Directory {
+						if ce, err := safefs.Stat(cfg, "composer"); err == nil && ce.Kind == safefs.Directory {
 							f.RootHasConfigComposer = true
 						}
 					}
