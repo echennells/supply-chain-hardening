@@ -239,6 +239,7 @@ var ambientAllow = map[string]allow{
 	"flag.(*FlagSet).StringVar": {why: whyFlags, in: inCmd, notPath: true},
 	"flag.(*FlagSet).Var":       {why: whyFlags, in: inCmd, notPath: true},
 	"flag.Flag":                 {why: whyFlags, in: inCmd},
+	"flag.Flag.Name":            {why: whyFlags, in: inCmd},
 	"flag.(*FlagSet).Parse":     {why: whyFlags, in: inCmd},
 	"flag.(*FlagSet).Visit":     {why: whyFlags, in: inCmd},
 	"flag.(*FlagSet).NArg":      {why: whyFlags, in: inCmd},
