@@ -163,6 +163,11 @@ func HasACL(fd int) (bool, error) {
 	return !ok || entries > 0, nil
 }
 
+// HasDefaultACL reports false on macOS: POSIX default ACLs are Linux-only.
+// APFS inheritable ACLs live in com.apple.system.Security (root-readable only;
+// non-root user-half inspection remains a documented known limit).
+func HasDefaultACL(fd int) (bool, error) { return false, nil }
+
 // onNosuidMount reports whether the file under fd is on a filesystem mounted
 // nosuid (every user mount is).
 func onNosuidMount(fd int) (bool, error) {

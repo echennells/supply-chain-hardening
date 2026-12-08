@@ -535,13 +535,20 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 // question is a write to a file root has not yet decided to change, so root
 // drops the group in both cases instead.
 //
-// Two files the mode bits do not describe are refused, with the reason
-// (S3C2R2-4, asked of the kernel per account in readers_linux_test.go): one
-// with an ACL, which the rewrite would drop (a group the ACL denied could then
-// read it), and one whose owner may not read it while its group or others may
-// (0044 of uid 1000): made root's, its old owner would read it as group or
-// other. Root does not know who is in the group, so it refuses whether or
-// not the old owner is.
+// Three files the mode bits alone do not keep safe on rewrite are refused,
+// with the reason (S3C2R2-4, S3C2R3-2, asked of the kernel per account in
+// readers_linux_test.go):
+//   - one with an access ACL, which the rewrite would drop (a group the ACL
+//     denied could then read it);
+//   - one in a directory with a default POSIX ACL, which the new temp file
+//     would inherit and fchmod would unmask (exposing a 0640/0440 file to
+//     named ACL entries, S3C2R3-2);
+//   - one whose owner may not read it while its group or others may (0044 of
+//     uid 1000): made root's, its old owner would read it as group or other.
+//
+// DECISION FOR ERIC (S3C2R3-3): v2 does not inspect ACLs or owner-denied modes
+// before rewriting merged files. Here any of these three stops the apply
+// cleanly before writing (rule 1.8, rule 1.9, D2).
 func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, string) {
 	if ent.Kind != safefs.Regular {
 		return want, rootGID, ""
@@ -551,6 +558,8 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 	switch {
 	case ent.ACL:
 		return 0, 0, "has an ACL, which a rewrite would not keep, so who may read it could change; left as it is"
+	case ent.DirDefaultACL:
+		return 0, 0, "parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is"
 	case int(ent.Info.UID) != rootUID && perm&0o400 == 0 && mode&0o044 != 0:
 		return 0, 0, fmt.Sprintf("its owner (uid %d) may not read it but others may (mode %04o): made root's, uid %d could read it; left as it is",
 			ent.Info.UID, perm&0o777, ent.Info.UID)

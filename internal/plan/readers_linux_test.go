@@ -183,3 +183,70 @@ func TestUserMergeNeverWidensReaders(t *testing.T) {
 		t.Errorf("%d files became readable by an account that could not read them", widened)
 	}
 }
+
+// S3C2R3-2: user-half npmrc merge must refuse when the parent directory has a
+// default POSIX ACL (which a rewritten 0640 file would inherit and unmask),
+// even when the existing file itself carries no access ACL. CONTROL: identical
+// file in a sibling dir without a default ACL merges cleanly.
+func TestUserMergeRefusesDefaultACLDir(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr := testfs.New(t)
+	tr.Dirs("/home")
+	tr.Dir("/home/u", u, testfs.UserGID, 0o755)
+	tr.Dir("/home/u/dacl", u, testfs.UserGID, 0o755)
+	tr.Dir("/home/u/nodacl", u, testfs.UserGID, 0o755)
+	const tok = "DEFAULT_ACL_USER_TOKEN"
+	tr.File("/home/u/dacl/npmrc", "//r.example/:_authToken="+tok+"\n", u, 1000, 0o640)
+	tr.File("/home/u/nodacl/npmrc", "//r.example/:_authToken="+tok+"\n", u, 1000, 0o640)
+	// user::rw-, user:2003:r--, group::r--, mask::r--, other::---
+	dacl := []byte{2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 2, 0, 4, 0, 0xd3, 7, 0, 0, 4, 0, 4, 0, 255, 255, 255, 255,
+		0x10, 0, 4, 0, 255, 255, 255, 255, 0x20, 0, 0, 0, 255, 255, 255, 255}
+	if err := unix.Setxattr(tr.Path("/home/u/dacl"), "system.posix_acl_default", dacl, 0); err != nil {
+		t.Skipf("no POSIX default ACLs here: %v", err)
+	}
+	f, err := os.Open(tr.Path("/home/u/dacl/npmrc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotACL, err := trust.HasACL(int(f.Fd()))
+	f.Close()
+	if err != nil || gotACL {
+		t.Fatalf("CONTROL: /home/u/dacl/npmrc unexpectedly has access ACL: %v %v", gotACL, err)
+	}
+	paths := []string{tr.Path("/home/u/dacl/npmrc"), tr.Path("/home/u/nodacl/npmrc")}
+	before := testfs.Readers(t, "TestReadersChild", userMatrixAccts, paths)
+	if before["other"] != "00" {
+		t.Fatalf("CONTROL: uid 2003 already reads files: %s", before["other"])
+	}
+	lf, err := os.CreateTemp("/tmp", "sch-dacl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(lf.Name())
+	lf.WriteString("/home/u/dacl/npmrc:0644\n/home/u/nodacl/npmrc:0644\n")
+	lf.Close()
+	os.Chmod(lf.Name(), 0o644)
+	out, _ := testfs.RunAsGroups(t, u, testfs.UserGID, []uint32{1000}, "TestHelperMergeList", tr.Root, lf.Name())
+	i := strings.Index(out, "RESULTS ")
+	if i < 0 {
+		t.Fatalf("merge child: %s", out)
+	}
+	line, _, _ := strings.Cut(out[i+len("RESULTS "):], "\n")
+	var rs []report.Result
+	if err := json.Unmarshal([]byte(line), &rs); err != nil || len(rs) != 2 {
+		t.Fatalf("merge child: %v, %d results", err, len(rs))
+	}
+	if rs[0].Outcome != report.Refused || !strings.Contains(rs[0].Detail, "default ACL") {
+		t.Errorf("/home/u/dacl/npmrc: got %s %q; want refused mentioning default ACL", rs[0].Outcome, rs[0].Detail)
+	}
+	if strings.Contains(rs[0].Detail, tok) {
+		t.Errorf("/home/u/dacl/npmrc: token leaked in detail")
+	}
+	if rs[1].Outcome == report.Refused {
+		t.Errorf("CONTROL /home/u/nodacl/npmrc refused: %s", rs[1].Detail)
+	}
+	after := testfs.Readers(t, "TestReadersChild", userMatrixAccts, paths)
+	if after["other"] != "00" {
+		t.Errorf("uid 2003 gained read access: before=%s after=%s", before["other"], after["other"])
+	}
+}

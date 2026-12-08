@@ -49,3 +49,38 @@ func TestHasACLLinux(t *testing.T) {
 		t.Fatal("CONTROL: the ACL was removed")
 	}
 }
+
+// S3C2R3-2: HasDefaultACL sees a POSIX default ACL on a directory fd.
+// CONTROL: the same directory before setting it, and after removing it.
+func TestHasDefaultACLLinux(t *testing.T) {
+	d := t.TempDir()
+	has := func() bool {
+		f, err := os.Open(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		got, err := trust.HasDefaultACL(int(f.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if has() {
+		t.Fatal("CONTROL: a directory without a default ACL")
+	}
+	acl := []byte{2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 2, 0, 4, 0, 0xd3, 7, 0, 0, 4, 0, 0, 0, 255, 255, 255, 255,
+		0x10, 0, 4, 0, 255, 255, 255, 255, 0x20, 0, 0, 0, 255, 255, 255, 255}
+	if err := unix.Setxattr(d, "system.posix_acl_default", acl, 0); err != nil {
+		t.Skipf("no POSIX default ACLs here: %v", err)
+	}
+	if !has() {
+		t.Fatal("a default ACL was not seen")
+	}
+	if err := unix.Removexattr(d, "system.posix_acl_default"); err != nil {
+		t.Fatal(err)
+	}
+	if has() {
+		t.Fatal("CONTROL: the default ACL was removed")
+	}
+}

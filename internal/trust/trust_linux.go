@@ -80,6 +80,13 @@ func HasACL(fd int) (bool, error) {
 	return false, err
 }
 
+// HasDefaultACL reports whether the directory under fd has a POSIX default
+// ACL, which every entry created inside it inherits (S3C2R3-2). fd must be a
+// readable directory descriptor (as returned by Resolver.OpenDir).
+func HasDefaultACL(fd int) (bool, error) {
+	return hasDefaultACL(fd)
+}
+
 // hasDefaultACL reports whether the directory under fd has a POSIX default
 // ACL, which every entry made in it inherits.
 func hasDefaultACL(fd int) (bool, error) {

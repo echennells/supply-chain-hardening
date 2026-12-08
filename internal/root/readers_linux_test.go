@@ -219,6 +219,111 @@ func TestRootMergeNeverWidensReaders(t *testing.T) {
 	}
 }
 
+// S3C2R3-2: a directory with a default POSIX ACL causes a newly created temp
+// file to inherit named entries, which fchmod(0640) then unmasks to readable.
+// Root merges (npmrc and environment) must refuse both on dry run and apply
+// when the parent dir carries a default ACL, even when the existing file itself
+// has no access ACL. CONTROL: identical files in a sibling dir without a
+// default ACL merge cleanly.
+func TestRootMergeRefusesDefaultACLDir(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr, _ := hostTree(t)
+	tr.Dirs("/etc/dacl", "/etc/nodacl")
+	const tok = "DEFAULT_ACL_ROOT_TOKEN"
+	for _, dir := range []string{"/etc/dacl", "/etc/nodacl"} {
+		tr.File(dir+"/npmrc", "//corp.example/:_authToken="+tok+"\n", 0, 42, 0o640)
+		tr.File(dir+"/environment", "CORP_TOKEN="+tok+"\n", 0, 42, 0o640)
+	}
+	// Set the default ACL AFTER creating the files so the files themselves have
+	// NO access ACL (isolating DirDefaultACL from ACL).
+	if err := unix.Setxattr(tr.Path("/etc/dacl"), "system.posix_acl_default", posixACL(2003, 4, 4), 0); err != nil {
+		t.Skipf("no POSIX default ACLs here: %v", err)
+	}
+	for _, name := range []string{"npmrc", "environment"} {
+		f, err := os.Open(tr.Path("/etc/dacl/" + name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := trust.HasACL(int(f.Fd()))
+		f.Close()
+		if err != nil || got {
+			t.Fatalf("CONTROL: /etc/dacl/%s unexpectedly has access ACL: %v %v", name, got, err)
+		}
+	}
+	paths := []string{tr.Path("/etc/dacl/npmrc"), tr.Path("/etc/dacl/environment")}
+	before := testfs.Readers(t, "TestReadersChild", rootMatrixAccts, paths)
+	if before["other"] != "00" {
+		t.Fatalf("CONTROL: uid 2003 already reads /etc/dacl files: %s", before["other"])
+	}
+	steps, err := compute(Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}, Facts{Now: fixedTestNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var npmStep, envStep step
+	for _, s := range steps {
+		switch s.dest {
+		case "/etc/npmrc":
+			npmStep = s
+		case "/etc/environment":
+			envStep = s
+		}
+	}
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, dry := range []bool{true, false} {
+		e := &Executor{Resolver: r, Allow: DefaultAllowlist(), DryRun: dry}
+		hd, err := r.OpenDir("/etc/dacl", trust.Root())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := newRecord()
+		for _, tc := range []struct {
+			name string
+			s    step
+			fn   func(*trust.Handle, string, step, *Record) report.Result
+		}{
+			{"npmrc", npmStep, e.mergeNpmrc},
+			{"environment", envStep, e.mergeEnv},
+		} {
+			s := tc.s
+			s.dest = "/etc/dacl/" + tc.name
+			res := tc.fn(hd, tc.name, s, &rec)
+			if res.Outcome != report.Refused || !strings.Contains(res.Detail, "default ACL") {
+				t.Errorf("dry=%v /etc/dacl/%s: got %s %q; want refused mentioning default ACL", dry, tc.name, res.Outcome, res.Detail)
+			}
+			if strings.Contains(res.Detail, tok) {
+				t.Errorf("dry=%v /etc/dacl/%s: token leaked in detail", dry, tc.name)
+			}
+		}
+		hd.Close()
+	}
+	after := testfs.Readers(t, "TestReadersChild", rootMatrixAccts, paths)
+	if after["other"] != "00" {
+		t.Errorf("uid 2003 gained read access to /etc/dacl files: before=%s after=%s", before["other"], after["other"])
+	}
+	// CONTROL: sibling dir without a default ACL merges cleanly.
+	e := &Executor{Resolver: r, Allow: DefaultAllowlist()}
+	hc, err := r.OpenDir("/etc/nodacl", trust.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hc.Close()
+	rec := newRecord()
+	sn := npmStep
+	sn.dest = "/etc/nodacl/npmrc"
+	if res := e.mergeNpmrc(hc, "npmrc", sn, &rec); res.Outcome == report.Refused {
+		t.Errorf("CONTROL /etc/nodacl/npmrc refused: %s", res.Detail)
+	}
+	se := envStep
+	se.dest = "/etc/nodacl/environment"
+	if res := e.mergeEnv(hc, "environment", se, &rec); res.Outcome == report.Refused {
+		t.Errorf("CONTROL /etc/nodacl/environment refused: %s", res.Detail)
+	}
+}
+
 func specialBits(m uint32) fs.FileMode {
 	var fm fs.FileMode
 	if m&0o4000 != 0 {

@@ -108,11 +108,12 @@ func (k Kind) String() string {
 
 // Entry is what Inspect found at a name.
 type Entry struct {
-	Kind   Kind
-	Info   trust.Info
-	SHA256 [32]byte // Regular, when hashed
-	Target string   // Symlink
-	ACL    bool     // Regular, from ReadFile: it has an access ACL (trust.HasACL)
+	Kind          Kind
+	Info          trust.Info
+	SHA256        [32]byte // Regular, when hashed
+	Target        string   // Symlink
+	ACL           bool     // Regular, from ReadFile: it has an access ACL (trust.HasACL)
+	DirDefaultACL bool     // Regular, from ReadFile: parent directory has a default POSIX ACL (trust.HasDefaultACL, S3C2R3-2)
 }
 
 // Inspect looks at name in dir without following it. A regular file's content
@@ -171,6 +172,10 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	if err != nil {
 		return Entry{}, nil, refusal(dir, name, "its ACL cannot be read", err)
 	}
+	dacl, err := trust.HasDefaultACL(dir.Fd())
+	if err != nil {
+		return Entry{}, nil, refusal(dir, name, "its parent directory's default ACL cannot be read", err)
+	}
 	if info2.Size > maxBytes {
 		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
 	}
@@ -181,7 +186,7 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	if int64(len(data)) > maxBytes {
 		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
 	}
-	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl}, data, nil
+	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl, DirDefaultACL: dacl}, data, nil
 }
 
 func inspect(dir *trust.Handle, name string, hash bool) (Entry, error) {

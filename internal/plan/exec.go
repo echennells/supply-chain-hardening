@@ -330,10 +330,16 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 // when the old group could not: DECISION FOR ERIC (narrower than v2, never
 // wider).
 //
-// Refused, as the mode bits do not describe them: a file with an ACL, which
-// the rewrite would drop; and someone else's file whose owner may not read it
-// while its group or others may, which becomes uid's (its old owner would
-// then read it as group or other).
+// Refused, as the mode bits alone do not keep them safe on rewrite: a file
+// with an access ACL, which the rewrite would drop; a file in a directory with
+// a default POSIX ACL, which the new temp file would inherit and fchmod would
+// unmask (S3C2R3-2); and someone else's file whose owner may not read it while
+// its group or others may, which becomes uid's (its old owner would then read
+// it as group or other).
+//
+// DECISION FOR ERIC (S3C2R3-3): v2 does not inspect ACLs or owner-denied modes
+// before rewriting merged files. Here any of these stops the apply cleanly
+// before writing (rule 1.8, rule 1.9, D2).
 func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.FileMode, int, error) {
 	old := ent.Info
 	if uid < 0 {
@@ -343,6 +349,8 @@ func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 	switch {
 	case ent.ACL:
 		return 0, 0, errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
+	case ent.DirDefaultACL:
+		return 0, 0, errors.New("parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is")
 	case int(old.UID) != uid && old.Perm()&0o400 == 0 && mode&0o044 != 0:
 		return 0, 0, fmt.Errorf("its owner (uid %d) may not read it but others may (mode %04o): made uid %d's, uid %d could read it; left as it is",
 			old.UID, old.Perm()&0o777, uid, old.UID)
