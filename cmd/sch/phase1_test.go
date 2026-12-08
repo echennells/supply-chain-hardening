@@ -169,6 +169,9 @@ func TestGoEnvWrittenWithoutGOFLAGS(t *testing.T) {
 
 func TestBareRootPassiveUsrEtcNpmrcAndPreflightSummary(t *testing.T) {
 	testfs.RequireRoot(t)
+	t.Setenv("SUDO_UID", "")
+	t.Setenv("DOAS_USER", "")
+	t.Setenv("PKEXEC_UID", "")
 	tr := fakeHost(t)
 	tr.Dirs("/usr/etc")
 	code, out, errs := runSch("", "sch", "preflight")
@@ -229,6 +232,9 @@ func TestUserPreflightNotesUnreadableRootHome(t *testing.T) {
 // and detects NodeSource layouts where /usr/bin/npm exists before /usr/etc.
 func TestPassiveBareRootNpmGlobalSymlinksAndNodeSource(t *testing.T) {
 	testfs.RequireRoot(t)
+	t.Setenv("SUDO_UID", "")
+	t.Setenv("DOAS_USER", "")
+	t.Setenv("PKEXEC_UID", "")
 	// /usr/etc -> /etc must be ignored rather than aborting apply.
 	tr := fakeHost(t)
 	tr.Dirs("/usr", "/etc")
