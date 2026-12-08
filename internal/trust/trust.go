@@ -676,6 +676,7 @@ func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) b
 						r.outsideAccepted = make(map[string]bool)
 					}
 					r.outsideAccepted[path] = true
+					delete(r.outsideUnverified, path)
 					r.mu.Unlock()
 				}
 				return ent.ok
@@ -697,6 +698,7 @@ func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) b
 				r.outsideAccepted = make(map[string]bool)
 			}
 			r.outsideAccepted[path] = true
+			delete(r.outsideUnverified, path)
 		}
 		r.mu.Unlock()
 	}
