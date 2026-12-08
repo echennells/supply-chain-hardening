@@ -857,48 +857,64 @@ func countAllRefused(rs []report.Result) int {
 
 // passiveBareRootNpmGlobal inspects allowlisted locations with zero execs and
 // zero file opens (safefs.Stat / fstatat only) for bare-root runs (P1R1-5).
+// It stats child directory names via their parent before calling OpenDir so a
+// root-owned symlink (e.g. /usr/local/etc -> /opt/secret) never even triggers
+// a transient openat on the symlink target directory (P1R2-3). Precedence
+// checks an existing root-owned /usr/local/etc/npmrc before the absent-/usr/etc
+// NodeSource heuristic so RHEL/Fedora prefix=/usr/local hosts stay covered
+// (P1R2-4).
 func passiveBareRootNpmGlobal(r *trust.Resolver, allow root.Allowlist) string {
-	openAllowed := func(dir string) *trust.Handle {
-		h, err := r.OpenDir(dir, trust.Root())
+	openChildDir := func(parent, child string) (*trust.Handle, safefs.Kind, bool) {
+		ph, err := r.OpenDir(parent, trust.Root())
 		if err != nil {
-			return nil
+			return nil, 0, false
 		}
-		if !allow.Resolves(dir, h.Path()) {
-			h.Close()
-			return nil
+		if !allow.Resolves(parent, ph.Path()) {
+			ph.Close()
+			return nil, 0, false
 		}
-		return h
+		ent, serr := safefs.Stat(ph, child)
+		ph.Close()
+		if serr != nil {
+			return nil, 0, false
+		}
+		if ent.Kind != safefs.Directory {
+			return nil, ent.Kind, true
+		}
+		full := parent + "/" + child
+		ch, err := r.OpenDir(full, trust.Root())
+		if err != nil {
+			return nil, ent.Kind, true
+		}
+		if !allow.Resolves(full, ch.Path()) {
+			ch.Close()
+			return nil, ent.Kind, true
+		}
+		return ch, ent.Kind, true
 	}
-	if h := openAllowed("/usr/etc"); h != nil {
-		h.Close()
+
+	usrEtc, usrEtcKind, usrOK := openChildDir("/usr", "etc")
+	if usrEtc != nil {
+		usrEtc.Close()
 		return "/usr/etc/npmrc"
+	}
+	if localEtc, _, ok := openChildDir("/usr/local", "etc"); ok && localEtc != nil {
+		e, err := safefs.Stat(localEtc, "npmrc")
+		localEtc.Close()
+		if err == nil && e.Kind == safefs.Regular && e.Info.UID == 0 {
+			return "/usr/local/etc/npmrc"
+		}
 	}
 	// On NodeSource Debian/Ubuntu containers npm reads /usr/etc/npmrc even when
 	// /usr/etc has not been created yet. Only trigger when /usr/etc is absent
-	// (not a symlink or file) and /usr/bin/npm exists inside allowlisted /usr/bin.
-	if usr, err := r.OpenDir("/usr", trust.Root()); err == nil {
-		isUsr := usr.Path() == "/usr"
-		var etcEnt safefs.Entry
-		var etcErr error
-		if isUsr {
-			etcEnt, etcErr = safefs.Stat(usr, "etc")
-		}
-		usr.Close()
-		if isUsr && etcErr == nil && etcEnt.Kind == safefs.Missing {
-			if ub := openAllowed("/usr/bin"); ub != nil {
-				npmEnt, npmErr := safefs.Stat(ub, "npm")
-				ub.Close()
-				if npmErr == nil && (npmEnt.Kind == safefs.Regular || npmEnt.Kind == safefs.Symlink) {
-					return "/usr/etc/npmrc"
-				}
+	// (not a symlink or file) and a root-owned /usr/bin/npm exists inside /usr/bin.
+	if usrOK && usrEtcKind == safefs.Missing {
+		if ub, _, ok := openChildDir("/usr", "bin"); ok && ub != nil {
+			npmEnt, npmErr := safefs.Stat(ub, "npm")
+			ub.Close()
+			if npmErr == nil && npmEnt.Info.UID == 0 && (npmEnt.Kind == safefs.Regular || npmEnt.Kind == safefs.Symlink) {
+				return "/usr/etc/npmrc"
 			}
-		}
-	}
-	if h := openAllowed("/usr/local/etc"); h != nil {
-		e, err := safefs.Stat(h, "npmrc")
-		h.Close()
-		if err == nil && e.Kind == safefs.Regular && e.Info.UID == 0 {
-			return "/usr/local/etc/npmrc"
 		}
 	}
 	return ""
