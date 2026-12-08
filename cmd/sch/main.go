@@ -327,6 +327,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			fmt.Fprintln(stderr, "sch: "+err.Error())
 			return 2
 		}
+	} else if euid == 0 && !f.homeOnly && f.opts.NpmGlobalPath == "" {
+		// Passive, non-executing discovery for bare-root runs (rule 1.4: zero
+		// execs; uses only paths already on V3_ROOT_CREATE_DIRS / WRITE_FILES).
+		if trustedDirExists(r, trust.Root(), "/usr/etc") {
+			f.opts.NpmGlobalPath = "/usr/etc/npmrc"
+		} else if fh, ferr := r.OpenFile("/usr/local/etc/npmrc", trust.Root()); ferr == nil {
+			fh.Close()
+			f.opts.NpmGlobalPath = "/usr/local/etc/npmrc"
+		}
 	}
 
 	// Check before write (S3C2-2, v2 parity: v2's preflight stops the play
@@ -353,6 +362,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		rootLabel = "== root's files"
 		if preflight && euid != 0 {
 			rootLabel += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+			if !trustedDirExists(r, trust.Root(), root.RootHome) {
+				notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
+			}
 		}
 		rootRs = rootHalf(r, f.opts, true)
 		rootRefused = report.AnyRefused(rootRs)
@@ -409,13 +421,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 	report.Print(stdout, userRs)
 	failed := userRefused || rootRefused
-	userChecked, userChanged, _ := report.Summary(userRs)
+	userChecked, userChanged, userRefusedN := report.Summary(userRs)
+	var rootRefusedN int
 	fmt.Fprintln(stdout, rootLabel)
 	if rootRs != nil {
 		report.Print(stdout, rootRs)
-		rootChecked, rootChanged, _ = report.Summary(rootRs)
+		rootChecked, rootChanged, rootRefusedN = report.Summary(rootRs)
 	} else if rootOut.Len() > 0 {
-		rootChecked, rootChanged, _ = parseReportSummary(rootOut.String())
+		rootChecked, rootChanged, rootRefusedN = parseReportSummary(rootOut.String())
 		io.Copy(stdout, &rootOut)
 	}
 	if rootErr != nil {
@@ -423,12 +436,16 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	}
 
 	printNotes(stdout, append(notes, outsideGroupNotes(r)...))
-	if !preflight && !f.dryRun && !failed {
-		totalChecked := userChecked + rootChecked
-		totalChanged := userChanged + rootChanged
-		if totalChecked > 0 && totalChanged == 0 {
-			fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
-		}
+	totalChecked := userChecked + rootChecked
+	totalChanged := userChanged + rootChanged
+	totalRefused := userRefusedN + rootRefusedN
+	switch {
+	case preflight:
+		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused)\n", totalChecked, totalChanged, totalRefused)
+	case f.dryRun:
+		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused)\n", totalChecked, totalChanged, totalRefused)
+	case !failed && totalChecked > 0 && totalChanged == 0:
+		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 	}
 	return exit(failed)
 }
@@ -610,16 +627,24 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	if err != nil {
 		return nil, nil, err
 	}
-	byName := make(map[string]string, len(rendered))
+	goEnvData, err := render.GoEnv(settings)
+	if err != nil {
+		return nil, nil, err
+	}
+	byName := make(map[string]string, len(rendered)+1)
 	for _, rf := range rendered {
 		byName[rf.Name] = string(rf.Data)
 	}
+	byName["go-env"] = string(goEnvData)
 	strPtr := func(name string) *string {
 		s := byName[name]
 		return &s
 	}
 
 	inHome := uid == 0 || f.homeOnly
+	allowDir := func(p string) bool {
+		return p != "" && (!inHome || underHome(home, p))
+	}
 	own := &plan.Owner{UID: uid, GID: gid}
 	var steps []plan.Step
 	seenDirs := map[string]bool{}
@@ -679,16 +704,16 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 
 	xdg := filepath.Join(home, ".config")
-	if !inHome && pr.XDGConfigHome != "" {
+	if allowDir(pr.XDGConfigHome) {
 		xdg = pr.XDGConfigHome
 	}
-	pnpmDir := pnpmConfigDir(home, pr.XDGConfigHome, inHome)
+	pnpmDir := pnpmConfigDir(home, pr.XDGConfigHome, allowDir(pr.XDGConfigHome))
 	cargoHome := filepath.Join(home, ".cargo")
-	if !inHome && pr.CargoHome != "" {
+	if allowDir(pr.CargoHome) {
 		cargoHome = pr.CargoHome
 	}
 	bunDir := home
-	if !inHome && pr.XDGConfigHome != "" {
+	if allowDir(pr.XDGConfigHome) {
 		bunDir = pr.XDGConfigHome
 	}
 	compBase, compExtra := composerConfigDirs(r, pol, home, pr, inHome)
@@ -731,6 +756,10 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		addWrite(filepath.Join(compExtra, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.ComposerHome), "", "composer home hardening", false)
 	}
 
+	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
+	// and non-login/non-PAM shells; omits GOFLAGS=-mod=readonly).
+	addWrite(goEnvPath(home, xdg), "go-env", "0644", "", render.GoEnvMarker, "go toolchain and checksum hardening", false)
+
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
 	// Maven and Gradle take their home from the JVM's user.home, which is the
 	// account's passwd home, not $HOME (as v2: docs/limitations.md). Their
@@ -761,7 +790,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	if pr.HasGradle {
 		gradleHome := ""
 		switch {
-		case !inHome && pr.GradleUserHome != "":
+		case allowDir(pr.GradleUserHome):
 			gradleHome = pr.GradleUserHome // the directory gradle itself names
 		case !jvmOutside:
 			gradleHome = filepath.Join(jvmHome, ".gradle")
@@ -774,12 +803,12 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 	if pr.HasDotnet {
 		dotnetHome := home
-		if !inHome && pr.DotnetCLIHome != "" {
+		if allowDir(pr.DotnetCLIHome) {
 			dotnetHome = pr.DotnetCLIHome
 		}
 		addWrite(filepath.Join(dotnetHome, ".nuget", "NuGet", "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget signature verification", false)
 	}
-	if !inHome && pr.NpmGlobalConfig != "" && pr.NpmGlobalIsUser {
+	if allowDir(pr.NpmGlobalConfig) && pr.NpmGlobalIsUser {
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
 	}
 
@@ -808,8 +837,23 @@ const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so 
 // EF1-4).
 const rootToolFilesNote = "maven, gradle and nuget: sch runs no tool as root, so it does not look for them, and their per-user files are not written"
 
-func pnpmConfigDir(home, xdg string, inHome bool) string {
-	if !inHome && xdg != "" {
+func underHome(home, p string) bool {
+	if home == "" || p == "" {
+		return false
+	}
+	return p == home || strings.HasPrefix(p, home+"/")
+}
+
+func goEnvPath(home, xdg string) string {
+	// Go's os.UserConfigDir() ignores XDG_CONFIG_HOME on macOS.
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support", "go", "env")
+	}
+	return filepath.Join(xdg, "go", "env")
+}
+
+func pnpmConfigDir(home, xdg string, useXDG bool) string {
+	if useXDG && xdg != "" {
 		return filepath.Join(xdg, "pnpm")
 	}
 	if runtime.GOOS == "darwin" {
@@ -836,16 +880,20 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	hasConfig := pr.HasConfigComposer || trustedDirExists(r, pol, cfgDir)
 	hasDot := pr.HasDotComposer || trustedDirExists(r, pol, dotDir)
 	base = cfgDir
-	if !hasConfig && hasDot {
+	if !hasConfig && (hasDot || (pr.Probed && !pr.HasXDGEnv && !pr.HasEtcXDG)) {
+		// On minimal images without /etc/xdg or XDG_* vars, Composer reads
+		// ~/.composer/config.json rather than ~/.config/composer/config.json.
 		base = dotDir
 	}
-	if inHome || pr.ComposerVersion == nil {
+	if pr.ComposerVersion == nil {
 		return base, ""
 	}
 	var ch string
 	switch {
-	case pr.ComposerHome != "":
+	case pr.ComposerHome != "" && (!inHome || underHome(home, pr.ComposerHome)):
 		ch = pr.ComposerHome
+	case inHome:
+		return base, ""
 	case pr.HasEtcXDG || pr.HasXDGEnv:
 		xdg := pr.XDGConfigHome
 		if xdg == "" {
