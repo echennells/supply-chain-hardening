@@ -39,7 +39,7 @@ func npmrcSettings(w *writer, s Settings, d derived, f Facts) {
 		w.text(`allow-git=none
 `)
 	}
-	if s.Decisions.NpmIgnoreExtension {
+	if d.npmIgnoreExtension {
 		w.text(`ignore-extension=true
 `)
 	}
@@ -71,7 +71,7 @@ func etcNpmrc(w *writer, s Settings, d derived, f Facts) {
 		w.text(`allow-git=none
 `)
 	}
-	if s.Decisions.NpmIgnoreExtension {
+	if d.npmIgnoreExtension {
 		w.text(`ignore-extension=true
 `)
 	}

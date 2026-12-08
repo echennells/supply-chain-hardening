@@ -358,3 +358,9 @@ func NpmWritesMinReleaseAge(vs []Version) bool { return npmWrites(vs, "11.10.0")
 
 // NpmWritesAllowGit is sch_npm_writes_allow_git (npm 11.9.0 knows allow-git).
 func NpmWritesAllowGit(vs []Version) bool { return npmWrites(vs, "11.9.0") }
+
+// NpmWritesIgnoreExtension reports whether ignore-extension=true should be
+// written without causing Unknown config warnings on npm 11.2..11.x (npm 12.0.0
+// introduced ignore-extension; P1R1-6). Written when no npm version is known,
+// when primary npm is older than 11.2.0, or when any npm found is >= 12.0.0.
+func NpmWritesIgnoreExtension(vs []Version) bool { return npmWrites(vs, "12.0.0") }
