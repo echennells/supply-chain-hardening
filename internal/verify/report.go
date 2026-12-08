@@ -89,22 +89,40 @@ type FormatOptions struct {
 	Verbose bool
 }
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]`)
+var ansiRe = regexp.MustCompile(
+	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?` +
+		`|\x1b[PX^_][^\x1b]*(?:\x1b\\)?` +
+		`|\x1b\[[0-?]*[ -/]*[@-~]` +
+		`|\x1b[@-Z\\-_]` +
+		`|\x{009d}[^\x07\x1b\x{009c}]*(?:\x07|\x{009c}|\x1b\\)?` +
+		`|\x{009b}[0-?]*[ -/]*[@-~]`,
+)
 
-// sanitizeText removes ANSI escapes and flattens control bytes (including CR/LF
-// and TAB) to single spaces so hostile filenames or tool stderr never inject
-// terminal controls or forge table rows.
+func isUnsafeControlRune(r rune) bool {
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		return true
+	}
+	switch r {
+	case '\u2028', '\u2029', '\u061c', '\u200e', '\u200f':
+		return true
+	}
+	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// sanitizeText removes ANSI CSI/OSC/DCS/APC/PM/SOS escapes (7-bit and 8-bit C1)
+// and flattens C0, DEL, C1, Unicode line separators, and bidi override runes to
+// spaces so hostile filenames, hostnames, or tool text never inject terminal
+// controls or forge table rows (P2B1-11).
 func sanitizeText(s string) string {
 	s = ansiRe.ReplaceAllString(s, "")
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c == 0x7f {
+	for _, r := range s {
+		if isUnsafeControlRune(r) {
 			b.WriteByte(' ')
 			continue
 		}
-		b.WriteByte(c)
+		b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -260,7 +278,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		if r.MinAgeHours != nil {
 			age = fmt.Sprintf(" · age window %dh", *r.MinAgeHours)
 		}
-		fmt.Fprintf(w, "declared intent recorded %s%s — re-run sch apply to refresh it\n", *r.DeclaredIntentRecorded, age)
+		fmt.Fprintf(w, "declared intent recorded %s%s — re-run sch apply to refresh it\n", sanitizeText(*r.DeclaredIntentRecorded), age)
 	} else {
 		age := ""
 		if r.MinAgeHours != nil {

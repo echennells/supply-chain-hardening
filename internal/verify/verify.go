@@ -3,8 +3,10 @@
 package verify
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -38,7 +41,6 @@ type Options struct {
 	EUID            int
 	Home            string
 	JVMHome         string
-	GoEnvPath       string
 	WorkDir         string
 	Hostname        string
 	Now             time.Time
@@ -46,7 +48,8 @@ type Options struct {
 	ApplyRun        bool
 	ReleaseAgeHours int // >0 overrides recorded intent window
 
-	// Non-root test injection hooks. Ignored when EUID == 0 or os.Geteuid() == 0.
+	// Non-root test injection hooks. Both must be set to simulate non-root when
+	// os.Geteuid() == 0; always ignored when EUID == 0.
 	Env       map[string]string
 	RunToolFn func(bin string, childEnv []string, args ...string) (string, bool)
 }
@@ -76,7 +79,6 @@ type runCtx struct {
 	wantWrappers bool
 	wantEnvLayer bool
 	wantPnpmRC   bool
-	wantPySafe   bool
 	checkedTools map[string]string // tool -> virtual path graded
 	report       *Report
 	skipWorkdir  bool
@@ -124,10 +126,10 @@ func Run(opts Options) Report {
 	}
 
 	// Hard root gate (decision 1, rule 1.4): real root never reads caller env
-	// or execs external binaries. Tests may simulate non-root with EUID != 0
-	// and explicit Env + RunToolFn.
+	// or execs external binaries. Tests may simulate non-root only with
+	// EUID != 0 and BOTH explicit Env and RunToolFn (P2B1-16).
 	isRoot := opts.EUID == 0
-	if !isRoot && os.Geteuid() == 0 && opts.Env == nil && opts.RunToolFn == nil {
+	if !isRoot && os.Geteuid() == 0 && (opts.Env == nil || opts.RunToolFn == nil) {
 		isRoot = true
 	}
 
@@ -204,13 +206,16 @@ func (c *runCtx) loadRecords() {
 	c.sysRec, c.hasSysRec, c.sysRecErr = root.ReadRecord(c.opts.Resolver, c.opts.Allow)
 	if !c.isRoot && c.xdg != "" {
 		up := UserRecordPath(c.xdg)
-		if raw, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, up, 1<<20); err == nil {
+		raw, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, up, 1<<20)
+		if err == nil {
 			if rec, perr := root.ParseRecord(raw); perr == nil {
 				c.userRec = rec
 				c.hasUserRec = true
 			} else {
 				c.userRecErr = perr
 			}
+		} else if !isNotExist(err) {
+			c.userRecErr = err
 		}
 	}
 
@@ -234,11 +239,10 @@ func (c *runCtx) loadRecords() {
 
 	c.wantHours = defaultAgeHours
 	if c.intent != nil {
-		if len(c.intent.AppliedAt) >= 10 {
-			day := c.intent.AppliedAt[:10]
+		if day, ok := formatAppliedDay(c.intent.AppliedAt); ok {
 			c.report.DeclaredIntentRecorded = &day
 		}
-		if c.intent.ReleaseAgeHours > 0 {
+		if c.intent.ReleaseAgeHours > 0 && policy.CheckHours(c.intent.ReleaseAgeHours) == nil {
 			c.wantHours = c.intent.ReleaseAgeHours
 			h := c.intent.ReleaseAgeHours
 			c.report.MinAgeHours = &h
@@ -248,21 +252,32 @@ func (c *runCtx) loadRecords() {
 		c.wantWrappers = c.intent.Wrappers
 		c.wantEnvLayer = c.intent.EnvLayer
 		c.wantPnpmRC = c.intent.PnpmBlockExoticSubdeps
-		if c.intent.PythonSafePath != nil {
-			c.wantPySafe = *c.intent.PythonSafePath
-		} else {
-			c.wantPySafe = c.intent.AgentHost
-		}
 	} else {
 		// No recorded intent yet: check env layer if /etc/profile.d file exists.
 		c.wantEnvLayer = c.sysFileExists("/etc/profile.d", "supply-chain-hardening.sh")
 	}
 
-	if c.opts.ReleaseAgeHours > 0 {
+	if c.opts.ReleaseAgeHours > 0 && policy.CheckHours(c.opts.ReleaseAgeHours) == nil {
 		c.wantHours = c.opts.ReleaseAgeHours
 		h := c.opts.ReleaseAgeHours
 		c.report.MinAgeHours = &h
 	}
+}
+
+func formatAppliedDay(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return sanitizeText(t.UTC().Format("2006-01-02")), true
+		}
+	}
+	return "", false
+}
+
+func isNotExist(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT)
 }
 
 func (c *runCtx) checkOutsideIDMapNote() {
@@ -456,7 +471,7 @@ func isEnvKeyName(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		ok := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && i > 0) || c == '_'
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9' && i > 0) || c == '_'
 		if !ok {
 			return false
 		}
@@ -464,14 +479,9 @@ func isEnvKeyName(s string) bool {
 	return true
 }
 
-// redirectEnvVars lists variables that redirect tool configs, relax gates, or
-// inject code loaders. Only names are checked and reported — never values (rule 1.9).
+// redirectEnvVars lists exact-case variables that redirect tool configs or
+// inject code loaders. Only names are reported — never values (rule 1.9).
 var redirectEnvVars = []string{
-	"NPM_CONFIG_USERCONFIG",
-	"NPM_CONFIG_GLOBALCONFIG",
-	"NPM_CONFIG_IGNORE_SCRIPTS",
-	"NPM_CONFIG_MIN_RELEASE_AGE",
-	"NPM_CONFIG_BEFORE",
 	"PIP_CONFIG_FILE",
 	"UV_CONFIG_FILE",
 	"BUNFIG_TOML",
@@ -488,52 +498,121 @@ var redirectEnvVars = []string{
 	"COMPOSER_ALLOW_SUPERUSER",
 }
 
+// envMatchesFold returns sorted caller env keys matching target (ASCII
+// case-insensitive), matching @npmcli/config and pnpm's env parsing (P2B1-6).
+func envMatchesFold(env map[string]string, target string) []string {
+	var keys []string
+	for k := range env {
+		if strings.EqualFold(k, target) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func (c *runCtx) checkRedirectEnvVars() {
-	var set []string
-	lowerSeen := map[string]bool{}
+	seen := map[string]bool{}
+	add := func(name string) {
+		seen[name] = true
+	}
 	for _, name := range redirectEnvVars {
-		v, ok := c.env[name]
-		if !ok || (v == "" && name != "NPM_CONFIG_BEFORE") {
-			continue
+		if v, ok := c.env[name]; ok && v != "" {
+			add(name)
 		}
-		if name == "NPM_CONFIG_IGNORE_SCRIPTS" && strings.EqualFold(strings.TrimSpace(v), "true") {
-			continue // our own hardening env layer exports this exact safe value
-		}
-		if name == "NPM_CONFIG_MIN_RELEASE_AGE" {
-			// Only flag if lower than wantDays (values are never printed).
-			if days, err := parsePosFloat(v); err == nil && days >= float64(policy.NpmMinReleaseAgeDays(c.wantHours)) {
-				continue
+	}
+	wantNpmDays := float64(policy.NpmMinReleaseAgeDays(c.wantHours))
+	wantPnpmMin := policy.PnpmMinReleaseAgeMinutes(c.wantHours)
+	for k, v := range c.env {
+		lk := strings.ToLower(k)
+		switch lk {
+		case "npm_config_userconfig", "npm_config_globalconfig":
+			if v != "" {
+				add(k)
+			}
+		case "npm_config_before":
+			add(k)
+		case "npm_config_ignore_scripts", "pnpm_config_ignore_scripts":
+			if !strings.EqualFold(strings.TrimSpace(v), "true") {
+				add(k)
+			}
+		case "npm_config_min_release_age":
+			if days, err := parsePosFloat(v); err != nil || days < wantNpmDays {
+				add(k)
+			}
+		case "pnpm_config_minimum_release_age":
+			if mins, err := parsePosFloat(v); err != nil || mins < float64(wantPnpmMin) {
+				add(k)
+			}
+		case "pnpm_config_block_exotic_subdeps":
+			if isComposerFalsy(v) {
+				add(k)
 			}
 		}
-		set = append(set, name)
-		lowerSeen[strings.ToLower(name)] = true
 	}
-	// npm also accepts lowercase npm_config_* variables.
-	for _, k := range []string{"npm_config_userconfig", "npm_config_globalconfig", "npm_config_ignore_scripts", "npm_config_min_release_age", "npm_config_before"} {
-		v, ok := c.env[k]
-		if !ok || lowerSeen[k] || (v == "" && k != "npm_config_before") {
-			continue
-		}
-		if k == "npm_config_ignore_scripts" && strings.EqualFold(strings.TrimSpace(v), "true") {
-			continue
-		}
-		if k == "npm_config_min_release_age" {
-			if days, err := parsePosFloat(v); err == nil && days >= float64(policy.NpmMinReleaseAgeDays(c.wantHours)) {
-				continue
-			}
-		}
-		set = append(set, k)
+	if v, ok := c.env["GOSUMDB"]; ok && strings.TrimSpace(v) != "sum.golang.org" {
+		add("GOSUMDB")
 	}
-	if v, ok := c.env["COMPOSER_POLICY"]; ok && v != "" && isComposerFalsy(v) {
-		set = append(set, "COMPOSER_POLICY")
+	if v, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(v) != "local" {
+		add("GOTOOLCHAIN")
 	}
-	if len(set) == 0 {
+	for _, k := range []string{"GONOSUMDB", "GOPRIVATE"} {
+		if v, ok := c.env[k]; ok && strings.TrimSpace(v) != "" {
+			add(k)
+		}
+	}
+	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK"} {
+		if v, ok := c.env[k]; ok && v != "" && isComposerFalsy(v) {
+			add(k)
+		}
+	}
+	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
+		if v, ok := c.env[k]; ok && isTruthyEnv(v) {
+			add(k)
+		}
+	}
+	if v, ok := c.env["COMPOSER_POLICY_COOLDOWN_PERIOD"]; ok && strings.TrimSpace(v) != "" {
+		if sec, sok := parseComposerPeriodSeconds(v); !sok || sec < policy.ComposerCooldownSeconds(c.wantHours) {
+			add("COMPOSER_POLICY_COOLDOWN_PERIOD")
+		}
+	}
+	if v, ok := c.env["YARN_ENABLE_SCRIPTS"]; ok && !strings.EqualFold(strings.TrimSpace(v), "false") && strings.TrimSpace(v) != "0" {
+		add("YARN_ENABLE_SCRIPTS")
+	}
+	if v, ok := c.env["YARN_NPM_MINIMAL_AGE_GATE"]; ok && strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours) {
+		add("YARN_NPM_MINIMAL_AGE_GATE")
+	}
+	if v, ok := c.env["UV_NO_BUILD"]; ok && isComposerFalsy(v) {
+		add("UV_NO_BUILD")
+	}
+	if v, ok := c.env["UV_EXCLUDE_NEWER"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false) {
+		add("UV_EXCLUDE_NEWER")
+	}
+	if v, ok := c.env["PIP_ONLY_BINARY"]; ok && strings.TrimSpace(v) != ":all:" {
+		add("PIP_ONLY_BINARY")
+	}
+	if v, ok := c.env["PIP_NO_BINARY"]; ok && strings.TrimSpace(v) != "" {
+		add("PIP_NO_BINARY")
+	}
+	if v, ok := c.env["PIP_UPLOADED_PRIOR_TO"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true) {
+		add("PIP_UPLOADED_PRIOR_TO")
+	}
+	if len(seen) == 0 {
 		return
+	}
+	set := make([]string, 0, len(seen))
+	for k := range seen {
+		set = append(set, k)
 	}
 	sort.Strings(set)
 	c.report.add(StatusWEAK, EvidenceFunctional, "env config-redirect vars",
 		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", strings.Join(set, ", ")),
 		rowMeta{skipTools: true})
+}
+
+func isTruthyEnv(v string) bool {
+	s := strings.TrimSpace(v)
+	return s != "" && !isComposerFalsy(s)
 }
 
 func (c *runCtx) checkSystemNpmrcCredentials() {
@@ -579,15 +658,24 @@ func (c *runCtx) checkUserNpmrcCredentials() {
 	if err != nil || meta.Kind != safefs.Regular || meta.Info.Mode&0o004 == 0 || meta.Info.Size > maxConfigBytes {
 		return
 	}
-	data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(c.opts.Home, ".npmrc"), maxConfigBytes)
+	fh, err := dh.OpenFileAt(".npmrc")
 	if err != nil {
+		return
+	}
+	defer fh.Close()
+	fi := fh.Info()
+	if !fi.IsRegular() || !fi.SameFile(meta.Info) || fi.Size > maxConfigBytes {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(fh.File(), maxConfigBytes+1))
+	if err != nil || int64(len(data)) > maxConfigBytes {
 		return
 	}
 	if keys := npmrc.CredentialKeys(data); len(keys) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "npm user npmrc credentials",
 			fmt.Sprintf("%s is world-readable (mode %04o) and holds credential key(s) (labels only): %s — run chmod 0600 ~/.npmrc",
-				trust.Quote(filepath.Join(c.opts.Home, ".npmrc")), meta.Info.Mode&0o777, strings.Join(keys, ", ")),
-			rowMeta{skipTools: false})
+				trust.Quote(filepath.Join(c.opts.Home, ".npmrc")), fi.Mode&0o777, strings.Join(keys, ", ")),
+			rowMeta{skipTools: true})
 	}
 }
 
@@ -597,8 +685,11 @@ func (c *runCtx) checkRootToolOwnership(scanNodeModules bool) {
 		if !rule.Dir || !slices.Contains(rule.Ops, root.OpWrap) {
 			continue
 		}
-		dh, ok := c.openAllowedChildDir(rule.Path)
-		if !ok {
+		dh, err := c.openAllowedChildDir(rule.Path)
+		if err != nil {
+			if !isNotExist(err) {
+				bad = append(bad, fmt.Sprintf("%s (%s)", trust.Quote(rule.Path), err.Error()))
+			}
 			continue
 		}
 		for _, name := range rule.Names {
@@ -614,13 +705,26 @@ func (c *runCtx) checkRootToolOwnership(scanNodeModules bool) {
 		}
 		dh.Close()
 	}
+	truncated := false
 	if scanNodeModules {
-		bad = append(bad, c.scanRootTree("/usr/local/lib/node_modules", maxNodeModScan)...)
+		nmBad, nmTrunc := c.scanRootTree("/usr/local/lib/node_modules", maxNodeModScan)
+		bad = append(bad, nmBad...)
+		truncated = nmTrunc
 	}
 	if len(bad) > 0 {
 		sort.Strings(bad)
+		truncNote := ""
+		if truncated {
+			truncNote = fmt.Sprintf(" (scan capped at %d entries)", maxNodeModScan)
+		}
 		c.report.add(StatusWEAK, EvidencePresent, "root tool directory ownership",
-			fmt.Sprintf("%d non-root or group/world-writable entry(ies) under root tool/helper trees: %s", len(bad), summarizeList(bad, 5)),
+			fmt.Sprintf("%d non-root, untrusted, or group/world-writable entry(ies) under root tool/helper trees%s: %s", len(bad), truncNote, summarizeList(bad, 5)),
+			rowMeta{skipTools: true})
+		return
+	}
+	if truncated {
+		c.report.add(StatusWEAK, EvidencePresent, "root tool directory ownership",
+			fmt.Sprintf("checked entries in root wrapper bin directories and first %d entries of /usr/local/lib/node_modules (scan truncated; inspect remaining entries manually)", maxNodeModScan),
 			rowMeta{skipTools: true})
 		return
 	}
@@ -635,26 +739,42 @@ func (c *runCtx) checkRootToolOwnership(scanNodeModules bool) {
 
 // scanRootTree performs a bounded, read-only safefs.Stat walk (never opening
 // regular files or following symlinks) looking for non-root or writable entries.
-func (c *runCtx) scanRootTree(rootPath string, limit int) []string {
-	dh, err := c.opts.Resolver.OpenDir(rootPath, trust.Root())
+// Non-ENOENT errors on rootPath itself are reported rather than silently treated
+// as absent (P2B1-1).
+func (c *runCtx) scanRootTree(rootPath string, limit int) ([]string, bool) {
+	dh, err := root.OpenAllowedDirReadOnly(c.opts.Resolver, c.opts.Allow, rootPath)
 	if err != nil {
-		return nil
+		if isNotExist(err) {
+			return nil, false
+		}
+		return []string{fmt.Sprintf("%s (%s)", trust.Quote(rootPath), err.Error())}, false
 	}
 	defer dh.Close()
 	var bad []string
 	visited := 0
+	truncated := false
 	var walk func(h *trust.Handle, dir string, depth int)
 	walk = func(h *trust.Handle, dir string, depth int) {
-		if depth > 4 || visited >= limit {
+		if depth > 4 {
 			return
 		}
-		names, err := h.File().Readdirnames(limit - visited)
+		if visited >= limit {
+			truncated = true
+			return
+		}
+		want := limit - visited + 1
+		names, err := h.File().Readdirnames(want)
 		if err != nil && len(names) == 0 {
 			return
+		}
+		if len(names) > limit-visited {
+			truncated = true
+			names = names[:limit-visited]
 		}
 		sort.Strings(names)
 		for _, n := range names {
 			if visited >= limit {
+				truncated = true
 				return
 			}
 			visited++
@@ -670,56 +790,94 @@ func (c *runCtx) scanRootTree(rootPath string, limit int) []string {
 			if meta.Kind != safefs.Symlink && meta.Info.Mode&0o022 != 0 {
 				bad = append(bad, fmt.Sprintf("%s (mode=%04o)", trust.Quote(full), meta.Info.Mode&0o777))
 			}
-			if meta.Kind == safefs.Directory && depth < 4 {
-				sub, serr := h.OpenDirAt(n)
-				if serr == nil {
-					walk(sub, full, depth+1)
-					sub.Close()
+			if meta.Kind == safefs.Directory {
+				if depth < 4 {
+					sub, serr := h.OpenDirAt(n)
+					if serr == nil {
+						walk(sub, full, depth+1)
+						sub.Close()
+					} else if !isNotExist(serr) {
+						bad = append(bad, fmt.Sprintf("%s (untrusted subdirectory)", trust.Quote(full)))
+					}
 				}
 			}
 		}
 	}
 	walk(dh, rootPath, 0)
-	return bad
+	return bad, truncated
 }
 
 func (c *runCtx) checkRootConfigFiles() {
-	checkFile := func(dir, name, protection string, kind selfcheck.Kind, wantKey string) {
+	checkFile := func(dir, name, protection string, kind selfcheck.Kind, label string, matchFn func([]byte) bool) {
 		data, ok := c.readTrustedRootFile(dir, name)
 		full := dir + "/" + name
 		if !ok {
 			c.report.add(StatusGAP, EvidencePresent, protection,
 				fmt.Sprintf("%s is absent or untrusted; run sch apply", full),
-				rowMeta{class: ClassConfig})
+				rowMeta{class: ClassConfig, skipTools: true})
 			return
 		}
-		s := string(data)
 		if kind != "" {
 			if st := selfcheck.Classify(kind, data); st == selfcheck.Ours {
 				c.report.add(StatusWEAK, EvidencePresent, protection,
 					fmt.Sprintf("%s carries a valid sch self-check signature (file presence only; run sch verify as a normal user for tool readback)", full),
-					rowMeta{})
+					rowMeta{skipTools: true})
 				return
 			}
 		}
-		if wantKey != "" && strings.Contains(s, wantKey) {
+		if matchFn != nil && matchFn(data) {
 			c.report.add(StatusWEAK, EvidencePresent, protection,
-				fmt.Sprintf("%s contains %s (file presence only; run sch verify as a normal user for tool readback)", full, wantKey),
-				rowMeta{})
+				fmt.Sprintf("%s actively sets %s (file presence only; run sch verify as a normal user for tool readback)", full, label),
+				rowMeta{skipTools: true})
 			return
 		}
 		c.report.add(StatusGAP, EvidencePresent, protection,
-			fmt.Sprintf("%s exists but is missing expected hardening (%s)", full, wantKey),
-			rowMeta{class: ClassConfig})
+			fmt.Sprintf("%s exists but is missing expected active hardening (%s)", full, label),
+			rowMeta{class: ClassConfig, skipTools: true})
 	}
-	checkFile("/etc", "npmrc", "npm system config", "", "ignore-scripts=true")
-	checkFile("/etc", "pip.conf", "pip system config", selfcheck.Pip, "only-binary")
-	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build")
+	checkFile("/etc", "npmrc", "npm system config", "", "ignore-scripts=true", func(b []byte) bool {
+		v, ok := npmrc.EffectiveIgnoreScripts(b)
+		return ok && v
+	})
+	checkFile("/etc", "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
+		s := string(b)
+		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
+	})
+	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build = true", func(b []byte) bool {
+		return uvNoBuildRe.Match(b)
+	})
 	if c.wantEnvLayer {
-		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "NPM_CONFIG_IGNORE_SCRIPTS")
+		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
+			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
+		})
 	} else {
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", "env_layer not enabled", rowMeta{skipTools: true})
 	}
+}
+
+func hasExportedEnvValue(body, wantKey, wantVal string) bool {
+	found := false
+	for _, line := range strings.Split(body, "\n") {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "export ") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(t, "export "))
+		k, v, ok := strings.Cut(rest, "=")
+		if !ok || strings.TrimSpace(k) != wantKey {
+			continue
+		}
+		// Strip trailing inline comment outside quotes when unquoted.
+		v = strings.TrimSpace(v)
+		if len(v) > 0 && v[0] != '\'' && v[0] != '"' {
+			if ci := strings.IndexByte(v, '#'); ci >= 0 {
+				v = strings.TrimSpace(v[:ci])
+			}
+		}
+		v = strings.Trim(v, `"'`)
+		found = strings.EqualFold(v, wantVal)
+	}
+	return found
 }
 
 func (c *runCtx) checkPodmanConfigs() {
@@ -732,18 +890,18 @@ func (c *runCtx) checkPodmanConfigs() {
 	if !pOK || !rOK {
 		c.report.add(StatusGAP, EvidencePresent, "podman registry policy",
 			"missing /etc/containers/policy.json or /etc/containers/registries.conf despite podman=true in declared intent",
-			rowMeta{class: ClassConfig})
+			rowMeta{class: ClassConfig, skipTools: true})
 		return
 	}
 	if strings.Contains(string(pData), "reject") && strings.Contains(string(rData), "unqualified-search-registries") {
 		c.report.add(StatusWEAK, EvidencePresent, "podman registry policy",
 			"/etc/containers/policy.json and registries.conf present with expected hardening settings (file presence only)",
-			rowMeta{})
+			rowMeta{skipTools: true})
 		return
 	}
 	c.report.add(StatusWEAK, EvidencePresent, "podman registry policy",
 		"/etc/containers/policy.json and registries.conf exist (custom or unverified content)",
-		rowMeta{})
+		rowMeta{skipTools: true})
 }
 
 func (c *runCtx) checkWrapperRows() {
@@ -795,49 +953,24 @@ func (c *runCtx) checkPathReachability() {
 		if bareVirt == "" {
 			c.report.add(StatusWEAK, EvidenceParsed, tool+" on this shell's PATH",
 				fmt.Sprintf("the %s rows grade %s, but that directory is not on this shell's PATH (found via fixed search dirs)", tool, trust.Quote(graded)),
-				rowMeta{})
+				rowMeta{skipTools: true})
 		} else {
 			c.report.add(StatusWEAK, EvidenceParsed, tool+" on this shell's PATH",
 				fmt.Sprintf("bare %s resolves to %s, which differs from the graded binary %s", tool, trust.Quote(bareVirt), trust.Quote(graded)),
-				rowMeta{})
+				rowMeta{skipTools: true})
 		}
 	}
 }
 
-// openAllowedChildDir opens dir strictly under trust.Root() + Allow.Resolves,
-// pre-statting the final component on its parent dirfd so a root-owned child
-// symlink pointing outside the allowlist is never transiently opened (P1R2-3).
-func (c *runCtx) openAllowedChildDir(dir string) (*trust.Handle, bool) {
-	parent := filepath.Dir(dir)
-	child := filepath.Base(dir)
-	if parent != "/" && parent != dir {
-		ph, err := c.opts.Resolver.OpenDir(parent, trust.Root())
-		if err != nil {
-			return nil, false
-		}
-		defer ph.Close()
-		if !c.opts.Allow.Resolves(parent, ph.Path()) {
-			return nil, false
-		}
-		meta, err := safefs.Stat(ph, child)
-		if err != nil || meta.Kind != safefs.Directory {
-			return nil, false
-		}
-	}
-	dh, err := c.opts.Resolver.OpenDir(dir, trust.Root())
-	if err != nil {
-		return nil, false
-	}
-	if !c.opts.Allow.Resolves(dir, dh.Path()) {
-		dh.Close()
-		return nil, false
-	}
-	return dh, true
+// openAllowedChildDir delegates to root.OpenAllowedDirReadOnly so every
+// intermediate and final component is pre-statted before opening (P1R2-3, P2B1-9).
+func (c *runCtx) openAllowedChildDir(dir string) (*trust.Handle, error) {
+	return root.OpenAllowedDirReadOnly(c.opts.Resolver, c.opts.Allow, dir)
 }
 
 func (c *runCtx) sysFileExists(dir, name string) bool {
-	dh, ok := c.openAllowedChildDir(dir)
-	if !ok {
+	dh, err := c.openAllowedChildDir(dir)
+	if err != nil {
 		return false
 	}
 	defer dh.Close()
@@ -851,8 +984,8 @@ func (c *runCtx) readTrustedRootFile(dir, name string) ([]byte, bool) {
 }
 
 func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool) {
-	dh, ok := c.openAllowedChildDir(dir)
-	if !ok {
+	dh, err := c.openAllowedChildDir(dir)
+	if err != nil {
 		return nil, 0, false
 	}
 	defer dh.Close()

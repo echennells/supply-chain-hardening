@@ -14,6 +14,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -26,37 +27,47 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 	return virt, bin, true
 }
 
-// walkUpFiles searches WorkDir and each ancestor directory up to "/" (bounded
-// to 64 levels) returning trusted readable files matching filename, closest first.
-// Always returns nil when running as root or when WorkDir is unset.
-func (c *runCtx) walkUpFiles(names ...string) []struct {
+type walkHit struct {
 	path string
 	data []byte
-} {
+}
+
+// walkUpFiles searches WorkDir and each ancestor directory up to "/" (bounded
+// to 64 levels) returning trusted readable files matching names (closest first)
+// plus any untrusted/unreadable paths that failed with a non-ENOENT error so
+// callers fail closed with WEAK instead of reporting N/A or OK (P2B1-5).
+// Always returns nil, nil when running as root or when WorkDir is unset.
+func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string) {
 	if c.skipWorkdir || c.isRoot {
-		return nil
+		return nil, nil
 	}
 	dir := probe.CleanAbsEnv(c.opts.WorkDir)
 	if dir == "" || dir == "/" {
-		return nil
+		return nil, nil
 	}
 	homeClean := probe.CleanAbsEnv(c.opts.Home)
-	var out []struct {
-		path string
-		data []byte
-	}
+	seenSkip := map[string]bool{}
 	for depth := 0; depth < 64 && dir != "" && dir != "/"; depth++ {
 		if homeClean != "" && dir == homeClean {
 			// Skip user's own home dir so ~/.npmrc or ~/.yarnrc.yml is not mistaken for a repo override.
 			break
 		}
-		for _, n := range names {
-			p := filepath.Join(dir, n)
-			if data, ok := c.readUserFile(p); ok {
-				out = append(out, struct {
-					path string
-					data []byte
-				}{path: p, data: data})
+		if dh, derr := c.opts.Resolver.OpenDir(dir, c.opts.Policy); derr != nil {
+			if !isNotExist(derr) && !seenSkip[dir] {
+				seenSkip[dir] = true
+				skipped = append(skipped, trust.Quote(dir))
+			}
+		} else {
+			dh.Close()
+			for _, n := range names {
+				p := filepath.Join(dir, n)
+				data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, p, maxConfigBytes)
+				if err == nil {
+					hits = append(hits, walkHit{path: p, data: data})
+				} else if !isNotExist(err) && !seenSkip[p] {
+					seenSkip[p] = true
+					skipped = append(skipped, trust.Quote(p))
+				}
 			}
 		}
 		parent := filepath.Dir(dir)
@@ -65,7 +76,7 @@ func (c *runCtx) walkUpFiles(names ...string) []struct {
 		}
 		dir = parent
 	}
-	return out
+	return hits, skipped
 }
 
 func (c *runCtx) absRow(protection, detail string) {
@@ -112,9 +123,19 @@ func (c *runCtx) checkNpm() {
 		}
 	}
 
-	// Lifecycle scripts.
+	// Lifecycle scripts (check disabling case-insensitive caller env overrides first; P2B1-6).
+	var badIgnoreEnv []string
+	for _, k := range envMatchesFold(c.env, "npm_config_ignore_scripts") {
+		if !strings.EqualFold(strings.TrimSpace(c.env[k]), "true") {
+			badIgnoreEnv = append(badIgnoreEnv, k)
+		}
+	}
 	ignoreScripts, hasIgnore := npmBoolSetting(cfg, parsedJSON, cfgText, "ignore-scripts")
 	switch {
+	case len(badIgnoreEnv) > 0:
+		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
+			fmt.Sprintf("caller environment overrides ignore-scripts via %s (value omitted); unset it or re-source the env layer", strings.Join(badIgnoreEnv, ", ")),
+			rowMeta{class: ClassConfig})
 	case hasIgnore && ignoreScripts:
 		c.report.add(StatusOK, EvidenceParsed, "npm lifecycle scripts blocked",
 			"npm reports ignore-scripts=true", rowMeta{})
@@ -162,9 +183,19 @@ func (c *runCtx) checkNpm() {
 			rowMeta{class: ClassToolchain})
 	default:
 		beforeSet, beforeChecked := npmBeforeState(cfg, parsedJSON, cfgText, hasPlain, c.env)
+		var badAgeEnv []string
+		for _, k := range envMatchesFold(c.env, "npm_config_min_release_age") {
+			if d, err := parsePosFloat(c.env[k]); err != nil || d < float64(wantDays) {
+				badAgeEnv = append(badAgeEnv, k)
+			}
+		}
 		if beforeSet {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports an active `before` setting (including before=null or NPM_CONFIG_BEFORE), which overrides min-release-age; re-run sch apply to strip it", verStr),
+				fmt.Sprintf("npm %s reports an active `before` setting (including before=null or npm_config_before), which overrides min-release-age; re-run sch apply or unset it", verStr),
+				rowMeta{class: ClassConfig})
+		} else if len(badAgeEnv) > 0 {
+			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
+				fmt.Sprintf("npm %s: caller environment lowers or invalidates min-release-age via %s (value omitted; want >= %d day(s))", verStr, strings.Join(badAgeEnv, ", "), wantDays),
 				rowMeta{class: ClassConfig})
 		} else if days, ok := npmFloatSetting(cfg, parsedJSON, cfgText, "min-release-age"); !ok || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
@@ -185,31 +216,29 @@ func (c *runCtx) checkNpm() {
 		}
 	}
 
-	// Repo-local .npmrc override scan (plain file read, zero execution).
-	repoHits := c.walkUpFiles(".npmrc")
-	if len(repoHits) == 0 {
+	// Repo-local .npmrc override scan via internal/npmrc ini 6.0.0 scanner (P2B1-5).
+	repoHits, repoSkipped := c.walkUpFiles(".npmrc")
+	if len(repoHits) == 0 && len(repoSkipped) == 0 {
 		c.absRow("npm repo config override", "no project .npmrc at or above working directory")
 		return
 	}
 	var reasons []string
 	for _, f := range repoHits {
-		body := string(f.data)
-		var keys []string
-		for _, k := range []string{"ignore-scripts", "ignore_scripts", "ignoreScripts", "min-release-age", "min_release_age", "before", "ignore-extension", "allow-git", "script-shell", "logs-dir"} {
-			if hasIniKeyAssignment(body, k) {
-				keys = append(keys, k)
-			}
-		}
-		if lns := npmrc.WildcardExcludeLines(f.data); len(lns) > 0 {
-			keys = append(keys, "min-release-age-exclude(*)")
-		}
-		if len(keys) > 0 {
+		keys, uncertain := npmrc.ScanProjectOverrides(f.data)
+		if len(keys) > 0 && uncertain {
+			reasons = append(reasons, fmt.Sprintf("%s sets %s (plus unparsed/dynamic lines)", trust.Quote(f.path), strings.Join(keys, ", ")))
+		} else if len(keys) > 0 {
 			reasons = append(reasons, fmt.Sprintf("%s sets %s", trust.Quote(f.path), strings.Join(keys, ", ")))
+		} else if uncertain {
+			reasons = append(reasons, fmt.Sprintf("%s contains unparsed/dynamic syntax (not judged)", trust.Quote(f.path)))
 		}
+	}
+	if len(repoSkipped) > 0 {
+		reasons = append(reasons, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(repoSkipped, 4)))
 	}
 	if len(reasons) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "npm repo config override",
-			fmt.Sprintf("project .npmrc defines security-sensitive key(s) (values omitted) that outrank user config without env vars: %s", strings.Join(reasons, "; ")),
+			fmt.Sprintf("project .npmrc override risk (values omitted): %s", strings.Join(reasons, "; ")),
 			rowMeta{})
 		return
 	}
@@ -278,10 +307,7 @@ func npmFloatSetting(cfg map[string]any, isJSON bool, text, key string) (float64
 // available to distinguish explicit `before=null` from npm's unset default
 // (`"before": null` in `--json`).
 func npmBeforeState(cfg map[string]any, isJSON bool, plainText string, hasPlain bool, env map[string]string) (isSet, verified bool) {
-	if _, ok := env["NPM_CONFIG_BEFORE"]; ok {
-		return true, true
-	}
-	if _, ok := env["npm_config_before"]; ok {
+	if len(envMatchesFold(env, "npm_config_before")) > 0 {
 		return true, true
 	}
 	if isJSON {
@@ -303,10 +329,10 @@ func npmJSONHasStarExclude(cfg map[string]any) bool {
 	}
 	switch xs := raw.(type) {
 	case string:
-		return strings.TrimSpace(xs) == "*"
+		return strings.ContainsRune(xs, '*')
 	case []any:
 		for _, item := range xs {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) == "*" {
+			if s, ok := item.(string); ok && strings.ContainsRune(s, '*') {
 				return true
 			}
 		}
@@ -356,7 +382,11 @@ func (c *runCtx) checkYarn() {
 			rowMeta{class: ClassToolchain})
 	} else {
 		esOut, esOK := c.runTool(bin, c.childEnv, "config", "get", "enableScripts")
-		if esOK && strings.EqualFold(strings.TrimSpace(firstLine(esOut)), "false") {
+		if ev, hasEv := c.env["YARN_ENABLE_SCRIPTS"]; hasEv && !strings.EqualFold(strings.TrimSpace(ev), "false") && strings.TrimSpace(ev) != "0" {
+			c.report.add(StatusGAP, EvidenceParsed, "yarn lifecycle scripts blocked",
+				fmt.Sprintf("yarn %s: caller environment overrides enableScripts via YARN_ENABLE_SCRIPTS (value omitted)", verStr),
+				rowMeta{class: ClassConfig})
+		} else if esOK && strings.EqualFold(strings.TrimSpace(firstLine(esOut)), "false") {
 			c.report.add(StatusOK, EvidenceParsed, "yarn lifecycle scripts blocked",
 				fmt.Sprintf("yarn %s reports enableScripts=false", verStr), rowMeta{})
 		} else {
@@ -367,6 +397,10 @@ func (c *runCtx) checkYarn() {
 			c.report.add(StatusGAP, EvidenceParsed, "yarn age gate",
 				fmt.Sprintf("yarn %s has no npmMinimalAgeGate (added in Yarn 4.10.0)", verStr),
 				rowMeta{class: ClassToolchain})
+		} else if ev, hasEv := c.env["YARN_NPM_MINIMAL_AGE_GATE"]; hasEv && !yarnAgeCoversHours(ver, strings.TrimSpace(ev), c.wantHours) {
+			c.report.add(StatusGAP, EvidenceParsed, "yarn age gate",
+				fmt.Sprintf("yarn %s: caller environment lowers npmMinimalAgeGate via YARN_NPM_MINIMAL_AGE_GATE (value omitted; want >= %dh)", verStr, c.wantHours),
+				rowMeta{class: ClassConfig})
 		} else {
 			agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "npmMinimalAgeGate")
 			agVal := strings.Trim(strings.TrimSpace(firstLine(agOut)), `"'`)
@@ -381,27 +415,29 @@ func (c *runCtx) checkYarn() {
 		}
 	}
 
-	hits := c.walkUpFiles(".yarnrc.yml", ".yarnrc")
-	if len(hits) == 0 {
+	hits, skipped := c.walkUpFiles(".yarnrc.yml", ".yarnrc")
+	if len(hits) == 0 && len(skipped) == 0 {
 		c.absRow("yarn repo config override", "no .yarnrc.yml at or above working directory")
 		return
 	}
 	var flagged []string
+	yarnKeys := []string{"enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins"}
 	for _, f := range hits {
-		b := string(f.data)
-		var keys []string
-		for _, k := range []string{"enableScripts", "npmMinimalAgeGate", "enableHardenedMode", "yarnPath", "plugins"} {
-			if hasYAMLOrIniKey(b, k) {
-				keys = append(keys, k)
-			}
-		}
-		if len(keys) > 0 {
+		keys, uncertain := scanYAMLOrRCKeys(f.data, yarnKeys)
+		if len(keys) > 0 && uncertain {
+			flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
+		} else if len(keys) > 0 {
 			flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
+		} else if uncertain {
+			flagged = append(flagged, fmt.Sprintf("%s (unparsed/flow YAML syntax; not judged)", trust.Quote(f.path)))
 		}
+	}
+	if len(skipped) > 0 {
+		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "yarn repo config override",
-			"project yarn config sets key(s) that can override global settings: "+strings.Join(flagged, "; "),
+			"project yarn config override risk (values omitted): "+strings.Join(flagged, "; "),
 			rowMeta{})
 		return
 	}
@@ -466,8 +502,20 @@ func (c *runCtx) checkPnpm() {
 		return
 	}
 
+	var badPnpmIgnoreEnv []string
+	for _, target := range []string{"pnpm_config_ignore_scripts", "npm_config_ignore_scripts"} {
+		for _, k := range envMatchesFold(c.env, target) {
+			if !strings.EqualFold(strings.TrimSpace(c.env[k]), "true") {
+				badPnpmIgnoreEnv = append(badPnpmIgnoreEnv, k)
+			}
+		}
+	}
 	isOut, isOK := c.runTool(bin, c.childEnv, "config", "get", "ignore-scripts")
-	if isOK && strings.EqualFold(strings.TrimSpace(firstLine(isOut)), "true") {
+	if len(badPnpmIgnoreEnv) > 0 {
+		c.report.add(StatusGAP, EvidenceParsed, "pnpm lifecycle scripts blocked",
+			fmt.Sprintf("pnpm %s: caller environment overrides ignore-scripts via %s (value omitted)", verStr, strings.Join(badPnpmIgnoreEnv, ", ")),
+			rowMeta{class: ClassConfig})
+	} else if isOK && strings.EqualFold(strings.TrimSpace(firstLine(isOut)), "true") {
 		c.report.add(StatusOK, EvidenceParsed, "pnpm lifecycle scripts blocked",
 			fmt.Sprintf("pnpm %s reports ignore-scripts=true", verStr), rowMeta{})
 	} else {
@@ -476,28 +524,60 @@ func (c *runCtx) checkPnpm() {
 	}
 
 	wantMin := policy.PnpmMinReleaseAgeMinutes(c.wantHours)
-	agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "minimum-release-age")
-	if !agOK || strings.TrimSpace(agOut) == "" || strings.TrimSpace(agOut) == "undefined" {
-		agOut, agOK = c.runTool(bin, c.childEnv, "config", "get", "minimumReleaseAge")
-	}
-	if n, err := strconv.Atoi(strings.TrimSpace(firstLine(agOut))); agOK && err == nil && n >= wantMin {
-		c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",
-			fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes (want >= %d)", verStr, n, wantMin), rowMeta{})
-	} else {
+	// pnpm < 10.16.0 echoes minimum-release-age back while enforcing nothing (P2B1-2).
+	if ver.Less(policy.MustVersion("10.16.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
-			fmt.Sprintf("pnpm %s did not report minimumReleaseAge >= %d minutes", verStr, wantMin),
-			rowMeta{class: ClassConfig})
+			fmt.Sprintf("pnpm %s does NOT implement minimum-release-age (added in pnpm 10.16.0); config get echoes it back inertly", verStr),
+			rowMeta{class: ClassToolchain})
+	} else {
+		var badPnpmAgeEnv []string
+		for _, k := range envMatchesFold(c.env, "pnpm_config_minimum_release_age") {
+			if mins, err := parsePosFloat(c.env[k]); err != nil || mins < float64(wantMin) {
+				badPnpmAgeEnv = append(badPnpmAgeEnv, k)
+			}
+		}
+		agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "minimum-release-age")
+		if !agOK || strings.TrimSpace(agOut) == "" || strings.TrimSpace(agOut) == "undefined" {
+			agOut, agOK = c.runTool(bin, c.childEnv, "config", "get", "minimumReleaseAge")
+		}
+		if len(badPnpmAgeEnv) > 0 {
+			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
+				fmt.Sprintf("pnpm %s: caller environment lowers minimumReleaseAge via %s (value omitted; want >= %d minutes)", verStr, strings.Join(badPnpmAgeEnv, ", "), wantMin),
+				rowMeta{class: ClassConfig})
+		} else if n, err := strconv.Atoi(strings.TrimSpace(firstLine(agOut))); agOK && err == nil && n >= wantMin {
+			c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",
+				fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes (want >= %d)", verStr, n, wantMin), rowMeta{})
+		} else {
+			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
+				fmt.Sprintf("pnpm %s did not report minimumReleaseAge >= %d minutes", verStr, wantMin),
+				rowMeta{class: ClassConfig})
+		}
 	}
 
+	// pnpm < 10.26.0 echoes block-exotic-subdeps back while enforcing nothing (P2B1-2).
 	if ver.Less(policy.MustVersion("11.0.0")) && !c.wantPnpmRC {
 		c.report.add(StatusNA, EvidenceByDesign, "pnpm exotic-dep blocking",
 			fmt.Sprintf("pnpm %s < 11 and --pnpm-block-exotic-subdeps not enabled", verStr), rowMeta{})
+	} else if ver.Less(policy.MustVersion("10.26.0")) {
+		c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
+			fmt.Sprintf("pnpm %s does NOT implement block-exotic-subdeps (added in pnpm 10.26.0)", verStr),
+			rowMeta{class: ClassToolchain})
 	} else {
+		var badExEnv []string
+		for _, k := range envMatchesFold(c.env, "pnpm_config_block_exotic_subdeps") {
+			if isComposerFalsy(c.env[k]) {
+				badExEnv = append(badExEnv, k)
+			}
+		}
 		exOut, exOK := c.runTool(bin, c.childEnv, "config", "get", "block-exotic-subdeps")
 		if !exOK || strings.TrimSpace(exOut) == "" || strings.TrimSpace(exOut) == "undefined" {
 			exOut, exOK = c.runTool(bin, c.childEnv, "config", "get", "blockExoticSubdeps")
 		}
-		if exOK && strings.EqualFold(strings.TrimSpace(firstLine(exOut)), "true") {
+		if len(badExEnv) > 0 {
+			c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
+				fmt.Sprintf("pnpm %s: caller environment disables blockExoticSubdeps via %s (value omitted)", verStr, strings.Join(badExEnv, ", ")),
+				rowMeta{class: ClassConfig})
+		} else if exOK && strings.EqualFold(strings.TrimSpace(firstLine(exOut)), "true") {
 			c.report.add(StatusOK, EvidenceParsed, "pnpm exotic-dep blocking",
 				fmt.Sprintf("pnpm %s reports blockExoticSubdeps=true", verStr), rowMeta{})
 		} else {
@@ -506,32 +586,49 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 
-	hits := c.walkUpFiles("pnpm-workspace.yaml")
-	if len(hits) == 0 {
-		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml at or above working directory")
+	hits, skipped := c.walkUpFiles("pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs")
+	if len(hits) == 0 && len(skipped) == 0 {
+		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml, .npmrc, or .pnpmfile.cjs at or above working directory")
 		return
 	}
 	var flagged []string
+	pnpmKeys := []string{"minimumReleaseAge", "minimumReleaseAgeExclude", "minimumReleaseAgeStrict", "ignoreScripts", "onlyBuiltDependencies", "allowBuilds", "blockExoticSubdeps", "configDependencies"}
 	for _, f := range hits {
-		b := string(f.data)
-		var keys []string
-		for _, k := range []string{"minimumReleaseAge", "minimumReleaseAgeExclude", "ignoreScripts", "onlyBuiltDependencies", "blockExoticSubdeps"} {
-			if hasYAMLOrIniKey(b, k) {
-				keys = append(keys, k)
+		base := filepath.Base(f.path)
+		switch base {
+		case ".pnpmfile.cjs":
+			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
+		case ".npmrc":
+			keys, uncertain := npmrc.ScanProjectOverrides(f.data)
+			if len(keys) > 0 || uncertain {
+				if len(keys) > 0 {
+					flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
+				} else {
+					flagged = append(flagged, fmt.Sprintf("%s (unparsed/dynamic .npmrc syntax; not judged)", trust.Quote(f.path)))
+				}
+			}
+		default:
+			keys, uncertain := scanYAMLOrRCKeys(f.data, pnpmKeys)
+			if len(keys) > 0 && uncertain {
+				flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
+			} else if len(keys) > 0 {
+				flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
+			} else if uncertain {
+				flagged = append(flagged, fmt.Sprintf("%s (unparsed/flow YAML syntax; not judged)", trust.Quote(f.path)))
 			}
 		}
-		if len(keys) > 0 {
-			flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
-		}
+	}
+	if len(skipped) > 0 {
+		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "pnpm repo config override",
-			"pnpm-workspace.yaml defines key(s) that can override global settings: "+strings.Join(flagged, "; "),
+			"project pnpm config override risk (values omitted): "+strings.Join(flagged, "; "),
 			rowMeta{})
 		return
 	}
 	c.report.add(StatusOK, EvidencePresent, "pnpm repo config override",
-		fmt.Sprintf("checked %d pnpm-workspace.yaml file(s); no conflicting keys found", len(hits)), rowMeta{})
+		fmt.Sprintf("checked %d project pnpm config file(s); no conflicting keys found", len(hits)), rowMeta{})
 }
 
 // ---- 4. bun ----
@@ -586,13 +683,16 @@ func (c *runCtx) checkBun() {
 			fmt.Sprintf("%s missing minimumReleaseAge >= %d", trust.Quote(bunPath), wantSec), rowMeta{class: ClassConfig})
 	}
 
-	if hits := c.walkUpFiles("bunfig.toml"); len(hits) > 0 {
-		var paths []string
+	if hits, skipped := c.walkUpFiles("bunfig.toml"); len(hits) > 0 || len(skipped) > 0 {
+		var parts []string
 		for _, f := range hits {
-			paths = append(paths, trust.Quote(f.path))
+			parts = append(parts, trust.Quote(f.path))
+		}
+		if len(skipped) > 0 {
+			parts = append(parts, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
 		}
 		c.report.add(StatusWEAK, EvidencePresent, "bun repo config override",
-			"project bunfig.toml present (can override global bunfig): "+strings.Join(paths, ", "), rowMeta{})
+			"project bunfig.toml override risk: "+strings.Join(parts, ", "), rowMeta{})
 	}
 }
 
@@ -631,7 +731,10 @@ func (c *runCtx) checkUV() {
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
 		return
 	}
-	if uvNoBuildRe.MatchString(body) {
+	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
+		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
+			"caller environment disables no-build via UV_NO_BUILD (value omitted)", rowMeta{class: ClassConfig})
+	} else if uvNoBuildRe.MatchString(body) {
 		c.report.add(StatusWEAK, EvidencePresent, "uv sdist builds blocked",
 			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(srcPath)), rowMeta{})
 	} else {
@@ -639,16 +742,21 @@ func (c *runCtx) checkUV() {
 			fmt.Sprintf("%s missing no-build = true", trust.Quote(srcPath)), rowMeta{class: ClassConfig})
 	}
 
-	// Cutoff parsing & staleness detection.
+	// Cutoff parsing & staleness detection (honor UV_EXCLUDE_NEWER env override).
 	cutoff := findTOMLString(body, "exclude-newer")
-	c.gradeCutoffRow("uv age gate", ver, verStr, srcPath, cutoff, true)
+	cutSrc := srcPath
+	if ev := strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]); ev != "" {
+		cutoff = ev
+		cutSrc = "UV_EXCLUDE_NEWER"
+	}
+	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true)
 
 	if strings.EqualFold(findTOMLString(body, "index-strategy"), "first-index") {
 		c.report.add(StatusWEAK, EvidencePresent, "uv dependency-confusion gate",
 			fmt.Sprintf("%s sets index-strategy = \"first-index\" (also uv's default)", trust.Quote(srcPath)), rowMeta{})
 	}
 
-	hits := c.walkUpFiles("uv.toml", "pyproject.toml")
+	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
 	var flagged []string
 	for _, f := range hits {
 		b := string(f.data)
@@ -658,9 +766,12 @@ func (c *runCtx) checkUV() {
 			}
 		}
 	}
+	if len(skipped) > 0 {
+		flagged = append(flagged, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
+	}
 	if len(flagged) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "uv repo config override",
-			"project uv config sets override key(s): "+strings.Join(flagged, ", "), rowMeta{})
+			"project uv config override risk: "+strings.Join(flagged, ", "), rowMeta{})
 	} else {
 		c.absRow("uv repo config override", "no conflicting uv.toml or [tool.uv] at or above working directory")
 	}
@@ -735,6 +846,38 @@ func parseCutoffTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// cutoffCoversWindow checks whether an env-supplied cutoff value validly
+// covers wantHours without weakening the gate (used so profile.d exports of
+// UV_EXCLUDE_NEWER and PIP_UPLOADED_PRIOR_TO do not false-positive as redirects).
+func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bool) bool {
+	s := strings.TrimSpace(val)
+	if s == "" {
+		return false
+	}
+	if isUV && strings.HasSuffix(s, " hours") {
+		if h, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(s, " hours"))); err == nil {
+			return h >= wantHours
+		}
+		return false
+	}
+	if isPip && strings.HasPrefix(s, "P") {
+		m := pipDurDaysRe.FindStringSubmatch(s)
+		if m == nil {
+			return false
+		}
+		d, err := strconv.Atoi(m[1])
+		return err == nil && d > 0 && d*24 >= wantHours
+	}
+	ts, ok := parseCutoffTime(s)
+	if !ok {
+		return false
+	}
+	if now.IsZero() {
+		return true
+	}
+	return now.Sub(ts)+time.Minute >= time.Duration(wantHours)*time.Hour
+}
+
 // ---- 6. pip & poetry ----
 
 func (c *runCtx) checkPipAndPoetry() {
@@ -752,37 +895,75 @@ func (c *runCtx) checkPipAndPoetry() {
 		c.absRow("pip native age gate", "pip not installed")
 	} else {
 		cfgOut, cfgOK := c.runTool(pyBin, c.childEnv, "-m", "pip", "config", "list")
-		if cfgOK && (strings.Contains(cfgOut, "only-binary=':all:'") || strings.Contains(cfgOut, "only-binary=:all:") || strings.Contains(cfgOut, `only-binary=":all:"`)) {
+		onlyBinEnvBad := false
+		if ev, hasEv := c.env["PIP_ONLY_BINARY"]; hasEv && strings.TrimSpace(ev) != ":all:" {
+			onlyBinEnvBad = true
+		}
+		noBinEnvBad := strings.TrimSpace(c.env["PIP_NO_BINARY"]) != ""
+		obGlobal := parsePipConfigSectionVal(cfgOut, "global", "only-binary")
+		obInstall := parsePipConfigSectionVal(cfgOut, "install", "only-binary")
+		switch {
+		case onlyBinEnvBad:
+			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+				"caller environment overrides only-binary via PIP_ONLY_BINARY (value omitted)", rowMeta{class: ClassConfig})
+		case noBinEnvBad:
+			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+				"caller environment forces source builds via PIP_NO_BINARY (value omitted)", rowMeta{class: ClassConfig})
+		case cfgOK && (obGlobal == ":all:" || obInstall == ":all:"):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
 				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
 				rowMeta{})
-		} else {
+		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"pip did not report only-binary=:all:; re-run sch apply", rowMeta{class: ClassConfig})
+				"pip did not report global/install only-binary=:all:; re-run sch apply", rowMeta{class: ClassConfig})
 		}
 
 		if pipVer.Less(policy.MustVersion("26.0")) {
 			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 				fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
 				rowMeta{class: ClassToolchain})
+		} else if ev := strings.TrimSpace(c.env["PIP_UPLOADED_PRIOR_TO"]); ev != "" {
+			if strings.HasPrefix(ev, "P") {
+				c.gradePipDuration(*pipVer, "PIP_UPLOADED_PRIOR_TO", ev, true)
+			} else {
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "PIP_UPLOADED_PRIOR_TO", ev, false)
+			}
+		} else if cfgOK {
+			// Tool readback succeeded: require global.uploaded-prior-to; never
+			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
+			if gCut := parsePipConfigSectionVal(cfgOut, "global", "uploaded-prior-to"); gCut != "" {
+				if strings.HasPrefix(gCut, "P") {
+					c.gradePipDuration(*pipVer, "pip config list", gCut, true)
+				} else {
+					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false)
+				}
+			} else if iCut := parsePipConfigSectionVal(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
+				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
+					fmt.Sprintf("pip %s reports install.uploaded-prior-to only (move under [global] so pip download/wheel are also gated)", pipVer),
+					rowMeta{})
+			} else {
+				c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
+					fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
+					rowMeta{class: ClassConfig})
+			}
 		} else {
-			cutoff := parsePipConfigVal(cfgOut, "uploaded-prior-to")
-			src := "pip config list"
-			if cutoff == "" && c.xdg != "" {
+			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
+			cutoff, src := "", ""
+			if c.xdg != "" {
 				pipPath := filepath.Join(c.xdg, "pip", "pip.conf")
 				if data, ok := c.readUserFile(pipPath); ok {
-					cutoff = parseIniVal(string(data), "uploaded-prior-to")
+					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
 					src = pipPath
 				}
 			}
 			if cutoff == "" {
 				if data, ok := c.readTrustedRootFile("/etc", "pip.conf"); ok {
-					cutoff = parseIniVal(string(data), "uploaded-prior-to")
+					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
 					src = "/etc/pip.conf"
 				}
 			}
 			if strings.HasPrefix(cutoff, "P") {
-				c.gradePipDuration(*pipVer, src, cutoff)
+				c.gradePipDuration(*pipVer, src, cutoff, false)
 			} else {
 				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false)
 			}
@@ -804,61 +985,74 @@ func (c *runCtx) checkPipAndPoetry() {
 			fmt.Sprintf("poetry %s has no solver.min-release-age (added in poetry 2.4.0)", pvStr),
 			rowMeta{class: ClassToolchain})
 	} else {
+		wantDays := policy.PoetryMinReleaseAgeDays(c.wantHours)
 		pPath := filepath.Join(c.xdg, "pypoetry", "config.toml")
 		data, ok := c.readUserFile(pPath)
-		if ok && strings.Contains(string(data), "min-release-age") {
+		pDays, hasPDays := findTOMLSectionInt(string(data), "solver", "min-release-age")
+		if ok && hasPDays && pDays >= wantDays {
 			c.report.add(StatusWEAK, EvidencePresent, "poetry publish-age gate",
-				fmt.Sprintf("poetry %s and %s sets min-release-age (file presence check)", pvStr, trust.Quote(pPath)),
+				fmt.Sprintf("poetry %s and %s sets solver.min-release-age = %d day(s) (want >= %d; file presence check)", pvStr, trust.Quote(pPath), pDays, wantDays),
 				rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-				fmt.Sprintf("poetry %s: %s missing min-release-age", pvStr, trust.Quote(pPath)),
+				fmt.Sprintf("poetry %s: %s missing active [solver] min-release-age >= %d", pvStr, trust.Quote(pPath), wantDays),
 				rowMeta{class: ClassConfig})
 		}
 	}
 }
 
-func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string) {
+func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed bool) {
+	ev := EvidencePresent
+	if parsed {
+		ev = EvidenceParsed
+	}
+	// Never echo raw unparsed val strings into output (rule 1.9, P2B1-15).
 	if pipVer.Less(policy.MustVersion("26.1")) {
-		c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-			fmt.Sprintf("pip %s rejects relative uploaded-prior-to duration %q (P<n>D requires pip >= 26.1)", pipVer, val),
+		c.report.add(StatusGAP, ev, "pip native age gate",
+			fmt.Sprintf("pip %s rejects relative uploaded-prior-to durations (P<n>D requires pip >= 26.1)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
 	m := pipDurDaysRe.FindStringSubmatch(val)
 	if m == nil {
-		c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-			fmt.Sprintf("pip %s rejects uploaded-prior-to=%q (only whole-day P<n>D durations are accepted)", pipVer, val),
+		c.report.add(StatusGAP, ev, "pip native age gate",
+			fmt.Sprintf("pip %s rejects uploaded-prior-to from %s (only whole-day P<n>D durations are accepted)", pipVer, trust.Quote(src)),
 			rowMeta{class: ClassConfig})
 		return
 	}
 	days, err := strconv.Atoi(m[1])
 	if err != nil || days <= 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to=%q (window of zero refuses nothing)", pipVer, val),
+		c.report.add(StatusGAP, ev, "pip native age gate",
+			fmt.Sprintf("pip %s reports uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
 	hrs := days * 24
 	if hrs < c.wantHours {
-		c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to=%s (%dh from %s), shorter than %dh declared window", pipVer, val, hrs, trust.Quote(src), c.wantHours),
+		c.report.add(StatusWEAK, ev, "pip native age gate",
+			fmt.Sprintf("pip %s reports uploaded-prior-to of %d day(s) (%dh from %s), shorter than %dh declared window", pipVer, days, hrs, trust.Quote(src), c.wantHours),
+			rowMeta{})
+		return
+	}
+	if !parsed {
+		c.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
+			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %d day(s) (%dh >= %dh; pip config list failed, file presence only)", pipVer, trust.Quote(src), days, hrs, c.wantHours),
 			rowMeta{})
 		return
 	}
 	c.report.add(StatusOK, EvidenceParsed, "pip native age gate",
-		fmt.Sprintf("pip %s reports relative uploaded-prior-to=%s (%dh >= %dh from %s)", pipVer, val, hrs, c.wantHours, trust.Quote(src)),
+		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %d day(s) (%dh >= %dh from %s)", pipVer, days, hrs, c.wantHours, trust.Quote(src)),
 		rowMeta{})
 }
 
-func parsePipConfigVal(out, key string) string {
+func parsePipConfigSectionVal(out, section, key string) string {
+	want := section + "." + key
 	for _, line := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
 		}
-		k = strings.TrimSpace(k)
-		if k == key || strings.HasSuffix(k, "."+key) {
+		if strings.TrimSpace(k) == want {
 			return strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
@@ -881,8 +1075,22 @@ func (c *runCtx) checkGo() {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env -json failed", rowMeta{class: ClassToolchain})
 		return
 	}
+	var badSumEnv []string
+	if ev, ok := c.env["GOSUMDB"]; ok && strings.TrimSpace(ev) != "sum.golang.org" {
+		badSumEnv = append(badSumEnv, "GOSUMDB")
+	}
+	if ev, ok := c.env["GONOSUMDB"]; ok && strings.TrimSpace(ev) != "" {
+		badSumEnv = append(badSumEnv, "GONOSUMDB")
+	}
+	if ev, ok := c.env["GOPRIVATE"]; ok && strings.TrimSpace(ev) != "" {
+		badSumEnv = append(badSumEnv, "GOPRIVATE")
+	}
 	sumdb := vals["GOSUMDB"]
-	if sumdb == "sum.golang.org" && vals["GONOSUMDB"] == "" && vals["GOPRIVATE"] == "" {
+	if len(badSumEnv) > 0 {
+		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
+			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
+			rowMeta{class: ClassConfig})
+	} else if sumdb == "sum.golang.org" && vals["GONOSUMDB"] == "" && vals["GOPRIVATE"] == "" {
 		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
 			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
 	} else {
@@ -890,12 +1098,16 @@ func (c *runCtx) checkGo() {
 			"go GOSUMDB is disabled or exempted via GONOSUMDB/GOPRIVATE; check go env and go/env",
 			rowMeta{class: ClassConfig})
 	}
-	if vals["GOTOOLCHAIN"] == "local" {
+	if ev, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(ev) != "local" {
+		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
+			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
+			rowMeta{class: ClassConfig})
+	} else if vals["GOTOOLCHAIN"] == "local" {
 		c.report.add(StatusOK, EvidenceParsed, "go toolchain switching",
 			"go reports GOTOOLCHAIN=local (survives stripped env via go/env)", rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
-			fmt.Sprintf("go reports GOTOOLCHAIN=%q instead of 'local'; re-run sch apply", vals["GOTOOLCHAIN"]),
+			"go GOTOOLCHAIN is not set to 'local' (value omitted); re-run sch apply",
 			rowMeta{class: ClassConfig})
 	}
 	// Decision 24: sch deliberately omits GOFLAGS=-mod=readonly.
@@ -932,8 +1144,14 @@ func (c *runCtx) checkComposer() {
 			fmt.Sprintf("composer %s config --global --list failed", verStr), rowMeta{class: ClassConfig})
 		return
 	}
-	c.report.add(StatusOK, EvidenceParsed, "composer config in effect",
-		fmt.Sprintf("composer %s reported global configuration cleanly", verStr), rowMeta{})
+	if c.hasComposerGlobalConfig() {
+		c.report.add(StatusOK, EvidenceParsed, "composer config in effect",
+			fmt.Sprintf("composer %s reported global configuration cleanly", verStr), rowMeta{})
+	} else {
+		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
+			fmt.Sprintf("composer %s ran, but no trusted global config.json was found (only built-in defaults active); run sch apply", verStr),
+			rowMeta{class: ClassConfig})
+	}
 
 	// Composer flattens an empty `"allow-plugins": {}` map to NO [allow-plugins]
 	// line in `config --global --list` (MEASURED on composer 2.2/2.7/2.11.3).
@@ -968,6 +1186,7 @@ func (c *runCtx) checkComposer() {
 	}
 
 	policyOff, policyOffWhy := composerPolicyDisabled(cfgOut, c.env)
+	auditEnvOff := composerAuditDisabledEnv(c.env)
 	if ver.Less(policy.MustVersion("2.9.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
 			fmt.Sprintf("composer %s lacks audit.block-insecure/block-abandoned (needs >= 2.9.0)", verStr),
@@ -975,6 +1194,10 @@ func (c *runCtx) checkComposer() {
 	} else if policyOff {
 		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
 			fmt.Sprintf("composer %s: %s — advisory blocking disabled", verStr, policyOffWhy),
+			rowMeta{class: ClassConfig})
+	} else if len(auditEnvOff) > 0 {
+		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+			fmt.Sprintf("composer %s: caller environment disables audit blocking via %s (value omitted)", verStr, strings.Join(auditEnvOff, ", ")),
 			rowMeta{class: ClassConfig})
 	} else if parseComposerVal(cfgOut, "audit.block-insecure") == "true" && parseComposerVal(cfgOut, "audit.block-abandoned") == "true" {
 		c.report.add(StatusOK, EvidenceParsed, "composer audit blocking",
@@ -1040,9 +1263,9 @@ func (c *runCtx) checkComposer() {
 				fmt.Sprintf("composer %s reports cooldown %ds from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, sec, cpsrc, ignCount),
 				rowMeta{})
 		case sec < wantSec:
-			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s, below declared %ds (%dh)", verStr, sec, cpsrc, wantSec, c.wantHours),
-				rowMeta{})
+			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s, below declared %ds (%dh); re-run sch apply", verStr, sec, cpsrc, wantSec, c.wantHours),
+				rowMeta{class: ClassConfig})
 		default:
 			c.report.add(StatusOK, EvidenceParsed, "composer publish-age gate",
 				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s (want >= %ds)", verStr, sec, cpsrc, wantSec),
@@ -1069,25 +1292,93 @@ func (c *runCtx) checkComposer() {
 			rowMeta{})
 	}
 
-	hits := c.walkUpFiles("composer.json")
-	if len(hits) == 0 {
+	hits, skipped := c.walkUpFiles("composer.json")
+	if len(hits) == 0 && len(skipped) == 0 {
 		c.absRow("composer repo config override", "no composer.json at or above working directory")
 	} else {
 		var flagged []string
 		for _, f := range hits {
-			b := string(f.data)
-			if strings.Contains(b, `"allow-plugins"`) || strings.Contains(b, `"scripts"`) || strings.Contains(b, `"audit"`) || strings.Contains(b, `"policy"`) || strings.Contains(b, `"secure-http"`) {
-				flagged = append(flagged, trust.Quote(f.path))
+			keys, uncertain := scanComposerJSONOverrides(f.data)
+			if len(keys) > 0 {
+				flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
+			} else if uncertain {
+				flagged = append(flagged, fmt.Sprintf("%s (unparsed JSON; not judged)", trust.Quote(f.path)))
 			}
+		}
+		if len(skipped) > 0 {
+			flagged = append(flagged, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
 		}
 		if len(flagged) > 0 {
 			c.report.add(StatusWEAK, EvidencePresent, "composer repo config override",
-				"project composer.json defines scripts/allow-plugins/audit/policy keys: "+strings.Join(flagged, ", "), rowMeta{})
+				"project composer.json override risk (values omitted): "+strings.Join(flagged, "; "), rowMeta{})
 		} else {
 			c.report.add(StatusOK, EvidencePresent, "composer repo config override",
 				fmt.Sprintf("checked %d composer.json file(s); no override keys found", len(hits)), rowMeta{})
 		}
 	}
+}
+
+func (c *runCtx) hasComposerGlobalConfig() bool {
+	var candidates []string
+	if ch := probe.CleanAbsEnv(c.env["COMPOSER_HOME"]); ch != "" {
+		candidates = append(candidates, filepath.Join(ch, "config.json"))
+	}
+	if c.xdg != "" {
+		candidates = append(candidates, filepath.Join(c.xdg, "composer", "config.json"))
+	}
+	if c.opts.Home != "" {
+		candidates = append(candidates, filepath.Join(c.opts.Home, ".composer", "config.json"))
+	}
+	for _, p := range candidates {
+		if _, ok := c.readUserFile(p); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func composerAuditDisabledEnv(env map[string]string) []string {
+	var bad []string
+	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
+		if v, ok := env[k]; ok && isTruthyEnv(v) {
+			bad = append(bad, k)
+		}
+	}
+	for _, k := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK"} {
+		if v, ok := env[k]; ok && v != "" && isComposerFalsy(v) {
+			bad = append(bad, k)
+		}
+	}
+	return bad
+}
+
+func scanComposerJSONOverrides(data []byte) (keys []string, uncertain bool) {
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
+		return nil, true
+	}
+	found := map[string]bool{}
+	if _, ok := doc["scripts"]; ok {
+		found["scripts"] = true
+	}
+	if rawCfg, ok := doc["config"]; ok {
+		cfg, ok := rawCfg.(map[string]any)
+		if !ok {
+			uncertain = true
+		} else {
+			for _, k := range []string{"allow-plugins", "audit", "policy", "secure-http"} {
+				if _, has := cfg[k]; has {
+					found[k] = true
+				}
+			}
+		}
+	}
+	for _, k := range []string{"allow-plugins", "audit", "policy", "scripts", "secure-http"} {
+		if found[k] {
+			keys = append(keys, k)
+		}
+	}
+	return keys, uncertain
 }
 
 func parseComposerVal(out, key string) string {
@@ -1151,10 +1442,24 @@ func parseComposerCooldownIgnores(out string) (count int, wildcard bool) {
 			if val == "" || val == "[]" || val == "{}" || val == "false" {
 				continue
 			}
-			if val == "*" || val == "*/*" {
-				wildcard = true
+			// Real composer 2.11.3 formats JSON arrays as `[*]`, `[*/*]`, `[a/b, *]` (P2B1-8).
+			inner := val
+			if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
+				inner = strings.TrimSpace(inner[1 : len(inner)-1])
 			}
-			seen[val] = true
+			if inner == "" {
+				continue
+			}
+			for _, part := range strings.Split(inner, ",") {
+				elem := strings.Trim(strings.TrimSpace(part), `"'`)
+				if elem == "" {
+					continue
+				}
+				if elem == "*" || elem == "*/*" {
+					wildcard = true
+				}
+				seen[elem] = true
+			}
 			continue
 		}
 		if strings.HasPrefix(k, "policy.cooldown.ignore.") {
@@ -1189,28 +1494,35 @@ func composerPolicyDisabled(cfgOut string, env map[string]string) (bool, string)
 	return false, ""
 }
 
+var composerPeriodRe = regexp.MustCompile(`^([0-9]+)\s*(seconds?|minutes?|hours?|days?|weeks?|[smhdw])?$`)
+
 func parseComposerPeriodSeconds(v string) (int, bool) {
-	s := strings.TrimSpace(v)
-	if s == "" {
+	s := strings.ToLower(strings.TrimSpace(v))
+	m := composerPeriodRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n < 0 {
 		return 0, false
 	}
 	mult := 1
-	switch {
-	case strings.HasSuffix(s, "s"):
-		s = strings.TrimSuffix(s, "s")
-	case strings.HasSuffix(s, "m"):
-		s = strings.TrimSuffix(s, "m")
+	switch m[2] {
+	case "", "s", "second", "seconds":
+		mult = 1
+	case "m", "minute", "minutes":
 		mult = 60
-	case strings.HasSuffix(s, "h"):
-		s = strings.TrimSuffix(s, "h")
+	case "h", "hour", "hours":
 		mult = 3600
-	case strings.HasSuffix(s, "d"):
-		s = strings.TrimSuffix(s, "d")
+	case "d", "day", "days":
 		mult = 86400
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n < 0 {
+	case "w", "week", "weeks":
+		mult = 604800
+	default:
 		return 0, false
+	}
+	if mult > 1 && n > (1<<30)/mult {
+		return 1 << 30, true
 	}
 	return n * mult, true
 }
@@ -1282,13 +1594,16 @@ func (c *runCtx) checkBundler() {
 		c.report.add(StatusGAP, EvidencePresent, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s: ~/.bundle/config missing BUNDLE_COOLDOWN >= %d day(s)", verStr, wantBundlerDays), rowMeta{class: ClassConfig})
 	}
-	if hits := c.walkUpFiles(filepath.Join(".bundle", "config")); len(hits) > 0 {
+	if hits, skipped := c.walkUpFiles(filepath.Join(".bundle", "config")); len(hits) > 0 || len(skipped) > 0 {
 		var ps []string
 		for _, f := range hits {
 			ps = append(ps, trust.Quote(f.path))
 		}
+		if len(skipped) > 0 {
+			ps = append(ps, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
+		}
 		c.report.add(StatusWEAK, EvidencePresent, "bundler local config override",
-			"project .bundle/config present: "+strings.Join(ps, ", "), rowMeta{})
+			"project .bundle/config override risk: "+strings.Join(ps, ", "), rowMeta{})
 	} else {
 		c.absRow("bundler local config override", "no project .bundle/config at or above working directory")
 	}
@@ -1305,10 +1620,18 @@ func (c *runCtx) checkCargo() {
 	if ch := probe.CleanAbsEnv(c.env["CARGO_HOME"]); ch != "" {
 		cargoHome = ch
 	}
-	if data, ok := c.readUserFile(filepath.Join(cargoHome, "cooldown.toml")); ok && strings.Contains(string(data), "global-min-publish-age") {
-		c.report.add(StatusWEAK, EvidencePresent, "cargo publish-age gate",
-			fmt.Sprintf("%s sets global-min-publish-age (enforced once Cargo 1.100+ native gate or Phase 3 wrapper is active)", trust.Quote(filepath.Join(cargoHome, "cooldown.toml"))),
-			rowMeta{})
+	cp := filepath.Join(cargoHome, "cooldown.toml")
+	if data, ok := c.readUserFile(cp); ok {
+		rawAge := findTOMLString(string(data), "global-min-publish-age")
+		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
+			c.report.add(StatusWEAK, EvidencePresent, "cargo publish-age gate",
+				fmt.Sprintf("%s sets global-min-publish-age (%dh >= %dh; enforced once Cargo 1.100+ native gate or Phase 3 wrapper is active)", trust.Quote(cp), sec/3600, c.wantHours),
+				rowMeta{})
+			return
+		}
+		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
+			fmt.Sprintf("%s missing active global-min-publish-age >= %dh; run sch apply", trust.Quote(cp), c.wantHours),
+			rowMeta{class: ClassConfig})
 		return
 	}
 	c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
@@ -1339,12 +1662,12 @@ func (c *runCtx) checkMavenGradleNuget() {
 	} else {
 		c.foundMaven = true
 		p := filepath.Join(jvmHome, ".m2", "settings.xml")
-		if data, ok := c.readUserFile(p); ok && strings.Contains(string(data), "checksumPolicy") {
+		if data, ok := c.readUserFile(p); ok && mavenHasFailChecksumPolicy(data) {
 			c.report.add(StatusWEAK, EvidencePresent, "maven settings honored",
-				fmt.Sprintf("%s sets checksumPolicy (file presence check)", trust.Quote(p)), rowMeta{})
+				fmt.Sprintf("%s sets <checksumPolicy>fail</checksumPolicy> (file presence check)", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "maven settings honored",
-				fmt.Sprintf("%s missing hardening settings; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("%s missing active <checksumPolicy>fail</checksumPolicy>; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
 	}
 
@@ -1374,14 +1697,39 @@ func (c *runCtx) checkMavenGradleNuget() {
 			dHome = dh
 		}
 		p := filepath.Join(dHome, ".nuget", "NuGet", "NuGet.Config")
-		if data, ok := c.readUserFile(p); ok && strings.Contains(string(data), "packageSourceMapping") {
+		if data, ok := c.readUserFile(p); ok && nugetConfigHardened(data) {
 			c.report.add(StatusWEAK, EvidencePresent, "nuget config read by dotnet",
-				fmt.Sprintf("%s sets packageSourceMapping (file presence check)", trust.Quote(p)), rowMeta{})
+				fmt.Sprintf("%s sets signatureValidationMode=require, <trustedSigners>, and <clear /> (file presence check)", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "nuget config read by dotnet",
-				fmt.Sprintf("%s missing hardening settings; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("%s missing hardening settings (signatureValidationMode=require, trustedSigners, clear); run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
 	}
+}
+
+var (
+	xmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+	mvnFailRe    = regexp.MustCompile(`(?i)<checksumPolicy>\s*fail\s*</checksumPolicy>`)
+	mvnWeakRe    = regexp.MustCompile(`(?i)<checksumPolicy>\s*(?:warn|ignore)\s*</checksumPolicy>`)
+	nugetSigRe    = regexp.MustCompile(`(?is)<add\s+[^>]*key\s*=\s*"signatureValidationMode"[^>]*value\s*=\s*"require"[^>]*>`)
+	nugetSigRevRe = regexp.MustCompile(`(?is)<add\s+[^>]*value\s*=\s*"require"[^>]*key\s*=\s*"signatureValidationMode"[^>]*>`)
+	nugetClearRe  = regexp.MustCompile(`(?i)<clear\s*/?>`)
+)
+
+func mavenHasFailChecksumPolicy(data []byte) bool {
+	if selfcheck.Classify(selfcheck.Maven, data) == selfcheck.Ours {
+		return true
+	}
+	clean := xmlCommentRe.ReplaceAllString(string(data), "")
+	return mvnFailRe.MatchString(clean) && !mvnWeakRe.MatchString(clean)
+}
+
+func nugetConfigHardened(data []byte) bool {
+	if selfcheck.Classify(selfcheck.NuGet, data) == selfcheck.Ours {
+		return true
+	}
+	clean := xmlCommentRe.ReplaceAllString(string(data), "")
+	return (nugetSigRe.MatchString(clean) || nugetSigRevRe.MatchString(clean)) && strings.Contains(clean, "<trustedSigners>") && nugetClearRe.MatchString(clean)
 }
 
 // ---- small pure helpers ----
@@ -1435,51 +1783,107 @@ func parseYAMLKeyVal(body, key string) string {
 	return ""
 }
 
-func parseIniVal(body, key string) string {
-	for _, line := range strings.Split(body, "\n") {
+func parseIniSectionVal(body, section, key string) string {
+	cur := ""
+	val := ""
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
 		t := strings.TrimSpace(line)
-		if t == "" || t[0] == '#' || t[0] == ';' || t[0] == '[' {
+		if t == "" || t[0] == '#' || t[0] == ';' {
+			continue
+		}
+		if t[0] == '[' && strings.HasSuffix(t, "]") {
+			cur = strings.ToLower(strings.TrimSpace(t[1 : len(t)-1]))
+			continue
+		}
+		if cur != strings.ToLower(section) {
 			continue
 		}
 		k, v, ok := strings.Cut(t, "=")
-		if ok && strings.TrimSpace(k) == key {
-			return strings.TrimSpace(v)
+		if ok && strings.EqualFold(strings.TrimSpace(k), key) {
+			val = strings.TrimSpace(v)
 		}
 	}
-	return ""
+	return val
 }
 
-func hasIniKeyAssignment(body, key string) bool {
-	lk := strings.ToLower(key)
-	for _, line := range strings.Split(body, "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || t[0] == ';' || t[0] == '#' || t[0] == '[' {
-			continue
-		}
-		k, _, ok := strings.Cut(t, "=")
-		if !ok {
-			continue
-		}
-		k = strings.ToLower(strings.Trim(strings.TrimSpace(k), `"'`))
-		k = strings.TrimSuffix(k, "[]")
-		if k == lk {
-			return true
-		}
-	}
-	return false
-}
-
-func hasYAMLOrIniKey(body, key string) bool {
-	for _, line := range strings.Split(body, "\n") {
+func findTOMLSectionInt(body, section, key string) (int, bool) {
+	cur := ""
+	var out int
+	found := false
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
 		t := strings.TrimSpace(line)
 		if t == "" || t[0] == '#' {
 			continue
 		}
-		if strings.HasPrefix(t, key+":") || strings.HasPrefix(t, key+" ") || strings.HasPrefix(t, `"`+key+`"`) {
-			return true
+		if t[0] == '[' && strings.HasSuffix(t, "]") {
+			cur = strings.TrimSpace(t[1 : len(t)-1])
+			continue
+		}
+		if cur != section {
+			continue
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		if ci := strings.IndexByte(v, '#'); ci >= 0 {
+			v = v[:ci]
+		}
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			out = n
+			found = true
 		}
 	}
-	return false
+	return out, found
+}
+
+// scanYAMLOrRCKeys scans project .yarnrc.yml / .yarnrc / pnpm-workspace.yaml
+// fail-closed (P2B1-5): splits LF/CRLF/lone CR, strips UTF-8 BOM, checks
+// unquoted and quoted keys, and marks uncertain=true on NUL bytes, flow
+// mappings/sequences (`{`), YAML anchors/merges (`&`/`*`/`<<`), or backslash
+// escapes so unparsed constructs are never graded OK PRESENT.
+func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain bool) {
+	if strings.IndexByte(string(data), 0) >= 0 {
+		return nil, true
+	}
+	body := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
+	if strings.ContainsRune(body, '\r') {
+		body = strings.ReplaceAll(body, "\r\n", "\n")
+		body = strings.ReplaceAll(body, "\r", "\n")
+	}
+	found := map[string]bool{}
+	for _, line := range strings.Split(body, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || t[0] == '#' || t == "---" || t == "..." {
+			continue
+		}
+		// Strip trailing inline comment when clearly outside quotes.
+		if strings.HasPrefix(t, "--- ") {
+			t = strings.TrimSpace(strings.TrimPrefix(t, "---"))
+		}
+		// Any flow mapping, anchor, merge key, or escaped key fails closed.
+		if strings.ContainsRune(t, '{') || strings.Contains(t, "<<:") || strings.HasPrefix(t, "&") || strings.Contains(t, "\\u") || strings.Contains(t, "\\x") {
+			uncertain = true
+		}
+		// Extract leading key token (YAML `key:` or classic `.yarnrc` `key "val"`).
+		keyTok := ""
+		if ci := strings.IndexByte(t, ':'); ci > 0 {
+			keyTok = strings.Trim(strings.TrimSpace(t[:ci]), `"'`)
+		} else if si := strings.IndexAny(t, " \t"); si > 0 {
+			keyTok = strings.Trim(strings.TrimSpace(t[:si]), `"'`)
+		}
+		for _, wk := range wantKeys {
+			if keyTok == wk || strings.HasPrefix(t, wk+":") || strings.HasPrefix(t, wk+" ") || strings.HasPrefix(t, `"`+wk+`"`) || strings.HasPrefix(t, `'`+wk+`'`) {
+				found[wk] = true
+			}
+		}
+	}
+	for _, wk := range wantKeys {
+		if found[wk] {
+			keys = append(keys, wk)
+		}
+	}
+	return keys, uncertain
 }
 
 func joinInts(xs []int) string {
