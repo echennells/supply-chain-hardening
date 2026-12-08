@@ -296,7 +296,15 @@ jobs:
         run: |
           chmod 0755 "$RUNNER_TEMP/sch"
           zstd -dc "$RUNNER_TEMP/privsep-image.tar.zst" | docker load
-      - name: Run hatch and grokbot scenarios
+      - name: Run grokbot scenario (default container confinement)
+        env:
+          ENV_ENGINE: docker
+          ENV_IMAGE: ${{ env.PRIVSEP_IMAGE }}
+          ENV_SCH_BIN: ${{ runner.temp }}/sch
+        run: |
+          set -euo pipefail
+          bash tests/env/run.sh -o "$RUNNER_TEMP/env-grokbot" grokbot
+      - name: Run hatch scenario (nested user namespace)
         env:
           ENV_ENGINE: docker
           ENV_IMAGE: ${{ env.PRIVSEP_IMAGE }}
@@ -305,13 +313,22 @@ jobs:
           ENV_RUN_ARGS: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
         run: |
           set -euo pipefail
-          bash tests/env/run.sh -o "$RUNNER_TEMP/env" hatch grokbot
+          # Ubuntu 24.04 enables kernel.apparmor_restrict_unprivileged_userns=1, which
+          # denies setgroups()/setgid(0) inside a nested user namespace under Docker.
+          prev=""
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            prev=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+            trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns="$prev" >/dev/null' EXIT
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bash tests/env/run.sh -o "$RUNNER_TEMP/env-hatch" hatch
       - name: Logs on failure
         if: failure()
         run: |
-          for f in "$RUNNER_TEMP/env"/*.log; do
+          for f in "$RUNNER_TEMP"/env-*/*.log; do
             [ -f "$f" ] && { echo "== $f"; cat "$f"; }
           done
+          true
 
   gate:
     name: "privsep gate"
