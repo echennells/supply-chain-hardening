@@ -86,6 +86,7 @@ var (
 	overflowGID      = readOverflowGID
 	ownGroups        = readOwnGroups
 	dirHasACL        = readDirACL
+	dirRemoteFS      = isRemoteFS
 	setSameGroup     = fchownSameGroup
 	setSameOwner     = fchownSameOwner
 )
@@ -163,7 +164,42 @@ func GroupMayBeOutsideIDMap(gid uint32) bool {
 	return err != nil || gid == og
 }
 
-func platformGroupOutsideIDMap(fd int, info Info) bool {
+// isRemoteFS refuses known network filesystems (<linux/magic.h>) where a
+// remote server decides fchownat and could change the directory's group before
+// sch refuses (EF2-6, decision 21). FUSE is intentionally deferred until the
+// live Hatch VM's filesystem type is measured.
+func isRemoteFS(fd int) (bool, error) {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return false, err
+	}
+	switch uint64(st.Type) {
+	case 0x6969, // NFS_SUPER_MAGIC
+		0xff534d42, // CIFS_SUPER_MAGIC
+		0x517b,     // SMB_SUPER_MAGIC
+		0xfe534d42, // SMB2_SUPER_MAGIC
+		0x5346414f, // AFS_SUPER_MAGIC
+		0x73757245, // CODA_SUPER_MAGIC
+		0x00c36400: // CEPH_SUPER_MAGIC
+		return true, nil
+	}
+	return false, nil
+}
+
+func statCtime(fd int) (int64, int64, bool) {
+	if fd < 0 {
+		return 0, 0, false
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return 0, 0, false
+	}
+	return int64(st.Ctim.Sec), int64(st.Ctim.Nsec), true
+}
+
+// platformGroupOutsideIDMapReadOnly evaluates every non-mutating precondition
+// of decision 17 (zero fchownat calls, zero ctime bump; decision 21).
+func platformGroupOutsideIDMapReadOnly(fd int, info Info) bool {
 	if idmapEUID() != 0 || info.UID != 0 || !info.IsDir() {
 		return false
 	}
@@ -189,6 +225,16 @@ func platformGroupOutsideIDMap(fd int, info Info) bool {
 		}
 	}
 	if acl, err := dirHasACL(fd); err != nil || acl {
+		return false
+	}
+	if remote, err := dirRemoteFS(fd); err != nil || remote {
+		return false
+	}
+	return true
+}
+
+func platformGroupOutsideIDMap(fd int, info Info) bool {
+	if !platformGroupOutsideIDMapReadOnly(fd, info) {
 		return false
 	}
 	if !errors.Is(setSameGroup(fd, info.GID), unix.EPERM) {

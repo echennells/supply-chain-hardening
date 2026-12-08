@@ -385,7 +385,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			}
 		}
 		fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
-		printNotes(stdout, notes)
+		printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 		return 1
 	default:
 		betweenCheckAndWrite()
@@ -422,7 +422,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 	}
 
-	printNotes(stdout, notes)
+	printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 	if !preflight && !f.dryRun && !failed {
 		totalChecked := userChecked + rootChecked
 		totalChanged := userChanged + rootChanged
@@ -431,6 +431,17 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		}
 	}
 	return exit(failed)
+}
+
+func outsideGroupNotes(r *trust.Resolver) []string {
+	var out []string
+	for _, d := range r.OutsideUnverifiedDirs() {
+		out = append(out, fmt.Sprintf("%s is group-writable with the user-namespace overflow group; read-only preflight/dry-run skipped fchownat verification (sch apply verifies before writing)", trust.Quote(d)))
+	}
+	for _, d := range r.OutsideAcceptedDirs() {
+		out = append(out, fmt.Sprintf("%s is group-writable with a group outside this user namespace; accepted for caller home files only assuming no other process or host account holds that group", trust.Quote(d)))
+	}
+	return out
 }
 
 func printNotes(stdout io.Writer, notes []string) {
@@ -541,8 +552,13 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	}
 	if uid == 0 {
 		// Root's own files, below its home only. This is the one place
-		// decision 17's exception applies (trust.RootCaller).
-		ex.Policy, ex.Home = trust.RootCaller(), home
+		// decision 17/21's exception applies (trust.RootCaller). Read-only
+		// preflight and --dry-run skip fchownat so no ctime is bumped.
+		pol := trust.RootCaller()
+		if f.dryRun {
+			pol = trust.RootCallerReadOnly()
+		}
+		ex.Policy, ex.Home = pol, home
 	} else {
 		ex.Policy, _ = trust.PrivateGroup(r, uid, gid) // falls back to User(uid)
 		if f.homeOnly {

@@ -163,16 +163,22 @@ relies on nobody but root holding the group: no other process in the
 namespace, and no account outside it that can reach the directory. Whoever
 holds it can write root's home there, with or without `sch`.
 
-The last part asks the kernel with `fchownat` on the directory. Where the
-kernel's own permission check decides the call (measured: a local filesystem
-shared in from outside the namespace), it cannot change the group: for a
-group inside the map the call names the group the directory already has, and
-for one outside it the kernel grants the call only to a member of the group
-named, which the part above rules out. The owner question succeeds and
-changes nothing but the directory's change time. Not measured: a filesystem
-whose server decides (NFS, FUSE without `default_permissions`), or one mounted
-inside the namespace. There the call may be granted. `sch` then refuses the
-directory, because the answer is not `EPERM`, but the group has been changed.
+The last part asks the kernel with `fchownat` on the directory. Known network
+filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `CODA`, `CEPH`) are refused
+before `fchownat` via `fstatfs` (decision 21; FUSE awaits measurement of the
+Hatch VM's filesystem type). Read-only `sch preflight` and `sch apply --dry-run`
+check every non-mutating precondition and skip `fchownat` so directory change
+times are untouched; real `sch apply` runs `fchownat` once per directory and
+caches the result on the resolver keyed by `(dev, ino, uid, gid, mode, ctime)`.
+Where the kernel's own permission check decides the call (measured: a local
+filesystem shared in from outside the namespace), it cannot change the group:
+for a group inside the map the call names the group the directory already has,
+and for one outside it the kernel grants the call only to a member of the group
+named, which the part above rules out. The owner question succeeds and changes
+nothing but the directory's change time. Not measured: FUSE without
+`default_permissions`, or a filesystem mounted inside the namespace; if the
+call is granted there, `sch` refuses the directory (not `EPERM`), and its group
+may have changed.
 
 A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a

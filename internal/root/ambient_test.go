@@ -346,6 +346,9 @@ var ambientAllow = map[string]allow{
 	"unix.Statfs_t.*": {why: whyStat},
 	"unix.Rlimit.*":   {why: whyStat},
 
+	"unix.Timespec.Sec":  {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
+	"unix.Timespec.Nsec": {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
+
 	// Flags and constants.
 	"unix.O_RDONLY": {why: whyFlag}, "unix.O_WRONLY": {why: whyFlag}, "unix.O_RDWR": {why: whyFlag},
 	"unix.O_CREAT": {why: whyFlag}, "unix.O_EXCL": {why: whyFlag}, "unix.O_NOFOLLOW": {why: whyFlag},

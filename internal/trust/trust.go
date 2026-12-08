@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,6 +40,9 @@ type Policy struct {
 	upgGID int // the user's private group, whose write bit is accepted; -1: none
 	// outsideGroup: decision 17's exception applies (RootCaller only).
 	outsideGroup bool
+	// noChown: decision 21 read-only preview (preflight / --dry-run): checks
+	// every non-mutating precondition and skips fchownat so ctime is untouched.
+	noChown bool
 }
 
 // Root is the policy for root: every component must be root's.
@@ -51,9 +56,19 @@ func Root() Policy { return Policy{uid: -1, upgGID: -1} }
 // exception, whatever policy asks (OpenExec, ResolveExec).
 func RootCaller() Policy { return Policy{uid: -1, upgGID: -1, outsideGroup: true} }
 
+// RootCallerReadOnly is RootCaller for read-only commands (sch preflight and
+// sch apply --dry-run; decision 21). It checks every non-mutating part of
+// decision 17 and skips fchownat so directory ctime is never bumped during a
+// read-only run. Real sch apply always uses RootCaller and verifies with
+// fchownat before writing.
+func RootCallerReadOnly() Policy {
+	return Policy{uid: -1, upgGID: -1, outsideGroup: true, noChown: true}
+}
+
 // plain is the policy without decision 17's exception.
 func (p Policy) plain() Policy {
 	p.outsideGroup = false
+	p.noChown = false
 	return p
 }
 
@@ -202,12 +217,65 @@ func (i Info) Perm() uint32 { return i.Mode & 0o7777 }
 // SameFile reports whether two infos are the same inode.
 func (i Info) SameFile(o Info) bool { return i.Dev == o.Dev && i.Ino == o.Ino }
 
+type idmapKey struct {
+	dev  uint64
+	ino  uint64
+	uid  uint32
+	gid  uint32
+	mode uint32
+}
+
+type idmapEntry struct {
+	ok       bool
+	ctimSec  int64
+	ctimNsec int64
+}
+
 // Resolver walks paths from one open root directory: "/" in production, a fake
 // root in tests. Absolute link targets restart at that root, and ".." never
 // climbs above it.
 type Resolver struct {
 	fd   int
 	name string // the root as given, for messages
+
+	mu                sync.Mutex
+	idmapCache        map[idmapKey]idmapEntry
+	outsideAccepted   map[string]bool
+	outsideUnverified map[string]bool
+}
+
+// OutsideAcceptedDirs returns sorted paths accepted under decision 17/21 after
+// passing the full fchownat verification on this Resolver.
+func (r *Resolver) OutsideAcceptedDirs() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return sortedKeys(r.outsideAccepted)
+}
+
+// OutsideUnverifiedDirs returns sorted paths passing the read-only decision 17
+// preconditions under RootCallerReadOnly (fchownat skipped; decision 21).
+func (r *Resolver) OutsideUnverifiedDirs() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return sortedKeys(r.outsideUnverified)
+}
+
+func sortedKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // System is the resolver for the real root, "/".
@@ -397,7 +465,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			}
 		}
 	}()
-	if _, err := statJudge(start, p); err != nil {
+	if _, err := r.statJudge(start, p); err != nil {
 		return nil, "", err
 	}
 	links := 0
@@ -462,7 +530,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				}
 				stack = []frame{root}
 				atRoot = true
-				if _, err := statJudge(root, p); err != nil {
+				if _, err := r.statJudge(root, p); err != nil {
 					return nil, "", err
 				}
 			}
@@ -476,7 +544,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			}
 			f := frame{fd: fd, path: path, own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
 			stack = append(stack, f)
-			if _, err := statJudge(f, p); err != nil {
+			if _, err := r.statJudge(f, p); err != nil {
 				return nil, "", err
 			}
 		case unix.S_IFREG:
@@ -498,7 +566,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				return nil, "", lookupError(path, err)
 			}
 			f := frame{fd: fd, path: path, own: true}
-			got, err := statJudge(f, p)
+			got, err := r.statJudge(f, p)
 			if err != nil {
 				unix.Close(fd)
 				return nil, "", err
@@ -516,7 +584,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 	if want != wantDir {
 		return nil, "", failed(top.path, "is a directory, not a file", unix.EISDIR)
 	}
-	info, err := statJudge(top, p)
+	info, err := r.statJudge(top, p)
 	if err != nil {
 		return nil, "", err
 	}
@@ -528,7 +596,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		if err != nil {
 			return nil, "", lookupError(top.path, err)
 		}
-		got, err := statJudge(frame{fd: fd, path: top.path}, p)
+		got, err := r.statJudge(frame{fd: fd, path: top.path}, p)
 		if err == nil && !got.SameFile(info) {
 			err = refuse(top.path, "changed while being checked", got)
 		}
@@ -550,17 +618,89 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 	}
 }
 
-// statJudge fstats an opened component and applies the policy to it.
+// statJudge fstats an opened component and applies the policy to it without
+// Resolver-level memoization (used for leaf executables where outsideGroup is
+// always cleared).
 func statJudge(f frame, p Policy) (Info, error) {
+	return (*Resolver)(nil).statJudge(f, p)
+}
+
+// statJudge fstats an opened component and applies the policy to it, memoizing
+// verified decision 17 directory probes per (dev, ino, uid, gid, mode, ctime)
+// on r (decision 21).
+func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(f.fd, &st); err != nil {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
-	if err := p.Judge(f.path, info); err != nil && !p.groupOutsideIDMap(f.fd, info) {
+	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
 		return info, err
 	}
 	return info, platformJudge(f.fd, f.path, info)
+}
+
+func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) bool {
+	if !p.outsideGroup || p.uid > 0 || !info.IsDir() || info.Mode&0o020 == 0 {
+		return false
+	}
+	rest := info
+	rest.Mode &^= 0o020
+	if p.Judge("", rest) != nil {
+		return false
+	}
+	if p.noChown {
+		if !platformGroupOutsideIDMapReadOnly(fd, info) {
+			return false
+		}
+		if r != nil && path != "" {
+			r.mu.Lock()
+			if r.outsideUnverified == nil {
+				r.outsideUnverified = make(map[string]bool)
+			}
+			r.outsideUnverified[path] = true
+			r.mu.Unlock()
+		}
+		return true
+	}
+	key := idmapKey{dev: info.Dev, ino: info.Ino, uid: info.UID, gid: info.GID, mode: info.Mode}
+	if r != nil {
+		if csec, cnsec, ok := statCtime(fd); ok {
+			r.mu.Lock()
+			ent, hit := r.idmapCache[key]
+			r.mu.Unlock()
+			if hit && ent.ctimSec == csec && ent.ctimNsec == cnsec {
+				if ent.ok && path != "" {
+					r.mu.Lock()
+					if r.outsideAccepted == nil {
+						r.outsideAccepted = make(map[string]bool)
+					}
+					r.outsideAccepted[path] = true
+					r.mu.Unlock()
+				}
+				return ent.ok
+			}
+		}
+	}
+	accepted := platformGroupOutsideIDMap(fd, info)
+	if r != nil {
+		csec, cnsec, hasCtime := statCtime(fd)
+		r.mu.Lock()
+		if hasCtime {
+			if r.idmapCache == nil {
+				r.idmapCache = make(map[idmapKey]idmapEntry)
+			}
+			r.idmapCache[key] = idmapEntry{ok: accepted, ctimSec: csec, ctimNsec: cnsec}
+		}
+		if accepted && path != "" {
+			if r.outsideAccepted == nil {
+				r.outsideAccepted = make(map[string]bool)
+			}
+			r.outsideAccepted[path] = true
+		}
+		r.mu.Unlock()
+	}
+	return accepted
 }
 
 // groupOutsideIDMap is decision 17: for its own per-user files (RootCaller),
@@ -570,15 +710,7 @@ func statJudge(f frame, p Policy) (Info, error) {
 // Judge refuses stays refused: the entry is judged again with that one bit
 // cleared, and the kernel is asked only if it passes.
 func (p Policy) groupOutsideIDMap(fd int, info Info) bool {
-	if !p.outsideGroup || p.uid > 0 || !info.IsDir() || info.Mode&0o020 == 0 {
-		return false
-	}
-	rest := info
-	rest.Mode &^= 0o020
-	if p.Judge("", rest) != nil {
-		return false
-	}
-	return platformGroupOutsideIDMap(fd, info)
+	return (*Resolver)(nil).checkOutsideIDMap(fd, "", info, p)
 }
 
 // linkTarget checks a link target read into buf[:n].

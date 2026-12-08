@@ -27,6 +27,7 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		overflowGID = func() (uint32, error) { return 65534, nil }
 		ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
 		dirHasACL = func(int) (bool, error) { return false, nil }
+		dirRemoteFS = func(int) (bool, error) { return false, nil }
 		setSameGroup = func(int, uint32) error { return unix.EPERM }
 		setSameOwner = func(int, uint32) error { return nil }
 	}
@@ -67,6 +68,8 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		{"one of its own groups is not a group id", RootCaller(), home, func() { ownGroups = func() ([]int, error) { return []int{-1}, nil } }},
 		{"the directory has an ACL", RootCaller(), home, func() { dirHasACL = func(int) (bool, error) { return true, nil } }},
 		{"the ACL cannot be read", RootCaller(), home, func() { dirHasACL = func(int) (bool, error) { return false, boom } }},
+		{"the directory is on a network filesystem", RootCaller(), home, func() { dirRemoteFS = func(int) (bool, error) { return true, nil } }},
+		{"the filesystem type cannot be read", RootCaller(), home, func() { dirRemoteFS = func(int) (bool, error) { return false, boom } }},
 		{"the kernel refuses the owner it already has too (immutable, append-only, a filter)", RootCaller(), home, func() { setSameOwner = func(int, uint32) error { return unix.EPERM } }},
 	}
 	for _, c := range cases {
@@ -103,6 +106,7 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	overflowGID = func() (uint32, error) { asked++; return 65534, nil }
 	ownGroups = func() ([]int, error) { asked++; return []int{0, 0}, nil }
 	dirHasACL = func(int) (bool, error) { asked++; return false, nil }
+	dirRemoteFS = func(int) (bool, error) { asked++; return false, nil }
 	setSameGroup = func(int, uint32) error { asked++; return unix.EPERM }
 	setSameOwner = func(int, uint32) error { asked++; return nil }
 	for _, info := range []Info{
@@ -132,18 +136,105 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	// A process that is in a group reading as the overflow id: for it the
 	// chown could be granted and change the directory's group (EF1-2).
 	dirHasACL = func(int) (bool, error) { return false, nil }
+	dirRemoteFS = func(int) (bool, error) { return true, nil }
+	RootCaller().groupOutsideIDMap(-1, home)
+	dirRemoteFS = func(int) (bool, error) { return false, nil }
 	ownGroups = func() ([]int, error) { return []int{65534, 0, 0}, nil }
 	RootCaller().groupOutsideIDMap(-1, home)
+	// Decision 21: read-only preview (preflight / --dry-run) must never call fchownat.
+	ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
+	if !RootCallerReadOnly().groupOutsideIDMap(-1, home) {
+		t.Fatal("RootCallerReadOnly refused when all read-only preconditions hold")
+	}
+	if RootCallerReadOnly().plain().groupOutsideIDMap(-1, home) {
+		t.Fatal("RootCallerReadOnly().plain() accepted group-writable dir")
+	}
 	if touched != 0 {
-		t.Fatalf("a chown was tried %d times where an earlier part already refused", touched)
+		t.Fatalf("a chown was tried %d times where an earlier part already refused or read-only was set", touched)
+	}
+}
+
+// Decision 21: Resolver memoizes verified decision 17 probes by
+// (dev, ino, uid, gid, mode, ctime), so repeated OpenDir calls in one run
+// invoke fchownat once until the directory's metadata changes.
+func TestResolverCachesOutsideIDMapProbe(t *testing.T) {
+	saveIDMapHooks(t)
+	d := t.TempDir()
+	r, err := Open(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	sub := filepath.Join(d, "home")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	fakeInfo := Info{Dev: uint64(st.Dev), Ino: st.Ino, Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 65534}
+
+	idmapEUID = func() int { return 0 }
+	gidMapIsIdentity = func() (bool, error) { return false, nil }
+	overflowGID = func() (uint32, error) { return 65534, nil }
+	ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
+	dirHasACL = func(int) (bool, error) { return false, nil }
+	dirRemoteFS = func(int) (bool, error) { return false, nil }
+	groupCalls, ownerCalls := 0, 0
+	setSameGroup = func(int, uint32) error { groupCalls++; return unix.EPERM }
+	setSameOwner = func(int, uint32) error { ownerCalls++; return nil }
+
+	for i := 0; i < 5; i++ {
+		if !r.checkOutsideIDMap(int(f.Fd()), "/home", fakeInfo, RootCaller()) {
+			t.Fatalf("call %d refused", i)
+		}
+	}
+	if groupCalls != 1 || ownerCalls != 1 {
+		t.Fatalf("expected 1 cached probe across 5 calls, got group=%d owner=%d", groupCalls, ownerCalls)
+	}
+	if got := r.OutsideAcceptedDirs(); len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("OutsideAcceptedDirs = %v; want [/home]", got)
+	}
+	// CONTROL: changing directory ctime (chmod to same mode) invalidates the cache.
+	if err := unix.Fchmod(int(f.Fd()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure ctime actually moved if kernel tick is coarse.
+	var st2 unix.Stat_t
+	_ = unix.Fstat(int(f.Fd()), &st2)
+	if st2.Ctim != st.Ctim {
+		if !r.checkOutsideIDMap(int(f.Fd()), "/home", fakeInfo, RootCaller()) {
+			t.Fatal("call after ctime change refused")
+		}
+		if groupCalls != 2 || ownerCalls != 2 {
+			t.Fatalf("expected cache invalidation on ctime change, got group=%d owner=%d", groupCalls, ownerCalls)
+		}
+	}
+	// Read-only mode records OutsideUnverifiedDirs without calling fchownat.
+	r2, err := Open(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	if !r2.checkOutsideIDMap(int(f.Fd()), "/home", fakeInfo, RootCallerReadOnly()) {
+		t.Fatal("read-only preview refused")
+	}
+	if got := r2.OutsideUnverifiedDirs(); len(got) != 1 || got[0] != "/home" {
+		t.Fatalf("OutsideUnverifiedDirs = %v; want [/home]", got)
 	}
 }
 
 func saveIDMapHooks(t *testing.T) {
 	t.Helper()
-	sEUID, sMap, sOverflow, sOwn, sACL, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, setSameGroup, setSameOwner
+	sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner
 	t.Cleanup(func() {
-		idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sOwn, sACL, sGroup, sOwner
+		idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner
 	})
 }
 

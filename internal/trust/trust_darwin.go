@@ -180,7 +180,11 @@ func onNosuidMount(fd int) (bool, error) {
 
 // platformGroupOutsideIDMap: macOS has no user namespaces, so no group is
 // outside an id map (decision 17 is Linux only).
+func platformGroupOutsideIDMapReadOnly(fd int, info Info) bool { return false }
+
 func platformGroupOutsideIDMap(fd int, info Info) bool { return false }
+
+func statCtime(fd int) (int64, int64, bool) { return 0, 0, false }
 
 // GroupMayBeOutsideIDMap: no user namespaces here, so every group number
 // stands for the group it names.
