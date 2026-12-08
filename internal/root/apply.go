@@ -264,7 +264,7 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 		}
 		results = append(results, r)
 	}
-	if len(steps) > 0 && stopped == 0 {
+	if len(steps) > 0 && stopped == 0 && !report.AnyRefused(results) {
 		wantIntent := intentFromOptions(o, f.Now)
 		if changed || !rec.Intent.SamePolicy(&wantIntent) {
 			rec.Intent = &wantIntent

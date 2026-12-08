@@ -52,35 +52,35 @@ type Options struct {
 
 // context bundles resolved, immutable state for one verify pass.
 type runCtx struct {
-	opts          Options
-	isRoot        bool
-	rootHost      string
-	env           map[string]string
-	runTool       func(bin string, childEnv []string, args ...string) (string, bool)
-	callerPath    []string
-	searchPath    []string
-	hostPath      []string
-	childEnv      []string
-	xdg           string
-	wantHours     int
-	sysRec        root.Record
-	hasSysRec     bool
-	sysRecErr     error
-	userRec       root.Record
-	hasUserRec    bool
-	userRecErr    error
-	intent        *root.Intent
-	homeOnly      bool
-	wantPodman    bool
-	wantWrappers  bool
-	wantEnvLayer  bool
-	wantPnpmRC    bool
-	wantPySafe    bool
-	checkedTools  map[string]string // tool -> virtual path graded
-	report        *Report
-	skipWorkdir   bool
-	foundGradle   bool
-	foundMaven    bool
+	opts         Options
+	isRoot       bool
+	rootHost     string
+	env          map[string]string
+	runTool      func(bin string, childEnv []string, args ...string) (string, bool)
+	callerPath   []string
+	searchPath   []string
+	hostPath     []string
+	childEnv     []string
+	xdg          string
+	wantHours    int
+	sysRec       root.Record
+	hasSysRec    bool
+	sysRecErr    error
+	userRec      root.Record
+	hasUserRec   bool
+	userRecErr   error
+	intent       *root.Intent
+	homeOnly     bool
+	wantPodman   bool
+	wantWrappers bool
+	wantEnvLayer bool
+	wantPnpmRC   bool
+	wantPySafe   bool
+	checkedTools map[string]string // tool -> virtual path graded
+	report       *Report
+	skipWorkdir  bool
+	foundGradle  bool
+	foundMaven   bool
 }
 
 // UserRecordPath returns the per-user record.json path under xdg.

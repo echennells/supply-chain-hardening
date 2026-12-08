@@ -296,11 +296,12 @@ var ambientAllow = map[string]allow{
 	"time.Parse":       {why: "parses explicit RFC3339/YYYY-MM-DD cutoff timestamps from config files in sch verify (no local $TZ read)", in: []string{"internal/verify.parseCutoffTime"}},
 	"time.Time":        {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
 	"time.Time.Unix":   {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
-	"time.Time.Sub":    {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.(*runCtx).gradeCutoffRow"}},
-	"time.Time.IsZero": {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.Run", "internal/verify.(*runCtx).gradeCutoffRow"}},
+	"time.Time.Sub":    {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow"}},
+	"time.Time.IsZero": {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.Run", "internal/verify.runCtx.gradeCutoffRow"}},
 	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC"}},
-	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.Run", "internal/verify.(*runCtx).gradeCutoffRow"}},
-	"time.Time.Format": {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.Run", "internal/verify.(*runCtx).gradeCutoffRow"}},
+	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.Run", "internal/verify.runCtx.gradeCutoffRow"}},
+	"time.Time.Format": {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.Run", "internal/verify.runCtx.gradeCutoffRow"}},
+	"flag.ErrHelp":     {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify", in: []string{"cmd/sch.cmdVerify"}},
 
 	// Path strings.
 	"filepath.Base":  {why: whyString, notPath: true},
