@@ -211,7 +211,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			"PATH":                      "/usr/bin", // deliberately omits /usr/local/go/bin
 			"NPM_CONFIG_IGNORE_SCRIPTS": "true",     // safe value must NOT be flagged
 			"PIP_CONFIG_FILE":           envSecret,  // must flag NAME ONLY, never value!
-			"COMPOSER_SKIP_SCRIPTS":     "1",
+			"COMPOSER_SKIP_SCRIPTS":     "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-autoload-dump,post-autoload-dump,pre-package-install,post-package-install,pre-package-update,post-package-update",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 			joined := strings.Join(args, " ")
@@ -224,8 +224,10 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 						sawNpmLogsDir = true
 					}
 				}
-				// Explicit `before: null` must be caught as GAP!
+				// Explicit `before: null` must be caught via plain `npm config list`.
 				return `{"ignore-scripts":true,"min-release-age":2,"before":null}`, true
+			case strings.HasSuffix(bin, "/npm") && strings.HasPrefix(joined, "config list --logs-dir="):
+				return "ignore-scripts = true\nmin-release-age = 2\nbefore = null\n", true
 			case strings.HasSuffix(bin, "/uv") && joined == "--version":
 				return "uv 0.11.16\n", true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip --version":
@@ -237,7 +239,8 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "--version"):
 				return "Composer version 2.11.3 2026-12-01\n", true
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "config --global --list"):
-				return "[allow-plugins] {}\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown] 172800\n", true
+				// Matches real composer 2.11.3: empty allow-plugins {} emits NO line.
+				return "[audit.abandoned] fail\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[secure-http] true\n", true
 			case strings.HasSuffix(bin, "/bundle") && joined == "--version":
 				return "Bundler version 2.4.20\n", true
 			}
@@ -378,5 +381,295 @@ func TestScanNodeModulesCatchesNonRootFile(t *testing.T) {
 	row := findRow(t, rep, "root tool directory ownership")
 	if row.Status != StatusWEAK || !strings.Contains(row.Detail, "/usr/local/lib/node_modules/npq/index.js") {
 		t.Fatalf("expected non-root node_modules file caught: %+v", row)
+	}
+}
+
+func TestNpmBeforeUnsetVsExplicitAndPlainFailure(t *testing.T) {
+	cases := []struct {
+		name       string
+		jsonOut    string
+		plainOut   string
+		plainOK    bool
+		env        map[string]string
+		wantStatus string
+	}{
+		{
+			name:       "unset default before:null in json is OK",
+			jsonOut:    `{"ignore-scripts":true,"min-release-age":2,"before":null,"min-release-age-exclude":[]}`,
+			plainOut:   "ignore-scripts = true\nmin-release-age = 2\n",
+			plainOK:    true,
+			wantStatus: StatusOK,
+		},
+		{
+			name:       "explicit before=null in plain list is GAP",
+			jsonOut:    `{"ignore-scripts":true,"min-release-age":2,"before":null}`,
+			plainOut:   "ignore-scripts = true\nmin-release-age = 2\nbefore = null\n",
+			plainOK:    true,
+			wantStatus: StatusGAP,
+		},
+		{
+			name:       "explicit before date in json is GAP",
+			jsonOut:    `{"ignore-scripts":true,"min-release-age":2,"before":"2099-01-01T00:00:00.000Z"}`,
+			plainOut:   "ignore-scripts = true\nmin-release-age = 2\nbefore = \"2099-01-01T00:00:00.000Z\"\n",
+			plainOK:    true,
+			wantStatus: StatusGAP,
+		},
+		{
+			name:       "plain list failure with json before:null fails loud as WEAK",
+			jsonOut:    `{"ignore-scripts":true,"min-release-age":2,"before":null}`,
+			plainOK:    false,
+			wantStatus: StatusWEAK,
+		},
+		{
+			name:       "empty NPM_CONFIG_BEFORE env is GAP",
+			jsonOut:    `{"ignore-scripts":true,"min-release-age":2,"before":null}`,
+			plainOut:   "ignore-scripts = true\nmin-release-age = 2\n",
+			plainOK:    true,
+			env:        map[string]string{"PATH": "/usr/bin", "NPM_CONFIG_BEFORE": ""},
+			wantStatus: StatusGAP,
+		},
+		{
+			name:       "json wildcard min-release-age-exclude is WEAK",
+			jsonOut:    `{"ignore-scripts":true,"min-release-age":2,"before":null,"min-release-age-exclude":["*"]}`,
+			plainOut:   "ignore-scripts = true\nmin-release-age = 2\n",
+			plainOK:    true,
+			wantStatus: StatusWEAK,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc", "/usr/bin", "/home/u")
+			tr.File("/usr/bin/npm", "#!/bin/sh\n", 0, 0, 0o755)
+			r, err := trust.Open(tr.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			env := tc.env
+			if env == nil {
+				env = map[string]string{"PATH": "/usr/bin"}
+			}
+			rep := Run(Options{
+				Resolver: r,
+				Allow:    root.DefaultAllowlist(),
+				Policy:   trust.Root(),
+				EUID:     1000,
+				Home:     "/home/u",
+				Now:      fixedNow,
+				Env:      env,
+				RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+					j := strings.Join(args, " ")
+					switch {
+					case j == "--version":
+						return "11.21.3\n", true
+					case strings.HasPrefix(j, "config list --json"):
+						return tc.jsonOut, true
+					case strings.HasPrefix(j, "config list --logs-dir="):
+						return tc.plainOut, tc.plainOK
+					}
+					return "", false
+				},
+			})
+			assertCountInvariant(t, rep)
+			row := findRow(t, rep, "npm age gate")
+			if row.Status != tc.wantStatus {
+				t.Fatalf("got %+v; want status %s", row, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.bundle")
+	for _, p := range []string{"/usr/bin/composer", "/usr/bin/python3", "/usr/bin/yarn", "/usr/bin/bun", "/usr/bin/bundle", "/usr/bin/uv"} {
+		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+	}
+	// Corrupt user record must emit WEAK PRESENT rather than silently vanish.
+	tr.File("/home/u/.config/supply-chain-hardening/record.json", "{not-json", 0, 0, 0o644)
+	// Bun: stricter minimumReleaseAge (259200 >= 172800), but ignoreScripts only in a comment!
+	tr.File("/home/u/.bunfig.toml", "[install]\n# ignoreScripts = true\nminimumReleaseAge = 259200\n", 0, 0, 0o644)
+	// Bundler: BUNDLE_FROZEN is false even though another line contains "true".
+	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"false\"\nOTHER_FLAG: \"true\"\nBUNDLE_COOLDOWN: \"1\"\n", 0, 0, 0o644)
+	// UV: short relative span (12h < 48h) -> GAP, not unparsed WEAK.
+	tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"12 hours\"\n", 0, 0, 0o644)
+
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	rep := Run(Options{
+		Resolver: r,
+		Allow:    root.DefaultAllowlist(),
+		Policy:   trust.Root(),
+		EUID:     1000,
+		Home:     "/home/u",
+		Now:      fixedNow,
+		Env: map[string]string{
+			"PATH":                  "/usr/bin",
+			"COMPOSER_SKIP_SCRIPTS": "pre-install-cmd,SECRET_CUSTOM_EVENT",
+		},
+		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+			j := strings.Join(args, " ")
+			switch {
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
+				return "Composer version 2.11.3 2026-12-01\n", true
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+				return "[allow-plugins.acme/priv-plugin] true\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[policy.cooldown.ignore.acme/priv-pkg] 1\n", true
+			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
+				return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
+			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+				return "global.only-binary=':all:'\nglobal.uploaded-prior-to='P08D'\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "--version":
+				return "4.10.3\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "config get enableScripts":
+				return "false\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "config get npmMinimalAgeGate":
+				// Yarn 4.10.3 parses "2d" as 2 minutes, NOT 2 days!
+				return "2d\n", true
+			case strings.HasSuffix(bin, "/bun") && j == "--version":
+				return "1.3.0\n", true
+			case strings.HasSuffix(bin, "/bundle") && j == "--version":
+				return "Bundler version 4.0.13\n", true
+			case strings.HasSuffix(bin, "/uv") && j == "--version":
+				return "uv 0.11.16\n", true
+			}
+			return "", false
+		},
+	})
+	assertCountInvariant(t, rep)
+
+	if row := findRow(t, rep, "hardening user record"); row.Status != StatusWEAK {
+		t.Fatalf("corrupt user record = %+v; want WEAK", row)
+	}
+	if row := findRow(t, rep, "composer plugin execution blocked"); row.Status != StatusGAP {
+		t.Fatalf("allowed plugin = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "composer publish-age gate"); row.Status != StatusWEAK {
+		t.Fatalf("scoped cooldown ignore = %+v; want WEAK", row)
+	}
+	if row := findRow(t, rep, "composer lifecycle scripts blocked"); row.Status != StatusWEAK {
+		t.Fatalf("partial COMPOSER_SKIP_SCRIPTS = %+v; want WEAK", row)
+	}
+	if row := findRow(t, rep, "pip native age gate"); row.Status != StatusOK {
+		t.Fatalf("pip 26.1 P08D = %+v; want OK", row)
+	}
+	if row := findRow(t, rep, "yarn age gate"); row.Status != StatusGAP {
+		t.Fatalf("yarn 4.10.3 2d = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "bun install scripts blocked"); row.Status != StatusGAP {
+		t.Fatalf("commented bun ignoreScripts = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "bun install age gate"); row.Status != StatusWEAK {
+		t.Fatalf("bun minimumReleaseAge 259200 = %+v; want WEAK PRESENT", row)
+	}
+	if row := findRow(t, rep, "bundler lockfile pinning"); row.Status != StatusGAP {
+		t.Fatalf("bundler frozen=false = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "bundler publish-age gate"); row.Status != StatusGAP {
+		t.Fatalf("bundler cooldown=1d (<2d) = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "uv age gate"); row.Status != StatusGAP {
+		t.Fatalf("uv short relative 12h = %+v; want GAP", row)
+	}
+
+	// Ensure private plugin/package names and raw env value never leak.
+	var jb bytes.Buffer
+	_ = FormatJSON(&jb, rep)
+	for _, leak := range []string{"priv-plugin", "priv-pkg", "SECRET_CUSTOM_EVENT"} {
+		if strings.Contains(jb.String(), leak) {
+			t.Fatalf("leaked %q in JSON:\n%s", leak, jb.String())
+		}
+	}
+}
+
+func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/etc", "/usr/bin", "/home/u")
+	for _, p := range []string{"/usr/bin/composer", "/usr/bin/python3", "/usr/bin/yarn"} {
+		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+	}
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Case 1: policy=false disables both composer audit and cooldown; pip 26.0 rejects P2D; yarn 4.11.0 accepts "2d".
+	rep := Run(Options{
+		Resolver: r,
+		Allow:    root.DefaultAllowlist(),
+		Policy:   trust.Root(),
+		EUID:     1000,
+		Home:     "/home/u",
+		Now:      fixedNow,
+		Env:      map[string]string{"PATH": "/usr/bin"},
+		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+			j := strings.Join(args, " ")
+			switch {
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
+				return "Composer version 2.11.3\n", true
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n", true
+			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
+				return "pip 26.0.1 from /usr/lib/python3/dist-packages/pip\n", true
+			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+				return "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "--version":
+				return "4.11.0\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "config get enableScripts":
+				return "false\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "config get npmMinimalAgeGate":
+				return "2d\n", true
+			}
+			return "", false
+		},
+	})
+	if row := findRow(t, rep, "composer audit blocking"); row.Status != StatusGAP {
+		t.Fatalf("composer policy=false audit = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "composer publish-age gate"); row.Status != StatusGAP {
+		t.Fatalf("composer policy=false cooldown = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "pip native age gate"); row.Status != StatusGAP {
+		t.Fatalf("pip 26.0 P2D = %+v; want GAP", row)
+	}
+	if row := findRow(t, rep, "yarn age gate"); row.Status != StatusOK {
+		t.Fatalf("yarn 4.11.0 2d = %+v; want OK", row)
+	}
+
+	// Case 2: COMPOSER_POLICY=1 + COMPOSER_POLICY_COOLDOWN_PERIOD outranks config file.
+	rep2 := Run(Options{
+		Resolver: r,
+		Allow:    root.DefaultAllowlist(),
+		Policy:   trust.Root(),
+		EUID:     1000,
+		Home:     "/home/u",
+		Now:      fixedNow,
+		Env: map[string]string{
+			"PATH":                            "/usr/bin",
+			"COMPOSER_POLICY":                 "1",
+			"COMPOSER_POLICY_COOLDOWN_PERIOD": "172800",
+			"COMPOSER_POLICY_COOLDOWN_BLOCK":  "1",
+		},
+		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+			j := strings.Join(args, " ")
+			switch {
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
+				return "Composer version 2.11.3\n", true
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.block] false\n", true
+			}
+			return "", false
+		},
+	})
+	if row := findRow(t, rep2, "composer audit blocking"); row.Status != StatusOK {
+		t.Fatalf("COMPOSER_POLICY=1 audit = %+v; want OK", row)
+	}
+	if row := findRow(t, rep2, "composer publish-age gate"); row.Status != StatusOK {
+		t.Fatalf("COMPOSER_POLICY_COOLDOWN_PERIOD = %+v; want OK", row)
 	}
 }

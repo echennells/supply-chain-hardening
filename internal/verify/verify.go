@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -311,6 +312,16 @@ func (c *runCtx) runRootChecks() {
 }
 
 func (c *runCtx) runUserChecks() {
+	if c.sysRecErr != nil {
+		c.report.add(StatusWEAK, EvidencePresent, "hardening run record",
+			fmt.Sprintf("system record at %s could not be read: %s", root.RecordDir+"/"+root.RecordName, c.sysRecErr.Error()),
+			rowMeta{skipTools: true})
+	}
+	if c.userRecErr != nil {
+		c.report.add(StatusWEAK, EvidencePresent, "hardening user record",
+			fmt.Sprintf("user record at %s could not be parsed: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),
+			rowMeta{skipTools: true})
+	}
 	c.checkRebuildDrift()
 	c.checkEnvLayerPropagation()
 	c.checkRedirectEnvVars()
@@ -481,33 +492,40 @@ func (c *runCtx) checkRedirectEnvVars() {
 	var set []string
 	lowerSeen := map[string]bool{}
 	for _, name := range redirectEnvVars {
-		if v, ok := c.env[name]; ok && v != "" {
-			if name == "NPM_CONFIG_IGNORE_SCRIPTS" && strings.EqualFold(strings.TrimSpace(v), "true") {
-				continue // our own hardening env layer exports this exact safe value
-			}
-			if name == "NPM_CONFIG_MIN_RELEASE_AGE" {
-				// Only flag if lower than wantDays (values are never printed).
-				if days, err := parsePosFloat(v); err == nil && days >= float64(c.wantHours)/24.0 {
-					continue
-				}
-			}
-			set = append(set, name)
-			lowerSeen[strings.ToLower(name)] = true
+		v, ok := c.env[name]
+		if !ok || (v == "" && name != "NPM_CONFIG_BEFORE") {
+			continue
 		}
+		if name == "NPM_CONFIG_IGNORE_SCRIPTS" && strings.EqualFold(strings.TrimSpace(v), "true") {
+			continue // our own hardening env layer exports this exact safe value
+		}
+		if name == "NPM_CONFIG_MIN_RELEASE_AGE" {
+			// Only flag if lower than wantDays (values are never printed).
+			if days, err := parsePosFloat(v); err == nil && days >= float64(policy.NpmMinReleaseAgeDays(c.wantHours)) {
+				continue
+			}
+		}
+		set = append(set, name)
+		lowerSeen[strings.ToLower(name)] = true
 	}
 	// npm also accepts lowercase npm_config_* variables.
 	for _, k := range []string{"npm_config_userconfig", "npm_config_globalconfig", "npm_config_ignore_scripts", "npm_config_min_release_age", "npm_config_before"} {
-		if v, ok := c.env[k]; ok && v != "" && !lowerSeen[k] {
-			if k == "npm_config_ignore_scripts" && strings.EqualFold(strings.TrimSpace(v), "true") {
+		v, ok := c.env[k]
+		if !ok || lowerSeen[k] || (v == "" && k != "npm_config_before") {
+			continue
+		}
+		if k == "npm_config_ignore_scripts" && strings.EqualFold(strings.TrimSpace(v), "true") {
+			continue
+		}
+		if k == "npm_config_min_release_age" {
+			if days, err := parsePosFloat(v); err == nil && days >= float64(policy.NpmMinReleaseAgeDays(c.wantHours)) {
 				continue
 			}
-			if k == "npm_config_min_release_age" {
-				if days, err := parsePosFloat(v); err == nil && days >= float64(c.wantHours)/24.0 {
-					continue
-				}
-			}
-			set = append(set, k)
 		}
+		set = append(set, k)
+	}
+	if v, ok := c.env["COMPOSER_POLICY"]; ok && v != "" && isComposerFalsy(v) {
+		set = append(set, "COMPOSER_POLICY")
 	}
 	if len(set) == 0 {
 		return
