@@ -359,8 +359,8 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 
 	// Resolve npm's globalconfig path (files/user-config.sh ucf_npm_global).
 	if gout, ok := runTool(first, childEnv, "config", "get", "globalconfig"); ok {
-		gpath := lastNonEmptyLine(gout)
-		if gpath != "" && gpath != "/etc/npmrc" && isCleanAbsPath(gpath) {
+		gpath := cleanAbsEnv(lastNonEmptyLine(gout))
+		if gpath != "" && gpath != "/etc/npmrc" {
 			res.NpmGlobalConfig = gpath
 			res.NpmGlobalIsUser = isUserOwnedPath(r, pol, gpath, home, uid)
 		}

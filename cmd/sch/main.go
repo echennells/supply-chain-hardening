@@ -45,6 +45,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
@@ -329,13 +330,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		}
 	} else if euid == 0 && !f.homeOnly && f.opts.NpmGlobalPath == "" {
 		// Passive, non-executing discovery for bare-root runs (rule 1.4: zero
-		// execs; uses only paths already on V3_ROOT_CREATE_DIRS / WRITE_FILES).
-		if trustedDirExists(r, trust.Root(), "/usr/etc") {
-			f.opts.NpmGlobalPath = "/usr/etc/npmrc"
-		} else if fh, ferr := r.OpenFile("/usr/local/etc/npmrc", trust.Root()); ferr == nil {
-			fh.Close()
-			f.opts.NpmGlobalPath = "/usr/local/etc/npmrc"
-		}
+		// execs; uses only paths already on the root allowlist and verifies
+		// Allowlist.Resolves so symlinks outside the allowlist are never followed).
+		f.opts.NpmGlobalPath = passiveBareRootNpmGlobal(r, root.DefaultAllowlist())
 	}
 
 	// Check before write (S3C2-2, v2 parity: v2's preflight stops the play
@@ -362,7 +359,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		rootLabel = "== root's files"
 		if preflight && euid != 0 {
 			rootLabel += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
-			if !trustedDirExists(r, trust.Root(), root.RootHome) {
+			if rh, rerr := r.OpenDir(root.RootHome, trust.Root()); rerr == nil {
+				rh.Close()
+			} else if errors.Is(rerr, unix.EACCES) || errors.Is(rerr, unix.EPERM) {
 				notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
 			}
 		}
@@ -421,12 +420,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 	report.Print(stdout, userRs)
 	failed := userRefused || rootRefused
-	userChecked, userChanged, userRefusedN := report.Summary(userRs)
+	userChecked, userChanged, _ := report.Summary(userRs)
+	userRefusedN := countAllRefused(userRs)
 	var rootRefusedN int
 	fmt.Fprintln(stdout, rootLabel)
 	if rootRs != nil {
 		report.Print(stdout, rootRs)
-		rootChecked, rootChanged, rootRefusedN = report.Summary(rootRs)
+		rootChecked, rootChanged, _ = report.Summary(rootRs)
+		rootRefusedN = countAllRefused(rootRs)
 	} else if rootOut.Len() > 0 {
 		rootChecked, rootChanged, rootRefusedN = parseReportSummary(rootOut.String())
 		io.Copy(stdout, &rootOut)
@@ -439,11 +440,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	totalChecked := userChecked + rootChecked
 	totalChanged := userChanged + rootChanged
 	totalRefused := userRefusedN + rootRefusedN
+	rootFailSuffix := ""
+	if rootErr != nil {
+		rootFailSuffix = "; root half failed"
+	}
 	switch {
 	case preflight:
-		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused)\n", totalChecked, totalChanged, totalRefused)
+		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case f.dryRun:
-		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused)\n", totalChecked, totalChanged, totalRefused)
+		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case !failed && totalChecked > 0 && totalChanged == 0:
 		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 	}
@@ -534,6 +539,9 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			continue
 		}
 		if op == "ensure_dir" || op == "record" {
+			if outcome == report.Refused {
+				refused++
+			}
 			continue
 		}
 		checked++
@@ -827,9 +835,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil
 }
 
-// rootNpmVersionNote is the root invoker's note about npm (S3C2-9).
-const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so min-release-age and allow-git are written, " +
-	"as for an npm that does not say its version; npm 11.2.0 to 11.9.0 warns about one or both on every command"
+// rootNpmVersionNote is the root invoker's note about npm (S3C2-9, P1R1-6).
+const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so min-release-age, allow-git and ignore-extension are written, " +
+	"as for an npm that does not say its version; npm 11.2.0 to 11.x warns about keys it does not know on every command"
 
 // rootToolFilesNote: the per-user files that are written only for a tool the
 // probe found. Root as the caller runs no probe (decision 1), so it writes
@@ -837,8 +845,67 @@ const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so 
 // EF1-4).
 const rootToolFilesNote = "maven, gradle and nuget: sch runs no tool as root, so it does not look for them, and their per-user files are not written"
 
+func countAllRefused(rs []report.Result) int {
+	n := 0
+	for _, r := range rs {
+		if r.Outcome == report.Refused {
+			n++
+		}
+	}
+	return n
+}
+
+// passiveBareRootNpmGlobal inspects allowlisted locations with zero execs and
+// zero file opens (safefs.Stat / fstatat only) for bare-root runs (P1R1-5).
+func passiveBareRootNpmGlobal(r *trust.Resolver, allow root.Allowlist) string {
+	openAllowed := func(dir string) *trust.Handle {
+		h, err := r.OpenDir(dir, trust.Root())
+		if err != nil {
+			return nil
+		}
+		if !allow.Resolves(dir, h.Path()) {
+			h.Close()
+			return nil
+		}
+		return h
+	}
+	if h := openAllowed("/usr/etc"); h != nil {
+		h.Close()
+		return "/usr/etc/npmrc"
+	}
+	// On NodeSource Debian/Ubuntu containers npm reads /usr/etc/npmrc even when
+	// /usr/etc has not been created yet. Only trigger when /usr/etc is absent
+	// (not a symlink or file) and /usr/bin/npm exists inside allowlisted /usr/bin.
+	if usr, err := r.OpenDir("/usr", trust.Root()); err == nil {
+		isUsr := usr.Path() == "/usr"
+		var etcEnt safefs.Entry
+		var etcErr error
+		if isUsr {
+			etcEnt, etcErr = safefs.Stat(usr, "etc")
+		}
+		usr.Close()
+		if isUsr && etcErr == nil && etcEnt.Kind == safefs.Missing {
+			if ub := openAllowed("/usr/bin"); ub != nil {
+				npmEnt, npmErr := safefs.Stat(ub, "npm")
+				ub.Close()
+				if npmErr == nil && (npmEnt.Kind == safefs.Regular || npmEnt.Kind == safefs.Symlink) {
+					return "/usr/etc/npmrc"
+				}
+			}
+		}
+	}
+	if h := openAllowed("/usr/local/etc"); h != nil {
+		e, err := safefs.Stat(h, "npmrc")
+		h.Close()
+		if err == nil && e.Kind == safefs.Regular && e.Info.UID == 0 {
+			return "/usr/local/etc/npmrc"
+		}
+	}
+	return ""
+}
+
 func underHome(home, p string) bool {
-	if home == "" || p == "" {
+	if plan.CheckPath(home) != nil || plan.CheckPath(p) != nil {
 		return false
 	}
 	return p == home || strings.HasPrefix(p, home+"/")
@@ -890,10 +957,8 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	}
 	var ch string
 	switch {
-	case pr.ComposerHome != "" && (!inHome || underHome(home, pr.ComposerHome)):
+	case pr.ComposerHome != "":
 		ch = pr.ComposerHome
-	case inHome:
-		return base, ""
 	case pr.HasEtcXDG || pr.HasXDGEnv:
 		xdg := pr.XDGConfigHome
 		if xdg == "" {
@@ -908,7 +973,7 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	default:
 		ch = dotDir
 	}
-	if ch != base {
+	if ch != base && (!inHome || underHome(home, ch)) {
 		extra = ch
 	}
 	return base, extra

@@ -164,12 +164,17 @@ namespace, and no account outside it that can reach the directory. Whoever
 holds it can write root's home there, with or without `sch`.
 
 The last part asks the kernel with `fchownat` on the directory. Known network
-filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `CODA`, `CEPH`) are refused
-before `fchownat` via `fstatfs` (decision 21; FUSE awaits measurement of the
-Hatch VM's filesystem type). Read-only `sch preflight` and `sch apply --dry-run`
-check every non-mutating precondition and skip `fchownat` so directory change
-times are untouched; real `sch apply` runs `fchownat` once per directory and
-caches the result on the resolver keyed by `(dev, ino, uid, gid, mode, ctime)`.
+filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `kAFS`, `CODA`, `CEPH`, `9p`,
+`NCP`) are refused before `fchownat` via `fstatfs` (decision 21; FUSE awaits
+measurement of the Hatch VM's filesystem type). Read-only `sch preflight` and
+`sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
+so directory change times are untouched (note: a directory whose `65534` group
+is actually mapped inside the namespace previews with an unverified note on
+preflight/dry-run and is refused by real `sch apply` before writing). Real
+`sch apply` caches each verified `fchownat` result on the resolver keyed by
+`(dev, ino, uid, gid, mode, ctime)` — one `fchownat` pair on a steady-state
+re-apply, or re-probed when creating top-level entries advances the home's
+`ctime`.
 Where the kernel's own permission check decides the call (measured: a local
 filesystem shared in from outside the namespace), it cannot change the group:
 for a group inside the map the call names the group the directory already has,
@@ -231,6 +236,16 @@ below.
   under the home then hands that one to sudo. Without it, `sch apply` exits 1
   and prints that line. Both lines can be run at every start: a run with
   nothing to do changes nothing.
+
+  - **Other phase-1 hardening defaults:** system npmrc merges preserve existing
+    non-conflicting settings and narrower modes (`0600`/`0640`) without widening,
+    warning with key labels only when a world-readable file carries credentials
+    (decision 22, `B+`); `npmrc` merges strip `before` spellings (with a `0600`
+    copy), emit `ignore-extension=true` on npm 12+ / `< 11.2` / unknown versions,
+    and warn on wildcard `min-release-age-exclude` globs; user applies write
+    file-backed `go/env` (`~/.config/go/env` on Linux, `~/Library/Application Support/go/env`
+    on macOS) with `GOTOOLCHAIN=local` and checksum defaults, omitting `GOFLAGS`
+    (decision 24).
 
 ## Known limits
 
