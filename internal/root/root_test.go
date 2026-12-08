@@ -682,9 +682,15 @@ func TestSelfExe(t *testing.T) {
 func TestGather(t *testing.T) {
 	tr, ex := hostTree(t)
 	tr.File("/usr/local/bin/npm", "#!/usr/bin/env node\n", 0, 0, 0o755)
-	tr.File("/usr/local/bin/deno", selfV1, 0, 0, 0o755)                 // already our wrapper
-	tr.File("/usr/local/bin/bun", "BUN", testfs.UID, testfs.UID, 0o755) // a user's file in a root dir
-	tr.Dir("/usr/bin", testfs.UID, testfs.UID, 0o755)                   // a bin directory a user owns
+	tr.File("/usr/local/bin/deno", selfV1, 0, 0, 0o755)                   // already our wrapper
+	tr.File("/usr/local/bin/pip", "NOT-BINARY-v1", 0, 0, 0o755)           // P2A1-1: same length as selfV1, different SHA-256
+	tr.File("/usr/local/bin/bun", "BUN", testfs.UID, testfs.UID, 0o755)   // a user's file in a root dir
+	tr.File("/usr/local/bin/bunx", selfV1, testfs.UID, testfs.UID, 0o755) // P1R3-5: user-owned matching bytes must NOT count as wrapped
+	tr.File("/usr/local/bin/cargo", selfV1, 0, 0, 0o775)                  // P1R3-5: group-writable matching bytes must NOT count as wrapped
+	tr.File("/usr/local/bin/pip3", selfV1, 0, 0, 0o757)                   // P2A1-1: world-writable matching bytes must NOT count as wrapped
+	tr.Dir(RootHome, 0, 0, 0o700)                                         // ensure RootHome exists for non-dir probe
+	tr.File(RootHome+"/.composer", "not-a-dir\n", testfs.UID, 0, 0o600)   // non-root file at RootHome/.composer must not set flag or open
+	tr.Dir("/usr/bin", testfs.UID, testfs.UID, 0o755)                     // a bin directory a user owns
 	tr.File("/usr/bin/pip", "PIP", testfs.UID, testfs.UID, 0o755)
 	self := func() (*trust.Handle, error) {
 		tr.File("/usr/local/bin/sch-self", selfV1, 0, 0, 0o755)
@@ -694,6 +700,9 @@ func TestGather(t *testing.T) {
 	if string(f.Self) != selfV1 || f.SelfErr != nil {
 		t.Fatalf("self %q %v", f.Self, f.SelfErr)
 	}
+	if f.RootHasDotComposer {
+		t.Fatal("regular file at RootHome/.composer reported as directory")
+	}
 	got := map[string]Tool{}
 	for _, tl := range f.Tools {
 		got[tl.Path] = tl
@@ -701,16 +710,29 @@ func TestGather(t *testing.T) {
 	if _, ok := got["/usr/bin/pip"]; ok {
 		t.Fatal("a tool in a directory uid 1000 owns was gathered")
 	}
-	for _, p := range []string{"/usr/local/bin/npm", "/usr/local/bin/bun", "/usr/local/bin/deno"} { // CONTROL
+	for _, p := range []string{"/usr/local/bin/npm", "/usr/local/bin/pip", "/usr/local/bin/pip3", "/usr/local/bin/bun", "/usr/local/bin/bunx", "/usr/local/bin/cargo", "/usr/local/bin/deno"} { // CONTROL
 		if _, ok := got[p]; !ok {
 			t.Fatalf("%s not gathered: %+v", p, f.Tools)
 		}
 	}
-	if !got["/usr/local/bin/deno"].Wrapped || got["/usr/local/bin/npm"].Wrapped {
+	if !got["/usr/local/bin/deno"].Wrapped || got["/usr/local/bin/npm"].Wrapped || got["/usr/local/bin/pip"].Wrapped || got["/usr/local/bin/pip3"].Wrapped || got["/usr/local/bin/bunx"].Wrapped || got["/usr/local/bin/cargo"].Wrapped {
 		t.Fatalf("wrapped flags %+v", f.Tools)
 	}
-	if len(got) != 3 {
+	if len(got) != 7 {
 		t.Fatalf("tools %+v", f.Tools)
+	}
+	// P2A1-1: when self fails (f.Self == nil), a 0-byte root tool must NOT report Wrapped=true.
+	tr.File("/usr/local/bin/composer", "", 0, 0, 0o755)
+	fNoSelf := Gather(ex.Resolver, DefaultAllowlist(), func() (*trust.Handle, error) {
+		return nil, os.ErrNotExist
+	})
+	if fNoSelf.SelfErr == nil || fNoSelf.Self != nil {
+		t.Fatalf("expected SelfErr with nil Self, got self=%q err=%v", fNoSelf.Self, fNoSelf.SelfErr)
+	}
+	for _, tl := range fNoSelf.Tools {
+		if tl.Wrapped {
+			t.Fatalf("tool %s reported Wrapped=true when Self is nil", tl.Path)
+		}
 	}
 }
 

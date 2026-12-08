@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -169,9 +170,7 @@ func TestGoEnvWrittenWithoutGOFLAGS(t *testing.T) {
 
 func TestBareRootPassiveUsrEtcNpmrcAndPreflightSummary(t *testing.T) {
 	testfs.RequireRoot(t)
-	t.Setenv("SUDO_UID", "")
-	t.Setenv("DOAS_USER", "")
-	t.Setenv("PKEXEC_UID", "")
+	clearPrivEnv(t)
 	tr := fakeHost(t)
 	tr.Dirs("/usr/etc")
 	code, out, errs := runSch("", "sch", "preflight")
@@ -232,9 +231,7 @@ func TestUserPreflightNotesUnreadableRootHome(t *testing.T) {
 // and detects NodeSource layouts where /usr/bin/npm exists before /usr/etc.
 func TestPassiveBareRootNpmGlobalSymlinksAndNodeSource(t *testing.T) {
 	testfs.RequireRoot(t)
-	t.Setenv("SUDO_UID", "")
-	t.Setenv("DOAS_USER", "")
-	t.Setenv("PKEXEC_UID", "")
+	clearPrivEnv(t)
 	// /usr/etc -> /etc must be ignored rather than aborting apply.
 	tr := fakeHost(t)
 	tr.Dirs("/usr", "/etc")
@@ -322,6 +319,36 @@ func TestPassiveBareRootNpmGlobalSymlinksAndNodeSource(t *testing.T) {
 	code5, out5, _ := runSch("", "sch", "preflight")
 	if code5 != 1 || !strings.Contains(out5, ", 2 refused)") {
 		t.Errorf("P1R2-2 preflight with refused ensure_dir /etc/uv: want ', 2 refused)', code=%d\n%s", code5, out5)
+	}
+
+	// P1R3-2 (r3-sch-openChildDir-drop-parent-resolves): parent symlink
+	// /usr/local -> /opt/secret (outside allowlist) must be refused even when
+	// /opt/secret/etc is a real root-owned directory holding npmrc.
+	trParent := fakeHost(t)
+	trParent.Dirs("/usr", "/opt/secret/etc")
+	trParent.File("/opt/secret/etc/npmrc", "prefix=/opt/secret\n", 0, 0, 0o644)
+	_ = os.RemoveAll(trParent.Path("/usr/local"))
+	trParent.Link("/usr/local", "/opt/secret", 0, 0)
+	rp, err := trust.Open(trParent.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := passiveBareRootNpmGlobal(rp, root.DefaultAllowlist()); got != "" {
+		t.Errorf("P1R3-2 /usr/local -> /opt/secret returned %q; want empty", got)
+	}
+	rp.Close()
+
+	// P1R3-2 (sub-p8-drop-countAllRefused-user-only): a refused user-half
+	// ensure_dir counts toward the dry-run closing summary (1 refused, not 0).
+	trUser := fakeHost(t)
+	trUser.Dir("/home", 0, 0, 0o755)
+	trUser.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
+	trUser.File("/home/u/blocker", "not-a-dir\n", testfs.UID, testfs.UserGID, 0o644)
+	planJSON := fmt.Sprintf(`{"schema":"sch.plan/v1","steps":[{"op":"ensure_dir","dest":"/home/u/blocker","owner":{"uid":%d,"gid":%d},"mode":"0755","reason":"test"}]}`, testfs.UID, testfs.UserGID)
+	trUser.File("/home/u/plan.json", planJSON, testfs.UID, testfs.UserGID, 0o644)
+	outU, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", trUser.Root, "/usr/local/bin/sch", "apply", "--dry-run", "--home-only", "--plan", trUser.Path("/home/u/plan.json"))
+	if !strings.Contains(outU, "EXIT 1") || !strings.Contains(outU, ", 1 refused)") {
+		t.Errorf("P1R3-2 dry-run --home-only with refused user ensure_dir: want EXIT 1 and ', 1 refused)'\n%s", outU)
 	}
 }
 

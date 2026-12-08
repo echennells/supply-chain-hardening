@@ -43,6 +43,14 @@ func runSchWD(stdin string, args ...string) (code int, out, errs, wd string) {
 	return code, o.String(), e.String(), wd
 }
 
+// clearPrivEnv unsets sudo/doas/pkexec caller markers for bare-root tests (P1R4-3).
+func clearPrivEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("SUDO_UID", "")
+	t.Setenv("DOAS_USER", "")
+	t.Setenv("PKEXEC_UID", "")
+}
+
 // I1: only sch names reach the CLI; a wrapped tool's name is its wrapper;
 // anything else refuses with 126.
 func TestArgv0Dispatch(t *testing.T) {
@@ -223,7 +231,7 @@ func TestApplyAsTheUser(t *testing.T) {
 // half in-process; --plan is refused (decision 7).
 func TestApplyAsRootInvoker(t *testing.T) {
 	tr := fakeHost(t)
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 	tmpWD := t.TempDir()
 	t.Chdir(tmpWD) // restored when the test ends (I4-d)
 	code, out, errs, wd := runSchWD("", "sch", "apply", "--env-layer")
@@ -263,7 +271,7 @@ func TestApplyAsRootInvoker(t *testing.T) {
 // preflight shows both halves and changes nothing.
 func TestPreflightShowsBothHalves(t *testing.T) {
 	tr := fakeHost(t)
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 	before := tr.Snapshot()
 	code, out, errs := runSch("", "sch", "preflight", "--env-layer")
 	if code != 0 || !strings.Contains(out, "== your files") || !strings.Contains(out, "== root's files") || !strings.Contains(out, "would create") {
@@ -288,7 +296,7 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 // copy with --accept-user-overwrite, without leaking secrets.
 func TestForeignUserConfigAndFlags(t *testing.T) {
 	tr := fakeHost(t)
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 	secret := "USER-YARN-TOKEN-999"
 	tr.File("/var/roothome/.yarnrc.yml", "npmAuthToken: "+secret+"\n", 0, 0, 0o644)
 	code, out, errs := runSch("", "sch", "apply", "--home-only")

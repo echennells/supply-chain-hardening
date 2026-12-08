@@ -28,7 +28,7 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 		{"user half", "/var/roothome/.yarnrc.yml", "npmAuthToken: SECRET-1\n"},
 	} {
 		tr := fakeHost(t)
-		t.Setenv("SUDO_UID", "")
+		clearPrivEnv(t)
 		tr.Dirs("/etc")
 		tr.File(c.path, c.content, 0, 0, 0o644)
 		before := tr.Snapshot()
@@ -136,7 +136,7 @@ func TestEnrichRootOptionsAllowlistAndVersions(t *testing.T) {
 // user's run, whose npm the probe asks, has no such note.
 func TestRootInvokerNpmNote(t *testing.T) {
 	tr := fakeHost(t)
-	t.Setenv("SUDO_UID", "")
+	clearPrivEnv(t)
 	tr.Dirs("/etc")
 	code, out, errs := runSch("", "sch", "preflight")
 	if code != 0 || !strings.Contains(out, "npm version not known: sch runs no tool as root") {

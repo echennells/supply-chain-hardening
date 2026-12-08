@@ -417,6 +417,19 @@ func TestCopyBesideDedup(t *testing.T) {
 		}
 		_ = os.Remove(tr.Path("/home/u/" + cp6))
 	}
+	// CONTROL (P1R3-2 sub-p2-drop-meta-size-only): valid 0600 same-UID single-link
+	// backup cp1 with a different byte size is NOT reused and NOT opened/hashed.
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=SECRET_DIFFERENT_LENGTH\n", u, u, 0o600)
+	hashed = nil
+	cpSize, reusedSize, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reusedSize || cpSize == cp1 {
+		t.Fatalf("wrong-size backup reused: %q reused=%v err=%v", cpSize, reusedSize, err)
+	}
+	for _, hn := range hashed {
+		if hn == cp1 {
+			t.Fatalf("wrong-size candidate %q was opened/hashed despite metadata pre-filter", cp1)
+		}
+	}
 	testHookBeforeHash = savedHook
 	// CONTROL (P1R1-7): prefix collision (.npmrc.extra.<pid>.<ts>~) is NOT reused.
 	tr.File("/home/u/.npmrc", "//registry/:_authToken=PREFIX_COLLIDE\n", u, u, 0o600)

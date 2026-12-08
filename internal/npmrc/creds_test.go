@@ -257,3 +257,64 @@ func TestMergeWithOptionsWildcardExcludeWarning(t *testing.T) {
 		}
 	}
 }
+
+func FuzzCredentialKeys(f *testing.F) {
+	allowed := map[string]bool{
+		"_auth":                                true,
+		"_authToken":                           true,
+		"_password":                            true,
+		"keyfile":                              true,
+		"registry (URL credentials)":           true,
+		"proxy (URL credentials)":              true,
+		"https-proxy (URL credentials)":        true,
+		"http-proxy (URL credentials)":         true,
+		"scoped registry (URL credentials)":    true,
+		"scoped proxy (URL credentials)":       true,
+		"scoped https-proxy (URL credentials)": true,
+		"scoped http-proxy (URL credentials)":  true,
+	}
+	seeds := []string{
+		"",
+		"; //ignored.example/:_authToken=SECRET\n",
+		"//corp.example/:_authToken=SECRET\n_password=SECRET\nkeyfile=/etc/k\n",
+		"registry=https://@bot:TOK@host.example?foo=1\n",
+		"registry=\"https://@bot:TOK@host.example#frag\"\n",
+		"registry=https://ghp_TOK@host.example?email=a@b.example\n",
+		"registry=https://host.example:8443?email=a@b.example\n",
+		"registry=https://[::1]:8443?email=a@b.example\n",
+		"registry=https://u:p\\#ss@host.example/\n",
+		"proxy[]=\"http:\\/\\/u:\\u0070@host.example:3128\"\n",
+		"//h.example/:http-proxy=http://u:p@p.example:8080\n",
+		"[sec]\nmin-release-age-exclude[]=@priv/*\n",
+		"min-release-age-exclude[]=\"\\u002a\"\n",
+		"registry=https://@host.example:8443?email=a@b.example\n",
+		"registry=" + strings.Repeat("[", 100) + "\n",
+	}
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		got := CredentialKeys(in)
+		got2 := CredentialKeys(in)
+		if !slices.Equal(got, got2) {
+			t.Fatalf("CredentialKeys non-deterministic: %v vs %v", got, got2)
+		}
+		for i, lbl := range got {
+			if !allowed[lbl] {
+				t.Fatalf("unexpected credential label %q (possible secret leak) for %q", lbl, in)
+			}
+			if i > 0 && got[i-1] >= lbl {
+				t.Fatalf("CredentialKeys not strictly sorted/deduped: %v", got)
+			}
+		}
+		lines := WildcardExcludeLines(in)
+		for i, ln := range lines {
+			if ln < 1 {
+				t.Fatalf("WildcardExcludeLines returned invalid line %d for %q", ln, in)
+			}
+			if i > 0 && lines[i-1] >= ln {
+				t.Fatalf("WildcardExcludeLines not strictly sorted/deduped: %v", lines)
+			}
+		}
+	})
+}
