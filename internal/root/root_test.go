@@ -535,6 +535,63 @@ func TestRecordTrust(t *testing.T) {
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("trailing JSON should fail: found=%v err=%v", found, err)
 		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o664)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("group-writable record should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"applied_at":"9\u001b[31mINJ\nFAKE"},"files":{}}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("injected applied_at should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"release_age_hours":3000000},"files":{}}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("out-of-range release_age_hours should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"release_age_hours":-5},"files":{}}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("negative release_age_hours should fail: found=%v err=%v", found, err)
+		}
+	})
+	t.Run("OpenAllowedDirReadOnly refuses root-owned intermediate and leaf symlinks", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.Dir("/opt", 0, 0, 0o755)
+		tr.Dir("/opt/trap-cargo", 0, 0, 0o755)
+		tr.Dir("/opt/trap-cargo/bin", 0, 0, 0o755)
+		tr.Dir("/opt/trap-recd", 0, 0, 0o755)
+		tr.Dir("/usr/local", 0, 0, 0o755)
+		tr.Link("/usr/local/cargo", "/opt/trap-cargo", 0, 0)
+		tr.Link(RecordDir, "/opt/trap-recd", 0, 0)
+		allow := DefaultAllowlist()
+		if h, err := OpenAllowedDirReadOnly(ex.Resolver, allow, "/usr/local/cargo/bin"); err == nil {
+			h.Close()
+			t.Fatal("expected intermediate symlink /usr/local/cargo rejected")
+		} else if !strings.Contains(err.Error(), "symlink outside platform aliases") {
+			t.Fatalf("expected symlink pre-stat rejection, got: %v", err)
+		}
+		if _, found, err := ReadRecord(ex.Resolver, allow); found || err == nil {
+			t.Fatalf("expected leaf symlink RecordDir rejected: found=%v err=%v", found, err)
+		} else if !strings.Contains(err.Error(), "symlink outside platform aliases") {
+			t.Fatalf("expected ReadRecord symlink pre-stat rejection, got: %v", err)
+		}
+		// Matching platform alias symlink succeeds; redirected alias fails.
+		tr.Dir("/private", 0, 0, 0o755)
+		tr.Dir("/private/aliasdir", 0, 0, 0o755)
+		tr.Dir("/private/aliasdir/sub", 0, 0, 0o755)
+		tr.Link("/aliasdir", "private/aliasdir", 0, 0)
+		custom := Allowlist{Rules: allow.Rules, Aliases: map[string]string{"/aliasdir": "/private/aliasdir"}}
+		h, err := OpenAllowedDirReadOnly(ex.Resolver, custom, "/aliasdir/sub")
+		if err != nil {
+			t.Fatalf("expected valid platform alias accepted: %v", err)
+		}
+		h.Close()
+		tr.Link("/badalias", "/opt/trap-recd", 0, 0)
+		custom.Aliases["/badalias"] = "/private/aliasdir"
+		if h2, err := OpenAllowedDirReadOnly(ex.Resolver, custom, "/badalias"); err == nil {
+			h2.Close()
+			t.Fatal("expected redirected platform alias rejected")
+		} else if !strings.Contains(err.Error(), "outside platform aliases") {
+			t.Fatalf("expected alias target rejection, got: %v", err)
+		}
 	})
 }
 
