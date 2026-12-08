@@ -594,7 +594,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
 	}
-	res, err := npmrc.Merge(existing, ent.Kind == safefs.Regular, s.content)
+	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, s.content, npmrc.Options{
+		RemoveBefore:        true,
+		WarnWildcardExclude: true,
+	})
 	if err != nil {
 		return refused(s, err.Error())
 	}
@@ -604,6 +607,17 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	}
 	var notes []string
 	notes = append(notes, res.Notes...)
+	// DECISION FOR ERIC (decision 22, B+): keep merging system npmrc files
+	// (preserving RHEL prefix=/usr/local, corporate registries/proxies/CAs,
+	// and narrower 0600/0640 modes), and warn loudly — key names only, never
+	// printing secret values (rule 1.9) — when a world-readable file carries
+	// credential keys or auth-bearing URLs.
+	if mode&0o004 != 0 {
+		if creds := npmrc.CredentialKeys(res.Content); len(creds) > 0 {
+			notes = append(notes, fmt.Sprintf("warning: world-readable (%04o) file contains credential key(s) [%s]; move tokens to per-user ~/.npmrc (0600) or restrict file mode",
+				mode, strings.Join(creds, ", ")))
+		}
+	}
 	sum := sha256.Sum256(res.Content)
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {

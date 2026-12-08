@@ -599,6 +599,7 @@ func selfBytes() ([]byte, error) {
 // render everything before touching any file) and emits the user's steps.
 func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmHome string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
 	settings := render.Defaults()
+	settings.Decisions.NpmIgnoreExtension = true
 	settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
 	settings.AgentHost = f.opts.AgentHost
 	settings.PythonSafePath = f.opts.PythonSafePath

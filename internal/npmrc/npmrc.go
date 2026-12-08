@@ -85,10 +85,31 @@ var (
 	beginSumRe = regexp.MustCompile(`^; >>> supply-chain-hardening: Managed by [a-z -]*; self-check ([a-z0-9]*:[0-9a-f-]*)$`)
 )
 
+// Options controls v3 merge hardening beyond v2's ucf_npmrc parity. The zero
+// value reproduces v2 parity for Merge and its golden corpus.
+type Options struct {
+	// RemoveBefore removes every spelling npm resolves to (or may expand to)
+	// top-level "before" (including before=null, [before] sections, dynamic
+	// keys and cascades) when the block sets min-release-age, recording
+	// "removed before" and setting Copy=true for a 0600 backup first.
+	// DECISION FOR ERIC (checkpoint 2 item 25): v2 leaves before lines in
+	// place, which overrides min-release-age on npm 11 and 12.
+	RemoveBefore bool
+	// WarnWildcardExclude appends a warning note (line number only, never the
+	// pattern text; rule 1.9) for kept min-release-age-exclude lines holding
+	// a "*" wildcard glob (checkpoint 2 item 27).
+	WarnWildcardExclude bool
+}
+
 // Merge merges settings (the npmrc settings v2 renders from templates/npmrc.j2:
 // a "; Managed by <who>" line, comments and key=value lines) into existing, the
 // file as it is; exists is false when there is none.
 func Merge(existing []byte, exists bool, settings []byte) (Result, error) {
+	return MergeWithOptions(existing, exists, settings, Options{})
+}
+
+// MergeWithOptions merges settings into existing with explicit v3 options.
+func MergeWithOptions(existing []byte, exists bool, settings []byte, opts Options) (Result, error) {
 	if bytes.IndexByte(existing, 0) >= 0 {
 		return Result{}, errNUL
 	}
@@ -127,13 +148,19 @@ func Merge(existing []byte, exists bool, settings []byte) (Result, error) {
 			old = "action"
 		}
 	}
-	notes, keep, cut, err := scan(cur, want, intact, old)
+	notes, keep, cut, err := scan(cur, want, intact, old, opts.RemoveBefore)
 	if err != nil {
 		return Result{}, err
 	}
 	block := bomText + BeginPrefix + "Managed by " + who + "; self-check " + selfcheck.Sum("sha256", []byte(want+"\n")) + "\n" +
 		want + "\n" + End + "\n"
-	r := Result{Content: []byte(block + keep), BlockLen: len(block), Notes: capLineNotes(notes)}
+	content := []byte(block + keep)
+	if opts.WarnWildcardExclude {
+		for _, ln := range WildcardExcludeLines(content) {
+			notes = append(notes, "warning: line "+strconv.Itoa(ln)+", min-release-age-exclude contains a wildcard glob, which can weaken or disable the release-age gate")
+		}
+	}
+	r := Result{Content: content, BlockLen: len(block), Notes: capLineNotes(notes)}
 	for _, n := range notes {
 		if k, ok := strings.CutPrefix(n, "removed "); ok {
 			r.Removed = append(r.Removed, k)
@@ -157,7 +184,7 @@ func capLineNotes(notes []string) []string {
 	}
 	out, n := make([]string, 0, maxLineNotes+16), 0
 	for _, t := range notes {
-		if strings.HasPrefix(t, "unsure line ") || strings.HasPrefix(t, "line ") {
+		if strings.HasPrefix(t, "unsure line ") || strings.HasPrefix(t, "line ") || strings.HasPrefix(t, "warning: line ") {
 			if n++; n > maxLineNotes {
 				continue
 			}
@@ -231,26 +258,27 @@ func blockIntact(cur string) bool {
 
 // scanner is ucf_npmrc_scan's state, run in the C locale (bytes).
 type scanner struct {
-	intact   bool
-	old      string          // "", "role" or "action"
-	keys     string          // " k1 k2 ... ": the block's keys
-	vals     map[string]bool // the block's key=value lines
-	valLines []string        // the same, in order
-	body     map[string]bool // every line of the new block
-	notes    []string
-	noted    map[string]bool // the notes, as a set (S3C1V6-2)
-	seen     string          // " k ...": keys given up once already
-	n        int             // line number
-	section  string          // "", "maybe" or "in"
-	skip     bool            // inside the intact block
-	loose    bool            // a block that was not intact began: our comments go too
-	npm      npmSection
-	stricter bool // the line kept is a stricter min-release-age
-	cut      bool // a line went that names no key (too deep to read): copy the file
+	intact       bool
+	old          string          // "", "role" or "action"
+	keys         string          // " k1 k2 ... ": the block's keys
+	vals         map[string]bool // the block's key=value lines
+	valLines     []string        // the same, in order
+	body         map[string]bool // every line of the new block
+	notes        []string
+	noted        map[string]bool // the notes, as a set (S3C1V6-2)
+	seen         string          // " k ...": keys given up once already
+	n            int             // line number
+	section      string          // "", "maybe" or "in"
+	skip         bool            // inside the intact block
+	loose        bool            // a block that was not intact began: our comments go too
+	npm          npmSection
+	stricter     bool // the line kept is a stricter min-release-age
+	cut          bool // a line went that names no key (too deep to read): copy the file
+	removeBefore bool // Options.RemoveBefore
 }
 
-func scan(content, want string, intact bool, old string) (notes []string, keep string, cut bool, err error) {
-	s := &scanner{intact: intact, old: old, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
+func scan(content, want string, intact bool, old string, removeBefore bool) (notes []string, keep string, cut bool, err error) {
+	s := &scanner{intact: intact, old: old, removeBefore: removeBefore, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
 	for _, l := range strings.Split(want, "\n") {
 		s.body[l] = true
 		if l == "" || l[0] == ';' || l[0] == '#' {
@@ -494,6 +522,10 @@ func (s *scanner) dropV2(seg string) bool {
 		return false
 	}
 	if k == "before" && s.ours("min-release-age") {
+		if s.removeBefore {
+			s.note("removed before")
+			return true
+		}
 		s.unsure("before, which npm uses instead of min-release-age")
 		return false
 	}

@@ -324,6 +324,83 @@ func TestRootMergeRefusesDefaultACLDir(t *testing.T) {
 	}
 }
 
+// Decision 22 (B+): system npmrc merge preserves RHEL/corporate settings and
+// narrower 0640 modes, never prints secret values, and warns whenever a
+// world-readable (0644) file contains credential keys (including on unchanged
+// re-runs).
+func TestRootMergeNpmrcWarnsWorldReadableCreds(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr, _ := hostTree(t)
+	tr.Dirs("/etc/bplus")
+	const tok = "BPLUS_SECRET_VALUE_42"
+	tr.File("/etc/bplus/clean", "prefix=/usr/local\ncafile=/etc/ssl/corp.pem\nfetch-retries=5\n", 0, 0, 0o644)
+	tr.File("/etc/bplus/restricted", "//corp.example/:_authToken="+tok+"\n", 0, 42, 0o640)
+	tr.File("/etc/bplus/exposed", "//corp.example/:_authToken="+tok+"\nbefore=null\nignore-extension=false\n", 0, 0, 0o644)
+	steps, err := compute(Options{ReleaseAgeHours: 48, Configs: true}, Facts{Now: fixedTestNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var npmStep step
+	for _, s := range steps {
+		if s.dest == "/etc/npmrc" {
+			npmStep = s
+		}
+	}
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := r.OpenDir("/etc/bplus", trust.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	e := &Executor{Resolver: r, Allow: DefaultAllowlist()}
+	rec := newRecord()
+
+	sc := npmStep
+	sc.dest = "/etc/bplus/clean"
+	rc := e.mergeNpmrc(h, "clean", sc, &rec)
+	if rc.Outcome == report.Refused || strings.Contains(rc.Detail, "credential") {
+		t.Fatalf("clean: %s %q", rc.Outcome, rc.Detail)
+	}
+	if b, _ := tr.Read("/etc/bplus/clean"); !strings.Contains(b, "prefix=/usr/local\n") || !strings.Contains(b, "cafile=/etc/ssl/corp.pem\n") || !strings.Contains(b, "ignore-extension=true\n") {
+		t.Fatalf("clean content:\n%s", b)
+	}
+
+	sr := npmStep
+	sr.dest = "/etc/bplus/restricted"
+	rr := e.mergeNpmrc(h, "restricted", sr, &rec)
+	if rr.Outcome == report.Refused || strings.Contains(rr.Detail, "credential") {
+		t.Fatalf("restricted 0640: %s %q", rr.Outcome, rr.Detail)
+	}
+	if st, _ := tr.Stat("/etc/bplus/restricted"); st.Mode&0o777 != 0o640 || st.Gid != 42 {
+		t.Fatalf("restricted 0640 widened: mode=%04o gid=%d", st.Mode&0o777, st.Gid)
+	}
+
+	sx := npmStep
+	sx.dest = "/etc/bplus/exposed"
+	for run := 1; run <= 2; run++ {
+		rx := e.mergeNpmrc(h, "exposed", sx, &rec)
+		if rx.Outcome == report.Refused {
+			t.Fatalf("exposed run %d refused: %s", run, rx.Detail)
+		}
+		if !strings.Contains(rx.Detail, "world-readable (0644)") || !strings.Contains(rx.Detail, "_authToken") {
+			t.Errorf("exposed run %d missing warning: %q", run, rx.Detail)
+		}
+		if strings.Contains(rx.Detail, tok) {
+			t.Errorf("exposed run %d leaked token in detail!", run)
+		}
+		if run == 2 && rx.Outcome != "unchanged" {
+			t.Errorf("exposed run 2 = %s; want unchanged", rx.Outcome)
+		}
+	}
+	if b, _ := tr.Read("/etc/bplus/exposed"); strings.Contains(b, "before=null") || strings.Contains(b, "ignore-extension=false") || !strings.Contains(b, tok) {
+		t.Fatalf("exposed content:\n%s", b)
+	}
+}
+
 func specialBits(m uint32) fs.FileMode {
 	var fm fs.FileMode
 	if m&0o4000 != 0 {

@@ -127,6 +127,11 @@ type Decisions struct {
 	// file, as action/harden.sh does (action/harden.sh:3742). The role leaves
 	// it out and says why in the file (templates/pnpm-rc.j2).
 	PnpmRCBlockExoticSubdeps bool
+	// NpmIgnoreExtension writes ignore-extension=true to npmrc files to block
+	// npm 12 extension scripts (.npm-extension.cjs) even when a user or project
+	// file tried to set ignore-extension=false (DECISION FOR ERIC, checkpoint 2
+	// item 26; zero value false keeps v2 golden byte parity).
+	NpmIgnoreExtension bool
 }
 
 // CrateVersion is one cargo_cooldown_allow_exact entry.

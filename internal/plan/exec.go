@@ -280,7 +280,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return "", "", fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
 	}
-	res, err := npmrc.Merge(existing, ent.Kind == safefs.Regular, []byte(*s.Content))
+	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, []byte(*s.Content), npmrc.Options{
+		RemoveBefore:        true,
+		WarnWildcardExclude: true,
+	})
 	if err != nil {
 		return "", "", err
 	}
