@@ -5,21 +5,47 @@ import (
 	"strings"
 )
 
+// isIniSectionHeader matches npm's ini 6.0.0 section syntax (^\[([^\]]*)\]\s*$
+// on the raw, untrimmed segment, mirroring scanner.view in npmview.go; P1R1-3).
+func isIniSectionHeader(seg string) bool {
+	if !strings.HasPrefix(seg, "[") {
+		return false
+	}
+	j := strings.IndexByte(seg, ']')
+	return j > 0 && allJSSpace(seg[j+1:])
+}
+
+// decodeIniValue decodes an npmrc value using ini 6.0.0's iniUnsafe so escaped
+// characters (\# \; \/ \uXXXX) match what npm reads (P1R1-3, P1R1-4).
+// ok is false when the value exceeds maxJSONDepth.
+func decodeIniValue(raw string) (string, bool) {
+	vv := iniUnsafe(raw)
+	if vv.deep {
+		return "", false
+	}
+	return jsString(vv), true
+}
+
 // CredentialKeys returns sorted, deduplicated canonical credential key labels
 // present in data, without ever returning a secret value, hostname, username,
 // or password (engineering rule 1.9, decision 22 B+). It inspects both bare
 // keys (_authToken, _auth, _password, keyfile) and registry-scoped keys
 // (//host/path/:_authToken), plus embedded userinfo credentials in URL values
-// (e.g. https://user:pass@registry.example/).
+// (including [] array keys, scoped //host/:proxy, and escaped passwords).
 func CredentialKeys(data []byte) []string {
 	found := map[string]bool{}
-	for _, seg := range splitNpmLines(string(data)) {
-		s := jsTrim(seg)
-		if s == "" || s[0] == ';' || s[0] == '#' || s[0] == '[' {
+	for _, rawSeg := range splitNpmLines(string(data)) {
+		seg := decodeUTF8(rawSeg)
+		t := jsTrim(seg)
+		if t == "" || t[0] == ';' || t[0] == '#' || isIniSectionHeader(seg) {
 			continue
 		}
-		kRaw, vRaw, hasEq := strings.Cut(s, "=")
-		if !hasEq || kRaw == "" {
+		i := strings.IndexByte(seg, '=')
+		if i <= 0 {
+			continue
+		}
+		kRaw, vRaw := seg[:i], seg[i+1:]
+		if strings.Contains(vRaw, "\u2028") || strings.Contains(vRaw, "\u2029") {
 			continue
 		}
 		k := decodeKeyForScan(kRaw)
@@ -27,14 +53,19 @@ func CredentialKeys(data []byte) []string {
 			continue
 		}
 		if label := credKeyLabel(k); label != "" {
-			if v, ok := unsafe(vRaw); !ok || v != "" {
+			if v, ok := decodeIniValue(vRaw); !ok || v != "" {
 				found[label] = true
 			}
 			continue
 		}
-		if isURLConfigKey(k) {
-			if v, ok := unsafe(vRaw); ok && hasURLCredentials(v) {
-				found[urlKeyLabel(k)+" (URL credentials)"] = true
+		if label := urlKeyLabel(k); label != "" {
+			v, ok := decodeIniValue(vRaw)
+			if !ok {
+				// Deep value cannot be decoded; fall back to raw check fail-closed.
+				v = jsTrim(vRaw)
+			}
+			if hasURLCredentials(v) {
+				found[label+" (URL credentials)"] = true
 			}
 		}
 	}
@@ -49,10 +80,11 @@ func CredentialKeys(data []byte) []string {
 	return out
 }
 
-// WildcardExcludeLines returns sorted 1-based line numbers of kept lines in
-// data that set min-release-age-exclude (or min-release-age-exclude[]) to a
-// wildcard glob containing "*" (which weakens or disables npm's release-age
-// gate; checkpoint 2 item 27). Never includes the pattern text (rule 1.9).
+// WildcardExcludeLines returns sorted 1-based line numbers of kept top-level
+// lines in data that set min-release-age-exclude (or min-release-age-exclude[])
+// to a wildcard glob containing "*" (which weakens or disables npm's
+// release-age gate; checkpoint 2 item 27). Uses ini 6.0.0 section and value
+// decoding matching npmview.go (P1R1-3). Never includes pattern text (rule 1.9).
 func WildcardExcludeLines(data []byte) []int {
 	var out []int
 	seen := map[int]bool{}
@@ -67,20 +99,25 @@ func WildcardExcludeLines(data []byte) []int {
 		} else {
 			rest = ""
 		}
-		for _, seg := range strings.Split(line, "\r") {
-			s := jsTrim(seg)
-			if s == "" || s[0] == ';' || s[0] == '#' {
+		for _, rawSeg := range strings.Split(line, "\r") {
+			seg := decodeUTF8(rawSeg)
+			t := jsTrim(seg)
+			if t == "" || t[0] == ';' || t[0] == '#' {
 				continue
 			}
-			if s[0] == '[' && strings.IndexByte(s, ']') > 0 {
+			if isIniSectionHeader(seg) {
 				inSection = true
 				continue
 			}
 			if inSection {
 				continue
 			}
-			kRaw, vRaw, hasEq := strings.Cut(s, "=")
-			if !hasEq {
+			i := strings.IndexByte(seg, '=')
+			if i <= 0 {
+				continue
+			}
+			kRaw, vRaw := seg[:i], seg[i+1:]
+			if strings.Contains(vRaw, "\u2028") || strings.Contains(vRaw, "\u2029") {
 				continue
 			}
 			k := decodeKeyForScan(kRaw)
@@ -88,7 +125,7 @@ func WildcardExcludeLines(data []byte) []int {
 			if k != "min-release-age-exclude" && k != "min_release_age_exclude" {
 				continue
 			}
-			v, ok := unsafe(vRaw)
+			v, ok := decodeIniValue(vRaw)
 			if !ok {
 				v = jsTrim(vRaw)
 			}
@@ -114,8 +151,7 @@ func decodeKeyForScan(raw string) string {
 	if rv.deep {
 		return ""
 	}
-	k := jsTrim(jsString(rv))
-	return k
+	return jsTrim(jsString(rv))
 }
 
 func credKeyLabel(k string) string {
@@ -137,21 +173,27 @@ func credKeyLabel(k string) string {
 	return ""
 }
 
-func isURLConfigKey(k string) bool {
-	lk := strings.ToLower(k)
+// urlKeyLabel returns a safe canonical key label when k configures an npm
+// registry or proxy URL (including [] array suffix and scoped //host/:<key>
+// or @scope:registry), never exposing hostnames or scope names (rule 1.9).
+func urlKeyLabel(k string) string {
+	lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
 	switch lk {
 	case "registry", "proxy", "https-proxy", "http-proxy":
-		return true
+		return lk
 	}
-	return strings.HasSuffix(lk, ":registry")
-}
-
-func urlKeyLabel(k string) string {
-	lk := strings.ToLower(k)
 	if strings.HasSuffix(lk, ":registry") {
 		return "scoped registry"
 	}
-	return lk
+	if strings.HasPrefix(lk, "//") {
+		if i := strings.LastIndexByte(lk, ':'); i >= 0 {
+			switch lk[i+1:] {
+			case "proxy", "https-proxy", "http-proxy":
+				return "scoped " + lk[i+1:]
+			}
+		}
+	}
+	return ""
 }
 
 func hasURLCredentials(v string) bool {
@@ -163,5 +205,15 @@ func hasURLCredentials(v string) bool {
 	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
 		rest = rest[:slash]
 	}
-	return strings.IndexByte(rest, '@') >= 0
+	at := strings.LastIndexByte(rest, '@')
+	if at <= 0 {
+		return false
+	}
+	userinfo := rest[:at]
+	// Distinguish host?email=a@b / host#a@b from passwords containing literal
+	// '?' or '#' (e.g. decoded from \# in https://u:p\#ss@host/).
+	if q := strings.IndexAny(userinfo, "?#"); q >= 0 && strings.IndexByte(userinfo[:q], ':') < 0 {
+		return false
+	}
+	return true
 }

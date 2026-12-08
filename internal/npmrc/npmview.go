@@ -127,7 +127,8 @@ func (s *scanner) view(seg string, sec *npmSection) npmLine {
 			}
 			if secBefore && s.removeBefore && s.ours("min-release-age") && !containsKey(sec.targets, "before") {
 				sec.targets = append(sec.targets, "before")
-				if name != "before" && strings.Contains(name, "${") {
+				secTop, _ := topOfSplit(name)
+				if secTop != "before" && strings.Contains(secTop, "${") {
 					sec.dyn = true
 				}
 				secBefore = false

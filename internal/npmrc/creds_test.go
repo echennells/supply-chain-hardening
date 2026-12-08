@@ -19,6 +19,9 @@ func TestCredentialKeys(t *testing.T) {
 		"keyfile=/etc/ssl/private/npm.key",
 		"@corp:registry=https://alice:" + secret + "@npm.corp.example/",
 		"https-proxy=http://bob:" + secret + "@proxy.corp.example:8080",
+		"registry=https://u:p\\#ss" + secret + "@escaped.corp.example/",
+		"proxy[]=\"http:\\/\\/carol:\\u0070" + secret + "@arr.corp.example:3128\"",
+		"//scoped.corp.example/:http-proxy=http://dave:" + secret + "@sp.corp.example:8080",
 		"empty-token:_authToken=",
 		"",
 	}, "\n")
@@ -29,20 +32,39 @@ func TestCredentialKeys(t *testing.T) {
 		"_password",
 		"https-proxy (URL credentials)",
 		"keyfile",
+		"proxy (URL credentials)",
+		"registry (URL credentials)",
+		"scoped http-proxy (URL credentials)",
 		"scoped registry (URL credentials)",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("CredentialKeys = %v; want %v", got, want)
 	}
 	for _, k := range got {
-		if strings.Contains(k, secret) || strings.Contains(k, "corp.example") || strings.Contains(k, "alice") || strings.Contains(k, "bob") {
+		if strings.Contains(k, secret) || strings.Contains(k, "corp.example") || strings.Contains(k, "alice") || strings.Contains(k, "bob") || strings.Contains(k, "carol") || strings.Contains(k, "dave") {
 			t.Errorf("secret/host/user leaked in credential label %q", k)
 		}
 	}
-	// CONTROL: clean RHEL/corporate file without credentials returns nil.
-	clean := "prefix=/usr/local\nregistry=https://registry.npmjs.org/\ncafile=/etc/ssl/corp.pem\nignore-scripts=true\n"
+	// CONTROL: clean RHEL/corporate file and query-param @ without path slash return nil (P1R1-4).
+	clean := "prefix=/usr/local\nregistry=https://registry.npmjs.org?email=a@b.example\ncafile=/etc/ssl/corp.pem\nignore-scripts=true\n"
 	if got := CredentialKeys([]byte(clean)); len(got) != 0 {
 		t.Fatalf("CONTROL clean file: got %v; want empty", got)
+	}
+	// P1R1-4: escaped semicolon and @org:registry[] array key.
+	for _, tc := range []struct {
+		name, line, want string
+	}{
+		{"escaped-semi", "registry=https://u:p\\;s@h.example/\n", "registry (URL credentials)"},
+		{"registry-array", "registry[]=https://u:p@h.example/\n", "registry (URL credentials)"},
+		{"https-proxy-array", "https-proxy[]=http://u:p@h.example/\n", "https-proxy (URL credentials)"},
+		{"scoped-reg-array", "@org:registry[]=https://u:p@h.example/\n", "scoped registry (URL credentials)"},
+		{"scoped-proxy", "//h.example/:proxy=http://u:p@p.example/\n", "scoped proxy (URL credentials)"},
+		{"bracket-key-before-cred", "[x]=1\nregistry=https://u:p@h.example/\n", "registry (URL credentials)"},
+	} {
+		g := CredentialKeys([]byte(tc.line))
+		if !slices.Equal(g, []string{tc.want}) {
+			t.Errorf("%s: got %v; want [%s]", tc.name, g, tc.want)
+		}
 	}
 }
 
@@ -62,6 +84,8 @@ func TestMergeWithOptionsRemoveBefore(t *testing.T) {
 		{"section", "[before]\na=1\n[other]\nkeep=1\n"},
 		{"section-dotted", "[before.x]\na=1\n[other]\nkeep=1\n"},
 		{"section-env", "[${X?}before]\na=1\n[other]\nkeep=1\n"},
+		// P1R1-7 (npm-before-drop-cascade): 2-step escaped-dot cascade targeting before.
+		{"cascade-before", "__proto__.before\\.x=null\nbefore.x=1\nregistry=https://r.example/\n"},
 	}
 	for _, c := range cases {
 		// CONTROL: default Merge keeps before with an unsure note (v2 parity).
@@ -81,7 +105,13 @@ func TestMergeWithOptionsRemoveBefore(t *testing.T) {
 			t.Errorf("%s: Removed=%v Copy=%v; want before removed and Copy=true (notes=%q)", c.name, r.Removed, r.Copy, r.Notes)
 		}
 		body := string(r.Content[r.BlockLen:])
-		if strings.Contains(body, "before") {
+		if c.name == "cascade-before" {
+			// dropCascades removes the triggering line (before.x=1); the lone
+			// escaped-dot __proto__.before\.x=null does not set top-level before.
+			if strings.Contains(body, "before.x=1") {
+				t.Errorf("%s: cascade line before.x=1 survived in output:\n%s", c.name, body)
+			}
+		} else if strings.Contains(body, "before") {
 			t.Errorf("%s: before survived in output:\n%s", c.name, body)
 		}
 		if strings.Contains(c.in, "registry=") && !strings.Contains(body, "registry=https://r.example/\n") {
@@ -107,6 +137,19 @@ func TestMergeWithOptionsRemoveBefore(t *testing.T) {
 	if slices.Contains(rSafe.Removed, "before") {
 		t.Errorf("CONTROL [other] before was unexpectedly removed")
 	}
+	// P1R1-11: [before.${X}] has literal top "before" — removed without spurious dynamic note.
+	rLitSec, err := MergeWithOptions([]byte("[before.${X}]\na=1\n"), true, settings, Options{RemoveBefore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rLitSec.Removed, "before") {
+		t.Errorf("[before.${X}] not removed: %q", rLitSec.Notes)
+	}
+	for _, n := range rLitSec.Notes {
+		if strings.Contains(n, "expands its key from the environment") {
+			t.Errorf("[before.${X}] emitted spurious dynamic note: %q", n)
+		}
+	}
 }
 
 func TestMergeWithOptionsWildcardExcludeWarning(t *testing.T) {
@@ -127,6 +170,47 @@ func TestMergeWithOptionsWildcardExcludeWarning(t *testing.T) {
 	}
 	if warns != 2 {
 		t.Fatalf("got %d wildcard warnings (%q); want 2", warns, r.Notes)
+	}
+	// P1R1-3: 8 ini.parse-confirmed non-section prefixes & escaped wildcard forms.
+	bypassCases := []struct {
+		name, in string
+	}{
+		{"bracket-key", "[x]=1\nmin-release-age-exclude[]=*\n"},
+		{"leading-space-sec", " [sec]\nmin-release-age-exclude[]=*\n"},
+		{"sec-with-comment", "[sec] ; comment\nmin-release-age-exclude[]=*\n"},
+		{"sec-trailing-text", "[sec]foo\nmin-release-age-exclude[]=*\n"},
+		{"cr-bracket-key", "[x]=1\rmin-release-age-exclude[]=*\n"},
+		{"json-unicode-star", "min-release-age-exclude[]=\"\\u002a\"\n"},
+		{"json-scoped-unicode", "min-release-age-exclude[]=\"@private-org/\\u002a\"\n"},
+		{"escaped-hash-star", "min-release-age-exclude[]=foo\\#*\n"},
+	}
+	for _, bc := range bypassCases {
+		rb, err := MergeWithOptions([]byte(bc.in), true, settings, Options{WarnWildcardExclude: true})
+		if err != nil {
+			t.Fatalf("%s: %v", bc.name, err)
+		}
+		found := false
+		for _, n := range rb.Notes {
+			if strings.Contains(n, "min-release-age-exclude contains a wildcard glob") {
+				found = true
+			}
+			if strings.Contains(n, "@private-org") {
+				t.Errorf("%s leaked pattern in %q", bc.name, n)
+			}
+		}
+		if !found {
+			t.Errorf("%s: missed wildcard warning; notes=%q", bc.name, rb.Notes)
+		}
+	}
+	// CONTROL: a real [section] hides keys nested under it.
+	rSec, err := MergeWithOptions([]byte("[real]\nmin-release-age-exclude[]=*\n"), true, settings, Options{WarnWildcardExclude: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range rSec.Notes {
+		if strings.Contains(n, "wildcard") {
+			t.Errorf("CONTROL inside [real] warned: %q", n)
+		}
 	}
 	// CONTROL: exact package exclusion produces zero warnings.
 	rExact, err := MergeWithOptions([]byte("min-release-age-exclude[]=lodash\n"), true, settings, Options{WarnWildcardExclude: true})

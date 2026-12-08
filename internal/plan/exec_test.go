@@ -393,4 +393,18 @@ func TestSelfCheckAndCreateOnly(t *testing.T) {
 	if strings.Contains(rs[0].Detail, "SECRET-COOLDOWN") || !strings.Contains(rs[0].Detail, "(0600)") {
 		t.Fatalf("managed AcceptForeign detail: %q", rs[0].Detail)
 	}
+	// P1R1-7 (npm-before-false-plan, npm-wild-false-plan): user-half MergeNpmrc
+	// removes before=null (0600 copy) and warns on wildcard exclude.
+	tr.File("/home/u/.npmrc-opts", "before=null\nmin-release-age-exclude[]=*\nregistry=https://r.example/\n", 0, 0, 0o600)
+	npmSettings := "; Managed by ansible-supply-chain-security\nignore-scripts=true\nmin-release-age=2\n"
+	rsNpm := ex.Apply(&Plan{Schema: Schema, Steps: []Step{{
+		Op: MergeNpmrc, Dest: "/home/u/.npmrc-opts", Content: str(npmSettings), Owner: own, Mode: "0600", Reason: "npmrc",
+	}}})
+	wantOutcomes(t, rsNpm, "replaced")
+	if !strings.Contains(rsNpm[0].Detail, "removed before") || !strings.Contains(rsNpm[0].Detail, "wildcard glob") || !strings.Contains(rsNpm[0].Detail, "(0600)") {
+		t.Fatalf("user MergeNpmrc detail missing expected notes: %q", rsNpm[0].Detail)
+	}
+	if got, _ := tr.Read("/home/u/.npmrc-opts"); strings.Contains(got, "before=null") || !strings.Contains(got, "registry=https://r.example/\n") {
+		t.Fatalf("user MergeNpmrc content wrong:\n%s", got)
+	}
 }

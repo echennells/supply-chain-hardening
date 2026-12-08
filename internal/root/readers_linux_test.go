@@ -335,7 +335,7 @@ func TestRootMergeNpmrcWarnsWorldReadableCreds(t *testing.T) {
 	const tok = "BPLUS_SECRET_VALUE_42"
 	tr.File("/etc/bplus/clean", "prefix=/usr/local\ncafile=/etc/ssl/corp.pem\nfetch-retries=5\n", 0, 0, 0o644)
 	tr.File("/etc/bplus/restricted", "//corp.example/:_authToken="+tok+"\n", 0, 42, 0o640)
-	tr.File("/etc/bplus/exposed", "//corp.example/:_authToken="+tok+"\nbefore=null\nignore-extension=false\n", 0, 0, 0o644)
+	tr.File("/etc/bplus/exposed", "//corp.example/:_authToken="+tok+"\nbefore=null\nignore-extension=false\nmin-release-age-exclude[]=*\n", 0, 0, 0o644)
 	steps, err := compute(Options{ReleaseAgeHours: 48, Configs: true}, Facts{Now: fixedTestNow})
 	if err != nil {
 		t.Fatal(err)
@@ -388,6 +388,9 @@ func TestRootMergeNpmrcWarnsWorldReadableCreds(t *testing.T) {
 		}
 		if !strings.Contains(rx.Detail, "world-readable (0644)") || !strings.Contains(rx.Detail, "_authToken") {
 			t.Errorf("exposed run %d missing warning: %q", run, rx.Detail)
+		}
+		if !strings.Contains(rx.Detail, "min-release-age-exclude contains a wildcard glob") {
+			t.Errorf("exposed run %d missing wildcard exclude warning: %q", run, rx.Detail)
 		}
 		if strings.Contains(rx.Detail, tok) {
 			t.Errorf("exposed run %d leaked token in detail!", run)
