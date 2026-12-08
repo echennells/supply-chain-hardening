@@ -4,11 +4,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
 )
 
@@ -121,8 +123,16 @@ func TestNonRootVerifyReadsUserRecord(t *testing.T) {
 	}
 	// P2B1-12: invalid relative HOME must exit 2 for non-root callers (decision 16).
 	t.Setenv("HOME", "relative/bad")
-	outBad, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "verify", "--quiet", "--fail-on=never")
+	outBad, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperVerifyRealHome", tr.Root, "verify", "--quiet", "--fail-on=never")
 	if err != nil || !strings.Contains(outBad, "EXIT 2") {
 		t.Fatalf("invalid HOME expected EXIT 2: err=%v\n%s", err, outBad)
 	}
+}
+
+func TestHelperVerifyRealHome(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
+	homeOf = callerHome
+	code, out, errs := runSch("", append([]string{"sch"}, args[1:]...)...)
+	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
 }
