@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -338,12 +339,16 @@ func TestPassiveBareRootNpmGlobalSymlinksAndNodeSource(t *testing.T) {
 	rp.Close()
 
 	// P1R3-2 (sub-p8-drop-countAllRefused-user-only): a refused user-half
-	// ensure_dir counts toward the preflight closing summary (2 refused, not 1).
+	// ensure_dir counts toward the dry-run closing summary (1 refused, not 0).
 	trUser := fakeHost(t)
-	trUser.File("/var/roothome/.bundle", "blocker\n", 0, 0, 0o644)
-	codeU, outU, _ := runSch("", "sch", "preflight", "--home-only")
-	if codeU != 1 || !strings.Contains(outU, ", 2 refused)") {
-		t.Errorf("P1R3-2 preflight --home-only with refused ensure_dir .bundle: want ', 2 refused)', code=%d\n%s", codeU, outU)
+	trUser.Dir("/home", 0, 0, 0o755)
+	trUser.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
+	trUser.File("/home/u/blocker", "not-a-dir\n", testfs.UID, testfs.UserGID, 0o644)
+	planJSON := fmt.Sprintf(`{"schema":"sch.plan/v1","steps":[{"op":"ensure_dir","dest":"/home/u/blocker","owner":{"uid":%d,"gid":%d},"mode":"0755","reason":"test"}]}`, testfs.UID, testfs.UserGID)
+	trUser.File("/home/u/plan.json", planJSON, testfs.UID, testfs.UserGID, 0o644)
+	outU, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", trUser.Root, "/usr/local/bin/sch", "apply", "--dry-run", "--home-only", "--plan", trUser.Path("/home/u/plan.json"))
+	if !strings.Contains(outU, "EXIT 1") || !strings.Contains(outU, ", 1 refused)") {
+		t.Errorf("P1R3-2 dry-run --home-only with refused user ensure_dir: want EXIT 1 and ', 1 refused)'\n%s", outU)
 	}
 }
 

@@ -682,12 +682,13 @@ func TestSelfExe(t *testing.T) {
 func TestGather(t *testing.T) {
 	tr, ex := hostTree(t)
 	tr.File("/usr/local/bin/npm", "#!/usr/bin/env node\n", 0, 0, 0o755)
-	tr.File("/usr/local/bin/deno", selfV1, 0, 0, 0o755)                    // already our wrapper
-	tr.File("/usr/local/bin/bun", "BUN", testfs.UID, testfs.UID, 0o755)    // a user's file in a root dir
-	tr.File("/usr/local/bin/bunx", selfV1, testfs.UID, testfs.UID, 0o755)  // P1R3-5: user-owned matching bytes must NOT count as wrapped
-	tr.File("/usr/local/bin/cargo", selfV1, 0, 0, 0o775)                   // P1R3-5: group-writable matching bytes must NOT count as wrapped
-	tr.File(RootHome+"/.composer", "not-a-dir\n", testfs.UID, 0, 0o600)    // non-root file at RootHome/.composer must not set flag or open
-	tr.Dir("/usr/bin", testfs.UID, testfs.UID, 0o755)                      // a bin directory a user owns
+	tr.File("/usr/local/bin/deno", selfV1, 0, 0, 0o755)                   // already our wrapper
+	tr.File("/usr/local/bin/bun", "BUN", testfs.UID, testfs.UID, 0o755)   // a user's file in a root dir
+	tr.File("/usr/local/bin/bunx", selfV1, testfs.UID, testfs.UID, 0o755) // P1R3-5: user-owned matching bytes must NOT count as wrapped
+	tr.File("/usr/local/bin/cargo", selfV1, 0, 0, 0o775)                  // P1R3-5: group-writable matching bytes must NOT count as wrapped
+	tr.Dir(RootHome, 0, 0, 0o700)                                         // ensure RootHome exists for non-dir probe
+	tr.File(RootHome+"/.composer", "not-a-dir\n", testfs.UID, 0, 0o600)   // non-root file at RootHome/.composer must not set flag or open
+	tr.Dir("/usr/bin", testfs.UID, testfs.UID, 0o755)                     // a bin directory a user owns
 	tr.File("/usr/bin/pip", "PIP", testfs.UID, testfs.UID, 0o755)
 	self := func() (*trust.Handle, error) {
 		tr.File("/usr/local/bin/sch-self", selfV1, 0, 0, 0o755)
