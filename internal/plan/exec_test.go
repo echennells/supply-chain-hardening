@@ -367,9 +367,20 @@ func TestSelfCheckAndCreateOnly(t *testing.T) {
 	mStep2 := Step{Op: WriteFile, Dest: "/home/u/cooldown.toml", Content: str(v2), Owner: own, Mode: "0644", ManagedMarker: marker, Reason: "cargo cooldown"}
 	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep1}}), "created")
 	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep1}}), "unchanged")
-	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}}), "replaced")
+	rsManaged := ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}})
+	wantOutcomes(t, rsManaged, "replaced")
+	if !strings.Contains(rsManaged[0].Detail, "(0600)") {
+		t.Fatalf("managed replace should back up modified content (0600): %q", rsManaged[0].Detail)
+	}
 	if got, _ := tr.Read("/home/u/cooldown.toml"); got != v2 {
 		t.Fatalf("managed replace failed: %q", got)
+	}
+	// Check that restoring v1 and re-applying mStep2 reuses the identical 0600 backup.
+	tr.File("/home/u/cooldown.toml", v1, 0, 0, 0o644)
+	rsReuse := ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}})
+	wantOutcomes(t, rsReuse, "replaced")
+	if !strings.Contains(rsReuse[0].Detail, "identical 0600 copy already exists") {
+		t.Fatalf("expected deduplicated backup note: %q", rsReuse[0].Detail)
 	}
 	tr.File("/home/u/cooldown.toml", "[cooldown]\ncustom = true\n", 0, 0, 0o644)
 	wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{mStep2}}), "refused:does not carry our managed header")

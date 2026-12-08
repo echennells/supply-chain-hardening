@@ -495,11 +495,15 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 			if e.DryRun {
 				detail = "after a 0600 copy (--accept-overwrite)"
 			} else {
-				cp, err := safefs.CopyBeside(h, name)
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
 				if err != nil {
 					return refused(s, err.Error())
 				}
-				detail = "the old file was copied to " + cp + " (0600)"
+				if reused {
+					detail = "an identical 0600 copy already exists at " + cp
+				} else {
+					detail = "the old file was copied to " + cp + " (0600)"
+				}
 			}
 			opts.Prev = &ent.SHA256
 		}
@@ -630,11 +634,15 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {
-				cp, err := safefs.CopyBeside(h, name)
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
 				if err != nil {
 					return refused(s, err.Error())
 				}
-				notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				if reused {
+					notes = append(notes, "an identical 0600 copy already exists at "+cp)
+				} else {
+					notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				}
 			}
 		}
 	}

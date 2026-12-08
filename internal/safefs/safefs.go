@@ -747,6 +747,64 @@ func SweepTemps(dir *trust.Handle) ([]string, error) {
 	return removed, nil
 }
 
+var backupSuffixRe = regexp.MustCompile(`\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}:\d{2}:\d{2}(?:-\d+)?~$`)
+
+// CopyBesideDedup returns an existing 0600 single-link backup owned by this
+// process beside name when its content matches name byte-for-byte (avoiding
+// accumulating duplicate backups holding old secrets, matching v2 ucf_copy).
+// Otherwise it creates a new 0600 copy via CopyBeside. The bool reports
+// whether an existing backup was reused.
+func CopyBesideDedup(dir *trust.Handle, name string) (string, bool, error) {
+	if err := checkDir(dir, name); err != nil {
+		return "", false, err
+	}
+	ent, err := inspect(dir, name, true)
+	if err != nil {
+		return "", false, err
+	}
+	if ent.Kind != Regular {
+		if ent.Kind == Symlink {
+			return "", false, refusal(dir, name, "is a symbolic link; it is not copied", nil)
+		}
+		return "", false, refusal(dir, name, "is not a regular file; it is not copied", nil)
+	}
+	// Open "." fresh so directory listing never shifts dir.Fd()'s offset.
+	lfd, err := unix.Openat(dir.Fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err == nil {
+		df := os.NewFile(uintptr(lfd), dir.Path())
+		names, rerr := df.Readdirnames(-1)
+		df.Close()
+		if rerr == nil {
+			myUID := uint64(os.Geteuid())
+			best := ""
+			for _, n := range names {
+				loc := backupSuffixRe.FindStringIndex(n)
+				if loc == nil || n[:loc[0]] != name {
+					continue
+				}
+				cand, cerr := inspect(dir, n, true)
+				if cerr != nil || cand.Kind != Regular {
+					continue
+				}
+				if uint64(cand.Info.UID) != myUID || cand.Info.Perm() != 0o600 || cand.Info.Nlink != 1 {
+					continue
+				}
+				if cand.Info.Size == ent.Info.Size && cand.SHA256 == ent.SHA256 && n > best {
+					best = n
+				}
+			}
+			if best != "" {
+				return best, true, nil
+			}
+		}
+	}
+	cp, err := CopyBeside(dir, name)
+	if err != nil {
+		return "", false, err
+	}
+	return cp, false, nil
+}
+
 // CopyBeside makes a 0600 copy of the regular file name, next to it, named as
 // v2 and Ansible name a backup: <name>.<pid>.<YYYY-MM-DD@HH:MM:SS>~ (with -N
 // before the "~" if that is taken). It is complete before it has that name and

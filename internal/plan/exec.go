@@ -191,11 +191,15 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		if e.DryRun {
 			detail = "stock config; after a 0600 copy"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
 				return "", "", err
 			}
-			detail = "stock config copied to " + cp + " (0600)"
+			if reused {
+				detail = "stock config; an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "stock config copied to " + cp + " (0600)"
+			}
 		}
 	default:
 		if !e.AcceptForeign {
@@ -205,11 +209,15 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		if e.DryRun {
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
 				return "", "", err
 			}
-			detail = "the old file was copied to " + cp + " (0600)"
+			if reused {
+				detail = "an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "the old file was copied to " + cp + " (0600)"
+			}
 		}
 	}
 	out, err := safefs.CreateOrReplace(h, name, want, opts)
@@ -235,6 +243,24 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 	detail := ""
 	if hasManagedHeader(existing, s.ManagedMarker) {
 		opts.Prev = &ent.SHA256
+		// Save a deduplicated 0600 copy when content differs so local edits
+		// added under an unsigned managed header (e.g. [[allow.exact]] in
+		// cooldown.toml or custom Gradle rules) are never silently lost.
+		if !bytes.Equal(existing, want) {
+			if e.DryRun {
+				detail = "after a 0600 copy"
+			} else {
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
+				if err != nil {
+					return "", "", err
+				}
+				if reused {
+					detail = "an identical 0600 copy already exists at " + cp
+				} else {
+					detail = "the old file was copied to " + cp + " (0600)"
+				}
+			}
+		}
 	} else {
 		if !e.AcceptForeign {
 			return "", "", fmt.Errorf("exists and does not carry our managed header; move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
@@ -243,11 +269,15 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		if e.DryRun {
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
-			cp, err := safefs.CopyBeside(h, name)
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
 				return "", "", err
 			}
-			detail = "the old file was copied to " + cp + " (0600)"
+			if reused {
+				detail = "an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "the old file was copied to " + cp + " (0600)"
+			}
 		}
 	}
 	out, err := safefs.CreateOrReplace(h, name, want, opts)
@@ -304,11 +334,15 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {
-				cp, err := safefs.CopyBeside(h, name)
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
 				if err != nil {
 					return "", "", err
 				}
-				notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				if reused {
+					notes = append(notes, "an identical 0600 copy already exists at "+cp)
+				} else {
+					notes = append(notes, "the old file was copied to "+cp+" (0600)")
+				}
 			}
 		}
 	}

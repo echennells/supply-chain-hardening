@@ -347,6 +347,37 @@ func TestCopyBeside(t *testing.T) {
 	noTemps(t, tr, "/home/u")
 }
 
+func TestCopyBesideDedup(t *testing.T) {
+	tr, r := setup(t)
+	tr.Dir("/home", 0, 0, 0o755)
+	tr.Dir("/home/u", u, u, 0o755)
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=SECRET1\n", u, u, 0o600)
+	h := openDir(t, r, "/home/u", trust.User(u))
+
+	cp1, reused1, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused1 {
+		t.Fatalf("first CopyBesideDedup: %q reused=%v err=%v", cp1, reused1, err)
+	}
+	cp2, reused2, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || !reused2 || cp2 != cp1 {
+		t.Fatalf("second identical CopyBesideDedup: %q reused=%v err=%v; want reuse of %q", cp2, reused2, err, cp1)
+	}
+	// CONTROL: changed content makes a new backup.
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=SECRET2\n", u, u, 0o600)
+	cp3, reused3, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused3 || cp3 == cp1 {
+		t.Fatalf("changed content CopyBesideDedup: %q reused=%v err=%v; want new copy", cp3, reused3, err)
+	}
+	// CONTROL: a backup with wider mode (0644) is NOT reused.
+	if err := os.Chmod(tr.Path("/home/u/"+cp3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cp4, reused4, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused4 || cp4 == cp3 {
+		t.Fatalf("0644 backup reused: %q reused=%v err=%v", cp4, reused4, err)
+	}
+}
+
 func TestEnsureDir(t *testing.T) {
 	tr, r := setup(t)
 	d := openDir(t, r, "/etc", trust.Root())
