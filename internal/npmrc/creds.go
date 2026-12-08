@@ -210,10 +210,11 @@ func hasURLCredentials(v string) bool {
 		return strings.LastIndexByte(rest, '@') > 0
 	}
 	before := rest[:q]
-	// P1R2-1: catch passwordless token-as-username (and user:pass) before ?/#,
+	// P1R2-1 / P1R3-1: catch passwordless token-as-username (and user:pass,
+	// including leading-'@' usernames like @bot:TOK@host?foo=1) before ?/#,
 	// even when the query or fragment contains another '@' (e.g.
 	// https://ghp_SECRET@host?email=a@b or #a@b).
-	if strings.IndexByte(before, '@') > 0 {
+	if strings.LastIndexByte(before, '@') > 0 {
 		return true
 	}
 	// Distinguish passwords containing literal '?' or '#' (decoded from \#,

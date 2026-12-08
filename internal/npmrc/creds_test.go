@@ -55,6 +55,9 @@ func TestCredentialKeys(t *testing.T) {
 		"registry=https://[::1]:8443?email=a@b.example",
 		"registry=https://[::1]?email=a@b.example",
 		"registry=https://@host.example/",
+		"registry=https://@host.example?email=a@b.example",
+		"registry=https://@host.example:8443?email=a@b.example",
+		"registry=https://foo:bar?baz=1",
 		"cafile=/etc/ssl/corp.pem",
 		"ignore-scripts=true",
 		"",
@@ -76,10 +79,25 @@ func TestCredentialKeys(t *testing.T) {
 		{"token-query-at", "registry=https://ghp_SECRET@host.example?email=a@b.example\n", "registry (URL credentials)"},
 		{"token-frag-at-quoted", "registry=\"https://ghp_SECRET@host.example#a@b.example\"\n", "registry (URL credentials)"},
 		{"token-frag-at-escaped", "registry=https://ghp_SECRET@host.example\\#a@b.example\n", "registry (URL credentials)"},
+		{"leading-at-user-query", "registry=https://@bot:" + secret + "@host.example?foo=1\n", "registry (URL credentials)"},
+		{"leading-at-user-frag", "registry=\"https://@bot:" + secret + "@host.example#frag\"\n", "registry (URL credentials)"},
+		{"leading-at-only-pass-query", "registry=https://@:" + secret + "@host.example?foo=1\n", "registry (URL credentials)"},
+		{"leading-at-token-query", "registry=https://@" + secret + "@host.example?foo=1\n", "registry (URL credentials)"},
+		{"leading-at-token-query-at", "registry=https://@" + secret + "@host.example?email=a@b.example\n", "registry (URL credentials)"},
+		{"ipv6-empty-brackets", "registry=https://[]:8443?email=a@b.example\n", "registry (URL credentials)"},
+		{"ipv6-nonnumeric-port", "registry=https://[::1]:abc?email=a@b.example\n", "registry (URL credentials)"},
+		{"multi-colon-escaped-hash", "registry=https://u:p:1234\\#x@host.example/\n", "registry (URL credentials)"},
+		{"port-over-65535", "registry=https://host.example:65536?email=a@b.example\n", "registry (URL credentials)"},
+		{"port-over-5-digits", "registry=https://u:000080\\#x@host.example/\n", "registry (URL credentials)"},
 	} {
 		g := CredentialKeys([]byte(tc.line))
 		if !slices.Equal(g, []string{tc.want}) {
 			t.Errorf("%s: got %v; want [%s]", tc.name, g, tc.want)
+		}
+		for _, k := range g {
+			if strings.Contains(k, secret) || strings.Contains(k, "ghp_SECRET") {
+				t.Errorf("%s: secret leaked in label %q", tc.name, k)
+			}
 		}
 	}
 }
