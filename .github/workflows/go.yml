@@ -175,6 +175,8 @@ jobs:
           - { pkg: internal/root, target: FuzzAllowlistMatch, root: 'false' }
           - { pkg: internal/plan, target: FuzzParse, root: 'false' }
           - { pkg: internal/npmrc, target: FuzzMerge, root: 'false' }
+          - { pkg: internal/npmrc, target: FuzzMergeRemoveBefore, root: 'false' }
+          - { pkg: internal/npmrc, target: FuzzCredentialKeys, root: 'false' }
           - { pkg: internal/envfile, target: FuzzApply, root: 'false' }
           - { pkg: internal/selfcheck, target: FuzzSign, root: 'false' }
     env:

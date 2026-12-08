@@ -564,6 +564,85 @@ func FuzzMerge(f *testing.F) {
 	})
 }
 
+func FuzzMergeRemoveBefore(f *testing.F) {
+	settingsA := []byte("; Managed by ansible-supply-chain-security\nignore-scripts=true\nmin-release-age=2\nallow-git=none\n")
+	settingsB := []byte("; Managed by ansible-supply-chain-security\nignore-scripts=true\nmin-release-age=2\nallow-git=none\nignore-extension=true\n")
+	seeds := []string{
+		"before=2099-12-31\nregistry=https://r.example/\n",
+		"before=null\n",
+		"${X?}before=null\n",
+		"'[\"before\"]'=2099-12-31\n",
+		"__proto__.before\\.x=null\nbefore.x=1\n",
+		"[before]\na=1\n[other]\nkeep=1\n",
+		"[before.${X}]\na=1\n",
+		"ignore-extension=false\n",
+		"min-release-age-exclude[]=@fuzz-priv/*\n",
+		"min-release-age-exclude[]=\"\\u002a\"\n",
+		"[x]=1\rmin-release-age-exclude[]=*\n",
+		"allow-git.x=null\n\"ignore\\u002dscripts\"=false\n",
+	}
+	for i, s := range seeds {
+		f.Add([]byte(s), i%2 == 0)
+	}
+	opts := Options{RemoveBefore: true, WarnWildcardExclude: true}
+	f.Fuzz(func(t *testing.T, in []byte, ext bool) {
+		settings := settingsA
+		if ext {
+			settings = settingsB
+		}
+		r, err := MergeWithOptions(in, true, settings, opts)
+		if err != nil {
+			return
+		}
+		if len(r.Removed) > 0 && !r.Copy {
+			t.Fatalf("Removed=%v with Copy=false\nin  %q\nout %q", r.Removed, in, r.Content)
+		}
+		r2, err := MergeWithOptions(r.Content, true, settings, opts)
+		if err != nil || !bytes.Equal(r2.Content, r.Content) || !r2.Unchanged || len(r2.Removed) != 0 {
+			t.Fatalf("RemoveBefore not idempotent: err=%v unchanged=%v removed=%v\nin  %q\nout %q\nout2 %q", err, r2.Unchanged, r2.Removed, in, r.Content, r2.Content)
+		}
+		out := segments(bytes.TrimPrefix(r.Content, []byte(bom)))
+		begins, ends := 0, 0
+		for _, sg := range out {
+			if strings.HasPrefix(sg.text, BeginPrefix) {
+				begins++
+			}
+			if sg.text == End {
+				ends++
+			}
+		}
+		head := strings.TrimPrefix(string(r.Content), bom)
+		if begins != 1 || ends != 1 || !strings.HasPrefix(head, BeginPrefix) {
+			t.Fatalf("block not on top once: %q", r.Content)
+		}
+		tail := string(r.Content[r.BlockLen:])
+		for _, sg := range segments(bytes.TrimPrefix(in, []byte(bom))) {
+			if strings.HasPrefix(tail, sg.text+sg.end) {
+				tail = tail[len(sg.text+sg.end):]
+			}
+		}
+		if tail != "" {
+			t.Fatalf("output tail has %q not copied from input %q", tail, in)
+		}
+		for _, n := range r.Notes {
+			if strings.Contains(n, "wildcard glob") && (strings.Contains(n, "@") || strings.Contains(n, "*")) {
+				t.Fatalf("wildcard warning leaked pattern text: %q", n)
+			}
+		}
+		if why := inModel(in, settings, r); len(why) > 0 {
+			t.Fatalf("inModel failed: %v\nin  %q\nout %q", why, in, r.Content)
+		}
+		names := envNames(whatwgUTF8(r.Content))
+		for _, major := range []int{10, 11, 12} {
+			for _, env := range []func(string) (string, bool){envA, envB(names)} {
+				if npmHasBefore(r.Content, major, env) {
+					t.Fatalf("npm %d still sees own before after RemoveBefore:\nin  %q\nout %q\nnotes %q", major, in, r.Content, r.Notes)
+				}
+			}
+		}
+	})
+}
+
 type segment struct{ text, end string }
 
 // segments splits as npm does: at newlines, and each line at carriage
