@@ -376,6 +376,34 @@ func TestCopyBesideDedup(t *testing.T) {
 	if err != nil || reused4 || cp4 == cp3 {
 		t.Fatalf("0644 backup reused: %q reused=%v err=%v", cp4, reused4, err)
 	}
+	// CONTROL (P1R1-7): hardlinked backup (Nlink > 1) is NOT reused.
+	if err := os.Link(tr.Path("/home/u/"+cp4), tr.Path("/home/u/hardlink-hold")); err != nil {
+		t.Fatal(err)
+	}
+	cp5, reused5, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused5 || cp5 == cp4 {
+		t.Fatalf("hardlinked backup reused: %q reused=%v err=%v", cp5, reused5, err)
+	}
+	// CONTROL (P1R1-7): wrong-UID backup is NOT reused (and P1R1-2: not opened).
+	if os.Geteuid() == 0 {
+		if err := os.Lchown(tr.Path("/home/u/"+cp5), u, u); err != nil {
+			t.Fatal(err)
+		}
+		// Remove cp4 hardlink doesn't make cp4 nlink==1; remove cp4 so only wrong-UID cp5 matches content.
+		_ = os.Remove(tr.Path("/home/u/" + cp4))
+		cp6, reused6, err := CopyBesideDedup(h, ".npmrc")
+		if err != nil || reused6 || cp6 == cp5 {
+			t.Fatalf("wrong-UID backup reused: %q reused=%v err=%v", cp6, reused6, err)
+		}
+		_ = os.Remove(tr.Path("/home/u/" + cp6))
+	}
+	// CONTROL (P1R1-7): prefix collision (.npmrc.extra.<pid>.<ts>~) is NOT reused.
+	tr.File("/home/u/.npmrc", "//registry/:_authToken=PREFIX_COLLIDE\n", u, u, 0o600)
+	tr.File("/home/u/.npmrc.extra.1.2026-01-01@00:00:00~", "//registry/:_authToken=PREFIX_COLLIDE\n", os.Geteuid(), os.Getegid(), 0o600)
+	cp7, reused7, err := CopyBesideDedup(h, ".npmrc")
+	if err != nil || reused7 || strings.HasPrefix(cp7, ".npmrc.extra.") {
+		t.Fatalf("prefix-collision backup reused: %q reused=%v err=%v", cp7, reused7, err)
+	}
 }
 
 func TestEnsureDir(t *testing.T) {

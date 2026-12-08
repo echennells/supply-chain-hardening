@@ -122,6 +122,12 @@ func Inspect(dir *trust.Handle, name string) (Entry, error) {
 	return inspect(dir, name, true)
 }
 
+// Stat looks at name in dir without following links and without opening or
+// hashing regular files (fstatat AT_SYMLINK_NOFOLLOW only; readlinkat for links).
+func Stat(dir *trust.Handle, name string) (Entry, error) {
+	return inspect(dir, name, false)
+}
+
 // ReadFile inspects name in dir without following links and, when it is a
 // regular file no larger than maxBytes, reads its bytes and hashes them from
 // the same descriptor so callers never suffer a TOCTOU between read and sha256.
@@ -782,8 +788,18 @@ func CopyBesideDedup(dir *trust.Handle, name string) (string, bool, error) {
 				if loc == nil || n[:loc[0]] != name {
 					continue
 				}
+				// P1R1-2: filter metadata via fstatat(AT_SYMLINK_NOFOLLOW)
+				// BEFORE opening or hashing so root never reads a foreign or
+				// untrusted candidate in /etc (prevents R1b violations).
+				meta, merr := inspect(dir, n, false)
+				if merr != nil || meta.Kind != Regular {
+					continue
+				}
+				if uint64(meta.Info.UID) != myUID || meta.Info.Perm() != 0o600 || meta.Info.Nlink != 1 || meta.Info.Size != ent.Info.Size {
+					continue
+				}
 				cand, cerr := inspect(dir, n, true)
-				if cerr != nil || cand.Kind != Regular {
+				if cerr != nil || cand.Kind != Regular || !cand.Info.SameFile(meta.Info) {
 					continue
 				}
 				if uint64(cand.Info.UID) != myUID || cand.Info.Perm() != 0o600 || cand.Info.Nlink != 1 {
