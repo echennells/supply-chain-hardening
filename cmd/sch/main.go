@@ -415,7 +415,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		userRs = ex.Apply(p)
 		userRefused = report.AnyRefused(userRs)
 		if !userRefused && f.planPath == "" && (euid != 0 || f.homeOnly) {
-			if note := saveUserRecord(r, ex, euid, os.Getegid(), pr, f, p); note != "" {
+			if note := saveUserRecord(r, ex, euid, pr, f, p); note != "" {
 				notes = append(notes, note)
 			}
 		}

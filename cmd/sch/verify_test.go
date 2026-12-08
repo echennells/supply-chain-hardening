@@ -19,6 +19,9 @@ func TestVerifyCLIFlagErrors(t *testing.T) {
 	if code, _, _ := runSch("", "sch", "verify", "extra-arg"); code != 2 {
 		t.Fatalf("extra arg: code=%d; want 2", code)
 	}
+	if code, _, _ := runSch("", "sch", "verify", "--release-age-hours=0"); code != 2 {
+		t.Fatalf("zero hours: code=%d; want 2", code)
+	}
 	if code, _, _ := runSch("", "sch", "verify", "--release-age-hours=99999"); code != 2 {
 		t.Fatalf("bad hours: code=%d; want 2", code)
 	}
@@ -115,5 +118,11 @@ func TestNonRootVerifyReadsUserRecord(t *testing.T) {
 	}
 	if !strings.Contains(outV, `"min_age_hours": 120`) || !strings.Contains(outV, `"tools_seen"`) {
 		t.Fatalf("user verify --json missing recorded intent:\n%s", outV)
+	}
+	// P2B1-12: invalid relative HOME must exit 2 for non-root callers (decision 16).
+	t.Setenv("HOME", "relative/bad")
+	outBad, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "verify", "--quiet", "--fail-on=never")
+	if err != nil || !strings.Contains(outBad, "EXIT 2") {
+		t.Fatalf("invalid HOME expected EXIT 2: err=%v\n%s", err, outBad)
 	}
 }

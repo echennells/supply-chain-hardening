@@ -59,7 +59,13 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sch verify: invalid --fail-on %s (want any, config, or never)\n", trust.Quote(failOn))
 		return 2
 	}
-	if ageHours != 0 {
+	ageSet := false
+	fs.Visit(func(fl *flag.Flag) {
+		if fl.Name == "release-age-hours" {
+			ageSet = true
+		}
+	})
+	if ageSet {
 		if err := policy.CheckHours(ageHours); err != nil {
 			fmt.Fprintf(stderr, "sch verify: --release-age-hours: %v\n", err)
 			return 2
@@ -88,10 +94,13 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	if euid != 0 {
 		egid := os.Getegid()
 		opts.Policy, _ = trust.PrivateGroup(r, euid, egid)
-		if hs, herr := homeOf(euid); herr == nil {
-			opts.Home = hs.dir
-			opts.JVMHome = hs.jvm
+		hs, herr := homeOf(euid)
+		if herr != nil {
+			fmt.Fprintf(stderr, "sch verify: %v\n", herr)
+			return 2
 		}
+		opts.Home = hs.dir
+		opts.JVMHome = hs.jvm
 		if wd, werr := os.Getwd(); werr == nil {
 			opts.WorkDir = wd
 		}
@@ -115,8 +124,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 // saveUserRecord records the per-user declared policy intent and file hashes
 // under <xdg>/supply-chain-hardening/record.json (zero secrets). Unchanged
 // repeat applies skip writing so `sch apply` stays idempotent.
-func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid, egid int, pr probe.Result, f flags, p *plan.Plan) string {
-	_ = egid
+func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan) string {
 	hs, err := homeOf(euid)
 	if err != nil || hs.dir == "" {
 		return ""
