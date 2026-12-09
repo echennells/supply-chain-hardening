@@ -15,8 +15,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// encodeDefaultACL builds a Linux POSIX_ACL_EA_VERSION=2 xattr granting uid 1001 r--.
-func encodeDefaultACL(uid uint32) []byte {
+// encodePOSIXACL builds a Linux POSIX_ACL_EA_VERSION=2 xattr with a named user
+// entry for uid and the specified mask/group bits (use mask=0 on 0600 files so
+// POSIX ACL mask synchronization keeps st_mode == 0600 while system.posix_acl_access
+// is still present).
+func encodePOSIXACL(uid uint32, mask uint16) []byte {
 	type entry struct {
 		tag  uint16
 		perm uint16
@@ -33,8 +36,8 @@ func encodeDefaultACL(uid uint32) []byte {
 	ents := []entry{
 		{userObj, 6, undefID},
 		{userTag, 4, uid},
-		{groupObj, 4, undefID},
-		{maskTag, 4, undefID},
+		{groupObj, mask, undefID},
+		{maskTag, mask, undefID},
 		{otherTag, 0, undefID},
 	}
 	buf := make([]byte, 4+8*len(ents))
@@ -47,6 +50,8 @@ func encodeDefaultACL(uid uint32) []byte {
 	}
 	return buf
 }
+
+func encodeDefaultACL(uid uint32) []byte { return encodePOSIXACL(uid, 4) }
 
 // P2C1-2 (S3C2R3-2): RestoreBackup refuses when the parent directory carries a
 // default POSIX ACL so fchmod on the new temp file can never unmask a secret
@@ -104,7 +109,6 @@ func TestRestoreBackupRefusesDefaultPOSIXACL(t *testing.T) {
 // or the live target file (ent.ACL) carries an access POSIX ACL.
 func TestRestoreBackupRefusesAccessPOSIXACL(t *testing.T) {
 	testfs.RequireRoot(t)
-	acl := encodeDefaultACL(1001)
 	for _, target := range []string{"backup", "live"} {
 		t.Run(target, func(t *testing.T) {
 			tr := testfs.New(t)
@@ -135,8 +139,11 @@ func TestRestoreBackupRefusesAccessPOSIXACL(t *testing.T) {
 			}
 
 			aclPath := filepath.Join(tr.Root, "etc", "pip.conf")
+			acl := encodePOSIXACL(1001, 4)
 			if target == "backup" {
 				aclPath = filepath.Join(tr.Root, "etc", cp)
+				// Mask 0 keeps st_mode == 0600 so RestoreBackup reaches bent.ACL.
+				acl = encodePOSIXACL(1001, 0)
 			}
 			if err := unix.Setxattr(aclPath, "system.posix_acl_access", acl, 0); err != nil {
 				if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOTSUP) {
