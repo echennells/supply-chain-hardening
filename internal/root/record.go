@@ -49,6 +49,7 @@ const (
 	PriorBackup      = "backup"
 	PriorMergedNpmrc = "merged-npmrc"
 	PriorMergedEnv   = "merged-env"
+	PriorPreexisting = "preexisting"
 )
 
 // Intent records the policy options passed to sch apply so sch verify can
@@ -154,7 +155,7 @@ func ParseRecord(raw []byte) (Record, error) {
 			return Record{}, errors.New("the record contains an invalid prior_mode")
 		}
 		switch ent.Prior {
-		case "", PriorAbsent, PriorMergedNpmrc, PriorMergedEnv:
+		case "", PriorAbsent, PriorMergedNpmrc, PriorMergedEnv, PriorPreexisting:
 			if ent.Backup != "" || ent.BackupSHA256 != "" {
 				return Record{}, errors.New("the record contains unexpected backup metadata")
 			}
@@ -339,13 +340,55 @@ func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err
 // RecordEntry is one file sch wrote, together with the original pre-sch state
 // preserved across repeat applies so sch remove can restore or unlink cleanly.
 type RecordEntry struct {
-	SHA256       string `json:"sha256,omitempty"`
-	Link         string `json:"link,omitempty"`
-	Prior        string `json:"prior,omitempty"`
-	Backup       string `json:"backup,omitempty"`
-	BackupSHA256 string `json:"backup_sha256,omitempty"`
-	PriorMode    uint32 `json:"prior_mode,omitempty"`
-	PriorTrimNL  bool   `json:"prior_trim_nl,omitempty"`
+	SHA256       string  `json:"sha256,omitempty"`
+	Link         string  `json:"link,omitempty"`
+	Prior        string  `json:"prior,omitempty"`
+	Backup       string  `json:"backup,omitempty"`
+	BackupSHA256 string  `json:"backup_sha256,omitempty"`
+	PriorMode    uint32  `json:"prior_mode,omitempty"`
+	PriorGID     *uint32 `json:"prior_gid,omitempty"`
+	PriorTrimNL  bool    `json:"prior_trim_nl,omitempty"`
+}
+
+func cloneUint32Ptr(p *uint32) *uint32 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func uint32PtrEqual(a, b *uint32) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// Equal compares two RecordEntry values by value (including *PriorGID).
+func (a RecordEntry) Equal(b RecordEntry) bool {
+	return a.SHA256 == b.SHA256 &&
+		a.Link == b.Link &&
+		a.Prior == b.Prior &&
+		a.Backup == b.Backup &&
+		a.BackupSHA256 == b.BackupSHA256 &&
+		a.PriorMode == b.PriorMode &&
+		uint32PtrEqual(a.PriorGID, b.PriorGID) &&
+		a.PriorTrimNL == b.PriorTrimNL
+}
+
+// RecordFilesEqual reports whether two record file maps are equal by value.
+func RecordFilesEqual(a, b map[string]RecordEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !va.Equal(vb) {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseSHA256 decodes a 64-char hex sha256 string.
@@ -436,15 +479,33 @@ func (rec *Record) setLink(path, target string) {
 // metadata from any earlier apply on the same path, and appends path to Order
 // once in first-seen order.
 func (rec *Record) SetEntry(path string, entry RecordEntry) {
+	rec.SetEntryWithPrev(path, entry, "")
+}
+
+// SetEntryWithPrev records entry for path. When path already has Prior metadata:
+//   - If this apply created a new 0600 backup (entry.Prior == PriorBackup) for a
+//     file the user edited after the prior apply (existingSHA != prev.SHA256)
+//     or for a previously untouched PriorPreexisting file, keep the new backup
+//     metadata so post-apply edits are never silently lost or orphaned (P2C1-1,
+//     P2C1-8).
+//   - Otherwise preserve the original pre-sch Prior/Backup/PriorMode/PriorGID/
+//     PriorTrimNL metadata across pure policy updates (e.g. 48h -> 72h).
+func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA string) {
 	if rec.Files == nil {
 		rec.Files = map[string]RecordEntry{}
 	}
+	entry.PriorGID = cloneUint32Ptr(entry.PriorGID)
 	if prev, ok := rec.Files[path]; ok && prev.Prior != "" {
-		entry.Prior = prev.Prior
-		entry.Backup = prev.Backup
-		entry.BackupSHA256 = prev.BackupSHA256
-		entry.PriorMode = prev.PriorMode
-		entry.PriorTrimNL = prev.PriorTrimNL
+		postApplyBackup := entry.Prior == PriorBackup &&
+			((existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256) || prev.Prior == PriorPreexisting)
+		if !postApplyBackup {
+			entry.Prior = prev.Prior
+			entry.Backup = prev.Backup
+			entry.BackupSHA256 = prev.BackupSHA256
+			entry.PriorMode = prev.PriorMode
+			entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
+			entry.PriorTrimNL = prev.PriorTrimNL
+		}
 	}
 	rec.Files[path] = entry
 	for _, p := range rec.Order {

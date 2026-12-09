@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
@@ -210,6 +211,13 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			Index: nextIdx(), Op: opRecord, Dest: recPath,
 			Reason: "kept remaining unremoved entries in root's record",
 		}
+		// P2C1-12: avoid rewriting record.json when nothing changed and Intent is already nil.
+		if rec.Intent == nil && RecordFilesEqual(rec.Files, remaining.Files) &&
+			slices.Equal(rec.Order, remaining.Order) &&
+			slices.Equal(rec.CreatedDirs, remaining.CreatedDirs) {
+			rr.Outcome = string(safefs.Unchanged)
+			return append(results, rr)
+		}
 		if e.DryRun {
 			rr.Outcome = "would update"
 		} else if err := saveRecord(e, remaining, prev); err != nil {
@@ -273,6 +281,13 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 	}
 
 	switch entry.Prior {
+	case PriorPreexisting:
+		// P2C1-8: file already existed identically before sch first ran; leave untouched.
+		return report.Result{
+			Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged),
+			Detail: "existed before sch; left in place",
+		}, true
+
 	case PriorBackup:
 		bakSHA, ok := ParseSHA256(entry.BackupSHA256)
 		if !ok {
@@ -281,27 +296,77 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 				Detail: "recorded backup sha256 is invalid; left alone",
 			}, false
 		}
-		mode := fs.FileMode(entry.PriorMode) & 0o644
-		if mode == 0 {
-			mode = 0o600
+		meta, serr := safefs.Stat(h, base)
+		if serr != nil {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: serr.Error()}, false
 		}
+		if meta.Kind == safefs.Missing {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "is missing, so backup " + entry.Backup + " was left in place"}, false
+		}
+		if meta.Kind != safefs.Regular || meta.Info.UID != rootUID {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "unexpected type or owner; left alone"}, false
+		}
+		ent, _, rerr := safefs.ReadFile(h, base, maxConfigFile)
+		if rerr != nil {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: rerr.Error()}, false
+		}
+		if ent.Kind != safefs.Regular || !ent.Info.SameFile(meta.Info) {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed while it was being checked; left alone"}, false
+		}
+		// P2C1-2 (S3C2R3-2): refuse before RestoreBackup when access or default ACL is present.
+		if ent.ACL {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "has an ACL, which a restore would not keep; left alone (backup kept at " + entry.Backup + ")"}, false
+		}
+		if ent.DirDefaultACL {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at " + entry.Backup + ")"}, false
+		}
+		if ent.SHA256 != curSHA {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
+		}
+
+		// P2C1-6: clamp to <= 0644, never widen a tightened live mode, and
+		// apply S3C2R2-4 `both` narrowing whenever the original group cannot
+		// stay without violating v3-deny rename group-binding or overflowgid safety.
+		mode := fs.FileMode(0o600)
+		if entry.PriorMode != 0 {
+			mode = fs.FileMode(entry.PriorMode) & 0o644
+		}
+		livePerm := fs.FileMode(ent.Info.Perm())
+		mode &= livePerm
 		detail := "restored from " + entry.Backup
 		if entry.PriorMode&^uint32(0o644) != 0 {
 			detail += fmt.Sprintf(" (clamped mode from %04o to %04o to stay safe)", entry.PriorMode, mode)
 		}
 		gid := rootGID
-		if meta, serr := safefs.Stat(h, base); serr == nil && meta.Kind == safefs.Regular {
-			if meta.Info.GID != 0 && !trust.GroupMayBeOutsideIDMap(meta.Info.GID) {
-				gid = int(meta.Info.GID)
-			}
+		liveGID := ent.Info.GID
+		origGID := liveGID
+		if entry.PriorGID != nil {
+			origGID = *entry.PriorGID
+		}
+		switch {
+		case origGID == 0 && liveGID == 0:
+			gid = rootGID
+		case origGID == liveGID && !trust.GroupMayBeOutsideIDMap(liveGID):
+			gid = int(liveGID)
+		default:
+			both := (mode >> 3) & mode & 0o007
+			mode = mode&^0o077 | both<<3 | both
+			gid = rootGID
+			detail += fmt.Sprintf(" (restored as root:root mode %04o; original group gid %d not restored to preserve privilege-separation invariants)", mode, origGID)
+		}
+		if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode && entry.PriorMode&^uint32(0o644) == 0 && origGID == liveGID {
+			detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 		}
 		out, err := safefs.RestoreBackup(h, base, entry.Backup, bakSHA, maxConfigFile, safefs.Options{
 			UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA,
 		})
 		if err != nil {
+			// P2C1-15: if file was restored on disk and only trailing backup
+			// unlink failed, drop stale hardened sha256 from record.json while
+			// still returning Refused (exit 1) so the operator cleans the backup.
 			return report.Result{
 				Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error(),
-			}, false
+			}, out == safefs.Restored
 		}
 		return report.Result{
 			Op: opRemoveFile, Dest: dest, Outcome: e.outcome(out), Detail: detail,
@@ -314,6 +379,16 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		return e.removeMergedFile(h, base, dest, entry, curSHA, false, false)
 
 	case PriorAbsent:
+		// P2C1-1: for merged files created by sch, ALWAYS strip the managed
+		// block first and unlink only when nothing remains so post-apply user
+		// tokens (/etc/npmrc) or variables (/etc/environment) picked up by a
+		// repeat `sch apply` are never silently deleted.
+		switch dest {
+		case "/etc/environment":
+			return e.removeMergedFile(h, base, dest, entry, curSHA, false, true)
+		case "/etc/npmrc", "/usr/etc/npmrc", "/usr/local/etc/npmrc":
+			return e.removeMergedFile(h, base, dest, entry, curSHA, true, true)
+		}
 		out, err := safefs.RemoveFile(h, base, safefs.Options{
 			UID: rootUID, DryRun: e.DryRun, Prev: &curSHA,
 		})
@@ -417,6 +492,9 @@ func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry Re
 		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
 	}
 	detail := "removed managed block"
+	if entry.Prior == PriorAbsent {
+		detail = "removed managed block; kept post-apply lines"
+	}
 	if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
 		detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 	}
