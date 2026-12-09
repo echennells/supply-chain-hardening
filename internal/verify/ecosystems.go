@@ -559,15 +559,17 @@ func (c *runCtx) checkPnpm() {
 				}
 			}
 		}
-		for _, k := range envMatchesFold(c.env, "pnpm_config_minimum_release_age_exclude") {
-			tv := strings.TrimSpace(c.env[k])
-			if tv == "" || tv == "[]" {
-				continue
-			}
-			if strings.ContainsRune(tv, '*') {
-				pnpmExclWild = append(pnpmExclWild, k)
-			} else {
-				pnpmExclScoped = append(pnpmExclScoped, k)
+		for _, target := range []string{"pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude"} {
+			for _, k := range envMatchesFold(c.env, target) {
+				tv := strings.TrimSpace(c.env[k])
+				if tv == "" || tv == "[]" {
+					continue
+				}
+				if strings.ContainsRune(tv, '*') {
+					pnpmExclWild = append(pnpmExclWild, k)
+				} else {
+					pnpmExclScoped = append(pnpmExclScoped, k)
+				}
 			}
 		}
 		agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "minimum-release-age")
@@ -656,6 +658,7 @@ func (c *runCtx) checkPnpm() {
 		"pnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
 		"trustPolicy", "trust-policy",
 		"trustPolicyExclude", "trust-policy-exclude",
+		"sideEffectsCache", "side-effects-cache",
 	}
 	for _, f := range hits {
 		base := filepath.Base(f.path)
@@ -1440,31 +1443,36 @@ func (c *runCtx) checkComposer() {
 }
 
 // readComposerGlobalConfig mirrors Composer's Factory::getHomeDir() under
-// c.childEnv (which strips COMPOSER_HOME and forwards XDG_CONFIG_HOME only when
-// explicitly set; P2B2-6).
+// c.childEnv (XDG directory first when XDG_CONFIG_HOME is set or /etc/xdg
+// exists, then ~/.composer; stops at the FIRST existing directory without
+// falling through past an empty/untrusted XDG composer/ dir; P2B2-6, P2B3-2).
 func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
 	if c.opts.Home == "" {
 		return nil, false
 	}
-	dot := filepath.Join(c.opts.Home, ".composer", "config.json")
+	var dirs []string
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
-		if data, ok := c.readUserFile(filepath.Join(x, "composer", "config.json")); ok {
-			return data, true
+		dirs = append(dirs, filepath.Join(x, "composer"))
+	} else {
+		dh, err := c.opts.Resolver.OpenDir("/etc/xdg", c.opts.Policy)
+		if err == nil {
+			dh.Close()
+			dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
+		} else if !isNotExist(err) {
+			// /etc/xdg exists even if untrusted; PHP is_dir('/etc/xdg') still returns true.
+			dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
 		}
-		return c.readUserFile(dot)
 	}
-	if data, ok := c.readUserFile(dot); ok {
-		return data, true
-	}
-	// Without XDG_CONFIG_HOME, Composer reads ~/.config/composer only if /etc/xdg
-	// exists and ~/.composer does not.
-	if dh, err := c.opts.Resolver.OpenDir("/etc/xdg", c.opts.Policy); err == nil {
-		dh.Close()
-		if ch, cerr := c.opts.Resolver.OpenDir(filepath.Join(c.opts.Home, ".composer"), c.opts.Policy); cerr == nil {
-			ch.Close()
+	dirs = append(dirs, filepath.Join(c.opts.Home, ".composer"))
+	for _, d := range dirs {
+		dh, err := c.opts.Resolver.OpenDir(d, c.opts.Policy)
+		if err == nil {
+			dh.Close()
+			return c.readUserFile(filepath.Join(d, "config.json"))
+		}
+		if !isNotExist(err) {
 			return nil, false
 		}
-		return c.readUserFile(filepath.Join(c.opts.Home, ".config", "composer", "config.json"))
 	}
 	return nil, false
 }
@@ -1497,6 +1505,15 @@ func composerAuditDisabledEnv(env map[string]string) []string {
 	return bad
 }
 
+var composerAllWildcardRe = regexp.MustCompile(`^\*+(?:/\*+)?$`)
+
+// isComposerAllWildcard reports whether pat matches every vendor/package in
+// Composer's BasePackage::packageNameToRegexp (where `*` becomes `.*`, so `*`,
+// `*/*`, `**`, `**/*`, `*/**`, etc. all exempt every package; P2B3-3).
+func isComposerAllWildcard(pat string) bool {
+	return composerAllWildcardRe.MatchString(strings.TrimSpace(pat))
+}
+
 // parseComposerJSONCooldownIgnores inspects config.policy.cooldown.ignore
 // directly in global config.json so empty nested maps like `{"*": {}}` (which
 // Composer flattens to zero `--list` lines) cannot bypass verification (P2B2-2).
@@ -1523,7 +1540,7 @@ func parseComposerJSONCooldownIgnores(data []byte) (count int, wildcard bool) {
 			if s == "" {
 				continue
 			}
-			if s == "*" || s == "*/*" {
+			if isComposerAllWildcard(s) {
 				wildcard = true
 			}
 			count++
@@ -1537,7 +1554,7 @@ func parseComposerJSONCooldownIgnores(data []byte) (count int, wildcard bool) {
 			if b, isBool := v.(bool); isBool && !b {
 				continue
 			}
-			if pat == "*" || pat == "*/*" {
+			if isComposerAllWildcard(pat) {
 				wildcard = true
 			}
 			count++
@@ -1649,7 +1666,7 @@ func parseComposerCooldownIgnores(out string) (count int, wildcard bool) {
 				if elem == "" {
 					continue
 				}
-				if elem == "*" || elem == "*/*" {
+				if isComposerAllWildcard(elem) {
 					wildcard = true
 				}
 				seen[elem] = true
@@ -1658,10 +1675,10 @@ func parseComposerCooldownIgnores(out string) (count int, wildcard bool) {
 		}
 		if strings.HasPrefix(k, "policy.cooldown.ignore.") {
 			pat := strings.TrimPrefix(k, "policy.cooldown.ignore.")
-			if pat == "*" || pat == "*/*" || strings.HasPrefix(pat, "*.") || strings.HasPrefix(pat, "*/*.") || val == "*" || val == "*/*" {
+			rootPat, _, _ := strings.Cut(pat, ".")
+			if isComposerAllWildcard(pat) || isComposerAllWildcard(rootPat) || isComposerAllWildcard(val) {
 				wildcard = true
 			}
-			rootPat, _, _ := strings.Cut(pat, ".")
 			seen[rootPat] = true
 		}
 	}
@@ -2036,9 +2053,15 @@ func findTOMLSectionInt(body, section, key string) (int, bool) {
 		if t == "" || t[0] == '#' {
 			continue
 		}
-		if t[0] == '[' && strings.HasSuffix(t, "]") {
-			cur = strings.TrimSpace(t[1 : len(t)-1])
-			continue
+		if t[0] == '[' {
+			hdr := t
+			if ci := strings.IndexByte(hdr, '#'); ci >= 0 {
+				hdr = strings.TrimSpace(hdr[:ci])
+			}
+			if strings.HasSuffix(hdr, "]") {
+				cur = strings.TrimSpace(hdr[1 : len(hdr)-1])
+				continue
+			}
 		}
 		if cur != section {
 			continue
@@ -2066,9 +2089,15 @@ func findTOMLSectionString(body, section, key string) string {
 		if t == "" || t[0] == '#' {
 			continue
 		}
-		if t[0] == '[' && strings.HasSuffix(t, "]") {
-			cur = strings.TrimSpace(t[1 : len(t)-1])
-			continue
+		if t[0] == '[' {
+			hdr := t
+			if ci := strings.IndexByte(hdr, '#'); ci >= 0 {
+				hdr = strings.TrimSpace(hdr[:ci])
+			}
+			if strings.HasSuffix(hdr, "]") {
+				cur = strings.TrimSpace(hdr[1 : len(hdr)-1])
+				continue
+			}
 		}
 		if cur != section {
 			continue
@@ -2088,18 +2117,30 @@ func findTOMLSectionString(body, section, key string) string {
 }
 
 var (
-	plainYAMLTopKeyRe  = regexp.MustCompile(`^([A-Za-z0-9_.-]+)(?:\s*:\s*(.*)|[ \t]+(.*))$`)
-	quotedYAMLTopKeyRe = regexp.MustCompile(`^(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')(?:\s*:\s*(.*)|[ \t]+(.*))$`)
-	docStartPrefixRe   = regexp.MustCompile(`^---[ \t]+(.*)$`)
-	yamlAnchorAliasRe  = regexp.MustCompile(`(?:^|[:,\-\s])[&*!][A-Za-z0-9_!\-]`)
+	plainYAMLColonRe  = regexp.MustCompile(`^([A-Za-z0-9_.-]+)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$`)
+	plainYAMLWSRe     = regexp.MustCompile(`^([A-Za-z0-9_.-]+)[ \t]+(.*)$`)
+	quotedYAMLColonRe = regexp.MustCompile(`^(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')([ \t]*:(?:[ \t]+(.*)|[ \t]*))$`)
+	quotedYAMLWSRe    = regexp.MustCompile(`^(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')[ \t]+(.*)$`)
+	docStartPrefixRe  = regexp.MustCompile(`^---[ \t]+(.*)$`)
+	yamlAnchorAliasRe = regexp.MustCompile(`(?:^|[:,\-\[\s])[&*!][A-Za-z0-9_!\-<]`)
 )
 
+func isYAMLBlockHeader(rest string) bool {
+	s := strings.TrimSpace(rest)
+	if s == "" || s[0] == '#' {
+		return true
+	}
+	return s[0] == '|' || s[0] == '>'
+}
+
 // scanYAMLOrRCKeys scans project .yarnrc.yml / .yarnrc / pnpm-workspace.yaml
-// using a strict positive allowlist (docs/verify.md, P2B2-5): any NUL byte,
-// Unicode line separator (U+0085, U+2028, U+2029), `# yarn lockfile v1`, flow
-// braces, YAML tag (`!`), explicit key (`?`), anchor/alias (`&`/`*`), merge
-// key (`<<:`), backslash escape/continuation, or top-level line outside simple
-// unescaped `[A-Za-z0-9_.-]+` keys sets uncertain=true so nothing fails open.
+// using a strict positive allowlist (docs/verify.md, P2B2-5, P2B3-1): any NUL
+// byte, Unicode line separator (U+0085, U+2028, U+2029), `# yarn lockfile v1`,
+// flow braces, YAML tag (`!`), explicit key (`?`), anchor/alias (`&`/`*`),
+// merge key (`<<:`), backslash escape/continuation, indented top-level line
+// (not following a column-0 YAML `key:` block header), tab indentation, or
+// top-level line outside simple unescaped `[A-Za-z0-9_.-]+` keys sets
+// uncertain=true so nothing fails open.
 func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain bool) {
 	raw := string(data)
 	if strings.IndexByte(raw, 0) >= 0 ||
@@ -2118,12 +2159,18 @@ func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain 
 		wantSet[wk] = true
 	}
 	found := map[string]bool{}
+	allowIndentedChild := false
 	for _, line := range strings.Split(body, "\n") {
 		t := strings.TrimSpace(line)
-		if t == "" || t[0] == '#' || t == "---" || t == "..." {
+		if t == "" || t[0] == '#' {
+			continue
+		}
+		if t == "---" || t == "..." {
+			allowIndentedChild = false
 			continue
 		}
 		if dm := docStartPrefixRe.FindStringSubmatch(line); dm != nil {
+			allowIndentedChild = false
 			line = strings.TrimLeft(dm[1], " \t")
 			t = strings.TrimSpace(line)
 			if t == "" || t[0] == '#' {
@@ -2137,15 +2184,26 @@ func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain 
 		}
 		indented := line[0] == ' ' || line[0] == '\t'
 		if indented {
-			if t[0] == '?' || t[0] == '!' || t[0] == '&' || t[0] == '*' {
+			if !allowIndentedChild || line[0] == '\t' || t[0] == '?' || t[0] == '!' || t[0] == '&' || t[0] == '*' {
 				uncertain = true
 			}
 			continue
 		}
 		keyTok := ""
-		if m := plainYAMLTopKeyRe.FindStringSubmatch(line); m != nil {
+		isColon := false
+		rest := ""
+		if m := plainYAMLColonRe.FindStringSubmatch(line); m != nil {
+			keyTok, isColon, rest = m[1], true, m[2]
+		} else if m := quotedYAMLColonRe.FindStringSubmatch(line); m != nil {
+			if m[1] != "" {
+				keyTok = m[1]
+			} else {
+				keyTok = m[2]
+			}
+			isColon, rest = true, m[4]
+		} else if m := plainYAMLWSRe.FindStringSubmatch(line); m != nil {
 			keyTok = m[1]
-		} else if m := quotedYAMLTopKeyRe.FindStringSubmatch(line); m != nil {
+		} else if m := quotedYAMLWSRe.FindStringSubmatch(line); m != nil {
 			if m[1] != "" {
 				keyTok = m[1]
 			} else {
@@ -2154,9 +2212,11 @@ func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain 
 		} else {
 			// Unrecognized top-level construct (e.g. `!!str`, `? key`, escaped
 			// `"yarn\-path"`, multiline key, flow sequence, etc.): fail closed.
+			allowIndentedChild = false
 			uncertain = true
 			continue
 		}
+		allowIndentedChild = isColon && isYAMLBlockHeader(rest)
 		if wantSet[keyTok] {
 			found[keyTok] = true
 		}

@@ -1232,3 +1232,185 @@ func TestRound2RegressionFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestRound3RegressionFixes(t *testing.T) {
+	// P2B3-1: indented top-level mappings and .yarnrc lines must fail closed (never OK PRESENT).
+	yk := []string{"enableScripts", "yarnPath", "yarn-path", "minimumReleaseAge"}
+	for _, indented := range []string{
+		"  enableScripts: true\n",
+		"  yarnPath: ./evil.cjs\n",
+		"---\n  enableScripts: true\n",
+		"nodeLinker: node-modules\n---\n  enableScripts: true\n",
+		"  \"enableScripts\": true\n",
+		"\xef\xbb\xbf  enableScripts: true\r\n",
+		"  minimumReleaseAge: 0\n",
+		"  yarn-path \"./evil.js\"\n",
+		"\tyarn-path \"./evil.js\"\n",
+		"foo \"bar\"\n  yarn-path \"./evil.js\"\n",
+		"packages:\n\t- apps/*\n",
+	} {
+		keys, unc := scanYAMLOrRCKeys([]byte(indented), yk)
+		if len(keys) == 0 && !unc {
+			t.Errorf("P2B3-1 scanYAMLOrRCKeys failed open on %q", indented)
+		}
+	}
+	// Harmless nested YAML controls must stay clean.
+	for _, clean := range []string{
+		"packages:\n  - 'apps/*'\n",
+		"packages: # inline comment\n  - 'apps/*'\n",
+		"npmScopes:\n  acme:\n    npmAlwaysAuth: true\n",
+	} {
+		if keys, unc := scanYAMLOrRCKeys([]byte(clean), yk); len(keys) != 0 || unc {
+			t.Errorf("harmless nested YAML flagged (%q): keys=%v unc=%v", clean, keys, unc)
+		}
+	}
+
+	// P2B3-3: multi-star universal Composer cooldown wildcards vs scoped patterns.
+	for _, allPat := range []string{"*", "*/*", "**", "**/*", "*/**", "**/**"} {
+		if !isComposerAllWildcard(allPat) {
+			t.Errorf("isComposerAllWildcard(%q) = false; want true", allPat)
+		}
+		if _, w := parseComposerJSONCooldownIgnores([]byte(`{"config":{"policy":{"cooldown":{"ignore":{"` + allPat + `":{}}}}}}`)); !w {
+			t.Errorf("JSON wildcard missed %q", allPat)
+		}
+		if _, w := parseComposerCooldownIgnores("[policy.cooldown.ignore] [" + allPat + "]\n"); !w {
+			t.Errorf("array wildcard missed %q", allPat)
+		}
+		if _, w := parseComposerCooldownIgnores("[policy.cooldown.ignore." + allPat + ".reason] bypass\n"); !w {
+			t.Errorf("subkey wildcard missed %q", allPat)
+		}
+	}
+	for _, scoped := range []string{"vendor/*", "*/pkg", "acme/a", "vendor/**"} {
+		if isComposerAllWildcard(scoped) {
+			t.Errorf("isComposerAllWildcard(%q) = true; want false", scoped)
+		}
+	}
+
+	// P2B3-6: TOML section header with inline comment.
+	if got := findTOMLSectionString("[registry] # comment\nglobal-min-publish-age = \"48 hours\"\n", "registry", "global-min-publish-age"); got != "48 hours" {
+		t.Fatalf("findTOMLSectionString with inline comment = %q", got)
+	}
+
+	testfs.RequireRoot(t)
+
+	// P2B3-2: Composer Factory::getHomeDir() precedence under /etc/xdg & empty XDG dir.
+	t.Run("composer xdg precedence and no empty-dir fallthrough", func(t *testing.T) {
+		tr := testfs.New(t)
+		tr.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
+		tr.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		// (a) Active ~/.config/composer/config.json has {"**": {}}, inactive ~/.composer/config.json is clean -> GAP!
+		tr.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"**":{}}}}}}`, 0, 0, 0o644)
+		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		compStub := func(bin string, _ []string, args ...string) (string, bool) {
+			j := strings.Join(args, " ")
+			if strings.Contains(j, "--version") {
+				return "Composer version 2.11.3\n", true
+			}
+			return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+		}
+		repA := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
+		if row := findRow(t, repA, "composer publish-age gate"); row.Status != StatusGAP {
+			t.Fatalf("case (a) active XDG wildcard = %+v; want GAP", row)
+		}
+
+		// (b) Empty ~/.composer dir + valid ~/.config/composer/config.json -> OK!
+		tr2 := testfs.New(t)
+		tr2.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
+		tr2.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr2.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		r2, _ := trust.Open(tr2.Root)
+		defer r2.Close()
+		repB := Run(Options{Resolver: r2, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
+		if row := findRow(t, repB, "composer config in effect"); row.Status != StatusOK {
+			t.Fatalf("case (b) valid XDG config with empty ~/.composer = %+v; want OK", row)
+		}
+
+		// (c) Empty XDG composer/ dir + populated ~/.composer/config.json -> GAP and NO --global --list call!
+		tr3 := testfs.New(t)
+		tr3.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
+		tr3.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr3.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		r3, _ := trust.Open(tr3.Root)
+		defer r3.Close()
+		calledList := false
+		repC := Run(Options{
+			Resolver: r3, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+				if strings.Contains(strings.Join(args, " "), "config --global --list") {
+					calledList = true
+				}
+				return compStub(bin, nil, args...)
+			},
+		})
+		if calledList {
+			t.Fatal("case (c) called composer config --global --list despite empty active XDG composer dir")
+		}
+		if row := findRow(t, repC, "composer config in effect"); row.Status != StatusGAP {
+			t.Fatalf("case (c) empty active XDG dir = %+v; want GAP", row)
+		}
+	})
+
+	// P2B3-5: isolated single-variable Composer env tests (kills M33, M34, M35) + pnpm npm_config_minimum_release_age_exclude (P2B3-4) + uv pyproject (kills M44).
+	t.Run("isolated composer env pnpm exclude and uv pyproject", func(t *testing.T) {
+		tr := testfs.New(t)
+		tr.Dirs("/etc", "/usr/bin", "/home/u/.composer", "/home/u/.config/uv", "/home/u/proj")
+		for _, p := range []string{"/usr/bin/composer", "/usr/bin/pnpm", "/usr/bin/uv"} {
+			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+		}
+		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"48 hours\"\n", 0, 0, 0o644)
+		tr.File("/home/u/proj/pyproject.toml", "[tool.uv.pip]\nno-build = false\n", 0, 0, 0o644)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		stub := func(bin string, _ []string, args ...string) (string, bool) {
+			j := strings.Join(args, " ")
+			switch {
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
+				return "Composer version 2.11.3\n", true
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+				return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+			case strings.HasSuffix(bin, "/pnpm") && j == "--version":
+				return "10.30.0\n", true
+			case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "ignore-scripts"):
+				return "true\n", true
+			case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "release"):
+				return "2880\n", true
+			case strings.HasSuffix(bin, "/uv") && j == "--version":
+				return "uv 0.11.16\n", true
+			}
+			return "", false
+		}
+		for _, tc := range []struct {
+			key, val, prot, want string
+		}{
+			{"COMPOSER_NO_BLOCKING", "1", "composer publish-age gate", StatusGAP},
+			{"COMPOSER_NO_SECURITY_BLOCKING", "1", "composer publish-age gate", StatusGAP},
+			{"COMPOSER_AUDIT_ABANDONED", "ignore", "composer audit blocking", StatusGAP},
+			{"COMPOSER_AUDIT_ABANDONED", "fail", "composer audit blocking", StatusOK},
+			{"COMPOSER_SECURITY_BLOCKING_ABANDONED", "0", "composer audit blocking", StatusGAP},
+			{"npm_config_minimum_release_age_exclude", "*", "pnpm age gate", StatusGAP},
+			{"npm_config_minimum_release_age_exclude", "evil-pkg", "pnpm age gate", StatusWEAK},
+		} {
+			rep := Run(Options{
+				Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/proj", Now: fixedNow,
+				Env:       map[string]string{"PATH": "/usr/bin", tc.key: tc.val},
+				RunToolFn: stub,
+			})
+			if row := findRow(t, rep, tc.prot); row.Status != tc.want {
+				t.Errorf("%s=%s -> %s = %+v; want %s", tc.key, tc.val, tc.prot, row, tc.want)
+			}
+			if row := findRow(t, rep, "uv repo config override"); row.Status != StatusWEAK {
+				t.Errorf("[tool.uv.pip] override = %+v; want WEAK", row)
+			}
+		}
+	})
+}

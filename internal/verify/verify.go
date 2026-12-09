@@ -552,7 +552,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 			if mins, err := parsePosFloat(v); err != nil || mins < float64(wantPnpmMin) {
 				add(k)
 			}
-		case "pnpm_config_minimum_release_age_exclude":
+		case "pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude":
 			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
 				add(k)
 			}
