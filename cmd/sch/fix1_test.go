@@ -25,7 +25,9 @@ import (
 func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 	for _, c := range []struct{ name, path, content string }{
 		{"root half", "/etc/pip.conf", "[global]\nindex-url = https://corp.example/simple\n"},
-		{"user half", "/var/roothome/.yarnrc.yml", "npmAuthToken: SECRET-1\n"},
+		// User-half file not overlapped with root's allowlisted sudo-coverage files
+		// (/root/.yarnrc.yml is owned by rootHalf under D3 Kept semantics, P2C1-4).
+		{"user half", "/var/roothome/.bunfig.toml", "token = \"SECRET-1\"\n"},
 	} {
 		tr := fakeHost(t)
 		clearPrivEnv(t)
@@ -212,7 +214,7 @@ func TestApplyUserRefusedOnWriteSkipsRoot(t *testing.T) {
 	clearPrivEnv(t)
 	origHook := betweenCheckAndWrite
 	betweenCheckAndWrite = func() {
-		os.WriteFile(filepath.Join(trRoot.Root, "var/roothome/.yarnrc.yml"), []byte("npmAuthToken: SECRET-R\n"), 0o600)
+		os.WriteFile(filepath.Join(trRoot.Root, "var/roothome/.bunfig.toml"), []byte("token = \"SECRET-R\"\n"), 0o600)
 	}
 	t.Cleanup(func() { betweenCheckAndWrite = origHook })
 	codeR, outR, _ := runSch("", "sch", "apply")
