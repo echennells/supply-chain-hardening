@@ -1095,6 +1095,10 @@ func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, m
 	return Restored, nil
 }
 
-// unlinkBackupAt is unix.Unlinkat in production; unit tests replace it to
-// verify P2C1-15 trailing backup unlink error accounting.
-var unlinkBackupAt = unix.Unlinkat
+// unlinkBackupAt is defaultUnlinkBackupAt in production; unit tests replace it
+// to verify P2C1-15 trailing backup unlink error accounting.
+var unlinkBackupAt = defaultUnlinkBackupAt
+
+func defaultUnlinkBackupAt(dirfd int, path string, flags int) error {
+	return unix.Unlinkat(dirfd, path, flags)
+}
