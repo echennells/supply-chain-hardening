@@ -245,7 +245,10 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
 	pending := map[string]bool{}
-	changed := recProblem != nil && len(steps) > 0
+	// A record that could not be used is written again (whole) by any run
+	// with steps; a preview that only could not read root's private record
+	// (XF1-3) has nothing to rewrite.
+	changed := recProblem != nil && !errors.Is(recProblem, errPrivateNotRoot) && len(steps) > 0
 	stopped := 0
 	for i, s := range steps {
 		var r report.Result
@@ -600,7 +603,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(s.mode))}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(s.mode))}
 		switch {
 		case ent.Kind == safefs.Missing || v2Ours:
 			entry.Prior = PriorAbsent
@@ -744,7 +747,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		opts.Prev = &ent.SHA256
 		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
 			if !e.DryRun {
-				entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(mode))}
+				entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(mode))}
 				if !tracked {
 					entry.Prior = PriorPreexisting
 				}
@@ -787,7 +790,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(mode))}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(mode))}
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
@@ -798,6 +801,9 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 			entry.BackupSHA256 = existHex
 			entry.PriorMode = ent.Info.Perm()
 			entry.PriorGID = &pg
+			// P2C3-1: a file sch made or merged into holds sch's block from
+			// that apply; remove puts the copy back without it.
+			entry.BackupHasBlock = tracked && (prevEnt.Prior == PriorAbsent || prevEnt.Prior == PriorMergedNpmrc)
 		default:
 			pg := ent.Info.GID
 			entry.Prior = PriorMergedNpmrc
@@ -878,7 +884,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(mode))}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(mode))}
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
@@ -891,6 +897,16 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 			entry.PriorGID = &pg
 		case out == safefs.Unchanged && !tracked:
 			entry.Prior = PriorPreexisting
+		case !tracked && ent.SHA256 == sum:
+			// XF1-6 (as XR1-3 for writeFile): the file already held exactly
+			// the merged content, sch's block included, and only its owner,
+			// group or mode changed. Its block was there before sch, so it
+			// stays; remove puts back what it safely can of the rest.
+			pu, pg := ent.Info.UID, ent.Info.GID
+			entry.Prior = PriorPreexisting
+			entry.PriorMode = ent.Info.Perm()
+			entry.PriorUID = &pu
+			entry.PriorGID = &pg
 		case out != safefs.Unchanged:
 			pg := ent.Info.GID
 			entry.Prior = PriorMergedEnv
@@ -919,7 +935,7 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		if err != nil {
 			return refused(s, err.Error())
 		}
-		rec.set(s.dest, sum, notWorldReadable(uint32(s.mode)))
+		rec.set(s.dest, sum, e.hashPrivate(h, uint32(s.mode)))
 		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 	}
 	if ent.Kind != safefs.Regular && ent.Kind != safefs.Symlink {
@@ -938,13 +954,13 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		}
 		return refused(s, fmt.Sprintf("the wrapper could not be installed, so the tool was moved back: %v", err))
 	}
-	rec.set(s.dest, sum, notWorldReadable(uint32(s.mode)))
+	rec.set(s.dest, sum, e.hashPrivate(h, uint32(s.mode)))
 	if ent.Kind == safefs.Symlink {
 		rec.setLink(real, ent.Target)
 	} else {
 		// The tool keeps its inode, so its mode: a tool others may not read
-		// keeps its hash private (decision 2 as amended).
-		rec.set(real, ent.SHA256, notWorldReadable(ent.Info.Perm()))
+		// keeps its hash private (decision 28, hashPrivate).
+		rec.set(real, ent.SHA256, e.hashPrivate(h, ent.Info.Perm()))
 	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: "wrapped", Detail: "the tool is at " + real, Reason: s.reason}
 }

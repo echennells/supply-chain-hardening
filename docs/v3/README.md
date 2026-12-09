@@ -50,15 +50,25 @@ root-owned system configs.
   and creates neither. An existing file is replaced only if root's record
   (`record.json` there, root-owned 0644) says root wrote it, or it already
   holds the new content, or you passed `--accept-overwrite=<path>` (then a
-  0600 copy is made first). Decision 2 amended by Eric 2026-12-09 (XR1-2): the
-  SHA-256 of every recorded file that is not world-readable (`mode & 0o004 ==
-  0`, such as a 0640 `/etc/npmrc` with a token), and of every 0600 copy, is
-  not in `record.json` but in `record-private.json` beside it, root-owned
-  0600, so no other account gets a hash to test guesses against. Root writes
-  it with every record and reads it in apply, remove and verify; if it is
-  missing or damaged, nothing whose hash it held counts as root's, remove
-  refuses, and the next apply writes it again. A root record in an earlier v3
-  format (`sch.record/v1`) is refused as unreadable.
+  0600 copy is made first). Decision 2 amended by Eric 2026-12-09 (XR1-2,
+  decision 28): the SHA-256 of every recorded file other accounts cannot read
+  (its mode gives others no read, such as a 0640 `/etc/npmrc` with a token,
+  or a directory anywhere above it gives others no search, such as a 0644
+  file under a 0700 directory: XF1-2), and of every 0600 copy, is not in
+  `record.json` but in `record-private.json` beside it, root-owned 0600, so
+  no other account gets a hash to test guesses against. (The per-user record
+  is the caller's own 0600 file in a 0700 directory, so all of its hashes are
+  private already.) The private record names the SHA-256 of the
+  `record.json` written with it (XF1-4). Root writes it with every record and
+  reads it in apply, remove and verify; if it is missing, damaged, or was
+  written with another `record.json` (a crash between the two writes),
+  nothing whose hash it held counts as root's: remove refuses each entry that
+  needs one, naming its 0600 copy, and removes the rest, and the next write
+  of the record pairs the two again. A hash lost that way is not recovered:
+  put the file back by hand from its 0600 copy. A non-root `sch preflight`
+  does not read it, and says that the private hashes were not checked
+  (XF1-3). A root record in an earlier v3 format (`sch.record/v1`) is refused
+  as unreadable.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
@@ -75,10 +85,17 @@ root-owned system configs.
   leaves post-apply modified files untouched, leaves in place a file that held
   exactly `sch`'s content before `sch` wrote it, putting back the narrower
   mode or group apply replaced where that is safe but never another owner,
-  and leaves a file whose entry in root's record does not say what was there
-  before `sch` (XR1-3), refuses a file whose post-apply edit a later apply copied aside and
-  names both 0600 copies (XR1-4), refuses restores when access or default
-  POSIX ACLs are present, preserves safe modes/groups, removes empty
+  and leaves a file whose entry in either record does not say what was there
+  before `sch` (XR1-3, XF1-6), refuses a file whose post-apply edit a later
+  apply copied aside and names both 0600 copies (XR1-4) until you choose
+  (XF1-1): once the file holds either copy again (put back by hand), or is
+  gone, or both copies are gone, remove leaves the file and any copy as they
+  are and drops the entry; once only the edited copy is gone and the file is
+  still what `sch` wrote, it restores the copy from before `sch`. A copy of an
+  `npmrc` that `sch` had made or merged into before the edit holds `sch`'s
+  block from that apply; remove restores it without that block, and refuses
+  if the block is not intact (P2C3-1). It refuses restores when access or
+  default POSIX ACLs are present, preserves safe modes/groups, removes empty
   directories created by `sch`, and removes `record.json` (plus
   `record-private.json`, `.lock` and the empty record directory for root)
   when clean.

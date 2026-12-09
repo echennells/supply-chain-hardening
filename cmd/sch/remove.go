@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -486,11 +485,19 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		return removeUserPreexisting(h, base, dest, entry, curSHA, euid, inPlace, dryRun, outLabel)
 
 	case root.PriorBackup:
+		editedNote := ""
 		if len(entry.EditedBackups) > 0 {
 			// XR1-4: neither the copy from before sch nor the edited one is
-			// restored, and both are named.
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "was edited after sch applied, and a later apply replaced the edit after copying it; neither copy was restored: the copy from before sch is " +
-				entry.Backup + ", the edited version is " + strings.Join(entry.EditedBackups, ", ") + "; put back the one you want by hand"}, false
+			// restored, and both are named, until the person has chosen
+			// (XF1-1, root.ResolveEdited, the same rule as root's half).
+			act, detail := resolveUserEdited(h, base, entry, euid)
+			switch act {
+			case root.EditedDrop:
+				return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: detail}, true
+			case root.EditedRefuse:
+				return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: detail}, false
+			}
+			editedNote = detail
 		}
 		bakSHA, ok := root.ParseSHA256(entry.BackupSHA256)
 		if !ok {
@@ -533,16 +540,24 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: kerr.Error()}, false
 		}
 		detail := "restored from " + entry.Backup
+		var transform func([]byte) ([]byte, error)
+		if entry.BackupHasBlock {
+			// P2C3-1: the copy is of the file as an earlier apply left it,
+			// edited; it goes back without sch's block.
+			transform = root.StripBackupBlock
+			detail += " without the sch block an earlier apply had put in it"
+		}
 		if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
 			detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 		}
+		detail += editedNote
 		uidOpt := -1
 		if euid == 0 {
 			uidOpt = 0
 		}
-		out, err := safefs.RestoreBackup(h, base, entry.Backup, bakSHA, plan.MaxPlanBytes, safefs.Options{
+		out, err := safefs.RestoreBackupFunc(h, base, entry.Backup, bakSHA, plan.MaxPlanBytes, safefs.Options{
 			UID: uidOpt, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
-		})
+		}, transform)
 		if err != nil {
 			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, out == safefs.Restored
 		}
@@ -569,19 +584,43 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out), Detail: detail}, true
 
 	default:
-		if base == ".npmrc" || base == "npmrc" {
-			return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, true, outLabel)
-		}
-		out, err := safefs.RemoveFile(h, base, safefs.Options{UID: euid, DryRun: dryRun, Prev: &curSHA})
-		if err != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
-		}
-		detail := ""
-		if out == safefs.Unchanged {
-			detail = "already absent"
-		}
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out), Detail: detail}, true
+		// XF1-6: sch records what was there before for every file it first
+		// writes, so an entry without it is not one sch wrote. As in root's
+		// half (XR1-3), the file is left alone.
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "the record does not say what was here before sch; left alone"}, false
 	}
+}
+
+// resolveUserEdited looks at the caller's file and its copies in h for
+// root.ResolveEdited (XF1-1). It reads the file only when it is the caller's
+// regular file.
+func resolveUserEdited(h *trust.Handle, base string, entry root.RecordEntry, euid int) (root.EditedAction, string) {
+	present := func(name string) bool {
+		if safefs.IsBackupName(base, name) {
+			if m, err := safefs.Stat(h, name); err == nil && m.Kind == safefs.Missing {
+				return false
+			}
+		}
+		return true
+	}
+	meta, err := safefs.Stat(h, base)
+	if err != nil {
+		return root.EditedRefuse, err.Error()
+	}
+	if meta.Kind == safefs.Missing {
+		return root.ResolveEdited(entry, true, nil, present)
+	}
+	var live *[32]byte
+	if meta.Kind == safefs.Regular && uint64(meta.Info.UID) == uint64(euid) {
+		ent, _, rerr := safefs.ReadFile(h, base, plan.MaxPlanBytes)
+		if rerr != nil {
+			return root.EditedRefuse, rerr.Error()
+		}
+		if ent.Kind == safefs.Regular && ent.Info.SameFile(meta.Info) {
+			live = &ent.SHA256
+		}
+	}
+	return root.ResolveEdited(entry, false, live, present)
 }
 
 // removeUserPreexisting handles a file that held sch's content before sch

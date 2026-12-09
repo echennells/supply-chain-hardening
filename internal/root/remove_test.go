@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -193,6 +194,8 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 	}
 	rawRec4, _ := tr4.Read(recPath)
 	tr4.File(recPath, strings.Replace(rawRec4, `"prior_mode": 420`, `"prior_mode": 438`, 1), 0, 0, 0o644) // 0666 = 438
+	// As root would write the pair (XF1-4).
+	rebindPrivate(t, tr4)
 	if err := os.Chmod(filepath.Join(tr4.Root, "etc/pip.conf"), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -404,4 +407,30 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 		}
 		assertSameFS(t, tr, before)
 	})
+}
+
+// rebindPrivate rewrites root's private record for the record.json now on
+// disk, as root's own write of the pair would (XF1-4): for tests that edit
+// record.json by hand.
+func rebindPrivate(t *testing.T, tr *testfs.Tree) {
+	t.Helper()
+	pub, ok := tr.Read(recordAbs)
+	if !ok {
+		t.Fatal("no record.json")
+	}
+	raw, ok := tr.Read(privAbs)
+	if !ok {
+		t.Fatal("no private record")
+	}
+	var priv map[string]any
+	if err := json.Unmarshal([]byte(raw), &priv); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(pub))
+	priv["record_sha256"] = hex.EncodeToString(sum[:])
+	out, err := json.Marshal(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.File(privAbs, string(out)+"\n", 0, 0, 0o600)
 }

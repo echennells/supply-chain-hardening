@@ -127,6 +127,7 @@ var purePkgs = map[string]string{
 	"fmt":             "formatting to a writer it is given (Scan* reads stdin and is unused)",
 	"io":              "interfaces and copying between values it is given",
 	"io/fs":           "file mode and error values; it opens nothing by itself",
+	"maps":            "map functions (Clone, Equal)",
 	"regexp":          "regular expressions",
 	"slices":          "slice functions",
 	"sort":            "sorting",
