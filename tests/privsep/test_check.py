@@ -99,7 +99,7 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
         nonce=None, entry_rc=None, listener_pid=None, drop=(),
         v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
         v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
-        v3_allow_remove=False):
+        v3_allow_remove=False, v3_allow_id_map=False):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
@@ -110,7 +110,8 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
                        v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
                        v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
                        v3_initial_role=v3_initial_role, v3_root_home=v3_root_home,
-                       v3_home_refused=v3_home_refused, v3_allow_remove=v3_allow_remove)
+                       v3_home_refused=v3_home_refused, v3_allow_remove=v3_allow_remove,
+                       v3_allow_id_map=v3_allow_id_map)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -1700,7 +1701,8 @@ class V3DefaultDenyGate(unittest.TestCase):
         kernel's overflow gid (the first two questions about a group-writable
         directory of its home path), read-only, by those names, and nothing
         else under /proc for it. Root's system half reads the same two before
-        it keeps the group of a file it merges into."""
+        it keeps the group of a file it merges into. Only where the scenario
+        allows it (--v3-allow-id-map, V3_ID_MAP=1; review EF2-4)."""
         end = '10 +++ exited with 0 +++\n'
         ok = ('10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/gid_map>\n'
               '10 fstatfs(3</proc/10/gid_map>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
@@ -1710,24 +1712,34 @@ class V3DefaultDenyGate(unittest.TestCase):
               '10 fstatfs(3</proc/sys/kernel/overflowgid>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
               '10 pread64(3</proc/sys/kernel/overflowgid>, "65534\\n", 4096, 0) = 6\n'
               '10 close(3</proc/sys/kernel/overflowgid>) = 0\n')
-        self.assertEqual(self._v3_rules(self._run(ok + end)), [])
+        self.assertEqual(self._v3_rules(self._run(ok + end, v3_allow_id_map=True)), [])
+        # EF2-4 CONTROL: without the scenario's flag both reads are a V3D
+        # (gid_map twice: the path asked for and the /proc/<pid> one -yy shows).
+        # The checker before this round allowed them in every scenario.
+        denied = self._v3_rules(self._run(ok + end))
+        self.assertEqual(sorted(r["resolved"] for r in denied),
+                         ["/proc/10/gid_map", "/proc/self/gid_map", "/proc/sys/kernel/overflowgid"], denied)
+        self.assertFalse(check.V3Policy().allow_read("/proc/self/gid_map"))
+        self.assertFalse(check.V3Policy().allow_read("/proc/10/gid_map", 10, 10))
+        self.assertTrue(check.V3Policy(allow_id_map=True).allow_read("/proc/10/gid_map", 10, 10))
+        self.assertFalse(check.V3Policy(allow_id_map=True).allow_read("/proc/11/gid_map", 10, 10))
         for path, ret in (("/proc/self/uid_map", "/proc/10/uid_map"), ("/proc/1/gid_map", "/proc/1/gid_map"),
                           ("/proc/self/environ", "/proc/10/environ"),
                           ("/proc/sys/kernel/hostname", "/proc/sys/kernel/hostname"),
                           ("/proc/sys/kernel/overflowuid", "/proc/sys/kernel/overflowuid")):
             with self.subTest(path=path):
                 line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3<%s>\n' % (path, ret)
-                self.assertTrue(self._v3_rules(self._run(line + end)), path)
-        # The directories above them are not readable.
+                self.assertTrue(self._v3_rules(self._run(line + end, v3_allow_id_map=True)), path)
+        # With the flag too: the directories above them are not readable.
         for path in ("/proc", "/proc/sys", "/proc/sys/kernel"):
             with self.subTest(path=path):
                 line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_DIRECTORY|O_CLOEXEC) = 3<%s>\n' % (path, path)
-                self.assertTrue(self._v3_rules(self._run(line + end)), path)
+                self.assertTrue(self._v3_rules(self._run(line + end, v3_allow_id_map=True)), path)
         # Read-only: a write open is denied.
         for path in ("/proc/self/gid_map", "/proc/sys/kernel/overflowgid"):
             with self.subTest(write=path):
                 line = '10 openat(AT_FDCWD</>, "%s", O_WRONLY|O_CLOEXEC) = 3<%s>\n' % (path, path.replace("self", "10"))
-                self.assertTrue(self._v3_rules(self._run(line + end)), path)
+                self.assertTrue(self._v3_rules(self._run(line + end, v3_allow_id_map=True)), path)
 
     def test_clean_root_apply_passes_v3_deny(self):
         trace = """

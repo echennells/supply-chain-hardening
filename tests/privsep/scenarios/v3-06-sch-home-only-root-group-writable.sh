@@ -16,6 +16,9 @@ SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
 V3_HOME_REFUSED=1
 V3_NO_WRITES=1
+# Decision 17's first two questions (above): MEASURED in both modes on
+# c54db4e (review EF2-4).
+V3_ID_MAP=1
 LAYOUT=user
 TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
 RC_OK="1"

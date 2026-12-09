@@ -1108,11 +1108,14 @@ V3_GO_RUNTIME_READ = frozenset({
 # user namespace, the kernel's overflow gid, to find out whether the group is
 # outside the map. Root's system half reads the same two before it keeps the
 # group of a file it merges into (a group outside the map is not kept). Only
-# these two files, by these names, read-only. What the
-# test does next in a user namespace (getgroups, the ACL, fchownat on the
-# directory) is not allowed here: no scenario runs in a nested user namespace.
-# The directories above the two files are not readable: allow_read names the
-# files alone.
+# these two files, by these names, read-only, and only in a scenario that sets
+# V3_ID_MAP=1 (--v3-allow-id-map; review EF2-4): the ones where the root
+# product was MEASURED reading them (v3-01, -02, -04, -05, -06, -08 on
+# c54db4e, 2026-12-09); v3-03 and v3-07 read neither, so a read there is a
+# V3D. What the test does next in a user namespace (getgroups, the ACL,
+# fchownat on the directory) is not allowed here: no scenario runs in a nested
+# user namespace. The directories above the two files are not readable:
+# allow_read names the files alone.
 V3_ID_MAP_READ = frozenset({
     "/proc/self/gid_map", "/proc/sys/kernel/overflowgid",
 })
@@ -1137,8 +1140,9 @@ class V3Policy:
     """Default-deny allowlist for v3 root (euid==0 or fsuid==0) syscalls."""
 
     def __init__(self, allow_root_home=False, home_only=False, no_writes=False, allow_exec=(),
-                 root_home="/root", home_refused=False, allow_remove=False):
+                 root_home="/root", home_refused=False, allow_remove=False, allow_id_map=False):
         self.home_only = bool(home_only)
+        self.allow_id_map = bool(allow_id_map)
         self.allow_root_home = bool(allow_root_home or home_only)
         self.no_writes = bool(no_writes)
         self.allow_remove = bool(allow_remove)
@@ -1221,12 +1225,14 @@ class V3Policy:
             return True
         if path in ("/proc/self/mountinfo", "/proc/self/cgroup", "/proc/self/exe", "/proc/self/fd", "/dev/fd"):
             return True
-        if path in V3_ID_MAP_READ:
+        if self.allow_id_map and path in V3_ID_MAP_READ:
             # Not in read_exact: that would make /proc and /proc/sys readable too.
             return True
         for who in {str(x) for x in (pid, tgid) if x is not None}:
             if path in ("/proc/%s/mountinfo" % who, "/proc/%s/cgroup" % who,
-                        "/proc/%s/exe" % who, "/proc/%s/fd" % who, "/proc/%s/gid_map" % who):
+                        "/proc/%s/exe" % who, "/proc/%s/fd" % who):
+                return True
+            if self.allow_id_map and path == "/proc/%s/gid_map" % who:
                 return True
         if V3_CGROUP_CPU_RE.match(path) and "/.." not in path:
             return True
@@ -1613,7 +1619,7 @@ class Checker:
                  nonce=None, entry_rc=None, dev_uid=1000, listener_pid=None,
                  v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
                  v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
-                 v3_allow_remove=False):
+                 v3_allow_remove=False, v3_allow_id_map=False):
         # fs: a FakeFS (tests) used as snapshot, content and end state; or None
         # with snapshot (entries), content_fs (RealFS) and users_fs given.
         self.content = content_fs or fs
@@ -1628,7 +1634,8 @@ class Checker:
         self.rules = rules
         self.v3 = V3Policy(allow_root_home=v3_allow_root_home, home_only=v3_home_only,
                            no_writes=v3_no_writes, allow_exec=v3_allow_exec, root_home=v3_root_home,
-                           home_refused=v3_home_refused, allow_remove=v3_allow_remove)
+                           home_refused=v3_home_refused, allow_remove=v3_allow_remove,
+                           allow_id_map=v3_allow_id_map)
         if v3_initial_role is not None:
             self.v3_initial_role = v3_initial_role
         else:
@@ -4411,6 +4418,9 @@ def main(argv=None):
                          "--v3-no-writes)")
     ap.add_argument("--v3-no-writes", action="store_true",
                     help="v3-deny: forbid all root filesystem writes/mutations (preflight)")
+    ap.add_argument("--v3-allow-id-map", action="store_true",
+                    help="v3-deny: let the root product read /proc/self/gid_map and /proc/sys/kernel/overflowgid "
+                         "(decision 17's first two questions; only scenarios measured to read them)")
     ap.add_argument("--v3-allow-remove", action="store_true",
                     help="v3-deny: allow root product to unlink files in V3_ROOT_WRITE_FILES (sch remove scenarios only)")
     ap.add_argument("--v3-allow-exec", action="append", default=[],
@@ -4467,7 +4477,8 @@ def main(argv=None):
                  dev_uid=names.get(a.dev_user, 1000), listener_pid=a.listener_pid,
                  v3_allow_root_home=a.v3_allow_root_home, v3_home_only=a.v3_home_only,
                  v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
-                 v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove)
+                 v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove,
+                 v3_allow_id_map=a.v3_allow_id_map)
     for e in errors:
         ck.herr(e)
     try:

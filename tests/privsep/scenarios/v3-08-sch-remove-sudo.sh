@@ -9,6 +9,9 @@ DESC="sch remove as dev, passwordless sudo -> sch root-remove (v3 default-deny, 
 NEED_SCH=1
 SCENARIO_RULES=v3-deny
 V3_ALLOW_REMOVE=1
+# Root's remove reads /proc/self/gid_map and /proc/sys/kernel/overflowgid
+# (decision 17): MEASURED in both modes on c54db4e (review EF2-4).
+V3_ID_MAP=1
 LAYOUT=user
 TRAPS="tool-dirs npm-cargo dest-links path path-interp pth names secrets env-vars"
 RC_OK="0"
