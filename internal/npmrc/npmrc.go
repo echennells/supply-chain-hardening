@@ -276,6 +276,24 @@ func AddedOnlyBlock(before, after []byte, blockLen int) bool {
 	return bytes.Equal(after[blockLen:], body)
 }
 
+// PreservesAllUserBytes reports whether after keeps every byte of before outside
+// an intact managed block (either AddedOnlyBlock directly, or AddedOnlyBlock
+// after stripping an existing intact managed block). Used on repeat applies of
+// already-tracked files so replacing our own block (even when the user appended
+// tokens via `npm login`) avoids creating duplicate 0600 secret copies while
+// any dropped user line (including matching `ignore-scripts=true`) still triggers
+// a backup (P2C1-1, P2C1-5).
+func PreservesAllUserBytes(before, after []byte, blockLen int) bool {
+	if AddedOnlyBlock(before, after, blockLen) {
+		return true
+	}
+	stripped, ok, err := StripBlock(before)
+	if err != nil || !ok {
+		return false
+	}
+	return AddedOnlyBlock(stripped, after, blockLen)
+}
+
 // StripBlock removes an intact managed supply-chain-hardening block from
 // existing, preserving any leading UTF-8 BOM and every line outside the block
 // byte-for-byte. If the block is missing or its self-check checksum does not

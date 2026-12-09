@@ -1037,6 +1037,16 @@ func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, m
 	if bent.SHA256 != backupSHA {
 		return "", refusal(dir, name, "backup copy "+backup+" does not match its recorded sha256; left alone", nil)
 	}
+	// P2C1-2 (S3C2R3-2): refuse restore when the parent directory carries a
+	// default POSIX ACL (which createTemp would inherit and fchmod would
+	// unmask, exposing a restored secret to named ACL entries) or the backup
+	// itself carries an access ACL.
+	if bent.DirDefaultACL {
+		return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at "+backup+")", nil)
+	}
+	if bent.ACL {
+		return "", refusal(dir, name, "backup copy "+backup+" has an ACL, which a restore would not keep; left alone", nil)
+	}
 
 	meta, err := Stat(dir, name)
 	if err != nil {
@@ -1048,20 +1058,25 @@ func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, m
 	if meta.Kind == Regular && o.UID >= 0 && uint64(meta.Info.UID) != uint64(o.UID) {
 		return "", refusal(dir, name, fmt.Sprintf("is owned by uid %d, not %d; left alone", meta.Info.UID, o.UID), nil)
 	}
-	if o.Prev != nil {
-		if meta.Kind == Missing {
-			return "", refusal(dir, name, "is missing, so backup "+backup+" was left in place", nil)
-		}
-		ent, err := Inspect(dir, name)
-		if err != nil {
-			return "", err
+	if meta.Kind == Regular {
+		ent, _, rerr := ReadFile(dir, name, maxBytes)
+		if rerr != nil {
+			return "", rerr
 		}
 		if ent.Kind != Regular || !ent.Info.SameFile(meta.Info) {
 			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
 		}
-		if ent.SHA256 != *o.Prev {
+		if ent.ACL {
+			return "", refusal(dir, name, "has an ACL, which a restore would not keep, so who may read it could change; left alone (backup kept at "+backup+")", nil)
+		}
+		if ent.DirDefaultACL {
+			return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at "+backup+")", nil)
+		}
+		if o.Prev != nil && ent.SHA256 != *o.Prev {
 			return "", refusal(dir, name, "changed since sch wrote it; left alone", nil)
 		}
+	} else if o.Prev != nil {
+		return "", refusal(dir, name, "is missing, so backup "+backup+" was left in place", nil)
 	}
 
 	if _, err := CreateOrReplace(dir, name, data, o); err != nil {
