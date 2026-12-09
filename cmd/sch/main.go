@@ -368,6 +368,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	//     0 writes). Otherwise invoke root-apply once; root runs its own internal
 	//     dry-run check before writing anything, and if root refuses (without
 	//     --skip-refused) the user half is not written either.
+	if f.planPath == "" {
+		ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+	}
 	dry := ex.DryRun
 	ex.DryRun = true
 	userRs := ex.Apply(p)
@@ -424,9 +427,12 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			return 1
 		default:
 			betweenCheckAndWrite()
+			if f.planPath == "" {
+				ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+			}
 			userRs = ex.Apply(p)
 			userRefused = report.AnyRefused(userRs)
-			if (!userRefused || f.opts.SkipRefused) && f.planPath == "" {
+			if f.planPath == "" {
 				if note := saveUserRecord(r, ex, euid, pr, f, p, userRs); note != "" {
 					notes = append(notes, note)
 				}
@@ -462,32 +468,48 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			return 1
 		}
 		rootErr = runRootHelper(sch, f.opts, false, &rootOut, stderr)
-		_, rChanged, rRefused := parseReportSummary(rootOut.String())
+		rootStr := rootOut.String()
+		_, _, rRefused := parseReportSummary(rootStr)
+		rAnyChanged := parseReportAnyChanged(rootStr)
 		rootRefused = rootErr != nil || rRefused > 0
 		if (!f.opts.SkipRefused && rootRefused) || (rootErr != nil && rootOut.Len() == 0) {
 			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
 			report.Print(stdout, userRs)
-			if rChanged > 0 {
+			switch {
+			case rootErr != nil && rootOut.Len() == 0:
+				// P2C1-13 (rule 1.8): root-apply exited without printing results
+				// (e.g. cancelled sudo or killed mid-run); do not claim nothing changed.
+				fmt.Fprintln(stdout, rootLabel+": failed without reporting results")
+			case rAnyChanged:
 				fmt.Fprintln(stdout, rootLabel+": stopped on refusal after partial changes")
-			} else {
+			default:
 				fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
 			}
 			io.Copy(stdout, &rootOut)
 			if rootErr != nil {
 				fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			}
-			if rChanged > 0 {
+			switch {
+			case rootErr != nil && rootOut.Len() == 0:
+				fmt.Fprintln(stderr, "sch: the root half failed without reporting results; your files were not changed")
+			case rAnyChanged:
 				fmt.Fprintln(stderr, "sch: a root step was refused after partial changes; your files were not changed")
-			} else {
+			default:
 				fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 			}
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
 		betweenCheckAndWrite()
+		if f.planPath == "" {
+			ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+		}
 		userRs = ex.Apply(p)
 		userRefused = report.AnyRefused(userRs)
-		if (!userRefused || f.opts.SkipRefused) && f.planPath == "" {
+		// P2C1-13: record every user file that actually succeeded even if a
+		// racing refusal hit another file, so `sch remove` can revert them.
+		// saveUserRecord ignores refused/skipped/kept/CreateOnly-kept steps.
+		if f.planPath == "" {
 			if note := saveUserRecord(r, ex, euid, pr, f, p, userRs); note != "" {
 				notes = append(notes, note)
 			}
@@ -633,6 +655,23 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 	return checked, changed, refused
 }
 
+// parseReportAnyChanged reports whether any step in out (including ensure_dir,
+// remove_dir, and record) actually mutated the filesystem (excludes dry-run
+// "would ..." lines; P2C1-13 rule 1.8).
+func parseReportAnyChanged(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		fs := strings.Fields(line)
+		if len(fs) < 3 {
+			continue
+		}
+		switch fs[0] {
+		case "created", "replaced", "moved", "updated", "wrapped", "removed", "restored":
+			return true
+		}
+	}
+	return false
+}
+
 // userHalf builds the user's plan (the built-in planner, or --plan as that
 // user) and its executor.
 func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, probe.Result, []string, error) {
@@ -764,7 +803,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 			})
 		}
 	}
+	// P2C1-4: on bare-root full apply (uid == 0 && !f.homeOnly), when rootHalf
+	// manages root.RootHome (matching root.Gather's trust + Resolves gate),
+	// omit root-allowlisted /root/* write steps from the user plan so rootHalf
+	// writes and records them once with accurate PriorBackup metadata and
+	// Decision D3 Kept semantics.
+	allow := root.DefaultAllowlist()
+	skipRootOwned := uid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, home)
 	addWrite := func(dest, contentName, mode, scKind, marker, reason string, createOnly bool) {
+		if skipRootOwned {
+			if _, ok := allow.Match(root.OpWriteFile, dest); ok {
+				return
+			}
+		}
 		ensureParent(dest)
 		steps = append(steps, plan.Step{
 			Op:            plan.WriteFile,

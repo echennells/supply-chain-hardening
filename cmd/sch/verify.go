@@ -123,6 +123,81 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	return rep.ExitCode(strict, failOn)
 }
 
+// rootHalfHandlesRootHome reports whether root.Gather will set HasRootHome=true
+// and home resolves to that exact same directory (P2C1-4).
+func rootHalfHandlesRootHome(r *trust.Resolver, allow root.Allowlist, home string) bool {
+	rh, err := r.OpenDir(root.RootHome, trust.Root())
+	if err != nil {
+		return false
+	}
+	rhPath := rh.Path()
+	rh.Close()
+	if !allow.Resolves(root.RootHome, rhPath) {
+		return false
+	}
+	if home == root.RootHome {
+		return true
+	}
+	hh, err := r.OpenDir(home, trust.Root())
+	if err != nil {
+		return false
+	}
+	hhPath := hh.Path()
+	hh.Close()
+	return hhPath == rhPath
+}
+
+// loadUserKnownSHA reads the existing per-user record.json (when present and
+// valid) and returns a map of tracked destination paths to their recorded
+// sha256 digests (empty string for PriorPreexisting entries so a later policy
+// window update still makes a 0600 backup before replacing them).
+func loadUserKnownSHA(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags) map[string]string {
+	hs, err := homeOf(euid)
+	if err != nil || hs.dir == "" {
+		return nil
+	}
+	xdg := filepath.Join(hs.dir, ".config")
+	if pr.XDGConfigHome != "" && (!f.homeOnly || underHome(hs.dir, pr.XDGConfigHome)) {
+		xdg = pr.XDGConfigHome
+	}
+	recDir := filepath.Join(xdg, verify.UserRecordSubdir)
+	if ex.Home != "" && !underHome(ex.Home, recDir) {
+		return nil
+	}
+	dirH, err := r.OpenDir(recDir, ex.Policy)
+	if err != nil {
+		return nil
+	}
+	defer dirH.Close()
+	meta, err := safefs.Stat(dirH, root.RecordName)
+	if err != nil || meta.Kind != safefs.Regular || meta.Info.Size > 1<<20 {
+		return nil
+	}
+	fh, err := dirH.OpenFileAt(root.RecordName)
+	if err != nil {
+		return nil
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (1<<20)+1))
+	same := fh.Info().IsRegular() && fh.Info().SameFile(meta.Info)
+	fh.Close()
+	if rerr != nil || !same || len(raw) > 1<<20 {
+		return nil
+	}
+	parsed, err := root.ParseRecord(raw)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(parsed.Files))
+	for p, ent := range parsed.Files {
+		if ent.Prior == root.PriorPreexisting {
+			out[p] = ""
+		} else {
+			out[p] = ent.SHA256
+		}
+	}
+	return out
+}
+
 // saveUserRecord records the per-user declared policy intent, created
 // directories, and original pre-sch file metadata under
 // <xdg>/supply-chain-hardening/record.json (zero secrets). Refused, skipped,
@@ -142,11 +217,12 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		return ""
 	}
 
-	// Exclude root-allowlisted /root paths on bare-root full apply so root's
-	// system record owns them exclusively without double-claiming.
+	// Exclude root-allowlisted /root paths on bare-root full apply only when
+	// rootHalf actually handles root.RootHome (P2C1-4).
 	allow := root.DefaultAllowlist()
+	rootManagesHome := euid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, hs.dir)
 	rootOwnedFile := func(dest string) bool {
-		if euid != 0 || f.homeOnly {
+		if !rootManagesHome {
 			return false
 		}
 		_, okW := allow.Match(root.OpWriteFile, dest)
@@ -254,8 +330,9 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 			Backup:       sr.Backup,
 			BackupSHA256: sr.BackupSHA256,
 			PriorMode:    sr.PriorMode,
+			PriorGID:     sr.PriorGID,
 		}
-		rec.SetEntry(s.Dest, entry)
+		rec.SetEntryWithPrev(s.Dest, entry, sr.ExistingSHA256)
 	}
 	for _, d := range ex.CreatedDirs {
 		rec.AddCreatedDir(d)
@@ -293,13 +370,5 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 }
 
 func recordFilesEqual(a, b map[string]root.RecordEntry) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, va := range a {
-		if vb, ok := b[k]; !ok || va != vb {
-			return false
-		}
-	}
-	return true
+	return root.RecordFilesEqual(a, b)
 }

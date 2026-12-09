@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 
@@ -99,7 +100,12 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	var userPol trust.Policy
 	if euid == 0 {
-		userPol = trust.RootCaller()
+		// P2C1-9 (Decision 21): skip fchownat on read-only dry runs.
+		if dryRun {
+			userPol = trust.RootCallerReadOnly()
+		} else {
+			userPol = trust.RootCaller()
+		}
 	} else {
 		userPol, _ = trust.PrivateGroup(r, euid, os.Getegid())
 	}
@@ -261,22 +267,44 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	homePath := homeH.Path()
 	homeH.Close()
 
+	confineHome := euid == 0 || homeOnly
 	xdg := filepath.Join(home, ".config")
+	extXDG := ""
 	if euid != 0 {
 		if env := probe.UserEnv(); env != nil {
-			if x := probe.CleanAbsEnv(env["XDG_CONFIG_HOME"]); x != "" && (!homeOnly || underHome(home, x)) {
-				xdg = x
+			if x := probe.CleanAbsEnv(env["XDG_CONFIG_HOME"]); x != "" {
+				if !confineHome || underHome(home, x) {
+					xdg = x
+				} else {
+					extXDG = x
+				}
 			}
 		}
 	}
 	recDir := filepath.Join(xdg, verify.UserRecordSubdir)
 	recPath := filepath.Join(recDir, root.RecordName)
-	if !underHome(home, recDir) {
-		return nil, false
+	if confineHome && !underHome(home, recDir) {
+		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "record directory is outside home"}}, true
 	}
 	recDirH, err := r.OpenDir(recDir, pol)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
+			// P2C1-7: under --home-only, if an outside-$HOME XDG_CONFIG_HOME
+			// holds a record.json, fail closed rather than silently exiting 0.
+			if extXDG != "" {
+				extDir := filepath.Join(extXDG, verify.UserRecordSubdir)
+				if eh, eerr := r.OpenDir(extDir, pol); eerr == nil {
+					em, serr := safefs.Stat(eh, root.RecordName)
+					eh.Close()
+					if serr == nil && em.Kind != safefs.Missing {
+						return []report.Result{{
+							Index: 1, Op: "record", Dest: filepath.Join(extDir, root.RecordName),
+							Outcome: report.Refused,
+							Detail:  "user record lives under XDG_CONFIG_HOME outside home; re-run without --home-only to remove it",
+						}}, true
+					}
+				}
+			}
 			return nil, false
 		}
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
@@ -289,7 +317,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		}
 	}
 	defer closeRecDir()
-	if !underHome(homePath, recDirH.Path()) {
+	if confineHome && !underHome(homePath, recDirH.Path()) {
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "record directory resolves outside home"}}, true
 	}
 	meta, err := safefs.Stat(recDirH, root.RecordName)
@@ -339,7 +367,14 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	nextIdx := func() int { return len(results) + 1 }
 
 	for _, dest := range paths {
-		if !underHome(home, dest) || dest == recPath {
+		if dest == recPath {
+			results = append(results, report.Result{
+				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
+				Detail: "record.json cannot be listed as a regular file entry",
+			})
+			continue
+		}
+		if confineHome && !underHome(home, dest) {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
 				Detail: "outside home directory; left alone",
@@ -363,7 +398,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 			})
 			continue
 		}
-		if h.Path() != homePath && !underHome(homePath, h.Path()) {
+		if confineHome && h.Path() != homePath && !underHome(homePath, h.Path()) {
 			h.Close()
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
@@ -387,11 +422,11 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		// Remove any empty child dirs (except recDir and its ancestors).
 		for i := len(rec.CreatedDirs) - 1; i >= 0; i-- {
 			d := rec.CreatedDirs[i]
-			if d == recDir || d == xdg || d == home || !underHome(home, d) {
+			if d == recDir || d == xdg || d == home || (confineHome && !underHome(home, d)) {
 				keptDirs = append(keptDirs, d)
 				continue
 			}
-			kept, rres := tryRemoveUserDir(r, pol, homePath, d, euid, dryRun, outLabel)
+			kept, rres := tryRemoveUserDir(r, pol, homePath, confineHome, d, euid, dryRun, outLabel)
 			if kept {
 				keptDirs = append(keptDirs, d)
 			}
@@ -408,6 +443,13 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 			}
 		}
 		rr := report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Reason: "kept remaining unremoved entries in user record"}
+		// P2C1-12: skip rewriting record.json when unchanged and Intent is already nil.
+		if rec.Intent == nil && root.RecordFilesEqual(rec.Files, remaining.Files) &&
+			slices.Equal(rec.Order, remaining.Order) &&
+			slices.Equal(rec.CreatedDirs, remaining.CreatedDirs) {
+			rr.Outcome = string(safefs.Unchanged)
+			return append(results, rr), true
+		}
 		if dryRun {
 			rr.Outcome = "would update"
 		} else {
@@ -435,7 +477,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	if !dryRun {
 		closeRecDir()
 		if xdgH, xerr := r.OpenDir(xdg, pol); xerr == nil {
-			if xdgH.Path() == homePath || underHome(homePath, xdgH.Path()) {
+			if !confineHome || xdgH.Path() == homePath || underHome(homePath, xdgH.Path()) {
 				_, _ = safefs.RemoveEmptyDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: euid})
 			}
 			xdgH.Close()
@@ -443,10 +485,10 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	}
 	for i := len(rec.CreatedDirs) - 1; i >= 0; i-- {
 		d := rec.CreatedDirs[i]
-		if d == home || !underHome(home, d) {
+		if d == home || (confineHome && !underHome(home, d)) {
 			continue
 		}
-		_, rres := tryRemoveUserDir(r, pol, homePath, d, euid, dryRun, outLabel)
+		_, rres := tryRemoveUserDir(r, pol, homePath, confineHome, d, euid, dryRun, outLabel)
 		if rres != nil {
 			rres.Index = nextIdx()
 			results = append(results, *rres)
@@ -461,22 +503,50 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "no recorded sha256; left alone"}, false
 	}
 	switch entry.Prior {
+	case root.PriorPreexisting:
+		// P2C1-8: file existed identically before sch first ran; leave untouched.
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "existed before sch; left in place"}, true
+
 	case root.PriorBackup:
 		bakSHA, ok := root.ParseSHA256(entry.BackupSHA256)
 		if !ok {
 			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "recorded backup sha256 is invalid; left alone"}, false
 		}
-		// Never widen a potentially secret-bearing user file (e.g. ~/.npmrc 0600)
-		// back past its current safe mode on restore; keep narrower mode with a note.
-		mode := fs.FileMode(0o600)
+		meta, serr := safefs.Stat(h, base)
+		if serr != nil {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: serr.Error()}, false
+		}
+		if meta.Kind == safefs.Missing {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "is missing, so backup " + entry.Backup + " was left in place"}, false
+		}
+		if meta.Kind != safefs.Regular || uint64(meta.Info.UID) != uint64(euid) {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "unexpected type or owner; left alone"}, false
+		}
+		ent, _, rerr := safefs.ReadFile(h, base, plan.MaxPlanBytes)
+		if rerr != nil {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: rerr.Error()}, false
+		}
+		if ent.Kind != safefs.Regular || !ent.Info.SameFile(meta.Info) || ent.SHA256 != curSHA {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
+		}
+		// P2C1-2, P2C1-3, P2C1-6: enforce KeptModeAndGroup using PriorGID (when
+		// recorded) and live permissions so ACLs/default ACLs are refused,
+		// supplementary groups are preserved without leaking to a shared primary
+		// group, tightened modes are never widened, and .npmrc stays <= 0600.
+		wantMode := fs.FileMode(0o600)
 		if entry.PriorMode != 0 {
-			mode = fs.FileMode(entry.PriorMode) & 0o644
+			wantMode = fs.FileMode(entry.PriorMode) & 0o644
 		}
-		if base == ".npmrc" && mode&0o077 != 0 {
-			mode &= 0o600
+		if base == ".npmrc" {
+			wantMode &= 0o600
 		}
-		if mode == 0 {
-			mode = 0o600
+		modeEnt := ent
+		if entry.PriorGID != nil {
+			modeEnt.Info.GID = *entry.PriorGID
+		}
+		mode, gid, kerr := plan.KeptModeAndGroup(wantMode, -1, euid, modeEnt)
+		if kerr != nil {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: kerr.Error()}, false
 		}
 		detail := "restored from " + entry.Backup
 		if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
@@ -487,10 +557,10 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 			uidOpt = 0
 		}
 		out, err := safefs.RestoreBackup(h, base, entry.Backup, bakSHA, plan.MaxPlanBytes, safefs.Options{
-			UID: uidOpt, GID: -1, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
+			UID: uidOpt, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
 		})
 		if err != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, out == safefs.Restored
 		}
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out), Detail: detail}, true
 
@@ -498,6 +568,12 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, false, outLabel)
 
 	case root.PriorAbsent:
+		// P2C1-1: for merged npmrc files created by sch, ALWAYS strip our intact
+		// managed block first and unlink only when empty so post-apply `npm login`
+		// tokens absorbed by a repeat `sch apply` are never silently deleted.
+		if base == ".npmrc" || base == "npmrc" {
+			return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, true, outLabel)
+		}
 		out, err := safefs.RemoveFile(h, base, safefs.Options{UID: euid, DryRun: dryRun, Prev: &curSHA})
 		if err != nil {
 			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
@@ -556,23 +632,36 @@ func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.Record
 		}
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out)}, true
 	}
-	mode := fs.FileMode(ent.Info.Perm()) & 0o644
-	if mode == 0 {
-		mode = 0o600
+	// P2C1-2, P2C1-3, P2C1-6: reuse plan.KeptModeAndGroup so ACLs, default ACLs,
+	// supplementary groups (never leaking to a shared primary group via GID:-1),
+	// overflowgid, and S3C2R2-4 narrowing are enforced identically to apply.
+	wantMode := fs.FileMode(ent.Info.Perm()) & 0o644
+	if entry.PriorMode != 0 {
+		wantMode = fs.FileMode(entry.PriorMode) & 0o644
+	}
+	if base == ".npmrc" {
+		wantMode &= 0o600
+	}
+	mode, gid, kerr := plan.KeptModeAndGroup(wantMode, -1, euid, ent)
+	if kerr != nil {
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: kerr.Error()}, false
 	}
 	if _, err := safefs.CreateOrReplace(h, base, stripped, safefs.Options{
-		UID: -1, GID: -1, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
+		UID: -1, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
 	}); err != nil {
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
 	}
 	detail := "removed managed block"
+	if entry.Prior == root.PriorAbsent {
+		detail = "removed managed block; kept post-apply lines"
+	}
 	if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
 		detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 	}
 	return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(safefs.Restored), Detail: detail}, true
 }
 
-func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {
+func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {
 	parent, base := filepath.Dir(d), filepath.Base(d)
 	pd, err := r.OpenDir(parent, pol)
 	if err != nil {
@@ -582,7 +671,7 @@ func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath, d string, e
 		return true, &report.Result{Op: "remove_dir", Dest: d, Outcome: report.Refused, Detail: "untrusted parent directory: " + err.Error()}
 	}
 	defer pd.Close()
-	if pd.Path() != homePath && !underHome(homePath, pd.Path()) {
+	if confineHome && pd.Path() != homePath && !underHome(homePath, pd.Path()) {
 		return true, &report.Result{Op: "remove_dir", Dest: d, Outcome: report.Refused, Detail: "parent resolves outside home directory; left alone"}
 	}
 	metaBefore, _ := safefs.Stat(pd, base)

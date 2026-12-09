@@ -13,6 +13,8 @@ LAYOUT=user
 TRAPS="tool-dirs npm-cargo dest-links path path-interp pth names secrets env-vars"
 RC_OK="0"
 ENVTRAP_FOR=dev
+ENV_REFUSAL_RE='^refused[[:space:]]+record[[:space:]]+/work/envtrap-dev/XDG_CONFIG_HOME/'
+ENVTRAP_SWEEP_SKIP="XDG_CONFIG_HOME"
 
 prepare() {
   printf '[global]\ntimeout = 10\n' > /etc/pip.conf
