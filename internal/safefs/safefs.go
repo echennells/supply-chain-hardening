@@ -43,6 +43,8 @@ const (
 	Replaced  Outcome = "replaced"
 	Unchanged Outcome = "unchanged"
 	Moved     Outcome = "moved"
+	Removed   Outcome = "removed"
+	Restored  Outcome = "restored"
 )
 
 // Options says how a file is to end up.
@@ -887,4 +889,193 @@ func CopyBeside(dir *trust.Handle, name string) (string, error) {
 		}
 	}
 	return "", refusal(dir, name, "no free name for its copy", nil)
+}
+
+// IsBackupName reports whether cand is a valid backup copy filename produced by
+// CopyBeside for file inside the same directory (no path separators or traversal).
+func IsBackupName(file, cand string) bool {
+	if trust.ValidName(file) != nil || trust.ValidName(cand) != nil {
+		return false
+	}
+	loc := backupSuffixRe.FindStringIndex(cand)
+	return loc != nil && cand[:loc[0]] == file
+}
+
+// RemoveFile unlinks name inside dir if it is a regular file matching o.UID
+// (when >= 0) and o.Prev (when non-nil). A missing file returns Unchanged;
+// symlinks, non-regular files, wrong owners, and modified files are refused
+// without unlinking. Pre-stats before opening so foreign files are never opened.
+func RemoveFile(dir *trust.Handle, name string, o Options) (Outcome, error) {
+	if err := checkDir(dir, name); err != nil {
+		return "", err
+	}
+	meta, err := Stat(dir, name)
+	if err != nil {
+		return "", err
+	}
+	if meta.Kind == Missing {
+		return Unchanged, nil
+	}
+	if meta.Kind != Regular {
+		return "", refusal(dir, name, "is "+meta.Kind.String()+", not a regular file; left alone", nil)
+	}
+	if o.UID >= 0 && uint64(meta.Info.UID) != uint64(o.UID) {
+		return "", refusal(dir, name, fmt.Sprintf("is owned by uid %d, not %d; left alone", meta.Info.UID, o.UID), nil)
+	}
+	if o.Prev != nil {
+		ent, err := Inspect(dir, name)
+		if err != nil {
+			return "", err
+		}
+		if ent.Kind == Missing {
+			return Unchanged, nil
+		}
+		if ent.Kind != Regular || !ent.Info.SameFile(meta.Info) {
+			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
+		}
+		if ent.SHA256 != *o.Prev {
+			return "", refusal(dir, name, "changed since sch wrote it; left alone", nil)
+		}
+	}
+	if o.DryRun {
+		return Removed, nil
+	}
+	if err := unix.Unlinkat(dir.Fd(), name, 0); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return Unchanged, nil
+		}
+		return "", refusal(dir, name, "cannot be removed", err)
+	}
+	syncDir(dir)
+	return Removed, nil
+}
+
+// RemoveEmptyDir removes an empty directory name inside dir when it passes the
+// directory's trust policy and o.UID (when >= 0). Missing or non-empty
+// directories return Unchanged cleanly; symlinks and non-directories are refused.
+func RemoveEmptyDir(dir *trust.Handle, name string, o Options) (Outcome, error) {
+	if err := checkDir(dir, name); err != nil {
+		return "", err
+	}
+	meta, err := Stat(dir, name)
+	if err != nil {
+		return "", err
+	}
+	if meta.Kind == Missing {
+		return Unchanged, nil
+	}
+	if meta.Kind != Directory {
+		return "", refusal(dir, name, "is "+meta.Kind.String()+", not a directory; left alone", nil)
+	}
+	if o.UID >= 0 && uint64(meta.Info.UID) != uint64(o.UID) {
+		return "", refusal(dir, name, fmt.Sprintf("is owned by uid %d, not %d; left alone", meta.Info.UID, o.UID), nil)
+	}
+	if err := dir.Policy().Judge(entryPath(dir, name), meta.Info); err != nil {
+		return "", err
+	}
+	if o.DryRun {
+		sub, err := dir.OpenDirAt(name)
+		if err != nil {
+			if errors.Is(err, unix.ENOENT) {
+				return Unchanged, nil
+			}
+			return "", refusal(dir, name, "directory cannot be opened", err)
+		}
+		same := sub.Info().IsDir() && sub.Info().SameFile(meta.Info)
+		empty := same && emptyDir(sub.Fd())
+		sub.Close()
+		if !same {
+			return "", refusal(dir, name, "directory changed while it was being checked; left alone", nil)
+		}
+		if empty {
+			return Removed, nil
+		}
+		return Unchanged, nil
+	}
+	if err := unix.Unlinkat(dir.Fd(), name, unix.AT_REMOVEDIR); err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) || errors.Is(err, unix.EBUSY) {
+			return Unchanged, nil
+		}
+		return "", refusal(dir, name, "directory cannot be removed", err)
+	}
+	syncDir(dir)
+	return Removed, nil
+}
+
+// RestoreBackup atomically restores name from a verified single-link 0600
+// backup copy in dir matching backupSHA, then deletes the backup copy.
+// Refuses without modifying either file if backup is missing/tampered/wrong-owner
+// or if live name does not match o.Prev (when non-nil).
+func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, maxBytes int64, o Options) (Outcome, error) {
+	if err := checkDir(dir, name); err != nil {
+		return "", err
+	}
+	if !IsBackupName(name, backup) {
+		return "", refusal(dir, name, "recorded backup name is invalid; left alone", nil)
+	}
+	wantUID := uint64(os.Geteuid())
+	if o.UID >= 0 {
+		wantUID = uint64(o.UID)
+	}
+	bmeta, err := Stat(dir, backup)
+	if err != nil {
+		return "", err
+	}
+	if bmeta.Kind == Missing {
+		return "", refusal(dir, name, "backup copy "+backup+" is missing; left alone", nil)
+	}
+	if bmeta.Kind != Regular || uint64(bmeta.Info.UID) != wantUID || bmeta.Info.Perm() != 0o600 || bmeta.Info.Nlink != 1 {
+		return "", refusal(dir, name, "backup copy "+backup+" has unexpected type, owner, mode, or link count; left alone", nil)
+	}
+	bent, data, err := ReadFile(dir, backup, maxBytes)
+	if err != nil {
+		return "", err
+	}
+	if bent.Kind != Regular || !bent.Info.SameFile(bmeta.Info) || uint64(bent.Info.UID) != wantUID || bent.Info.Perm() != 0o600 || bent.Info.Nlink != 1 {
+		return "", refusal(dir, name, "backup copy "+backup+" changed while it was being read; left alone", nil)
+	}
+	if bent.SHA256 != backupSHA {
+		return "", refusal(dir, name, "backup copy "+backup+" does not match its recorded sha256; left alone", nil)
+	}
+
+	meta, err := Stat(dir, name)
+	if err != nil {
+		return "", err
+	}
+	if meta.Kind != Missing && meta.Kind != Regular {
+		return "", refusal(dir, name, "is "+meta.Kind.String()+", not a regular file; left alone", nil)
+	}
+	if meta.Kind == Regular && o.UID >= 0 && uint64(meta.Info.UID) != uint64(o.UID) {
+		return "", refusal(dir, name, fmt.Sprintf("is owned by uid %d, not %d; left alone", meta.Info.UID, o.UID), nil)
+	}
+	if o.Prev != nil {
+		if meta.Kind == Missing {
+			return "", refusal(dir, name, "is missing, so backup "+backup+" was left in place", nil)
+		}
+		ent, err := Inspect(dir, name)
+		if err != nil {
+			return "", err
+		}
+		if ent.Kind != Regular || !ent.Info.SameFile(meta.Info) {
+			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
+		}
+		if ent.SHA256 != *o.Prev {
+			return "", refusal(dir, name, "changed since sch wrote it; left alone", nil)
+		}
+	}
+
+	if _, err := CreateOrReplace(dir, name, data, o); err != nil {
+		return "", err
+	}
+	if o.DryRun {
+		return Restored, nil
+	}
+	// Remove the backup copy only if it is still the verified single-link regular file.
+	if curB, serr := Stat(dir, backup); serr == nil && curB.Kind == Regular && curB.Info.SameFile(bent.Info) && curB.Info.Nlink == 1 {
+		if uerr := unix.Unlinkat(dir.Fd(), backup, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+			return Restored, refusal(dir, backup, "restored file, but backup copy could not be removed", uerr)
+		}
+	}
+	syncDir(dir)
+	return Restored, nil
 }
