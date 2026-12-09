@@ -361,6 +361,8 @@ is now allowed to the root product only for `system.posix_acl_access` and
 `system.posix_acl_default`, and only on an fd the process got from its own
 open since its exec (not inherited, not dup'd, not a closed number reused);
 any other name (`security.capability`, `user.*`, `trusted.*`) is still a V3D.
+(Until the 2D checker round below that held for `fgetxattr` only: the path
+forms were judged by the path alone, review S3C2R3-5.)
 The user half needs no change: the root syscall allowlist judges only a uid-0
 product process. Self-test `m56` (another name on root's own fd) and `m57`
 (an ACL name on inherited fd 0) are FLAGGED. The checker unit suite passes
@@ -386,7 +388,8 @@ scenario (`/root/.yarnrc.yml`, `/root/.config`, `/root/.cargo` and the rest
 of that list) stay readable, so `v3-06` holds "nothing below" for the other
 names only. The two `/proc` files below are allowed to every root role, not
 only to root as the caller, and no control checks that `v3-06` did read
-them (its trace shows it). `v3-06` is the
+them (its trace shows it). (The 2D checker round below scopes them to the
+scenarios measured to read them.) `v3-06` is the
 same refusal for a home that is root's own and group-writable
 (`/root` `root:root 0770`): every step is refused, nothing is written, and it
 is the one scenario where root reads `/proc/self/gid_map` and, in a user
@@ -425,6 +428,63 @@ The gate already allowed both to every root role, so its rules did not
 change. A later commit of that branch changes one comment in `check`: the
 program is the same (`ast.dump` of the two texts is equal) and the checker
 unit suite passes `176/176`.
+
+**2D checker round 1 (2026-12-09, branch `v3/2d-checker` from `c54db4e`).**
+Four rule changes, each with a unit trace the checker before it gets wrong
+(`test_check.py` on `c54db4e`'s `check`: 53 failures and 8 errors in the new
+tests, all in the tests named below; their controls pass on both).
+
+- *R3-10, the unreadable syscall.* Two CI runs of `v3-01` on `0034821` (run
+  48365130588, attempts 2 and 3) were HARNESS ERRORs: "1 unfinished
+  syscall(s) dropped without resuming". Each had one Go runtime thread of a
+  `sch` (root's in one, dev's in the other) written as `???( <unfinished ...>`
+  just before its group's exit lines, with no resume line. strace 6.8 prints
+  `???` when it cannot read a syscall-entry stop (`syscall_entering_decode`,
+  `src/syscall.c`); on x86_64 that read is `PTRACE_GET_SYSCALL_INFO`, which
+  fails only when the tracee left its stop or has SIGKILL pending
+  (`ptrace_check_attach`, `ptrace_freeze_traced`, `kernel/ptrace.c`). strace
+  does not restart it; it leaves the stop otherwise only on a detach or a
+  fatal signal, returns from `ptrace_report_syscall` with a fatal signal
+  pending, and the entry code then runs no syscall
+  (`include/linux/ptrace.h`, `kernel/entry/common.c`,
+  `arch/x86/entry/common.c`; Linux v6.8, v6.11 and v7.0 alike). The resume
+  line is missing when the thread's previous call was one `-e trace=`
+  leaves out (strace's `print_event_exit` returns for a filtered thread):
+  both threads' previous line was a Go runtime `tgkill(SIGURG)`. The checker
+  now accepts that shape only: `???(` exactly, as the thread's last line
+  before its exit line (or followed only by `<... ??? resumed>) = ?`), with no
+  thread of its group completing a syscall after it, and reports it as a
+  `NOTE:`. A named call cut short at exit is still judged as made (V3G-8); a
+  `???(` followed by more lines of its thread, one while a sibling thread runs
+  on, one with no exit line, and the shapes `????(`, `???(0x1`, `???() = ?`
+  and `<... ??? resumed>) = 0` are still harness errors
+  (`test_r3_10_*`). On the two failed traces the checker now finds 0 dropped
+  and 0 unparsed lines and one accepted `???(` each (pid 98 at line 16063,
+  pid 1048 at line 59208); on `c54db4e` each is "1 dropped".
+- *S3C2R3-1, the temp file's chown door.* It is now judged by the file the
+  descriptor holds: the node root's own `O_CREAT|O_EXCL` open of the
+  `.sch-tmp-*` name made (`Proc.tempfds`), which must still be the node at
+  that name, with no other name. The replayed chown lands on that node too.
+  Review 3's `x1b`, `x2b` and `x3b` (`m61`..`m63`) gave group 1001 to
+  `/etc/pip.conf` or `/etc/environment` through a temp name re-created after
+  a hard link or a rename, with 0 violations; `x0b` (`m60`) is their control,
+  flagged before and after (`test_s3c2r3_1_*`). The product's merge (open the
+  temp, `fchown` to the kept group, rename over a file of that group) passes
+  as before; in `v3-01`..`v3-08` on `c54db4e` every chown call, root's and
+  dev's, is an `fchown` (66 to `0:0`, 4 to `0:4`, 9 with owner `-1`).
+- *S3C2R3-5, the path forms of the xattr calls.* `getxattr`, `lgetxattr`
+  and `getxattrat` may name only the two ACL names, on a path the root
+  product may read, and `listxattr`, `llistxattr` and `listxattrat` are
+  denied it, as `flistxattr` already was. In `v3-01`..`v3-08` on `c54db4e`
+  all 362 xattr calls are `fgetxattr`. Self-tests `m64` (from review 3's
+  `x1c`) and `m65` (`test_s3c2r3_5_*`).
+- *EF2-4, the id-map reads.* The two `/proc` files are allowed only where the
+  scenario sets `V3_ID_MAP=1` (`--v3-allow-id-map`). Run with neither
+  allowed, `c54db4e`'s `v3-01`..`v3-08` gave a V3D for them in `v3-01`,
+  `-02`, `-04`, `-06` and `-08` (both modes) and in `v3-05` (traps only),
+  in root's system half, root's preflight and remove and root as the
+  caller; `v3-03` and `v3-07` read neither. The six set it. Self-test `m66`
+  reads them where it is not set (`test_id_map_reads`); `m58` now sets it.
 
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
