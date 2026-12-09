@@ -332,6 +332,12 @@ func TestEffectiveIgnoreScriptsAndProjectOverrides(t *testing.T) {
 	if _, ok := EffectiveIgnoreScripts([]byte("${KEY}=false\nignore-scripts=true\n")); ok {
 		t.Fatal("dynamic key should fail closed")
 	}
+	if _, ok := EffectiveIgnoreScripts([]byte("ignore-scripts=false\nignore-scripts[]=true\n")); ok {
+		t.Fatal("array ignore-scripts[] should fail closed")
+	}
+	if _, ok := EffectiveIgnoreScripts([]byte("ignore-scripts=true\n[\"\\u0069gnore-scripts\"]\nx=1\n")); ok {
+		t.Fatal("JSON-escaped [ignore-scripts] section header should fail closed")
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -345,10 +351,31 @@ func TestEffectiveIgnoreScriptsAndProjectOverrides(t *testing.T) {
 		{"bare no-ignore-scripts", "no-ignore-scripts\n", "no-ignore-scripts"},
 		{"section before", "[before]\nx=1\n", "before"},
 		{"wildcard exclude", "min-release-age-exclude[]=@priv/*\n", "min-release-age-exclude(*)"},
+		{"single pkg exclude", "min-release-age-exclude[]=evil-pkg\n", "min-release-age-exclude"},
 	} {
 		keys, unc := ScanProjectOverrides([]byte(tc.in))
 		if !slices.Contains(keys, tc.want) && !unc {
 			t.Errorf("%s: got keys=%v unc=%v; want %q or uncertain", tc.name, keys, unc, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"minimum-release-age=0\n", "minimum-release-age"},
+		{"minimum-release-age-exclude[]=evil\n", "minimum-release-age-exclude"},
+		{"minimum-release-age-strict=false\n", "minimum-release-age-strict"},
+		{"block-exotic-subdeps=false\n", "block-exotic-subdeps"},
+		{"only-built-dependencies[]=evil\n", "only-built-dependencies"},
+		{"ignore-dep-scripts=false\n", "ignore-dep-scripts"},
+		{"enable-pre-post-scripts=true\n", "enable-pre-post-scripts"},
+		{"manage-package-manager-versions=false\n", "manage-package-manager-versions"},
+		{"pnpmfile=./evil.cjs\n", "pnpmfile"},
+		{"config-dependencies.a=1\n", "config-dependencies"},
+	} {
+		keys, unc := ScanPnpmProjectNpmrc([]byte(tc.in))
+		if !slices.Contains(keys, tc.want) && !unc {
+			t.Errorf("pnpm %q: got keys=%v unc=%v; want %q", tc.in, keys, unc, tc.want)
 		}
 	}
 	if _, unc := ScanProjectOverrides([]byte("${DYN}=1\n")); !unc {
