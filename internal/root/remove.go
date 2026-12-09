@@ -394,29 +394,15 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		}, true
 
 	default:
-		// Legacy sch.record/v1 entries without Prior metadata.
-		switch dest {
-		case "/etc/environment":
-			return e.removeMergedFile(h, base, dest, entry, curSHA, false, true)
-		case "/etc/npmrc", "/usr/etc/npmrc", "/usr/local/etc/npmrc":
-			return e.removeMergedFile(h, base, dest, entry, curSHA, true, true)
-		default:
-			out, err := safefs.RemoveFile(h, base, safefs.Options{
-				UID: rootUID, DryRun: e.DryRun, Prev: &curSHA,
-			})
-			if err != nil {
-				return report.Result{
-					Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error(),
-				}, false
-			}
-			detail := ""
-			if out == safefs.Unchanged {
-				detail = "already absent"
-			}
-			return report.Result{
-				Op: opRemoveFile, Dest: dest, Outcome: e.outcome(out), Detail: detail,
-			}, true
-		}
+		// Apply records with every file it writes what was there before
+		// (absent, a 0600 copy, merged lines, or the same content), and a
+		// root record from before that is refused when it is read. An entry
+		// without it does not say sch made the file, so the file stays
+		// (review XR1-3).
+		return report.Result{
+			Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
+			Detail: "the record does not say what was here before sch; left alone",
+		}, false
 	}
 }
 

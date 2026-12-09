@@ -8,6 +8,8 @@ package root
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
@@ -183,5 +185,25 @@ func TestXR1DamagedPrivateRecord(t *testing.T) {
 				t.Fatalf("after apply: %v", problem)
 			}
 		})
+	}
+}
+
+// XR1-3: a root record entry that does not say what was there before sch
+// (no prior) never makes remove delete the file. Apply writes no such entry,
+// and a record from before prior existed is refused when read.
+func TestXR1_3RootEntryWithoutPriorLeftAlone(t *testing.T) {
+	tr, ex := hostTree(t)
+	body := "[global]\nindex-url = https://pypi.org/simple\n"
+	sum := sha256.Sum256([]byte(body))
+	tr.File("/etc/pip.conf", body, 0, 0, 0o644)
+	tr.Dirs(RecordDir)
+	tr.File(RecordDir+"/"+RecordName, `{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"`+hex.EncodeToString(sum[:])+`"}}}`+"\n", 0, 0, 0o644)
+	tr.File(RecordDir+"/"+PrivateName, `{"schema":"sch.root-record-private/v1","files":{}}`+"\n", 0, 0, 0o600)
+	rs := ex.Remove(context.Background())
+	if !report.AnyRefused(rs) || !strings.Contains(rs[0].Detail, "does not say what was here before sch") {
+		t.Fatalf("an entry without prior was not refused: %+v", rs)
+	}
+	if got, ok := tr.Read("/etc/pip.conf"); !ok || got != body {
+		t.Fatalf("/etc/pip.conf after remove: present %v, %q", ok, got)
 	}
 }

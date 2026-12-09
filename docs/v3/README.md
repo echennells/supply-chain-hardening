@@ -74,8 +74,9 @@ root-owned system configs.
   post-apply user lines), unlinks created files matching their recorded SHA-256,
   leaves post-apply modified files untouched, leaves in place a file that held
   exactly `sch`'s content before `sch` wrote it, putting back the narrower
-  mode or group apply replaced where that is safe but never another owner
-  (XR1-3), refuses a file whose post-apply edit a later apply copied aside and
+  mode or group apply replaced where that is safe but never another owner,
+  and leaves a file whose entry in root's record does not say what was there
+  before `sch` (XR1-3), refuses a file whose post-apply edit a later apply copied aside and
   names both 0600 copies (XR1-4), refuses restores when access or default
   POSIX ACLs are present, preserves safe modes/groups, removes empty
   directories created by `sch`, and removes `record.json` (plus
