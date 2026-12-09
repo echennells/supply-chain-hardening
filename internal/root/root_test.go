@@ -510,6 +510,90 @@ func TestRecordTrust(t *testing.T) {
 		if c, _ := tr.Read(envLayerPath); c != string(content) {
 			t.Fatalf("env layer %q", c)
 		}
+		gotRec, found, err := ReadRecord(ex.Resolver, DefaultAllowlist())
+		if err != nil || !found || gotRec.Intent == nil {
+			t.Fatalf("ReadRecord after apply: found=%v err=%v intent=%+v", found, err, gotRec.Intent)
+		}
+		if gotRec.Intent.ReleaseAgeHours != 48 || !gotRec.Intent.EnvLayer || gotRec.Intent.AppliedAt != fixedTestNow.Format(time.RFC3339) {
+			t.Fatalf("unexpected intent: %+v", gotRec.Intent)
+		}
+		// Repeat identical apply with a later clock leaves record.json unchanged.
+		fLater := Facts{Now: fixedTestNow.Add(2 * time.Hour)}
+		want(t, ex.Apply(context.Background(), o, fLater), "unchanged", "unchanged", "unchanged")
+	})
+	t.Run("ReadRecord refuses non-root file and missing returns found=false", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err != nil {
+			t.Fatalf("missing record: found=%v err=%v", found, err)
+		}
+		tr.Dir(RecordDir, 0, 0, 0o755)
+		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, testfs.UID, testfs.UID, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("non-root record should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}{"extra":1}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("trailing JSON should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o664)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("group-writable record should fail: found=%v err=%v", found, err)
+		} else if !strings.Contains(err.Error(), "not a trusted root-owned regular file") {
+			t.Fatalf("expected pre-stat writable rejection, got: %v", err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"applied_at":"9\u001b[31mINJ\nFAKE"},"files":{}}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("injected applied_at should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"release_age_hours":3000000},"files":{}}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("out-of-range release_age_hours should fail: found=%v err=%v", found, err)
+		}
+		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"release_age_hours":-5},"files":{}}`, 0, 0, 0o644)
+		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
+			t.Fatalf("negative release_age_hours should fail: found=%v err=%v", found, err)
+		}
+	})
+	t.Run("OpenAllowedDirReadOnly refuses root-owned intermediate and leaf symlinks", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.Dir("/opt", 0, 0, 0o755)
+		tr.Dir("/opt/trap-cargo", 0, 0, 0o755)
+		tr.Dir("/opt/trap-cargo/bin", 0, 0, 0o755)
+		tr.Dir("/opt/trap-recd", 0, 0, 0o755)
+		tr.Dir("/usr/local", 0, 0, 0o755)
+		tr.Link("/usr/local/cargo", "/opt/trap-cargo", 0, 0)
+		tr.Link(RecordDir, "/opt/trap-recd", 0, 0)
+		allow := DefaultAllowlist()
+		if h, err := OpenAllowedDirReadOnly(ex.Resolver, allow, "/usr/local/cargo/bin"); err == nil {
+			h.Close()
+			t.Fatal("expected intermediate symlink /usr/local/cargo rejected")
+		} else if !strings.Contains(err.Error(), "symlink outside platform aliases") {
+			t.Fatalf("expected symlink pre-stat rejection, got: %v", err)
+		}
+		if _, found, err := ReadRecord(ex.Resolver, allow); found || err == nil {
+			t.Fatalf("expected leaf symlink RecordDir rejected: found=%v err=%v", found, err)
+		} else if !strings.Contains(err.Error(), "symlink outside platform aliases") {
+			t.Fatalf("expected ReadRecord symlink pre-stat rejection, got: %v", err)
+		}
+		// Matching platform alias symlink succeeds; redirected alias fails.
+		tr.Dir("/private", 0, 0, 0o755)
+		tr.Dir("/private/aliasdir", 0, 0, 0o755)
+		tr.Dir("/private/aliasdir/sub", 0, 0, 0o755)
+		tr.Link("/aliasdir", "private/aliasdir", 0, 0)
+		custom := Allowlist{Rules: allow.Rules, Aliases: map[string]string{"/aliasdir": "/private/aliasdir"}}
+		h, err := OpenAllowedDirReadOnly(ex.Resolver, custom, "/aliasdir/sub")
+		if err != nil {
+			t.Fatalf("expected valid platform alias accepted: %v", err)
+		}
+		h.Close()
+		tr.Link("/badalias", "/opt/trap-recd", 0, 0)
+		custom.Aliases["/badalias"] = "/private/aliasdir"
+		if h2, err := OpenAllowedDirReadOnly(ex.Resolver, custom, "/badalias"); err == nil {
+			h2.Close()
+			t.Fatal("expected redirected platform alias rejected")
+		} else if !strings.Contains(err.Error(), "outside platform aliases") {
+			t.Fatalf("expected alias target rejection, got: %v", err)
+		}
 	})
 }
 

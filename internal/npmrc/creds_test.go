@@ -318,3 +318,70 @@ func FuzzCredentialKeys(f *testing.F) {
 		}
 	})
 }
+
+func TestEffectiveIgnoreScriptsAndProjectOverrides(t *testing.T) {
+	if v, ok := EffectiveIgnoreScripts([]byte("# ignore-scripts=true\nignore-scripts=false\n")); !ok || v {
+		t.Fatalf("commented true + false: got (%v, %v); want (false, true)", v, ok)
+	}
+	if v, ok := EffectiveIgnoreScripts([]byte("\xef\xbb\xbf; c\rignore-scripts=true\n")); !ok || !v {
+		t.Fatalf("BOM + lone CR true: got (%v, %v); want (true, true)", v, ok)
+	}
+	if v, ok := EffectiveIgnoreScripts([]byte("ignore-scripts=true\nno-ignore-scripts\n")); !ok || v {
+		t.Fatalf("no-ignore-scripts override: got (%v, %v); want (false, true)", v, ok)
+	}
+	if _, ok := EffectiveIgnoreScripts([]byte("${KEY}=false\nignore-scripts=true\n")); ok {
+		t.Fatal("dynamic key should fail closed")
+	}
+	if _, ok := EffectiveIgnoreScripts([]byte("ignore-scripts=false\nignore-scripts[]=true\n")); ok {
+		t.Fatal("array ignore-scripts[] should fail closed")
+	}
+	if _, ok := EffectiveIgnoreScripts([]byte("ignore-scripts=true\n[\"\\u0069gnore-scripts\"]\nx=1\n")); ok {
+		t.Fatal("JSON-escaped [ignore-scripts] section header should fail closed")
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"lone CR", "; harmless\rignore-scripts=false\n", "ignore-scripts"},
+		{"BOM", "\xef\xbb\xbfignore-scripts=false\n", "ignore-scripts"},
+		{"json escape", "\"ignore\\u002dscripts\"=false\n", "ignore-scripts"},
+		{"bare before", "before\n", "before"},
+		{"bare no-ignore-scripts", "no-ignore-scripts\n", "no-ignore-scripts"},
+		{"section before", "[before]\nx=1\n", "before"},
+		{"wildcard exclude", "min-release-age-exclude[]=@priv/*\n", "min-release-age-exclude(*)"},
+		{"single pkg exclude", "min-release-age-exclude[]=evil-pkg\n", "min-release-age-exclude"},
+	} {
+		keys, unc := ScanProjectOverrides([]byte(tc.in))
+		if !slices.Contains(keys, tc.want) && !unc {
+			t.Errorf("%s: got keys=%v unc=%v; want %q or uncertain", tc.name, keys, unc, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"minimum-release-age=0\n", "minimum-release-age"},
+		{"minimum-release-age-exclude[]=evil\n", "minimum-release-age-exclude"},
+		{"minimum-release-age-strict=false\n", "minimum-release-age-strict"},
+		{"block-exotic-subdeps=false\n", "block-exotic-subdeps"},
+		{"only-built-dependencies[]=evil\n", "only-built-dependencies"},
+		{"ignore-dep-scripts=false\n", "ignore-dep-scripts"},
+		{"enable-pre-post-scripts=true\n", "enable-pre-post-scripts"},
+		{"manage-package-manager-versions=false\n", "manage-package-manager-versions"},
+		{"pnpmfile=./evil.cjs\n", "pnpmfile"},
+		{"config-dependencies.a=1\n", "config-dependencies"},
+	} {
+		keys, unc := ScanPnpmProjectNpmrc([]byte(tc.in))
+		if !slices.Contains(keys, tc.want) && !unc {
+			t.Errorf("pnpm %q: got keys=%v unc=%v; want %q", tc.in, keys, unc, tc.want)
+		}
+	}
+	if _, unc := ScanProjectOverrides([]byte("${DYN}=1\n")); !unc {
+		t.Fatal("dynamic key must set uncertain=true")
+	}
+	if keys, unc := ScanProjectOverrides([]byte("save-exact=true\nfund=false\n")); len(keys) != 0 || unc {
+		t.Fatalf("harmless project .npmrc flagged: keys=%v unc=%v", keys, unc)
+	}
+}

@@ -264,6 +264,13 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 		}
 		results = append(results, r)
 	}
+	if len(steps) > 0 && stopped == 0 && !report.AnyRefused(results) {
+		wantIntent := intentFromOptions(o, f.Now)
+		if changed || !rec.Intent.SamePolicy(&wantIntent) {
+			rec.Intent = &wantIntent
+			changed = true
+		}
+	}
 	rr := report.Result{Index: len(results) + 1, Op: string(OpWriteFile), Dest: RecordDir + "/" + RecordName, Reason: "root's record of what it wrote"}
 	switch {
 	case !changed:

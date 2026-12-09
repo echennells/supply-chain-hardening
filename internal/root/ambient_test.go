@@ -83,6 +83,7 @@ var rootSideFloor = []string{
 	"internal/safefs",
 	"internal/selfcheck",
 	"internal/trust",
+	"internal/verify",
 	"internal/wrapper",
 }
 
@@ -209,8 +210,10 @@ var ambientAllow = map[string]allow{
 	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
-	"os.Environ": {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
-	"os.Chdir":   {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
+	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
+	"os.Getwd":    {why: "finds the invoking non-root user's working directory for sch verify plain-file repo-override checks (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
+	"os.Hostname": {why: "labels sch verify's scope banner for non-root callers (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
+	"os.Chdir":    {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",
 		in: []string{"internal/root.SelfExe", "cmd/sch.(package)"}, valueIn: []string{"cmd/sch.(package)"}},
 	"os.Open": {why: `/proc/self/fd and /dev/fd listings (enforced constant paths); the user half's --plan, opened as the user (both() refuses --plan as root)`,
@@ -235,7 +238,10 @@ var ambientAllow = map[string]allow{
 	"flag.(*FlagSet).IntVar":    {why: whyFlags, in: inCmd, notPath: true},
 	"flag.(*FlagSet).StringVar": {why: whyFlags, in: inCmd, notPath: true},
 	"flag.(*FlagSet).Var":       {why: whyFlags, in: inCmd, notPath: true},
+	"flag.Flag":                 {why: whyFlags, in: inCmd},
+	"flag.Flag.Name":            {why: whyFlags, in: inCmd},
 	"flag.(*FlagSet).Parse":     {why: whyFlags, in: inCmd},
+	"flag.(*FlagSet).Visit":     {why: whyFlags, in: inCmd},
 	"flag.(*FlagSet).NArg":      {why: whyFlags, in: inCmd},
 
 	// Child processes: proc (root), sudoRootApply (user -> sudo), and probe.runTool (non-root user tool probes).
@@ -286,12 +292,19 @@ var ambientAllow = map[string]allow{
 
 	// Time (UTC only: never reads $TZ or opens a zone file, I5-a).
 	"time.Second":      {why: "a duration constant"},
+	"time.Minute":      {why: "a duration constant"},
+	"time.Hour":        {why: "a duration constant"},
+	"time.Duration":    {why: "pure duration arithmetic"},
+	"time.RFC3339":     {why: "UTC timestamp format constant"},
+	"time.Parse":       {why: "parses explicit RFC3339/YYYY-MM-DD timestamps from records and configs without reading $TZ", in: []string{"internal/root.validAppliedAt", "internal/verify.formatAppliedDay", "internal/verify.parseCutoffTime"}},
 	"time.Time":        {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
 	"time.Time.Unix":   {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
-	"time.Time.IsZero": {why: "pure zero-value check on Facts.Now", in: []string{"internal/root.renderAll"}},
+	"time.Time.Sub":    {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
+	"time.Time.IsZero": {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.Run", "internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
 	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC"}},
-	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC", "internal/probe.Result.Facts"}},
-	"time.Time.Format": {why: "renders the copy's UTC timestamp (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside"}},
+	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.Run", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
+	"time.Time.Format": {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.Run", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
+	"flag.ErrHelp":     {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify", in: []string{"cmd/sch.cmdVerify"}},
 
 	// Path strings.
 	"filepath.Base":  {why: whyString, notPath: true},
