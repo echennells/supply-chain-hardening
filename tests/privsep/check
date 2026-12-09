@@ -236,6 +236,11 @@ V3_ROOT_PRCTL = {"PR_SET_VMA"}
 # "system.posix_acl_access" on a file root had just opened. Only the ACL
 # names are allowed, so no other xattr (security.*, user.*, trusted.*) is
 # read, and only through an fd this process opened itself (Proc.opened).
+# The path forms (getxattr, lgetxattr, getxattrat) may name only these too,
+# on a path allow_read allows, and the list forms (listxattr, llistxattr,
+# listxattrat, flistxattr) are denied: the root product makes none of them
+# (MEASURED: v3-01..v3-08 on c54db4e, 362 xattr calls, all fgetxattr;
+# review S3C2R3-5).
 V3_ROOT_XATTR = {"system.posix_acl_access", "system.posix_acl_default"}
 # The root product makes no ioctl (MEASURED), and only these fcntl commands;
 # F_SETFL may not set O_ASYNC (a signal to the fd's owner).
@@ -2447,6 +2452,22 @@ class Checker:
             return
         n, a = ev.name, ev.args
         fd_magic = False
+        # S3C2R3-5: the path forms read xattrs under the same rule as fgetxattr
+        # (V3_ROOT_XATTR), and listing names is refused: the root product lists
+        # none (flistxattr is off V3_ROOT_SYSCALLS for the same reason).
+        if n in ("listxattr", "llistxattr", "listxattrat"):
+            self._v3_deny(ev, p, p.fsuid, self.s(ev, 1 if n == "listxattrat" else 0), None,
+                          "v3-deny: root product used %s, which lists every xattr name (the root product "
+                          "lists none)" % n, obj=n)
+            return
+        if n in ("getxattr", "lgetxattr", "getxattrat"):
+            name = self.s(ev, 3 if n == "getxattrat" else 1)
+            if name not in V3_ROOT_XATTR:
+                self._v3_deny(ev, p, p.fsuid, self.s(ev, 1 if n == "getxattrat" else 0), None,
+                              "v3-deny: root product used %s for %s, which is not on the v3 root syscall "
+                              "allowlist (only %s)" % (n, name if name is not None else "?",
+                                                       " and ".join(sorted(V3_ROOT_XATTR))), obj=n)
+                return
         if n in ("stat", "lstat", "statfs", "readlink", "access",
                  "getxattr", "lgetxattr", "listxattr", "llistxattr"):
             dirfd, path = None, self.s(ev, 0)

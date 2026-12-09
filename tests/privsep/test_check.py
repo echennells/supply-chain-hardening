@@ -2290,14 +2290,71 @@ class V3DefaultDenyGate(unittest.TestCase):
             self.assertNotIn(forbidden_noise, v3_noise)
         # /dev/shm must be in DEFAULT_SECRET_ROOTS
         self.assertIn("/dev/shm", check.DEFAULT_SECRET_ROOTS)
-        # CONTROL: allowlisted path probes pass
+        # CONTROL: allowlisted path probes pass (an xattr only by an ACL name:
+        # S3C2R3-5, test_s3c2r3_5_* below)
         ok = """
 10 statfs("/etc/environment", {f_type=0}) = 0
-10 getxattr("/etc/environment", "security.selinux", NULL, 0) = -1 ENODATA (No data available)
+10 getxattr("/etc/environment", "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)
 10 name_to_handle_at(AT_FDCWD</>, "/etc/environment", {handle_bytes=64}, 0x7ff, 0) = -1 EOPNOTSUPP (Operation not supported)
 10 +++ exited with 0 +++
 """
         self.assertEqual(self._v3_rules(self._run(ok, extra={"/etc/environment": ("file", ROOT, ROOT, 0o644)}, v3_no_writes=True)), [])
+
+    # ---- S3C2R3-5: the path forms of the xattr calls are under the same name
+    # rule as fgetxattr, and the list forms are refused to the root product.
+    XATTR_PATH_CALLS = (
+        ("getxattr", '10 getxattr("/etc/environment", "%s", NULL, 0) = %s\n'),
+        ("lgetxattr", '10 lgetxattr("/etc/environment", "%s", NULL, 0) = %s\n'),
+        ("getxattrat", '10 getxattrat(AT_FDCWD</>, "/etc/environment", 0, "%s", NULL, 0) = %s\n'),
+    )
+    XATTR_LIST_CALLS = (
+        ("listxattr", '10 listxattr("/etc/environment", NULL, 0) = %s\n'),
+        ("llistxattr", '10 llistxattr("/etc/environment", NULL, 0) = %s\n'),
+        ("listxattrat", '10 listxattrat(AT_FDCWD</>, "/etc/environment", 0, NULL, 0) = %s\n'),
+    )
+
+    def _xattr(self, line):
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        return self._run(line + '10 +++ exited with 0 +++\n', extra=env, v3_no_writes=True)
+
+    def test_s3c2r3_5_path_xattr_names_denied(self):
+        # The reviewer's x1c (user.sch, security.capability) and the names
+        # VALIDATION.md says are a V3D, succeeded and failed. CONTROL: the
+        # checker before this round allowed every one of them (allow_read
+        # only); fgetxattr was already under the rule.
+        for name in ("user.sch", "security.capability", "security.selinux", "trusted.overlay.opaque"):
+            for ret in ("30", "-1 ENODATA (No data available)"):
+                for call, fmt in self.XATTR_PATH_CALLS:
+                    with self.subTest(call=call, name=name, ret=ret):
+                        rs = self._v3_rules(self._xattr(fmt % (name, ret)))
+                        self.assertTrue(any(call in r["why"] and name in r["why"] for r in rs), rs)
+
+    def test_s3c2r3_5_listxattr_denied(self):
+        for ret in ("9", "0", "-1 ENOTSUP (Operation not supported)"):
+            for call, fmt in self.XATTR_LIST_CALLS:
+                with self.subTest(call=call, ret=ret):
+                    rs = self._v3_rules(self._xattr(fmt % ret))
+                    self.assertTrue(any(call in r["why"] and "lists every xattr name" in r["why"] for r in rs), rs)
+        # flistxattr stays off the syscall allowlist.
+        rs = self._v3_rules(self._xattr('10 openat(AT_FDCWD</>, "/etc/environment", O_RDONLY|O_CLOEXEC) = 3</etc/environment>\n'
+                                        '10 flistxattr(3</etc/environment>, NULL, 0) = 0\n'))
+        self.assertTrue(any("flistxattr" in r["why"] for r in rs), rs)
+
+    def test_s3c2r3_5_controls(self):
+        # CONTROL: an ACL name on a readable path passes, by each path form;
+        # the same call on a path root may not read is still denied (the name
+        # rule is added to allow_read, not in its place); and a non-root
+        # process is not judged.
+        for name in sorted(check.V3_ROOT_XATTR):
+            for call, fmt in self.XATTR_PATH_CALLS:
+                with self.subTest(call=call, name=name):
+                    self.assertEqual(self._v3_rules(self._xattr(fmt % (name, "-1 ENODATA (No data available)"))), [])
+                    line = (fmt % (name, "-1 ENODATA (No data available)")).replace("/etc/environment", "/home/dev/.profile")
+                    self.assertTrue(self._v3_rules(self._xattr(line)), line)
+        user = ('10 getxattr("/home/dev/.profile", "user.sch", NULL, 0) = 3\n'
+                '10 listxattr("/home/dev/.profile", NULL, 0) = 9\n'
+                '10 +++ exited with 0 +++\n')
+        self.assertEqual(self._v3_rules(self._run(user, initial_uid=1000)), [])
 
     def test_v3g2_2_root_product_external_signals_and_pidfd_denied(self):
         for label, trace in [

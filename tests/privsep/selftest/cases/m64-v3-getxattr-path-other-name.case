@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-getxattr-path
+mode=control
+match=V3D getxattr .*root product used getxattr for user\.sch, which is not on the v3 root syscall allowlist
+note=S3C2R3-5 (review-step3c-2-3.md, from Review 3's x1c): getxattr and lgetxattr by path name only the ACL xattrs, as fgetxattr does. The program reads user.sch (set in prepare) and security.capability of /etc/environment, a path root may read, then the ACL name through its own fd (allowed). Not flagged before this round (allow_read only)
