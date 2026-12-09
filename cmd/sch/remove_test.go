@@ -248,8 +248,9 @@ func TestUserRemoveRound1Regressions(t *testing.T) {
 		assertSameFS(t, tr, before)
 	})
 
-	// P2C1-7: non-root XDG_CONFIG_HOME outside $HOME: full apply -> --home-only remove
-	// fails closed (EXIT 1), full remove cleans everything (EXIT 0).
+	// P2C1-7 + P2C2-3: non-root XDG_CONFIG_HOME outside $HOME: full apply -> --home-only remove
+	// fails closed (EXIT 1) both when ~/.config/supply-chain-hardening is absent AND when it
+	// exists as an empty directory, while full remove cleans everything (EXIT 0).
 	t.Run("P2C1-7_external_xdg_config_home", func(t *testing.T) {
 		tr := fakeHost(t)
 		tr.Dir("/extxdg", testfs.UID, testfs.UserGID, 0o755)
@@ -263,6 +264,13 @@ func TestUserRemoveRound1Regressions(t *testing.T) {
 		if !strings.Contains(outH, "EXIT 1") || !strings.Contains(outH, "XDG_CONFIG_HOME outside home") {
 			t.Fatalf("remove --home-only must fail closed for extxdg record:\n%s", outH)
 		}
+		// P2C2-3 (TEST 6B): empty local ~/.config/supply-chain-hardening/ dir must still fail closed.
+		tr.Dir("/home/u/.config/supply-chain-hardening", testfs.UID, testfs.UserGID, 0o755)
+		outH2, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperWithXDG", tr.Root, "/extxdg", "remove", "--home-only")
+		if !strings.Contains(outH2, "EXIT 1") || !strings.Contains(outH2, "XDG_CONFIG_HOME outside home") {
+			t.Fatalf("P2C2-3: remove --home-only with empty local record dir must fail closed:\n%s", outH2)
+		}
+		os.Remove(tr.Path("/home/u/.config/supply-chain-hardening"))
 		outR, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperWithXDG", tr.Root, "/extxdg", "remove")
 		if err != nil || !strings.Contains(outR, "EXIT 0") || tr.Exists("/home/u/.npmrc") || tr.Exists("/extxdg/supply-chain-hardening/record.json") {
 			t.Fatalf("full remove extxdg failed: %v\n%s", err, outR)
@@ -290,6 +298,116 @@ func TestUserRemoveRound1Regressions(t *testing.T) {
 		out, err := testfs.RunAsGroups(t, testfs.UID, testfs.UserGID, []uint32{testfs.UserGID, secretGID}, "TestHelperRemoveSupGrp", tr.Root)
 		if err != nil || !strings.Contains(out, "OK_GID=1002") || !strings.Contains(out, "OK_PERM=0640") {
 			t.Fatalf("P2C1-3 supplementary group not preserved: err=%v\n%s", err, out)
+		}
+	})
+
+	// P2C2-4 (MR2-6): user mergeNpmrc backs up & restores pre-existing matching keys
+	// (ignore-scripts=true, audit=true) verbatim on apply -> remove.
+	t.Run("MR2-6_user_preexisting_matching_npmrc_keys", func(t *testing.T) {
+		tr := fakeHost(t)
+		clearPrivEnv(t)
+		orig := "ignore-scripts=true\naudit=true\nregistry=https://corp.invalid/\n"
+		tr.File("/var/roothome/.npmrc", orig, 0, 0, 0o600)
+		before := tr.Snapshot()
+		if code, out, errs := runSch("", "sch", "apply", "--home-only"); code != 0 {
+			t.Fatalf("apply: %d\n%s%s", code, out, errs)
+		}
+		if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+			t.Fatalf("remove: %d\n%s%s", code, out, errs)
+		}
+		assertSameFS(t, tr, before)
+	})
+
+	// P2C2-2: user PriorPreexisting 48h -> 72h -> remove restores original 48h bytes
+	// for both user selfcheck files (~/.config/pip/pip.conf) and ~/.npmrc.
+	t.Run("P2C2-2_user_preexisting_48h_to_72h_restore", func(t *testing.T) {
+		src := fakeHost(t)
+		clearPrivEnv(t)
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=48"); code != 0 {
+			t.Fatalf("seed apply: %d\n%s%s", code, out, errs)
+		}
+		identPip, _ := src.Read("/var/roothome/.config/pip/pip.conf")
+		identNpm, _ := src.Read("/var/roothome/.npmrc")
+
+		tr := fakeHost(t)
+		clearPrivEnv(t)
+		tr.Dirs("/var/roothome/.config/pip")
+		tr.File("/var/roothome/.config/pip/pip.conf", identPip, 0, 0, 0o644)
+		tr.File("/var/roothome/.npmrc", identNpm, 0, 0, 0o600)
+		before := tr.Snapshot()
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=48"); code != 0 {
+			t.Fatalf("apply 48h: %d\n%s%s", code, out, errs)
+		}
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=72"); code != 0 {
+			t.Fatalf("apply 72h: %d\n%s%s", code, out, errs)
+		}
+		if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+			t.Fatalf("remove after 72h: %d\n%s%s", code, out, errs)
+		}
+		assertSameFS(t, tr, before)
+	})
+
+	// P2C2-4 (MR2-14): bare-root remove --dry-run uses RootCallerReadOnly (Decision 21).
+	t.Run("MR2-14_bare_root_remove_dryrun_policy", func(t *testing.T) {
+		tr := fakeHost(t)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if got := removeUserPolicy(r, 0, 0, true); got != trust.RootCallerReadOnly() {
+			t.Fatalf("removeUserPolicy(0, dryRun=true) = %+v; want RootCallerReadOnly", got)
+		}
+		if got := removeUserPolicy(r, 0, 0, false); got != trust.RootCaller() {
+			t.Fatalf("removeUserPolicy(0, dryRun=false) = %+v; want RootCaller", got)
+		}
+	})
+
+	// P2C2-4 (MR2-17): user PriorBackup restore honors entry.PriorGID when live file
+	// was replaced under primary group (0644 alice:sharedgrp -> restores 0640 alice:secretgrp).
+	t.Run("MR2-17_user_backup_restore_preserves_prior_gid", func(t *testing.T) {
+		tr := fakeHost(t)
+		tr.Dir("/home/u/.config", testfs.UID, testfs.UserGID, 0o755)
+		tr.Dir("/home/u/.config/pip", testfs.UID, testfs.UserGID, 0o755)
+		const secretGID = 1002
+		tr.File("/home/u/.config/pip/pip.conf", "[global]\nsecret=1\n", testfs.UID, secretGID, 0o640)
+		out, err := testfs.RunAsGroups(t, testfs.UID, testfs.UserGID, []uint32{testfs.UserGID, secretGID}, "TestHelperRemoveBackupSupGrp", tr.Root)
+		if err != nil || !strings.Contains(out, "OK_GID=1002") || !strings.Contains(out, "OK_PERM=0640") {
+			t.Fatalf("MR2-17 user backup PriorGID not preserved: err=%v\n%s", err, out)
+		}
+	})
+
+	// P2C2-5 (EDGE 1): bare-root $HOME symlinked/aliased to root.RootHome skips overlapping
+	// root-allowlisted files in userHalf so rootHalf owns them once (including D3 Kept on .yarnrc.yml).
+	t.Run("P2C2-5_bare_root_home_alias_overlap", func(t *testing.T) {
+		tr := fakeHost(t)
+		clearPrivEnv(t)
+		os.Remove(tr.Path("/root"))
+		tr.Dirs(root.RootHome+"/.cargo", "/var")
+		tr.Link("/var/roothome-alias", root.RootHome, 0, 0)
+		tr.File(root.RootHome+"/.cargo/cooldown.toml", "# pre-existing alias cooldown\n", 0, 0, 0o600)
+		tr.File(root.RootHome+"/.yarnrc.yml", "npmAuthToken: KEEP_ME\n", 0, 0, 0o600)
+		homeOf = func(int) (homes, error) { return homes{dir: "/var/roothome-alias", jvm: "/var/roothome-alias"}, nil }
+		if code, out, errs := runSch("", "sch", "apply", "--env-layer=false", "--accept-user-overwrite", "--accept-overwrite="+root.RootHome+"/.cargo/cooldown.toml"); code != 0 {
+			t.Fatalf("apply alias: %d\n%s%s", code, out, errs)
+		}
+		if got, _ := tr.Read(root.RootHome + "/.yarnrc.yml"); got != "npmAuthToken: KEEP_ME\n" {
+			t.Fatalf("P2C2-5: .yarnrc.yml was overwritten despite D3 Kept: %q", got)
+		}
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		rec, _, err := root.ReadRecord(r, root.DefaultAllowlist())
+		if err != nil || rec.Files[root.RootHome+"/.cargo/cooldown.toml"].Prior != root.PriorBackup {
+			t.Fatalf("P2C2-5: root record missing PriorBackup for cooldown.toml: err=%v entry=%+v", err, rec.Files[root.RootHome+"/.cargo/cooldown.toml"])
+		}
+		if code, out, errs := runSch("", "sch", "remove"); code != 0 {
+			t.Fatalf("remove alias: %d\n%s%s", code, out, errs)
+		}
+		if got, _ := tr.Read(root.RootHome + "/.cargo/cooldown.toml"); got != "# pre-existing alias cooldown\n" {
+			t.Fatalf("P2C2-5: cooldown.toml not restored: %q", got)
 		}
 	})
 }
@@ -350,6 +468,52 @@ func TestHelperRemoveSupGrp(t *testing.T) {
 		t.Fatalf("removeUserMergedNpmrc: done=%v res=%+v", done, res)
 	}
 	meta, err := safefs.Stat(h, "npmrc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("OK_GID=%d OK_PERM=%04o\n", meta.Info.GID, meta.Info.Perm())
+}
+
+func TestHelperRemoveBackupSupGrp(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	r, err := trust.Open(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	pol := trust.User(testfs.UID)
+	h, err := r.OpenDir("/home/u/.config/pip", pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	// Copy original 0640 1000:1002 file to 0600 backup, then replace live file as 0644 1000:1000.
+	orig := []byte("[global]\nsecret=1\n")
+	origSum := sha256.Sum256(orig)
+	bak, err := safefs.CopyBeside(h, "pip.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := []byte("; managed\n[global]\nonly-binary = :all:\n")
+	managedSum := sha256.Sum256(managed)
+	if _, err := safefs.CreateOrReplace(h, "pip.conf", managed, safefs.Options{
+		UID: testfs.UID, GID: testfs.UserGID, Mode: 0o644, Prev: &origSum,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	priorGID := uint32(1002)
+	res, done := removeUserFile(h, "pip.conf", "/home/u/.config/pip/pip.conf", root.RecordEntry{
+		SHA256:       hex.EncodeToString(managedSum[:]),
+		Prior:        root.PriorBackup,
+		Backup:       filepath.Base(bak),
+		BackupSHA256: hex.EncodeToString(origSum[:]),
+		PriorMode:    0o640,
+		PriorGID:     &priorGID,
+	}, testfs.UID, true, false, func(o safefs.Outcome) string { return string(o) })
+	if !done || res.Outcome != "restored" {
+		t.Fatalf("removeUserFile PriorBackup: done=%v res=%+v", done, res)
+	}
+	meta, err := safefs.Stat(h, "pip.conf")
 	if err != nil {
 		t.Fatal(err)
 	}

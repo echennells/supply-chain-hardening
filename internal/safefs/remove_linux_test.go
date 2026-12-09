@@ -99,3 +99,103 @@ func TestRestoreBackupRefusesDefaultPOSIXACL(t *testing.T) {
 		t.Fatalf("pip.conf was altered despite default ACL refusal: %q", got)
 	}
 }
+
+// P2C2-4 (MR2-2): RestoreBackup refuses when either the backup copy (bent.ACL)
+// or the live target file (ent.ACL) carries an access POSIX ACL.
+func TestRestoreBackupRefusesAccessPOSIXACL(t *testing.T) {
+	testfs.RequireRoot(t)
+	acl := encodeDefaultACL(1001)
+	for _, target := range []string{"backup", "live"} {
+		t.Run(target, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc")
+			orig := []byte("TOP_SECRET_ACCESS_ACL=1\n")
+			origSum := sha256.Sum256(orig)
+			managed := []byte("managed=true\n")
+			managedSum := sha256.Sum256(managed)
+			tr.File("/etc/pip.conf", string(orig), 0, 0, 0o640)
+
+			r, err := trust.Open(tr.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			etcH, err := r.OpenDir("/etc", trust.Root())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer etcH.Close()
+
+			cp, err := CopyBeside(etcH, "pip.conf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CreateOrReplace(etcH, "pip.conf", managed, Options{UID: 0, GID: 0, Mode: 0o644, Prev: &origSum}); err != nil {
+				t.Fatal(err)
+			}
+
+			aclPath := filepath.Join(tr.Root, "etc", "pip.conf")
+			if target == "backup" {
+				aclPath = filepath.Join(tr.Root, "etc", cp)
+			}
+			if err := unix.Setxattr(aclPath, "system.posix_acl_access", acl, 0); err != nil {
+				if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOTSUP) {
+					t.Skipf("filesystem does not support POSIX ACLs: %v", err)
+				}
+				t.Fatalf("Setxattr access ACL on %s: %v", target, err)
+			}
+
+			_, rerr := RestoreBackup(etcH, "pip.conf", cp, origSum, 1<<20, Options{UID: 0, GID: 0, Mode: 0o640, Prev: &managedSum})
+			if rerr == nil || !strings.Contains(rerr.Error(), "ACL") {
+				t.Fatalf("MR2-2 (%s): RestoreBackup did not refuse access ACL: err=%v", target, rerr)
+			}
+			if got, _ := tr.Read("/etc/pip.conf"); got != string(managed) {
+				t.Fatalf("pip.conf was altered despite access ACL refusal on %s: %q", target, got)
+			}
+		})
+	}
+}
+
+// P2C2-4 (MR2-16, P2C1-15): RestoreBackup returns Restored alongside the error
+// when the file is already restored on disk and only trailing backup unlink fails.
+func TestRestoreBackupTrailingUnlinkErrorReturnsRestored(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr := testfs.New(t)
+	tr.Dirs("/etc")
+	orig := []byte("ORIG_CONTENT=1\n")
+	origSum := sha256.Sum256(orig)
+	managed := []byte("managed=true\n")
+	managedSum := sha256.Sum256(managed)
+	tr.File("/etc/pip.conf", string(orig), 0, 0, 0o644)
+
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	etcH, err := r.OpenDir("/etc", trust.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer etcH.Close()
+
+	cp, err := CopyBeside(etcH, "pip.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateOrReplace(etcH, "pip.conf", managed, Options{UID: 0, GID: 0, Mode: 0o644, Prev: &origSum}); err != nil {
+		t.Fatal(err)
+	}
+
+	origUnlink := unlinkBackupAt
+	unlinkBackupAt = func(int, string, int) error { return unix.EACCES }
+	t.Cleanup(func() { unlinkBackupAt = origUnlink })
+
+	out, rerr := RestoreBackup(etcH, "pip.conf", cp, origSum, 1<<20, Options{UID: 0, GID: 0, Mode: 0o644, Prev: &managedSum})
+	if out != Restored || rerr == nil || !strings.Contains(rerr.Error(), "backup copy could not be removed") {
+		t.Fatalf("MR2-16: got out=%q err=%v; want Restored + backup unlink error", out, rerr)
+	}
+	if got, _ := tr.Read("/etc/pip.conf"); got != string(orig) {
+		t.Fatalf("pip.conf should hold restored bytes, got %q", got)
+	}
+}

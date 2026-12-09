@@ -339,4 +339,69 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 			t.Fatalf("backup %s missing after refused remove", rec.Files["/etc/npmrc"].Backup)
 		}
 	})
+
+	// P2C2-1 (TEST 3D): PriorBackup (B1) -> post-apply conflicting edit (fund=true + NEW_TOK)
+	// -> repeat apply (creates B2 containing Apply #1's managed block) -> SetEntryWithPrev
+	// MUST keep B1+H1 intact so remove refuses cleanly instead of restoring hardened B2,
+	// exiting 0, deleting record.json, and orphaning B1.
+	t.Run("P2C2-1_prior_backup_repeat_conflicting_edit_preserves_B1", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.File("/etc/npmrc", "ignore-scripts=false\n//old.invalid/:_authToken=OLD_TOK_B1\n", 0, 0, 0o600)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 48h: %+v", rs)
+		}
+		rec1, _, _ := ReadRecord(ex.Resolver, ex.Allow)
+		b1 := rec1.Files["/etc/npmrc"].Backup
+		if b1 == "" {
+			t.Fatalf("expected B1 backup after apply 48h, got %+v", rec1.Files["/etc/npmrc"])
+		}
+		cur, _ := tr.Read("/etc/npmrc")
+		tr.File("/etc/npmrc", cur+"fund=true\n//new.invalid/:_authToken=NEW_TOK_B2\n", 0, 0, 0o600)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 72h: %+v", rs)
+		}
+		rs := ex.Remove(context.Background())
+		if !report.AnyRefused(rs) {
+			t.Fatalf("P2C2-1: expected refusal rather than restoring still-hardened B2: %+v", rs)
+		}
+		got, ok := tr.Read("/etc/npmrc")
+		if !ok || !strings.Contains(got, "NEW_TOK_B2") || !strings.Contains(got, "OLD_TOK_B1") {
+			t.Fatalf("/etc/npmrc lost token: ok=%v got=%q", ok, got)
+		}
+		rec2, hasRec, err := ReadRecord(ex.Resolver, ex.Allow)
+		if err != nil || !hasRec || rec2.Files["/etc/npmrc"].Backup != b1 {
+			t.Fatalf("P2C2-1: record must retain original B1 (%s), got hasRec=%v err=%v entry=%+v", b1, hasRec, err, rec2.Files["/etc/npmrc"])
+		}
+		if !tr.Exists("/etc/" + b1) {
+			t.Fatalf("original B1 backup %s missing", b1)
+		}
+	})
+
+	// P2C2-2: PriorPreexisting 48h -> 72h -> remove restores original 48h bytes
+	// for both /etc/npmrc and /etc/environment (not just /etc/pip.conf).
+	t.Run("P2C2-2_preexisting_48h_to_72h_npmrc_and_env", func(t *testing.T) {
+		src, srcEx := hostTree(t)
+		srcEx.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}, f)
+		identNpm, _ := src.Read("/etc/npmrc")
+		identEnv, _ := src.Read("/etc/environment")
+
+		tr, ex := hostTree(t)
+		tr.File("/etc/npmrc", identNpm, 0, 0, 0o644)
+		tr.File("/etc/environment", identEnv, 0, 0, 0o644)
+		before := tr.Snapshot()
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 48h: %+v", rs)
+		}
+		rec, _, _ := ReadRecord(ex.Resolver, ex.Allow)
+		if rec.Files["/etc/npmrc"].Prior != PriorPreexisting || rec.Files["/etc/environment"].Prior != PriorPreexisting {
+			t.Fatalf("expected PriorPreexisting for npmrc & env, got npm=%+v env=%+v", rec.Files["/etc/npmrc"], rec.Files["/etc/environment"])
+		}
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true, EnvLayer: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 72h: %+v", rs)
+		}
+		if rs := ex.Remove(context.Background()); report.AnyRefused(rs) {
+			t.Fatalf("remove after 72h: %+v", rs)
+		}
+		assertSameFS(t, tr, before)
+	})
 }
