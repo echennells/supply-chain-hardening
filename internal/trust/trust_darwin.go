@@ -163,6 +163,11 @@ func HasACL(fd int) (bool, error) {
 	return !ok || entries > 0, nil
 }
 
+// DirHasACL reports whether the directory under fd has an ACL (P2D1-4). On
+// macOS that is HasACL: there are no POSIX default ACLs, and an inheritable
+// entry is an entry of the same ACL.
+func DirHasACL(fd int) (bool, error) { return HasACL(fd) }
+
 // HasDefaultACL reports false on macOS: POSIX default ACLs are Linux-only.
 // APFS inheritable ACLs live in com.apple.system.Security (root-readable only;
 // non-root user-half inspection remains a documented known limit).

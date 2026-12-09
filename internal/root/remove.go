@@ -25,13 +25,15 @@ const (
 	opRecord     = "record"
 )
 
-// Remove reverts root's files strictly from root's own trusted record.json
-// (decision 2), walking recorded paths in reverse order. Modified files,
-// missing/tampered backups, untrusted dirs, and paths outside e.Allow are
-// refused and left untouched; remaining entries stay in record.json.
-// When all tracked files are cleanly removed/restored, record.json, .lock,
-// and empty RecordDir are removed last. Runs zero child processes and reads
-// zero caller environment or cwd.
+// Remove reverts root's files strictly from root's own trusted record
+// (decision 2), walking recorded paths in reverse order, under the policy in
+// refusal.go: a file is restored or deleted only when it is exactly what sch
+// last wrote and any copy it would put back verifies; anything else is
+// refused, left untouched, and stays in the record, and the refusal names
+// every copy and the way out (sch remove --forget, e.Forget: drop the entry,
+// touch nothing). When no entry is left, record.json, the private record,
+// .lock and the empty RecordDir are removed last. Runs zero child processes
+// and reads zero caller environment or cwd.
 func (e *Executor) Remove(ctx context.Context) []report.Result {
 	recPath := RecordDir + "/" + RecordName
 	if e.Resolver == nil {
@@ -68,14 +70,14 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	}
 
 	rec, prev, recProblem := loadRecord(e)
-	// XF1-4: when only the private record cannot be used (missing, damaged,
-	// or written with another record.json), the entries that need a hash it
-	// held are refused one by one, and the rest are removed as usual.
+	// When only the private record cannot be used (missing or damaged), the
+	// entries that need a hash only it held are refused one by one, and the
+	// rest are removed as usual.
 	var privProblem privateProblem
 	if recProblem != nil && !errors.As(recProblem, &privProblem) {
 		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: recProblem.Error(), Reason: "root's record of what it wrote"}}
 	}
-	if prev.record == nil {
+	if prev.record == nil && prev.private == nil {
 		return nil
 	}
 
@@ -94,6 +96,23 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 
 	for _, dest := range paths {
 		entry := rec.Files[dest]
+		refuse := func(what string, present func(string) bool) {
+			results = append(results, report.Result{
+				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
+				Detail: Refusal(dest, what, entry, present),
+			})
+		}
+		if slices.Contains(e.Forget, dest) {
+			// The way out of every refusal: the person has made the file
+			// what they want; nothing is looked at or changed.
+			delete(remaining.Files, dest)
+			out := Forgotten
+			if e.DryRun {
+				out = "would forget"
+			}
+			results = append(results, report.Result{Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: out, Detail: ForgottenDetail})
+			continue
+		}
 		if ctx.Err() != nil {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
@@ -102,28 +121,16 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			continue
 		}
 		if dest == recPath || dest == RecordDir+"/"+PrivateName {
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: filepath.Base(dest) + " cannot be listed as a regular file entry",
-			})
+			refuse("is sch's own record, which cannot be an entry in it", nil)
 			continue
 		}
 		if recProblem != nil && entryNeedsPrivate(entry) {
-			detail := recProblem.Error() + "; left alone"
-			if entry.Prior == PriorBackup {
-				detail += " (backup kept at " + entry.Backup + ")"
-			}
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: detail,
-			})
+			refuse(recProblem.Error(), nil)
 			continue
 		}
 		_, dir, ok := e.Allow.MatchFileOp(dest)
 		if !ok {
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "not on the root allowlist; left alone",
-			})
+			refuse("is not on the root allowlist", nil)
 			continue
 		}
 		h, err := OpenAllowedDirReadOnly(e.Resolver, e.Allow, dir)
@@ -136,10 +143,7 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 				})
 				continue
 			}
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "untrusted directory: " + err.Error(),
-			})
+			refuse("is in a directory root does not trust: "+err.Error(), nil)
 			continue
 		}
 		res, done := e.removeOneFile(h, dest, entry)
@@ -150,7 +154,6 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 		}
 		results = append(results, res)
 	}
-
 	// Remove empty directories created by sch in reverse order (RecordDir goes last).
 	var keptDirs []string
 	for i := len(rec.CreatedDirs) - 1; i >= 0; i-- {
@@ -260,8 +263,9 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			Detail: rerr.Error(),
 		})
 	}
-	// Its private half goes with it, after it: a crash in between leaves only
-	// the private record, which the next apply replaces.
+	// The private record goes after it. A crash in between leaves only the
+	// private record, which root then goes by: the entries remove handled are
+	// gone or refused with the way out (sch remove --forget).
 	if _, perr := safefs.RemoveFile(recDirH, PrivateName, safefs.Options{UID: rootUID, DryRun: e.DryRun, Prev: prev.private}); perr != nil {
 		recDirH.Close()
 		return append(results, report.Result{
@@ -295,12 +299,16 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 
 func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry) (report.Result, bool) {
 	base := filepath.Base(dest)
+	present := func(name string) bool {
+		m, err := safefs.Stat(h, name)
+		return err != nil || m.Kind != safefs.Missing
+	}
+	refuse := func(what string) (report.Result, bool) {
+		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: Refusal(dest, what, entry, present)}, false
+	}
 	curSHA, hasSHA := ParseSHA256(entry.SHA256)
 	if !hasSHA {
-		return report.Result{
-			Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-			Detail: "no recorded sha256; left alone",
-		}, false
+		return refuse(whatNoSum)
 	}
 
 	switch entry.Prior {
@@ -308,89 +316,79 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		// P2C1-8: file already existed identically before sch first ran; it
 		// stays. XR1-3: where apply changed its owner, group or mode, what can
 		// safely be put back is.
-		return e.removePreexisting(h, base, dest, entry, curSHA)
+		return e.removePreexisting(h, base, dest, entry, curSHA, refuse)
 
 	case PriorBackup:
-		editedNote := ""
 		if len(entry.EditedBackups) > 0 {
 			// XR1-4: someone edited the file after sch applied, and a
 			// re-apply replaced the edit after copying it. Restoring the
-			// pre-sch copy would lose the edit; restoring the edit would lose
-			// what was there before sch. Neither is done, and both are named,
-			// until the person has chosen (XF1-1, ResolveEdited).
-			act, detail := e.resolveEdited(h, base, entry)
-			switch act {
-			case EditedDrop:
-				return report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: detail}, true
-			case EditedRefuse:
-				return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: detail}, false
-			}
-			editedNote = detail
+			// pre-sch copy would lose the edit; restoring the edit would
+			// keep sch's settings. Neither is done: the refusal names both.
+			return refuse(WhatEdited)
 		}
 		bakSHA, ok := ParseSHA256(entry.BackupSHA256)
 		if !ok {
-			return report.Result{
-				Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "recorded backup sha256 is invalid or unknown; left alone (backup kept at " + entry.Backup + ")",
-			}, false
+			return refuse("the record holds no sha256 for its copy")
 		}
 		meta, serr := safefs.Stat(h, base)
 		if serr != nil {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: serr.Error()}, false
+			return refuse(serr.Error())
 		}
 		if meta.Kind == safefs.Missing {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "is missing, so backup " + entry.Backup + " was left in place"}, false
+			return refuse(whatMissing)
 		}
 		if meta.Kind != safefs.Regular || meta.Info.UID != rootUID {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "unexpected type or owner; left alone"}, false
+			return refuse(fmt.Sprintf("is %s owned by uid %d, not root's regular file", meta.Kind, meta.Info.UID))
 		}
 		ent, _, rerr := safefs.ReadFile(h, base, maxConfigFile)
 		if rerr != nil {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: rerr.Error()}, false
+			return refuse(rerr.Error())
 		}
 		if ent.Kind != safefs.Regular || !ent.Info.SameFile(meta.Info) {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed while it was being checked; left alone"}, false
+			return refuse("changed while it was being checked")
+		}
+		if ent.SHA256 != curSHA {
+			return refuse(WhatChanged)
 		}
 		// P2C1-2 (S3C2R3-2): refuse before RestoreBackup when access or default ACL is present.
 		if ent.ACL {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "has an ACL, which a restore would not keep; left alone (backup kept at " + entry.Backup + ")"}, false
+			return refuse("has an ACL, which a restore would not keep")
 		}
 		if ent.DirDefaultACL {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at " + entry.Backup + ")"}, false
-		}
-		if ent.SHA256 != curSHA {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
+			return refuse("is in a directory with a default ACL, which a restore would inherit")
 		}
 
 		mode, gid, note := priorModeAndGroup(entry, ent, "restored")
-		detail := "restored from " + entry.Backup + note + editedNote
+		detail := "restored from " + entry.Backup + note
 		var transform func([]byte) ([]byte, error)
 		if entry.BackupHasBlock {
 			// P2C3-1: the copy is of the file as an earlier apply left it,
-			// edited; it goes back without sch's block.
+			// edited; it goes back without sch's block, and only when that
+			// block is intact (P2D1-2, P2D1-3).
 			transform = StripBackupBlock
-			detail = "restored from " + entry.Backup + " without the sch block an earlier apply had put in it" + note + editedNote
+			detail = "restored from " + entry.Backup + " without the sch block an earlier apply had put in it" + note
 		}
 		out, err := safefs.RestoreBackupFunc(h, base, entry.Backup, bakSHA, maxConfigFile, safefs.Options{
 			UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA,
 		}, transform)
 		if err != nil {
-			// P2C1-15: if file was restored on disk and only trailing backup
-			// unlink failed, drop stale hardened sha256 from record.json while
-			// still returning Refused (exit 1) so the operator cleans the backup.
-			return report.Result{
-				Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error(),
-			}, out == safefs.Restored
+			if out == safefs.Restored {
+				// P2C1-15: the file was restored and only the copy's unlink
+				// failed; the entry goes, and the run fails so the copy
+				// left is seen.
+				return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, true
+			}
+			return refuse(err.Error())
 		}
 		return report.Result{
 			Op: opRemoveFile, Dest: dest, Outcome: e.outcome(out), Detail: detail,
 		}, true
 
 	case PriorMergedNpmrc:
-		return e.removeMergedFile(h, base, dest, entry, curSHA, true, false)
+		return e.removeMergedFile(h, base, dest, entry, curSHA, true, false, refuse)
 
 	case PriorMergedEnv:
-		return e.removeMergedFile(h, base, dest, entry, curSHA, false, false)
+		return e.removeMergedFile(h, base, dest, entry, curSHA, false, false, refuse)
 
 	case PriorAbsent:
 		// P2C1-1: for merged files created by sch, ALWAYS strip the managed
@@ -399,17 +397,15 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		// repeat `sch apply` are never silently deleted.
 		switch dest {
 		case "/etc/environment":
-			return e.removeMergedFile(h, base, dest, entry, curSHA, false, true)
+			return e.removeMergedFile(h, base, dest, entry, curSHA, false, true, refuse)
 		case "/etc/npmrc", "/usr/etc/npmrc", "/usr/local/etc/npmrc":
-			return e.removeMergedFile(h, base, dest, entry, curSHA, true, true)
+			return e.removeMergedFile(h, base, dest, entry, curSHA, true, true, refuse)
 		}
 		out, err := safefs.RemoveFile(h, base, safefs.Options{
 			UID: rootUID, DryRun: e.DryRun, Prev: &curSHA,
 		})
 		if err != nil {
-			return report.Result{
-				Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error(),
-			}, false
+			return refuse(err.Error())
 		}
 		detail := ""
 		if out == safefs.Unchanged {
@@ -425,10 +421,7 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		// root record from before that is refused when it is read. An entry
 		// without it does not say sch made the file, so the file stays
 		// (review XR1-3).
-		return report.Result{
-			Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-			Detail: "the record does not say what was here before sch; left alone",
-		}, false
+		return refuse(whatNoPrior)
 	}
 }
 
@@ -478,38 +471,6 @@ func priorModeAndGroup(entry RecordEntry, ent safefs.Entry, verb string) (fs.Fil
 	return mode, gid, note
 }
 
-// resolveEdited looks at the file and its copies in h for ResolveEdited
-// (XF1-1). It reads the file only when it is root's regular file, as every
-// other remove step does.
-func (e *Executor) resolveEdited(h *trust.Handle, base string, entry RecordEntry) (EditedAction, string) {
-	present := func(name string) bool {
-		if safefs.IsBackupName(base, name) {
-			if m, err := safefs.Stat(h, name); err == nil && m.Kind == safefs.Missing {
-				return false
-			}
-		}
-		return true
-	}
-	meta, err := safefs.Stat(h, base)
-	if err != nil {
-		return EditedRefuse, err.Error()
-	}
-	if meta.Kind == safefs.Missing {
-		return ResolveEdited(entry, true, nil, present)
-	}
-	var live *[32]byte
-	if meta.Kind == safefs.Regular && meta.Info.UID == rootUID {
-		ent, _, rerr := safefs.ReadFile(h, base, maxConfigFile)
-		if rerr != nil {
-			return EditedRefuse, rerr.Error()
-		}
-		if ent.Kind == safefs.Regular && ent.Info.SameFile(meta.Info) {
-			live = &ent.SHA256
-		}
-	}
-	return ResolveEdited(entry, false, live, present)
-}
-
 // entryNeedsPrivate: remove needs a hash only root's private record holds
 // for this entry (decision 28): its own, or its copy's.
 func entryNeedsPrivate(e RecordEntry) bool {
@@ -521,14 +482,14 @@ func entryNeedsPrivate(e RecordEntry) bool {
 // group or mode (recorded with the entry), and it still holds what sch wrote,
 // the mode and group go back as far as priorModeAndGroup allows; anything
 // else leaves it as it is.
-func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry RecordEntry, curSHA [32]byte) (report.Result, bool) {
+func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry RecordEntry, curSHA [32]byte, refuse func(string) (report.Result, bool)) (report.Result, bool) {
 	left := report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: "existed before sch; left in place"}
 	if !entry.HasPriorMeta() {
 		return left, true
 	}
 	ent, content, err := safefs.ReadFile(h, base, maxConfigFile)
 	if err != nil {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	switch {
 	case ent.Kind == safefs.Missing:
@@ -552,7 +513,7 @@ func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry R
 	_, _, note = priorModeAndGroup(entry, ent, "put back")
 	out, err := safefs.CreateOrReplace(h, base, content, safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA})
 	if err != nil {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	return report.Result{
 		Op: opRemoveFile, Dest: dest, Outcome: e.outcome(out),
@@ -560,29 +521,26 @@ func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry R
 	}, true
 }
 
-func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry RecordEntry, curSHA [32]byte, isNpmrc, unlinkIfEmpty bool) (report.Result, bool) {
+func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry RecordEntry, curSHA [32]byte, isNpmrc, unlinkIfEmpty bool, refuse func(string) (report.Result, bool)) (report.Result, bool) {
 	meta, err := safefs.Stat(h, base)
 	if err != nil {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	if meta.Kind == safefs.Missing {
 		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
 	}
-	if meta.Kind != safefs.Regular {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "is " + meta.Kind.String() + ", not a regular file; left alone"}, false
-	}
-	if meta.Info.UID != rootUID {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: fmt.Sprintf("is owned by uid %d, not 0; left alone", meta.Info.UID)}, false
+	if meta.Kind != safefs.Regular || meta.Info.UID != rootUID {
+		return refuse(fmt.Sprintf("is %s owned by uid %d, not root's regular file", meta.Kind, meta.Info.UID))
 	}
 	ent, existing, err := safefs.ReadFile(h, base, maxConfigFile)
 	if err != nil {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	if ent.Kind != safefs.Regular || !ent.Info.SameFile(meta.Info) {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed while it was being checked; left alone"}, false
+		return refuse("changed while it was being checked")
 	}
 	if ent.SHA256 != curSHA {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
+		return refuse(WhatChanged)
 	}
 
 	var stripped []byte
@@ -593,15 +551,15 @@ func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry Re
 		stripped, ok, err = envfile.Remove(existing, entry.PriorTrimNL)
 	}
 	if err != nil {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	if !ok {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "managed block not intact; left alone"}, false
+		return refuse("does not hold sch's block intact")
 	}
 	if unlinkIfEmpty && len(stripped) == 0 {
 		out, uerr := safefs.RemoveFile(h, base, safefs.Options{UID: rootUID, DryRun: e.DryRun, Prev: &curSHA})
 		if uerr != nil {
-			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: uerr.Error()}, false
+			return refuse(uerr.Error())
 		}
 		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: e.outcome(out)}, true
 	}
@@ -612,12 +570,12 @@ func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry Re
 	}
 	mode, gid, why := keptModeAndGroup(wantMode, ent)
 	if why != "" {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: why}, false
+		return refuse(why)
 	}
 	if _, err := safefs.CreateOrReplace(h, base, stripped, safefs.Options{
 		UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA,
 	}); err != nil {
-		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	detail := "removed managed block"
 	if entry.Prior == PriorAbsent {

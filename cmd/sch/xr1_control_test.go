@@ -38,7 +38,7 @@ func TestHelperXR1User(t *testing.T) {
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
 	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error { return nil }
-	runRootRemoveHelper = func(string, bool, io.Writer, io.Writer) error { return nil }
+	runRootRemoveHelper = func(string, bool, []string, io.Writer, io.Writer) error { return nil }
 	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
 	selfPath = func() (string, error) { return "/usr/local/bin/sch", nil }
 	nowUTC = func() time.Time { return xr1Now }

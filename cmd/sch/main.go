@@ -126,6 +126,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[1] {
+	case "apply", "remove", "root-apply", "root-remove":
+		// P2D1-1: a root sch that may write takes none of its caller's
+		// resource limits (sudo passes them on) before it writes anything.
+		if os.Geteuid() == 0 {
+			if err := proc.ResetLimits(); err != nil {
+				fmt.Fprintf(stderr, "sch %s: refused: %v; nothing was changed\n", args[1], err)
+				return 1
+			}
+		}
+	}
+	switch args[1] {
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
 		return 0
@@ -188,6 +199,8 @@ verify takes:
 remove takes:
   --dry-run                     check every recorded file and change nothing
   --home-only                   remove only your own recorded files (no sudo)
+  --forget PATH                 drop PATH from sch's record and touch no file (repeatable): the way
+                                out of a refusal, once you have made PATH what you want by hand
 `)
 }
 
@@ -634,8 +647,8 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			op = fs[2]
 		}
 		switch outcome {
-		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", "removed", "restored", report.Refused, report.Skipped, report.Kept,
-			"would create", "would replace", "would move", "would update", "would wrap", "would remove", "would restore":
+		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", "removed", "restored", root.Forgotten, report.Refused, report.Skipped, report.Kept,
+			"would create", "would replace", "would move", "would update", "would wrap", "would remove", "would restore", "would forget":
 		default:
 			continue
 		}
@@ -665,7 +678,7 @@ func parseReportAnyChanged(out string) bool {
 			continue
 		}
 		switch fs[0] {
-		case "created", "replaced", "moved", "updated", "wrapped", "removed", "restored":
+		case "created", "replaced", "moved", "updated", "wrapped", "removed", "restored", root.Forgotten:
 			return true
 		}
 	}

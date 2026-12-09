@@ -51,24 +51,41 @@ root-owned system configs.
   (`record.json` there, root-owned 0644) says root wrote it, or it already
   holds the new content, or you passed `--accept-overwrite=<path>` (then a
   0600 copy is made first). Decision 2 amended by Eric 2026-12-09 (XR1-2,
-  decision 28): the SHA-256 of every recorded file other accounts cannot read
-  (its mode gives others no read, such as a 0640 `/etc/npmrc` with a token,
-  or a directory anywhere above it gives others no search, such as a 0644
-  file under a 0700 directory: XF1-2), and of every 0600 copy, is not in
-  `record.json` but in `record-private.json` beside it, root-owned 0600, so
-  no other account gets a hash to test guesses against. (The per-user record
-  is the caller's own 0600 file in a 0700 directory, so all of its hashes are
-  private already.) The private record names the SHA-256 of the
-  `record.json` written with it (XF1-4). Root writes it with every record and
-  reads it in apply, remove and verify; if it is missing, damaged, or was
-  written with another `record.json` (a crash between the two writes),
-  nothing whose hash it held counts as root's: remove refuses each entry that
-  needs one, naming its 0600 copy, and removes the rest, and the next write
-  of the record pairs the two again. A hash lost that way is not recovered:
-  put the file back by hand from its 0600 copy. A non-root `sch preflight`
-  does not read it, and says that the private hashes were not checked
-  (XF1-3). A root record in an earlier v3 format (`sch.record/v1`) is refused
-  as unreadable.
+  decision 28): the SHA-256 of every recorded file other accounts may not be
+  able to read, and of every 0600 copy, is not in `record.json` but only in
+  `record-private.json` beside it, root-owned 0600, so no other account gets
+  a hash to test guesses against. A file counts as private when its mode
+  gives others no read (a 0640 `/etc/npmrc` with a token), when a directory
+  anywhere above it gives others no search (a 0644 file under a 0700
+  directory: XF1-2), or when the file or any directory above it has a POSIX
+  ACL (P2D1-4: an ACL can shut out one account the mode bits let in); when
+  root cannot tell, it counts as private. This is judged again on every
+  apply, so a hash moves out of `record.json` when a directory above the file
+  is closed later (P2D1-6). (The per-user record is the caller's own 0600
+  file in a 0700 directory, so all of its hashes are private already.)
+  `record-private.json` is the whole record, and root writes it first;
+  `record.json` is its copy without the private hashes, written second, for
+  the accounts that cannot read the first (P2D1-1). Root goes by
+  `record-private.json` whenever it is there and readable, so a write of
+  `record.json` that failed or never happened changes nothing. If
+  `record-private.json` is missing or damaged, root goes by `record.json`:
+  remove refuses each entry that needs a hash only the private record held
+  (each refusal says how to end it, below) and removes the rest. A non-root
+  `sch preflight` does not read it, and says that the private hashes were not
+  checked (XF1-3). A root record in an earlier v3 format is refused as
+  unreadable.
+- **A root `sch` takes none of its caller's resource limits** (P2D1-1). `sudo`
+  passes the caller's limits on, and a file size limit made root's writes
+  fail part way. Before it writes anything, `root-apply`, `root-remove`, and
+  `apply` or `remove` run as root set the core dump limit to 0 (a process
+  that reads root-only files never leaves a core), raise the file size limit
+  to unlimited, and the CPU, address space, data and process limits where
+  they can be raised; a file size limit root cannot raise is refused before
+  anything is written. A write past a limit fails rather than kills (SIGXFSZ
+  is ignored). The rest of what a process inherits needs nothing: descriptors
+  above 2 are closed on exec, the working directory is `/`, the environment
+  is not read, every file is created 0600 or 0700 and then given its mode (so
+  the umask does not matter), and Go installs its own signal handlers.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
@@ -77,33 +94,43 @@ root-owned system configs.
   runs offline tool probes from `/`, reads optional policy intent from root
   and per-user `record.json`, and names the recorded files whose hashes only
   root may read as checkable only with `sudo sch verify`.
-- **`sch remove`** (`[--dry-run] [--home-only]`) reverts recorded hardening
-  changes strictly from root and per-user `record.json` in reverse order:
-  verifies and restores single-link `0600` backups (then deletes them), strips
-  intact managed blocks from `npmrc` and `/etc/environment` (preserving any
-  post-apply user lines), unlinks created files matching their recorded SHA-256,
-  leaves post-apply modified files untouched, leaves in place a file that held
-  exactly `sch`'s content before `sch` wrote it, putting back the narrower
-  mode or group apply replaced where that is safe but never another owner,
-  and leaves a file whose entry in either record does not say what was there
-  before `sch` (XR1-3, XF1-6), refuses a file whose post-apply edit a later
-  apply copied aside and names both 0600 copies (XR1-4) until you choose
-  (XF1-1): once the file holds either copy again (put back by hand), or is
-  gone, or both copies are gone, remove leaves the file and any copy as they
-  are and drops the entry; once only the edited copy is gone and the file is
-  still what `sch` wrote, it restores the copy from before `sch`. A copy of an
-  `npmrc` that `sch` had made or merged into before the edit holds `sch`'s
-  block from that apply; remove restores it without that block, and refuses
-  if the block is not intact (P2C3-1). It refuses restores when access or
-  default POSIX ACLs are present, preserves safe modes/groups, removes empty
-  directories created by `sch`, and removes `record.json` (plus
-  `record-private.json`, `.lock` and the empty record directory for root)
-  when clean.
-  Skips `sudo` when root has no `record.json`; refuses under `sudo`/`doas`/`pkexec`.
-- **`sch root-remove`** (`[--dry-run]`) is the zero-exec root removal half
-  invoked by `sch remove` via `sudo -- <sch> root-remove`. It changes to `/`,
-  checks `selfExe()` trust, reads zero caller env/cwd, and touches only paths
-  on the root allowlist listed in root's trusted `record.json`.
+- **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
+  recorded hardening changes strictly from root's and your own record, in
+  reverse order. Its rule, the same in both halves, is simple: it restores or
+  deletes a file only when the file is exactly what `sch` last wrote and any
+  0600 copy it would put back matches its recorded SHA-256. Then it restores
+  the copy (and deletes it), strips `sch`'s intact block from an `npmrc` or
+  `/etc/environment` (any lines you added stay), or unlinks a file `sch`
+  made. A file that already held exactly `sch`'s content before `sch` wrote
+  it stays, with the narrower mode or group apply replaced put back where
+  that is safe, never another owner. A copy of an `npmrc` that `sch` had made
+  or merged into before your edit holds `sch`'s block from that apply; it
+  goes back without that block (P2C3-1).
+
+  Anything else is refused, and remove changes nothing for that file: it was
+  changed after `sch` wrote it, it is missing, its copy does not match or
+  does not hold `sch`'s block intact (P2D1-2, P2D1-3), a later apply copied
+  an edit of it aside (XR1-4), its entry does not say what was there before
+  `sch` (XR1-3), the record cannot vouch for its hash, or it has an ACL a
+  restore would not keep. The refusal says why, and names every copy `sch`
+  made of the file, with its full path and whether it is still there.
+  **There is one way out of every refusal:** make the file what you want by
+  hand (one of the copies, say, or delete it), then run
+  `sch remove --forget=<path>`. That drops the path from `sch`'s record and
+  touches no file, neither the file nor any copy; the copies stay until you
+  delete them, and they may hold a token. The rest of the remove runs as
+  usual. A `--forget` path in neither record is refused.
+
+  Remove removes empty directories created by `sch`, and removes
+  `record.json` (plus `record-private.json`, `.lock` and the empty record
+  directory for root) when nothing is left in it. It skips `sudo` when root
+  has no record, and refuses under `sudo`/`doas`/`pkexec`.
+- **`sch root-remove`** (`[--dry-run] [--forget=<path>]...`) is the zero-exec
+  root removal half invoked by `sch remove` via `sudo -- <sch> root-remove`.
+  It changes to `/`, checks `selfExe()` trust, reads zero caller env/cwd, and
+  touches only paths on the root allowlist listed in root's trusted record.
+  A `--forget` path not in root's record is passed over (`sch remove` refuses
+  it if your record does not have it either).
 - **`sch preflight`** runs both halves as a dry run, and `sch` writes nothing.
   The package managers the user half asks their version (never as root) run
   as you, in `/`, with a fixed environment: Python with

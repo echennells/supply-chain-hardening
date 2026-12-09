@@ -38,35 +38,23 @@ func xf1UserCopies(tr *testfs.Tree, dir, prefix string) map[string]string {
 }
 
 // XF1-1, user half: XR1-4's refusal for ~/.cargo/cooldown.toml never
-// cleared. Once the person has put back a version by hand, remove leaves the
-// file and its copies and drops the entry; once only the edited copy is gone,
-// it puts back the one from before sch. An unrelated edit is still refused,
-// and the refusal says how it ends.
+// cleared. Review 2d-product-1 replaced the guesses about what the person
+// meant with one way out: remove refuses the file, names both copies, and
+// says to run sch remove --forget=<path>. Whatever the person does by hand,
+// that ends it and leaves the file and its copies as the person left them.
 func TestXF1_1UserEditedBackupsRefusalEnds(t *testing.T) {
 	const cd = "/home/u/.cargo/cooldown.toml"
 	for _, c := range []struct {
-		name         string
-		act          func(tr *testfs.Tree, live, edited, b1, b2 string)
-		wantFile     func(orig, live, edited string) string
-		wantWord     string
-		keepB1       bool
-		keepB2       bool
-		wantRecord   bool
-		wantInDetail string
+		name string
+		act  func(tr *testfs.Tree, live, edited, b1, b2 string)
 	}{
-		{name: "put back the edited version",
-			act: func(tr *testfs.Tree, live, edited, b1, b2 string) {
-				tr.File(cd, edited, testfs.UID, testfs.UserGID, 0o644)
-			},
-			wantFile: func(orig, live, edited string) string { return edited }, wantWord: "unchanged", keepB1: true, keepB2: true, wantInDetail: "put back by hand"},
-		{name: "deleted the edited copy",
-			act:      func(tr *testfs.Tree, live, edited, b1, b2 string) { os.Remove(tr.Path("/home/u/.cargo/" + b2)) },
-			wantFile: func(orig, live, edited string) string { return orig }, wantWord: "restored", wantInDetail: "restored from"},
-		{name: "an unrelated edit",
-			act: func(tr *testfs.Tree, live, edited, b1, b2 string) {
-				tr.File(cd, live+"\n# unrelated\n", testfs.UID, testfs.UserGID, 0o644)
-			},
-			wantFile: func(orig, live, edited string) string { return live + "\n# unrelated\n" }, wantWord: "refused", keepB1: true, keepB2: true, wantRecord: true, wantInDetail: "delete both copies"},
+		{"put back the edited version", func(tr *testfs.Tree, live, edited, b1, b2 string) {
+			tr.File(cd, edited, testfs.UID, testfs.UserGID, 0o644)
+		}},
+		{"deleted the edited copy", func(tr *testfs.Tree, live, edited, b1, b2 string) { os.Remove(tr.Path("/home/u/.cargo/" + b2)) }},
+		{"an unrelated edit", func(tr *testfs.Tree, live, edited, b1, b2 string) {
+			tr.File(cd, live+"\n# unrelated\n", testfs.UID, testfs.UserGID, 0o644)
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tr := xr1UserHost(t)
@@ -88,23 +76,29 @@ func TestXF1_1UserEditedBackupsRefusalEnds(t *testing.T) {
 				t.Fatalf("setup: copies %v", copies)
 			}
 			first := xf1Line(xr1RunUser(t, tr, "remove", "--home-only"), cd)
-			if !strings.Contains(first, "refused") || !strings.Contains(first, "delete both copies") {
-				t.Errorf("XF1-1: the first remove does not say how it ends: %q", first)
+			if !strings.Contains(first, "refused") || !strings.Contains(first, "/home/u/.cargo/"+b1) || !strings.Contains(first, "/home/u/.cargo/"+b2) ||
+				!strings.Contains(first, "sch remove --forget="+cd) {
+				t.Errorf("XF1-1: the first remove does not name the copies and the way out: %q", first)
 			}
 			c.act(tr, live, edited, b1, b2)
+			want, _ := tr.Read(cd)
+			kept1, kept2 := tr.Exists("/home/u/.cargo/"+b1), tr.Exists("/home/u/.cargo/"+b2)
 			out := xr1RunUser(t, tr, "remove", "--home-only")
-			line := xf1Line(out, cd)
-			if !strings.Contains(line, c.wantWord) || !strings.Contains(line, c.wantInDetail) {
-				t.Fatalf("XF1-1: remove after the person %s: %q; want %q with %q\n%s", c.name, line, c.wantWord, c.wantInDetail, out)
+			if line := xf1Line(out, cd); !strings.Contains(line, "refused") || !strings.Contains(line, "--forget="+cd) {
+				t.Fatalf("XF1-1: remove after the person %s: %q\n%s", c.name, line, out)
 			}
-			if got, _ := tr.Read(cd); got != c.wantFile(orig, live, edited) {
-				t.Fatalf("XF1-1: %s after remove is %q", cd, got)
+			out = xr1RunUser(t, tr, "remove", "--home-only", "--forget="+cd)
+			if line := xf1Line(out, cd); !strings.Contains(line, "forgotten") || !strings.Contains(out, "EXIT 0") {
+				t.Fatalf("XF1-1: the way out after the person %s: %q\n%s", c.name, line, out)
 			}
-			if tr.Exists("/home/u/.cargo/"+b1) != c.keepB1 || tr.Exists("/home/u/.cargo/"+b2) != c.keepB2 {
-				t.Fatalf("XF1-1: copies after remove: %v %v; want %v %v", tr.Exists("/home/u/.cargo/"+b1), tr.Exists("/home/u/.cargo/"+b2), c.keepB1, c.keepB2)
+			if got, _ := tr.Read(cd); got != want {
+				t.Fatalf("XF1-1: the way out changed %s to %q", cd, got)
 			}
-			if tr.Exists(xr1UserRec) != c.wantRecord {
-				t.Fatalf("XF1-1: the user's record present %v; want %v\n%s", tr.Exists(xr1UserRec), c.wantRecord, out)
+			if tr.Exists("/home/u/.cargo/"+b1) != kept1 || tr.Exists("/home/u/.cargo/"+b2) != kept2 {
+				t.Fatal("XF1-1: the way out changed the copies")
+			}
+			if tr.Exists(xr1UserRec) {
+				t.Fatalf("XF1-1: the user's record is still there\n%s", out)
 			}
 		})
 	}

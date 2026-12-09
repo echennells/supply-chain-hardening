@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -132,6 +133,11 @@ type Executor struct {
 	Resolver *trust.Resolver
 	Allow    Allowlist
 	DryRun   bool
+	// Forget (remove only): paths whose entries remove drops from the record
+	// without looking at or touching the file or any copy (sch remove
+	// --forget), the way out of every refusal. A path not in the record is
+	// passed over: sch remove refuses one neither half dropped.
+	Forget []string
 }
 
 // installWrapper puts the wrapper in place; a variable so a test can make it
@@ -249,6 +255,11 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 	// with steps; a preview that only could not read root's private record
 	// (XF1-3) has nothing to rewrite.
 	changed := recProblem != nil && !errors.Is(recProblem, errPrivateNotRoot) && len(steps) > 0
+	// P2D1-6: every step of a real run judges its file's privacy again
+	// (hashPrivate), so a directory closed since the last apply moves the
+	// hash out of the 0644 record even when no file changes: any entry that
+	// differs is saved. (A dry run does not look, so it does not say so.)
+	before := maps.Clone(rec.Files)
 	stopped := 0
 	for i, s := range steps {
 		var r report.Result
@@ -269,6 +280,9 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 			stopped = i + 1
 		}
 		results = append(results, r)
+	}
+	if !e.DryRun && !RecordFilesEqual(before, rec.Files) {
+		changed = true
 	}
 	canStamp := len(steps) > 0 && stopped == 0 && (!report.AnyRefused(results) || (o.SkipRefused && anyStepSucceeded(results)))
 	if canStamp {
@@ -603,7 +617,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(s.mode))}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, name)}
 		switch {
 		case ent.Kind == safefs.Missing || v2Ours:
 			entry.Prior = PriorAbsent
@@ -747,7 +761,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		opts.Prev = &ent.SHA256
 		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
 			if !e.DryRun {
-				entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(mode))}
+				entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, name)}
 				if !tracked {
 					entry.Prior = PriorPreexisting
 				}
@@ -790,7 +804,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(mode))}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, name)}
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
@@ -884,7 +898,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, uint32(mode))}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: e.hashPrivate(h, name)}
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
@@ -935,7 +949,7 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		if err != nil {
 			return refused(s, err.Error())
 		}
-		rec.set(s.dest, sum, e.hashPrivate(h, uint32(s.mode)))
+		rec.set(s.dest, sum, e.hashPrivate(h, name))
 		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 	}
 	if ent.Kind != safefs.Regular && ent.Kind != safefs.Symlink {
@@ -954,13 +968,13 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		}
 		return refused(s, fmt.Sprintf("the wrapper could not be installed, so the tool was moved back: %v", err))
 	}
-	rec.set(s.dest, sum, e.hashPrivate(h, uint32(s.mode)))
+	rec.set(s.dest, sum, e.hashPrivate(h, name))
 	if ent.Kind == safefs.Symlink {
 		rec.setLink(real, ent.Target)
 	} else {
-		// The tool keeps its inode, so its mode: a tool others may not read
-		// keeps its hash private (decision 28, hashPrivate).
-		rec.set(real, ent.SHA256, e.hashPrivate(h, ent.Info.Perm()))
+		// The tool keeps its inode, so its mode and ACL: a tool others may
+		// not read keeps its hash private (decision 28, hashPrivate).
+		rec.set(real, ent.SHA256, e.hashPrivate(h, filepath.Base(real)))
 	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: "wrapped", Detail: "the tool is at " + real, Reason: s.reason}
 }

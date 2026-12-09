@@ -80,6 +80,12 @@ func HasACL(fd int) (bool, error) {
 	return false, err
 }
 
+// DirHasACL reports whether the directory under fd, a handle the trust walk
+// returned, has a POSIX ACL, access or default (P2D1-4: decision 28 counts a
+// file under one as private). It asks through a descriptor it opens on the
+// directory itself, readable, so it works whatever fd was opened with.
+func DirHasACL(fd int) (bool, error) { return readDirACL(fd) }
+
 // HasDefaultACL reports whether the directory under fd has a POSIX default
 // ACL, which every entry created inside it inherits (S3C2R3-2). fd must be a
 // readable directory descriptor (as returned by Resolver.OpenDir).

@@ -53,52 +53,49 @@ func TestXR1RootRecordParseKeepsPrivateHashesOut(t *testing.T) {
 	}
 }
 
-func TestXR1SplitAndMergePrivate(t *testing.T) {
+// Root's private record is the whole record; record.json is its copy
+// without the sha256 of a private file or of any copy.
+func TestXR1PublicViewAndPrivateRecord(t *testing.T) {
 	h1, h2, h3 := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
 	bak := "npmrc.1.2026-12-09@00:00:00~"
 	rec := newRecord()
 	rec.SetEntry("/etc/npmrc", RecordEntry{SHA256: h1, SHA256Private: true, Prior: PriorBackup, Backup: bak, BackupSHA256: h2})
 	rec.SetEntry("/etc/pip.conf", RecordEntry{SHA256: h3, Prior: PriorAbsent})
-	pub, priv := splitPrivate(rec)
-	raw, _ := json.Marshal(pub)
+	raw, _ := json.Marshal(publicView(rec))
 	if strings.Contains(string(raw), h1) || strings.Contains(string(raw), h2) || !strings.Contains(string(raw), h3) {
 		t.Fatalf("0644 record: %s", raw)
 	}
 	if _, err := parseRootRecord(raw); err != nil {
-		t.Fatalf("the split record does not parse: %v", err)
+		t.Fatalf("the 0644 record does not parse: %v", err)
 	}
+	priv := rec
+	priv.Schema = privateSchema
 	praw, _ := json.Marshal(priv)
-	got, err := parsePrivate(praw)
+	back, err := parseRecord(praw, rootPrivate)
 	if err != nil {
 		t.Fatalf("private record %s: %v", praw, err)
 	}
-	back, _ := parseRootRecord(raw)
-	mergePrivate(&back, got)
 	if !RecordFilesEqual(back.Files, rec.Files) {
 		t.Fatalf("round trip: %+v; want %+v", back.Files, rec.Files)
 	}
-	// A backup hash is bound to its backup's name.
-	got.Files["/etc/npmrc"] = privateEntry{SHA256: h1, Backup: "npmrc.1.2026-12-09@00:00:09~", BackupSHA256: h2}
-	back2, _ := parseRootRecord(raw)
-	mergePrivate(&back2, got)
-	if back2.Files["/etc/npmrc"].BackupSHA256 != "" {
-		t.Fatal("a private hash for another backup was used")
-	}
 	for _, bad := range []string{
-		`{"schema":"sch.root-record-private/v1","files":{"/etc/npmrc":{}}}`,
-		`{"schema":"sch.root-record-private/v1","files":{"/etc/npmrc":{"sha256":"short"}}}`,
-		`{"schema":"sch.root-record-private/v1","files":{"/etc/npmrc":{"backup_sha256":"` + h2 + `"}}}`,
-		`{"schema":"sch.root-record-private/v1","files":{"rel":{"sha256":"` + h1 + `"}}}`,
-		`{"schema":"sch.root-record-private/v1","files":{}}{}`,
+		`{"schema":"sch.root-record-private/v1","files":{}}`,
+		`{"schema":"sch.root-record-private/v2","record_sha256":"` + h1 + `","files":{}}`,
+		`{"schema":"sch.root-record-private/v2","files":{"/etc/npmrc":{"sha256":"short"}}}`,
+		`{"schema":"sch.root-record-private/v2","files":{"rel":{"sha256":"` + h1 + `"}}}`,
+		`{"schema":"sch.root-record-private/v2","files":{}}{}`,
+		`{"schema":"sch.root-record/v1","files":{}}`,
 		`{"schema":"sch.record/v1","files":{}}`,
 	} {
-		if _, err := parsePrivate([]byte(bad)); err == nil {
-			t.Errorf("parsePrivate accepted %s", bad)
+		if _, err := parseRecord([]byte(bad), rootPrivate); err == nil {
+			t.Errorf("the private record parse accepted %s", bad)
 		}
 	}
 }
 
-func TestXR1EditedBackupsKeptAndPrivacySticky(t *testing.T) {
+// Every edited copy is kept in the record, and so is the sha256 of what sch
+// wrote before the edit, which stays private once it was.
+func TestXR1EditedBackupsKeptAndKeptHashStaysPrivate(t *testing.T) {
 	h1, h2 := strings.Repeat("1", 64), strings.Repeat("2", 64)
 	b1, b2, b3 := "pip.conf.1.2026-12-09@00:00:00~", "pip.conf.1.2026-12-09@00:00:01~", "pip.conf.1.2026-12-09@00:00:02~"
 	rec := newRecord()
@@ -141,43 +138,22 @@ func TestXR1DamagedPrivateRecord(t *testing.T) {
 		"not json":       func(tr *testfs.Tree) { tr.File(privAbs, "{", 0, 0, 0o600) },
 		"world-readable": func(tr *testfs.Tree) { os.Chmod(tr.Path(privAbs), 0o644) },
 		"owned by a user": func(tr *testfs.Tree) {
-			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","files":{}}`, testfs.UID, testfs.UserGID, 0o600)
+			tr.File(privAbs, `{"schema":"sch.root-record-private/v2","files":{}}`, testfs.UID, testfs.UserGID, 0o600)
 		},
 		"earlier format": func(tr *testfs.Tree) { tr.File(privAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o600) },
-		// XF1-4: written for another record.json, or before the pair was bound.
-		"another record's": func(tr *testfs.Tree) {
+		"earlier private format": func(tr *testfs.Tree) {
 			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","record_sha256":"`+strings.Repeat("0", 64)+`","files":{}}`, 0, 0, 0o600)
-		},
-		"unbound": func(tr *testfs.Tree) {
-			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","files":{}}`, 0, 0, 0o600)
-		},
-		"without the hashes": func(tr *testfs.Tree) {
-			raw, _ := tr.Read(recordAbs)
-			sum := sha256.Sum256([]byte(raw))
-			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","record_sha256":"`+hex.EncodeToString(sum[:])+`","files":{}}`, 0, 0, 0o600)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tr, ex, o := setup(t)
 			damage(tr)
 			_, _, problem := loadRecord(ex)
-			if name == "without the hashes" {
-				// It belongs with record.json; the entries it has nothing
-				// for simply have no hash, so remove refuses them one by one.
-				if problem != nil {
-					t.Fatalf("problem %v", problem)
-				}
-				rs := ex.Remove(context.Background())
-				if !report.AnyRefused(rs) {
-					t.Fatalf("remove went ahead without the hashes:\n%s", xr1Outcomes(rs))
-				}
-				return
-			}
 			if problem == nil || !strings.Contains(problem.Error(), "private record") {
 				t.Fatalf("problem %v", problem)
 			}
-			// XF1-4: /etc/npmrc, whose hash was private, is refused; the
-			// record stays for it.
+			// /etc/npmrc, whose hash was private, is refused; the record
+			// stays for it.
 			rs := ex.Remove(context.Background())
 			if npm := xf1Result(rs, "/etc/npmrc"); npm.Outcome != report.Refused || !tr.Exists(recordAbs) || !tr.Exists("/etc/npmrc") {
 				t.Fatalf("remove went ahead:\n%s", xr1Outcomes(rs))
@@ -210,9 +186,8 @@ func TestXR1_3RootEntryWithoutPriorLeftAlone(t *testing.T) {
 	tr.File("/etc/pip.conf", body, 0, 0, 0o644)
 	tr.Dirs(RecordDir)
 	pub := `{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + hex.EncodeToString(sum[:]) + `"}}}` + "\n"
-	pubSum := sha256.Sum256([]byte(pub))
 	tr.File(RecordDir+"/"+RecordName, pub, 0, 0, 0o644)
-	tr.File(RecordDir+"/"+PrivateName, `{"schema":"sch.root-record-private/v1","record_sha256":"`+hex.EncodeToString(pubSum[:])+`","files":{}}`+"\n", 0, 0, 0o600)
+	tr.File(RecordDir+"/"+PrivateName, strings.Replace(pub, "sch.root-record/v1", privateSchema, 1), 0, 0, 0o600)
 	rs := ex.Remove(context.Background())
 	if !report.AnyRefused(rs) || !strings.Contains(rs[0].Detail, "does not say what was here before sch") {
 		t.Fatalf("an entry without prior was not refused: %+v", rs)
