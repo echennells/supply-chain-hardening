@@ -57,6 +57,7 @@ type Options struct {
 	YarnVersion       string   `json:"yarn_version,omitempty"`
 	ComposerVersion   string   `json:"composer_version,omitempty"`
 	AcceptOverwrite   []string `json:"accept_overwrite,omitempty"`
+	SkipRefused       bool     `json:"skip_refused,omitempty"`
 }
 
 // ParseOptions reads Options as JSON. Unknown fields, a missing window, a
@@ -84,6 +85,7 @@ func ParseOptions(r io.Reader) (Options, error) {
 		YarnVersion       string   `json:"yarn_version"`
 		ComposerVersion   string   `json:"composer_version"`
 		AcceptOverwrite   []string `json:"accept_overwrite"`
+		SkipRefused       bool     `json:"skip_refused"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -117,6 +119,7 @@ func ParseOptions(r io.Reader) (Options, error) {
 		YarnVersion:       raw.YarnVersion,
 		ComposerVersion:   raw.ComposerVersion,
 		AcceptOverwrite:   raw.AcceptOverwrite,
+		SkipRefused:       raw.SkipRefused,
 	}
 	if err := o.Validate(); err != nil {
 		return Options{}, err

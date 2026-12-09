@@ -12,11 +12,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -121,10 +123,12 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	return rep.ExitCode(strict, failOn)
 }
 
-// saveUserRecord records the per-user declared policy intent and file hashes
-// under <xdg>/supply-chain-hardening/record.json (zero secrets). Unchanged
-// repeat applies skip writing so `sch apply` stays idempotent.
-func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan) string {
+// saveUserRecord records the per-user declared policy intent, created
+// directories, and original pre-sch file metadata under
+// <xdg>/supply-chain-hardening/record.json (zero secrets). Refused, skipped,
+// kept, and untouched CreateOnly files are never claimed. Unchanged repeat
+// applies skip writing so `sch apply` stays idempotent.
+func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, userRs []report.Result) string {
 	hs, err := homeOf(euid)
 	if err != nil || hs.dir == "" {
 		return ""
@@ -137,6 +141,42 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	if ex.Home != "" && !underHome(ex.Home, recDir) {
 		return ""
 	}
+
+	// Exclude root-allowlisted /root paths on bare-root full apply so root's
+	// system record owns them exclusively without double-claiming.
+	allow := root.DefaultAllowlist()
+	rootOwnedFile := func(dest string) bool {
+		if euid != 0 || f.homeOnly {
+			return false
+		}
+		_, okW := allow.Match(root.OpWriteFile, dest)
+		_, okM := allow.Match(root.OpMergeNpmrc, dest)
+		return okW || okM
+	}
+
+	// Check whether at least one non-refused, non-CreateOnly-kept file step
+	// succeeded before creating supply-chain-hardening/record.json.
+	succeeded := 0
+	for i, s := range p.Steps {
+		if s.Op != plan.WriteFile && s.Op != plan.MergeNpmrc {
+			continue
+		}
+		if rootOwnedFile(s.Dest) || i >= len(userRs) {
+			continue
+		}
+		out := userRs[i].Outcome
+		if out == report.Refused || out == report.Skipped || out == report.Kept {
+			continue
+		}
+		if sr, ok := ex.Records[s.Dest]; ok && sr.KeptCreate {
+			continue
+		}
+		succeeded++
+	}
+	if succeeded == 0 {
+		return ""
+	}
+
 	xdgH, err := r.OpenDir(xdg, ex.Policy)
 	if err != nil {
 		return ""
@@ -151,21 +191,74 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	}
 	defer dirH.Close()
 
-	files := map[string]root.RecordEntry{}
-	for _, s := range p.Steps {
+	rec := root.Record{Schema: root.RecordSchema, Files: map[string]root.RecordEntry{}}
+	var prevSum *[32]byte
+	var prevRec root.Record
+	hasPrev := false
+	if meta, serr := safefs.Stat(dirH, root.RecordName); serr == nil && meta.Kind == safefs.Regular && meta.Info.Size <= 1<<20 {
+		if fh, ferr := dirH.OpenFileAt(root.RecordName); ferr == nil {
+			raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (1<<20)+1))
+			fh.Close()
+			if rerr == nil && len(raw) <= 1<<20 {
+				s := sha256.Sum256(raw)
+				prevSum = &s
+				if parsed, perr := root.ParseRecord(raw); perr == nil {
+					prevRec = parsed
+					hasPrev = true
+					// Clone previous tracked files/order/dirs so SetEntry preserves
+					// original pre-sch Prior/Backup metadata across repeat applies.
+					for k, v := range parsed.Files {
+						rec.Files[k] = v
+					}
+					rec.Order = append(rec.Order, parsed.Order...)
+					rec.CreatedDirs = append(rec.CreatedDirs, parsed.CreatedDirs...)
+				}
+			}
+		}
+	}
+
+	for i, s := range p.Steps {
 		if s.Op != plan.WriteFile && s.Op != plan.MergeNpmrc {
 			continue
 		}
-		if fh, ferr := r.OpenFile(s.Dest, ex.Policy); ferr == nil {
-			fi := fh.Info()
-			if fi.IsRegular() && fi.Size <= 4<<20 {
-				if raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (4<<20)+1)); rerr == nil && len(raw) <= 4<<20 {
-					sum := sha256.Sum256(raw)
-					files[s.Dest] = root.RecordEntry{SHA256: hex.EncodeToString(sum[:])}
-				}
-			}
-			fh.Close()
+		if rootOwnedFile(s.Dest) || i >= len(userRs) {
+			continue
 		}
+		out := userRs[i].Outcome
+		if out == report.Refused || out == report.Skipped || out == report.Kept {
+			continue
+		}
+		sr, hasSR := ex.Records[s.Dest]
+		if hasSR && sr.KeptCreate {
+			continue
+		}
+		sumHex := sr.SHA256
+		if sumHex == "" {
+			if fh, ferr := r.OpenFile(s.Dest, ex.Policy); ferr == nil {
+				fi := fh.Info()
+				if fi.IsRegular() && fi.Size <= 4<<20 {
+					if raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (4<<20)+1)); rerr == nil && len(raw) <= 4<<20 {
+						sum := sha256.Sum256(raw)
+						sumHex = hex.EncodeToString(sum[:])
+					}
+				}
+				fh.Close()
+			}
+		}
+		if sumHex == "" {
+			continue
+		}
+		entry := root.RecordEntry{
+			SHA256:       sumHex,
+			Prior:        sr.Prior,
+			Backup:       sr.Backup,
+			BackupSHA256: sr.BackupSHA256,
+			PriorMode:    sr.PriorMode,
+		}
+		rec.SetEntry(s.Dest, entry)
+	}
+	for _, d := range ex.CreatedDirs {
+		rec.AddCreatedDir(d)
 	}
 
 	wantIntent := root.Intent{
@@ -181,29 +274,13 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		HomeOnly:               f.homeOnly,
 		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
 	}
-
-	var prevSum *[32]byte
-	if meta, serr := safefs.Stat(dirH, root.RecordName); serr == nil && meta.Kind == safefs.Regular && meta.Info.Size <= 1<<20 {
-		if fh, ferr := dirH.OpenFileAt(root.RecordName); ferr == nil {
-			raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (1<<20)+1))
-			fh.Close()
-			if rerr == nil && len(raw) <= 1<<20 {
-				s := sha256.Sum256(raw)
-				prevSum = &s
-				if prevRec, perr := root.ParseRecord(raw); perr == nil {
-					if prevRec.Intent.SamePolicy(&wantIntent) && recordFilesEqual(prevRec.Files, files) {
-						return ""
-					}
-				}
-			}
-		}
+	if hasPrev && prevRec.Intent.SamePolicy(&wantIntent) &&
+		recordFilesEqual(prevRec.Files, rec.Files) &&
+		slices.Equal(prevRec.Order, rec.Order) &&
+		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) {
+		return ""
 	}
-
-	rec := root.Record{
-		Schema: root.RecordSchema,
-		Intent: &wantIntent,
-		Files:  files,
-	}
+	rec.Intent = &wantIntent
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return fmt.Sprintf("user intent record not written: %v", err)

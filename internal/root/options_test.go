@@ -30,6 +30,7 @@ var reviewedOptions = map[string]struct {
 	"YarnVersion":       {reflect.String, "probed Yarn X.Y.Z version; reaches enableHardenedMode tier only"},
 	"ComposerVersion":   {reflect.String, "probed Composer X.Y.Z version; reaches audit-block tier only"},
 	"AcceptOverwrite":   {reflect.Slice, "allowlisted write paths root may replace after a 0600 copy"},
+	"SkipRefused":       {reflect.Bool, "when true, apply clean steps and leave refused files untouched instead of aborting all"},
 }
 
 func TestOptionsFieldsAreReviewed(t *testing.T) {

@@ -5,6 +5,7 @@ package root
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -172,7 +173,9 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 	if !e.DryRun && len(steps) > 0 {
 		check := &Executor{Resolver: e.Resolver, Allow: e.Allow, DryRun: true}
 		if rs := check.run(ctx, steps, o, f); report.AnyRefused(rs) {
-			return notApplied(rs, "not applied: another step was refused, so nothing was changed")
+			if !o.SkipRefused || !anyStepSucceeded(rs) {
+				return notApplied(rs, "not applied: another step was refused, so nothing was changed")
+			}
 		}
 		afterCheck()
 	}
@@ -259,12 +262,13 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 		if report.Changes(r.Outcome) {
 			changed = true
 		}
-		if r.Outcome == report.Refused && !e.DryRun && stopped == 0 {
+		if r.Outcome == report.Refused && !e.DryRun && !o.SkipRefused && stopped == 0 {
 			stopped = i + 1
 		}
 		results = append(results, r)
 	}
-	if len(steps) > 0 && stopped == 0 && !report.AnyRefused(results) {
+	canStamp := len(steps) > 0 && stopped == 0 && (!report.AnyRefused(results) || (o.SkipRefused && anyStepSucceeded(results)))
+	if canStamp {
 		wantIntent := intentFromOptions(o, f.Now)
 		if changed || !rec.Intent.SamePolicy(&wantIntent) {
 			rec.Intent = &wantIntent
@@ -452,8 +456,12 @@ func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending 
 		if err != nil {
 			return refused(s, err.Error())
 		}
-		if e.DryRun && out == safefs.Created {
-			pending[s.dest] = true
+		if out == safefs.Created {
+			if e.DryRun {
+				pending[s.dest] = true
+			} else {
+				rec.AddCreatedDir(s.dest)
+			}
 		}
 		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 	case OpWriteFile:
@@ -484,9 +492,12 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	opts := safefs.Options{UID: rootUID, GID: rootGID, Mode: s.mode, DryRun: e.DryRun, Prev: rec.sum(s.dest)}
 	sum := sha256.Sum256(s.content)
 	detail := ""
+	cpName := ""
+	v2Ours := false
 	if ent.Kind == safefs.Regular && ent.SHA256 != sum && !rec.ours(s.dest, ent.SHA256) {
 		if s.selfCheck != "" && selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours {
 			opts.Prev = &ent.SHA256
+			v2Ours = true
 		} else if s.selfCheck != "" {
 			// D3, v2 parity (tasks/yarn.yml:100-138, tasks/composer.yml:159-224,
 			// SCH_UCF_FOREIGN=refuse): root's own config is what `sudo yarn` or
@@ -506,6 +517,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 				if err != nil {
 					return refused(s, err.Error())
 				}
+				cpName = filepath.Base(cp)
 				if reused {
 					detail = "an identical 0600 copy already exists at " + cp
 				} else {
@@ -519,7 +531,19 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	if err != nil {
 		return refused(s, err.Error())
 	}
-	rec.set(s.dest, sum)
+	if !e.DryRun {
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+		switch {
+		case ent.Kind == safefs.Missing || v2Ours:
+			entry.Prior = PriorAbsent
+		case cpName != "":
+			entry.Prior = PriorBackup
+			entry.Backup = cpName
+			entry.BackupSHA256 = hex.EncodeToString(ent.SHA256[:])
+			entry.PriorMode = ent.Info.Perm()
+		}
+		rec.SetEntry(s.dest, entry)
+	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: detail, Reason: s.reason}
 }
 
@@ -631,10 +655,13 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	}
 	sum := sha256.Sum256(res.Content)
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
+	cpName := ""
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
 		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
-			rec.set(s.dest, sum)
+			if !e.DryRun {
+				rec.set(s.dest, sum)
+			}
 			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: string(safefs.Unchanged), Detail: strings.Join(notes, "; "), Reason: s.reason}
 		}
 		if res.Copy {
@@ -645,6 +672,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 				if err != nil {
 					return refused(s, err.Error())
 				}
+				cpName = filepath.Base(cp)
 				if reused {
 					notes = append(notes, "an identical 0600 copy already exists at "+cp)
 				} else {
@@ -657,7 +685,22 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	if err != nil {
 		return refused(s, err.Error())
 	}
-	rec.set(s.dest, sum)
+	if !e.DryRun {
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+		switch {
+		case ent.Kind == safefs.Missing:
+			entry.Prior = PriorAbsent
+		case cpName != "":
+			entry.Prior = PriorBackup
+			entry.Backup = cpName
+			entry.BackupSHA256 = hex.EncodeToString(ent.SHA256[:])
+			entry.PriorMode = ent.Info.Perm()
+		default:
+			entry.Prior = PriorMergedNpmrc
+			entry.PriorMode = ent.Info.Perm()
+		}
+		rec.SetEntry(s.dest, entry)
+	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: strings.Join(notes, "; "), Reason: s.reason}
 }
 
@@ -702,7 +745,17 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 	if err != nil {
 		return refused(s, err.Error())
 	}
-	rec.set(s.dest, sum)
+	if !e.DryRun {
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+		if ent.Kind == safefs.Missing {
+			entry.Prior = PriorAbsent
+		} else if out != safefs.Unchanged {
+			entry.Prior = PriorMergedEnv
+			entry.PriorMode = ent.Info.Perm()
+			entry.PriorTrimNL = len(existing) > 0 && existing[len(existing)-1] != '\n'
+		}
+		rec.SetEntry(s.dest, entry)
+	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 }
 
@@ -759,6 +812,23 @@ func (e *Executor) outcome(o safefs.Outcome) string {
 		return "would create"
 	case safefs.Replaced:
 		return "would replace"
+	case safefs.Removed:
+		return "would remove"
+	case safefs.Restored:
+		return "would restore"
 	}
 	return "would " + string(o)
+}
+
+func anyStepSucceeded(rs []report.Result) bool {
+	recPath := RecordDir + "/" + RecordName
+	for _, r := range rs {
+		if r.Dest == recPath || r.Op == string(OpEnsureDir) {
+			continue
+		}
+		if r.Outcome != report.Refused && r.Outcome != report.Skipped && r.Outcome != report.Kept {
+			return true
+		}
+	}
+	return false
 }
