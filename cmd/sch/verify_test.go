@@ -122,10 +122,15 @@ func TestNonRootVerifyReadsUserRecord(t *testing.T) {
 		t.Fatalf("user verify --json missing recorded intent:\n%s", outV)
 	}
 	// P2B1-12: invalid relative HOME must exit 2 for non-root callers (decision 16).
-	t.Setenv("HOME", "relative/bad")
-	outBad, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperVerifyRealHome", tr.Root, "verify", "--quiet", "--fail-on=never")
-	if err != nil || !strings.Contains(outBad, "EXIT 2") {
-		t.Fatalf("invalid HOME expected EXIT 2: err=%v\n%s", err, outBad)
+	// Pass HOME via child args because testfs.RunAs resets cmd.Env.
+	outBad, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperVerifyRealHome", tr.Root, "relative/bad", "verify", "--quiet", "--fail-on=never")
+	if err != nil || !strings.Contains(outBad, "EXIT 2") || !strings.Contains(outBad, "HOME is relative/bad, which cannot be the home directory:") {
+		t.Fatalf("invalid HOME expected EXIT 2 with HOME error: err=%v\n%s", err, outBad)
+	}
+	// Control: a valid absolute HOME exits 0 through the same real callerHome path.
+	outGood, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperVerifyRealHome", tr.Root, "/home/u", "verify", "--quiet", "--fail-on=never")
+	if err != nil || !strings.Contains(outGood, "EXIT 0") {
+		t.Fatalf("valid HOME expected EXIT 0: err=%v\n%s", err, outGood)
 	}
 }
 
@@ -133,6 +138,7 @@ func TestHelperVerifyRealHome(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
 	homeOf = callerHome
-	code, out, errs := runSch("", append([]string{"sch"}, args[1:]...)...)
+	t.Setenv("HOME", args[1])
+	code, out, errs := runSch("", append([]string{"sch"}, args[2:]...)...)
 	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
 }
