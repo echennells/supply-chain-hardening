@@ -54,10 +54,12 @@ import (
 //     whose group is inside the map it names the group the directory already
 //     has, and succeeds; for one outside it root has no capability over the
 //     inode, and an owner may only set a group it is in, which the part above
-//     has ruled out. Not measured, and it may not hold: a filesystem whose
-//     server decides (NFS, FUSE without default_permissions), or one mounted
-//     inside the namespace. There the call may be granted: the directory is
-//     then refused (not EPERM), but its group is changed (review 2, EF2-6);
+//     has ruled out. A filesystem whose server decides (NFS, FUSE, the
+//     others in isRemoteFSMagic) is refused before the call. Not measured,
+//     and it may not hold: such a filesystem missing from that list, or one
+//     mounted inside the namespace. There the call may be granted: the
+//     directory is then refused (not EPERM), but its group is changed
+//     (review 2, EF2-6);
 //   - CONTROL: the kernel does set the owner the directory already has. So
 //     the refusal above is about the group, not about the directory (the
 //     immutable or append-only flag) or the call (a filter that refuses every
