@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1964,7 +1963,7 @@ func parsePosFloat(s string) (float64, error) {
 		return 0, fmt.Errorf("invalid number")
 	}
 	f, err := strconv.ParseFloat(t, 64)
-	if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+	if err != nil || f < 0 || f-f != 0 {
 		return 0, fmt.Errorf("invalid number")
 	}
 	return f, nil
