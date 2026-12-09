@@ -198,7 +198,7 @@ func TestZeroStepRunWritesNothing(t *testing.T) {
 	tr.SameSnapshot(before)
 	// CONTROL: a run with a step makes both, and rewrites the record.
 	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "created", "updated")
-	if !tr.Exists(lockAbs) || readRecord(t, tr).Schema != recordSchema {
+	if !tr.Exists(lockAbs) || readRecord(t, tr).Schema != rootRecordSchema {
 		t.Fatal("CONTROL: a run with a step wrote no lock file or record")
 	}
 }
@@ -208,7 +208,7 @@ func TestZeroStepRunWritesNothing(t *testing.T) {
 func TestDryRunRecordResolves(t *testing.T) {
 	tr, ex := hostTree(t)
 	tr.Dirs("/srv/fake/supply-chain-hardening")
-	tr.File("/srv/fake/supply-chain-hardening/record.json", `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o644)
+	tr.File("/srv/fake/supply-chain-hardening/record.json", `{"schema":"sch.root-record/v1","files":{}}`, 0, 0, 0o644)
 	os.Remove(tr.Path(recordParent))
 	tr.Link(recordParent, "/srv/fake", 0, 0)
 	ex.DryRun = true
@@ -219,7 +219,7 @@ func TestDryRunRecordResolves(t *testing.T) {
 	// CONTROL: the same record where it belongs is read without complaint.
 	os.Remove(tr.Path(recordParent))
 	tr.Dirs(RecordDir)
-	tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o644)
+	tr.File(recordAbs, `{"schema":"sch.root-record/v1","files":{}}`, 0, 0, 0o644)
 	if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48}, Facts{}); len(rs) != 1 || rs[0].Detail != "" {
 		t.Fatalf("CONTROL: %+v", rs)
 	}

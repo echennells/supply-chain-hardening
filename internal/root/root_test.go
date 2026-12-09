@@ -33,6 +33,7 @@ const (
 	adminEnv  = "# the admin's own env layer\nexport FOO=1\n"
 	realNPM   = "REAL-NPM-BINARY"
 	recordAbs = RecordDir + "/" + RecordName
+	privAbs   = RecordDir + "/" + PrivateName
 	lockAbs   = RecordDir + "/" + LockName
 )
 
@@ -242,6 +243,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		"/etc/containers/policy.json":     {0o644, 0, 0},
 		"/etc/containers/registries.conf": {0o644, 0, 0},
 		recordAbs:                         {0o644, 0, 0},
+		privAbs:                           {0o600, 0, 0},
 		RecordDir:                         {0o755, 0, 0},
 		lockAbs:                           {0o600, 0, 0},
 	}
@@ -305,7 +307,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 			if !o.Podman || got != fixed[p] || (p != "/etc/containers" && content != expect[p]) {
 				t.Fatalf("%s: %s %+v", label, p, got)
 			}
-		case p == RecordDir || p == recordAbs || p == lockAbs:
+		case p == RecordDir || p == recordAbs || p == privAbs || p == lockAbs:
 			if got != fixed[p] {
 				t.Fatalf("%s: %s is %+v; want %+v", label, p, got, fixed[p])
 			}
@@ -367,7 +369,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		}
 	}
 	wrote := o.EnvLayer || o.Configs || o.Podman || (o.Wrappers && len(present) > 0)
-	if wrote && !changed[recordAbs] {
+	if wrote && (!changed[recordAbs] || !changed[privAbs]) {
 		t.Fatalf("%s: root wrote without recording it", label)
 	}
 	return wrote
@@ -471,7 +473,7 @@ func TestRecordTrust(t *testing.T) {
 	t.Run("record directory owned by a user", func(t *testing.T) {
 		tr, ex := hostTree(t)
 		tr.Dir(RecordDir, testfs.UID, testfs.UID, 0o755)
-		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, testfs.UID, testfs.UID, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, testfs.UID, testfs.UID, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		// The user's record makes nothing ours, so the check refuses the env
 		// layer and nothing is written (check before write, S3C2-2).
@@ -504,7 +506,7 @@ func TestRecordTrust(t *testing.T) {
 	t.Run("CONTROL: root's record", func(t *testing.T) {
 		tr, ex := hostTree(t)
 		tr.Dir(RecordDir, 0, 0, 0o755)
-		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, 0, 0, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","files":{"`+envLayerPath+`":{"sha256":"`+hexsum(other)+`"}}}`, 0, 0, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		want(t, ex.Apply(context.Background(), o, f), "replaced", "created", "updated")
 		if c, _ := tr.Read(envLayerPath); c != string(content) {
@@ -527,29 +529,29 @@ func TestRecordTrust(t *testing.T) {
 			t.Fatalf("missing record: found=%v err=%v", found, err)
 		}
 		tr.Dir(RecordDir, 0, 0, 0o755)
-		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, testfs.UID, testfs.UID, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","files":{}}`, testfs.UID, testfs.UID, 0o644)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("non-root record should fail: found=%v err=%v", found, err)
 		}
-		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}{"extra":1}`, 0, 0, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","files":{}}{"extra":1}`, 0, 0, 0o644)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("trailing JSON should fail: found=%v err=%v", found, err)
 		}
-		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o664)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","files":{}}`, 0, 0, 0o664)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("group-writable record should fail: found=%v err=%v", found, err)
 		} else if !strings.Contains(err.Error(), "not a trusted root-owned regular file") {
 			t.Fatalf("expected pre-stat writable rejection, got: %v", err)
 		}
-		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"applied_at":"9\u001b[31mINJ\nFAKE"},"files":{}}`, 0, 0, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","intent":{"applied_at":"9\u001b[31mINJ\nFAKE"},"files":{}}`, 0, 0, 0o644)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("injected applied_at should fail: found=%v err=%v", found, err)
 		}
-		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"release_age_hours":3000000},"files":{}}`, 0, 0, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","intent":{"release_age_hours":3000000},"files":{}}`, 0, 0, 0o644)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("out-of-range release_age_hours should fail: found=%v err=%v", found, err)
 		}
-		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"release_age_hours":-5},"files":{}}`, 0, 0, 0o644)
+		tr.File(recordAbs, `{"schema":"sch.root-record/v1","intent":{"release_age_hours":-5},"files":{}}`, 0, 0, 0o644)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("negative release_age_hours should fail: found=%v err=%v", found, err)
 		}

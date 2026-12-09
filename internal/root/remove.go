@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -71,12 +72,12 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	if recProblem != nil {
 		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: recProblem.Error(), Reason: "root's record of what it wrote"}}
 	}
-	if prev == nil {
+	if prev.record == nil {
 		return nil
 	}
 
 	remaining := Record{
-		Schema:      recordSchema,
+		Schema:      rootRecordSchema,
 		Files:       make(map[string]RecordEntry, len(rec.Files)),
 		CreatedDirs: append([]string(nil), rec.CreatedDirs...),
 	}
@@ -97,10 +98,10 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			})
 			continue
 		}
-		if dest == recPath {
+		if dest == recPath || dest == RecordDir+"/"+PrivateName {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "record.json cannot be listed as a regular file entry",
+				Detail: filepath.Base(dest) + " cannot be listed as a regular file entry",
 			})
 			continue
 		}
@@ -238,12 +239,21 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			Detail: err.Error(),
 		})
 	}
-	out, rerr := safefs.RemoveFile(recDirH, RecordName, safefs.Options{UID: rootUID, DryRun: e.DryRun, Prev: prev})
+	out, rerr := safefs.RemoveFile(recDirH, RecordName, safefs.Options{UID: rootUID, DryRun: e.DryRun, Prev: prev.record})
 	if rerr != nil {
 		recDirH.Close()
 		return append(results, report.Result{
 			Index: nextIdx(), Op: opRecord, Dest: recPath, Outcome: report.Refused,
 			Detail: rerr.Error(),
+		})
+	}
+	// Its private half goes with it, after it: a crash in between leaves only
+	// the private record, which the next apply replaces.
+	if _, perr := safefs.RemoveFile(recDirH, PrivateName, safefs.Options{UID: rootUID, DryRun: e.DryRun, Prev: prev.private}); perr != nil {
+		recDirH.Close()
+		return append(results, report.Result{
+			Index: nextIdx(), Op: opRecord, Dest: RecordDir + "/" + PrivateName, Outcome: report.Refused,
+			Detail: perr.Error(),
 		})
 	}
 	results = append(results, report.Result{
@@ -282,18 +292,27 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 
 	switch entry.Prior {
 	case PriorPreexisting:
-		// P2C1-8: file already existed identically before sch first ran; leave untouched.
-		return report.Result{
-			Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged),
-			Detail: "existed before sch; left in place",
-		}, true
+		// P2C1-8: file already existed identically before sch first ran; it
+		// stays. XR1-3: where apply changed its owner, group or mode, what can
+		// safely be put back is.
+		return e.removePreexisting(h, base, dest, entry, curSHA)
 
 	case PriorBackup:
+		if len(entry.EditedBackups) > 0 {
+			// XR1-4: someone edited the file after sch applied, and a
+			// re-apply replaced the edit after copying it. Restoring the
+			// pre-sch copy would lose the edit; restoring the edit would lose
+			// what was there before sch. Neither is done, and both are named.
+			return report.Result{
+				Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
+				Detail: editedBackupsDetail(entry),
+			}, false
+		}
 		bakSHA, ok := ParseSHA256(entry.BackupSHA256)
 		if !ok {
 			return report.Result{
 				Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "recorded backup sha256 is invalid; left alone",
+				Detail: "recorded backup sha256 is invalid or unknown; left alone (backup kept at " + entry.Backup + ")",
 			}, false
 		}
 		meta, serr := safefs.Stat(h, base)
@@ -324,40 +343,8 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
 		}
 
-		// P2C1-6: clamp to <= 0644, never widen a tightened live mode, and
-		// apply S3C2R2-4 `both` narrowing whenever the original group cannot
-		// stay without violating v3-deny rename group-binding or overflowgid safety.
-		mode := fs.FileMode(0o600)
-		if entry.PriorMode != 0 {
-			mode = fs.FileMode(entry.PriorMode) & 0o644
-		}
-		livePerm := fs.FileMode(ent.Info.Perm())
-		mode &= livePerm
-		detail := "restored from " + entry.Backup
-		gid := rootGID
-		liveGID := ent.Info.GID
-		origGID := liveGID
-		if entry.PriorGID != nil {
-			origGID = *entry.PriorGID
-		}
-		gidNarrowed := false
-		switch {
-		case origGID == 0 && liveGID == 0:
-			gid = rootGID
-		case origGID == liveGID && !trust.GroupMayBeOutsideIDMap(liveGID):
-			gid = int(liveGID)
-		default:
-			both := (mode >> 3) & mode & 0o007
-			mode = mode&^0o077 | both<<3 | both
-			gid = rootGID
-			gidNarrowed = true
-			detail += fmt.Sprintf(" (restored as root:root mode %04o; original group gid %d not restored to preserve privilege-separation invariants)", mode, origGID)
-		}
-		if !gidNarrowed && entry.PriorMode&^uint32(0o644) != 0 {
-			detail += fmt.Sprintf(" (clamped mode from %04o to %04o to stay safe)", entry.PriorMode, mode)
-		} else if !gidNarrowed && entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
-			detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
-		}
+		mode, gid, note := priorModeAndGroup(entry, ent)
+		detail := "restored from " + entry.Backup + note
 		out, err := safefs.RestoreBackup(h, base, entry.Backup, bakSHA, maxConfigFile, safefs.Options{
 			UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA,
 		})
@@ -431,6 +418,99 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 			}, true
 		}
 	}
+}
+
+// priorModeAndGroup is the mode and group remove gives a file back from what
+// it had before sch (entry) and has now (ent). P2C1-6: clamp to <= 0644, never
+// widen a tightened live mode, and apply S3C2R2-4 `both` narrowing whenever
+// the original group cannot stay without violating v3-deny rename
+// group-binding or overflowgid safety. note says what was not given back.
+func priorModeAndGroup(entry RecordEntry, ent safefs.Entry) (fs.FileMode, int, string) {
+	mode := fs.FileMode(0o600)
+	if entry.PriorMode != 0 {
+		mode = fs.FileMode(entry.PriorMode) & 0o644
+	}
+	livePerm := fs.FileMode(ent.Info.Perm())
+	mode &= livePerm
+	note := ""
+	gid := rootGID
+	liveGID := ent.Info.GID
+	origGID := liveGID
+	if entry.PriorGID != nil {
+		origGID = *entry.PriorGID
+	}
+	gidNarrowed := false
+	switch {
+	case origGID == 0 && liveGID == 0:
+		gid = rootGID
+	case origGID == liveGID && !trust.GroupMayBeOutsideIDMap(liveGID):
+		gid = int(liveGID)
+	default:
+		both := (mode >> 3) & mode & 0o007
+		mode = mode&^0o077 | both<<3 | both
+		gid = rootGID
+		gidNarrowed = true
+		note += fmt.Sprintf(" (restored as root:root mode %04o; original group gid %d not restored to preserve privilege-separation invariants)", mode, origGID)
+	}
+	if !gidNarrowed && entry.PriorMode&^uint32(0o644) != 0 {
+		note += fmt.Sprintf(" (clamped mode from %04o to %04o to stay safe)", entry.PriorMode, mode)
+	} else if !gidNarrowed && entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
+		note += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
+	}
+	if entry.PriorUID != nil && *entry.PriorUID != rootUID {
+		note += fmt.Sprintf(" (original owner uid %d not restored: root does not hand a file it wrote to another account)", *entry.PriorUID)
+	}
+	return mode, gid, note
+}
+
+// editedBackupsDetail names both copies a remove refused to choose between
+// (XR1-4).
+func editedBackupsDetail(entry RecordEntry) string {
+	return "was edited after sch applied, and a later apply replaced the edit after copying it; neither copy was restored: the copy from before sch is " +
+		entry.Backup + ", the edited version is " + strings.Join(entry.EditedBackups, ", ") + "; put back the one you want by hand"
+}
+
+// removePreexisting handles a file that held sch's content before sch first
+// wrote it (XR1-3). It is never removed. Where apply changed its owner,
+// group or mode (recorded with the entry), and it still holds what sch wrote,
+// the mode and group go back as far as priorModeAndGroup allows; anything
+// else leaves it as it is.
+func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry RecordEntry, curSHA [32]byte) (report.Result, bool) {
+	left := report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: "existed before sch; left in place"}
+	if !entry.HasPriorMeta() {
+		return left, true
+	}
+	ent, content, err := safefs.ReadFile(h, base, maxConfigFile)
+	if err != nil {
+		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+	}
+	switch {
+	case ent.Kind == safefs.Missing:
+		left.Detail = "already absent"
+		return left, true
+	case ent.Kind != safefs.Regular || ent.Info.UID != rootUID || ent.SHA256 != curSHA:
+		left.Detail += "; it changed since sch wrote it, so its owner and mode were not put back"
+		return left, true
+	case ent.ACL:
+		left.Detail += "; it has an ACL, which a rewrite would not keep, so its mode was not put back"
+		return left, true
+	case ent.DirDefaultACL:
+		left.Detail += "; its directory has a default ACL, which a rewrite would inherit, so its mode was not put back"
+		return left, true
+	}
+	mode, gid, note := priorModeAndGroup(entry, ent)
+	if uint32(mode) == ent.Info.Perm() && uint64(gid) == uint64(ent.Info.GID) {
+		left.Detail += note
+		return left, true
+	}
+	out, err := safefs.CreateOrReplace(h, base, content, safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA})
+	if err != nil {
+		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+	}
+	return report.Result{
+		Op: opRemoveFile, Dest: dest, Outcome: e.outcome(out),
+		Detail: fmt.Sprintf("existed before sch; left in place, with mode %04o and gid %d put back%s", mode, gid, note),
+	}, true
 }
 
 func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry RecordEntry, curSHA [32]byte, isNpmrc, unlinkIfEmpty bool) (report.Result, bool) {

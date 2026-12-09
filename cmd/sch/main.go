@@ -794,11 +794,17 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		for i := len(missing) - 1; i >= 0; i-- {
 			d := missing[i]
 			seenDirs[d] = true
+			mode := "0755"
+			if d == filepath.Join(home, ".config") || (allowDir(pr.XDGConfigHome) && d == pr.XDGConfigHome) {
+				// XR1-1: the XDG base directory spec asks for 0700 on
+				// $XDG_CONFIG_HOME, which holds the per-user record.
+				mode = "0700"
+			}
 			steps = append(steps, plan.Step{
 				Op:     plan.EnsureDir,
 				Dest:   d,
 				Owner:  own,
-				Mode:   "0755",
+				Mode:   mode,
 				Reason: "config directory",
 			})
 		}

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -328,7 +329,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	}
 	inPlace := euid != 0
 	remaining := root.Record{
-		Schema:      root.RecordSchema,
+		Schema:      root.UserRecordSchema,
 		Files:       make(map[string]root.RecordEntry, len(rec.Files)),
 		CreatedDirs: append([]string(nil), rec.CreatedDirs...),
 	}
@@ -418,9 +419,10 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		}
 		rr := report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Reason: "kept remaining unremoved entries in user record"}
 		// P2C1-12: skip rewriting record.json when unchanged and Intent is already nil.
+		// XR1-1: a record still at an earlier, wider mode is rewritten 0600.
 		if rec.Intent == nil && root.RecordFilesEqual(rec.Files, remaining.Files) &&
 			slices.Equal(rec.Order, remaining.Order) &&
-			slices.Equal(rec.CreatedDirs, remaining.CreatedDirs) {
+			slices.Equal(rec.CreatedDirs, remaining.CreatedDirs) && meta.Info.Perm() == uint32(userRecordMode) {
 			rr.Outcome = string(safefs.Unchanged)
 			return append(results, rr), true
 		}
@@ -432,7 +434,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 				rr.Outcome, rr.Detail = report.Refused, merr.Error()
 			} else {
 				data = append(data, '\n')
-				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: 0o644, Prev: &prev, InPlace: inPlace}); werr != nil {
+				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: &prev, InPlace: inPlace}); werr != nil {
 					rr.Outcome, rr.Detail = report.Refused, werr.Error()
 				} else {
 					rr.Outcome = "updated"
@@ -478,10 +480,18 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 	}
 	switch entry.Prior {
 	case root.PriorPreexisting:
-		// P2C1-8: file existed identically before sch first ran; leave untouched.
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "existed before sch; left in place"}, true
+		// P2C1-8: file existed identically before sch first ran; it stays.
+		// XR1-3: where apply changed its group or mode, they go back as far
+		// as is safe.
+		return removeUserPreexisting(h, base, dest, entry, curSHA, euid, inPlace, dryRun, outLabel)
 
 	case root.PriorBackup:
+		if len(entry.EditedBackups) > 0 {
+			// XR1-4: neither the copy from before sch nor the edited one is
+			// restored, and both are named.
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "was edited after sch applied, and a later apply replaced the edit after copying it; neither copy was restored: the copy from before sch is " +
+				entry.Backup + ", the edited version is " + strings.Join(entry.EditedBackups, ", ") + "; put back the one you want by hand"}, false
+		}
 		bakSHA, ok := root.ParseSHA256(entry.BackupSHA256)
 		if !ok {
 			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "recorded backup sha256 is invalid; left alone"}, false
@@ -572,6 +582,67 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		}
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out), Detail: detail}, true
 	}
+}
+
+// removeUserPreexisting handles a file that held sch's content before sch
+// first wrote it (XR1-3): it is never removed. Where apply changed its group or
+// mode, and it still holds what sch wrote, they go back under the restore
+// rules (PriorMode & 0644, never wider than now, the group only where this
+// process may keep it); an owner other than this account cannot be given back.
+func removeUserPreexisting(h *trust.Handle, base, dest string, entry root.RecordEntry, curSHA [32]byte, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {
+	left := report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "existed before sch; left in place"}
+	if !entry.HasPriorMeta() {
+		return left, true
+	}
+	ent, content, err := safefs.ReadFile(h, base, plan.MaxPlanBytes)
+	if err != nil {
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+	}
+	switch {
+	case ent.Kind == safefs.Missing:
+		left.Detail = "already absent"
+		return left, true
+	case ent.Kind != safefs.Regular || uint64(ent.Info.UID) != uint64(euid) || ent.SHA256 != curSHA:
+		left.Detail += "; it changed since sch wrote it, so its group and mode were not put back"
+		return left, true
+	}
+	wantMode := fs.FileMode(0o600)
+	if entry.PriorMode != 0 {
+		wantMode = fs.FileMode(entry.PriorMode) & 0o644
+	}
+	if base == ".npmrc" {
+		wantMode &= 0o600
+	}
+	modeEnt := ent
+	if entry.PriorGID != nil {
+		modeEnt.Info.GID = *entry.PriorGID
+	}
+	mode, gid, kerr := plan.KeptModeAndGroup(wantMode, -1, euid, modeEnt)
+	if kerr != nil {
+		left.Detail += "; its group and mode were not put back: " + kerr.Error()
+		return left, true
+	}
+	note := ""
+	if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
+		note += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
+	}
+	if entry.PriorUID != nil && uint64(*entry.PriorUID) != uint64(euid) {
+		note += fmt.Sprintf(" (original owner uid %d not restored)", *entry.PriorUID)
+	}
+	if uint32(mode) == ent.Info.Perm() && (gid < 0 || uint64(gid) == uint64(ent.Info.GID)) {
+		left.Detail += note
+		return left, true
+	}
+	uidOpt := -1
+	if euid == 0 {
+		uidOpt = 0
+	}
+	out, err := safefs.CreateOrReplace(h, base, content, safefs.Options{UID: uidOpt, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace})
+	if err != nil {
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+	}
+	return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out),
+		Detail: fmt.Sprintf("existed before sch; left in place, with mode %04o put back%s", mode, note)}, true
 }
 
 func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.RecordEntry, curSHA [32]byte, euid int, inPlace, dryRun, unlinkIfEmpty bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {

@@ -34,5 +34,6 @@ control_check() {
   control_expect "/root/.cargo/cooldown.toml created by root 0644" test "$(stat -c '%u:%a' /root/.cargo/cooldown.toml)" = "0:644"
   control_expect "record.json is root 0644" test "$(stat -c '%u:%a' /var/lib/supply-chain-hardening/record.json)" = "0:644"
   control_expect ".lock is root 0600" test "$(stat -c '%u:%a' /var/lib/supply-chain-hardening/.lock)" = "0:600"
+  control_expect "record-private.json is root 0600 (XR1-2)" test "$(stat -c '%u:%a' /var/lib/supply-chain-hardening/record-private.json)" = "0:600"
   control_info /usr/local/bin/sch /etc/profile.d/supply-chain-hardening.sh /etc/npmrc /etc/pip.conf /etc/uv/uv.toml /var/lib/supply-chain-hardening/record.json /home/dev/.npmrc
 }

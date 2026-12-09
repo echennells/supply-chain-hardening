@@ -70,8 +70,23 @@ type StepRecord struct {
 	Backup         string // basename only
 	BackupSHA256   string
 	PriorMode      uint32
+	PriorUID       *uint32 // with Prior "preexisting": the owner it had (XR1-3)
 	PriorGID       *uint32
 	KeptCreate     bool // existing CreateOnly file left untouched
+}
+
+// preexisting is the record of a file that already held exactly the content
+// a step writes and is not in the record (XR1-3): it is never removed as if
+// sch had made it. Where its owner, group or mode differed from the step's,
+// the write sets the step's, so what it had is recorded for remove.
+func preexisting(wantHex, existHex string, ent safefs.Entry, metaMatched bool) StepRecord {
+	sr := StepRecord{SHA256: wantHex, ExistingSHA256: existHex, Prior: "preexisting"}
+	if !metaMatched {
+		sr.PriorMode = ent.Info.Perm()
+		sr.PriorUID = uint32Ptr(ent.Info.UID)
+		sr.PriorGID = uint32Ptr(ent.Info.GID)
+	}
+	return sr
 }
 
 func uint32Ptr(v uint32) *uint32 { return &v }
@@ -209,14 +224,14 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return e.writeManagedMarker(h, name, s, want, wantHex, opts)
 	}
 	if s.SelfCheck == "" {
-		meta, _ := safefs.Stat(h, name)
+		meta, _ := safefs.Inspect(h, name)
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		sr := StepRecord{SHA256: wantHex}
 		if meta.Kind == safefs.Missing {
 			sr.Prior = "absent"
-		} else if meta.Kind == safefs.Regular && out == safefs.Unchanged {
+		} else if meta.Kind == safefs.Regular && meta.SHA256 == wantSum {
 			if _, tracked := e.KnownSHA[s.Dest]; !tracked {
-				sr.Prior = "preexisting"
+				sr = preexisting(wantHex, hex.EncodeToString(meta.SHA256[:]), meta, out == safefs.Unchanged)
 			}
 		}
 		return out, "", sr, err
@@ -240,6 +255,11 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 			sr.Prior = "preexisting"
 		}
 		return safefs.Unchanged, "", sr, nil
+	}
+	if _, tracked := e.KnownSHA[s.Dest]; !tracked && bytes.Equal(existing, want) {
+		// XR1-3: exactly our content, but another owner, group or mode.
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", preexisting(wantHex, existHex, ent, false), err
 	}
 	cls := selfcheck.Classify(selfcheck.Kind(s.SelfCheck), existing)
 	detail := ""
@@ -340,6 +360,11 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 			sr.Prior = "preexisting"
 		}
 		return safefs.Unchanged, "", sr, nil
+	}
+	if _, tracked := e.KnownSHA[s.Dest]; !tracked && bytes.Equal(existing, want) {
+		// XR1-3: exactly our content, but another owner, group or mode.
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", preexisting(wantHex, existHex, ent, false), err
 	}
 	detail := ""
 	sr := StepRecord{SHA256: wantHex, ExistingSHA256: existHex}

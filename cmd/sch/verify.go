@@ -24,6 +24,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
+	"golang.org/x/sys/unix"
 )
 
 func cmdVerify(args []string, stdout, stderr io.Writer) int {
@@ -270,7 +271,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		return ""
 	}
 	defer xdgH.Close()
-	if _, err := safefs.EnsureDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: -1, GID: -1, Mode: 0o755}); err != nil {
+	if _, err := safefs.EnsureDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: -1, GID: -1, Mode: userRecordDirMode}); err != nil {
 		return fmt.Sprintf("user intent record not written: %v", err)
 	}
 	dirH, err := r.OpenDir(recDir, ex.Policy)
@@ -278,12 +279,17 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		return fmt.Sprintf("user intent record not written: %v", err)
 	}
 	defer dirH.Close()
+	if err := narrowUserRecordDir(dirH, euid); err != nil {
+		return fmt.Sprintf("user intent record not written: %v", err)
+	}
 
-	rec := root.Record{Schema: root.RecordSchema, Files: map[string]root.RecordEntry{}}
+	rec := root.Record{Schema: root.UserRecordSchema, Files: map[string]root.RecordEntry{}}
 	var prevSum *[32]byte
 	var prevRec root.Record
 	hasPrev := false
+	prevPerm := uint32(0)
 	if meta, serr := safefs.Stat(dirH, root.RecordName); serr == nil && meta.Kind == safefs.Regular && meta.Info.Size <= 1<<20 {
+		prevPerm = meta.Info.Perm()
 		if fh, ferr := dirH.OpenFileAt(root.RecordName); ferr == nil {
 			raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (1<<20)+1))
 			fh.Close()
@@ -342,6 +348,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 			Backup:       sr.Backup,
 			BackupSHA256: sr.BackupSHA256,
 			PriorMode:    sr.PriorMode,
+			PriorUID:     sr.PriorUID,
 			PriorGID:     sr.PriorGID,
 		}
 		rec.SetEntryWithPrev(s.Dest, entry, sr.ExistingSHA256)
@@ -366,7 +373,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	if hasPrev && prevRec.Intent.SamePolicy(&wantIntent) &&
 		recordFilesEqual(prevRec.Files, rec.Files) &&
 		slices.Equal(prevRec.Order, rec.Order) &&
-		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) {
+		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) && prevPerm == uint32(userRecordMode) {
 		return ""
 	}
 	rec.Intent = &wantIntent
@@ -375,10 +382,33 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		return fmt.Sprintf("user intent record not written: %v", err)
 	}
 	data = append(data, '\n')
-	if _, err := safefs.CreateOrReplace(dirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: 0o644, Prev: prevSum}); err != nil {
+	if _, err := safefs.CreateOrReplace(dirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: prevSum}); err != nil {
 		return fmt.Sprintf("user intent record not written: %v", err)
 	}
 	return ""
+}
+
+// The per-user record is the caller's own 0600 file in a 0700 directory
+// (XR1-1): it holds the sha256 of files that may hold a secret (~/.npmrc and
+// its 0600 copies), which no other account may test guesses against.
+const (
+	userRecordMode    = 0o600
+	userRecordDirMode = 0o700
+)
+
+// narrowUserRecordDir takes group and other access away from the record
+// directory h, which an earlier sch made 0755, when it is this account's own
+// (XR1-1). safefs.EnsureDir leaves an existing directory as it is; this one
+// is sch's.
+func narrowUserRecordDir(h *trust.Handle, euid int) error {
+	info := h.Info()
+	if !info.IsDir() || uint64(info.UID) != uint64(euid) || info.Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := unix.Fchmod(h.Fd(), info.Perm()&uint32(userRecordDirMode)); err != nil {
+		return fmt.Errorf("%s: its mode cannot be narrowed to %04o: %v", trust.Quote(h.Path()), info.Perm()&uint32(userRecordDirMode), err)
+	}
+	return nil
 }
 
 func recordFilesEqual(a, b map[string]root.RecordEntry) bool {

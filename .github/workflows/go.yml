@@ -15,11 +15,12 @@ name: Go (v3)
 # two checkouts at different paths with two empty build caches; the two
 # binaries must have the same sha256.
 #
-# fuzz (on a push to v3/main that the paths filter above lets through, that
+# fuzz (on a push to v3/main that the paths filter below lets through, that
 # is, one that changes Go code, go.mod, go.sum or this file; and on demand):
-# each fuzz target for a bounded time, as root where the target builds fake trees owned by other
-# accounts. There is no schedule: GitHub runs one only from the default branch
-# (main, v2), which has no copy of this file, so a weekly cron never fired.
+# each fuzz target for a bounded time, as root where the target builds fake
+# trees owned by other accounts. There is no schedule: GitHub runs one only
+# from the default branch (main, v2), which has no copy of this file, so a
+# weekly cron never fired.
 
 on:
   push:

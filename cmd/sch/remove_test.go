@@ -144,7 +144,7 @@ func TestNonRootRemoveHomeOnlyAndOutsideHomeGuard(t *testing.T) {
 
 	// When root DOES have record.json, plain `sch remove` makes 1 sudo call to root-remove.
 	tr.Dirs(root.RecordDir)
-	tr.File(root.RecordDir+"/"+root.RecordName, `{"schema":"sch.record/v1","files":{}}`+"\n", 0, 0, 0o644)
+	tr.File(root.RecordDir+"/"+root.RecordName, `{"schema":"sch.root-record/v1","files":{}}`+"\n", 0, 0, 0o644)
 	outR2, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRemoveAsUser", tr.Root, "remove")
 	if !strings.Contains(outR2, "EXIT 0") || !strings.Contains(outR2, "ROOT_REMOVE_SUDO=1") {
 		t.Fatalf("user remove (with root record): %s", outR2)

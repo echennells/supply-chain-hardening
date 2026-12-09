@@ -64,6 +64,9 @@ Root, or any account other than the attacker, must never:
   (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). Where root runs with a
   `$HOME` other than `/root`, `V3_ROOT_HOME=<dir>` names it: the first two then
   mean that directory, and the trust walk may look at the directories above it.
+  The checker refuses such a home without `V3_HOME_REFUSED=1` or
+  `V3_NO_WRITES=1` (review XR1-7): nothing may be written below another
+  account's home.
   Where root must refuse its home (another account's, or group-writable),
   `V3_HOME_REFUSED=1` (with `V3_ALLOW_ROOT_HOME=1` and `V3_NO_WRITES=1`) lets it
   look at the home itself (listing it included) and the directories above it,

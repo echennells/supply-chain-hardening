@@ -164,7 +164,7 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 	shadowSum := sha256.Sum256([]byte(shadowBytes))
 	tr2.File("/etc/shadow", shadowBytes, 0, 0, 0o600)
 	tr2.Dirs(RecordDir)
-	tr2.File(RecordDir+"/"+RecordName, `{"schema":"sch.record/v1","files":{"/etc/shadow":{"sha256":"`+hex.EncodeToString(shadowSum[:])+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
+	tr2.File(RecordDir+"/"+RecordName, `{"schema":"sch.root-record/v1","files":{"/etc/shadow":{"sha256":"`+hex.EncodeToString(shadowSum[:])+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
 	rs2 := ex2.Remove(context.Background())
 	if !report.AnyRefused(rs2) || !tr2.Exists("/etc/shadow") || !strings.Contains(rs2[0].Detail, "not on the root allowlist") {
 		t.Fatalf("non-allowlisted /etc/shadow was not refused by allowlist: %+v", rs2)
@@ -179,7 +179,7 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 	tr3, ex3 := hostTree(t)
 	tr3.Dirs(RecordDir)
 	recPath := RecordDir + "/" + RecordName
-	tr3.File(recPath, `{"schema":"sch.record/v1","files":{"`+recPath+`":{"sha256":"`+strings.Repeat("c", 64)+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
+	tr3.File(recPath, `{"schema":"sch.root-record/v1","files":{"`+recPath+`":{"sha256":"`+strings.Repeat("c", 64)+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
 	rs3 := ex3.Remove(context.Background())
 	if !report.AnyRefused(rs3) || !strings.Contains(rs3[0].Detail, "record.json cannot be listed") {
 		t.Fatalf("MC16: record.json self-entry not refused: %+v", rs3)

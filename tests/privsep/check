@@ -1018,6 +1018,7 @@ V3_ROOT_WRITE_FILES = frozenset({
     "/root/.config/composer/config.json",
     "/root/.composer/config.json",
     "/var/lib/supply-chain-hardening/record.json",
+    "/var/lib/supply-chain-hardening/record-private.json",
     "/var/lib/supply-chain-hardening/.lock",
 })
 V3_ROOT_CREATE_DIRS = frozenset({
@@ -1099,6 +1100,11 @@ class V3Policy:
         self.root_home = root_home or "/root"
         if not self.is_canonical(self.root_home) or self.root_home == "/":
             raise ValueError("the v3 root home must be a canonical absolute path below /: %r" % (root_home,))
+        # XR1-7: with allow_root_home every write below the home is allowed,
+        # so a home other than /root (another account's) is accepted only
+        # where nothing may be written below it: a refused home, or no writes.
+        if self.root_home != "/root" and not (self.home_refused or self.no_writes):
+            raise ValueError("a v3 root home other than /root needs home_refused or no_writes: %r" % (root_home,))
 
         self.write_files_by_dir = {}
         for p in V3_ROOT_WRITE_FILES:

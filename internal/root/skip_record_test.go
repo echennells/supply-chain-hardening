@@ -90,6 +90,10 @@ func TestRecordPreservesOriginalPriorAcrossRepeatApplies(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("ReadRecord 1: found=%v err=%v", found, err)
 	}
+	// The backup's hash is in root's private record (XR1-2).
+	if err := ReadPrivate(ex.Resolver, ex.Allow, &rec1); err != nil {
+		t.Fatalf("ReadPrivate 1: %v", err)
+	}
 	pip1 := rec1.Files["/etc/pip.conf"]
 	if pip1.Prior != PriorBackup || pip1.Backup == "" || pip1.BackupSHA256 == "" || pip1.PriorMode != 0o640 {
 		t.Fatalf("pip1 = %+v; want PriorBackup with backup & 0640", pip1)
@@ -115,6 +119,10 @@ func TestRecordPreservesOriginalPriorAcrossRepeatApplies(t *testing.T) {
 	rec2, found, err := ReadRecord(ex.Resolver, ex.Allow)
 	if err != nil || !found {
 		t.Fatalf("ReadRecord 2: found=%v err=%v", found, err)
+	}
+	// The backup's hash is in root's private record (XR1-2).
+	if err := ReadPrivate(ex.Resolver, ex.Allow, &rec2); err != nil {
+		t.Fatalf("ReadPrivate 2: %v", err)
 	}
 	if rec2.Files["/etc/pip.conf"].Backup != pip1.Backup || rec2.Files["/etc/pip.conf"].BackupSHA256 != pip1.BackupSHA256 || rec2.Files["/etc/pip.conf"].SHA256 == pip1.SHA256 {
 		t.Fatalf("repeat apply lost pip prior or failed to update sha256: %+v vs %+v", rec2.Files["/etc/pip.conf"], pip1)
