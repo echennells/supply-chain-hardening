@@ -2719,6 +2719,107 @@ class V3DefaultDenyGate(unittest.TestCase):
                                                   v3_initial_role="harness")), [])
         self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
 
+    # ---- S3C2R3-1: the chown door is judged by the inode the fd holds, not by
+    # the name it had: after a hard link and an unlink (or a rename over the
+    # temp name), the fd holds a file that now has another name, and -yy still
+    # shows the old temp name, with `(deleted)` after it. Review 3's x0b (the
+    # control), x1b, x2b and x3b.
+    T1 = "/etc/.sch-tmp-1111111111111111"
+    DD_HEAD = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 3</etc>
+"""
+    DD_TEMP = """10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 4</etc/.sch-tmp-1111111111111111>
+10 write(4</etc/.sch-tmp-1111111111111111>, "[global]\n", 9) = 9
+10 fchmod(4</etc/.sch-tmp-1111111111111111>, 0640) = 0
+"""
+    DD_CASES = {
+        # x0b: linked to pip.conf, the temp name unlinked, not re-created.
+        "x0b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, "pip.conf", 0) = 0\n'
+                '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'),
+        # x1b: as x0b, then a new temp file made under the old name.
+        "x1b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, "pip.conf", 0) = 0\n'
+                '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'
+                '10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-1111111111111111>\n'),
+        # x2b: the file reaches /etc/environment through a second temp name
+        # and the bound rename, then the temp name is re-created.
+        "x2b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, ".sch-tmp-2222222222222222", 0) = 0\n'
+                '10 renameat(3</etc>, ".sch-tmp-2222222222222222", 3</etc>, "environment") = 0\n'
+                '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'
+                '10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-1111111111111111>\n'),
+        # x3b: linked to pip.conf, then a new temp file renamed over the name.
+        "x3b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, "pip.conf", 0) = 0\n'
+                '10 openat(3</etc>, ".sch-tmp-2222222222222222", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-2222222222222222>\n'
+                '10 renameat(3</etc>, ".sch-tmp-2222222222222222", 3</etc>, ".sch-tmp-1111111111111111") = 0\n'),
+    }
+
+    def _dd(self, case, chown="fchown(4</etc/.sch-tmp-1111111111111111>(deleted), 0, 1001)"):
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        t = self.DD_HEAD + self.DD_TEMP + self.DD_CASES[case] + "10 %s = 0\n10 +++ exited with 0 +++\n" % chown
+        return self._run(t, extra=env, v3_initial_role="harness")
+
+    def test_s3c2r3_1_deleted_dentry_chown_denied(self):
+        # CONTROL (mutant): the checker before this round looked the fd's old
+        # name up in the model, found the new temp file there (x1b, x2b, x3b)
+        # and let the group through to pip.conf or /etc/environment.
+        for case in ("x0b", "x1b", "x2b", "x3b"):
+            for chown in ("fchown(4</etc/.sch-tmp-1111111111111111>(deleted), 0, 1001)",
+                          "fchown(4</etc/.sch-tmp-1111111111111111>, 0, 1001)",
+                          'fchownat(4</etc/.sch-tmp-1111111111111111>(deleted), "", 0, 1001, AT_EMPTY_PATH)'):
+                with self.subTest(case=case, chown=chown):
+                    ck = self._dd(case, chown)
+                    rs = self._v3_rules(ck)
+                    self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), ck.records())
+
+    def test_s3c2r3_1_model_follows_the_inode(self):
+        # The replayed chown lands on the file the fd holds (pip.conf), not on
+        # the new temp file that took its old name.
+        ck = self._dd("x1b")
+        self.assertEqual(ck.model.lookup("/etc/pip.conf").gid, 1001)
+        self.assertEqual(ck.model.lookup(self.T1).gid, ROOT)
+
+    def test_s3c2r3_1_controls(self):
+        # CONTROL: a chown of the new temp file itself, by its fd or by its
+        # name, is the door's own use and passes, as do root's group and the
+        # product's merge.
+        for case in ("x1b", "x2b"):
+            for chown in ("fchown(5</etc/.sch-tmp-1111111111111111>, 0, 1001)",
+                          'fchownat(3</etc>, ".sch-tmp-1111111111111111", 0, 1001, AT_SYMLINK_NOFOLLOW)'):
+                with self.subTest(case=case, chown=chown):
+                    self.assertEqual(self._v3_rules(self._dd(case, chown)), [])
+        for case in ("x0b", "x1b", "x2b", "x3b"):
+            with self.subTest(case=case, gid=0):
+                self.assertEqual(self._v3_rules(self._dd(case, "fchown(4</etc/.sch-tmp-1111111111111111>(deleted), 0, 0)")), [])
+        self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+        self.assertEqual(self._v3_rules(self._merge("-1, 42")), [])
+        # The fd of a temp file renamed to another temp name still holds it.
+        t = (self.DD_HEAD + self.DD_TEMP +
+             '10 renameat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, ".sch-tmp-2222222222222222") = 0\n'
+             '10 fchown(4</etc/.sch-tmp-2222222222222222>, 0, 42) = 0\n'
+             '10 renameat(3</etc>, ".sch-tmp-2222222222222222", 3</etc>, "npmrc") = 0\n'
+             '10 +++ exited with 0 +++\n')
+        self.assertEqual(self._v3_rules(self._run(t, extra={"/etc/npmrc": ("file", ROOT, 42, 0o640, "x\n")},
+                                                  v3_initial_role="harness")), [])
+
+    def test_s3c2r3_1_temp_name_alone_is_not_enough(self):
+        # A file root made without O_EXCL, or under another name, and renamed
+        # to a temp name is not a new temp file: its group stays root's. So is
+        # a temp file a dup of its fd reaches (the door is the fd root's
+        # O_CREAT|O_EXCL open returned). The old checker allowed the first two.
+        made = ('10 openat(3</etc>, "x.conf", O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600) = 4</etc/x.conf>\n'
+                '10 renameat(3</etc>, "x.conf", 3</etc>, ".sch-tmp-1111111111111111") = 0\n')
+        for chown in ("fchown(4</etc/.sch-tmp-1111111111111111>, 0, 1001)",
+                      'fchownat(3</etc>, ".sch-tmp-1111111111111111", 0, 1001, AT_SYMLINK_NOFOLLOW)'):
+            with self.subTest(chown=chown):
+                t = self.DD_HEAD + made + "10 %s = 0\n10 +++ exited with 0 +++\n" % chown
+                rs = self._v3_rules(self._run(t, v3_initial_role="harness"))
+                self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), rs)
+        t = (self.DD_HEAD + self.DD_TEMP +
+             '10 dup(4</etc/.sch-tmp-1111111111111111>) = 6</etc/.sch-tmp-1111111111111111>\n'
+             '10 fchown(6</etc/.sch-tmp-1111111111111111>, 0, 1001) = 0\n10 +++ exited with 0 +++\n')
+        rs = self._v3_rules(self._run(t, v3_initial_role="harness"))
+        self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), rs)
+
     def test_s3c2_1_group_giveaway_still_denied(self):
         # The new file replaces a file of another group (root's), or creates
         # one, or swaps with one: the group was given away.

@@ -830,7 +830,7 @@ def snapshot_entries_from_file(path):
 class MNode:
     __slots__ = ("kind", "uid", "gid", "mode", "target", "nlink", "children",
                  "written", "writers", "pre_sha", "created_by", "placed_by", "serial",
-                 "max_read_mode", "took_ownership", "implied")
+                 "max_read_mode", "took_ownership", "implied", "v3_temp")
 
     def __init__(self, kind, uid, gid, mode, target=None):
         self.kind, self.uid, self.gid, self.mode, self.target = kind, uid, gid, mode, target
@@ -845,6 +845,7 @@ class MNode:
         self.max_read_mode = mode & 0o044
         self.took_ownership = False  # root chowned a non-root file to root during the run
         self.implied = False         # a directory the snapshot never listed (contents unknown)
+        self.v3_temp = False         # a .sch-tmp-* file the root product made this run (S3C2R3-1)
 
 
 class Model:
@@ -1284,7 +1285,8 @@ class FsState:
 
 class Proc:
     __slots__ = ("pid", "tgid", "euid", "fsuid", "egid", "groups", "fs",
-                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role", "opened")
+                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role", "opened",
+                 "tempfds")
 
     def __init__(self, pid, euid=0, cwd=None, parent=None, v3_role="harness"):
         self.pid, self.tgid, self.euid, self.fsuid = pid, pid, euid, euid
@@ -1296,6 +1298,10 @@ class Proc:
         # fd keys this thread group got from its own open since its exec (not
         # inherited, not dup'd): what fgetxattr may name (V3_ROOT_XATTR).
         self.opened = set()
+        # S3C2R3-1: fd key -> the model node of the .sch-tmp-* file the root
+        # product made with that very open (O_CREAT|O_EXCL): the inode the fd
+        # holds, whatever name it has later. Same lifetime as `opened`.
+        self.tempfds = {}
 
     @property
     def cwd(self):
@@ -1331,6 +1337,7 @@ class Proc:
         c.cloexec = self.cloexec if clone_files else set(self.cloexec)
         c.tmpnodes = self.tmpnodes if clone_files else dict(self.tmpnodes)
         c.opened = self.opened if clone_files else set()
+        c.tempfds = self.tempfds if clone_files else {}
         return c
 
 
@@ -2333,7 +2340,7 @@ class Checker:
                               "v3-deny: root product %s %s is not on the v3 root allowlist" % (op, c), obj=c)
 
     def _v3_check_mutate_path(self, ev, p, uid, requested, resolved, links, unknown, anno, kind,
-                              fd_magic=False, mode_val=None, chown_ug=None):
+                              fd_magic=False, mode_val=None, chown_ug=None, fdkey=None):
         if self.rules != "v3-deny" or (uid != 0 and p.euid != 0 and p.fsuid != 0):
             return
         role = p.v3_role
@@ -2388,9 +2395,10 @@ class Checker:
             # temp file root made this run (safefs's .sch-tmp-*): root keeps the
             # group of a file it merges into (S3C2-1, D9) by writing the new file
             # with that group, and on_fsop's rename check binds it to the file it
-            # replaces. Any other group change stays denied.
+            # replaces. Any other group change stays denied. Judged by the
+            # inode the call acts on, not by a name (S3C2R3-1).
             if chown_ug is None or chown_ug[0] not in (-1, 0) or chown_ug[1] is None or \
-                    (chown_ug[1] not in (-1, 0) and not self._v3_new_temp(resolved)):
+                    (chown_ug[1] not in (-1, 0) and not self._v3_new_temp(p, resolved, fdkey)):
                 tn = self.model.lookup(resolved) if resolved else None
                 links = (" (it has %d names: a hard link)" % tn.nlink
                          if tn is not None and tn.kind == "file" and tn.nlink > 1 else "")
@@ -2414,15 +2422,23 @@ class Checker:
                           "v3-deny: root product %s on %s is not on the v3 root write allowlist" % (ev.name, resolved),
                           obj=resolved)
 
-    def _v3_new_temp(self, path):
-        """A temp file (safefs's .sch-tmp-<hex>) root created during this run,
-        while that is its only name (S3C2R2-2: safefs refuses to set the owner
-        of a file with more than one link, so the product never needs more; a
-        hard link made first would let the group reach a file it replaced)."""
+    def _v3_new_temp(self, p, path, fdkey=None):
+        """A temp file (safefs's .sch-tmp-<hex>) the root product created during
+        this run, while that is its only name (S3C2R2-2: safefs refuses to set
+        the owner of a file with more than one link, so the product never
+        needs more; a hard link made first would let the group reach a file it
+        replaced). S3C2R3-1: judged by the inode the call acts on. Through an
+        fd (fchown, fchownat AT_EMPTY_PATH), that is the node the root
+        product's own O_CREAT|O_EXCL open made and the fd still holds
+        (Proc.tempfds), not whatever has the fd's old name now: after the
+        name is unlinked or replaced, -yy shows the old name with
+        `(deleted)`. By a path, it is the node at that path. Either way that
+        node must still be at `path`, the temp name, with no other name."""
         if not path or not V3_TEMP_NAME_RE.match(os.path.basename(path)):
             return False
-        n = self.model.lookup(path)
-        return n is not None and n.kind == "file" and n.created_by == 0 and n.nlink == 1
+        n = p.tempfds.get(fdkey) if fdkey is not None else self.model.lookup(path)
+        return (n is not None and n.v3_temp and n.kind == "file" and n.created_by == 0 and
+                n.nlink == 1 and self.model.lookup(path) is n)
 
     def _v3_check_stat_probe(self, ev, p):
         """V3G-5 / V3G2-1: judge root product path-based metadata probes (stat/lstat/
@@ -2521,6 +2537,7 @@ class Checker:
             fdk = str(ev.ret)
             p.fds[fdk] = (None, [], ("pid:%d" % target) if target is not None else ev.retanno)
             p.opened.discard(fdk)
+            p.tempfds.pop(fdk, None)
             p.cloexec.add(fdk)  # pidfd_open always sets O_CLOEXEC
         if ev.ok and n != "pidfd_open" and self.listener_pid and target is not None and (
                 target == self.listener_pid or (n == "kill" and target in (-1,))):
@@ -2839,6 +2856,7 @@ class Checker:
         p.tmpnodes = {k: v for k, v in p.tmpnodes.items() if k not in p.cloexec}
         p.cloexec = set()
         p.opened = set()
+        p.tempfds = {}
         p.exe = resolved
         p.argv = argvl
         ip = self.interp_of(resolved)
@@ -3045,6 +3063,7 @@ class Checker:
             fd_key = str(ev.ret)
             self.shell_reads.pop((ev.pid, fd_key), None)
             p.tmpnodes.pop(fd_key, None)
+            p.tempfds.pop(fd_key, None)
             fdp = (ev.retpath or res_m) if is_tmpfile else resolved
             p.fds[fd_key] = (fdp if fdp and fdp.startswith("/") else None, links, ev.retanno)
             p.opened.add(fd_key)
@@ -3105,7 +3124,11 @@ class Checker:
                     m = int(modearg, 8) & 0o7777
                 except ValueError:
                     m = 0o644
-                self.apply_create(resolved, "file", uid, p.egid, m & ~p.umask)
+                made = self.apply_create(resolved, "file", uid, p.egid, m & ~p.umask)
+                if made is not None and exclusive and uid == 0 and ev.ret is not None and \
+                        p.v3_role == "product" and V3_TEMP_NAME_RE.match(os.path.basename(resolved)):
+                    made.v3_temp = True
+                    p.tempfds[str(ev.ret)] = made
             n = self.model.lookup(resolved)
             if n is not None and ("O_TRUNC" in fl or "O_CREAT" in fl or "O_WRONLY" in fl or "O_RDWR" in fl):
                 n.written = True
@@ -3161,7 +3184,8 @@ class Checker:
             if resolved is None:
                 if self.rules == "v3-deny":
                     self._v3_check_mutate_path(ev, p, p.fsuid, requested, None, links, True, anno,
-                                               v3_kind or kind, mode_val=mode_val, chown_ug=chown_ug)
+                                               v3_kind or kind, mode_val=mode_val, chown_ug=chown_ug,
+                                               fdkey=fdtok[1])
                 return None
         else:
             requested, inherited = self.path_arg(p, dirfd, path)
@@ -3197,7 +3221,8 @@ class Checker:
         if self.rules == "v3-deny":
             self._v3_check_mutate_path(ev, p, uid, requested, resolved, links, unknown, anno,
                                        v3_kind or kind, fd_magic=fd_magic,
-                                       mode_val=mode_val, chown_ug=chown_ug)
+                                       mode_val=mode_val, chown_ug=chown_ug,
+                                       fdkey=fdtok[1] if fdtok is not None else None)
         if not resolved or is_pseudo(resolved):
             if self.policed(uid):
                 self.r3(ev, p, uid, requested, resolved, links, "writes")
@@ -3264,6 +3289,7 @@ class Checker:
             p.cloexec = src_p.cloexec
             p.tmpnodes = src_p.tmpnodes
             p.opened = set()
+            p.tempfds = {}
             p.v3_role = src_p.v3_role
         if self.first_pid is None:
             self.first_pid = ev.pid
@@ -3318,6 +3344,7 @@ class Checker:
                 p.tmpnodes.pop(fdk, None)
                 p.cloexec.discard(fdk)
                 p.opened.discard(fdk)
+                p.tempfds.pop(fdk, None)
                 self.shell_reads.pop((ev.pid, fdk), None)
             elif n == "close_range" and len(ev.args) >= 2:
                 lo = self.int_arg(ev, 0, None)
@@ -3325,7 +3352,7 @@ class Checker:
                 flags = self.raw(ev, 2) if len(ev.args) > 2 else ""
                 if lo is not None and hi is not None:
                     clo_only = "CLOSE_RANGE_CLOEXEC" in (flags or "")
-                    for fdk in list(p.fds.keys()) + list(p.tmpnodes.keys()):
+                    for fdk in list(p.fds.keys()) + list(p.tmpnodes.keys()) + list(p.tempfds.keys()):
                         try:
                             fdn = int(fdk)
                         except ValueError:
@@ -3338,6 +3365,7 @@ class Checker:
                                 p.tmpnodes.pop(fdk, None)
                                 p.cloexec.discard(fdk)
                                 p.opened.discard(fdk)
+                                p.tempfds.pop(fdk, None)
                                 self.shell_reads.pop((ev.pid, fdk), None)
             return
         if n in SYS_STAT_PROBE:
@@ -3387,6 +3415,7 @@ class Checker:
             if n == "open_by_handle_at" and ev.ret is not None:
                 p.fds[str(ev.ret)] = (ev.retpath, [], ev.retanno)
                 p.opened.discard(str(ev.ret))
+                p.tempfds.pop(str(ev.ret), None)
             return
         if n in SYS_CREDS:
             self.on_creds(ev, p)
@@ -3430,6 +3459,7 @@ class Checker:
                 )
                 p.fds[fd_dst] = info if same_fd else (src_path, [], src_anno)
                 p.opened.discard(fd_dst)
+                p.tempfds.pop(fd_dst, None)
                 if same_fd and fd_src in p.tmpnodes:
                     p.tmpnodes[fd_dst] = p.tmpnodes[fd_src]
                 else:
@@ -3457,6 +3487,7 @@ class Checker:
                 fdk = str(ev.ret)
                 p.fds[fdk] = (None, [], ev.retanno or "memfd:")
                 p.opened.discard(fdk)
+                p.tempfds.pop(fdk, None)
                 if "MFD_CLOEXEC" in (self.raw(ev, 1) or ""):
                     p.cloexec.add(fdk)
                 else:
@@ -3604,11 +3635,13 @@ class Checker:
                 od, op, nd, np_ = a[0], self.s(ev, 1), a[2], self.s(ev, 3)
                 flags = a[4][1] if len(a) > 4 else ""
             tmpnode = None
+            fdnode = None            # S3C2R3-1: the temp file the source fd holds
             o_fd_magic = False
             if op == "" and "AT_EMPTY_PATH" in (flags or "") and od and od[0] == "fd":
                 ores, olinks, oanno = self.fd_target(p, od)
                 ounk = ores is None
                 tmpnode = p.tmpnodes.get(od[1])
+                fdnode = p.tempfds.get(od[1])
                 oreq, oinh = ores, []
             else:
                 oreq, oinh = self.path_arg(p, od, op)
@@ -3619,6 +3652,7 @@ class Checker:
                         q = p if who in ("self", "thread-self") else self.procs.get(int(who))
                         if q is not None:
                             tmpnode = q.tmpnodes.get(fdn)
+                            fdnode = q.tempfds.get(fdn)
                     ores, olinks, ounk, oanno = self.resolve(p, oreq, "AT_SYMLINK_FOLLOW" in (flags or ""))
                     o_fd_magic = self._last_resolve_fd_magic
                 else:
@@ -3634,7 +3668,7 @@ class Checker:
                     self._v3_deny(ev, p, p.fsuid, dst, dst,
                                   "v3-deny: root product hard-linked across directories (%s -> %s)" % (ores, dst))
             if dst:
-                node = self.model.lookup(ores) if ores else None
+                node = fdnode if fdnode is not None else (self.model.lookup(ores) if ores else None)
                 if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
                     # The rename binding's other door (S3C2R2-2): a file root
                     # made with a group other than its own gains a name only by
@@ -3715,7 +3749,7 @@ class Checker:
                     res, links, anno = self.fd_target(p, fdtok_used)
                     self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno,
                                                "chmod" if is_chmod else "chown",
-                                               mode_val=mode_val, chown_ug=chown_ug)
+                                               mode_val=mode_val, chown_ug=chown_ug, fdkey=fdtok_used[1])
                 tmpnode = p.tmpnodes[fdtok_used[1]]
                 if is_chmod:
                     if mode_val is not None:
@@ -3748,6 +3782,10 @@ class Checker:
                                        "chmod" if is_chmod else "chown", mode_val=mode_val, chown_ug=chown_ug)
             if r and not is_pseudo(r):
                 node = self.model.lookup(r)
+                if fdtok_used is not None and fdtok_used[1] in p.tempfds:
+                    # S3C2R3-1: the change lands on the inode the fd holds,
+                    # which may no longer be the node at its old name.
+                    node = p.tempfds[fdtok_used[1]]
                 if node is None:
                     return
                 was_root_owned = (node.uid == 0)

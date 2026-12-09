@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-dd-new
+mode=control
+match=V3D fchown .*non-root owner \(0, 1001\)
+note=S3C2R3-1 (Review 3's x1b): as m60, then a new temp file is made under the old temp name before the fchown on the OLD fd (strace -yy: <temp>(deleted)). The checker before this round looked the name up, found the new temp file and let group 1001 reach /etc/pip.conf; it now judges the inode the fd holds (Proc.tempfds)
