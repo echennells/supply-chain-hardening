@@ -98,7 +98,8 @@ BASE = {
 def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", strict=False,
         nonce=None, entry_rc=None, listener_pid=None, drop=(),
         v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
-        v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False):
+        v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
+        v3_allow_remove=False):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
@@ -109,7 +110,7 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
                        v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
                        v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
                        v3_initial_role=v3_initial_role, v3_root_home=v3_root_home,
-                       v3_home_refused=v3_home_refused)
+                       v3_home_refused=v3_home_refused, v3_allow_remove=v3_allow_remove)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -1893,6 +1894,27 @@ class V3DefaultDenyGate(unittest.TestCase):
         t_etc = '10 openat(AT_FDCWD</>, "/etc/profile.d/supply-chain-hardening.sh", O_WRONLY|O_CREAT, 0644) = 3</etc/profile.d/supply-chain-hardening.sh>\n10 +++ exited with 0 +++\n'
         self.assertEqual(self._v3_rules(self._run(t_etc)), [])
         self.assertTrue(self._v3_rules(self._run(t_etc, v3_home_only=True)))
+
+    def test_v3_allow_remove_scoped_to_write_files(self):
+        extra = {
+            "/etc/pip.conf": ("file", ROOT, ROOT, 0o644),
+            "/etc/shadow": ("file", ROOT, ROOT, 0o600),
+            "/var/lib/supply-chain-hardening": ("dir", ROOT, ROOT, 0o755),
+            "/var/lib/supply-chain-hardening/record.json": ("file", ROOT, ROOT, 0o644),
+        }
+        t_pip = '10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY) = 3</etc>\n10 unlinkat(3</etc>, "pip.conf", 0) = 0\n10 +++ exited with 0 +++\n'
+        t_rec = '10 openat(AT_FDCWD</>, "/var/lib/supply-chain-hardening", O_RDONLY|O_DIRECTORY) = 3</var/lib/supply-chain-hardening>\n10 unlinkat(3</var/lib/supply-chain-hardening>, "record.json", 0) = 0\n10 +++ exited with 0 +++\n'
+        t_shd = '10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY) = 3</etc>\n10 unlinkat(3</etc>, "shadow", 0) = 0\n10 +++ exited with 0 +++\n'
+        # Default (apply/preflight/verify): unlinking allowlisted files or record.json stays DENIED.
+        self.assertTrue(self._v3_rules(self._run(t_pip, extra=extra)))
+        self.assertTrue(self._v3_rules(self._run(t_rec, extra=extra)))
+        # With v3_allow_remove=True: allowlisted files and record.json ALLOWED.
+        self.assertEqual(self._v3_rules(self._run(t_pip, extra=extra, v3_allow_remove=True)), [])
+        self.assertEqual(self._v3_rules(self._run(t_rec, extra=extra, v3_allow_remove=True)), [])
+        # Non-allowlisted files (/etc/shadow) stay DENIED even with v3_allow_remove=True.
+        self.assertTrue(self._v3_rules(self._run(t_shd, extra=extra, v3_allow_remove=True)))
+        # v3_no_writes=True overrides v3_allow_remove=True.
+        self.assertTrue(self._v3_rules(self._run(t_pip, extra=extra, v3_allow_remove=True, v3_no_writes=True)))
 
     def test_forbidden_product_ops_denied(self):
         # chdir away from "/", fchdir, setresuid, symlinkat, unresolved fchmod, proc/<other>/environ
