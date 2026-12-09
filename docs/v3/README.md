@@ -141,8 +141,9 @@ root-apply's input and checks that every byte root then writes comes from the
 compiled template, the parsed options, the running `sch`, or the files it
 moved or copied. CI (`.github/workflows/go.yml`) runs vet for every target,
 gofmt, the dependency check, the tests as the runner user and again as root on
-Linux and macOS, reproducible double builds of every target, and a weekly job
-that fuzzes each target for 10 minutes.
+Linux and macOS, reproducible double builds of every target, and a job that
+fuzzes each target for 10 minutes on each push to `v3/main` that changes Go
+code, `go.mod`, `go.sum` or the workflow (and on demand).
 
 ## Root in a user namespace
 
@@ -182,8 +183,9 @@ holds it can write root's home there, with or without `sch`.
 
 The last part asks the kernel with `fchownat` on the directory. Known network
 filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `kAFS`, `CODA`, `CEPH`, `9p`,
-`NCP`) are refused before `fchownat` via `fstatfs` (decision 21; FUSE awaits
-measurement of the Hatch VM's filesystem type). Read-only `sch preflight` and
+`NCP`) and FUSE, whatever its mount options, are refused before `fchownat` via
+`fstatfs` (decision 21). The Hatch VM's home is btrfs (FROM REPORTS, 2026-12-05
+probe), so it is not refused. Read-only `sch preflight` and
 `sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
 so directory change times are untouched (note: a directory whose `65534` group
 is actually mapped inside the namespace previews with an unverified note on
@@ -197,10 +199,11 @@ filesystem shared in from outside the namespace), it cannot change the group:
 for a group inside the map the call names the group the directory already has,
 and for one outside it the kernel grants the call only to a member of the group
 named, which the part above rules out. The owner question succeeds and changes
-nothing but the directory's change time. Not measured: FUSE without
-`default_permissions`, or a filesystem mounted inside the namespace; if the
-call is granted there, `sch` refuses the directory (not `EPERM`), and its group
-may have changed.
+nothing but the directory's change time. The filesystems listed above, where
+a server decides the call, are refused before it is made. Not measured: such a
+filesystem missing from that list, or a filesystem mounted inside the
+namespace; if the call is granted there, `sch` refuses the directory (not
+`EPERM`), and its group may have changed.
 
 A file `sch` creates in such a directory, when the directory is setgid, gets
 that same group from the kernel. `sch` leaves it: the kernel will not set a

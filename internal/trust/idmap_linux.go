@@ -54,10 +54,12 @@ import (
 //     whose group is inside the map it names the group the directory already
 //     has, and succeeds; for one outside it root has no capability over the
 //     inode, and an owner may only set a group it is in, which the part above
-//     has ruled out. Not measured, and it may not hold: a filesystem whose
-//     server decides (NFS, FUSE without default_permissions), or one mounted
-//     inside the namespace. There the call may be granted: the directory is
-//     then refused (not EPERM), but its group is changed (review 2, EF2-6);
+//     has ruled out. A filesystem whose server decides (NFS, FUSE, the
+//     others in isRemoteFSMagic) is refused before the call. Not measured,
+//     and it may not hold: such a filesystem missing from that list, or one
+//     mounted inside the namespace. There the call may be granted: the
+//     directory is then refused (not EPERM), but its group is changed
+//     (review 2, EF2-6);
 //   - CONTROL: the kernel does set the owner the directory already has. So
 //     the refusal above is about the group, not about the directory (the
 //     immutable or append-only flag) or the call (a filter that refuses every
@@ -164,10 +166,12 @@ func GroupMayBeOutsideIDMap(gid uint32) bool {
 	return err != nil || gid == og
 }
 
-// isRemoteFS refuses known network filesystems (<linux/magic.h>) where a
-// remote server decides fchownat and could change the directory's group before
-// sch refuses (EF2-6, decision 21). FUSE is intentionally deferred until the
-// live Hatch VM's filesystem type is measured.
+// isRemoteFS refuses known network and userspace filesystems (<linux/magic.h>)
+// where a server, not the kernel, decides fchownat and could change the
+// directory's group before sch refuses (EF2-6, decision 21). FUSE is refused
+// whatever its mount options: default_permissions cannot be read from fstatfs.
+// The Hatch VM's home is btrfs (FROM REPORTS, 2026-12-05 probe), so this does
+// not refuse it.
 func isRemoteFS(fd int) (bool, error) {
 	var st unix.Statfs_t
 	if err := unix.Fstatfs(fd, &st); err != nil {
@@ -189,7 +193,8 @@ func isRemoteFSMagic(magic uint32) bool {
 		0x73757245, // CODA_SUPER_MAGIC
 		0x00c36400, // CEPH_SUPER_MAGIC
 		0x01021997, // V9FS_MAGIC (9p)
-		0x564c:     // NCP_SUPER_MAGIC
+		0x564c,     // NCP_SUPER_MAGIC
+		0x65735546: // FUSE_SUPER_MAGIC
 		return true
 	}
 	return false

@@ -261,12 +261,12 @@ func TestResolverCachesOutsideIDMapProbe(t *testing.T) {
 }
 
 // P1R2-2 (r2-p10-drop-new-magics): verify every refused remote filesystem magic
-// (including kAFS, 9p, NCP) and local filesystem controls.
+// (including kAFS, 9p, NCP, FUSE) and local filesystem controls.
 func TestIsRemoteFSMagic(t *testing.T) {
 	for _, m := range []uint32{
 		0x6969, 0xff534d42, 0x517b, 0xfe534d42,
 		0x5346414f, 0x6b414653, 0x73757245, 0x00c36400,
-		0x01021997, 0x564c,
+		0x01021997, 0x564c, 0x65735546,
 	} {
 		if !isRemoteFSMagic(m) {
 			t.Errorf("isRemoteFSMagic(0x%x) = false; want true", m)
