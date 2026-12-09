@@ -308,4 +308,35 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 		}
 		assertSameFS(t, tr, before)
 	})
+
+	// P2C1-1b: pre-existing /etc/npmrc backed up (PriorBackup) -> post-apply token
+	// appended -> repeat apply (72h) -> remove MUST NOT restore stale backup and
+	// destroy the post-apply token; it must refuse and leave both file and backup.
+	t.Run("P2C1-1b_prior_backup_post_apply_edit_never_clobbered", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.File("/etc/npmrc", "ignore-scripts=true\n//old.invalid/:_authToken=OLD_TOK\n", 0, 0, 0o600)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 48h: %+v", rs)
+		}
+		cur, _ := tr.Read("/etc/npmrc")
+		tr.File("/etc/npmrc", cur+"//new.invalid/:_authToken=NEW_TOK\n", 0, 0, 0o600)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 72h: %+v", rs)
+		}
+		rs := ex.Remove(context.Background())
+		if !report.AnyRefused(rs) {
+			t.Fatalf("expected refusal when post-apply edit conflicts with stale PriorBackup: %+v", rs)
+		}
+		got, ok := tr.Read("/etc/npmrc")
+		if !ok || !strings.Contains(got, "NEW_TOK") || !strings.Contains(got, "OLD_TOK") {
+			t.Fatalf("/etc/npmrc lost token: ok=%v got=%q", ok, got)
+		}
+		rec, hasRec, err := ReadRecord(ex.Resolver, ex.Allow)
+		if err != nil || !hasRec || rec.Files["/etc/npmrc"].Prior != PriorBackup || rec.Files["/etc/npmrc"].Backup == "" {
+			t.Fatalf("record should keep backup entry intact: hasRec=%v err=%v entry=%+v", hasRec, err, rec.Files["/etc/npmrc"])
+		}
+		if !tr.Exists("/etc/" + rec.Files["/etc/npmrc"].Backup) {
+			t.Fatalf("backup %s missing after refused remove", rec.Files["/etc/npmrc"].Backup)
+		}
+	})
 }

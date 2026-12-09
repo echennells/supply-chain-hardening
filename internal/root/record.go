@@ -496,15 +496,26 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 	}
 	entry.PriorGID = cloneUint32Ptr(entry.PriorGID)
 	if prev, ok := rec.Files[path]; ok && prev.Prior != "" {
-		postApplyBackup := entry.Prior == PriorBackup &&
-			((existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256) || prev.Prior == PriorPreexisting)
+		editedAfterApply := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
+		postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting)
 		if !postApplyBackup {
-			entry.Prior = prev.Prior
-			entry.Backup = prev.Backup
-			entry.BackupSHA256 = prev.BackupSHA256
-			entry.PriorMode = prev.PriorMode
-			entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
-			entry.PriorTrimNL = prev.PriorTrimNL
+			if prev.Prior == PriorBackup && editedAfterApply {
+				// User edited a file whose pre-sch state is in prev.Backup
+				// (e.g. npm login after an initial merge that backed up dropped
+				// keys). Never advance prev.SHA256 while still pointing at
+				// stale prev.Backup, or `sch remove` would restore the older
+				// backup and erase the post-apply edit. Keep prev intact so
+				// `sch remove` sees the hash mismatch and leaves both alone.
+				entry = prev
+				entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
+			} else {
+				entry.Prior = prev.Prior
+				entry.Backup = prev.Backup
+				entry.BackupSHA256 = prev.BackupSHA256
+				entry.PriorMode = prev.PriorMode
+				entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
+				entry.PriorTrimNL = prev.PriorTrimNL
+			}
 		}
 	}
 	rec.Files[path] = entry
