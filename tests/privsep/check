@@ -457,6 +457,26 @@ SIGNAL_RE = re.compile(r"^--- (SIG[A-Z0-9+_]+ \{.*\}|stopped by SIG[A-Z0-9]+) --
 EXIT_RE = re.compile(r"^\+\+\+ (exited with (\d+)|killed by (SIG[A-Z0-9]+)( \(core dumped\))?) \+\+\+$")
 SUPERSEDED_RE = re.compile(r"^\+\+\+ superseded by execve in pid (\d+) \+\+\+$")
 PID_CHANGED_RE = re.compile(r"\s*<pid changed to (\d+) \.\.\.>$")
+# R3-10: the one unfinished call that may end without an event. strace 6.8
+# prints `???(` when it cannot read a syscall-entry stop: get_scno() fails, so
+# syscall_entering_decode() prints stub_sysent's name "???" (src/syscall.c).
+# On x86_64 that read is PTRACE_GET_SYSCALL_INFO, which fails only with
+# ESRCH from ptrace_check_attach(): the tracee is no longer in its trace stop
+# or has SIGKILL pending (ptrace_freeze_traced(), kernel/ptrace.c). strace did
+# not resume it, and the tracee leaves that stop otherwise only by a detach
+# (strace then prints no exit line for it) or by a fatal signal, which clears
+# JOBCTL_TRACED (signal_wake_up(), include/linux/sched/signal.h). Woken so,
+# it returns from ptrace_report_syscall() with fatal_signal_pending() true
+# (include/linux/ptrace.h), syscall_trace_enter() returns -1 (kernel/entry/
+# common.c), and do_syscall_64() runs no syscall for -1 (arch/x86/entry/
+# common.c): the call never took effect. Linux v6.8, v6.11 and v7.0 alike.
+# strace prints `<... ??? resumed>) = ?` at the thread's PTRACE_EVENT_EXIT
+# stop, or nothing when its previous syscall was one -e trace= leaves out
+# (TCB_FILTERED stays set, so print_event_exit() returns). Accepted only as
+# that thread's last line before its exit line, and only while no thread of
+# its group completes a syscall after it (Checker.unreadable_refused).
+UNREADABLE_HEAD = "???("
+UNREADABLE_RESUME_RE = re.compile(r"^<\.\.\. \?\?\? resumed>\) *= \?$")
 
 
 class TraceParse:
@@ -474,6 +494,11 @@ class TraceParse:
         self.first_pid = None
         self.dropped_unfinished = 0
         self.dangling = {}       # pid -> lineno of an unfinished call never resumed
+        # R3-10: each `???(` set aside as {pid, line, resume, exit, after}:
+        # the lines of the `???(`, of its `<... ??? resumed>) = ?` (or None),
+        # of the thread's exit line (None: none came), and of any other line
+        # the thread wrote between them (None: none).
+        self.unreadable = []
         self.trailing_newline = True
         self.lines = 0
 
@@ -482,6 +507,8 @@ class TraceParse:
             self.trailing_newline = False
         pending = {}
         superseded_from = {}     # tgid -> worker tid whose execve is resuming on tgid
+        last_seen = {}           # pid -> its last line other than a +++ line
+        open_unreadable = {}     # pid -> its `???(` record, resumed, before its exit line
         for lineno, line in enumerate(text.split("\n"), 1):
             if line == "":
                 continue
@@ -494,6 +521,9 @@ class TraceParse:
             self.pids.add(pid)
             if self.first_pid is None:
                 self.first_pid = pid
+            prev_seen = last_seen.get(pid)
+            if not rest.startswith("+++"):
+                last_seen[pid] = lineno
             if rest.startswith("+++"):
                 sm = SUPERSEDED_RE.match(rest)
                 if sm:
@@ -525,11 +555,21 @@ class TraceParse:
                     self.unparsed.append((lineno, line[:200]))
                     continue
                 self.exits[pid] = int(em.group(2)) if em.group(2) is not None else em.group(3)
+                rec = open_unreadable.pop(pid, None)
+                if rec is not None:
+                    rec["exit"] = lineno
+                    if last_seen.get(pid) != rec["resume"]:
+                        rec["after"] = last_seen.get(pid)
                 if pid in pending:
                     # V3G-8: an unfinished call cut short by exit_group/SIGKILL
                     # without a `<... resumed>) = ?` line must still be judged.
                     h_lineno, h_text = pending.pop(pid)
                     self.dangling.pop(pid, None)
+                    if h_text == UNREADABLE_HEAD:
+                        seen = last_seen.get(pid)
+                        self.unreadable.append({"pid": pid, "line": h_lineno, "resume": None, "exit": lineno,
+                                                "after": None if seen == h_lineno else seen})
+                        continue
                     ev = self._event(h_lineno, pid, h_text + ") = ?", h_text + " <unfinished ...>")
                     if ev is not None:
                         ev.exec_from_tid = None
@@ -566,6 +606,15 @@ class TraceParse:
                 continue
             from_tid = None
             if rest.startswith("<..."):
+                head = pending.get(pid)
+                if head is not None and head[1] == UNREADABLE_HEAD and UNREADABLE_RESUME_RE.match(rest):
+                    pending.pop(pid)
+                    self.dangling.pop(pid, None)
+                    rec = {"pid": pid, "line": head[0], "resume": lineno, "exit": None,
+                           "after": None if prev_seen == head[0] else prev_seen}
+                    self.unreadable.append(rec)
+                    open_unreadable[pid] = rec
+                    continue
                 mm = re.match(r"^<\.\.\. ([a-z_0-9]+) resumed>\s?(.*)$", rest, re.S)
                 head = pending.pop(pid, None)
                 self.dangling.pop(pid, None)
@@ -1590,6 +1639,7 @@ class Checker:
         self.nonce, self.entry_rc, self.dev_uid = nonce, entry_rc, dev_uid
         self.listener_pid = listener_pid
         self.harness_errors = []
+        self.notes = []            # what was accepted that a reader may want to see (R3-10)
         self.unknown_syscalls = {}
         self.orphans = {}
         self.clone_children = {}   # pid a successful clone returned -> its line
@@ -1685,6 +1735,47 @@ class Checker:
                     p.v3_role = "product"
         self.procs[pid] = p
         return p
+
+    def tgid_of(self, pid):
+        """The thread group of a traced pid: its Proc's, or, for a pid that
+        wrote no event, its clone parent's when the clone shared the thread
+        group (CLONE_THREAD)."""
+        cur, seen = pid, set()
+        while cur not in seen:
+            seen.add(cur)
+            p = self.procs.get(cur)
+            if p is not None:
+                return p.tgid
+            flags, parent = self.clone_flags.get(cur), self.parent_of.get(cur)
+            if not (flags and flags[2]) or parent is None:
+                return cur
+            cur = parent
+        return pid
+
+    def unreadable_refused(self):
+        """R3-10: each `???(` the parser set aside (TraceParse.unreadable),
+        with why it is not the accepted pattern, or None when it is: the
+        thread's last line before its exit line (a `<... ??? resumed>) = ?`
+        aside), and no thread of its group completes a syscall after it. The
+        kernel aborts such a call (see UNREADABLE_HEAD); a group that keeps
+        running is not the group exit or kill that explains the line."""
+        tp = self.parse
+        out = []
+        for rec in (tp.unreadable if tp is not None else []):
+            why = None
+            if rec["exit"] is None:
+                why = "its thread has no exit line after it"
+            elif rec["after"] is not None:
+                why = "its thread wrote line %d before its exit line" % rec["after"]
+            else:
+                tg = self.tgid_of(rec["pid"])
+                for ev in tp.events:
+                    if ev.lineno > rec["line"] and not ev.unknown_ret and self.tgid_of(ev.pid) == tg:
+                        why = ("its thread group kept running: pid %d completed %s at line %d"
+                               % (ev.pid, ev.name, ev.lineno))
+                        break
+            out.append((rec, why))
+        return out
 
     def depth(self, pid):
         d, cur, seen = 0, pid, set()
@@ -3802,8 +3893,26 @@ class Checker:
         if tp.dangling:
             self.herr("%d unfinished syscall(s) never completed (first at line %s)"
                       % (len(tp.dangling), sorted(tp.dangling.values())[:3]))
-        if self.rules == "v3-deny" and tp.dropped_unfinished > 0:
-            self.herr("%d unfinished syscall(s) dropped without resuming (R3-10)" % tp.dropped_unfinished)
+        # R3-10: a `???(` that is not the accepted pattern counts as before
+        # this rule: without a resume line, a dropped call; with one, a line
+        # that does not parse.
+        dropped, refused = tp.dropped_unfinished, []
+        for rec, why in self.unreadable_refused():
+            if why is None:
+                self.notes.append("accepted the unreadable syscall `???(` of pid %d at line %d: its thread "
+                                  "exited at line %d and no thread of its group completed a syscall after it "
+                                  "(R3-10)" % (rec["pid"], rec["line"], rec["exit"]))
+                continue
+            what = "`???(` of pid %d at line %d: %s" % (rec["pid"], rec["line"], why)
+            if rec["resume"] is None:
+                dropped += 1
+                refused.append(what)
+            else:
+                self.herr("trace line %d does not parse as the end of an unreadable syscall: %s (R3-10)"
+                          % (rec["resume"], what))
+        if self.rules == "v3-deny" and dropped > 0:
+            self.herr("%d unfinished syscall(s) dropped without resuming (R3-10)%s"
+                      % (dropped, "".join("; " + r for r in refused[:3])))
         if self.rules == "v3-deny" and self.strict and self.v3_product_root_execs == 0:
             self.herr("v3-deny: never observed %s running as root" % V3_SCH_BIN)
         if self.entry_rc is not None:
@@ -4333,6 +4442,7 @@ def main(argv=None):
     recs = ck.records()
     counted = [r for r in recs if r["counted"]]
     lines = ["HARNESS ERROR: " + e for e in ck.harness_errors]
+    lines += ["NOTE: " + n for n in ck.notes]
     lines += [format_record(r) for r in recs]
     lines += ["WARNING model/end mismatch: " + c for c in consistency[:20]]
     summary = "[%s/%s] %d events, %d violation(s) (%d distinct, %d not counted), %d harness error(s)" % (
@@ -4345,7 +4455,7 @@ def main(argv=None):
     if a.json:
         with open(a.json, "w") as f:
             json.dump({"scenario": a.scenario, "mode": a.mode, "events": nev, "rules": a.rules,
-                       "harness_errors": ck.harness_errors, "consistency": consistency,
+                       "harness_errors": ck.harness_errors, "notes": ck.notes, "consistency": consistency,
                        "unknown_paths": ck.unknown_paths,
                        "violations": recs}, f, indent=1)
     sys.stdout.write(out)

@@ -1840,6 +1840,109 @@ class V3DefaultDenyGate(unittest.TestCase):
         ck.check_complete()
         self.assertTrue(any("dropped without resuming" in e for e in ck.harness_errors), ck.harness_errors)
 
+    # ---- R3-10: the unreadable syscall `???(`. strace 6.8 prints it when it
+    # cannot read a syscall-entry stop, which on x86_64 means the tracee has a
+    # fatal signal pending or left the stop; the kernel then runs no syscall
+    # (see UNREADABLE_HEAD in check). Accepted only as the thread's last line
+    # before its exit line, with no thread of its group completing a syscall
+    # after it. The shapes below are the two CI failures in run 48365130588
+    # (attempt 2, job 148533494566: dev's sch, pid 1048, exit-line variant;
+    # attempt 3, job 148537207983: root sch, pid 98), reduced.
+    UNREADABLE = """
+9 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 10
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID) = 11
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID) = 12
+11 tgkill(10, 10, SIGURG) = 0
+12 chdir("/") = 0
+10 close(3</>) = 0
+%s12 +++ exited with 0 +++
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+9 chdir("/") = 0
+9 +++ exited with 0 +++
+"""
+    UNR_EXIT = "11 ???( <unfinished ...>\n"
+    UNR_RESUMED = "11 ???( <unfinished ...>\n11 <... ??? resumed>) = ?\n"
+
+    def _unr(self, middle, rules="v3-deny", after=""):
+        t = self.UNREADABLE % middle
+        if after:
+            t = t.replace("12 +++ exited with 0 +++\n", after + "12 +++ exited with 0 +++\n")
+        ck = run(t, rules=rules, strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        return ck
+
+    def test_r3_10_unreadable_syscall_at_exit_accepted(self):
+        # Both variants: no resume line (the previous call was one -e trace=
+        # leaves out), and `<... ??? resumed>) = ?` at the exit stop. Pid 9 (a
+        # process of its own) keeps running after it: not the same group. The
+        # acceptance is reported as a NOTE. CONTROL (mutant): the checker
+        # before this round counted each as "1 unfinished syscall(s) dropped
+        # without resuming" (exit variant) or as a line that does not parse
+        # (resume variant), a harness error in v3-deny either way.
+        for label, middle in (("exit", self.UNR_EXIT), ("resumed", self.UNR_RESUMED)):
+            with self.subTest(label):
+                ck = self._unr(middle)
+                self.assertFalse([e for e in ck.harness_errors if "R3-10" in e or "parse" in e
+                                  or "unfinished" in e], ck.harness_errors)
+                self.assertEqual(len(ck.notes), 1, ck.notes)
+                self.assertIn("pid 11 at line 8", ck.notes[0])
+
+    def test_r3_10_named_unfinished_at_exit_still_judged(self):
+        # A named call cut short at exit is judged as made (V3G-8), never
+        # taken for the unreadable one.
+        ck = self._unr('11 openat(AT_FDCWD</>, "/srv/evil", O_WRONLY|O_CREAT, 0644 <unfinished ...>\n')
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/srv/evil" for r in ck.records()), ck.records())
+        self.assertEqual(ck.notes, [])
+
+    def test_r3_10_unreadable_then_more_from_its_thread_refused(self):
+        # Exit variant: the thread goes on with another call (and a signal):
+        # the `???(` is dropped, as before.
+        for more in ('11 close(4</etc>) = 0\n', "11 --- SIGURG {si_signo=SIGURG, si_code=SI_TKILL, si_pid=10, si_uid=0} ---\n"):
+            with self.subTest(more=more):
+                ck = self._unr(self.UNR_EXIT + more)
+                self.assertTrue(any("dropped without resuming (R3-10)" in e for e in ck.harness_errors),
+                                ck.harness_errors)
+                self.assertEqual(ck.notes, [])
+        # Resume variant followed by more from the thread: a harness error in
+        # every mode, as the unparsable line was.
+        for rules in ("v3-deny", "v2"):
+            with self.subTest(rules=rules):
+                ck = self._unr(self.UNR_RESUMED + '11 close(4</etc>) = 0\n', rules=rules)
+                self.assertTrue(any("does not parse as the end of an unreadable syscall" in e and
+                                    "wrote line 10" in e for e in ck.harness_errors), ck.harness_errors)
+
+    def test_r3_10_unreadable_while_group_runs_refused(self):
+        # A sibling thread completes a syscall after the `???(` line: the group
+        # was not exiting, so the line is not explained. Refused in both
+        # variants; a sibling's `= ?` (cut short itself) is not running on.
+        for label, middle in (("exit", self.UNR_EXIT), ("resumed", self.UNR_RESUMED)):
+            with self.subTest(label):
+                ck = self._unr(middle, after='12 openat(AT_FDCWD</>, "/etc/hostname", O_RDONLY|O_CLOEXEC) = 3</etc/hostname>\n')
+                self.assertTrue(any("kept running: pid 12 completed openat" in e for e in ck.harness_errors),
+                                ck.harness_errors)
+                self.assertEqual(ck.notes, [])
+                ck = self._unr(middle, after='12 exit_group(0) = ?\n')
+                self.assertFalse([e for e in ck.harness_errors if "R3-10" in e], ck.harness_errors)
+
+    def test_r3_10_other_unreadable_shapes_refused(self):
+        # Only `???(` exactly: other heads are dropped, other one-line or
+        # resume forms do not parse; a `???(` with no exit line is unfinished.
+        for middle, want in (("11 ????( <unfinished ...>\n", "dropped without resuming"),
+                             ("11 ???(0x1 <unfinished ...>\n", "dropped without resuming"),
+                             ("11 ???() = ?\n", "do not parse"),
+                             ("11 ???( <unfinished ...>\n11 <... ??? resumed>) = 0\n", "do not parse")):
+            with self.subTest(middle=middle):
+                ck = self._unr(middle)
+                self.assertTrue(any(want in e for e in ck.harness_errors), ck.harness_errors)
+                self.assertEqual(ck.notes, [])
+        t = (self.UNREADABLE % self.UNR_EXIT).replace("11 +++ exited with 0 +++\n", "")
+        ck = run(t, rules="v3-deny", strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        self.assertTrue(any("no exit line" in e for e in ck.harness_errors), ck.harness_errors)
+        self.assertEqual(ck.notes, [])
+
     def test_missing_sch_root_exec_is_harness_error(self):
         trace = '10 chdir("/") = 0\n10 +++ exited with 0 +++\n'
         ck = self._run(trace, strict=True, v3_initial_role="harness")
