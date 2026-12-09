@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
+	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
@@ -107,7 +108,7 @@ func TestHelperRemoveAsUser(t *testing.T) {
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
 	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	sudoCalls := 0
-	runRootRemoveHelper = func(sch string, dry bool, stdout, _ io.Writer) error {
+	runRootRemoveHelper = func(sch string, dry bool, _ []string, stdout, _ io.Writer) error {
 		sudoCalls++
 		fmt.Printf("ROOT-REMOVE-CALL #%d sch=%s dry=%v\n", sudoCalls, sch, dry)
 		fmt.Fprintln(stdout, "removed       remove_file     /etc/pip.conf")
@@ -162,7 +163,7 @@ func TestNonRootRemoveHomeOnlyAndOutsideHomeGuard(t *testing.T) {
 		`{"schema":"sch.record/v1","files":{"/tmp/victim-outside":{"sha256":"`+hex.EncodeToString(victimSum[:])+`","prior":"absent"}}}`+"\n",
 		testfs.UID, testfs.UserGID, 0o644)
 	outT, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRemoveAsUser", tr.Root, "remove", "--home-only")
-	if !strings.Contains(outT, "EXIT 1") || !strings.Contains(outT, "outside home") || !tr.Exists("/tmp/victim-outside") {
+	if !strings.Contains(outT, "EXIT 1") || !strings.Contains(outT, "outside your home directory") || !tr.Exists("/tmp/victim-outside") {
 		t.Fatalf("outside-home entry was not refused:\n%s", outT)
 	}
 }
@@ -418,7 +419,7 @@ func TestHelperWithXDG(t *testing.T) {
 	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	t.Setenv("XDG_CONFIG_HOME", args[1])
 	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error { return nil }
-	runRootRemoveHelper = func(string, bool, io.Writer, io.Writer) error { return nil }
+	runRootRemoveHelper = func(string, bool, []string, io.Writer, io.Writer) error { return nil }
 	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
 	selfPath = func() (string, error) { return "/usr/local/bin/sch", nil }
 	code, out, errs := runSch("", append([]string{"sch"}, args[2:]...)...)
@@ -463,7 +464,9 @@ func TestHelperRemoveSupGrp(t *testing.T) {
 	sum := sha256.Sum256(mres.Content)
 	res, done := removeUserMergedNpmrc(h, "npmrc", "/home/u/node/etc/npmrc", root.RecordEntry{
 		SHA256: hex.EncodeToString(sum[:]), Prior: root.PriorMergedNpmrc, PriorMode: 0o640,
-	}, sum, testfs.UID, true, false, false, func(o safefs.Outcome) string { return string(o) })
+	}, sum, testfs.UID, true, false, false, func(o safefs.Outcome) string { return string(o) }, func(d string) (report.Result, bool) {
+		return report.Result{Outcome: report.Refused, Detail: d}, false
+	})
 	if !done || res.Outcome != "restored" {
 		t.Fatalf("removeUserMergedNpmrc: done=%v res=%+v", done, res)
 	}

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,11 +21,12 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-// The record: root's own list of what it wrote (decision 2), root-owned 0644,
-// in RecordDir (recorddir_*.go). PrivateName is its root-only 0600 sidecar
-// (decision 2 as amended by Eric 2026-12-09, XR1-2): every backup's sha256,
-// and the sha256 of every recorded file other accounts cannot read (decision
-// 28, hashPrivate), go there and not into the 0644 record, so no other
+// The record: root's own list of what it wrote (decision 2), in RecordDir
+// (recorddir_*.go), as two files. PrivateName, root-only 0600, is the record
+// itself, every hash included. RecordName, root-owned 0644, is the copy other
+// accounts may read (sch preflight, sch verify): the same entries without the
+// sha256 of any copy, or of any file other accounts cannot read (decision 2 as
+// amended by Eric 2026-12-09, XR1-2; decision 28, hashPrivate), so no other
 // account gets a hash it could test password guesses against offline.
 // LockName is the root-only 0600 lock file inside RecordDir (R3-2).
 const (
@@ -34,7 +34,7 @@ const (
 	PrivateName      = "record-private.json"
 	LockName         = ".lock"
 	rootRecordSchema = "sch.root-record/v1"
-	privateSchema    = "sch.root-record-private/v1"
+	privateSchema    = "sch.root-record-private/v2"
 	maxRecord        = 1 << 20
 	userRecordSchema = "sch.record/v1"
 )
@@ -54,10 +54,6 @@ type Record struct {
 	Files       map[string]RecordEntry `json:"files"`
 	Order       []string               `json:"order,omitempty"`
 	CreatedDirs []string               `json:"created_dirs,omitempty"`
-
-	// rawSum is the sha256 of root's record.json as ReadRecord read it, so
-	// ReadPrivate can check that the private record belongs with it (XF1-4).
-	rawSum *[32]byte
 }
 
 // Prior values describing what existed at a path before sch first touched it.
@@ -139,25 +135,31 @@ func intentFromOptions(o Options, now time.Time) Intent {
 // refusing unknown fields, wrong schemas, nil file maps, trailing tokens,
 // malformed AppliedAt timestamps, and out-of-range ReleaseAgeHours.
 func ParseRecord(raw []byte) (Record, error) {
-	return parseRecord(raw, false)
+	return parseRecord(raw, userRecord)
 }
 
-// parseRootRecord parses root's 0644 record (sch.root-record/v1). It is
-// ParseRecord's rules plus one: no hash that belongs in the private record
-// (PrivateName) may be in it. An entry marked sha256_private carries no
-// sha256, and a backup entry carries no backup_sha256.
-func parseRootRecord(raw []byte) (Record, error) {
-	return parseRecord(raw, true)
-}
+// parseRootRecord parses root's 0644 record.json (sch.root-record/v1).
+func parseRootRecord(raw []byte) (Record, error) { return parseRecord(raw, rootPublic) }
 
-func parseRecord(raw []byte, rootRec bool) (Record, error) {
+// recordKind is which of the three record files is parsed.
+type recordKind int
+
+const (
+	userRecord  recordKind = iota // the caller's own 0600 record.json: every hash
+	rootPublic                    // root's 0644 record.json: no private hash
+	rootPrivate                   // root's 0600 record-private.json: every hash
+)
+
+// parseRecord parses one record file. Root's 0644 record.json is
+// ParseRecord's rules plus one: no hash that belongs only in the private
+// record may be in it. An entry marked sha256_private carries no sha256, and
+// a backup entry carries no backup_sha256. Root's private record is the whole
+// record, and marks the entries whose sha256 is left out of the 0644 one.
+func parseRecord(raw []byte, kind recordKind) (Record, error) {
 	var got Record
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	schema := userRecordSchema
-	if rootRec {
-		schema = rootRecordSchema
-	}
+	schema := map[recordKind]string{userRecord: userRecordSchema, rootPublic: rootRecordSchema, rootPrivate: privateSchema}[kind]
 	if err := dec.Decode(&got); err != nil || got.Schema != schema || got.Files == nil {
 		return Record{}, errors.New("the record cannot be parsed; nothing in it counts as ours")
 	}
@@ -184,7 +186,7 @@ func parseRecord(raw []byte, rootRec bool) (Record, error) {
 				return Record{}, errors.New("the record contains an invalid sha256")
 			}
 		}
-		if ent.SHA256Private && (!rootRec || ent.SHA256 != "") {
+		if ent.SHA256Private && (kind == userRecord || kind == rootPublic && ent.SHA256 != "") {
 			return Record{}, errors.New("the record contains a hash that belongs in root's private record")
 		}
 		if ent.PriorMode > 0o777 {
@@ -201,14 +203,6 @@ func parseRecord(raw []byte, rootRec bool) (Record, error) {
 				return Record{}, errors.New("the record contains an invalid edited_backups filename")
 			}
 		}
-		if len(ent.EditedSHA256) > 0 {
-			if rootRec {
-				return Record{}, errors.New("the record contains a hash that belongs in root's private record")
-			}
-			if !editedSumsValid(ent.EditedBackups, ent.EditedSHA256) {
-				return Record{}, errors.New("the record contains an invalid edited_backups_sha256")
-			}
-		}
 		if ent.BackupHasBlock && ent.Prior != PriorBackup {
 			return Record{}, errors.New("the record contains an unexpected backup_has_block")
 		}
@@ -221,11 +215,13 @@ func parseRecord(raw []byte, rootRec bool) (Record, error) {
 			if !safefs.IsBackupName(filepath.Base(p), ent.Backup) {
 				return Record{}, errors.New("the record contains an invalid backup filename")
 			}
-			if rootRec {
-				if ent.BackupSHA256 != "" {
-					return Record{}, errors.New("the record contains a hash that belongs in root's private record")
-				}
-			} else if _, ok := ParseSHA256(ent.BackupSHA256); !ok {
+			switch _, ok := ParseSHA256(ent.BackupSHA256); {
+			case kind == rootPublic && ent.BackupSHA256 != "":
+				return Record{}, errors.New("the record contains a hash that belongs in root's private record")
+			case kind == rootPrivate && ent.BackupSHA256 == "":
+				// Not known: written from record.json while the private
+				// record could not be used. Remove refuses the entry.
+			case kind != rootPublic && !ok:
 				return Record{}, errors.New("the record contains an invalid backup_sha256")
 			}
 		default:
@@ -243,20 +239,6 @@ func parseRecord(raw []byte, rootRec bool) (Record, error) {
 		}
 	}
 	return got, nil
-}
-
-// editedSumsValid: every edited copy a hash is recorded for is one the entry
-// names, and every hash is a sha256 (XF1-1).
-func editedSumsValid(names []string, sums map[string]string) bool {
-	for n, h := range sums {
-		if !slices.Contains(names, n) {
-			return false
-		}
-		if _, ok := ParseSHA256(h); !ok {
-			return false
-		}
-	}
-	return true
 }
 
 func validAppliedAt(s string) bool {
@@ -369,8 +351,12 @@ func openAllowedDirReadOnly(r *trust.Resolver, allow Allowlist, dir string, dept
 
 // ReadRecord reads root's record.json strictly read-only through r under
 // trust.Root() + allow.Resolves, pre-statting every directory component and
-// the file so non-root files and non-alias symlinks are never opened.
-// found is false with err == nil when the record dir or file is absent.
+// the file so non-root files and non-alias symlinks are never opened. It is
+// the copy of root's record any account may read, without the private
+// hashes. found is false with err == nil when the record dir is absent, or
+// holds neither record file. Where only the private record is there (the
+// write of record.json after it failed), found is true and rec is empty: only
+// root can read what it lists.
 func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err error) {
 	if r == nil {
 		return newRecord(), false, errors.New("nil resolver")
@@ -388,7 +374,11 @@ func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err
 		return newRecord(), false, err
 	}
 	if meta.Kind == safefs.Missing {
-		return newRecord(), false, nil
+		pm, err := safefs.Stat(d, PrivateName)
+		if err != nil {
+			return newRecord(), false, err
+		}
+		return newRecord(), pm.Kind != safefs.Missing, nil
 	}
 	if meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Mode&0o022 != 0 || meta.Info.Size > maxRecord {
 		return newRecord(), false, errors.New("the record is not a trusted root-owned regular file")
@@ -410,17 +400,14 @@ func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err
 	if err != nil {
 		return newRecord(), false, err
 	}
-	sum := sha256.Sum256(raw)
-	got.rawSum = &sum
 	return got, true, nil
 }
 
-// ReadPrivate reads root's private record (PrivateName) through the same
-// read-only walk as ReadRecord and puts its hashes into rec, which ReadRecord
-// returned. Only root can read it: for any other account it fails, and rec
-// keeps the entries whose hashes are private without them. A missing private
-// record leaves rec as it is. A private record written for another record.json
-// than the one ReadRecord read (XF1-4) is not used either.
+// ReadPrivate reads root's private record (PrivateName), which is the whole
+// record, through the same read-only walk as ReadRecord, and puts it in rec
+// in place of what ReadRecord read. Only root can read it: for any other
+// account it fails, and rec stays the copy without the private hashes. A
+// missing private record leaves rec as it is.
 func ReadPrivate(r *trust.Resolver, allow Allowlist, rec *Record) error {
 	if r == nil || rec == nil {
 		return errors.New("nil resolver or record")
@@ -437,13 +424,7 @@ func ReadPrivate(r *trust.Resolver, allow Allowlist, rec *Record) error {
 	if err != nil || sum == nil {
 		return err
 	}
-	if rec.rawSum == nil {
-		return errors.New("root's record was not read, so its private record is not used")
-	}
-	if err := priv.belongsWith(*rec.rawSum); err != nil {
-		return err
-	}
-	mergePrivate(rec, priv)
+	*rec = priv
 	return nil
 }
 
@@ -455,223 +436,92 @@ func ReadPrivate(r *trust.Resolver, allow Allowlist, rec *Record) error {
 // record and the lock (R4-1): root only reads it and replaces it by rename, so
 // a hard link another account made elsewhere reads nothing (the inode stays
 // root's 0600) and must not stop root.
-func readPrivateAt(d *trust.Handle) (priv privateRecord, sum *[32]byte, err error) {
+func readPrivateAt(d *trust.Handle) (priv Record, sum *[32]byte, err error) {
 	meta, err := safefs.Stat(d, PrivateName)
 	if err != nil {
-		return privateRecord{}, nil, err
+		return Record{}, nil, err
 	}
 	if meta.Kind == safefs.Missing {
-		return privateRecord{}, nil, nil
+		return Record{}, nil, nil
 	}
-	bad := errors.New("root's private record is not a root-owned 0600 regular file; the hashes it held are not used")
+	bad := errors.New("root's private record is not a root-owned 0600 regular file, so it is not used")
 	if meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Size > maxRecord {
-		return privateRecord{}, nil, bad
+		return Record{}, nil, bad
 	}
 	f, err := d.OpenFileAt(PrivateName)
 	if err != nil {
-		return privateRecord{}, nil, err
+		return Record{}, nil, err
 	}
 	defer f.Close()
 	fi := f.Info()
 	if !fi.IsRegular() || fi.UID != 0 || !fi.SameFile(meta.Info) || fi.Size > maxRecord {
-		return privateRecord{}, nil, bad
+		return Record{}, nil, bad
 	}
 	raw, err := io.ReadAll(io.LimitReader(f.File(), maxRecord+1))
 	if err != nil || len(raw) > maxRecord {
-		return privateRecord{}, nil, errors.New("root's private record cannot be read; the hashes it held are not used")
+		return Record{}, nil, errors.New("root's private record cannot be read, so it is not used")
 	}
 	s := sha256.Sum256(raw)
 	if fi.Perm()&0o077 != 0 {
-		return privateRecord{}, &s, bad
+		return Record{}, &s, bad
 	}
-	priv, err = parsePrivate(raw)
+	priv, err = parseRecord(raw, rootPrivate)
 	if err != nil {
-		return privateRecord{}, &s, err
+		return Record{}, &s, errors.New("root's private record cannot be parsed, so it is not used")
 	}
 	return priv, &s, nil
 }
 
-// privateRecord is root's private record (decision 2 as amended, XR1-2): per
-// path, the hashes that may not be in the 0644 record. An entry's sha256 is
-// here when the record marks it sha256_private (other accounts cannot read
-// the file, hashPrivate); a backup's sha256 is here, bound to the backup's
-// name, for every backup.
-//
-// Record (XF1-4) is the sha256 of the record.json written with it. The two
-// are written one after the other, so a crash or a full disk between them
-// can leave a private record beside a record.json it was not written for; its
-// hashes are then not used, and the entries that need them are refused.
-type privateRecord struct {
-	Schema string                  `json:"schema"`
-	Record string                  `json:"record_sha256"`
-	Files  map[string]privateEntry `json:"files"`
-}
-
-// privateEntry holds one path's private hashes. EditedSHA256 (XF1-1) is the
-// sha256 of each edited copy the record names (edited_backups), by name.
-type privateEntry struct {
-	SHA256       string            `json:"sha256,omitempty"`
-	Backup       string            `json:"backup,omitempty"`
-	BackupSHA256 string            `json:"backup_sha256,omitempty"`
-	EditedSHA256 map[string]string `json:"edited_backups_sha256,omitempty"`
-}
-
-func (e privateEntry) empty() bool {
-	return e.SHA256 == "" && e.Backup == "" && e.BackupSHA256 == "" && len(e.EditedSHA256) == 0
-}
-
-// errPrivateMismatch: the private record was written with another record.json
-// (XF1-4).
-var errPrivateMismatch = errors.New("root's private record was not written with this record.json (an interrupted write?); the hashes it held are not used")
-
-// belongsWith checks the private record was written with the record.json
-// whose sha256 is pub (XF1-4).
-func (priv privateRecord) belongsWith(pub [32]byte) error {
-	want, ok := ParseSHA256(priv.Record)
-	if !ok || want != pub {
-		return errPrivateMismatch
-	}
-	return nil
-}
-
-func parsePrivate(raw []byte) (privateRecord, error) {
-	var got privateRecord
-	bad := errors.New("root's private record cannot be parsed; the hashes it held are not used")
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&got); err != nil || got.Schema != privateSchema || got.Files == nil {
-		return privateRecord{}, bad
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return privateRecord{}, bad
-	}
-	// record_sha256 is judged against record.json by belongsWith: one
-	// missing or wrong is a private record written for another record.json.
-	for p, e := range got.Files {
-		if checkPath(p) != nil || e.empty() {
-			return privateRecord{}, bad
-		}
-		for n, h := range e.EditedSHA256 {
-			if _, ok := ParseSHA256(h); !ok || !safefs.IsBackupName(filepath.Base(p), n) {
-				return privateRecord{}, bad
-			}
-		}
-		if e.SHA256 != "" {
-			if _, ok := ParseSHA256(e.SHA256); !ok {
-				return privateRecord{}, bad
-			}
-		}
-		if e.Backup != "" || e.BackupSHA256 != "" {
-			if !safefs.IsBackupName(filepath.Base(p), e.Backup) {
-				return privateRecord{}, bad
-			}
-			if _, ok := ParseSHA256(e.BackupSHA256); !ok {
-				return privateRecord{}, bad
-			}
-		}
-	}
-	return got, nil
-}
-
-// splitPrivate is how a record is written: the 0644 record without the hashes
-// that belong in the private one, and the private record with them.
-func splitPrivate(rec Record) (Record, privateRecord) {
+// publicView is the copy of rec others may read (record.json): the same
+// entries, without the sha256 of a file others cannot read (hashPrivate) or
+// of any copy.
+func publicView(rec Record) Record {
 	pub := rec
 	pub.Schema = rootRecordSchema
 	pub.Files = make(map[string]RecordEntry, len(rec.Files))
-	priv := privateRecord{Schema: privateSchema, Files: map[string]privateEntry{}}
 	for p, e := range rec.Files {
-		var pe privateEntry
 		if e.SHA256Private {
-			pe.SHA256 = e.SHA256
 			e.SHA256 = ""
 		}
-		if e.Prior == PriorBackup && e.BackupSHA256 != "" {
-			pe.Backup, pe.BackupSHA256 = e.Backup, e.BackupSHA256
-		}
-		if e.Prior == PriorBackup && len(e.EditedSHA256) > 0 {
-			pe.EditedSHA256 = maps.Clone(e.EditedSHA256)
-		}
 		e.BackupSHA256 = ""
-		e.EditedSHA256 = nil
-		if !pe.empty() {
-			priv.Files[p] = pe
-		}
 		pub.Files[p] = e
 	}
-	return pub, priv
-}
-
-// mergePrivate puts the private record's hashes back into the entries that
-// want them: a private entry's sha256, a backup's sha256 only when the
-// private record names the same backup, and an edited copy's sha256 only for
-// a copy the entry names. Anything else in it is ignored, and an entry it has
-// nothing for keeps an empty hash, so nothing counts as ours for it and
-// remove refuses it.
-func mergePrivate(rec *Record, priv privateRecord) {
-	for p, e := range rec.Files {
-		pe, ok := priv.Files[p]
-		if !ok {
-			continue
-		}
-		if e.SHA256Private {
-			e.SHA256 = pe.SHA256
-		}
-		if e.Prior == PriorBackup && pe.Backup != "" && pe.Backup == e.Backup {
-			e.BackupSHA256 = pe.BackupSHA256
-		}
-		if e.Prior == PriorBackup {
-			for n, h := range pe.EditedSHA256 {
-				if slices.Contains(e.EditedBackups, n) {
-					if e.EditedSHA256 == nil {
-						e.EditedSHA256 = map[string]string{}
-					}
-					e.EditedSHA256[n] = h
-				}
-			}
-		}
-		rec.Files[p] = e
-	}
+	return pub
 }
 
 // RecordEntry is one file sch wrote, together with the original pre-sch state
 // preserved across repeat applies so sch remove can restore or unlink cleanly.
 //
 //   - SHA256Private (root's record only): other accounts cannot read the
-//     file (hashPrivate), so its sha256 is in root's private record, not in
-//     the 0644 one (decision 2 as amended, XR1-2; decision 28). In memory,
-//     after root read both, SHA256 holds it.
+//     file (hashPrivate), so its sha256 is left out of the 0644 record.json
+//     and kept only in root's private record (decision 2 as amended, XR1-2;
+//     decision 28).
 //   - BackupSHA256: in root's record it is only ever in the private record;
 //     the per-user record (the caller's own 0600 file) keeps it here.
 //   - EditedBackups (XR1-4): later 0600 copies of versions someone edited
 //     after sch applied, which a re-apply then replaced. Backup stays the
-//     pre-sch copy; remove restores neither until the person has chosen
-//     (ResolveEdited, XF1-1), and names them all.
-//   - EditedSHA256 (XF1-1): each edited copy's sha256, by name, so remove can
-//     tell that the person put one back by hand. Like BackupSHA256, only in
-//     root's private record for root's files.
+//     pre-sch copy. Remove restores neither: it refuses the file and names
+//     every copy, so the person puts back what they want by hand.
 //   - BackupHasBlock (P2C3-1): the copy is of a merged npmrc as an earlier
 //     apply left it, sch's block included (the file was absent or merged
 //     before sch, and edited after). Remove puts the copy back without that
-//     block.
+//     block, and refuses when the block in it is not intact.
 //   - PriorUID, PriorMode, PriorGID on a PriorPreexisting entry (XR1-3): the
 //     file already held sch's content with this owner, group and mode, which
 //     apply changed; remove puts back what it safely can.
 type RecordEntry struct {
-	SHA256         string            `json:"sha256,omitempty"`
-	SHA256Private  bool              `json:"sha256_private,omitempty"`
-	Link           string            `json:"link,omitempty"`
-	Prior          string            `json:"prior,omitempty"`
-	Backup         string            `json:"backup,omitempty"`
-	BackupSHA256   string            `json:"backup_sha256,omitempty"`
-	BackupHasBlock bool              `json:"backup_has_block,omitempty"`
-	EditedBackups  []string          `json:"edited_backups,omitempty"`
-	EditedSHA256   map[string]string `json:"edited_backups_sha256,omitempty"`
-	PriorMode      uint32            `json:"prior_mode,omitempty"`
-	PriorUID       *uint32           `json:"prior_uid,omitempty"`
-	PriorGID       *uint32           `json:"prior_gid,omitempty"`
-	PriorTrimNL    bool              `json:"prior_trim_nl,omitempty"`
+	SHA256         string   `json:"sha256,omitempty"`
+	SHA256Private  bool     `json:"sha256_private,omitempty"`
+	Link           string   `json:"link,omitempty"`
+	Prior          string   `json:"prior,omitempty"`
+	Backup         string   `json:"backup,omitempty"`
+	BackupSHA256   string   `json:"backup_sha256,omitempty"`
+	BackupHasBlock bool     `json:"backup_has_block,omitempty"`
+	EditedBackups  []string `json:"edited_backups,omitempty"`
+	PriorMode      uint32   `json:"prior_mode,omitempty"`
+	PriorUID       *uint32  `json:"prior_uid,omitempty"`
+	PriorGID       *uint32  `json:"prior_gid,omitempty"`
+	PriorTrimNL    bool     `json:"prior_trim_nl,omitempty"`
 }
 
 // HasPriorMeta reports whether a PriorPreexisting entry recorded an owner,
@@ -705,7 +555,6 @@ func (a RecordEntry) Equal(b RecordEntry) bool {
 		a.BackupSHA256 == b.BackupSHA256 &&
 		a.BackupHasBlock == b.BackupHasBlock &&
 		slices.Equal(a.EditedBackups, b.EditedBackups) &&
-		maps.Equal(a.EditedSHA256, b.EditedSHA256) &&
 		a.PriorMode == b.PriorMode &&
 		uint32PtrEqual(a.PriorUID, b.PriorUID) &&
 		uint32PtrEqual(a.PriorGID, b.PriorGID) &&
@@ -751,8 +600,8 @@ type recordPrev struct {
 }
 
 // privateProblem is why root's private record cannot be used while
-// record.json can (XR1-2, XF1-4): only the entries whose hashes it held are
-// affected, and remove refuses those one by one.
+// record.json can (XR1-2): only the entries whose hashes record.json leaves
+// out are affected, and remove refuses those one by one.
 type privateProblem struct{ error }
 
 func (p privateProblem) Unwrap() error { return p.error }
@@ -762,13 +611,16 @@ func (p privateProblem) Unwrap() error { return p.error }
 // once instead of reporting the record as damaged.
 var errPrivateNotRoot = errors.New("root's private record is read only as root, so the hashes it holds were not checked in this preview")
 
-// loadRecord reads the record and its private half through the trust walk. A
-// missing record is empty. A record that cannot be read or parsed counts as
-// empty, so nothing is "ours", and the reason comes back for the report. A
-// private record that cannot be used (missing while needed, damaged, not
-// root's 0600, or written with another record.json, XF1-4) keeps the record's
-// entries without the hashes it held, so nothing whose hash was there counts
-// as ours either, and the reason comes back as a privateProblem.
+// loadRecord reads root's record through the trust walk. The private record
+// is the record: when it can be used, it is, whatever record.json holds
+// (P2D1-1: it is written first, so a crash or a failed write between the two
+// leaves it the newer one). record.json is read for its hash only, so it can
+// be replaced. When the private record cannot be used (missing, damaged, or
+// not root's 0600), record.json is: its entries without the private hashes,
+// so nothing whose hash only the private record held counts as ours, and the
+// reason comes back as a privateProblem. Neither file: an empty record. A
+// record.json that cannot be read or parsed then counts as empty too, and the
+// reason comes back for the report.
 func loadRecord(e *Executor) (rec Record, prev recordPrev, problem error) {
 	rec = newRecord()
 	d, err := e.Resolver.OpenDir(RecordDir, trust.Root())
@@ -786,7 +638,7 @@ func loadRecord(e *Executor) (rec Record, prev recordPrev, problem error) {
 	// that may write still does, and fails, so it never writes a record
 	// without the private hashes.
 	preview := e.DryRun && os.Geteuid() != 0
-	var priv privateRecord
+	var priv Record
 	var privErr error
 	if !preview {
 		priv, prev.private, privErr = readPrivateAt(d)
@@ -795,41 +647,42 @@ func loadRecord(e *Executor) (rec Record, prev recordPrev, problem error) {
 	if err != nil {
 		return rec, prev, err
 	}
-	if ent.Kind == safefs.Missing {
-		return rec, prev, nil
+	var raw []byte
+	if ent.Kind != safefs.Missing {
+		f, err := d.OpenFileAt(RecordName)
+		if err != nil {
+			return rec, prev, err
+		}
+		raw, err = io.ReadAll(io.LimitReader(f.File(), maxRecord+1))
+		f.Close()
+		if err != nil || len(raw) > maxRecord {
+			return rec, prev, errors.New("the record cannot be read")
+		}
+		sum := sha256.Sum256(raw)
+		prev.record = &sum
 	}
-	f, err := d.OpenFileAt(RecordName)
-	if err != nil {
-		return rec, prev, err
+	switch {
+	case prev.private != nil && privErr == nil:
+		return priv, prev, nil
+	case prev.record == nil:
+		// No record.json, and no private record that can be used: what
+		// root wrote is not known, so nothing is replaced as root's.
+		return rec, prev, privErr
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f.File(), maxRecord+1))
-	if err != nil || len(raw) > maxRecord {
-		return rec, prev, errors.New("the record cannot be read")
-	}
-	sum := sha256.Sum256(raw)
-	prev.record = &sum
 	got, err := parseRootRecord(raw)
 	if err != nil {
 		return rec, prev, err
 	}
-	got.rawSum = &sum
 	switch {
 	case preview:
 		if needsPrivate(got) {
 			return got, prev, privateProblem{errPrivateNotRoot}
 		}
-		return got, prev, nil
 	case privErr != nil:
 		return got, prev, privateProblem{privErr}
-	case prev.private == nil && needsPrivate(got):
-		return got, prev, privateProblem{errors.New("root's private record is missing; the hashes it held are not used")}
-	case prev.private != nil:
-		if err := priv.belongsWith(sum); err != nil {
-			return got, prev, privateProblem{err}
-		}
+	case needsPrivate(got):
+		return got, prev, privateProblem{errors.New("root's private record is missing, so the hashes only it held are not known")}
 	}
-	mergePrivate(&got, priv)
 	return got, prev, nil
 }
 
@@ -870,22 +723,40 @@ func (rec *Record) set(path string, s [32]byte, private bool) {
 }
 
 // hashPrivate is decision 28's test for a hash that may not be in the 0644
-// record: other accounts cannot read the file. They can only when its mode
-// gives others read and every directory from / down to it gives others search
-// (XF1-2: a 0644 npmrc in a 0700 directory is private). dir is the file's
-// directory as the trust walk opened it. Anything this cannot tell counts as
-// private.
-func (e *Executor) hashPrivate(dir *trust.Handle, mode uint32) bool {
-	return mode&0o004 == 0 || !e.othersCanSearch(dir)
+// record: other accounts may not be able to read the file name in dir, which
+// the trust walk opened. They can only when its mode gives others read, it has
+// no POSIX ACL, and every directory from / down to it gives others search and
+// has no POSIX ACL, access or default (XF1-2: a 0644 npmrc in a 0700
+// directory is private; P2D1-4: so is one under a directory whose ACL denies
+// one account, as the mode bits do not say who an ACL lets in). Anything this
+// cannot tell counts as private. A dry run records nothing, so it does not
+// look.
+func (e *Executor) hashPrivate(dir *trust.Handle, name string) bool {
+	if e.DryRun {
+		return true
+	}
+	f, err := dir.OpenFileAt(name)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	if f.Info().Perm()&0o004 == 0 {
+		return true
+	}
+	if acl, err := trust.HasACL(f.Fd()); err != nil || acl {
+		return true
+	}
+	return !e.othersCanSearch(dir)
 }
 
 // othersCanSearch reports whether every directory from / down to dir, which
-// the trust walk opened, gives others search (o+x). It walks dir's resolved
-// path again from the resolver's root, under the root policy: each of those
-// directories is root's and writable by root alone, so none of them can
-// change between the two walks except by root.
+// the trust walk opened, gives others search (o+x) and has no POSIX ACL. It
+// walks dir's resolved path again from the resolver's root, under the root
+// policy: each of those directories is root's and writable by root alone, so
+// none of them can change between the two walks except by root, and the end
+// must be dir itself (P2D1-8).
 func (e *Executor) othersCanSearch(dir *trust.Handle) bool {
-	if dir == nil || !dir.IsDir() || dir.Info().Perm()&0o001 == 0 {
+	if dir == nil || !dir.IsDir() {
 		return false
 	}
 	cur, err := e.Resolver.OpenDir("/", trust.Root())
@@ -893,25 +764,34 @@ func (e *Executor) othersCanSearch(dir *trust.Handle) bool {
 		return false
 	}
 	defer func() { cur.Close() }()
-	if cur.Info().Perm()&0o001 == 0 {
+	if !othersSearch(cur) {
 		return false
 	}
 	clean := filepath.Clean(dir.Path())
-	if clean == "/" {
-		return true
-	}
-	for _, part := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
-		next, err := cur.OpenDirAt(part)
-		if err != nil {
-			return false
-		}
-		cur.Close()
-		cur = next
-		if cur.Info().Perm()&0o001 == 0 {
-			return false
+	if clean != "/" {
+		for _, part := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
+			next, err := cur.OpenDirAt(part)
+			if err != nil {
+				return false
+			}
+			cur.Close()
+			cur = next
+			if !othersSearch(cur) {
+				return false
+			}
 		}
 	}
 	return cur.Info().SameFile(dir.Info())
+}
+
+// othersSearch: the directory gives others search, and has no POSIX ACL that
+// could deny one of them.
+func othersSearch(d *trust.Handle) bool {
+	if d.Info().Perm()&0o001 == 0 {
+		return false
+	}
+	acl, err := trust.DirHasACL(d.Fd())
+	return err == nil && !acl
 }
 
 func (rec *Record) setLink(path, target string) {
@@ -941,44 +821,35 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 	entry.PriorGID = cloneUint32Ptr(entry.PriorGID)
 	entry.PriorUID = cloneUint32Ptr(entry.PriorUID)
 	entry.EditedBackups = slices.Clone(entry.EditedBackups)
-	entry.EditedSHA256 = maps.Clone(entry.EditedSHA256)
 	if prev, ok := rec.Files[path]; ok && prev.Prior != "" {
 		editedAfterApply := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
 		if prev.Prior == PriorBackup && editedAfterApply {
 			// P2C1-1 / P2C2-1: user edited a file whose pre-sch state is in
-			// prev.Backup. Never overwrite prev with a newer hash or a second
-			// post-apply backup (which would contain Apply #1's managed block
-			// and orphan the original 0600 secret backup). Keep prev, so the
-			// pre-sch copy stays the one recorded.
+			// prev.Backup. Never replace prev's backup with a second
+			// post-apply one (which would contain Apply #1's managed block
+			// and orphan the original 0600 secret backup). Keep prev's, so
+			// the pre-sch copy stays the one recorded.
 			//
-			// XR1-4: but the copy this apply just made of the edited version
-			// is recorded too (EditedBackups). Where the re-apply wrote the
-			// same content as before, the live file still matches prev's
-			// hash, and remove would otherwise restore the pre-sch copy,
-			// report success and never name the edited one. With it recorded,
-			// remove refuses and names both.
+			// prev's sha256 is kept too: where this apply kept the edit and
+			// made no copy (a merged file), the file then never matches it,
+			// so remove refuses rather than put back the copy from before
+			// sch and lose the edit (P2C1-1b).
 			//
-			// XF1-1: with its sha256, so remove can tell when the person has
-			// put that version back by hand.
+			// XR1-4: the copy this apply made of the edited version, if any,
+			// is recorded too (EditedBackups), so remove refuses the file and
+			// names both copies even where this apply wrote what the last one
+			// did.
 			edited := slices.Clone(prev.EditedBackups)
-			editedSums := maps.Clone(prev.EditedSHA256)
 			if entry.Prior == PriorBackup && entry.Backup != "" && entry.Backup != prev.Backup && !slices.Contains(edited, entry.Backup) {
 				edited = append(edited, entry.Backup)
-				if _, ok := ParseSHA256(entry.BackupSHA256); ok {
-					if editedSums == nil {
-						editedSums = map[string]string{}
-					}
-					editedSums[entry.Backup] = entry.BackupSHA256
-				}
 			}
 			private := entry.SHA256Private
 			entry = prev
 			entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
 			entry.PriorUID = cloneUint32Ptr(prev.PriorUID)
 			entry.EditedBackups = edited
-			entry.EditedSHA256 = editedSums
-			// A hash kept from before stays private if other accounts could
-			// not read either file (decision 28).
+			// The kept sha256 is of what an earlier apply wrote here, so it
+			// stays private once it was (decision 28: fail toward private).
 			entry.SHA256Private = prev.SHA256Private || private
 		} else {
 			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting)
@@ -996,7 +867,6 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 				entry.BackupSHA256 = prev.BackupSHA256
 				entry.BackupHasBlock = prev.BackupHasBlock
 				entry.EditedBackups = slices.Clone(prev.EditedBackups)
-				entry.EditedSHA256 = maps.Clone(prev.EditedSHA256)
 				entry.PriorMode = prev.PriorMode
 				entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
 				entry.PriorUID = cloneUint32Ptr(prev.PriorUID)
@@ -1024,26 +894,26 @@ func (rec *Record) AddCreatedDir(dir string) {
 }
 
 // saveRecord writes the record: RecordDir (made 0755 if missing; its parent
-// never is), then the root-only 0600 private record and the 0644 record.json,
-// each replacing what was read (prev). The private record is written first
-// and always, even empty, so a record never lists a hash as private without
-// one beside it (decision 2 as amended, XR1-2). It names the sha256 of the
-// record.json written after it (XF1-4): if that write does not happen, the
-// pair no longer matches, and the private hashes are not used.
+// never is), then the root-only 0600 private record, which is the whole
+// record, and then the 0644 record.json, its copy without the private hashes
+// (decision 2 as amended, XR1-2). Each replaces what was read (prev). The
+// private record goes first (P2D1-1): if the write of record.json fails or
+// never happens, root still goes by the private record, which is right for
+// every entry; if the private record's write fails, record.json is not
+// written either, and both stay as the last run left them.
 func saveRecord(e *Executor, rec Record, prev recordPrev) error {
-	pub, priv := splitPrivate(rec)
-	data, err := json.MarshalIndent(pub, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	pubSum := sha256.Sum256(data)
-	priv.Record = hex.EncodeToString(pubSum[:])
+	priv := rec
+	priv.Schema = privateSchema
 	privData, err := json.MarshalIndent(priv, "", "  ")
 	if err != nil {
 		return err
 	}
 	privData = append(privData, '\n')
+	data, err := json.MarshalIndent(publicView(rec), "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
 	parent := filepath.Dir(RecordDir)
 	pd, err := e.openAllowedDir(OpEnsureDir, RecordDir)
 	if err != nil {

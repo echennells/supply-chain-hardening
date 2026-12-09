@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,73 +76,64 @@ func xf1XR14(t *testing.T) (tr *testfs.Tree, ex *Executor, b1, b2, live, rec1 st
 }
 
 // XF1-1: XR1-4's refusal never cleared: whatever the admin did by hand, the
-// next remove refused again, and root's record never went away. Once the
-// admin has chosen (put back either version, or deleted the file, or both
-// copies), remove now leaves everything as it is and drops the entry; once
-// only the edited copy is gone and the file is still what sch wrote, it puts
-// back the copy from before sch. Anything else still refuses, and says how it
-// ends.
+// next remove refused again, and root's record never went away. Review
+// 2d-product-1 replaced the guesses about what the admin meant with one way
+// out: remove refuses the file, names both copies, and says to run sch remove
+// --forget=<path>, which drops the entry and touches no file. Whatever the
+// admin does by hand, that way out ends it, and leaves what the admin chose.
 func TestXF1_1EditedBackupsRefusalEnds(t *testing.T) {
 	cases := []struct {
 		name string
 		act  func(tr *testfs.Tree, b1, b2 string)
-		// want: the file after remove ("" = absent), and which copies remain.
-		want        func(live string) string
-		keepB1      bool
-		keepB2      bool
-		wantRefused bool
-		wantDetail  string
 	}{
-		{name: "put back the edited version", act: func(tr *testfs.Tree, b1, b2 string) { tr.File("/etc/pip.conf", xf1Edited, 0, 0, 0o640) },
-			want: func(string) string { return xf1Edited }, keepB1: true, keepB2: true, wantDetail: "put back by hand"},
-		{name: "put back the original", act: func(tr *testfs.Tree, b1, b2 string) { tr.File("/etc/pip.conf", xf1Orig, 0, 0, 0o640) },
-			want: func(string) string { return xf1Orig }, keepB1: true, keepB2: true, wantDetail: "put back by hand"},
-		{name: "put back the edited version, copies deleted", act: func(tr *testfs.Tree, b1, b2 string) {
+		{"put back the edited version", func(tr *testfs.Tree, b1, b2 string) { tr.File("/etc/pip.conf", xf1Edited, 0, 0, 0o640) }},
+		{"put back the original", func(tr *testfs.Tree, b1, b2 string) { tr.File("/etc/pip.conf", xf1Orig, 0, 0, 0o640) }},
+		{"put back the edited version, copies deleted", func(tr *testfs.Tree, b1, b2 string) {
 			tr.File("/etc/pip.conf", xf1Edited, 0, 0, 0o640)
 			os.Remove(tr.Path("/etc/" + b1))
 			os.Remove(tr.Path("/etc/" + b2))
-		}, want: func(string) string { return xf1Edited }},
-		{name: "deleted the file", act: func(tr *testfs.Tree, b1, b2 string) { os.Remove(tr.Path("/etc/pip.conf")) },
-			want: func(string) string { return "" }, keepB1: true, keepB2: true, wantDetail: "now gone"},
-		{name: "deleted both copies", act: func(tr *testfs.Tree, b1, b2 string) {
+		}},
+		{"deleted the file", func(tr *testfs.Tree, b1, b2 string) { os.Remove(tr.Path("/etc/pip.conf")) }},
+		{"deleted both copies", func(tr *testfs.Tree, b1, b2 string) {
 			os.Remove(tr.Path("/etc/" + b1))
 			os.Remove(tr.Path("/etc/" + b2))
-		}, want: func(live string) string { return live }, wantDetail: "nothing to put back"},
-		{name: "deleted the edited copy", act: func(tr *testfs.Tree, b1, b2 string) { os.Remove(tr.Path("/etc/" + b2)) },
-			want: func(string) string { return xf1Orig }, wantDetail: "restored from"},
-		// Still refused: an edit that is neither version.
-		{name: "an unrelated edit", act: func(tr *testfs.Tree, b1, b2 string) { tr.File("/etc/pip.conf", "[global]\ntimeout = 1\n", 0, 0, 0o640) },
-			want: func(string) string { return "[global]\ntimeout = 1\n" }, keepB1: true, keepB2: true, wantRefused: true, wantDetail: "delete both copies"},
-		// Still refused: the original's bytes in a file root does not own.
-		{name: "the original, owned by another account", act: func(tr *testfs.Tree, b1, b2 string) {
+		}},
+		{"deleted the edited copy", func(tr *testfs.Tree, b1, b2 string) { os.Remove(tr.Path("/etc/" + b2)) }},
+		{"an unrelated edit", func(tr *testfs.Tree, b1, b2 string) { tr.File("/etc/pip.conf", "[global]\ntimeout = 1\n", 0, 0, 0o640) }},
+		{"the original, owned by another account", func(tr *testfs.Tree, b1, b2 string) {
 			tr.File("/etc/pip.conf", xf1Orig, testfs.UID, testfs.UserGID, 0o644)
-		}, want: func(string) string { return xf1Orig }, keepB1: true, keepB2: true, wantRefused: true},
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			tr, ex, b1, b2, live, _ := xf1XR14(t)
+			tr, ex, b1, b2, _, _ := xf1XR14(t)
 			rs := ex.Remove(context.Background())
 			first := xf1Result(rs, "/etc/pip.conf")
-			if first.Outcome != report.Refused || !strings.Contains(first.Detail, "delete both copies") ||
-				!strings.Contains(first.Detail, "delete only the edited version") {
-				t.Errorf("XF1-1: the first remove does not say how it ends: %q %q", first.Outcome, first.Detail)
+			if first.Outcome != report.Refused || !strings.Contains(first.Detail, "/etc/"+b1) || !strings.Contains(first.Detail, "/etc/"+b2) ||
+				!strings.Contains(first.Detail, "sch remove --forget=/etc/pip.conf") {
+				t.Errorf("XF1-1: the first remove does not name the copies and the way out: %q %q", first.Outcome, first.Detail)
 			}
 			c.act(tr, b1, b2)
+			snap := tr.Snapshot()
 			rs = ex.Remove(context.Background())
-			got := xf1Result(rs, "/etc/pip.conf")
-			if (got.Outcome == report.Refused) != c.wantRefused || !strings.Contains(got.Detail, c.wantDetail) {
-				t.Fatalf("XF1-1: remove after the admin %s: %q %q; want refused=%v, detail with %q\n%s",
-					c.name, got.Outcome, got.Detail, c.wantRefused, c.wantDetail, xr1Outcomes(rs))
+			if got := xf1Result(rs, "/etc/pip.conf"); got.Outcome != report.Refused || !strings.Contains(got.Detail, "--forget=/etc/pip.conf") {
+				t.Fatalf("XF1-1: remove after the admin %s: %q %q\n%s", c.name, got.Outcome, got.Detail, xr1Outcomes(rs))
 			}
-			wantLive := c.want(live)
-			if gotLive, ok := tr.Read("/etc/pip.conf"); (wantLive == "") == ok || (ok && gotLive != wantLive) {
-				t.Fatalf("XF1-1: /etc/pip.conf after remove: present %v %q; want %q", ok, gotLive, wantLive)
+			ex.Forget = []string{"/etc/pip.conf"}
+			rs = ex.Remove(context.Background())
+			if got := xf1Result(rs, "/etc/pip.conf"); got.Outcome != Forgotten || report.AnyRefused(rs) {
+				t.Fatalf("XF1-1: the way out after the admin %s:\n%s", c.name, xr1Outcomes(rs))
 			}
-			if tr.Exists("/etc/"+b1) != c.keepB1 || tr.Exists("/etc/"+b2) != c.keepB2 {
-				t.Fatalf("XF1-1: copies after remove: %s %v, %s %v; want %v, %v", b1, tr.Exists("/etc/"+b1), b2, tr.Exists("/etc/"+b2), c.keepB1, c.keepB2)
+			// Nothing but root's record changed (and its directory's parent's
+			// link count, when the directory goes).
+			after := tr.Snapshot()
+			for k, v := range snap {
+				if k != RecordDir && !strings.HasPrefix(k, RecordDir+"/") && k != filepath.Dir(RecordDir) && after[k] != v {
+					t.Errorf("XF1-1: the way out changed %s\n  before: %s\n  after:  %s", k, v, after[k])
+				}
 			}
-			if tr.Exists(recordAbs) != c.wantRefused {
-				t.Fatalf("XF1-1: root's record present %v after remove; want %v", tr.Exists(recordAbs), c.wantRefused)
+			if tr.Exists(recordAbs) || tr.Exists(privAbs) {
+				t.Fatal("XF1-1: root's record is still there after the way out")
 			}
 		})
 	}
@@ -238,19 +230,18 @@ func TestHelperXF1Preview(t *testing.T) {
 }
 
 // XF1-4 (a): the two records are written one after the other, so a crash
-// between them pairs apply 2's private record with apply 1's record.json.
-// That brought back XR1-4: apply 1's entry, without the edited copy, with its
-// backup hash from apply 2's private record, and remove restored the copy
-// from before sch, reported success, and lost the edit. The private record is
-// now bound to the record.json written with it, and remove refuses what
-// needs it.
+// between them paired apply 2's private record with apply 1's record.json,
+// and remove restored the copy from before sch and lost the edit. The
+// private record is now the whole record and is written first, so it is
+// what remove reads (P2D1-1): the edited copy is in it, and the file is
+// refused with the way out.
 func TestXF1_4MismatchedPairRefusesWhatNeedsThePrivateRecord(t *testing.T) {
 	tr, ex, b1, b2, live, rec1 := xf1XR14(t)
 	tr.File(recordAbs, rec1, 0, 0, 0o644) // apply 2's write of record.json never happened
 	rs := ex.Remove(context.Background())
 	pip := xf1Result(rs, "/etc/pip.conf")
-	if pip.Outcome != report.Refused || !strings.Contains(pip.Detail, "not written with this record.json") {
-		t.Fatalf("XF1-4: remove of /etc/pip.conf with a mismatched pair: %q %q\n%s", pip.Outcome, pip.Detail, xr1Outcomes(rs))
+	if pip.Outcome != report.Refused || !strings.Contains(pip.Detail, "/etc/"+b2) || !strings.Contains(pip.Detail, "--forget=/etc/pip.conf") {
+		t.Fatalf("XF1-4: remove of /etc/pip.conf with apply 1's record.json: %q %q\n%s", pip.Outcome, pip.Detail, xr1Outcomes(rs))
 	}
 	if got, _ := tr.Read("/etc/pip.conf"); got != live || !tr.Exists("/etc/"+b1) || !tr.Exists("/etc/"+b2) {
 		t.Fatalf("XF1-4: the refused remove changed /etc/pip.conf (%q) or its copies", got)
@@ -261,8 +252,8 @@ func TestXF1_4MismatchedPairRefusesWhatNeedsThePrivateRecord(t *testing.T) {
 }
 
 // XF1-4 (b): a lost private record made remove refuse everything. Now only
-// the entries whose hashes it held are refused, each naming its copy; the
-// rest are removed.
+// the entries whose hashes it held are refused, each naming its copy and the
+// way out; the rest are removed.
 func TestXF1_4LostPrivateRecordRefusesOnlyWhatNeedsIt(t *testing.T) {
 	tr, ex := hostTree(t)
 	tr.File("/etc/pip.conf", xr1PipConf("hunter2"), 0, 0, 0o640)
@@ -276,7 +267,8 @@ func TestXF1_4LostPrivateRecordRefusesOnlyWhatNeedsIt(t *testing.T) {
 	}
 	rs := ex.Remove(context.Background())
 	pip := xf1Result(rs, "/etc/pip.conf")
-	if pip.Outcome != report.Refused || !strings.Contains(pip.Detail, "private record is missing") || !strings.Contains(pip.Detail, "backup kept at pip.conf.") {
+	if pip.Outcome != report.Refused || !strings.Contains(pip.Detail, "private record is missing") || !strings.Contains(pip.Detail, "/etc/pip.conf.") ||
+		!strings.Contains(pip.Detail, "--forget=/etc/pip.conf") {
 		t.Fatalf("XF1-4: /etc/pip.conf: %q %q\n%s", pip.Outcome, pip.Detail, xr1Outcomes(rs))
 	}
 	if got, _ := tr.Read("/etc/pip.conf"); got != live {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -182,7 +181,7 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 	recPath := RecordDir + "/" + RecordName
 	tr3.File(recPath, `{"schema":"sch.root-record/v1","files":{"`+recPath+`":{"sha256":"`+strings.Repeat("c", 64)+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
 	rs3 := ex3.Remove(context.Background())
-	if !report.AnyRefused(rs3) || !strings.Contains(rs3[0].Detail, "record.json cannot be listed") {
+	if !report.AnyRefused(rs3) || !strings.Contains(rs3[0].Detail, "sch's own record") {
 		t.Fatalf("MC16: record.json self-entry not refused: %+v", rs3)
 	}
 
@@ -192,10 +191,7 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 	if rs := ex4.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{"/etc/pip.conf"}}, f); report.AnyRefused(rs) {
 		t.Fatalf("apply tr4: %+v", rs)
 	}
-	rawRec4, _ := tr4.Read(recPath)
-	tr4.File(recPath, strings.Replace(rawRec4, `"prior_mode": 420`, `"prior_mode": 438`, 1), 0, 0, 0o644) // 0666 = 438
-	// As root would write the pair (XF1-4).
-	rebindPrivate(t, tr4)
+	editRecords(t, tr4, `"prior_mode": 420`, `"prior_mode": 438`) // 0666 = 438
 	if err := os.Chmod(filepath.Join(tr4.Root, "etc/pip.conf"), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -409,28 +405,18 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 	})
 }
 
-// rebindPrivate rewrites root's private record for the record.json now on
-// disk, as root's own write of the pair would (XF1-4): for tests that edit
-// record.json by hand.
-func rebindPrivate(t *testing.T, tr *testfs.Tree) {
+// editRecords makes the same edit to both of root's record files, as root's
+// own write would: for tests that edit the record by hand.
+func editRecords(t *testing.T, tr *testfs.Tree, old, new string) {
 	t.Helper()
-	pub, ok := tr.Read(recordAbs)
-	if !ok {
-		t.Fatal("no record.json")
+	for _, f := range []struct {
+		path string
+		mode uint32
+	}{{privAbs, 0o600}, {recordAbs, 0o644}} {
+		raw, ok := tr.Read(f.path)
+		if !ok || !strings.Contains(raw, old) {
+			t.Fatalf("%s: present %v, no %q in it", f.path, ok, old)
+		}
+		tr.File(f.path, strings.Replace(raw, old, new, 1), 0, 0, f.mode)
 	}
-	raw, ok := tr.Read(privAbs)
-	if !ok {
-		t.Fatal("no private record")
-	}
-	var priv map[string]any
-	if err := json.Unmarshal([]byte(raw), &priv); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256([]byte(pub))
-	priv["record_sha256"] = hex.EncodeToString(sum[:])
-	out, err := json.Marshal(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr.File(privAbs, string(out)+"\n", 0, 0, 0o600)
 }

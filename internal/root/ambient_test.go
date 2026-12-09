@@ -274,6 +274,8 @@ var ambientAllow = map[string]allow{
 	"syscall.SIGINT":       {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
 	"syscall.SIGTERM":      {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
 	"syscall.SIGHUP":       {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
+	"signal.Ignore":        {why: "P2D1-1: a write past a file size limit fails, it does not kill", in: []string{"internal/proc.ResetLimits"}},
+	"syscall.SIGXFSZ":      {why: "the file size limit's signal, ignored", in: []string{"internal/proc.ResetLimits"}},
 
 	// The account database (a static build reads /etc/passwd). $HOME is read
 	// once, by cmd/sch.callerHome (os.LookupEnv above).
@@ -353,6 +355,7 @@ var ambientAllow = map[string]allow{
 	"unix.Fgetxattr":  {why: whyFD + " (its ACL: macOS, and Linux's system.posix_acl_access and, for decision 17's directory, system.posix_acl_default)"},
 	"unix.CloseRange": {why: "marks inherited descriptors close-on-exec", in: inProc},
 	"unix.Getrlimit":  {why: "the open-file limit, to mark descriptors close-on-exec", in: inProc},
+	"unix.Setrlimit":  {why: "P2D1-1: root's own limits, before it writes anything (core 0, the rest raised)", in: []string{"internal/proc.ResetLimits"}},
 	"unix.Rlimit":     {why: whyStat, in: inProc},
 	"unix.Stat_t":     {why: whyStat},
 	"unix.Statfs_t":   {why: whyStat},
@@ -375,6 +378,8 @@ var ambientAllow = map[string]allow{
 	"unix.LOCK_EX": {why: whyFlag}, "unix.LOCK_NB": {why: whyFlag}, "unix.LOCK_SH": {why: whyFlag},
 	"unix.F_SETFD": {why: whyFlag}, "unix.FD_CLOEXEC": {why: whyFlag}, "unix.F_DUPFD_CLOEXEC": {why: whyFlag},
 	"unix.CLOSE_RANGE_CLOEXEC": {why: whyFlag}, "unix.RLIMIT_NOFILE": {why: whyFlag},
+	"unix.RLIMIT_CORE": {why: whyFlag}, "unix.RLIMIT_FSIZE": {why: whyFlag}, "unix.RLIMIT_CPU": {why: whyFlag},
+	"unix.RLIMIT_AS": {why: whyFlag}, "unix.RLIMIT_DATA": {why: whyFlag}, "unix.RLIMIT_NPROC": {why: whyFlag}, "unix.RLIM_INFINITY": {why: whyFlag},
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
 	"unix.ST_NOSUID": {why: whyFlag}, "unix.MNT_NOSUID": {why: whyFlag},
 

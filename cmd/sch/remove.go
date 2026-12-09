@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -38,11 +39,37 @@ func rootContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 }
 
-func rootRemoveHalf(r *trust.Resolver, dryRun bool) []report.Result {
+func rootRemoveHalf(r *trust.Resolver, dryRun bool, forget []string) []report.Result {
 	ctx, stop := rootContext()
 	defer stop()
-	ex := &root.Executor{Resolver: r, Allow: root.DefaultAllowlist(), DryRun: dryRun}
+	ex := &root.Executor{Resolver: r, Allow: root.DefaultAllowlist(), DryRun: dryRun, Forget: forget}
 	return ex.Remove(ctx)
+}
+
+// forgottenIn lists the paths root-remove's report says it dropped.
+func forgottenIn(out string) []string {
+	var paths []string
+	for _, line := range strings.Split(out, "\n") {
+		rest, ok := strings.CutPrefix(line, root.Forgotten+" ")
+		if !ok {
+			rest, ok = strings.CutPrefix(line, "would forget ")
+		}
+		if f := strings.Fields(rest); ok && len(f) >= 2 {
+			paths = append(paths, strings.TrimSuffix(f[1], ":"))
+		}
+	}
+	return paths
+}
+
+// forgetPaths checks each --forget value: an absolute, clean path, as every
+// path in a record is.
+func forgetPaths(forget []string) error {
+	for _, p := range forget {
+		if !strings.HasPrefix(p, "/") || filepath.Clean(p) != p || strings.IndexByte(p, 0) >= 0 {
+			return fmt.Errorf("--forget=%s: not an absolute path as sch records it", trust.Quote(p))
+		}
+	}
+	return nil
 }
 
 func cmdRemove(args []string, stdout, stderr io.Writer) int {
@@ -56,9 +83,11 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	var (
 		dryRun   bool
 		homeOnly bool
+		forget   multi
 	)
 	fs.BoolVar(&dryRun, "dry-run", false, "change nothing; report what would be removed or restored")
 	fs.BoolVar(&homeOnly, "home-only", false, "remove only your own recorded files (no sudo)")
+	fs.Var(&forget, "forget", "drop `path` from sch's record without touching it or its copies, once you have made it what you want (repeatable): the way out of a refusal")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -67,6 +96,10 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "sch remove: unexpected argument(s)")
+		return 2
+	}
+	if err := forgetPaths(forget); err != nil {
+		fmt.Fprintln(stderr, "sch remove: "+err.Error())
 		return 2
 	}
 
@@ -107,12 +140,14 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	var rootOut bytes.Buffer
 	rootLabel, rootErr, rootRefused := "", error(nil), false
 	rootFound := false
+	// Every --forget path goes to both halves; each drops the ones in its own
+	// record and says so, and is silent about the rest.
 	switch {
 	case homeOnly:
 		rootLabel = "== root's files: skipped (--home-only)"
 	case euid == 0:
 		rootLabel = "== root's files"
-		rootRs = rootRemoveHalf(r, dryRun)
+		rootRs = rootRemoveHalf(r, dryRun, forget)
 		rootFound = len(rootRs) > 0
 		rootRefused = report.AnyRefused(rootRs)
 	default:
@@ -124,14 +159,32 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 			rootLabel = "== root's files (sudo sch root-remove)"
 			var sch string
 			if sch, rootErr = rootSch(r); rootErr == nil {
-				rootErr = runRootRemoveHelper(sch, dryRun, &rootOut, stderr)
+				rootErr = runRootRemoveHelper(sch, dryRun, forget, &rootOut, stderr)
 			}
 			_, _, n := parseReportSummary(rootOut.String())
 			rootRefused = rootErr != nil || n > 0
 		}
 	}
 
-	userRs, userFound := removeUserHalf(r, euid, userPol, hs.dir, homeOnly, dryRun)
+	userRs, userFound := removeUserHalf(r, euid, userPol, hs.dir, homeOnly, dryRun, forget)
+	// A --forget path neither half dropped is refused, so a mistyped path does
+	// not pass for the way out.
+	forgotten := forgottenIn(rootOut.String())
+	for _, rs := range [][]report.Result{rootRs, userRs} {
+		for _, res := range rs {
+			if res.Outcome == root.Forgotten || res.Outcome == "would forget" {
+				forgotten = append(forgotten, res.Dest)
+			}
+		}
+	}
+	for _, p := range forget {
+		if slices.Contains(forgotten, p) {
+			continue
+		}
+		userRs = append(userRs, report.Result{Index: len(userRs) + 1, Op: "forget", Dest: p, Outcome: report.Refused,
+			Detail: "is in neither root's record nor yours, so there is nothing to forget"})
+		userFound = true
+	}
 	userRefused := report.AnyRefused(userRs)
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
@@ -185,15 +238,17 @@ func cmdRootRemove(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("root-remove", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dryRun := fs.Bool("dry-run", false, "change nothing")
+	var forget multi
+	fs.Var(&forget, "forget", "drop `path` from root's record without touching it or its copies (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		fmt.Fprintln(stderr, "usage: sch root-remove [--dry-run]")
+		fmt.Fprintln(stderr, "usage: sch root-remove [--dry-run] [--forget=<path>]...")
 		return 2
 	}
-	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: sch root-remove [--dry-run]")
+	if fs.NArg() != 0 || forgetPaths(forget) != nil {
+		fmt.Fprintln(stderr, "usage: sch root-remove [--dry-run] [--forget=<path>]...")
 		return 2
 	}
 	if os.Geteuid() != 0 {
@@ -216,12 +271,12 @@ func cmdRootRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
-	rs := rootRemoveHalf(r, *dryRun)
+	rs := rootRemoveHalf(r, *dryRun, forget)
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }
 
-func sudoRootRemove(sch string, dryRun bool, stdout, stderr io.Writer) error {
+func sudoRootRemove(sch string, dryRun bool, forget []string, stdout, stderr io.Writer) error {
 	r, err := newResolver()
 	if err != nil {
 		return err
@@ -235,6 +290,9 @@ func sudoRootRemove(sch string, dryRun bool, stdout, stderr io.Writer) error {
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
+	for _, p := range forget {
+		args = append(args, "--forget="+p)
+	}
 	cmd := exec.Command(sudoHost, args...)
 	cmd.Env = sudoEnv
 	cmd.Dir = "/"
@@ -243,7 +301,7 @@ func sudoRootRemove(sch string, dryRun bool, stdout, stderr io.Writer) error {
 	return cmd.Run()
 }
 
-func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, homeOnly, dryRun bool) ([]report.Result, bool) {
+func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, homeOnly, dryRun bool, forget []string) ([]report.Result, bool) {
 	if home == "" {
 		return nil, false
 	}
@@ -341,18 +399,29 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	nextIdx := func() int { return len(results) + 1 }
 
 	for _, dest := range paths {
-		if dest == recPath {
+		entry := rec.Files[dest]
+		refuse := func(what string) {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
-				Detail: "record.json cannot be listed as a regular file entry",
+				Detail: root.Refusal(dest, what, entry, nil),
 			})
+		}
+		if slices.Contains(forget, dest) {
+			// The way out of every refusal: nothing is looked at or changed.
+			delete(remaining.Files, dest)
+			out := root.Forgotten
+			if dryRun {
+				out = "would forget"
+			}
+			results = append(results, report.Result{Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: out, Detail: root.ForgottenDetail})
+			continue
+		}
+		if dest == recPath {
+			refuse("is sch's own record, which cannot be an entry in it")
 			continue
 		}
 		if confineHome && !underHome(home, dest) {
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
-				Detail: "outside home directory; left alone",
-			})
+			refuse("is outside your home directory")
 			continue
 		}
 		dir, base := filepath.Dir(dest), filepath.Base(dest)
@@ -366,21 +435,15 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 				})
 				continue
 			}
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
-				Detail: "untrusted directory: " + err.Error(),
-			})
+			refuse("is in a directory sch does not trust: " + err.Error())
 			continue
 		}
 		if confineHome && h.Path() != homePath && !underHome(homePath, h.Path()) {
 			h.Close()
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
-				Detail: "resolves outside home directory; left alone",
-			})
+			refuse("is in a directory that resolves outside your home directory")
 			continue
 		}
-		res, done := removeUserFile(h, base, dest, rec.Files[dest], euid, inPlace, dryRun, outLabel)
+		res, done := removeUserFile(h, base, dest, entry, euid, inPlace, dryRun, outLabel)
 		h.Close()
 		res.Index = nextIdx()
 		if done {
@@ -473,52 +536,50 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 }
 
 func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {
+	present := func(name string) bool {
+		m, err := safefs.Stat(h, name)
+		return err != nil || m.Kind != safefs.Missing
+	}
+	refuse := func(what string) (report.Result, bool) {
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: root.Refusal(dest, what, entry, present)}, false
+	}
 	curSHA, hasSHA := root.ParseSHA256(entry.SHA256)
 	if !hasSHA {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "no recorded sha256; left alone"}, false
+		return refuse("the record holds no sha256 for it")
 	}
 	switch entry.Prior {
 	case root.PriorPreexisting:
 		// P2C1-8: file existed identically before sch first ran; it stays.
 		// XR1-3: where apply changed its group or mode, they go back as far
 		// as is safe.
-		return removeUserPreexisting(h, base, dest, entry, curSHA, euid, inPlace, dryRun, outLabel)
+		return removeUserPreexisting(h, base, dest, entry, curSHA, euid, inPlace, dryRun, outLabel, refuse)
 
 	case root.PriorBackup:
-		editedNote := ""
 		if len(entry.EditedBackups) > 0 {
 			// XR1-4: neither the copy from before sch nor the edited one is
-			// restored, and both are named, until the person has chosen
-			// (XF1-1, root.ResolveEdited, the same rule as root's half).
-			act, detail := resolveUserEdited(h, base, entry, euid)
-			switch act {
-			case root.EditedDrop:
-				return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: detail}, true
-			case root.EditedRefuse:
-				return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: detail}, false
-			}
-			editedNote = detail
+			// restored; the refusal names both (the same rule as root's half).
+			return refuse(root.WhatEdited)
 		}
 		bakSHA, ok := root.ParseSHA256(entry.BackupSHA256)
 		if !ok {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "recorded backup sha256 is invalid; left alone"}, false
+			return refuse("the record holds no sha256 for its copy")
 		}
 		meta, serr := safefs.Stat(h, base)
 		if serr != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: serr.Error()}, false
+			return refuse(serr.Error())
 		}
 		if meta.Kind == safefs.Missing {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "is missing, so backup " + entry.Backup + " was left in place"}, false
+			return refuse("is missing")
 		}
 		if meta.Kind != safefs.Regular || uint64(meta.Info.UID) != uint64(euid) {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "unexpected type or owner; left alone"}, false
+			return refuse(fmt.Sprintf("is %s owned by uid %d, not your regular file", meta.Kind, meta.Info.UID))
 		}
 		ent, _, rerr := safefs.ReadFile(h, base, plan.MaxPlanBytes)
 		if rerr != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: rerr.Error()}, false
+			return refuse(rerr.Error())
 		}
 		if ent.Kind != safefs.Regular || !ent.Info.SameFile(meta.Info) || ent.SHA256 != curSHA {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
+			return refuse(root.WhatChanged)
 		}
 		// P2C1-2, P2C1-3, P2C1-6: enforce KeptModeAndGroup using PriorGID (when
 		// recorded) and live permissions so ACLs/default ACLs are refused,
@@ -537,20 +598,20 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		}
 		mode, gid, kerr := plan.KeptModeAndGroup(wantMode, -1, euid, modeEnt)
 		if kerr != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: kerr.Error()}, false
+			return refuse(kerr.Error())
 		}
 		detail := "restored from " + entry.Backup
 		var transform func([]byte) ([]byte, error)
 		if entry.BackupHasBlock {
 			// P2C3-1: the copy is of the file as an earlier apply left it,
-			// edited; it goes back without sch's block.
+			// edited; it goes back without sch's block, and only when that
+			// block is intact (P2D1-2, P2D1-3).
 			transform = root.StripBackupBlock
 			detail += " without the sch block an earlier apply had put in it"
 		}
 		if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
 			detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 		}
-		detail += editedNote
 		uidOpt := -1
 		if euid == 0 {
 			uidOpt = 0
@@ -559,23 +620,27 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 			UID: uidOpt, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
 		}, transform)
 		if err != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, out == safefs.Restored
+			if out == safefs.Restored {
+				// P2C1-15: restored; only the copy's unlink failed.
+				return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, true
+			}
+			return refuse(err.Error())
 		}
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out), Detail: detail}, true
 
 	case root.PriorMergedNpmrc:
-		return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, false, outLabel)
+		return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, false, outLabel, refuse)
 
 	case root.PriorAbsent:
 		// P2C1-1: for merged npmrc files created by sch, ALWAYS strip our intact
 		// managed block first and unlink only when empty so post-apply `npm login`
 		// tokens absorbed by a repeat `sch apply` are never silently deleted.
 		if base == ".npmrc" || base == "npmrc" {
-			return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, true, outLabel)
+			return removeUserMergedNpmrc(h, base, dest, entry, curSHA, euid, inPlace, dryRun, true, outLabel, refuse)
 		}
 		out, err := safefs.RemoveFile(h, base, safefs.Options{UID: euid, DryRun: dryRun, Prev: &curSHA})
 		if err != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+			return refuse(err.Error())
 		}
 		detail := ""
 		if out == safefs.Unchanged {
@@ -587,40 +652,8 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		// XF1-6: sch records what was there before for every file it first
 		// writes, so an entry without it is not one sch wrote. As in root's
 		// half (XR1-3), the file is left alone.
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "the record does not say what was here before sch; left alone"}, false
+		return refuse("the record does not say what was here before sch")
 	}
-}
-
-// resolveUserEdited looks at the caller's file and its copies in h for
-// root.ResolveEdited (XF1-1). It reads the file only when it is the caller's
-// regular file.
-func resolveUserEdited(h *trust.Handle, base string, entry root.RecordEntry, euid int) (root.EditedAction, string) {
-	present := func(name string) bool {
-		if safefs.IsBackupName(base, name) {
-			if m, err := safefs.Stat(h, name); err == nil && m.Kind == safefs.Missing {
-				return false
-			}
-		}
-		return true
-	}
-	meta, err := safefs.Stat(h, base)
-	if err != nil {
-		return root.EditedRefuse, err.Error()
-	}
-	if meta.Kind == safefs.Missing {
-		return root.ResolveEdited(entry, true, nil, present)
-	}
-	var live *[32]byte
-	if meta.Kind == safefs.Regular && uint64(meta.Info.UID) == uint64(euid) {
-		ent, _, rerr := safefs.ReadFile(h, base, plan.MaxPlanBytes)
-		if rerr != nil {
-			return root.EditedRefuse, rerr.Error()
-		}
-		if ent.Kind == safefs.Regular && ent.Info.SameFile(meta.Info) {
-			live = &ent.SHA256
-		}
-	}
-	return root.ResolveEdited(entry, false, live, present)
 }
 
 // removeUserPreexisting handles a file that held sch's content before sch
@@ -628,14 +661,14 @@ func resolveUserEdited(h *trust.Handle, base string, entry root.RecordEntry, eui
 // mode, and it still holds what sch wrote, they go back under the restore
 // rules (PriorMode & 0644, never wider than now, the group only where this
 // process may keep it); an owner other than this account cannot be given back.
-func removeUserPreexisting(h *trust.Handle, base, dest string, entry root.RecordEntry, curSHA [32]byte, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {
+func removeUserPreexisting(h *trust.Handle, base, dest string, entry root.RecordEntry, curSHA [32]byte, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string, refuse func(string) (report.Result, bool)) (report.Result, bool) {
 	left := report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "existed before sch; left in place"}
 	if !entry.HasPriorMeta() {
 		return left, true
 	}
 	ent, content, err := safefs.ReadFile(h, base, plan.MaxPlanBytes)
 	if err != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	switch {
 	case ent.Kind == safefs.Missing:
@@ -678,41 +711,41 @@ func removeUserPreexisting(h *trust.Handle, base, dest string, entry root.Record
 	}
 	out, err := safefs.CreateOrReplace(h, base, content, safefs.Options{UID: uidOpt, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace})
 	if err != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out),
 		Detail: fmt.Sprintf("existed before sch; left in place, with mode %04o put back%s", mode, note)}, true
 }
 
-func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.RecordEntry, curSHA [32]byte, euid int, inPlace, dryRun, unlinkIfEmpty bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {
+func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.RecordEntry, curSHA [32]byte, euid int, inPlace, dryRun, unlinkIfEmpty bool, outLabel func(safefs.Outcome) string, refuse func(string) (report.Result, bool)) (report.Result, bool) {
 	meta, err := safefs.Stat(h, base)
 	if err != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	if meta.Kind == safefs.Missing {
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
 	}
 	if meta.Kind != safefs.Regular || uint64(meta.Info.UID) != uint64(euid) {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "unexpected type or owner; left alone"}, false
+		return refuse(fmt.Sprintf("is %s owned by uid %d, not your regular file", meta.Kind, meta.Info.UID))
 	}
 	ent, existing, err := safefs.ReadFile(h, base, plan.MaxPlanBytes)
 	if err != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	if ent.Kind != safefs.Regular || !ent.Info.SameFile(meta.Info) || ent.SHA256 != curSHA {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
+		return refuse(root.WhatChanged)
 	}
 	stripped, ok, err := npmrc.StripBlock(existing)
 	if err != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	if !ok {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: "managed block not intact; left alone"}, false
+		return refuse("does not hold sch's block intact")
 	}
 	if unlinkIfEmpty && len(stripped) == 0 {
 		out, uerr := safefs.RemoveFile(h, base, safefs.Options{UID: euid, DryRun: dryRun, Prev: &curSHA})
 		if uerr != nil {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: uerr.Error()}, false
+			return refuse(uerr.Error())
 		}
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out)}, true
 	}
@@ -728,12 +761,12 @@ func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.Record
 	}
 	mode, gid, kerr := plan.KeptModeAndGroup(wantMode, -1, euid, ent)
 	if kerr != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: kerr.Error()}, false
+		return refuse(kerr.Error())
 	}
 	if _, err := safefs.CreateOrReplace(h, base, stripped, safefs.Options{
 		UID: -1, GID: gid, Mode: mode, DryRun: dryRun, Prev: &curSHA, InPlace: inPlace,
 	}); err != nil {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false
+		return refuse(err.Error())
 	}
 	detail := "removed managed block"
 	if entry.Prior == root.PriorAbsent {
