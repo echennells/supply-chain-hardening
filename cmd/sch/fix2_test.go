@@ -200,7 +200,14 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 	}
 	tr2 := fakeHost(t)
 	hostile := rootApplyOn(t, tr2, opts)
-	if !reflect.DeepEqual(clean, hostile) {
+	// P2B4-4: normalize only the UTC second timestamp ("...Z") so a 1-second
+	// wall-clock rollover between clean and hostile does not flake while any
+	// $TZ offset leak (non-Z) still fails equality.
+	appliedAtRe := regexp.MustCompile(`"applied_at": "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"`)
+	cleanCmp, hostileCmp := clean, hostile
+	cleanCmp.record = appliedAtRe.ReplaceAllString(cleanCmp.record, `"applied_at": "<UTC>"`)
+	hostileCmp.record = appliedAtRe.ReplaceAllString(hostileCmp.record, `"applied_at": "<UTC>"`)
+	if !reflect.DeepEqual(cleanCmp, hostileCmp) {
 		t.Fatalf("root-apply's writes depend on the environment or cwd:\nclean   %+v\nhostile %+v", clean, hostile)
 	}
 	if clean.code != "0" || !strings.Contains(clean.layer, "export NPM_CONFIG_MIN_RELEASE_AGE=3\n") || clean.mode != "644 uid 0 gid 0" {

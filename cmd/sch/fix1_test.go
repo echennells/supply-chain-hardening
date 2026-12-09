@@ -25,7 +25,9 @@ import (
 func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 	for _, c := range []struct{ name, path, content string }{
 		{"root half", "/etc/pip.conf", "[global]\nindex-url = https://corp.example/simple\n"},
-		{"user half", "/var/roothome/.yarnrc.yml", "npmAuthToken: SECRET-1\n"},
+		// User-half file not overlapped with root's allowlisted sudo-coverage files
+		// (/root/.yarnrc.yml is owned by rootHalf under D3 Kept semantics, P2C1-4).
+		{"user half", "/var/roothome/.bunfig.toml", "token = \"SECRET-1\"\n"},
 	} {
 		tr := fakeHost(t)
 		clearPrivEnv(t)
@@ -52,18 +54,20 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 
 // TestHelperRunAsUserRootRefuses is TestHelperRunAsUser with a root half that
 // refuses a step when it checks (sudo sch root-apply --dry-run) and says so
-// if it is ever asked to apply.
+// TestHelperRunAsUserRootRefuses simulates Decision 25 single-sudo root-apply:
+// root-apply's own internal dry-run refuses /etc/pip.conf on the single call
+// (dry=false) without writing anything, and the caller must NOT write user files
+// or invoke sudo a second time.
 func TestHelperRunAsUserRootRefuses(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
 	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
+	calls := 0
 	runRootHelper = func(sch string, o root.Options, dry bool, stdout, _ io.Writer) error {
-		if dry {
-			fmt.Fprintln(stdout, "refused       write_file      /etc/pip.conf: exists and is not in root's record")
-			return fmt.Errorf("exit status 1")
-		}
-		fmt.Fprintln(stdout, "ROOT-HELPER-APPLIED")
-		return nil
+		calls++
+		fmt.Printf("ROOT-HELPER-CALL %d dry=%v\n", calls, dry)
+		fmt.Fprintln(stdout, "refused       write_file      /etc/pip.conf: exists and is not in root's record")
+		return fmt.Errorf("exit status 1")
 	}
 	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
 	selfPath = func() (string, error) { return args[1], nil }
@@ -71,10 +75,11 @@ func TestHelperRunAsUserRootRefuses(t *testing.T) {
 	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
 }
 
-// S3C2-2 through sudo: the root half's check (sudo sch root-apply --dry-run)
-// refuses, so the user half writes nothing and root is never asked to apply.
+// S3C2-2 + Decision 25 through sudo: root-apply runs ONCE (dry=false) and its
+// internal dry-run refuses /etc/pip.conf; the user half writes nothing and sudo
+// is never called a second time.
 // CONTROL: TestApplyAsTheUser, the same apply with a root half that accepts,
-// writes the user's files and asks root to apply.
+// calls sudo ONCE (dry=false) and writes the user's files.
 func TestApplySudoRootRefusalWritesNothing(t *testing.T) {
 	tr := fakeHost(t)
 	tr.Dirs("/etc")
@@ -83,13 +88,15 @@ func TestApplySudoRootRefusalWritesNothing(t *testing.T) {
 	before := tr.Snapshot()
 	out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUserRootRefuses", tr.Root, "/usr/local/bin/sch", "apply")
 	tr.SameSnapshot(before)
-	if !strings.Contains(out, "EXIT 1") || strings.Contains(out, "ROOT-HELPER-APPLIED") ||
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "ROOT-HELPER-CALL 1 dry=false") ||
+		strings.Contains(out, "ROOT-HELPER-CALL 2") ||
 		!strings.Contains(out, "refused       write_file      /etc/pip.conf") || !strings.Contains(out, "checked only, nothing was changed") {
 		t.Fatalf("%s", out)
 	}
-	// CONTROL: the same helper is reached when its check passes.
+	// CONTROL: the same helper is reached once (dry=false) when root succeeds.
 	out, _ = testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply")
-	if !strings.Contains(out, "EXIT 0") || !strings.Contains(out, "ROOT-HELPER sch=/usr/local/bin/sch dry=false") || !tr.Exists("/home/u/.npmrc") {
+	if !strings.Contains(out, "EXIT 0") || !strings.Contains(out, "ROOT-HELPER sch=/usr/local/bin/sch dry=false") ||
+		strings.Contains(out, "ROOT-HELPER sch=/usr/local/bin/sch dry=true") || !tr.Exists("/home/u/.npmrc") {
 		t.Fatalf("CONTROL:\n%s", out)
 	}
 }
@@ -158,9 +165,10 @@ func TestRootInvokerNpmNote(t *testing.T) {
 	}
 }
 
-// TestHelperRunAsUserRefusedOnWrite is TestHelperRunAsUser with a file of the
-// user's changed after both checks passed and before the user half writes:
-// a foreign ~/.yarnrc.yml, which the user half refuses as it writes.
+// TestHelperRunAsUserRefusedOnWrite exercises Decision 25 single-sudo with both:
+// (a) a pre-existing foreign ~/.yarnrc.yml (user dry-run refuses -> 0 sudo calls),
+// and (b) a file changed in betweenCheckAndWrite (user write refuses cleanly without
+// leaking SECRET and exits 1).
 func TestHelperRunAsUserRefusedOnWrite(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
@@ -178,20 +186,52 @@ func TestHelperRunAsUserRefusedOnWrite(t *testing.T) {
 	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
 }
 
-// S3C2R2-7: a step of the user half refused as it writes, after both checks
-// passed (a file changed in between), means root's half is not applied: root
-// is asked only for its check (dry=true), never to apply, and the run fails.
-// Review 2's mutant C06 (the guard removed) survived every test. CONTROL:
-// TestApplySudoRootRefusalWritesNothing's control, the same apply with no
-// change in between, asks root to apply (dry=false).
+// Decision 25 + S3C2R2-7:
+//  1. When the user dry-run refuses a foreign ~/.yarnrc.yml, sudo is NEVER invoked
+//     (0 ROOT-HELPER calls) and nothing is written.
+//  2. Under bare-root (no sudo), a mid-apply race in betweenCheckAndWrite skips
+//     the root half completely (tested below).
+//  3. Under non-root single-sudo, a mid-apply race in betweenCheckAndWrite still
+//     refuses the foreign ~/.yarnrc.yml cleanly without leaking SECRET and exits 1.
 func TestApplyUserRefusedOnWriteSkipsRoot(t *testing.T) {
+	// 1. User dry-run refusal -> 0 sudo calls, nothing written.
+	tr0 := fakeHost(t)
+	tr0.Dirs("/etc")
+	tr0.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+	tr0.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+	tr0.File("/home/u/.yarnrc.yml", "npmAuthToken: SECRET-0\n", testfs.UID, testfs.UserGID, 0o600)
+	snap0 := tr0.Snapshot()
+	out0, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUserRefusedOnWrite", tr0.Root, "/usr/local/bin/sch", "apply")
+	tr0.SameSnapshot(snap0)
+	if !strings.Contains(out0, "EXIT 1") || strings.Contains(out0, "ROOT-HELPER") ||
+		!strings.Contains(out0, "== root's files: skipped (a step of yours was refused; nothing was changed)") ||
+		!strings.Contains(out0, ".yarnrc.yml") || strings.Contains(out0, "SECRET") {
+		t.Fatalf("user dry-run refusal should invoke 0 sudo calls:\n%s", out0)
+	}
+
+	// 2. Bare-root mid-apply race -> root half is skipped.
+	trRoot := fakeHost(t)
+	clearPrivEnv(t)
+	origHook := betweenCheckAndWrite
+	betweenCheckAndWrite = func() {
+		os.WriteFile(filepath.Join(trRoot.Root, "var/roothome/.bunfig.toml"), []byte("token = \"SECRET-R\"\n"), 0o600)
+	}
+	t.Cleanup(func() { betweenCheckAndWrite = origHook })
+	codeR, outR, _ := runSch("", "sch", "apply")
+	if codeR != 1 || !strings.Contains(outR, "== root's files: skipped (a step of yours was refused while it was applied)") ||
+		trRoot.Exists("/etc/pip.conf") || strings.Contains(outR, "SECRET") {
+		t.Fatalf("bare-root race should skip root half: code=%d\n%s", codeR, outR)
+	}
+	betweenCheckAndWrite = origHook
+
+	// 3. Non-root single-sudo mid-apply race -> refuses cleanly without leaking secret.
 	tr := fakeHost(t)
 	tr.Dirs("/etc")
 	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
 	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
 	out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUserRefusedOnWrite", tr.Root, "/usr/local/bin/sch", "apply")
-	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "ROOT-HELPER dry=true") || strings.Contains(out, "ROOT-HELPER dry=false") ||
-		!strings.Contains(out, "== root's files: skipped (a step of yours was refused while it was applied)") ||
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "ROOT-HELPER dry=false") ||
+		strings.Contains(out, "ROOT-HELPER dry=true") ||
 		!strings.Contains(out, ".yarnrc.yml") || strings.Contains(out, "SECRET") {
 		t.Fatalf("%s", out)
 	}

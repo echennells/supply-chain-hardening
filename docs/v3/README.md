@@ -1,35 +1,32 @@
-# supply-chain-hardening v3: the Go core
+# supply-chain-hardening v3 (`sch`)
 
-v3 is a rewrite of this project in Go: one static binary, `sch`. It is being
-built in gated steps; v2 (the bash scripts and the Ansible role) stays on main,
-unchanged, until v3 reaches parity. **Nothing here hardens a host yet.** This
-milestone (step 2) is the core every later step builds on. Do not run it on a
-host v2 hardened: its env layer sets nothing.
+v3 is a single static Go binary, `sch`, built in gated steps on `v3/main`. It
+implements `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
+`root-remove` with strict privilege separation between your user configs and
+root-owned system configs.
 
 ## How it splits the work
 
-- **`sch apply` runs as you.** It writes your own files in its own process,
-  under the user trust policy, below your home. Your home is the directory
-  `$HOME` names, because that is where the tools read their per-user config;
-  with no `$HOME` it is your passwd home. When the two differ, `sch` says so in
-  a note. It never falls back from one to the other: a `$HOME` that is not a
-  clean absolute path, or a home that fails the trust policy, is refused with
-  the reason. Then it asks sudo for the root half: `sudo sch root-apply`, with a few typed options on
-  stdin, a minimal environment, and `/` as the working directory. It hands sudo
-  only a root-trusted `sch` (itself if root-trusted, else an installed
-  root-trusted copy such as `/usr/local/bin/sch`); without one, the root half is
-  refused with an instruction to install `sch` as root. Started under sudo,
-  doas or pkexec, `sch apply` refuses ("run as yourself"). Root running it
-  directly (a container, CI) writes root's own files below its home, chosen
-  the same way and judged by root's trust policy (never in place through a
-  mount), then applies its half itself — refusing up front unless its own
-  executable is root-trusted. `--home-only` skips the root half and keeps user
-  writes inside the home.
+- **`sch apply` runs as you.** It resolves `$HOME` (or your passwd home if
+  `$HOME` is unset, noting when they differ and refusing invalid or untrusted
+  paths), probes installed tools as you, and dry-runs your user plan first.
+  Without `--skip-refused`, any user-half refusal stops immediately with zero
+  `sudo` prompts and zero writes. Otherwise, for a real non-root apply it
+  invokes a **single** `sudo -- <sch> root-apply` call (Decision 25), passing
+  only typed JSON options on stdin with a fixed minimal environment and cwd
+  `/`. `root-apply` runs its own internal dry-run check first; if root refuses
+  without `--skip-refused`, neither half is written. `--skip-refused` applies
+  every clean step, leaves refused files untouched, records only applied files
+  plus declared policy intent (when at least one file step succeeded), and
+  exits `1` if any step was refused. `--home-only` skips the root half and
+  confines writes under `$HOME`. Started under `sudo`, `doas`, or `pkexec`,
+  `sch apply` refuses ("run as yourself"). Bare-root runs (containers, CI)
+  handle overlapping allowlisted root-home configs once inside the root half.
 - **`sch root-apply` takes no content from anyone.** It changes directory to `/`
   and refuses unless its own executable is root-trusted. It reads nothing from
   the environment, `$HOME` included. Its only input is
   `{"release_age_hours": N, "env_layer": bool, "wrappers": bool,
-  "accept_overwrite": [...]}` on stdin (never a path), with `release_age_hours`
+  "accept_overwrite": [...], "skip_refused": bool}` on stdin (never a path), with `release_age_hours`
   in `1..8760`. It computes every step itself, from templates compiled into
   `sch`, those values, and facts it gathers: the wrapped tools in root-owned bin
   directories (judged by the trust walk; inspected, never run) and its own
@@ -46,6 +43,25 @@ host v2 hardened: its env layer sets nothing.
   replaced only if root's record (`record.json` there, root-owned 0644) says
   root wrote it, or it already holds the new content, or you passed
   `--accept-overwrite=<path>` (then a 0600 copy is made first).
+- **`sch verify`** checks what package-manager protections are active (table
+  output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
+  `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
+  read-only and zero-exec; as a normal user it runs offline tool probes from `/`
+  and reads optional policy intent from root and per-user `record.json`.
+- **`sch remove`** (`[--dry-run] [--home-only]`) reverts recorded hardening
+  changes strictly from root and per-user `record.json` in reverse order:
+  verifies and restores single-link `0600` backups (then deletes them), strips
+  intact managed blocks from `npmrc` and `/etc/environment` (preserving any
+  post-apply user lines), unlinks created files matching their recorded SHA-256,
+  leaves pre-existing identical and post-apply modified files untouched,
+  refuses restores when access or default POSIX ACLs are present, preserves
+  safe modes/groups, removes empty directories created by `sch`, and removes
+  `record.json` (plus `.lock` and empty record directory for root) when clean.
+  Skips `sudo` when root has no `record.json`; refuses under `sudo`/`doas`/`pkexec`.
+- **`sch root-remove`** (`[--dry-run]`) is the zero-exec root removal half
+  invoked by `sch remove` via `sudo -- <sch> root-remove`. It changes to `/`,
+  checks `selfExe()` trust, reads zero caller env/cwd, and touches only paths
+  on the root allowlist listed in root's trusted `record.json`.
 - **`sch preflight`** runs both halves as a dry run, and `sch` writes nothing.
   The package managers the user half asks their version (never as root) run
   as you, in `/`, with a fixed environment: Python with
@@ -66,7 +82,8 @@ host v2 hardened: its env layer sets nothing.
 | `internal/plan` | The user half: the plan of a user's own files and its executor. |
 | `internal/report` | One line of printable ASCII per step; content is never printed. |
 | `internal/wrapper` | argv[0] dispatch to the wrappers (refusing for now). |
-| `cmd/sch` | `version`, `preflight`, `apply`, `root-apply`. |
+| `internal/verify` | Read-only offline verifier (root zero-exec mode + non-root tool probes, table and JSON formatting). |
+| `cmd/sch` | `version`, `preflight`, `apply`, `verify`, `remove`, `root-apply`, `root-remove`. |
 
 ## Build
 

@@ -181,9 +181,9 @@ const (
 // Where the uses that matter may be.
 var (
 	inProc     = []string{"internal/proc"}
-	inCmdProc  = []string{"internal/proc", "cmd/sch.sudoRootApply"}
-	inCmdAny   = []string{"internal/proc", "cmd/sch.sudoRootApply", "internal/probe.runTool"}
-	inCmdRun   = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "internal/probe.runTool"}
+	inCmdProc  = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}
+	inCmdAny   = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runTool"}
+	inCmdRun   = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runTool"}
 	inMain     = []string{"cmd/sch.main"}
 	inVer      = []string{"cmd/sch.versionLine"}
 	inDarwinR  = []string{"internal/trust.readLinkFD"}
@@ -207,13 +207,13 @@ var ambientAllow = map[string]allow{
 	"os.Stdin":  {why: whyMain, in: inMain},
 	"os.Stdout": {why: whyMain, in: inMain},
 	"os.Stderr": {why: whyMain, in: inMain},
-	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply's refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
 	"os.Getwd":    {why: "finds the invoking non-root user's working directory for sch verify plain-file repo-override checks (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
 	"os.Hostname": {why: "labels sch verify's scope banner for non-root callers (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
-	"os.Chdir":    {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply"}, cwdPath: 1, constVals: []string{"/"}},
+	"os.Chdir":    {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",
 		in: []string{"internal/root.SelfExe", "cmd/sch.(package)"}, valueIn: []string{"cmd/sch.(package)"}},
 	"os.Open": {why: `/proc/self/fd and /dev/fd listings (enforced constant paths); the user half's --plan, opened as the user (both() refuses --plan as root)`,
@@ -246,7 +246,7 @@ var ambientAllow = map[string]allow{
 
 	// Child processes: proc (root), sudoRootApply (user -> sudo), and probe.runTool (non-root user tool probes).
 	"exec.Command": {why: "sudo, run by the user half at the absolute host path ResolveExec returned (no PATH search)",
-		in: []string{"cmd/sch.sudoRootApply"}, cwdPath: 1, varPathIn: []string{"cmd/sch.sudoRootApply"}},
+		in: []string{"cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}, cwdPath: 1, varPathIn: []string{"cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}},
 	"exec.CommandContext": {why: "proc's child (Linux /proc/self/fd/3, macOS judged host path) or probe's user-half trust-walked tool binary",
 		in: []string{"internal/proc.command", "internal/probe.runTool"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command", "internal/probe.runTool"}},
 	"exec.Cmd":                      {why: whyCmd, in: inCmdAny},
@@ -268,11 +268,11 @@ var ambientAllow = map[string]allow{
 	"runtime.LockOSThread":          {why: "keeps Pdeathsig tied to the thread that started the child", in: inProc},
 	"runtime.UnlockOSThread":        {why: "pairs with LockOSThread", in: inProc},
 
-	// Signals stop root-apply between steps.
-	"signal.NotifyContext": {why: "a signal cancels the run between steps (I5)", in: []string{"cmd/sch.rootHalf"}},
-	"syscall.SIGINT":       {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
-	"syscall.SIGTERM":      {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
-	"syscall.SIGHUP":       {why: "stops the run between steps", in: []string{"cmd/sch.rootHalf"}},
+	// Signals stop root-apply and root-remove between steps.
+	"signal.NotifyContext": {why: "a signal cancels the run between steps (I5)", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGINT":       {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGTERM":      {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGHUP":       {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
 
 	// The account database (a static build reads /etc/passwd). $HOME is read
 	// once, by cmd/sch.callerHome (os.LookupEnv above).
@@ -304,7 +304,7 @@ var ambientAllow = map[string]allow{
 	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC"}},
 	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.Run", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
 	"time.Time.Format": {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.Run", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
-	"flag.ErrHelp":     {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify", in: []string{"cmd/sch.cmdVerify"}},
+	"flag.ErrHelp":     {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify/remove", in: []string{"cmd/sch.cmdVerify", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}},
 
 	// Path strings.
 	"filepath.Base":  {why: whyString, notPath: true},
@@ -381,7 +381,7 @@ var ambientAllow = map[string]allow{
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
 	"unix.EEXIST": {why: whyErrno}, "unix.EINVAL": {why: whyErrno}, "unix.EISDIR": {why: whyErrno},
 	"unix.ELOOP": {why: whyErrno}, "unix.ENOATTR": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
-	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
+	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
 	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
 }
 

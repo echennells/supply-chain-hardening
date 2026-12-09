@@ -92,6 +92,54 @@ func Apply(existing []byte, exists bool, block []byte) ([]byte, error) {
 	return []byte(out.String()), nil
 }
 
+// Remove strips this project's marked block from existing, leaving every other
+// line byte-for-byte intact. When trimAddedNL is true and the block stood at
+// the end of the file after a line to which Apply appended a trailing newline,
+// that single newline is removed so the original file without trailing newline
+// round-trips byte-for-byte. Returns removed=false if neither marker is present.
+func Remove(existing []byte, trimAddedNL bool) ([]byte, bool, error) {
+	if err := checkText(existing, "the file"); err != nil {
+		return nil, false, err
+	}
+	lines := splitKeep(existing)
+	n0, n1 := -1, -1
+	for i, l := range lines {
+		switch {
+		case l == begin:
+			if n0 >= 0 {
+				return nil, false, errors.New("the file has two begin markers")
+			}
+			n0 = i
+		case l == end:
+			if n1 >= 0 {
+				return nil, false, errors.New("the file has two end markers")
+			}
+			n1 = i
+		case bytes.Contains([]byte(l), lookalike):
+			return nil, false, errors.New("a line of the file looks like a marker of the block but is not one")
+		}
+	}
+	switch {
+	case n0 < 0 && n1 < 0:
+		return existing, false, nil
+	case n0 < 0 || n1 < 0:
+		return nil, false, errors.New("the file has one marker of the block without the other")
+	case n1 < n0:
+		return nil, false, errors.New("the file's end marker comes before its begin marker")
+	}
+	kept := make([]string, 0, len(lines)-(n1-n0+1))
+	kept = append(kept, lines[:n0]...)
+	kept = append(kept, lines[n1+1:]...)
+	if trimAddedNL && n0 > 0 && len(kept) == n0 {
+		kept[n0-1] = strings.TrimSuffix(kept[n0-1], "\n")
+	}
+	var out strings.Builder
+	for _, l := range kept {
+		out.WriteString(l)
+	}
+	return []byte(out.String()), true, nil
+}
+
 func splitKeep(b []byte) []string {
 	var out []string
 	s := string(b)

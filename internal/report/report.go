@@ -75,7 +75,7 @@ func AnyRefused(rs []Result) bool {
 // and record bookkeeping steps).
 func Summary(rs []Result) (checked, changed, refused int) {
 	for _, r := range rs {
-		if r.Op == "ensure_dir" || r.Op == "record" {
+		if r.Op == "ensure_dir" || r.Op == "remove_dir" || r.Op == "record" {
 			continue
 		}
 		checked++

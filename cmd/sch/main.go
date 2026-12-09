@@ -19,7 +19,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,7 +26,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -36,7 +34,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
@@ -138,8 +135,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdApply(args[2:], stdin, stdout, stderr)
 	case "verify":
 		return cmdVerify(args[2:], stdout, stderr)
+	case "remove":
+		return cmdRemove(args[2:], stdout, stderr)
 	case "root-apply":
 		return cmdRootApply(args[2:], stdin, stdout, stderr)
+	case "root-remove":
+		return cmdRootRemove(args[2:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -156,7 +157,9 @@ func usage(w io.Writer) {
   preflight    both halves as a dry run; sch writes nothing (the tools it asks their version run as you)
   apply        harden: your own files as you, then the root half through sudo
   verify       check what package-manager protections are actually enforcing right now
+  remove       revert recorded hardening changes (restore backups, strip managed blocks, unlink created files)
   root-apply   the root half (run by apply through sudo; options on stdin)
+  root-remove  the root removal half (run by remove through sudo)
 
 apply and preflight take:
   --release-age-hours N         the release window in hours (default 48)
@@ -171,6 +174,7 @@ apply and preflight take:
   --home-only                   your own files only: no sudo, nothing outside home
   --plan FILE|-                 your files from a plan instead of the built-in planner (not as root)
   --dry-run                     (apply) check every step and change nothing
+  --skip-refused                (apply) apply clean steps and leave refused files untouched (exits 1 if any refused)
 
 verify takes:
   --strict                      also exit 1 on any WEAK row
@@ -180,6 +184,10 @@ verify takes:
   --apply-run                   omit shell PATH and env-layer propagation caveats
   --fail-on any|config|never    which GAP rows produce exit 1 (default any)
   --release-age-hours N         override recorded release window in hours
+
+remove takes:
+  --dry-run                     check every recorded file and change nothing
+  --home-only                   remove only your own recorded files (no sudo)
 `)
 }
 
@@ -256,6 +264,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs.BoolVar(&f.homeOnly, "home-only", false, "your own files only")
 	if withDryRun {
 		fs.BoolVar(&f.dryRun, "dry-run", false, "change nothing")
+		fs.BoolVar(&f.opts.SkipRefused, "skip-refused", false, "apply clean steps and leave refused files untouched")
 	}
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return f, false
@@ -347,90 +356,163 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		f.opts.NpmGlobalPath = passiveBareRootNpmGlobal(r, root.DefaultAllowlist())
 	}
 
-	// Check before write (S3C2-2, v2 parity: v2's preflight stops the play
-	// before any task writes): every check of both halves runs before
-	// anything is written. Each half is first run as a dry run (root's
-	// through sudo root-apply --dry-run); if either refuses anything, the run
-	// stops there with nothing written. A preflight or --dry-run is that check
-	// and nothing more. A real run then applies the user half, and the root
-	// half only if no step of the user half was refused; root checks every
-	// step again itself before it writes (root.Executor.Apply).
+	// Check before write (S3C2-2, decision 25):
+	//   - Always dry-run the user half first.
+	//   - For preflight, apply --dry-run, --home-only, and bare-root apply,
+	//     dry-run root too (in-process for preflight/bare-root; one sudo --dry-run
+	//     for apply --dry-run) and write nothing if either half refuses unless
+	//     --skip-refused is set.
+	//   - For non-root real `sch apply` (decision 25), collapse root's check and
+	//     apply into a SINGLE `sudo -- <sch> root-apply` call: if the user dry-run
+	//     refused (without --skip-refused), skip sudo completely (0 sudo prompts,
+	//     0 writes). Otherwise invoke root-apply once; root runs its own internal
+	//     dry-run check before writing anything, and if root refuses (without
+	//     --skip-refused) the user half is not written either.
+	if f.planPath == "" {
+		ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+	}
 	dry := ex.DryRun
 	ex.DryRun = true
 	userRs := ex.Apply(p)
 	ex.DryRun = dry
+	userRefused := report.AnyRefused(userRs)
+
 	var rootRs []report.Result
 	var rootOut bytes.Buffer
 	rootLabel, rootErr, rootRefused := "", error(nil), false
 	var sch string
-	if f.homeOnly {
-		rootLabel = "== root's files: skipped (--home-only)"
-	} else if euid == 0 || preflight {
-		// Root as the invoker applies its half itself; preflight previews it
-		// as whoever runs it, reading /etc.
-		rootLabel = "== root's files"
-		if preflight && euid != 0 {
-			rootLabel += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
-			if rh, rerr := r.OpenDir(root.RootHome, trust.Root()); rerr == nil {
-				rh.Close()
-			} else if errors.Is(rerr, unix.EACCES) || errors.Is(rerr, unix.EPERM) {
-				notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
+	var rootChecked, rootChanged int
+
+	if f.dryRun || f.homeOnly || euid == 0 {
+		if f.homeOnly {
+			rootLabel = "== root's files: skipped (--home-only)"
+		} else if euid == 0 || preflight {
+			rootLabel = "== root's files"
+			if preflight && euid != 0 {
+				rootLabel += " (a preview as uid " + strconv.Itoa(euid) + ": what root would do)"
+				if rh, rerr := r.OpenDir(root.RootHome, trust.Root()); rerr == nil {
+					rh.Close()
+				} else if errors.Is(rerr, unix.EACCES) || errors.Is(rerr, unix.EPERM) {
+					notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
+				}
+			}
+			rootRs = rootHalf(r, f.opts, true)
+			rootRefused = report.AnyRefused(rootRs)
+		} else {
+			rootLabel = "== root's files (sudo sch root-apply)"
+			if sch, rootErr = rootSch(r); rootErr == nil {
+				rootErr = runRootHelper(sch, f.opts, true, &rootOut, stderr)
+			}
+			_, _, n := parseReportSummary(rootOut.String())
+			rootRefused = rootErr != nil || n > 0
+		}
+		switch {
+		case f.dryRun:
+			// The check is the whole of a preflight or a dry run.
+		case (userRefused || rootRefused) && !f.opts.SkipRefused:
+			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
+			report.Print(stdout, userRs)
+			if f.homeOnly {
+				fmt.Fprintln(stdout, rootLabel)
+			} else {
+				fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
+				report.Print(stdout, rootRs)
+				io.Copy(stdout, &rootOut)
+				if rootErr != nil {
+					fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
+				}
+			}
+			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
+			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+			return 1
+		default:
+			betweenCheckAndWrite()
+			if f.planPath == "" {
+				ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+			}
+			userRs = ex.Apply(p)
+			userRefused = report.AnyRefused(userRs)
+			if f.planPath == "" {
+				if note := saveUserRecord(r, ex, euid, pr, f, p, userRs); note != "" {
+					notes = append(notes, note)
+				}
+			}
+			rootRs, rootOut = nil, bytes.Buffer{}
+			switch {
+			case f.homeOnly:
+			case userRefused && !f.opts.SkipRefused:
+				rootLabel = "== root's files: skipped (a step of yours was refused while it was applied)"
+			default:
+				rootRs = rootHalf(r, f.opts, false)
+				rootRefused = report.AnyRefused(rootRs)
 			}
 		}
-		rootRs = rootHalf(r, f.opts, true)
-		rootRefused = report.AnyRefused(rootRs)
 	} else {
+		// Non-root real `sch apply` with root half (Decision 25: single sudo).
 		rootLabel = "== root's files (sudo sch root-apply)"
-		if sch, rootErr = rootSch(r); rootErr == nil {
-			rootErr = runRootHelper(sch, f.opts, true, &rootOut, stderr)
+		if userRefused && !f.opts.SkipRefused {
+			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
+			report.Print(stdout, userRs)
+			fmt.Fprintln(stdout, "== root's files: skipped (a step of yours was refused; nothing was changed)")
+			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
+			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+			return 1
 		}
-		_, _, n := parseReportSummary(rootOut.String())
-		rootRefused = rootErr != nil || n > 0
-	}
-	userRefused := report.AnyRefused(userRs)
-	var rootChecked, rootChanged int
-	switch {
-	case f.dryRun:
-		// The check is the whole of a preflight or a dry run.
-	case userRefused || rootRefused:
-		// Nothing was written. The check's lines say what each step would
-		// have done, and which were refused.
-		fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
-		report.Print(stdout, userRs)
-		if f.homeOnly {
-			fmt.Fprintln(stdout, rootLabel)
-		} else {
+		if sch, rootErr = rootSch(r); rootErr != nil {
+			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
+			report.Print(stdout, userRs)
 			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
-			report.Print(stdout, rootRs)
+			fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
+			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
+			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+			return 1
+		}
+		rootErr = runRootHelper(sch, f.opts, false, &rootOut, stderr)
+		rootStr := rootOut.String()
+		_, _, rRefused := parseReportSummary(rootStr)
+		rAnyChanged := parseReportAnyChanged(rootStr)
+		rootRefused = rootErr != nil || rRefused > 0
+		if (!f.opts.SkipRefused && rootRefused) || (rootErr != nil && rootOut.Len() == 0) {
+			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
+			report.Print(stdout, userRs)
+			switch {
+			case rootErr != nil && rootOut.Len() == 0:
+				// P2C1-13 (rule 1.8): root-apply exited without printing results
+				// (e.g. cancelled sudo or killed mid-run); do not claim nothing changed.
+				fmt.Fprintln(stdout, rootLabel+": failed without reporting results")
+			case rAnyChanged:
+				fmt.Fprintln(stdout, rootLabel+": stopped on refusal after partial changes")
+			default:
+				fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
+			}
 			io.Copy(stdout, &rootOut)
 			if rootErr != nil {
 				fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			}
+			switch {
+			case rootErr != nil && rootOut.Len() == 0:
+				fmt.Fprintln(stderr, "sch: the root half failed without reporting results; your files were not changed")
+			case rAnyChanged:
+				fmt.Fprintln(stderr, "sch: a root step was refused after partial changes; your files were not changed")
+			default:
+				fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
+			}
+			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+			return 1
 		}
-		fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
-		printNotes(stdout, append(notes, outsideGroupNotes(r)...))
-		return 1
-	default:
 		betweenCheckAndWrite()
+		if f.planPath == "" {
+			ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+		}
 		userRs = ex.Apply(p)
 		userRefused = report.AnyRefused(userRs)
-		if !userRefused && f.planPath == "" && (euid != 0 || f.homeOnly) {
-			if note := saveUserRecord(r, ex, euid, pr, f, p); note != "" {
+		// P2C1-13: record every user file that actually succeeded even if a
+		// racing refusal hit another file, so `sch remove` can revert them.
+		// saveUserRecord ignores refused/skipped/kept/CreateOnly-kept steps.
+		if f.planPath == "" {
+			if note := saveUserRecord(r, ex, euid, pr, f, p, userRs); note != "" {
 				notes = append(notes, note)
 			}
-		}
-		rootRs, rootOut = nil, bytes.Buffer{}
-		switch {
-		case f.homeOnly:
-		case userRefused:
-			rootLabel = "== root's files: skipped (a step of yours was refused while it was applied)"
-		case euid == 0:
-			rootRs = rootHalf(r, f.opts, false)
-			rootRefused = report.AnyRefused(rootRs)
-		default:
-			rootErr = runRootHelper(sch, f.opts, false, &rootOut, stderr)
-			_, _, n := parseReportSummary(rootOut.String())
-			rootRefused = rootErr != nil || n > 0
 		}
 	}
 
@@ -468,6 +550,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case !failed && totalChecked > 0 && totalChanged == 0:
 		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
+	case failed && f.opts.SkipRefused:
+		fmt.Fprintf(stdout, "sch: apply finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	}
 	return exit(failed)
 }
@@ -550,12 +634,12 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			op = fs[2]
 		}
 		switch outcome {
-		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", report.Refused, report.Skipped, report.Kept,
-			"would create", "would replace", "would move", "would update", "would wrap":
+		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", "removed", "restored", report.Refused, report.Skipped, report.Kept,
+			"would create", "would replace", "would move", "would update", "would wrap", "would remove", "would restore":
 		default:
 			continue
 		}
-		if op == "ensure_dir" || op == "record" {
+		if op == "ensure_dir" || op == "remove_dir" || op == "record" {
 			if outcome == report.Refused {
 				refused++
 			}
@@ -569,6 +653,23 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 		}
 	}
 	return checked, changed, refused
+}
+
+// parseReportAnyChanged reports whether any step in out (including ensure_dir,
+// remove_dir, and record) actually mutated the filesystem (excludes dry-run
+// "would ..." lines; P2C1-13 rule 1.8).
+func parseReportAnyChanged(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		fs := strings.Fields(line)
+		if len(fs) < 3 {
+			continue
+		}
+		switch fs[0] {
+		case "created", "replaced", "moved", "updated", "wrapped", "removed", "restored":
+			return true
+		}
+	}
+	return false
 }
 
 // userHalf builds the user's plan (the built-in planner, or --plan as that
@@ -702,7 +803,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 			})
 		}
 	}
+	// P2C1-4: on bare-root full apply (uid == 0 && !f.homeOnly), when rootHalf
+	// manages root.RootHome (matching root.Gather's trust + Resolves gate),
+	// omit root-allowlisted /root/* write steps from the user plan so rootHalf
+	// writes and records them once with accurate PriorBackup metadata and
+	// Decision D3 Kept semantics.
+	allow := root.DefaultAllowlist()
+	skipRootOwned := uid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, home)
 	addWrite := func(dest, contentName, mode, scKind, marker, reason string, createOnly bool) {
+		if skipRootOwned {
+			if _, ok := allow.Match(root.OpWriteFile, rootAllowPath(dest, home)); ok {
+				return
+			}
+		}
 		ensureParent(dest)
 		steps = append(steps, plan.Step{
 			Op:            plan.WriteFile,
@@ -1114,7 +1227,7 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 
 // rootHalf computes and applies root's steps (or previews them).
 func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := rootContext()
 	defer stop()
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)

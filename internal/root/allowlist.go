@@ -114,6 +114,17 @@ func (a Allowlist) Match(op Op, dest string) (string, bool) {
 	return "", false
 }
 
+// MatchFileOp checks whether dest is an allowlisted file target (write_file,
+// merge_npmrc, or merge_env) without expanding the allowlist.
+func (a Allowlist) MatchFileOp(dest string) (Op, string, bool) {
+	for _, op := range []Op{OpWriteFile, OpMergeNpmrc, OpMergeEnv} {
+		if dir, ok := a.Match(op, dest); ok {
+			return op, dir, true
+		}
+	}
+	return "", "", false
+}
+
 // Resolves reports whether physical, where the trust walk found the directory
 // lexical, is that directory itself or its platform alias.
 func (a Allowlist) Resolves(lexical, physical string) bool {

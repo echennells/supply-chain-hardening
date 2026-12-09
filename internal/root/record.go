@@ -34,12 +34,23 @@ const RecordSchema = recordSchema
 
 // Record maps each path sch wrote to its content's sha256, or to a link's
 // target (a tool moved aside that was a link), plus optional declared policy
-// intent for sch verify.
+// intent for sch verify and original pre-sch state for sch remove.
 type Record struct {
-	Schema string                 `json:"schema"`
-	Intent *Intent                `json:"intent,omitempty"`
-	Files  map[string]RecordEntry `json:"files"`
+	Schema      string                 `json:"schema"`
+	Intent      *Intent                `json:"intent,omitempty"`
+	Files       map[string]RecordEntry `json:"files"`
+	Order       []string               `json:"order,omitempty"`
+	CreatedDirs []string               `json:"created_dirs,omitempty"`
 }
+
+// Prior values describing what existed at a path before sch first touched it.
+const (
+	PriorAbsent      = "absent"
+	PriorBackup      = "backup"
+	PriorMergedNpmrc = "merged-npmrc"
+	PriorMergedEnv   = "merged-env"
+	PriorPreexisting = "preexisting"
+)
 
 // Intent records the policy options passed to sch apply so sch verify can
 // distinguish declared choices (BYDESIGN) from missing protections (GAP).
@@ -129,6 +140,44 @@ func ParseRecord(raw []byte) (Record, error) {
 			if err := policy.CheckHours(got.Intent.ReleaseAgeHours); err != nil {
 				return Record{}, errors.New("the record has an out-of-range release_age_hours")
 			}
+		}
+	}
+	for p, ent := range got.Files {
+		if checkPath(p) != nil {
+			return Record{}, errors.New("the record contains an invalid file path")
+		}
+		if ent.SHA256 != "" {
+			if _, ok := ParseSHA256(ent.SHA256); !ok {
+				return Record{}, errors.New("the record contains an invalid sha256")
+			}
+		}
+		if ent.PriorMode > 0o777 {
+			return Record{}, errors.New("the record contains an invalid prior_mode")
+		}
+		switch ent.Prior {
+		case "", PriorAbsent, PriorMergedNpmrc, PriorMergedEnv, PriorPreexisting:
+			if ent.Backup != "" || ent.BackupSHA256 != "" {
+				return Record{}, errors.New("the record contains unexpected backup metadata")
+			}
+		case PriorBackup:
+			if !safefs.IsBackupName(filepath.Base(p), ent.Backup) {
+				return Record{}, errors.New("the record contains an invalid backup filename")
+			}
+			if _, ok := ParseSHA256(ent.BackupSHA256); !ok {
+				return Record{}, errors.New("the record contains an invalid backup_sha256")
+			}
+		default:
+			return Record{}, errors.New("the record contains an unknown prior kind")
+		}
+	}
+	for _, p := range got.Order {
+		if checkPath(p) != nil {
+			return Record{}, errors.New("the record contains an invalid order path")
+		}
+	}
+	for _, d := range got.CreatedDirs {
+		if checkPath(d) != nil {
+			return Record{}, errors.New("the record contains an invalid created_dirs path")
 		}
 	}
 	return got, nil
@@ -288,10 +337,72 @@ func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err
 	return got, true, nil
 }
 
-// RecordEntry is one file root wrote.
+// RecordEntry is one file sch wrote, together with the original pre-sch state
+// preserved across repeat applies so sch remove can restore or unlink cleanly.
 type RecordEntry struct {
-	SHA256 string `json:"sha256,omitempty"`
-	Link   string `json:"link,omitempty"`
+	SHA256       string  `json:"sha256,omitempty"`
+	Link         string  `json:"link,omitempty"`
+	Prior        string  `json:"prior,omitempty"`
+	Backup       string  `json:"backup,omitempty"`
+	BackupSHA256 string  `json:"backup_sha256,omitempty"`
+	PriorMode    uint32  `json:"prior_mode,omitempty"`
+	PriorGID     *uint32 `json:"prior_gid,omitempty"`
+	PriorTrimNL  bool    `json:"prior_trim_nl,omitempty"`
+}
+
+func cloneUint32Ptr(p *uint32) *uint32 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func uint32PtrEqual(a, b *uint32) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// Equal compares two RecordEntry values by value (including *PriorGID).
+func (a RecordEntry) Equal(b RecordEntry) bool {
+	return a.SHA256 == b.SHA256 &&
+		a.Link == b.Link &&
+		a.Prior == b.Prior &&
+		a.Backup == b.Backup &&
+		a.BackupSHA256 == b.BackupSHA256 &&
+		a.PriorMode == b.PriorMode &&
+		uint32PtrEqual(a.PriorGID, b.PriorGID) &&
+		a.PriorTrimNL == b.PriorTrimNL
+}
+
+// RecordFilesEqual reports whether two record file maps are equal by value.
+func RecordFilesEqual(a, b map[string]RecordEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !va.Equal(vb) {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseSHA256 decodes a 64-char hex sha256 string.
+func ParseSHA256(s string) ([32]byte, bool) {
+	var out [32]byte
+	if len(s) != 64 {
+		return out, false
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != 32 {
+		return out, false
+	}
+	copy(out[:], b)
+	return out, true
 }
 
 func newRecord() Record { return Record{Schema: recordSchema, Files: map[string]RecordEntry{}} }
@@ -357,10 +468,73 @@ func (rec Record) ours(path string, s [32]byte) bool {
 }
 
 func (rec *Record) set(path string, s [32]byte) {
-	rec.Files[path] = RecordEntry{SHA256: hex.EncodeToString(s[:])}
+	rec.SetEntry(path, RecordEntry{SHA256: hex.EncodeToString(s[:])})
 }
 
-func (rec *Record) setLink(path, target string) { rec.Files[path] = RecordEntry{Link: target} }
+func (rec *Record) setLink(path, target string) {
+	rec.SetEntry(path, RecordEntry{Link: target})
+}
+
+// SetEntry records entry for path while preserving the original pre-sch Prior
+// metadata from any earlier apply on the same path, and appends path to Order
+// once in first-seen order.
+func (rec *Record) SetEntry(path string, entry RecordEntry) {
+	rec.SetEntryWithPrev(path, entry, "")
+}
+
+// SetEntryWithPrev records entry for path. When path already has Prior metadata:
+//   - If this apply created a new 0600 backup (entry.Prior == PriorBackup) for a
+//     file the user edited after the prior apply (existingSHA != prev.SHA256)
+//     or for a previously untouched PriorPreexisting file, keep the new backup
+//     metadata so post-apply edits are never silently lost or orphaned (P2C1-1,
+//     P2C1-8).
+//   - Otherwise preserve the original pre-sch Prior/Backup/PriorMode/PriorGID/
+//     PriorTrimNL metadata across pure policy updates (e.g. 48h -> 72h).
+func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA string) {
+	if rec.Files == nil {
+		rec.Files = map[string]RecordEntry{}
+	}
+	entry.PriorGID = cloneUint32Ptr(entry.PriorGID)
+	if prev, ok := rec.Files[path]; ok && prev.Prior != "" {
+		editedAfterApply := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
+		if prev.Prior == PriorBackup && editedAfterApply {
+			// P2C1-1 / P2C2-1: user edited a file whose pre-sch state is in
+			// prev.Backup. Never overwrite prev with a newer hash or a second
+			// post-apply backup (which would contain Apply #1's managed block
+			// and orphan the original 0600 secret backup). Keep prev intact so
+			// `sch remove` refuses cleanly on hash mismatch and leaves both.
+			entry = prev
+			entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
+		} else {
+			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting)
+			if !postApplyBackup {
+				entry.Prior = prev.Prior
+				entry.Backup = prev.Backup
+				entry.BackupSHA256 = prev.BackupSHA256
+				entry.PriorMode = prev.PriorMode
+				entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
+				entry.PriorTrimNL = prev.PriorTrimNL
+			}
+		}
+	}
+	rec.Files[path] = entry
+	for _, p := range rec.Order {
+		if p == path {
+			return
+		}
+	}
+	rec.Order = append(rec.Order, path)
+}
+
+// AddCreatedDir appends dir to CreatedDirs once in creation order.
+func (rec *Record) AddCreatedDir(dir string) {
+	for _, d := range rec.CreatedDirs {
+		if d == dir {
+			return
+		}
+	}
+	rec.CreatedDirs = append(rec.CreatedDirs, dir)
+}
 
 // saveRecord writes the record: RecordDir (made 0755 if missing; its parent
 // never is) and record.json 0644, replacing the previous record (prev).

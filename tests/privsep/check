@@ -1081,10 +1081,11 @@ class V3Policy:
     """Default-deny allowlist for v3 root (euid==0 or fsuid==0) syscalls."""
 
     def __init__(self, allow_root_home=False, home_only=False, no_writes=False, allow_exec=(),
-                 root_home="/root", home_refused=False):
+                 root_home="/root", home_refused=False, allow_remove=False):
         self.home_only = bool(home_only)
         self.allow_root_home = bool(allow_root_home or home_only)
         self.no_writes = bool(no_writes)
+        self.allow_remove = bool(allow_remove)
         # The home is one the root product must refuse (another account's, or
         # group-writable): it may look at the home itself and at the
         # directories above it to judge them, and at nothing below it.
@@ -1189,7 +1190,8 @@ class V3Policy:
         if kind == "unlink":
             return (path == "/var/lib/supply-chain-hardening/.lock" or
                     path in V3_ROOT_CREATE_DIRS or
-                    self._is_aux_in_write_dir(path))
+                    self._is_aux_in_write_dir(path) or
+                    (self.allow_remove and path in V3_ROOT_WRITE_FILES))
         if kind in ("rename-src", "link-src"):
             return self._is_aux_in_write_dir(path)
         if kind in ("rename-dst", "link-dst"):
@@ -1543,7 +1545,8 @@ class Checker:
                  snapshot=None, content_fs=None, users_fs=None, strict=False,
                  nonce=None, entry_rc=None, dev_uid=1000, listener_pid=None,
                  v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
-                 v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False):
+                 v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
+                 v3_allow_remove=False):
         # fs: a FakeFS (tests) used as snapshot, content and end state; or None
         # with snapshot (entries), content_fs (RealFS) and users_fs given.
         self.content = content_fs or fs
@@ -1558,7 +1561,7 @@ class Checker:
         self.rules = rules
         self.v3 = V3Policy(allow_root_home=v3_allow_root_home, home_only=v3_home_only,
                            no_writes=v3_no_writes, allow_exec=v3_allow_exec, root_home=v3_root_home,
-                           home_refused=v3_home_refused)
+                           home_refused=v3_home_refused, allow_remove=v3_allow_remove)
         if v3_initial_role is not None:
             self.v3_initial_role = v3_initial_role
         else:
@@ -4234,6 +4237,8 @@ def main(argv=None):
                          "--v3-no-writes)")
     ap.add_argument("--v3-no-writes", action="store_true",
                     help="v3-deny: forbid all root filesystem writes/mutations (preflight)")
+    ap.add_argument("--v3-allow-remove", action="store_true",
+                    help="v3-deny: allow root product to unlink files in V3_ROOT_WRITE_FILES (sch remove scenarios only)")
     ap.add_argument("--v3-allow-exec", action="append", default=[],
                     help="v3-deny: explicit absolute executable root product may exec (repeatable; empty by default)")
     ap.add_argument("--attacker", action="append", default=None,
@@ -4288,7 +4293,7 @@ def main(argv=None):
                  dev_uid=names.get(a.dev_user, 1000), listener_pid=a.listener_pid,
                  v3_allow_root_home=a.v3_allow_root_home, v3_home_only=a.v3_home_only,
                  v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
-                 v3_home_refused=a.v3_home_refused)
+                 v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove)
     for e in errors:
         ck.herr(e)
     try:

@@ -256,6 +256,93 @@ func blockIntact(cur string) bool {
 	return selfcheck.Sum(algo, []byte(b.String())) == m
 }
 
+// AddedOnlyBlock reports whether MergeWithOptions produced after by only
+// prepending its managed block (after any leading UTF-8 BOM) onto before, with
+// every user byte preserved unchanged. When true, StripBlock(after) recovers
+// before byte-for-byte without needing a backup file on disk.
+func AddedOnlyBlock(before, after []byte, blockLen int) bool {
+	if blockLen <= 0 || blockLen > len(after) {
+		return false
+	}
+	beforeBOM := bytes.HasPrefix(before, []byte(bom))
+	afterBOM := bytes.HasPrefix(after, []byte(bom))
+	if beforeBOM != afterBOM {
+		return false
+	}
+	body := before
+	if beforeBOM {
+		body = before[len(bom):]
+	}
+	return bytes.Equal(after[blockLen:], body)
+}
+
+// PreservesAllUserBytes reports whether after keeps every byte of before outside
+// an intact managed block (either AddedOnlyBlock directly, or AddedOnlyBlock
+// after stripping an existing intact managed block). Used on repeat applies of
+// already-tracked files so replacing our own block (even when the user appended
+// tokens via `npm login`) avoids creating duplicate 0600 secret copies while
+// any dropped user line (including matching `ignore-scripts=true`) still triggers
+// a backup (P2C1-1, P2C1-5).
+func PreservesAllUserBytes(before, after []byte, blockLen int) bool {
+	if AddedOnlyBlock(before, after, blockLen) {
+		return true
+	}
+	stripped, ok, err := StripBlock(before)
+	if err != nil || !ok {
+		return false
+	}
+	return AddedOnlyBlock(stripped, after, blockLen)
+}
+
+// StripBlock removes an intact managed supply-chain-hardening block from
+// existing, preserving any leading UTF-8 BOM and every line outside the block
+// byte-for-byte. If the block is missing or its self-check checksum does not
+// match, StripBlock returns removed=false without modifying anything.
+func StripBlock(existing []byte) ([]byte, bool, error) {
+	if bytes.IndexByte(existing, 0) >= 0 {
+		return nil, false, errNUL
+	}
+	cur, bomText := string(existing), ""
+	if strings.HasPrefix(cur, bom) {
+		bomText, cur = bom, cur[len(bom):]
+	}
+	if !blockIntact(cur) {
+		return nil, false, nil
+	}
+	var out strings.Builder
+	out.WriteString(bomText)
+	in := false
+	stripped := false
+	rest := cur
+	for rest != "" {
+		line, term := rest, ""
+		if i := strings.IndexByte(rest, '\n'); i >= 0 {
+			line, term, rest = rest[:i], "\n", rest[i+1:]
+		} else {
+			rest = ""
+		}
+		switch {
+		case !in && strings.HasPrefix(line, BeginPrefix):
+			if stripped {
+				return nil, false, nil
+			}
+			in = true
+			stripped = true
+		case in:
+			if line == End {
+				in = false
+			}
+		default:
+			out.WriteString(line)
+			out.WriteString(term)
+		}
+	}
+	if in || !stripped {
+		return nil, false, errOpenEnd
+	}
+	return []byte(out.String()), true, nil
+}
+
 // scanner is ucf_npmrc_scan's state, run in the C locale (bytes).
 type scanner struct {
 	intact       bool
