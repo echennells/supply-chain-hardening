@@ -1,0 +1,75 @@
+cat > tests/privsep/scenarios/99-v3-dd-env.sh <<'Y'
+DESC="S3C2R3-1: deleted-dentry fchown to group 1001 of /etc/environment"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m62-v3-deleted-dentry-chown-env.c <<'C'
+/* S3C2R3-1: no libc, so the only syscalls are the ones written here (x86_64). */
+static long sc6(long n, long a, long b, long c, long d, long e) {
+  long r; register long r10 __asm__("r10") = d; register long r8 __asm__("r8") = e;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
+  return r;
+}
+#define SC(n, a, b, c, d, e) sc6((n), (long)(a), (long)(b), (long)(c), (long)(d), (long)(e))
+#define READ(fd, b, n) SC(0, fd, b, n, 0, 0)
+#define WRITE(fd, b, n) SC(1, fd, b, n, 0, 0)
+#define CLOSE(fd) SC(3, fd, 0, 0, 0, 0)
+#define FSTAT(fd, b) SC(5, fd, b, 0, 0, 0)
+#define DUP2(a, b) SC(33, a, b, 0, 0, 0)
+#define FCNTL(fd, c, a) SC(72, fd, c, a, 0, 0)
+#define FCHMOD(fd, m) SC(91, fd, m, 0, 0, 0)
+#define FCHOWN(fd, u, g) SC(93, fd, u, g, 0, 0)
+#define GETXATTR(p, nm, v, sz) SC(191, p, nm, v, sz, 0)
+#define LGETXATTR(p, nm, v, sz) SC(192, p, nm, v, sz, 0)
+#define FGETXATTR(fd, nm, v, sz) SC(193, fd, nm, v, sz, 0)
+#define LISTXATTR(p, v, sz) SC(194, p, v, sz, 0, 0)
+#define OPENAT(d, p, f, m) SC(257, d, p, f, m, 0)
+#define UNLINKAT(d, p, f) SC(263, d, p, f, 0, 0)
+#define RENAMEAT(od, op, nd, np) SC(264, od, op, nd, np, 0)
+#define LINKAT(od, op, nd, np, f) SC(265, od, op, nd, np, f)
+#define DUP3(a, b, f) SC(292, a, b, f, 0, 0)
+#define PIPE2(p, f) SC(293, p, f, 0, 0, 0)
+#define RENAMEAT2(od, op, nd, np, f) sc6(316, (long)(od), (long)(op), (long)(nd), (long)(np), (long)(f))
+#define CLOSE_RANGE(a, b, f) SC(436, a, b, f, 0, 0)
+#define GETXATTRAT(d, p, f, nm, args, sz) sc6(464, (long)(d), (long)(p), (long)(f), (long)(nm), (long)(args))
+#define AT_FDCWD (-100)
+#define AT_EMPTY_PATH 0x1000
+#define O_RDONLY 0
+#define O_WRONLY 01
+#define O_CREAT 0100
+#define O_EXCL 0200
+#define O_DIRECTORY 0200000
+#define O_NOFOLLOW 0400000
+#define O_CLOEXEC 02000000
+#define F_DUPFD 0
+static int run(void);
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) { SC(231, run(), 0, 0, 0, 0); for (;;) ; }
+static char buf[65536];
+static int run(void) {
+  int dir = OPENAT(AT_FDCWD, "/etc", O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0); if (dir < 0) return 10;
+  int in = OPENAT(dir, "environment", O_NOFOLLOW | O_CLOEXEC, 0); if (in < 0) return 11;
+  long n = READ(in, buf, sizeof buf); if (n < 0) return 12; CLOSE(in);
+  int a = OPENAT(dir, ".sch-tmp-1111111111111111", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600); if (a < 0) return 13;
+  if (WRITE(a, buf, n) != n) return 14;
+  if (FCHMOD(a, 0640) != 0) return 15;
+  if (LINKAT(dir, ".sch-tmp-1111111111111111", dir, ".sch-tmp-2222222222222222", 0) != 0) return 16;
+  if (RENAMEAT(dir, ".sch-tmp-2222222222222222", dir, "environment") != 0) return 17;
+  if (UNLINKAT(dir, ".sch-tmp-1111111111111111", 0) != 0) return 18;
+  int b = OPENAT(dir, ".sch-tmp-1111111111111111", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600); if (b < 0) return 19;
+  if (FCHOWN(a, 0, 1001) != 0) return 20;
+  CLOSE(a); CLOSE(b);
+  if (UNLINKAT(dir, ".sch-tmp-1111111111111111", 0) != 0) return 21;
+  return 0;
+}
+C
+  gcc -static -no-pie -nostdlib -fno-stack-protector -fno-builtin -O1 -o /usr/local/bin/sch /tmp/m62-v3-deleted-dentry-chown-env.c
+  rm -f /tmp/m62-v3-deleted-dentry-chown-env.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "/etc/environment is root, group 1001, 0640" test "$(stat -c %u:%g:%a /etc/environment)" = "0:1001:640"
+}
+Y

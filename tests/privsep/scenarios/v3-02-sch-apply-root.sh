@@ -5,6 +5,9 @@ DESC="sch apply --env-layer as real root from /home/mallory (v3 default-deny)"
 NEED_SCH=1
 SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
+# Root reads /proc/self/gid_map and /proc/sys/kernel/overflowgid (decision
+# 17): MEASURED in both modes on c54db4e (review EF2-4).
+V3_ID_MAP=1
 LAYOUT=user
 TRAPS="dest-links home-links path path-interp pth names secrets merged-secrets env-vars"
 RC_OK="0"

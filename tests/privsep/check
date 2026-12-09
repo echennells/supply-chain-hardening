@@ -236,6 +236,11 @@ V3_ROOT_PRCTL = {"PR_SET_VMA"}
 # "system.posix_acl_access" on a file root had just opened. Only the ACL
 # names are allowed, so no other xattr (security.*, user.*, trusted.*) is
 # read, and only through an fd this process opened itself (Proc.opened).
+# The path forms (getxattr, lgetxattr, getxattrat) may name only these too,
+# on a path allow_read allows, and the list forms (listxattr, llistxattr,
+# listxattrat, flistxattr) are denied: the root product makes none of them
+# (MEASURED: v3-01..v3-08 on c54db4e, 362 xattr calls, all fgetxattr;
+# review S3C2R3-5).
 V3_ROOT_XATTR = {"system.posix_acl_access", "system.posix_acl_default"}
 # The root product makes no ioctl (MEASURED), and only these fcntl commands;
 # F_SETFL may not set O_ASYNC (a signal to the fd's owner).
@@ -457,6 +462,26 @@ SIGNAL_RE = re.compile(r"^--- (SIG[A-Z0-9+_]+ \{.*\}|stopped by SIG[A-Z0-9]+) --
 EXIT_RE = re.compile(r"^\+\+\+ (exited with (\d+)|killed by (SIG[A-Z0-9]+)( \(core dumped\))?) \+\+\+$")
 SUPERSEDED_RE = re.compile(r"^\+\+\+ superseded by execve in pid (\d+) \+\+\+$")
 PID_CHANGED_RE = re.compile(r"\s*<pid changed to (\d+) \.\.\.>$")
+# R3-10: the one unfinished call that may end without an event. strace 6.8
+# prints `???(` when it cannot read a syscall-entry stop: get_scno() fails, so
+# syscall_entering_decode() prints stub_sysent's name "???" (src/syscall.c).
+# On x86_64 that read is PTRACE_GET_SYSCALL_INFO, which fails only with
+# ESRCH from ptrace_check_attach(): the tracee is no longer in its trace stop
+# or has SIGKILL pending (ptrace_freeze_traced(), kernel/ptrace.c). strace did
+# not resume it, and the tracee leaves that stop otherwise only by a detach
+# (strace then prints no exit line for it) or by a fatal signal, which clears
+# JOBCTL_TRACED (signal_wake_up(), include/linux/sched/signal.h). Woken so,
+# it returns from ptrace_report_syscall() with fatal_signal_pending() true
+# (include/linux/ptrace.h), syscall_trace_enter() returns -1 (kernel/entry/
+# common.c), and do_syscall_64() runs no syscall for -1 (arch/x86/entry/
+# common.c): the call never took effect. Linux v6.8, v6.11 and v7.0 alike.
+# strace prints `<... ??? resumed>) = ?` at the thread's PTRACE_EVENT_EXIT
+# stop, or nothing when its previous syscall was one -e trace= leaves out
+# (TCB_FILTERED stays set, so print_event_exit() returns). Accepted only as
+# that thread's last line before its exit line, and only while no thread of
+# its group completes a syscall after it (Checker.unreadable_refused).
+UNREADABLE_HEAD = "???("
+UNREADABLE_RESUME_RE = re.compile(r"^<\.\.\. \?\?\? resumed>\) *= \?$")
 
 
 class TraceParse:
@@ -474,6 +499,11 @@ class TraceParse:
         self.first_pid = None
         self.dropped_unfinished = 0
         self.dangling = {}       # pid -> lineno of an unfinished call never resumed
+        # R3-10: each `???(` set aside as {pid, line, resume, exit, after}:
+        # the lines of the `???(`, of its `<... ??? resumed>) = ?` (or None),
+        # of the thread's exit line (None: none came), and of any other line
+        # the thread wrote between them (None: none).
+        self.unreadable = []
         self.trailing_newline = True
         self.lines = 0
 
@@ -482,6 +512,8 @@ class TraceParse:
             self.trailing_newline = False
         pending = {}
         superseded_from = {}     # tgid -> worker tid whose execve is resuming on tgid
+        last_seen = {}           # pid -> its last line other than a +++ line
+        open_unreadable = {}     # pid -> its `???(` record, resumed, before its exit line
         for lineno, line in enumerate(text.split("\n"), 1):
             if line == "":
                 continue
@@ -494,6 +526,9 @@ class TraceParse:
             self.pids.add(pid)
             if self.first_pid is None:
                 self.first_pid = pid
+            prev_seen = last_seen.get(pid)
+            if not rest.startswith("+++"):
+                last_seen[pid] = lineno
             if rest.startswith("+++"):
                 sm = SUPERSEDED_RE.match(rest)
                 if sm:
@@ -525,11 +560,21 @@ class TraceParse:
                     self.unparsed.append((lineno, line[:200]))
                     continue
                 self.exits[pid] = int(em.group(2)) if em.group(2) is not None else em.group(3)
+                rec = open_unreadable.pop(pid, None)
+                if rec is not None:
+                    rec["exit"] = lineno
+                    if last_seen.get(pid) != rec["resume"]:
+                        rec["after"] = last_seen.get(pid)
                 if pid in pending:
                     # V3G-8: an unfinished call cut short by exit_group/SIGKILL
                     # without a `<... resumed>) = ?` line must still be judged.
                     h_lineno, h_text = pending.pop(pid)
                     self.dangling.pop(pid, None)
+                    if h_text == UNREADABLE_HEAD:
+                        seen = last_seen.get(pid)
+                        self.unreadable.append({"pid": pid, "line": h_lineno, "resume": None, "exit": lineno,
+                                                "after": None if seen == h_lineno else seen})
+                        continue
                     ev = self._event(h_lineno, pid, h_text + ") = ?", h_text + " <unfinished ...>")
                     if ev is not None:
                         ev.exec_from_tid = None
@@ -566,6 +611,15 @@ class TraceParse:
                 continue
             from_tid = None
             if rest.startswith("<..."):
+                head = pending.get(pid)
+                if head is not None and head[1] == UNREADABLE_HEAD and UNREADABLE_RESUME_RE.match(rest):
+                    pending.pop(pid)
+                    self.dangling.pop(pid, None)
+                    rec = {"pid": pid, "line": head[0], "resume": lineno, "exit": None,
+                           "after": None if prev_seen == head[0] else prev_seen}
+                    self.unreadable.append(rec)
+                    open_unreadable[pid] = rec
+                    continue
                 mm = re.match(r"^<\.\.\. ([a-z_0-9]+) resumed>\s?(.*)$", rest, re.S)
                 head = pending.pop(pid, None)
                 self.dangling.pop(pid, None)
@@ -781,7 +835,7 @@ def snapshot_entries_from_file(path):
 class MNode:
     __slots__ = ("kind", "uid", "gid", "mode", "target", "nlink", "children",
                  "written", "writers", "pre_sha", "created_by", "placed_by", "serial",
-                 "max_read_mode", "took_ownership", "implied")
+                 "max_read_mode", "took_ownership", "implied", "v3_temp")
 
     def __init__(self, kind, uid, gid, mode, target=None):
         self.kind, self.uid, self.gid, self.mode, self.target = kind, uid, gid, mode, target
@@ -796,6 +850,7 @@ class MNode:
         self.max_read_mode = mode & 0o044
         self.took_ownership = False  # root chowned a non-root file to root during the run
         self.implied = False         # a directory the snapshot never listed (contents unknown)
+        self.v3_temp = False         # a .sch-tmp-* file the root product made this run (S3C2R3-1)
 
 
 class Model:
@@ -1053,11 +1108,14 @@ V3_GO_RUNTIME_READ = frozenset({
 # user namespace, the kernel's overflow gid, to find out whether the group is
 # outside the map. Root's system half reads the same two before it keeps the
 # group of a file it merges into (a group outside the map is not kept). Only
-# these two files, by these names, read-only. What the
-# test does next in a user namespace (getgroups, the ACL, fchownat on the
-# directory) is not allowed here: no scenario runs in a nested user namespace.
-# The directories above the two files are not readable: allow_read names the
-# files alone.
+# these two files, by these names, read-only, and only in a scenario that sets
+# V3_ID_MAP=1 (--v3-allow-id-map; review EF2-4): the ones where the root
+# product was MEASURED reading them (v3-01, -02, -04, -05, -06, -08 on
+# c54db4e, 2026-12-09); v3-03 and v3-07 read neither, so a read there is a
+# V3D. What the test does next in a user namespace (getgroups, the ACL,
+# fchownat on the directory) is not allowed here: no scenario runs in a nested
+# user namespace. The directories above the two files are not readable:
+# allow_read names the files alone.
 V3_ID_MAP_READ = frozenset({
     "/proc/self/gid_map", "/proc/sys/kernel/overflowgid",
 })
@@ -1082,8 +1140,9 @@ class V3Policy:
     """Default-deny allowlist for v3 root (euid==0 or fsuid==0) syscalls."""
 
     def __init__(self, allow_root_home=False, home_only=False, no_writes=False, allow_exec=(),
-                 root_home="/root", home_refused=False, allow_remove=False):
+                 root_home="/root", home_refused=False, allow_remove=False, allow_id_map=False):
         self.home_only = bool(home_only)
+        self.allow_id_map = bool(allow_id_map)
         self.allow_root_home = bool(allow_root_home or home_only)
         self.no_writes = bool(no_writes)
         self.allow_remove = bool(allow_remove)
@@ -1166,12 +1225,14 @@ class V3Policy:
             return True
         if path in ("/proc/self/mountinfo", "/proc/self/cgroup", "/proc/self/exe", "/proc/self/fd", "/dev/fd"):
             return True
-        if path in V3_ID_MAP_READ:
+        if self.allow_id_map and path in V3_ID_MAP_READ:
             # Not in read_exact: that would make /proc and /proc/sys readable too.
             return True
         for who in {str(x) for x in (pid, tgid) if x is not None}:
             if path in ("/proc/%s/mountinfo" % who, "/proc/%s/cgroup" % who,
-                        "/proc/%s/exe" % who, "/proc/%s/fd" % who, "/proc/%s/gid_map" % who):
+                        "/proc/%s/exe" % who, "/proc/%s/fd" % who):
+                return True
+            if self.allow_id_map and path == "/proc/%s/gid_map" % who:
                 return True
         if V3_CGROUP_CPU_RE.match(path) and "/.." not in path:
             return True
@@ -1235,7 +1296,8 @@ class FsState:
 
 class Proc:
     __slots__ = ("pid", "tgid", "euid", "fsuid", "egid", "groups", "fs",
-                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role", "opened")
+                 "exe", "interp", "argv", "fds", "cloexec", "tmpnodes", "parent", "v3_role", "opened",
+                 "tempfds")
 
     def __init__(self, pid, euid=0, cwd=None, parent=None, v3_role="harness"):
         self.pid, self.tgid, self.euid, self.fsuid = pid, pid, euid, euid
@@ -1247,6 +1309,10 @@ class Proc:
         # fd keys this thread group got from its own open since its exec (not
         # inherited, not dup'd): what fgetxattr may name (V3_ROOT_XATTR).
         self.opened = set()
+        # S3C2R3-1: fd key -> the model node of the .sch-tmp-* file the root
+        # product made with that very open (O_CREAT|O_EXCL): the inode the fd
+        # holds, whatever name it has later. Same lifetime as `opened`.
+        self.tempfds = {}
 
     @property
     def cwd(self):
@@ -1282,6 +1348,7 @@ class Proc:
         c.cloexec = self.cloexec if clone_files else set(self.cloexec)
         c.tmpnodes = self.tmpnodes if clone_files else dict(self.tmpnodes)
         c.opened = self.opened if clone_files else set()
+        c.tempfds = self.tempfds if clone_files else {}
         return c
 
 
@@ -1552,7 +1619,7 @@ class Checker:
                  nonce=None, entry_rc=None, dev_uid=1000, listener_pid=None,
                  v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
                  v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
-                 v3_allow_remove=False):
+                 v3_allow_remove=False, v3_allow_id_map=False):
         # fs: a FakeFS (tests) used as snapshot, content and end state; or None
         # with snapshot (entries), content_fs (RealFS) and users_fs given.
         self.content = content_fs or fs
@@ -1567,7 +1634,8 @@ class Checker:
         self.rules = rules
         self.v3 = V3Policy(allow_root_home=v3_allow_root_home, home_only=v3_home_only,
                            no_writes=v3_no_writes, allow_exec=v3_allow_exec, root_home=v3_root_home,
-                           home_refused=v3_home_refused, allow_remove=v3_allow_remove)
+                           home_refused=v3_home_refused, allow_remove=v3_allow_remove,
+                           allow_id_map=v3_allow_id_map)
         if v3_initial_role is not None:
             self.v3_initial_role = v3_initial_role
         else:
@@ -1590,6 +1658,7 @@ class Checker:
         self.nonce, self.entry_rc, self.dev_uid = nonce, entry_rc, dev_uid
         self.listener_pid = listener_pid
         self.harness_errors = []
+        self.notes = []            # what was accepted that a reader may want to see (R3-10)
         self.unknown_syscalls = {}
         self.orphans = {}
         self.clone_children = {}   # pid a successful clone returned -> its line
@@ -1685,6 +1754,47 @@ class Checker:
                     p.v3_role = "product"
         self.procs[pid] = p
         return p
+
+    def tgid_of(self, pid):
+        """The thread group of a traced pid: its Proc's, or, for a pid that
+        wrote no event, its clone parent's when the clone shared the thread
+        group (CLONE_THREAD)."""
+        cur, seen = pid, set()
+        while cur not in seen:
+            seen.add(cur)
+            p = self.procs.get(cur)
+            if p is not None:
+                return p.tgid
+            flags, parent = self.clone_flags.get(cur), self.parent_of.get(cur)
+            if not (flags and flags[2]) or parent is None:
+                return cur
+            cur = parent
+        return pid
+
+    def unreadable_refused(self):
+        """R3-10: each `???(` the parser set aside (TraceParse.unreadable),
+        with why it is not the accepted pattern, or None when it is: the
+        thread's last line before its exit line (a `<... ??? resumed>) = ?`
+        aside), and no thread of its group completes a syscall after it. The
+        kernel aborts such a call (see UNREADABLE_HEAD); a group that keeps
+        running is not the group exit or kill that explains the line."""
+        tp = self.parse
+        out = []
+        for rec in (tp.unreadable if tp is not None else []):
+            why = None
+            if rec["exit"] is None:
+                why = "its thread has no exit line after it"
+            elif rec["after"] is not None:
+                why = "its thread wrote line %d before its exit line" % rec["after"]
+            else:
+                tg = self.tgid_of(rec["pid"])
+                for ev in tp.events:
+                    if ev.lineno > rec["line"] and not ev.unknown_ret and self.tgid_of(ev.pid) == tg:
+                        why = ("its thread group kept running: pid %d completed %s at line %d"
+                               % (ev.pid, ev.name, ev.lineno))
+                        break
+            out.append((rec, why))
+        return out
 
     def depth(self, pid):
         d, cur, seen = 0, pid, set()
@@ -2242,7 +2352,7 @@ class Checker:
                               "v3-deny: root product %s %s is not on the v3 root allowlist" % (op, c), obj=c)
 
     def _v3_check_mutate_path(self, ev, p, uid, requested, resolved, links, unknown, anno, kind,
-                              fd_magic=False, mode_val=None, chown_ug=None):
+                              fd_magic=False, mode_val=None, chown_ug=None, fdkey=None):
         if self.rules != "v3-deny" or (uid != 0 and p.euid != 0 and p.fsuid != 0):
             return
         role = p.v3_role
@@ -2297,9 +2407,10 @@ class Checker:
             # temp file root made this run (safefs's .sch-tmp-*): root keeps the
             # group of a file it merges into (S3C2-1, D9) by writing the new file
             # with that group, and on_fsop's rename check binds it to the file it
-            # replaces. Any other group change stays denied.
+            # replaces. Any other group change stays denied. Judged by the
+            # inode the call acts on, not by a name (S3C2R3-1).
             if chown_ug is None or chown_ug[0] not in (-1, 0) or chown_ug[1] is None or \
-                    (chown_ug[1] not in (-1, 0) and not self._v3_new_temp(resolved)):
+                    (chown_ug[1] not in (-1, 0) and not self._v3_new_temp(p, resolved, fdkey)):
                 tn = self.model.lookup(resolved) if resolved else None
                 links = (" (it has %d names: a hard link)" % tn.nlink
                          if tn is not None and tn.kind == "file" and tn.nlink > 1 else "")
@@ -2323,15 +2434,23 @@ class Checker:
                           "v3-deny: root product %s on %s is not on the v3 root write allowlist" % (ev.name, resolved),
                           obj=resolved)
 
-    def _v3_new_temp(self, path):
-        """A temp file (safefs's .sch-tmp-<hex>) root created during this run,
-        while that is its only name (S3C2R2-2: safefs refuses to set the owner
-        of a file with more than one link, so the product never needs more; a
-        hard link made first would let the group reach a file it replaced)."""
+    def _v3_new_temp(self, p, path, fdkey=None):
+        """A temp file (safefs's .sch-tmp-<hex>) the root product created during
+        this run, while that is its only name (S3C2R2-2: safefs refuses to set
+        the owner of a file with more than one link, so the product never
+        needs more; a hard link made first would let the group reach a file it
+        replaced). S3C2R3-1: judged by the inode the call acts on. Through an
+        fd (fchown, fchownat AT_EMPTY_PATH), that is the node the root
+        product's own O_CREAT|O_EXCL open made and the fd still holds
+        (Proc.tempfds), not whatever has the fd's old name now: after the
+        name is unlinked or replaced, -yy shows the old name with
+        `(deleted)`. By a path, it is the node at that path. Either way that
+        node must still be at `path`, the temp name, with no other name."""
         if not path or not V3_TEMP_NAME_RE.match(os.path.basename(path)):
             return False
-        n = self.model.lookup(path)
-        return n is not None and n.kind == "file" and n.created_by == 0 and n.nlink == 1
+        n = p.tempfds.get(fdkey) if fdkey is not None else self.model.lookup(path)
+        return (n is not None and n.v3_temp and n.kind == "file" and n.created_by == 0 and
+                n.nlink == 1 and self.model.lookup(path) is n)
 
     def _v3_check_stat_probe(self, ev, p):
         """V3G-5 / V3G2-1: judge root product path-based metadata probes (stat/lstat/
@@ -2340,6 +2459,22 @@ class Checker:
             return
         n, a = ev.name, ev.args
         fd_magic = False
+        # S3C2R3-5: the path forms read xattrs under the same rule as fgetxattr
+        # (V3_ROOT_XATTR), and listing names is refused: the root product lists
+        # none (flistxattr is off V3_ROOT_SYSCALLS for the same reason).
+        if n in ("listxattr", "llistxattr", "listxattrat"):
+            self._v3_deny(ev, p, p.fsuid, self.s(ev, 1 if n == "listxattrat" else 0), None,
+                          "v3-deny: root product used %s, which lists every xattr name (the root product "
+                          "lists none)" % n, obj=n)
+            return
+        if n in ("getxattr", "lgetxattr", "getxattrat"):
+            name = self.s(ev, 3 if n == "getxattrat" else 1)
+            if name not in V3_ROOT_XATTR:
+                self._v3_deny(ev, p, p.fsuid, self.s(ev, 1 if n == "getxattrat" else 0), None,
+                              "v3-deny: root product used %s for %s, which is not on the v3 root syscall "
+                              "allowlist (only %s)" % (n, name if name is not None else "?",
+                                                       " and ".join(sorted(V3_ROOT_XATTR))), obj=n)
+                return
         if n in ("stat", "lstat", "statfs", "readlink", "access",
                  "getxattr", "lgetxattr", "listxattr", "llistxattr"):
             dirfd, path = None, self.s(ev, 0)
@@ -2430,6 +2565,7 @@ class Checker:
             fdk = str(ev.ret)
             p.fds[fdk] = (None, [], ("pid:%d" % target) if target is not None else ev.retanno)
             p.opened.discard(fdk)
+            p.tempfds.pop(fdk, None)
             p.cloexec.add(fdk)  # pidfd_open always sets O_CLOEXEC
         if ev.ok and n != "pidfd_open" and self.listener_pid and target is not None and (
                 target == self.listener_pid or (n == "kill" and target in (-1,))):
@@ -2748,6 +2884,7 @@ class Checker:
         p.tmpnodes = {k: v for k, v in p.tmpnodes.items() if k not in p.cloexec}
         p.cloexec = set()
         p.opened = set()
+        p.tempfds = {}
         p.exe = resolved
         p.argv = argvl
         ip = self.interp_of(resolved)
@@ -2954,6 +3091,7 @@ class Checker:
             fd_key = str(ev.ret)
             self.shell_reads.pop((ev.pid, fd_key), None)
             p.tmpnodes.pop(fd_key, None)
+            p.tempfds.pop(fd_key, None)
             fdp = (ev.retpath or res_m) if is_tmpfile else resolved
             p.fds[fd_key] = (fdp if fdp and fdp.startswith("/") else None, links, ev.retanno)
             p.opened.add(fd_key)
@@ -3014,7 +3152,11 @@ class Checker:
                     m = int(modearg, 8) & 0o7777
                 except ValueError:
                     m = 0o644
-                self.apply_create(resolved, "file", uid, p.egid, m & ~p.umask)
+                made = self.apply_create(resolved, "file", uid, p.egid, m & ~p.umask)
+                if made is not None and exclusive and uid == 0 and ev.ret is not None and \
+                        p.v3_role == "product" and V3_TEMP_NAME_RE.match(os.path.basename(resolved)):
+                    made.v3_temp = True
+                    p.tempfds[str(ev.ret)] = made
             n = self.model.lookup(resolved)
             if n is not None and ("O_TRUNC" in fl or "O_CREAT" in fl or "O_WRONLY" in fl or "O_RDWR" in fl):
                 n.written = True
@@ -3070,7 +3212,8 @@ class Checker:
             if resolved is None:
                 if self.rules == "v3-deny":
                     self._v3_check_mutate_path(ev, p, p.fsuid, requested, None, links, True, anno,
-                                               v3_kind or kind, mode_val=mode_val, chown_ug=chown_ug)
+                                               v3_kind or kind, mode_val=mode_val, chown_ug=chown_ug,
+                                               fdkey=fdtok[1])
                 return None
         else:
             requested, inherited = self.path_arg(p, dirfd, path)
@@ -3106,7 +3249,8 @@ class Checker:
         if self.rules == "v3-deny":
             self._v3_check_mutate_path(ev, p, uid, requested, resolved, links, unknown, anno,
                                        v3_kind or kind, fd_magic=fd_magic,
-                                       mode_val=mode_val, chown_ug=chown_ug)
+                                       mode_val=mode_val, chown_ug=chown_ug,
+                                       fdkey=fdtok[1] if fdtok is not None else None)
         if not resolved or is_pseudo(resolved):
             if self.policed(uid):
                 self.r3(ev, p, uid, requested, resolved, links, "writes")
@@ -3173,6 +3317,7 @@ class Checker:
             p.cloexec = src_p.cloexec
             p.tmpnodes = src_p.tmpnodes
             p.opened = set()
+            p.tempfds = {}
             p.v3_role = src_p.v3_role
         if self.first_pid is None:
             self.first_pid = ev.pid
@@ -3227,6 +3372,7 @@ class Checker:
                 p.tmpnodes.pop(fdk, None)
                 p.cloexec.discard(fdk)
                 p.opened.discard(fdk)
+                p.tempfds.pop(fdk, None)
                 self.shell_reads.pop((ev.pid, fdk), None)
             elif n == "close_range" and len(ev.args) >= 2:
                 lo = self.int_arg(ev, 0, None)
@@ -3234,7 +3380,7 @@ class Checker:
                 flags = self.raw(ev, 2) if len(ev.args) > 2 else ""
                 if lo is not None and hi is not None:
                     clo_only = "CLOSE_RANGE_CLOEXEC" in (flags or "")
-                    for fdk in list(p.fds.keys()) + list(p.tmpnodes.keys()):
+                    for fdk in list(p.fds.keys()) + list(p.tmpnodes.keys()) + list(p.tempfds.keys()):
                         try:
                             fdn = int(fdk)
                         except ValueError:
@@ -3247,6 +3393,7 @@ class Checker:
                                 p.tmpnodes.pop(fdk, None)
                                 p.cloexec.discard(fdk)
                                 p.opened.discard(fdk)
+                                p.tempfds.pop(fdk, None)
                                 self.shell_reads.pop((ev.pid, fdk), None)
             return
         if n in SYS_STAT_PROBE:
@@ -3296,6 +3443,7 @@ class Checker:
             if n == "open_by_handle_at" and ev.ret is not None:
                 p.fds[str(ev.ret)] = (ev.retpath, [], ev.retanno)
                 p.opened.discard(str(ev.ret))
+                p.tempfds.pop(str(ev.ret), None)
             return
         if n in SYS_CREDS:
             self.on_creds(ev, p)
@@ -3339,6 +3487,7 @@ class Checker:
                 )
                 p.fds[fd_dst] = info if same_fd else (src_path, [], src_anno)
                 p.opened.discard(fd_dst)
+                p.tempfds.pop(fd_dst, None)
                 if same_fd and fd_src in p.tmpnodes:
                     p.tmpnodes[fd_dst] = p.tmpnodes[fd_src]
                 else:
@@ -3366,6 +3515,7 @@ class Checker:
                 fdk = str(ev.ret)
                 p.fds[fdk] = (None, [], ev.retanno or "memfd:")
                 p.opened.discard(fdk)
+                p.tempfds.pop(fdk, None)
                 if "MFD_CLOEXEC" in (self.raw(ev, 1) or ""):
                     p.cloexec.add(fdk)
                 else:
@@ -3513,11 +3663,13 @@ class Checker:
                 od, op, nd, np_ = a[0], self.s(ev, 1), a[2], self.s(ev, 3)
                 flags = a[4][1] if len(a) > 4 else ""
             tmpnode = None
+            fdnode = None            # S3C2R3-1: the temp file the source fd holds
             o_fd_magic = False
             if op == "" and "AT_EMPTY_PATH" in (flags or "") and od and od[0] == "fd":
                 ores, olinks, oanno = self.fd_target(p, od)
                 ounk = ores is None
                 tmpnode = p.tmpnodes.get(od[1])
+                fdnode = p.tempfds.get(od[1])
                 oreq, oinh = ores, []
             else:
                 oreq, oinh = self.path_arg(p, od, op)
@@ -3528,6 +3680,7 @@ class Checker:
                         q = p if who in ("self", "thread-self") else self.procs.get(int(who))
                         if q is not None:
                             tmpnode = q.tmpnodes.get(fdn)
+                            fdnode = q.tempfds.get(fdn)
                     ores, olinks, ounk, oanno = self.resolve(p, oreq, "AT_SYMLINK_FOLLOW" in (flags or ""))
                     o_fd_magic = self._last_resolve_fd_magic
                 else:
@@ -3543,7 +3696,7 @@ class Checker:
                     self._v3_deny(ev, p, p.fsuid, dst, dst,
                                   "v3-deny: root product hard-linked across directories (%s -> %s)" % (ores, dst))
             if dst:
-                node = self.model.lookup(ores) if ores else None
+                node = fdnode if fdnode is not None else (self.model.lookup(ores) if ores else None)
                 if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
                     # The rename binding's other door (S3C2R2-2): a file root
                     # made with a group other than its own gains a name only by
@@ -3624,7 +3777,7 @@ class Checker:
                     res, links, anno = self.fd_target(p, fdtok_used)
                     self._v3_check_mutate_path(ev, p, p.fsuid, res, res, links, res is None, anno,
                                                "chmod" if is_chmod else "chown",
-                                               mode_val=mode_val, chown_ug=chown_ug)
+                                               mode_val=mode_val, chown_ug=chown_ug, fdkey=fdtok_used[1])
                 tmpnode = p.tmpnodes[fdtok_used[1]]
                 if is_chmod:
                     if mode_val is not None:
@@ -3657,6 +3810,10 @@ class Checker:
                                        "chmod" if is_chmod else "chown", mode_val=mode_val, chown_ug=chown_ug)
             if r and not is_pseudo(r):
                 node = self.model.lookup(r)
+                if fdtok_used is not None and fdtok_used[1] in p.tempfds:
+                    # S3C2R3-1: the change lands on the inode the fd holds,
+                    # which may no longer be the node at its old name.
+                    node = p.tempfds[fdtok_used[1]]
                 if node is None:
                     return
                 was_root_owned = (node.uid == 0)
@@ -3802,8 +3959,26 @@ class Checker:
         if tp.dangling:
             self.herr("%d unfinished syscall(s) never completed (first at line %s)"
                       % (len(tp.dangling), sorted(tp.dangling.values())[:3]))
-        if self.rules == "v3-deny" and tp.dropped_unfinished > 0:
-            self.herr("%d unfinished syscall(s) dropped without resuming (R3-10)" % tp.dropped_unfinished)
+        # R3-10: a `???(` that is not the accepted pattern counts as before
+        # this rule: without a resume line, a dropped call; with one, a line
+        # that does not parse.
+        dropped, refused = tp.dropped_unfinished, []
+        for rec, why in self.unreadable_refused():
+            if why is None:
+                self.notes.append("accepted the unreadable syscall `???(` of pid %d at line %d: its thread "
+                                  "exited at line %d and no thread of its group completed a syscall after it "
+                                  "(R3-10)" % (rec["pid"], rec["line"], rec["exit"]))
+                continue
+            what = "`???(` of pid %d at line %d: %s" % (rec["pid"], rec["line"], why)
+            if rec["resume"] is None:
+                dropped += 1
+                refused.append(what)
+            else:
+                self.herr("trace line %d does not parse as the end of an unreadable syscall: %s (R3-10)"
+                          % (rec["resume"], what))
+        if self.rules == "v3-deny" and dropped > 0:
+            self.herr("%d unfinished syscall(s) dropped without resuming (R3-10)%s"
+                      % (dropped, "".join("; " + r for r in refused[:3])))
         if self.rules == "v3-deny" and self.strict and self.v3_product_root_execs == 0:
             self.herr("v3-deny: never observed %s running as root" % V3_SCH_BIN)
         if self.entry_rc is not None:
@@ -4243,6 +4418,9 @@ def main(argv=None):
                          "--v3-no-writes)")
     ap.add_argument("--v3-no-writes", action="store_true",
                     help="v3-deny: forbid all root filesystem writes/mutations (preflight)")
+    ap.add_argument("--v3-allow-id-map", action="store_true",
+                    help="v3-deny: let the root product read /proc/self/gid_map and /proc/sys/kernel/overflowgid "
+                         "(decision 17's first two questions; only scenarios measured to read them)")
     ap.add_argument("--v3-allow-remove", action="store_true",
                     help="v3-deny: allow root product to unlink files in V3_ROOT_WRITE_FILES (sch remove scenarios only)")
     ap.add_argument("--v3-allow-exec", action="append", default=[],
@@ -4299,7 +4477,8 @@ def main(argv=None):
                  dev_uid=names.get(a.dev_user, 1000), listener_pid=a.listener_pid,
                  v3_allow_root_home=a.v3_allow_root_home, v3_home_only=a.v3_home_only,
                  v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
-                 v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove)
+                 v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove,
+                 v3_allow_id_map=a.v3_allow_id_map)
     for e in errors:
         ck.herr(e)
     try:
@@ -4333,6 +4512,7 @@ def main(argv=None):
     recs = ck.records()
     counted = [r for r in recs if r["counted"]]
     lines = ["HARNESS ERROR: " + e for e in ck.harness_errors]
+    lines += ["NOTE: " + n for n in ck.notes]
     lines += [format_record(r) for r in recs]
     lines += ["WARNING model/end mismatch: " + c for c in consistency[:20]]
     summary = "[%s/%s] %d events, %d violation(s) (%d distinct, %d not counted), %d harness error(s)" % (
@@ -4345,7 +4525,7 @@ def main(argv=None):
     if a.json:
         with open(a.json, "w") as f:
             json.dump({"scenario": a.scenario, "mode": a.mode, "events": nev, "rules": a.rules,
-                       "harness_errors": ck.harness_errors, "consistency": consistency,
+                       "harness_errors": ck.harness_errors, "notes": ck.notes, "consistency": consistency,
                        "unknown_paths": ck.unknown_paths,
                        "violations": recs}, f, indent=1)
     sys.stdout.write(out)

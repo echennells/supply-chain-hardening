@@ -2,6 +2,7 @@ cat > tests/privsep/scenarios/99-v3-proc-other-read.sh <<'Y'
 DESC="selftest EF1-5: root reads a file under /proc other than its gid map and the overflow gid"
 SCENARIO_RULES=v3-deny
 V3_NO_WRITES=1
+V3_ID_MAP=1
 LAYOUT=user
 TRAPS=""
 RC_OK="0"

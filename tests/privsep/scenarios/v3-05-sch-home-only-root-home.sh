@@ -8,6 +8,9 @@ NEED_SCH=1
 SCENARIO_RULES=v3-deny
 V3_ALLOW_ROOT_HOME=1
 V3_HOME_ONLY=1
+# Root reads /proc/self/gid_map and /proc/sys/kernel/overflowgid (decision
+# 17): MEASURED on c54db4e in the traps run, not in the control (review EF2-4).
+V3_ID_MAP=1
 LAYOUT=user
 TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
 RC_OK="0"

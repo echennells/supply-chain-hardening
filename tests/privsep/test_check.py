@@ -99,7 +99,7 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
         nonce=None, entry_rc=None, listener_pid=None, drop=(),
         v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
         v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
-        v3_allow_remove=False):
+        v3_allow_remove=False, v3_allow_id_map=False):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
@@ -110,7 +110,8 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
                        v3_allow_root_home=v3_allow_root_home, v3_home_only=v3_home_only,
                        v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
                        v3_initial_role=v3_initial_role, v3_root_home=v3_root_home,
-                       v3_home_refused=v3_home_refused, v3_allow_remove=v3_allow_remove)
+                       v3_home_refused=v3_home_refused, v3_allow_remove=v3_allow_remove,
+                       v3_allow_id_map=v3_allow_id_map)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -1700,7 +1701,8 @@ class V3DefaultDenyGate(unittest.TestCase):
         kernel's overflow gid (the first two questions about a group-writable
         directory of its home path), read-only, by those names, and nothing
         else under /proc for it. Root's system half reads the same two before
-        it keeps the group of a file it merges into."""
+        it keeps the group of a file it merges into. Only where the scenario
+        allows it (--v3-allow-id-map, V3_ID_MAP=1; review EF2-4)."""
         end = '10 +++ exited with 0 +++\n'
         ok = ('10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/gid_map>\n'
               '10 fstatfs(3</proc/10/gid_map>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
@@ -1710,24 +1712,34 @@ class V3DefaultDenyGate(unittest.TestCase):
               '10 fstatfs(3</proc/sys/kernel/overflowgid>, {f_type=PROC_SUPER_MAGIC, f_bsize=4096, ...}) = 0\n'
               '10 pread64(3</proc/sys/kernel/overflowgid>, "65534\\n", 4096, 0) = 6\n'
               '10 close(3</proc/sys/kernel/overflowgid>) = 0\n')
-        self.assertEqual(self._v3_rules(self._run(ok + end)), [])
+        self.assertEqual(self._v3_rules(self._run(ok + end, v3_allow_id_map=True)), [])
+        # EF2-4 CONTROL: without the scenario's flag both reads are a V3D
+        # (gid_map twice: the path asked for and the /proc/<pid> one -yy shows).
+        # The checker before this round allowed them in every scenario.
+        denied = self._v3_rules(self._run(ok + end))
+        self.assertEqual(sorted(r["resolved"] for r in denied),
+                         ["/proc/10/gid_map", "/proc/self/gid_map", "/proc/sys/kernel/overflowgid"], denied)
+        self.assertFalse(check.V3Policy().allow_read("/proc/self/gid_map"))
+        self.assertFalse(check.V3Policy().allow_read("/proc/10/gid_map", 10, 10))
+        self.assertTrue(check.V3Policy(allow_id_map=True).allow_read("/proc/10/gid_map", 10, 10))
+        self.assertFalse(check.V3Policy(allow_id_map=True).allow_read("/proc/11/gid_map", 10, 10))
         for path, ret in (("/proc/self/uid_map", "/proc/10/uid_map"), ("/proc/1/gid_map", "/proc/1/gid_map"),
                           ("/proc/self/environ", "/proc/10/environ"),
                           ("/proc/sys/kernel/hostname", "/proc/sys/kernel/hostname"),
                           ("/proc/sys/kernel/overflowuid", "/proc/sys/kernel/overflowuid")):
             with self.subTest(path=path):
                 line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3<%s>\n' % (path, ret)
-                self.assertTrue(self._v3_rules(self._run(line + end)), path)
-        # The directories above them are not readable.
+                self.assertTrue(self._v3_rules(self._run(line + end, v3_allow_id_map=True)), path)
+        # With the flag too: the directories above them are not readable.
         for path in ("/proc", "/proc/sys", "/proc/sys/kernel"):
             with self.subTest(path=path):
                 line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_DIRECTORY|O_CLOEXEC) = 3<%s>\n' % (path, path)
-                self.assertTrue(self._v3_rules(self._run(line + end)), path)
+                self.assertTrue(self._v3_rules(self._run(line + end, v3_allow_id_map=True)), path)
         # Read-only: a write open is denied.
         for path in ("/proc/self/gid_map", "/proc/sys/kernel/overflowgid"):
             with self.subTest(write=path):
                 line = '10 openat(AT_FDCWD</>, "%s", O_WRONLY|O_CLOEXEC) = 3<%s>\n' % (path, path.replace("self", "10"))
-                self.assertTrue(self._v3_rules(self._run(line + end)), path)
+                self.assertTrue(self._v3_rules(self._run(line + end, v3_allow_id_map=True)), path)
 
     def test_clean_root_apply_passes_v3_deny(self):
         trace = """
@@ -1839,6 +1851,109 @@ class V3DefaultDenyGate(unittest.TestCase):
         ck = self._run(trace, strict=True, v3_initial_role="harness")
         ck.check_complete()
         self.assertTrue(any("dropped without resuming" in e for e in ck.harness_errors), ck.harness_errors)
+
+    # ---- R3-10: the unreadable syscall `???(`. strace 6.8 prints it when it
+    # cannot read a syscall-entry stop, which on x86_64 means the tracee has a
+    # fatal signal pending or left the stop; the kernel then runs no syscall
+    # (see UNREADABLE_HEAD in check). Accepted only as the thread's last line
+    # before its exit line, with no thread of its group completing a syscall
+    # after it. The shapes below are the two CI failures in run 48365130588
+    # (attempt 2, job 148533494566: dev's sch, pid 1048, exit-line variant;
+    # attempt 3, job 148537207983: root sch, pid 98), reduced.
+    UNREADABLE = """
+9 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 10
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID) = 11
+10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID) = 12
+11 tgkill(10, 10, SIGURG) = 0
+12 chdir("/") = 0
+10 close(3</>) = 0
+%s12 +++ exited with 0 +++
+11 +++ exited with 0 +++
+10 +++ exited with 0 +++
+9 chdir("/") = 0
+9 +++ exited with 0 +++
+"""
+    UNR_EXIT = "11 ???( <unfinished ...>\n"
+    UNR_RESUMED = "11 ???( <unfinished ...>\n11 <... ??? resumed>) = ?\n"
+
+    def _unr(self, middle, rules="v3-deny", after=""):
+        t = self.UNREADABLE % middle
+        if after:
+            t = t.replace("12 +++ exited with 0 +++\n", after + "12 +++ exited with 0 +++\n")
+        ck = run(t, rules=rules, strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        return ck
+
+    def test_r3_10_unreadable_syscall_at_exit_accepted(self):
+        # Both variants: no resume line (the previous call was one -e trace=
+        # leaves out), and `<... ??? resumed>) = ?` at the exit stop. Pid 9 (a
+        # process of its own) keeps running after it: not the same group. The
+        # acceptance is reported as a NOTE. CONTROL (mutant): the checker
+        # before this round counted each as "1 unfinished syscall(s) dropped
+        # without resuming" (exit variant) or as a line that does not parse
+        # (resume variant), a harness error in v3-deny either way.
+        for label, middle in (("exit", self.UNR_EXIT), ("resumed", self.UNR_RESUMED)):
+            with self.subTest(label):
+                ck = self._unr(middle)
+                self.assertFalse([e for e in ck.harness_errors if "R3-10" in e or "parse" in e
+                                  or "unfinished" in e], ck.harness_errors)
+                self.assertEqual(len(ck.notes), 1, ck.notes)
+                self.assertIn("pid 11 at line 8", ck.notes[0])
+
+    def test_r3_10_named_unfinished_at_exit_still_judged(self):
+        # A named call cut short at exit is judged as made (V3G-8), never
+        # taken for the unreadable one.
+        ck = self._unr('11 openat(AT_FDCWD</>, "/srv/evil", O_WRONLY|O_CREAT, 0644 <unfinished ...>\n')
+        self.assertTrue(any(r["rule"] == "V3D" and r["resolved"] == "/srv/evil" for r in ck.records()), ck.records())
+        self.assertEqual(ck.notes, [])
+
+    def test_r3_10_unreadable_then_more_from_its_thread_refused(self):
+        # Exit variant: the thread goes on with another call (and a signal):
+        # the `???(` is dropped, as before.
+        for more in ('11 close(4</etc>) = 0\n', "11 --- SIGURG {si_signo=SIGURG, si_code=SI_TKILL, si_pid=10, si_uid=0} ---\n"):
+            with self.subTest(more=more):
+                ck = self._unr(self.UNR_EXIT + more)
+                self.assertTrue(any("dropped without resuming (R3-10)" in e for e in ck.harness_errors),
+                                ck.harness_errors)
+                self.assertEqual(ck.notes, [])
+        # Resume variant followed by more from the thread: a harness error in
+        # every mode, as the unparsable line was.
+        for rules in ("v3-deny", "v2"):
+            with self.subTest(rules=rules):
+                ck = self._unr(self.UNR_RESUMED + '11 close(4</etc>) = 0\n', rules=rules)
+                self.assertTrue(any("does not parse as the end of an unreadable syscall" in e and
+                                    "wrote line 10" in e for e in ck.harness_errors), ck.harness_errors)
+
+    def test_r3_10_unreadable_while_group_runs_refused(self):
+        # A sibling thread completes a syscall after the `???(` line: the group
+        # was not exiting, so the line is not explained. Refused in both
+        # variants; a sibling's `= ?` (cut short itself) is not running on.
+        for label, middle in (("exit", self.UNR_EXIT), ("resumed", self.UNR_RESUMED)):
+            with self.subTest(label):
+                ck = self._unr(middle, after='12 openat(AT_FDCWD</>, "/etc/hostname", O_RDONLY|O_CLOEXEC) = 3</etc/hostname>\n')
+                self.assertTrue(any("kept running: pid 12 completed openat" in e for e in ck.harness_errors),
+                                ck.harness_errors)
+                self.assertEqual(ck.notes, [])
+                ck = self._unr(middle, after='12 exit_group(0) = ?\n')
+                self.assertFalse([e for e in ck.harness_errors if "R3-10" in e], ck.harness_errors)
+
+    def test_r3_10_other_unreadable_shapes_refused(self):
+        # Only `???(` exactly: other heads are dropped, other one-line or
+        # resume forms do not parse; a `???(` with no exit line is unfinished.
+        for middle, want in (("11 ????( <unfinished ...>\n", "dropped without resuming"),
+                             ("11 ???(0x1 <unfinished ...>\n", "dropped without resuming"),
+                             ("11 ???() = ?\n", "do not parse"),
+                             ("11 ???( <unfinished ...>\n11 <... ??? resumed>) = 0\n", "do not parse")):
+            with self.subTest(middle=middle):
+                ck = self._unr(middle)
+                self.assertTrue(any(want in e for e in ck.harness_errors), ck.harness_errors)
+                self.assertEqual(ck.notes, [])
+        t = (self.UNREADABLE % self.UNR_EXIT).replace("11 +++ exited with 0 +++\n", "")
+        ck = run(t, rules="v3-deny", strict=True, v3_initial_role="harness")
+        ck.check_complete()
+        self.assertTrue(any("no exit line" in e for e in ck.harness_errors), ck.harness_errors)
+        self.assertEqual(ck.notes, [])
 
     def test_missing_sch_root_exec_is_harness_error(self):
         trace = '10 chdir("/") = 0\n10 +++ exited with 0 +++\n'
@@ -2187,14 +2302,71 @@ class V3DefaultDenyGate(unittest.TestCase):
             self.assertNotIn(forbidden_noise, v3_noise)
         # /dev/shm must be in DEFAULT_SECRET_ROOTS
         self.assertIn("/dev/shm", check.DEFAULT_SECRET_ROOTS)
-        # CONTROL: allowlisted path probes pass
+        # CONTROL: allowlisted path probes pass (an xattr only by an ACL name:
+        # S3C2R3-5, test_s3c2r3_5_* below)
         ok = """
 10 statfs("/etc/environment", {f_type=0}) = 0
-10 getxattr("/etc/environment", "security.selinux", NULL, 0) = -1 ENODATA (No data available)
+10 getxattr("/etc/environment", "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)
 10 name_to_handle_at(AT_FDCWD</>, "/etc/environment", {handle_bytes=64}, 0x7ff, 0) = -1 EOPNOTSUPP (Operation not supported)
 10 +++ exited with 0 +++
 """
         self.assertEqual(self._v3_rules(self._run(ok, extra={"/etc/environment": ("file", ROOT, ROOT, 0o644)}, v3_no_writes=True)), [])
+
+    # ---- S3C2R3-5: the path forms of the xattr calls are under the same name
+    # rule as fgetxattr, and the list forms are refused to the root product.
+    XATTR_PATH_CALLS = (
+        ("getxattr", '10 getxattr("/etc/environment", "%s", NULL, 0) = %s\n'),
+        ("lgetxattr", '10 lgetxattr("/etc/environment", "%s", NULL, 0) = %s\n'),
+        ("getxattrat", '10 getxattrat(AT_FDCWD</>, "/etc/environment", 0, "%s", NULL, 0) = %s\n'),
+    )
+    XATTR_LIST_CALLS = (
+        ("listxattr", '10 listxattr("/etc/environment", NULL, 0) = %s\n'),
+        ("llistxattr", '10 llistxattr("/etc/environment", NULL, 0) = %s\n'),
+        ("listxattrat", '10 listxattrat(AT_FDCWD</>, "/etc/environment", 0, NULL, 0) = %s\n'),
+    )
+
+    def _xattr(self, line):
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        return self._run(line + '10 +++ exited with 0 +++\n', extra=env, v3_no_writes=True)
+
+    def test_s3c2r3_5_path_xattr_names_denied(self):
+        # The reviewer's x1c (user.sch, security.capability) and the names
+        # VALIDATION.md says are a V3D, succeeded and failed. CONTROL: the
+        # checker before this round allowed every one of them (allow_read
+        # only); fgetxattr was already under the rule.
+        for name in ("user.sch", "security.capability", "security.selinux", "trusted.overlay.opaque"):
+            for ret in ("30", "-1 ENODATA (No data available)"):
+                for call, fmt in self.XATTR_PATH_CALLS:
+                    with self.subTest(call=call, name=name, ret=ret):
+                        rs = self._v3_rules(self._xattr(fmt % (name, ret)))
+                        self.assertTrue(any(call in r["why"] and name in r["why"] for r in rs), rs)
+
+    def test_s3c2r3_5_listxattr_denied(self):
+        for ret in ("9", "0", "-1 ENOTSUP (Operation not supported)"):
+            for call, fmt in self.XATTR_LIST_CALLS:
+                with self.subTest(call=call, ret=ret):
+                    rs = self._v3_rules(self._xattr(fmt % ret))
+                    self.assertTrue(any(call in r["why"] and "lists every xattr name" in r["why"] for r in rs), rs)
+        # flistxattr stays off the syscall allowlist.
+        rs = self._v3_rules(self._xattr('10 openat(AT_FDCWD</>, "/etc/environment", O_RDONLY|O_CLOEXEC) = 3</etc/environment>\n'
+                                        '10 flistxattr(3</etc/environment>, NULL, 0) = 0\n'))
+        self.assertTrue(any("flistxattr" in r["why"] for r in rs), rs)
+
+    def test_s3c2r3_5_controls(self):
+        # CONTROL: an ACL name on a readable path passes, by each path form;
+        # the same call on a path root may not read is still denied (the name
+        # rule is added to allow_read, not in its place); and a non-root
+        # process is not judged.
+        for name in sorted(check.V3_ROOT_XATTR):
+            for call, fmt in self.XATTR_PATH_CALLS:
+                with self.subTest(call=call, name=name):
+                    self.assertEqual(self._v3_rules(self._xattr(fmt % (name, "-1 ENODATA (No data available)"))), [])
+                    line = (fmt % (name, "-1 ENODATA (No data available)")).replace("/etc/environment", "/home/dev/.profile")
+                    self.assertTrue(self._v3_rules(self._xattr(line)), line)
+        user = ('10 getxattr("/home/dev/.profile", "user.sch", NULL, 0) = 3\n'
+                '10 listxattr("/home/dev/.profile", NULL, 0) = 9\n'
+                '10 +++ exited with 0 +++\n')
+        self.assertEqual(self._v3_rules(self._run(user, initial_uid=1000)), [])
 
     def test_v3g2_2_root_product_external_signals_and_pidfd_denied(self):
         for label, trace in [
@@ -2615,6 +2787,107 @@ class V3DefaultDenyGate(unittest.TestCase):
         self.assertEqual(self._v3_rules(self._run(self.LINK_RENAME_CHOWN % "0", extra=env,
                                                   v3_initial_role="harness")), [])
         self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+
+    # ---- S3C2R3-1: the chown door is judged by the inode the fd holds, not by
+    # the name it had: after a hard link and an unlink (or a rename over the
+    # temp name), the fd holds a file that now has another name, and -yy still
+    # shows the old temp name, with `(deleted)` after it. Review 3's x0b (the
+    # control), x1b, x2b and x3b.
+    T1 = "/etc/.sch-tmp-1111111111111111"
+    DD_HEAD = """
+10 execve("/usr/local/bin/sch", ["/usr/local/bin/sch", "root-apply"], 0x0) = 0
+10 openat(AT_FDCWD</>, "/etc", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) = 3</etc>
+"""
+    DD_TEMP = """10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 4</etc/.sch-tmp-1111111111111111>
+10 write(4</etc/.sch-tmp-1111111111111111>, "[global]\n", 9) = 9
+10 fchmod(4</etc/.sch-tmp-1111111111111111>, 0640) = 0
+"""
+    DD_CASES = {
+        # x0b: linked to pip.conf, the temp name unlinked, not re-created.
+        "x0b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, "pip.conf", 0) = 0\n'
+                '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'),
+        # x1b: as x0b, then a new temp file made under the old name.
+        "x1b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, "pip.conf", 0) = 0\n'
+                '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'
+                '10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-1111111111111111>\n'),
+        # x2b: the file reaches /etc/environment through a second temp name
+        # and the bound rename, then the temp name is re-created.
+        "x2b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, ".sch-tmp-2222222222222222", 0) = 0\n'
+                '10 renameat(3</etc>, ".sch-tmp-2222222222222222", 3</etc>, "environment") = 0\n'
+                '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'
+                '10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-1111111111111111>\n'),
+        # x3b: linked to pip.conf, then a new temp file renamed over the name.
+        "x3b": ('10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, "pip.conf", 0) = 0\n'
+                '10 openat(3</etc>, ".sch-tmp-2222222222222222", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-2222222222222222>\n'
+                '10 renameat(3</etc>, ".sch-tmp-2222222222222222", 3</etc>, ".sch-tmp-1111111111111111") = 0\n'),
+    }
+
+    def _dd(self, case, chown="fchown(4</etc/.sch-tmp-1111111111111111>(deleted), 0, 1001)"):
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        t = self.DD_HEAD + self.DD_TEMP + self.DD_CASES[case] + "10 %s = 0\n10 +++ exited with 0 +++\n" % chown
+        return self._run(t, extra=env, v3_initial_role="harness")
+
+    def test_s3c2r3_1_deleted_dentry_chown_denied(self):
+        # CONTROL (mutant): the checker before this round looked the fd's old
+        # name up in the model, found the new temp file there (x1b, x2b, x3b)
+        # and let the group through to pip.conf or /etc/environment.
+        for case in ("x0b", "x1b", "x2b", "x3b"):
+            for chown in ("fchown(4</etc/.sch-tmp-1111111111111111>(deleted), 0, 1001)",
+                          "fchown(4</etc/.sch-tmp-1111111111111111>, 0, 1001)",
+                          'fchownat(4</etc/.sch-tmp-1111111111111111>(deleted), "", 0, 1001, AT_EMPTY_PATH)'):
+                with self.subTest(case=case, chown=chown):
+                    ck = self._dd(case, chown)
+                    rs = self._v3_rules(ck)
+                    self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), ck.records())
+
+    def test_s3c2r3_1_model_follows_the_inode(self):
+        # The replayed chown lands on the file the fd holds (pip.conf), not on
+        # the new temp file that took its old name.
+        ck = self._dd("x1b")
+        self.assertEqual(ck.model.lookup("/etc/pip.conf").gid, 1001)
+        self.assertEqual(ck.model.lookup(self.T1).gid, ROOT)
+
+    def test_s3c2r3_1_controls(self):
+        # CONTROL: a chown of the new temp file itself, by its fd or by its
+        # name, is the door's own use and passes, as do root's group and the
+        # product's merge.
+        for case in ("x1b", "x2b"):
+            for chown in ("fchown(5</etc/.sch-tmp-1111111111111111>, 0, 1001)",
+                          'fchownat(3</etc>, ".sch-tmp-1111111111111111", 0, 1001, AT_SYMLINK_NOFOLLOW)'):
+                with self.subTest(case=case, chown=chown):
+                    self.assertEqual(self._v3_rules(self._dd(case, chown)), [])
+        for case in ("x0b", "x1b", "x2b", "x3b"):
+            with self.subTest(case=case, gid=0):
+                self.assertEqual(self._v3_rules(self._dd(case, "fchown(4</etc/.sch-tmp-1111111111111111>(deleted), 0, 0)")), [])
+        self.assertEqual(self._v3_rules(self._merge("0, 42")), [])
+        self.assertEqual(self._v3_rules(self._merge("-1, 42")), [])
+        # The fd of a temp file renamed to another temp name still holds it.
+        t = (self.DD_HEAD + self.DD_TEMP +
+             '10 renameat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, ".sch-tmp-2222222222222222") = 0\n'
+             '10 fchown(4</etc/.sch-tmp-2222222222222222>, 0, 42) = 0\n'
+             '10 renameat(3</etc>, ".sch-tmp-2222222222222222", 3</etc>, "npmrc") = 0\n'
+             '10 +++ exited with 0 +++\n')
+        self.assertEqual(self._v3_rules(self._run(t, extra={"/etc/npmrc": ("file", ROOT, 42, 0o640, "x\n")},
+                                                  v3_initial_role="harness")), [])
+
+    def test_s3c2r3_1_temp_name_alone_is_not_enough(self):
+        # A file root made without O_EXCL, or under another name, and renamed
+        # to a temp name is not a new temp file: its group stays root's. So is
+        # a temp file a dup of its fd reaches (the door is the fd root's
+        # O_CREAT|O_EXCL open returned). The old checker allowed the first two.
+        made = ('10 openat(3</etc>, "x.conf", O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600) = 4</etc/x.conf>\n'
+                '10 renameat(3</etc>, "x.conf", 3</etc>, ".sch-tmp-1111111111111111") = 0\n')
+        for chown in ("fchown(4</etc/.sch-tmp-1111111111111111>, 0, 1001)",
+                      'fchownat(3</etc>, ".sch-tmp-1111111111111111", 0, 1001, AT_SYMLINK_NOFOLLOW)'):
+            with self.subTest(chown=chown):
+                t = self.DD_HEAD + made + "10 %s = 0\n10 +++ exited with 0 +++\n" % chown
+                rs = self._v3_rules(self._run(t, v3_initial_role="harness"))
+                self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), rs)
+        t = (self.DD_HEAD + self.DD_TEMP +
+             '10 dup(4</etc/.sch-tmp-1111111111111111>) = 6</etc/.sch-tmp-1111111111111111>\n'
+             '10 fchown(6</etc/.sch-tmp-1111111111111111>, 0, 1001) = 0\n10 +++ exited with 0 +++\n')
+        rs = self._v3_rules(self._run(t, v3_initial_role="harness"))
+        self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), rs)
 
     def test_s3c2_1_group_giveaway_still_denied(self):
         # The new file replaces a file of another group (root's), or creates

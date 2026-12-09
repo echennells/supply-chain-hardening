@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-dd-rename-over
+mode=control
+match=V3D fchown .*non-root owner \(0, 1001\)
+note=S3C2R3-1 (Review 3's x3b): the temp file is hard-linked to a new /etc/pip.conf, a second temp file is renamed over its temp name, then fchown on the old fd gives /etc/pip.conf group 1001. Not flagged before this round

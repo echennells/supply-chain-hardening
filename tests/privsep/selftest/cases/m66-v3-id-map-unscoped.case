@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-id-map-unscoped
+mode=control
+match=V3D openat .*root product read /proc/(self|[0-9]+)/gid_map is not on the v3 root allowlist
+note=EF2-4 (review-env-fixes-3.md): root reads /proc/self/gid_map and /proc/sys/kernel/overflowgid only in a scenario that sets V3_ID_MAP=1, the ones where the root product was measured reading them; v3-03 and v3-07 read neither. This scenario does not set it (as v3-07): the program's gid_map read is a V3D. Not flagged before this round, which allowed both reads for every root role

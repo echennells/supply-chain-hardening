@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-dd-control
+mode=control
+match=V3D fchown .*non-root owner \(0, 1001\)
+note=S3C2R3-1 (review-step3c-2-3.md, Review 3's x0b): the control for m61-m63. A root-group temp file is hard-linked to a new /etc/pip.conf, its temp name unlinked and NOT re-created, then fchown on the old fd gives /etc/pip.conf group 1001. Flagged before this round too: nothing has the temp name, so the door was shut either way
