@@ -19,7 +19,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,7 +26,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -36,7 +34,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
@@ -138,8 +135,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdApply(args[2:], stdin, stdout, stderr)
 	case "verify":
 		return cmdVerify(args[2:], stdout, stderr)
+	case "remove":
+		return cmdRemove(args[2:], stdout, stderr)
 	case "root-apply":
 		return cmdRootApply(args[2:], stdin, stdout, stderr)
+	case "root-remove":
+		return cmdRootRemove(args[2:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -156,7 +157,9 @@ func usage(w io.Writer) {
   preflight    both halves as a dry run; sch writes nothing (the tools it asks their version run as you)
   apply        harden: your own files as you, then the root half through sudo
   verify       check what package-manager protections are actually enforcing right now
+  remove       revert recorded hardening changes (restore backups, strip managed blocks, unlink created files)
   root-apply   the root half (run by apply through sudo; options on stdin)
+  root-remove  the root removal half (run by remove through sudo)
 
 apply and preflight take:
   --release-age-hours N         the release window in hours (default 48)
@@ -181,6 +184,10 @@ verify takes:
   --apply-run                   omit shell PATH and env-layer propagation caveats
   --fail-on any|config|never    which GAP rows produce exit 1 (default any)
   --release-age-hours N         override recorded release window in hours
+
+remove takes:
+  --dry-run                     check every recorded file and change nothing
+  --home-only                   remove only your own recorded files (no sudo)
 `)
 }
 
@@ -605,12 +612,12 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 			op = fs[2]
 		}
 		switch outcome {
-		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", report.Refused, report.Skipped, report.Kept,
-			"would create", "would replace", "would move", "would update", "would wrap":
+		case "unchanged", "created", "replaced", "moved", "updated", "wrapped", "removed", "restored", report.Refused, report.Skipped, report.Kept,
+			"would create", "would replace", "would move", "would update", "would wrap", "would remove", "would restore":
 		default:
 			continue
 		}
-		if op == "ensure_dir" || op == "record" {
+		if op == "ensure_dir" || op == "remove_dir" || op == "record" {
 			if outcome == report.Refused {
 				refused++
 			}
@@ -1169,7 +1176,7 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 
 // rootHalf computes and applies root's steps (or previews them).
 func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := rootContext()
 	defer stop()
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)
