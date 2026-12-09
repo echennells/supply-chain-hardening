@@ -37,6 +37,7 @@ func assertSameFS(t *testing.T, tr *testfs.Tree, before map[string]string) {
 }
 
 func TestRemoveCLIErrorsAndSudoGuard(t *testing.T) {
+	clearPrivEnv(t)
 	if code, _, _ := runSch("", "sch", "remove", "--help"); code != 0 {
 		t.Fatalf("remove --help: code=%d; want 0", code)
 	}
