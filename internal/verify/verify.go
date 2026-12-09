@@ -334,7 +334,7 @@ func (c *runCtx) runUserChecks() {
 	}
 	if c.userRecErr != nil {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening user record",
-			fmt.Sprintf("user record at %s could not be parsed: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),
+			fmt.Sprintf("user record at %s could not be read: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),
 			rowMeta{skipTools: true})
 	}
 	c.checkRebuildDrift()
@@ -540,11 +540,23 @@ func (c *runCtx) checkRedirectEnvVars() {
 			if days, err := parsePosFloat(v); err != nil || days < wantNpmDays {
 				add(k)
 			}
-		case "pnpm_config_minimum_release_age":
+		case "npm_config_min_release_age_exclude":
+			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
+				add(k)
+			}
+		case "npm_config_allow_git":
+			if tv := strings.TrimSpace(v); tv != "" && !strings.EqualFold(tv, "none") {
+				add(k)
+			}
+		case "pnpm_config_minimum_release_age", "npm_config_minimum_release_age":
 			if mins, err := parsePosFloat(v); err != nil || mins < float64(wantPnpmMin) {
 				add(k)
 			}
-		case "pnpm_config_block_exotic_subdeps":
+		case "pnpm_config_minimum_release_age_exclude":
+			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
+				add(k)
+			}
+		case "pnpm_config_block_exotic_subdeps", "npm_config_block_exotic_subdeps":
 			if isComposerFalsy(v) {
 				add(k)
 			}
@@ -561,10 +573,13 @@ func (c *runCtx) checkRedirectEnvVars() {
 			add(k)
 		}
 	}
-	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK"} {
+	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
 		if v, ok := c.env[k]; ok && v != "" && isComposerFalsy(v) {
 			add(k)
 		}
+	}
+	if v, ok := c.env["COMPOSER_AUDIT_ABANDONED"]; ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail") {
+		add("COMPOSER_AUDIT_ABANDONED")
 	}
 	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
 		if v, ok := c.env[k]; ok && isTruthyEnv(v) {
@@ -575,6 +590,22 @@ func (c *runCtx) checkRedirectEnvVars() {
 		if sec, sok := parseComposerPeriodSeconds(v); !sok || sec < policy.ComposerCooldownSeconds(c.wantHours) {
 			add("COMPOSER_POLICY_COOLDOWN_PERIOD")
 		}
+	}
+	if v, ok := c.env["DOTNET_NUGET_SIGNATURE_VERIFICATION"]; ok && strings.TrimSpace(v) != "" && isComposerFalsy(v) {
+		add("DOTNET_NUGET_SIGNATURE_VERIFICATION")
+	}
+	if v, ok := c.env["POETRY_SOLVER_MIN_RELEASE_AGE"]; ok && strings.TrimSpace(v) != "" {
+		if d, err := parsePosFloat(v); err != nil || d < float64(policy.PoetryMinReleaseAgeDays(c.wantHours)) {
+			add("POETRY_SOLVER_MIN_RELEASE_AGE")
+		}
+	}
+	if v, ok := c.env["BUNDLE_COOLDOWN"]; ok && strings.TrimSpace(v) != "" {
+		if d, err := parsePosFloat(v); err != nil || d < float64(policy.BundlerCooldownDays(c.wantHours)) {
+			add("BUNDLE_COOLDOWN")
+		}
+	}
+	if v, ok := c.env["BUNDLE_FROZEN"]; ok && strings.TrimSpace(v) != "" && isComposerFalsy(v) {
+		add("BUNDLE_FROZEN")
 	}
 	if v, ok := c.env["YARN_ENABLE_SCRIPTS"]; ok && !strings.EqualFold(strings.TrimSpace(v), "false") && strings.TrimSpace(v) != "0" {
 		add("YARN_ENABLE_SCRIPTS")
@@ -799,6 +830,8 @@ func (c *runCtx) scanRootTree(rootPath string, limit int) ([]string, bool) {
 					} else if !isNotExist(serr) {
 						bad = append(bad, fmt.Sprintf("%s (untrusted subdirectory)", trust.Quote(full)))
 					}
+				} else {
+					truncated = true
 				}
 			}
 		}
@@ -990,7 +1023,7 @@ func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool
 	}
 	defer dh.Close()
 	meta, err := safefs.Stat(dh, name)
-	if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Size > maxConfigBytes {
+	if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Mode&0o022 != 0 || meta.Info.Size > maxConfigBytes {
 		return nil, 0, false
 	}
 	fh, err := dh.OpenFileAt(name)
@@ -999,7 +1032,7 @@ func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool
 	}
 	defer fh.Close()
 	fi := fh.Info()
-	if !fi.IsRegular() || fi.UID != 0 || !fi.SameFile(meta.Info) || fi.Size > maxConfigBytes {
+	if !fi.IsRegular() || fi.UID != 0 || fi.Mode&0o022 != 0 || !fi.SameFile(meta.Info) || fi.Size > maxConfigBytes {
 		return nil, 0, false
 	}
 	data, err := io.ReadAll(io.LimitReader(fh.File(), maxConfigBytes+1))

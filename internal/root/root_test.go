@@ -538,6 +538,8 @@ func TestRecordTrust(t *testing.T) {
 		tr.File(recordAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o664)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {
 			t.Fatalf("group-writable record should fail: found=%v err=%v", found, err)
+		} else if !strings.Contains(err.Error(), "not a trusted root-owned regular file") {
+			t.Fatalf("expected pre-stat writable rejection, got: %v", err)
 		}
 		tr.File(recordAbs, `{"schema":"sch.record/v1","intent":{"applied_at":"9\u001b[31mINJ\nFAKE"},"files":{}}`, 0, 0, 0o644)
 		if _, found, err := ReadRecord(ex.Resolver, DefaultAllowlist()); found || err == nil {

@@ -4,7 +4,9 @@ package verify
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -189,6 +191,18 @@ func (c *runCtx) checkNpm() {
 				badAgeEnv = append(badAgeEnv, k)
 			}
 		}
+		var exclEnvWild, exclEnvScoped []string
+		for _, k := range envMatchesFold(c.env, "npm_config_min_release_age_exclude") {
+			tv := strings.TrimSpace(c.env[k])
+			if tv == "" || tv == "[]" {
+				continue
+			}
+			if strings.ContainsRune(tv, '*') {
+				exclEnvWild = append(exclEnvWild, k)
+			} else {
+				exclEnvScoped = append(exclEnvScoped, k)
+			}
+		}
 		if beforeSet {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports an active `before` setting (including before=null or npm_config_before), which overrides min-release-age; re-run sch apply or unset it", verStr),
@@ -197,6 +211,10 @@ func (c *runCtx) checkNpm() {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s: caller environment lowers or invalidates min-release-age via %s (value omitted; want >= %d day(s))", verStr, strings.Join(badAgeEnv, ", "), wantDays),
 				rowMeta{class: ClassConfig})
+		} else if len(exclEnvWild) > 0 {
+			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
+				fmt.Sprintf("npm %s: caller environment sets wildcard min-release-age exclusion via %s (value omitted)", verStr, strings.Join(exclEnvWild, ", ")),
+				rowMeta{class: ClassConfig})
 		} else if days, ok := npmFloatSetting(cfg, parsedJSON, cfgText, "min-release-age"); !ok || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); re-run sch apply", verStr, wantDays, c.wantHours),
@@ -204,6 +222,10 @@ func (c *runCtx) checkNpm() {
 		} else if !beforeChecked {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but plain `npm config list` failed so explicit before=null could not be ruled out", verStr, days),
+				rowMeta{})
+		} else if len(exclEnvScoped) > 0 {
+			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
+				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but caller environment exempts package(s) via %s (value omitted)", verStr, days, strings.Join(exclEnvScoped, ", ")),
 				rowMeta{})
 		} else if len(wildFiles) > 0 {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
@@ -530,10 +552,23 @@ func (c *runCtx) checkPnpm() {
 			fmt.Sprintf("pnpm %s does NOT implement minimum-release-age (added in pnpm 10.16.0); config get echoes it back inertly", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
-		var badPnpmAgeEnv []string
-		for _, k := range envMatchesFold(c.env, "pnpm_config_minimum_release_age") {
-			if mins, err := parsePosFloat(c.env[k]); err != nil || mins < float64(wantMin) {
-				badPnpmAgeEnv = append(badPnpmAgeEnv, k)
+		var badPnpmAgeEnv, pnpmExclWild, pnpmExclScoped []string
+		for _, target := range []string{"pnpm_config_minimum_release_age", "npm_config_minimum_release_age"} {
+			for _, k := range envMatchesFold(c.env, target) {
+				if mins, err := parsePosFloat(c.env[k]); err != nil || mins < float64(wantMin) {
+					badPnpmAgeEnv = append(badPnpmAgeEnv, k)
+				}
+			}
+		}
+		for _, k := range envMatchesFold(c.env, "pnpm_config_minimum_release_age_exclude") {
+			tv := strings.TrimSpace(c.env[k])
+			if tv == "" || tv == "[]" {
+				continue
+			}
+			if strings.ContainsRune(tv, '*') {
+				pnpmExclWild = append(pnpmExclWild, k)
+			} else {
+				pnpmExclScoped = append(pnpmExclScoped, k)
 			}
 		}
 		agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "minimum-release-age")
@@ -542,11 +577,21 @@ func (c *runCtx) checkPnpm() {
 		}
 		if len(badPnpmAgeEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
-				fmt.Sprintf("pnpm %s: caller environment lowers minimumReleaseAge via %s (value omitted; want >= %d minutes)", verStr, strings.Join(badPnpmAgeEnv, ", "), wantMin),
+				fmt.Sprintf("pnpm %s: caller environment lowers or invalidates minimumReleaseAge via %s (value omitted; want >= %d minutes)", verStr, strings.Join(badPnpmAgeEnv, ", "), wantMin),
+				rowMeta{class: ClassConfig})
+		} else if len(pnpmExclWild) > 0 {
+			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
+				fmt.Sprintf("pnpm %s: caller environment sets wildcard minimumReleaseAge exclusion via %s (value omitted)", verStr, strings.Join(pnpmExclWild, ", ")),
 				rowMeta{class: ClassConfig})
 		} else if n, err := strconv.Atoi(strings.TrimSpace(firstLine(agOut))); agOK && err == nil && n >= wantMin {
-			c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",
-				fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes (want >= %d)", verStr, n, wantMin), rowMeta{})
+			if len(pnpmExclScoped) > 0 {
+				c.report.add(StatusWEAK, EvidenceParsed, "pnpm age gate",
+					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes, but caller environment exempts package(s) via %s (value omitted)", verStr, n, strings.Join(pnpmExclScoped, ", ")),
+					rowMeta{})
+			} else {
+				c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",
+					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes (want >= %d)", verStr, n, wantMin), rowMeta{})
+			}
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
 				fmt.Sprintf("pnpm %s did not report minimumReleaseAge >= %d minutes", verStr, wantMin),
@@ -564,9 +609,11 @@ func (c *runCtx) checkPnpm() {
 			rowMeta{class: ClassToolchain})
 	} else {
 		var badExEnv []string
-		for _, k := range envMatchesFold(c.env, "pnpm_config_block_exotic_subdeps") {
-			if isComposerFalsy(c.env[k]) {
-				badExEnv = append(badExEnv, k)
+		for _, target := range []string{"pnpm_config_block_exotic_subdeps", "npm_config_block_exotic_subdeps"} {
+			for _, k := range envMatchesFold(c.env, target) {
+				if isComposerFalsy(c.env[k]) {
+					badExEnv = append(badExEnv, k)
+				}
 			}
 		}
 		exOut, exOK := c.runTool(bin, c.childEnv, "config", "get", "block-exotic-subdeps")
@@ -592,14 +639,32 @@ func (c *runCtx) checkPnpm() {
 		return
 	}
 	var flagged []string
-	pnpmKeys := []string{"minimumReleaseAge", "minimumReleaseAgeExclude", "minimumReleaseAgeStrict", "ignoreScripts", "onlyBuiltDependencies", "allowBuilds", "blockExoticSubdeps", "configDependencies"}
+	pnpmKeys := []string{
+		"minimumReleaseAge", "minimum-release-age",
+		"minimumReleaseAgeExclude", "minimum-release-age-exclude",
+		"minimumReleaseAgeStrict", "minimum-release-age-strict",
+		"ignoreScripts", "ignore-scripts",
+		"ignoreDepScripts", "ignore-dep-scripts",
+		"enablePrePostScripts", "enable-pre-post-scripts",
+		"onlyBuiltDependencies", "only-built-dependencies",
+		"neverBuiltDependencies", "never-built-dependencies",
+		"ignoredBuiltDependencies", "ignored-built-dependencies",
+		"allowBuilds", "allow-builds",
+		"strictDepBuilds", "strict-dep-builds",
+		"blockExoticSubdeps", "block-exotic-subdeps",
+		"configDependencies", "config-dependencies",
+		"managePackageManagerVersions", "manage-package-manager-versions",
+		"pnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
+		"trustPolicy", "trust-policy",
+		"trustPolicyExclude", "trust-policy-exclude",
+	}
 	for _, f := range hits {
 		base := filepath.Base(f.path)
 		switch base {
 		case ".pnpmfile.cjs":
 			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
 		case ".npmrc":
-			keys, uncertain := npmrc.ScanProjectOverrides(f.data)
+			keys, uncertain := npmrc.ScanPnpmProjectNpmrc(f.data)
 			if len(keys) > 0 || uncertain {
 				if len(keys) > 0 {
 					flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
@@ -760,7 +825,7 @@ func (c *runCtx) checkUV() {
 	var flagged []string
 	for _, f := range hits {
 		b := string(f.data)
-		if filepath.Base(f.path) == "uv.toml" || strings.Contains(b, "[tool.uv]") {
+		if filepath.Base(f.path) == "uv.toml" || strings.Contains(b, "[tool.uv") || strings.Contains(b, "tool.uv.") {
 			if strings.Contains(b, "no-build") || strings.Contains(b, "exclude-newer") || strings.Contains(b, "index-strategy") || strings.Contains(b, "extra-index-url") {
 				flagged = append(flagged, trust.Quote(f.path))
 			}
@@ -861,12 +926,15 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 		return false
 	}
 	if isPip && strings.HasPrefix(s, "P") {
-		m := pipDurDaysRe.FindStringSubmatch(s)
-		if m == nil {
+		days, overflow, ok := parsePipDurationDays(s)
+		if !ok {
 			return false
 		}
-		d, err := strconv.Atoi(m[1])
-		return err == nil && d > 0 && d*24 >= wantHours
+		if overflow {
+			return true
+		}
+		wantDays := (wantHours + 23) / 24
+		return days > 0 && days >= wantDays
 	}
 	ts, ok := parseCutoffTime(s)
 	if !ok {
@@ -986,6 +1054,14 @@ func (c *runCtx) checkPipAndPoetry() {
 			rowMeta{class: ClassToolchain})
 	} else {
 		wantDays := policy.PoetryMinReleaseAgeDays(c.wantHours)
+		if ev := strings.TrimSpace(c.env["POETRY_SOLVER_MIN_RELEASE_AGE"]); ev != "" {
+			if d, err := parsePosFloat(ev); err != nil || d < float64(wantDays) {
+				c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
+					fmt.Sprintf("poetry %s: caller environment weakens min-release-age via POETRY_SOLVER_MIN_RELEASE_AGE (value omitted; want >= %d day(s))", pvStr, wantDays),
+					rowMeta{class: ClassConfig})
+				return
+			}
+		}
 		pPath := filepath.Join(c.xdg, "pypoetry", "config.toml")
 		data, ok := c.readUserFile(pPath)
 		pDays, hasPDays := findTOMLSectionInt(string(data), "solver", "min-release-age")
@@ -1001,6 +1077,25 @@ func (c *runCtx) checkPipAndPoetry() {
 	}
 }
 
+func parsePipDurationDays(val string) (days int, overflow, ok bool) {
+	m := pipDurDaysRe.FindStringSubmatch(val)
+	if m == nil {
+		return 0, false, false
+	}
+	u, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, true, true
+		}
+		return 0, false, false
+	}
+	const maxSafeDays = 1 << 30
+	if u > maxSafeDays {
+		return maxSafeDays, true, true
+	}
+	return int(u), false, true
+}
+
 func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed bool) {
 	ev := EvidencePresent
 	if parsed {
@@ -1013,35 +1108,38 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 			rowMeta{class: ClassConfig})
 		return
 	}
-	m := pipDurDaysRe.FindStringSubmatch(val)
-	if m == nil {
+	days, overflow, ok := parsePipDurationDays(val)
+	if !ok {
 		c.report.add(StatusGAP, ev, "pip native age gate",
 			fmt.Sprintf("pip %s rejects uploaded-prior-to from %s (only whole-day P<n>D durations are accepted)", pipVer, trust.Quote(src)),
 			rowMeta{class: ClassConfig})
 		return
 	}
-	days, err := strconv.Atoi(m[1])
-	if err != nil || days <= 0 {
+	if !overflow && days <= 0 {
 		c.report.add(StatusGAP, ev, "pip native age gate",
 			fmt.Sprintf("pip %s reports uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
-	hrs := days * 24
-	if hrs < c.wantHours {
+	wantDays := (c.wantHours + 23) / 24
+	if !overflow && days < wantDays {
 		c.report.add(StatusWEAK, ev, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to of %d day(s) (%dh from %s), shorter than %dh declared window", pipVer, days, hrs, trust.Quote(src), c.wantHours),
+			fmt.Sprintf("pip %s reports uploaded-prior-to of %d day(s) (%dh from %s), shorter than %dh declared window", pipVer, days, days*24, trust.Quote(src), c.wantHours),
 			rowMeta{})
 		return
 	}
+	durDesc := fmt.Sprintf("%d day(s) (%dh >= %dh", days, days*24, c.wantHours)
+	if overflow {
+		durDesc = fmt.Sprintf(">= %d day(s) (exceeds clamp, >= %dh", wantDays, c.wantHours)
+	}
 	if !parsed {
 		c.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
-			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %d day(s) (%dh >= %dh; pip config list failed, file presence only)", pipVer, trust.Quote(src), days, hrs, c.wantHours),
+			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %s; pip config list failed, file presence only)", pipVer, trust.Quote(src), durDesc),
 			rowMeta{})
 		return
 	}
 	c.report.add(StatusOK, EvidenceParsed, "pip native age gate",
-		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %d day(s) (%dh >= %dh from %s)", pipVer, days, hrs, c.wantHours, trust.Quote(src)),
+		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %s from %s)", pipVer, durDesc, trust.Quote(src)),
 		rowMeta{})
 }
 
@@ -1138,19 +1236,25 @@ func (c *runCtx) checkComposer() {
 		return
 	}
 	verStr := ver.String()
-	cfgOut, cfgOK := c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "config", "--global", "--list")
-	if !cfgOK {
+	// Check for global config.json BEFORE invoking `composer config --global --list`,
+	// because real composer auto-creates ~/.composer/config.json on first --global
+	// read, breaking read-only verification and masking missing configs (P2B2-6).
+	compCfgData, hasCompCfg := c.readComposerGlobalConfig()
+	cfgOut := ""
+	if !hasCompCfg {
 		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s config --global --list failed", verStr), rowMeta{class: ClassConfig})
-		return
-	}
-	if c.hasComposerGlobalConfig() {
+			fmt.Sprintf("composer %s ran, but no trusted global config.json exists (skipped `composer config --global --list` to stay read-only); run sch apply", verStr),
+			rowMeta{class: ClassConfig})
+	} else {
+		var cfgOK bool
+		cfgOut, cfgOK = c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "config", "--global", "--list")
+		if !cfgOK {
+			c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
+				fmt.Sprintf("composer %s config --global --list failed", verStr), rowMeta{class: ClassConfig})
+			return
+		}
 		c.report.add(StatusOK, EvidenceParsed, "composer config in effect",
 			fmt.Sprintf("composer %s reported global configuration cleanly", verStr), rowMeta{})
-	} else {
-		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s ran, but no trusted global config.json was found (only built-in defaults active); run sch apply", verStr),
-			rowMeta{class: ClassConfig})
 	}
 
 	// Composer flattens an empty `"allow-plugins": {}` map to NO [allow-plugins]
@@ -1159,6 +1263,9 @@ func (c *runCtx) checkComposer() {
 		c.report.add(StatusGAP, EvidenceFunctional, "composer plugin execution blocked",
 			fmt.Sprintf("composer %s does not implement allow-plugins (added in 2.2.0)", verStr),
 			rowMeta{class: ClassToolchain})
+	} else if !hasCompCfg {
+		c.report.add(StatusWEAK, EvidencePresent, "composer plugin execution blocked",
+			"no global composer config.json present; relying on Composer's built-in empty allow-plugins {} default", rowMeta{})
 	} else {
 		apVal, allowedCount := parseComposerAllowPlugins(cfgOut)
 		switch {
@@ -1210,8 +1317,10 @@ func (c *runCtx) checkComposer() {
 
 	// Composer cooldown is stored under policy.cooldown.period / policy.cooldown.block.
 	// COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank every file and are NOT
-	// reflected in `composer config --global --list`.
+	// reflected in `composer config --global --list`. COMPOSER_NO_BLOCKING and
+	// COMPOSER_NO_SECURITY_BLOCKING also disable cooldown blocking (P2B2-3).
 	wantSec := policy.ComposerCooldownSeconds(c.wantHours)
+	cdEnvOff := composerCooldownDisabledEnv(c.env)
 	if ver.Less(policy.MustVersion("2.11.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 			fmt.Sprintf("composer %s ignores policy.cooldown (needs >= 2.11.0)", verStr),
@@ -1219,6 +1328,10 @@ func (c *runCtx) checkComposer() {
 	} else if policyOff {
 		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 			fmt.Sprintf("composer %s: %s — cooldown gate disabled", verStr, policyOffWhy),
+			rowMeta{class: ClassConfig})
+	} else if len(cdEnvOff) > 0 {
+		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			fmt.Sprintf("composer %s: caller environment disables cooldown blocking via %s (value omitted)", verStr, strings.Join(cdEnvOff, ", ")),
 			rowMeta{class: ClassConfig})
 	} else {
 		cper := parseComposerVal(cfgOut, "policy.cooldown.period")
@@ -1236,6 +1349,15 @@ func (c *runCtx) checkComposer() {
 			}
 		}
 		ignCount, ignWild := parseComposerCooldownIgnores(cfgOut)
+		if hasCompCfg {
+			jCount, jWild := parseComposerJSONCooldownIgnores(compCfgData)
+			if jWild {
+				ignWild = true
+			}
+			if jCount > ignCount {
+				ignCount = jCount
+			}
+		}
 		sec, secOK := parseComposerPeriodSeconds(cper)
 		switch {
 		case cper == "" || cper == "null":
@@ -1258,14 +1380,14 @@ func (c *runCtx) checkComposer() {
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 				fmt.Sprintf("composer %s global policy.cooldown.ignore contains a wildcard matching all packages", verStr),
 				rowMeta{class: ClassConfig})
-		case ignCount > 0:
-			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports cooldown %ds from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, sec, cpsrc, ignCount),
-				rowMeta{})
 		case sec < wantSec:
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s, below declared %ds (%dh); re-run sch apply", verStr, sec, cpsrc, wantSec, c.wantHours),
 				rowMeta{class: ClassConfig})
+		case ignCount > 0:
+			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
+				fmt.Sprintf("composer %s reports cooldown %ds from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, sec, cpsrc, ignCount),
+				rowMeta{})
 		default:
 			c.report.add(StatusOK, EvidenceParsed, "composer publish-age gate",
 				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s (want >= %ds)", verStr, sec, cpsrc, wantSec),
@@ -1318,23 +1440,44 @@ func (c *runCtx) checkComposer() {
 	}
 }
 
-func (c *runCtx) hasComposerGlobalConfig() bool {
-	var candidates []string
-	if ch := probe.CleanAbsEnv(c.env["COMPOSER_HOME"]); ch != "" {
-		candidates = append(candidates, filepath.Join(ch, "config.json"))
+// readComposerGlobalConfig mirrors Composer's Factory::getHomeDir() under
+// c.childEnv (which strips COMPOSER_HOME and forwards XDG_CONFIG_HOME only when
+// explicitly set; P2B2-6).
+func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
+	if c.opts.Home == "" {
+		return nil, false
 	}
-	if c.xdg != "" {
-		candidates = append(candidates, filepath.Join(c.xdg, "composer", "config.json"))
+	dot := filepath.Join(c.opts.Home, ".composer", "config.json")
+	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
+		if data, ok := c.readUserFile(filepath.Join(x, "composer", "config.json")); ok {
+			return data, true
+		}
+		return c.readUserFile(dot)
 	}
-	if c.opts.Home != "" {
-		candidates = append(candidates, filepath.Join(c.opts.Home, ".composer", "config.json"))
+	if data, ok := c.readUserFile(dot); ok {
+		return data, true
 	}
-	for _, p := range candidates {
-		if _, ok := c.readUserFile(p); ok {
-			return true
+	// Without XDG_CONFIG_HOME, Composer reads ~/.config/composer only if /etc/xdg
+	// exists and ~/.composer does not.
+	if dh, err := c.opts.Resolver.OpenDir("/etc/xdg", c.opts.Policy); err == nil {
+		dh.Close()
+		if ch, cerr := c.opts.Resolver.OpenDir(filepath.Join(c.opts.Home, ".composer"), c.opts.Policy); cerr == nil {
+			ch.Close()
+			return nil, false
+		}
+		return c.readUserFile(filepath.Join(c.opts.Home, ".config", "composer", "config.json"))
+	}
+	return nil, false
+}
+
+func composerCooldownDisabledEnv(env map[string]string) []string {
+	var bad []string
+	for _, k := range []string{"COMPOSER_NO_BLOCKING", "COMPOSER_NO_SECURITY_BLOCKING"} {
+		if v, ok := env[k]; ok && isTruthyEnv(v) {
+			bad = append(bad, k)
 		}
 	}
-	return false
+	return bad
 }
 
 func composerAuditDisabledEnv(env map[string]string) []string {
@@ -1344,12 +1487,64 @@ func composerAuditDisabledEnv(env map[string]string) []string {
 			bad = append(bad, k)
 		}
 	}
-	for _, k := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK"} {
+	for _, k := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
 		if v, ok := env[k]; ok && v != "" && isComposerFalsy(v) {
 			bad = append(bad, k)
 		}
 	}
+	if v, ok := env["COMPOSER_AUDIT_ABANDONED"]; ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail") {
+		bad = append(bad, "COMPOSER_AUDIT_ABANDONED")
+	}
 	return bad
+}
+
+// parseComposerJSONCooldownIgnores inspects config.policy.cooldown.ignore
+// directly in global config.json so empty nested maps like `{"*": {}}` (which
+// Composer flattens to zero `--list` lines) cannot bypass verification (P2B2-2).
+func parseComposerJSONCooldownIgnores(data []byte) (count int, wildcard bool) {
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
+		return 0, false
+	}
+	cfg, _ := doc["config"].(map[string]any)
+	pol, _ := cfg["policy"].(map[string]any)
+	cd, _ := pol["cooldown"].(map[string]any)
+	ign, exists := cd["ignore"]
+	if !exists || ign == nil {
+		return 0, false
+	}
+	switch x := ign.(type) {
+	case []any:
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			if s == "*" || s == "*/*" {
+				wildcard = true
+			}
+			count++
+		}
+	case map[string]any:
+		for k, v := range x {
+			pat := strings.TrimSpace(k)
+			if pat == "" {
+				continue
+			}
+			if b, isBool := v.(bool); isBool && !b {
+				continue
+			}
+			if pat == "*" || pat == "*/*" {
+				wildcard = true
+			}
+			count++
+		}
+	}
+	return count, wildcard
 }
 
 func scanComposerJSONOverrides(data []byte) (keys []string, uncertain bool) {
@@ -1464,10 +1659,11 @@ func parseComposerCooldownIgnores(out string) (count int, wildcard bool) {
 		}
 		if strings.HasPrefix(k, "policy.cooldown.ignore.") {
 			pat := strings.TrimPrefix(k, "policy.cooldown.ignore.")
-			if pat == "*" || pat == "*/*" || val == "*" || val == "*/*" {
+			if pat == "*" || pat == "*/*" || strings.HasPrefix(pat, "*.") || strings.HasPrefix(pat, "*/*.") || val == "*" || val == "*/*" {
 				wildcard = true
 			}
-			seen[pat] = true
+			rootPat, _, _ := strings.Cut(pat, ".")
+			seen[rootPat] = true
 		}
 	}
 	return len(seen), wildcard
@@ -1570,7 +1766,10 @@ func (c *runCtx) checkBundler() {
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	cfgData, hasCfg := c.readUserFile(filepath.Join(c.opts.Home, ".bundle", "config"))
 	cfgStr := string(cfgData)
-	if hasCfg && strings.EqualFold(parseYAMLKeyVal(cfgStr, "BUNDLE_FROZEN"), "true") {
+	if ev, hasEv := c.env["BUNDLE_FROZEN"]; hasEv && strings.TrimSpace(ev) != "" && isComposerFalsy(ev) {
+		c.report.add(StatusGAP, EvidencePresent, "bundler lockfile pinning",
+			"caller environment disables frozen mode via BUNDLE_FROZEN (value omitted)", rowMeta{class: ClassConfig})
+	} else if hasCfg && strings.EqualFold(parseYAMLKeyVal(cfgStr, "BUNDLE_FROZEN"), "true") {
 		c.report.add(StatusWEAK, EvidencePresent, "bundler lockfile pinning",
 			"~/.bundle/config sets BUNDLE_FROZEN: true (file presence check; Ruby still runs extconf.rb on native gems)", rowMeta{})
 	} else {
@@ -1580,6 +1779,12 @@ func (c *runCtx) checkBundler() {
 	wantBundlerDays := policy.BundlerCooldownDays(c.wantHours)
 	cdVal := parseYAMLKeyVal(cfgStr, "BUNDLE_COOLDOWN")
 	cdDays, cdErr := strconv.Atoi(cdVal)
+	cdEnvBad := false
+	if ev := strings.TrimSpace(c.env["BUNDLE_COOLDOWN"]); ev != "" {
+		if d, err := parsePosFloat(ev); err != nil || d < float64(wantBundlerDays) {
+			cdEnvBad = true
+		}
+	}
 	if !verOK || !hasVer {
 		c.report.add(StatusGAP, EvidencePresent, "bundler publish-age gate",
 			"bundle --version returned no version", rowMeta{class: ClassToolchain})
@@ -1587,6 +1792,10 @@ func (c *runCtx) checkBundler() {
 		c.report.add(StatusGAP, EvidenceParsed, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s does NOT implement cooldown (added in 4.0.13); key is written and ignored", verStr),
 			rowMeta{class: ClassToolchain})
+	} else if cdEnvBad {
+		c.report.add(StatusGAP, EvidencePresent, "bundler publish-age gate",
+			fmt.Sprintf("bundler %s: caller environment lowers cooldown via BUNDLE_COOLDOWN (value omitted; want >= %d day(s))", verStr, wantBundlerDays),
+			rowMeta{class: ClassConfig})
 	} else if hasCfg && cdErr == nil && cdDays >= wantBundlerDays {
 		c.report.add(StatusWEAK, EvidencePresent, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s and ~/.bundle/config sets BUNDLE_COOLDOWN=%d day(s) (want >= %d; file presence check)", verStr, cdDays, wantBundlerDays), rowMeta{})
@@ -1622,15 +1831,15 @@ func (c *runCtx) checkCargo() {
 	}
 	cp := filepath.Join(cargoHome, "cooldown.toml")
 	if data, ok := c.readUserFile(cp); ok {
-		rawAge := findTOMLString(string(data), "global-min-publish-age")
+		rawAge := findTOMLSectionString(string(data), "registry", "global-min-publish-age")
 		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
 			c.report.add(StatusWEAK, EvidencePresent, "cargo publish-age gate",
-				fmt.Sprintf("%s sets global-min-publish-age (%dh >= %dh; enforced once Cargo 1.100+ native gate or Phase 3 wrapper is active)", trust.Quote(cp), sec/3600, c.wantHours),
+				fmt.Sprintf("%s sets [registry] global-min-publish-age (%dh >= %dh; enforced once Cargo 1.100+ native gate or Phase 3 wrapper is active)", trust.Quote(cp), sec/3600, c.wantHours),
 				rowMeta{})
 			return
 		}
 		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-			fmt.Sprintf("%s missing active global-min-publish-age >= %dh; run sch apply", trust.Quote(cp), c.wantHours),
+			fmt.Sprintf("%s missing active [registry] global-min-publish-age >= %dh; run sch apply", trust.Quote(cp), c.wantHours),
 			rowMeta{class: ClassConfig})
 		return
 	}
@@ -1697,7 +1906,11 @@ func (c *runCtx) checkMavenGradleNuget() {
 			dHome = dh
 		}
 		p := filepath.Join(dHome, ".nuget", "NuGet", "NuGet.Config")
-		if data, ok := c.readUserFile(p); ok && nugetConfigHardened(data) {
+		if ev, hasEv := c.env["DOTNET_NUGET_SIGNATURE_VERIFICATION"]; hasEv && strings.TrimSpace(ev) != "" && isComposerFalsy(ev) {
+			c.report.add(StatusGAP, EvidencePresent, "nuget config read by dotnet",
+				"caller environment disables NuGet signature verification via DOTNET_NUGET_SIGNATURE_VERIFICATION (value omitted)",
+				rowMeta{class: ClassConfig})
+		} else if data, ok := c.readUserFile(p); ok && nugetConfigHardened(data) {
 			c.report.add(StatusWEAK, EvidencePresent, "nuget config read by dotnet",
 				fmt.Sprintf("%s sets signatureValidationMode=require, <trustedSigners>, and <clear /> (file presence check)", trust.Quote(p)), rowMeta{})
 		} else {
@@ -1740,9 +1953,18 @@ func firstLine(s string) string {
 	return strings.TrimSpace(line)
 }
 
+var strictPosDecimalRe = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
+
+// parsePosFloat accepts only strict, finite ASCII non-negative decimal numbers
+// (rejecting Infinity, Inf, +Inf, NaN, underscores like 1_000, signs, and
+// scientific notation, which npm/pnpm reject or clear to null; P2B2-1).
 func parsePosFloat(s string) (float64, error) {
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || f < 0 || f != f {
+	t := strings.TrimSpace(s)
+	if !strictPosDecimalRe.MatchString(t) {
+		return 0, fmt.Errorf("invalid number")
+	}
+	f, err := strconv.ParseFloat(t, 64)
+	if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, fmt.Errorf("invalid number")
 	}
 	return f, nil
@@ -1837,19 +2059,64 @@ func findTOMLSectionInt(body, section, key string) (int, bool) {
 	return out, found
 }
 
+func findTOMLSectionString(body, section, key string) string {
+	cur := ""
+	out := ""
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || t[0] == '#' {
+			continue
+		}
+		if t[0] == '[' && strings.HasSuffix(t, "]") {
+			cur = strings.TrimSpace(t[1 : len(t)-1])
+			continue
+		}
+		if cur != section {
+			continue
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && v[0] == '"' {
+			if end := strings.IndexByte(v[1:], '"'); end >= 0 {
+				out = v[1 : 1+end]
+			}
+		}
+	}
+	return out
+}
+
+var (
+	plainYAMLTopKeyRe  = regexp.MustCompile(`^([A-Za-z0-9_.-]+)(?:\s*:\s*(.*)|[ \t]+(.*))$`)
+	quotedYAMLTopKeyRe = regexp.MustCompile(`^(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')(?:\s*:\s*(.*)|[ \t]+(.*))$`)
+	docStartPrefixRe   = regexp.MustCompile(`^---[ \t]+(.*)$`)
+	yamlAnchorAliasRe  = regexp.MustCompile(`(?:^|[:,\-\s])[&*!][A-Za-z0-9_!\-]`)
+)
+
 // scanYAMLOrRCKeys scans project .yarnrc.yml / .yarnrc / pnpm-workspace.yaml
-// fail-closed (P2B1-5): splits LF/CRLF/lone CR, strips UTF-8 BOM, checks
-// unquoted and quoted keys, and marks uncertain=true on NUL bytes, flow
-// mappings/sequences (`{`), YAML anchors/merges (`&`/`*`/`<<`), or backslash
-// escapes so unparsed constructs are never graded OK PRESENT.
+// using a strict positive allowlist (docs/verify.md, P2B2-5): any NUL byte,
+// Unicode line separator (U+0085, U+2028, U+2029), `# yarn lockfile v1`, flow
+// braces, YAML tag (`!`), explicit key (`?`), anchor/alias (`&`/`*`), merge
+// key (`<<:`), backslash escape/continuation, or top-level line outside simple
+// unescaped `[A-Za-z0-9_.-]+` keys sets uncertain=true so nothing fails open.
 func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain bool) {
-	if strings.IndexByte(string(data), 0) >= 0 {
+	raw := string(data)
+	if strings.IndexByte(raw, 0) >= 0 ||
+		strings.ContainsRune(raw, '\u0085') ||
+		strings.ContainsRune(raw, '\u2028') ||
+		strings.ContainsRune(raw, '\u2029') ||
+		strings.Contains(strings.ToLower(raw), "# yarn lockfile v1") {
 		return nil, true
 	}
-	body := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
-	if strings.ContainsRune(body, '\r') {
-		body = strings.ReplaceAll(body, "\r\n", "\n")
-		body = strings.ReplaceAll(body, "\r", "\n")
+	body := strings.TrimPrefix(raw, "\xef\xbb\xbf")
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+
+	wantSet := map[string]bool{}
+	for _, wk := range wantKeys {
+		wantSet[wk] = true
 	}
 	found := map[string]bool{}
 	for _, line := range strings.Split(body, "\n") {
@@ -1857,25 +2124,42 @@ func scanYAMLOrRCKeys(data []byte, wantKeys []string) (keys []string, uncertain 
 		if t == "" || t[0] == '#' || t == "---" || t == "..." {
 			continue
 		}
-		// Strip trailing inline comment when clearly outside quotes.
-		if strings.HasPrefix(t, "--- ") {
-			t = strings.TrimSpace(strings.TrimPrefix(t, "---"))
+		if dm := docStartPrefixRe.FindStringSubmatch(line); dm != nil {
+			line = strings.TrimLeft(dm[1], " \t")
+			t = strings.TrimSpace(line)
+			if t == "" || t[0] == '#' {
+				continue
+			}
 		}
-		// Any flow mapping, anchor, merge key, or escaped key fails closed.
-		if strings.ContainsRune(t, '{') || strings.Contains(t, "<<:") || strings.HasPrefix(t, "&") || strings.Contains(t, "\\u") || strings.Contains(t, "\\x") {
+		if strings.HasSuffix(t, `\`) || strings.ContainsAny(t, "{}") || strings.Contains(t, "<<:") ||
+			strings.Contains(t, `\u`) || strings.Contains(t, `\U`) || strings.Contains(t, `\x`) ||
+			yamlAnchorAliasRe.MatchString(t) {
 			uncertain = true
 		}
-		// Extract leading key token (YAML `key:` or classic `.yarnrc` `key "val"`).
-		keyTok := ""
-		if ci := strings.IndexByte(t, ':'); ci > 0 {
-			keyTok = strings.Trim(strings.TrimSpace(t[:ci]), `"'`)
-		} else if si := strings.IndexAny(t, " \t"); si > 0 {
-			keyTok = strings.Trim(strings.TrimSpace(t[:si]), `"'`)
-		}
-		for _, wk := range wantKeys {
-			if keyTok == wk || strings.HasPrefix(t, wk+":") || strings.HasPrefix(t, wk+" ") || strings.HasPrefix(t, `"`+wk+`"`) || strings.HasPrefix(t, `'`+wk+`'`) {
-				found[wk] = true
+		indented := line[0] == ' ' || line[0] == '\t'
+		if indented {
+			if t[0] == '?' || t[0] == '!' || t[0] == '&' || t[0] == '*' {
+				uncertain = true
 			}
+			continue
+		}
+		keyTok := ""
+		if m := plainYAMLTopKeyRe.FindStringSubmatch(line); m != nil {
+			keyTok = m[1]
+		} else if m := quotedYAMLTopKeyRe.FindStringSubmatch(line); m != nil {
+			if m[1] != "" {
+				keyTok = m[1]
+			} else {
+				keyTok = m[2]
+			}
+		} else {
+			// Unrecognized top-level construct (e.g. `!!str`, `? key`, escaped
+			// `"yarn\-path"`, multiline key, flow sequence, etc.): fail closed.
+			uncertain = true
+			continue
+		}
+		if wantSet[keyTok] {
+			found[keyTok] = true
 		}
 	}
 	for _, wk := range wantKeys {

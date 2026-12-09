@@ -174,8 +174,8 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
-	tr.Dirs("/etc", "/etc/profile.d", "/usr", "/usr/bin", "/usr/local/go/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.config/composer", "/home/u/.bundle", "/home/u/proj")
-	tr.File("/home/u/.config/composer/config.json", `{"config":{"allow-plugins":{}}}`, 0, 0, 0o644)
+	tr.Dirs("/etc", "/etc/profile.d", "/usr", "/usr/bin", "/usr/local/go/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle", "/home/u/proj")
+	tr.File("/home/u/.composer/config.json", `{"config":{"allow-plugins":{}}}`, 0, 0, 0o644)
 	// Fake trusted executables.
 	for _, p := range []string{"/usr/bin/npm", "/usr/bin/uv", "/usr/bin/python3", "/usr/local/go/bin/go", "/usr/bin/composer", "/usr/bin/bundle"} {
 		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
@@ -512,8 +512,8 @@ func TestNpmBeforeUnsetVsExplicitAndPlainFailure(t *testing.T) {
 func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
-	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.config/composer", "/home/u/.bundle")
-	tr.File("/home/u/.config/composer/config.json", `{"config":{}}`, 0, 0, 0o644)
+	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle")
+	tr.File("/home/u/.composer/config.json", `{"config":{}}`, 0, 0, 0o644)
 	for _, p := range []string{"/usr/bin/composer", "/usr/bin/python3", "/usr/bin/yarn", "/usr/bin/bun", "/usr/bin/bundle", "/usr/bin/uv"} {
 		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
 	}
@@ -620,8 +620,8 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
-	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/composer")
-	tr.File("/home/u/.config/composer/config.json", `{"config":{}}`, 0, 0, 0o644)
+	tr.Dirs("/etc", "/usr/bin", "/home/u/.composer")
+	tr.File("/home/u/.composer/config.json", `{"config":{}}`, 0, 0, 0o644)
 	for _, p := range []string{"/usr/bin/composer", "/usr/bin/python3", "/usr/bin/yarn"} {
 		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
 	}
@@ -962,6 +962,273 @@ func TestRound1RegressionFixes(t *testing.T) {
 		repRoot := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Env: map[string]string{"PATH": "/usr/bin"}})
 		if rr := findRow(t, repRoot, "root zero-exec mode"); rr.Status != StatusWEAK {
 			t.Fatalf("expected root zero-exec mode with single hook: %+v", rr)
+		}
+	})
+}
+
+func TestRound2RegressionFixes(t *testing.T) {
+	// P2B2-1: parsePosFloat rejects Infinity, Inf, +Inf, NaN, underscores, signs, scientific.
+	for _, bad := range []string{"Infinity", "Inf", "+Inf", "-Inf", "NaN", "1_000", "+2", "-1", "1e2", "0x10", "", "."} {
+		if _, err := parsePosFloat(bad); err == nil {
+			t.Errorf("parsePosFloat(%q) succeeded; want error", bad)
+		}
+	}
+	for _, good := range []string{"0", "2", "48", "2.5"} {
+		if _, err := parsePosFloat(good); err != nil {
+			t.Errorf("parsePosFloat(%q) failed: %v", good, err)
+		}
+	}
+
+	// P2B2-5: scanYAMLOrRCKeys positive allowlist rejects all documented tricky YAML forms.
+	yk := []string{"enableScripts", "npmMinimalAgeGate", "yarn-path", "minimumReleaseAge", "minimum-release-age"}
+	for _, tricky := range []string{
+		"!!str enableScripts: true\n",
+		"? enableScripts\n: true\n",
+		"\"enable\\U00000053cripts\": true\n",
+		"x: &k enableScripts\n*k : true\n",
+		"# comment\u0085enableScripts: true\n",
+		"# comment\u2028enableScripts: true\n",
+		"# comment\u2029enableScripts: true\n",
+		"---\tenableScripts: true\n",
+		"\"enable\\\nScripts\": true\n",
+		"\"yarn\\-path\" \"./evil.js\"\n",
+		"# yarn lockfile v1\nfoo: bar\n",
+		"minimum-release-age: 0\n",
+	} {
+		keys, unc := scanYAMLOrRCKeys([]byte(tricky), yk)
+		if len(keys) == 0 && !unc {
+			t.Errorf("scanYAMLOrRCKeys failed open on %q", tricky)
+		}
+	}
+	if keys, unc := scanYAMLOrRCKeys([]byte("nodeLinker: node-modules\npackages:\n  - 'apps/*'\n"), yk); len(keys) != 0 || unc {
+		t.Fatalf("harmless YAML flagged: keys=%v unc=%v", keys, unc)
+	}
+
+	// P2B2-2: Composer object-map wildcard ignores (list + JSON).
+	if _, wild := parseComposerCooldownIgnores("[policy.cooldown.ignore.*.reason] bypass\n"); !wild {
+		t.Fatal("ignore.*.reason not flagged wildcard")
+	}
+	if _, wild := parseComposerCooldownIgnores("[policy.cooldown.ignore.*/*.reason] bypass\n"); !wild {
+		t.Fatal("ignore.*/*.reason not flagged wildcard")
+	}
+	for _, raw := range []string{
+		`{"config":{"policy":{"cooldown":{"ignore":{"*":{}}}}}}`,
+		`{"config":{"policy":{"cooldown":{"ignore":{"*/*":{}}}}}}`,
+		`{"config":{"policy":{"cooldown":{"ignore":{"*":null}}}}}`,
+		`{"config":{"policy":{"cooldown":{"ignore":{"*":{"reason":"x"}}}}}}`,
+	} {
+		if _, wild := parseComposerJSONCooldownIgnores([]byte(raw)); !wild {
+			t.Errorf("parseComposerJSONCooldownIgnores missed wildcard in %s", raw)
+		}
+	}
+
+	// P2B2-7: Overflow-safe pip P<n>D parsing (no signed int64 wrap).
+	for _, big := range []string{"P768614336404564651D", "P1000000000000000000D", "P99999999999999999999999D"} {
+		if !cutoffCoversWindow(big, fixedNow, 48, false, true) {
+			t.Errorf("cutoffCoversWindow(%q) = false; want true", big)
+		}
+	}
+
+	// P2B2-11: 8-bit C1 DCS/SOS/PM/APC payload stripped.
+	if got := sanitizeText("ok\u0090secret\u009cend"); got != "okend" {
+		t.Fatalf("C1 DCS sanitizeText = %q; want okend", got)
+	}
+
+	testfs.RequireRoot(t)
+
+	// P2B2-1, P2B2-2, P2B2-3, P2B2-6, P2B2-7, P2B2-8: end-to-end user-mode assertions.
+	t.Run("env overrides composer maps no-write and pip overflow", func(t *testing.T) {
+		tr := testfs.New(t)
+		tr.Dirs("/etc", "/usr/bin", "/home/u/.composer", "/home/u/.nuget/NuGet", "/home/u/.config/pypoetry", "/home/u/.bundle", "/home/u/.cargo")
+		for _, p := range []string{"/usr/bin/npm", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/python3", "/usr/bin/poetry", "/usr/bin/bundle", "/usr/bin/dotnet", "/usr/bin/cargo"} {
+			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+		}
+		// Composer global config.json with empty-object wildcard `{"*": {}}` (flattens to no --list line!).
+		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"*":{}}}}}}`, 0, 0, 0o644)
+		tr.File("/home/u/.nuget/NuGet/NuGet.Config", `<configuration><packageSources><clear /></packageSources><config><add key="signatureValidationMode" value="require" /></config><trustedSigners></trustedSigners></configuration>`, 0, 0, 0o644)
+		tr.File("/home/u/.config/pypoetry/config.toml", "[solver]\nmin-release-age = 2\n", 0, 0, 0o644)
+		tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"true\"\nBUNDLE_COOLDOWN: \"2\"\n", 0, 0, 0o644)
+		// Cargo key under wrong [other] section must fail closed GAP (P2B2-9).
+		tr.File("/home/u/.cargo/cooldown.toml", "[other]\nglobal-min-publish-age = \"48 hours\"\n", 0, 0, 0o644)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		rep := Run(Options{
+			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{
+				"PATH":                                    "/usr/bin",
+				"Npm_Config_Min_Release_Age":              "Infinity",
+				"Npm_Config_Min_Release_Age_Exclude":      "SECRET_EXCL_*",
+				"pnpm_config_minimum_release_age_exclude": "*",
+				"npm_config_block_exotic_subdeps":         "false",
+				"COMPOSER_NO_BLOCKING":                    "1",
+				"COMPOSER_AUDIT_ABANDONED":                "ignore",
+				"DOTNET_NUGET_SIGNATURE_VERIFICATION":     "false",
+				"POETRY_SOLVER_MIN_RELEASE_AGE":           "0",
+				"BUNDLE_FROZEN":                           "false",
+				"BUNDLE_COOLDOWN":                         "0",
+				"PIP_UPLOADED_PRIOR_TO":                   "P768614336404564651D",
+			},
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+				j := strings.Join(args, " ")
+				switch {
+				case strings.HasSuffix(bin, "/npm") && j == "--version":
+					return "12.2.3\n", true
+				case strings.HasSuffix(bin, "/npm") && strings.HasPrefix(j, "config list --json"):
+					return `{"ignore-scripts":true,"min-release-age":2,"before":null}`, true
+				case strings.HasSuffix(bin, "/npm") && strings.HasPrefix(j, "config list --logs-dir="):
+					return "ignore-scripts = true\nmin-release-age = 2\n", true
+				case strings.HasSuffix(bin, "/pnpm") && j == "--version":
+					return "11.0.0\n", true
+				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "ignore-scripts"):
+					return "true\n", true
+				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "release"):
+					return "2880\n", true
+				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "exotic"):
+					return "true\n", true
+				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
+					return "Composer version 2.11.3\n", true
+				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
+					return "pip 26.1.2 from /x/pip\n", true
+				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+					return "global.only-binary=':all:'\n", true
+				case strings.HasSuffix(bin, "/poetry") && strings.Contains(j, "--version"):
+					return "Poetry (version 2.4.0)\n", true
+				case strings.HasSuffix(bin, "/bundle") && j == "--version":
+					return "Bundler version 4.0.13\n", true
+				}
+				return "", false
+			},
+		})
+		for _, want := range []struct{ prot, st string }{
+			{"npm age gate", StatusGAP},
+			{"pnpm age gate", StatusGAP},
+			{"pnpm exotic-dep blocking", StatusGAP},
+			{"composer audit blocking", StatusGAP},
+			{"composer publish-age gate", StatusGAP},
+			{"nuget config read by dotnet", StatusGAP},
+			{"poetry publish-age gate", StatusGAP},
+			{"bundler lockfile pinning", StatusGAP},
+			{"bundler publish-age gate", StatusGAP},
+			{"cargo publish-age gate", StatusGAP},
+			{"pip native age gate", StatusOK},
+		} {
+			if row := findRow(t, rep, want.prot); row.Status != want.st {
+				t.Errorf("%s = %+v; want %s", want.prot, row, want.st)
+			}
+		}
+		var jb bytes.Buffer
+		_ = FormatJSON(&jb, rep)
+		if strings.Contains(jb.String(), "SECRET_EXCL") {
+			t.Fatalf("secret leaked in JSON:\n%s", jb.String())
+		}
+
+		// Same composer {"*": {}} WITHOUT COMPOSER_NO_BLOCKING must STILL be GAP (P2B2-2).
+		repStar := Run(Options{
+			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+				j := strings.Join(args, " ")
+				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version") {
+					return "Composer version 2.11.3\n", true
+				}
+				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list") {
+					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+				}
+				return "", false
+			},
+		})
+		if row := findRow(t, repStar, "composer publish-age gate"); row.Status != StatusGAP {
+			t.Fatalf("composer empty-object wildcard = %+v; want GAP", row)
+		}
+
+		// P2B2-2: short period (60s) + scoped ignore ["acme/a"] must be GAP, not WEAK.
+		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":60,"block":true,"ignore":["acme/a"]}}}}`, 0, 0, 0o644)
+		repShort := Run(Options{
+			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+				j := strings.Join(args, " ")
+				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version") {
+					return "Composer version 2.11.3\n", true
+				}
+				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list") {
+					return "[policy.cooldown.period] 60\n[policy.cooldown.block] true\n[policy.cooldown.ignore] [acme/a]\n", true
+				}
+				return "", false
+			},
+		})
+		if row := findRow(t, repShort, "composer publish-age gate"); row.Status != StatusGAP {
+			t.Fatalf("short period + scoped ignore = %+v; want GAP", row)
+		}
+	})
+
+	// P2B2-6: missing global composer config.json must NOT invoke `config --global --list`.
+	t.Run("composer missing global config skips --global --list", func(t *testing.T) {
+		tr := testfs.New(t)
+		tr.Dirs("/etc", "/usr/bin", "/home/u")
+		tr.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		calledList := false
+		rep := Run(Options{
+			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+				j := strings.Join(args, " ")
+				if strings.Contains(j, "--version") {
+					return "Composer version 2.11.3\n", true
+				}
+				if strings.Contains(j, "config --global --list") {
+					calledList = true
+					return "", true
+				}
+				return "", false
+			},
+		})
+		if calledList {
+			t.Fatal("composer config --global --list ran despite missing global config.json")
+		}
+		if row := findRow(t, rep, "composer config in effect"); row.Status != StatusGAP {
+			t.Fatalf("composer config in effect = %+v; want GAP", row)
+		}
+	})
+
+	// M26 & M27: scanRootTree truncation + depth cap, and non-ENOENT 0666 user record.json.
+	t.Run("scanRootTree truncation and untrusted user record", func(t *testing.T) {
+		tr := testfs.New(t)
+		tr.Dirs("/usr/local/lib/node_modules/a/b/c/d/e", "/home/u/.config/supply-chain-hardening")
+		for _, n := range []string{"f1", "f2", "f3", "f4", "f5"} {
+			tr.File("/usr/local/lib/node_modules/"+n, "x", 0, 0, 0o644)
+		}
+		// World-writable user record.json triggers non-ENOENT trust error (M27).
+		tr.File("/home/u/.config/supply-chain-hardening/record.json", `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o666)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		c := &runCtx{opts: Options{Resolver: r, Allow: root.DefaultAllowlist()}}
+		if _, trunc := c.scanRootTree("/usr/local/lib/node_modules", 3); !trunc {
+			t.Fatal("expected scanRootTree truncation when entries exceed limit")
+		}
+		if _, trunc := c.scanRootTree("/usr/local/lib/node_modules", 100); !trunc {
+			t.Fatal("expected scanRootTree truncation when directory exceeds depth 4")
+		}
+		rep := Run(Options{
+			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env:       map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(string, []string, ...string) (string, bool) { return "", false },
+		})
+		if row := findRow(t, rep, "hardening user record"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "could not be read") {
+			t.Fatalf("world-writable user record = %+v; want WEAK", row)
 		}
 	})
 }
