@@ -4,6 +4,8 @@ package root
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/report"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
@@ -154,13 +157,155 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 		t.Fatalf("tampered backup overwrote /etc/pip.conf: %q", got)
 	}
 
-	// Non-allowlisted path injected into root record.json is strictly refused.
+	// Non-allowlisted path injected into root record.json with REAL sha256 is
+	// strictly refused by e.Allow.MatchFileOp (P2C1-10, kills MC15).
 	tr2, ex2 := hostTree(t)
-	tr2.File("/etc/shadow", "root:*:0:0:::\n", 0, 0, 0o600)
+	shadowBytes := "root:*:0:0:::\n"
+	shadowSum := sha256.Sum256([]byte(shadowBytes))
+	tr2.File("/etc/shadow", shadowBytes, 0, 0, 0o600)
 	tr2.Dirs(RecordDir)
-	tr2.File(RecordDir+"/"+RecordName, `{"schema":"sch.record/v1","files":{"/etc/shadow":{"sha256":"`+strings.Repeat("a", 64)+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
+	tr2.File(RecordDir+"/"+RecordName, `{"schema":"sch.record/v1","files":{"/etc/shadow":{"sha256":"`+hex.EncodeToString(shadowSum[:])+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
 	rs2 := ex2.Remove(context.Background())
-	if !report.AnyRefused(rs2) || !tr2.Exists("/etc/shadow") {
-		t.Fatalf("non-allowlisted /etc/shadow was not refused: %+v", rs2)
+	if !report.AnyRefused(rs2) || !tr2.Exists("/etc/shadow") || !strings.Contains(rs2[0].Detail, "not on the root allowlist") {
+		t.Fatalf("non-allowlisted /etc/shadow was not refused by allowlist: %+v", rs2)
 	}
+	// P2C1-12: re-running Remove with no removable entries and nil Intent leaves record.json unchanged.
+	rs2b := ex2.Remove(context.Background())
+	if got := rs2b[len(rs2b)-1].Outcome; got != string(safefs.Unchanged) {
+		t.Fatalf("P2C1-12: repeat partial Remove rewrote record.json: %+v", rs2b[len(rs2b)-1])
+	}
+
+	// P2C1-10 (MC16): record.json self-entry is explicitly refused.
+	tr3, ex3 := hostTree(t)
+	tr3.Dirs(RecordDir)
+	recPath := RecordDir + "/" + RecordName
+	tr3.File(recPath, `{"schema":"sch.record/v1","files":{"`+recPath+`":{"sha256":"`+strings.Repeat("c", 64)+`","prior":"absent"}}}`+"\n", 0, 0, 0o644)
+	rs3 := ex3.Remove(context.Background())
+	if !report.AnyRefused(rs3) || !strings.Contains(rs3[0].Detail, "record.json cannot be listed") {
+		t.Fatalf("MC16: record.json self-entry not refused: %+v", rs3)
+	}
+
+	// P2C1-10 (MC17): PriorMode > 0644 clamped to 0644 even when live file is 0666.
+	tr4, ex4 := hostTree(t)
+	tr4.File("/etc/pip.conf", "[global]\norig=1\n", 0, 0, 0o644)
+	if rs := ex4.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{"/etc/pip.conf"}}, f); report.AnyRefused(rs) {
+		t.Fatalf("apply tr4: %+v", rs)
+	}
+	rawRec4, _ := tr4.Read(recPath)
+	tr4.File(recPath, strings.Replace(rawRec4, `"prior_mode": 420`, `"prior_mode": 438`, 1), 0, 0, 0o644) // 0666 = 438
+	if err := os.Chmod(filepath.Join(tr4.Root, "etc/pip.conf"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if rs := ex4.Remove(context.Background()); report.AnyRefused(rs) {
+		t.Fatalf("MC17 remove: %+v", rs)
+	}
+	fi4, err := os.Stat(filepath.Join(tr4.Root, "etc/pip.conf"))
+	if err != nil || fi4.Mode().Perm() != 0o644 {
+		t.Fatalf("MC17: restored mode = %04o err=%v; want 0644", fi4.Mode().Perm(), err)
+	}
+}
+
+func TestRootRemoveRound1Regressions(t *testing.T) {
+	f := Facts{Now: fixedTestNow}
+
+	// P2C1-1: absent /etc/npmrc and /etc/environment -> apply(48h) -> admin appends
+	// token & DATABASE_URL -> re-apply(72h) -> remove preserves user lines!
+	t.Run("P2C1-1_keep_post_apply_lines_on_absent_merged", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 1: %+v", rs)
+		}
+		curNpm, _ := tr.Read("/etc/npmrc")
+		tr.File("/etc/npmrc", curNpm+"//corp.invalid/:_authToken=CORP_SECRET\n", 0, 0, 0o644)
+		curEnv, _ := tr.Read("/etc/environment")
+		tr.File("/etc/environment", curEnv+"DATABASE_URL=postgres://secret\n", 0, 0, 0o644)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true, EnvLayer: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 2: %+v", rs)
+		}
+		if rs := ex.Remove(context.Background()); report.AnyRefused(rs) {
+			t.Fatalf("remove: %+v", rs)
+		}
+		if got, ok := tr.Read("/etc/npmrc"); !ok || got != "//corp.invalid/:_authToken=CORP_SECRET\n" {
+			t.Fatalf("/etc/npmrc = (%v, %q); want token preserved", ok, got)
+		}
+		if got, ok := tr.Read("/etc/environment"); !ok || got != "DATABASE_URL=postgres://secret\n" {
+			t.Fatalf("/etc/environment = (%v, %q); want DATABASE_URL preserved", ok, got)
+		}
+	})
+
+	// P2C1-5: pre-existing identical ignore-scripts=true & audit=true backed up and restored verbatim.
+	t.Run("P2C1-5_restore_preexisting_matching_npmrc_keys", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		orig := "ignore-scripts=true\naudit=true\nregistry=https://corp.invalid/\n"
+		tr.File("/etc/npmrc", orig, 0, 0, 0o640)
+		before := tr.Snapshot()
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply: %+v", rs)
+		}
+		if rs := ex.Remove(context.Background()); report.AnyRefused(rs) {
+			t.Fatalf("remove: %+v", rs)
+		}
+		assertSameFS(t, tr, before)
+	})
+
+	// P2C1-6: PriorGID narrowing on --accept-overwrite (0640 root:devs -> 0600 root:root with note)
+	// AND never widen a tightened live merged /etc/npmrc (0640 -> chmod 0600 -> stays 0600).
+	t.Run("P2C1-6_prior_gid_and_no_mode_widening", func(t *testing.T) {
+		tr, ex := hostTree(t)
+		tr.File("/etc/pip.conf", "[global]\nsecret=1\n", 0, testfs.UserGID, 0o640)
+		tr.File("/etc/npmrc", "ignore-scripts=false\nregistry=https://corp/\n", 0, testfs.UserGID, 0o640)
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{"/etc/pip.conf"}}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply: %+v", rs)
+		}
+		if err := os.Chmod(filepath.Join(tr.Root, "etc/npmrc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rs := ex.Remove(context.Background())
+		if report.AnyRefused(rs) {
+			t.Fatalf("remove: %+v", rs)
+		}
+		fiPip, _ := os.Stat(filepath.Join(tr.Root, "etc/pip.conf"))
+		if fiPip.Mode().Perm() != 0o600 {
+			t.Fatalf("pip.conf mode = %04o; want 0600 (narrowed when original gid could not stay)", fiPip.Mode().Perm())
+		}
+		fiNpm, _ := os.Stat(filepath.Join(tr.Root, "etc/npmrc"))
+		if fiNpm.Mode().Perm() != 0o600 {
+			t.Fatalf("npmrc mode = %04o; want 0600 (must not widen tightened live mode)", fiNpm.Mode().Perm())
+		}
+	})
+
+	// P2C1-8: pre-existing identical file is recorded as PriorPreexisting and kept on remove;
+	// if overwritten by a later window change, a 0600 backup restores the original 48h bytes.
+	t.Run("P2C1-8_preexisting_identical_preserved", func(t *testing.T) {
+		src, srcEx := hostTree(t)
+		srcEx.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f)
+		identPip, _ := src.Read("/etc/pip.conf")
+
+		tr, ex := hostTree(t)
+		tr.File("/etc/pip.conf", identPip, 0, 0, 0o644)
+		before := tr.Snapshot()
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 48h: %+v", rs)
+		}
+		rec, _, _ := ReadRecord(ex.Resolver, ex.Allow)
+		if rec.Files["/etc/pip.conf"].Prior != PriorPreexisting {
+			t.Fatalf("expected PriorPreexisting, got %+v", rec.Files["/etc/pip.conf"])
+		}
+		if rs := ex.Remove(context.Background()); report.AnyRefused(rs) {
+			t.Fatalf("remove after identical apply: %+v", rs)
+		}
+		assertSameFS(t, tr, before)
+
+		// Now apply(48h) -> apply(72h) -> remove: must restore original 48h identPip!
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 48h b: %+v", rs)
+		}
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 72, Configs: true}, f); report.AnyRefused(rs) {
+			t.Fatalf("apply 72h: %+v", rs)
+		}
+		if rs := ex.Remove(context.Background()); report.AnyRefused(rs) {
+			t.Fatalf("remove after 72h: %+v", rs)
+		}
+		assertSameFS(t, tr, before)
+	})
 }

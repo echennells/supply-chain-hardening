@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 )
 
 func TestStripBlockRoundTripAndTamper(t *testing.T) {
@@ -66,5 +68,42 @@ func TestStripBlockRoundTripAndTamper(t *testing.T) {
 	}
 	if _, ok, _ := StripBlock([]byte(strings.Repeat(string(res.Content), 2))); ok {
 		t.Fatal("doubled block should not strip")
+	}
+	// P2C1-10 (MC11): crafted two-block file whose Begin1 checksum matches the
+	// concatenated sed range (body1 + End + Begin2 + body2) satisfies blockIntact
+	// yet MUST be rejected by StripBlock's single-block guard.
+	body1 := "ignore-scripts=true"
+	begin2 := BeginPrefix + "Managed by second; self-check sha256:0000"
+	body2 := "audit=true"
+	combined := body1 + "\n" + End + "\n" + begin2 + "\n" + body2 + "\n"
+	sum := selfcheck.Sum("sha256", []byte(combined))
+	crafted := BeginPrefix + "Managed by supply-chain-hardening; self-check " + sum + "\n" +
+		body1 + "\n" + End + "\n" +
+		"registry=https://user.invalid/\n" +
+		begin2 + "\n" + body2 + "\n" + End + "\n"
+	if !blockIntact(crafted) {
+		t.Fatalf("setup: crafted two-block input did not satisfy blockIntact")
+	}
+	if _, ok, _ := StripBlock([]byte(crafted)); ok {
+		t.Fatal("MC11: StripBlock stripped crafted two-block input")
+	}
+	// PreservesAllUserBytes: replacing an intact block while user appended a token returns true;
+	// dropping an identical user key outside the block returns false.
+	withTok := append(append([]byte{}, res.Content...), []byte("//registry.npmjs.org/:_authToken=tok\n")...)
+	settings72 := []byte("; Managed by supply-chain-hardening\nignore-scripts=true\nmin-release-age=3\n")
+	res72, err := MergeWithOptions(withTok, true, settings72, Options{RemoveBefore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !PreservesAllUserBytes(withTok, res72.Content, res72.BlockLen) {
+		t.Fatal("PreservesAllUserBytes should return true when only intact block updated")
+	}
+	preIdent := []byte("ignore-scripts=true\nregistry=https://corp.invalid/\n")
+	resPre, err := MergeWithOptions(preIdent, true, settings, Options{RemoveBefore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PreservesAllUserBytes(preIdent, resPre.Content, resPre.BlockLen) {
+		t.Fatal("PreservesAllUserBytes should return false when user ignore-scripts=true was dropped")
 	}
 }

@@ -3,13 +3,19 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -144,16 +150,208 @@ func TestNonRootRemoveHomeOnlyAndOutsideHomeGuard(t *testing.T) {
 		t.Fatalf("user remove (with root record): %s", outR2)
 	}
 
-	// Tampered user record listing a path outside $HOME is strictly refused.
+	// Tampered user record listing a path outside $HOME with REAL sha256 is
+	// strictly refused under --home-only (P2C1-10).
 	tr.Dirs("/tmp")
-	tr.File("/tmp/victim-outside", "keep\n", testfs.UID, testfs.UserGID, 0o600)
+	victimBody := "keep\n"
+	victimSum := sha256.Sum256([]byte(victimBody))
+	tr.File("/tmp/victim-outside", victimBody, testfs.UID, testfs.UserGID, 0o600)
 	tr.Dir("/home/u/.config", testfs.UID, testfs.UserGID, 0o755)
 	tr.Dir("/home/u/.config/supply-chain-hardening", testfs.UID, testfs.UserGID, 0o755)
 	tr.File("/home/u/.config/supply-chain-hardening/record.json",
-		`{"schema":"sch.record/v1","files":{"/tmp/victim-outside":{"sha256":"`+strings.Repeat("b", 64)+`","prior":"absent"}}}`+"\n",
+		`{"schema":"sch.record/v1","files":{"/tmp/victim-outside":{"sha256":"`+hex.EncodeToString(victimSum[:])+`","prior":"absent"}}}`+"\n",
 		testfs.UID, testfs.UserGID, 0o644)
 	outT, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRemoveAsUser", tr.Root, "remove", "--home-only")
 	if !strings.Contains(outT, "EXIT 1") || !strings.Contains(outT, "outside home") || !tr.Exists("/tmp/victim-outside") {
 		t.Fatalf("outside-home entry was not refused:\n%s", outT)
 	}
+}
+
+func TestUserRemoveRound1Regressions(t *testing.T) {
+	testfs.RequireRoot(t)
+
+	// P2C1-1: absent ~/.npmrc + npm login token + same-48h re-apply -> remove keeps token;
+	// absent ~/.cargo/cooldown.toml + [[allow.exact]] edit + re-apply + 72h re-apply -> remove keeps edit & 0 orphan backups!
+	t.Run("P2C1-1_user_npm_login_and_cooldown_edit", func(t *testing.T) {
+		tr := fakeHost(t)
+		clearPrivEnv(t)
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=48"); code != 0 {
+			t.Fatalf("apply 1: %d %s %s", code, out, errs)
+		}
+		npm1, _ := tr.Read("/var/roothome/.npmrc")
+		tr.File("/var/roothome/.npmrc", npm1+"//registry.npmjs.org/:_authToken=npm_LIVE_TOK\n", 0, 0, 0o600)
+		cd1, _ := tr.Read("/var/roothome/.cargo/cooldown.toml")
+		editedCD := cd1 + "\n[[allow.exact]]\nname = \"my-crate\"\n"
+		tr.File("/var/roothome/.cargo/cooldown.toml", editedCD, 0, 0, 0o644)
+
+		// Same-window 48h re-apply, then 72h re-apply.
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=48"); code != 0 {
+			t.Fatalf("apply 2 (48h): %d %s %s", code, out, errs)
+		}
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=72"); code != 0 {
+			t.Fatalf("apply 3 (72h): %d %s %s", code, out, errs)
+		}
+		if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+			t.Fatalf("remove: %d %s %s", code, out, errs)
+		}
+		if got, ok := tr.Read("/var/roothome/.npmrc"); !ok || got != "//registry.npmjs.org/:_authToken=npm_LIVE_TOK\n" {
+			t.Fatalf("~/.npmrc = (%v, %q); want npm login token preserved", ok, got)
+		}
+		if got, ok := tr.Read("/var/roothome/.cargo/cooldown.toml"); !ok || got != editedCD {
+			t.Fatalf("cooldown.toml = (%v, %q); want edited [[allow.exact]] restored", ok, got)
+		}
+		for _, n := range tr.Entries("/var/roothome/.cargo") {
+			if strings.HasSuffix(n, "~") {
+				t.Fatalf("orphan cooldown backup left behind: %s", n)
+			}
+		}
+	})
+
+	// P2C1-10 (MC22): user ~/.npmrc PriorBackup with PriorMode 0644 and live 0644 still clamps to 0600.
+	t.Run("MC22_user_npmrc_0600_clamp", func(t *testing.T) {
+		tr := fakeHost(t)
+		clearPrivEnv(t)
+		tr.File("/var/roothome/.npmrc", "ignore-scripts=false\nregistry=https://corp/\n", 0, 0, 0o644)
+		if code, out, errs := runSch("", "sch", "apply", "--home-only"); code != 0 {
+			t.Fatalf("apply: %d %s %s", code, out, errs)
+		}
+		if err := os.Chmod(filepath.Join(tr.Root, "var/roothome/.npmrc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+			t.Fatalf("remove: %d %s %s", code, out, errs)
+		}
+		fi, err := os.Stat(filepath.Join(tr.Root, "var/roothome/.npmrc"))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("MC22: ~/.npmrc restored mode = %04o err=%v; want 0600", fi.Mode().Perm(), err)
+		}
+	})
+
+	// P2C1-4: bare-root real root.RootHome (not symlink) with pre-existing /root/.cargo/cooldown.toml
+	// keeps PriorBackup in root record, restores verbatim, and leaves 0 orphan backups.
+	t.Run("P2C1-4_bare_root_real_roothome_overlap", func(t *testing.T) {
+		tr := fakeHost(t)
+		clearPrivEnv(t)
+		// Replace fakeHost's symlink /root with a real root.RootHome directory.
+		os.Remove(filepath.Join(tr.Root, "root"))
+		tr.Dirs(root.RootHome + "/.cargo")
+		origCargo := "# custom root cooldown\n"
+		tr.File(root.RootHome+"/.cargo/cooldown.toml", origCargo, 0, 0, 0o600)
+		homeOf = func(int) (homes, error) { return homes{dir: root.RootHome, jvm: root.RootHome}, nil }
+		before := tr.Snapshot()
+		if code, out, errs := runSch("", "sch", "apply", "--env-layer=false", "--accept-user-overwrite", "--accept-overwrite="+root.RootHome+"/.cargo/cooldown.toml"); code != 0 {
+			t.Fatalf("apply: %d\nout=%s\nerr=%s", code, out, errs)
+		}
+		if code, out, errs := runSch("", "sch", "remove"); code != 0 {
+			t.Fatalf("remove: %d\nout=%s\nerr=%s", code, out, errs)
+		}
+		assertSameFS(t, tr, before)
+	})
+
+	// P2C1-7: non-root XDG_CONFIG_HOME outside $HOME: full apply -> --home-only remove
+	// fails closed (EXIT 1), full remove cleans everything (EXIT 0).
+	t.Run("P2C1-7_external_xdg_config_home", func(t *testing.T) {
+		tr := fakeHost(t)
+		tr.Dir("/extxdg", testfs.UID, testfs.UserGID, 0o755)
+		tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+		tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+		outA, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperWithXDG", tr.Root, "/extxdg", "apply")
+		if err != nil || !strings.Contains(outA, "EXIT 0") || !tr.Exists("/extxdg/supply-chain-hardening/record.json") {
+			t.Fatalf("apply extxdg: %v\n%s", err, outA)
+		}
+		outH, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperWithXDG", tr.Root, "/extxdg", "remove", "--home-only")
+		if !strings.Contains(outH, "EXIT 1") || !strings.Contains(outH, "XDG_CONFIG_HOME outside home") {
+			t.Fatalf("remove --home-only must fail closed for extxdg record:\n%s", outH)
+		}
+		outR, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperWithXDG", tr.Root, "/extxdg", "remove")
+		if err != nil || !strings.Contains(outR, "EXIT 0") || tr.Exists("/home/u/.npmrc") || tr.Exists("/extxdg/supply-chain-hardening/record.json") {
+			t.Fatalf("full remove extxdg failed: %v\n%s", err, outR)
+		}
+	})
+
+	// P2C1-13: empty-stdout root helper failure prints honest message (never "nothing was changed").
+	t.Run("P2C1-13_empty_stdout_root_failure", func(t *testing.T) {
+		tr := fakeHost(t)
+		tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+		tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+		out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRootSilentFail", tr.Root, "apply")
+		if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "failed without reporting results") || strings.Contains(out, "root-apply): checked only, nothing was changed") {
+			t.Fatalf("P2C1-13 empty stdout message wrong:\n%s", out)
+		}
+	})
+
+	// P2C1-3: supplementary group preserved on removeUserMergedNpmrc (no GID:-1 leak to primary group).
+	t.Run("P2C1-3_supplementary_group_preserved", func(t *testing.T) {
+		tr := fakeHost(t)
+		tr.Dir("/home/u/node", testfs.UID, testfs.UserGID, 0o755)
+		tr.Dir("/home/u/node/etc", testfs.UID, testfs.UserGID, 0o755)
+		const secretGID = 1002
+		tr.File("/home/u/node/etc/npmrc", "registry=https://corp.invalid/\n//corp.invalid/:_authToken=SECRET\n", testfs.UID, secretGID, 0o640)
+		out, err := testfs.RunAsGroups(t, testfs.UID, testfs.UserGID, []uint32{testfs.UserGID, secretGID}, "TestHelperRemoveSupGrp", tr.Root)
+		if err != nil || !strings.Contains(out, "OK_GID=1002") || !strings.Contains(out, "OK_PERM=0640") {
+			t.Fatalf("P2C1-3 supplementary group not preserved: err=%v\n%s", err, out)
+		}
+	})
+}
+
+func TestHelperWithXDG(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
+	t.Setenv("XDG_CONFIG_HOME", args[1])
+	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error { return nil }
+	runRootRemoveHelper = func(string, bool, io.Writer, io.Writer) error { return nil }
+	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
+	selfPath = func() (string, error) { return "/usr/local/bin/sch", nil }
+	code, out, errs := runSch("", append([]string{"sch"}, args[2:]...)...)
+	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
+}
+
+func TestHelperRootSilentFail(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
+	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
+	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error {
+		return fmt.Errorf("signal: killed")
+	}
+	selfExe = func() (*trust.Handle, error) { return nil, fmt.Errorf("none") }
+	selfPath = func() (string, error) { return "/usr/local/bin/sch", nil }
+	code, out, errs := runSch("", append([]string{"sch"}, args[1:]...)...)
+	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
+}
+
+func TestHelperRemoveSupGrp(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	r, err := trust.Open(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	pol := trust.User(testfs.UID)
+	h, err := r.OpenDir("/home/u/node/etc", pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	// Simulate apply's merged npmrc staying 0640 1000:1002, then run removeUserMergedNpmrc.
+	orig := "registry=https://corp.invalid/\n//corp.invalid/:_authToken=SECRET\n"
+	mres, merr := npmrc.Merge([]byte(orig), true, []byte("; Managed by supply-chain-hardening\nignore-scripts=true\n"))
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if err := os.WriteFile(filepath.Join(args[0], "home/u/node/etc/npmrc"), mres.Content, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(mres.Content)
+	res, done := removeUserMergedNpmrc(h, "npmrc", "/home/u/node/etc/npmrc", root.RecordEntry{
+		SHA256: hex.EncodeToString(sum[:]), Prior: root.PriorMergedNpmrc, PriorMode: 0o640,
+	}, sum, testfs.UID, true, false, false, func(o safefs.Outcome) string { return string(o) })
+	if !done || res.Outcome != "restored" {
+		t.Fatalf("removeUserMergedNpmrc: done=%v res=%+v", done, res)
+	}
+	meta, err := safefs.Stat(h, "npmrc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("OK_GID=%d OK_PERM=%04o\n", meta.Info.GID, meta.Info.Perm())
 }
