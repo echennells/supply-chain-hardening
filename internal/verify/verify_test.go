@@ -1241,6 +1241,12 @@ func TestRound3RegressionFixes(t *testing.T) {
 		"  yarnPath: ./evil.cjs\n",
 		"---\n  enableScripts: true\n",
 		"nodeLinker: node-modules\n---\n  enableScripts: true\n",
+		"packages:\n---\n  enableScripts: true\n",
+		"packages:\n...\n  enableScripts: true\n",
+		"foo: bar\n  enableScripts: true\n",
+		"packages: [&k foo]\n",
+		"packages: [*k]\n",
+		"foo: !<tag:yaml.org,2002:str> bar\n",
 		"  \"enableScripts\": true\n",
 		"\xef\xbb\xbf  enableScripts: true\r\n",
 		"  minimumReleaseAge: 0\n",
@@ -1354,6 +1360,63 @@ func TestRound3RegressionFixes(t *testing.T) {
 		if row := findRow(t, repC, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("case (c) empty active XDG dir = %+v; want GAP", row)
 		}
+
+		// (d) P2B4-2 (M53): untrusted (0777) XDG composer/ dir must NOT fall through to ~/.composer!
+		tr4 := testfs.New(t)
+		tr4.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config", "/home/u/.composer")
+		tr4.Dir("/home/u/.config/composer", 0, 0, 0o777)
+		tr4.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr4.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		r4, _ := trust.Open(tr4.Root)
+		defer r4.Close()
+		calledList4 := false
+		repD := Run(Options{
+			Resolver: r4, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+				if strings.Contains(strings.Join(args, " "), "config --global --list") {
+					calledList4 = true
+				}
+				return compStub(bin, nil, args...)
+			},
+		})
+		if calledList4 {
+			t.Fatal("case (d) called composer config --global --list despite untrusted XDG composer dir")
+		}
+		if row := findRow(t, repD, "composer config in effect"); row.Status != StatusGAP {
+			t.Fatalf("case (d) untrusted XDG dir = %+v; want GAP", row)
+		}
+
+		// (e) P2B4-1: /etc/xdg absent and XDG_CONFIG_HOME unset, but XDG_CACHE_HOME present
+		// triggers Composer Factory::useXdg() -> reads ~/.config/composer and forwards XDG_CONFIG_HOME.
+		tr5 := testfs.New(t)
+		tr5.Dirs("/etc", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
+		tr5.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr5.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"**":{}}}}}}`, 0, 0, 0o644)
+		tr5.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		r5, _ := trust.Open(tr5.Root)
+		defer r5.Close()
+		sawXDG := false
+		repE := Run(Options{
+			Resolver: r5, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
+			Env: map[string]string{"PATH": "/usr/bin", "XDG_CACHE_HOME": ""},
+			RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
+				if strings.Contains(strings.Join(args, " "), "config --global --list") {
+					for _, kv := range env {
+						if strings.HasPrefix(kv, "XDG_CONFIG_HOME=") && strings.HasSuffix(kv, "/home/u/.config") {
+							sawXDG = true
+						}
+					}
+				}
+				return compStub(bin, env, args...)
+			},
+		})
+		if !sawXDG {
+			t.Fatal("case (e) P2B4-1 did not forward XDG_CONFIG_HOME to composer config --global --list")
+		}
+		if row := findRow(t, repE, "composer publish-age gate"); row.Status != StatusGAP {
+			t.Fatalf("case (e) P2B4-1 XDG_CACHE_HOME active XDG wildcard = %+v; want GAP", row)
+		}
 	})
 
 	// P2B3-5: isolated single-variable Composer env tests (kills M33, M34, M35) + pnpm npm_config_minimum_release_age_exclude (P2B3-4) + uv pyproject (kills M44).
@@ -1408,8 +1471,31 @@ func TestRound3RegressionFixes(t *testing.T) {
 			if row := findRow(t, rep, tc.prot); row.Status != tc.want {
 				t.Errorf("%s=%s -> %s = %+v; want %s", tc.key, tc.val, tc.prot, row, tc.want)
 			}
+			// P2B4-2 (M57): npm_config_minimum_release_age_exclude also flags env config-redirect vars.
+			if tc.key == "npm_config_minimum_release_age_exclude" {
+				if row := findRow(t, rep, "env config-redirect vars"); row.Status != StatusWEAK || !strings.Contains(row.Detail, tc.key) {
+					t.Errorf("%s=%s -> env config-redirect vars = %+v; want WEAK naming key", tc.key, tc.val, row)
+				}
+			}
 			if row := findRow(t, rep, "uv repo config override"); row.Status != StatusWEAK {
 				t.Errorf("[tool.uv.pip] override = %+v; want WEAK", row)
+			}
+		}
+
+		// P2B4-2 (M60): sideEffectsCache / side-effects-cache in pnpm-workspace.yaml -> WEAK.
+		for _, body := range []string{"sideEffectsCache: false\n", "side-effects-cache: false\n"} {
+			trP := testfs.New(t)
+			trP.Dirs("/etc", "/usr/bin", "/home/u/proj")
+			trP.File("/usr/bin/pnpm", "#!/bin/sh\n", 0, 0, 0o755)
+			trP.File("/home/u/proj/pnpm-workspace.yaml", body, 0, 0, 0o644)
+			rP, _ := trust.Open(trP.Root)
+			repP := Run(Options{
+				Resolver: rP, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/proj", Now: fixedNow,
+				Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub,
+			})
+			rP.Close()
+			if row := findRow(t, repP, "pnpm repo config override"); row.Status != StatusWEAK {
+				t.Errorf("pnpm-workspace.yaml %q -> %+v; want WEAK", body, row)
 			}
 		}
 	})

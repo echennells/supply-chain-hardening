@@ -1248,8 +1248,15 @@ func (c *runCtx) checkComposer() {
 			fmt.Sprintf("composer %s ran, but no trusted global config.json exists (skipped `composer config --global --list` to stay read-only); run sch apply", verStr),
 			rowMeta{class: ClassConfig})
 	} else {
+		// P2B4-1: if caller had another XDG_* env var (e.g. XDG_CACHE_HOME)
+		// without XDG_CONFIG_HOME, forward default XDG_CONFIG_HOME so Composer's
+		// Factory::useXdg() inside stripped c.childEnv matches the caller's env.
+		listEnv := compEnv
+		if probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]) == "" && hasAnyXDGEnv(c.env) && c.opts.Home != "" {
+			listEnv = append(append([]string{}, compEnv...), "XDG_CONFIG_HOME="+hostJoin(c.rootHost, filepath.Join(c.opts.Home, ".config")))
+		}
 		var cfgOK bool
-		cfgOut, cfgOK = c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "config", "--global", "--list")
+		cfgOut, cfgOK = c.runTool(bin, listEnv, "--no-ansi", "--no-plugins", "config", "--global", "--list")
 		if !cfgOK {
 			c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
 				fmt.Sprintf("composer %s config --global --list failed", verStr), rowMeta{class: ClassConfig})
@@ -1443,9 +1450,10 @@ func (c *runCtx) checkComposer() {
 }
 
 // readComposerGlobalConfig mirrors Composer's Factory::getHomeDir() under
-// c.childEnv (XDG directory first when XDG_CONFIG_HOME is set or /etc/xdg
-// exists, then ~/.composer; stops at the FIRST existing directory without
-// falling through past an empty/untrusted XDG composer/ dir; P2B2-6, P2B3-2).
+// c.env (XDG directory first when XDG_CONFIG_HOME or any other XDG_* var is
+// present in env or /etc/xdg exists, then ~/.composer; stops at the FIRST
+// existing directory without falling through past an empty/untrusted XDG
+// composer/ dir; P2B2-6, P2B3-2, P2B4-1).
 func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
 	if c.opts.Home == "" {
 		return nil, false
@@ -1453,6 +1461,8 @@ func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
 	var dirs []string
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 		dirs = append(dirs, filepath.Join(x, "composer"))
+	} else if hasAnyXDGEnv(c.env) {
+		dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
 	} else {
 		dh, err := c.opts.Resolver.OpenDir("/etc/xdg", c.opts.Policy)
 		if err == nil {
@@ -1475,6 +1485,15 @@ func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
 		}
 	}
 	return nil, false
+}
+
+func hasAnyXDGEnv(env map[string]string) bool {
+	for k := range env {
+		if strings.HasPrefix(k, "XDG_") {
+			return true
+		}
+	}
+	return false
 }
 
 func composerCooldownDisabledEnv(env map[string]string) []string {
