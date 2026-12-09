@@ -182,8 +182,9 @@ holds it can write root's home there, with or without `sch`.
 
 The last part asks the kernel with `fchownat` on the directory. Known network
 filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `kAFS`, `CODA`, `CEPH`, `9p`,
-`NCP`) are refused before `fchownat` via `fstatfs` (decision 21; FUSE awaits
-measurement of the Hatch VM's filesystem type). Read-only `sch preflight` and
+`NCP`) and FUSE, whatever its mount options, are refused before `fchownat` via
+`fstatfs` (decision 21). The Hatch VM's home is btrfs (FROM REPORTS, 2026-12-05
+probe), so it is not refused. Read-only `sch preflight` and
 `sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
 so directory change times are untouched (note: a directory whose `65534` group
 is actually mapped inside the namespace previews with an unverified note on
