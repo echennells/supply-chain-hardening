@@ -497,18 +497,17 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 	entry.PriorGID = cloneUint32Ptr(entry.PriorGID)
 	if prev, ok := rec.Files[path]; ok && prev.Prior != "" {
 		editedAfterApply := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
-		postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting)
-		if !postApplyBackup {
-			if prev.Prior == PriorBackup && editedAfterApply {
-				// User edited a file whose pre-sch state is in prev.Backup
-				// (e.g. npm login after an initial merge that backed up dropped
-				// keys). Never advance prev.SHA256 while still pointing at
-				// stale prev.Backup, or `sch remove` would restore the older
-				// backup and erase the post-apply edit. Keep prev intact so
-				// `sch remove` sees the hash mismatch and leaves both alone.
-				entry = prev
-				entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
-			} else {
+		if prev.Prior == PriorBackup && editedAfterApply {
+			// P2C1-1 / P2C2-1: user edited a file whose pre-sch state is in
+			// prev.Backup. Never overwrite prev with a newer hash or a second
+			// post-apply backup (which would contain Apply #1's managed block
+			// and orphan the original 0600 secret backup). Keep prev intact so
+			// `sch remove` refuses cleanly on hash mismatch and leaves both.
+			entry = prev
+			entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
+		} else {
+			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting)
+			if !postApplyBackup {
 				entry.Prior = prev.Prior
 				entry.Backup = prev.Backup
 				entry.BackupSHA256 = prev.BackupSHA256

@@ -98,17 +98,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch remove: "+err.Error())
 		return 2
 	}
-	var userPol trust.Policy
-	if euid == 0 {
-		// P2C1-9 (Decision 21): skip fchownat on read-only dry runs.
-		if dryRun {
-			userPol = trust.RootCallerReadOnly()
-		} else {
-			userPol = trust.RootCaller()
-		}
-	} else {
-		userPol, _ = trust.PrivateGroup(r, euid, os.Getegid())
-	}
+	userPol := removeUserPolicy(r, euid, os.Getegid(), dryRun)
 
 	// Run root remove before user empty-dir cleanup so on bare-root apply
 	// overlapping directories (/root/.config, /root/.cargo) are empty when
@@ -289,23 +279,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 	recDirH, err := r.OpenDir(recDir, pol)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
-			// P2C1-7: under --home-only, if an outside-$HOME XDG_CONFIG_HOME
-			// holds a record.json, fail closed rather than silently exiting 0.
-			if extXDG != "" {
-				extDir := filepath.Join(extXDG, verify.UserRecordSubdir)
-				if eh, eerr := r.OpenDir(extDir, pol); eerr == nil {
-					em, serr := safefs.Stat(eh, root.RecordName)
-					eh.Close()
-					if serr == nil && em.Kind != safefs.Missing {
-						return []report.Result{{
-							Index: 1, Op: "record", Dest: filepath.Join(extDir, root.RecordName),
-							Outcome: report.Refused,
-							Detail:  "user record lives under XDG_CONFIG_HOME outside home; re-run without --home-only to remove it",
-						}}, true
-					}
-				}
-			}
-			return nil, false
+			return checkExtXDGRecord(r, pol, extXDG)
 		}
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
 	}
@@ -325,7 +299,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
 	}
 	if meta.Kind == safefs.Missing {
-		return nil, false
+		return checkExtXDGRecord(r, pol, extXDG)
 	}
 	if meta.Kind != safefs.Regular || meta.Info.Size > 1<<20 {
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "record is not a trusted regular file"}}, true
@@ -686,6 +660,43 @@ func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, conf
 		return true, &report.Result{Op: "remove_dir", Dest: d, Outcome: string(safefs.Unchanged), Detail: "directory not empty; left in place"}
 	}
 	return false, nil
+}
+
+func removeUserPolicy(r *trust.Resolver, euid, egid int, dryRun bool) trust.Policy {
+	if euid == 0 {
+		// P2C1-9 (Decision 21): skip fchownat on read-only dry runs.
+		if dryRun {
+			return trust.RootCallerReadOnly()
+		}
+		return trust.RootCaller()
+	}
+	pol, _ := trust.PrivateGroup(r, euid, egid)
+	return pol
+}
+
+// checkExtXDGRecord fails closed under --home-only when an outside-$HOME
+// XDG_CONFIG_HOME already holds a record.json (P2C1-7 / P2C2-3).
+func checkExtXDGRecord(r *trust.Resolver, pol trust.Policy, extXDG string) ([]report.Result, bool) {
+	if extXDG == "" {
+		return nil, false
+	}
+	extDir := filepath.Join(extXDG, verify.UserRecordSubdir)
+	eh, err := r.OpenDir(extDir, pol)
+	if err != nil {
+		return nil, false
+	}
+	em, serr := safefs.Stat(eh, root.RecordName)
+	eh.Close()
+	if serr == nil && em.Kind != safefs.Missing {
+		return []report.Result{{
+			Index:   1,
+			Op:      "record",
+			Dest:    filepath.Join(extDir, root.RecordName),
+			Outcome: report.Refused,
+			Detail:  "user record lives under XDG_CONFIG_HOME outside home; re-run without --home-only to remove it",
+		}}, true
+	}
+	return nil, false
 }
 
 func reverseStrings(s []string) {

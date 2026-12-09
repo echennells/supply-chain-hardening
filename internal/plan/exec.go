@@ -247,7 +247,31 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	switch cls {
 	case selfcheck.Ours:
 		opts.Prev = &ent.SHA256
-		sr.Prior = "absent"
+		if known, inKnown := e.KnownSHA[s.Dest]; inKnown && known == "" {
+			// P2C2-2 (P2C1-8): file existed identically before sch first ran
+			// (PriorPreexisting); save a 0600 copy before overwriting for a new
+			// policy window so sch remove restores the original pre-existing bytes.
+			if e.DryRun {
+				detail = "after a 0600 copy"
+			} else {
+				cp, reused, err := safefs.CopyBesideDedup(h, name)
+				if err != nil {
+					return "", "", StepRecord{}, err
+				}
+				sr.Prior = "backup"
+				sr.Backup = filepath.Base(cp)
+				sr.BackupSHA256 = existHex
+				sr.PriorMode = ent.Info.Perm()
+				sr.PriorGID = uint32Ptr(ent.Info.GID)
+				if reused {
+					detail = "an identical 0600 copy already exists at " + cp
+				} else {
+					detail = "the old file was copied to " + cp + " (0600)"
+				}
+			}
+		} else {
+			sr.Prior = "absent"
+		}
 	case selfcheck.Stock:
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
@@ -433,17 +457,20 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		opts.Prev = &ent.SHA256
 		sr.PriorMode = ent.Info.Perm()
 		sr.PriorGID = uint32Ptr(ent.Info.GID)
-		// P2C1-5: back up any existing npmrc when MergeWithOptions drops user
-		// lines (including identical keys like ignore-scripts=true where
-		// res.Copy is false). For already-tracked files, replacing only an
-		// intact managed block (even with appended user tokens) preserves every
-		// user byte without duplicating secrets on disk.
-		_, tracked := e.KnownSHA[s.Dest]
+		// P2C1-5 / P2C2-2: back up any existing npmrc when MergeWithOptions
+		// drops user lines (including identical keys like ignore-scripts=true
+		// where res.Copy is false), OR when overwriting a PriorPreexisting file
+		// (KnownSHA[dest] == "") for a new policy window. For already-tracked
+		// non-preexisting files, replacing only an intact managed block
+		// preserves every user byte without duplicating secrets on disk.
+		known, inKnown := e.KnownSHA[s.Dest]
+		preexisting := inKnown && known == ""
+		tracked := inKnown && known != ""
 		preserves := npmrc.AddedOnlyBlock(existing, res.Content, res.BlockLen)
 		if !preserves && tracked {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)
 		}
-		if res.Copy || !preserves {
+		if preexisting || res.Copy || !preserves {
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {

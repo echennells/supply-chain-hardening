@@ -1087,10 +1087,14 @@ func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, m
 	}
 	// Remove the backup copy only if it is still the verified single-link regular file.
 	if curB, serr := Stat(dir, backup); serr == nil && curB.Kind == Regular && curB.Info.SameFile(bent.Info) && curB.Info.Nlink == 1 {
-		if uerr := unix.Unlinkat(dir.Fd(), backup, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+		if uerr := unlinkBackupAt(dir.Fd(), backup, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
 			return Restored, refusal(dir, backup, "restored file, but backup copy could not be removed", uerr)
 		}
 	}
 	syncDir(dir)
 	return Restored, nil
 }
+
+// unlinkBackupAt is unix.Unlinkat in production; unit tests replace it to
+// verify P2C1-15 trailing backup unlink error accounting.
+var unlinkBackupAt = unix.Unlinkat

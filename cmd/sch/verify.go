@@ -123,6 +123,16 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	return rep.ExitCode(strict, failOn)
 }
 
+// rootAllowPath maps dest under a symlink/alias home (that resolved to
+// root.RootHome per rootHalfHandlesRootHome) onto root.RootHome's lexical
+// prefix so Allowlist.Match recognizes overlapping root-home files (P2C2-5).
+func rootAllowPath(dest, home string) string {
+	if home != "" && home != root.RootHome && strings.HasPrefix(dest, home+"/") {
+		return root.RootHome + dest[len(home):]
+	}
+	return dest
+}
+
 // rootHalfHandlesRootHome reports whether root.Gather will set HasRootHome=true
 // and home resolves to that exact same directory (P2C1-4).
 func rootHalfHandlesRootHome(r *trust.Resolver, allow root.Allowlist, home string) bool {
@@ -225,8 +235,9 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		if !rootManagesHome {
 			return false
 		}
-		_, okW := allow.Match(root.OpWriteFile, dest)
-		_, okM := allow.Match(root.OpMergeNpmrc, dest)
+		mapped := rootAllowPath(dest, hs.dir)
+		_, okW := allow.Match(root.OpWriteFile, mapped)
+		_, okM := allow.Match(root.OpMergeNpmrc, mapped)
 		return okW || okM
 	}
 

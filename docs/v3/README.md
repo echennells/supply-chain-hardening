@@ -1,10 +1,9 @@
-# supply-chain-hardening v3: the Go core
+# supply-chain-hardening v3 (`sch`)
 
-v3 is a rewrite of this project in Go: one static binary, `sch`. It is being
-built in gated steps; v2 (the bash scripts and the Ansible role) stays on main,
-unchanged, until v3 reaches parity. **Nothing here hardens a host yet.** This
-milestone (step 2) is the core every later step builds on. Do not run it on a
-host v2 hardened: its env layer sets nothing.
+v3 is a single static Go binary, `sch`, built in gated steps on `v3/main`. It
+implements `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
+`root-remove` with strict privilege separation between your user configs and
+root-owned system configs.
 
 ## How it splits the work
 

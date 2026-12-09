@@ -812,7 +812,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	skipRootOwned := uid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, home)
 	addWrite := func(dest, contentName, mode, scKind, marker, reason string, createOnly bool) {
 		if skipRootOwned {
-			if _, ok := allow.Match(root.OpWriteFile, dest); ok {
+			if _, ok := allow.Match(root.OpWriteFile, rootAllowPath(dest, home)); ok {
 				return
 			}
 		}

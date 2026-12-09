@@ -683,7 +683,8 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	sum := sha256.Sum256(res.Content)
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	cpName := ""
-	_, tracked := rec.Files[s.dest]
+	prevEnt, tracked := rec.Files[s.dest]
+	preexisting := tracked && prevEnt.Prior == PriorPreexisting
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
 		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
@@ -696,15 +697,16 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 			}
 			return report.Result{Op: string(s.op), Dest: s.dest, Outcome: string(safefs.Unchanged), Detail: strings.Join(notes, "; "), Reason: s.reason}
 		}
-		// P2C1-5: back up when MergeWithOptions drops any user line (including
-		// matching ignore-scripts=true where res.Copy is false). On already-
-		// tracked repeat applies, replacing only an intact managed block preserves
-		// every user byte (including appended tokens) without extra 0600 copies.
+		// P2C1-5 / P2C2-2: back up when MergeWithOptions drops any user line
+		// (including matching ignore-scripts=true where res.Copy is false), OR
+		// when overwriting a PriorPreexisting file for a new policy window. On
+		// already-tracked non-preexisting repeat applies, replacing only an
+		// intact managed block preserves every user byte without extra 0600 copies.
 		preserves := npmrc.AddedOnlyBlock(existing, res.Content, res.BlockLen)
-		if !preserves && tracked {
+		if !preserves && tracked && !preexisting {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)
 		}
-		if res.Copy || !preserves {
+		if preexisting || res.Copy || !preserves {
 			if e.DryRun {
 				notes = append(notes, "after a 0600 copy")
 			} else {
@@ -789,7 +791,29 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
 	}
-	_, tracked := rec.Files[s.dest]
+	prevEnt, tracked := rec.Files[s.dest]
+	preexisting := tracked && prevEnt.Prior == PriorPreexisting
+	cpName := ""
+	detail := ""
+	if preexisting && ent.Kind == safefs.Regular && ent.SHA256 != sum {
+		// P2C2-2 (P2C1-8): file existed identically before sch first ran; save
+		// a 0600 copy before overwriting for a new policy window so sch remove
+		// restores the original pre-existing bytes verbatim.
+		if e.DryRun {
+			detail = "after a 0600 copy"
+		} else {
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
+			if err != nil {
+				return refused(s, err.Error())
+			}
+			cpName = filepath.Base(cp)
+			if reused {
+				detail = "an identical 0600 copy already exists at " + cp
+			} else {
+				detail = "the old file was copied to " + cp + " (0600)"
+			}
+		}
+	}
 	out, err := safefs.CreateOrReplace(h, name, merged, opts)
 	if err != nil {
 		return refused(s, err.Error())
@@ -803,6 +827,13 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
+		case cpName != "":
+			pg := ent.Info.GID
+			entry.Prior = PriorBackup
+			entry.Backup = cpName
+			entry.BackupSHA256 = existHex
+			entry.PriorMode = ent.Info.Perm()
+			entry.PriorGID = &pg
 		case out == safefs.Unchanged && !tracked:
 			entry.Prior = PriorPreexisting
 		case out != safefs.Unchanged:
@@ -814,7 +845,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		}
 		rec.SetEntryWithPrev(s.dest, entry, existHex)
 	}
-	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
+	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: detail, Reason: s.reason}
 }
 
 // wrap puts the sch wrapper at a tool's name, as one unit (I8): an existing

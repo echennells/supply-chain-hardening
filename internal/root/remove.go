@@ -334,15 +334,13 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		livePerm := fs.FileMode(ent.Info.Perm())
 		mode &= livePerm
 		detail := "restored from " + entry.Backup
-		if entry.PriorMode&^uint32(0o644) != 0 {
-			detail += fmt.Sprintf(" (clamped mode from %04o to %04o to stay safe)", entry.PriorMode, mode)
-		}
 		gid := rootGID
 		liveGID := ent.Info.GID
 		origGID := liveGID
 		if entry.PriorGID != nil {
 			origGID = *entry.PriorGID
 		}
+		gidNarrowed := false
 		switch {
 		case origGID == 0 && liveGID == 0:
 			gid = rootGID
@@ -352,9 +350,12 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 			both := (mode >> 3) & mode & 0o007
 			mode = mode&^0o077 | both<<3 | both
 			gid = rootGID
+			gidNarrowed = true
 			detail += fmt.Sprintf(" (restored as root:root mode %04o; original group gid %d not restored to preserve privilege-separation invariants)", mode, origGID)
 		}
-		if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode && entry.PriorMode&^uint32(0o644) == 0 && origGID == liveGID {
+		if !gidNarrowed && entry.PriorMode&^uint32(0o644) != 0 {
+			detail += fmt.Sprintf(" (clamped mode from %04o to %04o to stay safe)", entry.PriorMode, mode)
+		} else if !gidNarrowed && entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
 			detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 		}
 		out, err := safefs.RestoreBackup(h, base, entry.Backup, bakSHA, maxConfigFile, safefs.Options{
