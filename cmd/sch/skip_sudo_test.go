@@ -65,7 +65,8 @@ func TestApplySkipRefusedBareRootAndUserRecord(t *testing.T) {
 		t.Fatalf("root record must not claim refused policy.json")
 	}
 
-	// User record excludes refused .yarnrc.yml AND pre-existing untouched CreateOnly pypoetry/config.toml.
+	// User record (keyed by lexical homeOf(0) == "/root") excludes refused
+	// .yarnrc.yml AND pre-existing untouched CreateOnly pypoetry/config.toml.
 	uRaw, ok := tr.Read("/var/roothome/.config/supply-chain-hardening/record.json")
 	if !ok {
 		t.Fatalf("missing user record.json")
@@ -74,14 +75,14 @@ func TestApplySkipRefusedBareRootAndUserRecord(t *testing.T) {
 	if err != nil || uRec.Intent == nil || uRec.Intent.ReleaseAgeHours != 72 {
 		t.Fatalf("user record intent wrong: err=%v rec=%+v", err, uRec)
 	}
-	if _, claimed := uRec.Files["/var/roothome/.yarnrc.yml"]; claimed {
+	if _, claimed := uRec.Files["/root/.yarnrc.yml"]; claimed {
 		t.Fatalf("user record must not claim refused .yarnrc.yml")
 	}
-	if _, claimed := uRec.Files["/var/roothome/.config/pypoetry/config.toml"]; claimed {
+	if _, claimed := uRec.Files["/root/.config/pypoetry/config.toml"]; claimed {
 		t.Fatalf("user record must not claim untouched CreateOnly pypoetry/config.toml")
 	}
-	if _, ok := uRec.Files["/var/roothome/.npmrc"]; !ok {
-		t.Fatalf("user record missing applied .npmrc")
+	if _, ok := uRec.Files["/root/.npmrc"]; !ok {
+		t.Fatalf("user record missing applied /root/.npmrc: %+v", uRec.Files)
 	}
 }
 

@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -12,6 +13,28 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
+
+var cmdSnapshotInoRe = regexp.MustCompile(` ino \d+ `)
+
+func assertSameFS(t *testing.T, tr *testfs.Tree, before map[string]string) {
+	t.Helper()
+	after := tr.Snapshot()
+	for p, b := range before {
+		a, ok := after[p]
+		if !ok {
+			t.Errorf("missing after remove: %s (was %s)", p, b)
+			continue
+		}
+		if cmdSnapshotInoRe.ReplaceAllString(a, " ino * ") != cmdSnapshotInoRe.ReplaceAllString(b, " ino * ") {
+			t.Errorf("changed: %s\n  before: %s\n  after:  %s", p, b, a)
+		}
+	}
+	for p, a := range after {
+		if _, ok := before[p]; !ok {
+			t.Errorf("leftover after remove: %s (%s)", p, a)
+		}
+	}
+}
 
 func TestRemoveCLIErrorsAndSudoGuard(t *testing.T) {
 	if code, _, _ := runSch("", "sch", "remove", "--help"); code != 0 {
@@ -57,17 +80,19 @@ func TestBareRootApplyThenRemoveRoundTrip(t *testing.T) {
 	}
 	tr.SameSnapshot(afterApply)
 
-	// Real remove restores exact pre-apply snapshot (including keeping CreateOnly poetry untouched!).
+	// Real remove restores exact pre-apply state (ignoring fresh inode numbers
+	// from atomic temp+rename, keeping CreateOnly poetry untouched!).
 	if code, out, errs := runSch("", "sch", "remove"); code != 0 || !strings.Contains(out, "remove complete") {
 		t.Fatalf("remove: code=%d\nout=%s\nerr=%s", code, out, errs)
 	}
-	tr.SameSnapshot(before)
+	assertSameFS(t, tr, before)
 
-	// Second remove is an idempotent no-op.
+	// Second remove is an idempotent no-op (exact inode snapshot match).
+	afterRemove := tr.Snapshot()
 	if code, out, errs := runSch("", "sch", "remove"); code != 0 || !strings.Contains(out, "nothing recorded to remove") {
 		t.Fatalf("second remove: code=%d\nout=%s\nerr=%s", code, out, errs)
 	}
-	tr.SameSnapshot(before)
+	tr.SameSnapshot(afterRemove)
 }
 
 func TestHelperRemoveAsUser(t *testing.T) {
@@ -108,7 +133,7 @@ func TestNonRootRemoveHomeOnlyAndOutsideHomeGuard(t *testing.T) {
 	if err != nil || !strings.Contains(outR, "EXIT 0") || !strings.Contains(outR, "ROOT_REMOVE_SUDO=0") {
 		t.Fatalf("user remove (no root record): %v\n%s", err, outR)
 	}
-	tr.SameSnapshot(before)
+	assertSameFS(t, tr, before)
 
 	// When root DOES have record.json, plain `sch remove` makes 1 sudo call to root-remove.
 	tr.Dirs(root.RecordDir)
@@ -119,6 +144,7 @@ func TestNonRootRemoveHomeOnlyAndOutsideHomeGuard(t *testing.T) {
 	}
 
 	// Tampered user record listing a path outside $HOME is strictly refused.
+	tr.Dirs("/tmp")
 	tr.File("/tmp/victim-outside", "keep\n", testfs.UID, testfs.UserGID, 0o600)
 	tr.Dir("/home/u/.config", testfs.UID, testfs.UserGID, 0o755)
 	tr.Dir("/home/u/.config/supply-chain-hardening", testfs.UID, testfs.UserGID, 0o755)

@@ -6,12 +6,38 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
+
+var snapshotInoRe = regexp.MustCompile(` ino \d+ `)
+
+// assertSameFS checks that tr matches before on every path, type, mode, uid,
+// gid, link count, and byte content, ignoring only inode numbers allocated by
+// atomic temp-file + rename replacement (decision 5).
+func assertSameFS(t *testing.T, tr *testfs.Tree, before map[string]string) {
+	t.Helper()
+	after := tr.Snapshot()
+	for p, b := range before {
+		a, ok := after[p]
+		if !ok {
+			t.Errorf("missing after remove: %s (was %s)", p, b)
+			continue
+		}
+		if snapshotInoRe.ReplaceAllString(a, " ino * ") != snapshotInoRe.ReplaceAllString(b, " ino * ") {
+			t.Errorf("changed: %s\n  before: %s\n  after:  %s", p, b, a)
+		}
+	}
+	for p, a := range after {
+		if _, ok := before[p]; !ok {
+			t.Errorf("leftover after remove: %s (%s)", p, a)
+		}
+	}
+}
 
 func TestRootRemoveFullRoundTrip(t *testing.T) {
 	tr, ex := hostTree(t)
@@ -58,12 +84,13 @@ func TestRootRemoveFullRoundTrip(t *testing.T) {
 	}
 	tr.SameSnapshot(afterApply)
 
-	// Real remove restores the filesystem to the EXACT pre-apply snapshot!
+	// Real remove restores the filesystem to the EXACT pre-apply state (ignoring
+	// fresh inode numbers from atomic temp+rename restores).
 	rs := ex.Remove(context.Background())
 	if report.AnyRefused(rs) {
 		t.Fatalf("Remove refused: %+v", rs)
 	}
-	tr.SameSnapshot(before)
+	assertSameFS(t, tr, before)
 }
 
 func TestRootRemoveLeavesModifiedFilesAndPrunesRecord(t *testing.T) {
