@@ -20,4 +20,10 @@ const (
 	recordMode     fs.FileMode = 0o644
 	recordDirMode  fs.FileMode = 0o755
 	lockMode       fs.FileMode = 0o600
+	// privateMode is root's private record's (decision 2 as amended, XR1-2):
+	// the hashes in it are of files other accounts may not read.
+	privateMode fs.FileMode = 0o600
+	// xdgConfigDirMode is root's own ~/.config when root makes it: 0700, as
+	// the XDG base directory spec asks of $XDG_CONFIG_HOME (XR1-1).
+	xdgConfigDirMode fs.FileMode = 0o700
 )

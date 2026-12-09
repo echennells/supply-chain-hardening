@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -70,6 +71,7 @@ type runCtx struct {
 	sysRec       root.Record
 	hasSysRec    bool
 	sysRecErr    error
+	sysPrivErr   error // root's private record (XR1-2), read only as root
 	userRec      root.Record
 	hasUserRec   bool
 	userRecErr   error
@@ -204,6 +206,11 @@ func (c *runCtx) resolveXDG() string {
 
 func (c *runCtx) loadRecords() {
 	c.sysRec, c.hasSysRec, c.sysRecErr = root.ReadRecord(c.opts.Resolver, c.opts.Allow)
+	if c.isRoot && c.hasSysRec {
+		// Decision 2 as amended (XR1-2): the hashes of files others may not
+		// read, and of every backup, are in root's 0600 private record.
+		c.sysPrivErr = root.ReadPrivate(c.opts.Resolver, c.opts.Allow, &c.sysRec)
+	}
 	if !c.isRoot && c.xdg != "" {
 		up := UserRecordPath(c.xdg)
 		raw, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, up, 1<<20)
@@ -319,11 +326,91 @@ func (c *runCtx) runRootChecks() {
 			rowMeta{skipTools: true})
 	}
 
+	c.checkRootRecordHashes()
 	c.checkRootToolOwnership(false)
 	c.checkSystemNpmrcCredentials()
 	c.checkRootConfigFiles()
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
+}
+
+// checkRootRecordHashes, as root, compares each config file root's record
+// lists with the hash recorded for it, the private ones included (decision 2
+// as amended, XR1-2). A file changed since root wrote it is WEAK: sch remove
+// leaves it alone. Wrappers and moved tools are judged by the wrapper rows.
+func (c *runCtx) checkRootRecordHashes() {
+	if !c.hasSysRec {
+		return
+	}
+	if c.sysPrivErr != nil {
+		c.report.add(StatusWEAK, EvidencePresent, "hardening run record hashes",
+			fmt.Sprintf("root's private record at %s could not be read: %s; the files whose hashes it holds were not compared", root.RecordDir+"/"+root.PrivateName, c.sysPrivErr.Error()),
+			rowMeta{skipTools: true})
+	}
+	paths := make([]string, 0, len(c.sysRec.Files))
+	for p := range c.sysRec.Files {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	var changed, unknown []string
+	same := 0
+	for _, p := range paths {
+		ent := c.sysRec.Files[p]
+		if ent.Link != "" {
+			continue
+		}
+		if _, _, ok := c.opts.Allow.MatchFileOp(p); !ok {
+			continue
+		}
+		want, ok := root.ParseSHA256(ent.SHA256)
+		if !ok {
+			unknown = append(unknown, trust.Quote(p))
+			continue
+		}
+		data, ok := c.readTrustedRootFile(filepath.Dir(p), filepath.Base(p))
+		if !ok || sha256.Sum256(data) != want {
+			changed = append(changed, trust.Quote(p))
+			continue
+		}
+		same++
+	}
+	switch {
+	case len(changed) > 0 || len(unknown) > 0:
+		var parts []string
+		if len(changed) > 0 {
+			parts = append(parts, "changed or unreadable since root wrote them (sch remove leaves these alone): "+strings.Join(changed, ", "))
+		}
+		if len(unknown) > 0 {
+			parts = append(parts, "no hash recorded: "+strings.Join(unknown, ", "))
+		}
+		c.report.add(StatusWEAK, EvidencePresent, "hardening run record hashes", strings.Join(parts, "; "), rowMeta{skipTools: true})
+	case same > 0:
+		c.report.add(StatusOK, EvidencePresent, "hardening run record hashes",
+			fmt.Sprintf("%d recorded config file(s) hold what root wrote", same), rowMeta{skipTools: true})
+	}
+}
+
+// noteRootPrivateHashes, for any account but root, names the files root's
+// record lists whose hashes only root may read (decision 2 as amended,
+// XR1-2): this account cannot read those files either, so they are checkable
+// only with sudo sch verify.
+func (c *runCtx) noteRootPrivateHashes() {
+	if !c.hasSysRec {
+		return
+	}
+	var priv []string
+	for p, ent := range c.sysRec.Files {
+		if ent.SHA256Private {
+			priv = append(priv, trust.Quote(p))
+		}
+	}
+	if len(priv) == 0 {
+		return
+	}
+	slices.Sort(priv)
+	c.report.add(StatusNA, EvidenceByDesign, "hardening run record hashes",
+		fmt.Sprintf("%s: not world-readable, and its hash is in root's private record; checkable only with sudo sch verify", strings.Join(priv, ", ")),
+		rowMeta{skipTools: true})
 }
 
 func (c *runCtx) runUserChecks() {
@@ -332,6 +419,7 @@ func (c *runCtx) runUserChecks() {
 			fmt.Sprintf("system record at %s could not be read: %s", root.RecordDir+"/"+root.RecordName, c.sysRecErr.Error()),
 			rowMeta{skipTools: true})
 	}
+	c.noteRootPrivateHashes()
 	if c.userRecErr != nil {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening user record",
 			fmt.Sprintf("user record at %s could not be read: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),

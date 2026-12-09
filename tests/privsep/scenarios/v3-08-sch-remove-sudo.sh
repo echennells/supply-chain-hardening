@@ -50,6 +50,7 @@ control_check() {
   control_expect "/etc/uv/uv.toml removed" test ! -e /etc/uv/uv.toml
   control_expect "/etc/uv empty dir removed" test ! -e /etc/uv
   control_expect "root record.json removed" test ! -e /var/lib/supply-chain-hardening/record.json
+  control_expect "root record-private.json removed (XR1-2)" test ! -e /var/lib/supply-chain-hardening/record-private.json
   control_expect "root record dir removed" test ! -e /var/lib/supply-chain-hardening
   control_expect "dev ~/.npmrc block removed" bash -c '! grep -q "supply-chain-hardening" /home/dev/.npmrc'
   control_expect "dev ~/.npmrc registry preserved" grep -qx 'registry=https://dev.corp.invalid/' /home/dev/.npmrc

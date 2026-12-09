@@ -94,7 +94,7 @@ func compute(o Options, f Facts) ([]step, error) {
 				})
 			} else {
 				steps = append(steps,
-					step{op: OpEnsureDir, dest: RootHome + "/.config", mode: configDirMode, reason: "root's config directory (sudo coverage)"},
+					step{op: OpEnsureDir, dest: RootHome + "/.config", mode: xdgConfigDirMode, reason: "root's config directory (sudo coverage)"},
 					step{op: OpEnsureDir, dest: RootHome + "/.config/composer", mode: configDirMode, reason: "root's composer config directory (sudo coverage)"},
 					step{
 						op: OpWriteFile, dest: RootHome + "/.config/composer/config.json", mode: configFileMode,
@@ -316,6 +316,14 @@ func notApplied(rs []report.Result, why string) []report.Result {
 // truncates, chmods or chowns an existing .lock, it only flocks it, so a hard
 // link to it gives nothing; and any account on the same filesystem can add
 // one (macOS has no protected_hardlinks), which would block every run.
+//
+// The lock must still be on the file at the lock's name (XR1-6). A remove
+// that finishes unlinks .lock while it holds the lock; a run that opened the
+// old file just before could then lock that unlinked inode while a third run
+// makes and locks a new .lock, and both would run. So once locked, the name
+// is looked at again: it must be the very file locked (same device and
+// inode), and that file must still have a link. If not, the run lets go and
+// tries again, a few times, then refuses.
 func (e *Executor) lock() (func(), error) {
 	pd, err := e.openAllowedDir(OpEnsureDir, RecordDir)
 	if err != nil {
@@ -331,33 +339,70 @@ func (e *Executor) lock() (func(), error) {
 		return nil, fmt.Errorf("the record directory: %v", err)
 	}
 	defer d.Close()
-	fd, err := openLock(d.Fd())
+	for try := 0; try < lockTries; try++ {
+		fd, err := lockOnce(d.Fd())
+		if err != nil {
+			return nil, err
+		}
+		if fd >= 0 {
+			return func() { unix.Close(fd) }, nil
+		}
+	}
+	return nil, fmt.Errorf("the lock file %s/%s was replaced each time it was locked; nothing was changed", RecordDir, LockName)
+}
+
+// lockTries is how many times lock takes the lock before it gives up on a
+// lock file that keeps being replaced.
+const lockTries = 3
+
+// lockOnce opens, judges and locks the lock file once. It returns the locked
+// descriptor, or -1 and no error when what it locked is no longer the file at
+// the lock's name (lock tries again).
+func lockOnce(dirfd int) (int, error) {
+	fd, err := openLock(dirfd)
 	if err != nil {
-		return nil, fmt.Errorf("the lock file: %v", err)
+		return -1, fmt.Errorf("the lock file: %v", err)
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		unix.Close(fd)
-		return nil, fmt.Errorf("the lock file cannot be examined: %v", err)
+		return -1, fmt.Errorf("the lock file cannot be examined: %v", err)
 	}
 	info := trust.StatInfo(&st)
 	if !info.IsRegular() {
 		unix.Close(fd)
-		return nil, fmt.Errorf("the lock file %s/%s is not a regular file (mode %06o)", RecordDir, LockName, info.Mode)
+		return -1, fmt.Errorf("the lock file %s/%s is not a regular file (mode %06o)", RecordDir, LockName, info.Mode)
 	}
 	if info.UID != rootUID || info.GID != rootGID || info.Perm()&0o077 != 0 {
 		unix.Close(fd)
-		return nil, fmt.Errorf("the lock file %s/%s has an unexpected owner or mode (uid %d, gid %d, mode %04o)",
+		return -1, fmt.Errorf("the lock file %s/%s has an unexpected owner or mode (uid %d, gid %d, mode %04o)",
 			RecordDir, LockName, info.UID, info.GID, info.Perm())
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		unix.Close(fd)
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, errors.New("another sch root-apply is running; nothing was changed")
+			return -1, errors.New("another sch root-apply is running; nothing was changed")
 		}
-		return nil, fmt.Errorf("the lock file cannot be locked: %v", err)
+		return -1, fmt.Errorf("the lock file cannot be locked: %v", err)
 	}
-	return func() { unix.Close(fd) }, nil
+	// XR1-6: what is locked must still be the file at the lock's name.
+	var held, named unix.Stat_t
+	if err := unix.Fstat(fd, &held); err != nil {
+		unix.Close(fd)
+		return -1, fmt.Errorf("the lock file cannot be examined: %v", err)
+	}
+	if err := unix.Fstatat(dirfd, LockName, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		unix.Close(fd)
+		if errors.Is(err, unix.ENOENT) {
+			return -1, nil
+		}
+		return -1, fmt.Errorf("the lock file cannot be examined: %v", err)
+	}
+	if !trust.StatInfo(&held).SameFile(trust.StatInfo(&named)) || held.Nlink < 1 {
+		unix.Close(fd)
+		return -1, nil
+	}
+	return fd, nil
 }
 
 // lockOpen: never a link, never a terminal, never a blocking open. O_RDWR,
@@ -555,7 +600,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(s.mode))}
 		switch {
 		case ent.Kind == safefs.Missing || v2Ours:
 			entry.Prior = PriorAbsent
@@ -566,8 +611,18 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 			entry.BackupSHA256 = existHex
 			entry.PriorMode = ent.Info.Perm()
 			entry.PriorGID = &gid
-		case ent.Kind == safefs.Regular && out == safefs.Unchanged && !tracked:
+		case ent.Kind == safefs.Regular && ent.SHA256 == sum && !tracked:
+			// It already held exactly this content (XR1-3). Where its
+			// owner, group or mode differed, apply has just set ours; they
+			// are recorded so remove puts back what it safely can, and it
+			// is never removed as if sch had made it.
 			entry.Prior = PriorPreexisting
+			if out != safefs.Unchanged {
+				uid, gid := ent.Info.UID, ent.Info.GID
+				entry.PriorMode = ent.Info.Perm()
+				entry.PriorUID = &uid
+				entry.PriorGID = &gid
+			}
 		}
 		rec.SetEntryWithPrev(s.dest, entry, existHex)
 	}
@@ -689,7 +744,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		opts.Prev = &ent.SHA256
 		if res.Unchanged && ent.Info.Perm() == uint32(mode) && ent.Info.UID == rootUID {
 			if !e.DryRun {
-				entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+				entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(mode))}
 				if !tracked {
 					entry.Prior = PriorPreexisting
 				}
@@ -732,7 +787,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(mode))}
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
@@ -823,7 +878,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		if ent.Kind == safefs.Regular {
 			existHex = hex.EncodeToString(ent.SHA256[:])
 		}
-		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:])}
+		entry := RecordEntry{SHA256: hex.EncodeToString(sum[:]), SHA256Private: notWorldReadable(uint32(mode))}
 		switch {
 		case ent.Kind == safefs.Missing:
 			entry.Prior = PriorAbsent
@@ -864,7 +919,7 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		if err != nil {
 			return refused(s, err.Error())
 		}
-		rec.set(s.dest, sum)
+		rec.set(s.dest, sum, notWorldReadable(uint32(s.mode)))
 		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Reason: s.reason}
 	}
 	if ent.Kind != safefs.Regular && ent.Kind != safefs.Symlink {
@@ -883,11 +938,13 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 		}
 		return refused(s, fmt.Sprintf("the wrapper could not be installed, so the tool was moved back: %v", err))
 	}
-	rec.set(s.dest, sum)
+	rec.set(s.dest, sum, notWorldReadable(uint32(s.mode)))
 	if ent.Kind == safefs.Symlink {
 		rec.setLink(real, ent.Target)
 	} else {
-		rec.set(real, ent.SHA256)
+		// The tool keeps its inode, so its mode: a tool others may not read
+		// keeps its hash private (decision 2 as amended).
+		rec.set(real, ent.SHA256, notWorldReadable(ent.Info.Perm()))
 	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: "wrapped", Detail: "the tool is at " + real, Reason: s.reason}
 }

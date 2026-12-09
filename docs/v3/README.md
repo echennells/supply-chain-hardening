@@ -18,7 +18,12 @@ root-owned system configs.
   without `--skip-refused`, neither half is written. `--skip-refused` applies
   every clean step, leaves refused files untouched, records only applied files
   plus declared policy intent (when at least one file step succeeded), and
-  exits `1` if any step was refused. `--home-only` skips the root half and
+  exits `1` if any step was refused. Your record is
+  `<XDG config home>/supply-chain-hardening/record.json`, yours and 0600 in a
+  0700 directory (XR1-1): it holds the SHA-256 of files that may hold a token,
+  such as `~/.npmrc` and its 0600 copies. A config home `sch` makes is 0700,
+  and the next apply narrows a record or record directory left wider.
+  `--home-only` skips the root half and
   confines writes under `$HOME`. Started under `sudo`, `doas`, or `pkexec`,
   `sch apply` refuses ("run as yourself"). Bare-root runs (containers, CI)
   handle overlapping allowlisted root-home configs once inside the root half.
@@ -38,25 +43,45 @@ root-owned system configs.
   something holds an exclusive lock on `.lock` there (root-owned 0600, owner
   and mode set when root creates it), so concurrent runs cannot interfere and
   unprivileged accounts cannot block it: root only locks that file, never
-  writes, chmods or chowns it, so its link count is not judged. A run with
-  nothing to do takes no lock and creates neither. An existing file is
-  replaced only if root's record (`record.json` there, root-owned 0644) says
-  root wrote it, or it already holds the new content, or you passed
-  `--accept-overwrite=<path>` (then a 0600 copy is made first).
+  writes, chmods or chowns it, so its link count is not judged. Once locked,
+  the file at `.lock` must still be the one locked (same device and inode,
+  still linked); a remove that just unlinked it makes the run try again, and
+  after three tries it refuses (XR1-6). A run with nothing to do takes no lock
+  and creates neither. An existing file is replaced only if root's record
+  (`record.json` there, root-owned 0644) says root wrote it, or it already
+  holds the new content, or you passed `--accept-overwrite=<path>` (then a
+  0600 copy is made first). Decision 2 amended by Eric 2026-12-09 (XR1-2): the
+  SHA-256 of every recorded file that is not world-readable (`mode & 0o004 ==
+  0`, such as a 0640 `/etc/npmrc` with a token), and of every 0600 copy, is
+  not in `record.json` but in `record-private.json` beside it, root-owned
+  0600, so no other account gets a hash to test guesses against. Root writes
+  it with every record and reads it in apply, remove and verify; if it is
+  missing or damaged, nothing whose hash it held counts as root's, remove
+  refuses, and the next apply writes it again. A root record in an earlier v3
+  format (`sch.record/v1`) is refused as unreadable.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
-  read-only and zero-exec; as a normal user it runs offline tool probes from `/`
-  and reads optional policy intent from root and per-user `record.json`.
+  read-only and zero-exec, and compares each config file root's record lists
+  with its recorded SHA-256, the private ones included; as a normal user it
+  runs offline tool probes from `/`, reads optional policy intent from root
+  and per-user `record.json`, and names the recorded files whose hashes only
+  root may read as checkable only with `sudo sch verify`.
 - **`sch remove`** (`[--dry-run] [--home-only]`) reverts recorded hardening
   changes strictly from root and per-user `record.json` in reverse order:
   verifies and restores single-link `0600` backups (then deletes them), strips
   intact managed blocks from `npmrc` and `/etc/environment` (preserving any
   post-apply user lines), unlinks created files matching their recorded SHA-256,
-  leaves pre-existing identical and post-apply modified files untouched,
-  refuses restores when access or default POSIX ACLs are present, preserves
-  safe modes/groups, removes empty directories created by `sch`, and removes
-  `record.json` (plus `.lock` and empty record directory for root) when clean.
+  leaves post-apply modified files untouched, leaves in place a file that held
+  exactly `sch`'s content before `sch` wrote it, putting back the narrower
+  mode or group apply replaced where that is safe but never another owner,
+  and leaves a file whose entry in root's record does not say what was there
+  before `sch` (XR1-3), refuses a file whose post-apply edit a later apply copied aside and
+  names both 0600 copies (XR1-4), refuses restores when access or default
+  POSIX ACLs are present, preserves safe modes/groups, removes empty
+  directories created by `sch`, and removes `record.json` (plus
+  `record-private.json`, `.lock` and the empty record directory for root)
+  when clean.
   Skips `sudo` when root has no `record.json`; refuses under `sudo`/`doas`/`pkexec`.
 - **`sch root-remove`** (`[--dry-run]`) is the zero-exec root removal half
   invoked by `sch remove` via `sudo -- <sch> root-remove`. It changes to `/`,

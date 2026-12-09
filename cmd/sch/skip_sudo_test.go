@@ -53,13 +53,14 @@ func TestApplySkipRefusedBareRootAndUserRecord(t *testing.T) {
 	}
 
 	// Root record excludes refused policy.json and records declared intent (72h + podman).
-	rRaw, ok := tr.Read(root.RecordDir + "/" + root.RecordName)
-	if !ok {
-		t.Fatalf("missing root record.json")
+	rr, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	rRec, err := root.ParseRecord([]byte(rRaw))
-	if err != nil || rRec.Intent == nil || rRec.Intent.ReleaseAgeHours != 72 || !rRec.Intent.Podman {
-		t.Fatalf("root record intent wrong: err=%v rec=%+v", err, rRec)
+	defer rr.Close()
+	rRec, found, err := root.ReadRecord(rr, root.DefaultAllowlist())
+	if err != nil || !found || rRec.Intent == nil || rRec.Intent.ReleaseAgeHours != 72 || !rRec.Intent.Podman {
+		t.Fatalf("root record intent wrong: found=%v err=%v rec=%+v", found, err, rRec)
 	}
 	if _, claimed := rRec.Files["/etc/containers/policy.json"]; claimed {
 		t.Fatalf("root record must not claim refused policy.json")

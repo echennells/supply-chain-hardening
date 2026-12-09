@@ -49,7 +49,8 @@ var (
 
 // rootRules is the root allowlist: the /etc files v2 writes (minus what v3
 // drops: the root refresh timer and the docker socket shim), npm's global
-// config files (merge only), the record and its directory, and wrappers for
+// config files (merge only), the record, its private half (decision 2 as
+// amended, XR1-2) and their directory, and wrappers for
 // the tools v2 wraps in root-owned bin directories. Nothing in
 // /usr/local/libexec yet: root installs no helper there until a pinned,
 // verified download exists, and then under exact names. Auxiliary files root
@@ -73,6 +74,7 @@ var rootRules = []Rule{
 	{Path: RootHome + "/.config/composer/config.json", Ops: write},
 	{Path: RootHome + "/.composer/config.json", Ops: write},
 	{Path: RecordDir + "/" + RecordName, Ops: write},
+	{Path: RecordDir + "/" + PrivateName, Ops: write},
 
 	{Path: "/etc/uv", Ops: mkdir},
 	{Path: "/etc/containers", Ops: mkdir},

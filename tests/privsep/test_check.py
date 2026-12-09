@@ -1613,18 +1613,20 @@ class V3DefaultDenyGate(unittest.TestCase):
         # The home named: the walk to it is allowed.
         self.assertEqual(self._v3_rules(self._run(walk, v3_allow_root_home=True, v3_no_writes=True, v3_root_home=home)), [])
         # Naming a home does nothing without allow_root_home or home_only.
-        self.assertEqual(len(self._v3_rules(self._run(walk, v3_root_home=home))), 4)
+        self.assertEqual(len(self._v3_rules(self._run(walk, v3_no_writes=True, v3_root_home=home))), 4)
         # Only that home and the directories above it: another home stays denied.
         other = ('10 newfstatat(5</home>, "dev", {st_mode=S_IFDIR|0755, st_size=4096, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'
                  '10 +++ exited with 0 +++\n')
-        self.assertTrue(self._v3_rules(self._run(other, v3_allow_root_home=True, v3_root_home=home)))
-        # Writes follow the home too.
+        self.assertTrue(self._v3_rules(self._run(other, v3_allow_root_home=True, v3_no_writes=True, v3_root_home=home)))
+        # Writes below a home other than /root are never allowed (XR1-7): a
+        # run that may write cannot name one, and with no_writes they are
+        # denied.
         w_home = ('10 openat(AT_FDCWD</>, "/home/mallory/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</home/mallory/.npmrc>\n'
                   '10 +++ exited with 0 +++\n')
         w_root = ('10 openat(AT_FDCWD</>, "/root/.npmrc", O_WRONLY|O_CREAT, 0600) = 3</root/.npmrc>\n'
                   '10 +++ exited with 0 +++\n')
-        self.assertEqual(self._v3_rules(self._run(w_home, v3_home_only=True, v3_root_home=home)), [])
-        self.assertTrue(self._v3_rules(self._run(w_root, v3_home_only=True, v3_root_home=home)))
+        with self.assertRaises(ValueError):
+            self._run(w_home, v3_home_only=True, v3_root_home=home)
         self.assertTrue(self._v3_rules(self._run(w_home, v3_allow_root_home=True, v3_no_writes=True, v3_root_home=home)))
         # CONTROL: the default is unchanged.
         self.assertEqual(self._v3_rules(self._run(w_root, v3_home_only=True)), [])
@@ -1633,6 +1635,26 @@ class V3DefaultDenyGate(unittest.TestCase):
         for bad in ("/", "home/mallory", "/home/mallory/", "/home/../root", "/home//mallory"):
             with self.assertRaises(ValueError):
                 check.V3Policy(allow_root_home=True, root_home=bad)
+
+    def test_root_home_other_than_root_needs_no_writes(self):
+        """Review XR1-7. With allow_root_home (or home_only) the judge allows
+        every root write below the home, so a home other than /root, which is
+        another account's, is accepted only with home_refused or no_writes.
+        On 0034821 the first two constructions were accepted."""
+        home = "/home/mallory"
+        for bad in (dict(allow_root_home=True), dict(home_only=True),
+                    dict(allow_root_home=True, allow_remove=True), dict()):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    check.V3Policy(root_home=home, **bad)
+        # Allowed: a run that writes nothing, or that must refuse the home.
+        check.V3Policy(allow_root_home=True, no_writes=True, root_home=home)
+        check.V3Policy(allow_root_home=True, no_writes=True, home_refused=True, root_home=home)
+        # CONTROL: /root itself still may be written with allow_root_home.
+        pol = check.V3Policy(allow_root_home=True)
+        self.assertTrue(pol.allow_write("/root/.npmrc", "open-write"))
+        self.assertFalse(check.V3Policy(allow_root_home=True, no_writes=True,
+                                        root_home=home).allow_write(home + "/.npmrc", "open-write"))
 
     def test_refused_root_home(self):
         """Review 1 of v3/env-fixes, EF1-3. Where the root product must refuse
