@@ -1007,6 +1007,13 @@ func RemoveEmptyDir(dir *trust.Handle, name string, o Options) (Outcome, error) 
 // Refuses without modifying either file if backup is missing/tampered/wrong-owner
 // or if live name does not match o.Prev (when non-nil).
 func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, maxBytes int64, o Options) (Outcome, error) {
+	return RestoreBackupFunc(dir, name, backup, backupSHA, maxBytes, o, nil)
+}
+
+// RestoreBackupFunc is RestoreBackup, except that what is put back is
+// transform of the verified copy's bytes (P2C3-1: a copy of a merged npmrc
+// without sch's block). A transform error refuses, and changes neither file.
+func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byte, maxBytes int64, o Options, transform func([]byte) ([]byte, error)) (Outcome, error) {
 	if err := checkDir(dir, name); err != nil {
 		return "", err
 	}
@@ -1046,6 +1053,13 @@ func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, m
 	}
 	if bent.ACL {
 		return "", refusal(dir, name, "backup copy "+backup+" has an ACL, which a restore would not keep; left alone", nil)
+	}
+	if transform != nil {
+		out, terr := transform(data)
+		if terr != nil {
+			return "", refusal(dir, name, terr.Error()+"; left alone (backup kept at "+backup+")", nil)
+		}
+		data = out
 	}
 
 	meta, err := Stat(dir, name)

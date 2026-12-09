@@ -343,13 +343,14 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 			continue
 		}
 		entry := root.RecordEntry{
-			SHA256:       sumHex,
-			Prior:        sr.Prior,
-			Backup:       sr.Backup,
-			BackupSHA256: sr.BackupSHA256,
-			PriorMode:    sr.PriorMode,
-			PriorUID:     sr.PriorUID,
-			PriorGID:     sr.PriorGID,
+			SHA256:         sumHex,
+			Prior:          sr.Prior,
+			Backup:         sr.Backup,
+			BackupSHA256:   sr.BackupSHA256,
+			BackupHasBlock: sr.BackupHasBlock && sr.Prior == root.PriorBackup,
+			PriorMode:      sr.PriorMode,
+			PriorUID:       sr.PriorUID,
+			PriorGID:       sr.PriorGID,
 		}
 		rec.SetEntryWithPrev(s.Dest, entry, sr.ExistingSHA256)
 	}

@@ -73,6 +73,9 @@ type StepRecord struct {
 	PriorUID       *uint32 // with Prior "preexisting": the owner it had (XR1-3)
 	PriorGID       *uint32
 	KeptCreate     bool // existing CreateOnly file left untouched
+	// BackupHasBlock (P2C3-1): the copy is of an npmrc sch made or merged
+	// into, sch's block included; remove puts it back without the block.
+	BackupHasBlock bool
 }
 
 // preexisting is the record of a file that already held exactly the content
@@ -506,6 +509,11 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 				sr.Prior = "backup"
 				sr.Backup = filepath.Base(cp)
 				sr.BackupSHA256 = existHex
+				// P2C3-1: a tracked npmrc that is not preexisting holds
+				// sch's block from an earlier apply. (Where the record
+				// already names a copy from before sch, the record keeps that
+				// one, and this flag is not used.)
+				sr.BackupHasBlock = tracked
 				if reused {
 					notes = append(notes, "an identical 0600 copy already exists at "+cp)
 				} else {

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -69,7 +68,11 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	}
 
 	rec, prev, recProblem := loadRecord(e)
-	if recProblem != nil {
+	// XF1-4: when only the private record cannot be used (missing, damaged,
+	// or written with another record.json), the entries that need a hash it
+	// held are refused one by one, and the rest are removed as usual.
+	var privProblem privateProblem
+	if recProblem != nil && !errors.As(recProblem, &privProblem) {
 		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: recProblem.Error(), Reason: "root's record of what it wrote"}}
 	}
 	if prev.record == nil {
@@ -102,6 +105,16 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
 				Detail: filepath.Base(dest) + " cannot be listed as a regular file entry",
+			})
+			continue
+		}
+		if recProblem != nil && entryNeedsPrivate(entry) {
+			detail := recProblem.Error() + "; left alone"
+			if entry.Prior == PriorBackup {
+				detail += " (backup kept at " + entry.Backup + ")"
+			}
+			results = append(results, report.Result{
+				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: detail,
 			})
 			continue
 		}
@@ -298,15 +311,21 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		return e.removePreexisting(h, base, dest, entry, curSHA)
 
 	case PriorBackup:
+		editedNote := ""
 		if len(entry.EditedBackups) > 0 {
 			// XR1-4: someone edited the file after sch applied, and a
 			// re-apply replaced the edit after copying it. Restoring the
 			// pre-sch copy would lose the edit; restoring the edit would lose
-			// what was there before sch. Neither is done, and both are named.
-			return report.Result{
-				Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: editedBackupsDetail(entry),
-			}, false
+			// what was there before sch. Neither is done, and both are named,
+			// until the person has chosen (XF1-1, ResolveEdited).
+			act, detail := e.resolveEdited(h, base, entry)
+			switch act {
+			case EditedDrop:
+				return report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: detail}, true
+			case EditedRefuse:
+				return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: detail}, false
+			}
+			editedNote = detail
 		}
 		bakSHA, ok := ParseSHA256(entry.BackupSHA256)
 		if !ok {
@@ -343,11 +362,18 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: "changed since sch wrote it; left alone"}, false
 		}
 
-		mode, gid, note := priorModeAndGroup(entry, ent)
-		detail := "restored from " + entry.Backup + note
-		out, err := safefs.RestoreBackup(h, base, entry.Backup, bakSHA, maxConfigFile, safefs.Options{
+		mode, gid, note := priorModeAndGroup(entry, ent, "restored")
+		detail := "restored from " + entry.Backup + note + editedNote
+		var transform func([]byte) ([]byte, error)
+		if entry.BackupHasBlock {
+			// P2C3-1: the copy is of the file as an earlier apply left it,
+			// edited; it goes back without sch's block.
+			transform = StripBackupBlock
+			detail = "restored from " + entry.Backup + " without the sch block an earlier apply had put in it" + note + editedNote
+		}
+		out, err := safefs.RestoreBackupFunc(h, base, entry.Backup, bakSHA, maxConfigFile, safefs.Options{
 			UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA,
-		})
+		}, transform)
 		if err != nil {
 			// P2C1-15: if file was restored on disk and only trailing backup
 			// unlink failed, drop stale hardened sha256 from record.json while
@@ -411,7 +437,10 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 // widen a tightened live mode, and apply S3C2R2-4 `both` narrowing whenever
 // the original group cannot stay without violating v3-deny rename
 // group-binding or overflowgid safety. note says what was not given back.
-func priorModeAndGroup(entry RecordEntry, ent safefs.Entry) (fs.FileMode, int, string) {
+//
+// verb says what happens to the file in the note: "restored", "put back", or
+// "kept" where nothing is written (XF1-6).
+func priorModeAndGroup(entry RecordEntry, ent safefs.Entry, verb string) (fs.FileMode, int, string) {
 	mode := fs.FileMode(0o600)
 	if entry.PriorMode != 0 {
 		mode = fs.FileMode(entry.PriorMode) & 0o644
@@ -436,7 +465,7 @@ func priorModeAndGroup(entry RecordEntry, ent safefs.Entry) (fs.FileMode, int, s
 		mode = mode&^0o077 | both<<3 | both
 		gid = rootGID
 		gidNarrowed = true
-		note += fmt.Sprintf(" (restored as root:root mode %04o; original group gid %d not restored to preserve privilege-separation invariants)", mode, origGID)
+		note += fmt.Sprintf(" (%s as root:root mode %04o; original group gid %d not restored to preserve privilege-separation invariants)", verb, mode, origGID)
 	}
 	if !gidNarrowed && entry.PriorMode&^uint32(0o644) != 0 {
 		note += fmt.Sprintf(" (clamped mode from %04o to %04o to stay safe)", entry.PriorMode, mode)
@@ -449,11 +478,42 @@ func priorModeAndGroup(entry RecordEntry, ent safefs.Entry) (fs.FileMode, int, s
 	return mode, gid, note
 }
 
-// editedBackupsDetail names both copies a remove refused to choose between
-// (XR1-4).
-func editedBackupsDetail(entry RecordEntry) string {
-	return "was edited after sch applied, and a later apply replaced the edit after copying it; neither copy was restored: the copy from before sch is " +
-		entry.Backup + ", the edited version is " + strings.Join(entry.EditedBackups, ", ") + "; put back the one you want by hand"
+// resolveEdited looks at the file and its copies in h for ResolveEdited
+// (XF1-1). It reads the file only when it is root's regular file, as every
+// other remove step does.
+func (e *Executor) resolveEdited(h *trust.Handle, base string, entry RecordEntry) (EditedAction, string) {
+	present := func(name string) bool {
+		if safefs.IsBackupName(base, name) {
+			if m, err := safefs.Stat(h, name); err == nil && m.Kind == safefs.Missing {
+				return false
+			}
+		}
+		return true
+	}
+	meta, err := safefs.Stat(h, base)
+	if err != nil {
+		return EditedRefuse, err.Error()
+	}
+	if meta.Kind == safefs.Missing {
+		return ResolveEdited(entry, true, nil, present)
+	}
+	var live *[32]byte
+	if meta.Kind == safefs.Regular && meta.Info.UID == rootUID {
+		ent, _, rerr := safefs.ReadFile(h, base, maxConfigFile)
+		if rerr != nil {
+			return EditedRefuse, rerr.Error()
+		}
+		if ent.Kind == safefs.Regular && ent.Info.SameFile(meta.Info) {
+			live = &ent.SHA256
+		}
+	}
+	return ResolveEdited(entry, false, live, present)
+}
+
+// entryNeedsPrivate: remove needs a hash only root's private record holds
+// for this entry (decision 28): its own, or its copy's.
+func entryNeedsPrivate(e RecordEntry) bool {
+	return e.SHA256Private || e.Prior == PriorBackup
 }
 
 // removePreexisting handles a file that held sch's content before sch first
@@ -484,11 +544,12 @@ func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry R
 		left.Detail += "; its directory has a default ACL, which a rewrite would inherit, so its mode was not put back"
 		return left, true
 	}
-	mode, gid, note := priorModeAndGroup(entry, ent)
+	mode, gid, note := priorModeAndGroup(entry, ent, "kept")
 	if uint32(mode) == ent.Info.Perm() && uint64(gid) == uint64(ent.Info.GID) {
 		left.Detail += note
 		return left, true
 	}
+	_, _, note = priorModeAndGroup(entry, ent, "put back")
 	out, err := safefs.CreateOrReplace(h, base, content, safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun, Prev: &curSHA})
 	if err != nil {
 		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: err.Error()}, false

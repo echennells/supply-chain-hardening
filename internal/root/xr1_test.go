@@ -144,17 +144,26 @@ func TestXR1DamagedPrivateRecord(t *testing.T) {
 			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","files":{}}`, testfs.UID, testfs.UserGID, 0o600)
 		},
 		"earlier format": func(tr *testfs.Tree) { tr.File(privAbs, `{"schema":"sch.record/v1","files":{}}`, 0, 0, 0o600) },
-		"another's hashes": func(tr *testfs.Tree) {
+		// XF1-4: written for another record.json, or before the pair was bound.
+		"another record's": func(tr *testfs.Tree) {
+			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","record_sha256":"`+strings.Repeat("0", 64)+`","files":{}}`, 0, 0, 0o600)
+		},
+		"unbound": func(tr *testfs.Tree) {
 			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","files":{}}`, 0, 0, 0o600)
+		},
+		"without the hashes": func(tr *testfs.Tree) {
+			raw, _ := tr.Read(recordAbs)
+			sum := sha256.Sum256([]byte(raw))
+			tr.File(privAbs, `{"schema":"sch.root-record-private/v1","record_sha256":"`+hex.EncodeToString(sum[:])+`","files":{}}`, 0, 0, 0o600)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tr, ex, o := setup(t)
 			damage(tr)
 			_, _, problem := loadRecord(ex)
-			if name == "another's hashes" {
-				// It parses; the entries it has nothing for simply have no
-				// hash, so remove refuses them one by one.
+			if name == "without the hashes" {
+				// It belongs with record.json; the entries it has nothing
+				// for simply have no hash, so remove refuses them one by one.
 				if problem != nil {
 					t.Fatalf("problem %v", problem)
 				}
@@ -167,10 +176,13 @@ func TestXR1DamagedPrivateRecord(t *testing.T) {
 			if problem == nil || !strings.Contains(problem.Error(), "private record") {
 				t.Fatalf("problem %v", problem)
 			}
-			if rs := ex.Remove(context.Background()); !report.AnyRefused(rs) || !tr.Exists(recordAbs) {
+			// XF1-4: /etc/npmrc, whose hash was private, is refused; the
+			// record stays for it.
+			rs := ex.Remove(context.Background())
+			if npm := xf1Result(rs, "/etc/npmrc"); npm.Outcome != report.Refused || !tr.Exists(recordAbs) || !tr.Exists("/etc/npmrc") {
 				t.Fatalf("remove went ahead:\n%s", xr1Outcomes(rs))
 			}
-			rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+			rs = ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
 			if name == "owned by a user" {
 				// Root does not replace a file it did not write.
 				if !report.AnyRefused(rs) {
@@ -197,8 +209,10 @@ func TestXR1_3RootEntryWithoutPriorLeftAlone(t *testing.T) {
 	sum := sha256.Sum256([]byte(body))
 	tr.File("/etc/pip.conf", body, 0, 0, 0o644)
 	tr.Dirs(RecordDir)
-	tr.File(RecordDir+"/"+RecordName, `{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"`+hex.EncodeToString(sum[:])+`"}}}`+"\n", 0, 0, 0o644)
-	tr.File(RecordDir+"/"+PrivateName, `{"schema":"sch.root-record-private/v1","files":{}}`+"\n", 0, 0, 0o600)
+	pub := `{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + hex.EncodeToString(sum[:]) + `"}}}` + "\n"
+	pubSum := sha256.Sum256([]byte(pub))
+	tr.File(RecordDir+"/"+RecordName, pub, 0, 0, 0o644)
+	tr.File(RecordDir+"/"+PrivateName, `{"schema":"sch.root-record-private/v1","record_sha256":"`+hex.EncodeToString(pubSum[:])+`","files":{}}`+"\n", 0, 0, 0o600)
 	rs := ex.Remove(context.Background())
 	if !report.AnyRefused(rs) || !strings.Contains(rs[0].Detail, "does not say what was here before sch") {
 		t.Fatalf("an entry without prior was not refused: %+v", rs)

@@ -344,7 +344,7 @@ func (c *runCtx) checkRootRecordHashes() {
 	}
 	if c.sysPrivErr != nil {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening run record hashes",
-			fmt.Sprintf("root's private record at %s could not be read: %s; the files whose hashes it holds were not compared", root.RecordDir+"/"+root.PrivateName, c.sysPrivErr.Error()),
+			fmt.Sprintf("root's private record at %s could not be used: %s; the files whose hashes it holds were not compared", root.RecordDir+"/"+root.PrivateName, c.sysPrivErr.Error()),
 			rowMeta{skipTools: true})
 	}
 	paths := make([]string, 0, len(c.sysRec.Files))
@@ -409,7 +409,7 @@ func (c *runCtx) noteRootPrivateHashes() {
 	}
 	slices.Sort(priv)
 	c.report.add(StatusNA, EvidenceByDesign, "hardening run record hashes",
-		fmt.Sprintf("%s: not world-readable, and its hash is in root's private record; checkable only with sudo sch verify", strings.Join(priv, ", ")),
+		fmt.Sprintf("%s: not readable by other accounts, and its hash is in root's private record; checkable only with sudo sch verify", strings.Join(priv, ", ")),
 		rowMeta{skipTools: true})
 }
 
