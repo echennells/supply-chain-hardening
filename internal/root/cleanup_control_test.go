@@ -26,6 +26,9 @@ import (
 // every one of them can. On 2aae22e, file 0604 and 0404 and directory 0705
 // put the hash in the 0644 record.
 func TestP2D2_5HashPublicOnlyWhenEveryAccountCanRead(t *testing.T) {
+	// Here, not only in each case's tree: a case that skips counts nothing,
+	// and the control below would fail for it.
+	testfs.RequireRoot(t)
 	const dest = "/usr/local/etc/npmrc"
 	public := 0
 	for _, c := range []struct{ file, dir uint32 }{
