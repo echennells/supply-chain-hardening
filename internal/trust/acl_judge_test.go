@@ -258,7 +258,7 @@ func checkReply(t *testing.T, b []byte) ([]byte, error) {
 			t.Fatalf("no ACL and no error, with the ACL bit set (reply % x)", b[:min(len(b), 32)])
 		}
 	case err == nil:
-		start := len(b) - cap(got)
+		start := cap(b) - cap(got) // where got starts in b (the fuzz engine's inputs have spare capacity)
 		total := int(binary.NativeEndian.Uint32(b))
 		if start < 32 || start+len(got) > total || total > len(b) {
 			t.Fatalf("ACL at [%d:%d] of a reply of %d (buffer %d)", start, start+len(got), total, len(b))
