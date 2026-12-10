@@ -1013,6 +1013,8 @@ func RestoreBackup(dir *trust.Handle, name, backup string, backupSHA [32]byte, m
 // RestoreBackupFunc is RestoreBackup, except that what is put back is
 // transform of the verified copy's bytes (P2C3-1: a copy of a merged npmrc
 // without sch's block). A transform error refuses, and changes neither file.
+// Where the copy is is left to remove's refusal (root.Refusal), which names
+// every copy once, by its full path.
 func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byte, maxBytes int64, o Options, transform func([]byte) ([]byte, error)) (Outcome, error) {
 	if err := checkDir(dir, name); err != nil {
 		return "", err
@@ -1049,7 +1051,7 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 	// unmask, exposing a restored secret to named ACL entries) or the backup
 	// itself carries an access ACL.
 	if bent.DirDefaultACL {
-		return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at "+backup+")", nil)
+		return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone", nil)
 	}
 	if bent.ACL {
 		return "", refusal(dir, name, "backup copy "+backup+" has an ACL, which a restore would not keep; left alone", nil)
@@ -1057,7 +1059,7 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 	if transform != nil {
 		out, terr := transform(data)
 		if terr != nil {
-			return "", refusal(dir, name, terr.Error()+"; left alone (backup kept at "+backup+")", nil)
+			return "", refusal(dir, name, terr.Error()+"; left alone", nil)
 		}
 		data = out
 	}
@@ -1081,10 +1083,10 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
 		}
 		if ent.ACL {
-			return "", refusal(dir, name, "has an ACL, which a restore would not keep, so who may read it could change; left alone (backup kept at "+backup+")", nil)
+			return "", refusal(dir, name, "has an ACL, which a restore would not keep, so who may read it could change; left alone", nil)
 		}
 		if ent.DirDefaultACL {
-			return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at "+backup+")", nil)
+			return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone", nil)
 		}
 		if o.Prev != nil && ent.SHA256 != *o.Prev {
 			return "", refusal(dir, name, "changed since sch wrote it; left alone", nil)

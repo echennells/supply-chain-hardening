@@ -54,12 +54,15 @@ root-owned system configs.
   decision 28): the SHA-256 of every recorded file other accounts may not be
   able to read, and of every 0600 copy, is not in `record.json` but only in
   `record-private.json` beside it, root-owned 0600, so no other account gets
-  a hash to test guesses against. A file counts as private when its mode
-  gives others no read (a 0640 `/etc/npmrc` with a token), when a directory
-  anywhere above it gives others no search (a 0644 file under a 0700
-  directory: XF1-2), or when the file or any directory above it has a POSIX
-  ACL (P2D1-4: an ACL can shut out one account the mode bits let in); when
-  root cannot tell, it counts as private. This is judged again on every
+  a hash to test guesses against. A file's hash goes in `record.json` only
+  when every account can read the file: its mode gives read to others and to
+  its group, and to its owner when that is not root, and every directory
+  above it gives search to the same classes. Anything else is private: a
+  0640 `/etc/npmrc` with a token, a 0604 one (its group cannot read it:
+  P2D2-5), a 0644 file under a 0700 or 0705 directory (XF1-2, P2D2-5), or a
+  file that has, or has a directory above it that has, a POSIX ACL (P2D1-4:
+  an ACL can shut out one account the mode bits let in); when root cannot
+  tell, it counts as private. This is judged again on every
   apply, so a hash moves out of `record.json` when a directory above the file
   is closed later (P2D1-6). (The per-user record is the caller's own 0600
   file in a 0700 directory, so all of its hashes are private already.)
@@ -74,18 +77,33 @@ root-owned system configs.
   `sch preflight` does not read it, and says that the private hashes were not
   checked (XF1-3). A root record in an earlier v3 format is refused as
   unreadable.
-- **A root `sch` takes none of its caller's resource limits** (P2D1-1). `sudo`
-  passes the caller's limits on, and a file size limit made root's writes
-  fail part way. Before it writes anything, `root-apply`, `root-remove`, and
-  `apply` or `remove` run as root set the core dump limit to 0 (a process
-  that reads root-only files never leaves a core), raise the file size limit
-  to unlimited, and the CPU, address space, data and process limits where
-  they can be raised; a file size limit root cannot raise is refused before
-  anything is written. A write past a limit fails rather than kills (SIGXFSZ
-  is ignored). The rest of what a process inherits needs nothing: descriptors
-  above 2 are closed on exec, the working directory is `/`, the environment
-  is not read, every file is created 0600 or 0700 and then given its mode (so
-  the umask does not matter), and Go installs its own signal handlers.
+- **A root `sch` takes none of its caller's resource limits** (P2D1-1,
+  P2D2-1). `sudo` passes the caller's limits on, and a low file size or open
+  file limit made root replace files and then fail before it wrote its
+  record. Before it writes anything, `root-apply`, `root-remove`, and `apply`
+  or `remove` run as root set the core dump limit to 0 (a process that reads
+  root-only files never leaves a core); raise the file size, CPU time,
+  real-time CPU time (Linux), address space and data limits to unlimited,
+  and the open file and stack limits to at least 1024 and 8 MiB. Any of
+  those that root cannot raise that far (a hard limit the caller lowered,
+  where `sch` is not root of the initial user namespace, as in a rootless
+  container) is refused before anything is written, and the refusal names
+  it. The process limit is raised to unlimited where it can be, and never
+  refused: the kernel does not hold root of the initial user namespace to
+  it. A write past a limit fails rather than kills (SIGXFSZ is
+  ignored). No other limit can stop it: the resident set, file lock and
+  pending signal limits are not enforced, and `sch` uses no locked memory,
+  message queue, nice value or real-time priority. The rest of what a
+  process inherits needs nothing: descriptors above 2 are closed on exec,
+  the working directory is `/`, the environment is not read, every file is
+  created 0600 or 0700 and then given its mode (so the umask does not
+  matter), and Go installs its own signal handlers. What is not a resource
+  limit can still stop a root run part way, as a crash or a power loss can:
+  a control group the caller set up (`memory.max`, `pids.max`,
+  `cgroup.kill`). An apply stopped between writing a file and writing its
+  record leaves that file out of the record: the next apply records it as
+  already holding `sch`'s content, and remove leaves it, with any 0600 copy
+  beside it.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
@@ -119,7 +137,14 @@ root-owned system configs.
   `sch remove --forget=<path>`. That drops the path from `sch`'s record and
   touches no file, neither the file nor any copy; the copies stay until you
   delete them, and they may hold a token. The rest of the remove runs as
-  usual. A `--forget` path in neither record is refused.
+  usual. `--forget` is that way out only: for a file remove does not refuse,
+  it is refused, and the file, its copies and its entry stay, so the next
+  remove handles it as usual (P2D2-2). A `--forget` path in neither record
+  is refused, and where a record was not read (`--home-only`, or a root half
+  that failed) the refusal says which (P2D2-3). Every path in a refusal is
+  one shell word: bare, single-quoted, or in `$'...'` when it holds a byte
+  outside printable ASCII (bash, zsh and ksh read that form; dash and fish do
+  not), so the way out can be pasted as printed (P2D2-6).
 
   Remove removes empty directories created by `sch`, and removes
   `record.json` (plus `record-private.json`, `.lock` and the empty record
@@ -130,7 +155,11 @@ root-owned system configs.
   It changes to `/`, checks `selfExe()` trust, reads zero caller env/cwd, and
   touches only paths on the root allowlist listed in root's trusted record.
   A `--forget` path not in root's record is passed over (`sch remove` refuses
-  it if your record does not have it either).
+  it if your record does not have it either), and one remove would not
+  refuse is refused. `--forget` and `--dry-run` come on the command line,
+  not on stdin as `root-apply`'s options do (decision 7): `sudo` logs them, a
+  sudoers rule can allow or forbid them, and root opens no file by them; a
+  forget only drops the entry of a file remove refuses (P2D2-4).
 - **`sch preflight`** runs both halves as a dry run, and `sch` writes nothing.
   The package managers the user half asks their version (never as root) run
   as you, in `/`, with a fixed environment: Python with

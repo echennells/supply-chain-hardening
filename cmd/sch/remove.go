@@ -46,19 +46,52 @@ func rootRemoveHalf(r *trust.Resolver, dryRun bool, forget []string) []report.Re
 	return ex.Remove(ctx)
 }
 
-// forgottenIn lists the paths root-remove's report says it dropped.
-func forgottenIn(out string) []string {
-	var paths []string
+// reportLines parses the report sudo sch root-remove printed (report.Print)
+// into each line's outcome, op and dest; a line of no step is skipped.
+func reportLines(out string) []report.Result {
+	var rs []report.Result
 	for _, line := range strings.Split(out, "\n") {
-		rest, ok := strings.CutPrefix(line, root.Forgotten+" ")
-		if !ok {
-			rest, ok = strings.CutPrefix(line, "would forget ")
+		f := strings.Fields(line)
+		outcome := ""
+		if len(f) > 0 && f[0] == "would" {
+			outcome, f = "would ", f[1:]
 		}
-		if f := strings.Fields(rest); ok && len(f) >= 2 {
-			paths = append(paths, strings.TrimSuffix(f[1], ":"))
+		if len(f) < 3 {
+			continue
+		}
+		rs = append(rs, report.Result{Outcome: outcome + f[0], Op: f[1], Dest: strings.TrimSuffix(f[2], ":")})
+	}
+	return rs
+}
+
+// recordRead reports whether the results of a remove half that has a record
+// show it read that record: it reported on an entry or a directory, or on the
+// record itself without refusing it. No result (sudo failed) is not.
+func recordRead(rs []report.Result) bool {
+	for _, r := range rs {
+		if r.Op != "record" || r.Outcome != report.Refused {
+			return true
 		}
 	}
-	return paths
+	return false
+}
+
+// forgetUnknown is the refusal of a --forget path neither half reported on:
+// what it says of each record depends on whether that half read it (P2D2-3).
+func forgetUnknown(homeOnly, rootRead, userRead bool) string {
+	rootWhy := "root's half did not read root's record (see root's files)"
+	if homeOnly {
+		rootWhy = "root's record was not read (--home-only)"
+	}
+	switch {
+	case rootRead && userRead:
+		return "is in neither root's record nor yours, so there is nothing to forget"
+	case userRead:
+		return "is not in your record, and " + rootWhy + ", so nothing was forgotten"
+	case rootRead:
+		return "is not in root's record, and your record could not be read (see your files), so nothing was forgotten"
+	}
+	return "was not looked for: your record could not be read (see your files), and " + rootWhy + "; nothing was forgotten"
 }
 
 // forgetPaths checks each --forget value: an absolute, clean path, as every
@@ -140,8 +173,9 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	var rootOut bytes.Buffer
 	rootLabel, rootErr, rootRefused := "", error(nil), false
 	rootFound := false
-	// Every --forget path goes to both halves; each drops the ones in its own
-	// record and says so, and is silent about the rest.
+	// Every --forget path goes to both halves; each reports on the ones in
+	// its own record (dropped, or the forget refused) and is silent about
+	// the rest.
 	switch {
 	case homeOnly:
 		rootLabel = "== root's files: skipped (--home-only)"
@@ -167,22 +201,31 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	}
 
 	userRs, userFound := removeUserHalf(r, euid, userPol, hs.dir, homeOnly, dryRun, forget)
-	// A --forget path neither half dropped is refused, so a mistyped path does
-	// not pass for the way out.
-	forgotten := forgottenIn(rootOut.String())
-	for _, rs := range [][]report.Result{rootRs, userRs} {
+	// A --forget path neither half has is refused, so a mistyped path does
+	// not pass for the way out. Each half reports on every path in its
+	// record (forgotten, or the forget refused, P2D2-2), so a path neither
+	// reports on is in neither record, or in a record that was not read
+	// (P2D2-3: --home-only, or a root half that failed).
+	rootLines := rootRs
+	if rootLines == nil {
+		rootLines = reportLines(rootOut.String())
+	}
+	listed := map[string]bool{}
+	for _, rs := range [][]report.Result{rootLines, userRs} {
 		for _, res := range rs {
-			if res.Outcome == root.Forgotten || res.Outcome == "would forget" {
-				forgotten = append(forgotten, res.Dest)
+			if res.Op == "remove_file" {
+				listed[res.Dest] = true
 			}
 		}
 	}
+	rootRead := !homeOnly && (!rootFound || recordRead(rootLines))
+	userRead := !userFound || recordRead(userRs)
 	for _, p := range forget {
-		if slices.Contains(forgotten, p) {
+		if listed[p] {
 			continue
 		}
 		userRs = append(userRs, report.Result{Index: len(userRs) + 1, Op: "forget", Dest: p, Outcome: report.Refused,
-			Detail: "is in neither root's record nor yours, so there is nothing to forget"})
+			Detail: forgetUnknown(homeOnly, rootRead, userRead)})
 		userFound = true
 	}
 	userRefused := report.AnyRefused(userRs)
@@ -378,12 +421,15 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
 	}
 
-	outLabel := func(o safefs.Outcome) string {
-		if !dryRun || o == safefs.Unchanged {
-			return string(o)
+	labelFor := func(dry bool) func(safefs.Outcome) string {
+		return func(o safefs.Outcome) string {
+			if !dry || o == safefs.Unchanged {
+				return string(o)
+			}
+			return "would " + string(o)
 		}
-		return "would " + string(o)
 	}
+	outLabel := labelFor(dryRun)
 	inPlace := euid != 0
 	remaining := root.Record{
 		Schema:      root.UserRecordSchema,
@@ -394,20 +440,48 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		remaining.Files[k] = v
 	}
 
+	// removeEntry is remove's judgement of one recorded file, and its action
+	// unless dry: the result, and whether the entry leaves the record.
+	removeEntry := func(dest string, entry root.RecordEntry, dry bool) (report.Result, bool) {
+		refuse := func(what string) (report.Result, bool) {
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: root.Refusal(dest, what, entry, nil)}, false
+		}
+		if dest == recPath {
+			return refuse("is sch's own record, which cannot be an entry in it")
+		}
+		if confineHome && !underHome(home, dest) {
+			return refuse("is outside your home directory")
+		}
+		dir, base := filepath.Dir(dest), filepath.Base(dest)
+		h, err := r.OpenDir(dir, pol)
+		if err != nil {
+			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
+				return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
+			}
+			return refuse("is in a directory sch does not trust: " + err.Error())
+		}
+		defer h.Close()
+		if confineHome && h.Path() != homePath && !underHome(homePath, h.Path()) {
+			return refuse("is in a directory that resolves outside your home directory")
+		}
+		return removeUserFile(h, base, dest, entry, euid, inPlace, dry, labelFor(dry))
+	}
+
 	paths := root.ReverseRecordOrder(rec)
 	results := make([]report.Result, 0, len(paths)+len(rec.CreatedDirs)+1)
 	nextIdx := func() int { return len(results) + 1 }
 
 	for _, dest := range paths {
 		entry := rec.Files[dest]
-		refuse := func(what string) {
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
-				Detail: root.Refusal(dest, what, entry, nil),
-			})
-		}
 		if slices.Contains(forget, dest) {
-			// The way out of every refusal: nothing is looked at or changed.
+			// The way out of a refusal, and of nothing else (P2D2-2, as in
+			// root's half): remove's own judgement, as a dry run, must refuse
+			// the file; then the entry is dropped and no file is touched.
+			if would, _ := removeEntry(dest, entry, true); would.Outcome != report.Refused {
+				results = append(results, report.Result{Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused,
+					Detail: root.ForgetNotRefused(dest, would)})
+				continue
+			}
 			delete(remaining.Files, dest)
 			out := root.Forgotten
 			if dryRun {
@@ -416,35 +490,7 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 			results = append(results, report.Result{Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: out, Detail: root.ForgottenDetail})
 			continue
 		}
-		if dest == recPath {
-			refuse("is sch's own record, which cannot be an entry in it")
-			continue
-		}
-		if confineHome && !underHome(home, dest) {
-			refuse("is outside your home directory")
-			continue
-		}
-		dir, base := filepath.Dir(dest), filepath.Base(dest)
-		h, err := r.OpenDir(dir, pol)
-		if err != nil {
-			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
-				delete(remaining.Files, dest)
-				results = append(results, report.Result{
-					Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged),
-					Detail: "already absent",
-				})
-				continue
-			}
-			refuse("is in a directory sch does not trust: " + err.Error())
-			continue
-		}
-		if confineHome && h.Path() != homePath && !underHome(homePath, h.Path()) {
-			h.Close()
-			refuse("is in a directory that resolves outside your home directory")
-			continue
-		}
-		res, done := removeUserFile(h, base, dest, entry, euid, inPlace, dryRun, outLabel)
-		h.Close()
+		res, done := removeEntry(dest, entry, dryRun)
 		res.Index = nextIdx()
 		if done {
 			delete(remaining.Files, dest)
