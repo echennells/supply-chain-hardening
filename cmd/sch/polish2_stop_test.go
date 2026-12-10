@@ -8,15 +8,42 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"golang.org/x/sys/unix"
 )
 
-// A control for round 1 of 2d-polish2 itself (it uses the stopCtx seam,
-// which 70f7874 does not have): it fails on c4eae51, the round's first
-// commit, and passes after it.
+// What needs the stopCtx seam, which 70f7874 does not have: pol2Sync for
+// the signal tests in polish2_control_test.go, and a control for round 1
+// of 2d-polish2 itself, which fails on c4eae51, the round's first commit,
+// and passes after it.
+
+func init() {
+	pol2Sync = func(sent *atomic.Bool) {
+		orig := stopCtx
+		stopCtx = func() context.Context { return pol2Delivered{orig(), sent} }
+	}
+}
+
+// pol2Delivered is the run's own stop context, whose Err waits, once the
+// watcher has sent its signal, until the signal has cancelled it (5 s at
+// most): the run then stops at its next check, as it would on an idle host.
+type pol2Delivered struct {
+	context.Context
+	sent *atomic.Bool
+}
+
+func (d pol2Delivered) Err() error {
+	if d.sent.Load() {
+		for i := 0; i < 500 && d.Context.Err() == nil; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return d.Context.Err()
+}
 
 // pol2StopWhenReplaced is a stop that comes as soon as path is no longer the
 // file it was (a step replaced it), checked where the run checks for a stop

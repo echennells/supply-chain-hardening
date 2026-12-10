@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -329,6 +330,10 @@ func TestHelperPOL2Signal(t *testing.T) {
 	treeRoot, watch := args[0], args[2]
 	sig, _ := strconv.Atoi(args[1])
 	pol2Hooks(treeRoot)
+	var sentFlag atomic.Bool
+	if pol2Sync != nil {
+		pol2Sync(&sentFlag)
+	}
 	state := func() string {
 		var st syscall.Stat_t
 		if syscall.Stat(watch, &st) != nil {
@@ -348,6 +353,7 @@ func TestHelperPOL2Signal(t *testing.T) {
 			}
 			if state() != s0 {
 				syscall.Kill(os.Getpid(), syscall.Signal(sig))
+				sentFlag.Store(true)
 				sent <- true
 				return
 			}
@@ -358,6 +364,13 @@ func TestHelperPOL2Signal(t *testing.T) {
 	close(quit)
 	fmt.Printf("SENT %v\nEXIT %d\n%s%s", <-sent, code, out, errs)
 }
+
+// pol2Sync, when set (polish2_stop_test.go, which needs the stopCtx seam
+// 70f7874 does not have), makes the run's next check for a stop signal wait
+// until one the watcher sent has reached it. Without it, a run under load
+// can finish its last steps before Go delivers the signal (once in a root
+// gate run, MEASURED), and then looks like one that dropped it.
+var pol2Sync func(sent *atomic.Bool)
 
 // pol2Child runs TestHelperPOL2Signal (through TestHelperPOL2Fresh) as uid
 // in a process group of its own, and fails the test if a signal ended it.
