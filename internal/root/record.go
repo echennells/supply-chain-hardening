@@ -723,14 +723,16 @@ func (rec *Record) set(path string, s [32]byte, private bool) {
 }
 
 // hashPrivate is decision 28's test for a hash that may not be in the 0644
-// record: other accounts may not be able to read the file name in dir, which
-// the trust walk opened. They can only when its mode gives others read, it has
-// no POSIX ACL, and every directory from / down to it gives others search and
-// has no POSIX ACL, access or default (XF1-2: a 0644 npmrc in a 0700
-// directory is private; P2D1-4: so is one under a directory whose ACL denies
-// one account, as the mode bits do not say who an ACL lets in). Anything this
-// cannot tell counts as private. A dry run records nothing, so it does not
-// look.
+// record: some account other than root may not be able to read the file name
+// in dir, which the trust walk opened. Every one can only when its mode gives
+// read to every class such an account can fall in (others, the group, and the
+// owner when that is not root: P2D2-5, a 0604 file shuts its group out), it
+// has no POSIX ACL, and every directory from / down to it gives search to
+// others and its group and has no POSIX ACL, access or default (XF1-2: a 0644
+// npmrc in a 0700 directory is private; P2D1-4: so is one under a directory
+// whose ACL denies one account, as the mode bits do not say who an ACL lets
+// in). Anything this cannot tell counts as private. A dry run records
+// nothing, so it does not look.
 func (e *Executor) hashPrivate(dir *trust.Handle, name string) bool {
 	if e.DryRun {
 		return true
@@ -740,7 +742,7 @@ func (e *Executor) hashPrivate(dir *trust.Handle, name string) bool {
 		return true
 	}
 	defer f.Close()
-	if f.Info().Perm()&0o004 == 0 {
+	if !allMayUse(f.Info(), 0o4) {
 		return true
 	}
 	if acl, err := trust.HasACL(f.Fd()); err != nil || acl {
@@ -749,8 +751,21 @@ func (e *Executor) hashPrivate(dir *trust.Handle, name string) bool {
 	return !e.othersCanSearch(dir)
 }
 
+// allMayUse: the mode gives bit (4 read, 1 search) to others and to the
+// group, and to the owner too when the owner is not root (root needs no
+// bit). An account in the group, or the owner, is judged by that class's bits
+// alone, so a class without it shuts its accounts out (P2D2-5).
+func allMayUse(info trust.Info, bit uint32) bool {
+	perm := info.Perm()
+	if perm&bit == 0 || perm&(bit<<3) == 0 {
+		return false
+	}
+	return info.UID == 0 || perm&(bit<<6) != 0
+}
+
 // othersCanSearch reports whether every directory from / down to dir, which
-// the trust walk opened, gives others search (o+x) and has no POSIX ACL. It
+// the trust walk opened, gives every account search (allMayUse) and has no
+// POSIX ACL. It
 // walks dir's resolved path again from the resolver's root, under the root
 // policy: each of those directories is root's and writable by root alone, so
 // none of them can change between the two walks except by root, and the end
@@ -784,10 +799,10 @@ func (e *Executor) othersCanSearch(dir *trust.Handle) bool {
 	return cur.Info().SameFile(dir.Info())
 }
 
-// othersSearch: the directory gives others search, and has no POSIX ACL that
-// could deny one of them.
+// othersSearch: the directory gives every account search (allMayUse), and
+// has no POSIX ACL that could deny one of them.
 func othersSearch(d *trust.Handle) bool {
-	if d.Info().Perm()&0o001 == 0 {
+	if !allMayUse(d.Info(), 0o1) {
 		return false
 	}
 	acl, err := trust.DirHasACL(d.Fd())

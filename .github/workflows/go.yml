@@ -162,7 +162,9 @@ jobs:
     name: "fuzz ${{ matrix.target }}"
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/v3/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Above the fuzz command's own -timeout (15m) and the setup before it, so
+    # a hang ends in go test's timeout, with its goroutine dump, not here.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -203,7 +205,10 @@ jobs:
           # "ok" line, and the guard failed for every target (rc 141).
           go test -list "^${TARGET}\$" "./${PKG}" > "$RUNNER_TEMP/fuzz-list.txt"
           grep -qx "$TARGET" "$RUNNER_TEMP/fuzz-list.txt" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
-          fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m "./${PKG}")
+          # -timeout well above -fuzztime: at go test's default (10m, the same
+          # as -fuzztime) a run that found nothing could still end in "context
+          # deadline exceeded" (FuzzMerge, FuzzLinkTarget, run 48473078875).
+          fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m -timeout 15m "./${PKG}")
           if [ "$AS_ROOT" = true ]; then
             sudo env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$RUNNER_TEMP/root-gocache" \
               GOFLAGS=-mod=readonly GOTOOLCHAIN=local SCH_REQUIRE_ROOT_TESTS=1 "${fuzz[@]}"

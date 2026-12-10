@@ -730,45 +730,83 @@ func matchFirst(s string, groups ...[]string) int {
 }
 
 // glob is a shell pattern match on bytes (the C locale): *, ?, and bracket
-// expressions with ranges and ! for negation.
+// expressions with ranges and ! for negation. A '[' with no ']' after it, or
+// "[]", is a literal '['.
+//
+// Every element but * matches exactly one byte, so one backtrack point is
+// enough: on a mismatch, the last * takes one more byte and matching goes on
+// from there. That is O(len(p)*len(s)). The recursive form it replaces tried
+// every split for every *, and took time exponential in the number of *s: a
+// key of 30 *s and a ${...} in a user's npmrc hung the merge (fuzz,
+// FuzzMergeRemoveBefore, 2026-12-10).
 func glob(p, s string) bool {
-	if p == "" {
-		return s == ""
-	}
-	switch p[0] {
-	case '*':
-		for i := 0; i <= len(s); i++ {
-			if glob(p[1:], s[i:]) {
-				return true
-			}
-		}
-		return false
-	case '?':
-		return s != "" && glob(p[1:], s[1:])
-	case '[':
-		if j := strings.IndexByte(p[1:], ']'); j > 0 {
-			set, neg := p[1:1+j], false
-			if set[0] == '!' {
-				set, neg = set[1:], true
-			}
-			if s == "" {
-				return false
-			}
-			in := false
-			for i := 0; i < len(set); i++ {
-				if i+2 < len(set) && set[i+1] == '-' {
-					if s[0] >= set[i] && s[0] <= set[i+2] {
-						in = true
+	px, sx := 0, 0
+	starPx, starSx := -1, 0 // the last *, and where its match ends
+	for px < len(p) || sx < len(s) {
+		if px < len(p) {
+			switch c := p[px]; c {
+			case '*':
+				starPx, starSx = px, sx
+				px++
+				continue
+			case '?':
+				if sx < len(s) {
+					px++
+					sx++
+					continue
+				}
+			case '[':
+				if j := strings.IndexByte(p[px+1:], ']'); j > 0 {
+					if sx < len(s) && inBracket(p[px+1:px+1+j], s[sx]) {
+						px += 2 + j
+						sx++
+						continue
 					}
-					i += 2
-				} else if s[0] == set[i] {
-					in = true
+					break
+				}
+				if sx < len(s) && s[sx] == c {
+					px++
+					sx++
+					continue
+				}
+			default:
+				if sx < len(s) && s[sx] == c {
+					px++
+					sx++
+					continue
 				}
 			}
-			return in != neg && glob(p[2+j:], s[1:])
+		}
+		// Mismatch: let the last * take one more byte, if there is one.
+		if starPx < 0 || starSx >= len(s) {
+			return false
+		}
+		starSx++
+		px, sx = starPx+1, starSx
+	}
+	return true
+}
+
+// inBracket reports whether b is in a bracket expression's set (what is
+// between '[' and ']'): ranges a-z, and a leading ! negates. A set of just
+// "!" matches any byte.
+func inBracket(set string, b byte) bool {
+	neg := false
+	if set[0] == '!' {
+		set, neg = set[1:], true
+	}
+	in := false
+	for i := 0; i < len(set); i++ {
+		if i+2 < len(set) && set[i+1] == '-' {
+			if b >= set[i] && b <= set[i+2] {
+				in = true
+			}
+			i += 2
+		} else if b == set[i] {
+			in = true
 		}
 	}
-	return s != "" && s[0] == p[0] && glob(p[1:], s[1:])
+	return in != neg
 }
 
 // jsTrim is ucf_trim: JavaScript's String.prototype.trim(), on bytes. It cuts

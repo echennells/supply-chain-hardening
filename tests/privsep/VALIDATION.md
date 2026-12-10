@@ -441,13 +441,17 @@ tests, all in the tests named below; their controls pass on both).
   just before its group's exit lines, with no resume line. strace 6.8 prints
   `???` when it cannot read a syscall-entry stop (`syscall_entering_decode`,
   `src/syscall.c`); on x86_64 that read is `PTRACE_GET_SYSCALL_INFO`, which
-  fails only when the tracee left its stop or has SIGKILL pending
-  (`ptrace_check_attach`, `ptrace_freeze_traced`, `kernel/ptrace.c`). strace
-  does not restart it; it leaves the stop otherwise only on a detach or a
-  fatal signal, returns from `ptrace_report_syscall` with a fatal signal
-  pending, and the entry code then runs no syscall
-  (`include/linux/ptrace.h`, `kernel/entry/common.c`,
-  `arch/x86/entry/common.c`; Linux v6.8, v6.11 and v7.0 alike). The resume
+  fails only when the tracee has been reaped (`find_get_task_by_vpid`), or
+  left its stop or has SIGKILL pending (`ptrace_check_attach`,
+  `ptrace_freeze_traced`; all `kernel/ptrace.c`). strace does not restart it;
+  it leaves the stop otherwise only on a detach or a fatal signal, returns
+  from `ptrace_report_syscall` with a fatal signal pending, and the entry code
+  then runs no syscall (`include/linux/ptrace.h`; `syscall_trace_enter` in
+  `kernel/entry/common.c` in v6.8 and v6.11, `include/linux/entry-common.h`
+  in v7.0; `do_syscall_64` in `arch/x86/entry/common.c` in v6.8 and v6.11,
+  `arch/x86/entry/syscall_64.c` in v7.0; Linux v6.8, v6.11 and v7.0 alike,
+  corrected in review 2d-checker-1, CHK1-3). This was read on strace 6.8, so
+  the checker refuses a trace from any other strace (CHK1-4). The resume
   line is missing when the thread's previous call was one `-e trace=`
   leaves out (strace's `print_event_exit` returns for a filtered thread):
   both threads' previous line was a Go runtime `tgkill(SIGURG)`. The checker

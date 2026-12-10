@@ -466,21 +466,32 @@ PID_CHANGED_RE = re.compile(r"\s*<pid changed to (\d+) \.\.\.>$")
 # prints `???(` when it cannot read a syscall-entry stop: get_scno() fails, so
 # syscall_entering_decode() prints stub_sysent's name "???" (src/syscall.c).
 # On x86_64 that read is PTRACE_GET_SYSCALL_INFO, which fails only with
-# ESRCH from ptrace_check_attach(): the tracee is no longer in its trace stop
-# or has SIGKILL pending (ptrace_freeze_traced(), kernel/ptrace.c). strace did
-# not resume it, and the tracee leaves that stop otherwise only by a detach
-# (strace then prints no exit line for it) or by a fatal signal, which clears
-# JOBCTL_TRACED (signal_wake_up(), include/linux/sched/signal.h). Woken so,
-# it returns from ptrace_report_syscall() with fatal_signal_pending() true
-# (include/linux/ptrace.h), syscall_trace_enter() returns -1 (kernel/entry/
-# common.c), and do_syscall_64() runs no syscall for -1 (arch/x86/entry/
-# common.c): the call never took effect. Linux v6.8, v6.11 and v7.0 alike.
+# ESRCH (kernel/ptrace.c): from find_get_task_by_vpid() in the ptrace syscall
+# when the tracee has been reaped, or from ptrace_check_attach() when it is
+# no longer in its trace stop or has SIGKILL pending (ptrace_freeze_traced()).
+# strace did not resume it, and the tracee leaves that stop otherwise only by
+# a detach (strace then prints no exit line for it) or by a fatal signal,
+# which clears JOBCTL_TRACED (signal_wake_up(), include/linux/sched/signal.h);
+# a reaped tracee left it the same way. Woken so, it returns from
+# ptrace_report_syscall() with fatal_signal_pending() true
+# (include/linux/ptrace.h), syscall_trace_enter() returns -1
+# (kernel/entry/common.c in v6.8 and v6.11; a static inline in
+# include/linux/entry-common.h in v7.0), and do_syscall_64() runs no syscall
+# for -1 (arch/x86/entry/common.c in v6.8 and v6.11, arch/x86/entry/
+# syscall_64.c in v7.0): the call never took effect. Linux v6.8, v6.11 and
+# v7.0 alike (CHK1-3). What strace prints was read on strace 6.8 only, so a
+# run under another strace is a harness error (R3_10_PROVEN_STRACE, CHK1-4).
 # strace prints `<... ??? resumed>) = ?` at the thread's PTRACE_EVENT_EXIT
 # stop, or nothing when its previous syscall was one -e trace= leaves out
 # (TCB_FILTERED stays set, so print_event_exit() returns). Accepted only as
 # that thread's last line before its exit line, and only while no thread of
 # its group completes a syscall after it (Checker.unreadable_refused).
 UNREADABLE_HEAD = "???("
+# The strace versions R3-10 was proven on: what each prints for a syscall it
+# cannot read, and when it leaves out the resume line. Add one only after
+# proving R3-10 on it again (CHK1-4).
+R3_10_PROVEN_STRACE = ("6.8",)
+STRACE_VERSION_RE = re.compile(r"^strace -- version (\S+)$")
 UNREADABLE_RESUME_RE = re.compile(r"^<\.\.\. \?\?\? resumed>\) *= \?$")
 
 
@@ -2502,7 +2513,15 @@ class Checker:
                 flags = ""
                 follow = True
             if path == "" and "AT_EMPTY_PATH" in (flags or "") and dirfd is not None:
-                res, links, anno = self.fd_target(p, self._as_fdtok(dirfd))
+                fdt = self._as_fdtok(dirfd)
+                res, links, anno = self.fd_target(p, fdt)
+                if n == "getxattrat" and not self._v3_own_fd(p, fdt):
+                    # CHK1-6: the fd form is fgetxattr by another name, and
+                    # gets its rule: only an fd the root product opened.
+                    self._v3_deny(ev, p, p.fsuid, res, res or anno,
+                                  "v3-deny: root product used getxattrat on fd %s, which it did not open itself "
+                                  "(the v3 root syscall allowlist allows only its own)" % fdt[1], obj=n)
+                    return
                 if not res or (anno and anno.startswith("memfd:")) or self.foreign_links(links, 0) or \
                         not self.v3.allow_read(res, p.pid, p.tgid):
                     self._v3_deny(ev, p, p.fsuid, res, res or anno,
@@ -2589,6 +2608,14 @@ class Checker:
                                   "v3-deny: root product used %s targeting pid %s outside its own thread group (%d)"
                                   % (n, target if target is not None else "?", p.tgid), obj=n)
 
+    @staticmethod
+    def _v3_own_fd(p, fdt):
+        """The fd (an _as_fdtok tuple) is one the root product opened itself
+        and still holds as it opened it: fgetxattr's rule, and getxattrat's
+        with AT_EMPTY_PATH (CHK1-6)."""
+        info = p.fds.get(fdt[1])
+        return fdt[1] in p.opened and info is not None and (fdt[2] is None or info[0] == fdt[2])
+
     def _v3_root_syscall(self, ev, p):
         """Decision 14, default deny: a syscall the checker does not judge one by
         one (SYS_IGNORE, ioctl, fcntl) is a V3D for the root product unless the
@@ -2614,11 +2641,10 @@ class Checker:
         elif n == "fgetxattr":
             fdt = self._as_fdtok(ev.args[0] if ev.args else None)
             name = self.s(ev, 1)
-            info = p.fds.get(fdt[1])
             if name not in V3_ROOT_XATTR:
                 why = ("v3-deny: root product used fgetxattr for %s, which is not on the v3 root syscall allowlist "
                        "(only %s)" % (name if name is not None else "?", " and ".join(sorted(V3_ROOT_XATTR))))
-            elif fdt[1] not in p.opened or info is None or (fdt[2] is not None and info[0] != fdt[2]):
+            elif not self._v3_own_fd(p, fdt):
                 why = ("v3-deny: root product used fgetxattr on fd %s, which it did not open itself "
                        "(the v3 root syscall allowlist allows only its own)" % fdt[1])
         elif n == "prctl":
@@ -4394,6 +4420,17 @@ def format_record(r):
     return "[%s/%s] " % (r["scenario"], r["mode"]) + " ".join(parts)
 
 
+def strace_version_error(line):
+    """CHK1-4: the harness error for a trace written by a strace R3-10 was
+    not proven on (line is the first line of its `strace -V`), or None."""
+    m = STRACE_VERSION_RE.match(line.strip())
+    if m and m.group(1) in R3_10_PROVEN_STRACE:
+        return None
+    return ("the trace was written by %r, and the checker's reading of an unreadable syscall (R3-10) was "
+            "proven on strace %s only: prove R3-10 on this strace and add it to R3_10_PROVEN_STRACE"
+            % (line.strip() or "an strace that printed no version", " and ".join(R3_10_PROVEN_STRACE)))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--trace", required=True)
@@ -4439,6 +4476,7 @@ def main(argv=None):
     ap.add_argument("--no-strict", action="store_true", help="skip the completeness checks (tests only)")
     ap.add_argument("--json", help="write the violations here")
     ap.add_argument("--report", help="write the text report here")
+    ap.add_argument("--strace-version", help="the first line of `strace -V` from the strace that wrote --trace")
     a = ap.parse_args(argv)
 
     errors = []
@@ -4479,6 +4517,10 @@ def main(argv=None):
                  v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
                  v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove,
                  v3_allow_id_map=a.v3_allow_id_map)
+    if a.strace_version is not None:
+        e = strace_version_error(a.strace_version)
+        if e:
+            errors.append(e)
     for e in errors:
         ck.herr(e)
     try:

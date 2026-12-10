@@ -134,9 +134,11 @@ type Executor struct {
 	Allow    Allowlist
 	DryRun   bool
 	// Forget (remove only): paths whose entries remove drops from the record
-	// without looking at or touching the file or any copy (sch remove
-	// --forget), the way out of every refusal. A path not in the record is
-	// passed over: sch remove refuses one neither half dropped.
+	// without touching the file or any copy (sch remove --forget), the way
+	// out of every refusal. Only an entry remove refuses is dropped (P2D2-2);
+	// --forget of one remove would handle is refused and changes nothing. A
+	// path not in the record is passed over: sch remove refuses one neither
+	// half has.
 	Forget []string
 }
 

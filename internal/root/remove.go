@@ -30,10 +30,10 @@ const (
 // refusal.go: a file is restored or deleted only when it is exactly what sch
 // last wrote and any copy it would put back verifies; anything else is
 // refused, left untouched, and stays in the record, and the refusal names
-// every copy and the way out (sch remove --forget, e.Forget: drop the entry,
-// touch nothing). When no entry is left, record.json, the private record,
-// .lock and the empty RecordDir are removed last. Runs zero child processes
-// and reads zero caller environment or cwd.
+// every copy and the way out (sch remove --forget, e.Forget: drop the entry
+// of a file remove refuses, touch nothing). When no entry is left,
+// record.json, the private record, .lock and the empty RecordDir are removed
+// last. Runs zero child processes and reads zero caller environment or cwd.
 func (e *Executor) Remove(ctx context.Context) []report.Result {
 	recPath := RecordDir + "/" + RecordName
 	if e.Resolver == nil {
@@ -96,15 +96,27 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 
 	for _, dest := range paths {
 		entry := rec.Files[dest]
-		refuse := func(what string, present func(string) bool) {
+		if ctx.Err() != nil {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: Refusal(dest, what, entry, present),
+				Detail: "interrupted before this step; nothing was changed for it",
 			})
+			continue
 		}
 		if slices.Contains(e.Forget, dest) {
-			// The way out of every refusal: the person has made the file
-			// what they want; nothing is looked at or changed.
+			// The way out of a refusal, and of nothing else (P2D2-2): the
+			// person has made the file what they want. Remove's own judgement,
+			// as a dry run, must refuse the file; then the entry is dropped
+			// and no file is touched. An entry remove would handle stays:
+			// dropping it would leave sch's content in place unrecorded, and
+			// a later apply would record that as there before sch.
+			check := *e
+			check.DryRun = true
+			if would, _ := check.removeEntry(dest, entry, recProblem); would.Outcome != report.Refused {
+				results = append(results, report.Result{Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
+					Detail: ForgetNotRefused(dest, would)})
+				continue
+			}
 			delete(remaining.Files, dest)
 			out := Forgotten
 			if e.DryRun {
@@ -113,41 +125,7 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			results = append(results, report.Result{Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: out, Detail: ForgottenDetail})
 			continue
 		}
-		if ctx.Err() != nil {
-			results = append(results, report.Result{
-				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "interrupted before this step; nothing was changed for it",
-			})
-			continue
-		}
-		if dest == recPath || dest == RecordDir+"/"+PrivateName {
-			refuse("is sch's own record, which cannot be an entry in it", nil)
-			continue
-		}
-		if recProblem != nil && entryNeedsPrivate(entry) {
-			refuse(recProblem.Error(), nil)
-			continue
-		}
-		_, dir, ok := e.Allow.MatchFileOp(dest)
-		if !ok {
-			refuse("is not on the root allowlist", nil)
-			continue
-		}
-		h, err := OpenAllowedDirReadOnly(e.Resolver, e.Allow, dir)
-		if err != nil {
-			if errors.Is(err, errNotExist) {
-				delete(remaining.Files, dest)
-				results = append(results, report.Result{
-					Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged),
-					Detail: "already absent",
-				})
-				continue
-			}
-			refuse("is in a directory root does not trust: "+err.Error(), nil)
-			continue
-		}
-		res, done := e.removeOneFile(h, dest, entry)
-		h.Close()
+		res, done := e.removeEntry(dest, entry, recProblem)
 		res.Index = nextIdx()
 		if done {
 			delete(remaining.Files, dest)
@@ -295,6 +273,34 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 		recDirH.Close()
 	}
 	return results
+}
+
+// removeEntry is remove's judgement of one recorded file, and its action
+// unless e is a dry run: the result, and whether the entry leaves the record.
+func (e *Executor) removeEntry(dest string, entry RecordEntry, recProblem error) (report.Result, bool) {
+	refuse := func(what string) (report.Result, bool) {
+		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: Refusal(dest, what, entry, nil)}, false
+	}
+	recPath := RecordDir + "/" + RecordName
+	if dest == recPath || dest == RecordDir+"/"+PrivateName {
+		return refuse("is sch's own record, which cannot be an entry in it")
+	}
+	if recProblem != nil && entryNeedsPrivate(entry) {
+		return refuse(recProblem.Error())
+	}
+	_, dir, ok := e.Allow.MatchFileOp(dest)
+	if !ok {
+		return refuse("is not on the root allowlist")
+	}
+	h, err := OpenAllowedDirReadOnly(e.Resolver, e.Allow, dir)
+	if err != nil {
+		if errors.Is(err, errNotExist) {
+			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
+		}
+		return refuse("is in a directory root does not trust: " + err.Error())
+	}
+	defer h.Close()
+	return e.removeOneFile(h, dest, entry)
 }
 
 func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry) (report.Result, bool) {

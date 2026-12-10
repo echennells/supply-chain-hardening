@@ -2889,6 +2889,104 @@ class V3DefaultDenyGate(unittest.TestCase):
         rs = self._v3_rules(self._run(t, v3_initial_role="harness"))
         self.assertTrue(any("non-root owner (0, 1001)" in r["why"] for r in rs), rs)
 
+    # ---- CHK1-1: the link rule judges the inode the source fd holds (fdnode),
+    # not the node now at the fd's old name. Review 2d-checker-1's J5 route:
+    # the temp file gets a second temp name, loses its first, is given group
+    # 1001 by a path chown (the door's own use), and is then hard-linked to
+    # pip.conf through its old fd, which -yy shows by the old name, now taken
+    # by a new temp file of root's group.
+    CHK1_1_LINK = (
+        '10 linkat(3</etc>, ".sch-tmp-1111111111111111", 3</etc>, ".sch-tmp-2222222222222222", 0) = 0\n'
+        '10 unlinkat(3</etc>, ".sch-tmp-1111111111111111", 0) = 0\n'
+        '10 fchownat(3</etc>, ".sch-tmp-2222222222222222", 0, %s, AT_SYMLINK_NOFOLLOW) = 0\n'
+        '10 openat(3</etc>, ".sch-tmp-1111111111111111", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600) = 5</etc/.sch-tmp-1111111111111111>\n'
+        '10 linkat(%s, "", 3</etc>, "pip.conf", AT_EMPTY_PATH) = 0\n'
+        '10 +++ exited with 0 +++\n')
+
+    def _chk1_1(self, gid, src):
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        t = self.DD_HEAD + self.DD_TEMP + self.CHK1_1_LINK % (gid, src)
+        return self._run(t, extra=env, v3_initial_role="harness")
+
+    def test_chk1_1_link_through_old_fd_judged_by_its_inode(self):
+        # CONTROL (mutant J5, `node = self.model.lookup(ores) if ores else
+        # None`): the checker then judged the new temp file at the old name,
+        # of root's group, and passed the link.
+        for src in ("4</etc/.sch-tmp-1111111111111111>(deleted)", "4</etc/.sch-tmp-1111111111111111>"):
+            with self.subTest(src=src):
+                ck = self._chk1_1(1001, src)
+                rs = self._v3_rules(ck)
+                self.assertTrue(any("linkat gave a file it made with group 1001 the name /etc/pip.conf" in r["why"]
+                                    for r in rs), ck.records())
+                self.assertEqual(ck.model.lookup("/etc/pip.conf").gid, 1001)
+
+    def test_chk1_1_controls(self):
+        # CONTROL: the same route with root's group, and a link of the new
+        # temp file (fd 5, root's group), pass: the rule tells the two inodes
+        # apart, it does not refuse a link through an fd.
+        self.assertEqual(self._v3_rules(self._chk1_1(0, "4</etc/.sch-tmp-1111111111111111>(deleted)")), [])
+        self.assertEqual(self._v3_rules(self._chk1_1(1001, "5</etc/.sch-tmp-1111111111111111>")), [])
+
+    # ---- CHK1-6: getxattrat with AT_EMPTY_PATH is fgetxattr on that fd, and
+    # gets its rule: only an fd the root product opened itself. Review
+    # 2d-checker-1's X4 (an inherited fd 0) and X4c (its fgetxattr control).
+    def _xattr(self, line):
+        env = {"/etc/environment": ("file", ROOT, ROOT, 0o644, "PATH=/usr/bin\n")}
+        return self._run(line + "10 +++ exited with 0 +++\n", extra=env, v3_no_writes=True)
+
+    def test_chk1_6_getxattrat_empty_path_needs_own_fd(self):
+        # CONTROL: on 2aae22e X4 passed (judged by allow_read alone).
+        for line in ('10 getxattrat(0</etc/environment>, "", AT_EMPTY_PATH, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n',
+                     '10 getxattrat(0</etc/environment>, "", AT_EMPTY_PATH, "system.posix_acl_access", NULL, 0) = 0\n',
+                     '10 fgetxattr(0</etc/environment>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n'):
+            with self.subTest(line=line):
+                rs = self._v3_rules(self._xattr(line))
+                self.assertTrue(any("on fd 0, which it did not open itself" in r["why"] for r in rs), rs)
+
+    def test_chk1_6_controls(self):
+        # CONTROL: on an fd it opened, both forms pass; a path getxattrat is
+        # judged by the path, as before.
+        opened = '10 openat(AT_FDCWD</>, "/etc/environment", O_RDONLY|O_CLOEXEC) = 3</etc/environment>\n'
+        for line in ('10 getxattrat(3</etc/environment>, "", AT_EMPTY_PATH, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n',
+                     '10 fgetxattr(3</etc/environment>, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n',
+                     '10 getxattrat(AT_FDCWD</>, "/etc/environment", 0, "system.posix_acl_access", NULL, 0) = -1 ENODATA (No data available)\n'):
+            with self.subTest(line=line):
+                self.assertEqual(self._v3_rules(self._xattr(opened + line)), [])
+
+    # ---- CHK1-4: R3-10 was proven on strace 6.8; a trace from any other
+    # strace, or from one whose version the harness could not read, is a
+    # harness error. incontainer.sh passes the first line of `strace -V`.
+    def _main_herr(self, *extra):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            trace, js = os.path.join(td, "trace.txt"), os.path.join(td, "v.json")
+            open(trace, "w").close()
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = check.main(["--trace", trace, "--no-strict", "--json", js] + list(extra))
+            with open(js) as f:
+                return rc, json.load(f)["harness_errors"]
+
+    def test_chk1_4_strace_version_gate(self):
+        for line in ("strace -- version 6.9", "strace -- version 6.8.1", "strace -- version 6.18", "",
+                     "strace -- version 6.8 extra", "strace: unrecognized option"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(check.strace_version_error(line))
+                rc, herr = self._main_herr("--strace-version", line)
+                self.assertEqual(rc, 2)
+                self.assertTrue(any("R3_10_PROVEN_STRACE" in e for e in herr), herr)
+
+    def test_chk1_4_controls(self):
+        # CONTROL: the proven version passes the gate (strace 6.8 prints
+        # `strace -- version 6.8` first, MEASURED on the pinned image), and a
+        # caller that passes no version (the unit tests) is not judged.
+        self.assertEqual(check.R3_10_PROVEN_STRACE, ("6.8",))
+        self.assertIsNone(check.strace_version_error("strace -- version 6.8"))
+        self.assertIsNone(check.strace_version_error("strace -- version 6.8\n"))
+        for extra in (["--strace-version", "strace -- version 6.8"], []):
+            with self.subTest(extra=extra):
+                _, herr = self._main_herr(*extra)
+                self.assertFalse(any("R3_10_PROVEN_STRACE" in e for e in herr), herr)
+
     def test_s3c2_1_group_giveaway_still_denied(self):
         # The new file replaces a file of another group (root's), or creates
         # one, or swaps with one: the group was given away.
