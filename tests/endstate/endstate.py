@@ -165,7 +165,8 @@ def account(name):
     import pwd
     pw = pwd.getpwnam(name)
     uid, gid = pw.pw_uid & 0xFFFFFFFF, pw.pw_gid & 0xFFFFFFFF  # macOS nobody is -2
-    groups = [g & 0xFFFFFFFF for g in os.getgrouplist(name, pw.pw_gid)]  # takes a C int
+    base = gid - (1 << 32) if gid >= (1 << 31) else gid  # getgrouplist takes a C int
+    groups = [g & 0xFFFFFFFF for g in os.getgrouplist(name, base)]
     groups = [gid] + [g for g in groups if g != gid]
     return uid, gid, groups[:16], pw.pw_dir
 
