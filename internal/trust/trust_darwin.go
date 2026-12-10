@@ -3,7 +3,6 @@
 package trust
 
 import (
-	"encoding/binary"
 	"errors"
 	"os"
 	"sync"
@@ -21,6 +20,13 @@ const walkDirFlags = unix.O_RDONLY
 // execution only. golang.org/x/sys has no constant for it.
 const oExec = 0x40000000
 
+// oExecOK says whether this kernel has O_EXEC. It came with macOS 13 (Darwin
+// 22, xnu-8792), as freadlink did, so it is the same release check. On macOS
+// 12 (xnu-8020) open(2) does not reject the unknown bit and opens O_RDONLY
+// (review 1 of 2d-macos-acl, MAC1-3, read in the xnu-8020.140.41 source; no
+// macOS 12 runner, so NOT MEASURED). A variable so a test can take it away.
+var oExecOK = func() bool { return freadlinkOK() }
+
 // checkExecLeaf judges a regular executable inside a trusted directory
 // descriptor through a descriptor on the file itself. It opens O_RDONLY
 // first (root, and readable binaries like /usr/local/bin/sch). An
@@ -30,11 +36,16 @@ const oExec = 0x40000000
 // may do (MEASURED on macos-15, arm64 and Intel, for /usr/bin/sudo, run
 // 48431242277), and the descriptor is judged as any other: owner, mode, ACL,
 // nosuid. Before 2d-macos-acl this caller judged an fstatat result and saw no
-// ACL. What it can open neither way is judged as before (unopenable).
+// ACL. What it can open neither way is judged by unopenable. A macOS without
+// O_EXEC (before 13) cannot read such a binary's ACL at all, so it is refused
+// there: it may be one the caller can run, such as sudo (MAC1-3).
 func checkExecLeaf(curfd int, name, path string, p Policy) error {
 	const flags = unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
 	fd, err := unix.Openat(curfd, name, unix.O_RDONLY|flags, 0)
 	if errors.Is(err, unix.EACCES) && os.Geteuid() != 0 && p.UID() < 0 {
+		if !oExecOK() {
+			return failed(path, "cannot be opened by this account, and this macOS (before 13) has no O_EXEC to open it for execution and read its ACL; refusing", err)
+		}
 		if fd, err = unix.Openat(curfd, name, oExec|flags, 0); errors.Is(err, unix.EACCES) {
 			return unopenable(curfd, name, path, p)
 		}
@@ -54,13 +65,16 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 }
 
 // unopenable judges, under the root policy, an executable that a caller other
-// than root can open neither O_RDONLY nor O_EXEC: one it may not execute
-// itself (0100: only root may), or any execute-only binary on a macOS without
-// O_EXEC (before 13). As before 2d-macos-acl it goes by fstatat on curfd
-// (already verified root-owned and not writable by group or others from /),
-// requires the same device (macOS has no file-level bind mounts), and checks
-// nosuid on curfd; it does not see the file's ACL. The caller cannot run such
-// a file, and root judges what it runs, ACL included.
+// than root can open neither O_RDONLY nor O_EXEC on a macOS that has O_EXEC
+// (13 and later): one the caller may not execute (0100, which only root may
+// run, or one whose ACL denies it execute; O_EXEC and execve need the same
+// right). As before 2d-macos-acl it goes by fstatat on curfd (already
+// verified root-owned and not writable by group or others from /), requires
+// the same device (macOS has no file-level bind mounts), and checks nosuid on
+// curfd; it does not see the file's ACL. The caller cannot run such a file
+// itself. Root, once started, judges the sch binary it was handed, ACL
+// included, but never the sudo that started it (MAC1-7): sudo (04511) is
+// judged by its caller, through its O_EXEC descriptor in checkExecLeaf.
 func unopenable(curfd int, name, path string, p Policy) error {
 	var dirSt, st unix.Stat_t
 	if err := unix.Fstat(curfd, &dirSt); err != nil {
@@ -158,29 +172,6 @@ func aclOf(fd int) ([]byte, error) {
 	return replyACL(buf)
 }
 
-// replyACL takes the ACL out of an fgetattrlist reply: its length (4 bytes),
-// the attribute set returned (20), then ATTR_CMN_EXTENDED_SECURITY's
-// attrreference_t (an offset from the reference itself, and a length).
-func replyACL(buf []byte) ([]byte, error) {
-	const set, ref = 4, 24
-	order := binary.NativeEndian
-	total := int(order.Uint32(buf))
-	if total < ref+8 || total > len(buf) {
-		return nil, errors.New("fgetattrlist returned a reply of an unexpected size")
-	}
-	if order.Uint32(buf[set:])&unix.ATTR_CMN_EXTENDED_SECURITY == 0 {
-		return nil, nil
-	}
-	off, n := int(int32(order.Uint32(buf[ref:]))), int(order.Uint32(buf[ref+4:]))
-	if n == 0 {
-		return nil, nil
-	}
-	if off < 8 || ref+off+n > total {
-		return nil, errors.New("fgetattrlist returned an ACL outside its reply")
-	}
-	return buf[ref+off : ref+off+n], nil
-}
-
 // readACL is aclOf where a filesystem that has no ACLs (ENOTSUP) counts as
 // none, as it did for root's xattr read.
 func readACL(fd int) ([]byte, error) {
@@ -232,13 +223,14 @@ func HasACL(fd int) (bool, error) {
 func DirHasACL(fd int) (bool, error) { return HasACL(fd) }
 
 // HasDefaultACL reports whether the directory under fd has an ACL entry that
-// every file made in it inherits (file_inherit), the macOS counterpart of a
-// POSIX default ACL (S3C2R3-2; XR1-5: a stub said no, even to root). The
-// mode bits do not mask an inherited entry: a new 0600 file in a directory
-// with "allow read,file_inherit" was readable by that entry's account, also
-// after fchmod (MEASURED on macos-15, run 48429699934). A deny entry counts
-// too: the merge's new file would get it, and the next run would meet a file
-// with an ACL. Unparseable counts as yes.
+// every file made in it inherits (file_inherit), allow or deny: the macOS
+// counterpart of a POSIX default ACL (S3C2R3-2; XR1-5: a stub said no, even to
+// root). The mode bits do not mask an inherited entry: a new 0600 file in a
+// directory with "allow read,file_inherit" was readable by that entry's
+// account, also after fchmod (MEASURED on macos-15, run 48429699934).
+// Unparseable counts as yes. What such an entry means for a file sch writes
+// depends on that file's mode (decision 31), so safefs asks NewFileACL and
+// FileACL instead.
 func HasDefaultACL(fd int) (bool, error) {
 	b, err := readACL(fd)
 	if err != nil || b == nil {
@@ -248,16 +240,73 @@ func HasDefaultACL(fd int) (bool, error) {
 	return !ok || inherits, nil
 }
 
-// ACLGrants reports whether the file under fd has an ACL entry that allows
-// anyone anything, which its mode bits do not show (safefs refuses a file it
-// has just made that inherited one). Unparseable counts as yes.
-func ACLGrants(fd int) (bool, error) {
+// FileACL applies decision 31 to the ACL of the file under fd, as a file of
+// mode perm: whether an entry lets anyone in further than the mode shows, and
+// the deciding entry's index in that ACL (what ls -le numbers and chmod -a#
+// takes; -1 when none decides). A file with no ACL is ACLFine. For a file
+// safefs has just made, every entry is one it inherited.
+func FileACL(fd int, perm uint32) (ACLWhy, int, error) {
 	b, err := readACL(fd)
 	if err != nil || b == nil {
+		return ACLFine, -1, err
+	}
+	why, i := aclJudgeFile(b, perm)
+	return why, i, nil
+}
+
+// NewFileACL applies decision 31 to the entries a new file of mode perm made
+// in the directory under dirfd would inherit (its file_inherit entries), with
+// the deciding entry's index in the directory's ACL. It is what a dry run
+// asks before the write that judges the new file itself (FileACL).
+func NewFileACL(dirfd int, perm uint32) (ACLWhy, int, error) {
+	return NewFileACLBelow(dirfd, perm, 0)
+}
+
+// NewDirACLBelow judges the entries a new directory levels new directories
+// below the directory under dirfd (0: in it) would take: ACLWrites when one
+// allows a right beyond reading, with its index in that directory's ACL.
+func NewDirACLBelow(dirfd int, levels int) (ACLWhy, int, error) {
+	b, err := readACL(dirfd)
+	if err != nil || b == nil {
+		return ACLFine, -1, err
+	}
+	why, i := aclJudgeNewDirBelow(b, levels)
+	return why, i, nil
+}
+
+// NewFileACLBelow is NewFileACL for a new file levels new directories below
+// the directory under dirfd (a run that makes those directories first).
+func NewFileACLBelow(dirfd int, perm uint32, levels int) (ACLWhy, int, error) {
+	b, err := readACL(dirfd)
+	if err != nil || b == nil {
+		return ACLFine, -1, err
+	}
+	why, i := aclJudgeNewFileBelow(b, perm, levels)
+	return why, i, nil
+}
+
+// ACLKept reports whether a rewrite of the file under fd, which safefs makes
+// as a new file in the directory under dirfd, would carry the same ACL: the
+// file has none, or exactly the entries a new file there inherits (MAC1-2: a
+// file that inherited deny entries is rewritten with the same ones). An ACL
+// that cannot be parsed is an error.
+func ACLKept(fd, dirfd int) (bool, error) {
+	b, err := readACL(fd)
+	if err != nil || b == nil {
+		return b == nil && err == nil, err
+	}
+	if n, ok := aclEntries(b); ok && n == 0 {
+		return true, nil
+	}
+	d, err := readACL(dirfd)
+	if err != nil {
 		return false, err
 	}
-	grants, ok := aclGrants(b)
-	return !ok || grants, nil
+	kept, ok := aclKept(b, d)
+	if !ok {
+		return false, errors.New("an ACL cannot be parsed")
+	}
+	return kept, nil
 }
 
 // onNosuidMount reports whether the file under fd is on a filesystem mounted

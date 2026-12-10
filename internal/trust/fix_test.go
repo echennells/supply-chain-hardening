@@ -246,7 +246,8 @@ func TestACLEntries(t *testing.T) {
 // 2d-macos-acl: which entries a new file in a directory inherits (any with
 // file_inherit, allow or deny; only_inherit too; an entry already inherited
 // whose file_inherit is clear is not passed on), and whether a file's ACL
-// grants anything (any allow entry). The flag values are what macos-15
+// grants anything (any allow entry refuses a 0600 file, decision 31). The
+// flag values are what macos-15
 // reported (run 48429699934): 0x21 allow+file_inherit, 0x121 with
 // only_inherit, 0x22 deny+file_inherit, 0x41 allow+directory_inherit, 0x11
 // an allow entry a new file inherited. Unparseable counts as both.
@@ -280,7 +281,8 @@ func TestACLInheritsAndGrants(t *testing.T) {
 		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), false, false, false},
 	} {
 		inh, ok1 := trust.ParseACLInherits(c.b)
-		gr, ok2 := trust.ParseACLGrants(c.b)
+		why, _ := trust.ACLJudgeFile(c.b, 0o600)
+		gr, ok2 := why == trust.ACLReads || why == trust.ACLWrites, why != trust.ACLUnparsed
 		if inh != c.inherits || gr != c.grants || ok1 != c.parsed || ok2 != c.parsed {
 			t.Errorf("%s: inherits %v grants %v parsed %v %v; want %v %v %v", c.name, inh, gr, ok1, ok2, c.inherits, c.grants, c.parsed)
 		}

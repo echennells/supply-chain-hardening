@@ -1354,6 +1354,16 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"B21c-cmd-omit-dir", m + "internal/proc", "package proc\nimport \"os/exec\"\nvar Env = []string{\"PATH=/bin\"}\nfunc RunTrusted(cmd *exec.Cmd) { cmd.Env = Env; cmd.Run() }\n", "requires exec.Cmd.Dir"},
 		{"B22-syscall-59", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc readLinkFD() { syscall.Syscall(59, 0, 0, 0) }\n", "must be one of"},
 		{"B22b-syscall-unamed", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc readLinkFD() { syscall.Syscall(551, 0, 0, 0) }\n", "must be the named constant sysFreadlink"},
+		{"B22c-syscall-elsewhere", m + "internal/trust", "package trust\nimport \"syscall\"\nconst sysFreadlink = 551\nfunc aclOf() { syscall.Syscall(sysFreadlink, 0, 0, 0) }\n", "syscall.Syscall is allowed only in"},
+		// MAC1-6 / decision 32: the second raw trap, fgetattrlist (228), is
+		// pinned as freadlink is: one function, one named constant, one value.
+		{"M01-syscall6-var", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc aclOf(n uintptr) { syscall.Syscall6(n, 0, 0, 0, 0, 0, 0) }\n", "must be a constant"},
+		{"M02-syscall6-59", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc aclOf() { syscall.Syscall6(59, 0, 0, 0, 0, 0, 0) }\n", "must be one of"},
+		{"M03-syscall6-unnamed", m + "internal/trust", "package trust\nimport \"syscall\"\nfunc aclOf() { syscall.Syscall6(228, 0, 0, 0, 0, 0, 0) }\n", "must be the named constant sysFgetattrlist"},
+		{"M04-syscall6-elsewhere", m + "internal/trust", "package trust\nimport \"syscall\"\nconst sysFgetattrlist = 228\nfunc readLinkFD() { syscall.Syscall6(sysFgetattrlist, 0, 0, 0, 0, 0, 0) }\n", "syscall.Syscall6 is allowed only in"},
+		{"M05-syscall6-other-pkg", m + "internal/safefs", "package safefs\nimport \"syscall\"\nconst sysFgetattrlist = 228\nfunc aclOf() { syscall.Syscall6(sysFgetattrlist, 0, 0, 0, 0, 0, 0) }\n", "syscall.Syscall6 is allowed only in"},
+		{"M06-rawsyscall6", m + "internal/trust", "package trust\nimport \"syscall\"\nconst sysFgetattrlist = 228\nfunc aclOf() { syscall.RawSyscall6(sysFgetattrlist, 0, 0, 0, 0, 0, 0) }\n", "syscall.RawSyscall6"},
+		{"M07-unix-syscall6", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nconst sysFgetattrlist = 228\nfunc aclOf() { unix.Syscall6(sysFgetattrlist, 0, 0, 0, 0, 0, 0) }\n", "unix.Syscall6"},
 		{"B23-scope-prefix", m + "cmd/sch.cmdApply", "package x\nimport \"os\"\nfunc Get(k string) string { return os.Getenv(k) }\n", "os.Getenv is allowed only in"},
 		{"B24-varpath-prefix", m + "internal/proc.command", "package x\nimport (\n\t\"context\"\n\t\"os/exec\"\n)\nfunc F(ctx context.Context, p string) { exec.CommandContext(ctx, p) }\n", "exec.CommandContext is allowed only in"},
 		{"B31-flag-parse", m + "cmd/sch", "package main\nimport \"flag\"\nfunc poc5() { flag.Parse() }\n", "flag.Parse"},
@@ -1394,6 +1404,7 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"ok-cmd-run", m + "internal/proc", "package proc\nimport \"os/exec\"\nvar Env = []string{\"PATH=/bin\"}\nfunc RunTrusted(cmd *exec.Cmd) { cmd.Dir = \"/\"; cmd.Env = Env; cmd.Run() }\n"},
 		{"ok-utc", m + "internal/safefs", "package safefs\nimport \"time\"\nfunc CopyBeside() string { return time.Now().UTC().Format(\"2006\") }\n"},
 		{"ok-syscall", m + "internal/trust", "package trust\nimport \"syscall\"\nconst sysFreadlink = 551\nfunc readLinkFD() { syscall.Syscall(sysFreadlink, 0, 0, 0) }\n"},
+		{"ok-syscall6", m + "internal/trust", "package trust\nimport \"syscall\"\nconst sysFgetattrlist = 228\nfunc aclOf() { syscall.Syscall6(sysFgetattrlist, 0, 0, 0, 0, 0, 0) }\n"},
 	} {
 		f, err := parser.ParseFile(s.fset, c.id+".go", c.src, 0)
 		if err != nil {

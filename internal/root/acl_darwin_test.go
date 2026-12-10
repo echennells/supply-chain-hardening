@@ -7,7 +7,9 @@ package root
 // inherit an allow entry wrote a temporary file that took the entry, and
 // renamed it over the old one: "daemon may read" on a 0640 root:wheel file
 // that daemon could not read before. The merge refuses now, on dry run and
-// apply; a sibling without the entry merges (CONTROL).
+// apply; a sibling without the entry merges (CONTROL). Since 2d-macos-acl2
+// the reason is decision 31's: the file's mode (0640) does not let everyone
+// read it.
 
 import (
 	"os/exec"
@@ -67,7 +69,7 @@ func TestRootMergeRefusesInheritableACLDirDarwin(t *testing.T) {
 		s.dest = "/etc/inherit/npmrc"
 		res := e.mergeNpmrc(h, "npmrc", s, &rec)
 		h.Close()
-		if res.Outcome != report.Refused || !strings.Contains(res.Detail, "default ACL") {
+		if res.Outcome != report.Refused || !strings.Contains(res.Detail, "would inherit entry 0 of this directory's ACL, which allows reading, and the file's mode (0640)") {
 			t.Errorf("dry=%v: %s %q; want refused naming the inherited ACL", dry, res.Outcome, res.Detail)
 		}
 		if strings.Contains(res.Detail, tok) {
@@ -91,5 +93,69 @@ func TestRootMergeRefusesInheritableACLDirDarwin(t *testing.T) {
 	s.dest = "/etc/plain/npmrc"
 	if res := e.mergeNpmrc(h, "npmrc", s, &rec); res.Outcome == report.Refused {
 		t.Errorf("CONTROL /etc/plain/npmrc refused: %s", res.Detail)
+	}
+}
+
+// 2d-macos-acl2 (decision 31, MAC1-1, MAC1-2), root's half: under the same
+// read entry a 0644 npmrc merges (everyone may read it by its mode), and so
+// does a 0640 one whose directory passes on only a deny entry; a second
+// merge of each changes nothing.
+func TestRootMergeDecision31Darwin(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr, _ := hostTree(t)
+	tr.Dirs("/etc/read644", "/etc/deny")
+	tr.File("/etc/read644/npmrc", "//corp.example/:_authToken=READ644_TOKEN\n", 0, 0, 0o644)
+	tr.File("/etc/deny/npmrc", "//corp.example/:_authToken=DENY_TOKEN\n", 0, 0, 0o640)
+	for ace, p := range map[string]string{
+		"user:daemon allow read,file_inherit": "/etc/read644",
+		"user:daemon deny read,file_inherit":  "/etc/deny",
+	} {
+		if out, err := exec.Command("/bin/chmod", "+a", ace, tr.Path(p)).CombinedOutput(); err != nil {
+			t.Fatalf("chmod +a: %v %s", err, out)
+		}
+	}
+	steps, err := compute(Options{ReleaseAgeHours: 48, Configs: true}, Facts{Now: fixedTestNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var npm step
+	for _, s := range steps {
+		if s.dest == "/etc/npmrc" {
+			npm = s
+		}
+	}
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, dir := range []string{"/etc/read644", "/etc/deny"} {
+		rec := newRecord()
+		for run := 1; run <= 2; run++ {
+			for _, dry := range []bool{true, false} {
+				e := &Executor{Resolver: r, Allow: DefaultAllowlist(), DryRun: dry}
+				h, err := r.OpenDir(dir, trust.Root())
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := npm
+				s.dest = dir + "/npmrc"
+				res := e.mergeNpmrc(h, "npmrc", s, &rec)
+				h.Close()
+				switch {
+				case res.Outcome == report.Refused:
+					t.Errorf("%s run %d dry=%v: refused %q", dir, run, dry, res.Detail)
+				case run == 2 && report.Changes(res.Outcome):
+					t.Errorf("%s run %d dry=%v: %s %q; want unchanged", dir, run, dry, res.Outcome, res.Detail)
+				}
+			}
+		}
+		if b, _ := tr.Read(dir + "/npmrc"); !strings.Contains(b, "_TOKEN") {
+			t.Errorf("%s: token not kept", dir)
+		}
+	}
+	daemon := []testfs.Account{{Name: "daemon", UID: 1, GID: 1, Groups: []uint32{}}}
+	if got := testfs.Readers(t, "TestReadersChildDarwin", daemon, []string{tr.Path("/etc/deny/npmrc")}); got["daemon"] != "0" {
+		t.Errorf("daemon reads /etc/deny/npmrc: %s", got["daemon"])
 	}
 }

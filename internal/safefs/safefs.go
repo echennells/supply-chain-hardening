@@ -70,7 +70,18 @@ type Error struct {
 	Path   string
 	Reason string
 	Err    error
+	// inherited: refused for the ACL a new file would inherit (macOS,
+	// decision 31); errors.Is(err, ErrInheritedACL) finds it.
+	inherited bool
 }
+
+// ErrInheritedACL matches a refusal made because of the ACL entries a new
+// file would inherit from its directory (macOS, decision 31), so a caller can
+// take back a directory it made for nothing (MAC1-5). Linux never makes one.
+var ErrInheritedACL = errors.New("refused for the ACL a new file would inherit")
+
+// Is reports whether target is ErrInheritedACL and e is such a refusal.
+func (e *Error) Is(target error) bool { return target == ErrInheritedACL && e.inherited }
 
 func (e *Error) Error() string {
 	s := trust.Quote(e.Path) + ": " + e.Reason
@@ -110,12 +121,23 @@ func (k Kind) String() string {
 
 // Entry is what Inspect found at a name.
 type Entry struct {
-	Kind          Kind
-	Info          trust.Info
-	SHA256        [32]byte // Regular, when hashed
-	Target        string   // Symlink
-	ACL           bool     // Regular, from ReadFile: it has an access ACL (trust.HasACL)
-	DirDefaultACL bool     // Regular, from ReadFile: parent directory has a default POSIX ACL (trust.HasDefaultACL, S3C2R3-2)
+	Kind   Kind
+	Info   trust.Info
+	SHA256 [32]byte // Regular, when hashed
+	Target string   // Symlink
+	// ACL (Regular, from ReadFile): a rewrite would not keep the file's ACL.
+	// On Linux, any POSIX access ACL (trust.HasACL). On macOS, entries other
+	// than the ones a new file in its directory inherits, or an entry that
+	// reaches past its mode (decision 31); ACLRefusal then says which.
+	ACL bool
+	// DirDefaultACL (Regular, from ReadFile): the parent directory has a
+	// default POSIX ACL (trust.HasDefaultACL, S3C2R3-2). Always false on macOS,
+	// which has none: there an inheritable entry is judged with the mode of
+	// the file being made, by CreateOrReplace, dry run included (decision 31).
+	DirDefaultACL bool
+	// ACLRefusal (macOS, with ACL): why the file's ACL stops a rewrite or a
+	// restore, with the commands that show and remove it (MAC1-4). "" on Linux.
+	ACLRefusal string
 }
 
 // Inspect looks at name in dir without following it. A regular file's content
@@ -176,13 +198,9 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	if !info2.IsRegular() || !info2.SameFile(info) {
 		return Entry{}, nil, refusal(dir, name, "changed while being examined", nil)
 	}
-	acl, err := trust.HasACL(fd)
+	acl, dacl, why, err := aclFlags(dir, name, fd, info2)
 	if err != nil {
-		return Entry{}, nil, refusal(dir, name, "its ACL cannot be read", err)
-	}
-	dacl, err := trust.HasDefaultACL(dir.Fd())
-	if err != nil {
-		return Entry{}, nil, refusal(dir, name, "its parent directory's default ACL cannot be read", err)
+		return Entry{}, nil, err
 	}
 	if info2.Size > maxBytes {
 		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
@@ -194,7 +212,7 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 	if int64(len(data)) > maxBytes {
 		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
 	}
-	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl, DirDefaultACL: dacl}, data, nil
+	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl, DirDefaultACL: dacl, ACLRefusal: why}, data, nil
 }
 
 func inspect(dir *trust.Handle, name string, hash bool) (Entry, error) {
@@ -324,6 +342,10 @@ func CreateOrReplace(dir *trust.Handle, name string, content []byte, o Options) 
 		return "", refusal(dir, name, "exists and is not our earlier version", nil)
 	}
 	if o.DryRun {
+		// What createTemp would judge on the new file itself (macOS).
+		if err := checkNewIn(dir, uint32(o.Mode)); err != nil {
+			return "", err
+		}
 		if replace {
 			return Replaced, nil
 		}
@@ -342,7 +364,7 @@ func CreateOrReplace(dir *trust.Handle, name string, content []byte, o Options) 
 // its descriptor, and renames it to name (replacing, or not). prev is what was
 // inspected at name when replacing.
 func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, replace bool, prev trust.Info) error {
-	tmp, f, err := createTemp(dir)
+	tmp, f, err := createTemp(dir, uint32(o.Mode))
 	if err != nil {
 		return err
 	}
@@ -456,20 +478,21 @@ var randName = func() string {
 	return ".sch-tmp-" + hex.EncodeToString(b[:])
 }
 
-// createTemp makes a new 0600 file in dir. O_EXCL|O_NOFOLLOW: never one that is
-// there already, and never through a link someone left at the name. A file
-// that came out readable by others through its directory's ACL (macOS,
-// checkNewFile) is removed again and refused before anything is written.
-func createTemp(dir *trust.Handle) (string, *os.File, error) {
+// createTemp makes a new 0600 file in dir, for a file that ends with mode
+// perm. O_EXCL|O_NOFOLLOW: never one that is there already, and never through
+// a link someone left at the name. A file whose inherited ACL entries reach
+// past perm (macOS, checkNewFile, decision 31) is removed again and refused
+// before anything is written.
+func createTemp(dir *trust.Handle, perm uint32) (string, *os.File, error) {
 	var lastErr error
 	for i := 0; i < 8; i++ {
 		name := randName()
 		fd, err := unix.Openat(dir.Fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 		if err == nil {
-			if why, cerr := checkNewFile(fd); why != "" {
+			if why, cerr := checkNewFile(dir, fd, perm); why != "" {
 				unix.Close(fd)
 				unix.Unlinkat(dir.Fd(), name, 0)
-				return "", nil, &Error{Path: dir.Path(), Reason: why, Err: cerr}
+				return "", nil, &Error{Path: dir.Path(), Reason: why, Err: cerr, inherited: true}
 			}
 			return name, os.NewFile(uintptr(fd), name), nil
 		}
@@ -654,6 +677,10 @@ func EnsureDir(dir *trust.Handle, name string, o Options) (Outcome, error) {
 	default:
 		return "", refusal(dir, name, "exists and is "+e.Kind.String()+", not a directory", nil)
 	}
+	// macOS: what the new directory would inherit (CheckNewDirBelow).
+	if err := CheckNewDirBelow(dir, 0); err != nil {
+		return "", err
+	}
 	if o.DryRun {
 		return Created, nil
 	}
@@ -688,6 +715,9 @@ func EnsureDir(dir *trust.Handle, name string, o Options) (Outcome, error) {
 		return "", refusal(dir, name, "is not the empty directory just made", nil)
 	}
 	if err := dir.Policy().Judge(entryPath(dir, name), info); err != nil {
+		return "", err
+	}
+	if err := checkMadeDir(dir, fd); err != nil {
 		return "", err
 	}
 	if err := setOwnerMode(fd, o, true); err != nil {
@@ -768,66 +798,103 @@ var backupSuffixRe = regexp.MustCompile(`\.\d+\.\d{4}-\d{2}-\d{2}@\d{2}:\d{2}:\d
 // process beside name when its content matches name byte-for-byte (avoiding
 // accumulating duplicate backups holding old secrets, matching v2 ucf_copy).
 // Otherwise it creates a new 0600 copy via CopyBeside. The bool reports
-// whether an existing backup was reused.
+// whether an existing backup was reused. On macOS a backup whose ACL reaches
+// past its 0600 mode is never reused (MAC1-4).
 func CopyBesideDedup(dir *trust.Handle, name string) (string, bool, error) {
-	if err := checkDir(dir, name); err != nil {
-		return "", false, err
-	}
-	ent, err := inspect(dir, name, true)
+	ent, err := copySource(dir, name)
 	if err != nil {
 		return "", false, err
 	}
-	if ent.Kind != Regular {
-		if ent.Kind == Symlink {
-			return "", false, refusal(dir, name, "is a symbolic link; it is not copied", nil)
-		}
-		return "", false, refusal(dir, name, "is not a regular file; it is not copied", nil)
-	}
-	// Open "." fresh so directory listing never shifts dir.Fd()'s offset.
-	lfd, err := unix.Openat(dir.Fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err == nil {
-		df := os.NewFile(uintptr(lfd), dir.Path())
-		names, rerr := df.Readdirnames(-1)
-		df.Close()
-		if rerr == nil {
-			myUID := uint64(os.Geteuid())
-			best := ""
-			for _, n := range names {
-				loc := backupSuffixRe.FindStringIndex(n)
-				if loc == nil || n[:loc[0]] != name {
-					continue
-				}
-				// P1R1-2: filter metadata via fstatat(AT_SYMLINK_NOFOLLOW)
-				// BEFORE opening or hashing so root never reads a foreign or
-				// untrusted candidate in /etc (prevents R1b violations).
-				meta, merr := inspect(dir, n, false)
-				if merr != nil || meta.Kind != Regular {
-					continue
-				}
-				if uint64(meta.Info.UID) != myUID || meta.Info.Perm() != 0o600 || meta.Info.Nlink != 1 || meta.Info.Size != ent.Info.Size {
-					continue
-				}
-				cand, cerr := inspect(dir, n, true)
-				if cerr != nil || cand.Kind != Regular || !cand.Info.SameFile(meta.Info) {
-					continue
-				}
-				if uint64(cand.Info.UID) != myUID || cand.Info.Perm() != 0o600 || cand.Info.Nlink != 1 {
-					continue
-				}
-				if cand.Info.Size == ent.Info.Size && cand.SHA256 == ent.SHA256 && n > best {
-					best = n
-				}
-			}
-			if best != "" {
-				return best, true, nil
-			}
-		}
+	if best := reusableCopy(dir, name, ent); best != "" {
+		return best, true, nil
 	}
 	cp, err := CopyBeside(dir, name)
 	if err != nil {
 		return "", false, err
 	}
 	return cp, false, nil
+}
+
+// CheckCopy is CopyBesideDedup's check, for a dry run that makes no copy:
+// it refuses where CopyBesideDedup would, which on macOS is a directory
+// whose ACL a new 0600 copy would inherit an entry from that decision 31
+// refuses, when no backup can be reused. Anywhere else it changes nothing
+// and returns nil at once.
+func CheckCopy(dir *trust.Handle, name string) error {
+	if err := checkDir(dir, name); err != nil {
+		return err
+	}
+	err := checkNewIn(dir, 0o600)
+	if err == nil {
+		return nil
+	}
+	if ent, serr := copySource(dir, name); serr == nil && reusableCopy(dir, name, ent) != "" {
+		return nil
+	}
+	return err
+}
+
+// copySource inspects (and hashes) the file CopyBesideDedup would copy.
+func copySource(dir *trust.Handle, name string) (Entry, error) {
+	if err := checkDir(dir, name); err != nil {
+		return Entry{}, err
+	}
+	ent, err := inspect(dir, name, true)
+	if err != nil {
+		return Entry{}, err
+	}
+	if ent.Kind != Regular {
+		if ent.Kind == Symlink {
+			return Entry{}, refusal(dir, name, "is a symbolic link; it is not copied", nil)
+		}
+		return Entry{}, refusal(dir, name, "is not a regular file; it is not copied", nil)
+	}
+	return ent, nil
+}
+
+// reusableCopy is the newest backup of name that CopyBesideDedup may reuse
+// for content ent, or "".
+func reusableCopy(dir *trust.Handle, name string, ent Entry) string {
+	// Open "." fresh so directory listing never shifts dir.Fd()'s offset.
+	lfd, err := unix.Openat(dir.Fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return ""
+	}
+	df := os.NewFile(uintptr(lfd), dir.Path())
+	names, rerr := df.Readdirnames(-1)
+	df.Close()
+	if rerr != nil {
+		return ""
+	}
+	myUID := uint64(os.Geteuid())
+	best := ""
+	for _, n := range names {
+		loc := backupSuffixRe.FindStringIndex(n)
+		if loc == nil || n[:loc[0]] != name {
+			continue
+		}
+		// P1R1-2: filter metadata via fstatat(AT_SYMLINK_NOFOLLOW)
+		// BEFORE opening or hashing so root never reads a foreign or
+		// untrusted candidate in /etc (prevents R1b violations).
+		meta, merr := inspect(dir, n, false)
+		if merr != nil || meta.Kind != Regular {
+			continue
+		}
+		if uint64(meta.Info.UID) != myUID || meta.Info.Perm() != 0o600 || meta.Info.Nlink != 1 || meta.Info.Size != ent.Info.Size {
+			continue
+		}
+		cand, cerr := inspect(dir, n, true)
+		if cerr != nil || cand.Kind != Regular || !cand.Info.SameFile(meta.Info) {
+			continue
+		}
+		if uint64(cand.Info.UID) != myUID || cand.Info.Perm() != 0o600 || cand.Info.Nlink != 1 {
+			continue
+		}
+		if cand.Info.Size == ent.Info.Size && cand.SHA256 == ent.SHA256 && n > best && !copyExposed(dir, n, cand.Info) {
+			best = n
+		}
+	}
+	return best
 }
 
 // CopyBeside makes a 0600 copy of the regular file name, next to it, named as
@@ -854,7 +921,7 @@ func CopyBeside(dir *trust.Handle, name string) (string, error) {
 	if !trust.StatInfo(&st).IsRegular() {
 		return "", refusal(dir, name, "is not a regular file; it is not copied", nil)
 	}
-	tmp, f, err := createTemp(dir)
+	tmp, f, err := createTemp(dir, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -1055,6 +1122,9 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 	// default POSIX ACL (which createTemp would inherit and fchmod would
 	// unmask, exposing a restored secret to named ACL entries) or the backup
 	// itself carries an access ACL.
+	if bent.ACLRefusal != "" {
+		return "", refusal(dir, name, "backup copy "+backup+" "+bent.ACLRefusal+"; left alone", nil)
+	}
 	if bent.DirDefaultACL {
 		return "", refusal(dir, name, "parent directory has a default ACL, which a restore would inherit; left alone (backup kept at "+backup+")", nil)
 	}
@@ -1086,6 +1156,9 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 		}
 		if ent.Kind != Regular || !ent.Info.SameFile(meta.Info) {
 			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
+		}
+		if ent.ACLRefusal != "" {
+			return "", refusal(dir, name, ent.ACLRefusal+"; left alone (backup kept at "+backup+")", nil)
 		}
 		if ent.ACL {
 			return "", refusal(dir, name, "has an ACL, which a restore would not keep, so who may read it could change; left alone (backup kept at "+backup+")", nil)
