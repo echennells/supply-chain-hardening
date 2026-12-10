@@ -194,6 +194,12 @@ class Judge(unittest.TestCase):
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             r = subprocess.run(cmd[:4] + ["--fuzztime", "60"] + cmd[6:], capture_output=True, text=True)
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            # POL1-8: a corpus that cannot be walked is an error, not an
+            # empty corpus; a corpus directory that does not exist is empty.
+            r = subprocess.run(cmd[:-4] + ["--corpus", seed, "--before", before], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            r = subprocess.run(cmd[:-4] + ["--corpus", os.path.join(d, "none"), "--before", before], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

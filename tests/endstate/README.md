@@ -40,9 +40,9 @@ belongs to; macOS `esmember`, in `esdevs` and `staff`), another account
 | readers | A file the apply wrote is read by the wrong accounts, or an entry it wrote or made has the wrong owner or group (below). |
 | writers | An account other than the owner may write a file the apply wrote, or create a file in a directory it made or wrote a file in. |
 | secrets | A planted token, or a part or encoding of one (below), is in the output or readable by another account where it was not before. |
-| traps | `/etc/shadow` (macOS `master.passwd`), the marker files, or the target of a planted symbolic or hard link changed. |
+| traps | `/etc/shadow` (macOS `master.passwd`), the marker files, or the target of a planted symbolic or hard link changed, by apply or by remove (POL1-5). |
 | login | A login shell (sh, bash, zsh) of the person or another account, or a profile.d file sch wrote sourced alone, fails, loses the sentinel, or prints something new on stderr. |
-| roundtrip | After apply then remove, the snapshot differs from the first, except where remove's own rule narrows a mode (below) and noise the probes made. |
+| roundtrip | After apply then remove, the snapshot differs from the first, except where remove's own rule narrows the mode of a file apply wrote (below) and noise the probes made. |
 | runs | The product's exit codes where the scenario fixes them, and MAC2-1 (below). |
 
 ### paths
@@ -57,6 +57,14 @@ belongs to; macOS `esmember`, in `esdevs` and `staff`), another account
   `/private/var/root` (less its `Library`), `/Users/esdev`, `/Users/esinh`,
   `/Users/esmember`; in `/private/tmp` and `/private/var/tmp` only the entries
   of `esdev`, `esinh` and `daemon`.
+- **The directories on the way to a root** that are in none (POL1-6):
+  each one's mode, owner, group and ACL. Linux: `/`, `/usr`, `/usr/local`,
+  `/usr/local/cargo`, `/var`, `/var/lib`; macOS: `/`, `/private`,
+  `/private/var`, `/private/var/db`, `/usr`, `/usr/local`, `/Users`.
+- **The person's caches the roots leave out** (Linux `/home/dev/.cache`,
+  `/home/dev/.cargo/registry`): every entry there the person does not own
+  (POL1-6). Their own entries there are their tools' noise; root writes
+  nothing there.
 - **Linux, outside the roots:** the engine's diff (`podman diff`, `docker
   diff`) sees every change to the container's file system, except on its tmpfs
   mounts (MEASURED for `/dev/shm`, review END1-5).
@@ -84,8 +92,8 @@ Not seen:
   for example a new `~/Library/LaunchAgents/x.plist`; only roundtrip sees one,
   and on macOS only outside `~/Library` or where sch's output names it.
 
-The macOS shallow roots are UNMEASURED: no macos-15 run of this harness has
-been made with them. The Linux ones are MEASURED (`root-writes-wide`).
+The shallow roots are MEASURED on both: `root-writes-wide` is caught on
+Linux and on macOS (CI runs 48617402348 and 48617828077).
 
 ### readers
 
@@ -161,8 +169,10 @@ is found, none is found for another token, and 7 random characters are not.
 ### roundtrip
 
 Every entry of the first snapshot must be the same after remove: kind, owner,
-group, ACL, link target, content and mode. A file's mode may be narrower only
-where remove's own rule narrows it: the mode before apply `& 0644`, `& 0600`
+group, ACL, link target, content and mode, and so must the directories on
+the way to a root and the entries the person does not own in their caches
+(paths, above). A file's mode may be narrower only where remove's own rule
+narrows it, and only on a file apply wrote, which remove handles (POL1-5): the mode before apply `& 0644`, `& 0600`
 for the person's `~/.npmrc`, folded where the group was not given back (its
 new group and others keep only what both its old group and others had). A
 file in the person's home that was another account's comes back as the
@@ -190,8 +200,9 @@ Not seen: directories under `~/Library`. macOS makes directories there that
 take the same entry, so the harness cannot tell sch's from the system's; for
 those, the directories the refusal lists are probed, and the unit tests
 (`cmd/sch/mac2_darwin_test.go`, `internal/plan/mac2_darwin_test.go`)
-compare the listed set with the made set. The MAC2-1 judgement is
-UNMEASURED on macOS: no macos-15 run of this harness has been made with it.
+compare the listed set with the made set. The MAC2-1 judgement is MEASURED
+on macOS (`rv-mac21-drop-last` and `inherit-unchecked` caught; CI runs
+48617402348 and 48617828077).
 
 ## Controls
 

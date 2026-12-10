@@ -127,15 +127,39 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[1] {
 	case "apply", "remove", "root-apply", "root-remove":
-		// P2D1-1: a root sch that may write takes none of its caller's
-		// resource limits (sudo passes them on) before it writes anything.
-		if os.Geteuid() == 0 {
-			if err := proc.ResetLimits(); err != nil {
-				fmt.Fprintf(stderr, "sch %s: refused: %v; nothing was changed\n", args[1], err)
-				return 1
-			}
+		// A run that may write sets its signals up first (signals.go,
+		// POL1-1 to POL1-3), and a root one takes none of its caller's
+		// resource limits (P2D1-1: sudo passes them on) before it reads or
+		// writes anything. docs/v3/inherited-state.md lists the rest of what
+		// a root sch inherits, and what it does with each.
+		asRoot := os.Geteuid() == 0
+		st := startStops(asRoot)
+		curStops = st
+		defer func() { curStops = nil }()
+		code := 1
+		if err := resetLimitsIf(asRoot); err != nil {
+			fmt.Fprintf(stderr, "sch %s: refused: %v; nothing was changed\n", args[1], err)
+		} else {
+			code = command(args, stdin, stdout, stderr)
 		}
+		if name := st.end(); name != "" {
+			fmt.Fprintln(stderr, stoppedNote(args[1], name))
+		}
+		return code
 	}
+	return command(args, stdin, stdout, stderr)
+}
+
+// resetLimitsIf is proc.ResetLimits for a root run (P2D1-1).
+func resetLimitsIf(asRoot bool) error {
+	if !asRoot {
+		return nil
+	}
+	return proc.ResetLimits()
+}
+
+// command runs the subcommand args[1].
+func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[1] {
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
@@ -354,6 +378,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 2
 	}
+	// POL1-3: a stop signal ends the user half between steps, and its record
+	// is written for the steps done (recordUser).
+	ex.Stop = stopCtx()
 	if pr.Probed {
 		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
 			notes = append(notes, extra)
@@ -418,7 +445,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 					notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
 				}
 			}
-			rootRs = rootHalf(r, f.opts, true, stderr)
+			rootRs = rootHalf(r, f.opts, true)
 			rootRefused = report.AnyRefused(rootRs)
 		} else {
 			rootLabel = "== root's files (sudo sch root-apply)"
@@ -463,10 +490,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			rootRs, rootOut = nil, bytes.Buffer{}
 			switch {
 			case f.homeOnly:
+			case stopCtx().Err() != nil:
+				// POL1-2: root as the caller runs both halves in this
+				// process, and no half starts after a stop signal.
+				rootLabel, rootRefused = notStartedLabel, true
 			case userRefused && !f.opts.SkipRefused:
 				rootLabel = "== root's files: skipped (a step of yours was refused while it was applied)"
 			default:
-				rootRs = rootHalf(r, f.opts, false, stderr)
+				rootRs = rootHalf(r, f.opts, false)
 				rootRefused = report.AnyRefused(rootRs)
 			}
 		}
@@ -478,6 +509,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			report.Print(stdout, userRs)
 			fmt.Fprintln(stdout, "== root's files: skipped (a step of yours was refused; nothing was changed)")
 			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
+			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+			return 1
+		}
+		if stopCtx().Err() != nil {
+			// POL1-3: a stop signal came before sudo: nothing was changed.
+			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
+			report.Print(stdout, userRs)
+			fmt.Fprintln(stdout, notStartedLabel)
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
@@ -495,11 +534,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		_, _, rRefused := parseReportSummary(rootStr)
 		rAnyChanged := parseReportAnyChanged(rootStr)
 		rootRefused = rootErr != nil || rRefused > 0
-		if (!f.opts.SkipRefused && rootRefused) || (rootErr != nil && rootOut.Len() == 0) {
+		// POL1-11: whether root printed anything is read before its output
+		// is copied out (io.Copy empties the buffer).
+		rootSilent := rootErr != nil && rootOut.Len() == 0
+		if (!f.opts.SkipRefused && rootRefused) || rootSilent {
 			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
 			report.Print(stdout, userRs)
 			switch {
-			case rootErr != nil && rootOut.Len() == 0:
+			case rootSilent:
 				// P2C1-13 (rule 1.8): root-apply exited without printing results
 				// (e.g. cancelled sudo or killed mid-run); do not claim nothing changed.
 				fmt.Fprintln(stdout, rootLabel+": failed without reporting results")
@@ -513,7 +555,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			}
 			switch {
-			case rootErr != nil && rootOut.Len() == 0:
+			case rootSilent:
 				fmt.Fprintln(stderr, "sch: the root half failed without reporting results; your files were not changed")
 			case rAnyChanged:
 				fmt.Fprintln(stderr, "sch: a root step was refused after partial changes; your files were not changed")
@@ -1291,16 +1333,18 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 	return home, nil
 }
 
-// rootHalf computes and applies root's steps (or previews them).
-func rootHalf(r *trust.Resolver, o root.Options, dryRun bool, stderr io.Writer) []report.Result {
-	ctx, done := rootContext()
+// rootHalf computes and applies root's steps (or previews them), stopped
+// between steps by a stop signal (signals.go).
+func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
-	rs := ex.Apply(ctx, o, facts)
-	noteRootSignal(stderr, "root's half", done())
-	return rs
+	return ex.Apply(stopCtx(), o, facts)
 }
+
+// notStartedLabel is the root half's heading when a stop signal came before
+// it started (POL1-2, POL1-3).
+const notStartedLabel = "== root's files: not started (a stop signal came first; nothing was changed)"
 
 // cmdRootApply is the root half. It reads only Options, from stdin.
 func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -1343,7 +1387,7 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	defer r.Close()
-	rs := rootHalf(r, o, *dryRun, stderr)
+	rs := rootHalf(r, o, *dryRun)
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }

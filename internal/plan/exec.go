@@ -4,6 +4,7 @@ package plan
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -41,6 +42,12 @@ type Executor struct {
 	AcceptForeign bool
 	// Self returns the running sch binary's bytes for install_wrapper.
 	Self func() ([]byte, error)
+	// Stop, when set, ends a run between steps (review 2d-polish-1,
+	// POL1-3): once it is done, each step not started is refused as
+	// interrupted and changes nothing, and the step in progress finishes,
+	// so the record the caller writes after Apply names every file the run
+	// changed. cmd/sch sets it to the context its stop signals cancel.
+	Stop context.Context
 
 	// KnownSHA optionally maps destination paths already present in the user's
 	// record.json to their recorded sha256 hex digest. When set:
@@ -101,7 +108,8 @@ func preexisting(wantHex, existHex string, ent safefs.Entry, metaMatched bool) S
 func uint32Ptr(v uint32) *uint32 { return &v }
 
 // Apply runs every step in order and reports each. A refused step does not stop
-// the rest: each later step is checked again on its own.
+// the rest: each later step is checked again on its own. A done Stop stops it
+// between steps.
 func (e *Executor) Apply(p *Plan) []report.Result {
 	e.pending, e.homePath, e.aclRefused = nil, "", nil
 	e.Records, e.CreatedDirs = map[string]StepRecord{}, nil
@@ -120,7 +128,12 @@ func (e *Executor) Apply(p *Plan) []report.Result {
 	}
 	results := make([]report.Result, 0, len(p.Steps))
 	for i, s := range p.Steps {
-		r := e.step(s)
+		var r report.Result
+		if e.Stop != nil && e.Stop.Err() != nil {
+			r = refused(s, report.Interrupted)
+		} else {
+			r = e.step(s)
+		}
 		r.Index = i + 1
 		results = append(results, r)
 	}

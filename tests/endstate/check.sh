@@ -31,8 +31,10 @@ if [ -z "$only" ] || [ "$only" = product ]; then
     summary+=("FAIL  product"); fail=1
   fi
 fi
+matched=
 while read -r name check scns; do
   [ -z "$only" ] || [ "$only" = "$name" ] || continue
+  matched=1
   [ -x "$out/bin/sch-$name" ] || { summary+=("FAIL  mutant $name: not built"); fail=1; continue; }
   # shellcheck disable=SC2086
   if run --sch "$out/bin/sch-$name" --allow "$out/allow.json" --out "$out/res/$name" --scenarios $scns \
@@ -42,5 +44,10 @@ while read -r name check scns; do
     summary+=("FAIL  mutant $name NOT caught by $check (or a control failed)"); fail=1
   fi
 done < "$out/mutants.txt"
+# POL1-12: a run name that is neither the product nor one of this
+# platform's mutants ran nothing, and must not pass.
+if [ -n "$only" ] && [ "$only" != product ] && [ -z "$matched" ]; then
+  summary+=("FAIL  $only: no mutant of that name for $plat"); fail=1
+fi
 printf '%s\n' "${summary[@]}" | tee "$out/res/summary.txt"
 exit $fail

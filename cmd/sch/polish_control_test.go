@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -86,7 +87,7 @@ func TestHelperPolishSignal(t *testing.T) {
 				sent <- true
 				return
 			}
-			time.Sleep(20 * time.Microsecond)
+			runtime.Gosched() // a sleep of a few microseconds lasts far longer, and missed a fast run
 		}
 	}()
 	code, out, errs := runSch(opts, "sch", cmd)
@@ -286,6 +287,11 @@ func TestCLN1_2UserForgetAfterARefusalOnlyTheRealStepMeets(t *testing.T) {
 		t.Fatalf("CLN1-2: remove --forget=%s after a refusal only the real step meets: %q\n%s", cd, line, out)
 	}
 	p2d2Same(t, before, p2d2Without(tr.Snapshot(), xr1UserRecDir))
+	// POL1-4: the line names the copy, and says the file still holds what
+	// sch wrote, which no record names now.
+	if !strings.Contains(line, "sch's copies of it: "+copies[0]) || !strings.Contains(line, "it is still exactly what sch last wrote") {
+		t.Errorf("POL1-4: the forgotten line does not name the copy %s, or does not say the file is still sch's: %q", copies[0], line)
+	}
 	if got, _ := tr.Read(copies[0]); got != orig {
 		t.Errorf("the copy %s changed", copies[0])
 	}

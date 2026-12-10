@@ -94,39 +94,65 @@ root-owned system configs.
   is held to it, and a thread past it ends `sch` with a fatal error, so
   there its soft limit is raised to its hard limit, and a hard limit under
   64 is refused before anything is written (CLN1-3; a root run has at most
-  14 threads, MEASURED). The residual: the kernel counts against that limit
+  14 threads, MEASURED). A hard limit so low that Go cannot start its own
+  first threads (about 6, MEASURED) ends `sch` with a fatal error as it
+  starts, before it reads or writes anything (POL1-9). The residual: the
+  kernel counts against that limit
   every process and thread of root's uid in the namespace, and holds the
   namespace to the limit of the one that made it, so with enough other
   processes of that uid running a thread can still fail to start part
   way. A write past a limit fails rather than kills (SIGXFSZ is
   ignored). No other limit can stop it: the resident set and file lock
   limits are not enforced; the pending signal limit holds back only queued
-  signals (real-time ones, or `sigqueue`), which `sch` neither sends nor
-  catches, and a standard signal past it is still delivered, without its
-  extra information (CLN1-7); and `sch` uses no locked memory, message
-  queue, nice value or real-time priority. The rest of what a
-  process inherits needs nothing: descriptors above 2 are closed on exec,
-  the working directory is `/`, the environment is not read, every file is
-  created 0600 or 0700 and then given its mode (so the umask does not
-  matter). Signals: the caller reaches a root `sch` only through `sudo`,
-  which relays SIGINT, SIGQUIT, SIGTSTP, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1,
-  SIGUSR2 and SIGCONT, and through the terminal it runs in (SIGINT, SIGQUIT
-  and SIGTSTP from the keyboard, SIGHUP, SIGTTIN, SIGTTOU, SIGWINCH). From
-  the start of root's half until it exits, SIGINT, SIGQUIT, SIGTERM and
-  SIGHUP end the half after the step in progress: each step not started is
-  reported as interrupted, the record is written for the steps done, and
-  `sch` says which signal stopped it; a remove interrupted so keeps its
-  record for what is left, and the next remove finishes (CLN1-1). SIGTSTP,
-  SIGTTIN, SIGTTOU and SIGPIPE are caught and dropped, so root is never
-  stopped part way, and the rest do nothing to a Go program. One residual:
-  `sudo` answers a SIGALRM from the caller with SIGHUP and SIGTERM to the
-  command and, two seconds later, SIGKILL; a step still running then (only
-  on a host too loaded to finish one in two seconds) is ended there. What
-  is not a resource limit or a signal can still stop a root run part way, as
-  a crash or a power loss can: a control group the caller set up
-  (`memory.max`, `pids.max`, `cgroup.kill`). An apply stopped between
-  writing a file and writing its record leaves that file out of the record:
-  the next apply records it as already holding `sch`'s content, and remove
+  signals (real-time ones, or `sigqueue`), which `sch` never sends (the Go
+  runtime catches the real-time ones and does nothing with them), and a
+  standard signal past it is still delivered, without its extra
+  information (CLN1-7, POL1-10); and `sch` uses no locked memory, message
+  queue, nice value or real-time priority. The rest of what a root `sch`
+  inherits from `sudo` or its parent (the environment, signal dispositions
+  and masks, the umask, the working directory, open descriptors, the
+  terminal and its process group, scheduling, capabilities, the control
+  group, namespaces, core dump settings and more) is listed item by item in
+  [inherited-state.md](inherited-state.md), with what root does with each
+  and the test that shows it where one can.
+- **Signals** (CLN1-1, POL1-1 to POL1-3). Every run that may write (`sch
+  apply` and `sch remove`, as root or not, and `root-apply` and
+  `root-remove`) catches SIGINT, SIGQUIT, SIGTERM and SIGHUP from its start
+  until it exits. The first one ends the run after the step in progress:
+  each step not started, in either half, is reported as interrupted and
+  changes nothing, each record is written for the steps done, a half not
+  started yet does not start, and `sch` says which signal stopped it (exit
+  1). A remove stopped so keeps its record for what is left, and the next
+  remove finishes. Of these four, a SIGHUP or SIGINT the run was started
+  with ignored (`nohup`, a background job of a non-interactive shell)
+  stays ignored, and the run goes on to the end; Go cannot keep an inherited
+  ignore of SIGQUIT or SIGTERM, so those always stop it. A root `sch` also
+  ignores SIGTSTP, SIGTTIN, SIGTTOU and SIGPIPE, so it is never stopped part
+  way. They are ignored rather than caught: with `stty tostop`, a root
+  `sch` in the background of its terminal that caught SIGTTOU spun at 100%
+  CPU on its first write to the terminal, and no signal the caller could
+  send stopped it (POL1-1). Ignored, the write goes ahead, and a
+  background read of root-apply's options from the terminal fails at once,
+  before anything is written. A `sudo` that runs the command in a
+  pseudo-terminal (`use_pty`, Ubuntu's default) then holds root's report
+  until the job is brought to the foreground, and itself uses a whole CPU
+  while it waits, as it does for any command that ignores SIGTTOU; root has
+  finished and written its record by then (MEASURED, sudo 1.9.15p5). Not
+  as root, those four keep their defaults: ^Z stops your own `sch` between
+  two system calls until you resume it. The
+  caller reaches a root `sch` only through `sudo`, which relays SIGINT,
+  SIGQUIT, SIGTSTP, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1, SIGUSR2 and SIGCONT,
+  and through the terminal it runs in (SIGINT, SIGQUIT and SIGTSTP from the
+  keyboard, SIGHUP, SIGTTIN, SIGTTOU, SIGWINCH); the rest do nothing to a Go
+  program. Residuals: SIGKILL, which no program can catch, and `sudo`'s
+  answer to a SIGALRM from the caller: SIGHUP and SIGTERM to the command
+  and, two seconds later, SIGKILL; a step still running then (only on a
+  host too loaded to finish one in two seconds) is ended there. What is not
+  a resource limit or a signal can still stop a run part way, as a crash or
+  a power loss can: a control group the caller set up (`memory.max`,
+  `pids.max`, `cgroup.kill`, `cgroup.freeze`). A run stopped between writing
+  a file and writing its record leaves that file out of the record: the
+  next apply records it as already holding `sch`'s content, and remove
   leaves it, with any 0600 copy beside it.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
@@ -166,8 +192,19 @@ root-owned system configs.
   bind-mounted over (EBUSY), an immutable file, a read-only file system.
   `--forget` is that way out only: a file remove can handle is handled as a
   remove without `--forget` would, and the report says `--forget` was not
-  needed, so `sch`'s content is never left in place unrecorded (P2D2-2). A
-  dry run cannot foresee a refusal only the real step meets, so with
+  needed (P2D2-2), so it never drops a file remove can handle. It drops a
+  file that still holds exactly what `sch` last wrote only when the real
+  step is refused (such a file bind-mounted, say), and then the line says
+  so and names each copy `sch` made, by path (POL1-4): `sch`'s content stays
+  in place with no record naming it, a later apply records it as there
+  before `sch`, and remove then leaves it. So make the file what you want
+  first, as the way out says. In your own half, `sch` writes a file it
+  cannot rename onto in place (decision 5), after a 0600 copy of it as it
+  was; when that write fails part way, the step is refused ("may be
+  incomplete", with the copy's path, which is kept: 2dpol2-1), and
+  `--forget` does not drop that entry in the same run, because the step
+  changed the file: the next remove sees the change, and `--forget` then
+  drops it. A dry run cannot foresee a refusal only the real step meets, so with
   `--forget` it says what remove would do and that the path is dropped
   instead only if that step is refused when it runs. A `--forget` path in
   neither record is refused, and where a record was not read

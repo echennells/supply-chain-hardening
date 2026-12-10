@@ -99,7 +99,7 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 		if ctx.Err() != nil {
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-				Detail: "interrupted before this step; nothing was changed for it",
+				Detail: report.Interrupted,
 			})
 			continue
 		}
@@ -113,7 +113,8 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			// changed for it, and the entry is dropped. An entry remove
 			// handles is handled: dropping it would leave sch's content in
 			// place unrecorded, and a later apply would record that as there
-			// before sch.
+			// before sch. A refused file that is still exactly what sch wrote
+			// is dropped too, and the line says so (POL1-4).
 			switch {
 			case !done && res.Outcome == report.Refused:
 				out := Forgotten
@@ -121,7 +122,7 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 					out = "would forget"
 				}
 				delete(remaining.Files, dest)
-				res = report.Result{Index: res.Index, Op: opRemoveFile, Dest: dest, Outcome: out, Detail: ForgottenFor(res.Detail)}
+				res = report.Result{Index: res.Index, Op: opRemoveFile, Dest: dest, Outcome: out, Detail: ForgottenFor(res.Detail, e.writtenAsRecorded(dest, entry))}
 			case done && res.Outcome != report.Refused && e.DryRun:
 				res.Detail = WithNote(res.Detail, ForgetIfRefused)
 			case done && res.Outcome != report.Refused:
@@ -150,7 +151,7 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			interrupted = true
 			results = append(results, report.Result{
 				Index: nextIdx(), Op: opRemoveDir, Dest: dir, Outcome: report.Refused,
-				Detail: "interrupted before this step; nothing was changed for it",
+				Detail: report.Interrupted,
 			})
 			continue
 		}
@@ -288,6 +289,26 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 
 // removeEntry is remove's judgement of one recorded file, and its action
 // unless e is a dry run: the result, and whether the entry leaves the record.
+// writtenAsRecorded reports whether dest is still exactly what the record
+// says sch last wrote (POL1-4); false when that cannot be read. It reads only.
+func (e *Executor) writtenAsRecorded(dest string, entry RecordEntry) bool {
+	want, ok := ParseSHA256(entry.SHA256)
+	if !ok {
+		return false
+	}
+	_, dir, ok := e.Allow.MatchFileOp(dest)
+	if !ok {
+		return false
+	}
+	h, err := OpenAllowedDirReadOnly(e.Resolver, e.Allow, dir)
+	if err != nil {
+		return false
+	}
+	defer h.Close()
+	ent, _, err := safefs.ReadFile(h, filepath.Base(dest), maxConfigFile)
+	return err == nil && ent.Kind == safefs.Regular && ent.SHA256 == want
+}
+
 func (e *Executor) removeEntry(dest string, entry RecordEntry, recProblem error) (report.Result, bool) {
 	refuse := func(what string) (report.Result, bool) {
 		return report.Result{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: Refusal(dest, what, entry, nil)}, false

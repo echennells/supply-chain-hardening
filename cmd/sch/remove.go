@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,12 +15,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/plan"
@@ -35,77 +34,11 @@ import (
 // runRootRemoveHelper is sudoRootRemove in production; tests replace it.
 var runRootRemoveHelper = sudoRootRemove
 
-// The signals a root sch's caller can send it while root writes: through
-// sudo, which relays SIGINT, SIGQUIT, SIGTSTP, SIGTERM, SIGHUP, SIGPIPE,
-// SIGUSR1, SIGUSR2 and SIGCONT to the command and answers SIGALRM with SIGHUP
-// and SIGTERM (then SIGKILL two seconds later); and through the terminal the
-// command runs in (sudo's pty, or the caller's own without use_pty), which
-// sends SIGINT, SIGQUIT and SIGTSTP from the keyboard, SIGHUP on a hangup,
-// SIGTTIN and SIGTTOU to a background reader or writer, and SIGWINCH. Go's
-// defaults end a program on SIGINT, SIGTERM and SIGHUP, end it with a
-// goroutine dump on SIGQUIT, and stop it on SIGTSTP, SIGTTIN and SIGTTOU; the
-// others it ignores (SIGPIPE from kill included; only a write to a closed
-// standard output or error ends it). A root run ended between replacing a
-// file and writing its record leaves that file out of the record, with its
-// copy named nowhere (review 2d-cleanup-1, CLN1-1: a typed ^\ did, 9 times in
-// 10). So rootContext, from the start of root's half until the process
-// exits, catches SIGINT, SIGTERM, SIGHUP and SIGQUIT, which end the half
-// after the step in progress (each step not started is refused as
-// interrupted, and the record is written for the steps done), and SIGTSTP,
-// SIGTTIN, SIGTTOU and SIGPIPE, which are dropped: root is never stopped part
-// way, and a write to a closed output fails rather than ends it. A signal
-// that comes as the half ends, while its report is printed, or in a user half
-// that runs after it as root (sch remove) is dropped too, rather than left to
-// end the process between a write and its record. ctx is cancelled at the
-// first stop signal; done returns that signal's name ("" when none came) and
-// cancels ctx.
-func rootContext() (ctx context.Context, done func() string) {
-	ctx, cancel := context.WithCancel(context.Background())
-	stop := map[os.Signal]string{syscall.SIGINT: "SIGINT", syscall.SIGTERM: "SIGTERM", syscall.SIGHUP: "SIGHUP", syscall.SIGQUIT: "SIGQUIT"}
-	stopc := make(chan os.Signal, 1)
-	for s := range stop {
-		signal.Notify(stopc, s)
-	}
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
-	var got os.Signal
-	quit := make(chan struct{})
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		select {
-		case got = <-stopc:
-			cancel()
-		case <-quit:
-		}
-	}()
-	return ctx, func() string {
-		close(quit)
-		<-finished
-		if got == nil {
-			select {
-			case got = <-stopc: // came as done was called
-			default:
-			}
-		}
-		cancel()
-		return stop[got]
-	}
-}
-
-// noteRootSignal says on w that a stop signal (its name, from rootContext's
-// done) ended a root half early.
-func noteRootSignal(w io.Writer, half, name string) {
-	if name != "" {
-		fmt.Fprintf(w, "sch: %s stopped by %s after the step in progress; the steps not started are reported as interrupted\n", half, name)
-	}
-}
-
-func rootRemoveHalf(r *trust.Resolver, dryRun bool, forget []string, stderr io.Writer) []report.Result {
-	ctx, done := rootContext()
+// rootRemoveHalf is root's remove, stopped between steps by a stop signal
+// (signals.go).
+func rootRemoveHalf(r *trust.Resolver, dryRun bool, forget []string) []report.Result {
 	ex := &root.Executor{Resolver: r, Allow: root.DefaultAllowlist(), DryRun: dryRun, Forget: forget}
-	rs := ex.Remove(ctx)
-	noteRootSignal(stderr, "root's remove half", done())
-	return rs
+	return ex.Remove(stopCtx())
 }
 
 // reportLines parses the report sudo sch root-remove printed (report.Print)
@@ -243,7 +176,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		rootLabel = "== root's files: skipped (--home-only)"
 	case euid == 0:
 		rootLabel = "== root's files"
-		rootRs = rootRemoveHalf(r, dryRun, forget, stderr)
+		rootRs = rootRemoveHalf(r, dryRun, forget)
 		rootFound = len(rootRs) > 0
 		rootRefused = report.AnyRefused(rootRs)
 	default:
@@ -253,16 +186,21 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		} else {
 			rootFound = true
 			rootLabel = "== root's files (sudo sch root-remove)"
-			var sch string
-			if sch, rootErr = rootSch(r); rootErr == nil {
-				rootErr = runRootRemoveHelper(sch, dryRun, forget, &rootOut, stderr)
+			if stopCtx().Err() != nil {
+				// POL1-2, POL1-3: no half starts after a stop signal.
+				rootLabel, rootRefused = notStartedLabel, true
+			} else {
+				var sch string
+				if sch, rootErr = rootSch(r); rootErr == nil {
+					rootErr = runRootRemoveHelper(sch, dryRun, forget, &rootOut, stderr)
+				}
+				_, _, n := parseReportSummary(rootOut.String())
+				rootRefused = rootErr != nil || n > 0
 			}
-			_, _, n := parseReportSummary(rootOut.String())
-			rootRefused = rootErr != nil || n > 0
 		}
 	}
 
-	userRs, userFound := removeUserHalf(r, euid, userPol, hs.dir, homeOnly, dryRun, forget)
+	userRs, userFound := removeUserHalf(stopCtx(), r, euid, userPol, hs.dir, homeOnly, dryRun, forget)
 	// A --forget path neither half has is refused, so a mistyped path does
 	// not pass for the way out. Each half reports on every path in its
 	// record (forgotten, or the forget refused, P2D2-2), so a path neither
@@ -376,7 +314,7 @@ func cmdRootRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
-	rs := rootRemoveHalf(r, *dryRun, forget, stderr)
+	rs := rootRemoveHalf(r, *dryRun, forget)
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }
@@ -406,7 +344,7 @@ func sudoRootRemove(sch string, dryRun bool, forget []string, stdout, stderr io.
 	return cmd.Run()
 }
 
-func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, homeOnly, dryRun bool, forget []string) ([]report.Result, bool) {
+func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.Policy, home string, homeOnly, dryRun bool, forget []string) ([]report.Result, bool) {
 	if home == "" {
 		return nil, false
 	}
@@ -535,21 +473,40 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 
 	for _, dest := range paths {
 		entry := rec.Files[dest]
+		if ctx.Err() != nil {
+			// A stop signal (POL1-3): the entry stays in the record, as root's
+			// half keeps its own (CLN1-1), and the next remove finishes.
+			results = append(results, report.Result{Index: nextIdx(), Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: report.Interrupted})
+			continue
+		}
+		forgetting := slices.Contains(forget, dest)
+		var before string
+		if forgetting && !dryRun {
+			before = userFileState(r, pol, dest)
+		}
 		res, done := removeEntry(dest, entry, dryRun)
 		res.Index = nextIdx()
-		if slices.Contains(forget, dest) {
+		if forgetting {
 			// The way out of a refusal, and of nothing else (P2D2-2, CLN1-2,
 			// as in root's half): remove handles the file as usual, and when
 			// that is refused, by its dry run or only by the real step, the
-			// entry is dropped; nothing was changed for the file.
+			// entry is dropped; nothing was changed for the file. Unlike
+			// root, this half may write a file in place (decision 5); a
+			// refused step that changed the file (an in-place write that
+			// failed part way) keeps the entry, so the next remove sees the
+			// change and the forget then drops it (POL1-4).
 			switch {
+			case !done && res.Outcome == report.Refused && !dryRun && userFileState(r, pol, dest) != before:
+				res.Detail = root.WithNote(res.Detail, root.ForgetChangedByStep)
 			case !done && res.Outcome == report.Refused:
 				out := root.Forgotten
 				if dryRun {
 					out = "would forget"
 				}
 				delete(remaining.Files, dest)
-				res = report.Result{Index: res.Index, Op: "remove_file", Dest: dest, Outcome: out, Detail: root.ForgottenFor(res.Detail)}
+				want, ok := root.ParseSHA256(entry.SHA256)
+				still := ok && userFileState(r, pol, dest) == "regular "+hex.EncodeToString(want[:])
+				res = report.Result{Index: res.Index, Op: "remove_file", Dest: dest, Outcome: out, Detail: root.ForgottenFor(res.Detail, still)}
 			case done && res.Outcome != report.Refused && dryRun:
 				res.Detail = root.WithNote(res.Detail, root.ForgetIfRefused)
 			case done && res.Outcome != report.Refused:
@@ -564,12 +521,15 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 
 	// Remove/update user record BEFORE removing empty CreatedDirs so <xdg> can
 	// be removed cleanly if sch created it and nothing else remains inside.
+	// A directory not tried because a stop signal came keeps the record,
+	// though no file entry is left in it (as in root's half, CLN1-1).
+	stopped := ctx.Err() != nil
 	var keptDirs []string
-	if len(remaining.Files) > 0 {
+	if len(remaining.Files) > 0 || stopped {
 		// Remove any empty child dirs (except recDir and its ancestors).
 		for i := len(rec.CreatedDirs) - 1; i >= 0; i-- {
 			d := rec.CreatedDirs[i]
-			if d == recDir || d == xdg || d == home || (confineHome && !underHome(home, d)) {
+			if stopped || d == recDir || d == xdg || d == home || (confineHome && !underHome(home, d)) {
 				keptDirs = append(keptDirs, d)
 				continue
 			}
@@ -643,6 +603,25 @@ func removeUserHalf(r *trust.Resolver, euid int, pol trust.Policy, home string, 
 		}
 	}
 	return results, true
+}
+
+// userFileState is what dest is now, read as the caller: its kind and, for
+// a regular file, its sha256 in hex ("regular <hex>"), or why it cannot be
+// read. Comparing two tells whether a step changed the file (POL1-4).
+func userFileState(r *trust.Resolver, pol trust.Policy, dest string) string {
+	h, err := r.OpenDir(filepath.Dir(dest), pol)
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+	defer h.Close()
+	ent, _, err := safefs.ReadFile(h, filepath.Base(dest), plan.MaxPlanBytes)
+	switch {
+	case err != nil:
+		return "unreadable: " + err.Error()
+	case ent.Kind == safefs.Regular:
+		return "regular " + hex.EncodeToString(ent.SHA256[:])
+	}
+	return ent.Kind.String()
 }
 
 func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {

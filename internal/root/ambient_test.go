@@ -269,20 +269,21 @@ var ambientAllow = map[string]allow{
 	"runtime.LockOSThread":          {why: "keeps Pdeathsig tied to the thread that started the child", in: inProc},
 	"runtime.UnlockOSThread":        {why: "pairs with LockOSThread", in: inProc},
 
-	// Signals stop root-apply and root-remove between steps (I5), or are
-	// dropped (CLN1-1): the caller's signal never ends root between a write
-	// and its record.
-	"signal.Notify":   {why: "catches the signals the caller can send root (I5, CLN1-1)", in: []string{"cmd/sch.rootContext"}},
-	"os.Signal":       {why: "the type of a caught signal", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGINT":  {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGHUP":  {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGQUIT": {why: "stops the run between steps (CLN1-1: Go's default ended it with a goroutine dump)", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGTSTP": {why: "caught and dropped: root is not stopped part way (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGTTIN": {why: "caught and dropped: root is not stopped part way (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGTTOU": {why: "caught and dropped: root is not stopped part way (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGPIPE": {why: "caught and dropped: a write to a closed output fails, it does not end root (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
-	"signal.Ignore":   {why: "P2D1-1: a write past a file size limit fails, it does not kill", in: []string{"internal/proc.ResetLimits"}},
+	// Signals stop a run that may write between steps (I5, CLN1-1, POL1-2,
+	// POL1-3), or root ignores them (POL1-1): a signal never ends a run
+	// between a write and its record (cmd/sch/signals.go).
+	"signal.Notify":   {why: "catches the stop signals, for the whole run (I5, CLN1-1, POL1-2, POL1-3)", in: []string{"cmd/sch.startStops"}},
+	"signal.Ignored":  {why: "a stop signal the process was started with ignored (nohup) stays ignored", in: []string{"cmd/sch.startStops"}},
+	"os.Signal":       {why: "the type of a caught signal", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.SIGINT":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.SIGHUP":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.SIGQUIT": {why: "stops the run between steps (CLN1-1: Go's default ended it with a goroutine dump)", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.SIGTSTP": {why: "ignored by root: it is not stopped part way (CLN1-1)", in: []string{"cmd/sch.startStops"}},
+	"syscall.SIGTTIN": {why: "ignored by root: not stopped part way, and a background read fails at once (POL1-1)", in: []string{"cmd/sch.startStops"}},
+	"syscall.SIGTTOU": {why: "ignored by root: not stopped part way, and a background write with TOSTOP goes ahead instead of looping (POL1-1)", in: []string{"cmd/sch.startStops"}},
+	"syscall.SIGPIPE": {why: "ignored by root: a write to a closed output fails, it does not end root (CLN1-1)", in: []string{"cmd/sch.startStops"}},
+	"signal.Ignore":   {why: "P2D1-1: a write past a file size limit fails, it does not kill; POL1-1: root ignores the terminal's stop signals and SIGPIPE", in: []string{"internal/proc.ResetLimits", "cmd/sch.startStops"}},
 	"syscall.SIGXFSZ": {why: "the file size limit's signal, ignored", in: []string{"internal/proc.ResetLimits"}},
 
 	// The account database (a static build reads /etc/passwd). $HOME is read

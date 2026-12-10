@@ -1,0 +1,659 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
+)
+
+// Review 2d-polish-1: POL1-1 (root in the background of a terminal with
+// TOSTOP set), POL1-2 (root as the caller), POL1-3 (the caller's own half)
+// and POL1-11. Every test here runs sch through run(), the entry point
+// main uses, so each control also runs on the tree before the fix (70f7874).
+
+// stopSigs are the signals that stop a run between steps (signals.go). The
+// table is the test's own.
+var stopSigs = []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP}
+
+// TestHelperPOL2Fresh execs the test binary again with args, the terminal's
+// stop signals and SIGPIPE at their defaults whatever this process
+// inherited: an in-process root run of an earlier test left them ignored in
+// the test binary, and an ignored signal stays ignored across exec, which
+// would make a child's own handling of them untested. Notify puts Go's
+// handler in place of SIG_IGN, and exec resets a handled signal to SIG_DFL.
+func TestHelperPOL2Fresh(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
+	err := syscall.Exec("/proc/self/exe", append([]string{"/proc/self/exe"}, args...), os.Environ())
+	fmt.Println("EXEC:", err)
+}
+
+// sigMasks reads this process's SigBlk, SigIgn and SigCgt.
+func sigMasks() map[string]uint64 {
+	out := map[string]uint64{}
+	b, _ := os.ReadFile("/proc/self/status")
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(l, ":")
+		if ok && (k == "SigBlk" || k == "SigIgn" || k == "SigCgt" || k == "SigPnd" || k == "ShdPnd") {
+			n, _ := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
+			out[k] = n
+		}
+	}
+	return out
+}
+
+func inMask(m uint64, s syscall.Signal) bool { return m&(1<<(uint(s)-1)) != 0 }
+
+// pol2Hooks points sch at the fake tree treeRoot, for the account the
+// process runs as.
+func pol2Hooks(treeRoot string) {
+	newResolver = func() (*trust.Resolver, error) { return trust.Open(treeRoot) }
+	selfPath = func() (string, error) { return "/usr/local/bin/sch", nil }
+	selfExe = func() (*trust.Handle, error) {
+		if os.Geteuid() != 0 {
+			return nil, fmt.Errorf("none")
+		}
+		r, err := trust.Open(treeRoot)
+		if err != nil {
+			return nil, err
+		}
+		return r.OpenExec("/usr/local/bin/sch", trust.Root())
+	}
+	homeOf = func(uid int) (homes, error) {
+		if uid == 0 {
+			return homes{dir: "/root", jvm: "/root"}, nil
+		}
+		return homes{dir: "/home/u", jvm: "/home/u"}, nil
+	}
+	runRootHelper = func(string, root.Options, bool, io.Writer, io.Writer) error { return nil }
+	runRootRemoveHelper = func(string, bool, []string, io.Writer, io.Writer) error { return nil }
+}
+
+// ---- POL1-1 ----
+
+// TestHelperPOL1_1Leader leads a session whose controlling terminal (TOSTOP
+// set) is its stdin, stdout and stderr. For each mode in args[3:] it starts
+// TestHelperPOL1_1Subject in a process group of its own, so in the
+// background of the terminal, and reports how the subject ended: exited,
+// stopped (a stop signal), or still running after 10 seconds (its state and
+// CPU time), when it is killed.
+func TestHelperPOL1_1Leader(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	treeRoot, opts, ctl := args[0], args[1], args[2]
+	// The subject starts with SIGTTIN, SIGTTOU, SIGTSTP and SIGPIPE at their
+	// defaults (TestHelperPOL2Fresh says why): a fork resets a handled
+	// signal to SIG_DFL.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
+	for _, mode := range args[3:] {
+		stdin := os.Stdin // the terminal
+		if mode == "ttou" {
+			f, err := os.Open(opts)
+			if err != nil {
+				fmt.Println("LEADER", mode, "OPEN:", err)
+				return
+			}
+			defer f.Close()
+			stdin = f
+		}
+		sub := exec.Command("/proc/self/exe", "-test.run=^TestHelperPOL1_1Subject$", "-test.count=1", "--", treeRoot, ctl, mode)
+		sub.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
+		sub.Dir = "/"
+		sub.Stdin, sub.Stdout, sub.Stderr = stdin, os.Stdout, os.Stdout
+		sub.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := sub.Start(); err != nil {
+			fmt.Println("LEADER", mode, "START:", err)
+			return
+		}
+		pid := sub.Process.Pid
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			var ws syscall.WaitStatus
+			wpid, err := syscall.Wait4(pid, &ws, syscall.WNOHANG|syscall.WUNTRACED, nil)
+			if err != nil {
+				fmt.Println("LEADER", mode, "WAIT:", err)
+				return
+			}
+			if wpid == pid {
+				switch {
+				case ws.Stopped():
+					fmt.Printf("LEADER %s STOPPED %s\n", mode, unix.SignalName(ws.StopSignal()))
+					syscall.Kill(pid, syscall.SIGKILL)
+					syscall.Wait4(pid, &ws, 0, nil)
+				case ws.Exited():
+					fmt.Printf("LEADER %s EXITED %d\n", mode, ws.ExitStatus())
+				case ws.Signaled():
+					fmt.Printf("LEADER %s KILLED %s\n", mode, unix.SignalName(ws.Signal()))
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				stat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+				_, rest, _ := strings.Cut(string(stat), ") ")
+				fs := strings.Fields(rest)
+				state, cpu := "?", "?"
+				if len(fs) > 12 {
+					u, _ := strconv.Atoi(fs[11])
+					s, _ := strconv.Atoi(fs[12])
+					state, cpu = fs[0], fmt.Sprintf("%.2fs", float64(u+s)/100)
+				}
+				fmt.Printf("LEADER %s RUNNING after 10s: state %s, cpu %s\n", mode, state, cpu)
+				syscall.Kill(pid, syscall.SIGKILL)
+				syscall.Wait4(pid, &ws, 0, nil)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// TestHelperPOL1_1Subject runs in the background of the terminal. Modes
+// "probe-out" and "probe-in" write to and read from it (the controls: the
+// kernel must stop them); "ttou" runs sch root-apply on the tree args[0] with
+// the options on stdin and its report going to the terminal; "ttin" runs it
+// with the terminal as stdin. Nothing is written to the terminal before sch
+// runs: the subject's signal masks as it started go to the file args[1].
+func TestHelperPOL1_1Subject(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	treeRoot, ctl, mode := args[0], args[1], args[2]
+	m := sigMasks()
+	os.WriteFile(ctl+"."+mode, []byte(fmt.Sprintf("SigIgn %x SigBlk %x\n", m["SigIgn"], m["SigBlk"])), 0o600)
+	switch mode {
+	case "probe-out":
+		fmt.Println("PROBE WROTE")
+		return
+	case "probe-in":
+		b := make([]byte, 1)
+		_, err := os.Stdin.Read(b)
+		os.WriteFile(ctl+".probe-in-read", []byte(fmt.Sprint(err)), 0o600)
+		return
+	}
+	pol2Hooks(treeRoot)
+	code := run([]string{"sch", "root-apply"}, os.Stdin, os.Stdout, os.Stderr)
+	fmt.Printf("SUBJECT %s EXIT %d\n", mode, code)
+}
+
+// pol2Pty opens a terminal pair with TOSTOP set on it.
+func pol2Pty(t *testing.T) (master, slave *os.File) {
+	t.Helper()
+	mfd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("no terminal to test with: %v", err)
+	}
+	master = os.NewFile(uintptr(mfd), "ptmx")
+	t.Cleanup(func() { master.Close() })
+	if err := unix.IoctlSetPointerInt(mfd, unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(mfd, unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sfd, err := unix.Open("/dev/pts/"+strconv.Itoa(n), unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slave = os.NewFile(uintptr(sfd), "pts")
+	tio, err := unix.IoctlGetTermios(sfd, unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tio.Lflag |= unix.TOSTOP
+	if err := unix.IoctlSetTermios(sfd, unix.TCSETS, tio); err != nil {
+		t.Fatal(err)
+	}
+	return master, slave
+}
+
+// pol1_1Run runs the leader on a fresh terminal with these modes and
+// returns everything written to the terminal.
+func pol1_1Run(t *testing.T, tr *testfs.Tree, opts, ctl string, modes ...string) string {
+	t.Helper()
+	master, slave := pol2Pty(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/proc/self/exe", append([]string{"-test.run=^TestHelperPOL1_1Leader$", "-test.count=1", "--", tr.Root, opts, ctl}, modes...)...)
+	c.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
+	c.Dir = "/"
+	c.Stdin, c.Stdout, c.Stderr = slave, slave, slave
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	slave.Close()
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() { io.Copy(&buf, master); close(done) }()
+	err := c.Wait()
+	select {
+	case <-done: // EIO once every copy of the terminal's other end is closed
+	case <-time.After(5 * time.Second):
+	}
+	if err != nil {
+		t.Fatalf("leader: %v\n%s", err, buf.String())
+	}
+	return strings.ReplaceAll(buf.String(), "\r\n", "\n")
+}
+
+// POL1-1: with TOSTOP set (stty tostop), a root sch in the background of
+// its terminal spun at 100% CPU on 70f7874 when it wrote its report: it
+// caught SIGTTOU, so the kernel signalled its group and restarted the write,
+// again and again, and no signal the caller could send stopped it. A
+// background read of the options with SIGTTIN at its default stopped it
+// (caught, the read would loop the same way). Now root ignores both: the
+// write goes ahead, and the read fails at once with EIO, before anything is
+// written. The controls: a process in the same place with the defaults is
+// stopped by the kernel for each.
+func TestPOL1_1RootInTheBackgroundOfATerminal(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr := fakeHost(t)
+	dir := t.TempDir()
+	opts, ctl := filepath.Join(dir, "opts.json"), filepath.Join(dir, "ctl")
+	if err := os.WriteFile(opts, []byte(p2d2Opts(48)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := tr.Snapshot()
+	out := pol1_1Run(t, tr, opts, ctl, "probe-out", "probe-in", "ttin")
+	t.Logf("terminal:\n%s", out)
+	for mode, sig := range map[string]syscall.Signal{"probe-out": syscall.SIGTTOU, "probe-in": syscall.SIGTTIN} {
+		if !strings.Contains(out, "LEADER "+mode+" STOPPED "+unix.SignalName(sig)+"\n") {
+			t.Fatalf("CONTROL: in the background of a terminal with TOSTOP, a process with the defaults was not stopped by %s (%s)", unix.SignalName(sig), mode)
+		}
+	}
+	for _, mode := range []string{"probe-out", "probe-in", "ttin"} {
+		b, _ := os.ReadFile(ctl + "." + mode)
+		var ign, blk uint64
+		fmt.Sscanf(string(b), "SigIgn %x SigBlk %x", &ign, &blk)
+		for _, s := range []syscall.Signal{syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGTSTP} {
+			if string(b) == "" || inMask(ign, s) || inMask(blk, s) {
+				t.Fatalf("CONTROL: the %s subject started with %s ignored or blocked (%q)", mode, unix.SignalName(s), b)
+			}
+		}
+	}
+	// ttin: the options are read from the terminal, in the background.
+	switch {
+	case strings.Contains(out, "LEADER ttin STOPPED"):
+		t.Errorf("POL1-1: root-apply reading its options in the background of a terminal was stopped:\n%s", out)
+	case strings.Contains(out, "LEADER ttin RUNNING"):
+		t.Errorf("POL1-1: root-apply reading its options in the background of a terminal did not end:\n%s", out)
+	case !strings.Contains(out, "SUBJECT ttin EXIT 2\n") || !strings.Contains(out, "options: cannot be read"):
+		t.Errorf("POL1-1: root-apply reading its options in the background of a terminal: want a refusal (the read fails, exit 2):\n%s", out)
+	}
+	tr.SameSnapshot(before)
+
+	// ttou: the report is written to the terminal, in the background.
+	out = pol1_1Run(t, tr, opts, ctl, "ttou")
+	t.Logf("terminal:\n%s", out)
+	switch {
+	case strings.Contains(out, "LEADER ttou RUNNING"):
+		t.Errorf("POL1-1: root-apply writing its report in the background of a terminal with TOSTOP did not end:\n%s", out)
+	case strings.Contains(out, "LEADER ttou STOPPED"):
+		t.Errorf("POL1-1: root-apply writing its report in the background of a terminal with TOSTOP was stopped:\n%s", out)
+	case !strings.Contains(out, "SUBJECT ttou EXIT 0\n") || !strings.Contains(out, "LEADER ttou EXITED 0\n"):
+		t.Errorf("POL1-1: root-apply in the background of a terminal with TOSTOP did not finish:\n%s", out)
+	}
+	if !tr.Exists(p2d2RecPath) {
+		t.Errorf("POL1-1: no record after root-apply in the background")
+	}
+	if code, rout := p2d2RootRemove(t); code != 0 {
+		t.Errorf("remove afterwards: %d\n%s", code, rout)
+	}
+}
+
+// ---- POL1-2, POL1-3 ----
+
+// TestHelperPOL2Signal runs sch args[3:] in this process, as the account it
+// is started as, on the tree args[0], and sends itself signal args[1] the
+// moment the file args[2] (a host path) changes: comes into being, goes, or
+// is replaced or written.
+func TestHelperPOL2Signal(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	treeRoot, watch := args[0], args[2]
+	sig, _ := strconv.Atoi(args[1])
+	pol2Hooks(treeRoot)
+	state := func() string {
+		var st syscall.Stat_t
+		if syscall.Stat(watch, &st) != nil {
+			return "-"
+		}
+		return fmt.Sprint(st.Ino, st.Size, st.Mtim, st.Ctim)
+	}
+	s0 := state()
+	quit, sent := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		for {
+			select {
+			case <-quit:
+				sent <- false
+				return
+			default:
+			}
+			if state() != s0 {
+				syscall.Kill(os.Getpid(), syscall.Signal(sig))
+				sent <- true
+				return
+			}
+			runtime.Gosched() // a sleep of a few microseconds lasts far longer, and missed a fast run
+		}
+	}()
+	code, out, errs := runSch("", append([]string{"sch"}, args[3:]...)...)
+	close(quit)
+	fmt.Printf("SENT %v\nEXIT %d\n%s%s", <-sent, code, out, errs)
+}
+
+// pol2Child runs TestHelperPOL2Signal (through TestHelperPOL2Fresh) as uid
+// in a process group of its own, and fails the test if a signal ended it.
+func pol2Child(t *testing.T, uid int, tr *testfs.Tree, sig syscall.Signal, watch string, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/proc/self/exe", append([]string{"-test.run=^TestHelperPOL2Fresh$", "-test.count=1", "--",
+		"-test.run=^TestHelperPOL2Signal$", "-test.count=1", "--", tr.Root, strconv.Itoa(int(sig)), tr.Path(watch)}, args...)...)
+	c.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
+	c.Dir = "/"
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if uid != 0 {
+		c.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(testfs.UserGID), Groups: []uint32{}}
+	}
+	out, err := c.CombinedOutput()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
+		t.Fatalf("sch %v under %s was ended by the signal, between a change and its record:\n%s", args, unix.SignalName(sig), out)
+	}
+	if !strings.Contains(string(out), "SENT true\n") {
+		t.Fatalf("CONTROL: %s was not sent (%s did not change):\n%s", unix.SignalName(sig), watch, out)
+	}
+	return string(out)
+}
+
+const pol2RootRec = "/var/roothome/.config/supply-chain-hardening/record.json"
+
+// POL1-2: root as the caller runs both halves in one process. On 70f7874 a
+// signal while its own half wrote /root/.npmrc landed in a channel the dry
+// run's context had left behind: it was dropped, the run went on and root's
+// half then wrote /etc, exit 0. Now the run ends after the step in progress,
+// root's half does not start, the record names what was changed, and a
+// remove puts every file back.
+func TestPOL1_2RootCallerApplyStops(t *testing.T) {
+	testfs.RequireRoot(t)
+	const pip = "[global]\nindex-url = https://u:POL12SECRET@pypi.corp.invalid/simple\n"
+	for _, sig := range stopSigs {
+		t.Run(unix.SignalName(sig), func(t *testing.T) {
+			tr := fakeHost(t)
+			clearPrivEnv(t)
+			tr.File("/etc/pip.conf", pip, 0, 0, 0o640)
+			before := contentSnap(t, tr)
+			out := pol2Child(t, 0, tr, sig, "/var/roothome/.npmrc", "apply", "--accept-overwrite=/etc/pip.conf")
+			if !strings.Contains(out, "EXIT 1\n") || !strings.Contains(out, "stopped by "+unix.SignalName(sig)) || !strings.Contains(out, "== root's files: not started") {
+				t.Errorf("POL1-2: root's apply under %s did not stop with the half in progress, and say so:\n%s", unix.SignalName(sig), out)
+			}
+			if got, _ := tr.Read("/etc/pip.conf"); got != pip || tr.Exists(p2d2RecPath) {
+				t.Errorf("POL1-2: root's half ran after %s:\n%s", unix.SignalName(sig), out)
+			}
+			if rec, _ := tr.Read(pol2RootRec); !strings.Contains(rec, `"/root/.npmrc"`) {
+				t.Errorf("the record does not name /root/.npmrc:\n%s", out)
+			}
+			code, rout, rerrs := runSch("", "sch", "remove")
+			if code != 0 {
+				t.Fatalf("remove afterwards: %d\n%s%s", code, rout, rerrs)
+			}
+			sameContent(t, "apply under "+unix.SignalName(sig)+", then remove", before, contentSnap(t, tr))
+		})
+	}
+}
+
+// POL1-2: root's remove, a stop signal during root's half and during its
+// own. On 70f7874 the first stopped root's half and then ran the caller's in
+// full; the second was dropped ("remove complete", exit 0). Now each stops
+// the whole run after the step in progress, the record keeps what was not
+// done, and a second remove finishes.
+func TestPOL1_2RootCallerRemoveStops(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, at := range []string{"/etc/pip.conf", "/var/roothome/.npmrc"} {
+		for _, sig := range stopSigs {
+			t.Run(filepath.Base(at)+"/"+unix.SignalName(sig), func(t *testing.T) {
+				tr := fakeHost(t)
+				clearPrivEnv(t)
+				tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:POL12SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
+				before := contentSnap(t, tr)
+				if code, out, errs := runSch("", "sch", "apply", "--accept-overwrite=/etc/pip.conf"); code != 0 {
+					t.Fatalf("setup: apply: %d\n%s%s", code, out, errs)
+				}
+				out := pol2Child(t, 0, tr, sig, at, "remove")
+				if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
+					t.Errorf("POL1-2: root's remove under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
+				}
+				if at == "/etc/pip.conf" && (!tr.Exists(pol2RootRec) || !strings.Contains(out, "EXIT 1\n")) {
+					t.Errorf("POL1-2: root's own half ran after %s stopped root's half:\n%s", unix.SignalName(sig), out)
+				}
+				code, rout, rerrs := runSch("", "sch", "remove")
+				if code != 0 {
+					t.Fatalf("the second remove: %d\n%s%s\n(first:\n%s)", code, rout, rerrs, out)
+				}
+				sameContent(t, "remove under "+unix.SignalName(sig)+", then remove", before, contentSnap(t, tr))
+			})
+		}
+	}
+}
+
+// POL1-3: the caller's own half caught no signal. On 70f7874 a ^C while it
+// wrote ~/.npmrc ended sch before it wrote its record: ~/.npmrc stayed
+// merged, its 0600 copy named nowhere, and remove later left the merge in
+// place. Now the half ends after the step in progress and records it, and
+// remove puts ~/.npmrc back.
+func TestPOL1_3UserApplyRecordsWhatItChanged(t *testing.T) {
+	for _, sig := range stopSigs {
+		t.Run(unix.SignalName(sig), func(t *testing.T) {
+			tr := xr1UserHost(t)
+			tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
+			before := contentSnap(t, tr)
+			out := pol2Child(t, testfs.UID, tr, sig, "/home/u/.npmrc", "apply", "--home-only")
+			if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
+				t.Errorf("POL1-3: apply under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
+			}
+			if rec, _ := tr.Read(xr1UserRec); !strings.Contains(rec, `"/home/u/.npmrc"`) {
+				t.Errorf("POL1-3: the record does not name ~/.npmrc after %s:\n%s", unix.SignalName(sig), out)
+			}
+			if rout := xr1RunUser(t, tr, "remove", "--home-only"); !strings.Contains(rout, "EXIT 0\n") {
+				t.Fatalf("remove afterwards:\n%s\n(apply:\n%s)", rout, out)
+			}
+			sameContent(t, "apply under "+unix.SignalName(sig)+", then remove", before, contentSnap(t, tr))
+		})
+	}
+}
+
+// POL1-3: the caller's remove ends after the step in progress too, keeps in
+// its record what it did not do, and a second remove finishes.
+func TestPOL1_3UserRemoveStops(t *testing.T) {
+	for _, sig := range stopSigs {
+		t.Run(unix.SignalName(sig), func(t *testing.T) {
+			tr := xr1UserHost(t)
+			tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
+			before := contentSnap(t, tr)
+			p2d2UserApply(t, tr)
+			out := pol2Child(t, testfs.UID, tr, sig, "/home/u/.npmrc", "remove", "--home-only")
+			if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
+				t.Errorf("POL1-3: remove under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
+			}
+			if rout := xr1RunUser(t, tr, "remove", "--home-only"); !strings.Contains(rout, "EXIT 0\n") {
+				t.Fatalf("the second remove:\n%s\n(first:\n%s)", rout, out)
+			}
+			sameContent(t, "remove under "+unix.SignalName(sig)+", then remove", before, contentSnap(t, tr))
+		})
+	}
+}
+
+// ---- POL1-11 ----
+
+// TestHelperPOL1_11 runs a non-root sch apply whose root half prints a
+// refused line and fails.
+func TestHelperPOL1_11(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	pol2Hooks(args[0])
+	runRootHelper = func(_ string, _ root.Options, _ bool, stdout, _ io.Writer) error {
+		fmt.Fprintln(stdout, "refused       write_file      /etc/pip.conf: POL1-11 test refusal")
+		return errors.New("exit status 1")
+	}
+	code, out, errs := runSch("", "sch", "apply")
+	fmt.Printf("EXIT %d\nSTDOUT\n%sSTDERR\n%s", code, out, errs)
+}
+
+// POL1-11: when root's half printed its refusals and then failed, sch said
+// root "failed without reporting results": it tested the buffer after
+// copying it out. It now says a step was refused, under root's lines.
+func TestPOL1_11RootOutputThenFailureIsNotSilent(t *testing.T) {
+	tr := xr1UserHost(t)
+	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperPOL1_11", tr.Root)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "EXIT 1\n") || !strings.Contains(out, "POL1-11 test refusal") {
+		t.Fatalf("CONTROL: root's refused line is not in the output:\n%s", out)
+	}
+	if strings.Contains(out, "without reporting results") {
+		t.Errorf("POL1-11: sch says root reported nothing, under the lines it reported:\n%s", out)
+	}
+}
+
+// ---- POL1-4 ----
+
+// TestHelperPOL1_4InPlace runs, as root, in a mount namespace of its own (its
+// parent starts it with CLONE_NEWNS, so nothing here outlives it). It puts a
+// file holding what args[1] (a path in the tree args[0]) holds now, on a
+// tmpfs of one page at args[2], over args[1] with a bind mount: a rename onto
+// it fails with EBUSY, so the caller's half writes it in place, and that
+// write runs out of space part way. Then it becomes uid 1000 and runs sch
+// args[3:] in this process.
+func TestHelperPOL1_4InPlace(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	treeRoot, dest, mnt := args[0], args[1], args[2]
+	host := filepath.Join(treeRoot, dest)
+	step := func(what string, err error) bool {
+		if err != nil {
+			fmt.Printf("SETUP %s: %v\n", what, err)
+		}
+		return err == nil
+	}
+	var st syscall.Stat_t
+	content, err := os.ReadFile(host)
+	if !step("read", err) || !step("stat", syscall.Stat(host, &st)) ||
+		!step("private mounts", unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")) ||
+		!step("tmpfs", unix.Mount("tmpfs", mnt, "tmpfs", 0, "size=4k,mode=0755")) ||
+		!step("file", os.WriteFile(mnt+"/f", content, 0o600)) ||
+		!step("chown", os.Chown(mnt+"/f", int(st.Uid), int(st.Gid))) ||
+		!step("chmod", os.Chmod(mnt+"/f", os.FileMode(st.Mode&0o777))) ||
+		!step("bind", unix.Mount(mnt+"/f", host, "", unix.MS_BIND, "")) ||
+		!step("groups", syscall.Setgroups([]int{})) || !step("gid", syscall.Setgid(testfs.UserGID)) || !step("uid", syscall.Setuid(testfs.UID)) {
+		return
+	}
+	pol2Hooks(treeRoot)
+	nowUTC = func() time.Time { return xr1Now }
+	code, out, errs := runSch("", append([]string{"sch"}, args[3:]...)...)
+	after, _ := os.ReadFile(mnt + "/f")
+	fmt.Printf("MOUNTED FILE %d bytes before, %d after\n", len(content), len(after))
+	for _, n := range dirNames(filepath.Dir(host)) {
+		if b, err := os.ReadFile(filepath.Join(filepath.Dir(host), n)); err == nil && strings.HasPrefix(n, filepath.Base(host)+".") {
+			fmt.Printf("COPY %s %d bytes\n", n, len(b))
+		}
+	}
+	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
+}
+
+// POL1-4, the related case (the review's REASONED one, here MEASURED), and
+// 2dpol2-1: the caller's half writes its own file in place when it cannot
+// rename onto it (decision 5: EBUSY, a bind-mounted file). On 70f7874 a
+// write that failed part way (here the tmpfs under the mount is full) was
+// taken for success: the file was left empty, the copy of it as it was and
+// the copy from before sch were both deleted, and remove said "restored".
+// Now the step is refused ("may be incomplete") and the copy is kept; and
+// --forget, which drops only an entry whose file no step changed, keeps the
+// entry, saying why, so the next remove sees what the step did.
+func TestPOL1_4UserForgetKeepsAFileTheRefusedStepChanged(t *testing.T) {
+	const cd = "/home/u/.cargo/cooldown.toml"
+	tr := xr1UserHost(t)
+	tr.Dir("/home/u/.cargo", testfs.UID, testfs.UserGID, 0o755)
+	orig := cargoCooldownMarker + "\n[[allow.exact]]\nname = \"orig\"\n" +
+		strings.Repeat("# a comment line that makes the original larger than one page of tmpfs\n", 256)
+	tr.File(cd, orig, testfs.UID, testfs.UserGID, 0o644)
+	p2d2UserApply(t, tr)
+	written, _ := tr.Read(cd)
+	if written == orig || len(written) >= 4096 {
+		t.Fatalf("setup: apply did not replace %s with a file of less than a page", cd)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestHelperPOL1_4InPlace$", "-test.count=1", "--",
+		tr.Root, cd, t.TempDir(), "remove", "--home-only", "--forget="+cd)
+	c.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
+	c.Dir = "/"
+	c.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+	b, err := c.CombinedOutput()
+	out := string(b)
+	if err != nil && strings.Contains(err.Error(), "operation not permitted") {
+		t.Skipf("no mount namespace here: %v", err)
+	}
+	t.Logf("child:\n%s", out)
+	if err != nil || strings.Contains(out, "SETUP ") {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	if strings.Contains(out, fmt.Sprintf("MOUNTED FILE %d bytes before, %d after\n", len(written), len(orig))) {
+		t.Fatalf("CONTROL: the in-place write did not fail part way:\n%s", out)
+	}
+	line := p2d2Line(out, cd)
+	if !strings.HasPrefix(line, "refused") || !strings.Contains(line, "may be incomplete") {
+		t.Errorf("2dpol2-1: an in-place write that failed part way is not refused as incomplete: %q", line)
+	}
+	if !strings.Contains(out, fmt.Sprintf(" %d bytes\n", len(written))) { // a COPY line
+		t.Errorf("2dpol2-1: no copy of the file as it was before the failed write is left:\n%s", out)
+	}
+	if !strings.Contains(line, "--forget did not drop it") || !strings.Contains(out, "EXIT 1\n") {
+		t.Errorf("POL1-4: --forget dropped an entry whose file the refused step had changed: %q", line)
+	}
+	if rec, _ := tr.Read(xr1UserRec); !strings.Contains(rec, `"`+cd+`"`) {
+		t.Errorf("POL1-4: %s is no longer in your record", cd)
+	}
+	kept := false
+	for _, cp := range p2d2Copies(tr, cd) {
+		if b, _ := tr.Read(cp); b == orig {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Errorf("2dpol2-1: the copy from before sch is gone")
+	}
+	// The mount went with the child: the file in the tree is sch's, and a
+	// plain remove puts the original back.
+	if rout := xr1RunUser(t, tr, "remove", "--home-only"); !strings.Contains(rout, "EXIT 0\n") {
+		t.Fatalf("remove afterwards:\n%s", rout)
+	}
+	if got, _ := tr.Read(cd); got != orig {
+		t.Errorf("%s is not the original after remove", cd)
+	}
+}
+
+func dirNames(dir string) []string {
+	es, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range es {
+		out = append(out, e.Name())
+	}
+	return out
+}

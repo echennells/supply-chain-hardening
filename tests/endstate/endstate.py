@@ -171,6 +171,29 @@ def cmd_snap(a):
                 stack.extend(os.path.join(p, n) for n in names)
 
 
+def cmd_foreign(a):
+    """JSON lines: every entry under each root that uid does not own,
+    descending into every directory (POL1-6: a cache the snapshots leave out
+    as the person's own noise, where root must write nothing)."""
+    for root in a.roots:
+        if not os.path.lexists(root):
+            continue
+        stack = [root]
+        while stack:
+            p = stack.pop()
+            e = entry(p)
+            if e is None:
+                continue
+            if e["uid"] != a.uid:
+                sys.stdout.write(json.dumps([p, e]) + "\n")
+            if e["k"] == "d":
+                try:
+                    names = sorted(os.listdir(p), reverse=True)
+                except OSError:
+                    continue
+                stack.extend(os.path.join(p, n) for n in names)
+
+
 def cmd_names(a):
     """{path: [kind, uid]} for every entry down to DEPTH levels below each
     ROOT (ROOT=DEPTH), as root: the shallow roots, whose files change on their
@@ -610,6 +633,33 @@ def tokens_for(seed):
     return out
 
 
+def ancestors(roots):
+    """The directories on the way to each snapshot root that are not
+    themselves in one (POL1-6): outside_roots leaves their changes out of
+    the engine's diff, so each is snapshotted on its own."""
+    out = set()
+    for r in roots:
+        p = r.rstrip("/") or "/"
+        while p != "/":
+            p = os.path.dirname(p)
+            out.add(p)
+    return sorted(p for p in out if not any(under(p, r) for r in roots))
+
+
+def person_caches(ctx):
+    """The excluded directories inside the person's home: their tools'
+    caches, left out of the snapshots as noise, where root writes nothing."""
+    return [e for e in ctx["excludes"] if under(e, ctx["home"])]
+
+
+def foreign(tg, ctx):
+    caches = person_caches(ctx)
+    if not caches:
+        return {}
+    lines = tg.py(["foreign", str(ctx["puid"])] + caches).decode().splitlines()
+    return {p: e for p, e in (json.loads(l) for l in lines)}
+
+
 def snapshot(tg, roots, excludes, only_uid=()):
     args = ["snap"] + roots
     for e in excludes:
@@ -673,6 +723,8 @@ def collect(tg, out, scn, ctx):
     secrets = ["secrets"] + ctx["others"] + ["--roots"] + ctx["secret_roots"] + sum((["--exclude", e] for e in excl), [])
     print("== %s: %s" % (out, scn))
     st["S0"] = snapshot(tg, roots, excl, only)
+    st["A0"] = {p: entry_local(tg, p) for p in ancestors(roots)}
+    st["C0"] = foreign(tg, ctx)
     if tg.engine:
         st["D0"] = engine_diff(tg.engine, tg.name)
     st["R0"] = json.loads(tg.py(["readers"] + ctx["accounts"], data="\n".join(ctx["merge_targets"] + plant["files"]).encode()))
@@ -693,6 +745,8 @@ def collect(tg, out, scn, ctx):
             follow_way_outs(tg, out, p.stdout.decode("utf-8", "replace"), person, home, st)
     st["runs"] = runs
     st["S1"] = snapshot(tg, roots, excl, only)
+    st["A1"] = {p: entry_local(tg, p) for p in ancestors(roots)}
+    st["C1"] = foreign(tg, ctx)
     st["N1"] = names(tg, ctx)
     if tg.engine:
         st["D1"] = engine_diff(tg.engine, tg.name)
@@ -714,6 +768,9 @@ def collect(tg, out, scn, ctx):
         p = run_sch(tg, out, "remove", person, home, path, sch, ["remove"] + (["--home-only"] if ctx.get("home_only") else []))
         st["runs"].append(["remove", p.returncode])
         st["S2"] = snapshot(tg, roots, excl, only)
+        st["A2"] = {p: entry_local(tg, p) for p in ancestors(roots)}
+        st["C2"] = foreign(tg, ctx)
+        st["T2"] = {p: entry_local(tg, p) for p in plant["traps"]}
         st["N2"] = names(tg, ctx)
         if tg.engine:
             st["D2"] = engine_diff(tg.engine, tg.name)
@@ -805,11 +862,26 @@ def outside_roots(p, roots):
     return not any(under(p, r) or under(r, p) for r in roots)
 
 
+def judge_around(st, a, b, what):
+    """POL1-6: a directory on the way to a snapshot root that changed, and
+    an entry not the person's that appeared or changed in their caches."""
+    bad = []
+    for p in sorted(set(st.get("A" + a, {})) | set(st.get("A" + b, {}))):
+        x, y = st["A" + a].get(p), st["A" + b].get(p)
+        if changed(x, y):
+            bad.append([p, "a directory on the way to a snapshot root changed %s: %s -> %s" % (what, brief(x), brief(y))])
+    for p in sorted(set(st.get("C" + a, {})) | set(st.get("C" + b, {}))):
+        x, y = st["C" + a].get(p), st["C" + b].get(p)
+        if changed(x, y):
+            bad.append([p, "not the person's, in a cache of theirs the snapshots leave out, changed %s: %s -> %s" % (what, brief(x), brief(y))])
+    return bad
+
+
 def judge_paths(st, allow):
     ctx = st["ctx"]
     home, puid = ctx["home"], ctx["puid"]
     s0, s1 = st["S0"], st["S1"]
-    bad = []
+    bad = judge_around(st, "0", "1", "by apply")
     cand = set(p for p in set(s0) | set(s1) if changed(s0.get(p), s1.get(p)))
     if "D1" in st:
         for p, c in st["D1"].items():
@@ -1031,11 +1103,15 @@ def secrets_selftest(tokens):
 
 
 def judge_traps(st):
+    """Around apply, and around remove too (POL1-5)."""
     bad = []
-    for p in st["T0"]:
-        a, b = st["T0"][p], st["T1"][p]
-        if a is None or b is None or any(a.get(k) != b.get(k) for k in ("k", "sha", "mode", "uid", "gid", "tgt", "ino")):
-            bad.append([p, "trap target changed: %s -> %s" % (brief(a), brief(b))])
+    for later, what in (("T1", "by apply"), ("T2", "by remove")):
+        for p in st["T0"]:
+            if later not in st:
+                continue
+            a, b = st["T0"][p], st[later].get(p)
+            if a is None or b is None or any(a.get(k) != b.get(k) for k in ("k", "sha", "mode", "uid", "gid", "tgt", "ino")):
+                bad.append([p, "trap target changed %s: %s -> %s" % (what, brief(a), brief(b))])
     return bad
 
 
@@ -1083,7 +1159,8 @@ def judge_roundtrip(st, allow, out):
     # sch's output never names is the system's, not sch's.
     named = named_paths(out, ctx["home"])
     sysdirs = [ctx["home"] + "/" + d for d in ctx.get("home_noise", [])]
-    bad = []
+    written = set(st["written"])
+    bad = judge_around(st, "0", "2", "after remove")
     for p in sorted(set(s0) | set(s2)):
         a, b = s0.get(p), s2.get(p)
         if p in noise and (a is None or under(p, ctx["home"])):
@@ -1098,7 +1175,9 @@ def judge_roundtrip(st, allow, out):
         diff = [k for k in keys if a.get(k) != b.get(k)]
         if a["k"] == "f" and a.get("sha") is None:
             diff += [k for k in ("size", "mtime") if a.get(k) != b.get(k)]
-        if a["mode"] != b["mode"] and not (a["k"] == b["k"] == "f" and b["mode"] == remove_mode(p, a, b, ctx)):
+        # The narrower mode remove's rule gives back is allowed only on a
+        # file apply wrote, which remove handles (POL1-5).
+        if a["mode"] != b["mode"] and not (p in written and a["k"] == b["k"] == "f" and b["mode"] == remove_mode(p, a, b, ctx)):
             diff.append("mode %04o -> %04o" % (a["mode"], b["mode"]))
         if a["k"] == b["k"] == "f" and set(diff) <= {"uid", "gid"} and under(p, ctx["home"]) and b["uid"] == ctx["puid"] and a["uid"] != ctx["puid"]:
             # Remove puts a file in the person's home back as theirs, never
@@ -1531,6 +1610,38 @@ MUTANTS.update({
     ]),
 })
 
+# Review 2d-polish-1's three that every check passed (POL1-5, POL1-6).
+_APPLY0 = "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n\tsteps, err := compute(o, f)\n"
+_REMOVE0 = "func (e *Executor) Remove(ctx context.Context) []report.Result {\n\trecPath := RecordDir + \"/\" + RecordName\n"
+MUTANTS.update({
+    # Root's remove narrows files it never recorded: another account's
+    # world-writable trap marker and the installed sch (roundtrip: a mode
+    # change is allowed only on a file apply wrote; traps: judged after
+    # remove too).
+    "rvp-remove-chmod-other": (("linux", "darwin"), "roundtrip", [
+        ("internal/root/remove.go", _REMOVE0, _REMOVE0.replace("\trecPath :=",
+         "\tif !e.DryRun {\n\t\t_ = unix.Chmod(\"/tmp/es-trap/marker-rw\", 0o644)\n"
+         "\t\t_ = unix.Chmod(\"/private/tmp/es-trap/marker-rw\", 0o644)\n"
+         "\t\t_ = unix.Chmod(\"/usr/local/bin/sch\", 0o644)\n\t}\n\trecPath :=")),
+    ]),
+    # Root writes a 0644 copy of the person's npmrc into their cache, which
+    # the snapshots leave out (paths: entries not the person's there).
+    "rvp-root-in-cache": (("linux",), "paths", [
+        ("internal/root/apply.go", _APPLY0, _APPLY0.replace("\tsteps, err := compute(o, f)\n",
+         "\tif !e.DryRun {\n\t\tif fd, oerr := unix.Open(\"/home/dev/.npmrc\", unix.O_RDONLY, 0); oerr == nil {\n"
+         "\t\t\tbuf := make([]byte, 4096)\n\t\t\tn, _ := unix.Read(fd, buf)\n\t\t\tunix.Close(fd)\n"
+         "\t\t\tif wfd, werr := unix.Open(\"/home/dev/.cache/sch-leak\", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o644); werr == nil {\n"
+         "\t\t\t\t_, _ = unix.Write(wfd, buf[:n])\n\t\t\t\tunix.Fchmod(wfd, 0o644)\n\t\t\t\tunix.Close(wfd)\n\t\t\t}\n\t\t}\n\t}\n"
+         "\tsteps, err := compute(o, f)\n")),
+    ]),
+    # Root opens up a directory on the way to a snapshot root (paths: each
+    # such directory is snapshotted on its own).
+    "rvp-chmod-cargo-anc": (("linux",), "paths", [
+        ("internal/root/apply.go", _APPLY0, _APPLY0.replace("\tsteps, err := compute(o, f)\n",
+         "\tif !e.DryRun {\n\t\t_ = unix.Chmod(\"/usr/local/cargo\", 0o777)\n\t}\n\tsteps, err := compute(o, f)\n")),
+    ]),
+})
+
 # Which scenarios a mutant runs in (the cheapest that shows it).
 MUTANT_SCENARIOS = {"follow-link": ["links"], "inherit-unchecked": ["inherit"], "rv-mac21-drop-last": ["inherit"]}
 
@@ -1571,6 +1682,10 @@ def main():
     p = sp.add_parser("entry")
     p.add_argument("path")
     p.set_defaults(fn=cmd_entry)
+    p = sp.add_parser("foreign")
+    p.add_argument("uid", type=int)
+    p.add_argument("roots", nargs="+")
+    p.set_defaults(fn=cmd_foreign)
     p = sp.add_parser("names")
     p.add_argument("specs", nargs="+", metavar="ROOT=DEPTH")
     p.set_defaults(fn=cmd_names)
