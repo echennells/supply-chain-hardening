@@ -184,3 +184,15 @@ func TestWildMatchManyStarsIsFast(t *testing.T) {
 		t.Fatal("wildMatch of a 10,000-star pattern did not return within 5s")
 	}
 }
+
+// CLN1-4: each visit to a '[' looked for its ']' again, so a run of '[' with
+// no ']' after a * was cubic: 16000 of them took 19 s on 50e5a8c (review
+// glob.out). Where each '[' ends is now found once. Only sch's own patterns
+// reach glob, so this was never reachable from input; the bound is what the
+// comment claims.
+func TestCLN1_4UnclosedBracketRunIsNotCubic(t *testing.T) {
+	brackets := strings.Repeat("[", 16000)
+	globWithin(t, 5*time.Second, "*"+brackets+"b", brackets, false)
+	globWithin(t, 5*time.Second, "*"+brackets, "x"+brackets, true)
+	globWithin(t, 5*time.Second, "*[a]"+brackets+"]", "xa"+brackets+"]", false)
+}
