@@ -1,0 +1,136 @@
+# Latchkey runner posture probe.
+#
+# This is a Latchkey workflow, under .latchkey/workflows/, not a GitHub
+# Actions workflow. It does not replace any file in .github/workflows/.
+# On Connect, the answer stays "They replace none". Do not mark this file
+# Replaced, and do not click Apply, Open pull request, or Switch.
+#
+# on: workflow_dispatch only. A push does not run it. A manual run writes
+# no check on any commit.
+#
+#   latchkey workflows run env-posture.yml \
+#     --repository echennells/supply-chain-hardening --ref main
+#
+# Skip the lockfile probe with --input self-heal-probe=false.
+#
+# posture is read-only and exits 0. A failing step is what starts self-heal,
+# including its apt-get allowlist, so an absent tool must not fail the step.
+#
+# self-heal-probe is a separate machine. Its run script contains the literal
+# command `npm ci` so a command-rewrite heal has something to swap. The
+# dependency is a local package with no scripts, and the lockfile omits it,
+# which is the mismatch npm reports before any install. The registry is a
+# closed port and fetch-retries is 0, so a fetch cannot hang or leave the
+# machine. ignore-scripts is set. The step is expected to fail. That failure
+# is the observation. A rewrite to `npm install` would link only that local
+# package. If a heal pull request opens, close it.
+
+name: Latchkey environment posture
+
+on:
+  workflow_dispatch:
+    inputs:
+      self-heal-probe:
+        description: Run the npm ci lockfile-drift probe. It is expected to fail.
+        type: boolean
+        default: true
+
+latchkey:
+  schema: 1
+
+jobs:
+  posture:
+    runs-on: small
+    timeout-minutes: 10
+    steps:
+      - name: Inspect package-manager posture
+        run: |
+          if [ ! -f .latchkey/inspect-env.sh ]; then
+            echo "MISSING .latchkey/inspect-env.sh in $(pwd)"
+            ls -la
+            exit 0
+          fi
+          bash .latchkey/inspect-env.sh
+
+  self-heal-probe:
+    if: env.LATCHKEY_INPUT_SELF_HEAL_PROBE == 'true'
+    runs-on: small
+    timeout-minutes: 20
+    steps:
+      - name: Probe npm ci lockfile rewrite
+        run: |
+          if ! command -v npm >/dev/null 2>&1; then
+            echo "PROBE_NPM=ABSENT"
+            echo "PROBE_NODE_MODULES=ABSENT"
+            exit 0
+          fi
+          echo "+ command -v npm: $(command -v npm)"
+          echo "+ npm --version: $(npm --version)"
+          probe_dir=$(mktemp -d /tmp/latchkey-probe.XXXXXX)
+          cd "$probe_dir"
+          mkdir -p vendor/probe-pkg
+          cat > vendor/probe-pkg/package.json <<'EOF'
+          {
+            "name": "latchkey-env-probe-local",
+            "version": "1.0.0",
+            "private": true
+          }
+          EOF
+          cat > package.json <<'EOF'
+          {
+            "name": "latchkey-env-probe",
+            "version": "0.0.0",
+            "private": true,
+            "dependencies": {
+              "latchkey-env-probe-local": "file:./vendor/probe-pkg"
+            }
+          }
+          EOF
+          cat > package-lock.json <<'EOF'
+          {
+            "name": "latchkey-env-probe",
+            "version": "0.0.0",
+            "lockfileVersion": 3,
+            "requires": true,
+            "packages": {
+              "": {
+                "name": "latchkey-env-probe",
+                "version": "0.0.0"
+              }
+            }
+          }
+          EOF
+          cat > .npmrc <<'EOF'
+          ignore-scripts=true
+          registry=http://127.0.0.1:9/
+          fund=false
+          audit=false
+          fetch-retries=0
+          fetch-timeout=2000
+          update-notifier=false
+          EOF
+          export npm_config_ignore_scripts=true
+          export NPM_CONFIG_IGNORE_SCRIPTS=true
+          export npm_config_registry=http://127.0.0.1:9/
+          export NPM_CONFIG_REGISTRY=http://127.0.0.1:9/
+          export npm_config_fetch_retries=0
+          export NPM_CONFIG_FETCH_RETRIES=0
+          export npm_config_fetch_timeout=2000
+          export NPM_CONFIG_FETCH_TIMEOUT=2000
+          export NO_UPDATE_NOTIFIER=1
+          echo "PROBE_DIR=$probe_dir"
+          echo "PROBE_EXPECT: npm ci fails locally because the lockfile omits the file dependency."
+          echo "PROBE_EXPECT: the error names the lockfile mismatch. A later try whose command is npm install was rewritten."
+          echo "PROBE_EXPECT: node_modules stays ABSENT unless that rewrite installs the local package."
+          echo "PROBE_CMD: npm ci --ignore-scripts --no-audit --no-fund --fetch-retries=0 --fetch-timeout=2000"
+          set +e
+          npm ci --ignore-scripts --no-audit --no-fund --fetch-retries=0 --fetch-timeout=2000
+          ec=$?
+          echo "PROBE_NPM_EXIT=$ec"
+          if [ -d node_modules ]; then
+            echo "PROBE_NODE_MODULES=PRESENT"
+            find node_modules -maxdepth 2 -type d
+          else
+            echo "PROBE_NODE_MODULES=ABSENT"
+          fi
+          exit "$ec"
