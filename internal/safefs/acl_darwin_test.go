@@ -141,11 +141,11 @@ func TestDarwinFileRefusalWayOutWorks(t *testing.T) {
 		}
 		return ent
 	}
-	// A read entry on a 0644 file reaches no further than its mode, but a
-	// rewrite would drop it: refused as an entry of its own (CONTROL for the
+	// A read entry on a 0644 file reaches no further than its mode, and
+	// dropping it in a rewrite changes no reader: not refused (CONTROL for the
 	// mode rule).
-	if ent := read("allow644"); !ent.ACL || !strings.Contains(ent.ACLRefusal, "has ACL entries of its own") {
-		t.Errorf("allow644: ACL %v %q; want refused for an entry of its own", ent.ACL, ent.ACLRefusal)
+	if ent := read("allow644"); ent.ACL {
+		t.Errorf("allow644: refused %q; want a read grant on a 0644 file let through", ent.ACLRefusal)
 	}
 	ent := read("allow")
 	if !ent.ACL || !strings.Contains(ent.ACLRefusal, "has entry 0 in its ACL, which allows reading, and its mode (0600)") {

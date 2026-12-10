@@ -5,6 +5,7 @@ package trust
 import (
 	"encoding/binary"
 	"errors"
+	"slices"
 )
 
 // The macOS ACL format (sys/kauth.h) and the fgetattrlist(2) reply that
@@ -217,18 +218,27 @@ func aclJudgeThrough(dir []byte, perm uint32, levels int, kind uint32) (ACLWhy, 
 	return why, i
 }
 
-// aclKept reports whether a rewrite of a file with kauth_filesec file, made
-// as a new file in a directory with kauth_filesec dir (nil: none), would
-// carry the same ACL: the file has no entries, or exactly the entries the
-// directory passes to a new file, each inherited, in the same order, for the
-// same account, kind and rights (MAC1-2: a file that inherited deny entries
-// gets them again). ok is false when either cannot be parsed.
-func aclKept(file, dir []byte) (kept, ok bool) {
+// aclKept reports whether a rewrite of a file of mode perm with
+// kauth_filesec file, made as a new file in a directory with kauth_filesec
+// dir (nil: none), keeps who may read it: the file has no entries, or exactly
+// the entries the directory passes to a new file, each inherited, in the same
+// order, for the same account, kind and rights (MAC1-2: a file that inherited
+// deny entries gets them again), or only read grants while its mode lets
+// everyone read (dropping them changes no reader: its own, or inherited ones
+// its directory no longer passes on, as after a way out). What the rewrite
+// itself inherits is judged when it is made. ok is false when either cannot
+// be parsed.
+func aclKept(file, dir []byte, perm uint32) (kept, ok bool) {
 	fes, ok := aclParse(file)
 	if !ok {
 		return false, false
 	}
 	if len(fes) == 0 {
+		return true, true
+	}
+	if perm&0o444 == 0o444 && !slices.ContainsFunc(fes, func(e aclEntry) bool {
+		return e.flags&aceKindMask != acePermit || e.rights&^aceReadRights != 0
+	}) {
 		return true, true
 	}
 	var des []aclEntry

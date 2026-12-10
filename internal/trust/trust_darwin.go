@@ -285,12 +285,13 @@ func NewFileACLBelow(dirfd int, perm uint32, levels int) (ACLWhy, int, error) {
 	return why, i, nil
 }
 
-// ACLKept reports whether a rewrite of the file under fd, which safefs makes
-// as a new file in the directory under dirfd, would carry the same ACL: the
-// file has none, or exactly the entries a new file there inherits (MAC1-2: a
-// file that inherited deny entries is rewritten with the same ones). An ACL
-// that cannot be parsed is an error.
-func ACLKept(fd, dirfd int) (bool, error) {
+// ACLKept reports whether a rewrite of the file of mode perm under fd, which
+// safefs makes as a new file in the directory under dirfd, keeps who may read
+// it (aclKept): the file has no entries, or exactly the entries a new file
+// there inherits (MAC1-2: a file that inherited deny entries is rewritten with
+// the same ones), or only read grants while its mode lets everyone read. An
+// ACL that cannot be parsed is an error.
+func ACLKept(fd, dirfd int, perm uint32) (bool, error) {
 	b, err := readACL(fd)
 	if err != nil || b == nil {
 		return b == nil && err == nil, err
@@ -302,7 +303,7 @@ func ACLKept(fd, dirfd int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	kept, ok := aclKept(b, d)
+	kept, ok := aclKept(b, d, perm)
 	if !ok {
 		return false, errors.New("an ACL cannot be parsed")
 	}

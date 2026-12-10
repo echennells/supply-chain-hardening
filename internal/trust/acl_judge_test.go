@@ -198,9 +198,30 @@ func TestACLKept(t *testing.T) {
 		{"file unparsed", []byte{0}, denyDir, false, false},
 		{"directory unparsed", filesec(le, ace{1, kDeny | fInherited, rRead}), []byte{0}, false, false},
 	} {
-		kept, ok := trust.ParseACLKept(c.file, c.dir)
+		kept, ok := trust.ParseACLKept(c.file, c.dir, 0o600)
 		if kept != c.kept || ok != c.okay {
 			t.Errorf("%s: kept %v ok %v; want %v %v", c.name, kept, ok, c.kept, c.okay)
+		}
+	}
+	// Read grants on a file everyone may read: dropping them changes no
+	// reader, so a rewrite keeps who may read it (an inherited one whose
+	// directory entry was removed, as a way out leaves it, or one of its own).
+	for _, c := range []struct {
+		name string
+		file []byte
+		perm uint32
+		kept bool
+	}{
+		{"stale inherited read grant, 0644", filesec(le, ace{1, kPermit | fInherited, rRead}), 0o644, true},
+		{"read grants of its own, 0644", filesec(le, ace{1, kPermit, rRead | rReadAttr}, ace{2, kPermit, rExecute}), 0o644, true},
+		{"read grant of its own, 0640", filesec(le, ace{1, kPermit, rRead}), 0o640, false},
+		{"read grant of its own, 0604", filesec(le, ace{1, kPermit, rRead}), 0o604, false},
+		{"read and write grant, 0644", filesec(le, ace{1, kPermit, rRead | rWrite}), 0o644, false},
+		{"a deny of its own, 0644", filesec(le, ace{1, kDeny, rRead}), 0o644, false},
+		{"read grant and a deny, 0644", filesec(le, ace{1, kPermit, rRead}, ace{2, kDeny | fInherited, rRead}), 0o644, false},
+	} {
+		if kept, ok := trust.ParseACLKept(c.file, nil, c.perm); kept != c.kept || !ok {
+			t.Errorf("%s: kept %v ok %v; want %v", c.name, kept, ok, c.kept)
 		}
 	}
 }
@@ -303,7 +324,7 @@ func FuzzReplyACL(f *testing.F) {
 		}
 		trust.ACLJudgeFile(got, 0o600)
 		trust.ACLJudgeNewFile(got, 0o644)
-		trust.ParseACLKept(got, got)
+		trust.ParseACLKept(got, got, 0o644)
 		trust.ACLEntries(got)
 	})
 }

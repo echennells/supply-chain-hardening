@@ -195,12 +195,12 @@ func aclFlags(dir *trust.Handle, name string, fd int, info trust.Info) (acl, dac
 	if w != trust.ACLFine {
 		return true, false, fileACLReason(p, w, at, info.Perm()), nil
 	}
-	kept, err := trust.ACLKept(fd, dir.Fd())
+	kept, err := trust.ACLKept(fd, dir.Fd(), info.Perm())
 	if err != nil {
 		return false, false, "", refusal(dir, name, "its ACL, or its directory's, cannot be read", err)
 	}
 	if !kept {
-		return true, false, "has ACL entries of its own, which a rewrite would not keep (a new file gets only the entries its directory passes on), so who may read it could change; see them with: ls -le " +
+		return true, false, "has ACL entries a rewrite would not keep (its own, or inherited ones its directory no longer passes on; a new file gets only what the directory passes on), so who may read it could change; see them with: ls -le " +
 			shq(p) + "; if they are not needed, remove them with: " + sudo() + "chmod -N " + shq(p), nil
 	}
 	return false, false, "", nil

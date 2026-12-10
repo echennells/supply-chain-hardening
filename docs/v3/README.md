@@ -367,26 +367,29 @@ below.
   0600 `~/.npmrc`, record or copy there is refused. Deny entries are kept: a
   file that carries exactly the entries its directory passes on is rewritten
   and gets them again, so a home whose inheritable entries are deny-only
-  converges (a second run changes nothing). A file with entries of its own,
-  which a rewrite would drop, or with an entry that already reaches past its
-  mode, is not rewritten. A dry run judges the same entries, also through
-  directories it would make, so a refusal without `--skip-refused` still means
-  zero writes. Each refusal names the entry as `ls -le` numbers it and the
-  command that removes it (`chmod -a# N <path>`, or `chmod -N <file>` for a
-  file's own entries; with `sudo` first when root runs `sch`). Removing one
-  entry can bring up the next refusal (another entry of the file's own, or the
-  one its directory would pass to the rewrite), again with its command.
-  Directories `sch` makes inherit entries too (`directory_inherit`). One that
-  would take an allow entry with a right beyond reading is not made (the trust
-  walk would refuse it); read-only entries are kept, so the entry's account
-  may list such a directory, and pass through it with `search`, whatever its
-  mode. The user half removes again a directory it made that is left empty
-  after a file in it was refused for these entries, and leaves no record
-  directory behind when the record is refused: a note then says the record was
-  not written, and the files are applied without one. Root does not remove its
-  directories: they are in root's record and `sch remove` takes them away, and
-  the stock root directories it writes in carry no inheritable entry (MEASURED
-  on 15 and 26 by review 1).
+  converges (a second run changes nothing). A file is not rewritten when one
+  of its entries already reaches past its mode, or when it has entries the
+  rewrite would drop (its own, or inherited ones its directory no longer
+  passes on) other than read grants on a file everyone may read: dropping a
+  deny entry could let someone read it. A dry run judges the same entries,
+  also through directories it would make, so a refusal without
+  `--skip-refused` still means zero writes. Each refusal names the entry as
+  `ls -le` numbers it and the command that removes it (`chmod -a# N <path>`,
+  or `chmod -N <file>` for a file's own entries; with `sudo` first when root
+  runs `sch`). Removing one entry can bring up the next refusal (another entry
+  of the file's own, the one its directory would pass to the rewrite, or a
+  deny entry a file kept from a directory entry since removed), again with its
+  command. Directories `sch` makes inherit entries too (`directory_inherit`).
+  One that would take an allow entry with a right beyond reading is not made
+  (the trust walk would refuse it); read-only entries are kept, so the entry's
+  account may list such a directory, and pass through it with `search`,
+  whatever its mode. The user half removes again a directory it made that is
+  left empty after a file in it was refused for these entries, and leaves no
+  record directory behind when the record is refused: a note then says the
+  record was not written, and the files are applied without one. Root does not
+  remove its directories: they are in root's record and `sch remove` takes
+  them away, and the stock root directories it writes in carry no inheritable
+  entry (MEASURED on 15 and 26 by review 1).
 - macOS execute-only binaries: the user half judges `sudo` (04511) through an
   `O_EXEC` descriptor (macOS 13 and later, from xnu-8792's headers; measured on
   15 only). macOS 12 has no `O_EXEC` (the bit opens `O_RDONLY` there, read in

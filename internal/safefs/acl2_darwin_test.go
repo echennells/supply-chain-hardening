@@ -248,6 +248,48 @@ func TestDarwinDenyInheritConverges(t *testing.T) {
 	}
 }
 
+// After the way out on a directory (its read entry removed), a 0644 file made
+// under the entry still carries it, as an inherited entry the directory no
+// longer passes on. Dropping a read grant on a file everyone may read changes
+// no reader, so it is rewritten (MEASURED in the e2e probe: /etc/environment
+// was refused on the run after the way out). A deny entry left the same way
+// is still refused: dropping it would let daemon read (CONTROL).
+func TestDarwinStaleInheritedEntryAfterWayOut(t *testing.T) {
+	b, r, p := macBase(t)
+	macDir(t, b, "/r", "user:daemon allow read,file_inherit")
+	macDir(t, b, "/d", "user:daemon deny read,file_inherit")
+	one, two := []byte("x=1\n"), []byte("x=2\n")
+	prev := sha256.Sum256(one)
+	for _, c := range []struct {
+		dir     string
+		refused bool
+	}{{"/r", false}, {"/d", true}} {
+		h := macOpen(t, r, c.dir, p)
+		if _, err := CreateOrReplace(h, "f", one, Options{UID: -1, GID: -1, Mode: 0o644}); err != nil {
+			t.Fatalf("%s: %v", c.dir, err)
+		}
+		if out, err := exec.Command("/bin/chmod", "-a#", "0", b+c.dir).CombinedOutput(); err != nil {
+			t.Fatalf("chmod -a# 0 %s: %v %s", c.dir, err, out)
+		}
+		ent, _, err := ReadFile(h, "f", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ent.ACL != c.refused {
+			t.Errorf("euid %d %s: ACL %v; want %v", os.Geteuid(), c.dir, ent.ACL, c.refused)
+		}
+		if c.refused {
+			continue
+		}
+		if out, err := CreateOrReplace(h, "f", two, Options{UID: -1, GID: -1, Mode: 0o644, Prev: &prev}); err != nil || out != Replaced {
+			t.Errorf("%s rewrite: %s %v", c.dir, out, err)
+		}
+		if at, listing := lsIndex(t, b+c.dir+"/f", "daemon"); at != -1 {
+			t.Errorf("%s: the rewrite still carries the entry:\n%s", c.dir, listing)
+		}
+	}
+}
+
 // A 0600 copy of a token file is reused only when nothing reaches past its
 // mode: one that has gained an allow entry is not, and a new copy is made.
 func TestDarwinCopyReuseSkipsExposed(t *testing.T) {

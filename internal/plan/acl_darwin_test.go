@@ -57,7 +57,7 @@ func TestUserMergeKeepsMacACLs(t *testing.T) {
 	}{
 		{"inherit", "0600", "would inherit entry 0", 0o600},
 		{"inheritdeny", "0600", "", 0o600}, // 2d-macos-acl2, MAC1-2: deny entries are kept
-		{"acl", "0644", "has ACL entries of its own", 0o644},
+		{"acl", "0644", "has ACL entries a rewrite would not keep", 0o644},
 		{"plain", "0600", "", 0o600},
 	}
 	var paths, args []string
