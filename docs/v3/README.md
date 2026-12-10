@@ -375,12 +375,18 @@ below.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple
-  does not promise syscall numbers). Two answers read as "no ACL": `ENOTSUP`,
-  and a well-formed reply whose returned attribute set leaves
-  `ATTR_CMN_EXTENDED_SECURITY` clear (FAT and ExFAT answer so). Every other
-  error refuses, and so does every malformed reply: a size under the fixed
-  part or past the buffer, an ACL outside the reply, or the attribute
-  returned with no ACL (decision 32).
+  does not promise syscall numbers). Three answers read as "no ACL":
+  `ENOTSUP`; a well-formed reply whose returned attribute set leaves
+  `ATTR_CMN_EXTENDED_SECURITY` clear, which is xnu's answer for every file
+  that has no ACL, on APFS as on FAT and ExFAT (xnu sets that bit only when
+  the filesystem gave it an ACL); and an ACL whose entry count is
+  `KAUTH_FILESEC_NOACL`, which `kauth.h` defines as "no ACL", as distinct
+  from an empty one, and which xnu sends on purpose (MAC2-3, read in the
+  xnu-11417 source). Every other error refuses, and so does every malformed
+  reply: a size under the fixed part or past the buffer, an ACL outside the
+  reply, or the attribute bit set with an ACL of length 0 (decision 32). A
+  filesystem that enforces ACLs but gives `fgetattrlist` none would read as
+  no ACL; none is known.
 - macOS inherited ACL entries (decision 31; MEASURED on macos-15 in CI, as the
   runner account and as root, including the dry run's model of what a file
   inherits through directories it would make): the mode bits do not mask an
@@ -403,22 +409,46 @@ below.
   deny entry could let someone read it. A dry run judges the same entries,
   also through directories it would make, so a refusal without
   `--skip-refused` still means zero writes. Each refusal names the entry as
-  `ls -le` numbers it and the command that removes it (`chmod -a# N <path>`,
-  or `chmod -N <file>` for a file's own entries; with `sudo` first when root
-  runs `sch`). Removing one entry can bring up the next refusal (another entry
-  of the file's own, the one its directory would pass to the rewrite, or a
-  deny entry a file kept from a directory entry since removed), again with its
-  command. Directories `sch` makes inherit entries too (`directory_inherit`).
-  One that would take an allow entry with a right beyond reading is not made
-  (the trust walk would refuse it); read-only entries are kept, so the entry's
-  account may list such a directory, and pass through it with `search`,
-  whatever its mode. The user half removes again a directory it made that is
-  left empty after a file in it was refused for these entries, and leaves no
-  record directory behind when the record is refused: a note then says the
-  record was not written, and the files are applied without one. Root does not
-  remove its directories: they are in root's record and `sch remove` takes
-  them away, and the stock root directories it writes in carry no inheritable
-  entry (MEASURED on 15 and 26 by review 1).
+  `ls -le` numbers it and the command that removes it: `chmod -a# N <path>`
+  for one entry (a directory's entry that a new file would inherit, or a
+  file's own entry that reaches past its mode), and `chmod -N <file>` for
+  entries of a file's own that a rewrite would not keep, such as a deny entry
+  (MAC2-4); with `sudo` first when root runs `sch`. The trust walk's refusal
+  of a directory or file whose ACL lets another account write names that
+  entry and its command too; it also refuses an `only_inherit` entry, which
+  does not apply to the directory itself. Every path in a command is one
+  shell word that bash and zsh read back as printed (`$'...'` for a path with
+  a byte outside printable ASCII), and the line stays printable ASCII, so it
+  can be pasted. Removing one entry can bring up the next refusal (another
+  entry of the file's own, the one its directory would pass to the rewrite,
+  or a deny entry a file kept from a directory entry since removed), again
+  with its command. Directories `sch` makes inherit entries too
+  (`directory_inherit`). One that would take an allow entry with a right
+  beyond reading is not made (the trust walk would refuse it); read-only
+  entries are kept, so the entry's account may list such a directory, and
+  pass through it with `search`, whatever its mode. Such a directory also
+  passes the entry on to every file made in it later, by `sch` or by another
+  tool: a 0600 secret that `cargo login` or Composer writes there would be
+  readable by the entry's account. So in a real run, the first refusal for an
+  inherited entry also lists each directory the run made and kept that would
+  pass an allow entry on to a 0600 file made in it or in a directory made in
+  it, each with its own `chmod -N <dir>` (every entry of a directory `sch`
+  has just made came from its parent). After those commands and the
+  refusal's own, a 0600 file another tool makes there carries no entry
+  (MAC2-1, MEASURED on macos-15). Without `--skip-refused` a run that refuses
+  makes no directory, so there is none to list; directories an earlier run
+  made are not listed. The user half removes again a directory it made that
+  is left empty after a file in it was refused for these entries. The 0600
+  per-user record is judged with the rest of the user half, in the dry run,
+  through the directories the run would make for it: a record that would be
+  refused is a refused step (`refused record ...`), so without
+  `--skip-refused` nothing is written (MAC2-2). With `--skip-refused` the
+  other files are written and the record is not, and the run exits 1; `sch
+  remove` cannot take back what that run wrote, and a later record lists
+  those files as there before `sch`. No record directory is left behind.
+  Root does not remove its directories, nor list them: they are in root's
+  record and `sch remove` takes them away, and the stock root directories it
+  writes in carry no inheritable entry (MEASURED on 15 and 26 by review 1).
 - macOS execute-only binaries: the user half judges `sudo` (04511) through an
   `O_EXEC` descriptor (macOS 13 and later, from xnu-8792's headers; measured on
   15 only). macOS 12 has no `O_EXEC` (the bit opens `O_RDONLY` there, read in

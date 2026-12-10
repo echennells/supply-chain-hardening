@@ -4,6 +4,7 @@ package trust
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"syscall"
@@ -195,14 +196,28 @@ func platformJudge(fd int, path string, info Info) error {
 	if b == nil {
 		return nil
 	}
-	permits, ok := aclPermitsWrite(b)
+	at, ok := aclFirstWrite(b)
 	if !ok {
-		return refuse(path, "has an ACL that cannot be parsed (treated as writable by others)", info)
+		return refuse(path, "has an ACL that cannot be parsed (treated as writable by others); see it with: ls -led "+ShellWord(path), info)
 	}
-	if permits {
-		return refuse(path, "has an ACL that lets others write (treated as writable by others)", info)
+	if at >= 0 {
+		// MAC2-4: the entry as ls -le numbers it, and the command that removes
+		// it, as every other ACL refusal gives them. An only_inherit entry is
+		// refused here too, though it does not apply to this directory itself.
+		return refuse(path, fmt.Sprintf("has an ACL that lets others write (treated as writable by others): entry %d allows a write or security right; "+
+			"see it with: ls -led %s; remove that entry with: %schmod -a# %d %s", at, ShellWord(path), sudoFor(info), at, ShellWord(path)), info)
 	}
 	return nil
+}
+
+// sudoFor is "sudo " when the person reading a refusal needs it to change
+// what info describes: it is not theirs, or root (run through sudo) is the
+// one that judged it.
+func sudoFor(info Info) string {
+	if euid := os.Geteuid(); euid == 0 || uint64(info.UID) != uint64(euid) {
+		return "sudo "
+	}
+	return ""
 }
 
 // HasACL reports whether the file under fd has an extended ACL with any

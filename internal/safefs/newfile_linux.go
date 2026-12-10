@@ -42,3 +42,10 @@ func aclFlags(dir *trust.Handle, name string, fd int, info trust.Info) (acl, dac
 	}
 	return acl, dacl, "", nil
 }
+
+// PassesOn: a directory passes no entry past a new file's mode on Linux
+// (checkNewFile), so there is never a directory to list (MAC2-1).
+func PassesOn(dir *trust.Handle) bool { return false }
+
+// MadeDirsWayOut: nothing to say on Linux (PassesOn).
+func MadeDirsWayOut(dirs []string) string { return "" }

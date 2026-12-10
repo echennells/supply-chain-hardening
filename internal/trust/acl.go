@@ -86,6 +86,20 @@ func aclPermitsWrite(b []byte) (permits, ok bool) {
 	return aclAny(b, func(e aclEntry) bool { return e.flags&aceKindMask == acePermit && e.rights&aceWriteRights != 0 })
 }
 
+// aclFirstWrite is aclPermitsWrite with the index of the first entry that
+// permits a write right, as ls -le numbers it and chmod -a# takes it (-1
+// when none does), so the trust walk's refusal can name it (MAC2-4). ok is
+// false when it cannot be parsed.
+func aclFirstWrite(b []byte) (at int, ok bool) {
+	es, ok := aclParse(b)
+	for i, e := range es {
+		if e.flags&aceKindMask == acePermit && e.rights&aceWriteRights != 0 {
+			return i, ok
+		}
+	}
+	return -1, ok
+}
+
 // aclInherits reports whether any entry of a directory's kauth_filesec is
 // copied into the files made in it (file_inherit), allow or deny. ok is
 // false when it cannot be parsed.
@@ -270,9 +284,13 @@ const attrCmnExtendedSecurity = 0x00400000
 // attribute set returned (20), then ATTR_CMN_EXTENDED_SECURITY's
 // attrreference_t (an offset from the reference itself, and a length).
 // Decision 32: a reply whose returned set leaves the ACL bit clear means no
-// ACL (xnu's answer where the filesystem keeps none: FAT and ExFAT, MEASURED
-// by review 1). Any malformed reply is an error: a size under the fixed part
-// or over the buffer, an ACL outside the reply, or the bit set with no ACL
+// ACL. It is xnu's answer for every file that has none, on APFS too: xnu sets
+// the bit only when the filesystem filled in an ACL (vfs_attrlist.c in
+// xnu-11417, MAC2-3), and FAT and ExFAT, which keep none, answer so as well
+// (MEASURED by review 1). aclParse reads a filesec whose entry count is
+// KAUTH_FILESEC_NOACL as no entries too: kauth.h defines it as "no ACL".
+// Any malformed reply is an error: a size under the fixed part or over the
+// buffer, an ACL outside the reply, or the bit set with an ACL of length 0
 // (xnu sets it only with a filesec, at least its 44-byte header).
 func replyACL(buf []byte) ([]byte, error) {
 	const set, ref = 4, 24

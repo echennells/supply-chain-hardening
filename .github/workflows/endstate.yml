@@ -1,0 +1,114 @@
+name: end-state checks (v3)
+
+# tests/endstate (design-revised section 11.2): what an sch apply and an sch
+# remove leave behind, judged from snapshots and probes kept outside the
+# product: changed paths, readers, secrets, traps, login, round trip. Each
+# check has a mutant product it must catch (tests/endstate/endstate.py
+# MUTANTS): the product must pass every check, and each mutant must fail the
+# check named for it.
+#
+# linux: the product in a container of the privsep image plus zsh and the
+# accounts the readers check needs (tests/endstate/Dockerfile); snapshots are
+# taken with docker exec after each run and judged on the runner.
+# macos: macos-15 with sudo, on accounts made for the run, homes with real
+# ACLs (the stock deny entry, and an inherited read entry for MAC2-1). Each
+# macOS mutant runs on a runner of its own, so no run sees another's leftovers.
+
+on:
+  push:
+    branches: ['v3/**']
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'tests/endstate/**'
+      - 'tests/privsep/Dockerfile'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/endstate.yml'
+  pull_request:
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'tests/endstate/**'
+      - 'tests/privsep/Dockerfile'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/endstate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.25.14'
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  linux:
+    name: "end-state checks (linux)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: The product, its allowlist, and every mutant
+        run: bash tests/endstate/build.sh . "$RUNNER_TEMP/es"
+
+      - name: The image (the privsep image, then zsh and the readers' accounts)
+        run: |
+          docker build -q -t sch-privsep:endstate -f tests/privsep/Dockerfile tests/privsep
+          docker build -q -t sch-endstate:ci --build-arg BASE=sch-privsep:endstate -f tests/endstate/Dockerfile tests/endstate
+
+      - name: The product passes every check; each mutant is caught
+        run: bash tests/endstate/check.sh linux docker sch-endstate:ci "$RUNNER_TEMP/es"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: endstate-linux
+          path: ${{ runner.temp }}/es/res
+          retention-days: 14
+
+  macos:
+    name: "end-state checks (macos-15, ${{ matrix.run }})"
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [product, npmrc-0644, token-split-output, write-outside, follow-link, profile-syntax, remove-leaves-file, inherit-unchecked]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: The product and its allowlist (and this job's mutant)
+        run: bash tests/endstate/build.sh . "$RUNNER_TEMP/es" "${{ matrix.run }}"
+
+      - name: Accounts and the installed sch (a scratch Mac)
+        run: python3 -I -B tests/endstate/endstate.py setup-macos --sch "$RUNNER_TEMP/es/bin/sch" --out "$RUNNER_TEMP/es/res"
+
+      - name: Run and judge
+        run: bash tests/endstate/check.sh macos "$RUNNER_TEMP/es" "${{ matrix.run }}"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: endstate-macos-${{ matrix.run }}
+          path: ${{ runner.temp }}/es/res
+          retention-days: 14
