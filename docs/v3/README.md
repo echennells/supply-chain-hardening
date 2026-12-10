@@ -77,10 +77,10 @@ root-owned system configs.
   `sch preflight` does not read it, and says that the private hashes were not
   checked (XF1-3). A root record in an earlier v3 format is refused as
   unreadable.
-- **A root `sch` takes none of its caller's resource limits** (P2D1-1,
-  P2D2-1). `sudo` passes the caller's limits on, and a low file size or open
-  file limit made root replace files and then fail before it wrote its
-  record. Before it writes anything, `root-apply`, `root-remove`, and `apply`
+- **A root `sch` raises its caller's resource limits, or refuses** (P2D1-1,
+  P2D2-1, CLN1-3; one residual below). `sudo` passes the caller's limits on,
+  and a low file size or open file limit made root replace files and then
+  fail before it wrote its record. Before it writes anything, `root-apply`, `root-remove`, and `apply`
   or `remove` run as root set the core dump limit to 0 (a process that reads
   root-only files never leaves a core); raise the file size, CPU time,
   real-time CPU time (Linux), address space and data limits to unlimited,
@@ -88,12 +88,23 @@ root-owned system configs.
   those that root cannot raise that far (a hard limit the caller lowered,
   where `sch` is not root of the initial user namespace, as in a rootless
   container) is refused before anything is written, and the refusal names
-  it. The process limit is raised to unlimited where it can be, and never
-  refused: the kernel does not hold root of the initial user namespace to
-  it. A write past a limit fails rather than kills (SIGXFSZ is
-  ignored). No other limit can stop it: the resident set, file lock and
-  pending signal limits are not enforced, and `sch` uses no locked memory,
-  message queue, nice value or real-time priority. The rest of what a
+  it. The process limit is raised to unlimited where it can be (root of
+  the initial user namespace, which the kernel does not hold to it anyway).
+  Root of another user namespace (a rootless container, an unprivileged LXC)
+  is held to it, and a thread past it ends `sch` with a fatal error, so
+  there its soft limit is raised to its hard limit, and a hard limit under
+  64 is refused before anything is written (CLN1-3; a root run has at most
+  14 threads, MEASURED). The residual: the kernel counts against that limit
+  every process and thread of root's uid in the namespace, and holds the
+  namespace to the limit of the one that made it, so with enough other
+  processes of that uid running a thread can still fail to start part
+  way. A write past a limit fails rather than kills (SIGXFSZ is
+  ignored). No other limit can stop it: the resident set and file lock
+  limits are not enforced; the pending signal limit holds back only queued
+  signals (real-time ones, or `sigqueue`), which `sch` neither sends nor
+  catches, and a standard signal past it is still delivered, without its
+  extra information (CLN1-7); and `sch` uses no locked memory, message
+  queue, nice value or real-time priority. The rest of what a
   process inherits needs nothing: descriptors above 2 are closed on exec,
   the working directory is `/`, the environment is not read, every file is
   created 0600 or 0700 and then given its mode (so the umask does not
