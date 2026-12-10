@@ -15,3 +15,7 @@ const RecordDir = "/var/lib/supply-chain-hardening"
 // root writes; a host whose passwd gives root another home gets these files
 // at /root, which `sudo yarn` and `sudo composer` there do not read.
 const RootHome = "/root"
+
+// EnvLayerSupported: Linux shells read /etc/profile.d and pam_env reads
+// /etc/environment, so the env layer is on by default (recorddir_darwin.go).
+const EnvLayerSupported = true

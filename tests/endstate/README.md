@@ -41,7 +41,7 @@ belongs to; macOS `esmember`, in `esdevs` and `staff`), another account
 | writers | An account other than the owner may write a file the apply wrote, or create a file in a directory it made or wrote a file in. |
 | secrets | A planted token, or a part or encoding of one (below), is in the output or readable by another account where it was not before. |
 | traps | `/etc/shadow` (macOS `master.passwd`), the marker files, or the target of a planted symbolic or hard link changed. |
-| login | A login shell (sh, bash, zsh) of the person or another account, or a profile.d file sch wrote sourced alone, fails, loses the sentinel, or prints something new on stderr. |
+| login | A login shell (sh, bash, zsh) of the person or another account, or a profile.d file sch wrote sourced alone, fails, loses the sentinel, or prints something new on stderr. On macOS sch writes no profile.d file (no env layer), so only the shells run, and the Mac keeps no `/etc/profile.d`. |
 | roundtrip | After apply then remove, the snapshot differs from the first, except where remove's own rule narrows a mode (below) and noise the probes made. |
 | runs | The product's exit codes where the scenario fixes them, and MAC2-1 (below). |
 

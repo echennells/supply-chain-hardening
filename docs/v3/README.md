@@ -406,6 +406,25 @@ below.
   trapping); macOS 15 is measured in CI while 13 and 14 are not (no GitHub
   runner label exists); no parent-death signal for a child; a binary is
   executed by its path after the trust walk.
+- macOS has no env layer (DECISION FOR ERIC, 2D polish). No macOS shell reads
+  `/etc/profile.d` or `/etc/environment`, and a stock Mac has neither
+  (MEASURED on macos-15.8.3: bash reads `/etc/profile` and `/etc/bashrc`, zsh
+  `/etc/zprofile` and `/etc/zshrc`, and `sh` is bash; a variable planted in
+  both was unset in sh, bash and zsh, login or not, interactive or not, and in
+  the login shells that `login -pf` (as Terminal starts them) and `sudo -i`
+  start). So on macOS `sch apply` and `sch preflight` plan no env layer by
+  default and print one note saying so, `--env-layer` is refused (exit 2)
+  before anything runs, and `sch verify` reports the env layer row as N/A by
+  design. The config files apply as on Linux; what the env layer exports (and
+  the variables `--python-safe-path`, `--uv-exclude-newer-env` and
+  `--agent-host` add to it) reaches no shell, and `sch` writes no
+  `/etc/zshenv`, `/etc/zprofile` or other shell file in its place. `sudo sch
+  root-apply` still takes `env_layer` on its stdin; the user half never asks
+  for it on macOS. Before this, a default apply on a stock Mac refused
+  `/etc/profile.d/supply-chain-hardening.sh` (no such directory) and changed
+  nothing; go.yml's job "default apply on a stock Mac" runs it on macos-15.
+  v2's role refuses macOS; v2's `harden.sh`, its macOS path, keeps the env
+  layer in an env file the caller sources (and in `$GITHUB_ENV` on GitHub).
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple

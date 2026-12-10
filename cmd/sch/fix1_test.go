@@ -34,7 +34,7 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 		tr.Dirs("/etc")
 		tr.File(c.path, c.content, 0, 0, 0o644)
 		before := tr.Snapshot()
-		code, out, errs := runSch("", "sch", "apply", "--env-layer")
+		code, out, errs := runSch("", withEnvLayer("sch", "apply")...)
 		tr.SameSnapshot(before)
 		if code != 1 || !strings.Contains(out, "checked only, nothing was changed") || !strings.Contains(errs, "nothing was changed") ||
 			strings.Contains(out+errs, "SECRET") {
@@ -45,7 +45,7 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 		}
 		// CONTROL: nothing to refuse, both halves written.
 		os.Remove(tr.Path(c.path))
-		code, out, errs = runSch("", "sch", "apply", "--env-layer")
+		code, out, errs = runSch("", withEnvLayer("sch", "apply")...)
 		if code != 0 || !tr.Exists("/var/roothome/.npmrc") || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") {
 			t.Fatalf("%s: CONTROL: %d\n%s%s", c.name, code, out, errs)
 		}
