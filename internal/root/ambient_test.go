@@ -319,7 +319,14 @@ var ambientAllow = map[string]allow{
 	// Raw syscalls (macOS freadlink).
 	"syscall.Syscall": {why: "freadlink(2), syscall 551, on the link's own descriptor (macOS 13+); enforced constant sysFreadlink (551)",
 		in: inDarwinR, constArg: 1, constVals: []string{"551"}, constIdent: "sysFreadlink"},
-	"unsafe.Pointer": {why: "the buffer freadlink(2) fills", in: inDarwinR},
+	"unsafe.Pointer": {why: "the buffers freadlink(2) and fgetattrlist(2) fill", in: []string{"internal/trust.readLinkFD", "internal/trust.aclOf"}},
+	// 2d-macos-acl: a file's ACL for any caller (the xattr answers EPERM to all but root).
+	"syscall.Syscall6": {why: "fgetattrlist(2), syscall 228, ATTR_CMN_EXTENDED_SECURITY of a descriptor already opened and judged (macOS); enforced constant sysFgetattrlist (228)",
+		in: []string{"internal/trust.aclOf"}, constArg: 1, constVals: []string{"228"}, constIdent: "sysFgetattrlist"},
+	"unix.Attrlist":           {why: "the attribute request fgetattrlist(2) is given", in: []string{"internal/trust.aclOf"}},
+	"unix.Attrlist.*":         {why: "the attribute request fgetattrlist(2) is given", in: []string{"internal/trust.aclOf"}},
+	"unix.ATTR_BIT_MAP_COUNT": {why: whyFlag}, "unix.ATTR_CMN_RETURNED_ATTRS": {why: whyFlag},
+	"unix.ATTR_CMN_EXTENDED_SECURITY": {why: whyFlag}, "unix.FSOPT_PACK_INVAL_ATTRS": {why: whyFlag},
 	"syscall.ENOSYS": {why: whyErrno},
 	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
@@ -386,7 +393,7 @@ var ambientAllow = map[string]allow{
 	// Errnos.
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
 	"unix.EEXIST": {why: whyErrno}, "unix.EINVAL": {why: whyErrno}, "unix.EISDIR": {why: whyErrno},
-	"unix.ELOOP": {why: whyErrno}, "unix.ENOATTR": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
+	"unix.ELOOP": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
 	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
 	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
 }

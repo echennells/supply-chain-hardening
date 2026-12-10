@@ -3,6 +3,7 @@
 package trust
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"sync"
@@ -16,38 +17,57 @@ import (
 // O_RDONLY, so a directory the caller may search but not list is refused.
 const walkDirFlags = unix.O_RDONLY
 
+// oExec is O_EXEC (sys/fcntl.h, macOS 13 and later): open a file for
+// execution only. golang.org/x/sys has no constant for it.
+const oExec = 0x40000000
+
 // checkExecLeaf judges a regular executable inside a trusted directory
-// descriptor. It tries O_RDONLY first (succeeding for root — keeping ACL
-// checks — and for readable binaries like /usr/local/bin/sch). On macOS,
-// execute-only binaries such as 04511 /usr/bin/sudo return EACCES to non-root
-// callers even with O_EVTONLY (MEASURED on macos-15 CI, 2026-12-01). When
-// O_RDONLY returns EACCES for a non-root caller under the root policy (curfd
-// is already verified root-owned and non-writable by group/others from /, and
-// platformJudge is a no-op for non-root), judge via fstatat on curfd, require
-// the same device (macOS has no file-level bind mounts), and check nosuid on
-// curfd.
+// descriptor through a descriptor on the file itself. It opens O_RDONLY
+// first (root, and readable binaries like /usr/local/bin/sch). An
+// execute-only binary such as 04511 /usr/bin/sudo returns EACCES to anyone
+// else (MEASURED on macos-15 CI, 2026-12-01, also with O_EVTONLY); under the
+// root policy that caller then opens it O_EXEC, for execution only, which it
+// may do (MEASURED on macos-15, arm64 and Intel, for /usr/bin/sudo, run
+// 48431242277), and the descriptor is judged as any other: owner, mode, ACL,
+// nosuid. Before 2d-macos-acl this caller judged an fstatat result and saw no
+// ACL. What it can open neither way is judged as before (unopenable).
 func checkExecLeaf(curfd int, name, path string, p Policy) error {
-	fd, err := unix.Openat(curfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
-	if err == nil {
-		defer unix.Close(fd)
-		got, err := statJudge(frame{fd: fd, path: path}, p)
-		if err != nil {
-			return err
+	const flags = unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
+	fd, err := unix.Openat(curfd, name, unix.O_RDONLY|flags, 0)
+	if errors.Is(err, unix.EACCES) && os.Geteuid() != 0 && p.UID() < 0 {
+		if fd, err = unix.Openat(curfd, name, oExec|flags, 0); errors.Is(err, unix.EACCES) {
+			return unopenable(curfd, name, path, p)
 		}
-		if !got.IsRegular() {
-			return refuse(path, "changed while being checked", got)
-		}
-		return checkExecFD(fd, path, got)
 	}
-	if !errors.Is(err, unix.EACCES) || os.Geteuid() == 0 || p.UID() >= 0 {
+	if err != nil {
 		return lookupError(path, err)
 	}
-	var dirSt, st unix.Stat_t
-	if derr := unix.Fstat(curfd, &dirSt); derr != nil {
-		return failed(path, "its directory cannot be examined", derr)
+	defer unix.Close(fd)
+	got, err := statJudge(frame{fd: fd, path: path}, p)
+	if err != nil {
+		return err
 	}
-	if serr := unix.Fstatat(curfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil {
-		return lookupError(path, serr)
+	if !got.IsRegular() {
+		return refuse(path, "changed while being checked", got)
+	}
+	return checkExecFD(fd, path, got)
+}
+
+// unopenable judges, under the root policy, an executable that a caller other
+// than root can open neither O_RDONLY nor O_EXEC: one it may not execute
+// itself (0100: only root may), or any execute-only binary on a macOS without
+// O_EXEC (before 13). As before 2d-macos-acl it goes by fstatat on curfd
+// (already verified root-owned and not writable by group or others from /),
+// requires the same device (macOS has no file-level bind mounts), and checks
+// nosuid on curfd; it does not see the file's ACL. The caller cannot run such
+// a file, and root judges what it runs, ACL included.
+func unopenable(curfd int, name, path string, p Policy) error {
+	var dirSt, st unix.Stat_t
+	if err := unix.Fstat(curfd, &dirSt); err != nil {
+		return failed(path, "its directory cannot be examined", err)
+	}
+	if err := unix.Fstatat(curfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return lookupError(path, err)
 	}
 	got := StatInfo(&st)
 	if err := p.Judge(path, got); err != nil {
@@ -109,30 +129,82 @@ func readLinkFD(dirfd int, name, path string) (string, Info, error) {
 	return linkTarget(path, buf, int(n), info)
 }
 
-const filesecXattr = "com.apple.system.Security"
+// sysFgetattrlist is fgetattrlist(2), syscall 228 (xnu, since macOS 10.6).
+// golang.org/x/sys has no wrapper for it, so like freadlink it is trapped
+// directly.
+const sysFgetattrlist = 228
+
+// aclBufSize holds a reply with the largest ACL xnu keeps (128 entries of 24
+// bytes, KAUTH_ACL_MAX_ENTRIES) many times over.
+const aclBufSize = 16 << 10
+
+// aclOf returns the ACL (a kauth_filesec, in the host's byte order) of the
+// file under fd, nil when it has none. It asks fgetattrlist(2) for
+// ATTR_CMN_EXTENDED_SECURITY, which the kernel answers for any caller that
+// may stat the file. The com.apple.system.Security xattr that holds the same
+// ACL on disk answers EPERM to everyone but root, so before 2d-macos-acl a
+// process other than root saw no ACL at all; fgetattrlist gave the runner
+// account the same entries, flags and rights as root's xattr read, on arm64
+// and Intel (MEASURED on macos-15, runs 48429699934 and 48431242277).
+// ATTR_CMN_RETURNED_ATTRS says whether the kernel returned an ACL;
+// FSOPT_PACK_INVAL_ATTRS keeps the reply's layout fixed when it did not.
+func aclOf(fd int) ([]byte, error) {
+	al := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Commonattr: unix.ATTR_CMN_RETURNED_ATTRS | unix.ATTR_CMN_EXTENDED_SECURITY}
+	buf := make([]byte, aclBufSize)
+	_, _, errno := syscall.Syscall6(sysFgetattrlist, uintptr(fd), uintptr(unsafe.Pointer(&al)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_PACK_INVAL_ATTRS, 0)
+	if errno != 0 {
+		return nil, errno
+	}
+	return replyACL(buf)
+}
+
+// replyACL takes the ACL out of an fgetattrlist reply: its length (4 bytes),
+// the attribute set returned (20), then ATTR_CMN_EXTENDED_SECURITY's
+// attrreference_t (an offset from the reference itself, and a length).
+func replyACL(buf []byte) ([]byte, error) {
+	const set, ref = 4, 24
+	order := binary.NativeEndian
+	total := int(order.Uint32(buf))
+	if total < ref+8 || total > len(buf) {
+		return nil, errors.New("fgetattrlist returned a reply of an unexpected size")
+	}
+	if order.Uint32(buf[set:])&unix.ATTR_CMN_EXTENDED_SECURITY == 0 {
+		return nil, nil
+	}
+	off, n := int(int32(order.Uint32(buf[ref:]))), int(order.Uint32(buf[ref+4:]))
+	if n == 0 {
+		return nil, nil
+	}
+	if off < 8 || ref+off+n > total {
+		return nil, errors.New("fgetattrlist returned an ACL outside its reply")
+	}
+	return buf[ref+off : ref+off+n], nil
+}
+
+// readACL is aclOf where a filesystem that has no ACLs (ENOTSUP) counts as
+// none, as it did for root's xattr read.
+func readACL(fd int) ([]byte, error) {
+	b, err := aclOf(fd)
+	if errors.Is(err, unix.ENOTSUP) {
+		return nil, nil
+	}
+	return b, err
+}
 
 // platformJudge refuses a macOS extended ACL with an entry that permits
 // anyone to write: the mode bits do not show it. Deny entries only take rights
 // away and are accepted (home directories carry "everyone deny delete").
-// The ACL is read from the com.apple.system.Security xattr, which only root
-// can read (others get EPERM, xnu vfs_syscalls.c), so the check runs when this
-// process is root. A non-root process says nothing about ACLs, although it
-// could read them another way (fstat_extended, getattrlist; review 4's I4-a,
-// unverified, left for the Mac QA): the user half's judgement of sudo and of
-// the sch it hands sudo does not see an ACL; root-apply's own check does.
+// It judges for every caller (aclOf): the user half's walk of its own files,
+// and its check of sudo and of the sch it hands sudo, as root-apply's.
 func platformJudge(fd int, path string, info Info) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	buf := make([]byte, 64<<10)
-	n, err := unix.Fgetxattr(fd, filesecXattr, buf)
-	switch {
-	case errors.Is(err, unix.ENOATTR), errors.Is(err, unix.ENOTSUP):
-		return nil
-	case err != nil:
+	b, err := readACL(fd)
+	if err != nil {
 		return failed(path, "its ACL cannot be read", err)
 	}
-	permits, ok := aclPermitsWrite(buf[:n])
+	if b == nil {
+		return nil
+	}
+	permits, ok := aclPermitsWrite(b)
 	if !ok {
 		return refuse(path, "has an ACL that cannot be parsed (treated as writable by others)", info)
 	}
@@ -144,22 +216,13 @@ func platformJudge(fd int, path string, info Info) error {
 
 // HasACL reports whether the file under fd has an extended ACL with any
 // entry, allow or deny: a rewrite that sets only owner, group and mode drops
-// it and changes who may read the file (S3C2R2-4). Like platformJudge it reads
-// com.apple.system.Security, which only root can: a non-root process reports
-// no ACL, so the user half does not see one on a Mac (a known limit).
+// it and changes who may read the file (S3C2R2-4). Any caller sees it (aclOf).
 func HasACL(fd int) (bool, error) {
-	if os.Geteuid() != 0 {
-		return false, nil
-	}
-	buf := make([]byte, 64<<10)
-	n, err := unix.Fgetxattr(fd, filesecXattr, buf)
-	switch {
-	case errors.Is(err, unix.ENOATTR), errors.Is(err, unix.ENOTSUP):
-		return false, nil
-	case err != nil:
+	b, err := readACL(fd)
+	if err != nil || b == nil {
 		return false, err
 	}
-	entries, ok := aclEntries(buf[:n])
+	entries, ok := aclEntries(b)
 	return !ok || entries > 0, nil
 }
 
@@ -168,10 +231,34 @@ func HasACL(fd int) (bool, error) {
 // entry is an entry of the same ACL.
 func DirHasACL(fd int) (bool, error) { return HasACL(fd) }
 
-// HasDefaultACL reports false on macOS: POSIX default ACLs are Linux-only.
-// APFS inheritable ACLs live in com.apple.system.Security (root-readable only;
-// non-root user-half inspection remains a documented known limit).
-func HasDefaultACL(fd int) (bool, error) { return false, nil }
+// HasDefaultACL reports whether the directory under fd has an ACL entry that
+// every file made in it inherits (file_inherit), the macOS counterpart of a
+// POSIX default ACL (S3C2R3-2; XR1-5: a stub said no, even to root). The
+// mode bits do not mask an inherited entry: a new 0600 file in a directory
+// with "allow read,file_inherit" was readable by that entry's account, also
+// after fchmod (MEASURED on macos-15, run 48429699934). A deny entry counts
+// too: the merge's new file would get it, and the next run would meet a file
+// with an ACL. Unparseable counts as yes.
+func HasDefaultACL(fd int) (bool, error) {
+	b, err := readACL(fd)
+	if err != nil || b == nil {
+		return false, err
+	}
+	inherits, ok := aclInherits(b)
+	return !ok || inherits, nil
+}
+
+// ACLGrants reports whether the file under fd has an ACL entry that allows
+// anyone anything, which its mode bits do not show (safefs refuses a file it
+// has just made that inherited one). Unparseable counts as yes.
+func ACLGrants(fd int) (bool, error) {
+	b, err := readACL(fd)
+	if err != nil || b == nil {
+		return false, err
+	}
+	grants, ok := aclGrants(b)
+	return !ok || grants, nil
+}
 
 // onNosuidMount reports whether the file under fd is on a filesystem mounted
 // nosuid (every user mount is).

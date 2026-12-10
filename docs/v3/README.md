@@ -144,7 +144,7 @@ root-owned system configs.
 
 | Package | What it does |
 |---|---|
-| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. For its own per-user files as the caller (`RootCaller`), root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below); `root-apply` and every executable keep the plain rule. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, root refuses an ACL that permits anyone to write. |
+| `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. For its own per-user files as the caller (`RootCaller`), root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below); `root-apply` and every executable keep the plain rule. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, an ACL that permits anyone to write is refused whoever runs `sch`: the ACL is read with `fgetattrlist(2)`, which answers any account that may stat the file, and the user half opens an execute-only binary such as `sudo` with `O_EXEC` to judge it. |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
 | `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
@@ -341,10 +341,23 @@ below.
 - macOS: no `O_PATH`, so a directory on the way must be readable; `freadlink`
   requires macOS 13 (Darwin 22) or later (older macOS refuses cleanly instead of
   trapping); macOS 15 is measured in CI while 13 and 14 are not (no GitHub
-  runner label exists); no parent-death signal for a child; the ACL check
-  reads the ACL xattr, which only root can read, so it runs only as root (a
-  non-root walk, such as `sch apply` judging sudo, sees no ACL); a binary is
+  runner label exists); no parent-death signal for a child; a binary is
   executed by its path after the trust walk.
+- macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
+  and as root): every caller reads them with `fgetattrlist(2)`, trapped
+  directly as syscall 228 as `freadlink` is (Apple does not promise syscall
+  numbers; a kernel that answered otherwise makes `sch` refuse, never pass).
+  A file with an ACL is not rewritten by a merge, and neither is a file whose
+  directory has an entry that new files inherit (`file_inherit`, allow or
+  deny): the mode bits do not mask an inherited entry, so a new 0600 file
+  there was readable by the entry's account. No file `sch` makes may come out
+  with an inherited allow entry: it is removed before anything is written and
+  the step is refused, whether it was a 0600 copy, a new file or a record.
+  The user half judges `sudo` (04511) through an `O_EXEC` descriptor (macOS
+  13 and later, by the SDK headers; measured on 15 only). A binary it can open
+  neither way (0100, which only root may run, or any execute-only binary on
+  an older macOS) is judged by `fstatat` as before, without its ACL: the user
+  half cannot run it, and root judges what it runs.
 - Account lookups read `/etc/passwd` and `/etc/group` only (a static binary has
   no NSS): an LDAP or sssd account has no passwd home here. `sch apply` then
   uses `$HOME` and says so in a note; with no `$HOME` either, it refuses. The
