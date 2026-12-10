@@ -424,10 +424,12 @@ func TestPOL1_2RootCallerApplyStops(t *testing.T) {
 // own. On 70f7874 the first stopped root's half and then ran the caller's in
 // full; the second was dropped ("remove complete", exit 0). Now each stops
 // the whole run after the step in progress, the record keeps what was not
-// done, and a second remove finishes.
+// done, and a second remove finishes. Each file watched is one with steps
+// after it: a signal after the last step stops nothing (once in 120 runs,
+// with ~/.npmrc, the last file of root's own half, MEASURED).
 func TestPOL1_2RootCallerRemoveStops(t *testing.T) {
 	testfs.RequireRoot(t)
-	for _, at := range []string{"/etc/pip.conf", "/var/roothome/.npmrc"} {
+	for _, at := range []string{"/etc/pip.conf", "/var/roothome/.config/go/env"} {
 		for _, sig := range stopSigs {
 			t.Run(filepath.Base(at)+"/"+unix.SignalName(sig), func(t *testing.T) {
 				tr := fakeHost(t)
@@ -481,7 +483,9 @@ func TestPOL1_3UserApplyRecordsWhatItChanged(t *testing.T) {
 }
 
 // POL1-3: the caller's remove ends after the step in progress too, keeps in
-// its record what it did not do, and a second remove finishes.
+// its record what it did not do, and a second remove finishes. It watches
+// the first file remove takes back (in reverse order), not ~/.npmrc, the
+// last, after which a signal stops nothing.
 func TestPOL1_3UserRemoveStops(t *testing.T) {
 	for _, sig := range stopSigs {
 		t.Run(unix.SignalName(sig), func(t *testing.T) {
@@ -489,7 +493,7 @@ func TestPOL1_3UserRemoveStops(t *testing.T) {
 			tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
 			before := contentSnap(t, tr)
 			p2d2UserApply(t, tr)
-			out := pol2Child(t, testfs.UID, tr, sig, "/home/u/.npmrc", "remove", "--home-only")
+			out := pol2Child(t, testfs.UID, tr, sig, "/home/u/.config/go/env", "remove", "--home-only")
 			if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
 				t.Errorf("POL1-3: remove under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
 			}

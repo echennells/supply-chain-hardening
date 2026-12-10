@@ -73,7 +73,9 @@ var stopNames = map[os.Signal]string{syscall.SIGINT: "SIGINT", syscall.SIGTERM: 
 var curStops *stops
 
 // stopCtx is cancelled at the first stop signal; never, without curStops.
-func stopCtx() context.Context {
+// A variable, as newResolver and homeOf are, so a test can stop a run at an
+// exact step.
+var stopCtx = func() context.Context {
 	if curStops == nil {
 		return context.Background()
 	}
@@ -113,6 +115,12 @@ func startStops(asRoot bool) *stops {
 func (s *stops) end() string {
 	close(s.quit)
 	<-s.done
+	if s.got == nil {
+		select {
+		case s.got = <-s.c: // came as the command returned
+		default:
+		}
+	}
 	s.cancel()
 	return stopNames[s.got]
 }
