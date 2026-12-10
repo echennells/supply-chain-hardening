@@ -243,6 +243,50 @@ func TestACLEntries(t *testing.T) {
 	}
 }
 
+// 2d-macos-acl: which entries a new file in a directory inherits (any with
+// file_inherit, allow or deny; only_inherit too; an entry already inherited
+// whose file_inherit is clear is not passed on), and whether a file's ACL
+// grants anything (any allow entry). The flag values are what macos-15
+// reported (run 48429699934): 0x21 allow+file_inherit, 0x121 with
+// only_inherit, 0x22 deny+file_inherit, 0x41 allow+directory_inherit, 0x11
+// an allow entry a new file inherited. Unparseable counts as both.
+func TestACLInheritsAndGrants(t *testing.T) {
+	build := func(order binary.ByteOrder, count uint32, aces ...[2]uint32) []byte {
+		b := make([]byte, 44+24*len(aces))
+		order.PutUint32(b, 0x012cc16d)
+		order.PutUint32(b[36:], count)
+		for i, a := range aces {
+			order.PutUint32(b[44+24*i+16:], a[0])
+			order.PutUint32(b[44+24*i+20:], a[1])
+		}
+		return b
+	}
+	const read = 1 << 1
+	for _, c := range []struct {
+		name                     string
+		b                        []byte
+		inherits, grants, parsed bool
+	}{
+		{"allow, file_inherit", build(binary.LittleEndian, 1, [2]uint32{0x21, read}), true, true, true},
+		{"allow, file_inherit, only_inherit", build(binary.LittleEndian, 1, [2]uint32{0x121, read}), true, true, true},
+		{"deny, file_inherit", build(binary.LittleEndian, 1, [2]uint32{0x22, read}), true, false, true},
+		{"allow, directory_inherit only", build(binary.LittleEndian, 1, [2]uint32{0x41, 0xe}), false, true, true},
+		{"inherited allow (a new file's)", build(binary.LittleEndian, 1, [2]uint32{0x11, read}), false, true, true},
+		{"deny delete (home directories)", build(binary.BigEndian, 1, [2]uint32{0x2, 1 << 4}), false, false, true},
+		{"deny then inheriting allow, big-endian", build(binary.BigEndian, 2, [2]uint32{0x2, read}, [2]uint32{0x21, read}), true, true, true},
+		{"no ACL", build(binary.LittleEndian, 0xffffffff), false, false, true},
+		{"empty ACL", build(binary.LittleEndian, 0), false, false, true},
+		{"truncated", build(binary.LittleEndian, 2, [2]uint32{0x21, read}), false, false, false},
+		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), false, false, false},
+	} {
+		inh, ok1 := trust.ParseACLInherits(c.b)
+		gr, ok2 := trust.ParseACLGrants(c.b)
+		if inh != c.inherits || gr != c.grants || ok1 != c.parsed || ok2 != c.parsed {
+			t.Errorf("%s: inherits %v grants %v parsed %v %v; want %v %v %v", c.name, inh, gr, ok1, ok2, c.inherits, c.grants, c.parsed)
+		}
+	}
+}
+
 // I-a: freadlink is trapped only on a kernel that has it (macOS 13 = Darwin 22).
 func TestFreadlinkGate(t *testing.T) {
 	for rel, ok := range map[string]bool{"22.6.0": true, "23.0.0": true, "24.1.0": true, "25.0.0": true,

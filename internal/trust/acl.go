@@ -11,6 +11,7 @@ import "encoding/binary"
 const (
 	aceKindMask    = 0xf
 	acePermit      = 1
+	aceFileInherit = 1 << 5 // KAUTH_ACE_FILE_INHERIT: every file made in the directory gets the entry
 	aclFilesecMag  = 0x012cc16d
 	aclNoACL       = 0xffffffff
 	aceWriteRights = 1<<2 | 1<<4 | 1<<5 | 1<<6 | 1<<8 | 1<<10 | 1<<12 | 1<<13 | 1<<21 | 1<<23
@@ -45,6 +46,26 @@ func aclEntries(b []byte) (n int, ok bool) {
 // accepted) and reports whether any entry permits a write right. ok is false
 // when it cannot be parsed.
 func aclPermitsWrite(b []byte) (permits, ok bool) {
+	return aclAny(b, func(flags, rights uint32) bool { return flags&aceKindMask == acePermit && rights&aceWriteRights != 0 })
+}
+
+// aclInherits reports whether any entry of a directory's kauth_filesec is
+// copied into the files made in it (file_inherit), allow or deny. ok is
+// false when it cannot be parsed.
+func aclInherits(b []byte) (inherits, ok bool) {
+	return aclAny(b, func(flags, _ uint32) bool { return flags&aceFileInherit != 0 })
+}
+
+// aclGrants reports whether any entry of a kauth_filesec allows anything.
+// ok is false when it cannot be parsed.
+func aclGrants(b []byte) (grants, ok bool) {
+	return aclAny(b, func(flags, _ uint32) bool { return flags&aceKindMask == acePermit })
+}
+
+// aclAny parses a kauth_filesec (either byte order: big-endian on disk, the
+// host's order from getattrlist) and reports whether any entry matches. ok
+// is false when it cannot be parsed.
+func aclAny(b []byte, match func(flags, rights uint32) bool) (found, ok bool) {
 	const head = 4 + 16 + 16 + 4 + 4 // magic, owner guid, group guid, entry count, flags
 	if len(b) < head {
 		return false, false
@@ -66,8 +87,7 @@ func aclPermitsWrite(b []byte) (permits, ok bool) {
 	}
 	for i := 0; i < int(count); i++ {
 		e := b[head+i*ace:]
-		flags, rights := order.Uint32(e[16:]), order.Uint32(e[20:])
-		if flags&aceKindMask == acePermit && rights&aceWriteRights != 0 {
+		if match(order.Uint32(e[16:]), order.Uint32(e[20:])) {
 			return true, true
 		}
 	}

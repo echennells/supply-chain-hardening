@@ -457,13 +457,20 @@ var randName = func() string {
 }
 
 // createTemp makes a new 0600 file in dir. O_EXCL|O_NOFOLLOW: never one that is
-// there already, and never through a link someone left at the name.
+// there already, and never through a link someone left at the name. A file
+// that came out readable by others through its directory's ACL (macOS,
+// checkNewFile) is removed again and refused before anything is written.
 func createTemp(dir *trust.Handle) (string, *os.File, error) {
 	var lastErr error
 	for i := 0; i < 8; i++ {
 		name := randName()
 		fd, err := unix.Openat(dir.Fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 		if err == nil {
+			if why, cerr := checkNewFile(fd); why != "" {
+				unix.Close(fd)
+				unix.Unlinkat(dir.Fd(), name, 0)
+				return "", nil, &Error{Path: dir.Path(), Reason: why, Err: cerr}
+			}
 			return name, os.NewFile(uintptr(fd), name), nil
 		}
 		lastErr = err
