@@ -100,7 +100,7 @@ jobs:
         run: bash tests/endstate/build.sh . "$RUNNER_TEMP/es" "${{ matrix.run }}"
 
       - name: Accounts and the installed sch (a scratch Mac)
-        run: python3 -I -B tests/endstate/endstate.py setup-macos --sch "$RUNNER_TEMP/es/bin/sch"
+        run: python3 -I -B tests/endstate/endstate.py setup-macos --sch "$RUNNER_TEMP/es/bin/sch" --out "$RUNNER_TEMP/es/res"
 
       - name: Run and judge
         run: bash tests/endstate/check.sh macos "$RUNNER_TEMP/es" "${{ matrix.run }}"

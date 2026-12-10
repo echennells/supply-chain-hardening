@@ -165,7 +165,7 @@ def account(name):
     import pwd
     pw = pwd.getpwnam(name)
     uid, gid = pw.pw_uid & 0xFFFFFFFF, pw.pw_gid & 0xFFFFFFFF  # macOS nobody is -2
-    groups = [g & 0xFFFFFFFF for g in os.getgrouplist(name, gid)]
+    groups = [g & 0xFFFFFFFF for g in os.getgrouplist(name, pw.pw_gid)]  # takes a C int
     groups = [gid] + [g for g in groups if g != gid]
     return uid, gid, groups[:16], pw.pw_dir
 
@@ -944,6 +944,14 @@ def cmd_setup_macos(a):
     subprocess.run(["sudo", "-n", "chmod", "0755", "/opt/sch-endstate", "/opt/endstate"], check=True)
     subprocess.run(["sudo", "-n", "dscacheutil", "-flushcache"], check=False)
     time.sleep(2)
+    # A stock Mac has no /etc/profile.d. What sch says about that (evidence
+    # only), then the directory, so the env layer and the login check run.
+    p = subprocess.run(["sudo", "-n", "-H", "-u", "esdev"] + sch_env("esdev", "/Users/esdev", "/usr/bin:/bin:/usr/sbin:/sbin") +
+                       ["/opt/sch-endstate/sch", "preflight"], cwd="/Users/esdev", capture_output=True)
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+        save(a.out, "preflight-stock-mac.txt", p.stdout + p.stderr + ("rc=%d\n" % p.returncode).encode())
+    subprocess.run(["sudo", "-n", "install", "-d", "-o", "root", "-g", "wheel", "-m", "0755", "/private/etc/profile.d"], check=True)
 
 
 def cmd_run_macos(a):
@@ -1102,6 +1110,7 @@ def main():
         p.set_defaults(fn=fn)
     p = sp.add_parser("setup-macos")
     p.add_argument("--sch", required=True)
+    p.add_argument("--out")
     p.add_argument("--uid-base", type=int, default=7300)
     p.set_defaults(fn=cmd_setup_macos)
     p = sp.add_parser("mutate")
