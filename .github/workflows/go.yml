@@ -169,6 +169,7 @@ jobs:
         include:
           - { pkg: internal/trust, target: FuzzOpenPath, root: 'true' }
           - { pkg: internal/trust, target: FuzzLinkTarget, root: 'true' }
+          - { pkg: internal/trust, target: FuzzReplyACL, root: 'false' }
           - { pkg: internal/root, target: FuzzRootInput, root: 'true' }
           - { pkg: internal/root, target: FuzzRootOptions, root: 'true' }
           - { pkg: internal/root, target: FuzzAllowlistMatch, root: 'false' }

@@ -351,6 +351,9 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 			return refuse(WhatChanged)
 		}
 		// P2C1-2 (S3C2R3-2): refuse before RestoreBackup when access or default ACL is present.
+		if ent.ACLRefusal != "" {
+			return refuse(ent.ACLRefusal)
+		}
 		if ent.ACL {
 			return refuse("has an ACL, which a restore would not keep")
 		}
@@ -497,6 +500,9 @@ func (e *Executor) removePreexisting(h *trust.Handle, base, dest string, entry R
 		return left, true
 	case ent.Kind != safefs.Regular || ent.Info.UID != rootUID || ent.SHA256 != curSHA:
 		left.Detail += "; it changed since sch wrote it, so its owner and mode were not put back"
+		return left, true
+	case ent.ACLRefusal != "":
+		left.Detail += "; it " + ent.ACLRefusal + ", so its mode was not put back"
 		return left, true
 	case ent.ACL:
 		left.Detail += "; it has an ACL, which a rewrite would not keep, so its mode was not put back"

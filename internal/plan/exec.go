@@ -59,6 +59,9 @@ type Executor struct {
 
 	pending  map[string]bool
 	homePath string
+	// aclRefused: the dests a real run refused for the ACL a new file would
+	// inherit (safefs.ErrInheritedACL, macOS); see dropEmptyDirs.
+	aclRefused []string
 }
 
 // StepRecord summarizes what happened to one WriteFile or MergeNpmrc step on a
@@ -97,7 +100,7 @@ func uint32Ptr(v uint32) *uint32 { return &v }
 // Apply runs every step in order and reports each. A refused step does not stop
 // the rest: each later step is checked again on its own.
 func (e *Executor) Apply(p *Plan) []report.Result {
-	e.pending, e.homePath = nil, ""
+	e.pending, e.homePath, e.aclRefused = nil, "", nil
 	e.Records, e.CreatedDirs = nil, nil
 	if !e.DryRun {
 		e.Records = map[string]StepRecord{}
@@ -121,7 +124,93 @@ func (e *Executor) Apply(p *Plan) []report.Result {
 		r.Index = i + 1
 		results = append(results, r)
 	}
+	e.dropEmptyDirs(results)
 	return results
+}
+
+// inheritedFrom (macOS, a real run): a file refused for the ACL entries it
+// would inherit, in a directory this run made, took them through the new
+// directories from the nearest directory that was there before. Removing the
+// entry there is the way out, so the refusal names that directory (MAC1-4).
+func (e *Executor) inheritedFrom(op Op, dir string, perm uint32) error {
+	levels := 0
+	for slices.Contains(e.CreatedDirs, dir) {
+		levels++
+		dir = filepath.Dir(dir)
+	}
+	if levels == 0 {
+		return nil
+	}
+	h, err := e.Resolver.OpenDir(dir, e.Policy)
+	if err != nil {
+		return nil
+	}
+	defer h.Close()
+	if op == EnsureDir {
+		return safefs.CheckNewDirBelow(h, levels)
+	}
+	return safefs.CheckNewBelow(h, levels, perm)
+}
+
+// belowPending (macOS, a dry run): a file in a directory the run would make
+// inherits, through the new directories, from the nearest directory that
+// exists. It is judged there as the real run's new file will be (decision
+// 31), so the check before write sees what the write would refuse.
+func (e *Executor) belowPending(s Step) error {
+	if !safefs.NewFilesInherit() {
+		return nil
+	}
+	var mode fs.FileMode
+	if s.Mode != "" {
+		mode, _ = ParseMode(s.Mode)
+	}
+	dir, levels := filepath.Dir(s.Dest), 0
+	for e.pending[dir] {
+		levels++
+		dir = filepath.Dir(dir)
+	}
+	h, err := e.Resolver.OpenDir(dir, e.Policy)
+	if err != nil {
+		return nil // the step itself meets it
+	}
+	defer h.Close()
+	if s.Op == EnsureDir {
+		return safefs.CheckNewDirBelow(h, levels)
+	}
+	return safefs.CheckNewBelow(h, levels, uint32(mode))
+}
+
+// dropEmptyDirs takes back, newest first, each directory this real run made
+// that is still empty and under which a file was refused for the ACL entries
+// it would inherit (macOS, decision 31): the directory was made for nothing
+// (MAC1-5). Its line says so, and it leaves CreatedDirs, so the record does
+// not claim it. On Linux no refusal is of that kind, so nothing changes.
+func (e *Executor) dropEmptyDirs(results []report.Result) {
+	if e.DryRun || len(e.aclRefused) == 0 {
+		return
+	}
+	for i := len(e.CreatedDirs) - 1; i >= 0; i-- {
+		d := e.CreatedDirs[i]
+		if !slices.ContainsFunc(e.aclRefused, func(dest string) bool { return strings.HasPrefix(dest, d+"/") }) {
+			continue
+		}
+		h, err := e.Resolver.OpenDir(filepath.Dir(d), e.Policy)
+		if err != nil {
+			continue
+		}
+		out, err := safefs.RemoveEmptyDir(h, filepath.Base(d), safefs.Options{UID: e.UID})
+		h.Close()
+		if err != nil || out != safefs.Removed {
+			continue
+		}
+		e.CreatedDirs = slices.Delete(e.CreatedDirs, i, i+1)
+		for k := range results {
+			if results[k].Op == string(EnsureDir) && results[k].Dest == d {
+				results[k].Outcome = string(safefs.Unchanged)
+				results[k].Detail = "made, then removed again: no file in it could be written, for the ACL entries it took from " + trust.Quote(filepath.Dir(d)) + " (see the refused lines)"
+			}
+		}
+	}
 }
 
 func refused(s Step, detail string) report.Result {
@@ -190,6 +279,12 @@ func (e *Executor) step(s Step) report.Result {
 		return refused(s, "unknown op")
 	}
 	if err != nil {
+		if !e.DryRun && errors.Is(err, safefs.ErrInheritedACL) {
+			e.aclRefused = append(e.aclRefused, s.Dest)
+			if below := e.inheritedFrom(s.Op, dir, uint32(opts.Mode)); below != nil {
+				err = below
+			}
+		}
 		return refused(s, err.Error())
 	}
 	if s.Op == EnsureDir && out == safefs.Created {
@@ -275,6 +370,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 			// (PriorPreexisting); save a 0600 copy before overwriting for a new
 			// policy window so sch remove restores the original pre-existing bytes.
 			if e.DryRun {
+				if err := safefs.CheckCopy(h, name); err != nil {
+					return "", "", StepRecord{}, err
+				}
 				detail = "after a 0600 copy"
 			} else {
 				cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -298,6 +396,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	case selfcheck.Stock:
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
+			if err := safefs.CheckCopy(h, name); err != nil {
+				return "", "", StepRecord{}, err
+			}
 			detail = "stock config; after a 0600 copy"
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -321,6 +422,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
+			if err := safefs.CheckCopy(h, name); err != nil {
+				return "", "", StepRecord{}, err
+			}
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -381,6 +485,9 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		unmodifiedOurs := e.KnownSHA != nil && e.KnownSHA[s.Dest] != "" && e.KnownSHA[s.Dest] == existHex
 		if !bytes.Equal(existing, want) && !unmodifiedOurs {
 			if e.DryRun {
+				if err := safefs.CheckCopy(h, name); err != nil {
+					return "", "", StepRecord{}, err
+				}
 				detail = "after a 0600 copy"
 			} else {
 				cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -405,6 +512,9 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		}
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
+			if err := safefs.CheckCopy(h, name); err != nil {
+				return "", "", StepRecord{}, err
+			}
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -500,6 +610,9 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		}
 		if preexisting || res.Copy || !preserves {
 			if e.DryRun {
+				if err := safefs.CheckCopy(h, name); err != nil {
+					return "", "", StepRecord{}, err
+				}
 				notes = append(notes, "after a 0600 copy")
 			} else {
 				cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -558,7 +671,10 @@ func KeptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 // a default POSIX ACL, which the new temp file would inherit and fchmod would
 // unmask (S3C2R3-2); and someone else's file whose owner may not read it while
 // its group or others may, which becomes uid's (its old owner would then read
-// it as group or other).
+// it as group or other). On macOS (safefs.ReadFile, ACLRefusal) the first is
+// a file whose ACL the rewrite would not carry again, or that already reaches
+// past its mode; the second does not arise there: the entries a new file
+// inherits are judged with its mode when it is made (decision 31).
 //
 // DECISION FOR ERIC (S3C2R3-3): v2 does not inspect ACLs or owner-denied modes
 // before rewriting merged files. Here any of these stops the apply cleanly
@@ -570,6 +686,8 @@ func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 	}
 	mode &= fs.FileMode(old.Perm())
 	switch {
+	case ent.ACLRefusal != "":
+		return 0, 0, errors.New(ent.ACLRefusal + "; left as it is")
 	case ent.ACL:
 		return 0, 0, errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
 	case ent.DirDefaultACL:
@@ -613,6 +731,12 @@ func (e *Executor) markPending(dir string) {
 // inPendingDir is a dry run's answer for a step inside a directory an earlier
 // step would create.
 func (e *Executor) inPendingDir(s Step) report.Result {
+	switch s.Op {
+	case WriteFile, InstallWrapper, MergeNpmrc, EnsureDir:
+		if err := e.belowPending(s); err != nil {
+			return refused(s, err.Error())
+		}
+	}
 	switch s.Op {
 	case EnsureDir:
 		e.markPending(s.Dest)

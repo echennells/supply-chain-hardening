@@ -10,8 +10,10 @@ package safefs
 // tree and /bin/chmod +a sets the entries.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -85,16 +87,18 @@ func names(t *testing.T, dir string) []string {
 	return out
 }
 
-// ReadFile reports the file's own ACL and its directory's inheritable one to
-// any caller (the merges refuse on either before writing anything).
+// ReadFile reports, to any caller, a file whose ACL a rewrite would not keep
+// (the merges refuse it before writing anything), with the reason. What a
+// directory passes to new files is judged when one is made, at its mode
+// (decision 31), so DirDefaultACL is never set on macOS (2d-macos-acl2).
 func TestDarwinReadFileSeesACLs(t *testing.T) {
 	_, r, p := aclTree(t)
 	for _, c := range []struct {
 		dir, name   string
 		acl, dirACL bool
 	}{
-		{"/inherit", "old", false, true},
-		{"/inheritdeny", "old", false, true},
+		{"/inherit", "old", false, false},
+		{"/inheritdeny", "old", false, false},
 		{"/plain", "old", false, false},
 		{"/plain", "aclfile", true, false},
 	} {
@@ -107,16 +111,105 @@ func TestDarwinReadFileSeesACLs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s/%s: %v", c.dir, c.name, err)
 		}
-		if ent.ACL != c.acl || ent.DirDefaultACL != c.dirACL {
-			t.Errorf("euid %d %s/%s: ACL %v DirDefaultACL %v; want %v %v", os.Geteuid(), c.dir, c.name, ent.ACL, ent.DirDefaultACL, c.acl, c.dirACL)
+		if ent.ACL != c.acl || ent.DirDefaultACL != c.dirACL || (ent.ACLRefusal != "") != c.acl {
+			t.Errorf("euid %d %s/%s: ACL %v DirDefaultACL %v %q; want %v %v", os.Geteuid(), c.dir, c.name, ent.ACL, ent.DirDefaultACL, ent.ACLRefusal, c.acl, c.dirACL)
 		}
 	}
 }
 
-// No file this package makes may come out with an entry that grants another
-// account anything: a 0600 copy of a token file, or a new file, in /inherit
-// is refused and nothing is left behind. A directory whose new files inherit
-// only deny entries, and a plain one, are the CONTROLS.
+// MAC1-4: a file refused for its own ACL is told why, with a command that
+// clears it; after the command, ReadFile no longer refuses it.
+func TestDarwinFileRefusalWayOutWorks(t *testing.T) {
+	b, r, p := aclTree(t)
+	for _, f := range []string{"/plain/allow", "/plain/allow644"} {
+		if err := os.WriteFile(b+f, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Chmod(b+"/plain/allow644", 0o644)
+	chmodPlusA(t, "user:daemon allow read", b+"/plain/allow", b+"/plain/allow644")
+	h, err := r.OpenDir("/plain", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	read := func(name string) Entry {
+		t.Helper()
+		ent, _, err := ReadFile(h, name, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return ent
+	}
+	// A read entry on a 0644 file reaches no further than its mode, and
+	// dropping it in a rewrite changes no reader: not refused (CONTROL for the
+	// mode rule).
+	if ent := read("allow644"); ent.ACL {
+		t.Errorf("allow644: refused %q; want a read grant on a 0644 file let through", ent.ACLRefusal)
+	}
+	ent := read("allow")
+	if !ent.ACL || !strings.Contains(ent.ACLRefusal, "has entry 0 in its ACL, which allows reading, and its mode (0600)") {
+		t.Fatalf("allow: ACL %v %q; want refused, naming entry 0", ent.ACL, ent.ACLRefusal)
+	}
+	runWayOut(t, ent.ACLRefusal, "/plain/allow", b+"/plain/allow", "daemon allow read")
+	if ent := read("allow"); ent.ACL {
+		t.Errorf("allow after the way out: still refused: %s", ent.ACLRefusal)
+	}
+	ent = read("aclfile")
+	clear := "if they are not needed, remove them with: chmod -N /plain/aclfile"
+	if os.Geteuid() == 0 {
+		clear = "if they are not needed, remove them with: sudo chmod -N /plain/aclfile"
+	}
+	if !ent.ACL || !strings.Contains(ent.ACLRefusal, clear) {
+		t.Fatalf("aclfile: ACL %v %q; want %q", ent.ACL, ent.ACLRefusal, clear)
+	}
+	if out, err := exec.Command("/bin/chmod", "-N", b+"/plain/aclfile").CombinedOutput(); err != nil {
+		t.Fatalf("chmod -N: %v %s", err, out)
+	}
+	if ent := read("aclfile"); ent.ACL {
+		t.Errorf("aclfile after chmod -N: still refused: %s", ent.ACLRefusal)
+	}
+}
+
+// CheckCopy is the dry run's word on a 0600 copy: refused where a new one
+// would inherit a read entry, unless a copy that can be reused is there.
+func TestDarwinCheckCopy(t *testing.T) {
+	b, r, p := aclTree(t)
+	if err := os.Mkdir(b+"/inh2", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b+"/inh2/old", []byte("//r.example/:_authToken=CHECKCOPY_TOKEN\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.OpenDir("/inh2", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	cp, err := CopyBeside(h, "old") // before the directory's entry
+	if err != nil {
+		t.Fatal(err)
+	}
+	chmodPlusA(t, "user:daemon allow read,file_inherit", b+"/inh2")
+	if err := CheckCopy(h, "old"); err != nil {
+		t.Errorf("with a reusable copy: %v", err)
+	}
+	if got, reused, err := CopyBesideDedup(h, "old"); err != nil || !reused || got != cp {
+		t.Errorf("copy with a reusable one: %q %v %v; want %q reused", got, reused, err, cp)
+	}
+	if err := os.Remove(b + "/inh2/" + filepath.Base(cp)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckCopy(h, "old"); err == nil || !errors.Is(err, ErrInheritedACL) {
+		t.Errorf("with no copy: %v; want refused for the inherited ACL", err)
+	}
+}
+
+// No 0600 file this package makes may come out with an entry that lets
+// another account read it (decision 31): a 0600 copy of a token file, or a
+// new 0600 file, in /inherit is refused and nothing is left behind. A
+// directory whose new files inherit only deny entries, and a plain one, are
+// the CONTROLS.
 func TestDarwinNewFilesInheritNoGrant(t *testing.T) {
 	b, r, p := aclTree(t)
 	for _, c := range []struct {

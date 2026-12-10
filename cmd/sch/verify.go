@@ -271,7 +271,18 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		return ""
 	}
 	defer xdgH.Close()
-	if _, err := safefs.EnsureDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: -1, GID: -1, Mode: userRecordDirMode}); err != nil {
+	if safefs.NewFilesInherit() {
+		// macOS (decision 31): a 0600 record in a directory made here would
+		// inherit the entries that pass through it; judged before the
+		// directory is made, so none is left behind for nothing (MAC1-5).
+		if meta, serr := safefs.Stat(xdgH, verify.UserRecordSubdir); serr == nil && meta.Kind == safefs.Missing {
+			if err := safefs.CheckNewBelow(xdgH, 1, userRecordMode); err != nil {
+				return fmt.Sprintf("user intent record not written: %v", err)
+			}
+		}
+	}
+	madeDir, err := safefs.EnsureDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: -1, GID: -1, Mode: userRecordDirMode})
+	if err != nil {
 		return fmt.Sprintf("user intent record not written: %v", err)
 	}
 	dirH, err := r.OpenDir(recDir, ex.Policy)
@@ -384,6 +395,12 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	}
 	data = append(data, '\n')
 	if _, err := safefs.CreateOrReplace(dirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: prevSum}); err != nil {
+		if madeDir == safefs.Created && errors.Is(err, safefs.ErrInheritedACL) {
+			// MAC1-5: the directory was made for this record alone.
+			if out, rerr := safefs.RemoveEmptyDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: euid}); rerr == nil && out == safefs.Removed {
+				return fmt.Sprintf("user intent record not written: %v (the directory made for it was removed again)", err)
+			}
+		}
 		return fmt.Sprintf("user intent record not written: %v", err)
 	}
 	return ""

@@ -491,11 +491,37 @@ func (e *Executor) openAllowedDir(op Op, dest string) (*trust.Handle, error) {
 	return h, nil
 }
 
+// belowPending (macOS, a dry run): a file in a directory the run would make
+// inherits, through the new directories, from the nearest directory that
+// exists; it is judged there as the real run's new file will be (decision
+// 31), so the check before write sees what the write would refuse.
+func (e *Executor) belowPending(s step, pending map[string]bool) error {
+	if !safefs.NewFilesInherit() {
+		return nil
+	}
+	top, levels := filepath.Dir(s.dest), 1
+	for pending[filepath.Dir(top)] {
+		top, levels = filepath.Dir(top), levels+1
+	}
+	h, err := e.openAllowedDir(OpEnsureDir, top)
+	if err != nil {
+		return nil // the real run meets it
+	}
+	defer h.Close()
+	if s.op == OpEnsureDir {
+		return safefs.CheckNewDirBelow(h, levels)
+	}
+	return safefs.CheckNewBelow(h, levels, uint32(s.mode))
+}
+
 func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending map[string]bool) report.Result {
 	dir := filepath.Dir(s.dest)
 	if e.DryRun && pending[dir] {
 		if _, ok := e.Allow.Match(s.op, s.dest); !ok {
 			return refused(s, fmt.Sprintf("%s on %s is not on the root allowlist", s.op, trust.Quote(s.dest)))
+		}
+		if err := e.belowPending(s, pending); err != nil {
+			return refused(s, err.Error())
 		}
 		if s.op == OpEnsureDir {
 			pending[s.dest] = true
@@ -562,6 +588,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		// copy before overwriting for a new policy window so sch remove can
 		// still restore the original pre-existing bytes verbatim.
 		if e.DryRun {
+			if err := safefs.CheckCopy(h, name); err != nil {
+				return refused(s, err.Error())
+			}
 			detail = "after a 0600 copy (pre-existing file)"
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -592,6 +621,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 			return refused(s, "exists and is not in root's record; pass --accept-overwrite="+s.dest+" to replace it after a 0600 copy")
 		} else {
 			if e.DryRun {
+				if err := safefs.CheckCopy(h, name); err != nil {
+					return refused(s, err.Error())
+				}
 				detail = "after a 0600 copy (--accept-overwrite)"
 			} else {
 				cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -680,6 +712,11 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 //   - one whose owner may not read it while its group or others may (0044 of
 //     uid 1000): made root's, its old owner would read it as group or other.
 //
+// On macOS (safefs.ReadFile, ACLRefusal) the first is a file whose ACL the
+// rewrite would not carry again, or that already reaches past its mode; the
+// second does not arise there: the entries a new file inherits are judged
+// with its mode when it is made (decision 31).
+//
 // DECISION FOR ERIC (S3C2R3-3): v2 does not inspect ACLs or owner-denied modes
 // before rewriting merged files. Here any of these three stops the apply
 // cleanly before writing (rule 1.8, rule 1.9, D2).
@@ -690,6 +727,8 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 	perm := ent.Info.Perm()
 	mode := want & fs.FileMode(perm)
 	switch {
+	case ent.ACLRefusal != "":
+		return 0, 0, ent.ACLRefusal + "; left as it is"
 	case ent.ACL:
 		return 0, 0, "has an ACL, which a rewrite would not keep, so who may read it could change; left as it is"
 	case ent.DirDefaultACL:
@@ -780,6 +819,9 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		}
 		if preexisting || res.Copy || !preserves {
 			if e.DryRun {
+				if err := safefs.CheckCopy(h, name); err != nil {
+					return refused(s, err.Error())
+				}
 				notes = append(notes, "after a 0600 copy")
 			} else {
 				cp, reused, err := safefs.CopyBesideDedup(h, name)
@@ -875,6 +917,9 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		// a 0600 copy before overwriting for a new policy window so sch remove
 		// restores the original pre-existing bytes verbatim.
 		if e.DryRun {
+			if err := safefs.CheckCopy(h, name); err != nil {
+				return refused(s, err.Error())
+			}
 			detail = "after a 0600 copy"
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)

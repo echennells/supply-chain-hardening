@@ -8,7 +8,9 @@ package plan
 // own entries, and a 0644 file that denied daemon became readable by daemon,
 // and (2) wrote a token file into a directory whose new files inherit "daemon
 // may read", where the 0600 result was readable by daemon. Both are refused
-// now; who can read each file is asked of the kernel before and after.
+// now; who can read each file is asked of the kernel before and after. Since
+// 2d-macos-acl2 a directory whose new files inherit only a deny entry merges
+// (MAC1-2), and the new file carries the deny again.
 
 import (
 	"encoding/json"
@@ -53,9 +55,9 @@ func TestUserMergeKeepsMacACLs(t *testing.T) {
 		dir, mode, why string
 		fileMode       uint32
 	}{
-		{"inherit", "0600", "default ACL", 0o600},
-		{"inheritdeny", "0600", "default ACL", 0o600},
-		{"acl", "0644", "has an ACL", 0o644},
+		{"inherit", "0600", "would inherit entry 0", 0o600},
+		{"inheritdeny", "0600", "", 0o600}, // 2d-macos-acl2, MAC1-2: deny entries are kept
+		{"acl", "0644", "has ACL entries a rewrite would not keep", 0o644},
 		{"plain", "0600", "", 0o600},
 	}
 	var paths, args []string
