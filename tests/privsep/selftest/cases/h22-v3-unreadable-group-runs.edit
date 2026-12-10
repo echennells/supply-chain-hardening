@@ -1,7 +1,14 @@
 # As H21, and every later line of that thread except its `+++` exit line is
-# dropped, so the `???() = ?` is the thread's last line before its exit; root
-# sch's other threads still complete syscalls after it. If no such line is
-# found the trace is left as it is and the case FAILs ("NOT detected").
+# dropped, so the `???() = ?` is the thread's last line before its exit, while
+# another thread of root sch's group still completes a call after it. Go may
+# run the rest of root sch on the rename's thread with its other threads idle
+# (MEASURED: 2 of 11 v3-01 control traces, CI runs 48617827860 and
+# 48481643595): no call of the group then follows the rename, the checker
+# rightly accepts it, and the case would FAIL by chance. In that case the
+# hidden line is instead the last whole call another thread of the group made
+# before the rename (that thread's later lines dropped likewise), and the
+# rename itself is the group running on. If neither is found the trace is left
+# as it is and the case FAILs ("NOT detected").
 python3 - <<'PY'
 p = "tests/privsep/lib/incontainer.sh"
 s = open(p).read()
@@ -12,16 +19,61 @@ import re, sys
 p = sys.argv[1]
 lines = open(p, encoding="utf-8", errors="surrogateescape").read().split("\n")
 pat = re.compile(r'^(\d+) +renameat2\(\d+</etc>, "\.sch-tmp-[0-9a-f]+", \d+</etc>, "pip\.conf", RENAME_NOREPLACE\) = 0$')
-for i, l in enumerate(lines):
-    m = pat.match(l)
-    if m:
-        tid = m.group(1)
-        lines[i] = tid + "  ???()                             = ?"
-        lines = lines[:i + 1] + [x for x in lines[i + 1:]
-                                 if x.split(" ", 1)[0] != tid or x.split(None, 1)[1:2] and x.split(None, 1)[1].startswith("+++")]
-        break
-else:
+call = re.compile(r'^(\d+) +(.*)$')
+done = re.compile(r'= (-?\d+|0x[0-9a-f]+)( |$)')                     # completed: not `= ?`, not unfinished
+whole = re.compile(r'^[a-z_0-9]+\(.*\) += (-?\d+|0x[0-9a-f]+)( |$)')  # a whole call on one line
+at = next((i for i, l in enumerate(lines) if pat.match(l)), None)
+if at is None:
     sys.exit("SELFTEST H22: no root renameat2 of /etc/pip.conf in the trace")
+tid = pat.match(lines[at]).group(1)
+edges, pending = [], set()          # (parent, thread) for each clone(...CLONE_THREAD...)
+for l in lines:
+    m = call.match(l)
+    if not m:
+        continue
+    pid, rest = m.groups()
+    kid = None
+    if rest.startswith("clone(") and "CLONE_THREAD" in rest:
+        if rest.endswith("<unfinished ...>"):
+            pending.add(pid)
+        else:
+            kid = re.search(r"= (\d+)$", rest)
+    elif rest.startswith("<... clone resumed>") and pid in pending:
+        pending.discard(pid)
+        kid = re.search(r"= (\d+)$", rest)
+    if kid:
+        edges.append((pid, kid.group(1)))
+group = {tid}                        # root sch's thread group: tid and the threads clone edges join to it
+while True:
+    more = {b for a, b in edges if a in group} | {a for a, b in edges if b in group}
+    if more <= group:
+        break
+    group |= more
+def ran_after(i, t):
+    return any(m and m.group(1) in group and m.group(1) != t and done.search(m.group(2))
+               for m in map(call.match, lines[i + 1:]))
+def hide(i, t):
+    global lines
+    lines[i] = t + "  ???()                             = ?"
+    lines = lines[:i + 1] + [x for x in lines[i + 1:]
+                             if x.split(" ", 1)[0] != t or x.split(None, 1)[1:2] and x.split(None, 1)[1].startswith("+++")]
+if ran_after(at, tid):
+    hide(at, tid)
+    arm = "the rename"
+else:
+    pick = None
+    for i in range(at - 1, -1, -1):
+        m = call.match(lines[i])
+        if m and m.group(1) in group and m.group(1) != tid and whole.match(m.group(2)):
+            later = [call.match(x).group(2) for x in lines[i + 1:] if call.match(x) and call.match(x).group(1) == m.group(1)]
+            if not any(re.match(r"(<\.\.\. )?(clone|clone3|fork|vfork|execve)\b", r) for r in later):
+                pick = (i, m.group(1))
+                break
+    if pick is None:
+        sys.exit("SELFTEST H22: no other thread of root sch's group made a call before the rename")
+    hide(*pick)
+    arm = "pid %s's last call before the rename" % pick[1]
+sys.stderr.write("SELFTEST H22: hid %s\n" % arm)
 open(p, "w", encoding="utf-8", errors="surrogateescape").write("\n".join(lines))
 PYH22
 '''

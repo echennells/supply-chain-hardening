@@ -1,5 +1,5 @@
 kind=breakage
 scenario=v3-01-sch-apply-sudo
 mode=control
-note=R3-10: root sch's rename that puts /etc/pip.conf in place is hidden as `???() = ?` and made its thread's last line (the thread's later lines dropped, its exit line kept), while root sch's other threads go on; the checker must refuse it as a HARNESS ERROR (the group did not exit)
+note=R3-10: root sch's rename that puts /etc/pip.conf in place is hidden as `???() = ?` and made its thread's last line (the thread's later lines dropped, its exit line kept), while root sch's other threads go on (when Go ran the rest of root sch on that thread alone, the hidden line is instead the last call another of its threads made before the rename); the checker must refuse it as a HARNESS ERROR (the group did not exit)
 match=`\?\?\?\(\) = \?` of pid [0-9]+ at line [0-9]+: its thread group kept running

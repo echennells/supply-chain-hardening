@@ -22,6 +22,10 @@ const (
 	Kept = "kept"
 )
 
+// Interrupted is the detail of a step a stop signal kept from starting
+// (review 2d-polish-1, POL1-1 to POL1-3): it is refused, and changes nothing.
+const Interrupted = "interrupted before this step; nothing was changed for it"
+
 // Changes reports whether an outcome changed (or, in a dry run, would
 // change) something.
 func Changes(outcome string) bool {

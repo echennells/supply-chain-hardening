@@ -28,12 +28,15 @@ The rules, in order:
    deadline).
 2. A stall fails the run: the execs count did not grow in the last
    STALL_WINDOW seconds before the deadline, or no execs line came at least
-   that long before it. Go has no per-input timeout, so every worker stuck in
-   one input to the deadline still passes (MEASURED with a planted hang).
+   that long before it. Go's fuzz worker panics on an input that runs for
+   10 s (src/internal/fuzz/worker.go), and rule 1 then sees the input Go
+   saves; but a hang that starts within the last 10 s before the deadline is
+   still running at it, and go test can pass that run (MEASURED with a
+   planted hang).
    Flat stretches of up to 30 s happen in healthy runs (FuzzMerge in run
    48473078875: execs 131423 from 1m15s to 1m45s), hence the window. Not
    caught: a hang in some workers but not all, or one that starts within the
-   window.
+   window. Nor a log cut off in a run go test exited 0 (Go passed it too).
 3. A run that exited 0 passes.
 4. A run that exited 1 passes only as the false failure above, with a
    notice: every line is a progress line (STAT, BASELINE, WARN) and the run
@@ -152,9 +155,20 @@ def main(argv):
         print("judge.py: %s" % e, file=sys.stderr)
         return 2
     now = set()
-    for root, _dirs, files in os.walk(a.corpus):
+    unread = []
+
+    def walk_error(e):
+        # No corpus directory is no saved input; one that cannot be read
+        # could hide one (review 2d-polish-1, POL1-8).
+        if not (isinstance(e, FileNotFoundError) and e.filename == a.corpus):
+            unread.append(e)
+
+    for root, _dirs, files in os.walk(a.corpus, onerror=walk_error):
         for name in files:
             now.add(os.path.join(root, name))
+    if unread:
+        print("judge.py: the corpus cannot be read: %s" % unread[0], file=sys.stderr)
+        return 2
     ok, why = judge(a.target, a.fuzztime, a.rc, text, now - before)
     prefix = "::error::" if not ok else ("::notice::" if a.rc != 0 else "")
     print("%s%s: %s" % (prefix, a.target, why))

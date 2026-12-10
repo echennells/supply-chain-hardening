@@ -218,8 +218,10 @@ jobs:
     name: "fuzz ${{ matrix.target }}"
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/v3/main')
     runs-on: ubuntu-24.04
-    # Above the fuzz command's own -timeout (15m) and the setup before it, so
-    # a hang ends in go test's timeout, with its goroutine dump, not here.
+    # go test's -timeout bounds only the tests and the seed corpus run
+    # before fuzzing (Go stops that alarm when fuzzing starts: testing.go,
+    # M.Run), so this bounds a fuzz run that hangs past -fuzztime;
+    # tests/fuzz/judge.py fails a stall before the deadline.
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -262,8 +264,8 @@ jobs:
           # "ok" line, and the guard failed for every target (rc 141).
           go test -list "^${TARGET}\$" "./${PKG}" > "$RUNNER_TEMP/fuzz-list.txt"
           grep -qx "$TARGET" "$RUNNER_TEMP/fuzz-list.txt" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
-          # -timeout above -fuzztime, so go test's own timeout (a panic with
-          # a goroutine dump) fires only for a run that overruns its time.
+          # -timeout bounds the seed corpus run before fuzzing, not fuzzing
+          # itself (POL1-8); the job's timeout-minutes bounds the rest.
           fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime "${FUZZTIME_S}s" -timeout 15m "./${PKG}")
           # Go 1.25 can fail a run that found nothing with "context deadline
           # exceeded" at the -fuzztime deadline: a race in its fuzz

@@ -354,8 +354,18 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	}
 
 	xdgH, err := r.OpenDir(xdg, ex.Policy)
+	madeXDG := false
+	if errors.Is(err, unix.ENOENT) {
+		// A stop signal can end the run after a file step and before the
+		// plan's step that makes this directory (POL1-3): the steps done
+		// need their record all the same.
+		xdgH, err = makeConfigDir(r, ex.Policy, xdg)
+		madeXDG = err == nil
+	}
 	if err != nil {
-		return "", nil
+		// Files were changed (succeeded above): say that no record names
+		// them, rather than nothing.
+		return notWritten(err, "")
 	}
 	defer xdgH.Close()
 	if safefs.NewFilesInherit() {
@@ -452,6 +462,11 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		}
 		rec.SetEntryWithPrev(s.Dest, entry, sr.ExistingSHA256)
 	}
+	if madeXDG {
+		// Recorded as the plan's step would have it, before the
+		// directories below it, so remove takes it away once empty.
+		rec.AddCreatedDir(xdg)
+	}
 	for _, d := range ex.CreatedDirs {
 		rec.AddCreatedDir(d)
 	}
@@ -500,6 +515,28 @@ const (
 	userRecordMode    = 0o600
 	userRecordDirMode = 0o700
 )
+
+// makeConfigDir makes xdg, which holds the per-user record, as the plan's
+// step for it would (0700, XR1-1), when its parent is there and trusted; it
+// does not make more than that one directory. On macOS, what the record
+// would inherit through it is judged first, as for the record's own
+// directory (MAC1-5).
+func makeConfigDir(r *trust.Resolver, pol trust.Policy, xdg string) (*trust.Handle, error) {
+	parent, err := r.OpenDir(filepath.Dir(xdg), pol)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	if safefs.NewFilesInherit() {
+		if err := safefs.CheckNewBelow(parent, 2, userRecordMode); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := safefs.EnsureDir(parent, filepath.Base(xdg), safefs.Options{UID: -1, GID: -1, Mode: userRecordDirMode}); err != nil {
+		return nil, err
+	}
+	return r.OpenDir(xdg, pol)
+}
 
 // narrowUserRecordDir takes group and other access away from the record
 // directory h, which an earlier sch made 0755, when it is this account's own

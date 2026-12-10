@@ -447,10 +447,16 @@ func writeInPlace(dir *trust.Handle, name string, content []byte, o Options, pre
 	if err := unix.Fstat(fd, &st); err != nil || !trust.StatInfo(&st).IsRegular() || !trust.StatInfo(&st).SameFile(prev) {
 		return refusal(dir, name, "changed before it could be written in place (as it was, it is at "+backup+")", err)
 	}
-	if err := f.Truncate(0); err == nil {
-		if _, err = f.WriteAt(content, 0); err == nil {
-			err = f.Sync()
-		}
+	// 2dpol2-1: these errors were assigned to an err scoped to an if
+	// statement, so a truncate, write or sync that failed was taken for
+	// success, and the copy below, the only one of the file as it was, was
+	// deleted.
+	err = f.Truncate(0)
+	if err == nil {
+		_, err = f.WriteAt(content, 0)
+	}
+	if err == nil {
+		err = f.Sync()
 	}
 	if err != nil {
 		return refusal(dir, name, "may be incomplete; as it was, it is at "+backup, err)

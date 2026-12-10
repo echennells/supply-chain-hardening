@@ -270,7 +270,7 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 			r = report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Skipped, Reason: s.reason,
 				Detail: fmt.Sprintf("not applied: step %d was refused", stopped)}
 		case ctx.Err() != nil:
-			r = refused(s, "interrupted before this step; nothing was changed for it")
+			r = refused(s, report.Interrupted)
 		default:
 			r = e.step(s, o, f, &rec, swept, pending)
 		}

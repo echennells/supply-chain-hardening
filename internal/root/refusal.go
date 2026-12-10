@@ -71,7 +71,13 @@ func Refusal(dest, what string, entry RecordEntry, present func(name string) boo
 		what = report.Quote(what)
 	}
 	d := shellWord(dest)
-	return what + "; left alone. " + where +
+	sep := "; left alone. "
+	if strings.Contains(what, "may be incomplete") {
+		// An in-place write cut short (only the caller's half writes in
+		// place, decision 5): the file was changed, not left alone.
+		sep = ". "
+	}
+	return what + sep + where +
 		". Way out: make " + d + " what you want by hand, then run sch remove --forget=" + d +
 		" (it drops " + d + " from sch's record and touches no file)"
 }
@@ -86,12 +92,33 @@ const (
 )
 
 // ForgottenFor is the detail of an entry --forget dropped because remove
-// refused it with refusal (a Refusal): ForgottenDetail, and what remove
-// found, without the way out the refusal named.
-func ForgottenFor(refusal string) string {
-	what, _, _ := strings.Cut(refusal, "; left alone. ")
-	return ForgottenDetail + "; remove refused it: " + what
+// refused it with refusal (a Refusal): ForgottenDetail, what remove found,
+// and where sch's copies of the file are, by path, without the way out the
+// refusal named. stillWritten says the file is still exactly what sch last
+// wrote (a refusal only the real step met, the file not changed by hand
+// first): it then says that sch's content stays, which no record names now
+// (review 2d-polish-1, POL1-4).
+func ForgottenFor(refusal string, stillWritten bool) string {
+	body, _, _ := strings.Cut(refusal, ". Way out: ")
+	what, where, _ := strings.Cut(body, "; left alone. ")
+	d := ForgottenDetail + "; remove refused it: " + what
+	if stillWritten {
+		d += "; " + StillWritten
+	}
+	if where != "" {
+		d += "; " + where
+	}
+	return d
 }
+
+// ForgetChangedByStep is added to the refusal of a --forget path the caller's
+// half did not drop because the refused step had already changed the file
+// (POL1-4; only that half writes in place).
+const ForgetChangedByStep = "--forget did not drop it: the refused step had already changed the file (written in place, then refused part way), so it may no longer be what you made it"
+
+// StillWritten is what a forgotten line adds when the file is still exactly
+// what sch last wrote.
+const StillWritten = "it is still exactly what sch last wrote, and no record names it now: a later apply records it as there before sch, and remove then leaves it in place"
 
 // WithNote is detail with note after it.
 func WithNote(detail, note string) string {

@@ -146,6 +146,11 @@ func TestCLN1_2ForgetAfterARefusalOnlyTheRealStepMeets(t *testing.T) {
 	if o != Forgotten || !strings.HasPrefix(d, ForgottenDetail+"; remove refused it: ") || !strings.Contains(d, "file too large") || strings.Contains(d, "Way out") {
 		t.Fatalf("CLN1-2: remove --forget=%s after a refusal only the real step meets: %s %q\n%s", pip, o, d, out)
 	}
+	// POL1-4: the line names the copy, and says the file still holds what
+	// sch wrote, which no record names now.
+	if !strings.Contains(d, "sch's copies of it: "+cp) || !strings.Contains(d, "it is still exactly what sch last wrote") {
+		t.Errorf("POL1-4: the forgotten line does not name the copy %s, or does not say the file is still sch's: %q", cp, d)
+	}
 	if got, _ := tr.Read(pip); got != written {
 		t.Errorf("the forget changed %s", pip)
 	}
