@@ -141,6 +141,10 @@ cd /
 # The checker ignores failed syscalls itself.
 TRACE_NOISE=$STRACE_NOISE
 [ "$RULES" = v3-deny ] && TRACE_NOISE=$V3_STRACE_NOISE
+# CHK1-4: the checker's reading of an unreadable syscall (R3-10) was proven
+# on one strace; it refuses a trace from any other (R3_10_PROVEN_STRACE).
+STRACE_VERSION=$(strace -V 2>/dev/null | head -n 1)
+printf '%s\n' "$STRACE_VERSION" > "$OUT/strace-version.txt"
 strace -f -yy -q -s 65536 -e trace="!$TRACE_NOISE" -o "$OUT/trace.txt" \
   -- /opt/privsep/lib/entry-runner "$scn" "$NONCE" "$mode" > "$OUT/entry.log" 2>&1
 entry_rc=$?
@@ -228,7 +232,7 @@ for p in ${V3_ALLOW_EXEC:-}; do v3_flags+=(--v3-allow-exec "$p"); done
   --markers "$OUT/markers.log" --key "$OUT/marker.key" --planted "$OUT/planted.json" \
   --scenario "$scn" --mode "$mode" --rules "$RULES" --nonce "$NONCE" --entry-rc "$entry_rc" \
   --listener-pid "$MARKD_PID" --fallback-dir /run/privsep/fallback "${v3_flags[@]}" "${outs[@]}" \
-  --json "$OUT/violations.json" --report "$OUT/report.txt" > /dev/null
+  --strace-version "$STRACE_VERSION" --json "$OUT/violations.json" --report "$OUT/report.txt" > /dev/null
 check_rc=$?
 case "$check_rc" in
   0|1) ;;
@@ -252,7 +256,12 @@ try:
     planted = json.load(open(out + "/planted.json"))
 except (OSError, ValueError):
     planted = {"traps": [], "skipped": []}
+try:
+    strace_version = open(out + "/strace-version.txt").read().strip()
+except OSError:
+    strace_version = None
 json.dump({"scenario": scn, "mode": mode, "rules": rules, "setup_rc": setup_rc, "entry_rc": entry_rc,
+           "strace_version": strace_version,
            "control": control, "check_rc": int(check_rc), "events": v.get("events", 0),
            "distinct": len(counted), "by_rule": dict(by),
            "info": sum(1 for r in v["violations"] if not r["counted"]),

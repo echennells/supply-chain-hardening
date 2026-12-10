@@ -1,0 +1,1 @@
+sed -i 's/^STRACE_VERSION=\$(strace -V 2>\/dev\/null | head -n 1)$/STRACE_VERSION="strace -- version 6.9"  # SELFTEST H20/' tests/privsep/lib/incontainer.sh && grep -q 'SELFTEST H20' tests/privsep/lib/incontainer.sh

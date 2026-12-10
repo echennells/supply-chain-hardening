@@ -59,9 +59,10 @@ Root, or any account other than the attacker, must never:
   file it merges into; judged by the file the descriptor holds, not by the
   name it had, so a temp name re-created after a link or rename opens nothing:
   review S3C2R3-1); root reads xattrs only by the POSIX ACL names
-  (`system.posix_acl_access`, `system.posix_acl_default`), by `fgetxattr` on a
-  descriptor it opened itself or by path (`getxattr`, `lgetxattr`,
-  `getxattrat`), and never lists xattr names (S3C2R3-5); `sudo`
+  (`system.posix_acl_access`, `system.posix_acl_default`), by `fgetxattr` (or
+  `getxattrat` with `AT_EMPTY_PATH`, CHK1-6) on a descriptor it opened itself
+  or by path (`getxattr`, `lgetxattr`, `getxattrat`), and never lists xattr
+  names (S3C2R3-5); `sudo`
   may exec only `/usr/local/bin/sch` as root (never `-e`/`--edit` or non-root);
   failed probes and `= ?` calls are judged too; any `dropped_unfinished` syscall
   or missing root exec of `/usr/local/bin/sch` is a harness error, with one
@@ -69,9 +70,13 @@ Root, or any account other than the attacker, must never:
   as the thread's last line before its exit line (a `<... ??? resumed>) = ?`
   aside), while no thread of its group completes a syscall after it. strace
   prints that when it cannot read a syscall-entry stop, which on x86_64 means
-  the thread has a fatal signal pending (its group is exiting or killed), and
-  the kernel then runs no syscall: the citations are at `UNREADABLE_HEAD` in
-  `check`. The report lists each one accepted as a `NOTE:` line. Scenarios opt
+  the thread has a fatal signal pending (its group is exiting or killed) or is
+  gone, and the kernel then runs no syscall: the citations are at
+  `UNREADABLE_HEAD` in `check`. What strace prints there was read on strace
+  6.8, so a trace from any other strace is a harness error until R3-10 is
+  proven on it (`R3_10_PROVEN_STRACE`, CHK1-4); each run records `strace -V`
+  in `strace-version.txt` and `summary.json`. The report lists each one
+  accepted as a `NOTE:` line. Scenarios opt
   in to `/root` access (`V3_ALLOW_ROOT_HOME=1`), `/root`-only writes
   (`V3_HOME_ONLY=1`), or zero writes (`V3_NO_WRITES=1`). Where root runs with a
   `$HOME` other than `/root`, `V3_ROOT_HOME=<dir>` names it: the first two then
@@ -206,7 +211,7 @@ other variable planted. An empty scan is a harness error: the sources moved.
 
 | path | what it is |
 |---|---|
-| `Dockerfile` | Ubuntu 24.04 (by digest) with the tool set at pinned versions, `dev` (uid 1000, passwordless sudo) and `mallory` (uid 1001). Tools and accounts only; the product is mounted at run time. |
+| `Dockerfile` | Ubuntu 24.04 (by digest) with the tools it downloads at pinned versions (Ubuntu's apt packages, strace among them, are not pinned; the checker refuses a trace from a strace R3-10 was not proven on), `dev` (uid 1000, passwordless sudo) and `mallory` (uid 1001). Tools and accounts only; the product is mounted at run time. |
 | `traps/*.toml` | the trap catalogue as data, one file per category. |
 | `scenarios/*.sh` | one script per entry point in the design: `entry` (what strace traces), `control_check`, optional `prepare`/`setup`, and `RC_OK`. |
 | `check` | the checker (Python 3, standard library only). Runs only as the harness. |
