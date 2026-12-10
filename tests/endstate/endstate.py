@@ -309,14 +309,14 @@ def cmd_login(a):
         env = {"HOME": home, "USER": user, "LOGNAME": user, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"}
         for sh in shells():
             if DARWIN:
-                r = run_as(user, [sh, "-l", "-c", "echo " + SENT], dict(env, SHELL=sh), home)
+                r = run_as(user, [sh, "-l", "-c", "echo " + SENT], dict(env, SHELL=sh), "/")
             else:
                 p = subprocess.run(["su", "-l", user, "-s", sh, "-c", "echo " + SENT], env={"PATH": env["PATH"]},
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=60, cwd="/")
                 r = (p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
             res["%s login %s" % (user, sh)] = r
             for f in a.files:
-                r = run_as(user, [sh, "-c", '. "$1"; echo ' + SENT, sh, f], dict(env, SHELL=sh), home)
+                r = run_as(user, [sh, "-c", '. "$1"; echo ' + SENT, sh, f], dict(env, SHELL=sh), "/")
                 res["%s source %s %s" % (user, sh, f)] = r
     json.dump(res, sys.stdout)
 
@@ -565,8 +565,11 @@ def follow_way_outs(tg, out, text, person, home, st):
     the ones the run made that pass the entry on."""
     cmds, dirs = [], []
     for m in WAYOUT.finditer(text):
-        cmds.append(m.group(0))
-        if m.group(2) == "-N":
+        # Two refusals can name the same entry (a file's and the record's):
+        # each command once, as a person would run it.
+        if m.group(0) not in cmds:
+            cmds.append(m.group(0))
+        if m.group(2) == "-N" and m.group(3) not in dirs:
             dirs.append(m.group(3))
     log = []
     for c in cmds:
@@ -820,7 +823,7 @@ def judge(out, allow):
     ctl = []
     for acct, hits in st["X0"].items():
         for p, label, how in hits:
-            if acct != "member":  # the member may read the group's own file
+            if acct != st["ctx"]["accounts"][1]:  # the group member may read the group's own file
                 ctl.append([p, "before the run, token %s readable by %s" % (label, acct)])
     if not st["T0"] or any(v is None for v in st["T0"].values()):
         ctl.append(["traps", "a trap target is missing before the run"])
@@ -896,7 +899,9 @@ def macos_ctx(a, person, home, scn):
         "roots": ["/private/etc", "/usr/local/etc", "/usr/local/bin", "/private/var/db/supply-chain-hardening",
                   "/private/var/root", "/Users/esdev", "/Users/esinh", "/Users/esmember", "/private/tmp", "/private/var/tmp"],
         "only_uid": ["/private/tmp=%d,%d,1" % (a.uid_base + 1, a.uid_base + 3), "/private/var/tmp=%d,%d,1" % (a.uid_base + 1, a.uid_base + 3)],
-        "excludes": ["/private/var/root/Library/Caches", "/private/var/root/Library/Logs"],
+        # root's Library: the system's preferences and caches, which change on
+        # their own during a run; sch writes nothing there.
+        "excludes": ["/private/var/root/Library"],
         "secret_roots": ["/private/etc", "/Users/esdev", "/Users/esinh", "/usr/local/etc", "/private/var/db/supply-chain-hardening", "/private/tmp/es-trap"],
         "merge_targets": ["/private/etc/npmrc", "/private/etc/environment", "/usr/local/etc/npmrc"],
         "merge_targets_lexical": ["/etc/npmrc", "/etc/environment", "/usr/local/etc/npmrc"],
