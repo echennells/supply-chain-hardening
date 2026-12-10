@@ -857,6 +857,8 @@ def shallow_noise(st):
 def brief(e):
     if e is None:
         return "absent"
+    if not e:  # judge_readers: a file made after the snapshot (the other tool's)
+        return "made after the snapshot"
     return "%s %04o %d:%d" % (e["k"], e["mode"], e["uid"], e["gid"])
 
 
