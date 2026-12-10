@@ -53,7 +53,10 @@ type Executor struct {
 
 	// Records and CreatedDirs hold per-step pre-sch metadata gathered during
 	// the most recent real Apply call so cmd/sch can write record.json without
-	// claiming ownership of refused or untouched CreateOnly files.
+	// claiming ownership of refused or untouched CreateOnly files. After a dry
+	// run Records holds only the CreateOnly files the run would keep
+	// (KeptCreate), so the dry run's record check counts the steps the real
+	// run's record holds (END1-8).
 	Records     map[string]StepRecord
 	CreatedDirs []string
 
@@ -101,10 +104,7 @@ func uint32Ptr(v uint32) *uint32 { return &v }
 // the rest: each later step is checked again on its own.
 func (e *Executor) Apply(p *Plan) []report.Result {
 	e.pending, e.homePath, e.aclRefused = nil, "", nil
-	e.Records, e.CreatedDirs = nil, nil
-	if !e.DryRun {
-		e.Records = map[string]StepRecord{}
-	}
+	e.Records, e.CreatedDirs = map[string]StepRecord{}, nil
 	if e.Home != "" {
 		h, err := e.Resolver.OpenDir(e.Home, e.Policy)
 		if err != nil {
@@ -345,7 +345,7 @@ func (e *Executor) step(s Step) report.Result {
 			e.CreatedDirs = append(e.CreatedDirs, s.Dest)
 		}
 	}
-	if !e.DryRun && (s.Op == WriteFile || s.Op == MergeNpmrc) {
+	if (s.Op == WriteFile || s.Op == MergeNpmrc) && (!e.DryRun || sr.KeptCreate) {
 		e.Records[s.Dest] = sr
 	}
 	return report.Result{Op: string(s.Op), Dest: s.Dest, Outcome: e.outcome(out), Detail: detail, Reason: s.Reason}

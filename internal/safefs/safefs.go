@@ -80,6 +80,11 @@ type Error struct {
 // take back a directory it made for nothing (MAC1-5). Linux never makes one.
 var ErrInheritedACL = errors.New("refused for the ACL a new file would inherit")
 
+// RefusedBeforeWrite ends CheckNewBelow's refusal (macOS): the dry run judged
+// the file before anything was written. A --skip-refused run that then wrote
+// the other files says so instead (cmd/sch recordUser, END1-7).
+const RefusedBeforeWrite = "refused before anything is written"
+
 // Is reports whether target is ErrInheritedACL and e is such a refusal.
 func (e *Error) Is(target error) bool { return target == ErrInheritedACL && e.inherited }
 
