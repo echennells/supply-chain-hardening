@@ -821,6 +821,9 @@ func CopyBesideDedup(dir *trust.Handle, name string) (string, bool, error) {
 // refuses, when no backup can be reused. Anywhere else it changes nothing
 // and returns nil at once.
 func CheckCopy(dir *trust.Handle, name string) error {
+	if !NewFilesInherit() {
+		return nil // Linux: nothing to judge (checkNewFile)
+	}
 	if err := checkDir(dir, name); err != nil {
 		return err
 	}
