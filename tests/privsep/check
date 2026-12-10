@@ -4476,7 +4476,8 @@ def main(argv=None):
     ap.add_argument("--no-strict", action="store_true", help="skip the completeness checks (tests only)")
     ap.add_argument("--json", help="write the violations here")
     ap.add_argument("--report", help="write the text report here")
-    ap.add_argument("--strace-version", help="the first line of `strace -V` from the strace that wrote --trace")
+    ap.add_argument("--strace-version", help="the first line of `strace -V` from the strace that wrote --trace "
+                    "(left out: a harness error, CLN1-8)")
     a = ap.parse_args(argv)
 
     errors = []
@@ -4517,7 +4518,13 @@ def main(argv=None):
                  v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
                  v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove,
                  v3_allow_id_map=a.v3_allow_id_map)
-    if a.strace_version is not None:
+    # CLN1-8: the version is judged on every run, so a caller that leaves the
+    # flag out gets a harness error, not a run on an unproven strace.
+    if a.strace_version is None:
+        errors.append("no --strace-version: the checker judges only a trace from a strace R3-10 was proven on "
+                      "(%s); pass the first line of the tracing strace's `strace -V` (R3_10_PROVEN_STRACE)"
+                      % " and ".join(R3_10_PROVEN_STRACE))
+    else:
         e = strace_version_error(a.strace_version)
         if e:
             errors.append(e)

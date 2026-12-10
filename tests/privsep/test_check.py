@@ -2977,15 +2977,20 @@ class V3DefaultDenyGate(unittest.TestCase):
 
     def test_chk1_4_controls(self):
         # CONTROL: the proven version passes the gate (strace 6.8 prints
-        # `strace -- version 6.8` first, MEASURED on the pinned image), and a
-        # caller that passes no version (the unit tests) is not judged.
+        # `strace -- version 6.8` first, MEASURED on the pinned image).
         self.assertEqual(check.R3_10_PROVEN_STRACE, ("6.8",))
         self.assertIsNone(check.strace_version_error("strace -- version 6.8"))
         self.assertIsNone(check.strace_version_error("strace -- version 6.8\n"))
-        for extra in (["--strace-version", "strace -- version 6.8"], []):
-            with self.subTest(extra=extra):
-                _, herr = self._main_herr(*extra)
-                self.assertFalse(any("R3_10_PROVEN_STRACE" in e for e in herr), herr)
+        _, herr = self._main_herr("--strace-version", "strace -- version 6.8")
+        self.assertFalse(any("R3_10_PROVEN_STRACE" in e for e in herr), herr)
+
+    def test_cln1_8_strace_version_is_required(self):
+        # CLN1-8: on 50e5a8c a caller that left out --strace-version was not
+        # judged at all, so a new caller that forgot it ran on any strace. It
+        # is now a harness error (rc 2).
+        rc, herr = self._main_herr()
+        self.assertEqual(rc, 2)
+        self.assertTrue(any(e.startswith("no --strace-version") and "R3_10_PROVEN_STRACE" in e for e in herr), herr)
 
     def test_s3c2_1_group_giveaway_still_denied(self):
         # The new file replaces a file of another group (root's), or creates
