@@ -483,6 +483,20 @@ below.
   Root does not remove its directories, nor list them: they are in root's
   record and `sch remove` takes them away, and the stock root directories it
   writes in carry no inheritable entry (MEASURED on 15 and 26 by review 1).
+  The residual: where an administrator has added an inheritable read entry to
+  one of them (`/private/etc`, `/private/var/root`), a directory root makes
+  under it, such as `/private/var/root/.cargo`, keeps its copy of the entry
+  until `sch remove`, and a 0600 file another root tool writes there before
+  then (`sudo cargo login`) carries it; no refusal lists it with its `chmod
+  -N` (inferred from the user half's MAC2-1 measurement; root's case not
+  measured). Nor are directories listed that `sch` did not make: one that
+  macOS or another tool made under the entry after it was added, such as a
+  folder in `~/Library/Application Support`, `~/Library/Caches` or
+  `~/Library/Preferences`, or `~/Library/Application Support/go` when the `go`
+  command made it, holds its own copy and passes it on in the same way. `sch`
+  names such a directory only when it is refused a file in it, with the `chmod
+  -a# N` for that directory's copy; it does not look for the others (`chmod
+  -N` on each, or `ls -le` to find them, is the person's to run).
 - macOS execute-only binaries: the user half judges `sudo` (04511) through an
   `O_EXEC` descriptor (macOS 13 and later, from xnu-8792's headers; measured on
   15 only). macOS 12 has no `O_EXEC` (the bit opens `O_RDONLY` there, read in
