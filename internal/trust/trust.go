@@ -169,18 +169,64 @@ func kindWord(mode uint32) string {
 }
 
 // Quote returns s as it can be printed on one line: bare when it is plain
-// printable ASCII, Go-quoted otherwise (a hostile name cannot add a line).
+// printable ASCII, Go-quoted in ASCII otherwise (a hostile name cannot add a
+// line). The quoted form is ASCII too (MAC2-4): a message that names a path
+// with other bytes stays printable ASCII, so report.Quote prints it as it is
+// and a command in it (ShellWord) can still be pasted.
 func Quote(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c <= ' ' || c >= 0x7f || c == '"' || c == '\\' {
-			return strconv.Quote(s)
+			return strconv.QuoteToASCII(s)
 		}
 	}
 	if s == "" {
 		return `""`
 	}
 	return s
+}
+
+// ShellWord returns s as one word that bash, zsh and other POSIX shells read
+// back as exactly s, in printable ASCII, for the commands a refusal prints
+// (MAC2-4): bare when every byte is one no shell treats specially, single-
+// quoted when s is printable ASCII, and otherwise in ANSI-C quotes ($'...',
+// which bash, zsh and ksh read; dash and fish do not) with every byte outside
+// printable ASCII, and ', \ and !, written \xHH. The same rule as remove's
+// way-out paths (P2D2-6).
+func ShellWord(s string) string {
+	bare := s != ""
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_./+-:@%,=~", c) >= 0) || c == '~' && i == 0 {
+			bare = false
+			break
+		}
+	}
+	if bare {
+		return s
+	}
+	printable := true
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			printable = false
+			break
+		}
+	}
+	if printable {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	var b strings.Builder
+	b.WriteString("$'")
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e || c == '\'' || c == '\\' || c == '!' {
+			fmt.Fprintf(&b, `\x%02x`, c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	b.WriteString("'")
+	return b.String()
 }
 
 // Info is what fstat said about a component.

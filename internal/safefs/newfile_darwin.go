@@ -237,23 +237,43 @@ func copyExposed(dir *trust.Handle, name string, info trust.Info) bool {
 	return err != nil || why != trust.ACLFine
 }
 
-// shq quotes a path for the shell commands in a refusal, so it can be pasted.
-// A path with a control character is quoted for the screen instead (the
-// line stays one line).
-func shq(p string) string {
-	safe := p != ""
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		switch {
-		case c < 0x20 || c == 0x7f:
-			return trust.Quote(p)
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', strings.IndexByte("/._-+@%=,:", c) >= 0:
-		default:
-			safe = false
+// shq quotes a path for the shell commands in a refusal, so it can be pasted
+// as printed: one shell word in printable ASCII, whatever bytes the path
+// holds (trust.ShellWord; MAC2-4).
+func shq(p string) string { return trust.ShellWord(p) }
+
+// PassesOn reports whether the directory dir passes an allow entry on to a
+// 0600 file made in it later, or in a directory made in it, that decision 31
+// would refuse for sch's own files (MAC2-1): a directory sch made under an
+// inheritable entry carries it, and another tool's secret written there would
+// take it. An ACL that cannot be read or parsed counts as yes.
+func PassesOn(dir *trust.Handle) bool {
+	for levels := 0; levels <= 1; levels++ {
+		why, _, err := trust.NewFileACLBelow(dir.Fd(), 0o600, levels)
+		if err != nil || why != trust.ACLFine {
+			return true
 		}
 	}
-	if safe {
-		return p
+	return false
+}
+
+// MadeDirsWayOut is what the first refusal for an inherited entry adds when
+// the run made directories that pass such an entry on (PassesOn; MAC2-1):
+// each directory with the command that removes its entries. Every entry of a
+// directory sch has just made came from its parent, so chmod -N takes away
+// only what it inherited.
+func MadeDirsWayOut(dirs []string) string {
+	if len(dirs) == 0 {
+		return ""
 	}
-	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+	cmds := make([]string, len(dirs))
+	for i, d := range dirs {
+		cmds[i] = sudo() + "chmod -N " + shq(d)
+	}
+	what := fmt.Sprintf("%d directories", len(dirs))
+	if len(dirs) == 1 {
+		what = "a directory"
+	}
+	return "this run made " + what + " that took inherited ACL entries and would pass them on to a 0600 file made in them later, by sch or by another tool " +
+		"(removing the entry above does not change them); remove them from each with: " + strings.Join(cmds, "; ")
 }

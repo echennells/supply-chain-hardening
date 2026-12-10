@@ -210,15 +210,22 @@ func loadUserKnownSHA(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.R
 	return out
 }
 
-// saveUserRecord records the per-user declared policy intent, created
-// directories, and original pre-sch file metadata under
-// <xdg>/supply-chain-hardening/record.json (zero secrets). Refused, skipped,
-// kept, and untouched CreateOnly files are never claimed. Unchanged repeat
-// applies skip writing so `sch apply` stays idempotent.
-func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, userRs []report.Result) string {
+// userRecordCheck (macOS; MAC2-2, Eric's option (a)) judges, in the dry run
+// before anything is written, the 0600 per-user record this run would write,
+// as its write will judge it (decision 31): by the ACL entries it would
+// inherit, through the directories the run would make for it. A record that
+// would be refused is a refused step of the user half, so a run without
+// --skip-refused writes nothing; one with it writes the other files with no
+// record, which sch remove cannot take back. rs are the dry run's results of
+// p. nil: the record would not be written, or would not be refused for its
+// ACL (the write itself meets any other refusal). Linux: always nil.
+func userRecordCheck(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, rs []report.Result) *report.Result {
+	if !safefs.NewFilesInherit() {
+		return nil
+	}
 	hs, err := homeOf(euid)
 	if err != nil || hs.dir == "" {
-		return ""
+		return nil
 	}
 	xdg := filepath.Join(hs.dir, ".config")
 	if pr.XDGConfigHome != "" && (!f.homeOnly || underHome(hs.dir, pr.XDGConfigHome)) {
@@ -226,34 +233,77 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	}
 	recDir := filepath.Join(xdg, verify.UserRecordSubdir)
 	if ex.Home != "" && !underHome(ex.Home, recDir) {
-		return ""
+		return nil
 	}
+	// Would the record be written? Not with no file step through (as in
+	// saveUserRecord), nor where one is there already and no step would
+	// change anything.
+	succeeded, changes := recordedSteps(ex, p, rs, rootOwnedFileFunc(r, root.DefaultAllowlist(), euid, f, hs.dir))
+	if succeeded == 0 {
+		return nil
+	}
+	// The nearest directory that is there, and how many the run would make
+	// below it on the way to the record.
+	dir, levels := recDir, 0
+	var h *trust.Handle
+	for {
+		h, err = r.OpenDir(dir, ex.Policy)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.ENOENT) || dir == hs.dir || dir == "/" {
+			return nil
+		}
+		dir, levels = filepath.Dir(dir), levels+1
+	}
+	defer h.Close()
+	if levels == 0 && !changes {
+		if meta, serr := safefs.Stat(h, root.RecordName); serr == nil && meta.Kind == safefs.Regular {
+			return nil
+		}
+	}
+	err = safefs.CheckNewBelow(h, levels, userRecordMode)
+	if err == nil || !errors.Is(err, safefs.ErrInheritedACL) {
+		return nil
+	}
+	return &report.Result{
+		Op:      "record",
+		Dest:    filepath.Join(recDir, root.RecordName),
+		Outcome: report.Refused,
+		Detail:  err.Error() + "; it is sch's record of what this run changes, and without it sch remove cannot take those changes back",
+		Reason:  "per-user record",
+	}
+}
 
-	// Exclude root-allowlisted /root paths on bare-root full apply only when
-	// rootHalf actually handles root.RootHome (P2C1-4).
-	allow := root.DefaultAllowlist()
-	rootManagesHome := euid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, hs.dir)
-	rootOwnedFile := func(dest string) bool {
+// rootOwnedFileFunc: on a bare-root full apply, the root-allowlisted /root
+// paths are root's record's, and only when rootHalf actually handles
+// root.RootHome (P2C1-4).
+func rootOwnedFileFunc(r *trust.Resolver, allow root.Allowlist, euid int, f flags, home string) func(string) bool {
+	rootManagesHome := euid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, home)
+	return func(dest string) bool {
 		if !rootManagesHome {
 			return false
 		}
-		mapped := rootAllowPath(dest, hs.dir)
+		mapped := rootAllowPath(dest, home)
 		_, okW := allow.Match(root.OpWriteFile, mapped)
 		_, okM := allow.Match(root.OpMergeNpmrc, mapped)
 		return okW || okM
 	}
+}
 
-	// Check whether at least one non-refused, non-CreateOnly-kept file step
-	// succeeded before creating supply-chain-hardening/record.json.
-	succeeded := 0
+// recordedSteps counts the file steps of p whose results rs the per-user
+// record would hold (not refused, skipped or kept, not a CreateOnly file
+// left as it was, not root's), and reports whether any of them changes a
+// file.
+func recordedSteps(ex *plan.Executor, p *plan.Plan, rs []report.Result, rootOwnedFile func(string) bool) (succeeded int, changes bool) {
 	for i, s := range p.Steps {
 		if s.Op != plan.WriteFile && s.Op != plan.MergeNpmrc {
 			continue
 		}
-		if rootOwnedFile(s.Dest) || i >= len(userRs) {
+		if rootOwnedFile(s.Dest) || i >= len(rs) {
 			continue
 		}
-		out := userRs[i].Outcome
+		out := rs[i].Outcome
 		if out == report.Refused || out == report.Skipped || out == report.Kept {
 			continue
 		}
@@ -261,14 +311,51 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 			continue
 		}
 		succeeded++
+		changes = changes || report.Changes(out)
 	}
-	if succeeded == 0 {
-		return ""
+	return succeeded, changes
+}
+
+// saveUserRecord records the per-user declared policy intent, created
+// directories, and original pre-sch file metadata under
+// <xdg>/supply-chain-hardening/record.json (zero secrets). Refused, skipped,
+// kept, and untouched CreateOnly files are never claimed. Unchanged repeat
+// applies skip writing so `sch apply` stays idempotent. It returns a note, or
+// a refused record step when the write is refused for the ACL entries the
+// record would inherit (macOS; MAC2-2: userRecordCheck judges that before any
+// write, and this is the same judgement at the write itself).
+func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, userRs []report.Result) (string, *report.Result) {
+	hs, err := homeOf(euid)
+	if err != nil || hs.dir == "" {
+		return "", nil
+	}
+	xdg := filepath.Join(hs.dir, ".config")
+	if pr.XDGConfigHome != "" && (!f.homeOnly || underHome(hs.dir, pr.XDGConfigHome)) {
+		xdg = pr.XDGConfigHome
+	}
+	recDir := filepath.Join(xdg, verify.UserRecordSubdir)
+	if ex.Home != "" && !underHome(ex.Home, recDir) {
+		return "", nil
+	}
+	notWritten := func(err error, tail string) (string, *report.Result) {
+		if errors.Is(err, safefs.ErrInheritedACL) {
+			return "", &report.Result{Op: "record", Dest: filepath.Join(recDir, root.RecordName), Outcome: report.Refused, Reason: "per-user record",
+				Detail: err.Error() + tail + "; it is sch's record of what this run changes, and without it sch remove cannot take those changes back"}
+		}
+		return fmt.Sprintf("user intent record not written: %v%s", err, tail), nil
+	}
+
+	allow := root.DefaultAllowlist()
+	rootOwnedFile := rootOwnedFileFunc(r, allow, euid, f, hs.dir)
+	// Check whether at least one non-refused, non-CreateOnly-kept file step
+	// succeeded before creating supply-chain-hardening/record.json.
+	if succeeded, _ := recordedSteps(ex, p, userRs, rootOwnedFile); succeeded == 0 {
+		return "", nil
 	}
 
 	xdgH, err := r.OpenDir(xdg, ex.Policy)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	defer xdgH.Close()
 	if safefs.NewFilesInherit() {
@@ -277,21 +364,21 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		// directory is made, so none is left behind for nothing (MAC1-5).
 		if meta, serr := safefs.Stat(xdgH, verify.UserRecordSubdir); serr == nil && meta.Kind == safefs.Missing {
 			if err := safefs.CheckNewBelow(xdgH, 1, userRecordMode); err != nil {
-				return fmt.Sprintf("user intent record not written: %v", err)
+				return notWritten(err, "")
 			}
 		}
 	}
 	madeDir, err := safefs.EnsureDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: -1, GID: -1, Mode: userRecordDirMode})
 	if err != nil {
-		return fmt.Sprintf("user intent record not written: %v", err)
+		return notWritten(err, "")
 	}
 	dirH, err := r.OpenDir(recDir, ex.Policy)
 	if err != nil {
-		return fmt.Sprintf("user intent record not written: %v", err)
+		return notWritten(err, "")
 	}
 	defer dirH.Close()
 	if err := narrowUserRecordDir(dirH, euid); err != nil {
-		return fmt.Sprintf("user intent record not written: %v", err)
+		return notWritten(err, "")
 	}
 
 	rec := root.Record{Schema: root.UserRecordSchema, Files: map[string]root.RecordEntry{}}
@@ -386,24 +473,24 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		recordFilesEqual(prevRec.Files, rec.Files) &&
 		slices.Equal(prevRec.Order, rec.Order) &&
 		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) && prevPerm == uint32(userRecordMode) {
-		return ""
+		return "", nil
 	}
 	rec.Intent = &wantIntent
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
-		return fmt.Sprintf("user intent record not written: %v", err)
+		return fmt.Sprintf("user intent record not written: %v", err), nil
 	}
 	data = append(data, '\n')
 	if _, err := safefs.CreateOrReplace(dirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: prevSum}); err != nil {
 		if madeDir == safefs.Created && errors.Is(err, safefs.ErrInheritedACL) {
 			// MAC1-5: the directory was made for this record alone.
 			if out, rerr := safefs.RemoveEmptyDir(xdgH, verify.UserRecordSubdir, safefs.Options{UID: euid}); rerr == nil && out == safefs.Removed {
-				return fmt.Sprintf("user intent record not written: %v (the directory made for it was removed again)", err)
+				return notWritten(err, " (the directory made for it was removed again)")
 			}
 		}
-		return fmt.Sprintf("user intent record not written: %v", err)
+		return notWritten(err, "")
 	}
-	return ""
+	return "", nil
 }
 
 // The per-user record is the caller's own 0600 file in a 0700 directory
