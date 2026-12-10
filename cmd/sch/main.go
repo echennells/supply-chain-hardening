@@ -388,6 +388,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	ex.DryRun = true
 	userRs := ex.Apply(p)
 	ex.DryRun = dry
+	// MAC2-2: the per-user record is judged with the rest of the user half.
+	var recRefusal *report.Result
+	if f.planPath == "" {
+		if recRefusal = userRecordCheck(r, ex, euid, pr, f, p, userRs); recRefusal != nil {
+			rr := *recRefusal
+			rr.Index = len(userRs) + 1
+			userRs = append(userRs, rr)
+		}
+	}
 	userRefused := report.AnyRefused(userRs)
 
 	var rootRs []report.Result
@@ -444,12 +453,13 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
 			}
 			userRs = ex.Apply(p)
-			userRefused = report.AnyRefused(userRs)
 			if f.planPath == "" {
-				if note := saveUserRecord(r, ex, euid, pr, f, p, userRs); note != "" {
+				var note string
+				if userRs, note = recordUser(r, ex, euid, pr, f, p, userRs, recRefusal); note != "" {
 					notes = append(notes, note)
 				}
 			}
+			userRefused = report.AnyRefused(userRs)
 			rootRs, rootOut = nil, bytes.Buffer{}
 			switch {
 			case f.homeOnly:
@@ -518,15 +528,16 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
 		}
 		userRs = ex.Apply(p)
-		userRefused = report.AnyRefused(userRs)
 		// P2C1-13: record every user file that actually succeeded even if a
 		// racing refusal hit another file, so `sch remove` can revert them.
 		// saveUserRecord ignores refused/skipped/kept/CreateOnly-kept steps.
 		if f.planPath == "" {
-			if note := saveUserRecord(r, ex, euid, pr, f, p, userRs); note != "" {
+			var note string
+			if userRs, note = recordUser(r, ex, euid, pr, f, p, userRs, recRefusal); note != "" {
 				notes = append(notes, note)
 			}
 		}
+		userRefused = report.AnyRefused(userRs)
 	}
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
@@ -567,6 +578,31 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintf(stdout, "sch: apply finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	}
 	return exit(failed)
+}
+
+// recordUser writes the per-user record after a real apply of the user half
+// (saveUserRecord), and adds its refused step to rs when it is refused for
+// the ACL entries it would inherit: as the dry run judged it (refusal, from
+// userRecordCheck; it is not written then), or at the write. MAC2-1: when no
+// file step was refused for an inherited entry, the record's refusal is the
+// first such refusal, and lists the directories the run made that pass the
+// entry on.
+func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, rs []report.Result, refusal *report.Result) ([]report.Result, string) {
+	note := ""
+	if refusal == nil {
+		note, refusal = saveUserRecord(r, ex, euid, pr, f, p, rs)
+	}
+	if refusal == nil {
+		return rs, note
+	}
+	rr := *refusal
+	if ex.InheritedRefusals() == 0 {
+		if dirs := ex.MadeDirsPassingOn(); len(dirs) > 0 {
+			rr.Detail += "; " + safefs.MadeDirsWayOut(dirs)
+		}
+	}
+	rr.Index = len(rs) + 1
+	return append(rs, rr), note
 }
 
 func outsideGroupNotes(r *trust.Resolver) []string {

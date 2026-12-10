@@ -8,6 +8,16 @@ privilege-escalation review (`reports/privesc/REPORT.md`) found five HIGH
 issues that are all "root acts on a path, environment or PATH someone else
 controls": the kind of bug a unit test keeps missing and a trace catches.
 
+## What it does not test
+
+strace and the checker run inside the product's container, beside the build
+they judge (V3G5-5). The harness tests an honest build of our own code for
+mistakes. A hostile build, one that tampers with its trace, the snapshot, the
+marker channel or the checker, is out of scope (decision 30). The end-state
+checks (`tests/endstate/`) keep their snapshots and judge them outside the
+product's container, because that is where their snapshots live, not as a
+defence against such a build.
+
 ## The rules
 
 Root, or any account other than the attacker, must never:

@@ -125,7 +125,58 @@ func (e *Executor) Apply(p *Plan) []report.Result {
 		results = append(results, r)
 	}
 	e.dropEmptyDirs(results)
+	e.listMadeDirs(results)
 	return results
+}
+
+// listMadeDirs (macOS, a real run; MAC2-1): with the first refusal for the
+// ACL entries a new file would inherit, it lists each directory this run made
+// and kept that passes such an entry on (safefs.PassesOn), with the command
+// that removes it. Removing the entry where it came from is the refusal's way
+// out, but a directory made under it keeps its copy, and would hand it to a
+// secret another tool writes there later. Nothing changes on Linux.
+func (e *Executor) listMadeDirs(results []report.Result) {
+	if e.DryRun || len(e.aclRefused) == 0 {
+		return
+	}
+	dirs := e.MadeDirsPassingOn()
+	if len(dirs) == 0 {
+		return
+	}
+	for k := range results {
+		if results[k].Outcome == report.Refused && results[k].Dest == e.aclRefused[0] {
+			results[k].Detail += "; " + safefs.MadeDirsWayOut(dirs)
+			return
+		}
+	}
+}
+
+// InheritedRefusals is how many steps the last real Apply refused for the ACL
+// entries a new file would inherit (macOS); the first of them lists the
+// directories the run made that pass such an entry on (listMadeDirs).
+func (e *Executor) InheritedRefusals() int { return len(e.aclRefused) }
+
+// MadeDirsPassingOn lists, in the order they were made, the directories the
+// last real Apply made and kept that would pass an allow entry on to a 0600
+// file made in them later (safefs.PassesOn; MAC2-1). One that can no longer
+// be opened as trusted is listed too: removing its entries is harmless.
+func (e *Executor) MadeDirsPassingOn() []string {
+	if !safefs.NewFilesInherit() {
+		return nil
+	}
+	var out []string
+	for _, d := range e.CreatedDirs {
+		h, err := e.Resolver.OpenDir(d, e.Policy)
+		if err != nil {
+			out = append(out, d)
+			continue
+		}
+		if safefs.PassesOn(h) {
+			out = append(out, d)
+		}
+		h.Close()
+	}
+	return out
 }
 
 // inheritedFrom (macOS, a real run): a file refused for the ACL entries it
