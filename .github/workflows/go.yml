@@ -112,6 +112,57 @@ jobs:
           done
           exit "$fail"
 
+  stock-mac:
+    name: "default apply on a stock Mac (macos-15)"
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Default apply, the refused --env-layer, verify and remove, on the runner as it comes
+        run: |
+          set -euo pipefail
+          # No macOS shell reads /etc/profile.d or /etc/environment, and a
+          # stock Mac has neither (internal/policy/envlayer_darwin.go): the
+          # default apply writes no env layer, says so, and exits 0; an
+          # explicit --env-layer is refused (exit 2); verify's env layer row
+          # is N/A by design. Before this, the default apply refused
+          # /etc/profile.d/supply-chain-hardening.sh and changed nothing.
+          test ! -e /private/etc/profile.d && test ! -e /private/etc/environment
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
+          sudo mkdir -p /opt/sch-ci
+          sudo chown root:wheel /opt/sch-ci
+          sudo chmod 0755 /opt/sch-ci
+          sudo install -o root -g wheel -m 0755 "$RUNNER_TEMP/sch" /opt/sch-ci/sch
+          cd "$HOME"
+          note="note: macOS shells read neither /etc/profile.d nor /etc/environment, so sch writes no env layer on macOS: its config files apply, its shell env overrides do not"
+          rc=0; /opt/sch-ci/sch apply > "$RUNNER_TEMP/apply.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/apply.txt"
+          [ "$rc" -eq 0 ] || { echo "::error::the default apply exited $rc"; exit 1; }
+          [ "$(grep -cxF "$note" "$RUNNER_TEMP/apply.txt")" -eq 1 ] || { echo "::error::the env layer note is not there once"; exit 1; }
+          test ! -e /private/etc/profile.d && test ! -e /private/etc/environment
+          rc=0; /opt/sch-ci/sch apply --env-layer > "$RUNNER_TEMP/explicit.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/explicit.txt"
+          [ "$rc" -eq 2 ] && grep -qF -- "sch apply: --env-layer: refused: macOS shells read neither" "$RUNNER_TEMP/explicit.txt" ||
+            { echo "::error::--env-layer exited $rc without its refusal"; exit 1; }
+          rc=0; /opt/sch-ci/sch verify --json > "$RUNNER_TEMP/verify.json" || rc=$?
+          echo "verify exited $rc"
+          python3 -I - "$RUNNER_TEMP/verify.json" <<'PY'
+          import json, sys
+          rows = [r for r in json.load(open(sys.argv[1]))["rows"] if r["protection"] == "env layer propagation"]
+          print(rows)
+          assert len(rows) == 1 and rows[0]["status"] == "N/A" and rows[0]["evidence"] == "BYDESIGN", rows
+          assert rows[0]["detail"].startswith("macOS shells read neither"), rows
+          PY
+          /opt/sch-ci/sch remove
+
   build:
     name: "build ${{ matrix.goos }}/${{ matrix.goarch }} (reproducible)"
     runs-on: ubuntu-24.04

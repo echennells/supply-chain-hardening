@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+// EnvLayerOffMacOS says why sch writes no env layer on macOS
+// (EnvLayerSupported): the default apply's note, the refusal of an explicit
+// --env-layer, and sch verify's row.
+const EnvLayerOffMacOS = "macOS shells read neither /etc/profile.d nor /etc/environment, so sch writes no env layer on macOS: its config files apply, its shell env overrides do not"
+
 // The window's range (decisions.md 10: validation, not a policy change).
 const (
 	MinHours = 1

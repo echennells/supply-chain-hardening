@@ -271,7 +271,7 @@ func TestRootApplyRefusesUntrustedSelf(t *testing.T) {
 	tr.SameSnapshot(before)
 	// Root as the invoker too: refuses before writing anything (including root's own home).
 	clearPrivEnv(t)
-	code, _, errs = runSch("", "sch", "apply", "--env-layer")
+	code, _, errs = runSch("", withEnvLayer("sch", "apply")...)
 	if code != 1 || !strings.Contains(errs, "install sch as root") {
 		t.Fatalf("root invoker with an untrusted sch: %d %q", code, errs)
 	}

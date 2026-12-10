@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/proc"
 	"github.com/echennells/supply-chain-hardening/internal/render"
@@ -288,7 +289,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
-	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write /etc/profile.d/supply-chain-hardening.sh and /etc/environment")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", root.EnvLayerSupported, "write /etc/profile.d/supply-chain-hardening.sh and /etc/environment (not on macOS, whose shells read neither)")
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
 	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "enable agent-host defaults")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in /etc/profile.d")
@@ -307,6 +308,10 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 		return f, false
 	}
 	f.opts.AcceptOverwrite = accept
+	if f.opts.EnvLayer && !root.EnvLayerSupported {
+		fmt.Fprintln(stderr, "sch "+name+": --env-layer: refused: "+policy.EnvLayerOffMacOS)
+		return f, false
+	}
 	if err := f.opts.Validate(); err != nil {
 		fmt.Fprintln(stderr, "sch "+name+": "+err.Error())
 		return f, false
@@ -381,6 +386,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	// POL1-3: a stop signal ends the user half between steps, and its record
 	// is written for the steps done (recordUser).
 	ex.Stop = stopCtx()
+	if !root.EnvLayerSupported && !f.homeOnly {
+		notes = append(notes, policy.EnvLayerOffMacOS)
+	}
 	if pr.Probed {
 		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
 			notes = append(notes, extra)

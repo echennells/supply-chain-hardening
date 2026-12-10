@@ -192,11 +192,11 @@ func TestApplyAsTheUser(t *testing.T) {
 	tr.Dirs("/etc")
 	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
 	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
-	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/usr/local/bin/sch", "apply", "--release-age-hours", "72", "--env-layer", "--accept-overwrite", "/etc/pip.conf")
+	out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", withEnvLayer(tr.Root, "/usr/local/bin/sch", "apply", "--release-age-hours", "72", "--accept-overwrite", "/etc/pip.conf")...)
 	if err != nil || !strings.Contains(out, "EXIT 0") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, `ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"configs":true,"env_layer":true,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`) {
+	if !strings.Contains(out, fmt.Sprintf(`ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"configs":true,"env_layer":%t,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`, root.EnvLayerSupported)) {
 		t.Fatalf("root helper call:\n%s", out)
 	}
 	st, ok := tr.Stat("/home/u/.npmrc")
@@ -234,7 +234,7 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	clearPrivEnv(t)
 	tmpWD := t.TempDir()
 	t.Chdir(tmpWD) // restored when the test ends (I4-d)
-	code, out, errs, wd := runSchWD("", "sch", "apply", "--env-layer")
+	code, out, errs, wd := runSchWD("", withEnvLayer("sch", "apply")...)
 	if code != 0 {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
@@ -247,11 +247,11 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	if c, _ := tr.Read("/var/roothome/.npmrc"); !strings.Contains(c, "ignore-scripts=true\n") {
 		t.Fatalf("root's own ~/.npmrc missing:\n%s", out)
 	}
-	if !tr.Exists("/etc/profile.d/supply-chain-hardening.sh") || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
+	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") != root.EnvLayerSupported || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
 		t.Fatalf("root half not applied:\n%s", out)
 	}
 	// Second identical apply as root reports quiet-run confirmation line.
-	code, out, errs, _ = runSchWD("", "sch", "apply", "--env-layer")
+	code, out, errs, _ = runSchWD("", withEnvLayer("sch", "apply")...)
 	if code != 0 || !strings.Contains(out, "sch: already up to date (") || !strings.Contains(out, "files checked, 0 changed)") {
 		t.Fatalf("second root apply: %d\n%s%s", code, out, errs)
 	}
@@ -273,7 +273,7 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	before := tr.Snapshot()
-	code, out, errs := runSch("", "sch", "preflight", "--env-layer")
+	code, out, errs := runSch("", withEnvLayer("sch", "preflight")...)
 	if code != 0 || !strings.Contains(out, "== your files") || !strings.Contains(out, "== root's files") || !strings.Contains(out, "would create") {
 		t.Fatalf("%d\n%s%s", code, out, errs)
 	}
@@ -323,8 +323,14 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	if !tr.Exists("/etc/containers/policy.json") || !tr.Exists("/etc/containers/registries.conf") {
 		t.Fatalf("podman files missing:\n%s", out)
 	}
-	prof, _ := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
-	if strings.Contains(prof, "PYTHONSAFEPATH=1") || !strings.Contains(prof, "UV_EXCLUDE_NEWER=") {
+	prof, ok := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
+	if !root.EnvLayerSupported {
+		// macOS: no env layer by default (root.EnvLayerSupported), so the
+		// overrides it would carry are not written anywhere.
+		if ok {
+			t.Fatalf("an env layer on macOS:\n%s", prof)
+		}
+	} else if strings.Contains(prof, "PYTHONSAFEPATH=1") || !strings.Contains(prof, "UV_EXCLUDE_NEWER=") {
 		t.Fatalf("agent-host / python-safe-path override wrong:\n%s", prof)
 	}
 }

@@ -38,7 +38,7 @@ func TestVerifyCLIFlagsAndRootZeroExec(t *testing.T) {
 	clearPrivEnv(t)
 
 	// Bare-root apply writes root record with declared intent.
-	if code, out, errs := runSch("", "sch", "apply", "--env-layer", "--release-age-hours=72"); code != 0 {
+	if code, out, errs := runSch("", withEnvLayer("sch", "apply", "--release-age-hours=72")...); code != 0 {
 		t.Fatalf("apply: code=%d\nout=%s\nerr=%s", code, out, errs)
 	}
 	before := tr.Snapshot()
