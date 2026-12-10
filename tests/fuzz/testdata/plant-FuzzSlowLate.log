@@ -1,0 +1,17 @@
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 6 workers
+fuzz: elapsed: 3s, execs: 532992 (177662/sec), new interesting: 0 (total: 1)
+fuzz: elapsed: 6s, execs: 1081786 (182925/sec), new interesting: 0 (total: 1)
+fuzz: minimizing 339-byte failing input file
+fuzz: elapsed: 9s, minimizing
+fuzz: elapsed: 11s, minimizing
+--- FAIL: FuzzSlowLate (11.02s)
+    --- FAIL: FuzzSlowLate (0.05s)
+        plant_test.go:39: planted late failure
+    
+    Failing input written to testdata/fuzz/FuzzSlowLate/5c5883496976e0c4
+    To re-run:
+    go test -run=FuzzSlowLate/5c5883496976e0c4
+FAIL
+exit status 1
+FAIL	example.invalid/plant/plant	11.019s

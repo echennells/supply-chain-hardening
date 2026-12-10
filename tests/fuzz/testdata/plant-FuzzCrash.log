@@ -1,0 +1,34 @@
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 6 workers
+fuzz: minimizing 29-byte failing input file
+fuzz: elapsed: 0s, minimizing
+--- FAIL: FuzzCrash (0.13s)
+    --- FAIL: FuzzCrash (0.00s)
+        testing.go:1825: panic: planted crash
+            goroutine 1367 [running]:
+            runtime/debug.Stack()
+            	/usr/local/go/src/runtime/debug/stack.go:26 +0x9b
+            testing.tRunner.func1()
+            	/usr/local/go/src/testing/testing.go:1825 +0x1d0
+            panic({0x617a00?, 0x6a5850?})
+            	/usr/local/go/src/runtime/panic.go:783 +0x132
+            example.invalid/plant/plant.FuzzCrash.func1(0x0?, {0xc00683a238, 0x2, 0x47c633?})
+            	/src/plant/plant_test.go:13 +0x136
+            reflect.Value.call({0x61aec0?, 0x66af18?, 0x13?}, {0x659566, 0x4}, {0xc00681f260, 0x2, 0x2?})
+            	/usr/local/go/src/reflect/value.go:581 +0xcca
+            reflect.Value.Call({0x61aec0?, 0x66af18?, 0x555000?}, {0xc00681f260?, 0x658ae0?, 0xc0068434a0?})
+            	/usr/local/go/src/reflect/value.go:365 +0xb9
+            testing.(*F).Fuzz.func1.1(0xc00684efc0?)
+            	/usr/local/go/src/testing/fuzz.go:341 +0x367
+            testing.tRunner(0xc00684efc0, 0xc00682fef0)
+            	/usr/local/go/src/testing/testing.go:1934 +0xea
+            created by testing.(*F).Fuzz.func1 in goroutine 7
+            	/usr/local/go/src/testing/fuzz.go:328 +0x637
+            
+    
+    Failing input written to testdata/fuzz/FuzzCrash/2254fbc5f87be549
+    To re-run:
+    go test -run=FuzzCrash/2254fbc5f87be549
+FAIL
+exit status 1
+FAIL	example.invalid/plant/plant	0.136s
