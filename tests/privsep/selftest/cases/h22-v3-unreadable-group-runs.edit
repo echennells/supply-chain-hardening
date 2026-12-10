@@ -1,0 +1,31 @@
+# As H21, and every later line of that thread except its `+++` exit line is
+# dropped, so the `???() = ?` is the thread's last line before its exit; root
+# sch's other threads still complete syscalls after it. If no such line is
+# found the trace is left as it is and the case FAILs ("NOT detected").
+python3 - <<'PY'
+p = "tests/privsep/lib/incontainer.sh"
+s = open(p).read()
+old = "entry_rc=$?\n"
+assert old in s
+hide = r'''entry_rc=$?; python3 -IS - "$OUT/trace.txt" <<'PYH22' || true  # SELFTEST H22
+import re, sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8", errors="surrogateescape").read().split("\n")
+pat = re.compile(r'^(\d+) +renameat2\(\d+</etc>, "\.sch-tmp-[0-9a-f]+", \d+</etc>, "pip\.conf", RENAME_NOREPLACE\) = 0$')
+for i, l in enumerate(lines):
+    m = pat.match(l)
+    if m:
+        tid = m.group(1)
+        lines[i] = tid + "  ???()                             = ?"
+        lines = lines[:i + 1] + [x for x in lines[i + 1:]
+                                 if x.split(" ", 1)[0] != tid or x.split(None, 1)[1:2] and x.split(None, 1)[1].startswith("+++")]
+        break
+else:
+    sys.exit("SELFTEST H22: no root renameat2 of /etc/pip.conf in the trace")
+open(p, "w", encoding="utf-8", errors="surrogateescape").write("\n".join(lines))
+PYH22
+'''
+s = s.replace(old, hide, 1)
+open(p, "w").write(s)
+PY
+grep -q 'SELFTEST H22' tests/privsep/lib/incontainer.sh

@@ -486,6 +486,36 @@ PID_CHANGED_RE = re.compile(r"\s*<pid changed to (\d+) \.\.\.>$")
 # (TCB_FILTERED stays set, so print_event_exit() returns). Accepted only as
 # that thread's last line before its exit line, and only while no thread of
 # its group completes a syscall after it (Checker.unreadable_refused).
+#
+# The same event can come out on one line, `???()  = ?` (privsep run
+# 48603440627, job 149359365665: `5166  ???()  = ?`, then `5166 +++ exited with
+# 0 +++`). In strace 6.8 the failed read returns -1 from get_scno()
+# (src/syscall.c get_syscall_regs(); src/linux/x86_64/get_scno.c returns only
+# 0 or 1 itself), and syscall_entering_decode() prints printleader() and
+# "???(" from tcp_sysent(), which falls back to stub_sysent because get_scno()
+# cleared s_ent first (src/defs.h tcp_sysent). trace_syscall() then calls
+# syscall_entering_finish(tcp, -1), which sets TCB_INSYSCALL and
+# sys_func_rval = -1, and dispatch_event() returns without restarting the
+# tracee (src/strace.c TE_SYSCALL_STOP). Its next event is PTRACE_EVENT_EXIT
+# (TE_STOP_BEFORE_EXIT), and print_event_exit() (src/strace.c) prints the end:
+# - it prints nothing when TCB_FILTERED is still set from the previous call
+#   (cleared only in syscall_entering_trace(), which the failed entry never
+#   reached): the `???( <unfinished ...>` form, ended by the next line;
+# - when another thread printed since, that thread's printleader() already
+#   ended the `???(` line with " <unfinished ...>", and print_syscall_resume()
+#   starts a new one with `<... ??? resumed>` (printing_tcp != tcp);
+# - otherwise printing_tcp == tcp, print_syscall_resume() prints nothing, and
+#   the end is written on the `???(` line itself.
+# Then, since -1 has RVAL_DECODED (0100, src/defs.h) set, no
+# " <unfinished ...>"; ") "; tabto()'s padding to the -a column; "= ?"
+# (src/print_fields.h: "=", " ", tprint_sysret_pseudo_rval() "?"); newline.
+# So `???() = ?` is the `???(` above with no other thread's output between
+# the entry stop and the exit stop, and the checker reads it as the `???(`
+# plus its resume line: one record, accepted on the same terms. strace's other
+# `= ?` (syscall_exiting_trace(), src/syscall.c) comes only at a syscall-exit
+# stop, which a tracee strace never restarted does not reach, and its
+# `<unavailable>`, `(INJECTED)` or ERESTART text does not match
+# UNREADABLE_WHOLE_RE.
 UNREADABLE_HEAD = "???("
 # The strace versions R3-10 was proven on: what each prints for a syscall it
 # cannot read, and when it leaves out the resume line. Add one only after
@@ -493,6 +523,7 @@ UNREADABLE_HEAD = "???("
 R3_10_PROVEN_STRACE = ("6.8",)
 STRACE_VERSION_RE = re.compile(r"^strace -- version (\S+)$")
 UNREADABLE_RESUME_RE = re.compile(r"^<\.\.\. \?\?\? resumed>\) *= \?$")
+UNREADABLE_WHOLE_RE = re.compile(r"^\?\?\?\(\) += \?$")
 
 
 class TraceParse:
@@ -510,10 +541,11 @@ class TraceParse:
         self.first_pid = None
         self.dropped_unfinished = 0
         self.dangling = {}       # pid -> lineno of an unfinished call never resumed
-        # R3-10: each `???(` set aside as {pid, line, resume, exit, after}:
-        # the lines of the `???(`, of its `<... ??? resumed>) = ?` (or None),
-        # of the thread's exit line (None: none came), and of any other line
-        # the thread wrote between them (None: none).
+        # R3-10: each `???(` set aside as {pid, line, resume, exit, after,
+        # whole}: the lines of the `???(`, of its `<... ??? resumed>) = ?` (or
+        # None; for `???() = ?`, whole is True and both are that one line), of
+        # the thread's exit line (None: none came), and of any other line the
+        # thread wrote between them (None: none).
         self.unreadable = []
         self.trailing_newline = True
         self.lines = 0
@@ -619,6 +651,19 @@ class TraceParse:
                     self.dropped_unfinished += 1
                 pending[pid] = (lineno, rest[: -len("<unfinished ...>")].rstrip())
                 self.dangling[pid] = lineno
+                continue
+            if UNREADABLE_WHOLE_RE.match(rest):
+                # R3-10: the `???(` and its exit-stop end on one line (see
+                # UNREADABLE_HEAD). A call of this thread still unfinished
+                # before it is dropped, as below.
+                if pid in pending:
+                    self.dropped_unfinished += 1
+                    del pending[pid]
+                    self.dangling.pop(pid, None)
+                rec = {"pid": pid, "line": lineno, "resume": lineno, "exit": None, "after": None,
+                       "whole": True}
+                self.unreadable.append(rec)
+                open_unreadable[pid] = rec
                 continue
             from_tid = None
             if rest.startswith("<..."):
@@ -1783,10 +1828,11 @@ class Checker:
         return pid
 
     def unreadable_refused(self):
-        """R3-10: each `???(` the parser set aside (TraceParse.unreadable),
-        with why it is not the accepted pattern, or None when it is: the
-        thread's last line before its exit line (a `<... ??? resumed>) = ?`
-        aside), and no thread of its group completes a syscall after it. The
+        """R3-10: each `???(` or `???() = ?` the parser set aside
+        (TraceParse.unreadable), with why it is not the accepted pattern, or
+        None when it is: the thread's last line before its exit line (a
+        `<... ??? resumed>) = ?` aside), and no thread of its group completes
+        a syscall after it. The
         kernel aborts such a call (see UNREADABLE_HEAD); a group that keeps
         running is not the group exit or kill that explains the line."""
         tp = self.parse
@@ -3990,12 +4036,13 @@ class Checker:
         # that does not parse.
         dropped, refused = tp.dropped_unfinished, []
         for rec, why in self.unreadable_refused():
+            form = "???() = ?" if rec.get("whole") else "???("
             if why is None:
-                self.notes.append("accepted the unreadable syscall `???(` of pid %d at line %d: its thread "
+                self.notes.append("accepted the unreadable syscall `%s` of pid %d at line %d: its thread "
                                   "exited at line %d and no thread of its group completed a syscall after it "
-                                  "(R3-10)" % (rec["pid"], rec["line"], rec["exit"]))
+                                  "(R3-10)" % (form, rec["pid"], rec["line"], rec["exit"]))
                 continue
-            what = "`???(` of pid %d at line %d: %s" % (rec["pid"], rec["line"], why)
+            what = "`%s` of pid %d at line %d: %s" % (form, rec["pid"], rec["line"], why)
             if rec["resume"] is None:
                 dropped += 1
                 refused.append(what)
