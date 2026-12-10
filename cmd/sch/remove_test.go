@@ -78,7 +78,7 @@ func TestBareRootApplyThenRemoveRoundTrip(t *testing.T) {
 	tr.File("/var/roothome/.config/pypoetry/config.toml", prePoetry, 0, 0, 0o644)
 	before := tr.Snapshot()
 
-	if code, out, errs := runSch("", "sch", "apply", "--env-layer", "--podman"); code != 0 {
+	if code, out, errs := runSch("", withEnvLayer("sch", "apply", "--podman")...); code != 0 {
 		t.Fatalf("apply: code=%d\nout=%s\nerr=%s", code, out, errs)
 	}
 	// Dry-run remove changes nothing.

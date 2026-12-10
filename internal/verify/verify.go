@@ -477,6 +477,14 @@ func (c *runCtx) checkRebuildDrift() {
 }
 
 func (c *runCtx) checkEnvLayerPropagation() {
+	if !root.EnvLayerSupported {
+		reason := policy.EnvLayerOffMacOS
+		if c.sysFileExists("/etc/profile.d", "supply-chain-hardening.sh") {
+			reason += " (a /etc/profile.d/supply-chain-hardening.sh is there, and no shell reads it)"
+		}
+		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", reason, rowMeta{skipTools: true})
+		return
+	}
 	if c.homeOnly || c.opts.ApplyRun || (c.intent != nil && !c.intent.EnvLayer) {
 		reason := "not requested by this host's configuration"
 		if c.homeOnly {
@@ -967,7 +975,9 @@ func (c *runCtx) checkRootConfigFiles() {
 	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build = true", func(b []byte) bool {
 		return uvNoBuildRe.Match(b)
 	})
-	if c.wantEnvLayer {
+	if !root.EnvLayerSupported {
+		c.checkEnvLayerPropagation() // the macOS by-design row (2D polish)
+	} else if c.wantEnvLayer {
 		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		})

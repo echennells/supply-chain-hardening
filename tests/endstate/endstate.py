@@ -1353,14 +1353,15 @@ def cmd_setup_macos(a):
     subprocess.run(["sudo", "-n", "chmod", "0755", "/opt/sch-endstate", "/opt/endstate"], check=True)
     subprocess.run(["sudo", "-n", "dscacheutil", "-flushcache"], check=False)
     time.sleep(2)
-    # A stock Mac has no /etc/profile.d. What sch says about that (evidence
-    # only), then the directory, so the env layer and the login check run.
+    # A stock Mac has no /etc/profile.d, and sch writes no env layer on macOS
+    # (no macOS shell reads one; root.EnvLayerSupported), so the Mac stays as
+    # it comes: the login check runs the shells, with no profile.d file of
+    # sch's to source. What a preflight on it says is kept as evidence.
     p = subprocess.run(["sudo", "-n", "-H", "-u", "esdev"] + sch_env("esdev", "/Users/esdev", "/usr/bin:/bin:/usr/sbin:/sbin") +
                        ["/opt/sch-endstate/sch", "preflight"], cwd="/Users/esdev", capture_output=True)
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         save(a.out, "preflight-stock-mac.txt", p.stdout + p.stderr + ("rc=%d\n" % p.returncode).encode())
-    subprocess.run(["sudo", "-n", "install", "-d", "-o", "root", "-g", "wheel", "-m", "0755", "/private/etc/profile.d"], check=True)
 
 
 def cmd_run_macos(a):
@@ -1425,7 +1426,8 @@ MUTANTS = {
          "\t\t\t_ = os.WriteFile(s.Dest, []byte(*s.Content), 0o644)\n\t\t}\n"
          "\t\tout, detail, sr, err = e.writeFile(h, name, s, opts)\n"),
     ]),
-    "profile-syntax": (("linux", "darwin"), "login", [
+    # Linux only: on macOS sch writes no profile.d script (no env layer).
+    "profile-syntax": (("linux",), "login", [
         ("internal/render/templates.go", "# System-wide supply chain hardening — loaded by /etc/profile.d/\n",
          "# System-wide supply chain hardening — loaded by /etc/profile.d/\nfi\n"),
     ]),
