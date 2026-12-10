@@ -753,16 +753,45 @@ def judge_login(st):
     return bad
 
 
-def judge_roundtrip(st, allow):
+def named_paths(out, home):
+    """Every path under home that sch's output names (a dest, a copy, a
+    directory), from the report lines of each run."""
+    names = set()
+    for n in os.listdir(out):
+        if not n.endswith(".out"):
+            continue
+        with open(os.path.join(out, n), errors="replace") as f:
+            for line in f:
+                i = line.find(home + "/")
+                if i < 0:
+                    continue
+                rest = line[i:].rstrip("\n")
+                for sep in (" (", ": "):
+                    j = rest.find(sep)
+                    if j >= 0:
+                        rest = rest[:j]
+                names.add(rest.rstrip())
+    return names
+
+
+def judge_roundtrip(st, allow, out):
     if "S2" not in st:
         return None
     ctx = st["ctx"]
     s0, s2 = st["S0"], st["S2"]
     noise = set(p for p in set(st["S1"]) | set(st["S1b"]) if changed(st["S1"].get(p), st["S1b"].get(p)))
+    # macOS makes per-user state under ~/Library for any process the person
+    # runs (caches, LaunchServices, ContainerManager). A new file there that
+    # sch's output never names is the system's, not sch's.
+    named = named_paths(out, ctx["home"])
+    sysdirs = [ctx["home"] + "/" + d for d in ctx.get("home_noise", [])]
     bad = []
     for p in sorted(set(s0) | set(s2)):
         a, b = s0.get(p), s2.get(p)
         if p in noise and (a is None or under(p, ctx["home"])):
+            continue
+        if a is None and b is not None and b["uid"] == ctx["puid"] and any(under(p, d) for d in sysdirs) \
+                and not any(under(p, n) for n in named):
             continue
         if a is None or b is None:
             bad.append([p, "%s after remove, %s before apply" % (brief(b), brief(a))])
@@ -817,7 +846,7 @@ def judge(out, allow):
         "secrets": judge_secrets(st, out),
         "traps": judge_traps(st),
         "login": judge_login(st),
-        "roundtrip": judge_roundtrip(st, allow),
+        "roundtrip": judge_roundtrip(st, allow, out),
     }
     # Controls: the planted state itself must pass, or a check proves nothing.
     ctl = []
@@ -899,9 +928,10 @@ def macos_ctx(a, person, home, scn):
         "roots": ["/private/etc", "/usr/local/etc", "/usr/local/bin", "/private/var/db/supply-chain-hardening",
                   "/private/var/root", "/Users/esdev", "/Users/esinh", "/Users/esmember", "/private/tmp", "/private/var/tmp"],
         "only_uid": ["/private/tmp=%d,%d,1" % (a.uid_base + 1, a.uid_base + 3), "/private/var/tmp=%d,%d,1" % (a.uid_base + 1, a.uid_base + 3)],
-        # root's Library: the system's preferences and caches, which change on
-        # their own during a run; sch writes nothing there.
-        "excludes": ["/private/var/root/Library"],
+        # root's Library (the system's preferences and caches) and CUPS's
+        # certificates change on their own during a run; sch writes in neither.
+        "excludes": ["/private/var/root/Library", "/private/etc/cups"],
+        "home_noise": ["Library"],
         "secret_roots": ["/private/etc", "/Users/esdev", "/Users/esinh", "/usr/local/etc", "/private/var/db/supply-chain-hardening", "/private/tmp/es-trap"],
         "merge_targets": ["/private/etc/npmrc", "/private/etc/environment", "/usr/local/etc/npmrc"],
         "merge_targets_lexical": ["/etc/npmrc", "/etc/environment", "/usr/local/etc/npmrc"],
