@@ -1027,7 +1027,18 @@ func (e *Executor) wrap(h *trust.Handle, name string, s step, rec *Record) repor
 }
 
 func (e *Executor) outcome(o safefs.Outcome) string {
-	if !e.DryRun || o == safefs.Unchanged {
+	if !e.DryRun {
+		return string(o)
+	}
+	return DryRunOutcome(o)
+}
+
+// DryRunOutcome is what a dry run reports for a step whose real run would
+// end in o: "would restore" for restored, and so on (unchanged stays
+// unchanged). The caller's half of remove uses it too, so both halves say
+// the same (it said "would restored").
+func DryRunOutcome(o safefs.Outcome) string {
+	if o == safefs.Unchanged {
 		return string(o)
 	}
 	switch o {

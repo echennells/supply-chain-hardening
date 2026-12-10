@@ -1163,7 +1163,7 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
 		}
 		if ent.ACLRefusal != "" {
-			return "", refusal(dir, name, ent.ACLRefusal+"; left alone (backup kept at "+backup+")", nil)
+			return "", refusal(dir, name, ent.ACLRefusal+"; left alone", nil)
 		}
 		if ent.ACL {
 			return "", refusal(dir, name, "has an ACL, which a restore would not keep, so who may read it could change; left alone", nil)

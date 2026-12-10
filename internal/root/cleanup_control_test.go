@@ -91,7 +91,6 @@ func TestP2D2_6WayOutReadsBackAsThePath(t *testing.T) {
 		entry := RecordEntry{Prior: PriorBackup, Backup: "x.1.2026-12-09@00:00:00~"}
 		for _, detail := range []string{
 			Refusal(dest, dest+": "+WhatChanged, entry, nil),
-			ForgetNotRefused(dest, report.Result{Outcome: "would restore", Detail: "restored from " + dest + ".1~"}),
 		} {
 			var b bytes.Buffer
 			report.Print(&b, []report.Result{{Op: opRemoveFile, Dest: dest, Outcome: report.Refused, Detail: detail}})
@@ -100,11 +99,8 @@ func TestP2D2_6WayOutReadsBackAsThePath(t *testing.T) {
 				t.Fatalf("%q: the printed line is not printable ASCII: %q", dest, line)
 			}
 			word := ""
-			for _, f := range []string{"then run sch remove ", "Run sch remove without "} {
-				if _, rest, ok := strings.Cut(line, f); ok {
-					word, _, _ = strings.Cut(rest, " (it drops")
-					word, _, _ = strings.Cut(word, " to let remove handle it")
-				}
+			if _, rest, ok := strings.Cut(line, "then run sch remove "); ok {
+				word, _, _ = strings.Cut(rest, " (it drops")
 			}
 			if !strings.HasPrefix(word, "--forget=") {
 				t.Fatalf("%q: no way out found in %q", dest, line)

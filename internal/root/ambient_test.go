@@ -269,13 +269,21 @@ var ambientAllow = map[string]allow{
 	"runtime.LockOSThread":          {why: "keeps Pdeathsig tied to the thread that started the child", in: inProc},
 	"runtime.UnlockOSThread":        {why: "pairs with LockOSThread", in: inProc},
 
-	// Signals stop root-apply and root-remove between steps.
-	"signal.NotifyContext": {why: "a signal cancels the run between steps (I5)", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGINT":       {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGTERM":      {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
-	"syscall.SIGHUP":       {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
-	"signal.Ignore":        {why: "P2D1-1: a write past a file size limit fails, it does not kill", in: []string{"internal/proc.ResetLimits"}},
-	"syscall.SIGXFSZ":      {why: "the file size limit's signal, ignored", in: []string{"internal/proc.ResetLimits"}},
+	// Signals stop root-apply and root-remove between steps (I5), or are
+	// dropped (CLN1-1): the caller's signal never ends root between a write
+	// and its record.
+	"signal.Notify":   {why: "catches the signals the caller can send root (I5, CLN1-1)", in: []string{"cmd/sch.rootContext"}},
+	"os.Signal":       {why: "the type of a caught signal", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGINT":  {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGHUP":  {why: "stops the run between steps", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGQUIT": {why: "stops the run between steps (CLN1-1: Go's default ended it with a goroutine dump)", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGTSTP": {why: "caught and dropped: root is not stopped part way (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGTTIN": {why: "caught and dropped: root is not stopped part way (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGTTOU": {why: "caught and dropped: root is not stopped part way (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
+	"syscall.SIGPIPE": {why: "caught and dropped: a write to a closed output fails, it does not end root (CLN1-1)", in: []string{"cmd/sch.rootContext"}},
+	"signal.Ignore":   {why: "P2D1-1: a write past a file size limit fails, it does not kill", in: []string{"internal/proc.ResetLimits"}},
+	"syscall.SIGXFSZ": {why: "the file size limit's signal, ignored", in: []string{"internal/proc.ResetLimits"}},
 
 	// The account database (a static build reads /etc/passwd). $HOME is read
 	// once, by cmd/sch.callerHome (os.LookupEnv above).

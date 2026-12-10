@@ -409,7 +409,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 					notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
 				}
 			}
-			rootRs = rootHalf(r, f.opts, true)
+			rootRs = rootHalf(r, f.opts, true, stderr)
 			rootRefused = report.AnyRefused(rootRs)
 		} else {
 			rootLabel = "== root's files (sudo sch root-apply)"
@@ -456,7 +456,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			case userRefused && !f.opts.SkipRefused:
 				rootLabel = "== root's files: skipped (a step of yours was refused while it was applied)"
 			default:
-				rootRs = rootHalf(r, f.opts, false)
+				rootRs = rootHalf(r, f.opts, false, stderr)
 				rootRefused = report.AnyRefused(rootRs)
 			}
 		}
@@ -1245,13 +1245,14 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 }
 
 // rootHalf computes and applies root's steps (or previews them).
-func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
-	ctx, stop := rootContext()
-	defer stop()
+func rootHalf(r *trust.Resolver, o root.Options, dryRun bool, stderr io.Writer) []report.Result {
+	ctx, done := rootContext()
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
-	return ex.Apply(ctx, o, facts)
+	rs := ex.Apply(ctx, o, facts)
+	noteRootSignal(stderr, "root's half", done())
+	return rs
 }
 
 // cmdRootApply is the root half. It reads only Options, from stdin.
@@ -1295,7 +1296,7 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	defer r.Close()
-	rs := rootHalf(r, o, *dryRun)
+	rs := rootHalf(r, o, *dryRun, stderr)
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }

@@ -108,13 +108,26 @@ root-owned system configs.
   process inherits needs nothing: descriptors above 2 are closed on exec,
   the working directory is `/`, the environment is not read, every file is
   created 0600 or 0700 and then given its mode (so the umask does not
-  matter), and Go installs its own signal handlers. What is not a resource
-  limit can still stop a root run part way, as a crash or a power loss can:
-  a control group the caller set up (`memory.max`, `pids.max`,
-  `cgroup.kill`). An apply stopped between writing a file and writing its
-  record leaves that file out of the record: the next apply records it as
-  already holding `sch`'s content, and remove leaves it, with any 0600 copy
-  beside it.
+  matter). Signals: the caller reaches a root `sch` only through `sudo`,
+  which relays SIGINT, SIGQUIT, SIGTSTP, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1,
+  SIGUSR2 and SIGCONT, and through the terminal it runs in (SIGINT, SIGQUIT
+  and SIGTSTP from the keyboard, SIGHUP, SIGTTIN, SIGTTOU, SIGWINCH). From
+  the start of root's half until it exits, SIGINT, SIGQUIT, SIGTERM and
+  SIGHUP end the half after the step in progress: each step not started is
+  reported as interrupted, the record is written for the steps done, and
+  `sch` says which signal stopped it; a remove interrupted so keeps its
+  record for what is left, and the next remove finishes (CLN1-1). SIGTSTP,
+  SIGTTIN, SIGTTOU and SIGPIPE are caught and dropped, so root is never
+  stopped part way, and the rest do nothing to a Go program. One residual:
+  `sudo` answers a SIGALRM from the caller with SIGHUP and SIGTERM to the
+  command and, two seconds later, SIGKILL; a step still running then (only
+  on a host too loaded to finish one in two seconds) is ended there. What
+  is not a resource limit or a signal can still stop a root run part way, as
+  a crash or a power loss can: a control group the caller set up
+  (`memory.max`, `pids.max`, `cgroup.kill`). An apply stopped between
+  writing a file and writing its record leaves that file out of the record:
+  the next apply records it as already holding `sch`'s content, and remove
+  leaves it, with any 0600 copy beside it.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
@@ -145,17 +158,27 @@ root-owned system configs.
   made of the file, with its full path and whether it is still there.
   **There is one way out of every refusal:** make the file what you want by
   hand (one of the copies, say, or delete it), then run
-  `sch remove --forget=<path>`. That drops the path from `sch`'s record and
-  touches no file, neither the file nor any copy; the copies stay until you
-  delete them, and they may hold a token. The rest of the remove runs as
-  usual. `--forget` is that way out only: for a file remove does not refuse,
-  it is refused, and the file, its copies and its entry stay, so the next
-  remove handles it as usual (P2D2-2). A `--forget` path in neither record
-  is refused, and where a record was not read (`--home-only`, or a root half
-  that failed) the refusal says which (P2D2-3). Every path in a refusal is
-  one shell word: bare, single-quoted, or in `$'...'` when it holds a byte
-  outside printable ASCII (bash, zsh and ksh read that form; dash and fish do
-  not), so the way out can be pasted as printed (P2D2-6).
+  `sch remove --forget=<path>`. Remove handles that path as usual, and when
+  it is refused again, that drops the path from `sch`'s record and touches
+  no file, neither the file nor any copy; the copies stay until you delete
+  them, and they may hold a token. The rest of the remove runs as usual.
+  A refusal that only the real step meets counts the same (CLN1-2): a file
+  bind-mounted over (EBUSY), an immutable file, a read-only file system.
+  `--forget` is that way out only: a file remove can handle is handled as a
+  remove without `--forget` would, and the report says `--forget` was not
+  needed, so `sch`'s content is never left in place unrecorded (P2D2-2). A
+  dry run cannot foresee a refusal only the real step meets, so with
+  `--forget` it says what remove would do and that the path is dropped
+  instead only if that step is refused when it runs. A `--forget` path in
+  neither record is refused, and where a record was not read
+  (`--home-only`, or a root half that failed) the refusal says which
+  (P2D2-3). The path in the way out, and the path of each copy a refusal
+  names, is one shell word: bare, single-quoted, or in `$'...'` when it
+  holds a byte outside printable ASCII (bash, zsh and ksh read that form;
+  dash and fish do not), so the way out can be pasted as printed (P2D2-6).
+  A path inside the reason (what remove found) is not: it is in Go's
+  quoting, and a reason that is not printable ASCII is quoted whole
+  (CLN1-5).
 
   Remove removes empty directories created by `sch`, and removes
   `record.json` (plus `record-private.json`, `.lock` and the empty record

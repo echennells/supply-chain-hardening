@@ -8,7 +8,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,11 +129,14 @@ func TestP2D2_1OpenFileLimitRootRemove(t *testing.T) {
 // P2D2-2: sch root-remove --forget dropped any entry, a healthy one too. The
 // file kept sch's content unrecorded, the admin's next apply recorded it as
 // there before sch, and the next remove left it, with the original orphaned
-// in its 0600 copy. Now --forget drops only an entry remove refuses; for a
-// healthy one it is refused, and the file, its copy and its entry stay, so
-// the next apply and remove put the original back. On 2aae22e the forget
-// says "forgotten", and the last remove leaves sch's content.
-func TestP2D2_2ForgetOfAHealthyRootEntryIsRefused(t *testing.T) {
+// in its 0600 copy. --forget drops only an entry remove refuses; a healthy
+// one is handled as usual, as a remove without --forget would (CLN1-2: since
+// a refusal only the real step meets must be forgettable, the real step runs;
+// on 50e5a8c it was refused, "--forget is the way out of a refusal only"). A
+// dry run says it would restore the file, and what --forget would do if the
+// step were refused when it runs. On 2aae22e the forget said "forgotten",
+// and the last remove left sch's content.
+func TestP2D2_2ForgetOfAHealthyRootEntryIsHandledAsUsual(t *testing.T) {
 	testfs.RequireRoot(t)
 	const pip = "/etc/pip.conf"
 	tr := fakeHost(t)
@@ -148,31 +150,30 @@ func TestP2D2_2ForgetOfAHealthyRootEntryIsRefused(t *testing.T) {
 
 	snap := tr.Snapshot()
 	code, out := p2d2RootRemove(t, "--dry-run", "--forget="+pip)
-	if line := p2d2Line(out, pip); code == 0 || !strings.HasPrefix(line, "refused") || !strings.Contains(line, "--forget is the way out of a refusal only") {
+	if line := p2d2Line(out, pip); code != 0 || !strings.HasPrefix(line, "would restore") || !strings.HasSuffix(line, "; "+root.ForgetIfRefused) {
 		t.Fatalf("P2D2-2: root-remove --dry-run --forget of a healthy entry: code %d, %q\n%s", code, line, out)
 	}
 	tr.SameSnapshot(snap)
 
 	code, out = p2d2RootRemove(t, "--forget="+pip)
 	line := p2d2Line(out, pip)
-	if code == 0 || !strings.HasPrefix(line, "refused") || !strings.Contains(line, "--forget is the way out of a refusal only") ||
-		!strings.Contains(line, "Run sch remove without --forget="+pip) {
+	if code != 0 || !strings.HasPrefix(line, "restored") || !strings.HasSuffix(line, "; "+root.ForgetNotNeeded) {
 		t.Fatalf("P2D2-2: root-remove --forget of a healthy entry: code %d, %q\n%s", code, line, out)
 	}
-	if got, _ := tr.Read(pip); got != written {
-		t.Fatalf("P2D2-2: the refused forget changed %s", pip)
+	if got, _ := tr.Read(pip); got != p2d2Orig {
+		t.Fatalf("P2D2-2: after remove --forget, %s is %q, not the original", pip, got)
 	}
-	if got := p2d2Copies(tr, pip); !slices.Equal(got, copies) {
-		t.Fatalf("P2D2-2: the refused forget changed the copies: %v -> %v", copies, got)
+	if got := p2d2Copies(tr, pip); len(got) != 0 {
+		t.Fatalf("P2D2-2: the copy is still there: %v", got)
 	}
-	if rec, _ := tr.Read(p2d2RecPath); !strings.Contains(rec, `"`+pip+`"`) {
-		t.Fatalf("P2D2-2: %s left root's record:\n%s", pip, rec)
+	if rec, ok := tr.Read(p2d2RecPath); ok && strings.Contains(rec, `"`+pip+`"`) {
+		t.Fatalf("P2D2-2: %s is still in root's record:\n%s", pip, rec)
 	}
 
 	// The admin's next apply and remove (review P2D2-2, F5).
 	p2d2RootApply(t, tr, p2d2Opts(48))
 	if code, out = p2d2RootRemove(t); code != 0 {
-		t.Fatalf("remove after the refused forget and an apply: code %d\n%s", code, out)
+		t.Fatalf("remove after the forget and an apply: code %d\n%s", code, out)
 	}
 	if got, _ := tr.Read(pip); got != p2d2Orig {
 		t.Fatalf("P2D2-2: after the forget, an apply and a remove, %s is %q, not the original", pip, got)
@@ -180,28 +181,30 @@ func TestP2D2_2ForgetOfAHealthyRootEntryIsRefused(t *testing.T) {
 }
 
 // P2D2-2, the caller's half: the same rule for the caller's own record.
-func TestP2D2_2ForgetOfAHealthyUserEntryIsRefused(t *testing.T) {
+func TestP2D2_2ForgetOfAHealthyUserEntryIsHandledAsUsual(t *testing.T) {
 	const pip = "/home/u/.config/pip/pip.conf"
 	tr := xr1UserHost(t)
 	p2d2UserApply(t, tr)
-	written, ok := tr.Read(pip)
-	if !ok {
+	if !tr.Exists(pip) {
 		t.Fatalf("setup: apply wrote no %s", pip)
 	}
-	out := xr1RunUser(t, tr, "remove", "--home-only", "--forget="+pip)
-	if line := p2d2Line(out, pip); !strings.Contains(out, "EXIT 1") || !strings.HasPrefix(line, "refused") ||
-		!strings.Contains(line, "--forget is the way out of a refusal only") {
+	snap := tr.Snapshot()
+	out := xr1RunUser(t, tr, "remove", "--home-only", "--dry-run", "--forget="+pip)
+	if line := p2d2Line(out, pip); !strings.Contains(out, "EXIT 0") || !strings.HasPrefix(line, "would remove") ||
+		!strings.HasSuffix(line, root.ForgetIfRefused) {
+		t.Fatalf("P2D2-2: remove --dry-run --forget of a healthy entry of yours: %q\n%s", line, out)
+	}
+	tr.SameSnapshot(snap)
+	out = xr1RunUser(t, tr, "remove", "--home-only", "--forget="+pip)
+	if line := p2d2Line(out, pip); !strings.Contains(out, "EXIT 0") || !strings.HasPrefix(line, "removed") ||
+		!strings.HasSuffix(line, root.ForgetNotNeeded) {
 		t.Fatalf("P2D2-2: remove --forget of a healthy entry of yours: %q\n%s", line, out)
 	}
-	if got, _ := tr.Read(pip); got != written {
-		t.Fatalf("P2D2-2: the refused forget changed %s", pip)
+	if tr.Exists(pip) {
+		t.Fatalf("P2D2-2: remove --forget left %s, which sch made", pip)
 	}
-	if rec, _ := tr.Read(xr1UserRec); !strings.Contains(rec, `"`+pip+`"`) {
-		t.Fatalf("P2D2-2: %s left your record", pip)
-	}
-	out = xr1RunUser(t, tr, "remove", "--home-only")
-	if !strings.Contains(out, "EXIT 0") || tr.Exists(pip) {
-		t.Fatalf("remove after the refused forget: %s present %v\n%s", pip, tr.Exists(pip), out)
+	if rec, ok := tr.Read(xr1UserRec); ok && strings.Contains(rec, `"`+pip+`"`) {
+		t.Fatalf("P2D2-2: %s is still in your record", pip)
 	}
 }
 
