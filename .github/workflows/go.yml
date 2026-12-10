@@ -91,6 +91,7 @@ jobs:
         run: go test -race -count=1 ./...
 
       - name: go test -race as root (skipping a root test fails)
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           # Readable and traversable by uid 1000: the runas tests re-execute
