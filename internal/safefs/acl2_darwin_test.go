@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -93,7 +94,8 @@ func lsIndex(t *testing.T, path, want string) (int, string) {
 	return -1, string(out)
 }
 
-var wayOut = regexp.MustCompile(`see it with: ls -led? (\S+); remove that entry with: (chmod -a# (\d+) (\S+))`)
+// As root the command starts with sudo: root's files are root's to change.
+var wayOut = regexp.MustCompile(`see it with: ls -led? (\S+); remove that entry with: ((?:sudo )?chmod -a# (\d+) (\S+))`)
 
 // runWayOut finds the command a refusal gives, checks that it names entry
 // want of the directory's ACL as ls -le numbers it, and runs it. The
@@ -105,6 +107,9 @@ func runWayOut(t *testing.T, refusal, path, host, want string) {
 	m := wayOut.FindStringSubmatch(refusal)
 	if m == nil {
 		t.Fatalf("no way out in %q", refusal)
+	}
+	if strings.HasPrefix(m[2], "sudo ") != (os.Geteuid() == 0) {
+		t.Errorf("euid %d: %q; want sudo exactly when root runs it", os.Geteuid(), m[2])
 	}
 	at, listing := lsIndex(t, host, want)
 	if m[1] != path || m[4] != path || m[3] != strconv.Itoa(at) {
@@ -259,7 +264,7 @@ func TestDarwinCopyReuseSkipsExposed(t *testing.T) {
 	if cp, reused, err := CopyBesideDedup(h, "old"); err != nil || !reused || cp != cp1 {
 		t.Fatalf("CONTROL: second copy %q reused %v %v; want %q reused", cp, reused, err, cp1)
 	}
-	chmodPlusA(t, "user:daemon allow read", cp1)
+	chmodPlusA(t, "user:daemon allow read", b+"/plain/"+filepath.Base(cp1)) // cp1 is the path as the resolver sees it
 	cp3, reused, err := CopyBesideDedup(h, "old")
 	if err != nil || reused || cp3 == cp1 {
 		t.Errorf("euid %d: copy after daemon was let read %s: %q reused %v %v; want a new copy", os.Geteuid(), cp1, cp3, reused, err)

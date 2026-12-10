@@ -74,7 +74,7 @@ func runSteps(t *testing.T, tr *testfs.Tree, mode string, steps ...string) ([]re
 	return rs, made
 }
 
-var planWayOut = regexp.MustCompile(`remove that entry with: chmod -a# (\d+) (\S+)`)
+var planWayOut = regexp.MustCompile(`remove that entry with: chmod -a# (\d+) (\S+)`) // uid 1000: no sudo
 
 func TestUserHalfDecision31Darwin(t *testing.T) {
 	tr := testfs.New(t)

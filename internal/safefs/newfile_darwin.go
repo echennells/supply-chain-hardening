@@ -16,6 +16,7 @@ package safefs
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -139,9 +140,19 @@ func newDirReason(dir string, why trust.ACLWhy, at int, levels int, tail string)
 	}
 	s += "; " + tail + "; see it with: ls -led " + shq(dir)
 	if why == trust.ACLWrites && at >= 0 {
-		s += fmt.Sprintf("; remove that entry with: chmod -a# %d %s", at, shq(dir))
+		s += fmt.Sprintf("; remove that entry with: %schmod -a# %d %s", sudo(), at, shq(dir))
 	}
 	return s
+}
+
+// sudo prefixes the commands a refusal gives when root makes the change: the
+// directories and files root writes are root's, and only root may change
+// their ACL.
+func sudo() string {
+	if os.Geteuid() == 0 {
+		return "sudo "
+	}
+	return ""
 }
 
 // newFileReason says why a new file of mode perm in dir is refused: entry at
@@ -162,7 +173,7 @@ func newFileReason(dir string, why trust.ACLWhy, at int, perm uint32, tail strin
 	}
 	s += "; " + tail + "; see it with: ls -led " + shq(dir)
 	if at >= 0 {
-		s += fmt.Sprintf("; remove that entry with: chmod -a# %d %s", at, shq(dir))
+		s += fmt.Sprintf("; remove that entry with: %schmod -a# %d %s", sudo(), at, shq(dir))
 	}
 	return s
 }
@@ -190,7 +201,7 @@ func aclFlags(dir *trust.Handle, name string, fd int, info trust.Info) (acl, dac
 	}
 	if !kept {
 		return true, false, "has ACL entries of its own, which a rewrite would not keep (a new file gets only the entries its directory passes on), so who may read it could change; see them with: ls -le " +
-			shq(p) + "; if they are not needed, remove them with: chmod -N " + shq(p), nil
+			shq(p) + "; if they are not needed, remove them with: " + sudo() + "chmod -N " + shq(p), nil
 	}
 	return false, false, "", nil
 }
@@ -200,11 +211,11 @@ func aclFlags(dir *trust.Handle, name string, fd int, info trust.Info) (acl, dac
 func fileACLReason(p string, why trust.ACLWhy, at int, perm uint32) string {
 	switch why {
 	case trust.ACLReads:
-		return fmt.Sprintf("has entry %d in its ACL, which allows reading, and its mode (%04o) does not let everyone read, so it may already be readable beyond its mode; see it with: ls -le %s; remove that entry with: chmod -a# %d %s",
-			at, perm, shq(p), at, shq(p))
+		return fmt.Sprintf("has entry %d in its ACL, which allows reading, and its mode (%04o) does not let everyone read, so it may already be readable beyond its mode; see it with: ls -le %s; remove that entry with: %schmod -a# %d %s",
+			at, perm, shq(p), sudo(), at, shq(p))
 	case trust.ACLWrites:
-		return fmt.Sprintf("has entry %d in its ACL, which allows changing it (a write or security right) beyond its mode; see it with: ls -le %s; remove that entry with: chmod -a# %d %s",
-			at, shq(p), at, shq(p))
+		return fmt.Sprintf("has entry %d in its ACL, which allows changing it (a write or security right) beyond its mode; see it with: ls -le %s; remove that entry with: %schmod -a# %d %s",
+			at, shq(p), sudo(), at, shq(p))
 	}
 	return "has an ACL that cannot be parsed; see it with: ls -le " + shq(p)
 }

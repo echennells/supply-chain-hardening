@@ -156,7 +156,10 @@ func TestDarwinFileRefusalWayOutWorks(t *testing.T) {
 		t.Errorf("allow after the way out: still refused: %s", ent.ACLRefusal)
 	}
 	ent = read("aclfile")
-	const clear = "if they are not needed, remove them with: chmod -N /plain/aclfile"
+	clear := "if they are not needed, remove them with: chmod -N /plain/aclfile"
+	if os.Geteuid() == 0 {
+		clear = "if they are not needed, remove them with: sudo chmod -N /plain/aclfile"
+	}
 	if !ent.ACL || !strings.Contains(ent.ACLRefusal, clear) {
 		t.Fatalf("aclfile: ACL %v %q; want %q", ent.ACL, ent.ACLRefusal, clear)
 	}
