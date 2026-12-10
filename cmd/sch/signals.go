@@ -57,12 +57,9 @@ import (
 // loss) can still leave a file out of the record (docs/v3/README.md,
 // docs/v3/inherited-state.md).
 type stops struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	c      chan os.Signal
-	quit   chan struct{}
-	done   chan struct{}
-	got    os.Signal
+	ctx context.Context
+	c   chan os.Signal
+	got os.Signal // set before ctx is cancelled
 }
 
 // stopNames are the signals that stop a run, by name.
@@ -88,19 +85,15 @@ func startStops(asRoot bool) *stops {
 		signal.Ignore(syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &stops{ctx: ctx, cancel: cancel, c: make(chan os.Signal, 1), quit: make(chan struct{}), done: make(chan struct{})}
+	s := &stops{ctx: ctx, c: make(chan os.Signal, 1)}
 	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		if !signal.Ignored(sig) {
 			signal.Notify(s.c, sig)
 		}
 	}
 	go func() {
-		defer close(s.done)
-		select {
-		case s.got = <-s.c:
-			cancel()
-		case <-s.quit:
-		}
+		s.got = <-s.c
+		cancel()
 	}()
 	return s
 }
@@ -111,18 +104,20 @@ func startStops(asRoot bool) *stops {
 // ignores stays ignored, until the process exits: a stop signal after this
 // point changes nothing, and does not end the process either (with Go's
 // default back, a late SIGINT would end it before it printed this note, and
-// with the exit status of a signal).
+// with the exit status of a signal). It wakes no goroutine: one woken here,
+// as the process exits, made the runtime start a thread whose clone the
+// exit cut short, and the privilege-separation harness rightly refuses a
+// trace with a process it cannot place (CI, privsep v3-05 on ca0e40b).
 func (s *stops) end() string {
-	close(s.quit)
-	<-s.done
-	if s.got == nil {
-		select {
-		case s.got = <-s.c: // came as the command returned
-		default:
-		}
+	if s.ctx.Err() != nil {
+		return stopNames[s.got]
 	}
-	s.cancel()
-	return stopNames[s.got]
+	select {
+	case sig := <-s.c: // came as the command returned
+		return stopNames[sig]
+	default:
+		return ""
+	}
 }
 
 // stoppedNote is the line a run a stop signal cut short ends with.
