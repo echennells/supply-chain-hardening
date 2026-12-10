@@ -125,9 +125,14 @@ fi
 python3 -IS /opt/privsep/lib/snapshot.py /var/lib/privsep/snapshot.jsonl > "$OUT/snapshot.log" 2>&1 ||
   herr "the filesystem snapshot failed"
 gzip -c /var/lib/privsep/snapshot.jsonl > "$OUT/snapshot.jsonl.gz"
+# The listener acks after it has fsynced the record, and on a CI runner that
+# fsync can take seconds: in privsep run 48599757995 (END1-9) the closing
+# heartbeat was in markers.log 3.7 s after "phase done", and ctl's 10 s
+# timeout ran out before the ack. 60 s; a listener that never acks still
+# fails the run.
 ctl() {
   python3 -IS -c 'import socket,sys
-s=socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect("/var/lib/privsep/ctl.sock")
+s=socket.socket(socket.AF_UNIX); s.settimeout(60); s.connect("/var/lib/privsep/ctl.sock")
 s.sendall((sys.argv[1] + " " + sys.argv[2]).encode()); s.shutdown(1)
 sys.exit(0 if s.recv(8) == b"ok" else 1)' "$CTL_TOKEN" "$1"
 }

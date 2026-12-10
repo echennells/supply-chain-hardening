@@ -418,7 +418,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 					notes = append(notes, fmt.Sprintf("root's home (%s) cannot be inspected without root; its sudo-coverage files (.yarnrc.yml, .cargo/cooldown.toml, composer config.json) were not checked in this preview", root.RootHome))
 				}
 			}
-			rootRs = rootHalf(r, f.opts, true)
+			rootRs = rootHalf(r, f.opts, true, stderr)
 			rootRefused = report.AnyRefused(rootRs)
 		} else {
 			rootLabel = "== root's files (sudo sch root-apply)"
@@ -466,7 +466,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			case userRefused && !f.opts.SkipRefused:
 				rootLabel = "== root's files: skipped (a step of yours was refused while it was applied)"
 			default:
-				rootRs = rootHalf(r, f.opts, false)
+				rootRs = rootHalf(r, f.opts, false, stderr)
 				rootRefused = report.AnyRefused(rootRs)
 			}
 		}
@@ -580,6 +580,10 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	return exit(failed)
 }
 
+// skipRefusedRecordWording replaces safefs.RefusedBeforeWrite in the record's
+// refusal when a --skip-refused run wrote the other files (END1-7).
+const skipRefusedRecordWording = "not written; the files not refused were (--skip-refused)"
+
 // recordUser writes the per-user record after a real apply of the user half
 // (saveUserRecord), and adds its refused step to rs when it is refused for
 // the ACL entries it would inherit: as the dry run judged it (refusal, from
@@ -589,6 +593,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 // entry on.
 func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, rs []report.Result, refusal *report.Result) ([]report.Result, string) {
 	note := ""
+	judged := refusal != nil
 	if refusal == nil {
 		note, refusal = saveUserRecord(r, ex, euid, pr, f, p, rs)
 	}
@@ -596,6 +601,12 @@ func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result,
 		return rs, note
 	}
 	rr := *refusal
+	if judged {
+		// The dry run refused it before anything was written; a real run
+		// gets here past that refusal only with --skip-refused, which wrote
+		// the files not refused (END1-7).
+		rr.Detail = strings.Replace(rr.Detail, safefs.RefusedBeforeWrite, skipRefusedRecordWording, 1)
+	}
 	if ex.InheritedRefusals() == 0 {
 		if dirs := ex.MadeDirsPassingOn(); len(dirs) > 0 {
 			rr.Detail += "; " + safefs.MadeDirsWayOut(dirs)
@@ -688,7 +699,7 @@ func parseReportSummary(out string) (checked, changed, refused int) {
 		default:
 			continue
 		}
-		if op == "ensure_dir" || op == "remove_dir" || op == "record" {
+		if !report.CountsAsFile(op, outcome) {
 			if outcome == report.Refused {
 				refused++
 			}
@@ -1281,13 +1292,14 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 }
 
 // rootHalf computes and applies root's steps (or previews them).
-func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
-	ctx, stop := rootContext()
-	defer stop()
+func rootHalf(r *trust.Resolver, o root.Options, dryRun bool, stderr io.Writer) []report.Result {
+	ctx, done := rootContext()
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
-	return ex.Apply(ctx, o, facts)
+	rs := ex.Apply(ctx, o, facts)
+	noteRootSignal(stderr, "root's half", done())
+	return rs
 }
 
 // cmdRootApply is the root half. It reads only Options, from stdin.
@@ -1331,7 +1343,7 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	defer r.Close()
-	rs := rootHalf(r, o, *dryRun)
+	rs := rootHalf(r, o, *dryRun, stderr)
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }

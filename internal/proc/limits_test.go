@@ -146,10 +146,9 @@ func TestResetLimitsRaisesALoweredSoftLimit(t *testing.T) {
 	}
 }
 
-// The process limit is never refused: root of the initial user namespace is
-// not held to it, and in a rootless container its hard limit is finite and
-// shared with every process of root's uid outside, so refusing it would
-// refuse every such container. A finite hard limit passes.
+// A finite process limit at or above the floor is not refused: a rootless
+// container's hard limit is finite, so refusing every finite one would
+// refuse every such container (CLN1-3 below: one under the floor is).
 func TestResetLimitsDoesNotRefuseAFiniteProcessLimit(t *testing.T) {
 	var cur unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NPROC, &cur); err != nil {

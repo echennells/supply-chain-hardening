@@ -41,7 +41,35 @@ var (
 	mac2RecordLine = regexp.MustCompile(`(?m)^refused +record +` + regexp.QuoteMeta(mac2Rec) + `: (.*)$`)
 	mac2AnyWayOut  = regexp.MustCompile(`chmod (-a# \d+|-N) ('[^']*'|\$'[^']*'|[^\s;]+)`)
 	mac2DirWayOut  = regexp.MustCompile(`chmod -N ('[^']*'|\$'[^']*'|[^\s;]+)`)
+
+	// END1-7: a result line, and the summary's three counts.
+	end17Line    = regexp.MustCompile(`(?m)^(created|replaced|unchanged|updated|refused|skipped|kept|would [a-z]+) +([a-z_]+) +/`)
+	end17Summary = regexp.MustCompile(`(?m)^sch: (?:apply finished with refusals|dry run complete) \((\d+) files checked, (\d+) (?:would change|changed), (\d+) refused\)$`)
 )
+
+// end17Counts: the summary counts every refused line as refused, and every
+// line but a directory's as checked: the record's refusal is a file sch did
+// not write, as a refused file is (END1-7: it was counted as refused only).
+func end17Counts(t *testing.T, out string) {
+	t.Helper()
+	m := end17Summary.FindStringSubmatch(out)
+	if m == nil {
+		t.Errorf("END1-7: no summary line:\n%s", out)
+		return
+	}
+	checked, refused := 0, 0
+	for _, l := range end17Line.FindAllStringSubmatch(out, -1) {
+		if l[2] != "ensure_dir" && l[2] != "remove_dir" {
+			checked++
+		}
+		if l[1] == "refused" {
+			refused++
+		}
+	}
+	if m[1] != fmt.Sprint(checked) || m[3] != fmt.Sprint(refused) {
+		t.Errorf("END1-7: the summary says %s checked and %s refused; the lines give %d and %d:\n%s", m[1], m[3], checked, refused, out)
+	}
+}
 
 // TestHelperMAC2User runs sch as the account it is started as, with the root
 // half stubbed out (as TestHelperXR1User does on Linux).
@@ -102,6 +130,10 @@ func TestMAC2_2RecordRefusedWritesNothingDarwin(t *testing.T) {
 	if !strings.Contains(out, "EXIT 1") || !mac2RecordLine.MatchString(out) {
 		t.Errorf("MAC2-2: the dry run does not refuse the record:\n%s", out)
 	}
+	end17Counts(t, out)
+	if m := mac2RecordLine.FindStringSubmatch(out); m != nil && !strings.Contains(m[1], "refused before anything is written") {
+		t.Errorf("END1-7: the dry run's record refusal: %q", m[1])
+	}
 	tr.SameSnapshot(before)
 
 	out = mac2RunUser(t, tr, "apply", "--home-only")
@@ -137,6 +169,12 @@ func TestMAC2_2RecordRefusedSkipRefusedDarwin(t *testing.T) {
 		t.Fatalf("MAC2-2: no refusal line for the record:\n%s", out)
 	}
 	detail := m[1]
+	// END1-7: the files not refused were written, so the record's refusal
+	// does not say it came before anything was written.
+	if strings.Contains(detail, "before anything is written") || !strings.Contains(detail, "not written; the files not refused were (--skip-refused)") {
+		t.Errorf("END1-7: the record's refusal in a --skip-refused run that wrote files: %q", detail)
+	}
+	end17Counts(t, out)
 	made := []string{"/home/u/.config/pip", "/home/u/.config/pypoetry", "/home/u/.config/uv"}
 	var listed []string
 	for _, l := range mac2DirWayOut.FindAllStringSubmatch(detail, -1) {

@@ -77,10 +77,10 @@ root-owned system configs.
   `sch preflight` does not read it, and says that the private hashes were not
   checked (XF1-3). A root record in an earlier v3 format is refused as
   unreadable.
-- **A root `sch` takes none of its caller's resource limits** (P2D1-1,
-  P2D2-1). `sudo` passes the caller's limits on, and a low file size or open
-  file limit made root replace files and then fail before it wrote its
-  record. Before it writes anything, `root-apply`, `root-remove`, and `apply`
+- **A root `sch` raises its caller's resource limits, or refuses** (P2D1-1,
+  P2D2-1, CLN1-3; one residual below). `sudo` passes the caller's limits on,
+  and a low file size or open file limit made root replace files and then
+  fail before it wrote its record. Before it writes anything, `root-apply`, `root-remove`, and `apply`
   or `remove` run as root set the core dump limit to 0 (a process that reads
   root-only files never leaves a core); raise the file size, CPU time,
   real-time CPU time (Linux), address space and data limits to unlimited,
@@ -88,22 +88,46 @@ root-owned system configs.
   those that root cannot raise that far (a hard limit the caller lowered,
   where `sch` is not root of the initial user namespace, as in a rootless
   container) is refused before anything is written, and the refusal names
-  it. The process limit is raised to unlimited where it can be, and never
-  refused: the kernel does not hold root of the initial user namespace to
-  it. A write past a limit fails rather than kills (SIGXFSZ is
-  ignored). No other limit can stop it: the resident set, file lock and
-  pending signal limits are not enforced, and `sch` uses no locked memory,
-  message queue, nice value or real-time priority. The rest of what a
+  it. The process limit is raised to unlimited where it can be (root of
+  the initial user namespace, which the kernel does not hold to it anyway).
+  Root of another user namespace (a rootless container, an unprivileged LXC)
+  is held to it, and a thread past it ends `sch` with a fatal error, so
+  there its soft limit is raised to its hard limit, and a hard limit under
+  64 is refused before anything is written (CLN1-3; a root run has at most
+  14 threads, MEASURED). The residual: the kernel counts against that limit
+  every process and thread of root's uid in the namespace, and holds the
+  namespace to the limit of the one that made it, so with enough other
+  processes of that uid running a thread can still fail to start part
+  way. A write past a limit fails rather than kills (SIGXFSZ is
+  ignored). No other limit can stop it: the resident set and file lock
+  limits are not enforced; the pending signal limit holds back only queued
+  signals (real-time ones, or `sigqueue`), which `sch` neither sends nor
+  catches, and a standard signal past it is still delivered, without its
+  extra information (CLN1-7); and `sch` uses no locked memory, message
+  queue, nice value or real-time priority. The rest of what a
   process inherits needs nothing: descriptors above 2 are closed on exec,
   the working directory is `/`, the environment is not read, every file is
   created 0600 or 0700 and then given its mode (so the umask does not
-  matter), and Go installs its own signal handlers. What is not a resource
-  limit can still stop a root run part way, as a crash or a power loss can:
-  a control group the caller set up (`memory.max`, `pids.max`,
-  `cgroup.kill`). An apply stopped between writing a file and writing its
-  record leaves that file out of the record: the next apply records it as
-  already holding `sch`'s content, and remove leaves it, with any 0600 copy
-  beside it.
+  matter). Signals: the caller reaches a root `sch` only through `sudo`,
+  which relays SIGINT, SIGQUIT, SIGTSTP, SIGTERM, SIGHUP, SIGPIPE, SIGUSR1,
+  SIGUSR2 and SIGCONT, and through the terminal it runs in (SIGINT, SIGQUIT
+  and SIGTSTP from the keyboard, SIGHUP, SIGTTIN, SIGTTOU, SIGWINCH). From
+  the start of root's half until it exits, SIGINT, SIGQUIT, SIGTERM and
+  SIGHUP end the half after the step in progress: each step not started is
+  reported as interrupted, the record is written for the steps done, and
+  `sch` says which signal stopped it; a remove interrupted so keeps its
+  record for what is left, and the next remove finishes (CLN1-1). SIGTSTP,
+  SIGTTIN, SIGTTOU and SIGPIPE are caught and dropped, so root is never
+  stopped part way, and the rest do nothing to a Go program. One residual:
+  `sudo` answers a SIGALRM from the caller with SIGHUP and SIGTERM to the
+  command and, two seconds later, SIGKILL; a step still running then (only
+  on a host too loaded to finish one in two seconds) is ended there. What
+  is not a resource limit or a signal can still stop a root run part way, as
+  a crash or a power loss can: a control group the caller set up
+  (`memory.max`, `pids.max`, `cgroup.kill`). An apply stopped between
+  writing a file and writing its record leaves that file out of the record:
+  the next apply records it as already holding `sch`'s content, and remove
+  leaves it, with any 0600 copy beside it.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
@@ -134,17 +158,27 @@ root-owned system configs.
   made of the file, with its full path and whether it is still there.
   **There is one way out of every refusal:** make the file what you want by
   hand (one of the copies, say, or delete it), then run
-  `sch remove --forget=<path>`. That drops the path from `sch`'s record and
-  touches no file, neither the file nor any copy; the copies stay until you
-  delete them, and they may hold a token. The rest of the remove runs as
-  usual. `--forget` is that way out only: for a file remove does not refuse,
-  it is refused, and the file, its copies and its entry stay, so the next
-  remove handles it as usual (P2D2-2). A `--forget` path in neither record
-  is refused, and where a record was not read (`--home-only`, or a root half
-  that failed) the refusal says which (P2D2-3). Every path in a refusal is
-  one shell word: bare, single-quoted, or in `$'...'` when it holds a byte
-  outside printable ASCII (bash, zsh and ksh read that form; dash and fish do
-  not), so the way out can be pasted as printed (P2D2-6).
+  `sch remove --forget=<path>`. Remove handles that path as usual, and when
+  it is refused again, that drops the path from `sch`'s record and touches
+  no file, neither the file nor any copy; the copies stay until you delete
+  them, and they may hold a token. The rest of the remove runs as usual.
+  A refusal that only the real step meets counts the same (CLN1-2): a file
+  bind-mounted over (EBUSY), an immutable file, a read-only file system.
+  `--forget` is that way out only: a file remove can handle is handled as a
+  remove without `--forget` would, and the report says `--forget` was not
+  needed, so `sch`'s content is never left in place unrecorded (P2D2-2). A
+  dry run cannot foresee a refusal only the real step meets, so with
+  `--forget` it says what remove would do and that the path is dropped
+  instead only if that step is refused when it runs. A `--forget` path in
+  neither record is refused, and where a record was not read
+  (`--home-only`, or a root half that failed) the refusal says which
+  (P2D2-3). The path in the way out, and the path of each copy a refusal
+  names, is one shell word: bare, single-quoted, or in `$'...'` when it
+  holds a byte outside printable ASCII (bash, zsh and ksh read that form;
+  dash and fish do not), so the way out can be pasted as printed (P2D2-6).
+  A path inside the reason (what remove found) is not: it is in Go's
+  quoting, and a reason that is not printable ASCII is quoted whole
+  (CLN1-5).
 
   Remove removes empty directories created by `sch`, and removes
   `record.json` (plus `record-private.json`, `.lock` and the empty record
@@ -449,6 +483,20 @@ below.
   Root does not remove its directories, nor list them: they are in root's
   record and `sch remove` takes them away, and the stock root directories it
   writes in carry no inheritable entry (MEASURED on 15 and 26 by review 1).
+  The residual: where an administrator has added an inheritable read entry to
+  one of them (`/private/etc`, `/private/var/root`), a directory root makes
+  under it, such as `/private/var/root/.cargo`, keeps its copy of the entry
+  until `sch remove`, and a 0600 file another root tool writes there before
+  then (`sudo cargo login`) carries it; no refusal lists it with its `chmod
+  -N` (inferred from the user half's MAC2-1 measurement; root's case not
+  measured). Nor are directories listed that `sch` did not make: one that
+  macOS or another tool made under the entry after it was added, such as a
+  folder in `~/Library/Application Support`, `~/Library/Caches` or
+  `~/Library/Preferences`, or `~/Library/Application Support/go` when the `go`
+  command made it, holds its own copy and passes it on in the same way. `sch`
+  names such a directory only when it is refused a file in it, with the `chmod
+  -a# N` for that directory's copy; it does not look for the others (`chmod
+  -N` on each, or `ls -le` to find them, is the person's to run).
 - macOS execute-only binaries: the user half judges `sudo` (04511) through an
   `O_EXEC` descriptor (macOS 13 and later, from xnu-8792's headers; measured on
   15 only). macOS 12 has no `O_EXEC` (the bit opens `O_RDONLY` there, read in

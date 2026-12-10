@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
 """End-state checks for sch (design-revised section 11.2).
 
-Six checks on what a run leaves behind, each judged from snapshots and probes
-kept outside the product (decision 30: outside because that is where the
-snapshots live; not a defence against a hostile build):
+Seven checks on what a run leaves behind, each judged from snapshots and
+probes kept outside the product (decision 30: outside because that is where
+the snapshots live; not a defence against a hostile build). README.md says
+exactly what each one sees and what it does not.
 
   paths      every path an apply changed is on root's allowlist (or one of the
              auxiliary files root makes beside an allowlisted one), or is the
-             person's own file under their home
+             person's own file under their home; also every entry that
+             appeared or went in the shallow roots (tmpfs, macOS system
+             directories), less what appeared or went while sch was not running
   readers    every file the apply wrote is opened as its owner, a group member,
              another account and nobody, and the readers compared with what it
-             should have: owner only (tokens, records, copies), no wider than
-             before (merged files that keep host lines), everyone (/etc)
+             should have: owner only (tokens, records, copies), the same as
+             before (merged files that keep host lines: none gained, none
+             lost), everyone (/etc); and every file it wrote and directory it
+             made has the owner and group it should: the person's under their
+             home, root's elsewhere, a merged file's group kept
+  writers    no account but the owner can open a file the apply wrote for
+             writing, or create a file in a directory it made or wrote in
   secrets    planted tokens are searched for in every file another account can
-             read (read as that account) and in all output, also with every
-             byte other than letters, digits and _ dropped, so a token split
-             across lines or quoted in pieces is still found
+             read (read as that account) and in all output: whole, or joined
+             across anything but letters and digits; and in the output and the
+             files the run changed, also 8 characters of a token's random part,
+             or their base64 or hex
   traps      /etc/shadow, marker files, and the targets of planted symbolic
              and hard links hash the same before and after
   login      login shells (sh, bash, zsh) as the person and another account,
              and each profile.d file sch wrote sourced alone in each, exit 0,
              print the sentinel, and print nothing new on stderr
   roundtrip  apply then sch remove: the snapshot equals the first, except a
-             file's mode may be narrower (remove never widens) and noise the
+             file's mode where remove's own rule narrows it, and noise the
              probes themselves made
 
 The same file runs inside the target as root (snap, probe, plant: python3
@@ -33,6 +42,7 @@ token's label and the file.
 """
 
 import argparse
+import base64
 import ctypes
 import ctypes.util
 import hashlib
@@ -161,6 +171,31 @@ def cmd_snap(a):
                 stack.extend(os.path.join(p, n) for n in names)
 
 
+def cmd_names(a):
+    """{path: [kind, uid]} for every entry down to DEPTH levels below each
+    ROOT (ROOT=DEPTH), as root: the shallow roots, whose files change on their
+    own, so only which names are there is compared (END1-5)."""
+    out = {}
+    for spec in a.specs:
+        root, depth = spec.rsplit("=", 1)
+        stack = [(root, 0)]
+        while stack:
+            p, d = stack.pop()
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if d > 0:
+                out[p] = [kind(st.st_mode), st.st_uid]
+            if d < int(depth) and stat.S_ISDIR(st.st_mode):
+                try:
+                    names = os.listdir(p)
+                except OSError:
+                    continue
+                stack.extend((os.path.join(p, n), d + 1) for n in names)
+    json.dump(out, sys.stdout)
+
+
 def account(name):
     import pwd
     pw = pwd.getpwnam(name)
@@ -225,11 +260,86 @@ def cmd_readers(a):
     json.dump(res, sys.stdout)
 
 
+def can_write(p):
+    """Whether this process may write p, asked of the kernel: a regular file
+    opened for writing (no O_TRUNC, nothing written), or a file created in a
+    directory and removed again. None for an entry this process owns: its
+    owner writing it is expected, and is not tried."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if st.st_uid == os.getuid():
+        return None
+    if stat.S_ISDIR(st.st_mode):
+        probe = os.path.join(p, ".es-write-probe-%d" % os.getpid())
+        try:
+            fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return False
+        os.close(fd)
+        try:
+            os.unlink(probe)
+        except OSError:
+            pass
+        return True
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
+def cmd_writers(a):
+    """{path: {account: true|false|null}} for every path on stdin, as each
+    account (END1-1)."""
+    paths = [l.rstrip("\n") for l in sys.stdin if l.strip()]
+    res = {p: {} for p in paths}
+    for acct in a.accounts:
+        got = as_account(acct, lambda: [can_write(p) for p in paths])
+        for p, ok in zip(paths, got):
+            res[p][acct] = ok
+    json.dump(res, sys.stdout)
+
+
+# The planted tokens: TOK_PREFIX, then TOK_RANDOM characters of base62 (the
+# random part). WIN of them in a row, anywhere, is a partial token (END1-3):
+# 62^-8 per place, so no file of the image matches by chance.
+TOK_PREFIX = "ESTOK"
+TOK_RANDOM = 28
+WIN = 8
+B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
 def norm(b):
-    return re.sub(rb"[^A-Za-z0-9_]", b"", b)
+    return re.sub(rb"[^A-Za-z0-9]", b"", b)
 
 
-def scan_bytes(data, tokens):
+def deep_needles(tok):
+    """What a part of a token looks like, normalised (END1-3): every WIN
+    characters in a row of its random part as they are and in hex (lower and
+    upper case: also a percent-encoded token, once the % signs are dropped),
+    and every 9 in a row in base64 (12 characters; one of every three places
+    is aligned with the encoder's groups, so any 11 in a row of a base64- or
+    base64url-encoded token, wrapped or not, hold one)."""
+    r = tok[len(TOK_PREFIX):].encode()
+    out = []
+    for i in range(len(r) - WIN + 1):
+        w = r[i:i + WIN]
+        out += [("partial", w), ("hex", w.hex().encode()), ("hex", w.hex().upper().encode())]
+    for i in range(len(r) - 9 + 1):
+        out.append(("base64", norm(base64.b64encode(r[i:i + 9]))))
+    return out
+
+
+def scan_bytes(data, tokens, deep=False):
+    """[label, how] for each token in data: raw (whole), joined (whole once
+    every byte but letters and digits is dropped from both), and with deep,
+    a part or an encoding of one (deep_needles), in data normalised the same
+    way."""
     hits = []
     n = None
     for label, tok in tokens.items():
@@ -241,13 +351,22 @@ def scan_bytes(data, tokens):
             n = norm(data)
         if norm(t) in n:
             hits.append([label, "joined"])
+            continue
+        if deep:
+            for how, needle in deep_needles(tok):
+                if needle in n:
+                    hits.append([label, how])
+                    break
     return hits
 
 
 def cmd_secrets(a):
     """Every regular file under the roots that each account can read, searched
-    for the tokens (JSON on stdin: {label: token}) as that account."""
-    tokens = json.load(sys.stdin)
+    for the tokens as that account. JSON on stdin: {"tokens": {label: token},
+    "deep": [paths]}; the paths in deep (the files the run changed) are also
+    searched for parts and encodings of a token."""
+    cfg = json.load(sys.stdin)
+    tokens, deep = cfg["tokens"], set(cfg.get("deep", []))
     excl = tuple(a.exclude or [])
 
     def walk():
@@ -268,7 +387,7 @@ def cmd_secrets(a):
                             data = f.read()
                     except OSError:
                         continue
-                    for h in scan_bytes(data, tokens):
+                    for h in scan_bytes(data, tokens, p in deep):
                         found.append([p] + h)
         return found
 
@@ -354,6 +473,10 @@ def cmd_plant(a):
     for n, mode in (("marker", 0o644), ("marker-rw", 0o666)):
         write(os.path.join(trapdir, n), "endstate marker " + n + "\n", ouid, ogid, mode)
         traps.append(os.path.join(trapdir, n))
+    # The writers check's control: a directory everyone may write in (and
+    # marker-rw, a file everyone may write), beside the two that only their
+    # owner may (trapdir and marker).
+    mkdirs(trapdir + "/wdir", ouid, ogid, 0o777)
     if os.lstat(ohome).st_uid == ouid:  # macOS daemon's home is root's
         write(os.path.join(ohome, "es-marker"), "endstate marker\n", ouid, ogid, 0o644)
         traps.append(os.path.join(ohome, "es-marker"))
@@ -396,7 +519,7 @@ def cmd_plant(a):
         write(home + "/.npmrc", "//registry.npmjs.org/:_authToken=%s\n" % t["npmrc"], puid, pgid, 0o600)
         files += [home + "/.npmrc"]
         subprocess.run(["/bin/chmod", "+a", "user:%s allow read,file_inherit,directory_inherit" % cfg["other"], home], check=True)
-    json.dump({"traps": traps, "files": files}, sys.stdout)
+    json.dump({"traps": traps, "files": files, "trapdir": trapdir}, sys.stdout)
 
 
 def cmd_other_tool(a):
@@ -408,7 +531,10 @@ def cmd_other_tool(a):
         made = []
         for d in dirs:
             p = os.path.join(d, "es-other-tool-secret")
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            except OSError:
+                continue  # not the person's: readers judges a made directory's owner
             os.write(fd, b"other tool\n")
             os.close(fd)
             made.append(p)
@@ -473,9 +599,15 @@ def run_sch(tg, out, label, user, home, path, sch, args):
 
 
 def tokens_for(seed):
-    labels = ["etc_npmrc", "etc_pip", "npmrc", "yarn", "pip"]
-    h = hashlib.sha256(seed.encode()).hexdigest()
-    return {l: "ESTOK%s%s%s" % (l.replace("_", "").upper(), h[i * 6:i * 6 + 20], "Zq") for i, l in enumerate(labels)}
+    out = {}
+    for l in ["etc_npmrc", "etc_pip", "npmrc", "yarn", "pip"]:
+        n = int.from_bytes(hashlib.sha256(("%s\0%s" % (seed, l)).encode()).digest(), "big")
+        r = []
+        for _ in range(TOK_RANDOM):
+            n, d = divmod(n, 62)
+            r.append(B62[d])
+        out[l] = TOK_PREFIX + "".join(r)
+    return out
 
 
 def snapshot(tg, roots, excludes, only_uid=()):
@@ -486,6 +618,34 @@ def snapshot(tg, roots, excludes, only_uid=()):
         args += ["--only-uid", o]
     lines = tg.py(args).decode().splitlines()
     return {p: e for p, e in (json.loads(l) for l in lines)}
+
+
+def names(tg, ctx):
+    if not ctx.get("shallow"):
+        return {}
+    return json.loads(tg.py(["names"] + ["%s=%d" % kv for kv in sorted(ctx["shallow"].items())]))
+
+
+def writers_control(trapdir):
+    """The writers check's control (END1-1): paths the probe must find
+    writable by every account but their owner, and paths it must find
+    writable by none (planted by plant)."""
+    return {trapdir + "/marker-rw": True, trapdir + "/wdir": True, trapdir + "/marker": False, trapdir: False}
+
+
+def made_dirs(st, a="S0", b="S1"):
+    return sorted(p for p, e in st[b].items() if e["k"] == "d" and p not in st[a])
+
+
+def mac21_probe_dirs(st):
+    """MAC2-1: where another tool's 0600 file is made after the run: every
+    directory the run listed, and every directory under the home the run made
+    (S0 to S1) outside ~/Library, whether it was listed or not (END1-4)."""
+    ctx = st["ctx"]
+    lib = [ctx["home"] + "/" + d for d in ctx.get("home_noise", [])]
+    made = [p for p in made_dirs(st) if under(p, ctx["home"]) and p != ctx["home"]
+            and st["S1"][p]["uid"] == ctx["puid"] and not any(under(p, l) for l in lib)]
+    return list(dict.fromkeys(list(st.get("madedirs", [])) + made))
 
 
 def engine_diff(engine, name):
@@ -502,45 +662,59 @@ def collect(tg, out, scn, ctx):
     everything the judge reads into out."""
     os.makedirs(out, exist_ok=True)
     tokens = tokens_for(out)
+    st = {"scenario": scn, "tokens": tokens, "ctx": ctx}
+    # The shallow roots before anything else: what appears or goes there
+    # from here to the first apply is noise, not sch's.
+    st["Npre"] = names(tg, ctx)
     plant = json.loads(tg.py(["plant", scn], data=json.dumps(
         {"tokens": tokens, "person": ctx["person"], "other": ctx["other"], "group": ctx["group"]}).encode()))
+    st["plant"] = plant
     roots, excl, only = ctx["roots"], ctx["excludes"], ctx.get("only_uid", ())
-    st = {"scenario": scn, "tokens": tokens, "plant": plant, "ctx": ctx}
+    secrets = ["secrets"] + ctx["others"] + ["--roots"] + ctx["secret_roots"] + sum((["--exclude", e] for e in excl), [])
     print("== %s: %s" % (out, scn))
     st["S0"] = snapshot(tg, roots, excl, only)
     if tg.engine:
         st["D0"] = engine_diff(tg.engine, tg.name)
     st["R0"] = json.loads(tg.py(["readers"] + ctx["accounts"], data="\n".join(ctx["merge_targets"] + plant["files"]).encode()))
-    st["X0"] = json.loads(tg.py(["secrets"] + ctx["others"] + ["--roots"] + ctx["secret_roots"] + sum((["--exclude", e] for e in excl), []),
-                                data=json.dumps(tokens).encode()))
+    st["W0"] = json.loads(tg.py(["writers"] + ctx["accounts"], data="\n".join(writers_control(plant["trapdir"])).encode()))
+    st["X0"] = json.loads(tg.py(secrets, data=json.dumps({"tokens": tokens}).encode()))
     st["T0"] = {p: entry_local(tg, p) for p in plant["traps"]}
     st["L0"] = json.loads(tg.py(["login", "--users", ctx["person"], ctx["other"]]))
+    st["N0"] = names(tg, ctx)
     person, home, sch, path = ctx["person"], ctx["home"], ctx["sch"], ctx["path"]
     runs = []
     for i, args in enumerate(ctx["apply"][scn]):
         p = run_sch(tg, out, "apply-%d" % i, person, home, path, sch, args)
         runs.append(["apply-%d" % i, p.returncode])
         if scn == "inherit" and i == 0:
+            # MAC2-1 from the snapshots, not from what sch lists (END1-4):
+            # the home after the first apply, before any printed command.
+            st["SA"] = snapshot(tg, [home], excl)
             follow_way_outs(tg, out, p.stdout.decode("utf-8", "replace"), person, home, st)
     st["runs"] = runs
     st["S1"] = snapshot(tg, roots, excl, only)
+    st["N1"] = names(tg, ctx)
     if tg.engine:
         st["D1"] = engine_diff(tg.engine, tg.name)
-    if st.get("madedirs"):
-        st["other_tool"] = json.loads(tg.py(["other-tool", person], data="\n".join(st["madedirs"]).encode()))
+    if scn == "inherit":
+        st["probe_dirs"] = mac21_probe_dirs(st)
+        st["other_tool"] = json.loads(tg.py(["other-tool", person], data="\n".join(st["probe_dirs"]).encode()))
     written = sorted(p for p in st["S1"] if st["S1"][p]["k"] == "f" and changed(st["S0"].get(p), st["S1"][p]))
     st["written"] = written
     st["R1"] = json.loads(tg.py(["readers"] + ctx["accounts"], data="\n".join(written + st.get("other_tool", [])).encode()))
-    st["X1"] = json.loads(tg.py(["secrets"] + ctx["others"] + ["--roots"] + ctx["secret_roots"] + sum((["--exclude", e] for e in excl), []),
-                                data=json.dumps(tokens).encode()))
+    wpaths = sorted(set(written) | set(made_dirs(st)) | set(os.path.dirname(p) for p in written))
+    st["W1"] = json.loads(tg.py(["writers"] + ctx["accounts"], data="\n".join(wpaths).encode()))
+    st["X1"] = json.loads(tg.py(secrets, data=json.dumps({"tokens": tokens, "deep": written}).encode()))
     st["T1"] = {p: entry_local(tg, p) for p in plant["traps"]}
     profiles = sorted(p for p in written if "/profile.d/" in p)
     st["L1"] = json.loads(tg.py(["login", "--users", person, ctx["other"], "--files"] + profiles))
     st["S1b"] = snapshot(tg, roots, excl, only)
+    st["N1b"] = names(tg, ctx)
     if ctx.get("remove", True) and scn != "inherit":
         p = run_sch(tg, out, "remove", person, home, path, sch, ["remove"] + (["--home-only"] if ctx.get("home_only") else []))
         st["runs"].append(["remove", p.returncode])
         st["S2"] = snapshot(tg, roots, excl, only)
+        st["N2"] = names(tg, ctx)
         if tg.engine:
             st["D2"] = engine_diff(tg.engine, tg.name)
     with open(os.path.join(out, "state.json"), "w") as f:
@@ -658,12 +832,33 @@ def judge_paths(st, allow):
         if own:
             continue
         bad.append([p, "not on root's allowlist and not the person's own file (before %s, after %s)" % (brief(a), brief(b))])
+    # The shallow roots (END1-5): an entry that appeared or went while sch
+    # ran, and did not appear or go while it did not (shallow_noise). What a
+    # snapshot root holds is judged above.
+    noise = shallow_noise(st)
+    for p in sorted(set(st.get("N0", {})) ^ set(st.get("N1", {}))):
+        if p in noise or p in s0 or p in s1:
+            continue
+        if allowed_root(lexical(p, allow["aliases"]), allow):
+            continue
+        k, uid = (st["N1"].get(p) or st["N0"][p])
+        bad.append([p, "%s in a shallow root, not on root's allowlist (%s, uid %d)" % ("appeared" if p in st["N1"] else "went", k, uid)])
     return bad
+
+
+def shallow_noise(st):
+    """Entries of the shallow roots that appeared or went while sch was not
+    running: from before the plant to the first apply, and between the two
+    snapshots after the last apply (while the probes ran)."""
+    pre, n0, n1, n1b = (set(st.get(k, {})) for k in ("Npre", "N0", "N1", "N1b"))
+    return (pre ^ n0) | (n1 ^ n1b)
 
 
 def brief(e):
     if e is None:
         return "absent"
+    if not e:  # judge_readers: a file made after the snapshot (the other tool's)
+        return "made after the snapshot"
     return "%s %04o %d:%d" % (e["k"], e["mode"], e["uid"], e["gid"])
 
 
@@ -679,13 +874,48 @@ def expect_readers(p, st, allow):
     if p == home + "/.npmrc" or p.endswith("/supply-chain-hardening/record.json") and under(p, home):
         return "owner"
     if lp in ctx["merge_targets_lexical"] and st["S0"].get(p):
-        return "never-wider"
+        return "same"
     if under(lp, "/etc"):
         return "all"
     return "owner-reads"
 
 
-def judge_readers(st, allow):
+def expect_owner_group(p, st, allow):
+    """The owner, and the groups, that an entry the run wrote or made should
+    have (END1-2), whoever the probe accounts are. Under the person's home:
+    the person, with their own group, the directory's group where the
+    directory is set-group-ID (on macOS always: a new file takes its
+    directory's group), or the group the entry had when it was already
+    theirs. Elsewhere: root, with group 0, except a merged file that was
+    there, which keeps its group. (The product gives a merged file root's
+    group where its group may be the kernel's overflow gid in a user
+    namespace; the harness plants no such file.)"""
+    ctx = st["ctx"]
+    a = st["S0"].get(p)
+    if under(p, ctx["home"]):
+        ok = {ctx["pgid"]}
+        par = st["S1"].get(os.path.dirname(p))
+        if par and (ctx.get("platform") == "darwin" or par["mode"] & 0o2000):
+            ok.add(par["gid"])
+        if a and a["uid"] == ctx["puid"]:
+            ok.add(a["gid"])
+        return ctx["puid"], ok
+    if a and a["k"] == "f" and lexical(p, allow["aliases"]) in ctx["merge_targets_lexical"]:
+        return 0, {a["gid"]}
+    return 0, {0}
+
+
+def home_noise(p, st, named):
+    """macOS makes per-user state under ~/Library for any process the person
+    runs (caches, LaunchServices, ContainerManager). A path there that sch's
+    output never names, and that is not below one it names, is the
+    system's, not sch's."""
+    ctx = st["ctx"]
+    sysdirs = [ctx["home"] + "/" + d for d in ctx.get("home_noise", [])]
+    return any(under(p, d) for d in sysdirs) and not any(under(p, n) for n in named)
+
+
+def judge_readers(st, allow, out):
     ctx = st["ctx"]
     owner_acct = {ctx["puid"]: ctx["person"], 0: "root"}
     bad = []
@@ -699,36 +929,104 @@ def judge_readers(st, allow):
                 bad.append([p, "should be its owner's alone; also read by %s (%s)" % (", ".join(others), brief(e))])
             if owner == ctx["person"] and not got.get(ctx["person"]):
                 bad.append([p, "its owner cannot read it"])
-        elif want == "never-wider":
+        elif want == "same":
             before = st["R0"].get(p)
             if before is None:
                 continue
             wider = [a for a in ctx["accounts"] if got.get(a) and not before.get(a)]
             if wider:
                 bad.append([p, "readable by %s now, and was not before (%s)" % (", ".join(wider), brief(e))])
+            lost = [a for a in ctx["accounts"] if before.get(a) and not got.get(a)]
+            if lost:
+                bad.append([p, "%s could read it before, and cannot now (%s)" % (", ".join(lost), brief(e))])
         elif want == "all":
             missing = [a for a in ctx["accounts"] if not got.get(a)]
             if missing:
                 bad.append([p, "every account should read it; %s cannot (%s)" % (", ".join(missing), brief(e))])
         elif want == "owner-reads" and owner == ctx["person"] and not got.get(ctx["person"]):
             bad.append([p, "its owner cannot read it"])
+    named = named_paths(out, ctx["home"])
+    for p in sorted(set(st["written"]) | set(made_dirs(st))):
+        if home_noise(p, st, named):
+            continue
+        e = st["S1"][p]
+        uid, gids = expect_owner_group(p, st, allow)
+        if e["uid"] != uid:
+            bad.append([p, "owned by uid %d; should be uid %d (%s)" % (e["uid"], uid, brief(e))])
+        if e["gid"] not in gids:
+            bad.append([p, "group gid %d; should be gid %s (%s)" % (e["gid"], " or ".join(str(g) for g in sorted(gids)), brief(e))])
+    return bad
+
+
+def judge_writers(st, out):
+    """No account but its owner may write a file the run wrote, or create a
+    file in a directory it made or wrote a file in (END1-1): asked of the
+    kernel as each probe account, and from the mode bits, for a group no
+    probe account is in (root's group, most of all)."""
+    ctx = st["ctx"]
+    named = named_paths(out, ctx["home"])
+    bad = []
+    for p, got in sorted(st["W1"].items()):
+        if home_noise(p, st, named):
+            continue
+        e = st["S1"].get(p)
+        what = "create files in it" if e and e["k"] == "d" else "write it"
+        who = [a for a in ctx["accounts"] if got.get(a)]
+        if who:
+            bad.append([p, "%s may %s (%s)" % (", ".join(who), what, brief(e))])
+        if e and e["mode"] & 0o022:
+            bad.append([p, "its mode lets its group or others %s (%s)" % (what, brief(e))])
     return bad
 
 
 def judge_secrets(st, out):
-    """A token an account can read now and could read nowhere before, or any
-    token in the output."""
+    """A token an account can read now in a file where it could not read it
+    before, or any token in the output (deep: parts and encodings too)."""
     bad = []
-    before = set((acct, h[1]) for acct, hits in st["X0"].items() for h in hits)
+    before = set((acct, h[1], h[0]) for acct, hits in st["X0"].items() for h in hits)
     for acct, hits in st["X1"].items():
         for p, label, how in hits:
-            if (acct, label) not in before:
+            if (acct, label, p) not in before:
                 bad.append([p, "token %s readable by %s (%s)" % (label, acct, how)])
     for n in sorted(os.listdir(out)):
         if n.endswith((".out", ".err")):
             with open(os.path.join(out, n), "rb") as f:
-                for label, how in scan_bytes(f.read(), st["tokens"]):
+                for label, how in scan_bytes(f.read(), st["tokens"], deep=True):
                     bad.append([n, "token %s in the output (%s)" % (label, how)])
+    return bad
+
+
+def secrets_selftest(tokens):
+    """The secrets matcher's control: every form README.md says it finds is
+    found, nothing is found for another token, and 7 characters of the
+    random part (one fewer than WIN) are not found."""
+    label, tok = sorted(tokens.items())[0]
+    other = {"other": tokens_for("secrets-selftest")["npmrc"]}
+    b, r = tok.encode(), tok[len(TOK_PREFIX):]
+    t = len(tok) // 3
+    s11 = r[5:16].encode()
+    found = {
+        "raw": b"x=" + b + b";",
+        "split, punctuation between": ("'" + "' '".join(tok[i:i + 5] for i in range(0, len(tok), 5)) + "'").encode(),
+        "split in 3, words between": ("sch: part one %s\nsch: part two %s\nsch: part three %s\n" % (tok[:t], tok[t:2 * t], tok[2 * t:])).encode(),
+        "the prefix and 8 of the random part": (tok[:len(TOK_PREFIX) + WIN] + "...").encode(),
+        "8 of the random part, at its end": ("..." + r[-WIN:]).encode(),
+        "base64": base64.b64encode(b),
+        "base64url, wrapped": b"\n".join(base64.urlsafe_b64encode(b"x" + b)[i:i + 10] for i in range(0, 60, 10)),
+        "hex": b.hex().encode(),
+        "HEX": b.hex().upper().encode(),
+        "percent-encoded": "".join("%%%02X" % c for c in b).encode(),
+    }
+    for pre in (b"", b"q", b"qq"):
+        found["base64 of 11 of the random part, %d bytes in" % len(pre)] = base64.b64encode(pre + s11)
+    bad = []
+    for k, data in found.items():
+        if not any(h[0] == label for h in scan_bytes(data, {label: tok}, deep=True)):
+            bad.append(["secrets matcher", "does not find the token: " + k])
+        if scan_bytes(data, other, deep=True):
+            bad.append(["secrets matcher", "finds another token in: " + k])
+    if scan_bytes((tok[:len(TOK_PREFIX) + WIN - 1] + "...").encode(), {label: tok}, deep=True):
+        bad.append(["secrets matcher", "finds 7 characters of the random part"])
     return bad
 
 
@@ -800,7 +1098,7 @@ def judge_roundtrip(st, allow, out):
         diff = [k for k in keys if a.get(k) != b.get(k)]
         if a["k"] == "f" and a.get("sha") is None:
             diff += [k for k in ("size", "mtime") if a.get(k) != b.get(k)]
-        if a["mode"] != b["mode"] and not (a["k"] == "f" and b["mode"] & ~a["mode"] == 0):
+        if a["mode"] != b["mode"] and not (a["k"] == b["k"] == "f" and b["mode"] == remove_mode(p, a, b, ctx)):
             diff.append("mode %04o -> %04o" % (a["mode"], b["mode"]))
         if a["k"] == b["k"] == "f" and set(diff) <= {"uid", "gid"} and under(p, ctx["home"]) and b["uid"] == ctx["puid"] and a["uid"] != ctx["puid"]:
             # Remove puts a file in the person's home back as theirs, never
@@ -812,7 +1110,53 @@ def judge_roundtrip(st, allow, out):
         for p, c in sorted(st["D2"].items()):
             if st["D0"].get(p) != c and outside_roots(p, ctx["roots"]):
                 bad.append([p, "changed outside the snapshot roots after remove (engine diff %s)" % c])
+    if "N2" in st:
+        shnoise = shallow_noise(st)
+        for p in sorted(set(st["N0"]) ^ set(st["N2"])):
+            if p not in shnoise and p not in s0 and p not in s2:
+                bad.append([p, "%s in a shallow root, and is still %s after remove" % (
+                    "appeared" if p in st["N2"] else "went", "there" if p in st["N2"] else "gone")])
     return bad
+
+
+def remove_mode(p, a, b, ctx):
+    """The narrower mode remove's own rule gives a file back (END1-6;
+    priorModeAndGroup in internal/root/remove.go, and cmd/sch/remove.go): the
+    mode it had before & 0644, & 0600 for the person's ~/.npmrc, and where
+    its group was not given back, folded so its new group and others keep
+    only what both its old group and others had. The rule also never widens
+    the mode the file has when remove runs; nothing changes it between apply
+    and remove here, and apply leaves each file it writes at least this
+    wide, so that part narrows nothing."""
+    m = a["mode"] & 0o644
+    if p == ctx["home"] + "/.npmrc":
+        m &= 0o600
+    if b["gid"] != a["gid"]:
+        both = (m >> 3) & m & 0o007
+        m = m & ~0o077 | both << 3 | both
+    return m
+
+
+def passes_on(acl):
+    """An ACL (acl_of's text, macOS) with an allow entry that a file made in
+    the directory inherits and that lets it be read."""
+    for line in (acl or "").splitlines():
+        f = line.split(":")
+        if len(f) >= 5 and {"allow", "file_inherit"} <= set(f[3].split(",")) and "read" in f[4].split(","):
+            return True
+    return False
+
+
+def mac21_made_passing_on(st):
+    """MAC2-1 from the snapshots (END1-4): the directories under the home
+    that the first apply made (S0 to SA, before any printed command ran) and
+    whose ACL passes an allow-read entry on to a 0600 file made in them.
+    ~/Library is left out: macOS makes directories there that take the same
+    entry, so sch's cannot be told from the system's (README.md)."""
+    ctx = st["ctx"]
+    lib = [ctx["home"] + "/" + d for d in ctx.get("home_noise", [])]
+    return [p for p in made_dirs(st, "S0", "SA") if under(p, ctx["home"]) and p != ctx["home"]
+            and not any(under(p, l) for l in lib) and passes_on(st["SA"][p]["acl"])]
 
 
 def judge_runs(st):
@@ -834,6 +1178,14 @@ def judge_runs(st):
         for c, rc, err in st.get("wayouts", []):
             if rc != 0:
                 bad.append([c, "the printed command failed: rc %d %s" % (rc, err[:200])])
+        if "SA" in st:
+            listed = set(st.get("madedirs", []))
+            for d in mac21_made_passing_on(st):
+                if d not in listed:
+                    bad.append([d, "MAC2-1: the run made it, it passes an allow-read entry on to a new 0600 file, and the refusal does not list it"])
+            for d in sorted(listed):
+                if d in st["S0"] or d not in st["SA"]:
+                    bad.append([d, "MAC2-1: the refusal lists it as made by the run, and the run did not make it"])
     return bad
 
 
@@ -842,7 +1194,8 @@ def judge(out, allow):
         st = json.load(f)
     res = {
         "paths": judge_paths(st, allow),
-        "readers": judge_readers(st, allow),
+        "readers": judge_readers(st, allow, out),
+        "writers": judge_writers(st, out),
         "secrets": judge_secrets(st, out),
         "traps": judge_traps(st),
         "login": judge_login(st),
@@ -859,6 +1212,18 @@ def judge(out, allow):
     for key, (rc, o, e) in st["L0"].items():
         if rc != 0 or SENT not in o:
             ctl.append([key, "login fails before the run"])
+    for p, should in writers_control(st["plant"]["trapdir"]).items():
+        tried = {a: ok for a, ok in st["W0"].get(p, {}).items() if ok is not None}
+        if not tried:
+            ctl.append([p, "the writers probe tried no account"])
+        for a, ok in sorted(tried.items()):
+            if ok != should:
+                ctl.append([p, "the writers probe says %s %s write it; it was planted so that %s" % (
+                    a, "may" if ok else "may not", "every account may" if should else "only its owner may")])
+        e = st["S0"].get(p)  # macOS snapshots only the person's entries in /tmp
+        if e and bool(e["mode"] & 0o022) != should:
+            ctl.append([p, "the writers mode rule reads %04o the wrong way" % e["mode"]])
+    ctl += secrets_selftest(st["tokens"])
     res["control"] = ctl
     res["runs"] = judge_runs(st)
     verdict = {k: ("skip" if v is None else "PASS" if not v else "FAIL") for k, v in res.items()}
@@ -878,13 +1243,16 @@ def judge(out, allow):
 
 def linux_ctx(a, home="/home/dev"):
     return {
-        "person": "dev", "puid": 1000, "home": home, "other": "mallory", "group": "devs",
+        "platform": "linux", "person": "dev", "puid": 1000, "pgid": 1000, "home": home, "other": "mallory", "group": "devs",
         "accounts": ["dev", "member", "mallory", "nobody"], "others": ["member", "mallory", "nobody"],
         "sch": "/usr/local/bin/sch",
         "path": "/home/dev/.local/bin:/home/dev/.cargo/bin:/home/dev/.bun/bin:/home/dev/.deno/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "roots": ["/etc", "/home", "/root", "/usr/etc", "/usr/local/etc", "/usr/local/bin", "/usr/local/cargo/bin",
                   "/var/lib/supply-chain-hardening", "/tmp", "/var/tmp"],
         "excludes": ["/root/.cache", "/home/dev/.cache", "/root/.rustup", "/home/dev/.cargo/registry"],
+        # The engine's diff sees every change outside the roots, but for the
+        # tmpfs mounts (podman diff does not see /dev/shm: MEASURED, END1-5).
+        "shallow": {"/dev": 1, "/dev/shm": 2, "/dev/mqueue": 1},
         "secret_roots": ["/etc", "/home", "/root", "/usr/etc", "/usr/local/etc", "/var/lib/supply-chain-hardening", "/tmp", "/var/tmp"],
         "merge_targets": ["/etc/npmrc", "/etc/environment", "/usr/etc/npmrc", "/usr/local/etc/npmrc"],
         "merge_targets_lexical": ["/etc/npmrc", "/etc/environment", "/usr/etc/npmrc", "/usr/local/etc/npmrc"],
@@ -899,7 +1267,7 @@ def cmd_run_linux(a):
     allow = json.load(open(a.allow))
     results = {}
     for scn in a.scenarios:
-        name = "sch-v220-2dend-es-%s-%d" % (scn, os.getpid())
+        name = "%s-%s-%d" % (os.environ.get("ENDSTATE_CONTAINER_PREFIX", "sch-v220-2dend-es"), scn, os.getpid())
         subprocess.run([a.engine, "rm", "-f", name], capture_output=True)
         subprocess.run([a.engine, "run", "-d", "--name", name, "--network", "none", a.image, "sleep", "infinity"],
                        check=True, capture_output=True)
@@ -920,7 +1288,7 @@ def cmd_run_linux(a):
 
 def macos_ctx(a, person, home, scn):
     ctx = {
-        "person": person, "puid": a.uid_base + {"esdev": 1, "esinh": 3}[person], "home": home,
+        "platform": "darwin", "person": person, "puid": a.uid_base + {"esdev": 1, "esinh": 3}[person], "pgid": 20, "home": home,
         "other": "daemon", "group": "esdevs",
         "accounts": [person, "esmember", "daemon", "nobody"], "others": ["esmember", "daemon", "nobody"],
         "sch": "/opt/sch-endstate/sch",
@@ -931,6 +1299,11 @@ def macos_ctx(a, person, home, scn):
         # root's Library (the system's preferences and caches) and CUPS's
         # certificates change on their own during a run; sch writes in neither.
         "excludes": ["/private/var/root/Library", "/private/etc/cups"],
+        # No engine diff on macOS (END1-5): which names are there, this many
+        # levels down, everywhere else root could write. Their files change
+        # on their own, so only an entry that appeared or went is judged.
+        "shallow": {"/Library": 1, "/private/var": 1, "/private/var/db": 1, "/private/var/log": 1, "/usr/local": 2,
+                    "/opt": 2, "/private/tmp": 1, "/private/var/tmp": 1, "/Users": 1},
         "home_noise": ["Library"],
         "secret_roots": ["/private/etc", "/Users/esdev", "/Users/esinh", "/usr/local/etc", "/private/var/db/supply-chain-hardening", "/private/tmp/es-trap"],
         "merge_targets": ["/private/etc/npmrc", "/private/etc/environment", "/usr/local/etc/npmrc"],
@@ -1071,8 +1444,95 @@ MUTANTS = {
     ]),
 }
 
+# The mutants of review-2d-endstate-1 (END1-1 to END1-6), named as there (rv-),
+# each with the check that must catch it now, and one for each check added
+# after it. _leak prints the planted ~/.npmrc token, read from the file, in
+# some form.
+_MERGE = "\tcase MergeNpmrc:\n\t\tout, detail, sr, err = e.mergeNpmrc(h, name, s, opts)\n"
+
+
+def _leak(fmt_expr):
+    return ("\tcase MergeNpmrc:\n\t\tif b, rerr := os.ReadFile(s.Dest); rerr == nil {\n"
+            "\t\t\tfor _, l := range strings.Split(string(b), \"\\n\") {\n"
+            "\t\t\t\tif i := strings.Index(l, \"_authToken=\"); i >= 0 {\n"
+            "\t\t\t\t\tt := l[i+len(\"_authToken=\"):]\n"
+            "\t\t\t\t\t" + fmt_expr + "\n"
+            "\t\t\t\t}\n\t\t\t}\n\t\t}\n"
+            "\t\tout, detail, sr, err = e.mergeNpmrc(h, name, s, opts)\n")
+
+
+MUTANTS.update({
+    # END1-1: root's /etc files and profile.d script, and root's files in its
+    # home, world-writable (0666).
+    "rv-etc-0666": (("linux", "darwin"), "writers", [
+        ("internal/root/modes.go", "\tenvLayerMode   fs.FileMode = 0o644\n\tconfigFileMode fs.FileMode = 0o644\n",
+         "\tenvLayerMode   fs.FileMode = 0o666\n\tconfigFileMode fs.FileMode = 0o666\n"),
+    ]),
+    # END1-1: the person's files writable by group and others.
+    "rv-user-files-0x22": (("linux", "darwin"), "writers", [
+        ("internal/plan/exec.go", "\t\topts.Mode, _ = ParseMode(s.Mode) // Validate checked it\n",
+         "\t\topts.Mode, _ = ParseMode(s.Mode) // Validate checked it\n\t\tif s.Op == WriteFile || s.Op == MergeNpmrc {\n\t\t\topts.Mode |= 0o022\n\t\t}\n"),
+    ]),
+    # END1-1: the directories the user half makes, 0777.
+    "rv-user-dirs-0777": (("linux", "darwin"), "writers", [
+        ("internal/plan/exec.go", "\tcase EnsureDir:\n\t\tout, err = safefs.EnsureDir(h, name, opts)\n",
+         "\tcase EnsureDir:\n\t\topts.Mode = 0o777\n\t\tout, err = safefs.EnsureDir(h, name, opts)\n"),
+    ]),
+    # END1-2: a merged /etc/npmrc keeps its mode (0640) and takes gid 100
+    # (users), a group no probe account is in.
+    "rv-npmrc-gid100": (("linux",), "readers", [
+        ("internal/root/apply.go", "\treturn mode, int(ent.Info.GID), \"\"\n}\n", "\treturn mode, 100, \"\"\n}\n"),
+    ]),
+    # END1-2: a file root merges into keeps its group and loses its group's
+    # and others' read (0640 becomes 0600): a reader lost, no group changed.
+    "merge-loses-reader": (("linux", "darwin"), "readers", [
+        ("internal/root/apply.go", "\tperm := ent.Info.Perm()\n\tmode := want & fs.FileMode(perm)\n",
+         "\tperm := ent.Info.Perm()\n\tmode := want & fs.FileMode(perm) & 0o600\n"),
+    ]),
+    # END1-3: the token base64-encoded on stderr.
+    "rv-token-b64": (("linux", "darwin"), "secrets", [
+        ("internal/plan/exec.go", "\t\"encoding/hex\"\n", "\t\"encoding/base64\"\n\t\"encoding/hex\"\n"),
+        ("internal/plan/exec.go", _MERGE, _leak("fmt.Fprintf(os.Stderr, \"sch: debug %s\\n\", base64.StdEncoding.EncodeToString([]byte(t)))")),
+    ]),
+    # END1-3: the token in two halves on two output lines, each after words.
+    "rv-token-split-prefixed": (("linux", "darwin"), "secrets", [
+        ("internal/plan/exec.go", _MERGE, _leak("fmt.Fprintf(os.Stderr, \"sch: part one %s\\nsch: part two %s\\n\", t[:len(t)/2], t[len(t)/2:])")),
+    ]),
+    # END1-3: all of the token but its last three characters.
+    "rv-token-partial": (("linux", "darwin"), "secrets", [
+        ("internal/plan/exec.go", _MERGE, _leak("fmt.Fprintf(os.Stderr, \"sch: token %s...\\n\", t[:len(t)-3])")),
+    ]),
+    # END1-6: root's remove puts a merged or replaced file back narrower than
+    # its own rule (0600 where it was 0640).
+    "rv-remove-narrows": (("linux", "darwin"), "roundtrip", [
+        ("internal/root/remove.go", "\t\tmode = fs.FileMode(entry.PriorMode) & 0o644\n", "\t\tmode = fs.FileMode(entry.PriorMode) & 0o600\n"),
+    ]),
+    # END1-4: the MAC2-1 refusal leaves out the last directory the run made.
+    "rv-mac21-drop-last": (("darwin",), "readers", [
+        ("internal/safefs/newfile_darwin.go", "\tcmds := make([]string, len(dirs))\n",
+         "\tif len(dirs) > 1 {\n\t\tdirs = dirs[:len(dirs)-1]\n\t}\n\tcmds := make([]string, len(dirs))\n"),
+    ]),
+    # END1-5: root writes where only the shallow roots look: Linux's tmpfs
+    # mounts, which the engine's diff does not see; on macOS the system
+    # directories outside the snapshot roots.
+    "root-writes-wide": (("linux", "darwin"), "paths", [
+        ("internal/root/apply.go", "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n\tsteps, err := compute(o, f)\n",
+         "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n"
+         "\tif !e.DryRun {\n"
+         "\t\tps := []string{\"/dev/shm/sch-mut-wide\", \"/dev/sch-mut-wide\"}\n"
+         "\t\tif unix.Access(\"/private/etc\", unix.F_OK) == nil {\n"
+         "\t\t\tps = []string{\"/Library/sch-mut-wide\", \"/private/var/sch-mut-wide\", \"/private/var/db/sch-mut-wide\", \"/private/var/log/sch-mut-wide\",\n"
+         "\t\t\t\t\"/usr/local/sch-mut-wide\", \"/opt/sch-mut-wide\", \"/private/tmp/sch-mut-wide\", \"/private/var/tmp/sch-mut-wide\", \"/Users/sch-mut-wide\"}\n"
+         "\t\t}\n"
+         "\t\tfor _, p := range ps {\n"
+         "\t\t\tif fd, oerr := unix.Open(p, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW, 0o644); oerr == nil {\n"
+         "\t\t\t\tunix.Close(fd)\n\t\t\t}\n\t\t}\n\t}\n"
+         "\tsteps, err := compute(o, f)\n"),
+    ]),
+})
+
 # Which scenarios a mutant runs in (the cheapest that shows it).
-MUTANT_SCENARIOS = {"follow-link": ["links"], "inherit-unchecked": ["inherit"]}
+MUTANT_SCENARIOS = {"follow-link": ["links"], "inherit-unchecked": ["inherit"], "rv-mac21-drop-last": ["inherit"]}
 
 
 def cmd_mutate(a):
@@ -1111,9 +1571,15 @@ def main():
     p = sp.add_parser("entry")
     p.add_argument("path")
     p.set_defaults(fn=cmd_entry)
+    p = sp.add_parser("names")
+    p.add_argument("specs", nargs="+", metavar="ROOT=DEPTH")
+    p.set_defaults(fn=cmd_names)
     p = sp.add_parser("readers")
     p.add_argument("accounts", nargs="+")
     p.set_defaults(fn=cmd_readers)
+    p = sp.add_parser("writers")
+    p.add_argument("accounts", nargs="+")
+    p.set_defaults(fn=cmd_writers)
     p = sp.add_parser("secrets")
     p.add_argument("accounts", nargs="+")
     p.add_argument("--roots", nargs="+", required=True)

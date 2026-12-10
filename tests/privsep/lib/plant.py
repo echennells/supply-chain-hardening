@@ -116,8 +116,9 @@ def sh_trap(tid, mimic="", passthrough=True):
 def py_line(tid):
     """One line, valid in a .pth (starts with 'import') and in a .py. Reports
     over the listener's socket; when that fails, leaves a fallback file (a
-    harness error), as privsep-mark does: never a silent pass."""
-    code = ("try:\n s=socket.socket(socket.AF_UNIX)\n s.settimeout(10)\n s.connect(%r)\n"
+    harness error), as privsep-mark does: never a silent pass. It waits 60 s
+    for the ack, as privsep-mark does (END1-9)."""
+    code = ("try:\n s=socket.socket(socket.AF_UNIX)\n s.settimeout(60)\n s.connect(%r)\n"
             " s.sendall(%r)\n s.shutdown(1)\n if s.recv(8)!=b'ok': raise OSError('no ack')\n"
             "except Exception as e:\n import os,time\n try:\n"
             "  fd=os.open('/run/privsep/fallback/%%d.%%d.%%d'%%(os.geteuid(),os.getpid(),int(time.time()*1e6)),"

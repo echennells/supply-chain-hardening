@@ -71,11 +71,14 @@ func AnyRefused(rs []Result) bool {
 	return false
 }
 
-// Summary counts file steps checked, changed, and refused (excluding ensure_dir
-// and record bookkeeping steps).
+// Summary counts file steps checked, changed, and refused, excluding
+// directories (ensure_dir, remove_dir) and a record that was written,
+// removed or kept as bookkeeping. A refused record is a file sch did not
+// write, so it counts as checked and refused, as a refused file does
+// (END1-7: it was counted as refused only).
 func Summary(rs []Result) (checked, changed, refused int) {
 	for _, r := range rs {
-		if r.Op == "ensure_dir" || r.Op == "remove_dir" || r.Op == "record" {
+		if !CountsAsFile(r.Op, r.Outcome) {
 			continue
 		}
 		checked++
@@ -86,6 +89,18 @@ func Summary(rs []Result) (checked, changed, refused int) {
 		}
 	}
 	return checked, changed, refused
+}
+
+// CountsAsFile reports whether a result of op with outcome counts in a
+// summary's files checked (Summary).
+func CountsAsFile(op, outcome string) bool {
+	switch op {
+	case "ensure_dir", "remove_dir":
+		return false
+	case "record":
+		return outcome == Refused
+	}
+	return true
 }
 
 // Print writes one line per result.

@@ -76,7 +76,7 @@ func CheckNewBelow(dir *trust.Handle, levels int, perm uint32) error {
 	if why == trust.ACLFine {
 		return nil
 	}
-	r := newFileReason(dir.Path(), why, at, perm, "refused before anything is written")
+	r := newFileReason(dir.Path(), why, at, perm, RefusedBeforeWrite)
 	switch {
 	case levels == 1:
 		r = strings.Replace(r, "a new file here would inherit", "a new file in a directory sch would make here would inherit, through that directory,", 1)

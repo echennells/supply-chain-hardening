@@ -29,12 +29,14 @@ on:
       - '**.go'
       - 'go.mod'
       - 'go.sum'
+      - 'tests/fuzz/**'
       - '.github/workflows/go.yml'
   pull_request:
     paths:
       - '**.go'
       - 'go.mod'
       - 'go.sum'
+      - 'tests/fuzz/**'
       - '.github/workflows/go.yml'
   workflow_dispatch:
 
@@ -79,6 +81,9 @@ jobs:
         run: |
           bad=$(gofmt -l .)
           if [ -n "$bad" ]; then echo "not gofmt-formatted:"; echo "$bad"; exit 1; fi
+
+      - name: The fuzz job's judge (tests/fuzz)
+        run: python3 -I tests/fuzz/test_judge.py
 
       - name: go vet (every release target)
         run: |
@@ -185,6 +190,7 @@ jobs:
       PKG: ${{ matrix.pkg }}
       TARGET: ${{ matrix.target }}
       AS_ROOT: ${{ matrix.root }}
+      FUZZTIME_S: '600'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -205,16 +211,30 @@ jobs:
           # "ok" line, and the guard failed for every target (rc 141).
           go test -list "^${TARGET}\$" "./${PKG}" > "$RUNNER_TEMP/fuzz-list.txt"
           grep -qx "$TARGET" "$RUNNER_TEMP/fuzz-list.txt" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
-          # -timeout well above -fuzztime: at go test's default (10m, the same
-          # as -fuzztime) a run that found nothing could still end in "context
-          # deadline exceeded" (FuzzMerge, FuzzLinkTarget, run 48473078875).
-          fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime 10m -timeout 15m "./${PKG}")
+          # -timeout above -fuzztime, so go test's own timeout (a panic with
+          # a goroutine dump) fires only for a run that overruns its time.
+          fuzz=(go test -run '^$' -fuzz "^${TARGET}\$" -fuzztime "${FUZZTIME_S}s" -timeout 15m "./${PKG}")
+          # Go 1.25 can fail a run that found nothing with "context deadline
+          # exceeded" at the -fuzztime deadline: a race in its fuzz
+          # coordinator, not -timeout (runs 48473078875 and 48587593144).
+          # tests/fuzz/judge.py gives the verdict instead of go test's exit
+          # status: it accepts that one failure only when nothing was saved,
+          # the output is progress lines and that failure, and the execs count
+          # grew in the last 120s; it fails a run that saved an input or
+          # stalled, whatever go test exited. Its rules: the script's header.
+          corpus="${PKG}/testdata/fuzz/${TARGET}"
+          { find "$corpus" -type f 2>/dev/null || true; } > "$RUNNER_TEMP/fuzz-before.txt"
+          set +e
           if [ "$AS_ROOT" = true ]; then
             sudo env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$RUNNER_TEMP/root-gocache" \
-              GOFLAGS=-mod=readonly GOTOOLCHAIN=local SCH_REQUIRE_ROOT_TESTS=1 "${fuzz[@]}"
+              GOFLAGS=-mod=readonly GOTOOLCHAIN=local SCH_REQUIRE_ROOT_TESTS=1 "${fuzz[@]}" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
           else
-            "${fuzz[@]}"
+            "${fuzz[@]}" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
           fi
+          rc=${PIPESTATUS[0]}
+          set -e
+          python3 -I tests/fuzz/judge.py --target "$TARGET" --fuzztime "$FUZZTIME_S" --rc "$rc" \
+            --log "$RUNNER_TEMP/fuzz.log" --corpus "$corpus" --before "$RUNNER_TEMP/fuzz-before.txt"
 
       - name: Show the failing input
         if: failure()

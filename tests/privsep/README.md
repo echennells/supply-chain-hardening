@@ -78,7 +78,9 @@ Root, or any account other than the attacker, must never:
   or missing root exec of `/usr/local/bin/sch` is a harness error, with one
   exception (R3-10): strace's unreadable syscall `NNN ???( <unfinished ...>`
   as the thread's last line before its exit line (a `<... ??? resumed>) = ?`
-  aside), while no thread of its group completes a syscall after it. strace
+  aside), while no thread of its group completes a syscall after it. When no
+  other thread prints between the two, strace 6.8 writes both on one line,
+  `NNN ???()  = ?`, which is accepted on the same terms. strace
   prints that when it cannot read a syscall-entry stop, which on x86_64 means
   the thread has a fatal signal pending (its group is exiting or killed) or is
   gone, and the kernel then runs no syscall: the citations are at

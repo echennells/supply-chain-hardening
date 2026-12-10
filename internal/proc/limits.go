@@ -27,10 +27,16 @@ import (
 //     for the open file and stack limits. Where it cannot be (a hard limit
 //     the caller lowered, and sch is not root of the initial user namespace,
 //     the only root that may raise one), sch refuses.
-//   - RLIMIT_NPROC is raised to no limit where it can be, and is not
-//     refused: the kernel does not hold root of the initial user namespace
-//     to it (copy_process), and in a user namespace it counts every process
-//     of root's uid outside the namespace too, so no floor could be checked.
+//   - RLIMIT_NPROC is raised to no limit where it can be: root of the
+//     initial user namespace may, and the kernel does not hold it to the
+//     limit anyway (copy_process). Root of another user namespace (a
+//     rootless container) is held to it: a new thread past it fails, and Go
+//     ends the process with a fatal error (review 2d-cleanup-1, CLN1-3). So
+//     there its soft limit goes up to its hard limit, and a hard limit below
+//     procFloor is refused like the others. The kernel counts against it
+//     every process and thread of root's uid in that namespace (and holds
+//     each namespace above it to its own limit), so a floor cannot promise
+//     that the next thread starts: that residual is in the README.
 //   - SIGXFSZ is ignored, so a write past a limit fails rather than kills (Go
 //     already does not die of it; this makes it ours, not the runtime's).
 //
@@ -50,7 +56,11 @@ func ResetLimits() error {
 			return err
 		}
 	}
-	_ = unix.Setrlimit(unix.RLIMIT_NPROC, &unix.Rlimit{Cur: unix.RLIM_INFINITY, Max: unix.RLIM_INFINITY})
+	if unix.Setrlimit(unix.RLIMIT_NPROC, &unix.Rlimit{Cur: unix.RLIM_INFINITY, Max: unix.RLIM_INFINITY}) != nil {
+		if err := (need{unix.RLIMIT_NPROC, procFloor, "a process limit (ulimit -u)", riskThread}).raise(); err != nil {
+			return err
+		}
+	}
 	signal.Ignore(syscall.SIGXFSZ)
 	return nil
 }
@@ -98,6 +108,7 @@ const (
 	riskMemory = "memory it needs could be refused part way"
 	riskOpen   = "opening a file could fail part way"
 	riskStack  = "its stack could overflow part way"
+	riskThread = "a thread it needs could fail to start part way"
 
 	// openFloor is the open file limit root needs at least: the usual soft
 	// default. A root run holds fewer than 20 descriptors at once (P2D2-1:
@@ -107,4 +118,9 @@ const (
 	// default, far above the 64 KiB the Go runtime takes of the main
 	// thread's stack.
 	stackFloor = 8 << 20
+	// procFloor is the process limit root needs at least where it is held
+	// to one (a user namespace's root): a root run has at most 14 threads
+	// (MEASURED with strace -f, 27 root-apply runs, 2d-polish), and sudo one
+	// process more.
+	procFloor = 64
 )

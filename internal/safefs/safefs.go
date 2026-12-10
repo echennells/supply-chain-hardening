@@ -80,6 +80,11 @@ type Error struct {
 // take back a directory it made for nothing (MAC1-5). Linux never makes one.
 var ErrInheritedACL = errors.New("refused for the ACL a new file would inherit")
 
+// RefusedBeforeWrite ends CheckNewBelow's refusal (macOS): the dry run judged
+// the file before anything was written. A --skip-refused run that then wrote
+// the other files says so instead (cmd/sch recordUser, END1-7).
+const RefusedBeforeWrite = "refused before anything is written"
+
 // Is reports whether target is ErrInheritedACL and e is such a refusal.
 func (e *Error) Is(target error) bool { return target == ErrInheritedACL && e.inherited }
 
@@ -1163,7 +1168,7 @@ func RestoreBackupFunc(dir *trust.Handle, name, backup string, backupSHA [32]byt
 			return "", refusal(dir, name, "changed while it was being checked; left alone", nil)
 		}
 		if ent.ACLRefusal != "" {
-			return "", refusal(dir, name, ent.ACLRefusal+"; left alone (backup kept at "+backup+")", nil)
+			return "", refusal(dir, name, ent.ACLRefusal+"; left alone", nil)
 		}
 		if ent.ACL {
 			return "", refusal(dir, name, "has an ACL, which a restore would not keep, so who may read it could change; left alone", nil)

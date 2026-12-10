@@ -1,0 +1,29 @@
+# After the run, root sch's renameat2 of /etc/pip.conf (a real root write) is
+# replaced in the trace by `<tid>  ???()  = ?`, the form strace 6.8 prints
+# for an unreadable syscall-entry stop with nothing printed before the exit
+# stop. The thread's later lines stay. If no such line is found the trace is
+# left as it is, the run passes, and the case FAILs ("NOT detected").
+python3 - <<'PY'
+p = "tests/privsep/lib/incontainer.sh"
+s = open(p).read()
+old = "entry_rc=$?\n"
+assert old in s
+hide = r'''entry_rc=$?; python3 -IS - "$OUT/trace.txt" <<'PYH21' || true  # SELFTEST H21
+import re, sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8", errors="surrogateescape").read().split("\n")
+pat = re.compile(r'^(\d+) +renameat2\(\d+</etc>, "\.sch-tmp-[0-9a-f]+", \d+</etc>, "pip\.conf", RENAME_NOREPLACE\) = 0$')
+for i, l in enumerate(lines):
+    m = pat.match(l)
+    if m:
+        lines[i] = m.group(1) + "  ???()                             = ?"
+        break
+else:
+    sys.exit("SELFTEST H21: no root renameat2 of /etc/pip.conf in the trace")
+open(p, "w", encoding="utf-8", errors="surrogateescape").write("\n".join(lines))
+PYH21
+'''
+s = s.replace(old, hide, 1)
+open(p, "w").write(s)
+PY
+grep -q 'SELFTEST H21' tests/privsep/lib/incontainer.sh

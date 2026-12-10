@@ -735,13 +735,16 @@ func matchFirst(s string, groups ...[]string) int {
 //
 // Every element but * matches exactly one byte, so one backtrack point is
 // enough: on a mismatch, the last * takes one more byte and matching goes on
-// from there. That is O(len(p)*len(s)). The recursive form it replaces tried
+// from there. Where each '[' ends is found once (closeAt), not at every visit
+// (review 2d-cleanup-1, CLN1-4: a run of '[' with no ']' made it cubic), so
+// the whole match is O(len(p)*len(s)). The recursive form it replaces tried
 // every split for every *, and took time exponential in the number of *s: a
 // key of 30 *s and a ${...} in a user's npmrc hung the merge (fuzz,
 // FuzzMergeRemoveBefore, 2026-12-10).
 func glob(p, s string) bool {
 	px, sx := 0, 0
 	starPx, starSx := -1, 0 // the last *, and where its match ends
+	var closeAt []int       // closeAt[i]: the first ']' at or after i, or len(p); made at the first '['
 	for px < len(p) || sx < len(s) {
 		if px < len(p) {
 			switch c := p[px]; c {
@@ -756,7 +759,16 @@ func glob(p, s string) bool {
 					continue
 				}
 			case '[':
-				if j := strings.IndexByte(p[px+1:], ']'); j > 0 {
+				if closeAt == nil {
+					closeAt = make([]int, len(p)+1)
+					closeAt[len(p)] = len(p)
+					for i := len(p) - 1; i >= 0; i-- {
+						if closeAt[i] = closeAt[i+1]; p[i] == ']' {
+							closeAt[i] = i
+						}
+					}
+				}
+				if j := closeAt[px+1] - (px + 1); j > 0 && px+1+j < len(p) {
 					if sx < len(s) && inBracket(p[px+1:px+1+j], s[sx]) {
 						px += 2 + j
 						sx++

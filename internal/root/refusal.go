@@ -19,7 +19,11 @@ import (
 // sch made of the file is, and the one way out (decision 20): make the file
 // what you want by hand, then run sch remove --forget=<path>, which drops the
 // path from the record and touches no file. --forget drops only an entry
-// remove refuses (P2D2-2).
+// remove refuses (P2D2-2): remove handles the file as usual, and the entry is
+// dropped when that step is refused, whether its dry run foresaw the refusal
+// or only the real step met it (CLN1-2: a mount point, an immutable file, a
+// read-only file system). A file remove can handle is handled, as a remove
+// without --forget would.
 
 // Forgotten is the report outcome of an entry sch remove --forget dropped,
 // and ForgottenDetail its detail.
@@ -60,7 +64,9 @@ func Refusal(dest, what string, entry RecordEntry, present func(name string) boo
 	if len(copies) > 0 {
 		where = "sch's copies of it: " + strings.Join(copies, ", ")
 	}
-	what = strings.TrimSuffix(what, "; left alone")
+	// One "left alone", whichever words the reason ended in (CLN1-6: the
+	// rewrite checks end in "; left as it is").
+	what = strings.TrimSuffix(strings.TrimSuffix(what, "; left alone"), "; left as it is")
 	if !asciiText(what) {
 		what = report.Quote(what)
 	}
@@ -70,22 +76,29 @@ func Refusal(dest, what string, entry RecordEntry, present func(name string) boo
 		" (it drops " + d + " from sch's record and touches no file)"
 }
 
-// ForgetNotRefused is the detail of a --forget remove does not follow
-// (P2D2-2): the way out is for a file remove refuses, and remove's dry run
-// (would) does not refuse dest. Dropping the entry would leave sch's content
-// in place unrecorded, and a later apply would record it as there before
-// sch, with the copy of the original no longer named anywhere.
-func ForgetNotRefused(dest string, would report.Result) string {
-	w := would.Outcome
-	if would.Detail != "" {
-		w += ": " + would.Detail
+// ForgetNotNeeded is added to the detail of a --forget path remove handled
+// as usual, and ForgetIfRefused to that of one a dry run says it would
+// handle: --forget drops only an entry remove refuses (P2D2-2), and a dry run
+// cannot know that the real step will not be refused (CLN1-2).
+const (
+	ForgetNotNeeded = "--forget was not needed: remove handled it as usual"
+	ForgetIfRefused = "with --forget, it is dropped from the record instead only if this step is refused when it runs"
+)
+
+// ForgottenFor is the detail of an entry --forget dropped because remove
+// refused it with refusal (a Refusal): ForgottenDetail, and what remove
+// found, without the way out the refusal named.
+func ForgottenFor(refusal string) string {
+	what, _, _ := strings.Cut(refusal, "; left alone. ")
+	return ForgottenDetail + "; remove refused it: " + what
+}
+
+// WithNote is detail with note after it.
+func WithNote(detail, note string) string {
+	if detail == "" {
+		return note
 	}
-	if !asciiText(w) {
-		w = report.Quote(w)
-	}
-	return fmt.Sprintf("--forget is the way out of a refusal only, and remove does not refuse this file (without --forget: %s); "+
-		"it was not forgotten, nothing was changed for it, and it stays in sch's record. "+
-		"Run sch remove without --forget=%s to let remove handle it", w, shellWord(dest))
+	return detail + "; " + note
 }
 
 // asciiText: s is printable ASCII (space to tilde), or empty.

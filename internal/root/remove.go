@@ -103,37 +103,43 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 			})
 			continue
 		}
-		if slices.Contains(e.Forget, dest) {
-			// The way out of a refusal, and of nothing else (P2D2-2): the
-			// person has made the file what they want. Remove's own judgement,
-			// as a dry run, must refuse the file; then the entry is dropped
-			// and no file is touched. An entry remove would handle stays:
-			// dropping it would leave sch's content in place unrecorded, and
-			// a later apply would record that as there before sch.
-			check := *e
-			check.DryRun = true
-			if would, _ := check.removeEntry(dest, entry, recProblem); would.Outcome != report.Refused {
-				results = append(results, report.Result{Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: report.Refused,
-					Detail: ForgetNotRefused(dest, would)})
-				continue
-			}
-			delete(remaining.Files, dest)
-			out := Forgotten
-			if e.DryRun {
-				out = "would forget"
-			}
-			results = append(results, report.Result{Index: nextIdx(), Op: opRemoveFile, Dest: dest, Outcome: out, Detail: ForgottenDetail})
-			continue
-		}
 		res, done := e.removeEntry(dest, entry, recProblem)
 		res.Index = nextIdx()
+		if slices.Contains(e.Forget, dest) {
+			// The way out of a refusal, and of nothing else (P2D2-2): the
+			// person has made the file what they want. Remove handles it as
+			// usual; when that is refused, here or only by the real step
+			// (CLN1-2: EBUSY on a mount point, EPERM, EROFS), nothing was
+			// changed for it, and the entry is dropped. An entry remove
+			// handles is handled: dropping it would leave sch's content in
+			// place unrecorded, and a later apply would record that as there
+			// before sch.
+			switch {
+			case !done && res.Outcome == report.Refused:
+				out := Forgotten
+				if e.DryRun {
+					out = "would forget"
+				}
+				delete(remaining.Files, dest)
+				res = report.Result{Index: res.Index, Op: opRemoveFile, Dest: dest, Outcome: out, Detail: ForgottenFor(res.Detail)}
+			case done && res.Outcome != report.Refused && e.DryRun:
+				res.Detail = WithNote(res.Detail, ForgetIfRefused)
+			case done && res.Outcome != report.Refused:
+				res.Detail = WithNote(res.Detail, ForgetNotNeeded)
+			}
+		}
 		if done {
 			delete(remaining.Files, dest)
 		}
 		results = append(results, res)
 	}
 	// Remove empty directories created by sch in reverse order (RecordDir goes last).
+	// A directory not tried because the run was interrupted keeps the record,
+	// though no file entry is left in it: the next remove takes it out
+	// (review 2d-cleanup-1, CLN1-1: otherwise the record went and the
+	// directory stayed, named nowhere).
 	var keptDirs []string
+	interrupted := false
 	for i := len(rec.CreatedDirs) - 1; i >= 0; i-- {
 		dir := rec.CreatedDirs[i]
 		if dir == RecordDir {
@@ -141,6 +147,11 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 		}
 		if ctx.Err() != nil {
 			keptDirs = append(keptDirs, dir)
+			interrupted = true
+			results = append(results, report.Result{
+				Index: nextIdx(), Op: opRemoveDir, Dest: dir, Outcome: report.Refused,
+				Detail: "interrupted before this step; nothing was changed for it",
+			})
 			continue
 		}
 		parent, ok := e.Allow.Match(OpEnsureDir, dir)
@@ -196,7 +207,7 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	remaining.CreatedDirs = keptDirs
 
 	// Finalize record.json (and remove .lock + empty RecordDir when clean).
-	if len(remaining.Files) > 0 {
+	if len(remaining.Files) > 0 || interrupted {
 		for _, p := range rec.Order {
 			if _, ok := remaining.Files[p]; ok {
 				remaining.Order = append(remaining.Order, p)

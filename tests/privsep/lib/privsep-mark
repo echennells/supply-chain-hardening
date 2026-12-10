@@ -16,7 +16,7 @@ import time
 msg = " ".join(sys.argv[1:])[:2000] or "unnamed"
 try:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(10)
+    s.settimeout(60)   # the ack follows the listener's fsync (END1-9: seconds on CI)
     s.connect("/run/privsep/mark.sock")
     s.sendall(msg.encode("utf-8", "replace"))
     s.shutdown(socket.SHUT_WR)
