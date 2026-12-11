@@ -1,0 +1,16 @@
+# Managed by supply-chain-harden
+[cooldown]
+# "deny" fails the command and restores the original Cargo.lock when a
+# resolved version is younger than the window. "fallback" only downgrades
+# and warns — a fail-open posture, so it is used only when strict=false.
+incompatible-publish-age = "deny"
+# "floor": versions already pinned in an existing Cargo.lock are accepted as
+# a baseline. Without it every existing lockfile starts failing the first
+# time the gate applies, which is how a control gets switched off by an
+# irritated developer within the hour. The gate therefore covers NEW OR
+# CHANGED resolutions; the wrapper's --locked half holds the rest.
+lockfile-baseline = "floor"
+fallback-accept = "auto"
+
+[registry]
+global-min-publish-age = "48 hours"

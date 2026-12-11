@@ -67,7 +67,7 @@ func TestProbeChildPathKeepsHostileInterpreterOut(t *testing.T) {
 				pnpmDirs:    []string{"/usr/bin"},
 				nPrefixRoot: "/usr/local",
 			}
-			got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+			got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys, false)
 			if b, err := os.ReadFile(marker); err == nil {
 				t.Fatalf("an interpreter in %s ran as the user:\n%s", c.hostile, b)
 			}
@@ -166,7 +166,7 @@ func TestProbeCleansNpmGlobalConfig(t *testing.T) {
 	}
 	defer r.Close()
 	sys := &sysDirs{binDirs: []string{"/usr/bin"}, etcXDG: "/etc/xdg"}
-	got := runWith(r, trust.Root(), "/home/u", 0, map[string]string{"PATH": "/usr/bin"}, sys)
+	got := runWith(r, trust.Root(), "/home/u", 0, map[string]string{"PATH": "/usr/bin"}, sys, false)
 	if got.NpmGlobalConfig != "/usr/local/etc/npmrc" {
 		t.Fatalf("NpmGlobalConfig = %q; want /usr/local/etc/npmrc", got.NpmGlobalConfig)
 	}
@@ -237,7 +237,7 @@ func TestNpmVersionLinesAreV2s(t *testing.T) {
 			if uid == 0 {
 				pol = trust.Root()
 			}
-			r := runWith(resolver, pol, "/home/u", uid, map[string]string{"PATH": "/bin"}, sys)
+			r := runWith(resolver, pol, "/home/u", uid, map[string]string{"PATH": "/bin"}, sys, false)
 			var vs []string
 			for _, v := range r.NpmVersions {
 				vs = append(vs, v.String())

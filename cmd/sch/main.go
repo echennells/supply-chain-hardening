@@ -101,6 +101,7 @@ var (
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
 	runProbe      = probe.Run
+	runRootProbe  = probe.RunRootHomeOnly
 	// betweenCheckAndWrite runs after both halves' checks passed and before
 	// the user half writes (a test changes a file there, S3C2R2-7).
 	betweenCheckAndWrite = func() {}
@@ -820,8 +821,14 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	}
 	if f.planPath == "" {
 		var pr probe.Result
-		if uid != 0 {
+		switch {
+		case uid != 0:
 			pr = runProbe(r, ex.Policy, home)
+		case f.homeOnly:
+			// Decision 38: root's own --home-only reads tool versions as
+			// an ordinary user would, running only tools that pass the
+			// root tool rule. Without it, root runs none (decision 1).
+			pr = runRootProbe(r, ex.Policy, home)
 		}
 		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, hs.jvm, f, pr)
 		return p, ex, pr, append(homeNotes, notes...), err
@@ -1012,7 +1019,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
 	// and non-login/non-PAM shells; omits GOFLAGS=-mod=readonly).
-	addWrite(goEnvPath(home, xdg), "go-env", "0644", "", render.GoEnvMarker, "go toolchain and checksum hardening", false)
+	// Decision 39: an existing go/env keeps every key it sets; sch adds the
+	// ones it does not set (after a 0600 copy, for remove). DECISION FOR ERIC
+	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
+	ensureParent(goEnvPath(home, xdg))
+	steps = append(steps, plan.Step{
+		Op:      plan.WriteFile,
+		Dest:    goEnvPath(home, xdg),
+		Content: strPtr("go-env"),
+		Owner:   own,
+		Mode:    "0644",
+		Merge:   plan.MergeGoEnv,
+		Reason:  "go toolchain and checksum hardening",
+	})
 
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
 	// Maven and Gradle take their home from the JVM's user.home, which is the
@@ -1067,7 +1086,8 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
-	if uid == 0 {
+	notes = append(notes, pr.NotRun...)
+	if uid == 0 && !pr.Probed {
 		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
 		// as root (tasks/npm_versions.yml) and leaves out a key the npm it
 		// finds would warn about. sch runs no tool as root (decision 1), so
@@ -1075,7 +1095,8 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		// does not say its version, and this note says so. Reading the
 		// version from .../node_modules/npm/package.json through the trust
 		// walk (no exec) would close most of the gap, at the cost of a list
-		// of paths root reads.
+		// of paths root reads. Root's own --home-only reads versions
+		// (decision 38): then pr.Probed, and these notes do not apply.
 		notes = append(notes, rootNpmVersionNote, rootToolFilesNote)
 	}
 	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil

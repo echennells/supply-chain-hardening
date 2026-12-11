@@ -46,6 +46,11 @@ const (
 	MergeNpmrc Op = "merge_npmrc"
 )
 
+// MergeGoEnv is the one Step.Merge kind: a Go env file (go/env). An existing
+// one keeps every key it sets, and gets the keys of the step's content it
+// does not set (goenv.Merge, decision 39), after a 0600 copy of it.
+const MergeGoEnv = "go-env"
+
 var knownOps = map[Op]bool{WriteFile: true, EnsureDir: true, MoveAside: true, InstallWrapper: true, MergeNpmrc: true}
 
 // Owner is the numeric owner a step's result gets. It must be the uid that
@@ -66,6 +71,7 @@ type Step struct {
 	SelfCheck     string  `json:"self_check,omitempty"`     // selfcheck.Kind: judge an existing file before replacing
 	ManagedMarker string  `json:"managed_marker,omitempty"` // exact line 1 or 2 header proving an unsigned managed file is ours
 	CreateOnly    bool    `json:"create_only,omitempty"`    // keep an existing regular file untouched (Poetry)
+	Merge         string  `json:"merge,omitempty"`          // MergeGoEnv: add only the keys an existing file does not set (decision 39)
 	Reason        string  `json:"reason"`
 }
 
@@ -177,6 +183,17 @@ func (s *Step) Validate() error {
 		}
 		if !slices.Contains(selfcheck.Kinds, selfcheck.Kind(s.SelfCheck)) {
 			return errors.New("unknown self_check kind")
+		}
+	}
+	if s.Merge != "" {
+		if s.Op != WriteFile {
+			return fmt.Errorf("%s takes no merge", s.Op)
+		}
+		if s.Merge != MergeGoEnv {
+			return errors.New("unknown merge kind")
+		}
+		if s.SelfCheck != "" || s.ManagedMarker != "" || s.CreateOnly || s.Replace != "" {
+			return errors.New("merge cannot be combined with self_check, managed_marker, create_only or replace_sha256")
 		}
 	}
 	if s.ManagedMarker != "" {

@@ -38,6 +38,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		applyRun bool
 		failOn   string
 		ageHours int
+		homeOnly bool
 	)
 	fs.BoolVar(&strict, "strict", false, "also exit 1 on any WEAK row")
 	fs.BoolVar(&verbose, "verbose", false, "print full rationale for every row")
@@ -47,6 +48,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&applyRun, "apply-run", false, "omit shell PATH and env-layer caveats")
 	fs.StringVar(&failOn, "fail-on", "any", "which GAP rows fail: any, config, or never")
 	fs.IntVar(&ageHours, "release-age-hours", 0, "override recorded release window in hours")
+	fs.BoolVar(&homeOnly, "home-only", false, "as root: check root's HOME and run its tools, as for an ordinary user (decision 38)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -84,6 +86,13 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	defer r.Close()
 
 	euid := os.Geteuid()
+	if euid == 0 && homeOnly && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
+		// As for apply: --home-only as root checks root's own HOME, which
+		// is not what someone who ran sudo means. These variables only
+		// pick this message.
+		fmt.Fprintln(stderr, "sch verify: --home-only checks the caller's own HOME; run it as yourself, not under sudo")
+		return 2
+	}
 	opts := verify.Options{
 		Resolver:        r,
 		Allow:           root.DefaultAllowlist(),
@@ -94,7 +103,21 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		ApplyRun:        applyRun,
 		ReleaseAgeHours: ageHours,
 	}
-	// Decision 1 / rule 1.4: root reads ZERO caller env, cwd, or hostname.
+	// Decision 1 / rule 1.4: root reads ZERO caller env, cwd, or hostname,
+	// unless root itself opts in with --home-only (decision 38): then root's
+	// own HOME and environment are read and tools that pass the root tool
+	// rule are run; where it was started from and the hostname still are not.
+	if euid == 0 && homeOnly {
+		hs, herr := homeOf(0)
+		if herr != nil {
+			fmt.Fprintf(stderr, "sch verify: %v\n", herr)
+			return 2
+		}
+		opts.RootHomeOnly = true
+		opts.Policy = trust.RootCallerReadOnly()
+		opts.Home = hs.dir
+		opts.JVMHome = hs.jvm
+	}
 	if euid != 0 {
 		egid := os.Getegid()
 		opts.Policy, _ = trust.PrivateGroup(r, euid, egid)

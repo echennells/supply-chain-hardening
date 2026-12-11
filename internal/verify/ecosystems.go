@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -20,12 +21,42 @@ import (
 )
 
 func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
-	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	if c.rootTools {
+		// Decision 38: the first file of that name decides, as the shell's
+		// lookup would; one root does not run is reported, never skipped.
+		var err error
+		virt, bin, err = probe.LookRootTool(c.opts.Resolver, c.rootHost, name, c.rootSearch, c.searchPath)
+		if virt != "" && c.homeRefused != "" {
+			c.refused[name] = c.homeRefused
+			return "", "", false
+		}
+		if err != nil {
+			c.refused[name] = fmt.Sprintf("as root, sch runs a tool only when every part of its path is root's and not writable by others, or on a read-only mount, and its interpreter passes the same rule (decision 38); %s does not: %v", trust.Quote(virt), err)
+			return "", "", false
+		}
+	} else {
+		virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	}
 	if bin == "" {
 		return "", "", false
 	}
 	c.checkedTools[name] = virt
 	return virt, bin, true
+}
+
+// hasTool: is name installed? For a tool verify does not run (it reads
+// only that tool's files): as root's --home-only, the first file of that
+// name on the search path counts whether or not root would run it.
+func (c *runCtx) hasTool(name string) bool {
+	if c.rootTools {
+		virt, _, _ := probe.LookRootTool(c.opts.Resolver, c.rootHost, name, c.rootSearch, c.searchPath)
+		if virt != "" {
+			c.checkedTools[name] = virt
+		}
+		return virt != ""
+	}
+	_, _, ok := c.findTool(name)
+	return ok
 }
 
 type walkHit struct {
@@ -81,7 +112,71 @@ func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string)
 }
 
 func (c *runCtx) absRow(protection, detail string) {
+	if why := c.refusedFor(detail); why != "" {
+		c.report.add(StatusWEAK, EvidenceFunctional, protection, "could not be checked: "+why, rowMeta{})
+		return
+	}
 	c.report.add(StatusNA, c.report.absentEvidence(), protection, detail, rowMeta{skipTools: true})
+}
+
+// refusedFor: when detail says a tool is not installed and one was found
+// that root's --home-only does not run (decision 38), why not.
+func (c *runCtx) refusedFor(detail string) string {
+	if len(c.refused) == 0 {
+		return ""
+	}
+	var names []string
+	if n, ok := strings.CutSuffix(detail, " not installed"); ok {
+		names = append(names, n)
+	} else if detail == "neither bun nor bunx installed" {
+		names = append(names, "bun", "bunx")
+	}
+	for _, n := range names {
+		switch n {
+		case "pip":
+			n = "python3"
+		case "bundler":
+			n = "bundle"
+		}
+		if why := c.refused[n]; why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// notChecked reports protections that need the version a tool did not give.
+// Nothing shows them missing, so they are not gaps, and nothing shows them
+// in force, so they are not coverage: WEAK, saying they could not be checked
+// and why. DECISION FOR ERIC: v2 reports such a tool's rows as gaps
+// (files/verify-probes.sh, the pnpm, yarn and bun rows); this round makes
+// them WEAK, as asked (reports/v3/2e-agent-vms-round-1.md, item 4).
+func (c *runCtx) notChecked(tool, virt string, protections ...string) {
+	why := c.noVersionWhy(tool, virt)
+	for _, p := range protections {
+		c.report.add(StatusWEAK, EvidenceFunctional, p, "could not be checked: "+why, rowMeta{})
+	}
+}
+
+// noVersionWhy says why tool gave no version: the plain fact, and for a
+// Corepack shim (a file below a corepack directory, as v2 tells one) the
+// cache it was given, or why it was given none.
+func (c *runCtx) noVersionWhy(tool, virt string) string {
+	what := fmt.Sprintf("`%s --version` from / printed no version", tool)
+	h, err := c.opts.Resolver.OpenFile(virt, c.opts.Policy)
+	if err != nil {
+		return what
+	}
+	shim := strings.Contains(h.Path(), "/corepack/")
+	h.Close()
+	if !shim {
+		return what
+	}
+	where := "it was given no Corepack cache: " + c.corepack.Why
+	if c.corepack.Why == "" {
+		where = fmt.Sprintf("Corepack found no %s it could run in its cache %s", tool, trust.Quote(c.corepack.Dir))
+	}
+	return fmt.Sprintf("%s is a Corepack shim and %s: %s; the verifier keeps Corepack offline (COREPACK_ENABLE_NETWORK=0), so it downloads nothing", trust.Quote(virt), what, where)
 }
 
 // ---- 1. npm ----
@@ -381,7 +476,7 @@ func parseNpmConfigListLine(text, key string) (string, bool) {
 // ---- 2. yarn ----
 
 func (c *runCtx) checkYarn() {
-	_, bin, ok := c.findTool("yarn")
+	yarnVirt, bin, ok := c.findTool("yarn")
 	if !ok {
 		c.absRow("yarn age gate", "yarn not installed")
 		c.absRow("yarn lifecycle scripts blocked", "yarn not installed")
@@ -391,12 +486,7 @@ func (c *runCtx) checkYarn() {
 	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn age gate",
-			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
-			rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn lifecycle scripts blocked",
-			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
-			rowMeta{class: ClassToolchain})
+		c.notChecked("yarn", yarnVirt, "yarn age gate", "yarn lifecycle scripts blocked")
 	} else if ver.Less(policy.MustVersion("2.0.0")) {
 		c.report.add(StatusGAP, EvidenceFunctional, "yarn hardening",
 			fmt.Sprintf("yarn %s is Yarn Classic and ignores .yarnrc.yml entirely (needs Yarn 4.10+ for age gate)", verStr),
@@ -501,7 +591,7 @@ func yarnAgeCoversHours(ver policy.Version, v string, wantHours int) bool {
 // ---- 3. pnpm ----
 
 func (c *runCtx) checkPnpm() {
-	_, bin, ok := c.findTool("pnpm")
+	pnpmVirt, bin, ok := c.findTool("pnpm")
 	if !ok {
 		c.absRow("pnpm lifecycle scripts blocked", "pnpm not installed")
 		c.absRow("pnpm age gate", "pnpm not installed")
@@ -512,12 +602,7 @@ func (c *runCtx) checkPnpm() {
 	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidenceFunctional, "pnpm lifecycle scripts blocked",
-			"pnpm --version returned no version (offline Corepack shim or uninitialized pnpm)",
-			rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceFunctional, "pnpm age gate",
-			"pnpm --version returned no version (offline Corepack shim or uninitialized pnpm)",
-			rowMeta{class: ClassToolchain})
+		c.notChecked("pnpm", pnpmVirt, "pnpm lifecycle scripts blocked", "pnpm age gate")
 		c.report.add(StatusWEAK, EvidencePresent, "pnpm repo config override",
 			"pnpm did not report a version; project override precedence not verified", rowMeta{})
 		return
@@ -701,7 +786,8 @@ func (c *runCtx) checkPnpm() {
 // ---- 4. bun ----
 
 func (c *runCtx) checkBun() {
-	_, bin, ok := c.findTool("bun")
+	virt, bin, ok := c.findTool("bun")
+	c.checkBunRuntime(virt, ok)
 	if !ok {
 		c.absRow("bun install scripts blocked", "bun not installed")
 		c.absRow("bun install age gate", "bun not installed")
@@ -718,8 +804,7 @@ func (c *runCtx) checkBun() {
 
 	switch {
 	case !verOK || !hasVer:
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
-			"bun --version returned no version", rowMeta{class: ClassToolchain})
+		c.notChecked("bun", virt, "bun install scripts blocked")
 	case ver.Less(policy.MustVersion("1.2.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
 			fmt.Sprintf("bun %s ignores ignoreScripts (added in bun 1.2.0)", verStr), rowMeta{class: ClassToolchain})
@@ -736,8 +821,7 @@ func (c *runCtx) checkBun() {
 	bunAge, hasBunAge := findTOMLInt(body, "minimumReleaseAge")
 	switch {
 	case !verOK || !hasVer:
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
-			"bun --version returned no version", rowMeta{class: ClassToolchain})
+		c.notChecked("bun", virt, "bun install age gate")
 	case ver.Less(policy.MustVersion("1.3.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
 			fmt.Sprintf("bun %s has no minimumReleaseAge (added in bun 1.3.0)", verStr), rowMeta{class: ClassToolchain})
@@ -760,6 +844,36 @@ func (c *runCtx) checkBun() {
 		}
 		c.report.add(StatusWEAK, EvidencePresent, "bun repo config override",
 			"project bunfig.toml override risk: "+strings.Join(parts, ", "), rowMeta{})
+	}
+}
+
+// checkBunRuntime reports the two run-time holes no bun configuration closes
+// (as v2's verifier does): `bun run` installs and executes a missing import,
+// and bunx fetches and executes a package in one step. bunfig is not
+// consulted for either. Only a wrapper closes them, and v3 has none before
+// Phase 3, so both are gaps of the toolchain class whatever the wrapper rows
+// say (they say whether wrappers were asked for, not what bun does).
+func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
+	bunxVirt, _, hasBunx := c.findTool("bunx")
+	wrapper := "only a wrapper closes this (v3 wrappers: Phase 3)"
+	if hasBun {
+		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
+			fmt.Sprintf("bun at %s is not wrapped: `bun run` downloads and executes missing imports, and bunfig is not consulted for `bun run`; %s", trust.Quote(bunVirt), wrapper),
+			rowMeta{class: ClassToolchain})
+	} else {
+		c.absRow("bun runtime auto-install blocked", "bun not installed")
+	}
+	switch {
+	case hasBunx:
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
+			fmt.Sprintf("bunx at %s is not wrapped: `bunx <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunxVirt), wrapper),
+			rowMeta{class: ClassToolchain, skipTools: true})
+	case hasBun:
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
+			fmt.Sprintf("bunx is not on PATH, but bun at %s is not wrapped: `bun x <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunVirt), wrapper),
+			rowMeta{class: ClassToolchain, skipTools: true})
+	default:
+		c.absRow("bunx fetch-and-execute blocked", "neither bun nor bunx installed")
 	}
 }
 
@@ -1040,7 +1154,7 @@ func (c *runCtx) checkPipAndPoetry() {
 		}
 	}
 
-	_, poetryBin, hasPoetry := c.findTool("poetry")
+	poetryVirt, poetryBin, hasPoetry := c.findTool("poetry")
 	if !hasPoetry {
 		c.absRow("poetry publish-age gate", "poetry not installed")
 		return
@@ -1048,8 +1162,7 @@ func (c *runCtx) checkPipAndPoetry() {
 	pvOut, pvOK := c.runTool(poetryBin, c.childEnv, "--no-plugins", "--version")
 	pv, pvStr, hasPV := probe.ExtractSemver(firstLine(pvOut))
 	if !pvOK || !hasPV {
-		c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-			"poetry --version returned no version", rowMeta{class: ClassToolchain})
+		c.notChecked("poetry", poetryVirt, "poetry publish-age gate")
 	} else if pv.Less(policy.MustVersion("2.4.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "poetry publish-age gate",
 			fmt.Sprintf("poetry %s has no solver.min-release-age (added in poetry 2.4.0)", pvStr),
@@ -1168,12 +1281,42 @@ func (c *runCtx) checkGo() {
 		c.absRow("go toolchain switching", "go not installed")
 		return
 	}
-	out, ok := c.runTool(bin, c.childEnv, "env", "-json", "GOTOOLCHAIN", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS")
+	// A GOTOOLCHAIN naming another go makes every go command download that
+	// go and run it, except `go env GOTOOLCHAIN` with exactly these two
+	// arguments, which the installed go answers (MEASURED, go 1.25.14, with a
+	// go/env holding GOTOOLCHAIN=go1.99.0: `go env -json GOTOOLCHAIN ...`
+	// tried to download go1.99.0, `go env GOTOOLCHAIN` printed it). So the
+	// verifier asks that alone, and pins GOTOOLCHAIN=local for the rest: it
+	// downloads nothing and runs no go but the one it judged.
+	tcOut, tcOK := c.runTool(bin, c.childEnv, "env", "GOTOOLCHAIN")
+	goEnv := append(append([]string{}, c.childEnv...), "GOTOOLCHAIN=local")
+	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS")
 	vals := map[string]string{}
 	if !ok || json.Unmarshal([]byte(out), &vals) != nil {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env -json failed", rowMeta{class: ClassToolchain})
 		return
+	}
+	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
+	// value comes from there, the row says so: a re-run does not change it.
+	fileSets := map[string]bool{}
+	envFile := probe.CleanAbsEnv(vals["GOENV"])
+	if data, ok := c.readUserFile(envFile); ok {
+		for _, k := range goenv.Keys(data) {
+			fileSets[k] = true
+		}
+	}
+	fix := func(keys ...string) string {
+		var set []string
+		for _, k := range keys {
+			if fileSets[k] {
+				set = append(set, k)
+			}
+		}
+		if len(set) == 0 {
+			return "re-run sch apply"
+		}
+		return fmt.Sprintf("%s sets %s there; sch apply keeps a value set in that file (decision 39), so change it there", trust.Quote(envFile), strings.Join(set, ", "))
 	}
 	var badSumEnv []string
 	if ev, ok := c.env["GOSUMDB"]; ok && strings.TrimSpace(ev) != "sum.golang.org" {
@@ -1195,19 +1338,25 @@ func (c *runCtx) checkGo() {
 			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"go GOSUMDB is disabled or exempted via GONOSUMDB/GOPRIVATE; check go env and go/env",
+			"go GOSUMDB is disabled or exempted via GONOSUMDB/GOPRIVATE; "+fix("GOSUMDB", "GONOSUMDB", "GOPRIVATE"),
 			rowMeta{class: ClassConfig})
+	}
+	tc := ""
+	if tcOK {
+		tc = firstLine(tcOut)
 	}
 	if ev, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(ev) != "local" {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})
-	} else if vals["GOTOOLCHAIN"] == "local" {
+	} else if !tcOK {
+		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env GOTOOLCHAIN failed", rowMeta{class: ClassToolchain})
+	} else if tc == "local" {
 		c.report.add(StatusOK, EvidenceParsed, "go toolchain switching",
 			"go reports GOTOOLCHAIN=local (survives stripped env via go/env)", rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
-			"go GOTOOLCHAIN is not set to 'local' (value omitted); re-run sch apply",
+			"go GOTOOLCHAIN is not set to 'local' (value omitted); "+fix("GOTOOLCHAIN"),
 			rowMeta{class: ClassConfig})
 	}
 	// Decision 24: sch deliberately omits GOFLAGS=-mod=readonly.
@@ -1219,7 +1368,7 @@ func (c *runCtx) checkGo() {
 // ---- 8. composer ----
 
 func (c *runCtx) checkComposer() {
-	_, bin, ok := c.findTool("composer")
+	composerVirt, bin, ok := c.findTool("composer")
 	if !ok {
 		c.absRow("composer config in effect", "composer not installed")
 		c.absRow("composer plugin execution blocked", "composer not installed")
@@ -1233,8 +1382,7 @@ func (c *runCtx) checkComposer() {
 	verOut, verOK := c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "--version")
 	ver := probe.ParseComposerVersion(verOut)
 	if !verOK || ver == nil {
-		c.report.add(StatusGAP, EvidenceFunctional, "composer config in effect",
-			"composer --version failed or returned no version", rowMeta{class: ClassToolchain})
+		c.notChecked("composer", composerVirt, "composer config in effect")
 		return
 	}
 	verStr := ver.String()
@@ -1790,7 +1938,7 @@ func missingComposerSkipEvents(raw string) []string {
 // ---- 9. bundler ----
 
 func (c *runCtx) checkBundler() {
-	_, bin, ok := c.findTool("bundle")
+	bundleVirt, bin, ok := c.findTool("bundle")
 	if !ok {
 		c.absRow("bundler lockfile pinning", "bundler not installed")
 		c.absRow("bundler publish-age gate", "bundler not installed")
@@ -1821,8 +1969,7 @@ func (c *runCtx) checkBundler() {
 		}
 	}
 	if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidencePresent, "bundler publish-age gate",
-			"bundle --version returned no version", rowMeta{class: ClassToolchain})
+		c.notChecked("bundle", bundleVirt, "bundler publish-age gate")
 	} else if ver.Less(policy.MustVersion("4.0.13")) {
 		c.report.add(StatusGAP, EvidenceParsed, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s does NOT implement cooldown (added in 4.0.13); key is written and ignored", verStr),
@@ -1856,7 +2003,7 @@ func (c *runCtx) checkBundler() {
 // ---- 10. cargo, deno, maven, gradle, nuget ----
 
 func (c *runCtx) checkCargo() {
-	if _, _, ok := c.findTool("cargo"); !ok {
+	if !c.hasTool("cargo") {
 		c.absRow("cargo publish-age gate", "cargo not installed")
 		return
 	}
@@ -1868,9 +2015,16 @@ func (c *runCtx) checkCargo() {
 	if data, ok := c.readUserFile(cp); ok {
 		rawAge := findTOMLSectionString(string(data), "registry", "global-min-publish-age")
 		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
-			c.report.add(StatusWEAK, EvidencePresent, "cargo publish-age gate",
-				fmt.Sprintf("%s sets [registry] global-min-publish-age (%dh >= %dh; enforced once Cargo 1.100+ native gate or Phase 3 wrapper is active)", trust.Quote(cp), sec/3600, c.wantHours),
-				rowMeta{})
+			// Nothing in force reads this file. cargo itself reads config.toml
+			// only (its native gate, cargo 1.100+, is
+			// registry.global-min-publish-age there): MEASURED on cargo 1.100.1,
+			// a value cargo rejects in cooldown.toml changed nothing and the
+			// same value in config.toml failed the command (docs/v3/README.md).
+			// cargo-cooldown reads it, but only when cargo is run through it,
+			// which takes a wrapper, and v3 has none before Phase 3.
+			c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
+				fmt.Sprintf("%s sets [registry] global-min-publish-age (%dh >= %dh), but nothing in force reads it: cargo reads config.toml, not cooldown.toml, and only cargo-cooldown reads this file, when a wrapper routes cargo through it (v3 wrappers: Phase 3)", trust.Quote(cp), sec/3600, c.wantHours),
+				rowMeta{class: ClassToolchain})
 			return
 		}
 		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
@@ -1883,7 +2037,7 @@ func (c *runCtx) checkCargo() {
 }
 
 func (c *runCtx) checkDeno() {
-	if _, _, ok := c.findTool("deno"); !ok {
+	if !c.hasTool("deno") {
 		c.absRow("deno publish-age gate", "deno not installed")
 		return
 	}
@@ -1901,7 +2055,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 	if jvmHome == "" {
 		jvmHome = c.opts.Home
 	}
-	if _, _, ok := c.findTool("mvn"); !ok {
+	if !c.hasTool("mvn") {
 		c.absRow("maven", "mvn not installed")
 	} else {
 		c.foundMaven = true
@@ -1915,7 +2069,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 		}
 	}
 
-	if _, _, ok := c.findTool("gradle"); !ok {
+	if !c.hasTool("gradle") {
 		c.absRow("gradle HTTPS-only repos", "gradle not installed")
 	} else {
 		c.foundGradle = true
@@ -1933,7 +2087,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 		}
 	}
 
-	if _, _, ok := c.findTool("dotnet"); !ok {
+	if !c.hasTool("dotnet") {
 		c.absRow("nuget config read by dotnet", "dotnet not installed")
 	} else {
 		dHome := c.opts.Home

@@ -14,7 +14,14 @@ import (
 // UserEnv returns a copy of the invoking non-root user's environment, or nil
 // when euid == 0 (decision 1, rule 1.4).
 func UserEnv() map[string]string {
-	return readUserEnv()
+	return readUserEnv(false)
+}
+
+// RootHomeOnlyEnv returns a copy of root's own environment for root's opt-in
+// sch verify --home-only (decision 38), or nil when euid != 0. Nothing else
+// root does reads it (decision 1).
+func RootHomeOnlyEnv() map[string]string {
+	return readUserEnv(true)
 }
 
 // CleanAbsEnv validates that v is a clean absolute path with no control bytes
@@ -95,6 +102,7 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 		"COREPACK_ENV_FILE=0",
 		"COREPACK_ENABLE_NETWORK=0",
 		"COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
+		"COREPACK_ENABLE_AUTO_PIN=0",
 		"COMPOSER_DISABLE_NETWORK=1",
 		"GOTELEMETRY=off",
 		"DO_NOT_TRACK=1",
@@ -111,6 +119,16 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 // when euid == 0 (decision 1, rule 1.4).
 func RunTool(bin string, childEnv []string, args ...string) (string, bool) {
 	if os.Geteuid() == 0 {
+		return "", false
+	}
+	return runTool(bin, childEnv, args...)
+}
+
+// RunRootTool is RunTool for root's opt-in --home-only (decision 38): bin
+// must be what probe.RootToolExec or LookRootTool returned. Refuses when
+// euid != 0.
+func RunRootTool(bin string, childEnv []string, args ...string) (string, bool) {
+	if os.Geteuid() != 0 {
 		return "", false
 	}
 	return runTool(bin, childEnv, args...)

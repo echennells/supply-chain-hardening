@@ -208,10 +208,10 @@ var ambientAllow = map[string]allow{
 	"os.Stdin":  {why: whyMain, in: inMain},
 	"os.Stdout": {why: whyMain, in: inMain},
 	"os.Stderr": {why: whyMain, in: inMain},
-	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove (and verify --home-only) refusal under sudo (decisions 1, 38); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.cmdVerify"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
-	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
+	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing, or root's own for its --home-only opt-in (decision 38; guarded by os.Geteuid(); never reachable from root-apply or root-remove)", in: []string{"internal/probe.readUserEnv"}},
 	"os.Getwd":    {why: "finds the invoking non-root user's working directory for sch verify plain-file repo-override checks (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
 	"os.Hostname": {why: "labels sch verify's scope banner for non-root callers (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
 	"os.Chdir":    {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}, cwdPath: 1, constVals: []string{"/"}},
@@ -324,6 +324,8 @@ var ambientAllow = map[string]allow{
 	"filepath.Dir":   {why: whyString, notPath: true},
 	"filepath.Join":  {why: whyString},
 	"filepath.Glob":  {why: "locates user-side node-manager npm directories in the non-root user half; every match is opened through internal/trust", in: []string{"internal/probe.globSorted"}},
+	"os.Lstat": {why: "decision 38 (root's --home-only): is a file of a tool's name there, only to choose which file the trust walk then judges; the path is absolute (isCleanAbsPath is checked first); never reachable from root-apply or root-remove",
+		in: []string{"internal/probe.LookRootTool"}, cwdPath: 1, varPathIn: []string{"internal/probe.LookRootTool"}},
 
 	// Raw syscalls (macOS freadlink).
 	"syscall.Syscall": {why: "freadlink(2), syscall 551, on the link's own descriptor (macOS 13+); enforced constant sysFreadlink (551)",
@@ -400,6 +402,7 @@ var ambientAllow = map[string]allow{
 	"unix.RLIMIT_RTTIME": {why: whyFlag}, "unix.RLIMIT_STACK": {why: whyFlag},
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
 	"unix.ST_NOSUID": {why: whyFlag}, "unix.MNT_NOSUID": {why: whyFlag},
+	"unix.ST_RDONLY": {why: whyFlag}, "unix.MNT_RDONLY": {why: whyFlag},
 
 	// Errnos.
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},

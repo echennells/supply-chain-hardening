@@ -404,6 +404,23 @@ func nugetStock(content []byte) bool {
 	return string(b) == nugetStockText
 }
 
+// v2HeaderAliases: for a file sch replaces by its header alone
+// (plan.Step.ManagedMarker), the header v2's other writer put on the same file.
+// $CARGO_HOME/cooldown.toml: v2's role puts the key on line 2
+// (templates/cargo-cooldown.toml.j2), and action/harden.sh puts the value on
+// line 1 (action/harden.sh:4937 at 9afc687; MEASURED with harden.sh
+// --home-only), neither with a self-check.
+var v2HeaderAliases = map[string][]string{
+	"# Managed by ansible-supply-chain-security. Local edits are overwritten.": {"# Managed by supply-chain-harden"},
+}
+
+// ManagedHeaders are the header lines that mark a file as written by sch or
+// v2 for a step whose own header is marker: marker, then any v2 header for
+// the same file.
+func ManagedHeaders(marker string) []string {
+	return append([]string{marker}, v2HeaderAliases[marker]...)
+}
+
 var etcMarkerRe = regexp.MustCompile(`Managed by (ansible-supply-chain-security|supply-chain-harden)`)
 
 // EtcMarkedV2 is v2's test for an /etc file it may overwrite

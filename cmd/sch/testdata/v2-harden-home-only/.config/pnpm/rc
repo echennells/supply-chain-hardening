@@ -1,0 +1,5 @@
+; Managed by supply-chain-harden action; self-check sha256:42d697e5e16317e2c8063e6ce6dbccae7467bbfa240f6d34eae5684ac7886746
+minimum-release-age=2880
+minimum-release-age-strict=true
+block-exotic-subdeps=true
+ignore-scripts=true

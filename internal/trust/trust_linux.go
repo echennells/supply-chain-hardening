@@ -116,3 +116,13 @@ func onNosuidMount(fd int) (bool, error) {
 	}
 	return st.Flags&unix.ST_NOSUID != 0, nil
 }
+
+// readOnlyMount reports whether the file under fd is on a mount that is
+// read-only (ST_RDONLY: the mount's own flag or its filesystem's).
+func readOnlyMount(fd int) (bool, error) {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return false, err
+	}
+	return st.Flags&unix.ST_RDONLY != 0, nil
+}

@@ -43,6 +43,9 @@ type Policy struct {
 	// noChown: decision 21 read-only preview (preflight / --dry-run): checks
 	// every non-mutating precondition and skips fchownat so ctime is untouched.
 	noChown bool
+	// roMount: decision 38 (RootTool only): a component the rule refuses is
+	// accepted when it sits on a read-only mount.
+	roMount bool
 }
 
 // Root is the policy for root: every component must be root's.
@@ -64,6 +67,20 @@ func RootCaller() Policy { return Policy{uid: -1, upgGID: -1, outsideGroup: true
 func RootCallerReadOnly() Policy {
 	return Policy{uid: -1, upgGID: -1, outsideGroup: true, noChown: true}
 }
+
+// RootTool is the policy for a tool root runs as the caller of sch verify,
+// apply or preflight --home-only (decision 38): every component of the path
+// to it, each link on the way and the file itself is root's and not writable
+// by group or others, as for Root(), or sits on a read-only mount (Hatch's
+// image, whose files are owned by an id outside the namespace's map). It
+// never takes decision 17's exception, and OpenExec's nosuid rule still
+// applies. A read-only mount says only that nobody writes the file through
+// this mount: the same inode reached through another mount (a writable bind
+// of the same filesystem, an overlay's upper directory) is not seen here.
+func RootTool() Policy { return Policy{uid: -1, upgGID: -1, roMount: true} }
+
+// IsRootTool reports whether p is RootTool().
+func (p Policy) IsRootTool() bool { return p.roMount }
 
 // plain is the policy without decision 17's exception.
 func (p Policy) plain() Policy {
@@ -88,6 +105,9 @@ func (p Policy) UID() int { return p.uid }
 func (p Policy) PrivateGroup() int { return p.upgGID }
 
 func (p Policy) String() string {
+	if p.roMount {
+		return "root, or a read-only mount"
+	}
 	if p.uid < 0 {
 		return "root"
 	}
@@ -552,7 +572,9 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				return nil, "", err
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
-			if !p.owns(linfo.UID) {
+			// Under RootTool, a link on a read-only mount (its directory's)
+			// is accepted whoever owns it: nobody can change it there.
+			if !p.owns(linfo.UID) && !p.onReadOnlyMount(cur.fd) {
 				reason := "a link not owned by root"
 				if p.uid > 0 {
 					reason = "a link owned by neither root nor uid " + strconv.Itoa(p.uid)
@@ -680,10 +702,20 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
-	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
+	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) && !p.onReadOnlyMount(f.fd) {
 		return info, err
 	}
 	return info, platformJudge(f.fd, f.path, info)
+}
+
+// onReadOnlyMount: under RootTool, is the component under fd on a mount that
+// is read-only? Any error is a no.
+func (p Policy) onReadOnlyMount(fd int) bool {
+	if !p.roMount {
+		return false
+	}
+	ro, err := readOnlyMount(fd)
+	return err == nil && ro
 }
 
 func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) bool {

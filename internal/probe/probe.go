@@ -85,6 +85,11 @@ type Result struct {
 	ComposerHome      string
 	HasDotComposer    bool
 	HasConfigComposer bool
+
+	// NotRun (root's --home-only, decision 38): each tool found that root
+	// did not run because it fails the root tool rule, with why. Its
+	// version is not known.
+	NotRun []string
 }
 
 // Facts converts the probed tool versions into render.Facts with the given UTC instant.
@@ -105,17 +110,57 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if os.Geteuid() == 0 || r == nil {
 		return Result{}
 	}
-	env := readUserEnv()
+	env := readUserEnv(false)
 	if env == nil {
 		return Result{}
 	}
-	return runWith(r, pol, home, os.Geteuid(), env, nil)
+	return runWith(r, pol, home, os.Geteuid(), env, nil, false)
+}
+
+// RunRootHomeOnly is Run for root's own opt-in, sch apply or preflight
+// --home-only as root (decision 38): root is treated as an ordinary user of
+// its HOME, so its own environment is read and tools are run, but a tool is
+// run only when it passes RootToolExec, the PATH it searches and is given
+// keeps only the directories that pass trust.RootTool() (RootToolDirs), and
+// a Corepack cache is given only when it passes that rule too. pol judges
+// the files read below HOME (trust.RootCaller or RootCallerReadOnly). Without
+// --home-only, root never calls this (decision 1).
+func RunRootHomeOnly(r *trust.Resolver, pol trust.Policy, home string) Result {
+	if os.Geteuid() != 0 || r == nil {
+		return Result{}
+	}
+	if err := RootHomeCheck(r, pol, home); err != nil {
+		return Result{}
+	}
+	env := readUserEnv(true)
+	if env == nil {
+		return Result{}
+	}
+	return runWith(r, pol, home, 0, env, nil, true)
+}
+
+// RootHomeCheck: root runs a tool for --home-only only when HOME itself
+// passes pol, root's policy for its own files (decision 38). The tools read
+// their configuration from HOME, some of which names code to run (a
+// yarnPath, a bunfig preload, a plugin), so a HOME another account controls
+// is not one root runs tools in.
+func RootHomeCheck(r *trust.Resolver, pol trust.Policy, home string) error {
+	if !isCleanAbsPath(home) {
+		return fmt.Errorf("HOME %s is not a clean absolute path", trust.Quote(home))
+	}
+	h, err := r.OpenDir(home, pol)
+	if err != nil {
+		return err
+	}
+	h.Close()
+	return nil
 }
 
 // readUserEnv is the single place allowed to read the invoking user's
-// environment. It refuses to read anything when euid == 0.
-func readUserEnv() map[string]string {
-	if os.Geteuid() == 0 {
+// environment. As root it reads nothing unless rootHomeOnly: root's own
+// opt-in, --home-only (decision 38).
+func readUserEnv(rootHomeOnly bool) map[string]string {
+	if (os.Geteuid() == 0) != rootHomeOnly {
 		return nil
 	}
 	out := map[string]string{}
@@ -130,7 +175,10 @@ func readUserEnv() map[string]string {
 // runWith performs probing against an explicit resolver, policy, home, uid,
 // env map, and optional override for system search directories (nil uses
 // standard Linux/macOS system locations).
-func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[string]string, sysOverride *sysDirs) Result {
+//
+// rootTools (decision 38, root's --home-only): executables are judged by
+// RootToolExec and the PATH by RootToolDirs, not by pol.
+func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[string]string, sysOverride *sysDirs, rootTools bool) Result {
 	if r == nil {
 		return Result{}
 	}
@@ -172,29 +220,51 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		defaultSearch = append(defaultSearch, filepath.Join(home, ".local", "bin"))
 	}
 	rawSearch := mergeUniqueDirs(defaultSearch, pathDirs)
-	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
+	toolPol := pol
+	if rootTools {
+		toolPol = trust.RootTool()
+	}
+	searchPath, hostPath := filterTrustedDirs(r, toolPol, rawSearch)
 	childHome := ""
 	if home != "" {
 		childHome = hostJoin(rootHost, home)
 	}
 	childEnv := buildChildEnv(childHome, hostPath)
+	cp := CorepackFor(r, toolPol, rootHost, env, home)
+	childEnv = append(childEnv, cp.Env)
+	resolve := func(p string) string { return resolveUserExec(r, pol, rootHost, p) }
+	if rootTools {
+		childEnv = append(childEnv, RootChildEnv...)
+		seen := map[string]bool{}
+		resolve = func(p string) string {
+			exe, err := RootToolExec(r, rootHost, p, searchPath)
+			if err != nil {
+				if !notThere(err) && !seen[p] {
+					seen[p] = true
+					res.NotRun = append(res.NotRun, fmt.Sprintf("%s: not run as root, so its version is not known: a tool root runs must be root's and not writable by others, or on a read-only mount, with its interpreter (decision 38): %v", trust.Quote(p), err))
+				}
+				return ""
+			}
+			return exe
+		}
+	}
 
 	// 1. npm (tasks/npm_versions.yml + ucf_npm_global).
-	probeNpm(&res, r, pol, rootHost, home, uid, env, sysOverride, searchPath, childEnv)
+	probeNpm(&res, r, pol, rootHost, home, uid, env, sysOverride, searchPath, childEnv, resolve)
 
 	// 2. pnpm (tasks/pnpm.yml).
 	pnpmCandidates := append([]string{}, joinEach(sysOverride.pnpmDirs, "pnpm")...)
 	if home != "" {
 		pnpmCandidates = append(pnpmCandidates, filepath.Join(home, ".local", "share", "pnpm", "pnpm"))
 	}
-	if bin := firstExec(r, pol, rootHost, pnpmCandidates, "pnpm", searchPath); bin != "" {
+	if bin := firstExec(resolve, pnpmCandidates, "pnpm", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PnpmVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 3. yarn (tasks/yarn.yml).
-	if bin := lookPath(r, pol, rootHost, "yarn", searchPath); bin != "" {
+	if bin := lookPath(resolve, "yarn", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.YarnVersion = parseSemverPtr(firstLine(out))
 		}
@@ -206,35 +276,35 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		bunCandidates = append(bunCandidates, filepath.Join(home, ".bun", "bin", "bun"))
 	}
 	bunCandidates = append(bunCandidates, joinEach(sysOverride.pnpmDirs, "bun")...)
-	if bin := firstExec(r, pol, rootHost, bunCandidates, "bun", searchPath); bin != "" {
+	if bin := firstExec(resolve, bunCandidates, "bun", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.BunVersion = parseSemverPtr(firstLine(out))
 		}
 	}
 
 	// 5. composer (tasks/composer.yml: --no-ansi --no-plugins in "/").
-	if bin := lookPath(r, pol, rootHost, "composer", searchPath); bin != "" {
+	if bin := lookPath(resolve, "composer", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version", "--no-ansi", "--no-plugins"); ok {
 			res.ComposerVersion = parseComposerVersion(out)
 		}
 	}
 
 	// 6. poetry (tasks/pip.yml).
-	if bin := lookPath(r, pol, rootHost, "poetry", searchPath); bin != "" {
+	if bin := lookPath(resolve, "poetry", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PoetryVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 7. bundler (tasks/bundler.yml).
-	if bin := lookPath(r, pol, rootHost, "bundle", searchPath); bin != "" {
+	if bin := lookPath(resolve, "bundle", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.BundlerVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 8. python3 + pip (tasks/pip.yml).
-	if bin := lookPath(r, pol, rootHost, "python3", searchPath); bin != "" {
+	if bin := lookPath(resolve, "python3", searchPath); bin != "" {
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PythonVersion = parseMajorMinorPtr(out)
 		}
@@ -254,18 +324,18 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 	if home != "" {
 		uvCandidates = append(uvCandidates, filepath.Join(home, ".local", "bin", "uv"))
 	}
-	res.HasUV = firstExec(r, pol, rootHost, uvCandidates, "uv", searchPath) != ""
+	res.HasUV = firstExec(resolve, uvCandidates, "uv", searchPath) != ""
 
 	// 10. Maven, Gradle, NuGet tool gates (tasks/{maven,gradle,nuget}.yml).
-	javaBin := lookPath(r, pol, rootHost, "java", searchPath)
+	javaBin := lookPath(resolve, "java", searchPath)
 	if javaBin == "" {
 		if jh := cleanAbsEnv(env["JAVA_HOME"]); jh != "" {
-			javaBin = resolveUserExec(r, pol, rootHost, filepath.Join(jh, "bin", "java"))
+			javaBin = resolve(filepath.Join(jh, "bin", "java"))
 		}
 	}
-	res.HasMaven = lookPath(r, pol, rootHost, "mvn", searchPath) != "" || javaBin != ""
-	res.HasGradle = lookPath(r, pol, rootHost, "gradle", searchPath) != "" || javaBin != ""
-	res.HasDotnet = lookPath(r, pol, rootHost, "dotnet", searchPath) != ""
+	res.HasMaven = lookPath(resolve, "mvn", searchPath) != "" || javaBin != ""
+	res.HasGradle = lookPath(resolve, "gradle", searchPath) != "" || javaBin != ""
+	res.HasDotnet = lookPath(resolve, "dotnet", searchPath) != ""
 
 	return res
 }
@@ -288,7 +358,7 @@ func defaultSysDirs() *sysDirs {
 	}
 }
 
-func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string) {
+func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string, resolve func(string) string) {
 	// Canonical order matching tasks/npm_versions.yml:19-25.
 	var candidates []string
 	candidates = append(candidates, sys.npmBins...)
@@ -307,7 +377,7 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin", "npm"))...)
 		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".fnm", "node-versions", "*", "installation", "bin", "npm"))...)
 	}
-	first := firstExec(r, pol, rootHost, candidates, "npm", searchPath)
+	first := firstExec(resolve, candidates, "npm", searchPath)
 	if first == "" {
 		return
 	}
@@ -336,7 +406,7 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 
 	// Check remaining system npms.
 	for _, p := range sys.npmBins {
-		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" && bin != first {
+		if bin := resolve(p); bin != "" && bin != first {
 			if o, ok := runTool(bin, childEnv, "--version"); ok {
 				lines = append(lines, headLine(o))
 			}
@@ -471,8 +541,10 @@ func buildChildEnv(home string, pathDirs []string) []string {
 		"npm_config_update_notifier=false",
 		"NODE_DISABLE_COMPILE_CACHE=1",
 		"RUSTUP_AUTO_INSTALL=0",
+		"COREPACK_ENV_FILE=0",
 		"COREPACK_ENABLE_NETWORK=0",
 		"COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
+		"COREPACK_ENABLE_AUTO_PIN=0",
 		"COMPOSER_DISABLE_NETWORK=1",
 		"DO_NOT_TRACK=1",
 	}
@@ -480,6 +552,56 @@ func buildChildEnv(home string, pathDirs []string) []string {
 		env = append(env, "HOME="+home)
 	}
 	return env
+}
+
+// RootChildEnv is added to the environment of a tool root runs for
+// --home-only (decision 38). PYTHONNOUSERSITE: python3 -m pip otherwise
+// imports from ~/.local/lib/python3.*/site-packages (MEASURED, strace of
+// python3 -m pip --version as root in localhost/sch-v220-privsep:pinned,
+// 2026-12-11).
+var RootChildEnv = []string{"PYTHONNOUSERSITE=1"}
+
+// Corepack is the Corepack cache a child's Corepack shim is given.
+type Corepack struct {
+	Dir string // the cache the caller's Corepack uses, or "" when none can be named
+	Env string // COREPACK_HOME=<Dir as the child sees it>, or COREPACK_HOME=NoCorepackHome
+	Why string // why Dir is not given: "" when it is
+}
+
+// NoCorepackHome is a COREPACK_HOME in which Corepack finds nothing and can
+// create nothing (ENOTDIR), as npm_config_cache=/dev/null/x is for npm.
+const NoCorepackHome = "/dev/null/corepack"
+
+// CorepackFor names the Corepack cache the caller's own Corepack shims read
+// and decides whether a child gets it. Corepack 0.36.0 takes COREPACK_HOME,
+// else $XDG_CACHE_HOME/node/corepack, else ~/.cache/node/corepack (read in
+// its dist/lib/corepack.cjs, getCorepackHomeFolder). The environment sch gives a child
+// holds neither variable, so a shim whose cache was elsewhere found no
+// package manager there and, kept offline, printed nothing (Grokbot,
+// 2026-12-11). Only this location is passed, never XDG_CACHE_HOME itself,
+// and only when the directory passes pol, the policy the tool itself was
+// judged by: the cache holds the code the shim runs. Otherwise the child
+// gets NoCorepackHome, so it runs no package manager from a cache pol does
+// not trust and writes nothing under HOME. COREPACK_ENABLE_NETWORK=0 stays:
+// nothing is downloaded either way.
+func CorepackFor(r *trust.Resolver, pol trust.Policy, rootHost string, env map[string]string, home string) Corepack {
+	dir := cleanAbsEnv(env["COREPACK_HOME"])
+	if dir == "" {
+		if x := cleanAbsEnv(env["XDG_CACHE_HOME"]); x != "" {
+			dir = filepath.Join(x, "node", "corepack")
+		} else if home != "" {
+			dir = filepath.Join(home, ".cache", "node", "corepack")
+		}
+	}
+	if dir == "" {
+		return Corepack{Env: "COREPACK_HOME=" + NoCorepackHome, Why: "no Corepack cache can be named (no COREPACK_HOME, XDG_CACHE_HOME or HOME)"}
+	}
+	h, err := r.OpenDir(dir, pol)
+	if err != nil {
+		return Corepack{Dir: dir, Env: "COREPACK_HOME=" + NoCorepackHome, Why: err.Error()}
+	}
+	h.Close()
+	return Corepack{Dir: dir, Env: "COREPACK_HOME=" + hostJoin(rootHost, dir)}
 }
 
 // runTool executes bin at an explicit absolute path in "/" with childEnv and
@@ -646,23 +768,23 @@ func resolveUserExec(r *trust.Resolver, pol trust.Policy, rootHost, p string) st
 	return host
 }
 
-func lookPath(r *trust.Resolver, pol trust.Policy, rootHost, name string, dirs []string) string {
+func lookPath(resolve func(string) string, name string, dirs []string) string {
 	for _, d := range dirs {
-		if bin := resolveUserExec(r, pol, rootHost, filepath.Join(d, name)); bin != "" {
+		if bin := resolve(filepath.Join(d, name)); bin != "" {
 			return bin
 		}
 	}
 	return ""
 }
 
-func firstExec(r *trust.Resolver, pol trust.Policy, rootHost string, candidates []string, fallbackName string, pathDirs []string) string {
+func firstExec(resolve func(string) string, candidates []string, fallbackName string, pathDirs []string) string {
 	for _, p := range candidates {
-		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" {
+		if bin := resolve(p); bin != "" {
 			return bin
 		}
 	}
 	if fallbackName != "" {
-		return lookPath(r, pol, rootHost, fallbackName, pathDirs)
+		return lookPath(resolve, fallbackName, pathDirs)
 	}
 	return ""
 }

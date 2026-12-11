@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -385,6 +386,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	if s.ManagedMarker != "" {
 		return e.writeManagedMarker(h, name, s, want, wantHex, opts)
 	}
+	if s.Merge == MergeGoEnv {
+		return e.mergeGoEnv(h, name, s, want, wantHex, opts)
+	}
 	if s.SelfCheck == "" {
 		meta, _ := safefs.Inspect(h, name)
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
@@ -601,14 +605,80 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 	return out, detail, sr, err
 }
 
+// mergeGoEnv writes a Go env file (decision 39). A missing one gets want
+// whole. An existing one keeps every key it sets, whatever its value (a
+// weaker one is sch verify's to report), and gets the keys of want it does
+// not set, after a 0600 copy of it so sch remove can put it back; one that
+// sets them all is left as it is. The file keeps its narrower mode and its
+// group, as a merged npmrc does.
+func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte, wantHex string, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
+	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	if err != nil {
+		return "", "", StepRecord{}, err
+	}
+	if ent.Kind == safefs.Missing {
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
+	}
+	if ent.Kind != safefs.Regular {
+		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	existHex := hex.EncodeToString(ent.SHA256[:])
+	merged, added := goenv.Merge(existing, want)
+	if len(added) == 0 {
+		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
+		if _, tracked := e.KnownSHA[s.Dest]; !tracked {
+			sr.Prior = "preexisting"
+		}
+		return safefs.Unchanged, "sets every key sch writes; kept as it is", sr, nil
+	}
+	if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+		return "", "", StepRecord{}, fmt.Errorf("%s: %w", trust.Quote(s.Dest), err)
+	}
+	mergedSum := sha256.Sum256(merged)
+	sr := StepRecord{SHA256: hex.EncodeToString(mergedSum[:]), ExistingSHA256: existHex}
+	opts.Prev = &ent.SHA256
+	detail := "kept the keys it sets; added " + strings.Join(added, ", ")
+	// sch's own earlier file, unchanged since (a key added to sch's set
+	// later): no copy, as for a file under sch's managed header.
+	if e.KnownSHA == nil || e.KnownSHA[s.Dest] == "" || e.KnownSHA[s.Dest] != existHex {
+		if e.DryRun {
+			if err := safefs.CheckCopy(h, name); err != nil {
+				return "", "", StepRecord{}, err
+			}
+			detail += ", after a 0600 copy"
+		} else {
+			cp, reused, err := safefs.CopyBesideDedup(h, name)
+			if err != nil {
+				return "", "", StepRecord{}, err
+			}
+			sr.Prior = "backup"
+			sr.Backup = filepath.Base(cp)
+			sr.BackupSHA256 = existHex
+			sr.PriorMode = ent.Info.Perm()
+			sr.PriorGID = uint32Ptr(ent.Info.GID)
+			if reused {
+				detail += "; an identical 0600 copy already exists at " + cp
+			} else {
+				detail += "; the old file was copied to " + cp + " (0600)"
+			}
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, merged, opts)
+	return out, detail, sr, err
+}
+
+// hasManagedHeader: line 1 or 2 is marker, or the header v2's other writer
+// put on the same file (selfcheck.ManagedHeaders).
 func hasManagedHeader(data []byte, marker string) bool {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
+	headers := selfcheck.ManagedHeaders(marker)
 	rest := string(data)
 	for i := 0; i < 2; i++ {
 		line, after, hasNL := strings.Cut(rest, "\n")
-		if strings.TrimSuffix(line, "\r") == marker {
+		if slices.Contains(headers, strings.TrimSuffix(line, "\r")) {
 			return true
 		}
 		if !hasNL {

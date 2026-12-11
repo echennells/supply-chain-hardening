@@ -156,12 +156,15 @@ root-owned system configs.
   leaves it, with any 0600 copy beside it.
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
-  `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
-  read-only and zero-exec, and compares each config file root's record lists
-  with its recorded SHA-256, the private ones included; as a normal user it
-  runs offline tool probes from `/`, reads optional policy intent from root
-  and per-user `record.json`, and names the recorded files whose hashes only
-  root may read as checkable only with `sudo sch verify`.
+  `--apply-run`, `--release-age-hours`, `--home-only`). As root
+  (`euid == 0`) it is strictly read-only and zero-exec, and compares each
+  config file root's record lists with its recorded SHA-256, the private ones
+  included; as a normal user it runs offline tool probes from `/`, reads
+  optional policy intent from root and per-user `record.json`, and names the
+  recorded files whose hashes only root may read as checkable only with
+  `sudo sch verify`. `--home-only` changes nothing for a normal user. Root
+  with `--home-only` checks its own home instead, as below
+  ([Root's own --home-only](#roots-own---home-only)).
 - **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
   recorded hardening changes strictly from root's and your own record, in
   reverse order. Its rule, the same in both halves, is simple: it restores or
@@ -434,7 +437,102 @@ below.
     and warn on wildcard `min-release-age-exclude` globs; user applies write
     file-backed `go/env` (`~/.config/go/env` on Linux, `~/Library/Application Support/go/env`
     on macOS) with `GOTOOLCHAIN=local` and checksum defaults, omitting `GOFLAGS`
-    (decision 24).
+    (decision 24). An existing `go/env` that `sch` did not write is merged
+    (decision 39): every key in it stays, with its value, and the keys
+    `sch` sets that it lacks are added below a comment line, with a 0600 copy
+    of the old file beside it. `sch remove` puts that copy back while the file
+    is still what `sch` wrote. `go env` reads the result (MEASURED with go
+    1.25.14). `sch verify` reports a kept `GOTOOLCHAIN` other than `local` as
+    a GAP, and a kept `GOSUMDB=off` or `GONOSUMDB`/`GOPRIVATE` pattern the
+    same way it reports one set anywhere else. DECISION FOR ERIC: v2 replaced
+    such a file, the person's `GOPROXY` included; a kept `GOPROXY`,
+    `GONOPROXY` or `GOINSECURE` is not graded (as in v2).
+  - **Files v2 wrote:** a per-user file whose first line is the header v2's
+    `harden.sh` or role writes (`# Managed by supply-chain-harden`, and the
+    other headers `internal/selfcheck` lists) counts as one `sch` may replace,
+    as its own header does: no copy, no refusal. `cmd/sch`'s
+    `TestV2HardenFilesAreRecognised` checks each per-user file v2's
+    `harden.sh --home-only` writes, from its captured output in
+    `cmd/sch/testdata/v2-harden-home-only`.
+
+## Root's own --home-only
+
+Decision 38. On an agent VM where root is the only account and only the home
+lasts, root's `sch apply --home-only` and `sch preflight --home-only` read
+the tool versions they need, and root's `sch verify --home-only` checks the
+home's files and runs each tool, as they do for an ordinary user. Without
+`--home-only`, root keeps decision 1: zero-exec. Nothing detects the
+environment (decision 19): the flag decides. Under `sudo`, `doas` or
+`pkexec`, `sch verify --home-only` refuses (exit 2): it checks the caller's
+own home.
+
+**Which tool root runs.** A tool runs only when every part of its path is
+root's and not writable by group or others, or is on a read-only mount: each
+directory from `/` down, every link on the way and the link's owner, and the
+file, which must be a regular executable file on a mount without `nosuid`.
+A file that starts with `#!` is judged with its interpreter, by the same
+rule, up to four deep. The interpreter must be a clean absolute path. For
+`#!/usr/bin/env X`, `env` is judged, and so is the first `X` along the
+child's `PATH`, as `env` itself searches it (an `X` that is missing there
+does not stop the search). An `env` with an option, or an `X` that is a path
+or holds `=`, is refused. A tool that fails is not run. `sch verify` still finds it, and its rows say
+"could not be checked" and why; `apply` and `preflight` print a note for each
+one they would have run (a directory on `PATH` that fails is not searched
+there, so a tool only in it gets no note). A group-writable directory is refused here even where decision 17
+accepts it for root's own files (DECISION FOR ERIC: "not writable by others"
+read strictly). An owner outside the id map, such as a nobody-owned `/usr`
+on a writable overlay, fails the rule unless that mount is read-only (DECISION
+FOR ERIC: whether to count such an owner as root's for executables; on the
+real Hatch VM this is not measured).
+
+**Where `PATH` comes from.** Root's own `PATH`, then `sch`'s default
+directories for the home (as for a user), each kept only when it passes the
+rule above. That list is the child's `PATH` and the list `env` searches. A
+tool in a directory that fails is still found by name, from the unfiltered
+list, and is not run. The child gets `HOME`, `PYTHONNOUSERSITE=1` (MEASURED:
+`python3 -m pip` as root otherwise reads `~/.local/lib/python3.*/site-packages`),
+`XDG_CONFIG_HOME` only when it is under the home, and the offline settings it
+gives an ordinary user's tools.
+
+**What this does not judge.** The libraries and modules a tool loads (a
+Python package, a node module), which a tool finds from its own directories.
+The home's own config files: a tool reads them, and they can name code
+(npm's `node-options` can make node load a file). A read-only mount
+says only that this mount cannot be written now. `root-apply` and
+`root-remove` run no tool; their syscall set is unchanged.
+
+`tests/privsep` runs `apply` and `verify --home-only` as root with mallory's
+directories first on `PATH` (`v3-05`, `v3-09`, with `V3_ROOT_TOOLS=1`: each
+exec must pass R1's test with its interpreter, and selftest cases `m67`-`m69`
+show a run that breaks it is flagged); `tests/env`'s `hatch` runs it with a
+nobody-owned tool on a writable and then a read-only mount.
+
+## What verify reports for a tool it cannot fully check
+
+- **A tool that gives no version** is not a protection GAP. Its rows say
+  "could not be checked" (WEAK) and why: a Corepack shim with no cached
+  release (Corepack stays offline, `COREPACK_ENABLE_NETWORK=0`, so it
+  downloads nothing), or a tool root would not run. DECISION FOR ERIC: v2
+  reports these rows as GAPs.
+- **Corepack.** `pnpm` and `yarn` run through Corepack find their release in
+  Corepack's cache: `COREPACK_HOME`, else `$XDG_CACHE_HOME/node/corepack`,
+  else `~/.cache/node/corepack`. `sch` passes that directory to the child as
+  `COREPACK_HOME` when it passes the trust rule (yours, or root's for root),
+  with `COREPACK_ENV_FILE=0` and `COREPACK_ENABLE_AUTO_PIN=0`; otherwise it
+  passes a directory that does not exist, and the row says why.
+- **Cargo.** Cargo does not read `cooldown.toml` (MEASURED on cargo
+  1.100.1: an invalid value in `$CARGO_HOME/cooldown.toml` leaves `cargo`
+  exiting 0, where the same value in `config.toml` fails it with exit 101;
+  Cargo's documentation lists `registry.global-min-publish-age` in
+  `config.toml`, "Respected as of 1.100+", and never names `cooldown.toml`).
+  Only `cargo-cooldown` reads that file, when a wrapper routes `cargo`
+  through it, and v3 has no wrapper before Phase 3. So the row is a GAP that
+  says nothing in force reads the file, even when the value in it is right.
+  DECISION FOR ERIC: whether to write `registry.global-min-publish-age` to
+  `config.toml` for Cargo 1.100 and later.
+- **Bun.** `bun run` installs a missing package at run time (auto-install),
+  and `bunx` fetches and runs a package. Both rows are GAPs that need a
+  wrapper; the wrapper rows themselves are unchanged.
 
 ## Known limits
 
@@ -575,8 +673,9 @@ below.
   `$HOME` only (`--home-only`), and where the passwd entry's home cannot be a
   home directory (`/`, or a path that is not clean). If the passwd home fails
   the trust rule, that step is refused, and with it the whole run.
-- Root as the caller runs no tool, so it does not look for Maven, Gradle or
-  NuGet and writes none of their per-user files, wherever its home is. A note
-  says so.
+- Root as the caller, without `--home-only`, runs no tool, so it does not
+  look for Maven, Gradle or NuGet and writes none of their per-user files,
+  wherever its home is. A note says so. With `--home-only` it runs the tools
+  that pass decision 38's rule ([Root's own --home-only](#roots-own---home-only)).
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).

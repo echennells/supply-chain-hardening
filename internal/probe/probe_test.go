@@ -142,7 +142,7 @@ exit 1
 		nPrefixRoot: "/no-n",
 	}
 
-	r := runWith(resolver, pol, home, 1000, env, sys)
+	r := runWith(resolver, pol, home, 1000, env, sys, false)
 	if !r.Probed {
 		t.Fatal("expected Probed=true")
 	}
@@ -279,7 +279,7 @@ func TestProbeRefusesUntrustedTools(t *testing.T) {
 		nPrefixRoot: "/usr/local",
 	}
 
-	got := runWith(res, pol, "/home/u", testfs.UID, env, sys)
+	got := runWith(res, pol, "/home/u", testfs.UID, env, sys, false)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("untrusted binary was executed during probe")
 	}
