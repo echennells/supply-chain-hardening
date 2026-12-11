@@ -107,7 +107,17 @@ Root, or any account other than the attacker, must never:
   merges into, and root's preflight and remove ask them too) and no other
   file under `/proc/sys`. The scenarios that set it are the ones where root
   was measured reading them (`v3-01`, `-02`, `-04`, `-05`, `-06`, `-08`);
-  elsewhere either read is a V3D (review EF2-4). R1–R5 remain active
+  elsewhere either read is a V3D (review EF2-4).
+  Where the scenario sets `V3_ROOT_TOOLS=1` (`--v3-allow-root-tools`;
+  decision 38: root's own `--home-only` runs the tools that pass its rule,
+  `v3-05` and `v3-09`), root may execute a file that passes R1's test along
+  its whole chain, with its `#!` interpreter resolved and passing it too;
+  what runs is a "tool": its reads, like the product's there, are R1b's to
+  judge, any exec it makes must pass the same test, its writes and other
+  changes are judged by the product's allowlist, and the product may wait for
+  it (`waitid`, `wait4`). Self-tests `m67`-`m69` run a tool mallory owns, a
+  tool that writes outside the home, and a tool that runs mallory's file.
+  R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
   violation fails the job).
 

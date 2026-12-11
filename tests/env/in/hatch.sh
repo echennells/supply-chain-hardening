@@ -24,6 +24,18 @@ AGENT_PATH=/home/hatch/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/
 
 # The agent's runner: a fresh shell per command, no startup files, umask 0007.
 agent() { env -i HOME="${AGENT_HOME:-/home/hatch}" PATH="$AGENT_PATH" /bin/bash --norc --noprofile -c "umask 0007; $1"; }
+# agent_ro <command>: the same, with /usr bind-mounted read-only over itself in
+# a mount namespace of its own: Hatch's image, a read-only overlay whose files
+# read as owned by nobody (here their owner, the container's root, is outside
+# the map). On the VM it is /opt/hatch-image, an overlay with the same lower
+# and upper directories as the writable /, mounted ro (Muse, 2026-12-11).
+agent_ro() {
+  unshare -m --propagation private /bin/bash -c 'mount --bind /usr /usr && mount -o remount,bind,ro /usr || exit 125
+    exec env -i HOME="$1" PATH="$2" /bin/bash --norc --noprofile -c "umask 0007; $3"' _ "${AGENT_HOME:-/home/hatch}" "$AGENT_PATH" "$1"
+}
+# rows <verify --json output>: "STATUS protection | detail", one per row.
+rows() { python3 -I -c 'import json,sys
+for r in json.load(sys.stdin)["rows"]: print(r["status"], r["protection"], "|", r["detail"])' <<< "$1"; }
 
 case ${1:-} in
 "")
@@ -96,12 +108,35 @@ expect_eq "the passwd home has what it had, and nothing new" "$root_before" "$(l
 expect "no ~/.npmrc at the passwd home" sh -c '[ ! -e /root/.npmrc ]'
 expect "nothing was written under /etc" sh -c '[ ! -e /etc/npmrc ] && [ ! -e /etc/pip.conf ] && [ ! -e /etc/profile.d/supply-chain-hardening.sh ]'
 
-expect "root is told which per-user files it does not write" has_line "^note: maven, gradle and nuget: sch runs no tool as root" "$out"
+# Decision 38: --home-only as root reads tool versions; here every tool's
+# path is nobody's on a writable mount, so none passes the rule and none runs.
+expect "root's --home-only no longer says it runs no tool" no_line "sch runs no tool as root" "$out"
+expect "npm was not run, and the note says why" has_line "^note: /usr/bin/npm: not run as root, so its version is not known: .*decision 38.*/usr: not owned by root" "$out"
 
 say "== a second run changes nothing"
 out=$(agent 'cd / && sch apply --home-only' 2>&1); rc=$?
 expect_eq "exit status" 0 "$rc"
 expect "it says so" has_line "already up to date" "$out"
+
+say "== decision 38: sch verify as root (Muse, 2026-12-11)"
+out=$(agent 'cd / && sch verify --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+say "$rs" | grep -E 'zero-exec|npm' | cut -c1-200
+expect "CONTROL: without --home-only, root keeps decision 1" has_line "^WEAK root zero-exec mode " "$rs"
+expect "CONTROL: and checks nothing of HOME's" no_line "^[A-Z/]+ npm lifecycle scripts blocked " "$rs"
+out=$(agent 'cd / && sch verify --home-only --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+say "$rs" | cut -c1-240
+expect "CONTROL: --home-only, with npm nobody's on a writable mount: not run, and the row says why" \
+  has_line "^WEAK npm lifecycle scripts blocked \| could not be checked: .*decision 38.*/usr: not owned by root" "$rs"
+expect "it reads HOME's files" has_line "^OK npm user config credentials|^[A-Z/]+ npmrc credentials|/home/hatch" "$rs"
+expect "it is not decision 1's mode" no_line "zero-exec" "$rs"
+out=$(agent_ro 'cd / && sch verify --home-only --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+say "$rs" | grep -E 'npm' | cut -c1-240
+expect "with /usr read-only: npm (nobody's) is run and its rows checked" has_line "^OK npm lifecycle scripts blocked " "$rs"
+expect "no npm row says it could not be checked" no_line "^[A-Z/]+ npm .*could not be checked" "$rs"
+out=$(agent_ro 'cd / && sch preflight --home-only' 2>&1)
+say "$out" | grep '^note:' | cut -c1-200
+expect "with /usr read-only, preflight --home-only reads npm's version" has_line "^note: npm publish-age gate: npm [0-9]+\.[0-9]+\.[0-9]+ does not implement" "$out"
+expect "the passwd home is still untouched" sh -c '[ ! -e /root/.npmrc ]'
 
 say "== CONTROL: the exception is for root's own files, not for the program root runs its system half from"
 out=$(agent 'cd / && sch apply' 2>&1); rc=$?

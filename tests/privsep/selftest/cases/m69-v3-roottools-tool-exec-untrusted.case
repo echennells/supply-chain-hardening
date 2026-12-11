@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-roottools-tool-exec-untrusted
+mode=control
+match=V3D execve .*a tool root runs executed /home/mallory/tool, which fails decision 38's rule
+note=Decision 38 (V3_ROOT_TOOLS=1): what a tool root runs executes in turn must pass the same test (as env finding an interpreter along PATH); here a root-owned shell runs a file mallory owns

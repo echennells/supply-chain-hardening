@@ -490,6 +490,14 @@ tests, all in the tests named below; their controls pass on both).
   caller; `v3-03` and `v3-07` read neither. The six set it. Self-test `m66`
   reads them where it is not set (`test_id_map_reads`); `m58` now sets it.
 
+- *Decision 38, root's own `--home-only` runs tools.* `v3-05` (apply) and
+  the new `v3-09` (verify) set `V3_ROOT_TOOLS=1`. Before the opt-in, `v3-05`
+  on the agent-VM round's tree gave 0 R1–R5 and a V3D for each read and exec
+  of root's own npm, node and python (1923 in control); with it, both
+  scenarios give 0 in both modes, their controls show npm's version was read,
+  and mallory's directories first on `PATH` are not run. `m67`-`m69` are
+  flagged (`test_decision38_root_tools`).
+
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
 `getgroups`, the ACL read on the directory, and `fchownat` on the directory

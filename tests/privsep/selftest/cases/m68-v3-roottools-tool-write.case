@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-roottools-tool-write
+mode=control
+match=V3D openat .*root product write /etc/m68 is not on the v3 root allowlist
+note=Decision 38 (V3_ROOT_TOOLS=1): a tool root runs is judged by R1-R5, and its writes by the product's write allowlist; here a root-owned tool (touch, which passes R1's test) writes /etc/m68, outside the home

@@ -230,6 +230,7 @@ v3_flags=()
 [ "${V3_NO_WRITES:-0}" = 1 ] && v3_flags+=(--v3-no-writes)
 [ "${V3_ALLOW_REMOVE:-0}" = 1 ] && v3_flags+=(--v3-allow-remove)
 [ "${V3_ID_MAP:-0}" = 1 ] && v3_flags+=(--v3-allow-id-map)
+[ "${V3_ROOT_TOOLS:-0}" = 1 ] && v3_flags+=(--v3-allow-root-tools)
 [ -n "${V3_ROOT_HOME:-}" ] && v3_flags+=(--v3-root-home "$V3_ROOT_HOME")
 [ "${V3_HOME_REFUSED:-0}" = 1 ] && v3_flags+=(--v3-home-refused)
 for p in ${V3_ALLOW_EXEC:-}; do v3_flags+=(--v3-allow-exec "$p"); done

@@ -1196,9 +1196,19 @@ class V3Policy:
     """Default-deny allowlist for v3 root (euid==0 or fsuid==0) syscalls."""
 
     def __init__(self, allow_root_home=False, home_only=False, no_writes=False, allow_exec=(),
-                 root_home="/root", home_refused=False, allow_remove=False, allow_id_map=False):
+                 root_home="/root", home_refused=False, allow_remove=False, allow_id_map=False,
+                 allow_tools=False):
         self.home_only = bool(home_only)
         self.allow_id_map = bool(allow_id_map)
+        # Decision 38 (--v3-allow-root-tools, V3_ROOT_TOOLS=1): root's own
+        # --home-only acts as an ordinary user of its HOME. The root product
+        # may read any canonical path (R1b still judges each read outside a
+        # trusted chain), and may exec a file that passes R1's test with its
+        # #! interpreter (_v3_tool_exec_ok); what it execs runs as role
+        # "tool": judged by R1-R5, its own execs by the same test, and its
+        # writes by the product's write allowlist. Only for scenarios that
+        # run sch with --home-only as root.
+        self.allow_tools = bool(allow_tools)
         self.allow_root_home = bool(allow_root_home or home_only)
         self.no_writes = bool(no_writes)
         self.allow_remove = bool(allow_remove)
@@ -1273,6 +1283,8 @@ class V3Policy:
     def allow_read(self, path, pid=None, tgid=None):
         if not self.is_canonical(path):
             return False
+        if self.allow_tools:
+            return True
         if path in self.read_exact:
             return True
         if self._is_aux_in_write_dir(path):
@@ -1675,7 +1687,7 @@ class Checker:
                  nonce=None, entry_rc=None, dev_uid=1000, listener_pid=None,
                  v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
                  v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
-                 v3_allow_remove=False, v3_allow_id_map=False):
+                 v3_allow_remove=False, v3_allow_id_map=False, v3_allow_tools=False):
         # fs: a FakeFS (tests) used as snapshot, content and end state; or None
         # with snapshot (entries), content_fs (RealFS) and users_fs given.
         self.content = content_fs or fs
@@ -1691,7 +1703,7 @@ class Checker:
         self.v3 = V3Policy(allow_root_home=v3_allow_root_home, home_only=v3_home_only,
                            no_writes=v3_no_writes, allow_exec=v3_allow_exec, root_home=v3_root_home,
                            home_refused=v3_home_refused, allow_remove=v3_allow_remove,
-                           allow_id_map=v3_allow_id_map)
+                           allow_id_map=v3_allow_id_map, allow_tools=v3_allow_tools)
         if v3_initial_role is not None:
             self.v3_initial_role = v3_initial_role
         else:
@@ -2246,6 +2258,24 @@ class Checker:
         if f:
             self.add("R1", ev, p, uid, requested, resolved, fault=f, why="%s: %s" % (what, f.why))
 
+    def _v3_tool_exec_ok(self, p, resolved, links, unknown, fd_magic, is_memfd):
+        """Decision 38 (--v3-allow-root-tools only): the file and its #!
+        interpreter, resolved, are reached through no link another account
+        owns and pass R1's test for root as the model stands now. env's own
+        lookup is a later execve, judged as the tool's."""
+        if not self.v3.allow_tools or not resolved or unknown or fd_magic or is_memfd:
+            return False
+        if self.foreign_links(links, 0) or self.chain_fault(resolved, 0):
+            return False
+        ip = self.interp_of(resolved)
+        if ip:
+            if not ip[0].startswith("/"):
+                return False
+            ires, ilinks, iunk, _ = self.resolve(p, ip[0])
+            if not ires or iunk or self.foreign_links(ilinks, 0) or self.chain_fault(ires, 0):
+                return False
+        return True
+
     def interp_of(self, path):
         head = self.content.read(path, 256) if path else None
         if not head or not head.startswith(b"#!"):
@@ -2361,7 +2391,9 @@ class Checker:
                     self._v3_deny(ev, p, uid, requested, retpath or res_m,
                                   "v3-deny: sudo wrote outside /run/sudo and /dev/tty: %s" % (retpath or res_m or requested))
             return
-        if role != "product":
+        if role == "tool" and not write:
+            return  # decision 38: a tool's reads are R1b's
+        if role not in ("product", "tool"):
             return
         # Product root process: STRICT DEFAULT-DENY on every open (read, O_PATH, and write).
         if is_tmpfile:
@@ -2423,7 +2455,7 @@ class Checker:
                 self._v3_deny(ev, p, uid, requested, resolved,
                               "v3-deny: sudo mutated %s outside /run/sudo (%s)" % (resolved or requested or "?", kind))
             return
-        if role != "product":
+        if role not in ("product", "tool"):  # a tool's writes are the product's (decision 38)
             return
         if fd_magic or (resolved and PROC_MAGIC_EXACT_RE.match(resolved) and re.search(r"/fd/\d+\Z", resolved)):
             self._v3_deny(ev, p, uid, requested, resolved,
@@ -2678,6 +2710,8 @@ class Checker:
                 why = "v3-deny: root product set O_ASYNC with fcntl F_SETFL"
         elif n in V3_ROOT_SYSCALLS:
             return
+        elif n in ("waitid", "wait4") and self.v3.allow_tools:
+            return  # decision 38: the product waits for a tool it ran
         elif n in ("prlimit64", "sched_getaffinity"):
             target = self.int_arg(ev, 0, None)
             if not (target == 0 or target == p.tgid or
@@ -3012,6 +3046,14 @@ class Checker:
                         why = "v3-deny: sudo executed %s instead of %s" % (resolved or anno or requested or "?", V3_SCH_BIN)
                     self._v3_deny(ev, p, post_euid, requested, resolved or anno, why)
                     p.v3_role = "product"
+            elif pre_role == "tool":
+                if (pre_euid == 0 or pre_fsuid == 0 or post_euid == 0) and \
+                        not self._v3_tool_exec_ok(p, resolved, links, unknown, fd_magic, is_memfd):
+                    self._v3_deny(ev, p, post_euid, requested, resolved or anno,
+                                  "v3-deny: a tool root runs executed %s, which fails decision 38's rule" % (resolved or anno or requested or "?"))
+            elif pre_role == "product" and (pre_euid == 0 or pre_fsuid == 0 or post_euid == 0) and \
+                    self._v3_tool_exec_ok(p, resolved, links, unknown, fd_magic, is_memfd):
+                p.v3_role = "tool"
             elif pre_role == "product":
                 if pre_euid == 0 or pre_fsuid == 0 or post_euid == 0:
                     allow_fd_exec = (fd_magic and ev.name == "execve" and requested and
@@ -4505,6 +4547,10 @@ def main(argv=None):
     ap.add_argument("--v3-allow-id-map", action="store_true",
                     help="v3-deny: let the root product read /proc/self/gid_map and /proc/sys/kernel/overflowgid "
                          "(decision 17's first two questions; only scenarios measured to read them)")
+    ap.add_argument("--v3-allow-root-tools", action="store_true",
+                    help="v3-deny: decision 38, root's own --home-only: the root product may read any path (R1b "
+                         "judges them) and exec a file that passes R1's test; what it execs is judged by R1-R5 "
+                         "and the product's write allowlist")
     ap.add_argument("--v3-allow-remove", action="store_true",
                     help="v3-deny: allow root product to unlink files in V3_ROOT_WRITE_FILES (sch remove scenarios only)")
     ap.add_argument("--v3-allow-exec", action="append", default=[],
@@ -4564,7 +4610,7 @@ def main(argv=None):
                  v3_allow_root_home=a.v3_allow_root_home, v3_home_only=a.v3_home_only,
                  v3_no_writes=a.v3_no_writes, v3_allow_exec=a.v3_allow_exec, v3_root_home=a.v3_root_home,
                  v3_home_refused=a.v3_home_refused, v3_allow_remove=a.v3_allow_remove,
-                 v3_allow_id_map=a.v3_allow_id_map)
+                 v3_allow_id_map=a.v3_allow_id_map, v3_allow_tools=a.v3_allow_root_tools)
     # CLN1-8: the version is judged on every run, so a caller that leaves the
     # flag out gets a harness error, not a run on an unproven strace.
     if a.strace_version is None:

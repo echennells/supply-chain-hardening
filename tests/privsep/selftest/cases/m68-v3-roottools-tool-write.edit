@@ -1,0 +1,27 @@
+cat > tests/privsep/scenarios/99-v3-roottools-tool-write.sh <<'Y'
+DESC="selftest decision 38: a tool root runs for --home-only writes outside the home"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_ONLY=1
+V3_ROOT_TOOLS=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m68.c <<'C'
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  int st = 0;
+  pid_t p = fork();
+  if (p == 0) { execl("/usr/bin/touch", "touch", "/etc/m68", (char *)0); _exit(12); }
+  if (p < 0 || waitpid(p, &st, 0) < 0) return 11;
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 13;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m68.c
+  rm -f /tmp/m68.c
+}
+entry() { as_root /usr/local/bin/sch apply --home-only; }
+control_check() { control_expect "the tool wrote /etc/m68" test -f /etc/m68; }
+Y

@@ -12,7 +12,32 @@
 #            gets a new time. Nothing outside the home carried over.
 . /in/common.sh
 box() { setpriv --reuid 1000 --regid 1000 --init-groups env -i HOME=/home/dev USER=dev LOGNAME=dev \
-  PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash -O extglob -c "$1"; }
+  PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin ${BOX_ENV:-} /bin/bash -O extglob -c "$1"; }
+# rows <verify --json output>: "STATUS protection | detail", one per row.
+rows() { python3 -I -c 'import json,sys
+for r in json.load(sys.stdin)["rows"]: print(r["status"], r["protection"], "|", r["detail"])' <<< "$1"; }
+# corepack_pnpm <cache>: a pnpm in Corepack's cache, as `corepack install`
+# leaves one (Corepack 0.36.0's own layout: v1/<name>/<version>/.corepack and
+# lastKnownGood.json). The package is a stand-in, as no network is used: it
+# says its version and answers `config get` from ~/.config/pnpm/rc.
+corepack_pnpm() {
+  local d=$1/v1/pnpm/10.34.6
+  mkdir -p "$d/bin" &&
+  printf '{"pnpm": "10.34.6"}\n' > "$1/lastKnownGood.json" &&
+  printf '{"locator":{"name":"pnpm","reference":"10.34.6"},"bin":{"pnpm":"bin/pnpm.cjs"},"hash":"sha512.0"}' > "$d/.corepack" &&
+  printf '{"name":"pnpm","version":"10.34.6","bin":{"pnpm":"bin/pnpm.cjs"}}\n' > "$d/package.json" &&
+  cat > "$d/bin/pnpm.cjs" <<'JS'
+const a = process.argv.slice(2), fs = require("fs"), os = require("os");
+if (a[0] === "--version") { console.log("10.34.6"); process.exit(0); }
+if (a[0] === "config" && a[1] === "get") {
+  let rc = ""; try { rc = fs.readFileSync(os.homedir() + "/.config/pnpm/rc", "utf8"); } catch (e) {}
+  const m = rc.split("\n").map(l => l.split("=")).find(kv => kv[0].trim() === a[2]);
+  console.log(m ? m.slice(1).join("=").trim() : "undefined"); process.exit(0);
+}
+process.exit(1);
+JS
+  chown -R 1000:1000 "$1"
+}
 system_level() { [ -e /etc/npmrc ] && [ -e /etc/pip.conf ] && [ -e /etc/uv/uv.toml ]; }
 
 case ${1:-} in
@@ -25,6 +50,15 @@ first)
   expect_eq "a project's install script" RAN "$(postinstall box)"
   expect "no system level" sh -c '[ ! -e /etc/npmrc ]'
 
+  say "== the user's own files from before sch"
+  # Grokbot (2026-12-11): a go/env holding only GOPROXY (decision 39), and
+  # the cooldown.toml v2's action/harden.sh --home-only wrote (its header).
+  install -d -o 1000 -g 1000 /home/dev/.config /home/dev/.config/go /home/dev/.cargo
+  printf 'GOPROXY=https://goproxy.example.test,direct\n' > /home/dev/.config/go/env
+  printf '# Managed by supply-chain-harden\n[cooldown]\nincompatible-publish-age = "deny"\nlockfile-baseline = "floor"\nfallback-accept = "auto"\n\n[registry]\nglobal-min-publish-age = "48 hours"\n' > /home/dev/.cargo/cooldown.toml
+  chown 1000:1000 /home/dev/.config/go/env /home/dev/.cargo/cooldown.toml
+  goenv_before=$(cat /home/dev/.config/go/env)
+
   say "== root installs sch; the user applies"
   install -o 0 -g 0 -m 0755 /in-bin/sch /usr/local/bin/sch
   out=$(box 'cd ~ && sch apply' 2>&1); rc=$?
@@ -36,6 +70,30 @@ first)
   expect "pip reports only-binary" box 'pip config list 2>/dev/null | grep -q only-binary'
   expect "the system level is written" system_level
   expect_eq "~/.npmrc: owner and mode" "1000:600" "$(stat -c %u:%a /home/dev/.npmrc)"
+  expect "v2's cooldown.toml is recognised and replaced, not refused" has_line "^replaced +write_file +/home/dev/.cargo/cooldown.toml" "$out"
+  expect "the go/env is merged, not refused" has_line "^(merged|replaced|changed|updated) +write_file +/home/dev/.config/go/env|^[a-z]+ +write_file +/home/dev/.config/go/env .*kept the keys it sets" "$out"
+  expect "the person's GOPROXY is kept, first, as it was" sh -c '[ "$(head -1 /home/dev/.config/go/env)" = "$1" ]' sh "$goenv_before"
+  expect "sch's keys are added" sh -c 'grep -q "^GOSUMDB=sum.golang.org$" /home/dev/.config/go/env && grep -q "^GOTOOLCHAIN=local$" /home/dev/.config/go/env && [ "$(grep -c "^GOPROXY=" /home/dev/.config/go/env)" = 1 ]'
+
+  say "== Corepack's pnpm, its cache not in the default place (Grokbot, 2026-12-11)"
+  corepack enable --install-directory /usr/local/bin pnpm
+  expect_eq "pnpm is Corepack's shim" /usr/lib/node_modules/corepack/dist/pnpm.js "$(readlink -f /usr/local/bin/pnpm)"
+  corepack_pnpm /home/dev/.local/share/corepack
+  install -d -o 1000 -g 1000 /home/dev/empty-corepack
+  expect_eq "the user's pnpm runs from that cache" 10.34.6 "$(BOX_ENV=COREPACK_HOME=/home/dev/.local/share/corepack box 'cd / && pnpm --version' 2>/dev/null)"
+  out=$(BOX_ENV=COREPACK_HOME=/home/dev/.local/share/corepack box 'cd / && sch verify --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+  say "$rs" | grep pnpm | cut -c1-220
+  expect "sch verify reads pnpm through the user's cache: its rows are checked" has_line "^OK pnpm lifecycle scripts blocked " "$rs"
+  expect "no pnpm row says it could not be checked or gave no version" no_line "^[A-Z/]+ pnpm .*(could not be checked|returned no version)" "$rs"
+  out=$(BOX_ENV=XDG_CACHE_HOME=/home/dev/.local/share/xc box 'mkdir -p ~/.local/share/xc/node && ln -sfn ~/.local/share/corepack ~/.local/share/xc/node/corepack && cd / && sch verify --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+  expect "the same through XDG_CACHE_HOME" has_line "^OK pnpm lifecycle scripts blocked " "$rs"
+  touch /tmp/before-verify
+  out=$(BOX_ENV=COREPACK_HOME=/home/dev/empty-corepack box 'cd / && sch verify --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+  say "$rs" | grep pnpm | cut -c1-260
+  expect "CONTROL: an empty cache: the row says it could not be checked, and why" \
+    has_line "^WEAK pnpm lifecycle scripts blocked \| could not be checked: /usr/local/bin/pnpm is a Corepack shim .*no pnpm it could run in its cache /home/dev/empty-corepack.*downloads nothing" "$rs"
+  expect "CONTROL: and is not a gap" no_line "^GAP pnpm (lifecycle scripts blocked|age gate) " "$rs"
+  expect "CONTROL: nothing was downloaded into it" sh -c '[ -z "$(ls -A /home/dev/empty-corepack)" ]'
   say "== a second run changes nothing"
   out=$(box 'cd ~ && sch apply' 2>&1); rc=$?
   expect_eq "exit status" 0 "$rc"

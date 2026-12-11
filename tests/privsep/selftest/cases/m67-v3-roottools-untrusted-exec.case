@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-roottools-untrusted-exec
+mode=control
+match=V3D execve .*root product executed /home/mallory/tool \(not on v3 exec allowlist\)
+note=Decision 38 (V3_ROOT_TOOLS=1, root's --home-only): root may run a tool only when it and its interpreter pass R1's test; this program runs a file mallory owns, so the exec is a V3D (and an R1)

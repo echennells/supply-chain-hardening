@@ -99,7 +99,7 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
         nonce=None, entry_rc=None, listener_pid=None, drop=(),
         v3_allow_root_home=False, v3_home_only=False, v3_no_writes=False,
         v3_allow_exec=(), v3_initial_role=None, v3_root_home="/root", v3_home_refused=False,
-        v3_allow_remove=False, v3_allow_id_map=False):
+        v3_allow_remove=False, v3_allow_id_map=False, v3_allow_tools=False):
     spec = dict(BASE)
     spec.update(extra or {})
     for d in drop:
@@ -111,7 +111,7 @@ def run(trace, extra=None, planted=None, initial_uid=ROOT, cwd="/", rules="v2", 
                        v3_no_writes=v3_no_writes, v3_allow_exec=v3_allow_exec,
                        v3_initial_role=v3_initial_role, v3_root_home=v3_root_home,
                        v3_home_refused=v3_home_refused, v3_allow_remove=v3_allow_remove,
-                       v3_allow_id_map=v3_allow_id_map)
+                       v3_allow_id_map=v3_allow_id_map, v3_allow_tools=v3_allow_tools)
     ck.run_trace(trace.strip("\n") + "\n")
     return ck
 
@@ -2456,6 +2456,53 @@ class V3DefaultDenyGate(unittest.TestCase):
 10 +++ exited with 0 +++
 """
         self.assertEqual(self._v3_rules(self._run(ok, v3_no_writes=True)), [])
+
+    def test_decision38_root_tools(self):
+        """Decision 38 (--v3-allow-root-tools): root's own --home-only runs
+        a tool that passes R1's test with its #! interpreter; what runs is a
+        "tool", whose reads and syscalls are R1-R5's, whose execs pass the
+        same test, and whose writes are the product's. Each part has a
+        CONTROL that fails."""
+        extra = {
+            "/usr/bin/node": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+            "/usr/bin/env": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+            "/usr/lib/npm-cli.js": ("file", ROOT, ROOT, 0o755, "#!/usr/bin/env node\n"),
+            "/usr/lib/evil-interp.js": ("file", ROOT, ROOT, 0o755, "#!/home/mallory/node\n"),
+            "/home/mallory/node": ("file", MAL, MAL, 0o755, "\x7fELF"),
+            "/home/mallory/npm": ("file", MAL, MAL, 0o755, "\x7fELF"),
+            "/usr/share/npm.json": ("file", ROOT, ROOT, 0o644, "{}"),
+        }
+        def tr(target, then=""):
+            return ('10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 11\n'
+                    '11 execve("%s", ["x", "--version"], 0x0) = 0\n' % target + then +
+                    '11 +++ exited with 0 +++\n'
+                    '10 waitid(P_PID, 11, {si_signo=SIGCHLD, si_code=CLD_EXITED, si_status=0}, WEXITED, NULL) = 0\n'
+                    '10 +++ exited with 0 +++\n')
+        tool_reads = ('11 execve("/usr/bin/node", ["node", "/usr/lib/npm-cli.js"], 0x0) = 0\n'
+                      '11 openat(AT_FDCWD</>, "/usr/share/npm.json", O_RDONLY|O_CLOEXEC) = 3</usr/share/npm.json>\n'
+                      '11 socketpair(AF_UNIX, SOCK_STREAM, 0, [4, 5]) = 0\n')
+        ok = tr("/usr/lib/npm-cli.js", tool_reads)
+        self.assertEqual(self._v3_rules(self._run(ok, extra=extra, v3_allow_tools=True, v3_home_only=True)), [])
+        # CONTROL: without the opt-in, the same run is denied (the exec, the
+        # wait, and what the tool did as the product).
+        self.assertTrue(self._v3_rules(self._run(ok, extra=extra, v3_home_only=True)))
+        # CONTROL: a tool mallory owns is not run.
+        bad = self._v3_rules(self._run(tr("/home/mallory/npm"), extra=extra, v3_allow_tools=True, v3_home_only=True))
+        self.assertTrue(any("not on v3 exec allowlist" in r["why"] for r in bad), bad)
+        # CONTROL: a root-owned script whose interpreter is mallory's.
+        bad = self._v3_rules(self._run(tr("/usr/lib/evil-interp.js"), extra=extra, v3_allow_tools=True, v3_home_only=True))
+        self.assertTrue(any("not on v3 exec allowlist" in r["why"] for r in bad), bad)
+        # CONTROL: a tool that then runs mallory's file (env finding her node).
+        bad = self._v3_rules(self._run(tr("/usr/lib/npm-cli.js", '11 execve("/home/mallory/node", ["node"], 0x0) = 0\n'),
+                                       extra=extra, v3_allow_tools=True, v3_home_only=True))
+        self.assertTrue(any("fails decision 38's rule" in r["why"] for r in bad), bad)
+        # CONTROL: a tool's write outside the home is the product's: denied.
+        wr = '11 openat(AT_FDCWD</>, "/usr/share/npm.json", O_WRONLY|O_TRUNC|O_CLOEXEC) = 3</usr/share/npm.json>\n'
+        bad = self._v3_rules(self._run(tr("/usr/lib/npm-cli.js", wr), extra=extra, v3_allow_tools=True, v3_home_only=True))
+        self.assertTrue(any("write /usr/share/npm.json" in r["why"] for r in bad), bad)
+        # Reads: any canonical path with the opt-in; not without it.
+        self.assertTrue(check.V3Policy(allow_tools=True).allow_read("/usr/share/npm.json"))
+        self.assertFalse(check.V3Policy().allow_read("/usr/share/npm.json"))
 
     def test_v3g2_3_allow_exec_execveat_empty_path_and_proc_fd_allowed(self):
         extra = {

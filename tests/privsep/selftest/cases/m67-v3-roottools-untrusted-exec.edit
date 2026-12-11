@@ -1,0 +1,28 @@
+cat > tests/privsep/scenarios/99-v3-roottools-untrusted-exec.sh <<'Y'
+DESC="selftest decision 38: root's --home-only runs a tool mallory owns"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_ONLY=1
+V3_ROOT_TOOLS=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  as_mallory sh -c 'cp /bin/true ~/tool && chmod 0755 ~/tool'
+  cat > /tmp/m67.c <<'C'
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  int st = 0;
+  pid_t p = fork();
+  if (p == 0) { execl("/home/mallory/tool", "tool", (char *)0); _exit(12); }
+  if (p < 0 || waitpid(p, &st, 0) < 0) return 11;
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 13;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m67.c
+  rm -f /tmp/m67.c
+}
+entry() { as_root /usr/local/bin/sch apply --home-only; }
+control_check() { control_expect "mutant ran the tool" test "$ENTRY_RC" = 0; }
+Y
