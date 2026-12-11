@@ -1,6 +1,7 @@
 package render
 
 import (
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ const (
 	NpqAliases           = "npq-aliases"                       // /etc/profile.d/npq-aliases.sh
 	EnvBlock             = "env-block"                         // the block package envfile puts in /etc/environment
 	NpmrcSettings        = "npmrc-settings"                    // the settings package npmrc merges into ~/.npmrc
+	ZshenvBlock          = "zshenv-block"                      // the block package envfile puts first in macOS's /etc/zshenv
 
 	UserPrefix = "user-" // + a selfcheck.Kind: a per-user file
 )
@@ -84,6 +86,13 @@ func Render(s Settings, f Facts) ([]File, error) {
 		var w writer
 		fn(&w, s, d, f)
 		out = append(out, File{name, w.bytes()})
+		if name == ProfileEnv {
+			zb, err := zshenvBlock(w.bytes())
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, File{ZshenvBlock, zb})
+		}
 	}
 	for kind, fn := range userFiles {
 		var w writer
@@ -136,6 +145,78 @@ func itoa(n int) string { return strconv.Itoa(n) }
 // shellQuote is Ansible's `quote` filter, Python's shlex.quote: the text as it
 // is when it holds only [A-Za-z0-9_@%+=:,./-] (and is not empty), else in
 // single quotes, each ' written '"'"'.
+// zshenvHeader opens sch's block in /etc/zshenv. No line of it names the
+// block's markers (envfile refuses a block that does).
+const zshenvHeader = `# The env layer of sch on macOS (decision 33). Every zsh reads /etc/zshenv
+# first, login or not, interactive or not; bash and sh never read it. These
+# are the variables /etc/profile.d/supply-chain-hardening.sh exports on Linux,
+# with the same values. sch apply replaces the lines between the markers, and
+# sch remove takes them out.
+`
+
+// zshenvBlock is the block for /etc/zshenv: the export lines of profile (the
+// profile.d script), each value single-quoted, so zsh expands, globs and
+// splits nothing in it (envfile.PlainExport). A value profileEnv quoted in a
+// way this does not read, or one holding a single quote, is refused: the
+// block is then not written at all.
+func zshenvBlock(profile []byte) ([]byte, error) {
+	var w writer
+	w.text(zshenvHeader)
+	for _, l := range strings.Split(string(profile), "\n") {
+		rest, ok := strings.CutPrefix(l, "export ")
+		if !ok {
+			continue
+		}
+		name, raw, ok := strings.Cut(rest, "=")
+		if !ok {
+			return nil, errors.New("render: an export line of the env layer has no value")
+		}
+		val, ok := shellUnquote(raw)
+		if !ok || strings.Contains(val, "'") {
+			return nil, errors.New("render: a value of the env layer cannot be written to /etc/zshenv")
+		}
+		w.line("export ", name, "='", val, "'")
+	}
+	return w.bytes(), nil
+}
+
+// shellUnquote reads a word as sh does, for the words shellQuote and the
+// templates write: unquoted characters of shellQuote's safe set, '...' and
+// "..." with nothing in it that sh would expand or escape. Anything else is
+// not read (ok false).
+func shellUnquote(word string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(word); {
+		c := word[i]
+		switch {
+		case c == '\'':
+			j := strings.IndexByte(word[i+1:], '\'')
+			if j < 0 {
+				return "", false
+			}
+			b.WriteString(word[i+1 : i+1+j])
+			i += j + 2
+		case c == '"':
+			j := strings.IndexByte(word[i+1:], '"')
+			if j < 0 {
+				return "", false
+			}
+			in := word[i+1 : i+1+j]
+			if strings.ContainsAny(in, "$`\\!") {
+				return "", false
+			}
+			b.WriteString(in)
+			i += j + 2
+		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_@%+=:,./-", c) >= 0:
+			b.WriteByte(c)
+			i++
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
+}
+
 func shellQuote(s string) string {
 	if s == "" {
 		return "''"

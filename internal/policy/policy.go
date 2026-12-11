@@ -16,10 +16,9 @@ import (
 	"time"
 )
 
-// EnvLayerOffMacOS says why sch writes no env layer on macOS
-// (EnvLayerSupported): the default apply's note, the refusal of an explicit
-// --env-layer, and sch verify's row.
-const EnvLayerOffMacOS = "macOS shells read neither /etc/profile.d nor /etc/environment, so sch writes no env layer on macOS: its config files apply, its shell env overrides do not"
+// ZshenvOnlyZsh is the note a macOS apply or preflight that writes the env
+// layer prints, and what sch verify says of the shells (decision 33).
+const ZshenvOnlyZsh = "on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session gets the config files only"
 
 // The window's range (decisions.md 10: validation, not a policy change).
 const (

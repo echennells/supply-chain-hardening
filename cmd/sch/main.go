@@ -137,11 +137,25 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		st := startStops(asRoot)
 		curStops = st
 		defer func() { curStops = nil }()
+		out, errw := stdout, stderr
+		var held *heldOutput
+		if asRoot {
+			// PL2-2: root writes its output once it holds nothing.
+			held = &heldOutput{}
+			out, errw = held.writer(stdout), held.writer(stderr)
+		}
 		code := 1
-		if err := resetLimitsIf(asRoot); err != nil {
-			fmt.Fprintf(stderr, "sch %s: refused: %v; nothing was changed\n", args[1], err)
+		if err := runtimeEnvRefusal(asRoot); err != nil {
+			fmt.Fprintf(errw, "sch %s: refused: %v; nothing was changed\n", args[1], err)
+			code = 2
+		} else if err := resetLimitsIf(asRoot); err != nil {
+			fmt.Fprintf(errw, "sch %s: refused: %v; nothing was changed\n", args[1], err)
 		} else {
-			code = command(args, stdin, stdout, stderr)
+			code = command(args, stdin, out, errw)
+		}
+		if held != nil {
+			st.ttouDefault()
+			held.flush()
 		}
 		if name := st.end(); name != "" {
 			fmt.Fprintln(stderr, stoppedNote(args[1], name))
@@ -199,11 +213,12 @@ func usage(w io.Writer) {
 
 apply and preflight take:
   --release-age-hours N         the release window in hours (default 48)
-  --env-layer                   write /etc/profile.d/supply-chain-hardening.sh and /etc/environment (default true)
+  --env-layer                   write the env layer (default true): /etc/profile.d/supply-chain-hardening.sh
+                                and /etc/environment; on macOS a block in /etc/zshenv, which only zsh reads
   --podman                      write /etc/containers/policy.json and registries.conf
   --agent-host                  enable agent-host defaults (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
-  --python-safe-path            override PYTHONSAFEPATH=1 in /etc/profile.d (bool)
-  --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in /etc/profile.d (bool)
+  --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
+  --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
   --accept-overwrite PATH       let root replace PATH after a 0600 copy (repeatable)
   --accept-user-overwrite       let the user half replace foreign user configs after a 0600 copy
@@ -289,11 +304,11 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
-	fs.BoolVar(&f.opts.EnvLayer, "env-layer", root.EnvLayerSupported, "write /etc/profile.d/supply-chain-hardening.sh and /etc/environment (not on macOS, whose shells read neither)")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write the env layer ("+root.EnvLayerFile()+")")
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
 	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "enable agent-host defaults")
-	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in /etc/profile.d")
-	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in /etc/profile.d")
+	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
+	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in the env layer")
 	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
 	fs.BoolVar(&f.opts.Wrappers, "wrappers", false, "install wrappers (not built yet)")
 	fs.Var(&accept, "accept-overwrite", "let root replace this file after a 0600 copy")
@@ -308,8 +323,16 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 		return f, false
 	}
 	f.opts.AcceptOverwrite = accept
-	if f.opts.EnvLayer && !root.EnvLayerSupported {
-		fmt.Fprintln(stderr, "sch "+name+": --env-layer: refused: "+policy.EnvLayerOffMacOS)
+	// POL1-7: --agent-host, --python-safe-path and --uv-exclude-newer-env
+	// only add variables to the env layer; with none written they would be
+	// accepted and do nothing.
+	if v := f.opts.EnvOnlyVars(); len(v) > 0 && (!f.opts.EnvLayer || f.homeOnly) {
+		why := "--env-layer=false"
+		if f.homeOnly {
+			why = "--home-only"
+		}
+		fmt.Fprintf(stderr, "sch %s: refused: %s would be exported only by the env layer, which %s does not write (from --agent-host, --python-safe-path or --uv-exclude-newer-env; =false turns either variable off); nothing was changed\n",
+			name, strings.Join(v, " and "), why)
 		return f, false
 	}
 	if err := f.opts.Validate(); err != nil {
@@ -386,8 +409,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	// POL1-3: a stop signal ends the user half between steps, and its record
 	// is written for the steps done (recordUser).
 	ex.Stop = stopCtx()
-	if !root.EnvLayerSupported && !f.homeOnly {
-		notes = append(notes, policy.EnvLayerOffMacOS)
+	if root.ZshenvLayer() && f.opts.EnvLayer && !f.homeOnly {
+		notes = append(notes, policy.ZshenvOnlyZsh)
 	}
 	if pr.Probed {
 		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
@@ -827,6 +850,9 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		return p, ex, pr, append(homeNotes, notes...), err
 	}
 	var in io.Reader = stdin
+	if f.planPath == "-" && isDevice(stdin) {
+		return nil, nil, probe.Result{}, nil, errors.New("--plan -: refused: standard input is a terminal or another device; give the plan through a pipe or as a file (--plan FILE)")
+	}
 	if f.planPath != "-" {
 		fh, err := os.Open(f.planPath) // as the user, with the user's own rights
 		if err != nil {
@@ -1379,6 +1405,11 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 2
 	} else {
 		h.Close()
+	}
+	if isDevice(stdin) {
+		// PL2-1: sch apply gives the options through a pipe.
+		fmt.Fprintln(stderr, "sch root-apply: refused: standard input is a terminal or another device; the options are JSON on standard input (sch apply gives them through sudo), and nothing was changed")
+		return 2
 	}
 	o, err := root.ParseOptions(stdin)
 	if err != nil {

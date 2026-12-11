@@ -126,15 +126,19 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: Default apply, the refused --env-layer, verify and remove, on the runner as it comes
+      - name: Default apply (sch's block in /etc/zshenv), zsh and bash, verify, an env-only flag without the layer, and remove, on the runner as it comes
         run: |
           set -euo pipefail
-          # No macOS shell reads /etc/profile.d or /etc/environment, and a
-          # stock Mac has neither (internal/policy/envlayer_darwin.go): the
-          # default apply writes no env layer, says so, and exits 0; an
-          # explicit --env-layer is refused (exit 2); verify's env layer row
-          # is N/A by design. Before this, the default apply refused
-          # /etc/profile.d/supply-chain-hardening.sh and changed nothing.
+          # Decision 33: on macOS the env layer is sch's block in /etc/zshenv,
+          # which every zsh reads first (login or not, -c included) and bash
+          # and sh never read. A stock Mac has no /etc/zshenv (MEASURED, probe
+          # run 48672760582): the default apply makes it 0644 root:wheel and
+          # says once that bash and sh get none of it; zsh sees the variables
+          # and bash does not; verify says so under each; an env-only flag
+          # with --env-layer=false is refused (exit 2, POL1-7); remove deletes
+          # the file sch made. Before this, the default apply wrote no env
+          # layer on macOS at all.
+          test ! -e /private/etc/zshenv && test ! -e /private/etc/zshenv.zwc
           test ! -e /private/etc/profile.d && test ! -e /private/etc/environment
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
           sudo mkdir -p /opt/sch-ci
@@ -142,26 +146,52 @@ jobs:
           sudo chmod 0755 /opt/sch-ci
           sudo install -o root -g wheel -m 0755 "$RUNNER_TEMP/sch" /opt/sch-ci/sch
           cd "$HOME"
-          note="note: macOS shells read neither /etc/profile.d nor /etc/environment, so sch writes no env layer on macOS: its config files apply, its shell env overrides do not"
+          note="note: on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session gets the config files only"
           rc=0; /opt/sch-ci/sch apply > "$RUNNER_TEMP/apply.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/apply.txt"
           [ "$rc" -eq 0 ] || { echo "::error::the default apply exited $rc"; exit 1; }
-          [ "$(grep -cxF "$note" "$RUNNER_TEMP/apply.txt")" -eq 1 ] || { echo "::error::the env layer note is not there once"; exit 1; }
+          [ "$(grep -cxF "$note" "$RUNNER_TEMP/apply.txt")" -eq 1 ] || { echo "::error::the zshenv note is not there once"; exit 1; }
+          ls -l /private/etc/zshenv; cat /private/etc/zshenv
+          [ "$(stat -f '%Sp %Su:%Sg' /private/etc/zshenv)" = "-rw-r--r-- root:wheel" ] || { echo "::error::/etc/zshenv is not 0644 root:wheel"; exit 1; }
+          [ "$(head -n 1 /private/etc/zshenv)" = "# BEGIN SUPPLY CHAIN HARDENING (managed by sch)" ] || { echo "::error::the block is not first"; exit 1; }
           test ! -e /private/etc/profile.d && test ! -e /private/etc/environment
-          rc=0; /opt/sch-ci/sch apply --env-layer > "$RUNNER_TEMP/explicit.txt" 2>&1 || rc=$?
-          cat "$RUNNER_TEMP/explicit.txt"
-          [ "$rc" -eq 2 ] && grep -qF -- "sch apply: --env-layer: refused: macOS shells read neither" "$RUNNER_TEMP/explicit.txt" ||
-            { echo "::error::--env-layer exited $rc without its refusal"; exit 1; }
-          rc=0; /opt/sch-ci/sch verify --json > "$RUNNER_TEMP/verify.json" || rc=$?
-          echo "verify exited $rc"
-          python3 -I - "$RUNNER_TEMP/verify.json" <<'PY'
+          zsh -n /private/etc/zshenv
+          get='printf "%s" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"'
+          for inv in "zsh -c" "zsh -l -c" "zsh -i -c" "env -i PATH=/usr/bin:/bin HOME=$HOME zsh -c"; do
+            got=$($inv "$get" < /dev/null)
+            echo "$inv: $got"
+            [ "$got" = true ] || { echo "::error::$inv does not see NPM_CONFIG_IGNORE_SCRIPTS=true ($got)"; exit 1; }
+          done
+          for inv in "bash -c" "bash -l -c" "sh -c" "zsh --emulate sh -c"; do
+            got=$(env -u NPM_CONFIG_IGNORE_SCRIPTS $inv "$get" < /dev/null)
+            echo "$inv: $got"
+            [ "$got" = unset ] || { echo "::error::$inv sees the env layer ($got): only zsh reads /etc/zshenv"; exit 1; }
+          done
+          rc=0; env -i PATH=/usr/bin:/bin HOME="$HOME" USER="$USER" SHELL=/bin/zsh zsh -c '/opt/sch-ci/sch verify --json' > "$RUNNER_TEMP/verify-zsh.json" || rc=$?
+          echo "verify under zsh exited $rc"
+          rc=0; env -i PATH=/usr/bin:/bin HOME="$HOME" USER="$USER" SHELL=/bin/bash bash -c '/opt/sch-ci/sch verify --json' > "$RUNNER_TEMP/verify-bash.json" || rc=$?
+          echo "verify under bash exited $rc"
+          python3 -I - "$RUNNER_TEMP/verify-zsh.json" "$RUNNER_TEMP/verify-bash.json" <<'PY'
           import json, sys
-          rows = [r for r in json.load(open(sys.argv[1]))["rows"] if r["protection"] == "env layer propagation"]
-          print(rows)
-          assert len(rows) == 1 and rows[0]["status"] == "N/A" and rows[0]["evidence"] == "BYDESIGN", rows
-          assert rows[0]["detail"].startswith("macOS shells read neither"), rows
+          def row(p):
+              rows = [r for r in json.load(open(p))["rows"] if r["protection"] == "env layer propagation"]
+              print(rows)
+              assert len(rows) == 1, rows
+              return rows[0]
+          z, b = row(sys.argv[1]), row(sys.argv[2])
+          only = "only zsh reads /etc/zshenv (every zsh, login or not): bash and sh sessions get none of the env layer"
+          assert z["status"] == "OK" and z["detail"].startswith("all ") and only in z["detail"] and "$SHELL" not in z["detail"], z
+          assert b["status"] == "GAP" and "this shell did not read /etc/zshenv" in b["detail"], b
+          assert b["detail"].endswith(only + ", and this session's $SHELL is /bin/bash"), b
           PY
+          before=$(shasum -a 256 /private/etc/zshenv)
+          rc=0; /opt/sch-ci/sch apply --agent-host --env-layer=false > "$RUNNER_TEMP/off.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/off.txt"
+          [ "$rc" -eq 2 ] && grep -qF "would be exported only by the env layer, which --env-layer=false does not write" "$RUNNER_TEMP/off.txt" ||
+            { echo "::error::--agent-host --env-layer=false exited $rc without its refusal"; exit 1; }
+          [ "$(shasum -a 256 /private/etc/zshenv)" = "$before" ] || { echo "::error::the refused apply changed /etc/zshenv"; exit 1; }
           /opt/sch-ci/sch remove
+          test ! -e /private/etc/zshenv || { echo "::error::remove left the /etc/zshenv sch made"; exit 1; }
 
   build:
     name: "build ${{ matrix.goos }}/${{ matrix.goarch }} (reproducible)"
@@ -238,6 +268,7 @@ jobs:
           - { pkg: internal/npmrc, target: FuzzMergeRemoveBefore, root: 'false' }
           - { pkg: internal/npmrc, target: FuzzCredentialKeys, root: 'false' }
           - { pkg: internal/envfile, target: FuzzApply, root: 'false' }
+          - { pkg: internal/envfile, target: FuzzZshenv, root: 'false' }
           - { pkg: internal/selfcheck, target: FuzzSign, root: 'false' }
     env:
       PKG: ${{ matrix.pkg }}

@@ -173,7 +173,34 @@ func (o Options) Validate() error {
 			return errors.New("options: composer_version is invalid")
 		}
 	}
+	// POL1-7: these options only add variables to the env layer, so with no
+	// env layer they would do nothing, though asked for.
+	if v := o.EnvOnlyVars(); len(v) > 0 && !o.EnvLayer {
+		return fmt.Errorf("options: %s would be exported only by the env layer, and env_layer is false", strings.Join(v, " and "))
+	}
 	return nil
+}
+
+// EnvOnlyVars names the variables that agent_host, python_safe_path and
+// uv_exclude_newer_env turn on (python_safe_path and uv_exclude_newer_env
+// default to agent_host; false turns either off). Only the env layer exports
+// them: no file sch writes holds them.
+func (o Options) EnvOnlyVars() []string {
+	var v []string
+	if on(o.PythonSafePath, o.AgentHost) {
+		v = append(v, "PYTHONSAFEPATH")
+	}
+	if on(o.UVExcludeNewerEnv, o.AgentHost) {
+		v = append(v, "UV_EXCLUDE_NEWER")
+	}
+	return v
+}
+
+func on(b *bool, dflt bool) bool {
+	if b != nil {
+		return *b
+	}
+	return dflt
 }
 
 func (o Options) accepts(path string) bool { return slices.Contains(o.AcceptOverwrite, path) }

@@ -43,6 +43,15 @@ func runSchWD(stdin string, args ...string) (code int, out, errs, wd string) {
 	return code, o.String(), e.String(), wd
 }
 
+// envLine is the env layer's line for k=v: the profile.d script's, or on
+// macOS the line of sch's block in /etc/zshenv, whose values are quoted.
+func envLine(k, v string) string {
+	if root.ZshenvLayer() {
+		return "export " + k + "='" + v + "'\n"
+	}
+	return "export " + k + "=" + v + "\n"
+}
+
 // clearPrivEnv unsets sudo/doas/pkexec caller markers for bare-root tests (P1R4-3).
 func clearPrivEnv(t *testing.T) {
 	t.Helper()
@@ -157,12 +166,17 @@ func TestRootApplyTakesOnlyOptionsOnStdin(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "created") {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
-	c, _ := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
-	if !strings.HasPrefix(c, "#!/bin/sh\n# Managed by ansible-supply-chain-security\n") || !strings.Contains(c, "export NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
+	c, _ := tr.Read(root.EnvLayerFile())
+	if !strings.Contains(c, envLine("NPM_CONFIG_MIN_RELEASE_AGE", "3")) {
 		t.Fatalf("env layer %q", c)
 	}
-	if envc, ok := tr.Read("/etc/environment"); !ok || !strings.Contains(envc, "NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
-		t.Fatalf("/etc/environment %q (ok=%v)", envc, ok)
+	if !root.ZshenvLayer() {
+		if !strings.HasPrefix(c, "#!/bin/sh\n# Managed by ansible-supply-chain-security\n") {
+			t.Fatalf("env layer %q", c)
+		}
+		if envc, ok := tr.Read("/etc/environment"); !ok || !strings.Contains(envc, "NPM_CONFIG_MIN_RELEASE_AGE=3\n") {
+			t.Fatalf("/etc/environment %q (ok=%v)", envc, ok)
+		}
 	}
 	if _, ok := tr.Read(root.RecordDir + "/" + root.RecordName); !ok {
 		t.Fatal("no record")
@@ -196,7 +210,7 @@ func TestApplyAsTheUser(t *testing.T) {
 	if err != nil || !strings.Contains(out, "EXIT 0") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, fmt.Sprintf(`ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"configs":true,"env_layer":%t,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`, root.EnvLayerSupported)) {
+	if !strings.Contains(out, `ROOT-HELPER sch=/usr/local/bin/sch dry=false {"release_age_hours":72,"configs":true,"env_layer":true,"wrappers":false,"accept_overwrite":["/etc/pip.conf"]}`) {
 		t.Fatalf("root helper call:\n%s", out)
 	}
 	st, ok := tr.Stat("/home/u/.npmrc")
@@ -247,7 +261,7 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	if c, _ := tr.Read("/var/roothome/.npmrc"); !strings.Contains(c, "ignore-scripts=true\n") {
 		t.Fatalf("root's own ~/.npmrc missing:\n%s", out)
 	}
-	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") != root.EnvLayerSupported || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
+	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") == root.ZshenvLayer() || tr.Exists("/etc/zshenv") != root.ZshenvLayer() || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
 		t.Fatalf("root half not applied:\n%s", out)
 	}
 	// Second identical apply as root reports quiet-run confirmation line.
@@ -323,14 +337,10 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	if !tr.Exists("/etc/containers/policy.json") || !tr.Exists("/etc/containers/registries.conf") {
 		t.Fatalf("podman files missing:\n%s", out)
 	}
-	prof, ok := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
-	if !root.EnvLayerSupported {
-		// macOS: no env layer by default (root.EnvLayerSupported), so the
-		// overrides it would carry are not written anywhere.
-		if ok {
-			t.Fatalf("an env layer on macOS:\n%s", prof)
-		}
-	} else if strings.Contains(prof, "PYTHONSAFEPATH=1") || !strings.Contains(prof, "UV_EXCLUDE_NEWER=") {
+	// The overrides are in the env layer: the profile.d script, or on macOS
+	// sch's block in /etc/zshenv (decision 33), with the same variables.
+	prof, _ := tr.Read(root.EnvLayerFile())
+	if strings.Contains(prof, "PYTHONSAFEPATH=") || !strings.Contains(prof, "export UV_EXCLUDE_NEWER=") {
 		t.Fatalf("agent-host / python-safe-path override wrong:\n%s", prof)
 	}
 }

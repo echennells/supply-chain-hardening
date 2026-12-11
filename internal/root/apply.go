@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
@@ -107,10 +106,7 @@ func compute(o Options, f Facts) ([]step, error) {
 		}
 	}
 	if o.EnvLayer {
-		steps = append(steps,
-			step{op: OpWriteFile, dest: envLayerPath, mode: envLayerMode, content: files[render.ProfileEnv], reason: "the env layer for login shells"},
-			step{op: OpMergeEnv, dest: "/etc/environment", mode: configFileMode, content: files[render.EnvBlock], reason: "the env layer for non-login shells"},
-		)
+		steps = append(steps, envLayerSteps(files)...)
 	}
 	if o.Podman {
 		steps = append(steps,
@@ -889,7 +885,16 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 // keeps only what the group or other bits give it (a file whose owner was
 // denied while its group or others were not is refused, keptModeAndGroup).
 // Keeping the owner would mean handing a file root wrote to another account.
+//
+// /etc/zshenv (macOS, decision 33) is merged the same way, with envfile's
+// Zshenv format: the block goes first in the file. A link there (nix-darwin
+// makes one) is refused as any non-regular file is, and so is the file when a
+// compiled /etc/zshenv.zwc is beside it, which zsh reads instead of it when
+// the .zwc is not older. Where the kept mode lets other accounts not read the
+// file, their zsh skips it without a word (MEASURED on macos-15: a 0600
+// /etc/zshenv), and the result says so.
 func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) report.Result {
+	ef := envFormat(s.dest)
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
 		return refused(s, err.Error())
@@ -897,7 +902,16 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
 	}
-	merged, err := envfile.Apply(existing, ent.Kind == safefs.Regular, s.content)
+	if s.dest == ZshenvPath {
+		m, err := safefs.Stat(h, zshenvShadow)
+		if err != nil {
+			return refused(s, err.Error())
+		}
+		if m.Kind != safefs.Missing {
+			return refused(s, "/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away (or pass --env-layer=false)")
+		}
+	}
+	merged, err := ef.Apply(existing, ent.Kind == safefs.Regular, s.content)
 	if err != nil {
 		return refused(s, err.Error())
 	}
@@ -906,6 +920,10 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 	if why != "" {
 		return refused(s, why)
 	}
+	var notes []string
+	if s.dest == ZshenvPath && mode&0o004 == 0 {
+		notes = append(notes, fmt.Sprintf("its mode %04o is kept, so only its owner and group read it: the zsh of every other account skips it", mode))
+	}
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
@@ -913,7 +931,6 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 	prevEnt, tracked := rec.Files[s.dest]
 	preexisting := tracked && prevEnt.Prior == PriorPreexisting
 	cpName := ""
-	detail := ""
 	if preexisting && ent.Kind == safefs.Regular && ent.SHA256 != sum {
 		// P2C2-2 (P2C1-8): file existed identically before sch first ran; save
 		// a 0600 copy before overwriting for a new policy window so sch remove
@@ -922,7 +939,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 			if err := safefs.CheckCopy(h, name); err != nil {
 				return refused(s, err.Error())
 			}
-			detail = "after a 0600 copy"
+			notes = append(notes, "after a 0600 copy")
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
@@ -930,9 +947,9 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 			}
 			cpName = filepath.Base(cp)
 			if reused {
-				detail = "an identical 0600 copy already exists at " + cp
+				notes = append(notes, "an identical 0600 copy already exists at "+cp)
 			} else {
-				detail = "the old file was copied to " + cp + " (0600)"
+				notes = append(notes, "the old file was copied to "+cp+" (0600)")
 			}
 		}
 	}
@@ -973,11 +990,12 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 			entry.Prior = PriorMergedEnv
 			entry.PriorMode = ent.Info.Perm()
 			entry.PriorGID = &pg
-			entry.PriorTrimNL = len(existing) > 0 && existing[len(existing)-1] != '\n'
+			// A block that goes first adds no line break to the host's bytes.
+			entry.PriorTrimNL = !ef.Top() && len(existing) > 0 && existing[len(existing)-1] != '\n'
 		}
 		rec.SetEntryWithPrev(s.dest, entry, existHex)
 	}
-	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: detail, Reason: s.reason}
+	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: strings.Join(notes, "; "), Reason: s.reason}
 }
 
 // wrap puts the sch wrapper at a tool's name, as one unit (I8): an existing

@@ -704,19 +704,26 @@ func EnsureDir(dir *trust.Handle, name string, o Options) (Outcome, error) {
 	if testHookAfterMkdir != nil {
 		testHookAfterMkdir(dir.Fd(), name)
 	}
-	// Reopened without following a link, and checked to be the new, empty
-	// directory this process made before anything is changed on it.
-	fd, err := unix.Openat(dir.Fd(), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return "", refusal(dir, name, "changed right after it was made", err)
-	}
-	defer unix.Close(fd)
+	// Whatever refuses it from here takes it away again (PL2-7: a refused
+	// open left it behind, named in no record).
 	ok := false
 	defer func() {
 		if !ok {
 			unix.Unlinkat(dir.Fd(), name, unix.AT_REMOVEDIR) // only an empty directory goes
 		}
 	}()
+	// Reopened without following a link, and checked to be the new, empty
+	// directory this process made before anything is changed on it.
+	fd, err := unix.Openat(dir.Fd(), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.EACCES) {
+		// PL2-7: its maker may not open it: the umask took the owner's
+		// read permission (umask 0777 made it mode 0000).
+		return "", refusal(dir, name, "was made without read permission for its owner, so it cannot be opened (a umask such as 0777 does that); it was taken away again", err)
+	}
+	if err != nil {
+		return "", refusal(dir, name, "changed right after it was made", err)
+	}
+	defer unix.Close(fd)
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return "", refusal(dir, name, "cannot be examined", err)

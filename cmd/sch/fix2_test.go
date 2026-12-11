@@ -84,10 +84,10 @@ type rootRun struct{ code, out, errs, layer, record, mode, wd string }
 
 func rootApplyOn(t *testing.T, tr *testfs.Tree, stdin string) rootRun {
 	code, out, errs, wd := runSchWD(stdin, "sch", "root-apply")
-	layer, _ := tr.Read("/etc/profile.d/supply-chain-hardening.sh")
+	layer, _ := tr.Read(root.EnvLayerFile())
 	rec, _ := tr.Read(root.RecordDir + "/" + root.RecordName)
 	mode := "-"
-	if st, ok := tr.Stat("/etc/profile.d/supply-chain-hardening.sh"); ok {
+	if st, ok := tr.Stat(root.EnvLayerFile()); ok {
 		mode = fmt.Sprintf("%o uid %d gid %d", st.Mode&0o7777, st.Uid, st.Gid)
 	}
 	return rootRun{fmt.Sprint(code), out, errs, layer, rec, mode, wd}
@@ -198,6 +198,19 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 			os.Setenv(k, hostileDir)
 		}
 	}
+	// PL2-3: GODEBUG and GOTRACEBACK change how the Go runtime runs root, so
+	// a root sch refuses to run with either set, before it reads or writes
+	// anything; the rest of the hostile environment changes nothing.
+	for _, k := range []string{"GODEBUG", "GOTRACEBACK"} {
+		tr3 := fakeHost(t)
+		before := tr3.Snapshot()
+		r := rootApplyOn(t, tr3, opts)
+		if r.code != "2" || r.out != "" || !strings.Contains(r.errs, "sch root-apply: refused: "+k+" is set in its environment") || strings.Contains(r.errs, "x509") || strings.Contains(r.errs, "crash") {
+			t.Fatalf("root-apply with %s set: %+v", k, r)
+		}
+		tr3.SameSnapshot(before)
+		os.Unsetenv(k)
+	}
 	tr2 := fakeHost(t)
 	hostile := rootApplyOn(t, tr2, opts)
 	// P2B4-4: normalize only the UTC second timestamp ("...Z") so a 1-second
@@ -210,7 +223,7 @@ func TestRootApplyIgnoresAmbientInput(t *testing.T) {
 	if !reflect.DeepEqual(cleanCmp, hostileCmp) {
 		t.Fatalf("root-apply's writes depend on the environment or cwd:\nclean   %+v\nhostile %+v", clean, hostile)
 	}
-	if clean.code != "0" || !strings.Contains(clean.layer, "export NPM_CONFIG_MIN_RELEASE_AGE=3\n") || clean.mode != "644 uid 0 gid 0" {
+	if clean.code != "0" || !strings.Contains(clean.layer, envLine("NPM_CONFIG_MIN_RELEASE_AGE", "3")) || clean.mode != "644 uid 0 gid 0" {
 		t.Fatalf("CONTROL: the clean run did not write the env layer: %+v", clean)
 	}
 	if hostile.wd != "/" {
@@ -237,7 +250,7 @@ func TestRootApplyRunsNoTool(t *testing.T) {
 		if r.code != "0" {
 			t.Fatalf("%s: %+v", opts, r)
 		}
-		if strings.Contains(opts, "env_layer") && !strings.Contains(r.layer, "export NPM_CONFIG_IGNORE_SCRIPTS=true\n") {
+		if strings.Contains(opts, "env_layer") && !strings.Contains(r.layer, envLine("NPM_CONFIG_IGNORE_SCRIPTS", "true")) {
 			t.Fatalf("CONTROL: the env layer was not written:\n%s", r.layer)
 		}
 		if npmc, ok := tr.Read("/etc/npmrc"); !ok || !strings.Contains(npmc, "ignore-scripts=true\n") {

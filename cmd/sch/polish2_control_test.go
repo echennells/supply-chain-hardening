@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -103,7 +104,18 @@ func TestHelperPOL1_1Leader(t *testing.T) {
 	// The subject starts with SIGTTIN, SIGTTOU, SIGTSTP and SIGPIPE at their
 	// defaults (TestHelperPOL2Fresh says why): a fork resets a handled
 	// signal to SIG_DFL.
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
+	held := []os.Signal{syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE}
+	signal.Notify(make(chan os.Signal, 1), held...)
+	// takeBack makes this process's group the terminal's foreground again
+	// once a subject had it: from the background that sends SIGTTOU unless
+	// it is ignored, so it is ignored for the call and caught again after.
+	takeBack := func() {
+		signal.Ignore(syscall.SIGTTOU)
+		if err := unix.IoctlSetPointerInt(0, unix.TIOCSPGRP, syscall.Getpgrp()); err != nil {
+			fmt.Println("LEADER TIOCSPGRP back:", err)
+		}
+		signal.Notify(make(chan os.Signal, 1), held...)
+	}
 	for _, mode := range args[3:] {
 		stdin := os.Stdin // the terminal
 		if mode == "ttou" {
@@ -120,11 +132,18 @@ func TestHelperPOL1_1Leader(t *testing.T) {
 		sub.Dir = "/"
 		sub.Stdin, sub.Stdout, sub.Stderr = stdin, os.Stdout, os.Stdout
 		sub.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		fg := mode == "fg-ttin" // started in the foreground of the terminal
+		if fg {
+			sub.SysProcAttr.Foreground, sub.SysProcAttr.Ctty = true, 0
+		}
 		if err := sub.Start(); err != nil {
 			fmt.Println("LEADER", mode, "START:", err)
 			return
 		}
 		pid := sub.Process.Pid
+		probe := strings.HasPrefix(mode, "probe-")
+		continued := false
+		res := "" // how it ended: printed once the terminal is this group's again
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var ws syscall.WaitStatus
@@ -133,16 +152,31 @@ func TestHelperPOL1_1Leader(t *testing.T) {
 				fmt.Println("LEADER", mode, "WAIT:", err)
 				return
 			}
+			if wpid == pid && ws.Stopped() {
+				fmt.Printf("LEADER %s STOPPED %s\n", mode, unix.SignalName(ws.StopSignal()))
+				if !probe && !continued {
+					// PL2-2: what root did is done before it stops: its
+					// record is there. Then the job is brought to the
+					// foreground (fg) and runs to its end.
+					_, err := os.Lstat(filepath.Join(treeRoot, p2d2RecPath))
+					fmt.Printf("LEADER %s RECORD %v\n", mode, err == nil)
+					if err := unix.IoctlSetPointerInt(0, unix.TIOCSPGRP, pid); err != nil {
+						fmt.Println("LEADER", mode, "TIOCSPGRP:", err)
+					}
+					syscall.Kill(-pid, syscall.SIGCONT)
+					continued, fg = true, true
+					continue
+				}
+				syscall.Kill(pid, syscall.SIGKILL)
+				syscall.Wait4(pid, &ws, 0, nil)
+				break
+			}
 			if wpid == pid {
 				switch {
-				case ws.Stopped():
-					fmt.Printf("LEADER %s STOPPED %s\n", mode, unix.SignalName(ws.StopSignal()))
-					syscall.Kill(pid, syscall.SIGKILL)
-					syscall.Wait4(pid, &ws, 0, nil)
 				case ws.Exited():
-					fmt.Printf("LEADER %s EXITED %d\n", mode, ws.ExitStatus())
+					res = fmt.Sprintf("LEADER %s EXITED %d\n", mode, ws.ExitStatus())
 				case ws.Signaled():
-					fmt.Printf("LEADER %s KILLED %s\n", mode, unix.SignalName(ws.Signal()))
+					res = fmt.Sprintf("LEADER %s KILLED %s\n", mode, unix.SignalName(ws.Signal()))
 				}
 				break
 			}
@@ -156,22 +190,28 @@ func TestHelperPOL1_1Leader(t *testing.T) {
 					s, _ := strconv.Atoi(fs[12])
 					state, cpu = fs[0], fmt.Sprintf("%.2fs", float64(u+s)/100)
 				}
-				fmt.Printf("LEADER %s RUNNING after 10s: state %s, cpu %s\n", mode, state, cpu)
+				res = fmt.Sprintf("LEADER %s RUNNING after 10s: state %s, cpu %s\n", mode, state, cpu)
 				syscall.Kill(pid, syscall.SIGKILL)
 				syscall.Wait4(pid, &ws, 0, nil)
 				break
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		if fg {
+			takeBack()
+		}
+		fmt.Print(res)
 	}
 }
 
-// TestHelperPOL1_1Subject runs in the background of the terminal. Modes
+// TestHelperPOL1_1Subject runs in the background of the terminal (its own
+// exit status, the leader's EXITED, is the test binary's; sch's is SUBJECT's). Modes
 // "probe-out" and "probe-in" write to and read from it (the controls: the
 // kernel must stop them); "ttou" runs sch root-apply on the tree args[0] with
 // the options on stdin and its report going to the terminal; "ttin" runs it
-// with the terminal as stdin. Nothing is written to the terminal before sch
-// runs: the subject's signal masks as it started go to the file args[1].
+// with the terminal as stdin; "fg-ttin" does too, in the foreground. Nothing
+// is written to the terminal before sch runs: the subject's signal masks as
+// it started go to the file args[1].
 func TestHelperPOL1_1Subject(t *testing.T) {
 	args := testfs.ChildArgs(t)
 	treeRoot, ctl, mode := args[0], args[1], args[2]
@@ -254,15 +294,23 @@ func pol1_1Run(t *testing.T, tr *testfs.Tree, opts, ctl string, modes ...string)
 	return strings.ReplaceAll(buf.String(), "\r\n", "\n")
 }
 
-// POL1-1: with TOSTOP set (stty tostop), a root sch in the background of
-// its terminal spun at 100% CPU on 70f7874 when it wrote its report: it
-// caught SIGTTOU, so the kernel signalled its group and restarted the write,
-// again and again, and no signal the caller could send stopped it. A
-// background read of the options with SIGTTIN at its default stopped it
-// (caught, the read would loop the same way). Now root ignores both: the
-// write goes ahead, and the read fails at once with EIO, before anything is
-// written. The controls: a process in the same place with the defaults is
-// stopped by the kernel for each.
+// POL1-1, PL2-1, PL2-2: with TOSTOP set (stty tostop), a root sch in the
+// background of its terminal spun at 100% CPU on 70f7874 when it wrote its
+// report: it caught SIGTTOU, so the kernel signalled its group and restarted
+// the write, again and again. On 0460de3 root ignored SIGTTOU: its own report
+// went ahead, but sudo, between it and the terminal, spun the same way (or,
+// with !use_pty, said "Broken pipe" after root had written everything). Now
+// root does its work with SIGTTOU ignored and puts it back to SIG_DFL before
+// it writes any output (PL2-2): written in the background, the report stops
+// it, with its record already there, and brought to the foreground it prints
+// the report and exits 0. And root-apply refuses a terminal on its standard
+// input before reading it (PL2-1: no one types the options, and while such a
+// read waits ^C, ^\ and ^Z cannot end it): in the foreground it exits 2 at
+// once; in the background the refusal it writes stops it, and brought to the
+// foreground it exits 2; nothing is written either way. On 0460de3 the
+// background read failed with EIO ("options: cannot be read") and the
+// foreground one waited for input. The controls: a process in the same place
+// with the defaults is stopped by the kernel for each.
 func TestPOL1_1RootInTheBackgroundOfATerminal(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
@@ -272,14 +320,14 @@ func TestPOL1_1RootInTheBackgroundOfATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := tr.Snapshot()
-	out := pol1_1Run(t, tr, opts, ctl, "probe-out", "probe-in", "ttin")
+	out := pol1_1Run(t, tr, opts, ctl, "probe-out", "probe-in", "ttin", "fg-ttin")
 	t.Logf("terminal:\n%s", out)
 	for mode, sig := range map[string]syscall.Signal{"probe-out": syscall.SIGTTOU, "probe-in": syscall.SIGTTIN} {
 		if !strings.Contains(out, "LEADER "+mode+" STOPPED "+unix.SignalName(sig)+"\n") {
 			t.Fatalf("CONTROL: in the background of a terminal with TOSTOP, a process with the defaults was not stopped by %s (%s)", unix.SignalName(sig), mode)
 		}
 	}
-	for _, mode := range []string{"probe-out", "probe-in", "ttin"} {
+	for _, mode := range []string{"probe-out", "probe-in", "ttin", "fg-ttin"} {
 		b, _ := os.ReadFile(ctl + "." + mode)
 		var ign, blk uint64
 		fmt.Sscanf(string(b), "SigIgn %x SigBlk %x", &ign, &blk)
@@ -289,14 +337,16 @@ func TestPOL1_1RootInTheBackgroundOfATerminal(t *testing.T) {
 			}
 		}
 	}
-	// ttin: the options are read from the terminal, in the background.
-	switch {
-	case strings.Contains(out, "LEADER ttin STOPPED"):
-		t.Errorf("POL1-1: root-apply reading its options in the background of a terminal was stopped:\n%s", out)
-	case strings.Contains(out, "LEADER ttin RUNNING"):
-		t.Errorf("POL1-1: root-apply reading its options in the background of a terminal did not end:\n%s", out)
-	case !strings.Contains(out, "SUBJECT ttin EXIT 2\n") || !strings.Contains(out, "options: cannot be read"):
-		t.Errorf("POL1-1: root-apply reading its options in the background of a terminal: want a refusal (the read fails, exit 2):\n%s", out)
+	const refusal = "sch root-apply: refused: standard input is a terminal"
+	// ttin: the terminal is stdin, in the background.
+	if want := "LEADER ttin STOPPED SIGTTOU\nLEADER ttin RECORD false\n" + refusal; !strings.Contains(out, want) ||
+		!strings.Contains(out, "SUBJECT ttin EXIT 2\n") || !strings.Contains(out, "LEADER ttin EXITED 0\n") || strings.Contains(out, "cannot be read") {
+		t.Errorf("PL2-1: root-apply with the terminal as stdin, in the background: want it stopped as it writes its refusal, then exit 2 in the foreground:\n%s", out)
+	}
+	// fg-ttin: the terminal is stdin, in the foreground: refused at once.
+	if strings.Contains(out, "LEADER fg-ttin STOPPED") || strings.Contains(out, "LEADER fg-ttin RUNNING") ||
+		!strings.Contains(out, refusal) || !strings.Contains(out, "SUBJECT fg-ttin EXIT 2\n") || !strings.Contains(out, "LEADER fg-ttin EXITED 0\n") {
+		t.Errorf("PL2-1: root-apply with the terminal as stdin, in the foreground: want exit 2 at once:\n%s", out)
 	}
 	tr.SameSnapshot(before)
 
@@ -306,10 +356,10 @@ func TestPOL1_1RootInTheBackgroundOfATerminal(t *testing.T) {
 	switch {
 	case strings.Contains(out, "LEADER ttou RUNNING"):
 		t.Errorf("POL1-1: root-apply writing its report in the background of a terminal with TOSTOP did not end:\n%s", out)
-	case strings.Contains(out, "LEADER ttou STOPPED"):
-		t.Errorf("POL1-1: root-apply writing its report in the background of a terminal with TOSTOP was stopped:\n%s", out)
-	case !strings.Contains(out, "SUBJECT ttou EXIT 0\n") || !strings.Contains(out, "LEADER ttou EXITED 0\n"):
-		t.Errorf("POL1-1: root-apply in the background of a terminal with TOSTOP did not finish:\n%s", out)
+	case !strings.Contains(out, "LEADER ttou STOPPED SIGTTOU\nLEADER ttou RECORD true\n"):
+		t.Errorf("PL2-2: root-apply writing its report in the background of a terminal with TOSTOP was not stopped, with its record written, as it wrote:\n%s", out)
+	case !strings.Contains(out, "created") || !strings.Contains(out, "SUBJECT ttou EXIT 0\n") || !strings.Contains(out, "LEADER ttou EXITED 0\n"):
+		t.Errorf("PL2-2: root-apply brought to the foreground did not print its report and exit 0:\n%s", out)
 	}
 	if !tr.Exists(p2d2RecPath) {
 		t.Errorf("POL1-1: no record after root-apply in the background")
@@ -391,10 +441,7 @@ func pol2Child(t *testing.T, uid int, tr *testfs.Tree, sig syscall.Signal, watch
 	if errors.As(err, &ee) && ee.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
 		t.Fatalf("sch %v under %s was ended by the signal, between a change and its record:\n%s", args, unix.SignalName(sig), out)
 	}
-	if !strings.Contains(string(out), "SENT true\n") {
-		t.Fatalf("CONTROL: %s was not sent (%s did not change):\n%s", unix.SignalName(sig), watch, out)
-	}
-	return string(out)
+	return string(out) // untilSent judges "SENT"
 }
 
 const pol2RootRec = "/var/roothome/.config/supply-chain-hardening/record.json"
@@ -410,11 +457,15 @@ func TestPOL1_2RootCallerApplyStops(t *testing.T) {
 	const pip = "[global]\nindex-url = https://u:POL12SECRET@pypi.corp.invalid/simple\n"
 	for _, sig := range stopSigs {
 		t.Run(unix.SignalName(sig), func(t *testing.T) {
-			tr := fakeHost(t)
 			clearPrivEnv(t)
-			tr.File("/etc/pip.conf", pip, 0, 0, 0o640)
-			before := contentSnap(t, tr)
-			out := pol2Child(t, 0, tr, sig, "/var/roothome/.npmrc", "apply", "--accept-overwrite=/etc/pip.conf")
+			var before map[string]string
+			var tr *testfs.Tree
+			out := untilSent(t, func() string {
+				tr = fakeHost(t)
+				tr.File("/etc/pip.conf", pip, 0, 0, 0o640)
+				before = contentSnap(t, tr)
+				return pol2Child(t, 0, tr, sig, "/var/roothome/.npmrc", "apply", "--accept-overwrite=/etc/pip.conf")
+			})
 			if !strings.Contains(out, "EXIT 1\n") || !strings.Contains(out, "stopped by "+unix.SignalName(sig)) || !strings.Contains(out, "== root's files: not started") {
 				t.Errorf("POL1-2: root's apply under %s did not stop with the half in progress, and say so:\n%s", unix.SignalName(sig), out)
 			}
@@ -445,14 +496,18 @@ func TestPOL1_2RootCallerRemoveStops(t *testing.T) {
 	for _, at := range []string{"/etc/pip.conf", "/var/roothome/.config/go/env"} {
 		for _, sig := range stopSigs {
 			t.Run(filepath.Base(at)+"/"+unix.SignalName(sig), func(t *testing.T) {
-				tr := fakeHost(t)
 				clearPrivEnv(t)
-				tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:POL12SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
-				before := contentSnap(t, tr)
-				if code, out, errs := runSch("", "sch", "apply", "--accept-overwrite=/etc/pip.conf"); code != 0 {
-					t.Fatalf("setup: apply: %d\n%s%s", code, out, errs)
-				}
-				out := pol2Child(t, 0, tr, sig, at, "remove")
+				var before map[string]string
+				var tr *testfs.Tree
+				out := untilSent(t, func() string {
+					tr = fakeHost(t)
+					tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:POL12SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
+					before = contentSnap(t, tr)
+					if code, out, errs := runSch("", "sch", "apply", "--accept-overwrite=/etc/pip.conf"); code != 0 {
+						t.Fatalf("setup: apply: %d\n%s%s", code, out, errs)
+					}
+					return pol2Child(t, 0, tr, sig, at, "remove")
+				})
 				if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
 					t.Errorf("POL1-2: root's remove under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
 				}
@@ -477,10 +532,14 @@ func TestPOL1_2RootCallerRemoveStops(t *testing.T) {
 func TestPOL1_3UserApplyRecordsWhatItChanged(t *testing.T) {
 	for _, sig := range stopSigs {
 		t.Run(unix.SignalName(sig), func(t *testing.T) {
-			tr := xr1UserHost(t)
-			tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
-			before := contentSnap(t, tr)
-			out := pol2Child(t, testfs.UID, tr, sig, "/home/u/.npmrc", "apply", "--home-only")
+			var before map[string]string
+			var tr *testfs.Tree
+			out := untilSent(t, func() string {
+				tr = xr1UserHost(t)
+				tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
+				before = contentSnap(t, tr)
+				return pol2Child(t, testfs.UID, tr, sig, "/home/u/.npmrc", "apply", "--home-only")
+			})
 			if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
 				t.Errorf("POL1-3: apply under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
 			}
@@ -502,11 +561,15 @@ func TestPOL1_3UserApplyRecordsWhatItChanged(t *testing.T) {
 func TestPOL1_3UserRemoveStops(t *testing.T) {
 	for _, sig := range stopSigs {
 		t.Run(unix.SignalName(sig), func(t *testing.T) {
-			tr := xr1UserHost(t)
-			tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
-			before := contentSnap(t, tr)
-			p2d2UserApply(t, tr)
-			out := pol2Child(t, testfs.UID, tr, sig, "/home/u/.config/go/env", "remove", "--home-only")
+			var before map[string]string
+			var tr *testfs.Tree
+			out := untilSent(t, func() string {
+				tr = xr1UserHost(t)
+				tr.File("/home/u/.npmrc", xr1UserNpmrc("hunter2"), testfs.UID, testfs.UserGID, 0o600)
+				before = contentSnap(t, tr)
+				p2d2UserApply(t, tr)
+				return pol2Child(t, testfs.UID, tr, sig, "/home/u/.config/go/env", "remove", "--home-only")
+			})
 			if !strings.Contains(out, "stopped by "+unix.SignalName(sig)) {
 				t.Errorf("POL1-3: remove under %s does not say it stopped:\n%s", unix.SignalName(sig), out)
 			}
@@ -515,6 +578,35 @@ func TestPOL1_3UserRemoveStops(t *testing.T) {
 			}
 			sameContent(t, "remove under "+unix.SignalName(sig)+", then remove", before, contentSnap(t, tr))
 		})
+	}
+}
+
+// ---- PL2-5 ----
+
+// PL2-5: a step that copies a user's ~/.npmrc (its token included) before
+// writing it, and whose write is then refused (here a file size limit the
+// copy is under and the merged file is not), dropped its record entry and
+// named the copy nowhere. Now the refusal names it. The CONTROL: the write
+// was refused after the copy was made, and the copy holds the file as it was.
+func TestPL2_5RefusedWriteNamesTheCopy(t *testing.T) {
+	const np = "/home/u/.npmrc"
+	tr := xr1UserHost(t)
+	orig := xr1UserNpmrc("hunter2")
+	tr.File(np, orig, testfs.UID, testfs.UserGID, 0o600)
+	out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperPolishUserLimit", tr.Root, strconv.Itoa(len(orig)+8), "apply", "--home-only")
+	line := p2d2Line(out, np)
+	copies := p2d2Copies(tr, np)
+	if !strings.HasPrefix(line, "refused") || !strings.Contains(line, "file too large") || len(copies) != 1 {
+		t.Fatalf("CONTROL: the write of %s was not refused after one copy (%v): %q\n%s", np, copies, line, out)
+	}
+	if got, _ := tr.Read(copies[0]); got != orig {
+		t.Fatalf("CONTROL: the copy %s does not hold the file as it was", copies[0])
+	}
+	if !strings.Contains(line, "the file as it was is in the 0600 copy "+copies[0]+", which no record names") {
+		t.Errorf("PL2-5: the refusal does not name the copy %s: %q", copies[0], line)
+	}
+	if strings.Contains(out, "hunter2") || strings.Contains(out, base64.StdEncoding.EncodeToString([]byte("hunter2"))) {
+		t.Errorf("the token is in the output:\n%s", out)
 	}
 }
 
@@ -625,6 +717,11 @@ func TestPOL1_4UserForgetKeepsAFileTheRefusedStepChanged(t *testing.T) {
 	b, err := c.CombinedOutput()
 	out := string(b)
 	if err != nil && strings.Contains(err.Error(), "operation not permitted") {
+		// PL2-6: under SCH_REQUIRE_ROOT_TESTS (CI's root run) a missing
+		// mount namespace fails, as internal/plan's userns test does.
+		if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
+			t.Fatalf("no mount namespace here, and SCH_REQUIRE_ROOT_TESTS is set: %v", err)
+		}
 		t.Skipf("no mount namespace here: %v", err)
 	}
 	t.Logf("child:\n%s", out)

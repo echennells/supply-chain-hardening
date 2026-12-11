@@ -132,9 +132,12 @@ func inheritedChild(t *testing.T, tr *testfs.Tree, mode string) inheritedRun {
 	return r
 }
 
-// Signals (POL1-1, CLN1-1, POL1-2, POL1-3): after a root run, SIGTSTP,
-// SIGTTIN, SIGTTOU and SIGPIPE are ignored, not caught (POL1-1: caught,
-// SIGTTOU made a background write to a TOSTOP terminal loop), and SIGINT,
+// Signals (POL1-1, CLN1-1, POL1-2, POL1-3, PL2-2): after a root run, SIGTSTP,
+// SIGTTIN and SIGPIPE are ignored, not caught (POL1-1: caught, SIGTTOU made a
+// background write to a TOSTOP terminal loop); SIGTTOU, ignored while the
+// command ran, is back to SIG_DFL (neither ignored nor caught: PL2-2, so a
+// report written in the background of a TOSTOP terminal stops root once its
+// work is done; ignored on 0460de3), and SIGINT,
 // SIGTERM, SIGHUP and SIGQUIT are caught and not blocked, whatever mask the
 // process was started with (Go unblocks them on every thread). A SIGHUP
 // the process was started with ignored (nohup) stays ignored. On 70f7874 the
@@ -143,6 +146,8 @@ func TestInheritedSignalState(t *testing.T) {
 	testfs.RequireRoot(t)
 	stopping := []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
 	held := []syscall.Signal{syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE}
+	ignored := held[:2:2]
+	ignored = append(ignored, syscall.SIGPIPE)
 	for _, mode := range []string{"plain", "nohup", "blocked"} {
 		t.Run(mode, func(t *testing.T) {
 			tr := fakeHost(t)
@@ -162,10 +167,13 @@ func TestInheritedSignalState(t *testing.T) {
 			if mode == "nohup" && !inMask(r.before["SigIgn"], syscall.SIGHUP) {
 				t.Fatal("CONTROL: SIGHUP was not ignored at the start")
 			}
-			for _, s := range held {
+			for _, s := range ignored {
 				if !inMask(r.after["SigIgn"], s) || inMask(r.after["SigCgt"], s) {
 					t.Errorf("POL1-1: after a root run, %s is not ignored (or is caught): SigIgn %x SigCgt %x", unix.SignalName(s), r.after["SigIgn"], r.after["SigCgt"])
 				}
+			}
+			if inMask(r.after["SigIgn"], syscall.SIGTTOU) || inMask(r.after["SigCgt"], syscall.SIGTTOU) {
+				t.Errorf("PL2-2: after a root run, SIGTTOU is not back to SIG_DFL: SigIgn %x SigCgt %x", r.after["SigIgn"], r.after["SigCgt"])
 			}
 			for _, s := range stopping {
 				switch {
