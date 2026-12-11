@@ -185,6 +185,8 @@ func TestZshenvRefusals(t *testing.T) {
 			tr.File("/etc/static-zshenv", "export A=1\n", 0, 0, 0o644)
 			tr.Link(ZshenvPath, "static-zshenv", 0, 0)
 		}, "not a regular file"},
+		// Decision 36: --env-layer refuses (this run's options), naming the
+		// way out; the default leaves it out (zshenv2_test.go).
 		{"a compiled zshenv.zwc beside it", func(tr *testfs.Tree) {
 			tr.File("/etc/zshenv.zwc", "ZWC", 0, 0, 0o644)
 		}, "/etc/zshenv.zwc is there"},
@@ -207,7 +209,7 @@ func TestZshenvRefusals(t *testing.T) {
 			}
 			found := false
 			for _, r := range rs {
-				if r.Dest == ZshenvPath && r.Outcome == report.Refused && strings.Contains(r.Detail, tc.want) {
+				if r.Dest == ZshenvPath && r.Outcome == report.Refused && strings.Contains(r.Detail, tc.want) && strings.Contains(r.Detail, "--env-layer=false") {
 					found = true
 				}
 			}
@@ -219,8 +221,10 @@ func TestZshenvRefusals(t *testing.T) {
 	}
 }
 
-// The block's text: only plain exports, the same names and values as the
-// profile.d script, for every option the env layer depends on.
+// The block's text: only comments and fill lines (decision 35; exactly the
+// lines envfile.ZshenvVars takes), and the same names and values as the
+// profile.d script, for every option the env layer depends on. The review's
+// x1 (one variable left) and x4 (another value) fail it.
 func TestZshenvBlockMatchesProfile(t *testing.T) {
 	tru, fls := true, false
 	for _, o := range []Options{
@@ -234,24 +238,29 @@ func TestZshenvBlockMatchesProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		zb := string(files[render.ZshenvBlock])
-		for _, l := range strings.Split(strings.TrimSuffix(zb, "\n"), "\n") {
-			if !envfile.PlainExport(l) {
-				t.Fatalf("%+v: not a plain line: %q", o, l)
+		zb := files[render.ZshenvBlock]
+		for _, l := range strings.Split(strings.TrimSuffix(string(zb), "\n"), "\n") {
+			if !envfile.ZshenvLine(l) {
+				t.Fatalf("%+v: not a line of the grammar: %q", o, l)
 			}
+		}
+		vars, err := envfile.ZshenvVars(zb)
+		if err != nil {
+			t.Fatalf("%+v: %v", o, err)
 		}
 		var prof, zsh []string
 		for _, l := range strings.Split(string(files[render.ProfileEnv]), "\n") {
 			if rest, ok := strings.CutPrefix(l, "export "); ok {
-				k, v, _ := strings.Cut(rest, "=")
-				prof = append(prof, k+"="+strings.Trim(v, "'"))
+				k, raw, _ := strings.Cut(rest, "=")
+				v, ok := render.ShellUnquote(raw)
+				if !ok {
+					t.Fatalf("%+v: the profile.d value of %s: %q", o, k, raw)
+				}
+				prof = append(prof, k+"="+v)
 			}
 		}
-		for _, l := range strings.Split(zb, "\n") {
-			if rest, ok := strings.CutPrefix(l, "export "); ok {
-				k, v, _ := strings.Cut(rest, "=")
-				zsh = append(zsh, k+"="+strings.Trim(v, "'"))
-			}
+		for _, v := range vars {
+			zsh = append(zsh, v.Name+"="+v.Value)
 		}
 		if strings.Join(prof, "\n") != strings.Join(zsh, "\n") || len(zsh) < 20 {
 			t.Fatalf("%+v: the block's variables differ from the profile.d script's:\n%s\n--\n%s", o, strings.Join(prof, "\n"), strings.Join(zsh, "\n"))
@@ -260,9 +269,10 @@ func TestZshenvBlockMatchesProfile(t *testing.T) {
 }
 
 // Nothing written may break a login (decision 33): zsh parses /etc/zshenv as
-// sch leaves it (zsh -n), and sourcing it exports every variable of the block
-// with exactly the profile.d script's value, with a host's file below kept
-// working. Root runs no shell (rule 1.3): this is the test of it. zsh is
+// sch leaves it (zsh -n), and sourcing it in an environment with none of them
+// exports every variable of the block with exactly the profile.d script's
+// value (decision 35: one the environment has is kept, zshenv2_test.go),
+// with a host's file below kept working. Root runs no shell (rule 1.3): this is the test of it. zsh is
 // required on macOS (/bin/zsh); where it is not installed this is skipped.
 func TestZshenvParsesAndExportsInZsh(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
@@ -309,8 +319,8 @@ func TestZshenvParsesAndExportsInZsh(t *testing.T) {
 		n := 0
 		for _, l := range strings.Split(string(files[render.ProfileEnv]), "\n") {
 			if rest, ok := strings.CutPrefix(l, "export "); ok {
-				k, v, _ := strings.Cut(rest, "=")
-				v = strings.Trim(v, "'")
+				k, raw, _ := strings.Cut(rest, "=")
+				v, _ := render.ShellUnquote(raw)
 				if got, ok := env[k]; !ok || got != v {
 					t.Errorf("%d: zsh exported %s=%q (set: %v); the profile.d script exports %q", i, k, got, ok, v)
 				}

@@ -98,6 +98,16 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
+// tooLarge is ReadFile's reason for a file larger than its limit.
+const tooLarge = "too large to be read"
+
+// IsTooLarge reports whether err is ReadFile's refusal of a file larger than
+// its limit: a fact of the file, not an error of reading it.
+func IsTooLarge(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Reason == tooLarge
+}
+
 func entryPath(dir *trust.Handle, name string) string {
 	if dir.Path() == "/" {
 		return "/" + name
@@ -208,14 +218,14 @@ func ReadFile(dir *trust.Handle, name string, maxBytes int64) (Entry, []byte, er
 		return Entry{}, nil, err
 	}
 	if info2.Size > maxBytes {
-		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
+		return Entry{}, nil, refusal(dir, name, tooLarge, nil)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return Entry{}, nil, refusal(dir, name, "cannot be read", err)
 	}
 	if int64(len(data)) > maxBytes {
-		return Entry{}, nil, refusal(dir, name, "too large to be read", nil)
+		return Entry{}, nil, refusal(dir, name, tooLarge, nil)
 	}
 	return Entry{Kind: Regular, Info: info2, SHA256: sha256.Sum256(data), ACL: acl, DirDefaultACL: dacl, ACLRefusal: why}, data, nil
 }

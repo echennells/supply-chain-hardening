@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
@@ -470,6 +472,23 @@ func refused(s step, detail string) report.Result {
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Refused, Detail: detail, Reason: s.reason}
 }
 
+// copyRefused is the refusal of a write that came after the step copied the
+// file (cpName, in dest's directory; "" when it made none). The refusal
+// names the copy: it may hold a token, and the step's record entry, which
+// would have named it, is not written (ZSH1-3; PL2-5 in the caller's half,
+// plan.Executor.step). A copy an earlier apply made and the record names is
+// said to be named there.
+func copyRefused(s step, why, cpName string, rec *Record) report.Result {
+	if cpName == "" {
+		return refused(s, why)
+	}
+	named := "which no record names"
+	if prev, ok := rec.Files[s.dest]; ok && (prev.Backup == cpName || slices.Contains(prev.EditedBackups, cpName)) {
+		named = "which root's record names"
+	}
+	return refused(s, why+"; the file as it was is in the 0600 copy "+filepath.Join(filepath.Dir(s.dest), cpName)+", "+named)
+}
+
 // openAllowedDir opens dest's directory for op: on the allowlist, through the
 // trust walk under the root policy, and found where the allowlist says (or
 // its platform alias), not somewhere a link led.
@@ -555,7 +574,7 @@ func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending 
 	case OpMergeNpmrc:
 		return e.mergeNpmrc(h, name, s, rec)
 	case OpMergeEnv:
-		return e.mergeEnv(h, name, s, rec)
+		return e.mergeEnv(h, name, s, o, rec)
 	case OpWrap:
 		if f.Self == nil {
 			return refused(s, "no wrapper bytes: "+fmt.Sprint(f.SelfErr))
@@ -640,7 +659,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	}
 	out, err := safefs.CreateOrReplace(h, name, s.content, opts)
 	if err != nil {
-		return refused(s, err.Error())
+		return copyRefused(s, err.Error(), cpName, rec)
 	}
 	if !e.DryRun {
 		existHex := ""
@@ -837,7 +856,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	}
 	out, err := safefs.CreateOrReplace(h, name, res.Content, opts)
 	if err != nil {
-		return refused(s, err.Error())
+		return copyRefused(s, err.Error(), cpName, rec)
 	}
 	if !e.DryRun {
 		existHex := ""
@@ -887,42 +906,57 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 // Keeping the owner would mean handing a file root wrote to another account.
 //
 // /etc/zshenv (macOS, decision 33) is merged the same way, with envfile's
-// Zshenv format: the block goes first in the file. A link there (nix-darwin
-// makes one) is refused as any non-regular file is, and so is the file when a
-// compiled /etc/zshenv.zwc is beside it, which zsh reads instead of it when
-// the .zwc is not older. Where the kept mode lets other accounts not read the
-// file, their zsh skips it without a word (MEASURED on macos-15: a 0600
-// /etc/zshenv), and the result says so.
-func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) report.Result {
+// Zshenv format: the block goes first in the file (decision 37), and each of
+// its lines sets a variable only where the environment does not have it
+// (decision 35). A host file root does not take as it is is refused, or, for
+// the default env layer (EnvLayerDefault, decision 36), left alone with the
+// reason: the env layer is then not written, and the rest of the run goes
+// on. Every refusal of it names --env-layer=false (zshenvRefusal).
+// Where the kept mode lets other accounts not read the file, their zsh skips
+// it without a word (MEASURED on macos-15: a 0600 /etc/zshenv), and the
+// result says so; and so it does when lines of the host's stand above the
+// block, which zsh runs before it.
+func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec *Record) report.Result {
 	ef := envFormat(s.dest)
+	// envRefused: the step's refusal; host says it is the host's file that
+	// is not taken (decision 36), not an error of reading or writing it.
+	envRefused := func(why string, host bool) report.Result {
+		return zshenvRefusal(s, o, why, host)
+	}
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
-		return refused(s, err.Error())
+		return envRefused(err.Error(), safefs.IsTooLarge(err))
 	}
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
-		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
+		return envRefused("exists and is "+ent.Kind.String()+", not a regular file", true)
 	}
 	if s.dest == ZshenvPath {
 		m, err := safefs.Stat(h, zshenvShadow)
 		if err != nil {
-			return refused(s, err.Error())
+			return envRefused(err.Error(), false)
 		}
 		if m.Kind != safefs.Missing {
-			return refused(s, "/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away (or pass --env-layer=false)")
+			return envRefused("/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away", true)
 		}
 	}
 	merged, err := ef.Apply(existing, ent.Kind == safefs.Regular, s.content)
 	if err != nil {
-		return refused(s, err.Error())
+		var fe *envfile.FileError
+		return envRefused(err.Error(), errors.As(err, &fe))
 	}
 	sum := sha256.Sum256(merged)
 	mode, gid, why := keptModeAndGroup(s.mode, ent)
 	if why != "" {
-		return refused(s, why)
+		return envRefused(why, true)
 	}
 	var notes []string
 	if s.dest == ZshenvPath && mode&0o004 == 0 {
 		notes = append(notes, fmt.Sprintf("its mode %04o is kept, so only its owner and group read it: the zsh of every other account skips it", mode))
+	}
+	if n := ef.Above(merged); s.dest == ZshenvPath && n > 0 {
+		// ZSH1-7: decision 37 puts a new block first; one the host has since
+		// put lines above stays where it is, and those lines run first.
+		notes = append(notes, fmt.Sprintf("%d line(s) of the host's stand above sch's block and run before it: a return, an exit, an open quote or a line ending in a backslash among them keeps zsh from the block", n))
 	}
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	if ent.Kind == safefs.Regular {
@@ -937,13 +971,13 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 		// restores the original pre-existing bytes verbatim.
 		if e.DryRun {
 			if err := safefs.CheckCopy(h, name); err != nil {
-				return refused(s, err.Error())
+				return envRefused(err.Error(), false)
 			}
 			notes = append(notes, "after a 0600 copy")
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
-				return refused(s, err.Error())
+				return envRefused(err.Error(), false)
 			}
 			cpName = filepath.Base(cp)
 			if reused {
@@ -955,7 +989,8 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, rec *Record) r
 	}
 	out, err := safefs.CreateOrReplace(h, name, merged, opts)
 	if err != nil {
-		return refused(s, err.Error())
+		r := copyRefused(s, err.Error(), cpName, rec)
+		return envRefused(r.Detail, false)
 	}
 	if !e.DryRun {
 		existHex := ""

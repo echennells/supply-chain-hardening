@@ -160,7 +160,7 @@ func TestRootMergeNeverWidensReaders(t *testing.T) {
 			s.dest = "/etc/m/" + c.name
 			var res report.Result
 			if c.env {
-				res = e.mergeEnv(h, c.name, s, &rec)
+				res = e.mergeEnv(h, c.name, s, Options{}, &rec)
 			} else {
 				res = e.mergeNpmrc(h, c.name, s, &rec)
 			}
@@ -286,7 +286,9 @@ func TestRootMergeRefusesDefaultACLDir(t *testing.T) {
 			fn   func(*trust.Handle, string, step, *Record) report.Result
 		}{
 			{"npmrc", npmStep, e.mergeNpmrc},
-			{"environment", envStep, e.mergeEnv},
+			{"environment", envStep, func(h *trust.Handle, n string, s step, rec *Record) report.Result {
+				return e.mergeEnv(h, n, s, Options{}, rec)
+			}},
 		} {
 			s := tc.s
 			s.dest = "/etc/dacl/" + tc.name
@@ -319,7 +321,7 @@ func TestRootMergeRefusesDefaultACLDir(t *testing.T) {
 	}
 	se := envStep
 	se.dest = "/etc/nodacl/environment"
-	if res := e.mergeEnv(hc, "environment", se, &rec); res.Outcome == report.Refused {
+	if res := e.mergeEnv(hc, "environment", se, Options{}, &rec); res.Outcome == report.Refused {
 		t.Errorf("CONTROL /etc/nodacl/environment refused: %s", res.Detail)
 	}
 }

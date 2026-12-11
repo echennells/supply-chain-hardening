@@ -179,7 +179,8 @@ root-owned system configs.
   out of the record: the next apply records it as already holding `sch`'s
   content, and remove leaves it, with any 0600 copy beside it. A step whose
   write is refused after it copied the file names that copy in its
-  refusal (PL2-5: the copy, which may hold a token, is in no record).
+  refusal, in the person's half and in root's (PL2-5, ZSH1-3: the copy,
+  which may hold a token, is in no record).
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
@@ -187,7 +188,13 @@ root-owned system configs.
   with its recorded SHA-256, the private ones included; as a normal user it
   runs offline tool probes from `/`, reads optional policy intent from root
   and per-user `record.json`, and names the recorded files whose hashes only
-  root may read as checkable only with `sudo sch verify`.
+  root may read as checkable only with `sudo sch verify`. Its "env layer
+  propagation" row compares each variable's value in this shell with the
+  env layer's, not only its presence: one set to another value (the
+  session's own, a startup file read after the env layer, a session from
+  before the last apply) makes the row `WEAK` and is named, never printed
+  (ZSH1-4). DECISION FOR ERIC: v2's row compares presence only
+  (`action/verify.sh` `scv_env_presence`).
 - **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
   recorded hardening changes strictly from root's and your own record, in
   reverse order. Its rule, the same in both halves, is simple: it restores or
@@ -481,35 +488,69 @@ below.
   none, so an update is not expected to touch it (inferred). So on macOS
   `sch apply` writes, by default, a block between `# BEGIN SUPPLY CHAIN
   HARDENING (managed by sch)` and its END marker, holding the profile.d
-  script's variables with the same values, each `export NAME='value'`
-  (single-quoted: zsh expands nothing there; root checks every line of the
-  block against that grammar before it writes, and runs no shell). Where
-  there is no `/etc/zshenv`, root makes it, 0644 root:wheel, holding the
-  block only, and `sch remove` deletes it (lines the host added later stay).
-  Where there is one, the block goes first in the file, every byte of the
-  host's follows unchanged, its mode and group are kept (never widened, with
-  a note where other accounts may not read it, since zsh then skips it for
-  them), and `sch remove` takes the block out and gives back the very bytes
-  and mode; a later apply replaces the block where it is. First, not last:
-  a `return`, `exit`, an `alias export=:`, an unterminated heredoc or a
-  trailing backslash above the block keeps zsh from it (MEASURED), and host
-  files do return early for non-interactive shells. Root refuses, before
-  anything is written: a `/etc/zshenv` that is a link (nix-darwin's) or not
-  a regular file, one holding a CR or invalid UTF-8, a half-marked or
-  doubled block, another tool's look-alike marker (v2's ansible one
-  included), and an existing `/etc/zshenv.zwc`, which zsh reads in place of
-  the file when it is not older (MEASURED); each says what to do, and
-  `--env-layer=false` writes no env layer. `apply` and `preflight` print
-  one note that bash and sh get only the config files, and `sch verify`
-  checks the block and says, under bash or sh, that this shell read none
-  of it, naming `$SHELL`. `--python-safe-path`, `--uv-exclude-newer-env` and
+  script's variables with the same values. Each line fills in its variable
+  only where the environment does not have it (decision 35):
+  `[ -n "${NAME+x}" ] || export NAME='value'`, single-quoted, so zsh expands
+  nothing in the value. A value the session already has, even an empty one,
+  is kept: a child `zsh -c` or zsh script keeps the `GOPRIVATE` or `GOPROXY`
+  a `~/.zshrc` set, as the children of a Linux login shell do, and a
+  variable something unset is filled in again by the next zsh. A zsh started
+  with none of them (`env -i zsh`, a launchd job running zsh) gets every
+  value (MEASURED on macos-15 by go.yml's job "default apply on a stock Mac",
+  `tests/zshenv/macos.sh`; on Linux zsh 5.9 by the root tests). Root checks
+  every line of the block against exactly that grammar before it writes, and
+  runs no shell; `sch verify` and the tests read the same grammar and no
+  other. The line runs under every zsh option, on and off, and each
+  single-letter flag, as a stock zsh does but for tracing (`xtrace`,
+  `verbose`), which shows it (`tests/zshenv/optmatrix.py`, MEASURED on
+  macos-15 and on Linux zsh 5.9: 1195 invocations). Where there is no
+  `/etc/zshenv`, root makes it, 0644 root:wheel, holding the block only, and
+  `sch remove` deletes it (lines the host added later stay). Where there is
+  one, the block goes first in the file (decision 37) and every byte of the
+  host's follows unchanged. The file is then root's, and its mode and group
+  are kept but narrowed, never widened: group and other write and every
+  execute bit go (0664, 0666 and 0755 become 0644), and a note says so where
+  other accounts may not read it, since their zsh then skips it. Its
+  extended attributes and file flags are not kept, and a hard link to it
+  keeps the old file under its other name. `sch remove` takes the block out
+  and gives back the host's bytes exactly, with the narrowed mode, owned by
+  root (MEASURED by review 2E-zshenv-1). A later apply replaces the block
+  where it is; if the host has since put lines above it, the apply says how
+  many, since a `return` among them keeps zsh from the block (ZSH1-7). First,
+  not last (decision 37): a `return`, `exit`, an `alias export=:`, an
+  unterminated heredoc or a trailing backslash above the block keeps zsh
+  from it (MEASURED), and host files do return early for non-interactive
+  shells; below it, only lines that could change anything anyway can change
+  its values. Root does not take, before anything is written, a
+  `/etc/zshenv` that is a link (nix-darwin's) or not a regular file, one
+  holding a CR, a NUL or invalid UTF-8, a half-marked or doubled block,
+  another tool's look-alike marker (v2's ansible one included), one larger
+  than it reads, one with an ACL or a mode it does not keep, and one with a
+  `/etc/zshenv.zwc` beside it, which zsh reads in place of the file when it
+  is not older (MEASURED). With the default env layer, `sch apply` then
+  applies everything else and leaves the env layer out: the file's line says
+  why, a note says what to change and names `--env-layer=false`, and `sch
+  verify` shows the layer as a gap, saying why (decision 36). With
+  `--env-layer` asked for, or a variable only the env layer exports, it is
+  refused, as any refused step is. Every refusal of the env layer names
+  `--env-layer=false`, which writes no env layer. `sch remove` says when a
+  `/etc/zshenv.zwc` is beside the file: zsh reads it in place of the file,
+  so one compiled after an apply keeps the block in force until it is taken
+  away (ZSH1-6). `apply` and `preflight` print one note that a bash or sh
+  not started from a zsh, and a GUI app or launchd job started without a
+  shell, get only the config files: such a program reads no startup file,
+  and a launchd job running `env` saw none of the block's variables
+  (MEASURED). `sch verify` checks the block, compares each variable's value
+  in this shell with it, and says, under bash or sh, that this shell read
+  none of it, naming `$SHELL`. `--python-safe-path`, `--uv-exclude-newer-env` and
   `--agent-host` only add variables to the env layer, so on both platforms
   they are refused (exit 2, nothing changed) where it is not written
   (`--env-layer=false`, `--home-only`), and `root-apply` refuses
   `env_layer:false` with either variable on (POL1-7). go.yml's job
   "default apply on a stock Mac" runs this on macos-15, and the end-state
   checks run zsh as a login shell, interactive and with `-c` (and bash and
-  sh) on it. DECISION FOR ERIC: v2's `harden.sh`, its macOS path, keeps
+  sh) on it and compare every variable of the block with the values they
+  write down. DECISION FOR ERIC: v2's `harden.sh`, its macOS path, keeps
   the env layer in an env file the caller sources (and in `$GITHUB_ENV` on
   GitHub) and writes no shell file; v2's role refuses macOS; and where v2's
   role merges a block (`/etc/environment`, blockinfile) it goes at the end

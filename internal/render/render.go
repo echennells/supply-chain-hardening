@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 )
@@ -142,23 +143,26 @@ func b01(b bool) string {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// shellQuote is Ansible's `quote` filter, Python's shlex.quote: the text as it
-// is when it holds only [A-Za-z0-9_@%+=:,./-] (and is not empty), else in
-// single quotes, each ' written '"'"'.
 // zshenvHeader opens sch's block in /etc/zshenv. No line of it names the
-// block's markers (envfile refuses a block that does).
+// block's markers (envfile refuses a block that does), and none holds a
+// quote, a backslash, a $ or a backquote (envfile.ZshenvLine).
 const zshenvHeader = `# The env layer of sch on macOS (decision 33). Every zsh reads /etc/zshenv
 # first, login or not, interactive or not; bash and sh never read it. These
 # are the variables /etc/profile.d/supply-chain-hardening.sh exports on Linux,
-# with the same values. sch apply replaces the lines between the markers, and
-# sch remove takes them out.
+# with the same values. Each line sets its variable only where the
+# environment does not have it yet (decision 35): a value set before, by the
+# session or for one command, even an empty one, is kept, and a zsh started
+# with none of them gets them all. The block is first in the file (decision
+# 37): a line above it could keep zsh from it. sch apply replaces the lines
+# between the markers, and sch remove takes them out.
 `
 
-// zshenvBlock is the block for /etc/zshenv: the export lines of profile (the
-// profile.d script), each value single-quoted, so zsh expands, globs and
-// splits nothing in it (envfile.PlainExport). A value profileEnv quoted in a
-// way this does not read, or one holding a single quote, is refused: the
-// block is then not written at all.
+// zshenvBlock is the block for /etc/zshenv: for each export line of profile
+// (the profile.d script), a fill line (envfile.FillLine), which sets the
+// variable only where the environment does not have it, with the value
+// single-quoted, so zsh expands, globs and splits nothing in it. A value
+// profileEnv quoted in a way this does not read, or one FillLine refuses, is
+// refused: the block is then not written at all.
 func zshenvBlock(profile []byte) ([]byte, error) {
 	var w writer
 	w.text(zshenvHeader)
@@ -171,20 +175,25 @@ func zshenvBlock(profile []byte) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("render: an export line of the env layer has no value")
 		}
-		val, ok := shellUnquote(raw)
-		if !ok || strings.Contains(val, "'") {
+		val, ok := ShellUnquote(raw)
+		if !ok {
 			return nil, errors.New("render: a value of the env layer cannot be written to /etc/zshenv")
 		}
-		w.line("export ", name, "='", val, "'")
+		line, err := envfile.FillLine(name, val)
+		if err != nil {
+			return nil, errors.New("render: " + err.Error())
+		}
+		w.line(line)
 	}
 	return w.bytes(), nil
 }
 
-// shellUnquote reads a word as sh does, for the words shellQuote and the
-// templates write: unquoted characters of shellQuote's safe set, '...' and
+// ShellUnquote reads a word as sh does, for the words shellQuote and the
+// templates write (the profile.d script's values, which sch verify compares
+// with the environment): unquoted characters of shellQuote's safe set, '...' and
 // "..." with nothing in it that sh would expand or escape. Anything else is
 // not read (ok false).
-func shellUnquote(word string) (string, bool) {
+func ShellUnquote(word string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(word); {
 		c := word[i]
@@ -217,6 +226,9 @@ func shellUnquote(word string) (string, bool) {
 	return b.String(), true
 }
 
+// shellQuote is Ansible's `quote` filter, Python's shlex.quote: the text as it
+// is when it holds only [A-Za-z0-9_@%+=:,./-] (and is not empty), else in
+// single quotes, each ' written '"'"'.
 func shellQuote(s string) string {
 	if s == "" {
 		return "''"

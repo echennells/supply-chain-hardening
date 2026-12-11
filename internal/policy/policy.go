@@ -17,8 +17,16 @@ import (
 )
 
 // ZshenvOnlyZsh is the note a macOS apply or preflight that writes the env
-// layer prints, and what sch verify says of the shells (decision 33).
-const ZshenvOnlyZsh = "on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session gets the config files only"
+// layer prints (decision 33). A bash or sh started from a zsh inherits the
+// variables it exported (ZSH1-4); a program started without a shell, as a
+// GUI app or a launchd job is, gets none (MEASURED by review 2E-zshenv-1 on
+// macos-15: a launchd job running env saw no variable of the block).
+const ZshenvOnlyZsh = "on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session not started from a zsh, and a GUI app or launchd job started without a shell, gets the config files only"
+
+// ZshenvKept is the note a macOS apply or preflight prints when root leaves
+// a host /etc/zshenv it does not take as it is alone, and the env layer is
+// not written (decision 36).
+const ZshenvKept = "on macOS the env layer was not written: root does not take this host's /etc/zshenv as it is (its line above says why), and everything else was applied; sch verify shows the env layer as a gap. To have it, change what that line says and apply again; to go without it, apply with --env-layer=false"
 
 // The window's range (decisions.md 10: validation, not a policy change).
 const (

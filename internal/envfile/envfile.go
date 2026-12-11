@@ -5,18 +5,24 @@
 // ansible.builtin.blockinfile: the block between two marker lines, replaced in
 // place when both are there, added at the end when neither is. Zshenv is
 // macOS's /etc/zshenv (decision 33): sch's own markers, and a new block goes
-// first in the file, so that no line of the host's runs before it (zsh runs
-// the file line by line, and a line above the block could end the file, as
-// return or exit do, or change what export means, as an alias does).
+// first in the file (decision 37), so that no line of the host's runs before
+// it (zsh runs the file line by line, and a line above the block could end
+// the file, as return or exit do, leave a quote or a heredoc open, carry on
+// with a trailing backslash, or change what export means, as an alias does).
+// Only lines below it can change what it set: the host's own, which root
+// writes, and the person's own startup files, which could change anything
+// anyway.
 //
 // Both refuse what blockinfile would handle in a way a reader may not agree
 // on, or that would leave two blocks: a control character or a line break
 // other than \n, bytes that are not UTF-8, a marker that is half there,
 // doubled, out of order or not exactly the marker (any line that names
-// SUPPLY CHAIN HARDENING, the other format's markers included). Zshenv also
-// refuses a block that is not only comments, blank lines and
-// export NAME='value' lines, so nothing in it expands, globs or continues
-// onto the next line. A refusal names no value from the file.
+// SUPPLY CHAIN HARDENING, the other format's markers included). A refusal of
+// the host's file, rather than of the block, is a *FileError. Zshenv also
+// refuses a block that is not only comments, blank lines and fill lines
+// (FillLine), so nothing in it expands, globs or continues onto the next
+// line, and each of its variables is set only where the environment does not
+// have it yet (decision 35). A refusal names no value from the file.
 //
 // Pure: bytes in, bytes out.
 package envfile
@@ -37,26 +43,41 @@ const ZshenvMarker = "# {mark} SUPPLY CHAIN HARDENING (managed by sch)"
 // a line that mentions the block but is not exactly a marker
 var lookalike = []byte("SUPPLY CHAIN HARDENING")
 
+// FileError is a refusal of the host's file, not of the block: what the file
+// holds (a control character, bytes that are not UTF-8) or how its markers
+// stand. On macOS a default apply skips the env layer for such a
+// /etc/zshenv (decision 36).
+type FileError struct{ msg string }
+
+func (e *FileError) Error() string { return e.msg }
+
+func fileError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &FileError{err.Error()}
+}
+
 // Format is one file's block: its markers, and where a new block goes.
 type Format struct {
 	begin, end string
 	top        bool // a new block goes first in the file, not last
-	exports    bool // the block may hold only comments, blank lines and export NAME='value'
+	fill       bool // the block may hold only comments, blank lines and fill lines (FillLine)
 }
 
-func format(marker string, top, exports bool) Format {
+func format(marker string, top, fill bool) Format {
 	return Format{
-		begin:   strings.Replace(marker, "{mark}", "BEGIN", 1) + "\n",
-		end:     strings.Replace(marker, "{mark}", "END", 1) + "\n",
-		top:     top,
-		exports: exports,
+		begin: strings.Replace(marker, "{mark}", "BEGIN", 1) + "\n",
+		end:   strings.Replace(marker, "{mark}", "END", 1) + "\n",
+		top:   top,
+		fill:  fill,
 	}
 }
 
 var (
 	// Environment is /etc/environment's block (v2's blockinfile).
 	Environment = format(Marker, false, false)
-	// Zshenv is /etc/zshenv's block (macOS, decision 33).
+	// Zshenv is /etc/zshenv's block (macOS, decisions 33, 35 and 37).
 	Zshenv = format(ZshenvMarker, true, true)
 )
 
@@ -87,13 +108,13 @@ func (f Format) Apply(existing []byte, exists bool, block []byte) ([]byte, error
 		existing = nil
 	}
 	if err := checkText(existing, "the file"); err != nil {
-		return nil, err
+		return nil, fileError(err)
 	}
 	// blockinfile's lines: split after each \n (the only break left).
 	lines := splitKeep(existing)
 	n0, n1, err := f.markers(lines)
 	if err != nil {
-		return nil, err
+		return nil, fileError(err)
 	}
 	at := len(lines)
 	if f.top {
@@ -129,12 +150,12 @@ func (f Format) Apply(existing []byte, exists bool, block []byte) ([]byte, error
 // round-trips byte-for-byte. Returns removed=false if neither marker is present.
 func (f Format) Remove(existing []byte, trimAddedNL bool) ([]byte, bool, error) {
 	if err := checkText(existing, "the file"); err != nil {
-		return nil, false, err
+		return nil, false, fileError(err)
 	}
 	lines := splitKeep(existing)
 	n0, n1, err := f.markers(lines)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fileError(err)
 	}
 	if n0 < 0 {
 		return existing, false, nil
@@ -156,14 +177,36 @@ func (f Format) Remove(existing []byte, trimAddedNL bool) ([]byte, bool, error) 
 // no block), refusing what Remove refuses.
 func (f Format) Block(existing []byte) ([]byte, bool, error) {
 	if err := checkText(existing, "the file"); err != nil {
-		return nil, false, err
+		return nil, false, fileError(err)
 	}
 	lines := splitKeep(existing)
 	n0, n1, err := f.markers(lines)
 	if err != nil || n0 < 0 {
-		return nil, false, err
+		return nil, false, fileError(err)
 	}
 	return []byte(strings.Join(lines[n0+1:n1], "")), true, nil
+}
+
+// Above counts the lines above the block that are not blank or a comment:
+// lines zsh runs before it (decision 37: a new block goes first, and a later
+// apply leaves it where it is). 0 when there is no block, or for what Block
+// refuses.
+func (f Format) Above(existing []byte) int {
+	if checkText(existing, "the file") != nil {
+		return 0
+	}
+	lines := splitKeep(existing)
+	n0, _, err := f.markers(lines)
+	if err != nil || n0 <= 0 {
+		return 0
+	}
+	n := 0
+	for _, l := range lines[:n0] {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
+			n++
+		}
+	}
+	return n
 }
 
 // markers finds the block's two marker lines: -1, -1 when neither is there.
@@ -235,38 +278,111 @@ func (f Format) checkBlock(block []byte) error {
 	if bytes.Contains(block, lookalike) {
 		return errors.New("the block holds a marker")
 	}
-	if f.exports {
-		for _, l := range strings.Split(strings.TrimSuffix(string(block), "\n"), "\n") {
-			if !PlainExport(l) {
-				return errors.New("a line of the block is not a comment, a blank line or export NAME='value'")
-			}
+	if f.fill {
+		if _, err := ZshenvVars(block); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// PlainExport reports whether line is one zsh runs exactly as written: blank,
-// a comment, or export NAME='value' with a value that holds no ' (inside
-// single quotes zsh expands nothing, and with no quote inside, the line ends
-// where it seems to). A comment is a line that starts with # and holds no
-// quote, backslash, $ or backquote, so it could not open a quote or carry on
-// to the next line even where # did not start a comment.
-func PlainExport(line string) bool {
-	if line == "" {
-		return true
+// Fill lines (decision 35). Each sets its variable, and exports it, only
+// where the environment does not have it yet; a variable that is set, even
+// to an empty value, is left alone:
+//
+//	[ -n "${NAME+x}" ] || export NAME='value'
+//
+// ${NAME+x} is x for a set NAME and empty for an unset one, and reading it
+// is not an error under nounset. The value is in single quotes, inside which
+// zsh expands nothing, and holds no single quote, so the line ends where it
+// seems to. No command of the line fails but the test, and a list a test
+// fails in does not stop zsh under errexit or errreturn.
+const (
+	fillOpen = `[ -n "${`
+	fillMid  = `+x}" ] || export `
+)
+
+// FillLine is the fill line for name and value. A name that is not a shell
+// identifier, and a value holding a single quote, a control character or
+// what checkText refuses, are refused (render then writes no block at all).
+func FillLine(name, value string) (string, error) {
+	if !isName(name) {
+		return "", errors.New("not a variable name")
 	}
-	if strings.HasPrefix(line, "#") {
+	if strings.Contains(value, "'") || checkText([]byte(value), "the value") != nil || strings.Contains(value, "\n") {
+		return "", errors.New("a value of the env layer cannot be written to /etc/zshenv")
+	}
+	line := fillOpen + name + fillMid + name + "='" + value + "'"
+	if _, _, ok := parseFill(line); !ok {
+		return "", errors.New("a value of the env layer cannot be written to /etc/zshenv")
+	}
+	return line, nil
+}
+
+// parseFill reads a fill line: its variable and its value.
+func parseFill(line string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(line, fillOpen)
+	if !ok {
+		return "", "", false
+	}
+	name, rest, ok := strings.Cut(rest, fillMid)
+	if !ok || !isName(name) {
+		return "", "", false
+	}
+	rest, ok = strings.CutPrefix(rest, name+"='")
+	if !ok || !strings.HasSuffix(rest, "'") {
+		return "", "", false
+	}
+	val := rest[:len(rest)-1]
+	if strings.Contains(val, "'") {
+		return "", "", false
+	}
+	return name, val, true
+}
+
+// ZshenvLine reports whether line is one sch's /etc/zshenv block may hold: a
+// blank line, a comment, or a fill line. A comment is a line that starts with
+// # and holds no quote, backslash, $ or backquote, so it could not open a
+// quote or carry on to the next line even where # did not start a comment.
+func ZshenvLine(line string) bool {
+	switch {
+	case line == "":
+		return true
+	case strings.HasPrefix(line, "#"):
 		return !strings.ContainsAny(line, "'\"`$\\")
 	}
-	rest, ok := strings.CutPrefix(line, "export ")
-	if !ok {
-		return false
+	_, _, ok := parseFill(line)
+	return ok
+}
+
+// Var is a variable of the block and the value it fills in.
+type Var struct{ Name, Value string }
+
+// ZshenvVars reads the variables of a /etc/zshenv block (the lines between
+// its markers, as Block returns them), in order. Any line that is not one
+// ZshenvLine takes, a variable named twice, and a block that is not text
+// checkText takes, are refused.
+func ZshenvVars(block []byte) ([]Var, error) {
+	if err := checkText(block, "the block"); err != nil {
+		return nil, err
 	}
-	name, val, ok := strings.Cut(rest, "=")
-	if !ok || !isName(name) || len(val) < 2 || val[0] != '\'' || val[len(val)-1] != '\'' {
-		return false
+	var vars []Var
+	seen := map[string]bool{}
+	for _, l := range strings.Split(strings.TrimSuffix(string(block), "\n"), "\n") {
+		if !ZshenvLine(l) {
+			return nil, errors.New("a line of the block is not a comment, a blank line or a fill line")
+		}
+		name, val, ok := parseFill(l)
+		if !ok {
+			continue
+		}
+		if seen[name] {
+			return nil, errors.New("the block sets a variable twice")
+		}
+		seen[name] = true
+		vars = append(vars, Var{name, val})
 	}
-	return !strings.Contains(val[1:len(val)-1], "'")
+	return vars, nil
 }
 
 func isName(s string) bool {

@@ -322,6 +322,8 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return f, false
 	}
+	explicitEnvLayer := false
+	fs.Visit(func(fl *flag.Flag) { explicitEnvLayer = explicitEnvLayer || fl.Name == "env-layer" })
 	f.opts.AcceptOverwrite = accept
 	// POL1-7: --agent-host, --python-safe-path and --uv-exclude-newer-env
 	// only add variables to the env layer; with none written they would be
@@ -335,6 +337,11 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 			name, strings.Join(v, " and "), why)
 		return f, false
 	}
+	// Decision 36: the env layer macOS writes by default is left out for a
+	// host /etc/zshenv root does not take, with a note, and the rest is
+	// applied. One asked for (--env-layer), or needed by an env-only
+	// variable, refuses instead.
+	f.opts.EnvLayerDefault = root.ZshenvLayer() && f.opts.EnvLayer && !explicitEnvLayer && !f.homeOnly && len(f.opts.EnvOnlyVars()) == 0
 	if err := f.opts.Validate(); err != nil {
 		fmt.Fprintln(stderr, "sch "+name+": "+err.Error())
 		return f, false
@@ -490,6 +497,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		case f.dryRun:
 			// The check is the whole of a preflight or a dry run.
 		case (userRefused || rootRefused) && !f.opts.SkipRefused:
+			notes = zshenvNotes(notes, rootRs, rootOut.String())
 			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
 			report.Print(stdout, userRs)
 			if f.homeOnly {
@@ -569,6 +577,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		// is copied out (io.Copy empties the buffer).
 		rootSilent := rootErr != nil && rootOut.Len() == 0
 		if (!f.opts.SkipRefused && rootRefused) || rootSilent {
+			notes = zshenvNotes(notes, nil, rootStr)
 			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
 			report.Print(stdout, userRs)
 			switch {
@@ -615,6 +624,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 	report.Print(stdout, userRs)
+	notes = zshenvNotes(notes, rootRs, rootOut.String())
 	failed := userRefused || rootRefused
 	userChecked, userChanged, _ := report.Summary(userRs)
 	userRefusedN := countAllRefused(userRs)
@@ -651,6 +661,35 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintf(stdout, "sch: apply finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	}
 	return exit(failed)
+}
+
+// zshenvNotes is notes with, when root left a host /etc/zshenv alone and
+// wrote no env layer (decision 36), policy.ZshenvKept in place of
+// policy.ZshenvOnlyZsh.
+func zshenvNotes(notes []string, rs []report.Result, out string) []string {
+	if !zshenvKept(rs, out) {
+		return notes
+	}
+	notes = slices.DeleteFunc(notes, func(n string) bool { return n == policy.ZshenvOnlyZsh })
+	return append(notes, policy.ZshenvKept)
+}
+
+// zshenvKept reports whether root left a host /etc/zshenv alone and wrote no
+// env layer (decision 36): in its results (rs, run in this process) or in its
+// report (out, through sudo, as report.Print wrote it).
+func zshenvKept(rs []report.Result, out string) bool {
+	for _, r := range rs {
+		if r.Dest == root.ZshenvPath && r.Outcome == report.Kept {
+			return true
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		fs := strings.Fields(line)
+		if len(fs) >= 3 && fs[0] == report.Kept && fs[1] == string(root.OpMergeEnv) && strings.TrimSuffix(fs[2], ":") == root.ZshenvPath {
+			return true
+		}
+	}
+	return false
 }
 
 // skipRefusedRecordWording replaces safefs.RefusedBeforeWrite in the record's

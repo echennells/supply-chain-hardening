@@ -20,6 +20,7 @@ var reviewedOptions = map[string]struct {
 	"ReleaseAgeHours":   {reflect.Int, "the release window, 1..8760 hours (decision 10); reaches template text only"},
 	"Configs":           {reflect.Bool, "whether root writes system and root-home config files"},
 	"EnvLayer":          {reflect.Bool, "whether root writes /etc/profile.d/supply-chain-hardening.sh and /etc/environment"},
+	"EnvLayerDefault":   {reflect.Bool, "macOS only: the env layer is the default, so a host /etc/zshenv root does not take leaves it out instead of refusing (decision 36)"},
 	"Podman":            {reflect.Bool, "whether root writes /etc/containers/policy.json and registries.conf"},
 	"Wrappers":          {reflect.Bool, "whether root installs wrappers (refused until step 4)"},
 	"AgentHost":         {reflect.Bool, "default for PythonSafePath and UVExcludeNewerEnv (agent_host)"},

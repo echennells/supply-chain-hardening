@@ -331,7 +331,11 @@ func (e *Executor) removeEntry(dest string, entry RecordEntry, recProblem error)
 		return refuse("is in a directory root does not trust: " + err.Error())
 	}
 	defer h.Close()
-	return e.removeOneFile(h, dest, entry)
+	r, done := e.removeOneFile(h, dest, entry)
+	if dest == ZshenvPath {
+		r = zshenvShadowNote(h, r)
+	}
+	return r, done
 }
 
 func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry) (report.Result, bool) {

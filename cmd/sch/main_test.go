@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -44,10 +45,14 @@ func runSchWD(stdin string, args ...string) (code int, out, errs, wd string) {
 }
 
 // envLine is the env layer's line for k=v: the profile.d script's, or on
-// macOS the line of sch's block in /etc/zshenv, whose values are quoted.
+// macOS the fill line of sch's block in /etc/zshenv (decision 35).
 func envLine(k, v string) string {
 	if root.ZshenvLayer() {
-		return "export " + k + "='" + v + "'\n"
+		l, err := envfile.FillLine(k, v)
+		if err != nil {
+			panic(err)
+		}
+		return l + "\n"
 	}
 	return "export " + k + "=" + v + "\n"
 }
