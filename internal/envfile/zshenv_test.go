@@ -158,6 +158,13 @@ func TestZshenvLine(t *testing.T) {
 		"typeset -x A='1'":                                false,
 		"alias export=:":                                  false,
 		`[ -n "${A+x}" ] || export A='1'` + "\\":          false,
+		// A value FillLine would not write: not UTF-8, a control
+		// character, a line break.
+		"[ -n \"${A+x}\" ] || export A='\xaa'":     false,
+		"[ -n \"${A+x}\" ] || export A='a\x1bb'":   false,
+		"[ -n \"${A+x}\" ] || export A='a\nb'":     false,
+		"[ -n \"${A+x}\" ] || export A='a\u2028b'": false,
+		"[ -n \"${A+x}\" ] || export A='a\tb'":     true,
 	} {
 		if ZshenvLine(line) != ok {
 			t.Errorf("ZshenvLine(%q) = %v, want %v", line, !ok, ok)

@@ -309,7 +309,7 @@ func FillLine(name, value string) (string, error) {
 	if !isName(name) {
 		return "", errors.New("not a variable name")
 	}
-	if strings.Contains(value, "'") || checkText([]byte(value), "the value") != nil || strings.Contains(value, "\n") {
+	if !fillValue(value) {
 		return "", errors.New("a value of the env layer cannot be written to /etc/zshenv")
 	}
 	line := fillOpen + name + fillMid + name + "='" + value + "'"
@@ -334,10 +334,18 @@ func parseFill(line string) (string, string, bool) {
 		return "", "", false
 	}
 	val := rest[:len(rest)-1]
-	if strings.Contains(val, "'") {
+	if !fillValue(val) {
 		return "", "", false
 	}
 	return name, val, true
+}
+
+// fillValue reports whether value can stand between a fill line's single
+// quotes: no single quote, and text checkText takes on one line. FillLine
+// writes and parseFill reads exactly these, so no line is read that sch
+// would not write.
+func fillValue(value string) bool {
+	return !strings.ContainsAny(value, "'\n") && checkText([]byte(value), "the value") == nil
 }
 
 // ZshenvLine reports whether line is one sch's /etc/zshenv block may hold: a

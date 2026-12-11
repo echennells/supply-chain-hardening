@@ -5,7 +5,6 @@ package root
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -28,21 +27,15 @@ import (
 // the copy was there all the same.
 func TestZSH1_3RootRefusedWriteNamesItsCopy(t *testing.T) {
 	testfs.RequireRoot(t)
-	if os.Getenv("SCH_IN_MOUNTNS") != "1" && !rootCanBindMount() {
-		unshare, err := exec.LookPath("/usr/bin/unshare")
-		if err != nil {
-			t.Skip("no mount privilege and no unshare(1) here")
+	if !rootCanBindMount() {
+		// The fake trees hold files of other accounts, which a user
+		// namespace of one id cannot make, so this needs root's own mount
+		// privilege. PL2-6: under SCH_REQUIRE_ROOT_TESTS (CI's root run)
+		// its absence fails, as TestPOL1_4's does.
+		if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
+			t.Fatal("root may not bind-mount here (no CAP_SYS_ADMIN), and SCH_REQUIRE_ROOT_TESTS is set")
 		}
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := exec.Command(unshare, "-Urm", "env", "SCH_IN_MOUNTNS=1", "SCH_REQUIRE_ROOT_TESTS=1", self,
-			"-test.run=^TestZSH1_3RootRefusedWriteNamesItsCopy$", "-test.count=1", "-test.v").CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "--- PASS: TestZSH1_3RootRefusedWriteNamesItsCopy") {
-			t.Fatalf("under unshare -Urm: %v\n%s", err, out)
-		}
-		return
+		t.Skip("root may not bind-mount here (no CAP_SYS_ADMIN)")
 	}
 	const secret = "tok-ZSH13-never-printed"
 	o48 := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
