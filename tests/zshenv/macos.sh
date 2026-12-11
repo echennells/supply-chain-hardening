@@ -111,7 +111,7 @@ grep -q 'git.example.invalid' "$T/z-go.txt" || fail "CONTROL: go did not look fo
 echo "== a zsh with none of them"
 env -i PATH=/usr/bin:/bin HOME=/nonexistent /bin/zsh -c env > "$T/z-n.env" < /dev/null
 check "env -i zsh -c" "$T/z-n.env" || fail "env -i zsh -c lacks a value"
-clean /bin/zsh -c 'unset GOPROXY UV_LINK_MODE; zsh -c env' > "$T/z-u.env" < /dev/null
+clean env "${own[@]}" /bin/zsh -c 'unset GOPROXY UV_LINK_MODE; zsh -c env' > "$T/z-u.env" < /dev/null
 check "unset, then a child zsh" "$T/z-u.env" GOPRIVATE=git.example.invalid NPM_CONFIG_IGNORE_SCRIPTS=false || fail "a variable unset in the session was not filled in again"
 got=$(env -i PATH=/usr/bin:/bin NPM_CONFIG_IGNORE_SCRIPTS= /bin/zsh -c 'printf "[%s]" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"' < /dev/null)
 [ "$got" = "[]" ] || fail "an empty NPM_CONFIG_IGNORE_SCRIPTS became $got"
