@@ -44,10 +44,15 @@ func TestSigDefaultMakesSIGTTOUStopAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"default", "ignored"} {
-		var out bytes.Buffer
+		// The child writes to a file, not through a copying goroutine: it is
+		// reaped with Wait4, never with Wait.
+		out, err := os.CreateTemp(t.TempDir(), "out")
+		if err != nil {
+			t.Fatal(err)
+		}
 		c := exec.Command(self, "-test.run=^TestHelperSigDefault$", "-test.count=1", "--", mode)
 		c.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
-		c.Stdout, c.Stderr = &out, &out
+		c.Stdout, c.Stderr = out, out
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
@@ -78,11 +83,16 @@ func TestSigDefaultMakesSIGTTOUStopAgain(t *testing.T) {
 			syscall.Kill(pid, syscall.SIGKILL)
 		}
 		c.Process.Release()
+		b, err := os.ReadFile(out.Name())
+		out.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
 		switch {
 		case mode == "default" && got != "stopped by "+syscall.SIGTTOU.String():
-			t.Errorf("PL2-2: after sigDefault, SIGTTOU did not stop the process: %s\n%s", got, out.String())
-		case mode == "ignored" && (got != "exited 0" || !strings.Contains(out.String(), "NOT STOPPED")):
-			t.Errorf("CONTROL: with SIGTTOU ignored, the process did not run on: %s\n%s", got, out.String())
+			t.Errorf("PL2-2: after sigDefault, SIGTTOU did not stop the process: %s\n%s", got, b)
+		case mode == "ignored" && (got != "exited 0" || !strings.Contains(string(b), "NOT STOPPED")):
+			t.Errorf("CONTROL: with SIGTTOU ignored, the process did not run on: %s\n%s", got, b)
 		}
 	}
 }
