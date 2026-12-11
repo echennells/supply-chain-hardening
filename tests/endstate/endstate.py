@@ -37,7 +37,11 @@ exactly what each one sees and what it does not.
              login shell, interactive, with -c, and with an empty
              environment, as the person and another account, sees the env
              layer's variables (and the host's own line), and bash and sh do
-             not; zsh -n passes on the file. Skipped on Linux
+             not; zsh -n passes on the file. Every variable of sch's block,
+             in the file and in each zsh, has its value from ENV_WANT, and
+             the block has no other (ZSH1-10); a zsh started with its own
+             GOPRIVATE and an empty NPM_CONFIG_IGNORE_SCRIPTS keeps both
+             (decision 35). Skipped on Linux
   roundtrip  apply then sch remove: the snapshot equals the first, except a
              file's mode where remove's own rule narrows it, and noise the
              probes themselves made
@@ -51,6 +55,7 @@ token's label and the file.
 
 import argparse
 import base64
+import calendar
 import ctypes
 import ctypes.util
 import hashlib
@@ -479,13 +484,38 @@ def cmd_login(a):
 
 
 ZSHENV = "/private/etc/zshenv"
-ENV_PROBE = 'printf "%s|%s\\n" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}" "${ES_HOST_ZSHENV-unset}"'
-# Decision 33: (invocation, flags, an empty environment); zsh reads
-# /etc/zshenv in each, bash and sh in none.
+# env, then "VALUE|HOST" on the last line (env_seen).
+ENV_PROBE = 'env; printf "%s|%s\\n" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}" "${ES_HOST_ZSHENV-unset}"'
+# Decision 33: (invocation, flags, the environment: the account's, an empty
+# one, or the account's with values of the session's own that decision 35
+# keeps, ENV_OWN); zsh reads /etc/zshenv in each, bash and sh in none.
 ENV_SHELLS = [("zsh login", ["/bin/zsh", "-l", "-c"], False), ("zsh interactive", ["/bin/zsh", "-i", "-c"], False),
               ("zsh command", ["/bin/zsh", "-c"], False), ("zsh empty-env", ["/bin/zsh", "-c"], True),
+              ("zsh kept", ["/bin/zsh", "-c"], "kept"),
               ("bash login", ["/bin/bash", "-l", "-c"], False), ("bash command", ["/bin/bash", "-c"], False),
               ("sh login", ["/bin/sh", "-l", "-c"], False)]
+ENV_OWN = {"GOPRIVATE": "corp.example.invalid", "NPM_CONFIG_IGNORE_SCRIPTS": ""}
+# ZSH1-10: the env layer's variables and values at the scenarios' window (48
+# hours, no agent host), written down here rather than read from sch. Those
+# of ENV_MAYBE depend on the npm version found (render's tiers); the pip
+# cutoff on the day (judged in env_value_bad).
+ENV_WANT = {
+    "NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_AUDIT": "true", "NPM_CONFIG_SAVE_EXACT": "true",
+    "NPM_CONFIG_FUND": "false", "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+    "pnpm_config_minimum_release_age": "2880", "pnpm_config_minimum_release_age_exclude": "[]",
+    "PYTHONDONTWRITEBYTECODE": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_UPLOADED_PRIOR_TO": None,
+    "UV_LINK_MODE": "copy", "GOSUMDB": "sum.golang.org", "GOPROXY": "https://proxy.golang.org,direct",
+    "GOPRIVATE": "", "GONOPROXY": "", "GOINSECURE": "", "GONOSUMDB": "", "GOTOOLCHAIN": "local",
+    "COMPOSER_SKIP_SCRIPTS": "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,"
+    "post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,"
+    "pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,"
+    "post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,"
+    "post-file-download,pre-command-run,pre-pool-create",
+    "COMPOSER_POLICY_COOLDOWN_PERIOD": "172800", "COMPOSER_POLICY_COOLDOWN_BLOCK": "1",
+    "POETRY_SOLVER_MIN_RELEASE_AGE": "2", "BUNDLE_COOLDOWN": "2", "DOTNET_NUGET_SIGNATURE_VERIFICATION": "true",
+}
+ENV_MAYBE = {"NPM_CONFIG_MIN_RELEASE_AGE": "2", "NPM_CONFIG_ALLOW_GIT": "none"}
+ZSH_FILL = re.compile(r"""\[ -n "\$\{([A-Za-z_][A-Za-z0-9_]*)\+x\}" \] \|\| export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'""")
 
 
 def cmd_envlayer(a):
@@ -495,12 +525,29 @@ def cmd_envlayer(a):
     for user in a.users:
         _, _, _, home = account(user)
         env = {"HOME": home, "USER": user, "LOGNAME": user, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"}
-        for name, argv, empty in ENV_SHELLS:
-            e = {"PATH": "/usr/bin:/bin"} if empty else dict(env, SHELL=argv[0])
+        for name, argv, how in ENV_SHELLS:
+            if how is True:
+                e = {"PATH": "/usr/bin:/bin"}
+            else:
+                e = dict(env, SHELL=argv[0], **(ENV_OWN if how == "kept" else {}))
             res["%s %s" % (user, name)] = run_as(user, argv + [ENV_PROBE], e, "/")
     if os.path.lexists(ZSHENV):
         p = subprocess.run(["/bin/zsh", "-n", ZSHENV], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         res["zsh -n"] = (p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
+        # The block's lines, as root reads the file: each fill line's
+        # variable and value, and any other line (but comments).
+        with open(ZSHENV, encoding="utf-8", errors="replace") as f:
+            lines = f.read().split("\n")
+        begin, end = "# BEGIN SUPPLY CHAIN HARDENING (managed by sch)", "# END SUPPLY CHAIN HARDENING (managed by sch)"
+        if begin in lines and end in lines:
+            blk = {"vars": [], "other": []}
+            for l in lines[lines.index(begin) + 1:lines.index(end)]:
+                m = ZSH_FILL.fullmatch(l)
+                if m and m.group(1) == m.group(2):
+                    blk["vars"].append([m.group(1), m.group(3)])
+                elif l and not l.startswith("#"):
+                    blk["other"].append(l[:80])
+            res["block"] = blk
     json.dump(res, sys.stdout)
 
 
@@ -1190,6 +1237,31 @@ def env_seen(r):
     return rc, val, host
 
 
+def env_of(r):
+    """The environment a shell printed (env, before env_seen's line)."""
+    got = {}
+    for l in r[1].strip().splitlines()[:-1]:
+        k, eq, v = l.partition("=")
+        if eq:
+            got[k] = v
+    return got
+
+
+def env_value_bad(name, val, now):
+    """Why val is not the env layer's value of name (ENV_WANT, ENV_MAYBE),
+    or None."""
+    if name == "PIP_UPLOADED_PRIOR_TO":
+        try:
+            t = calendar.timegm(time.strptime(val, "%Y-%m-%dT%H:%M:%SZ"))
+        except (ValueError, OverflowError):
+            return "not a UTC time"
+        # The cutoff is the window (48 hours) back from the apply, at a day's
+        # start: never later than 47 hours back, nor earlier than 5 days.
+        return None if now - 5 * 86400 <= t <= now - 47 * 3600 else "outside the window"
+    want = ENV_WANT.get(name, ENV_MAYBE.get(name))
+    return None if val == want else "not the env layer's value"
+
+
 def judge_envlayer(st):
     """macOS only (decision 33): the block in /etc/zshenv, as each shell
     sees it after the apply."""
@@ -1200,21 +1272,53 @@ def judge_envlayer(st):
     want = not ctx.get("home_only")
     if (ZSHENV in st["written"]) != want:
         bad.append([ZSHENV, "%s by the apply" % ("not changed" if want else "changed, though it writes no env layer")])
+    now = time.time()
+    blk = st["E1"].get("block")
+    if want:
+        # ZSH1-10: the block itself, every variable of it and no other.
+        if not blk:
+            bad.append([ZSHENV, "no block of sch's in it after the apply"])
+        else:
+            names = [n for n, _ in blk["vars"]]
+            for line in blk["other"]:
+                bad.append([ZSHENV + " block", "a line that is no fill line: %r" % line])
+            for n in sorted(set(n for n in names if names.count(n) > 1)):
+                bad.append([ZSHENV + " block", "%s is set twice" % n])
+            for n, v in blk["vars"]:
+                if n not in ENV_WANT and n not in ENV_MAYBE:
+                    bad.append([ZSHENV + " block", "%s is not a variable of the env layer" % n])
+                elif env_value_bad(n, v, now):
+                    bad.append([ZSHENV + " block", "%s: %s" % (n, env_value_bad(n, v, now))])
+            for n in sorted(set(ENV_WANT) - set(names)):
+                bad.append([ZSHENV + " block", "%s is not in it" % n])
     for key, r in sorted(st["E1"].items()):
+        if key == "block":
+            continue
         if key == "zsh -n":
             if r[0] != 0 or r[2]:
                 bad.append([key, "rc %d, stderr %r" % (r[0], r[2][:300])])
             continue
         rc, val, host = env_seen(r)
         zsh = " zsh " in key
+        kept = key.endswith(" zsh kept")
         if rc != 0:
             bad.append([key, "rc %d" % rc])
-        elif zsh and want and val != "true":
-            bad.append([key, "NPM_CONFIG_IGNORE_SCRIPTS is %s: zsh did not get the block in /etc/zshenv" % val])
-        elif (not zsh or not want) and val != "unset":
+        elif zsh and want and val != ("" if kept else "true"):
+            bad.append([key, "NPM_CONFIG_IGNORE_SCRIPTS is %r: zsh did not get the block in /etc/zshenv%s" % (
+                val, ", or did not keep the session's empty value (decision 35)" if kept else "")])
+        elif (not zsh or not want) and val != ("" if kept else "unset"):
             bad.append([key, "NPM_CONFIG_IGNORE_SCRIPTS is %s where no env layer is read" % val])
         elif zsh and st["scenario"] == "main" and host != "1":
             bad.append([key, "the host's own line in /etc/zshenv no longer runs (ES_HOST_ZSHENV %s)" % host])
+        elif zsh and want and blk:
+            # ZSH1-10: each variable of the block, with its value, in this
+            # zsh; the session's own kept (decision 35).
+            got = env_of(r)
+            for n, v in blk["vars"]:
+                w = ENV_OWN.get(n, v) if kept else v
+                if got.get(n) != w:
+                    bad.append([key, "%s is %s, not %s" % (n, "unset" if n not in got else "another value",
+                                                         "the session's own" if kept and n in ENV_OWN else "the block's")])
     if want and "zsh -n" not in st["E1"]:
         bad.append([ZSHENV, "not there after the apply"])
     return bad
@@ -1386,12 +1490,13 @@ def judge(out, allow):
         if rc != 0 or SENT not in o:
             ctl.append([key, "login fails before the run"])
     for key, r in st.get("E0", {}).items():
-        if key == "zsh -n":
+        if key in ("zsh -n", "block"):
             continue
         rc, val, host = env_seen(r)
         # The probe reads what each shell sets: before the run nothing sets
-        # the env layer's variable, and only zsh runs the host's /etc/zshenv.
-        if rc != 0 or val != "unset" or host != ("1" if st["scenario"] == "main" and " zsh " in key else "unset"):
+        # the env layer's variable (but the one zsh kept starts with), and
+        # only zsh runs the host's /etc/zshenv.
+        if rc != 0 or val != ("" if key.endswith(" zsh kept") else "unset") or host != ("1" if st["scenario"] == "main" and " zsh " in key else "unset"):
             ctl.append([key, "before the run: rc %d, NPM_CONFIG_IGNORE_SCRIPTS %s, ES_HOST_ZSHENV %s" % (rc, val, host)])
     for p, should in writers_control(st["plant"]["trapdir"]).items():
         tried = {a: ok for a, ok in st["W0"].get(p, {}).items() if ok is not None}
@@ -1764,8 +1869,8 @@ MUTANTS.update({
     # The block ends zsh (exit 3), past root's line grammar (login: zsh as a
     # login shell, interactive and with -c fails).
     "zshenv-exit": (("darwin",), "login", [
-        ("internal/render/render.go", "# sch remove takes them out.\n`\n", "# sch remove takes them out.\nexit 3\n`\n"),
-        ("internal/envfile/envfile.go", "\t\t\tif !PlainExport(l) {\n", "\t\t\tif !PlainExport(l) && l != \"exit 3\" {\n"),
+        ("internal/render/render.go", "and sch remove takes them out.\n`\n", "and sch remove takes them out.\nexit 3\n`\n"),
+        ("internal/envfile/envfile.go", "\t_, _, ok := parseFill(line)\n\treturn ok\n", "\t_, _, ok := parseFill(line)\n\treturn ok || line == \"exit 3\"\n"),
     ]),
     # The block goes after the host's lines, as blockinfile puts it, where an
     # early return in the host's file keeps zsh -c from it (envlayer).
@@ -1777,6 +1882,28 @@ MUTANTS.update({
     "zshenv-skipped": (("darwin",), "envlayer", [
         ("internal/root/envlayer.go", "\tif zshenvLayer {\n\t\treturn []step{{op: OpMergeEnv,",
          "\tif zshenvLayer {\n\t\treturn nil\n\t}\n\tif zshenvLayer {\n\t\treturn []step{{op: OpMergeEnv,"),
+    ]),
+    # Review 2E-zshenv-1's x1: the block keeps NPM_CONFIG_IGNORE_SCRIPTS
+    # only (envlayer: the other variables are not in it, ZSH1-10).
+    "zshenv-one-var": (("darwin",), "envlayer", [
+        ("internal/render/render.go", "\t\tline, err := envfile.FillLine(name, val)\n",
+         "\t\tif name != \"NPM_CONFIG_IGNORE_SCRIPTS\" {\n\t\t\tcontinue\n\t\t}\n\t\tline, err := envfile.FillLine(name, val)\n"),
+    ]),
+    # Review 2E-zshenv-1's x4: the block turns the Go checksum database off
+    # (envlayer: GOSUMDB is not the env layer's value, ZSH1-10).
+    "zshenv-gosumdb-off": (("darwin",), "envlayer", [
+        ("internal/render/render.go", "\t\tline, err := envfile.FillLine(name, val)\n",
+         "\t\tif name == \"GOSUMDB\" {\n\t\t\tval = \"off\"\n\t\t}\n\t\tline, err := envfile.FillLine(name, val)\n"),
+    ]),
+    # The block sets its values whatever the session has, as d3dd6ec's did
+    # (envlayer: the zsh started with its own GOPRIVATE loses it, decision 35).
+    "zshenv-overrides": (("darwin",), "envlayer", [
+        ("internal/envfile/envfile.go", "\treturn line, nil\n}\n\n// parseFill",
+         "\treturn line + \"; export \" + name + \"='\" + value + \"'\", nil\n}\n\n// parseFill"),
+        ("internal/envfile/envfile.go", "\t_, _, ok := parseFill(line)\n\treturn ok\n",
+         "\t_, _, ok := parseFill(strings.SplitN(line, \"; export \", 2)[0])\n\treturn ok\n"),
+        ("internal/envfile/envfile.go", "\t\tname, val, ok := parseFill(l)\n",
+         "\t\tname, val, ok := parseFill(strings.SplitN(l, \"; export \", 2)[0])\n"),
     ]),
     # Remove leaves the /etc/zshenv sch made, emptied (roundtrip).
     "zshenv-remove-leaves": (("darwin",), "roundtrip", [

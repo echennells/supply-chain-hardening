@@ -30,6 +30,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'tests/fuzz/**'
+      - 'tests/zshenv/**'
       - '.github/workflows/go.yml'
   pull_request:
     paths:
@@ -37,6 +38,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'tests/fuzz/**'
+      - 'tests/zshenv/**'
       - '.github/workflows/go.yml'
   workflow_dispatch:
 
@@ -133,7 +135,8 @@ jobs:
           # which every zsh reads first (login or not, -c included) and bash
           # and sh never read. A stock Mac has no /etc/zshenv (MEASURED, probe
           # run 48672760582): the default apply makes it 0644 root:wheel and
-          # says once that bash and sh get none of it; zsh sees the variables
+          # says once that bash and sh get none of it (unless started from a
+          # zsh), nor a program started without a shell; zsh sees the variables
           # and bash does not; verify says so under each; an env-only flag
           # with --env-layer=false is refused (exit 2, POL1-7); remove deletes
           # the file sch made. Before this, the default apply wrote no env
@@ -146,7 +149,7 @@ jobs:
           sudo chmod 0755 /opt/sch-ci
           sudo install -o root -g wheel -m 0755 "$RUNNER_TEMP/sch" /opt/sch-ci/sch
           cd "$HOME"
-          note="note: on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session gets the config files only"
+          note="note: on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session not started from a zsh, and a GUI app or launchd job started without a shell, gets the config files only"
           rc=0; /opt/sch-ci/sch apply > "$RUNNER_TEMP/apply.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/apply.txt"
           [ "$rc" -eq 0 ] || { echo "::error::the default apply exited $rc"; exit 1; }
@@ -179,7 +182,7 @@ jobs:
               assert len(rows) == 1, rows
               return rows[0]
           z, b = row(sys.argv[1]), row(sys.argv[2])
-          only = "only zsh reads /etc/zshenv (every zsh, login or not): bash and sh sessions get none of the env layer"
+          only = "only zsh reads /etc/zshenv (every zsh, login or not): a bash or sh not started from a zsh, and a GUI app or launchd job started without a shell, get none of the env layer"
           assert z["status"] == "OK" and z["detail"].startswith("all ") and only in z["detail"] and "$SHELL" not in z["detail"], z
           assert b["status"] == "GAP" and "this shell did not read /etc/zshenv" in b["detail"], b
           assert b["detail"].endswith(only + ", and this session's $SHELL is /bin/bash"), b
@@ -192,6 +195,12 @@ jobs:
           [ "$(shasum -a 256 /private/etc/zshenv)" = "$before" ] || { echo "::error::the refused apply changed /etc/zshenv"; exit 1; }
           /opt/sch-ci/sch remove
           test ! -e /private/etc/zshenv || { echo "::error::remove left the /etc/zshenv sch made"; exit 1; }
+
+      - name: The block fills in only what the session lacks, under every zsh option; a linked /etc/zshenv is left out of a default apply
+        # Decisions 35 and 36 (review 2E-zshenv-1: ZSH1-1, ZSH1-2, ZSH1-4,
+        # ZSH1-6), measured as the runner user: tests/zshenv/macos.sh says
+        # what each part checks.
+        run: tests/zshenv/macos.sh /opt/sch-ci/sch
 
   build:
     name: "build ${{ matrix.goos }}/${{ matrix.goarch }} (reproducible)"

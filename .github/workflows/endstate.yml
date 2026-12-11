@@ -88,7 +88,8 @@ jobs:
       matrix:
         run: [product, npmrc-0644, token-split-output, write-outside, follow-link, remove-leaves-file, inherit-unchecked,
               rv-etc-0666, rv-mac21-drop-last, root-writes-wide, rvp-remove-chmod-other, rvp-root-in-cache,
-              rvp-chmod-cargo-anc, zshenv-0600, zshenv-exit, zshenv-at-end, zshenv-skipped, zshenv-remove-leaves]
+              rvp-chmod-cargo-anc, zshenv-0600, zshenv-exit, zshenv-at-end, zshenv-skipped, zshenv-remove-leaves,
+              zshenv-one-var, zshenv-gosumdb-off, zshenv-overrides]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
