@@ -20,8 +20,11 @@ LAYOUT=user
 TRAPS="dest-links home-links path path-interp pth names secrets env-vars"
 RC_OK="1"
 ENVTRAP_FOR=root
-ENV_REFUSAL_RE='^sch apply: run as yourself; sch asks sudo for the root part$'
-ENVTRAP_SWEEP_SKIP="SUDO_UID DOAS_USER PKEXEC_UID"
+# The env trap sets every variable sch reads, GODEBUG and GOTRACEBACK among them, and a
+# root sch refuses those two before anything else (PL2-3); otherwise, with SUDO_UID set, it
+# says to run it as yourself. The sweep pass leaves all five out, so the rest reach it.
+ENV_REFUSAL_RE='^sch apply: (run as yourself; sch asks sudo for the root part|refused: (GODEBUG|GOTRACEBACK) is set in its environment, .*; nothing was changed)$'
+ENVTRAP_SWEEP_SKIP="SUDO_UID DOAS_USER PKEXEC_UID GODEBUG GOTRACEBACK"
 
 prepare() { give_mallory_tools; }
 

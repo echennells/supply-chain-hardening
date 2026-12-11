@@ -149,7 +149,9 @@ root-owned system configs.
   ERIC, the review's recommendation). In the background of a terminal with
   `stty tostop` it then stops ("Stopped (tty output)") holding nothing,
   with its work done and recorded, and brought to the foreground it prints
-  its report and exits with its own status. Before, it printed with
+  its report and exits with its own status (MEASURED with sudo 1.9.15p5,
+  `use_pty` and `!use_pty`: `sch` at 0.03 s of CPU, no "Broken pipe", exit
+  0; options from the terminal: stopped at the refusal, exit 2). Before, it printed with
   SIGTTOU ignored: a `sudo` running it in a pseudo-terminal (`use_pty`,
   Ubuntu's default) spun at 100% CPU until the job was brought to the
   foreground, and with `!use_pty` spun and then said "sudo: unable to
