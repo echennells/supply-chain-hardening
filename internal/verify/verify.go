@@ -566,7 +566,12 @@ func (c *runCtx) zshShells() string {
 
 // zshenvNotTaken is how verify says why a default apply wrote no block in
 // /etc/zshenv (decision 36).
-const zshenvNotTaken = "which sch does not take as it is, so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it"
+const zshenvNotTaken = "which sch does not take as it is, " + zshenvLeftOut
+
+// zshenvLeftOut ends zshenvNotTaken, and why() replaces it where an earlier
+// apply's block stays in the file (ZSH2-4): --env-layer=false does not take
+// that out.
+const zshenvLeftOut = "so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it"
 
 // zshenvSeen is what this account finds at /etc/zshenv and beside it.
 type zshenvSeen struct {
@@ -605,13 +610,17 @@ func (c *runCtx) zshenvWhyNot() (why string, again bool) {
 // why is zshenvWhyNot's answer for what was seen.
 func (z zshenvSeen) why() (string, bool) {
 	why, again := z.whyNot()
-	if !again && z.wrote {
-		// ZSH2-4: the host changed a file sch wrote; the block an earlier
-		// apply wrote is not gone with that, and a default apply leaves it
-		// as it is.
-		why += "; " + z.earlierBlock()
+	if again || !z.wrote || errors.Is(z.readErr, unix.EACCES) || errors.Is(z.readErr, unix.EPERM) {
+		return why, again
 	}
-	return why, again
+	// ZSH2-4: the host changed a file sch wrote; the block an earlier apply
+	// wrote is not gone with that, a default apply leaves it as it is, and
+	// --env-layer=false does not take it out. (A file this account may not
+	// read says so, and nothing of a block it cannot see.)
+	if strings.HasSuffix(why, zshenvLeftOut) {
+		return strings.TrimSuffix(why, zshenvLeftOut) + "so sch apply writes no new block in it (decision 36); " + z.earlierBlock() + ": to have this apply's values, change that and apply again", again
+	}
+	return why + "; " + z.earlierBlock(), again
 }
 
 // earlierBlock says what is in force of the block an earlier apply wrote in
@@ -659,7 +668,7 @@ func (z zshenvSeen) whyNot() (string, bool) {
 	blk, has, err := envfile.Zshenv.Block(z.data)
 	switch {
 	case err != nil:
-		return "/etc/zshenv holds what sch does not take as it is (" + err.Error() + "), so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it", false
+		return "/etc/zshenv holds what sch does not take as it is (" + err.Error() + "), " + zshenvLeftOut, false
 	case !has:
 		return "/etc/zshenv holds no block of sch's", true
 	}

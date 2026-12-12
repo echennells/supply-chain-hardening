@@ -16,8 +16,10 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 // fullLayer renders the env layer with every variable it can hold: the
@@ -263,7 +265,7 @@ func TestZSH2_3VerifyReadsAsFarAsRootTakes(t *testing.T) {
 // take. The block an earlier apply wrote is still in force (MEASURED by the
 // review: a new zsh gets its values); both rows now say so, the root row no
 // longer says the value is missing, and neither says that --env-layer=false
-// goes without it. CONTROL: on 3807685 the root row said "exists but is
+// goes without it (MEASURED on macos-15: 215150e's rows still said that). CONTROL: on 3807685 the root row said "exists but is
 // missing expected active hardening (NPM_CONFIG_IGNORE_SCRIPTS=true in sch's
 // block)" and the propagation row "sch apply leaves the env layer out".
 func TestZSH2_4VerifySaysAnEarlierBlockStays(t *testing.T) {
@@ -288,16 +290,34 @@ func TestZSH2_4VerifySaysAnEarlierBlockStays(t *testing.T) {
 			}
 			env := map[string]string{"NPM_CONFIG_IGNORE_SCRIPTS": "true", "GOTOOLCHAIN": "local"}
 			row := findRow(t, zsh2Run(t, euid, true, env, tc.plant), name)
-			if row.Status != StatusGAP || !strings.Contains(row.Detail, tc.want) || strings.Contains(row.Detail, "missing expected active hardening") {
+			if row.Status != StatusGAP || !strings.Contains(row.Detail, tc.want) || strings.Contains(row.Detail, "missing expected active hardening") ||
+				strings.Contains(row.Detail, "to go without it") || !strings.Contains(row.Detail, "so sch apply writes no new block in it (decision 36)") {
 				t.Fatalf("%s, euid %d: %+v", tc.name, euid, row)
 			}
 			// CONTROL: a file root's record does not name says nothing of
 			// an earlier block.
 			row = findRow(t, zsh2Run(t, euid, false, env, tc.plant), name)
-			if row.Status != StatusGAP || strings.Contains(row.Detail, "earlier apply") {
+			if row.Status != StatusGAP || strings.Contains(row.Detail, "earlier apply") || !strings.Contains(row.Detail, "apply with --env-layer=false to go without it") {
 				t.Fatalf("%s, euid %d, no record of it: %+v", tc.name, euid, row)
 			}
 		}
+	}
+}
+
+// ZSH2-4: a file this account may not read says so, and nothing of an
+// earlier block it cannot see, record or not.
+func TestZSH2_4UnreadableSaysNothingOfAnEarlierBlock(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		z := zshenvSeen{readErr: &safefs.Error{Path: "/etc/zshenv", Reason: "cannot be opened", Err: unix.EACCES}, mode: 0o600, wrote: wrote}
+		why, again := z.why()
+		if again || !strings.Contains(why, "this account cannot read /etc/zshenv (mode 0600)") || strings.Contains(why, "earlier apply") {
+			t.Fatalf("wrote %v: %q (again %v)", wrote, why, again)
+		}
+	}
+	// CONTROL: a link sch's record names does.
+	z := zshenvSeen{ent: safefs.Entry{Kind: safefs.Symlink}, wrote: true}
+	if why, _ := z.why(); !strings.Contains(why, "an earlier apply wrote sch's block in it") || strings.Contains(why, "to go without it") {
+		t.Fatalf("CONTROL: a link: %q", why)
 	}
 }
 
