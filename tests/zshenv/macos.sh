@@ -186,6 +186,15 @@ r=$(vrow "$T/z-vprot.json" "env layer propagation"); echo "$r"
 case "$r" in "WEAK "*"(GOSUMDB)"*"note: "*"(UV_LINK_MODE)"*) ;; *) fail "a protective variable's own value: $r";; esac
 ! grep -qF zz-own-value "$T/z-vpref.json" "$T/z-vprot.json" || fail "verify printed a value"
 
+echo "== verify: a protective value at least as strict, and a weaker one (decision 45)"
+zverify pnpm_config_minimum_release_age=5760017 > "$T/z-vstrict.json"
+r=$(vrow "$T/z-vstrict.json" "env layer propagation"); echo "$r"
+case "$r" in "OK all "*"note: 1 protective variable(s) set to a value at least as strict as the env layer's (pnpm_config_minimum_release_age)"*"(decision 45)"*) ;; *) fail "a longer age gate: $r";; esac
+zverify pnpm_config_minimum_release_age=17 > "$T/z-vweaker.json"
+r=$(vrow "$T/z-vweaker.json" "env layer propagation"); echo "$r"
+case "$r" in "WEAK "*"(pnpm_config_minimum_release_age), weaker than it or not one sch can compare (decision 45)"*) ;; *) fail "a shorter age gate: $r";; esac
+! grep -qF 5760017 "$T/z-vstrict.json" || fail "verify printed a value"
+
 echo "== verify of a 300 KiB /etc/zshenv with sch's block (ZSH2-3)"
 sudo /bin/sh -c 'i=0; while [ $i -lt 8000 ]; do echo "# a host comment, padding the file out"; i=$((i+1)); done >> /private/etc/zshenv'
 [ "$(stat -f %z /private/etc/zshenv)" -gt 262144 ] || fail "CONTROL: /etc/zshenv is not over 256 KiB"

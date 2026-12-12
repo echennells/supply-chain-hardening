@@ -732,9 +732,11 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	// variables count (envclass.go); a preference of this session's own, or
 	// one it lacks, is a note. DECISION FOR ERIC: v2 counted every missing
 	// variable, a preference included; decision 43 speaks of a preference's
-	// value, and an unset one is taken the same way here.
+	// value, and an unset one is taken the same way here. Decision 45: a
+	// protective variable at least as strict as the layer's (envOrders) is a
+	// note too; a weaker value, or one sch cannot compare, counts.
 	present, protective := 0, 0
-	var missing, differ, prefOwn, prefUnset []string
+	var missing, differ, stricter, prefOwn, prefUnset []string
 	for _, v := range vars {
 		got, set := c.env[v.name]
 		switch pref := envPreference(v.name); {
@@ -750,20 +752,25 @@ func (c *runCtx) checkEnvLayerPropagation() {
 		default:
 			protective++
 			present++
-			if v.known && got != v.value {
+			switch {
+			case !v.known || got == v.value:
+			case envAtLeastAsStrict(v.name, v.value, got):
+				stricter = append(stricter, v.name)
+			default:
 				differ = append(differ, v.name)
 			}
 		}
 	}
 	sort.Strings(missing)
 	sort.Strings(differ)
+	sort.Strings(stricter)
 	stale, none := "non-login shell or stale session", "non-login shell loaded no startup file"
 	if zshenvLayer() {
 		stale, none = "stale session, or a later startup file unset them", "this shell did not read /etc/zshenv"
 	}
 	other := ""
 	if len(differ) > 0 {
-		other = fmt.Sprintf("%d set to a value other than the env layer's (%s): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
+		other = fmt.Sprintf("%d set to a value other than the env layer's (%s), weaker than it or not one sch can compare (decision 45): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
 	}
 	// what counts: "variable(s)", or "protective variable(s)" where the
 	// layer also holds preferences.
@@ -771,7 +778,11 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	if protective < len(vars) {
 		what = "protective variable(s)"
 	}
-	note := preferenceNote(prefOwn, prefUnset)
+	note := stricterNote(stricter) + preferenceNote(prefOwn, prefUnset)
+	values := "with its values"
+	if len(stricter) > 0 {
+		values = "with its values or ones at least as strict"
+	}
 	switch {
 	case protective == 0:
 		c.report.add(StatusWEAK, EvidencePresent, "env layer propagation",
@@ -779,7 +790,7 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			rowMeta{skipTools: true})
 	case present == protective && len(differ) == 0:
 		c.report.add(StatusOK, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("all %d %s from %s are set in this shell, with its values%s%s", protective, what, name, note, shells),
+			fmt.Sprintf("all %d %s from %s are set in this shell, %s%s%s", protective, what, name, values, note, shells),
 			rowMeta{skipTools: true})
 	case present == protective:
 		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
@@ -798,6 +809,16 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			fmt.Sprintf("0 of %d %s from %s are set in this shell — %s; config files still apply, repo-local overrides are not blocked by env vars%s", protective, what, name, none, shells),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
+}
+
+// stricterNote is the propagation row's note on the protective variables
+// this session sets to a value at least as strict as the env layer's, by
+// name only (decision 45): they do not count against the host.
+func stricterNote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; note: %d protective variable(s) set to a value at least as strict as the env layer's (%s): that does not count against the host (decision 45)", len(names), summarizeList(names, 7))
 }
 
 // preferenceNote is the propagation row's note on the env layer's

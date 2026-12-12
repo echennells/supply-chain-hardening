@@ -559,8 +559,13 @@ below.
   (MEASURED). `sch verify` checks the block, compares each variable's value
   in this shell with it, and says, under bash or sh, that this shell read
   none of it, naming `$SHELL`. Only protective variables count (decision
-  43, on both platforms): a session value of one other than the block's,
-  or one unset, is WEAK, naming it. The env layer's seven preferences
+  43, on both platforms): a session value of one that is weaker than the
+  block's, or that sch cannot compare with it, or one unset, is WEAK,
+  naming it. A value at least as strict (decision 45: a longer age gate, an
+  earlier upload cutoff, install scripts off, a non-empty
+  `PYTHONSAFEPATH`, more Composer events skipped) is a note on the row,
+  naming it; the other protective variables have no order, and any other
+  value of one counts. The env layer's seven preferences
   (`NPM_CONFIG_AUDIT`, `NPM_CONFIG_FUND`, `NPM_CONFIG_SAVE_EXACT`,
   `NPM_CONFIG_UPDATE_NOTIFIER`, `PYTHONDONTWRITEBYTECODE`,
   `PIP_DISABLE_PIP_VERSION_CHECK`, `UV_LINK_MODE`) protect nothing: a

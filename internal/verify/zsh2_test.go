@@ -27,9 +27,16 @@ import (
 // variables with their values.
 func fullLayer(t *testing.T) (profile, zshenv string, vars []envfile.Var) {
 	t.Helper()
+	return layerWith(t, func(*render.Settings) {})
+}
+
+// layerWith is fullLayer with the settings changed by set first.
+func layerWith(t *testing.T, set func(*render.Settings)) (profile, zshenv string, vars []envfile.Var) {
+	t.Helper()
 	s := render.Defaults()
 	s.AgentHost = true // PYTHONSAFEPATH and UV_EXCLUDE_NEWER
 	s.GoFlagsMod = "readonly"
+	set(&s)
 	files, err := render.Render(s, render.Facts{Now: fixedNow})
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +151,10 @@ func TestZSH2_2OnlyProtectiveSettingsCount(t *testing.T) {
 			case name == "":
 			case unset:
 				delete(env, name)
+			case name == "PYTHONSAFEPATH":
+				// Decision 45: any value but an empty one is as strict
+				// as the layer's (TestD45_StricterProtectiveValueIsANote).
+				env[name] = ""
 			default:
 				env[name] = zsh22Mark
 			}

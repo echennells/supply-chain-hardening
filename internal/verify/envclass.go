@@ -2,6 +2,12 @@
 
 package verify
 
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
 // Decision 43 (ZSH2-2): the "env layer propagation" row compares each
 // variable's value in this shell with the env layer's, and only protective
 // settings count. A protective setting is one whose other value lets in
@@ -93,3 +99,124 @@ var envProtective = []string{
 // envPreference reports whether the env layer's variable name is a
 // preference (decision 43); any other name, a new one included, protects.
 func envPreference(name string) bool { return envPreferences[name] }
+
+// Decision 45: under decision 43, a protective variable whose session value
+// is at least as strict as the env layer's is a note, not WEAK. A weaker
+// value, or one sch cannot compare, stays WEAK. envOrders names the
+// variables with a clear order; every other one has none, and any value
+// other than the layer's counts against the host. Why each is ordered as it
+// is (the tool's docs, read 2026-12-12, and this repo's templates):
+//   - NPM_CONFIG_IGNORE_SCRIPTS: "If true, npm does not run scripts
+//     specified in package.json files" (npm config, ignore-scripts). The
+//     word true is stricter than false; only the two words the template
+//     writes are compared (npm reads other words its own way).
+//   - NPM_CONFIG_MIN_RELEASE_AGE (days), pnpm_config_minimum_release_age
+//     (minutes), COMPOSER_POLICY_COOLDOWN_PERIOD (seconds), BUNDLE_COOLDOWN
+//     (days), POETRY_SOLVER_MIN_RELEASE_AGE (days): the age a release must
+//     reach before it is installed (templates.go and defaults/main.yml for
+//     each unit), so a longer one refuses more. Only a plain decimal count
+//     is compared (no sign, space, fraction or leading zero: Ruby's
+//     Integer() reads "010" as octal), and only up to 100 years: a tool
+//     whose date arithmetic overflows on a larger one might not refuse at
+//     all.
+//   - PIP_UPLOADED_PRIOR_TO, UV_EXCLUDE_NEWER: packages uploaded before the
+//     instant are taken, so an earlier one refuses more (pip:
+//     --uploaded-prior-to; uv: exclude-newer). Only a real instant in the
+//     form YYYY-MM-DDTHH:MM:SSZ is compared, on both sides, from 1970 on:
+//     an offset, a fraction, a date or a span (uv) is not, as a tool may
+//     read it otherwise.
+//   - PYTHONSAFEPATH: "If this is set to a non-empty string, don't prepend a
+//     potentially unsafe path to sys.path" (Python docs). Any non-empty
+//     value is as strict as the layer's 1 (MEASURED on 3.12: 1, 0, yes and a
+//     space each set sys.flags.safe_path; empty does not).
+//   - COMPOSER_SKIP_SCRIPTS: the script events Composer skips (templates.go),
+//     so a list holding every event of the layer's, each word as written,
+//     skips at least as much.
+//
+// Not ordered: NPM_CONFIG_ALLOW_GIT and COMPOSER_POLICY_COOLDOWN_BLOCK and
+// DOTNET_NUGET_SIGNATURE_VERIFICATION and GOTOOLCHAIN (the layer's is
+// already the strictest word: none, 1, true, local); GOSUMDB and GOPROXY
+// (a database or proxy is not stricter than another; GOPROXY=off fetches
+// nothing, but is not compared); GONOSUMDB, GOPRIVATE, GONOPROXY,
+// GOINSECURE and pnpm_config_minimum_release_age_exclude (pattern lists
+// whose matching sch does not model); GOFLAGS (a flag list).
+var envOrders = map[string]func(layer, session string) bool{
+	"NPM_CONFIG_IGNORE_SCRIPTS":       scriptsOff,
+	"NPM_CONFIG_MIN_RELEASE_AGE":      longerAge(86400),
+	"pnpm_config_minimum_release_age": longerAge(60),
+	"COMPOSER_POLICY_COOLDOWN_PERIOD": longerAge(1),
+	"BUNDLE_COOLDOWN":                 longerAge(86400),
+	"POETRY_SOLVER_MIN_RELEASE_AGE":   longerAge(86400),
+	"PIP_UPLOADED_PRIOR_TO":           earlierCutoff,
+	"UV_EXCLUDE_NEWER":                earlierCutoff,
+	"PYTHONSAFEPATH":                  safePathSet,
+	"COMPOSER_SKIP_SCRIPTS":           moreEvents,
+}
+
+// envAtLeastAsStrict reports whether this session's value of the env layer's
+// protective variable name is at least as strict as the layer's (decision
+// 45); false where the variable has no order or a value cannot be compared.
+func envAtLeastAsStrict(name, layer, session string) bool {
+	f := envOrders[name]
+	return f != nil && f(layer, session)
+}
+
+func scriptsOff(layer, session string) bool {
+	return (layer == "true" || layer == "false") && session == "true"
+}
+
+// maxAgeSeconds is 100 years: the longest age gate taken as stricter.
+const maxAgeSeconds = 100 * 365 * 86400
+
+var envCountRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
+
+// envCount reads a plain decimal count.
+func envCount(v string) (uint64, bool) {
+	if !envCountRe.MatchString(v) {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	return n, err == nil
+}
+
+// longerAge compares two age gates counted in unit seconds.
+func longerAge(unit uint64) func(layer, session string) bool {
+	return func(layer, session string) bool {
+		l, okL := envCount(layer)
+		s, okS := envCount(session)
+		return okL && okS && s >= l && s <= maxAgeSeconds/unit
+	}
+}
+
+var envInstantRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+
+// earlierCutoff compares two upload cutoffs, each a real instant written
+// YYYY-MM-DDTHH:MM:SSZ: in that form the earlier instant is the lesser
+// string, so no clock or zone is read.
+func earlierCutoff(layer, session string) bool {
+	for _, v := range []string{layer, session} {
+		if !envInstantRe.MatchString(v) {
+			return false
+		}
+		if _, ok := parseCutoffTime(v); !ok {
+			return false
+		}
+	}
+	return session <= layer && session >= "1970-01-01T00:00:00Z"
+}
+
+func safePathSet(layer, session string) bool { return layer != "" && session != "" }
+
+// moreEvents reports whether session lists every event layer does.
+func moreEvents(layer, session string) bool {
+	have := map[string]bool{}
+	for _, e := range strings.Split(session, ",") {
+		have[e] = true
+	}
+	for _, e := range strings.Split(layer, ",") {
+		if e == "" || !have[e] {
+			return false
+		}
+	}
+	return true
+}
