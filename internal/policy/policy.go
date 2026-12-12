@@ -23,10 +23,29 @@ import (
 // macos-15: a launchd job running env saw no variable of the block).
 const ZshenvOnlyZsh = "on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session not started from a zsh, and a GUI app or launchd job started without a shell, gets the config files only"
 
-// ZshenvKept is the note a macOS apply or preflight prints when root leaves
-// a host /etc/zshenv it does not take as it is alone, and the env layer is
-// not written (decision 36).
-const ZshenvKept = "on macOS the env layer was not written: root does not take this host's /etc/zshenv as it is (its line above says why), and everything else was applied; sch verify shows the env layer as a gap. To have it, change what that line says and apply again; to go without it, apply with --env-layer=false"
+// ZshenvKept is the note a macOS apply prints when root leaves a host
+// /etc/zshenv it does not take as it is alone, and the env layer is not
+// written (decision 36). It says the rest of the run went on without it, not
+// that the rest was applied: another step may still refuse the run (ZSH2-5).
+// ZshenvKeptNote gives it for a preview, and where an earlier apply's block
+// stays in force (ZSH2-4).
+const ZshenvKept = "on macOS the env layer was not written: root does not take this host's /etc/zshenv as it is (its line above says why), and the rest of the run went on without it; sch verify shows the env layer as a gap. To have it, change what that line says and apply again; to go without it, apply with --env-layer=false"
+
+// ZshenvKeptNote is ZshenvKept for a run: preview (sch preflight, apply
+// --dry-run, or a run that changed nothing) says what an apply would do
+// (ZSH2-5); earlier says that the block an earlier apply wrote in the file
+// stays in force, which --env-layer=false does not change (ZSH2-4).
+func ZshenvKeptNote(preview, earlier bool) string {
+	switch {
+	case !preview && !earlier:
+		return ZshenvKept
+	case !earlier:
+		return "on macOS the env layer would not be written: root does not take this host's /etc/zshenv as it is (its line above says why), and the rest of the run would go on without it; sch verify would show the env layer as a gap. To have it, change what that line says and apply again; to go without it, apply with --env-layer=false"
+	case !preview:
+		return "on macOS this apply did not write the env layer: root does not take this host's /etc/zshenv as it is (its line above says why), and the rest of the run went on without it. What the host's change kept of the block an earlier apply wrote there stays in force (its line above says what), with that apply's values, and --env-layer=false does not take it out; sch verify shows the env layer as a gap. To have this apply's values, change what that line says and apply again"
+	}
+	return "on macOS this apply would not write the env layer: root does not take this host's /etc/zshenv as it is (its line above says why), and the rest of the run would go on without it. What the host's change kept of the block an earlier apply wrote there stays in force (its line above says what), with that apply's values, and --env-layer=false does not take it out; sch verify shows the env layer as a gap. To have this apply's values, change what that line says and apply again"
+}
 
 // The window's range (decisions.md 10: validation, not a policy change).
 const (

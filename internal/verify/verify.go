@@ -513,13 +513,17 @@ type envVar struct {
 // (false when the file has none, or a block that is not only the lines
 // envfile.ZshenvVars takes).
 func (c *runCtx) envLayerVars() ([]envVar, bool) {
-	p := envLayerPath()
-	data, ok := c.readTrustedRootFile(filepath.Dir(p), filepath.Base(p))
+	if !zshenvLayer() {
+		p := envLayerPath()
+		data, ok := c.readTrustedRootFile(filepath.Dir(p), filepath.Base(p))
+		if !ok {
+			return nil, false
+		}
+		return parseExportedEnv(string(data)), true
+	}
+	data, ok := c.readZshenv()
 	if !ok {
 		return nil, false
-	}
-	if !zshenvLayer() {
-		return parseExportedEnv(string(data)), true
 	}
 	b, ok, err := envfile.Zshenv.Block(data)
 	if !ok || err != nil {
@@ -534,6 +538,14 @@ func (c *runCtx) envLayerVars() ([]envVar, bool) {
 		vars = append(vars, envVar{v.Name, v.Value, true})
 	}
 	return vars, true
+}
+
+// readZshenv reads /etc/zshenv as root's (readTrustedRootFile), as far as
+// root takes it (root.MaxZshenvBytes, ZSH2-3): a block root wrote in a file
+// larger than verify's other files is read, not called a gap.
+func (c *runCtx) readZshenv() ([]byte, bool) {
+	data, _, ok := c.readTrustedRootFileCap(filepath.Dir(root.ZshenvPath), filepath.Base(root.ZshenvPath), root.MaxZshenvBytes)
+	return data, ok
 }
 
 // zshNote is what a macOS propagation row adds (decision 33, ZSH1-4): which
@@ -554,7 +566,12 @@ func (c *runCtx) zshShells() string {
 
 // zshenvNotTaken is how verify says why a default apply wrote no block in
 // /etc/zshenv (decision 36).
-const zshenvNotTaken = "which sch does not take as it is, so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it"
+const zshenvNotTaken = "which sch does not take as it is, " + zshenvLeftOut
+
+// zshenvLeftOut ends zshenvNotTaken, and why() replaces it where an earlier
+// apply's block stays in the file (ZSH2-4): --env-layer=false does not take
+// that out.
+const zshenvLeftOut = "so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it"
 
 // zshenvSeen is what this account finds at /etc/zshenv and beside it.
 type zshenvSeen struct {
@@ -564,6 +581,7 @@ type zshenvSeen struct {
 	mode    uint32 // from a stat, when the file could not be read
 	zwc     safefs.Kind
 	zwcErr  error
+	wrote   bool // root's record names /etc/zshenv: an earlier apply wrote sch's block in it
 }
 
 // zshenvWhyNot says why this account finds no block of sch's in /etc/zshenv
@@ -576,7 +594,8 @@ func (c *runCtx) zshenvWhyNot() (why string, again bool) {
 	}
 	defer dh.Close()
 	var z zshenvSeen
-	z.ent, z.data, z.readErr = safefs.ReadFile(dh, "zshenv", maxConfigBytes)
+	_, z.wrote = c.sysRec.Files[root.ZshenvPath]
+	z.ent, z.data, z.readErr = safefs.ReadFile(dh, "zshenv", root.MaxZshenvBytes)
 	if m, err := safefs.Stat(dh, "zshenv"); err == nil {
 		z.mode = m.Info.Perm()
 	}
@@ -590,18 +609,52 @@ func (c *runCtx) zshenvWhyNot() (why string, again bool) {
 
 // why is zshenvWhyNot's answer for what was seen.
 func (z zshenvSeen) why() (string, bool) {
+	why, again := z.whyNot()
+	if again || !z.wrote || errors.Is(z.readErr, unix.EACCES) || errors.Is(z.readErr, unix.EPERM) {
+		return why, again
+	}
+	// ZSH2-4: the host changed a file sch wrote; the block an earlier apply
+	// wrote is not gone with that, a default apply leaves it as it is, and
+	// --env-layer=false does not take it out. (A file this account may not
+	// read says so, and nothing of a block it cannot see.)
+	if strings.HasSuffix(why, zshenvLeftOut) {
+		return strings.TrimSuffix(why, zshenvLeftOut) + "so sch apply writes no new block in it (decision 36); " + z.earlierBlock() + ": to have this apply's values, change that and apply again", again
+	}
+	return why + "; " + z.earlierBlock(), again
+}
+
+// earlierBlock says what is in force of the block an earlier apply wrote in
+// /etc/zshenv (root's record names the file) now that sch does not take it.
+func (z zshenvSeen) earlierBlock() string {
+	const keep = "; while the file is so, sch apply neither updates it nor, with --env-layer=false, takes it out"
+	intact := z.readErr == nil && z.ent.Kind == safefs.Regular && envfile.Zshenv.Intact(z.data)
+	switch {
+	case intact && (z.zwcErr != nil || z.zwc != safefs.Missing):
+		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file and not /etc/zshenv.zwc" + keep
+	case intact:
+		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" + keep
+	}
+	return "an earlier apply wrote sch's block in it (root's record names the file): what of that block the change kept is still in force, with that apply's values" + keep
+}
+
+// whyNot is why without what an earlier block leaves in force.
+func (z zshenvSeen) whyNot() (string, bool) {
 	switch err := z.readErr; {
 	case errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM):
 		// ZSH1-4: re-running apply does not help, it keeps the mode.
 		return fmt.Sprintf("this account cannot read /etc/zshenv (mode %04o), so its zsh skips the file and sch's block with it; sch apply keeps the file's mode, so applying again does not change that: a mode every account may read (0644) does", z.mode), false
 	case safefs.IsTooLarge(err):
-		return fmt.Sprintf("/etc/zshenv is larger than sch verify reads (%d KiB)", maxConfigBytes>>10), false
+		// ZSH2-3: verify reads as far as root takes it.
+		return fmt.Sprintf("/etc/zshenv is larger than sch takes (%d MiB), %s", root.MaxZshenvBytes>>20, zshenvNotTaken), false
 	case err != nil:
 		return "/etc/zshenv cannot be read (" + sanitizeText(err.Error()) + ")", false
 	case z.ent.Kind == safefs.Missing:
 		return "there is no /etc/zshenv", true
+	case z.ent.Kind == safefs.Symlink:
+		return "/etc/zshenv is " + z.ent.Kind.String() + " (nix-darwin makes one there), " + zshenvNotTaken, false
 	case z.ent.Kind != safefs.Regular:
-		return "/etc/zshenv is " + z.ent.Kind.String() + " (nix-darwin makes a link there), " + zshenvNotTaken, false
+		// ZSH2-5: the parenthesis on nix-darwin fits a link only.
+		return "/etc/zshenv is " + z.ent.Kind.String() + ", " + zshenvNotTaken, false
 	}
 	if z.zwcErr != nil || z.zwc != safefs.Missing {
 		return "/etc/zshenv.zwc is beside /etc/zshenv (or cannot be told), and zsh reads it in place of /etc/zshenv when it is not older, " + zshenvNotTaken, false
@@ -615,7 +668,7 @@ func (z zshenvSeen) why() (string, bool) {
 	blk, has, err := envfile.Zshenv.Block(z.data)
 	switch {
 	case err != nil:
-		return "/etc/zshenv holds what sch does not take as it is (" + err.Error() + "), so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it", false
+		return "/etc/zshenv holds what sch does not take as it is (" + err.Error() + "), " + zshenvLeftOut, false
 	case !has:
 		return "/etc/zshenv holds no block of sch's", true
 	}
@@ -675,52 +728,116 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	// ZSH1-4: each variable's value is compared, not only its presence.
 	// DECISION FOR ERIC: v2's row (action/verify.sh scv_env_presence)
 	// compares presence only. A value other than the env layer's is named,
-	// never printed (rule 1.9).
-	present := 0
-	var missing, differ []string
+	// never printed (rule 1.9). Decision 43 (ZSH2-2): only protective
+	// variables count (envclass.go); a preference of this session's own, or
+	// one it lacks, is a note. DECISION FOR ERIC: v2 counted every missing
+	// variable, a preference included; decision 43 speaks of a preference's
+	// value, and an unset one is taken the same way here. Decision 45: a
+	// protective variable at least as strict as the layer's (envOrders) is a
+	// note too; a weaker value, or one sch cannot compare, counts.
+	present, protective := 0, 0
+	var missing, differ, stricter, prefOwn, prefUnset []string
 	for _, v := range vars {
 		got, set := c.env[v.name]
-		if !set {
+		switch pref := envPreference(v.name); {
+		case pref && !set:
+			prefUnset = append(prefUnset, v.name)
+		case pref:
+			if v.known && got != v.value {
+				prefOwn = append(prefOwn, v.name)
+			}
+		case !set:
+			protective++
 			missing = append(missing, v.name)
-			continue
-		}
-		present++
-		if v.known && got != v.value {
-			differ = append(differ, v.name)
+		default:
+			protective++
+			present++
+			switch {
+			case !v.known || got == v.value:
+			case envAtLeastAsStrict(v.name, v.value, got):
+				stricter = append(stricter, v.name)
+			default:
+				differ = append(differ, v.name)
+			}
 		}
 	}
 	sort.Strings(missing)
 	sort.Strings(differ)
+	sort.Strings(stricter)
 	stale, none := "non-login shell or stale session", "non-login shell loaded no startup file"
 	if zshenvLayer() {
 		stale, none = "stale session, or a later startup file unset them", "this shell did not read /etc/zshenv"
 	}
 	other := ""
 	if len(differ) > 0 {
-		other = fmt.Sprintf("%d set to a value other than the env layer's (%s): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
+		other = fmt.Sprintf("%d set to a value other than the env layer's (%s), weaker than it or not one sch can compare (decision 45): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
+	}
+	// what counts: "variable(s)", or "protective variable(s)" where the
+	// layer also holds preferences.
+	what := "variable(s)"
+	if protective < len(vars) {
+		what = "protective variable(s)"
+	}
+	note := stricterNote(stricter) + preferenceNote(prefOwn, prefUnset)
+	values := "with its values"
+	if len(stricter) > 0 {
+		values = "with its values or ones at least as strict"
 	}
 	switch {
-	case present == len(vars) && len(differ) == 0:
-		c.report.add(StatusOK, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("all %d variable(s) from %s are set in this shell, with its values%s", len(vars), name, shells),
+	case protective == 0:
+		c.report.add(StatusWEAK, EvidencePresent, "env layer propagation",
+			name+" exports no protective variable (decision 43)"+note+shells,
 			rowMeta{skipTools: true})
-	case present == len(vars):
+	case present == protective && len(differ) == 0:
+		c.report.add(StatusOK, EvidenceFunctional, "env layer propagation",
+			fmt.Sprintf("all %d %s from %s are set in this shell, %s%s%s", protective, what, name, values, note, shells),
+			rowMeta{skipTools: true})
+	case present == protective:
 		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("all %d variable(s) from %s are set in this shell, %s; config files still apply, and the tool rows say what each tool reads%s", len(vars), name, other, shells),
+			fmt.Sprintf("all %d %s from %s are set in this shell, %s; config files still apply, and the tool rows say what each tool reads%s%s", protective, what, name, other, note, shells),
 			rowMeta{skipTools: true})
 	case present > 0:
 		if other != "" {
 			other = "; " + other
 		}
 		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("%d of %d env-layer variable(s) set in this shell (missing: %s) — %s%s; config files still apply%s",
-				present, len(vars), summarizeList(missing, 5), stale, other, shells),
+			fmt.Sprintf("%d of %d env-layer %s set in this shell (missing: %s) — %s%s; config files still apply%s%s",
+				present, protective, what, summarizeList(missing, 5), stale, other, note, shells),
 			rowMeta{skipTools: true})
 	default:
 		c.report.add(StatusGAP, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("0 of %d variable(s) from %s are set in this shell — %s; config files still apply, repo-local overrides are not blocked by env vars%s", len(vars), name, none, shells),
+			fmt.Sprintf("0 of %d %s from %s are set in this shell — %s; config files still apply, repo-local overrides are not blocked by env vars%s", protective, what, name, none, shells),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
+}
+
+// stricterNote is the propagation row's note on the protective variables
+// this session sets to a value at least as strict as the env layer's, by
+// name only (decision 45): they do not count against the host.
+func stricterNote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; note: %d protective variable(s) set to a value at least as strict as the env layer's (%s): that does not count against the host (decision 45)", len(names), summarizeList(names, 7))
+}
+
+// preferenceNote is the propagation row's note on the env layer's
+// preferences that this session sets otherwise (own) or lacks (unset), by
+// name only (decision 43): they do not count against the host.
+func preferenceNote(own, unset []string) string {
+	var parts []string
+	if len(own) > 0 {
+		sort.Strings(own)
+		parts = append(parts, fmt.Sprintf("%d with this session's own value (%s)", len(own), summarizeList(own, 7)))
+	}
+	if len(unset) > 0 {
+		sort.Strings(unset)
+		parts = append(parts, fmt.Sprintf("%d not set (%s)", len(unset), summarizeList(unset, 7)))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "; note: of the env layer's preference variables, " + strings.Join(parts, " and ") + ": a preference protects nothing, so this does not count against the host (decision 43)"
 }
 
 // parseExportedEnv reads the profile.d script's export lines: each variable
@@ -1162,23 +1279,7 @@ func (c *runCtx) checkRootConfigFiles() {
 		return uvNoBuildRe.Match(b)
 	})
 	if c.wantEnvLayer && zshenvLayer() {
-		if _, ok := c.readTrustedRootFile("/etc", "zshenv"); !ok {
-			// Decision 36: say why, and whether applying again helps.
-			why, again := c.zshenvWhyNot()
-			if again {
-				why += "; run sch apply"
-			}
-			c.report.add(StatusGAP, EvidencePresent, "env layer zshenv block", why, rowMeta{class: ClassConfig, skipTools: true})
-		} else {
-			checkFile("/etc", "zshenv", "env layer zshenv block", "", "NPM_CONFIG_IGNORE_SCRIPTS=true in sch's block", func(b []byte) bool {
-				blk, ok, err := envfile.Zshenv.Block(b)
-				if !ok || err != nil {
-					return false
-				}
-				vars, err := envfile.ZshenvVars(blk)
-				return err == nil && slices.Contains(vars, envfile.Var{Name: "NPM_CONFIG_IGNORE_SCRIPTS", Value: "true"})
-			})
-		}
+		c.checkZshenvBlockRow()
 	} else if c.wantEnvLayer {
 		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
@@ -1186,6 +1287,42 @@ func (c *runCtx) checkRootConfigFiles() {
 	} else {
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", "env_layer not enabled", rowMeta{skipTools: true})
 	}
+}
+
+// checkZshenvBlockRow is the "env layer zshenv block" row: whether sch's
+// block in /etc/zshenv sets NPM_CONFIG_IGNORE_SCRIPTS=true, read as far as
+// root takes the file (ZSH2-3). A file it cannot judge as sch's says why, as
+// the propagation row does (decision 36), not that the value is missing
+// (ZSH2-4: a host's later CR left the block, and its value, in force).
+func (c *runCtx) checkZshenvBlockRow() {
+	const protection = "env layer zshenv block"
+	var vars []envfile.Var
+	data, ok := c.readZshenv()
+	if ok {
+		blk, has, err := envfile.Zshenv.Block(data)
+		if ok = has && err == nil; ok {
+			vars, err = envfile.ZshenvVars(blk)
+			ok = err == nil
+		}
+	}
+	if !ok {
+		// Decision 36: say why, and whether applying again helps.
+		why, again := c.zshenvWhyNot()
+		if again {
+			why += "; run sch apply"
+		}
+		c.report.add(StatusGAP, EvidencePresent, protection, why, rowMeta{class: ClassConfig, skipTools: true})
+		return
+	}
+	if slices.Contains(vars, envfile.Var{Name: "NPM_CONFIG_IGNORE_SCRIPTS", Value: "true"}) {
+		c.report.add(StatusWEAK, EvidencePresent, protection,
+			"/etc/zshenv actively sets NPM_CONFIG_IGNORE_SCRIPTS=true in sch's block (file presence only; run sch verify as a normal user for tool readback)",
+			rowMeta{skipTools: true})
+		return
+	}
+	c.report.add(StatusGAP, EvidencePresent, protection,
+		"/etc/zshenv exists but is missing expected active hardening (NPM_CONFIG_IGNORE_SCRIPTS=true in sch's block)",
+		rowMeta{class: ClassConfig, skipTools: true})
 }
 
 func hasExportedEnvValue(body, wantKey, wantVal string) bool {
@@ -1317,13 +1454,18 @@ func (c *runCtx) readTrustedRootFile(dir, name string) ([]byte, bool) {
 }
 
 func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool) {
+	return c.readTrustedRootFileCap(dir, name, maxConfigBytes)
+}
+
+// readTrustedRootFileCap is readTrustedRootFileMode reading up to limit bytes.
+func (c *runCtx) readTrustedRootFileCap(dir, name string, limit int64) ([]byte, uint32, bool) {
 	dh, err := c.openAllowedChildDir(dir)
 	if err != nil {
 		return nil, 0, false
 	}
 	defer dh.Close()
 	meta, err := safefs.Stat(dh, name)
-	if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Mode&0o022 != 0 || meta.Info.Size > maxConfigBytes {
+	if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Mode&0o022 != 0 || meta.Info.Size > limit {
 		return nil, 0, false
 	}
 	fh, err := dh.OpenFileAt(name)
@@ -1332,11 +1474,11 @@ func (c *runCtx) readTrustedRootFileMode(dir, name string) ([]byte, uint32, bool
 	}
 	defer fh.Close()
 	fi := fh.Info()
-	if !fi.IsRegular() || fi.UID != 0 || fi.Mode&0o022 != 0 || !fi.SameFile(meta.Info) || fi.Size > maxConfigBytes {
+	if !fi.IsRegular() || fi.UID != 0 || fi.Mode&0o022 != 0 || !fi.SameFile(meta.Info) || fi.Size > limit {
 		return nil, 0, false
 	}
-	data, err := io.ReadAll(io.LimitReader(fh.File(), maxConfigBytes+1))
-	if err != nil || int64(len(data)) > maxConfigBytes {
+	data, err := io.ReadAll(io.LimitReader(fh.File(), limit+1))
+	if err != nil || int64(len(data)) > limit {
 		return nil, 0, false
 	}
 	return data, fi.Mode, true

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -920,12 +921,25 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec
 	ef := envFormat(s.dest)
 	// envRefused: the step's refusal; host says it is the host's file that
 	// is not taken (decision 36), not an error of reading or writing it.
+	// earlier: what a block an earlier apply wrote leaves in force (ZSH2-4).
+	earlier := ""
 	envRefused := func(why string, host bool) report.Result {
-		return zshenvRefusal(s, o, why, host)
+		return zshenvRefusal(s, o, e.DryRun, earlier, why, host)
+	}
+	if s.dest == ZshenvPath {
+		earlier = zshenvEarlier(rec, nil, false)
 	}
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
+		if s.dest == ZshenvPath && e.DryRun && os.Geteuid() != 0 && (errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)) {
+			// ZSH2-1: a preview as the person (sch preflight) of a file
+			// only root may read.
+			return zshenvUnchecked(s, o, err.Error())
+		}
 		return envRefused(err.Error(), safefs.IsTooLarge(err))
+	}
+	if s.dest == ZshenvPath && ent.Kind == safefs.Regular {
+		earlier = zshenvEarlier(rec, existing, false)
 	}
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return envRefused("exists and is "+ent.Kind.String()+", not a regular file", true)
@@ -936,6 +950,9 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec
 			return envRefused(err.Error(), false)
 		}
 		if m.Kind != safefs.Missing {
+			if ent.Kind == safefs.Regular {
+				earlier = zshenvEarlier(rec, existing, true)
+			}
 			return envRefused("/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away", true)
 		}
 	}
@@ -1113,7 +1130,7 @@ func anyStepSucceeded(rs []report.Result) bool {
 		if r.Dest == recPath || r.Op == string(OpEnsureDir) {
 			continue
 		}
-		if r.Outcome != report.Refused && r.Outcome != report.Skipped && r.Outcome != report.Kept {
+		if r.Outcome != report.Refused && r.Outcome != report.Skipped && r.Outcome != report.Kept && r.Outcome != report.Unchecked {
 			return true
 		}
 	}
