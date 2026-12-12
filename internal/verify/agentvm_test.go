@@ -185,9 +185,9 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 // place. The child gets COREPACK_HOME naming the cache the caller's own
 // environment names (COREPACK_HOME, else XDG_CACHE_HOME/node/corepack) when
 // that directory passes the caller's policy, and is still kept offline; a
-// pnpm that then prints no version could not be checked (WEAK, saying why),
-// not a gap. CONTROL: on 0460de3 the child had no COREPACK_HOME and both pnpm
-// rows were toolchain gaps.
+// pnpm that then prints no version is a gap sch cannot confirm (decision
+// 41), saying why and what to run. On 0460de3 the child had no
+// COREPACK_HOME (CONTROL: then the first three cases were gaps too).
 func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 	testfs.RequireRoot(t)
 	for _, c := range []struct {
@@ -247,10 +247,10 @@ func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 		for _, prot := range []string{"pnpm lifecycle scripts blocked", "pnpm age gate"} {
 			row := findRow(t, rep, prot)
 			switch {
-			case c.checked && strings.Contains(row.Detail, "could not be checked"):
+			case c.checked && strings.Contains(row.Detail, "cannot confirm"):
 				t.Errorf("%s: %s not checked: %+v (child COREPACK_HOME %v)", c.name, prot, row, sawEnv)
-			case !c.checked && (row.Status != StatusWEAK || !strings.Contains(row.Detail, "could not be checked") || !strings.Contains(row.Detail, c.why) || !strings.Contains(row.Detail, "Corepack shim")):
-				t.Errorf("%s: %s = %+v; want WEAK, could not be checked, %q", c.name, prot, row, c.why)
+			case !c.checked && (row.Status != StatusGAP || gapClass(t, rep, prot) != ClassToolchain || !strings.Contains(row.Detail, "sch cannot confirm this") || !strings.Contains(row.Detail, c.why) || !strings.Contains(row.Detail, "Corepack shim") || !strings.Contains(row.Detail, "run `pnpm --version` once with the network on")):
+				t.Errorf("%s: %s = %+v; want GAP (toolchain), cannot confirm, %q, and what to run", c.name, prot, row, c.why)
 			}
 		}
 		if !c.checked && sawEnv[0] != "/dev/null/corepack" && c.mode == 0o777 {

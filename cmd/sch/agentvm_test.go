@@ -224,3 +224,35 @@ func TestRootHomeOnlyApplyReadsToolVersions(t *testing.T) {
 		t.Errorf("CONTROL: preflight as root without --home-only probed tools")
 	}
 }
+
+// Review AVM1-2: preflight --home-only as root under sudo, doas or pkexec is
+// refused as apply and verify are: it checks root's own HOME and runs root's
+// tools, which is not what someone who ran sudo means. On 4b5d652 it ran.
+// These variables only pick the message; the boundary is the root tool rule
+// (decision 40), which holds without them. CONTROL: preflight without
+// --home-only under sudo is not refused this way.
+func TestRootPreflightHomeOnlyUnderSudoIsRefused(t *testing.T) {
+	testfs.RequireRoot(t)
+	rootToolHost(t)
+	saved := runRootProbe
+	t.Cleanup(func() { runRootProbe = saved })
+	probed := 0
+	runRootProbe = func(r *trust.Resolver, pol trust.Policy, home string) probe.Result {
+		probed++
+		return saved(r, pol, home)
+	}
+	for _, v := range []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv(v, "1000")
+			code, out, errs := runSch("", "sch", "preflight", "--home-only")
+			if code != 2 || !strings.Contains(errs, "run it as yourself, not under sudo") || probed != 0 {
+				t.Errorf("preflight --home-only with %s set: exit %d, probed %d\n%s%s", v, code, probed, out, errs)
+			}
+		})
+	}
+	t.Setenv("SUDO_UID", "1000")
+	code, _, errs := runSch("", "sch", "preflight")
+	if strings.Contains(errs, "not under sudo") || (code != 0 && code != 1) {
+		t.Errorf("CONTROL: preflight under sudo without --home-only: exit %d %q", code, errs)
+	}
+}

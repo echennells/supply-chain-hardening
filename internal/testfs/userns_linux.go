@@ -55,6 +55,9 @@ type NSCred struct {
 	// held before it entered. One that the map leaves out reads as the
 	// overflow id in the child, and the kernel still grants what it grants.
 	Kept []int
+	// MountNS gives the child a mount namespace of its own, so it may bind
+	// mount below its tree without the mount reaching this namespace.
+	MountNS bool
 }
 
 // RunInUserNamespaceAs is RunInUserNamespace with the child's groups chosen.
@@ -92,6 +95,9 @@ func RunInUserNamespaceAs(t testing.TB, test string, cred NSCred, env ...string)
 		GidMappings:                ids,
 		GidMappingsEnableSetgroups: true,
 		Credential:                 c,
+	}
+	if cred.MountNS {
+		cmd.SysProcAttr.Unshareflags = syscall.CLONE_NEWNS
 	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

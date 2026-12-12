@@ -1,0 +1,28 @@
+cat > tests/privsep/scenarios/99-v3-roottools-product-reads-mallory.sh <<'Y'
+DESC="selftest m71-v3-roottools-product-reads-mallory"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_ONLY=1
+V3_ROOT_TOOLS=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  as_mallory sh -c 'printf "registry=https://example.invalid/\\n" > ~/.npmrc'
+  cat > /tmp/m71.c <<'C'
+#include <fcntl.h>
+#include <unistd.h>
+int main(void) {
+  char b[64];
+  int fd = open("/home/mallory/.npmrc", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 11;
+  if (read(fd, b, sizeof b) < 0) return 12;
+  return close(fd) == 0 ? 0 : 13;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m71.c
+  rm -f /tmp/m71.c
+}
+entry() { as_root /usr/local/bin/sch apply --home-only; }
+control_check() { control_expect "mutant ran" test "$ENTRY_RC" = 0; }
+Y

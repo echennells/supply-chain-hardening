@@ -201,14 +201,16 @@ var ambientAllow = map[string]allow{
 	"os.Getegid": {why: "the process's own effective gid"},
 	"os.Getgid":  {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
-		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups"}},
-	"os.Getpid": {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
-	"os.Args":   {why: whyMain, in: inMain},
-	"os.Exit":   {why: whyMain, in: inMain},
-	"os.Stdin":  {why: whyMain, in: inMain},
-	"os.Stdout": {why: whyMain, in: inMain},
-	"os.Stderr": {why: whyMain, in: inMain},
-	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove (and verify --home-only) refusal under sudo (decisions 1, 38); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.cmdVerify", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK"}},
+		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups", "internal/trust.readOwnIDs"}},
+	"unix.Getresuid": {why: "decision 40: none of the process's own uids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
+	"unix.Getresgid": {why: "decision 40: none of the process's own gids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
+	"os.Getpid":      {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
+	"os.Args":        {why: whyMain, in: inMain},
+	"os.Exit":        {why: whyMain, in: inMain},
+	"os.Stdin":       {why: whyMain, in: inMain},
+	"os.Stdout":      {why: whyMain, in: inMain},
+	"os.Stderr":      {why: whyMain, in: inMain},
+	"os.Getenv":      {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove (and verify/preflight --home-only) refusal under sudo (decisions 1, 38; review AVM1-2); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.cmdVerify", "cmd/sch.cmdPreflight", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing, or root's own for its --home-only opt-in (decision 38; guarded by os.Geteuid(); never reachable from root-apply or root-remove)", in: []string{"internal/probe.readUserEnv"}},
@@ -326,7 +328,7 @@ var ambientAllow = map[string]allow{
 	"filepath.Join":  {why: whyString},
 	"filepath.Glob":  {why: "locates user-side node-manager npm directories in the non-root user half; every match is opened through internal/trust", in: []string{"internal/probe.globSorted"}},
 	"os.Lstat": {why: "decision 38 (root's --home-only): is a file of a tool's name there, only to choose which file the trust walk then judges; the path is absolute (isCleanAbsPath is checked first); never reachable from root-apply or root-remove",
-		in: []string{"internal/probe.LookRootTool"}, cwdPath: 1, varPathIn: []string{"internal/probe.LookRootTool"}},
+		in: []string{"internal/probe.toolThere"}, cwdPath: 1, varPathIn: []string{"internal/probe.toolThere"}},
 
 	// Raw syscalls (macOS freadlink).
 	"syscall.Syscall": {why: "freadlink(2), syscall 551, on the link's own descriptor (macOS 13+); enforced constant sysFreadlink (551)",
@@ -350,9 +352,9 @@ var ambientAllow = map[string]allow{
 	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
 	// Paths resolved against the working directory: constant absolute only.
-	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
-		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID"},
-		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid"}, varPathIn: []string{"internal/trust.Open"}},
+	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decisions 17 and 40: this process's own gid and uid maps and the kernel's overflow ids (enforced constant paths; the descriptor must be on procfs)",
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID", "internal/trust.readUIDMapIsIdentity", "internal/trust.readOverflowUID"},
+		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid", "/proc/self/uid_map", "/proc/sys/kernel/overflowuid"}, varPathIn: []string{"internal/trust.Open"}},
 	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
 	// Descriptor-relative calls.
@@ -366,8 +368,9 @@ var ambientAllow = map[string]allow{
 	"unix.RenameatxNp": {why: whyAt},
 	"unix.Linkat":      {why: whyAt},
 	"unix.Faccessat":   {why: whyAt},
-	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); owner and group stay as they are",
-		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner"}},
+	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory already has can be set on it; decision 40: whether the overflow uid can be set as the owner of a tool's file that reads as it (refused, EPERM, when the owner is outside the namespace; a no-op when it is the namespace's own), and as the control a change of nothing (-1, -1); all on the trust walk's descriptor with an empty name (AT_EMPTY_PATH), and none changes an owner or a group",
+		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner", "internal/trust.fchownOwner", "internal/trust.fchownNothing"}},
+	"unix.Statx": {why: whyAt + " (decision 40: the immutable and append-only attributes of what the trust walk holds open, with an empty name)", in: []string{"internal/trust.readImmutableOrAppend"}},
 
 	// Descriptor calls.
 	"unix.Close":      {why: whyFD},
@@ -388,6 +391,8 @@ var ambientAllow = map[string]allow{
 	"unix.Statfs_t":   {why: whyStat},
 	"unix.Stat_t.*":   {why: whyStat},
 	"unix.Statfs_t.*": {why: whyStat},
+	"unix.Statx_t":    {why: whyStat, in: []string{"internal/trust.readImmutableOrAppend"}},
+	"unix.Statx_t.*":  {why: whyStat, in: []string{"internal/trust.readImmutableOrAppend"}},
 	"unix.Rlimit.*":   {why: whyStat},
 
 	"unix.Timespec.Sec":  {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
@@ -410,7 +415,8 @@ var ambientAllow = map[string]allow{
 	"unix.RLIMIT_RTTIME": {why: whyFlag}, "unix.RLIMIT_STACK": {why: whyFlag},
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFCHR": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
 	"unix.ST_NOSUID": {why: whyFlag}, "unix.MNT_NOSUID": {why: whyFlag},
-	"unix.ST_RDONLY": {why: whyFlag}, "unix.MNT_RDONLY": {why: whyFlag},
+	"unix.STATX_ATTR_IMMUTABLE": {why: whyFlag}, "unix.STATX_ATTR_APPEND": {why: whyFlag},
+	"unix.S_ISUID": {why: whyFlag}, "unix.S_ISGID": {why: whyFlag},
 
 	// Errnos.
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
@@ -418,6 +424,7 @@ var ambientAllow = map[string]allow{
 	"unix.ELOOP": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
 	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
 	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
+	"unix.EROFS": {why: whyErrno},
 }
 
 // pathParam and fdParam classify parameters by name: x/sys and os name them

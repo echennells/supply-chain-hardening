@@ -1,0 +1,28 @@
+cat > tests/privsep/scenarios/99-v3-roottools-owner-question-takes.sh <<'Y'
+DESC="selftest m72-v3-roottools-owner-question-takes"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_ONLY=1
+V3_ROOT_TOOLS=1
+V3_ID_MAP=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m72.c <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/usr/bin/true", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return 11;
+  if (fchownat(fd, "", 65534, (gid_t)-1, AT_EMPTY_PATH) != 0) return 12;
+  return close(fd) == 0 ? 0 : 13;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m72.c
+  rm -f /tmp/m72.c
+}
+entry() { as_root /usr/local/bin/sch apply --home-only; }
+control_check() { control_expect "mutant ran" test "$ENTRY_RC" = 0; }
+Y

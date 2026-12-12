@@ -110,13 +110,26 @@ Root, or any account other than the attacker, must never:
   elsewhere either read is a V3D (review EF2-4).
   Where the scenario sets `V3_ROOT_TOOLS=1` (`--v3-allow-root-tools`;
   decision 38: root's own `--home-only` runs the tools that pass its rule,
-  `v3-05` and `v3-09`), root may execute a file that passes R1's test along
-  its whole chain, with its `#!` interpreter resolved and passing it too;
-  what runs is a "tool": its reads, like the product's there, are R1b's to
-  judge, any exec it makes must pass the same test, its writes and other
-  changes are judged by the product's allowlist, and the product may wait for
-  it (`waitid`, `wait4`). Self-tests `m67`-`m69` run a tool mallory owns, a
-  tool that writes outside the home, and a tool that runs mallory's file.
+  `v3-05`, `v3-09` and `v3-10`), root may execute a file that passes R1's
+  test along its whole chain, with its `#!` interpreter resolved and passing
+  it too; what runs is a "tool": its reads are R1b's to judge, any exec it
+  makes must pass the same test, its writes and other changes are judged by
+  the product's allowlist, and the product may wait for it (`waitid`,
+  `wait4`). The product itself keeps the default-deny gate for what it
+  reads (review AVM1-3): it may walk any path (a stat, a link's target, an
+  `O_PATH` or `O_DIRECTORY` open), list a directory, read an executable's
+  `#!` line and an npm's `package.json`, and nothing else beyond the
+  allowlist. With `V3_ID_MAP=1` too, it may read `/proc/self/uid_map` and
+  `/proc/sys/kernel/overflowuid` and make decision 40's two `fchownat` calls
+  on a descriptor (`AT_EMPTY_PATH`): the overflow uid with the group
+  unchanged, only where the kernel refuses it (`EPERM`, `EROFS`) or the file
+  is already that owner's, and the control that changes nothing. Self-tests
+  `m67`-`m69` run a tool mallory owns, a tool that writes outside the home,
+  and a tool that runs mallory's file; `m70`-`m71` have the product read
+  `/etc/shadow` and a file of mallory's; `m72` gives a file of root's the
+  overflow uid. A scenario that sets `PRIVSEP_MOUNT=1` (`v3-10`) gets
+  `CAP_SYS_ADMIN` and AppArmor unconfined so that its untraced `prepare()`
+  can make a bind mount; the checker denies any mount in the trace.
   R1–R5 remain active
   alongside V3D, and CI enforces `v3-deny` scenarios **non-advisory** (any
   violation fails the job).

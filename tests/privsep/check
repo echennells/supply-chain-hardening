@@ -1175,6 +1175,25 @@ V3_GO_RUNTIME_READ = frozenset({
 V3_ID_MAP_READ = frozenset({
     "/proc/self/gid_map", "/proc/sys/kernel/overflowgid",
 })
+# Decision 40: before root counts a tool's file whose owner reads as the
+# overflow id as root's, it reads its own uid map and the kernel's overflow
+# uid. Only with both --v3-allow-id-map and --v3-allow-root-tools (the
+# scenarios where root's --home-only judges tools): by these names, read-only.
+V3_TOOL_ID_MAP_READ = frozenset({
+    "/proc/self/uid_map", "/proc/sys/kernel/overflowuid",
+})
+# The overflow id the kernel shows for an id outside the namespace's map
+# (/proc/sys/kernel/overflowuid, 65534 unless changed).
+V3_OVERFLOW_ID = 65534
+# Decision 38 as review AVM1-3 scopes it: besides walking (names, owners,
+# modes, link targets: no content), what the root product of root's own
+# --home-only reads to judge a tool is the #! line of an executable and,
+# without running them, the version files of npms other managers installed
+# (probe.npmPackageJSONGlobs).
+# An open with one of these reads no file's content: O_PATH reads nothing,
+# and O_DIRECTORY opens only a directory, whose content is names.
+V3_WALK_OPEN_FLAGS = frozenset({"O_PATH", "O_DIRECTORY"})
+V3_TOOL_VERSION_READ_RE = re.compile(r"/(?:node_modules/npm|tools/image/npm/[^/]+)/package\.json\Z")
 V3_CGROUP_CPU_RE = re.compile(
     r"^/sys/fs/cgroup/(?:[A-Za-z0-9._/@:-]+/)?(?:cpu\.max|cpu\.cfs_quota_us|cpu\.cfs_period_us)\Z"
 )
@@ -1202,10 +1221,11 @@ class V3Policy:
         self.allow_id_map = bool(allow_id_map)
         # Decision 38 (--v3-allow-root-tools, V3_ROOT_TOOLS=1): root's own
         # --home-only acts as an ordinary user of its HOME. The root product
-        # may read any canonical path (R1b still judges each read outside a
-        # trusted chain), and may exec a file that passes R1's test with its
-        # #! interpreter (_v3_tool_exec_ok); what it execs runs as role
-        # "tool": judged by R1-R5, its own execs by the same test, and its
+        # may walk any canonical path and read what judging a tool needs
+        # (_tool_walk_read; review AVM1-3: not every path, as round 1 had
+        # it), and may exec a file that passes R1's test with its #!
+        # interpreter (_v3_tool_exec_ok); what it execs runs as role "tool":
+        # its reads judged by R1b, its own execs by the same test, and its
         # writes by the product's write allowlist. Only for scenarios that
         # run sch with --home-only as root.
         self.allow_tools = bool(allow_tools)
@@ -1280,10 +1300,14 @@ class V3Policy:
             return True
         return False
 
-    def allow_read(self, path, pid=None, tgid=None):
+    def allow_read(self, path, pid=None, tgid=None, walk=False, node=None):
+        """walk: the call reads no content (a stat, a link's target, an
+        O_PATH or O_DIRECTORY open); node: the file it reads, as modeled."""
         if not self.is_canonical(path):
             return False
-        if self.allow_tools:
+        if self.allow_tools and self._tool_walk_read(path, walk, node):
+            return True
+        if self.allow_tools and self.allow_id_map and path in V3_TOOL_ID_MAP_READ:
             return True
         if path in self.read_exact:
             return True
@@ -1302,9 +1326,25 @@ class V3Policy:
                 return True
             if self.allow_id_map and path == "/proc/%s/gid_map" % who:
                 return True
+            if self.allow_id_map and self.allow_tools and path == "/proc/%s/uid_map" % who:
+                return True
         if V3_CGROUP_CPU_RE.match(path) and "/.." not in path:
             return True
         return False
+
+    def _tool_walk_read(self, path, walk, node):
+        """Decision 38, scoped (review AVM1-3): what the root product reads to
+        judge a tool for root. Anything else, /etc/shadow or a file of
+        mallory's, stays a V3D (and an R1b where its chain is untrusted)."""
+        if walk:
+            return True
+        if node is None:
+            return False
+        if node.kind == "dir":
+            return True     # its names
+        if node.kind == "file" and node.mode & 0o111:
+            return True     # a #! line
+        return bool(V3_TOOL_VERSION_READ_RE.search(path))
 
     def allow_write(self, path, kind):
         if not self.is_canonical(path):
@@ -2373,7 +2413,7 @@ class Checker:
         return False
 
     def _v3_check_open_paths(self, ev, p, uid, requested, res_m, retpath, links, unknown, anno, write,
-                             fd_magic=False, is_tmpfile=False, create_mode=None):
+                             fd_magic=False, is_tmpfile=False, create_mode=None, walk=False):
         if self.rules != "v3-deny" or (uid != 0 and p.euid != 0 and p.fsuid != 0):
             return
         role = p.v3_role
@@ -2420,7 +2460,8 @@ class Checker:
                 return
         if unknown and not retpath:
             # Allow probing/creating a leaf only when the target itself is on the allowlist.
-            if not (res_m and (self.v3.allow_write(res_m, "open-write") if write else self.v3.allow_read(res_m, p.pid, p.tgid))):
+            if not (res_m and (self.v3.allow_write(res_m, "open-write") if write else
+                               self.v3.allow_read(res_m, p.pid, p.tgid, walk, self.model.lookup(res_m)))):
                 self._v3_deny(ev, p, uid, requested, res_m,
                               "v3-deny: root product opened unresolved/unknown path %s" % (requested or "?"))
                 return
@@ -2434,7 +2475,8 @@ class Checker:
                           "v3-deny: root product opened path with no resolved target (%s)" % (requested or "?"))
             return
         for c in cands:
-            ok = self.v3.allow_write(c, "open-write") if write else self.v3.allow_read(c, p.pid, p.tgid)
+            ok = self.v3.allow_write(c, "open-write") if write else \
+                self.v3.allow_read(c, p.pid, p.tgid, walk, self.model.lookup(c))
             if not ok:
                 op = "write" if write else "read"
                 self._v3_deny(ev, p, uid, requested, c,
@@ -2491,6 +2533,8 @@ class Checker:
                               % (ev.name, resolved or requested or "?",
                                  "%04o" % mode_val if mode_val is not None else "unknown"))
                 return
+        elif v3_kind == "chown" and self._v3_owner_question(ev, resolved, chown_ug):
+            return
         elif v3_kind == "chown":
             # The owner is always root's. A group other than root's only on a new
             # temp file root made this run (safefs's .sch-tmp-*): root keeps the
@@ -2522,6 +2566,28 @@ class Checker:
             self._v3_deny(ev, p, uid, requested, resolved,
                           "v3-deny: root product %s on %s is not on the v3 root write allowlist" % (ev.name, resolved),
                           obj=resolved)
+
+    def _v3_owner_question(self, ev, resolved, chown_ug):
+        """Decision 40 (--v3-allow-root-tools with --v3-allow-id-map): the
+        kernel test of a tool's file whose owner reads as the overflow id.
+        fchownat on the walk's own descriptor (AT_EMPTY_PATH) asks to set the
+        overflow uid with the group unchanged: the kernel refuses (EPERM,
+        EROFS on a read-only mount) for an owner outside the namespace, and
+        does it for the namespace's own nobody, whose file it already is. The
+        control changes nothing (-1, -1). Neither changes an owner or a
+        group; any other chown stays a V3D."""
+        if not (self.v3.allow_tools and self.v3.allow_id_map) or ev.name != "fchownat":
+            return False
+        if self.s(ev, 1) != "" or "AT_EMPTY_PATH" not in (self.raw(ev, 4) or ""):
+            return False
+        if chown_ug == (-1, -1):
+            return True
+        if chown_ug != (V3_OVERFLOW_ID, -1):
+            return False
+        if not ev.ok:
+            return bool(re.search(r"= -1 (?:EPERM|EROFS) ", ev.raw or ""))
+        node = self.model.lookup(resolved) if resolved else None
+        return node is not None and node.uid == V3_OVERFLOW_ID
 
     def _v3_new_temp(self, p, path, fdkey=None):
         """A temp file (safefs's .sch-tmp-<hex>) the root product created during
@@ -2601,7 +2667,7 @@ class Checker:
                                   "(the v3 root syscall allowlist allows only its own)" % fdt[1], obj=n)
                     return
                 if not res or (anno and anno.startswith("memfd:")) or self.foreign_links(links, 0) or \
-                        not self.v3.allow_read(res, p.pid, p.tgid):
+                        not self.v3.allow_read(res, p.pid, p.tgid, walk=True):
                     self._v3_deny(ev, p, p.fsuid, res, res or anno,
                                   "v3-deny: root product %s on %s is not on the v3 root allowlist"
                                   % (n, res or anno or "?"))
@@ -2639,11 +2705,11 @@ class Checker:
             self._v3_deny(ev, p, p.fsuid, req, res,
                           "v3-deny: root product %s followed a non-root symlink (%s)" % (n, req))
             return
-        if not res or (unk and not self.v3.allow_read(res, p.pid, p.tgid)):
+        if not res or (unk and not self.v3.allow_read(res, p.pid, p.tgid, walk=True)):
             self._v3_deny(ev, p, p.fsuid, req, res,
                           "v3-deny: root product %s on unresolved path %s" % (n, req))
             return
-        if not self.v3.allow_read(res, p.pid, p.tgid):
+        if not self.v3.allow_read(res, p.pid, p.tgid, walk=True):
             self._v3_deny(ev, p, p.fsuid, req, res,
                           "v3-deny: root product %s %s is not on the v3 root allowlist" % (n, res), obj=res)
 
@@ -2799,13 +2865,15 @@ class Checker:
             req, inh = self.path_arg(p, dirfd, path)
             if req is None:
                 self._v3_check_open_paths(ev, p, p.fsuid, path, None, ev.retpath, [], True, ev.retanno, write,
-                                          is_tmpfile=is_tmpfile, create_mode=create_mode)
+                                          is_tmpfile=is_tmpfile, create_mode=create_mode,
+                                          walk=bool(fl & V3_WALK_OPEN_FLAGS))
                 return
             follow = not ("O_NOFOLLOW" in fl or ("O_CREAT" in fl and "O_EXCL" in fl) or "RESOLVE_NO_SYMLINKS" in fl)
             res_m, links, unknown, anno = self.resolve(p, req, follow)
             fd_magic = self._last_resolve_fd_magic
             self._v3_check_open_paths(ev, p, p.fsuid, req, res_m, ev.retpath, inh + links, unknown, anno, write,
-                                      fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode)
+                                      fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode,
+                                      walk=bool(fl & V3_WALK_OPEN_FLAGS))
             return
         if n in SYS_EXEC:
             anno = None
@@ -3193,7 +3261,8 @@ class Checker:
             if self.rules == "v3-deny" and p.v3_role == "product" and (p.euid == 0 or p.fsuid == 0):
                 write = bool(fl & WRITE_FLAGS) or is_tmpfile
                 self._v3_check_open_paths(ev, p, p.fsuid, path, None, ev.retpath, [], True, ev.retanno, write,
-                                          is_tmpfile=is_tmpfile, create_mode=create_mode)
+                                          is_tmpfile=is_tmpfile, create_mode=create_mode,
+                                          walk=bool(fl & V3_WALK_OPEN_FLAGS))
             return
         exclusive = "O_CREAT" in fl and "O_EXCL" in fl
         follow = not ("O_NOFOLLOW" in fl or exclusive or "RESOLVE_NO_SYMLINKS" in fl)
@@ -3226,7 +3295,8 @@ class Checker:
             self._v3_check_open_paths(ev, p, uid, requested, res_m,
                                       None if is_tmpfile else ev.retpath,
                                       links, unknown, anno or ev.retanno, write,
-                                      fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode)
+                                      fd_magic=fd_magic, is_tmpfile=is_tmpfile, create_mode=create_mode,
+                                      walk=bool(fl & V3_WALK_OPEN_FLAGS))
         if write:
             if self.policed(uid):
                 self.r3(ev, p, uid, requested, resolved, links, "writes")

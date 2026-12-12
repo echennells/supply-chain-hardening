@@ -40,12 +40,16 @@ type Policy struct {
 	upgGID int // the user's private group, whose write bit is accepted; -1: none
 	// outsideGroup: decision 17's exception applies (RootCaller only).
 	outsideGroup bool
-	// noChown: decision 21 read-only preview (preflight / --dry-run): checks
-	// every non-mutating precondition and skips fchownat so ctime is untouched.
+	// noChown: decision 21 read-only commands (preflight, --dry-run, verify):
+	// check every non-mutating precondition and skip fchownat, so ctime is
+	// untouched. Under RootCaller it previews decision 17; under RootTool it
+	// means decision 40's test is never made, so its exception never holds.
 	noChown bool
-	// roMount: decision 38 (RootTool only): a component the rule refuses is
-	// accepted when it sits on a read-only mount.
-	roMount bool
+	// ownerOutside: decision 40 (RootTool only): a component whose only
+	// fault is its owner is accepted when the kernel confirms that the owner
+	// is outside the id map of the user namespace sch runs in
+	// (idmap_linux.go, platformOwnerOutsideIDMap).
+	ownerOutside bool
 }
 
 // Root is the policy for root: every component must be root's.
@@ -68,24 +72,39 @@ func RootCallerReadOnly() Policy {
 	return Policy{uid: -1, upgGID: -1, outsideGroup: true, noChown: true}
 }
 
-// RootTool is the policy for a tool root runs as the caller of sch verify,
-// apply or preflight --home-only (decision 38): every component of the path
-// to it, each link on the way and the file itself is root's and not writable
-// by group or others, as for Root(), or sits on a read-only mount (Hatch's
-// image, whose files are owned by an id outside the namespace's map). It
-// never takes decision 17's exception, and OpenExec's nosuid rule still
-// applies. A read-only mount says only that nobody writes the file through
-// this mount: the same inode reached through another mount (a writable bind
-// of the same filesystem, an overlay's upper directory) is not seen here.
-func RootTool() Policy { return Policy{uid: -1, upgGID: -1, roMount: true} }
+// RootTool is the policy for a tool root runs as the caller of sch apply
+// --home-only (decisions 38 and 40), for the directories of the PATH it gives
+// that tool, and for the tool's interpreter: every component of the path to
+// it, each link on the way and the file itself is root's and not writable by
+// group or others, as for Root(). Decision 40's one exception: a component
+// whose owner is an id outside the user namespace sch runs in counts as
+// root's when the kernel confirms it (idmap_linux.go). A read-only mount
+// counts for nothing (decision 40: an ordinary user can make one). It never
+// takes decision 17's exception, and OpenExec's nosuid rule still applies.
+// It is never for data a tool loads from a place sch names (a Corepack
+// cache): that is judged by Root().
+func RootTool() Policy { return Policy{uid: -1, upgGID: -1, ownerOutside: true} }
 
-// IsRootTool reports whether p is RootTool().
-func (p Policy) IsRootTool() bool { return p.roMount }
+// RootToolReadOnly is RootTool for the read-only commands, sch verify and
+// preflight --home-only and apply --home-only --dry-run (decision 21): they
+// make no fchownat call, so decision 40's test is never made and its
+// exception never holds there. The refusal says so.
+func RootToolReadOnly() Policy {
+	return Policy{uid: -1, upgGID: -1, ownerOutside: true, noChown: true}
+}
 
-// plain is the policy without decision 17's exception.
+// IsRootTool reports whether p is RootTool() or RootToolReadOnly().
+func (p Policy) IsRootTool() bool { return p.ownerOutside }
+
+// ReadOnly reports whether p is a read-only command's policy
+// (RootCallerReadOnly, RootToolReadOnly): it makes no fchownat call.
+func (p Policy) ReadOnly() bool { return p.noChown }
+
+// plain is the policy without decision 17's exception. Decision 40's stays:
+// it is for executables (an exception to decision 21's "never OpenExec").
+// noChown stays too, so a read-only command never asks the kernel.
 func (p Policy) plain() Policy {
 	p.outsideGroup = false
-	p.noChown = false
 	return p
 }
 
@@ -105,8 +124,8 @@ func (p Policy) UID() int { return p.uid }
 func (p Policy) PrivateGroup() int { return p.upgGID }
 
 func (p Policy) String() string {
-	if p.roMount {
-		return "root, or a read-only mount"
+	if p.ownerOutside {
+		return "root, or an owner the kernel confirms is outside this user namespace"
 	}
 	if p.uid < 0 {
 		return "root"
@@ -146,8 +165,29 @@ type Error struct {
 	Path   string // the component judged, as resolved so far (for messages only)
 	Reason string
 	Owner  int64  // uid, or -1 when not known
+	Group  int64  // gid, or -1 when not known
 	Mode   uint32 // st_mode (type and permission bits), or 0 when not known
 	Err    error  // the system error, if one caused the refusal
+}
+
+// ChangedBy names who, besides root, can change the component a refusal
+// names, when that is why it was refused (decision 41's first reason): its
+// owner, its group's members, every account, or whoever made the user
+// mount it sits on. "" for a refusal of another kind.
+func (e *Error) ChangedBy() string {
+	switch {
+	case strings.HasPrefix(e.Reason, "a link not owned by root"), strings.HasPrefix(e.Reason, "a link owned by neither"):
+		return fmt.Sprintf("the owner of that link, uid %d", e.Owner)
+	case strings.HasPrefix(e.Reason, "not owned by root"), strings.HasPrefix(e.Reason, "owned by neither"):
+		return fmt.Sprintf("its owner, uid %d", e.Owner)
+	case strings.HasPrefix(e.Reason, "writable by others"):
+		return "every account"
+	case strings.HasPrefix(e.Reason, "writable by group"):
+		return fmt.Sprintf("every member of its group, gid %d", e.Group)
+	case strings.HasPrefix(e.Reason, "on a filesystem mounted nosuid"):
+		return "whoever made that mount, which an ordinary user can do, with any owner on its files"
+	}
+	return ""
 }
 
 func (e *Error) Error() string {
@@ -168,11 +208,11 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() error { return e.Err }
 
 func refuse(path, reason string, info Info) *Error {
-	return &Error{Path: path, Reason: reason, Owner: int64(info.UID), Mode: info.Mode}
+	return &Error{Path: path, Reason: reason, Owner: int64(info.UID), Group: int64(info.GID), Mode: info.Mode}
 }
 
 func failed(path, reason string, err error) *Error {
-	return &Error{Path: path, Reason: reason, Owner: -1, Err: err}
+	return &Error{Path: path, Reason: reason, Owner: -1, Group: -1, Err: err}
 }
 
 func kindWord(mode uint32) string {
@@ -306,6 +346,7 @@ type Resolver struct {
 
 	mu                sync.Mutex
 	idmapCache        map[idmapKey]idmapEntry
+	ownerCache        map[ownerKey]ownerEntry
 	outsideAccepted   map[string]bool
 	outsideUnverified map[string]bool
 }
@@ -572,14 +613,16 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				return nil, "", err
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
-			// Under RootTool, a link on a read-only mount (its directory's)
-			// is accepted whoever owns it: nobody can change it there.
-			if !p.owns(linfo.UID) && !p.onReadOnlyMount(cur.fd) {
+			// Under RootTool, an owner outside the user namespace counts as
+			// root's when the kernel confirms it (decision 40).
+			if !p.owns(linfo.UID) {
 				reason := "a link not owned by root"
 				if p.uid > 0 {
 					reason = "a link owned by neither root nor uid " + strconv.Itoa(p.uid)
 				}
-				return nil, "", refuse(path, reason, linfo)
+				if ok, why := r.linkOwnerOutside(cur.fd, c, path, linfo, p); !ok {
+					return nil, "", withWhy(refuse(path, reason, linfo), why)
+				}
 			}
 			links++
 			if links > MaxLinks {
@@ -702,20 +745,87 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
-	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) && !p.onReadOnlyMount(f.fd) {
-		return info, err
+	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
+		ok, why := r.checkOwnerOutside(f.fd, f.path, info, p, false)
+		if !ok {
+			var te *Error
+			if errors.As(err, &te) {
+				return info, withWhy(te, why)
+			}
+			return info, err
+		}
 	}
 	return info, platformJudge(f.fd, f.path, info)
 }
 
-// onReadOnlyMount: under RootTool, is the component under fd on a mount that
-// is read-only? Any error is a no.
-func (p Policy) onReadOnlyMount(fd int) bool {
-	if !p.roMount {
-		return false
+// withWhy adds to a refusal why decision 40's exception did not hold, when
+// there is something to say (an owner that reads as the overflow id).
+func withWhy(e *Error, why string) *Error {
+	if why != "" {
+		e.Reason += "; " + why
 	}
-	ro, err := readOnlyMount(fd)
-	return err == nil && ro
+	return e
+}
+
+// ownerKey memoizes decision 40's test per inode and what fstat showed.
+type ownerKey struct {
+	dev, ino  uint64
+	uid, gid  uint32
+	mode      uint32
+	readOnly  bool
+	isLinkKey bool
+}
+
+type ownerEntry struct {
+	ok       bool
+	why      string
+	ctimSec  int64
+	ctimNsec int64
+}
+
+// checkOwnerOutside is decision 40: under RootTool, a component whose only
+// fault is its owner is accepted when that owner is outside the id map of the
+// user namespace sch runs in, as the kernel confirms (platformOwnerOutsideIDMap).
+// Everything else Judge refuses stays refused: the component is judged again
+// with its owner taken as root's, and the kernel is asked only if that
+// passes. A link's mode means nothing (rule 1.10), so for one only the owner
+// counts. why, when not "", says why the exception did not hold. The answer
+// is memoized per inode, owner, group, mode and ctime, so each component is
+// asked at most once per Resolver (decision 21's memo).
+func (r *Resolver) checkOwnerOutside(fd int, path string, info Info, p Policy, isLink bool) (bool, string) {
+	if !p.ownerOutside || p.uid > 0 || p.owns(info.UID) {
+		return false, ""
+	}
+	if !isLink {
+		rest := info
+		rest.UID = 0
+		if p.Judge("", rest) != nil {
+			return false, ""
+		}
+	}
+	key := ownerKey{dev: info.Dev, ino: info.Ino, uid: info.UID, gid: info.GID, mode: info.Mode, readOnly: p.noChown, isLinkKey: isLink}
+	if r != nil {
+		if csec, cnsec, ok := statCtime(fd); ok {
+			r.mu.Lock()
+			ent, hit := r.ownerCache[key]
+			r.mu.Unlock()
+			if hit && ent.ctimSec == csec && ent.ctimNsec == cnsec {
+				return ent.ok, ent.why
+			}
+		}
+	}
+	ok, why := platformOwnerOutsideIDMap(fd, info, isLink, p.noChown)
+	if r != nil {
+		if csec, cnsec, has := statCtime(fd); has {
+			r.mu.Lock()
+			if r.ownerCache == nil {
+				r.ownerCache = make(map[ownerKey]ownerEntry)
+			}
+			r.ownerCache[key] = ownerEntry{ok: ok, why: why, ctimSec: csec, ctimNsec: cnsec}
+			r.mu.Unlock()
+		}
+	}
+	return ok, why
 }
 
 func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) bool {
@@ -889,6 +999,78 @@ func ValidName(name string) error {
 		return errors.New("an entry name with \"/\" or NUL")
 	case len(name) > 255:
 		return errors.New("an entry name longer than 255 bytes")
+	}
+	return nil
+}
+
+// OnNosuidMount reports whether what h is open on sits on a filesystem
+// mounted nosuid. Every mount an unprivileged user can make (udisks, fstab
+// "user", a macOS disk image attached without sudo, FUSE) is nosuid, and its
+// owners and modes are whatever the user put in the image.
+func (h *Handle) OnNosuidMount() (bool, error) { return onNosuidMount(h.Fd()) }
+
+// CheckTree judges the directory at path and everything below it under p,
+// for data a tool root runs loads from there as code (decision 40: the
+// Corepack cache below root's HOME, whose files Corepack's shim requires):
+// every directory and regular file must pass p, no entry may be a link or a
+// special file, and nothing may sit on a filesystem mounted nosuid (held to
+// what OpenExec asks of an executable). More than max entries, or a tree
+// deeper than 64, is a refusal. It reads names and owners only.
+func (r *Resolver) CheckTree(path string, p Policy, max int) error {
+	h, err := r.OpenDir(path, p)
+	if err != nil {
+		return err
+	}
+	n := 0
+	return checkTree(h, max, &n, 0)
+}
+
+func checkTree(h *Handle, max int, n *int, depth int) error {
+	defer h.Close()
+	if depth > 64 {
+		return failed(h.path, "more than 64 directories deep", nil)
+	}
+	nosuid, err := h.OnNosuidMount()
+	if err != nil {
+		return failed(h.path, "its filesystem cannot be examined", err)
+	}
+	if nosuid {
+		return refuse(h.path, "on a filesystem mounted nosuid (a user mount); root's tools load no code from there", h.info)
+	}
+	names, err := h.f.Readdirnames(-1)
+	if err != nil {
+		return failed(h.path, "cannot be listed", err)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		*n++
+		if *n > max {
+			return failed(h.path, fmt.Sprintf("holds more than %d entries", max), nil)
+		}
+		path := join(h.path, name)
+		var st unix.Stat_t
+		if err := unix.Fstatat(h.Fd(), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return lookupError(path, err)
+		}
+		info := StatInfo(&st)
+		switch {
+		case info.IsDir():
+			c, err := h.OpenDirAt(name)
+			if err != nil {
+				return err
+			}
+			if err := checkTree(c, max, n, depth+1); err != nil {
+				return err
+			}
+		case info.IsRegular():
+			c, err := h.OpenFileAt(name)
+			if err != nil {
+				return err
+			}
+			c.Close()
+		default:
+			return refuse(path, "not a regular file or a directory (a link or a special file where root's tool loads code)", info)
+		}
 	}
 	return nil
 }

@@ -335,14 +335,15 @@ func onNosuidMount(fd int) (bool, error) {
 	return st.Flags&unix.MNT_NOSUID != 0, nil
 }
 
-// readOnlyMount reports whether the file under fd is on a volume mounted
-// read-only (MNT_RDONLY).
-func readOnlyMount(fd int) (bool, error) {
-	var st unix.Statfs_t
-	if err := unix.Fstatfs(fd, &st); err != nil {
-		return false, err
-	}
-	return st.Flags&unix.MNT_RDONLY != 0, nil
+// platformOwnerOutsideIDMap: macOS has no user namespaces, so no owner is
+// outside an id map (decision 40 is Linux only): on a Mac, root runs only
+// root-owned tools.
+func platformOwnerOutsideIDMap(fd int, info Info, isLink, readOnly bool) (bool, string) {
+	return false, ""
+}
+
+func (r *Resolver) linkOwnerOutside(dirfd int, name, path string, linfo Info, p Policy) (bool, string) {
+	return false, ""
 }
 
 // platformGroupOutsideIDMap: macOS has no user namespaces, so no group is

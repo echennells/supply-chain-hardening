@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-roottools-product-reads-shadow
+mode=control
+match=V3D openat .*root product read /etc/shadow is not on the v3 root allowlist
+note=Review AVM1-3 (V3_ROOT_TOOLS=1): the opt-in lets the root product walk any path and read only what judging a tool needs; this program reads /etc/shadow, which round 1's opt-in allowed

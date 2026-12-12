@@ -24,15 +24,27 @@ AGENT_PATH=/home/hatch/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/
 
 # The agent's runner: a fresh shell per command, no startup files, umask 0007.
 agent() { env -i HOME="${AGENT_HOME:-/home/hatch}" PATH="$AGENT_PATH" /bin/bash --norc --noprofile -c "umask 0007; $1"; }
-# agent_ro <command>: the same, with /usr bind-mounted read-only over itself in
-# a mount namespace of its own: Hatch's image, a read-only overlay whose files
-# read as owned by nobody (here their owner, the container's root, is outside
-# the map). On the VM it is /opt/hatch-image, an overlay with the same lower
-# and upper directories as the writable /, mounted ro (Muse, 2026-12-11).
+# agent_ro <dir> <command>: the same, with <dir> bind-mounted read-only over
+# itself in a mount namespace of its own. On the VM, /opt/hatch-image is an
+# overlay with the same lower and upper directories as the writable /,
+# mounted ro (Muse, 2026-12-11). Decision 40: a read-only mount counts for
+# nothing, so this changes nothing sch decides.
 agent_ro() {
-  unshare -m --propagation private /bin/bash -c 'mount --bind /usr /usr && mount -o remount,bind,ro /usr || exit 125
-    exec env -i HOME="$1" PATH="$2" /bin/bash --norc --noprofile -c "umask 0007; $3"' _ "${AGENT_HOME:-/home/hatch}" "$AGENT_PATH" "$1"
+  unshare -m --propagation private /bin/bash -c 'mount --bind "$4" "$4" && mount -o remount,bind,ro "$4" || exit 125
+    exec env -i HOME="$1" PATH="$2" /bin/bash --norc --noprofile -c "umask 0007; $3"' _ "${AGENT_HOME:-/home/hatch}" "$AGENT_PATH" "$2" "$1"
 }
+# The images of decision 40's kernel test, each a fake npm (a script run by
+# the image's own bash) that prints a version. Every image's directories and
+# its bash are owned by this namespace's root, which the namespace's map
+# leaves out, with group NS_ROOT, so inside they read 65534:0 (owner outside
+# the map, group inside): the shape the test can confirm. The npm link and
+# its target are the image's own: in /opt/img-out the same; in
+# /opt/img-both their group is the container's 0 too (reads 65534:65534, as
+# Hatch's npm link does: the test cannot tell the owner apart); in
+# /opt/img-nobody their owner is the namespace's own nobody (65535 here,
+# 65534 inside), which the kernel lets root give that owner.
+IMAGES="out:0:$NS_ROOT both:0:0 nobody:$NS_NOGROUP:$NS_ROOT"
+img_path() { echo "/opt/img-$1/bin:$AGENT_PATH"; }
 # rows <verify --json output>: "STATUS protection | detail", one per row.
 rows() { python3 -I -c 'import json,sys
 for r in json.load(sys.stdin)["rows"]: print(r["status"], r["protection"], "|", r["detail"])' <<< "$1"; }
@@ -45,6 +57,15 @@ case ${1:-} in
   chown "$NS_ROOT:$OUTSIDE" /home/hatch /home/hatch/.npmrc /home/member /home/kept &&
   chmod 2770 /home/hatch /home/member /home/kept && chmod 600 /home/hatch/.npmrc &&
   chown "$NS_ROOT:$NS_NOGROUP" /home/shared && chmod 2770 /home/shared || { say "the shape could not be built"; exit 2; }
+  chown "$NS_ROOT:$NS_ROOT" /opt || { say "the shape could not be built"; exit 2; }
+  for i in $IMAGES; do
+    IFS=: read -r n u g <<< "$i"
+    mkdir -p "/opt/img-$n/bin" "/opt/img-$n/lib" && cp /bin/bash "/opt/img-$n/bin/bash" &&
+    printf '#!/opt/img-%s/bin/bash\ncase "$1" in --version) echo 10.9.4 ;; esac\n' "$n" > "/opt/img-$n/lib/npm-cli" &&
+    ln -s ../lib/npm-cli "/opt/img-$n/bin/npm" && chmod 755 "/opt/img-$n/lib/npm-cli" &&
+    chown -hR "0:$NS_ROOT" "/opt/img-$n" &&
+    chown -h "$u:$g" "/opt/img-$n/bin/npm" "/opt/img-$n/lib/npm-cli" || { say "the image $n could not be built"; exit 2; }
+  done
   python3 /in/nsroot.py "$NS_ROOT" 65535 \
     env -i HOME=/home/hatch PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh inside
   FAILS=$((FAILS + $?))
@@ -59,6 +80,12 @@ case ${1:-} in
   expect_eq "~/.npmrc after the merge: owner, group, mode" "$NS_ROOT:$OUTSIDE:600" "$(stat -c %u:%g:%a /home/hatch/.npmrc)"
   expect "nothing under /home has the namespace's group 65534, but the home made with it" \
     sh -c '[ "$(find /home -gid '"$NS_NOGROUP"' | sort | tr "\n" " ")" = "/home/shared " ]'
+  say "== seen from outside the namespace: decision 40's question changed no owner"
+  for i in $IMAGES; do
+    IFS=: read -r n u g <<< "$i"
+    expect_eq "/opt/img-$n/bin/npm (the link) and its target: owner, group" "$u:$g $u:$g" \
+      "$(stat -c %u:%g "/opt/img-$n/bin/npm" "/opt/img-$n/lib/npm-cli" | tr '\n' ' ' | sed 's/ $//')"
+  done
   finish ;;
 kept)
   say "== CONTROL: a process that kept a group from outside the map"
@@ -109,9 +136,13 @@ expect "no ~/.npmrc at the passwd home" sh -c '[ ! -e /root/.npmrc ]'
 expect "nothing was written under /etc" sh -c '[ ! -e /etc/npmrc ] && [ ! -e /etc/pip.conf ] && [ ! -e /etc/profile.d/supply-chain-hardening.sh ]'
 
 # Decision 38: --home-only as root reads tool versions; here every tool's
-# path is nobody's on a writable mount, so none passes the rule and none runs.
+# path reads as nobody's, with the group nobody's too (the container's root
+# and its group 0 are outside the map), as Hatch's npm link does: decision
+# 40's test cannot tell that owner from the namespace's own nobody, so none
+# passes the rule and none runs. Decision 41: the note names who can change
+# it and what to do.
 expect "root's --home-only no longer says it runs no tool" no_line "sch runs no tool as root" "$out"
-expect "npm was not run, and the note says why" has_line "^note: /usr/bin/npm: not run as root, so its version is not known: .*decision 38.*/usr: not owned by root" "$out"
+expect "npm was not run, and the note says why" has_line "^note: /usr/bin/npm: not run as root, so its version is not known: /usr can be changed by its owner, uid 65534, not only by root.*install it root-owned, or run sch verify as yourself.*its group reads as the overflow id too" "$out"
 
 say "== a second run changes nothing"
 out=$(agent 'cd / && sch apply --home-only' 2>&1); rc=$?
@@ -125,18 +156,47 @@ expect "CONTROL: without --home-only, root keeps decision 1" has_line "^WEAK roo
 expect "CONTROL: and checks nothing of HOME's" no_line "^[A-Z/]+ npm lifecycle scripts blocked " "$rs"
 out=$(agent 'cd / && sch verify --home-only --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
 say "$rs" | cut -c1-240
-expect "CONTROL: --home-only, with npm nobody's on a writable mount: not run, and the row says why" \
-  has_line "^WEAK npm lifecycle scripts blocked \| could not be checked: .*decision 38.*/usr: not owned by root" "$rs"
+expect "--home-only, with npm reading as nobody's: not run, a GAP that names who can change it and what to do (decision 41)" \
+  has_line "^GAP npm lifecycle scripts blocked \| /usr/bin/npm was not run: /usr can be changed by its owner, uid 65534, not only by root.*install it root-owned, or run sch verify as yourself" "$rs"
+expect "no row says it could not be checked (round 1's WEAK)" no_line "could not be checked" "$rs"
 expect "it reads HOME's files" has_line "^OK npm user config credentials|^[A-Z/]+ npmrc credentials|/home/hatch" "$rs"
 expect "it is not decision 1's mode" no_line "zero-exec" "$rs"
-out=$(agent_ro 'cd / && sch verify --home-only --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+out=$(agent_ro /usr 'cd / && sch verify --home-only --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
 say "$rs" | grep -E 'npm' | cut -c1-240
-expect "with /usr read-only: npm (nobody's) is run and its rows checked" has_line "^OK npm lifecycle scripts blocked " "$rs"
-expect "no npm row says it could not be checked" no_line "^[A-Z/]+ npm .*could not be checked" "$rs"
-out=$(agent_ro 'cd / && sch preflight --home-only' 2>&1)
+expect "with /usr read-only, npm is still not run (decision 40; round 1 ran it)" \
+  has_line "^GAP npm lifecycle scripts blocked \| /usr/bin/npm was not run: /usr can be changed by its owner, uid 65534" "$rs"
+out=$(agent_ro /usr 'cd / && sch preflight --home-only' 2>&1)
 say "$out" | grep '^note:' | cut -c1-200
-expect "with /usr read-only, preflight --home-only reads npm's version" has_line "^note: npm publish-age gate: npm [0-9]+\.[0-9]+\.[0-9]+ does not implement" "$out"
+expect "with /usr read-only, preflight --home-only does not run npm either" has_line "^note: /usr/bin/npm: not run as root" "$out"
+expect "and reads no version from it" no_line "^note: npm publish-age gate: npm [0-9]" "$out"
 expect "the passwd home is still untouched" sh -c '[ ! -e /root/.npmrc ]'
+
+say "== decision 40: an owner outside the map, which the kernel confirms"
+expect_eq "/opt/img-out/bin/npm, the link and its target, read as" "65534:0 65534:0" "$(stat -c %u:%g /opt/img-out/bin/npm /opt/img-out/lib/npm-cli | tr '\n' ' ' | sed 's/ $//')"
+expect "the kernel refuses to give it that owner" sh -c '! chown -h 65534 /opt/img-out/bin/npm'
+out=$(env -i HOME=/home/hatch PATH="$(img_path out)" /bin/bash --norc --noprofile -c 'umask 0007; cd / && sch apply --home-only' 2>&1); rc=$?
+say "$out" | grep -E '^note: .*npm' | cut -c1-200
+expect_eq "sch apply --home-only exit status" 0 "$rc"
+expect "npm, owned outside the map, was run as root: its version was read" has_line "^note: npm publish-age gate: npm 10\.9\.4 does not implement" "$out"
+expect "and no note says it was not run" no_line "^note: /opt/img-out/bin/npm: not run as root" "$out"
+out=$(env -i HOME=/home/hatch PATH="$(img_path out)" /bin/bash --norc --noprofile -c 'umask 0007; cd / && sch preflight --home-only' 2>&1)
+# Its PATH directory, owned outside the map too, fails the read-only rule,
+# so preflight does not search it (and prints no note for it).
+expect "preflight, which is read-only, does not ask the kernel and does not run it (decision 21)" \
+  no_line "^note: npm publish-age gate: npm 10\.9\.4" "$out"
+out=$(env -i HOME=/home/hatch PATH="$(img_path out)" /bin/bash --norc --noprofile -c 'umask 0007; cd / && sch verify --home-only --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
+expect "nor does verify; its rows say so (decision 41)" \
+  has_line "^GAP npm age gate \| /opt/img-out/bin/npm was not run: .*this command is read-only and does not ask the kernel" "$rs"
+for c in "both|its group reads as the overflow id too" "nobody|the kernel let root set that owner"; do
+  n=${c%%|*} why=${c#*|}
+  out=$(env -i HOME=/home/hatch PATH="$(img_path "$n")" /bin/bash --norc --noprofile -c 'umask 0007; cd / && sch apply --home-only' 2>&1)
+  expect "CONTROL /opt/img-$n: not run, and the note says why ($why)" has_line "^note: /opt/img-$n/bin/npm: not run as root, so its version is not known: .*$why" "$out"
+  expect "CONTROL /opt/img-$n: no version read" no_line "^note: npm publish-age gate: npm 10\.9\.4" "$out"
+done
+out=$(AGENT_PATH="$(img_path out)" agent_ro /opt/img-out/lib/npm-cli 'cd / && sch apply --home-only' 2>&1)
+expect "CONTROL /opt/img-out's npm on a read-only mount: the kernel cannot be asked, so it is not run" \
+  has_line "^note: /opt/img-out/bin/npm: not run as root, so its version is not known: .*read-only mount.*EROFS" "$out"
+expect "CONTROL /opt/img-out's npm on a read-only mount: no version read" no_line "^note: npm publish-age gate: npm 10\.9\.4" "$out"
 
 say "== CONTROL: the exception is for root's own files, not for the program root runs its system half from"
 out=$(agent 'cd / && sch apply' 2>&1); rc=$?

@@ -2500,9 +2500,96 @@ class V3DefaultDenyGate(unittest.TestCase):
         wr = '11 openat(AT_FDCWD</>, "/usr/share/npm.json", O_WRONLY|O_TRUNC|O_CLOEXEC) = 3</usr/share/npm.json>\n'
         bad = self._v3_rules(self._run(tr("/usr/lib/npm-cli.js", wr), extra=extra, v3_allow_tools=True, v3_home_only=True))
         self.assertTrue(any("write /usr/share/npm.json" in r["why"] for r in bad), bad)
-        # Reads: any canonical path with the opt-in; not without it.
-        self.assertTrue(check.V3Policy(allow_tools=True).allow_read("/usr/share/npm.json"))
-        self.assertFalse(check.V3Policy().allow_read("/usr/share/npm.json"))
+        # Reads (review AVM1-3): the opt-in lets the product walk any path
+        # and read only what judging a tool needs, not every file.
+        self.assertFalse(check.V3Policy(allow_tools=True).allow_read("/usr/share/npm.json"))
+        self.assertTrue(check.V3Policy(allow_tools=True).allow_read("/usr/share/npm.json", walk=True))
+        self.assertFalse(check.V3Policy().allow_read("/usr/share/npm.json", walk=True))
+
+    def test_avm1_3_root_tools_product_reads(self):
+        """Review AVM1-3: with --v3-allow-root-tools the root product's own
+        reads keep the default-deny gate. It may walk any path (a stat, a
+        link's target, an O_PATH or O_DIRECTORY open), read the #! line of an
+        executable, list a directory, and read an npm's package.json; any
+        other content is a V3D, as without the opt-in. On 4b5d652 the opt-in
+        allowed every read (the reviewer's t_allow_tools_reads.py: /etc/shadow
+        gave no violation, mallory's ~/.npmrc only an R1b)."""
+        extra = {"/etc/shadow": ("file", ROOT, ROOT, 0o640, "root:x"),
+                 "/root/.ssh": ("dir", ROOT, ROOT, 0o700),
+                 "/root/.ssh/id_ed25519": ("file", ROOT, ROOT, 0o600, "KEY"),
+                 "/home/mallory/.npmrc": ("file", MAL, MAL, 0o644, "x=1"),
+                 "/usr/lib/node_modules": ("dir", ROOT, ROOT, 0o755),
+                 "/usr/lib/node_modules/npm": ("dir", ROOT, ROOT, 0o755),
+                 "/usr/lib/node_modules/npm/package.json": ("file", ROOT, ROOT, 0o644, "{}"),
+                 "/usr/lib/node_modules/npm/README.md": ("file", ROOT, ROOT, 0o644, "x"),
+                 "/usr/local/bin/pnpm": ("file", ROOT, ROOT, 0o755, "#!/usr/bin/env node\n")}
+        end = '10 +++ exited with 0 +++\n'
+        def op(path, flags="O_RDONLY|O_CLOEXEC"):
+            return '10 openat(AT_FDCWD</>, "%s", %s) = 3<%s>\n' % (path, flags, path)
+        for path in ("/etc/shadow", "/home/mallory/.npmrc", "/usr/lib/node_modules/npm/README.md"):
+            with self.subTest(content=path):
+                ck = self._run(op(path) + end, extra=extra, v3_allow_tools=True, v3_home_only=True)
+                self.assertTrue(self._v3_rules(ck), path)
+        ck = self._run(op("/home/mallory/.npmrc") + end, extra=extra, v3_allow_tools=True, v3_home_only=True)
+        self.assertIn("R1b", rules(ck))
+        for line in (op("/usr/local/bin/pnpm"), op("/usr/lib/node_modules/npm/package.json"),
+                     op("/usr/lib/node_modules", "O_RDONLY|O_DIRECTORY|O_CLOEXEC"),
+                     op("/etc/shadow", "O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH"),
+                     '10 newfstatat(AT_FDCWD</>, "/home/mallory/.npmrc", {st_mode=S_IFREG|0644, st_size=3, ...}, AT_SYMLINK_NOFOLLOW) = 0\n'):
+            with self.subTest(walk=line):
+                self.assertEqual(self._v3_rules(self._run(line + end, extra=extra, v3_allow_tools=True, v3_home_only=True)), [])
+                # CONTROL: without the opt-in each is a V3D.
+                self.assertTrue(self._v3_rules(self._run(line + end, extra=extra, v3_home_only=True)))
+        # Root's own home is readable either way; a tool's reads are R1b's.
+        self.assertEqual(self._v3_rules(self._run(op("/root/.ssh/id_ed25519") + end, extra=extra, v3_allow_tools=True, v3_home_only=True)), [])
+
+    def test_decision40_tool_id_map_reads(self):
+        """Decision 40: root reads its own uid map and the overflow uid before
+        it counts a tool's file whose owner reads as the overflow id as
+        root's: only with both --v3-allow-id-map and --v3-allow-root-tools,
+        read-only, by those names."""
+        end = '10 +++ exited with 0 +++\n'
+        ok = ('10 openat(AT_FDCWD</>, "/proc/self/uid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/uid_map>\n'
+              '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 4</proc/sys/kernel/overflowuid>\n')
+        self.assertEqual(self._v3_rules(self._run(ok + end, v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)), [])
+        for kw in ({"v3_allow_id_map": True}, {"v3_allow_tools": True}, {}):
+            with self.subTest(**{k: True for k in kw}):
+                self.assertTrue(self._v3_rules(self._run(ok + end, v3_home_only=True, **kw)))
+        wr = '10 openat(AT_FDCWD</>, "/proc/self/uid_map", O_WRONLY|O_CLOEXEC) = 3</proc/10/uid_map>\n'
+        self.assertTrue(self._v3_rules(self._run(wr + end, v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)))
+
+    def test_decision40_owner_question(self):
+        """Decision 40: the kernel test asks, on the walk's own descriptor,
+        to set the overflow uid (refused for an owner outside the namespace)
+        and, as the control, to change nothing. Allowed only with both
+        opt-ins; any other chown, or that one taking effect on a file that
+        was not already the overflow id's, is a V3D."""
+        extra = {"/opt/img": ("dir", 65534, 0, 0o755),
+                 "/opt/img/npm": ("file", 65534, 0, 0o755, "\x7fELF"),
+                 "/usr/bin/true": ("file", ROOT, ROOT, 0o755, "\x7fELF")}
+        end = '10 +++ exited with 0 +++\n'
+        def fd(path):
+            return '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH) = 5<%s>\n' % (path, path)
+        def ch(path, u, g, ret="0"):
+            return '10 fchownat(5<%s>, "", %s, %s, AT_EMPTY_PATH) = %s\n' % (path, u, g, ret)
+        kw = dict(extra=extra, v3_allow_tools=True, v3_allow_id_map=True, v3_home_only=True)
+        good = fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1, "-1 EPERM (Operation not permitted)") + ch("/opt/img/npm", -1, -1)
+        self.assertEqual(self._v3_rules(self._run(good + end, **kw)), [])
+        ro = fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1, "-1 EROFS (Read-only file system)")
+        self.assertEqual(self._v3_rules(self._run(ro + end, **kw)), [])
+        nobody = fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1)   # its own nobody: no change
+        self.assertEqual(self._v3_rules(self._run(nobody + end, **kw)), [])
+        for name, bad in (
+                ("CONTROL: without the opt-ins", None),
+                ("a file of root's given the overflow id", fd("/usr/bin/true") + ch("/usr/bin/true", 65534, -1)),
+                ("another owner", fd("/opt/img/npm") + ch("/opt/img/npm", 1000, -1, "-1 EPERM (Operation not permitted)")),
+                ("a group", fd("/opt/img/npm") + ch("/opt/img/npm", -1, 65534, "-1 EPERM (Operation not permitted)")),
+                ("by name, not on the descriptor", '10 fchownat(AT_FDCWD</>, "/opt/img/npm", 65534, -1, 0) = -1 EPERM (Operation not permitted)\n')):
+            with self.subTest(name):
+                if bad is None:
+                    self.assertTrue(self._v3_rules(self._run(good + end, extra=extra, v3_home_only=True)))
+                else:
+                    self.assertTrue(self._v3_rules(self._run(bad + end, **kw)), name)
 
     def test_v3g2_3_allow_exec_execveat_empty_path_and_proc_fd_allowed(self):
         extra = {

@@ -4,8 +4,10 @@
 # would and runs the tools that pass the root tool rule (V3_ROOT_TOOLS=1: each
 # exec must pass R1's test with its interpreter; what runs is judged by R1-R5).
 # Verify writes nothing (V3_NO_WRITES=1), its tools included. Mallory's bun,
-# deno and composer come first on PATH and are not run: their rows say they
-# could not be checked. v3-07 is sch verify as root without --home-only.
+# deno and composer come first on PATH and are not run: their rows are gaps
+# that name who can change them and what to do (decision 41). v3-07 is sch
+# verify as root without --home-only; v3-10 puts mallory's files on
+# read-only binds.
 DESC="sch verify --home-only as root with HOME=/root, from /home/mallory (v3 default-deny, zero writes)"
 NEED_SCH=1
 SCENARIO_RULES=v3-deny
@@ -32,6 +34,6 @@ control_check() {
   control_expect "sch verify --home-only printed JSON with tools_seen" grep -q '"tools_seen"' "$OUT/entry.log"
   control_expect "it is not decision 1's zero-exec mode" sh -c '! grep -q "root zero-exec mode" "$1"' sh "$OUT/entry.log"
   control_expect "npm was run: its version is in a row" grep -Eq 'npm [0-9]+\.[0-9]+\.[0-9]+ does NOT implement min-release-age' "$OUT/entry.log"
-  control_expect "mallory's bun was not run: its row says why" grep -q '/home/mallory/.bun/bin/bun does not: /home/mallory' "$OUT/entry.log"
+  control_expect "mallory's bun was not run: its row says why" grep -q '/home/mallory/.bun/bin/bun was not run: /home/mallory can be changed by its owner, uid 1001' "$OUT/entry.log"
   control_expect "nothing written under /root" sh -c '[ "$(ls -A /root | tr "\n" " ")" = ".bashrc .config .profile " ] && [ -z "$(find /root/.config -newer /proc/1)" ]'
 }

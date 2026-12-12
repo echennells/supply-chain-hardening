@@ -359,6 +359,15 @@ func cmdPreflight(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
+	// As for apply and verify (review AVM1-2): --home-only as root checks
+	// root's own HOME and runs root's tools, which is not what someone who
+	// ran sudo means. These variables only pick this message; the boundary
+	// is the root tool rule and decision 40, which hold without them (plain
+	// su sets none).
+	if os.Geteuid() == 0 && f.homeOnly && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
+		fmt.Fprintln(stderr, "sch preflight: --home-only checks the caller's own HOME; run it as yourself, not under sudo")
+		return 2
+	}
 	f.dryRun = true
 	return both(f, nil, stdout, stderr, true)
 }

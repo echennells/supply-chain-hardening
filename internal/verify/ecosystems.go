@@ -25,14 +25,15 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 		// Decision 38: the first file of that name decides, as the shell's
 		// lookup would; one root does not run is reported, never skipped.
 		var err error
-		virt, bin, err = probe.LookRootTool(c.opts.Resolver, c.rootHost, name, c.rootSearch, c.searchPath)
+		virt, bin, err = probe.LookRootTool(c.opts.Resolver, c.toolPol, c.rootHost, name, c.rootSearch, c.searchPath)
 		if virt != "" && c.homeRefused != "" {
 			c.refused[name] = c.homeRefused
-			return "", "", false
+			return virt, "", false
 		}
 		if err != nil {
-			c.refused[name] = fmt.Sprintf("as root, sch runs a tool only when every part of its path is root's and not writable by others, or on a read-only mount, and its interpreter passes the same rule (decision 38); %s does not: %v", trust.Quote(virt), err)
-			return "", "", false
+			// Decision 41's first reason: who else can change it, and the way out.
+			c.refused[name] = fmt.Sprintf("%s was not run: %s", trust.Quote(virt), probe.RootToolRefusal(err))
+			return virt, "", false
 		}
 	} else {
 		virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
@@ -49,7 +50,7 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 // name on the search path counts whether or not root would run it.
 func (c *runCtx) hasTool(name string) bool {
 	if c.rootTools {
-		virt, _, _ := probe.LookRootTool(c.opts.Resolver, c.rootHost, name, c.rootSearch, c.searchPath)
+		virt, _, _ := probe.LookRootTool(c.opts.Resolver, c.toolPol, c.rootHost, name, c.rootSearch, c.searchPath)
 		if virt != "" {
 			c.checkedTools[name] = virt
 		}
@@ -113,10 +114,35 @@ func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string)
 
 func (c *runCtx) absRow(protection, detail string) {
 	if why := c.refusedFor(detail); why != "" {
-		c.report.add(StatusWEAK, EvidenceFunctional, protection, "could not be checked: "+why, rowMeta{})
+		// Decision 41: a protection sch cannot confirm is a GAP.
+		c.report.add(StatusGAP, EvidenceFunctional, protection, why, rowMeta{class: ClassToolchain})
 		return
 	}
 	c.report.add(StatusNA, c.report.absentEvidence(), protection, detail, rowMeta{skipTools: true})
+}
+
+// unconfirmed is decision 41: a protection sch cannot confirm through the
+// tool is a GAP. fileGap, when not "", is what sch's own check of the
+// configuration file found missing or wrong: that stays the reason whatever
+// the tool does (review AVM1-4; class config, so --fail-on=config fails on
+// it). Otherwise the reason is why, why the tool did not confirm it (class
+// toolchain): toolWhy's two texts.
+func (c *runCtx) unconfirmed(protection, why, fileGap string) {
+	if fileGap != "" {
+		c.report.add(StatusGAP, EvidencePresent, protection, fileGap+"; also, "+why, rowMeta{class: ClassConfig})
+		return
+	}
+	c.report.add(StatusGAP, EvidenceFunctional, protection, why, rowMeta{class: ClassToolchain})
+}
+
+// toolWhy is why name's protections cannot be confirmed through it
+// (decision 41): root does not run the one found (who else can change it,
+// and what to do), or it gave no version (what to run).
+func (c *runCtx) toolWhy(name, virt string) string {
+	if why := c.refused[name]; why != "" {
+		return why
+	}
+	return c.noVersionWhy(name, virt)
 }
 
 // refusedFor: when detail says a tool is not installed and one was found
@@ -145,24 +171,23 @@ func (c *runCtx) refusedFor(detail string) string {
 	return ""
 }
 
-// notChecked reports protections that need the version a tool did not give.
-// Nothing shows them missing, so they are not gaps, and nothing shows them
-// in force, so they are not coverage: WEAK, saying they could not be checked
-// and why. DECISION FOR ERIC: v2 reports such a tool's rows as gaps
-// (files/verify-probes.sh, the pnpm, yarn and bun rows); this round makes
-// them WEAK, as asked (reports/v3/2e-agent-vms-round-1.md, item 4).
+// notChecked reports protections that need the version a tool did not give
+// (decision 41's second reason): GAP, saying what to run. Before decision 41
+// they were WEAK "could not be checked"; v2 reports them as gaps too
+// (files/verify-probes.sh, the pnpm, yarn and bun rows).
 func (c *runCtx) notChecked(tool, virt string, protections ...string) {
 	why := c.noVersionWhy(tool, virt)
 	for _, p := range protections {
-		c.report.add(StatusWEAK, EvidenceFunctional, p, "could not be checked: "+why, rowMeta{})
+		c.unconfirmed(p, why, "")
 	}
 }
 
-// noVersionWhy says why tool gave no version: the plain fact, and for a
-// Corepack shim (a file below a corepack directory, as v2 tells one) the
-// cache it was given, or why it was given none.
+// noVersionWhy is decision 41's second text: tool gave no version, so sch
+// cannot confirm what needs it, and what to run. For a Corepack shim (a file
+// below a corepack directory, as v2 tells one), also the cache it was given,
+// or why it was given none.
 func (c *runCtx) noVersionWhy(tool, virt string) string {
-	what := fmt.Sprintf("`%s --version` from / printed no version", tool)
+	what := fmt.Sprintf("%s gave no version (`%s --version`, run from /, printed none), so sch cannot confirm this; run `%s --version` to see what it says", trust.Quote(virt), tool, trust.ShellWord(virt))
 	h, err := c.opts.Resolver.OpenFile(virt, c.opts.Policy)
 	if err != nil {
 		return what
@@ -176,13 +201,26 @@ func (c *runCtx) noVersionWhy(tool, virt string) string {
 	if c.corepack.Why == "" {
 		where = fmt.Sprintf("Corepack found no %s it could run in its cache %s", tool, trust.Quote(c.corepack.Dir))
 	}
-	return fmt.Sprintf("%s is a Corepack shim and %s: %s; the verifier keeps Corepack offline (COREPACK_ENABLE_NETWORK=0), so it downloads nothing", trust.Quote(virt), what, where)
+	return fmt.Sprintf("%s is a Corepack shim and gave no version, so sch cannot confirm this: %s, and sch keeps Corepack offline (COREPACK_ENABLE_NETWORK=0), so it downloads nothing; run `%s --version` once with the network on, as this account, so Corepack caches %s", trust.Quote(virt), where, tool, tool)
 }
 
 // ---- 1. npm ----
 
 func (c *runCtx) checkNpm() {
 	virt, bin, ok := c.findTool("npm")
+	if !ok && c.refused["npm"] != "" {
+		// Decision 41; what sch's own read of ~/.npmrc finds missing stays
+		// a config gap whatever npm would say (review AVM1-4).
+		gap := ""
+		data, has := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc"))
+		if v, set := npmrc.EffectiveIgnoreScripts(data); !has || !set || !v {
+			gap = "~/.npmrc missing ignore-scripts=true"
+		}
+		c.unconfirmed("npm lifecycle scripts blocked", c.toolWhy("npm", virt), gap)
+		c.unconfirmed("npm age gate", c.toolWhy("npm", virt), "")
+		c.unconfirmed("npm repo config override", c.toolWhy("npm", virt), "")
+		return
+	}
 	if !ok {
 		c.absRow("npm lifecycle scripts blocked", "npm not installed")
 		c.absRow("npm age gate", "npm not installed")
@@ -270,9 +308,7 @@ func (c *runCtx) checkNpm() {
 	wantDays := policy.NpmMinReleaseAgeDays(c.wantHours)
 	switch {
 	case ver == nil:
-		c.report.add(StatusGAP, EvidenceFunctional, "npm age gate",
-			fmt.Sprintf("npm (%s) did not report a valid semver version; age gate could not be judged", trust.Quote(virt)),
-			rowMeta{class: ClassToolchain})
+		c.unconfirmed("npm age gate", c.noVersionWhy("npm", virt), "")
 	case ver.Less(policy.MustVersion("11.10.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "npm age gate",
 			fmt.Sprintf("npm %s does NOT implement min-release-age (added in npm 11.10.0); key is written where safe and activates once npm >= 11.10.0", verStr),
@@ -602,9 +638,7 @@ func (c *runCtx) checkPnpm() {
 	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
-		c.notChecked("pnpm", pnpmVirt, "pnpm lifecycle scripts blocked", "pnpm age gate")
-		c.report.add(StatusWEAK, EvidencePresent, "pnpm repo config override",
-			"pnpm did not report a version; project override precedence not verified", rowMeta{})
+		c.notChecked("pnpm", pnpmVirt, "pnpm lifecycle scripts blocked", "pnpm age gate", "pnpm repo config override")
 		return
 	}
 
@@ -787,24 +821,40 @@ func (c *runCtx) checkPnpm() {
 
 func (c *runCtx) checkBun() {
 	virt, bin, ok := c.findTool("bun")
-	c.checkBunRuntime(virt, ok)
-	if !ok {
-		c.absRow("bun install scripts blocked", "bun not installed")
-		c.absRow("bun install age gate", "bun not installed")
-		return
-	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
-	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
+	c.checkBunRuntime(virt, virt != "")
 	bunPath := filepath.Join(c.opts.Home, ".bunfig.toml")
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 		bunPath = filepath.Join(x, ".bunfig.toml")
 	}
 	data, hasCfg := c.readUserFile(bunPath)
 	body := string(data)
+	wantSec := policy.BunMinReleaseAgeSeconds(c.wantHours)
+	bunAge, hasBunAge := findTOMLInt(body, "minimumReleaseAge")
+	// Review AVM1-4: what sch's own check of the file finds missing is a
+	// gap whatever bun does.
+	scriptsGap, ageGap := "", ""
+	if !(hasCfg && bunIgnoreScriptsRe.MatchString(body)) {
+		scriptsGap = fmt.Sprintf("%s missing ignoreScripts = true", trust.Quote(bunPath))
+	}
+	if !(hasCfg && hasBunAge && bunAge >= wantSec) {
+		ageGap = fmt.Sprintf("%s missing minimumReleaseAge >= %d", trust.Quote(bunPath), wantSec)
+	}
+	if !ok {
+		if c.refused["bun"] != "" {
+			c.unconfirmed("bun install scripts blocked", c.toolWhy("bun", virt), scriptsGap)
+			c.unconfirmed("bun install age gate", c.toolWhy("bun", virt), ageGap)
+			return
+		}
+		c.absRow("bun install scripts blocked", "bun not installed")
+		c.absRow("bun install age gate", "bun not installed")
+		return
+	}
+	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
+	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 
 	switch {
 	case !verOK || !hasVer:
-		c.notChecked("bun", virt, "bun install scripts blocked")
+		c.unconfirmed("bun install scripts blocked", c.toolWhy("bun", virt), scriptsGap)
 	case ver.Less(policy.MustVersion("1.2.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
 			fmt.Sprintf("bun %s ignores ignoreScripts (added in bun 1.2.0)", verStr), rowMeta{class: ClassToolchain})
@@ -817,11 +867,9 @@ func (c *runCtx) checkBun() {
 			fmt.Sprintf("%s missing ignoreScripts = true", trust.Quote(bunPath)), rowMeta{class: ClassConfig})
 	}
 
-	wantSec := policy.BunMinReleaseAgeSeconds(c.wantHours)
-	bunAge, hasBunAge := findTOMLInt(body, "minimumReleaseAge")
 	switch {
 	case !verOK || !hasVer:
-		c.notChecked("bun", virt, "bun install age gate")
+		c.unconfirmed("bun install age gate", c.toolWhy("bun", virt), ageGap)
 	case ver.Less(policy.MustVersion("1.3.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
 			fmt.Sprintf("bun %s has no minimumReleaseAge (added in bun 1.3.0)", verStr), rowMeta{class: ClassToolchain})
@@ -854,7 +902,10 @@ func (c *runCtx) checkBun() {
 // Phase 3, so both are gaps of the toolchain class whatever the wrapper rows
 // say (they say whether wrappers were asked for, not what bun does).
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
-	bunxVirt, _, hasBunx := c.findTool("bunx")
+	// Whether root would run them or not (decision 38), they are there and
+	// not wrapped: these rows need no answer from them.
+	bunxVirt, _, _ := c.findTool("bunx")
+	hasBunx := bunxVirt != ""
 	wrapper := "only a wrapper closes this (v3 wrappers: Phase 3)"
 	if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
@@ -888,7 +939,28 @@ var (
 )
 
 func (c *runCtx) checkUV() {
-	_, bin, ok := c.findTool("uv")
+	uvVirt, bin, ok := c.findTool("uv")
+	if !ok && c.refused["uv"] != "" {
+		userUVPath := filepath.Join(c.xdg, "uv", "uv.toml")
+		userData, hasUser := c.readUserFile(userUVPath)
+		sysData, hasSys := c.readTrustedRootFile("/etc/uv", "uv.toml")
+		body := string(userData) + "\n" + string(sysData)
+		buildGap, ageGap := "", ""
+		if !hasUser && !hasSys {
+			buildGap = "neither user uv.toml nor /etc/uv/uv.toml exists"
+			ageGap = buildGap
+		} else {
+			if !uvNoBuildRe.MatchString(body) {
+				buildGap = "uv.toml missing no-build = true"
+			}
+			if findTOMLString(body, "exclude-newer") == "" {
+				ageGap = "uv.toml has no cutoff configured"
+			}
+		}
+		c.unconfirmed("uv sdist builds blocked", c.toolWhy("uv", uvVirt), buildGap)
+		c.unconfirmed("uv age gate", c.toolWhy("uv", uvVirt), ageGap)
+		return
+	}
 	if !ok {
 		c.absRow("uv", "uv not installed")
 		return
@@ -1155,14 +1227,27 @@ func (c *runCtx) checkPipAndPoetry() {
 	}
 
 	poetryVirt, poetryBin, hasPoetry := c.findTool("poetry")
+	wantPDays := policy.PoetryMinReleaseAgeDays(c.wantHours)
+	poetryFileGap := func() string {
+		pPath := filepath.Join(c.xdg, "pypoetry", "config.toml")
+		data, ok := c.readUserFile(pPath)
+		if d, has := findTOMLSectionInt(string(data), "solver", "min-release-age"); ok && has && d >= wantPDays {
+			return ""
+		}
+		return fmt.Sprintf("%s missing active [solver] min-release-age >= %d", trust.Quote(pPath), wantPDays)
+	}
 	if !hasPoetry {
+		if c.refused["poetry"] != "" {
+			c.unconfirmed("poetry publish-age gate", c.toolWhy("poetry", poetryVirt), poetryFileGap())
+			return
+		}
 		c.absRow("poetry publish-age gate", "poetry not installed")
 		return
 	}
 	pvOut, pvOK := c.runTool(poetryBin, c.childEnv, "--no-plugins", "--version")
 	pv, pvStr, hasPV := probe.ExtractSemver(firstLine(pvOut))
 	if !pvOK || !hasPV {
-		c.notChecked("poetry", poetryVirt, "poetry publish-age gate")
+		c.unconfirmed("poetry publish-age gate", c.toolWhy("poetry", poetryVirt), poetryFileGap())
 	} else if pv.Less(policy.MustVersion("2.4.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "poetry publish-age gate",
 			fmt.Sprintf("poetry %s has no solver.min-release-age (added in poetry 2.4.0)", pvStr),
@@ -1369,6 +1454,19 @@ func (c *runCtx) checkGo() {
 
 func (c *runCtx) checkComposer() {
 	composerVirt, bin, ok := c.findTool("composer")
+	composerFileGap := func() string {
+		if _, has := c.readComposerGlobalConfig(); has {
+			return ""
+		}
+		return "no trusted global config.json exists"
+	}
+	if !ok && c.refused["composer"] != "" {
+		c.unconfirmed("composer config in effect", c.toolWhy("composer", composerVirt), composerFileGap())
+		for _, p := range []string{"composer plugin execution blocked", "composer audit blocking", "composer publish-age gate", "composer lifecycle scripts blocked", "composer repo config override"} {
+			c.unconfirmed(p, c.toolWhy("composer", composerVirt), "")
+		}
+		return
+	}
 	if !ok {
 		c.absRow("composer config in effect", "composer not installed")
 		c.absRow("composer plugin execution blocked", "composer not installed")
@@ -1382,7 +1480,7 @@ func (c *runCtx) checkComposer() {
 	verOut, verOK := c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "--version")
 	ver := probe.ParseComposerVersion(verOut)
 	if !verOK || ver == nil {
-		c.notChecked("composer", composerVirt, "composer config in effect")
+		c.unconfirmed("composer config in effect", c.toolWhy("composer", composerVirt), composerFileGap())
 		return
 	}
 	verStr := ver.String()
@@ -1939,6 +2037,22 @@ func missingComposerSkipEvents(raw string) []string {
 
 func (c *runCtx) checkBundler() {
 	bundleVirt, bin, ok := c.findTool("bundle")
+	if !ok && c.refused["bundle"] != "" {
+		cfgData, hasCfg := c.readUserFile(filepath.Join(c.opts.Home, ".bundle", "config"))
+		frozenGap := ""
+		if !(hasCfg && strings.EqualFold(parseYAMLKeyVal(string(cfgData), "BUNDLE_FROZEN"), "true")) {
+			frozenGap = "~/.bundle/config missing BUNDLE_FROZEN: true"
+		}
+		cdGap := ""
+		want := policy.BundlerCooldownDays(c.wantHours)
+		if d, err := strconv.Atoi(parseYAMLKeyVal(string(cfgData), "BUNDLE_COOLDOWN")); !hasCfg || err != nil || d < want {
+			cdGap = fmt.Sprintf("~/.bundle/config missing BUNDLE_COOLDOWN >= %d day(s)", want)
+		}
+		c.unconfirmed("bundler lockfile pinning", c.toolWhy("bundle", bundleVirt), frozenGap)
+		c.unconfirmed("bundler publish-age gate", c.toolWhy("bundle", bundleVirt), cdGap)
+		c.unconfirmed("bundler local config override", c.toolWhy("bundle", bundleVirt), "")
+		return
+	}
 	if !ok {
 		c.absRow("bundler lockfile pinning", "bundler not installed")
 		c.absRow("bundler publish-age gate", "bundler not installed")
@@ -1969,7 +2083,11 @@ func (c *runCtx) checkBundler() {
 		}
 	}
 	if !verOK || !hasVer {
-		c.notChecked("bundle", bundleVirt, "bundler publish-age gate")
+		cdGap := ""
+		if !(hasCfg && cdErr == nil && cdDays >= wantBundlerDays) {
+			cdGap = fmt.Sprintf("~/.bundle/config missing BUNDLE_COOLDOWN >= %d day(s)", wantBundlerDays)
+		}
+		c.unconfirmed("bundler publish-age gate", c.toolWhy("bundle", bundleVirt), cdGap)
 	} else if ver.Less(policy.MustVersion("4.0.13")) {
 		c.report.add(StatusGAP, EvidenceParsed, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s does NOT implement cooldown (added in 4.0.13); key is written and ignored", verStr),

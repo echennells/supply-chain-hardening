@@ -53,8 +53,11 @@ type Options struct {
 
 	// RootHomeOnly is root's own opt-in, sch verify --home-only as root
 	// (decision 38): with EUID 0, HOME is checked as for an ordinary user
-	// and tools are run, each only when it passes probe.RootToolExec.
-	// Policy then judges the files read below HOME (trust.RootCallerReadOnly).
+	// and tools are run, each only when it passes probe.RootToolExec under
+	// trust.RootToolReadOnly (verify is read-only: decision 40's kernel test
+	// is not made, decision 21). Root's environment gives no location for a
+	// tool's data (probe.RootEnv, decision 40). Policy then judges the files
+	// read below HOME (trust.RootCallerReadOnly).
 	RootHomeOnly bool
 
 	// Non-root test injection hooks. Both must be set to simulate non-root when
@@ -76,6 +79,7 @@ type runCtx struct {
 	childEnv     []string
 	corepack     probe.Corepack    // the Corepack cache childEnv names, or why none
 	rootTools    bool              // decision 38: root's --home-only; tools judged by probe.RootToolExec
+	toolPol      trust.Policy      // rootTools: what tools, their interpreters and PATH are judged by
 	refused      map[string]string // rootTools: tool name -> why root does not run the one found
 	homeRefused  string            // rootTools: why no tool is run at all, or ""
 	rawCaller    []string          // rootTools: the caller's PATH, every clean absolute entry
@@ -182,6 +186,11 @@ func Run(opts Options) Report {
 		if c.env == nil {
 			c.env = map[string]string{}
 		}
+		if rootTools {
+			// Decision 40: whatever gave it, no location for a tool's data
+			// comes from root's environment.
+			c.env = probe.RootEnv(c.env)
+		}
 		switch {
 		case opts.RunToolFn != nil:
 			c.runTool = opts.RunToolFn
@@ -196,7 +205,8 @@ func Run(opts Options) Report {
 		// opts.Policy. Where root was started from is not read (I-b).
 		toolPol := opts.Policy
 		if rootTools {
-			toolPol = trust.RootTool()
+			toolPol = probe.RootToolPolicy(opts.Policy)
+			c.toolPol = toolPol
 			c.skipWorkdir = true
 			if err := probe.RootHomeCheck(opts.Resolver, opts.Policy, opts.Home); err != nil {
 				c.homeRefused = fmt.Sprintf("as root, sch runs tools only when HOME passes root's rule for its own files (decision 38), and it does not: %v", err)
@@ -221,7 +231,11 @@ func Run(opts Options) Report {
 		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" && x == c.xdg {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
-		c.corepack = probe.CorepackFor(opts.Resolver, toolPol, c.rootHost, c.env, opts.Home)
+		if rootTools {
+			c.corepack = probe.RootCorepack(opts.Resolver, c.rootHost, opts.Home)
+		} else {
+			c.corepack = probe.CorepackFor(opts.Resolver, toolPol, c.rootHost, c.env, opts.Home)
+		}
 		extraEnv = append(extraEnv, c.corepack.Env)
 		if rootTools {
 			extraEnv = append(extraEnv, probe.RootChildEnv...)
@@ -1328,7 +1342,7 @@ func (c *runCtx) checkPathReachability() {
 		}
 		bareVirt, _ := probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, tool, c.callerPath)
 		if c.rootTools {
-			bareVirt, _, _ = probe.LookRootTool(c.opts.Resolver, c.rootHost, tool, c.rawCaller, c.searchPath)
+			bareVirt, _, _ = probe.LookRootTool(c.opts.Resolver, c.toolPol, c.rootHost, tool, c.rawCaller, c.searchPath)
 		}
 		if bareVirt == graded {
 			continue

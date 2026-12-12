@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-roottools-owner-question-takes
+mode=control
+match=V3D fchownat .*root product fchownat on /usr/bin/true to non-root owner \(65534, -1\)
+note=Decision 40 (V3_ROOT_TOOLS=1, V3_ID_MAP=1): the kernel test may ask to set the overflow uid on a tool's file only where the kernel refuses it, or the file is already the overflow id's; this program gives a file of root's that owner, and the kernel does it

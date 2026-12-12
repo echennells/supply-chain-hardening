@@ -498,11 +498,34 @@ tests, all in the tests named below; their controls pass on both).
   and mallory's directories first on `PATH` are not run. `m67`-`m69` are
   flagged (`test_decision38_root_tools`).
 
+- *Review AVM1-3, decision 38 scoped; decision 40.* Round 1's
+  `--v3-allow-root-tools` let the root product read every canonical path
+  (the reviewer's `t_allow_tools_reads.py`: `/etc/shadow` gave no
+  violation, mallory's `~/.npmrc` only an R1b). Now the product may walk
+  any path and read only an executable's `#!` line, a directory's names and
+  an npm's `package.json`; anything else is a V3D as without the opt-in
+  (`test_avm1_3_root_tools_product_reads`, `m70`, `m71`). Decision 40's
+  reads (`/proc/self/uid_map`, `/proc/sys/kernel/overflowuid`) need both
+  `V3_ID_MAP=1` and `V3_ROOT_TOOLS=1` (`test_decision40_tool_id_map_reads`),
+  and its two `fchownat` calls are allowed only on a descriptor, only as
+  the refused overflow-uid question and the change-nothing control
+  (`test_decision40_owner_question`, `m72`). The new `v3-10` (root's
+  `verify` and `preflight --home-only`, `XDG_CACHE_HOME` and
+  `COREPACK_HOME` on a read-only bind of mallory's Corepack cache, a
+  read-only bind of her `bun` directory first on `PATH`; `PRIVSEP_MOUNT=1`)
+  gives, with the 4b5d652 binary, R1 2, R1b 3, V3D 10 (15 distinct) and
+  both of mallory's marks written (her `pnpm.cjs` and `bun` ran as root);
+  with the round-2 binary 0 in both modes and its control passes. `v3-05`
+  and `v3-09` stay at 0 under the scoped rule.
+
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
 `getgroups`, the ACL read on the directory, and `fchownat` on the directory
 itself with `AT_EMPTY_PATH`. No scenario runs in a nested user namespace, so
-the gate never sees those calls and has no rule for them. They are run by
+the gate never sees those calls and has no rule for them (decision 40's
+calls for a tool's file have the rule above, which no scenario reaches for
+the same reason: the checker does not model a namespace's ids, and `/` in
+one is owned by an id outside it). They are run by
 `internal/plan`'s tests in a real user namespace and by `tests/env`'s hatch
 scenario, which checks from outside the namespace that no directory's group
 changed.

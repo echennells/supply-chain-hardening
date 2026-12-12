@@ -148,3 +148,140 @@ func TestRootToolsProbeRunsOnlyRuleTools(t *testing.T) {
 		t.Errorf("CONTROL: a non-root probe named tools not run: %q", ctl.NotRun)
 	}
 }
+
+// A candidate that is not there gets no note, even below a home that fails
+// the rule (hatch's home is group-writable: every candidate under it was
+// named as "not run"). CONTROL: one that is there is named.
+func TestRootToolsProbeNamesOnlyToolsThatAreThere(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr := testfs.New(t)
+	tr.Dirs("/bin", "/t", "/home/r")
+	tr.File("/bin/sh", "\x7fELF", 0, 0, 0o755)
+	tr.Dir("/home/r", 0, 0, 0o2770)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	sys := &sysDirs{etcXDG: "/no", binDirs: []string{"/t"}, pnpmDirs: []string{"/t"}, nPrefixRoot: "/no"}
+	env := map[string]string{"PATH": "/t"}
+	got := runWith(r, trust.RootCaller(), "/home/r", 0, env, sys, true)
+	if len(got.NotRun) != 0 {
+		t.Errorf("tools that are not there were named: %q", got.NotRun)
+	}
+	tr.Dirs("/home/r/.bun", "/home/r/.bun/bin")
+	tr.File("/home/r/.bun/bin/bun", "#!/bin/sh\necho 1.3.0\n", 0, 0, 0o755)
+	r2, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	ctl := runWith(r2, trust.RootCaller(), "/home/r", 0, env, sys, true)
+	if len(ctl.NotRun) != 1 || !strings.HasPrefix(ctl.NotRun[0], "/home/r/.bun/bin/bun: not run as root") ||
+		!strings.Contains(ctl.NotRun[0], "every member of its group") {
+		t.Errorf("CONTROL: the bun below the home is not named once, with who can change it: %q", ctl.NotRun)
+	}
+	if ctl.BunVersion != nil {
+		t.Errorf("CONTROL: root ran a bun below a group-writable home: %v", ctl.BunVersion)
+	}
+}
+
+// Decision 40 (review AVM1-1): root's --home-only takes no location for a
+// tool's data from root's environment. The Corepack cache a shim root runs
+// is given is only HOME's ~/.cache/node/corepack, and only when every file
+// in it is root's: COREPACK_HOME and XDG_CACHE_HOME, which a user can set
+// for root (plain su keeps them), name nothing. On 4b5d652 the child got
+// the cache COREPACK_HOME named. CONTROL: for uid 1000 the cache its own
+// environment names is still given (round 1, item 4).
+func TestRootCorepackCacheIsHomesOnly(t *testing.T) {
+	testfs.RequireRoot(t)
+	shim := "#!/bin/sh\ncase \"$COREPACK_HOME\" in */home/r/.cache/node/corepack) echo 10.0.1;; /dev/null/corepack) echo 10.0.2;; */home/m/cp) echo 10.0.3;; *) echo 10.0.9;; esac\n"
+	probeAs := func(tr *testfs.Tree, uid int) *Result {
+		t.Helper()
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		sys := &sysDirs{etcXDG: "/no", binDirs: []string{"/t"}, pnpmDirs: []string{"/t"}, nPrefixRoot: "/no"}
+		env := map[string]string{"PATH": "/t", "COREPACK_HOME": "/home/m/cp", "XDG_CACHE_HOME": "/home/m"}
+		var got Result
+		if uid == 0 {
+			got = runWith(r, trust.RootCaller(), "/home/r", 0, env, sys, true)
+		} else {
+			got = runWith(r, trust.User(uid), "/home/r", uid, env, sys, false)
+		}
+		return &got
+	}
+	base := func() *testfs.Tree {
+		tr := testfs.New(t)
+		tr.Dirs("/bin", "/t", "/home/r")
+		tr.File("/bin/sh", "\x7fELF", 0, 0, 0o755)
+		tr.File("/t/pnpm", shim, 0, 0, 0o755)
+		tr.Dir("/home/m", 1000, 1000, 0o755)
+		tr.Dir("/home/m/cp", 1000, 1000, 0o755)
+		return tr
+	}
+	for _, c := range []struct {
+		name string
+		tree func(*testfs.Tree)
+		want string
+	}{
+		{"no cache below HOME: none, whatever the environment names", func(*testfs.Tree) {}, "10.0.2"},
+		{"HOME's cache, all root's", func(tr *testfs.Tree) {
+			tr.Dirs("/home/r/.cache/node/corepack/v1/pnpm/10.34.6")
+			tr.File("/home/r/.cache/node/corepack/lastKnownGood.json", "{}", 0, 0, 0o644)
+			tr.File("/home/r/.cache/node/corepack/v1/pnpm/10.34.6/package.json", "{}", 0, 0, 0o644)
+		}, "10.0.1"},
+		{"CONTROL a file in it another account owns", func(tr *testfs.Tree) {
+			tr.Dirs("/home/r/.cache/node/corepack/v1/pnpm/10.34.6")
+			tr.File("/home/r/.cache/node/corepack/v1/pnpm/10.34.6/package.json", "{}", 1000, 1000, 0o644)
+		}, "10.0.2"},
+		{"CONTROL a file in it others may write", func(tr *testfs.Tree) {
+			tr.Dirs("/home/r/.cache/node/corepack")
+			tr.File("/home/r/.cache/node/corepack/lastKnownGood.json", "{}", 0, 0, 0o666)
+		}, "10.0.2"},
+		{"CONTROL a link in it", func(tr *testfs.Tree) {
+			tr.Dirs("/home/r/.cache/node/corepack/v1")
+			tr.Link("/home/r/.cache/node/corepack/v1/pnpm", "/home/m/cp", 0, 0)
+		}, "10.0.2"},
+		{"CONTROL the cache directory is a link", func(tr *testfs.Tree) {
+			tr.Dirs("/home/r/.cache/node")
+			tr.Link("/home/r/.cache/node/corepack", "/home/m/cp", 0, 0)
+		}, "10.0.2"},
+	} {
+		tr := base()
+		c.tree(tr)
+		got := probeAs(tr, 0)
+		if got.PnpmVersion == nil || got.PnpmVersion.String() != c.want {
+			t.Errorf("%s: root's shim saw cache answer %v; want %s", c.name, got.PnpmVersion, c.want)
+		}
+	}
+	ctl := probeAs(base(), 1000)
+	if ctl.PnpmVersion == nil || ctl.PnpmVersion.String() != "10.0.3" {
+		t.Errorf("CONTROL: uid 1000's own COREPACK_HOME was not given: %v", ctl.PnpmVersion)
+	}
+}
+
+// RootEnv leaves out every XDG_ variable and every other one whose value is
+// an absolute path, keeps PATH and values that are not places.
+func TestRootEnvKeepsNoPlaces(t *testing.T) {
+	in := map[string]string{
+		"PATH": "/usr/bin:/bin", "COREPACK_HOME": "/home/m/cp", "XDG_CACHE_HOME": "/home/m", "XDG_CONFIG_HOME": "/root/.config",
+		"XDG_RUNTIME_DIR": "x", "CARGO_HOME": "/home/m/cargo", "GRADLE_USER_HOME": "/g", "DOTNET_CLI_HOME": "/d", "COMPOSER_HOME": "/c",
+		"JAVA_HOME": "/j", "NVM_DIR": "/n", "FNM_DIR": "/f", "VOLTA_HOME": "/v", "N_PREFIX": "/np", "NPM_CONFIG_USERCONFIG": "/u",
+		"PIP_CONFIG_FILE": "/p", "UV_CONFIG_FILE": "/uv", "BUNDLE_USER_CONFIG": "/b", "GOENV": "/ge", "PYTHONPATH": "/py",
+		"npm_config_ignore_scripts": "false", "UV_NO_BUILD": "0", "BUNDLE_COOLDOWN": "1", "GOFLAGS": "-mod=mod", "HOME": "/root", "SHELL": "/bin/bash",
+	}
+	got := RootEnv(in)
+	for _, k := range []string{"PATH", "npm_config_ignore_scripts", "UV_NO_BUILD", "BUNDLE_COOLDOWN", "GOFLAGS"} {
+		if got[k] != in[k] {
+			t.Errorf("%s dropped", k)
+		}
+	}
+	for k := range got {
+		if strings.HasPrefix(k, "XDG_") || (k != "PATH" && strings.HasPrefix(got[k], "/")) {
+			t.Errorf("%s=%s kept", k, got[k])
+		}
+	}
+}

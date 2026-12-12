@@ -375,7 +375,16 @@ What it is not used for:
 - **`sch root-apply`** (root's system files) never accepts such a directory.
 - **No executable is trusted through it.** Root as the caller, with `sch`
   under such a home and without `--home-only`, is refused up front: the running
-  `sch` is not one root trusts. Use `--home-only` there.
+  `sch` is not one root trusts. Use `--home-only` there. Root's own
+  `--home-only` does run tools (decision 38), so decision 21's reasoning that
+  root runs no child process no longer covers it (decisions 40 and 21, review
+  AVM1-5): what covers it is that a tool, its interpreter, the directories
+  and links on their way are judged by the root tool rule, which refuses a
+  group-writable directory such as this home (a tool or a config below it is
+  not run or not given), and that root gives its tools no location from its
+  environment ([Root's own --home-only](#roots-own---home-only)). Decision
+  40's owner-outside test for a tool's file is a second, separate exception,
+  for executables only.
 
 What `sch` cannot see: who else holds that group. A process keeps the groups
 it held when it entered the namespace, and the kernel grants it their access.
@@ -500,59 +509,127 @@ environment (decision 19): the flag decides. Under `sudo`, `doas` or
 own home.
 
 **Which tool root runs.** A tool runs only when every part of its path is
-root's and not writable by group or others, or is on a read-only mount: each
-directory from `/` down, every link on the way and the link's owner, and the
-file, which must be a regular executable file on a mount without `nosuid`.
-A file that starts with `#!` is judged with its interpreter, by the same
-rule, up to four deep. The interpreter must be a clean absolute path. For
+root's and not writable by group or others: each directory from `/` down,
+every link on the way and the link's owner, and the file, which must be a
+regular executable file on a mount without `nosuid`. A read-only mount counts
+for nothing (decision 40): an ordinary user can make one (a disk image on
+macOS, attached without `sudo`; a `udisks` mount on Linux), with any owner on
+its files. A file that starts with `#!` is judged with its interpreter, by the
+same rule, up to four deep. The interpreter must be a clean absolute path. For
 `#!/usr/bin/env X`, `env` is judged, and so is the first `X` along the
 child's `PATH`, as `env` itself searches it (an `X` that is missing there
 does not stop the search). An `env` with an option, or an `X` that is a path
-or holds `=`, is refused. A tool that fails is not run. `sch verify` still finds it, and its rows say
-"could not be checked" and why; `apply` and `preflight` print a note for each
-one they would have run (a directory on `PATH` that fails is not searched
-there, so a tool only in it gets no note). A group-writable directory is refused here even where decision 17
-accepts it for root's own files (DECISION FOR ERIC: "not writable by others"
-read strictly). An owner outside the id map, such as a nobody-owned `/usr`
-on a writable overlay, fails the rule unless that mount is read-only (DECISION
-FOR ERIC: whether to count such an owner as root's for executables; on the
-real Hatch VM this is not measured).
+or holds `=`, is refused. A tool that fails is not run: `sch verify` still
+finds it, and its rows are GAPs that name the path that failed, who can
+change it, and the fix: install it root-owned, or run `sch verify` as
+yourself (decision 41). `apply` and `preflight` print a note for each one
+they would have run (a directory on `PATH` that fails is not searched there,
+so a tool only in it gets no note). A group-writable directory is refused
+here even where decision 17 accepts it for root's own files (DECISION FOR
+ERIC: "not writable by others" read strictly).
+
+**An owner outside the user namespace (decision 40).** On an agent VM, root
+may run in a user namespace whose image files belong to an id outside it; the
+kernel shows that owner as the overflow id (`nobody`, 65534). `sch apply
+--home-only` counts such a file as root's, for a tool, its interpreter and
+the directories and links on their way, only when the kernel confirms the
+owner is outside: `sch` is in a user namespace (its uid map is not the
+identity), the owner reads as the overflow uid, the file's group does not (so
+a refusal is about the owner), none of `sch`'s own uids or groups reads as
+the overflow id, the file is not setuid or setgid, has no ACL, is not
+immutable or append-only, and is not on a network or FUSE filesystem; then
+`fchownat` on the file's own descriptor asking to set the overflow uid, group
+unchanged, must be refused with `EPERM` (the kernel cannot change an owner it
+cannot map), and a control `fchownat` that changes nothing must succeed. The
+namespace's own `nobody` is mapped, so the kernel does the first change and
+the file is refused; a read-only mount answers `EROFS` before the kernel
+looks at the owner, so it is refused too. Neither call changes an owner or
+group; the control moves the file's change time once. The answer is kept for
+the run, per file and change time. On an ordinary machine `sch` is not in a
+user namespace and only root-owned tools run. macOS has no user namespaces:
+there root runs only root-owned tools. Read-only commands (`sch verify`,
+`sch preflight`, `sch apply --dry-run`) do not ask the kernel (decision 21),
+so they do not run such a tool; their rows are GAPs that say so. DECISION
+FOR ERIC: whether `sch verify --home-only` as root should make the two calls
+(it would move the change time of each such file once per run). This is an
+exception to decision 21's "never `OpenExec`", for this case only.
+
+**What it does with Hatch's image (UNVERIFIED on the VM).** The 2026-12-05
+probe reported `/opt/hatch-image/bin/npm` and `bun` as links owned
+`65534:65534` on a read-only overlay. Both the owner and the group read as
+the overflow id, so the kernel's refusal would not say which one is outside:
+the test refuses before it asks, and the read-only overlay would refuse it
+too (`EROFS`). Root does not run them, and the rows are GAPs naming
+`/opt/hatch-image/bin/npm` and who can change it. Not known without the VM:
+its uid and gid maps and overflow ids, the owners of the links' targets and
+of `/opt/hatch-image`, which mount holds the targets, and what Hatch's
+seccomp filter does to `fchownat`. `tests/env`'s `hatch` runs the test in a
+nested user namespace with an image whose owner is outside and whose group
+is inside (passes, the tool runs), and the controls: owner and group both
+outside, the namespace's own `nobody`, and the same image on a read-only
+bind (each refused).
 
 **Where `PATH` comes from.** Root's own `PATH`, then `sch`'s default
 directories for the home (as for a user), each kept only when it passes the
-rule above. That list is the child's `PATH` and the list `env` searches. A
-tool in a directory that fails is still found by name, from the unfiltered
-list, and is not run. The child gets `HOME`, `PYTHONNOUSERSITE=1` (MEASURED:
-`python3 -m pip` as root otherwise reads `~/.local/lib/python3.*/site-packages`),
-`XDG_CONFIG_HOME` only when it is under the home, and the offline settings it
-gives an ordinary user's tools.
+rule above and is not on a `nosuid` mount. That list is the child's `PATH`
+and the list `env` searches. A tool in a directory that fails is still found
+by name, from the unfiltered list, and is not run.
+
+**Root takes no location from its environment (decision 40).** As root,
+`sch` takes no location for a tool's data from its environment or from a
+config file: the child gets `HOME`, `PATH` as above, `PYTHONNOUSERSITE=1`
+(MEASURED: `python3 -m pip` as root otherwise reads
+`~/.local/lib/python3.*/site-packages`), and the offline settings it gives an
+ordinary user's tools, and none of root's `XDG_*` variables or any other
+variable that names a path (`COREPACK_HOME`, `NPM_CONFIG_*`, `npm_config_*`
+and the like). A Corepack shim gets only `~/.cache/node/corepack` under the
+checked `HOME`, and only when every directory and file in it is root's and
+not writable by group or others, with no link or special file, on a mount
+without `nosuid` (at most 20000 entries). Otherwise it gets a directory that
+does not exist, prints no version, and its rows say why.
 
 **What this does not judge.** The libraries and modules a tool loads (a
-Python package, a node module), which a tool finds from its own directories.
-The home's own config files: a tool reads them, and they can name code
-(npm's `node-options` can make node load a file). A read-only mount
-says only that this mount cannot be written now. `root-apply` and
-`root-remove` run no tool; their syscall set is unchanged.
+Python package, a node module, the dynamic loader and shared libraries),
+which a tool finds from its own directories. The home's own config files: a
+tool reads them, and they can name code (npm's `node-options` can make node
+load a file; Yarn's `yarnPath` and plugins). `HOME` itself is root's
+environment's (`su -m` keeps the caller's); `sch` judges it with the root
+rule before anything below it is used. `root-apply` and `root-remove` run no
+tool; their syscall set is unchanged.
 
-`tests/privsep` runs `apply` and `verify --home-only` as root with mallory's
-directories first on `PATH` (`v3-05`, `v3-09`, with `V3_ROOT_TOOLS=1`: each
-exec must pass R1's test with its interpreter, and selftest cases `m67`-`m69`
-show a run that breaks it is flagged); `tests/env`'s `hatch` runs it with a
-nobody-owned tool on a writable and then a read-only mount.
+`tests/privsep` runs `apply`, `verify` and `preflight --home-only` as root
+with mallory's directories first on `PATH` (`v3-05`, `v3-09`), and with
+root's `XDG_CACHE_HOME` and `COREPACK_HOME` naming a read-only bind of
+mallory's Corepack cache and a read-only bind of her directory first on
+`PATH` (`v3-10`); with `V3_ROOT_TOOLS=1` each exec must pass R1's test with
+its interpreter, and the product may walk any path but read only what
+judging a tool needs; selftest cases `m67`-`m72` show a run that breaks
+either is flagged. `tests/env`'s `hatch` runs decision 40's test as described
+above.
 
 ## What verify reports for a tool it cannot fully check
 
-- **A tool that gives no version** is not a protection GAP. Its rows say
-  "could not be checked" (WEAK) and why: a Corepack shim with no cached
-  release (Corepack stays offline, `COREPACK_ENABLE_NETWORK=0`, so it
-  downloads nothing), or a tool root would not run. DECISION FOR ERIC: v2
-  reports these rows as GAPs.
+A protection `sch` cannot confirm is a GAP (decision 41), with the reason and
+what to do:
+
+- **A tool root would not run** (see above): the row names the path that
+  failed, who can change it, and says to install it root-owned or run `sch
+  verify` as yourself.
+- **A tool that gives no version:** the row says so and what to run (`X
+  --version`). A Corepack shim with no cached release (Corepack stays
+  offline, `COREPACK_ENABLE_NETWORK=0`, so it downloads nothing): run `X
+  --version` once with the network on, as this account, so Corepack caches
+  it.
+- A missing or wrong config file stays a GAP whatever the tool does: such a
+  row names the file first (for example `~/.npmrc missing
+  ignore-scripts=true`), then the tool's reason, and is classed as config.
 - **Corepack.** `pnpm` and `yarn` run through Corepack find their release in
-  Corepack's cache: `COREPACK_HOME`, else `$XDG_CACHE_HOME/node/corepack`,
-  else `~/.cache/node/corepack`. `sch` passes that directory to the child as
-  `COREPACK_HOME` when it passes the trust rule (yours, or root's for root),
-  with `COREPACK_ENV_FILE=0` and `COREPACK_ENABLE_AUTO_PIN=0`; otherwise it
-  passes a directory that does not exist, and the row says why.
+  Corepack's cache: for a user `COREPACK_HOME`, else
+  `$XDG_CACHE_HOME/node/corepack`, else `~/.cache/node/corepack`. `sch`
+  passes that directory to the child as `COREPACK_HOME` when it passes the
+  user's trust rule (for root, only the cache under `HOME`, as above), with
+  `COREPACK_ENV_FILE=0` and `COREPACK_ENABLE_AUTO_PIN=0`; otherwise it passes
+  a directory that does not exist, and the row says why.
 - **Cargo.** Cargo does not read `cooldown.toml` (MEASURED on cargo
   1.100.1: an invalid value in `$CARGO_HOME/cooldown.toml` leaves `cargo`
   exiting 0, where the same value in `config.toml` fails it with exit 101;

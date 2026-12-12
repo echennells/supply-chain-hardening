@@ -101,13 +101,21 @@ run_one() {
   local d="$out/$s/$m"
   rm -rf "$d" && mkdir -p "$d" || { echo 99 > "$out/$s.$m.rc"; return; }
   "$engine" rm -f "$name" >/dev/null 2>&1
-  local extra_mounts=()
+  local extra_mounts=() caps=()
   [ -n "$sch_bin" ] && extra_mounts+=(-v "$sch_bin:/opt/sch-bin/sch:ro")
+  # A scenario with PRIVSEP_MOUNT=1 makes a mount in its untraced prepare()
+  # (a read-only bind that stands in for one an ordinary user can make).
+  # Only the harness mounts: the checker denies every mount the product or
+  # a tool makes. AppArmor's docker-default profile refuses mount even with
+  # the capability.
+  if grep -Eq '^[[:space:]]*PRIVSEP_MOUNT=1([[:space:]]|#|$)' "$here/scenarios/$s.sh"; then
+    caps+=(--cap-add=SYS_ADMIN --security-opt apparmor=unconfined)
+  fi
   # The engine's DEFAULT seccomp profile, on purpose: it blocks io_uring, so
   # node/libuv and anything else fall back to syscalls strace sees (the checker
   # flags an io_uring_setup that succeeds). SYS_PTRACE is for strace.
   "$engine" run --rm --name "$name" --memory "$memory" \
-    --cap-add=SYS_PTRACE \
+    --cap-add=SYS_PTRACE "${caps[@]}" \
     -e RULES="$rules" \
     -v "$repo:/src:ro" -v "$d:/results" "${extra_mounts[@]}" \
     "$image" bash /src/tests/privsep/lib/incontainer.sh "$s" "$m" > "$out/$s.$m.console" 2>&1

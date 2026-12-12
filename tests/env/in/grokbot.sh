@@ -90,9 +90,9 @@ first)
   touch /tmp/before-verify
   out=$(BOX_ENV=COREPACK_HOME=/home/dev/empty-corepack box 'cd / && sch verify --json --fail-on=never' 2>/dev/null); rs=$(rows "$out")
   say "$rs" | grep pnpm | cut -c1-260
-  expect "CONTROL: an empty cache: the row says it could not be checked, and why" \
-    has_line "^WEAK pnpm lifecycle scripts blocked \| could not be checked: /usr/local/bin/pnpm is a Corepack shim .*no pnpm it could run in its cache /home/dev/empty-corepack.*downloads nothing" "$rs"
-  expect "CONTROL: and is not a gap" no_line "^GAP pnpm (lifecycle scripts blocked|age gate) " "$rs"
+  expect "CONTROL: an empty cache: the row is a GAP that says why and what to run (decision 41)" \
+    has_line "^GAP pnpm lifecycle scripts blocked \| /usr/local/bin/pnpm is a Corepack shim and gave no version, so sch cannot confirm this: .*no pnpm it could run in its cache /home/dev/empty-corepack.*downloads nothing.*run \`pnpm --version\` once with the network on" "$rs"
+  expect "CONTROL: and no row says it could not be checked (round 1's WEAK)" no_line "could not be checked" "$rs"
   expect "CONTROL: nothing was downloaded into it" sh -c '[ -z "$(ls -A /home/dev/empty-corepack)" ]'
   say "== a second run changes nothing"
   out=$(box 'cd ~ && sch apply' 2>&1); rc=$?

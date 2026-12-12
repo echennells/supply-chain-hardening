@@ -122,8 +122,11 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 // its HOME, so its own environment is read and tools are run, but a tool is
 // run only when it passes RootToolExec, the PATH it searches and is given
 // keeps only the directories that pass trust.RootTool() (RootToolDirs), and
-// a Corepack cache is given only when it passes that rule too. pol judges
-// the files read below HOME (trust.RootCaller or RootCallerReadOnly). Without
+// no location for a tool's data is taken from that environment (decision
+// 40, RootEnv): the Corepack cache is the one below HOME, given only when
+// every file in it passes Root() (RootCorepack). pol judges the files read
+// below HOME (trust.RootCaller, or RootCallerReadOnly for preflight and
+// --dry-run, which then judge the tools by trust.RootToolReadOnly). Without
 // --home-only, root never calls this (decision 1).
 func RunRootHomeOnly(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if os.Geteuid() != 0 || r == nil {
@@ -158,7 +161,7 @@ func RootHomeCheck(r *trust.Resolver, pol trust.Policy, home string) error {
 
 // readUserEnv is the single place allowed to read the invoking user's
 // environment. As root it reads nothing unless rootHomeOnly: root's own
-// opt-in, --home-only (decision 38).
+// opt-in, --home-only (decision 38), and then only what RootEnv keeps.
 func readUserEnv(rootHomeOnly bool) map[string]string {
 	if (os.Geteuid() == 0) != rootHomeOnly {
 		return nil
@@ -168,6 +171,34 @@ func readUserEnv(rootHomeOnly bool) map[string]string {
 		if k, v, ok := strings.Cut(kv, "="); ok {
 			out[k] = v
 		}
+	}
+	if rootHomeOnly {
+		return RootEnv(out)
+	}
+	return out
+}
+
+// RootEnv is what root's --home-only takes from root's own environment
+// (decision 40): never a location for a tool's data or configuration. A
+// user can choose root's environment (plain su keeps most of it, sudo -E and
+// doas keepenv more), and a location taken from it was where root ran the
+// user's code (review AVM1-1: XDG_CACHE_HOME or COREPACK_HOME naming a cache
+// on a read-only mount the user made). So every XDG_ variable is left out,
+// and so is every other variable whose value is an absolute path (sch takes
+// a location only through cleanAbsEnv, which needs one): COREPACK_HOME,
+// CARGO_HOME, GRADLE_USER_HOME, DOTNET_CLI_HOME, COMPOSER_HOME, JAVA_HOME,
+// NVM_DIR, FNM_DIR, VOLTA_HOME, N_PREFIX and the like, today's and any
+// later one. Every place is then the default one below the HOME already
+// checked. PATH is kept: every directory in it must pass the root tool rule
+// before a tool is found or run there. What else is kept are values sch
+// compares (a setting a tool reads, overridden), never places.
+func RootEnv(env map[string]string) map[string]string {
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		if k != "PATH" && (strings.HasPrefix(k, "XDG_") || strings.HasPrefix(v, "/")) {
+			continue
+		}
+		out[k] = v
 	}
 	return out
 }
@@ -222,7 +253,8 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 	rawSearch := mergeUniqueDirs(defaultSearch, pathDirs)
 	toolPol := pol
 	if rootTools {
-		toolPol = trust.RootTool()
+		toolPol = RootToolPolicy(pol)
+		env = RootEnv(env) // decision 40, whoever gave env
 	}
 	searchPath, hostPath := filterTrustedDirs(r, toolPol, rawSearch)
 	childHome := ""
@@ -230,18 +262,29 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		childHome = hostJoin(rootHost, home)
 	}
 	childEnv := buildChildEnv(childHome, hostPath)
-	cp := CorepackFor(r, toolPol, rootHost, env, home)
+	var cp Corepack
+	if rootTools {
+		cp = RootCorepack(r, rootHost, home)
+	} else {
+		cp = CorepackFor(r, toolPol, rootHost, env, home)
+	}
 	childEnv = append(childEnv, cp.Env)
 	resolve := func(p string) string { return resolveUserExec(r, pol, rootHost, p) }
 	if rootTools {
 		childEnv = append(childEnv, RootChildEnv...)
 		seen := map[string]bool{}
 		resolve = func(p string) string {
-			exe, err := RootToolExec(r, rootHost, p, searchPath)
+			// Nothing there: no note (a home that fails the rule would
+			// otherwise refuse, and name, every candidate below it). As in
+			// LookRootTool, this only chooses what is judged.
+			if !toolThere(rootHost, p) {
+				return ""
+			}
+			exe, err := rootToolExec(r, toolPol, rootHost, p, searchPath, 0)
 			if err != nil {
 				if !notThere(err) && !seen[p] {
 					seen[p] = true
-					res.NotRun = append(res.NotRun, fmt.Sprintf("%s: not run as root, so its version is not known: a tool root runs must be root's and not writable by others, or on a read-only mount, with its interpreter (decision 38): %v", trust.Quote(p), err))
+					res.NotRun = append(res.NotRun, fmt.Sprintf("%s: not run as root, so its version is not known: %s", trust.Quote(p), RootToolRefusal(err)))
 				}
 				return ""
 			}
@@ -604,6 +647,29 @@ func CorepackFor(r *trust.Resolver, pol trust.Policy, rootHost string, env map[s
 	return Corepack{Dir: dir, Env: "COREPACK_HOME=" + hostJoin(rootHost, dir)}
 }
 
+// MaxCorepackEntries bounds RootCorepack's walk of the cache (a pnpm
+// release unpacked there is a few hundred files).
+const MaxCorepackEntries = 20000
+
+// RootCorepack is CorepackFor for root's --home-only (decision 40): the
+// cache is never one root's environment names (COREPACK_HOME,
+// XDG_CACHE_HOME), only HOME's own ~/.cache/node/corepack, and it is given
+// only when it and every file in it pass trust.Root(), on no nosuid mount:
+// the shim's node loads those files as code, in the process root runs
+// (lastKnownGood.json, each v1/<name>/<version>/.corepack and package.json,
+// and the package's JavaScript). It never takes decision 17's or decision
+// 40's exception: a cache below a group-writable home is refused.
+func RootCorepack(r *trust.Resolver, rootHost, home string) Corepack {
+	if home == "" {
+		return Corepack{Env: "COREPACK_HOME=" + NoCorepackHome, Why: "no HOME"}
+	}
+	dir := filepath.Join(home, ".cache", "node", "corepack")
+	if err := r.CheckTree(dir, trust.Root(), MaxCorepackEntries); err != nil {
+		return Corepack{Dir: dir, Env: "COREPACK_HOME=" + NoCorepackHome, Why: "as root, sch gives a Corepack shim only the cache below HOME, and only when every file in it is root's and not writable by others (decision 40): " + err.Error()}
+	}
+	return Corepack{Dir: dir, Env: "COREPACK_HOME=" + hostJoin(rootHost, dir)}
+}
+
 // runTool executes bin at an explicit absolute path in "/" with childEnv and
 // bounded time and output size. A tool killed at the timeout is a failure. A
 // tool that exits 0 while something it started still holds its stdout keeps
@@ -688,6 +754,15 @@ func filterTrustedDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relD
 		h, err := r.OpenDir(d, pol)
 		if err != nil {
 			continue
+		}
+		if pol.IsRootTool() {
+			// Root's tool searches this PATH for what it starts by name: a
+			// directory on a nosuid mount (a user mount, whose owners are
+			// whatever the user put there) is held to OpenExec's rule.
+			if nosuid, err := h.OnNosuidMount(); err != nil || nosuid {
+				h.Close()
+				continue
+			}
 		}
 		relDirs = append(relDirs, d)
 		hostDirs = append(hostDirs, h.HostPath())
