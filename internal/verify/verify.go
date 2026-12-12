@@ -431,6 +431,7 @@ func (c *runCtx) runUserChecks() {
 	c.checkRebuildDrift()
 	c.checkEnvLayerPropagation()
 	c.checkRedirectEnvVars()
+	c.checkNonCanonicalEnvNames()
 	c.checkRootToolOwnership(true)
 	c.checkSystemNpmrcCredentials()
 	c.checkUserNpmrcCredentials()
@@ -1045,7 +1046,38 @@ func (c *runCtx) checkRedirectEnvVars() {
 	}
 	sort.Strings(names)
 	c.report.add(StatusWEAK, EvidenceFunctional, "env config-redirect vars",
-		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", strings.Join(names, ", ")),
+		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", envNameList(names)),
+		rowMeta{skipTools: true})
+}
+
+// checkNonCanonicalEnvNames names the session's variables in a tool's name
+// family (npm_config_, pnpm_config_, yarn_, pip_, in any ASCII case) that
+// are not in canonical form, whatever their values (decision 54,
+// envNonCanonical): Yarn collapses and strips separators, pip strips a
+// leading --, npm and pnpm 10 expand ${VAR} in a name, and a non-ASCII
+// letter may fold, so such a name can set one of the tool's settings by a
+// spelling verify's own matching does not take. Names only: no value is
+// printed, whatever the name looks like (rule 1.9).
+func (c *runCtx) checkNonCanonicalEnvNames() {
+	byNs := make([][]string, len(envNamespaces))
+	for k := range c.env {
+		if i := envNonCanonical(k); i >= 0 {
+			byNs[i] = append(byNs[i], k)
+		}
+	}
+	var parts []string
+	for i, names := range byNs {
+		if len(names) == 0 {
+			continue
+		}
+		sort.Strings(names)
+		parts = append(parts, fmt.Sprintf("%s (may change %s)", envNameList(names), envNamespaces[i].tools))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	c.report.add(StatusWEAK, EvidenceFunctional, "env non-canonical names",
+		"caller environment sets variable(s) in a tool's name family whose names are not in canonical form (a doubled, leading or trailing separator, a dot, a space, --, ${ or a non-ASCII character); the tool may read one as one of its settings by a spelling verify does not judge (names only, values omitted; decision 54): "+strings.Join(parts, "; "),
 		rowMeta{skipTools: true})
 }
 

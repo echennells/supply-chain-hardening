@@ -11,8 +11,9 @@ import (
 // minimumReleaseAgeStrict. pnpm 11 and 12 read it from the environment, and
 // its upper-case form too except at 11.0.0 to 11.0.4 (round
 // 2E-zshenv-followup2-2 MEASURED 11.0.2 to 11.0.4 not reading it, and
-// 11.29.1, 12.2.1 and 12.29.0 reading it), never a mixed-case one
-// (decision 52, envcase.go); npm_config_*, the
+// 11.29.1, 12.2.1 and 12.29.0 reading it; verify takes it at every
+// version), never a mixed-case one or another spelling (decisions 52 and
+// 54, envcase.go); npm_config_*, the
 // camelCase name, pnpm's rc files, ~/.npmrc, a project .npmrc and
 // package.json's "pnpm" field change nothing (MEASURED in round
 // 2E-zshenv-followup2: pnpm 10.34.10, 11.0.0, 11.29.1 and 12.29.0 on Linux
@@ -60,7 +61,7 @@ func (c *runCtx) pnpmStrictOff(bin string, ver policy.Version, verStr string) st
 	if len(bad) > 0 {
 		// A word other than true is false, or nothing; nothing leaves it off
 		// at the versions where off is the default.
-		return fmt.Sprintf("caller environment sets minimumReleaseAgeStrict via %s to a value other than true (value omitted): false turns it off, and pnpm then installs a release younger than the gate where no older one fits (decision 48)", strings.Join(bad, ", "))
+		return fmt.Sprintf("caller environment sets minimumReleaseAgeStrict via %s to a value other than true (value omitted): false turns it off, and pnpm then installs a release younger than the gate where no older one fits (decision 48)", envNameList(bad))
 	}
 	if lower {
 		// Every pnpm 11 and 12 reads the lower-case name, and it outranks

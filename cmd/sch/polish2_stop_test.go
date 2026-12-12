@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,23 +23,28 @@ import (
 // and passes after it.
 
 func init() {
-	pol2Sync = func(sent *atomic.Bool) {
+	pol2Sync = func(sig syscall.Signal, sent *atomic.Bool, changed func() bool) {
 		orig := stopCtx
-		stopCtx = func() context.Context { return pol2Delivered{orig(), sent} }
+		_, stops := stopNames[sig]
+		stopCtx = func() context.Context { return pol2Delivered{orig(), sent, changed, stops} }
 	}
 }
 
 // pol2Delivered is the run's own stop context, whose Err waits, once the
-// watcher has sent its signal, until the signal has cancelled it (5 s at
-// most): the run then stops at its next check, as it would on an idle host.
+// watcher has sent its signal or the file it watches has changed (it then
+// sends one), until the watcher has sent it and, for a stop signal, until
+// the signal has cancelled the context (5 s at most): the run then meets the
+// signal at its next check after the change, as it would on an idle host.
 type pol2Delivered struct {
 	context.Context
-	sent *atomic.Bool
+	sent    *atomic.Bool
+	changed func() bool
+	stops   bool // the signal cancels the context; the run holds or ignores any other
 }
 
 func (d pol2Delivered) Err() error {
-	if d.sent.Load() {
-		for i := 0; i < 500 && d.Context.Err() == nil; i++ {
+	if d.sent.Load() || d.changed() {
+		for i := 0; i < 500 && (!d.sent.Load() || d.stops && d.Context.Err() == nil); i++ {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}

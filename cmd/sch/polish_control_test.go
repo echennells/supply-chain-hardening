@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -73,6 +74,10 @@ func TestHelperPolishSignal(t *testing.T) {
 		return st.Ino
 	}
 	ino0 := ino()
+	var sentFlag atomic.Bool
+	if pol2Sync != nil {
+		pol2Sync(syscall.Signal(sig), &sentFlag, func() bool { return ino() != ino0 })
+	}
 	quit, sent := make(chan struct{}), make(chan bool, 1)
 	go func() {
 		for {
@@ -84,6 +89,7 @@ func TestHelperPolishSignal(t *testing.T) {
 			}
 			if ino() != ino0 {
 				syscall.Kill(os.Getpid(), syscall.Signal(sig))
+				sentFlag.Store(true)
 				sent <- true
 				return
 			}

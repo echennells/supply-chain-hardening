@@ -202,18 +202,46 @@ root-owned system configs.
   without the env layer updates or takes them out (ZFU1-3); the row names the
   way out, `sch remove` and then `sch apply --env-layer=false` (ZFU2-5).
   Every session variable verify judges, on this row and the others, is
-  matched the way its tool reads its name (decision 52, MEASURED per tool in
-  round 2E-zshenv-followup2-2; `internal/verify/envcase.go` and its table
-  test): npm, pnpm 10 and Yarn Classic read `npm_config_` names in any case
-  and with `-` for `_`; Yarn reads `YARN_` names the same way; pnpm 11 and 12
-  read `pnpm_config_` names in lower case (11.29.1 and later 12s in upper
-  case too), never mixed; pip reads `PIP_` exactly and then any case, but
-  loads `PIP_CONFIG_FILE` under that name only; Go, uv, Poetry, Composer,
-  Bundler, cargo, bun, node and Python match exactly. So
-  `yarn_npm_preapproved_packages`, `yarn_enable_scripts=true` and
-  `npm_config_save_exact=false` count, each named, and `gosumdb=off` does
-  not. Where several spellings are set, which one the tool uses depends on
-  their order, which sch does not see: each is judged. Its "pnpm age
+  reduced to the setting it names the way its tool's own code does it, at
+  the versions given (decisions 52 and 54; MEASURED per tool in rounds
+  2E-zshenv-followup2-2 and -3, and through each tool's own name code;
+  `internal/verify/envcase.go` and its table tests). npm 10.9.9 and 11.21.3
+  (and pnpm 10 and Yarn Classic, which take npm's names) read an
+  `npm_config_` name in any case, lower-cased, with each `_` after its first
+  character as `-`. Yarn 4.19.0 reads a `YARN_` name in any case through its
+  camelcase module: lower-cased and trimmed, leading `_`, `.`, `-` and
+  spaces dropped, and each run of them taken out with the character after
+  it upper-cased, so `YARN_ENABLE__SCRIPTS`, `YARN_ENABLE.SCRIPTS` and
+  `YARN_ENABLE SCRIPTS` are all `enableScripts`. pip 26.3.1 reads a name
+  that starts with `PIP_` exactly, lower-cased, with `_` as `-` and one
+  leading `--` dropped, so `PIP___UPLOADED_PRIOR_TO` and `PIP_--no-binary`
+  count; it loads `PIP_CONFIG_FILE` under that name only. For pnpm, verify
+  takes `pnpm_config_` names in lower or upper case, never mixed, and
+  `npm_config_` names as npm reads them, at every pnpm version. That is
+  more than pnpm reads: 10.34.10 has no `pnpm_config_` reader, 11.0.2 to
+  11.0.4 ignore upper case, and 11 and later ignore `npm_config_` (MEASURED
+  by review 2E-zshenv-followup2-2), so verify can name a variable a given
+  pnpm ignores, never miss one it reads. Go, uv, Poetry, Composer, Bundler,
+  cargo, bun, node and Python match exactly. Case is folded for ASCII
+  letters only: `npm_config_ıgnore_scripts`, with a dotless `ı`, is not
+  `ignore-scripts` (to npm either). npm also expands `${VAR}` in a name
+  (11 also `${VAR?}`), and JavaScript's lower-casing and trimming take a few
+  non-ASCII characters (the Kelvin sign as `k`, a no-break space); verify
+  reproduces neither. Instead, a name in one of those families
+  (`npm_config_`, `pnpm_config_`, `yarn_`, `pip_`, ASCII case-folded) that
+  is not in canonical form, with a doubled, leading or trailing separator, a
+  `.`, a space, `--`, `${` or any non-ASCII character, makes the "env
+  non-canonical names" row `WEAK` and is named there, with the tool whose
+  settings it may change (decision 54); npm's registry credentials
+  (`npm_config_//host/:_authToken`) are not judged. So
+  `yarn_npm_preapproved_packages`, `yarn_enable_scripts=true`,
+  `YARN_ENABLE__SCRIPTS=true` and `npm_config_save_exact=false` count, each
+  named; `npm_config_ignore-${x}scripts=false` is named on the
+  non-canonical row; and `gosumdb=off` does not count. No value is printed
+  on any of these rows, whatever the name: a cutoff from a session variable
+  is shown as "(value omitted)". Where several spellings are set, which
+  one the tool uses depends on their order, which sch does not see: each is
+  judged. Its "pnpm age
   gate" row also judges `minimumReleaseAgeStrict` on pnpm 11 and later
   (decision 48): with it off, pnpm installs a release younger than the gate
   where no older one fits the range (an exact pin, or a package all of whose
@@ -651,6 +679,14 @@ below.
   GitHub) and writes no shell file; v2's role refuses macOS; and where v2's
   role merges a block (`/etc/environment`, blockinfile) it goes at the end
   of the file, where here it goes first.
+- verify reads a session variable's name the way npm 10.9.9 and 11.21.3,
+  Yarn 4.19.0 and pip 26.3.1 do (decisions 52 and 54): another version
+  whose name code differs is not followed. It does not expand `${VAR}` in a
+  name or fold non-ASCII letters as JavaScript does; such a name, and any
+  other in those tools' families that is not in canonical form, is named on
+  the `WEAK` "env non-canonical names" row without saying which setting it
+  changes, if any. It does not ask the tool, as v2 does: that would hand
+  the caller's variables to a child that runs code (decision 54).
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple
