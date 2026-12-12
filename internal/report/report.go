@@ -20,6 +20,11 @@ const (
 	// Kept: a file that is not ours was left alone by design, and the run
 	// does not fail for it (D3: root's own yarn and composer config, as v2).
 	Kept = "kept"
+	// Unchecked: a preview run as another account may not read the file,
+	// so only root's run can check it; the detail says what that run does
+	// in each case (ZSH2-1: a /etc/zshenv the person may not read). Not a
+	// refusal, not a change, and not counted as a file checked.
+	Unchecked = "unchecked"
 )
 
 // Interrupted is the detail of a step a stop signal kept from starting
@@ -30,7 +35,7 @@ const Interrupted = "interrupted before this step; nothing was changed for it"
 // change) something.
 func Changes(outcome string) bool {
 	switch outcome {
-	case Refused, Skipped, Kept, "unchanged":
+	case Refused, Skipped, Kept, Unchecked, "unchanged":
 		return false
 	}
 	return true
@@ -104,7 +109,7 @@ func CountsAsFile(op, outcome string) bool {
 	case "record":
 		return outcome == Refused
 	}
-	return true
+	return outcome != Unchecked
 }
 
 // Print writes one line per result.

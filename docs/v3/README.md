@@ -525,24 +525,48 @@ below.
   `/etc/zshenv` that is a link (nix-darwin's) or not a regular file, one
   holding a CR, a NUL or invalid UTF-8, a half-marked or doubled block,
   another tool's look-alike marker (v2's ansible one included), one larger
-  than it reads, one with an ACL or a mode it does not keep, and one with a
+  than it reads (16 MiB), one with an ACL or a mode it does not keep, and one with a
   `/etc/zshenv.zwc` beside it, which zsh reads in place of the file when it
   is not older (MEASURED). With the default env layer, `sch apply` then
-  applies everything else and leaves the env layer out: the file's line says
-  why, a note says what to change and names `--env-layer=false`, and `sch
-  verify` shows the layer as a gap, saying why (decision 36). With
-  `--env-layer` asked for, or a variable only the env layer exports, it is
-  refused, as any refused step is. Every refusal of the env layer names
-  `--env-layer=false`, which writes no env layer. `sch remove` says when a
+  goes on with the rest of the run and leaves the env layer out: the file's
+  line says why, a note says what to change and names `--env-layer=false`,
+  and `sch verify` shows the layer as a gap, saying why (decision 36); a
+  preview says the layer would not be written (ZSH2-5). An error of reading
+  or writing the file is not the host's file: it refuses the run, default or
+  not (ZSH2-6). With `--env-layer` asked for, or a variable only the env
+  layer exports, it is refused, as any refused step is. Every refusal of the
+  env layer names the way out in one step: `--env-layer=false`, which writes
+  no env layer, with `--python-safe-path=false` and
+  `--uv-exclude-newer-env=false` where one of those is on (ZSH2-5). Where
+  root's record names the file (an earlier apply wrote the block) and the
+  host has since changed it so, the block that apply wrote stays in force
+  with its values (MEASURED by review 2E-zshenv-2): `sch apply` neither
+  updates it nor, with `--env-layer=false`, takes it out, and its line, the
+  note and `sch verify` say so (ZSH2-4). `sch preflight` as the person reads
+  `/etc/zshenv` as the person: where that account may not read it (mode
+  0600, an ACL denying it, an owner denied by 0044), its line is `unchecked`,
+  not a refusal, and says what root's apply does then (ZSH2-1). `sch verify`
+  reads the file as far as root takes it, so a block root wrote in a large
+  file is not a gap; past that, it says the file is larger than sch takes
+  (ZSH2-3). `sch remove` says when a
   `/etc/zshenv.zwc` is beside the file: zsh reads it in place of the file,
   so one compiled after an apply keeps the block in force until it is taken
-  away (ZSH1-6). `apply` and `preflight` print one note that a bash or sh
+  away (ZSH1-6). Where the block is written, would be, or is there,
+  `apply` and `preflight` print one note that a bash or sh
   not started from a zsh, and a GUI app or launchd job started without a
   shell, get only the config files: such a program reads no startup file,
   and a launchd job running `env` saw none of the block's variables
   (MEASURED). `sch verify` checks the block, compares each variable's value
   in this shell with it, and says, under bash or sh, that this shell read
-  none of it, naming `$SHELL`. `--python-safe-path`, `--uv-exclude-newer-env` and
+  none of it, naming `$SHELL`. Only protective variables count (decision
+  43, on both platforms): a session value of one other than the block's,
+  or one unset, is WEAK, naming it. The env layer's seven preferences
+  (`NPM_CONFIG_AUDIT`, `NPM_CONFIG_FUND`, `NPM_CONFIG_SAVE_EXACT`,
+  `NPM_CONFIG_UPDATE_NOTIFIER`, `PYTHONDONTWRITEBYTECODE`,
+  `PIP_DISABLE_PIP_VERSION_CHECK`, `UV_LINK_MODE`) protect nothing: a
+  session's own value of one, or one unset, is a note on the row, naming
+  it, that does not count against the host (`internal/verify/envclass.go`
+  gives each its reason). No value is printed. `--python-safe-path`, `--uv-exclude-newer-env` and
   `--agent-host` only add variables to the env layer, so on both platforms
   they are refused (exit 2, nothing changed) where it is not written
   (`--env-layer=false`, `--home-only`), and `root-apply` refuses

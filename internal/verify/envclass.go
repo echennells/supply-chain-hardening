@@ -1,0 +1,95 @@
+//go:build linux || darwin
+
+package verify
+
+// Decision 43 (ZSH2-2): the "env layer propagation" row compares each
+// variable's value in this shell with the env layer's, and only protective
+// settings count. A protective setting is one whose other value lets in
+// something the env layer's value keeps out: install scripts, a package
+// younger than the window, a git dependency, a module the checksum database
+// did not vouch for, a toolchain download, an unsigned NuGet package, a
+// stdlib module shadowed from the working directory. A preference changes
+// what a tool prints, how it lays out what it installed, or how it writes a
+// manifest, and keeps nothing out. A preference that is this session's own
+// (or unset) is a note in the row and does not count against the host; a
+// protective one keeps the row WEAK (or GAP) as before. Values are never
+// printed, only names (rule 1.9).
+//
+// Each preference, and why (the tool's own docs, read 2026-12-12):
+//   - NPM_CONFIG_AUDIT: "When "true" submit audit reports alongside the
+//     current npm command to the default registry" (docs.npmjs.com, npm 11
+//     config). defaults/main.yml (npm_audit): "observability, NOT a control:
+//     it prints "found N vulnerabilities" and blocks nothing";
+//     docs/how-it-works.md: "not counted among the protections here".
+//   - NPM_CONFIG_SAVE_EXACT: "Dependencies saved to package.json will be
+//     configured with an exact version rather than using npm's default semver
+//     range operator" (npm config). It changes the range npm install writes
+//     into package.json, not what is resolved or installed; no verify row
+//     grades it.
+//   - NPM_CONFIG_FUND: "displays the message at the end of each npm install
+//     acknowledging the number of dependencies looking for funding" (npm
+//     config).
+//   - NPM_CONFIG_UPDATE_NOTIFIER: "Set to false to suppress the update
+//     notification when using an older version of npm than the latest" (npm
+//     config).
+//   - PYTHONDONTWRITEBYTECODE: "Python won't try to write .pyc files on the
+//     import of source modules" (docs.python.org, command line and
+//     environment). A process that could plant a .pyc can plant the .py.
+//   - PIP_DISABLE_PIP_VERSION_CHECK: "Don't periodically check PyPI to
+//     determine whether a new version of pip is available for download"
+//     (pip.pypa.io, pip options).
+//   - UV_LINK_MODE: "The method to use when installing packages from the
+//     global cache" (docs.astral.sh, uv settings, link-mode); copy, clone or
+//     hardlink install the same files. Decision 43 names it as a preference.
+//
+// Every other variable is protective, and so is a name this table does not
+// know (TestZSH2_2EveryVariableIsClassified keeps the table whole). Those
+// that are a judgement, for Eric's review: GOPROXY, GONOPROXY and
+// GOINSECURE. Go's checksum database "makes untrusted proxies possible since
+// they can't serve the wrong code without it going unnoticed", and
+// "GOINSECURE does not disable module checksum database validation" (go.dev
+// ref/mod). They count all the same: the env layer exports them so that no
+// inherited value sends modules past the proxy (go then runs git or hg
+// itself) or over http:// and git:// (templates.go), and for a module the
+// checksum database does not cover (GOPRIVATE, GONOSUMDB) nothing else
+// checks what came.
+var envPreferences = map[string]bool{
+	"NPM_CONFIG_AUDIT":              true,
+	"NPM_CONFIG_SAVE_EXACT":         true,
+	"NPM_CONFIG_FUND":               true,
+	"NPM_CONFIG_UPDATE_NOTIFIER":    true,
+	"PYTHONDONTWRITEBYTECODE":       true,
+	"PIP_DISABLE_PIP_VERSION_CHECK": true,
+	"UV_LINK_MODE":                  true,
+}
+
+// envProtective names the env layer's protective variables, for the test
+// that every variable render writes is in one list or the other.
+var envProtective = []string{
+	"NPM_CONFIG_IGNORE_SCRIPTS",               // install scripts
+	"NPM_CONFIG_MIN_RELEASE_AGE",              // npm's age gate
+	"NPM_CONFIG_ALLOW_GIT",                    // git dependencies
+	"pnpm_config_minimum_release_age",         // pnpm's age gate
+	"pnpm_config_minimum_release_age_exclude", // what pnpm's age gate exempts
+	"PYTHONSAFEPATH",                          // stdlib shadowing from the working directory
+	"PIP_UPLOADED_PRIOR_TO",                   // pip's age gate
+	"UV_EXCLUDE_NEWER",                        // uv's age gate
+	"GOSUMDB",                                 // the checksum database
+	"GONOSUMDB",                               // what it exempts
+	"GOPRIVATE",                               // the same, and the proxy
+	"GOPROXY",                                 // where modules come from
+	"GONOPROXY",                               // what skips the proxy
+	"GOINSECURE",                              // http:// and git:// fetches
+	"GOFLAGS",                                 // -mod=, when goflags_mod is set
+	"GOTOOLCHAIN",                             // toolchain downloads
+	"COMPOSER_SKIP_SCRIPTS",                   // Composer's scripts
+	"COMPOSER_POLICY_COOLDOWN_PERIOD",         // Composer's age gate
+	"COMPOSER_POLICY_COOLDOWN_BLOCK",          // the same, blocking
+	"BUNDLE_COOLDOWN",                         // Bundler's age gate
+	"POETRY_SOLVER_MIN_RELEASE_AGE",           // Poetry's age gate
+	"DOTNET_NUGET_SIGNATURE_VERIFICATION",     // NuGet's signature check
+}
+
+// envPreference reports whether the env layer's variable name is a
+// preference (decision 43); any other name, a new one included, protects.
+func envPreference(name string) bool { return envPreferences[name] }

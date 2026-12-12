@@ -416,9 +416,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	// POL1-3: a stop signal ends the user half between steps, and its record
 	// is written for the steps done (recordUser).
 	ex.Stop = stopCtx()
-	if root.ZshenvLayer() && f.opts.EnvLayer && !f.homeOnly {
-		notes = append(notes, policy.ZshenvOnlyZsh)
-	}
 	if pr.Probed {
 		if extra := enrichRootOptions(&f.opts, pr, f.homeOnly); extra != "" {
 			notes = append(notes, extra)
@@ -497,7 +494,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		case f.dryRun:
 			// The check is the whole of a preflight or a dry run.
 		case (userRefused || rootRefused) && !f.opts.SkipRefused:
-			notes = zshenvNotes(notes, rootRs, rootOut.String())
+			notes = zshenvNotes(notes, rootRs, rootOut.String(), true)
 			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
 			report.Print(stdout, userRs)
 			if f.homeOnly {
@@ -577,7 +574,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		// is copied out (io.Copy empties the buffer).
 		rootSilent := rootErr != nil && rootOut.Len() == 0
 		if (!f.opts.SkipRefused && rootRefused) || rootSilent {
-			notes = zshenvNotes(notes, nil, rootStr)
+			notes = zshenvNotes(notes, nil, rootStr, !rAnyChanged)
 			fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+"): checked only, nothing was changed")
 			report.Print(stdout, userRs)
 			switch {
@@ -624,7 +621,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 	report.Print(stdout, userRs)
-	notes = zshenvNotes(notes, rootRs, rootOut.String())
+	notes = zshenvNotes(notes, rootRs, rootOut.String(), f.dryRun)
 	failed := userRefused || rootRefused
 	userChecked, userChanged, _ := report.Summary(userRs)
 	userRefusedN := countAllRefused(userRs)
@@ -663,33 +660,55 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	return exit(failed)
 }
 
-// zshenvNotes is notes with, when root left a host /etc/zshenv alone and
-// wrote no env layer (decision 36), policy.ZshenvKept in place of
-// policy.ZshenvOnlyZsh.
-func zshenvNotes(notes []string, rs []report.Result, out string) []string {
-	if !zshenvKept(rs, out) {
-		return notes
-	}
+// zshenvNotes is notes with the note on the env layer in /etc/zshenv that
+// root's result for it calls for, in its results (rs, run in this process) or
+// in its report (out, through sudo): policy.ZshenvOnlyZsh where the block is
+// written, would be, or is already there; policy.ZshenvKeptNote where root
+// left a host /etc/zshenv alone (decision 36), saying whether an earlier
+// apply's block stays in force (ZSH2-4); and none where the env layer was
+// refused, skipped, not checked, or not reached (ZSH2-5: the zsh-only note
+// spoke of a block that was not there). preview: the run changed nothing (a
+// preflight, a dry run, or a run a refusal stopped), so the note says what
+// an apply would do.
+func zshenvNotes(notes []string, rs []report.Result, out string, preview bool) []string {
 	notes = slices.DeleteFunc(notes, func(n string) bool { return n == policy.ZshenvOnlyZsh })
-	return append(notes, policy.ZshenvKept)
+	outcome, detail := zshenvResult(rs, out)
+	switch {
+	case outcome == report.Kept:
+		earlier := strings.Contains(detail, "from an earlier apply") || strings.Contains(detail, "an earlier apply wrote")
+		return append(notes, policy.ZshenvKeptNote(preview, earlier))
+	case outcome == "unchanged" || outcome != "" && report.Changes(outcome):
+		return append(notes, policy.ZshenvOnlyZsh)
+	}
+	return notes
 }
 
-// zshenvKept reports whether root left a host /etc/zshenv alone and wrote no
-// env layer (decision 36): in its results (rs, run in this process) or in its
-// report (out, through sudo, as report.Print wrote it).
-func zshenvKept(rs []report.Result, out string) bool {
+// zshenvResult is root's outcome for its merge_env step on /etc/zshenv, and
+// the step's detail: from rs, or from out as report.Print wrote it ("" when
+// neither has the step).
+func zshenvResult(rs []report.Result, out string) (string, string) {
 	for _, r := range rs {
-		if r.Dest == root.ZshenvPath && r.Outcome == report.Kept {
-			return true
+		if r.Dest == root.ZshenvPath && r.Op == string(root.OpMergeEnv) {
+			return r.Outcome, r.Detail
 		}
 	}
 	for _, line := range strings.Split(out, "\n") {
 		fs := strings.Fields(line)
-		if len(fs) >= 3 && fs[0] == report.Kept && fs[1] == string(root.OpMergeEnv) && strings.TrimSuffix(fs[2], ":") == root.ZshenvPath {
-			return true
+		outcome := ""
+		switch {
+		case len(fs) >= 4 && fs[0] == "would" && fs[2] == string(root.OpMergeEnv):
+			outcome, fs = "would "+fs[1], fs[1:]
+		case len(fs) >= 3 && fs[1] == string(root.OpMergeEnv):
+			outcome = fs[0]
+		default:
+			continue
+		}
+		if dest, _, _ := strings.Cut(fs[2], ":"); dest == root.ZshenvPath {
+			_, detail, _ := strings.Cut(line, root.ZshenvPath+":")
+			return outcome, strings.TrimSpace(detail)
 		}
 	}
-	return false
+	return "", ""
 }
 
 // skipRefusedRecordWording replaces safefs.RefusedBeforeWrite in the record's

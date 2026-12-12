@@ -15,9 +15,16 @@
 # ZSH1-4: a 0600 /etc/zshenv is a gap verify does not tell to re-apply.
 # ZSH1-6: remove says when a compiled /etc/zshenv.zwc is beside it.
 # Decision 36 (ZSH1-2): a host /etc/zshenv that is a link (as nix-darwin
-# makes): the default apply applies the rest and leaves the env layer out,
-# saying why and naming --env-layer=false; --env-layer refuses; verify shows
-# a gap.
+# makes): the default apply goes on without the env layer, saying why and
+# naming --env-layer=false; --env-layer refuses; verify shows a gap.
+# Decision 43 (ZSH2-2): a session's own value of a preference is a note on
+# an OK row; of a protective variable, WEAK; no value is printed.
+# ZSH2-1: preflight as an account that may not read /etc/zshenv (0600, an
+# ACL denying it, an owner 0044 denies) says unchecked, exit 0, as the
+# default apply refuses nothing there.
+# ZSH2-3: a 300 KiB /etc/zshenv with sch's block is no gap in verify.
+# ZSH2-4: after the host changes a file sch wrote, the re-apply's line and
+# note and verify say the earlier block is still in force, as it is.
 set -euo pipefail
 SCH=$1
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +32,10 @@ T=${RUNNER_TEMP:?}
 fail() { echo "::error::$*"; exit 1; }
 [ ! -e /private/etc/zshenv ] && [ ! -e /private/etc/zshenv.zwc ] || fail "not a stock Mac: /etc/zshenv or its .zwc is there"
 ONLY="note: on macOS the env layer is a block in /etc/zshenv, which every zsh reads (login or not) and bash and sh never do: a bash or sh session not started from a zsh, and a GUI app or launchd job started without a shell, gets the config files only"
-KEPT="note: on macOS the env layer was not written: root does not take this host's /etc/zshenv as it is (its line above says why), and everything else was applied; sch verify shows the env layer as a gap. To have it, change what that line says and apply again; to go without it, apply with --env-layer=false"
+KEPT="note: on macOS the env layer was not written: root does not take this host's /etc/zshenv as it is (its line above says why), and the rest of the run went on without it; sch verify shows the env layer as a gap. To have it, change what that line says and apply again; to go without it, apply with --env-layer=false"
+# vrow <json> <row>: the row's status and detail.
+vrow() { python3 -I -c 'import json,sys; r=[r for r in json.load(open(sys.argv[1]))["rows"] if r["protection"]==sys.argv[2]]; assert len(r)==1, r; print(r[0]["status"], r[0]["detail"])' "$1" "$2"; }
+zverify() { env -i PATH=/usr/bin:/bin HOME="$HOME" USER="$USER" SHELL=/bin/zsh "$@" /bin/zsh -c "$SCH verify --json" < /dev/null || true; }
 
 echo "== the option matrix on the stock Mac"
 python3 -I "$HERE/optmatrix.py" run > "$T/om-stock.json"
@@ -147,6 +157,59 @@ assert len(rows) == 1 and rows[0]["status"] == "GAP", rows
 d = rows[0]["detail"]
 assert "this account cannot read /etc/zshenv (mode 0600)" in d and "re-run sch apply" not in d, d
 PY
+
+echo "== preflight, as an account that may not read /etc/zshenv (ZSH2-1)"
+for c in 0600 acl 0044; do
+  case $c in
+    0600) sudo chmod 0600 /private/etc/zshenv;;
+    acl) sudo chmod +a "$(id -un) deny read" /private/etc/zshenv;;
+    0044) sudo chown "$(id -u)" /private/etc/zshenv; sudo chmod 0044 /private/etc/zshenv;;
+  esac
+  ! cat /private/etc/zshenv > /dev/null 2>&1 || fail "CONTROL: $c: this account reads /etc/zshenv"
+  rc=0; "$SCH" preflight > "$T/z-pf-$c.txt" 2>&1 || rc=$?
+  grep -F '/etc/zshenv' "$T/z-pf-$c.txt" || true
+  [ "$rc" -eq 0 ] && grep -E '^unchecked +merge_env +/etc/zshenv: ' "$T/z-pf-$c.txt" | grep -qF 'only root can check it' && ! grep -qE '^refused ' "$T/z-pf-$c.txt" ||
+    { cat "$T/z-pf-$c.txt"; fail "preflight with a $c /etc/zshenv exited $rc, or did not say unchecked"; }
+  rc=0; "$SCH" apply > "$T/z-ap-$c.txt" 2>&1 || rc=$?
+  grep -F '/etc/zshenv' "$T/z-ap-$c.txt" || true
+  [ "$rc" -eq 0 ] || { cat "$T/z-ap-$c.txt"; fail "the default apply with a $c /etc/zshenv exited $rc"; }
+  sudo chmod -N /private/etc/zshenv; sudo chown root:wheel /private/etc/zshenv; sudo chmod 0644 /private/etc/zshenv
+done
+"$SCH" apply > /dev/null 2>&1 || fail "the apply after the preflight cases failed"
+
+echo "== verify: a session's own values, a preference and a protective one (decision 43, ZSH2-2)"
+zverify UV_LINK_MODE=zz-own-value NPM_CONFIG_FUND=true > "$T/z-vpref.json"
+r=$(vrow "$T/z-vpref.json" "env layer propagation"); echo "$r"
+case "$r" in "OK all "*"note: of the env layer's preference variables, 2 with this session's own value (NPM_CONFIG_FUND, UV_LINK_MODE)"*"does not count against the host (decision 43)"*) ;; *) fail "a preference's own value: $r";; esac
+zverify UV_LINK_MODE=zz-own-value GOSUMDB=zz-own-value > "$T/z-vprot.json"
+r=$(vrow "$T/z-vprot.json" "env layer propagation"); echo "$r"
+case "$r" in "WEAK "*"(GOSUMDB)"*"note: "*"(UV_LINK_MODE)"*) ;; *) fail "a protective variable's own value: $r";; esac
+! grep -qF zz-own-value "$T/z-vpref.json" "$T/z-vprot.json" || fail "verify printed a value"
+
+echo "== verify of a 300 KiB /etc/zshenv with sch's block (ZSH2-3)"
+sudo /bin/sh -c 'i=0; while [ $i -lt 8000 ]; do echo "# a host comment, padding the file out"; i=$((i+1)); done >> /private/etc/zshenv'
+[ "$(stat -f %z /private/etc/zshenv)" -gt 262144 ] || fail "CONTROL: /etc/zshenv is not over 256 KiB"
+zverify > "$T/z-vbig.json"
+r=$(vrow "$T/z-vbig.json" "env layer propagation"); echo "$r"
+case "$r" in "OK all "*) ;; *) fail "a 300 KiB /etc/zshenv: $r";; esac
+rc=0; "$SCH" apply > "$T/z-big.txt" 2>&1 || rc=$?
+grep -E '^[a-z]+ +merge_env +/etc/zshenv' "$T/z-big.txt"
+[ "$rc" -eq 0 ] && grep -qE '^(unchanged|replaced|updated) +merge_env +/etc/zshenv' "$T/z-big.txt" || fail "the apply over a 300 KiB /etc/zshenv exited $rc, or left it"
+sudo /usr/bin/sed -i '' '/^# a host comment, padding the file out$/d' /private/etc/zshenv
+
+echo "== the host changes the file sch wrote (ZSH2-4)"
+printf '# a host line\r\n' | sudo tee -a /private/etc/zshenv > /dev/null
+rc=0; "$SCH" apply > "$T/z-cr.txt" 2>&1 || rc=$?
+grep -F '/etc/zshenv' "$T/z-cr.txt"
+[ "$rc" -eq 0 ] && grep -E '^kept +merge_env +/etc/zshenv: ' "$T/z-cr.txt" | grep -qF "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" &&
+  grep -qF "note: on macOS this apply did not write the env layer" "$T/z-cr.txt" && ! grep -qxF "$KEPT" "$T/z-cr.txt" || fail "the re-apply after a host edit does not say the old block is in force"
+got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"' < /dev/null)
+[ "$got" = true ] || fail "CONTROL: the old block is not in force ($got)"
+zverify > "$T/z-vcr.json"
+r=$(vrow "$T/z-vcr.json" "env layer propagation"); echo "$r"
+case "$r" in "GAP "*"still in it, with that apply's values, and in force"*) ;; *) fail "verify after a host edit: $r";; esac
+sudo /usr/bin/sed -i '' '$d' /private/etc/zshenv
+"$SCH" apply > /dev/null 2>&1 || fail "the apply after the host line went failed"
 
 echo "== remove, with a compiled /etc/zshenv.zwc beside it (ZSH1-6)"
 sudo /bin/zsh -f -c 'zcompile /private/etc/zshenv'

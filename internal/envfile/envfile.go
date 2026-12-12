@@ -187,6 +187,43 @@ func (f Format) Block(existing []byte) ([]byte, bool, error) {
 	return []byte(strings.Join(lines[n0+1:n1], "")), true, nil
 }
 
+// Intact reports whether existing still holds a block as this format writes
+// it, whatever its other lines hold, which Block and Apply may refuse (ZSH2-4:
+// a host's later CR or look-alike line leaves sch's block where it was, and
+// zsh still runs it): exactly one line that is the begin marker and one that
+// is the end marker, after it, and between them only lines the block may
+// hold (for Zshenv, those ZshenvVars takes).
+func (f Format) Intact(existing []byte) bool {
+	lines := splitKeep(existing)
+	n0, n1 := -1, -1
+	for i, l := range lines {
+		switch l {
+		case f.begin:
+			if n0 >= 0 {
+				return false
+			}
+			n0 = i
+		case f.end:
+			if n1 >= 0 {
+				return false
+			}
+			n1 = i
+		}
+	}
+	if n0 < 0 || n1 < n0 {
+		return false
+	}
+	block := []byte(strings.Join(lines[n0+1:n1], ""))
+	if len(bytes.TrimSpace(block)) == 0 || checkText(block, "the block") != nil || bytes.Contains(block, lookalike) {
+		return false
+	}
+	if f.fill {
+		vars, err := ZshenvVars(block)
+		return err == nil && len(vars) > 0
+	}
+	return true
+}
+
 // Above counts the lines above the block that are not blank or a comment:
 // lines zsh runs before it (decision 37: a new block goes first, and a later
 // apply leaves it where it is). 0 when there is no block, or for what Block
