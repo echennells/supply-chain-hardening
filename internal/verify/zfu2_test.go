@@ -356,3 +356,33 @@ func TestD48_OtherToolsSessionSwitches(t *testing.T) {
 		}
 	}
 }
+
+// Decision 50: the env layer exports pnpm_config_minimum_release_age_strict=
+// true, a protective variable, ordered (true is the strict end): a session
+// value other than the word true (false, 0, empty, TRUE, which pnpm 11.0.0 to
+// 11.0.3 and 12.0.0 to 12.2.1 read as off) counts against the propagation
+// row, named, on both platforms, and so does its absence; the layer's own
+// value is OK. CONTROL: on f3a37b0 the layer has no such variable.
+func TestD50_PnpmStrictIsProtective(t *testing.T) {
+	testfs.RequireRoot(t)
+	profile, zshenv, want := d45Values(t, func(*render.Settings) {})
+	if want[pnpmStrictEnv] != "true" {
+		t.Fatalf("the layer's %s is %q", pnpmStrictEnv, want[pnpmStrictEnv])
+	}
+	for _, zsh := range []bool{false, true} {
+		for _, v := range []string{"false", "0", "", "TRUE"} {
+			row := d45Run(t, zsh, profile, zshenv, want, d45Case{pnpmStrictEnv, v})
+			if row.Status != StatusWEAK || !strings.Contains(row.Detail, "1 set to a value other than the env layer's ("+pnpmStrictEnv+")") {
+				t.Fatalf("zsh %v: %q: %+v", zsh, v, row)
+			}
+		}
+		unset := maps.Clone(want)
+		delete(unset, pnpmStrictEnv)
+		if row := d45Run(t, zsh, profile, zshenv, unset); row.Status != StatusWEAK || !strings.Contains(row.Detail, "(missing: "+pnpmStrictEnv+")") {
+			t.Fatalf("zsh %v: unset: %+v", zsh, row)
+		}
+		if row := d45Run(t, zsh, profile, zshenv, want); row.Status != StatusOK {
+			t.Fatalf("CONTROL: zsh %v: the layer's values: %+v", zsh, row)
+		}
+	}
+}

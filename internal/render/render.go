@@ -315,7 +315,8 @@ const composerSkipScripts = "pre-install-cmd,post-install-cmd,pre-update-cmd,pos
 
 // envBlock is tasks/shell_env.yml's block for /etc/environment:
 // sch_environment_pairs without the pairs that end in "=" (reject('match',
-// '.*=$')), joined by newlines, with no newline at the end.
+// '.*=$')), joined by newlines, with no newline at the end. v3 adds
+// pnpm_config_minimum_release_age_strict=true (decision 50).
 func envBlock(w *writer, s Settings, d derived, _ Facts) {
 	age, git := "", ""
 	if d.npmAge {
@@ -338,6 +339,7 @@ func envBlock(w *writer, s Settings, d derived, _ Facts) {
 		"NPM_CONFIG_ALLOW_GIT=" + git,
 		"pnpm_config_minimum_release_age=" + itoa(policy.PnpmMinReleaseAgeMinutes(d.h)),
 		"pnpm_config_minimum_release_age_exclude=" + d.pnpmExcludes,
+		"pnpm_config_minimum_release_age_strict=true", // decision 50 (not v2's)
 		"PYTHONDONTWRITEBYTECODE=" + b01(s.PythonDontWriteBytecode),
 		"PIP_DISABLE_PIP_VERSION_CHECK=" + b01(s.PipDisableVersionCheck),
 		"UV_LINK_MODE=copy",

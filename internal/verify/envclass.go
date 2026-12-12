@@ -78,6 +78,7 @@ var envProtective = []string{
 	"NPM_CONFIG_ALLOW_GIT",                    // git dependencies
 	"pnpm_config_minimum_release_age",         // pnpm's age gate
 	"pnpm_config_minimum_release_age_exclude", // what pnpm's age gate exempts
+	"pnpm_config_minimum_release_age_strict",  // whether it refuses or falls back (decision 50)
 	"PYTHONSAFEPATH",                          // stdlib shadowing from the working directory
 	"PIP_UPLOADED_PRIOR_TO",                   // pip's age gate
 	"UV_EXCLUDE_NEWER",                        // uv's age gate
@@ -112,7 +113,10 @@ func envPreference(name string) bool { return envPreferences[name] }
 //     word true is stricter than false; only the two words the template
 //     writes are compared (npm reads other words its own way).
 //     NPM_CONFIG_SAVE_EXACT (decision 47) is ordered the same way: true
-//     writes an exact version, false a range.
+//     writes an exact version, false a range. So is
+//     pnpm_config_minimum_release_age_strict (decision 50): true refuses a
+//     release younger than the gate where no older one fits, false installs
+//     it; only the word true turns it on (MEASURED, pnpmstrict.go).
 //   - NPM_CONFIG_MIN_RELEASE_AGE (days), pnpm_config_minimum_release_age
 //     (minutes), COMPOSER_POLICY_COOLDOWN_PERIOD (seconds), BUNDLE_COOLDOWN
 //     (days), POETRY_SOLVER_MIN_RELEASE_AGE (days): the age a release must
@@ -144,17 +148,18 @@ func envPreference(name string) bool { return envPreferences[name] }
 // GOINSECURE and pnpm_config_minimum_release_age_exclude (pattern lists
 // whose matching sch does not model); GOFLAGS (a flag list).
 var envOrders = map[string]func(layer, session string) bool{
-	"NPM_CONFIG_IGNORE_SCRIPTS":       trueIsStricter,
-	"NPM_CONFIG_SAVE_EXACT":           trueIsStricter,
-	"NPM_CONFIG_MIN_RELEASE_AGE":      longerAge(86400),
-	"pnpm_config_minimum_release_age": longerAge(60),
-	"COMPOSER_POLICY_COOLDOWN_PERIOD": longerAge(1),
-	"BUNDLE_COOLDOWN":                 longerAge(86400),
-	"POETRY_SOLVER_MIN_RELEASE_AGE":   longerAge(86400),
-	"PIP_UPLOADED_PRIOR_TO":           earlierCutoff,
-	"UV_EXCLUDE_NEWER":                earlierCutoff,
-	"PYTHONSAFEPATH":                  safePathSet,
-	"COMPOSER_SKIP_SCRIPTS":           moreEvents,
+	"NPM_CONFIG_IGNORE_SCRIPTS":              trueIsStricter,
+	"NPM_CONFIG_SAVE_EXACT":                  trueIsStricter,
+	"pnpm_config_minimum_release_age_strict": trueIsStricter,
+	"NPM_CONFIG_MIN_RELEASE_AGE":             longerAge(86400),
+	"pnpm_config_minimum_release_age":        longerAge(60),
+	"COMPOSER_POLICY_COOLDOWN_PERIOD":        longerAge(1),
+	"BUNDLE_COOLDOWN":                        longerAge(86400),
+	"POETRY_SOLVER_MIN_RELEASE_AGE":          longerAge(86400),
+	"PIP_UPLOADED_PRIOR_TO":                  earlierCutoff,
+	"UV_EXCLUDE_NEWER":                       earlierCutoff,
+	"PYTHONSAFEPATH":                         safePathSet,
+	"COMPOSER_SKIP_SCRIPTS":                  moreEvents,
 }
 
 // envAtLeastAsStrict reports whether this session's value of the env layer's

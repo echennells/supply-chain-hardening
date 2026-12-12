@@ -209,10 +209,16 @@ root-owned system configs.
   from `/`, must be `true`, or unset on a version strict by default: 11.0.4
   and later, 12.3.0 and later (MEASURED in round 2E-zshenv-followup2: 11.0.0
   to 11.0.3 and 12.0.0 to 12.2.1 install the young release when it is unset;
-  pnpm 10 never does, whatever the setting says). `sch apply` already writes
-  `minimumReleaseAgeStrict: true` in pnpm's `config.yaml`, as v2 does; a
-  repository's own `pnpm-workspace.yaml` outranks that file, and the `pnpm
-  repo config override` row reports it from inside the repository. Four
+  pnpm 10 never does, whatever the setting says). The env layer exports
+  `pnpm_config_minimum_release_age_strict=true` (decision 50; not in v2),
+  which outranks a repository's own `pnpm-workspace.yaml` in every shell that
+  has the layer (MEASURED: a workspace `minimumReleaseAgeStrict: false` no
+  longer lets the young release in under the layer on pnpm 11.0.2, 11.29.1,
+  12.2.1 and 12.29.0 on Linux, and 11.0.2 and 12.29.0 on macos-15). `sch
+  apply` also writes `minimumReleaseAgeStrict: true` in pnpm's `config.yaml`,
+  as v2 does, for a process without the layer; the workspace file outranks
+  that file, and the `pnpm repo config override` row reports it from inside
+  the repository. Four
   session variables of other tools let a release younger than the gate
   install the same way, while the tool's own config query still reports the
   gate (MEASURED: uv 0.13.15, Poetry 2.5.3, yarn 4.19.0): `UV_NO_CONFIG`,
@@ -609,7 +615,9 @@ below.
   naming it; `NPM_CONFIG_SAVE_EXACT` is protective (decision 47: it decides
   whether `npm install <pkg>` saves an exact version or a range a later
   install can resolve to a newer release), and `true` is stricter than
-  `false`; the other protective variables have no order, and any other
+  `false`; so is `pnpm_config_minimum_release_age_strict` (decision 50),
+  where only the word `true` is strict; the other protective variables have
+  no order, and any other
   value of one counts. The env layer's six preferences
   (`NPM_CONFIG_AUDIT`, `NPM_CONFIG_FUND`,
   `NPM_CONFIG_UPDATE_NOTIFIER`, `PYTHONDONTWRITEBYTECODE`,

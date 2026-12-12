@@ -14,6 +14,8 @@ import (
 // package.json's "pnpm" field change nothing (MEASURED in round
 // 2E-zshenv-followup2: pnpm 10.34.10, 11.0.0, 11.29.1 and 12.29.0 on Linux
 // and on macos-15; the upper-case form also at 11.0.3 and 12.2.1 on Linux).
+// The env layer exports it as true (decision 50), which outranks pnpm's
+// config.yaml and a project's pnpm-workspace.yaml.
 const pnpmStrictEnv = "pnpm_config_minimum_release_age_strict"
 
 // pnpmStrictDefaultOff reports whether pnpm v, with minimumReleaseAgeStrict
@@ -70,9 +72,9 @@ func (c *runCtx) pnpmStrictOff(bin string, ver policy.Version, verStr string) st
 		return ""
 	case v == "undefined" || v == "null" || v == "":
 		if pnpmStrictDefaultOff(ver) {
-			return fmt.Sprintf("minimumReleaseAgeStrict is not set, and pnpm %s leaves it off then (MEASURED: 11.0.0 to 11.0.3, 12.0.0 to 12.2.1): it installs a release younger than the gate where no older one fits (decision 48); sch apply writes it in pnpm's config.yaml", verStr)
+			return fmt.Sprintf("minimumReleaseAgeStrict is not set, and pnpm %s leaves it off then (MEASURED: 11.0.0 to 11.0.3, 12.0.0 to 12.2.1): it installs a release younger than the gate where no older one fits (decision 48); this session does not have the env layer's %s=true (decision 50), and sch apply writes it in pnpm's config.yaml", verStr, pnpmStrictEnv)
 		}
 		return ""
 	}
-	return fmt.Sprintf("pnpm %s reports minimumReleaseAgeStrict other than true (value omitted): it then installs a release younger than the gate where no older one fits (decision 48)", verStr)
+	return fmt.Sprintf("pnpm %s reports minimumReleaseAgeStrict other than true (value omitted): it then installs a release younger than the gate where no older one fits (decision 48), and this session does not have the env layer's %s=true, which outranks it (decision 50)", verStr, pnpmStrictEnv)
 }

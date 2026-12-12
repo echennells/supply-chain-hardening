@@ -213,7 +213,8 @@ func caseInputs(t *testing.T, c goldenCase) (Settings, Facts) {
 }
 
 // Every file of every case, byte for byte as v2 rendered it with ansible-core
-// (testdata/v2/manifest.json and blobs/, from tests/v2golden/generate.py), and
+// (testdata/v2/manifest.json and blobs/, from tests/v2golden/generate.py),
+// with the lines v3 adds in (v3Additions: decision 50), and
 // no file Render makes that v2 did not, or the other way round. ~/.npmrc's
 // merge into an empty file is package npmrc's, checked here on these settings.
 func TestRenderMatchesV2(t *testing.T) {
@@ -255,6 +256,7 @@ func TestRenderMatchesV2(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			want = withV3Additions(t, key, want)
 			if key == "user-npmrc-new" {
 				r, err := npmrc.Merge(nil, false, got[NpmrcSettings])
 				if err != nil || !bytes.Equal(r.Content, want) {
