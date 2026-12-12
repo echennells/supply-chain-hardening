@@ -3,9 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 )
 
@@ -52,14 +56,24 @@ import (
 //   - Not as root, those four keep their defaults: the person may stop their
 //     own sch with ^Z and resume it (a stopped process changes nothing), and
 //     sch writes its own output only after its records.
+//   - As root, nothing is written to standard output or error until the
+//     command has returned (heldOutput): its records are written and its
+//     lock released. Then SIGTTOU goes back to SIG_DFL (PL2-2), and the
+//     output is written. In the background of a terminal with TOSTOP set,
+//     root is then stopped, holding nothing, until it is brought to the
+//     foreground, as v2 is; with SIGTTOU ignored, sudo spun on the write
+//     instead, and without use_pty then printed a false "unable to execute"
+//     (review 2d-polish2-1). SIGTTOU is put back with the system call itself
+//     (sigDefault): os/signal.Reset does not undo signal.Ignore (PL2-8).
 //
 // SIGKILL cannot be caught: a run killed with it (or by a crash or a power
 // loss) can still leave a file out of the record (docs/v3/README.md,
 // docs/v3/inherited-state.md).
 type stops struct {
-	ctx context.Context
-	c   chan os.Signal
-	got os.Signal // set before ctx is cancelled
+	ctx     context.Context
+	c       chan os.Signal
+	got     os.Signal // set before ctx is cancelled
+	ignored bool      // root: SIGTSTP, SIGTTIN, SIGTTOU and SIGPIPE are ignored
 }
 
 // stopNames are the signals that stop a run, by name.
@@ -85,7 +99,7 @@ func startStops(asRoot bool) *stops {
 		signal.Ignore(syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &stops{ctx: ctx, c: make(chan os.Signal, 1)}
+	s := &stops{ctx: ctx, c: make(chan os.Signal, 1), ignored: asRoot}
 	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
 		if !signal.Ignored(sig) {
 			signal.Notify(s.c, sig)
@@ -118,6 +132,82 @@ func (s *stops) end() string {
 	default:
 		return ""
 	}
+}
+
+// ttouDefault puts SIGTTOU back to SIG_DFL where root ignored it. It runs
+// once the command has returned, before root writes any output (PL2-2).
+func (s *stops) ttouDefault() error {
+	if !s.ignored {
+		return nil
+	}
+	return sigDefault(syscall.SIGTTOU)
+}
+
+// heldOutput keeps what a root command writes to standard output and error,
+// in order, until flush writes it to the real ones (PL2-2).
+type heldOutput struct {
+	mu     sync.Mutex
+	chunks []heldChunk
+}
+
+type heldChunk struct {
+	w io.Writer
+	b []byte
+}
+
+type heldWriter struct {
+	h *heldOutput
+	w io.Writer
+}
+
+func (hw heldWriter) Write(b []byte) (int, error) {
+	hw.h.mu.Lock()
+	defer hw.h.mu.Unlock()
+	hw.h.chunks = append(hw.h.chunks, heldChunk{hw.w, bytes.Clone(b)})
+	return len(b), nil
+}
+
+// writer is a writer whose bytes go to w at flush.
+func (h *heldOutput) writer(w io.Writer) io.Writer { return heldWriter{h, w} }
+
+// flush writes everything held, in the order it was written. A write that
+// fails (a closed pipe: root ignores SIGPIPE) is passed over.
+func (h *heldOutput) flush() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, c := range h.chunks {
+		c.w.Write(c.b)
+	}
+	h.chunks = nil
+}
+
+// runtimeEnvRefusal refuses a root run that has GODEBUG or GOTRACEBACK set
+// (PL2-3). The Go runtime reads both from the environment before main, and
+// they change how it runs: debug settings (GODEBUG: traces it prints, how it
+// manages memory, which defaults older Go versions had) and what a crash
+// prints or dumps (GOTRACEBACK=crash makes a core). Refusing before anything
+// is read or written keeps every file root reads (some hold tokens) and
+// every write it makes out of a runtime they changed. It cannot undo what
+// the runtime did with them before main: it has parsed them and started what
+// they ask for at start-up (a trace on standard error, a memory setting, a
+// core if it crashes there), all before sch has read anything but its own
+// binary and environment. Only a sudoers rule with SETENV (which ALL
+// implies) or env_keep, or root's own shell, passes them to a root sch; sch
+// apply gives sudo PATH and LC_ALL only.
+func runtimeEnvRefusal(asRoot bool) error {
+	if !asRoot {
+		return nil
+	}
+	k := ""
+	switch {
+	case os.Getenv("GODEBUG") != "":
+		k = "GODEBUG"
+	case os.Getenv("GOTRACEBACK") != "":
+		k = "GOTRACEBACK"
+	default:
+		return nil
+	}
+	return errors.New(k + " is set in its environment, and it changes how the Go runtime runs a root sch; run it without " + k)
 }
 
 // stoppedNote is the line a run a stop signal cut short ends with.

@@ -40,7 +40,7 @@ func TestRemoveRoundTripAndErrors(t *testing.T) {
 	}
 
 	// Block in the middle of a file: trimAddedNL must NOT strip newline before subsequent lines.
-	mid := []byte("A=1\n" + begin + "X=1\n" + end + "B=2\n")
+	mid := []byte("A=1\n" + Environment.begin + "X=1\n" + Environment.end + "B=2\n")
 	gotMid, removed, err := Remove(mid, true)
 	if err != nil || !removed || string(gotMid) != "A=1\nB=2\n" {
 		t.Fatalf("middle Remove: removed=%v err=%v got=%q", removed, err, gotMid)
@@ -48,10 +48,10 @@ func TestRemoveRoundTripAndErrors(t *testing.T) {
 
 	// Malformed inputs must be refused.
 	for _, bad := range [][]byte{
-		[]byte(begin + "X=1\n"),
-		[]byte("X=1\n" + end),
-		[]byte(end + begin),
-		[]byte(begin + "X=1\n" + end + begin + "Y=2\n" + end),
+		[]byte(Environment.begin + "X=1\n"),
+		[]byte("X=1\n" + Environment.end),
+		[]byte(Environment.end + Environment.begin),
+		[]byte(Environment.begin + "X=1\n" + Environment.end + Environment.begin + "Y=2\n" + Environment.end),
 		[]byte("# SUPPLY CHAIN HARDENING lookalike\n"),
 		[]byte("A=1\r\n"),
 		[]byte("A=1\x00\n"),

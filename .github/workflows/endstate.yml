@@ -2,7 +2,8 @@ name: end-state checks (v3)
 
 # tests/endstate (design-revised section 11.2): what an sch apply and an sch
 # remove leave behind, judged from snapshots and probes kept outside the
-# product: changed paths, readers, writers, secrets, traps, login, round trip.
+# product: changed paths, readers, writers, secrets, traps, login, the env
+# layer (macOS: sch's block in /etc/zshenv), round trip.
 # Each check has a mutant product it must catch (tests/endstate/endstate.py
 # MUTANTS): the product must pass every check, and each mutant must fail the
 # check named for it. tests/endstate/README.md says what each check sees.
@@ -86,7 +87,9 @@ jobs:
       fail-fast: false
       matrix:
         run: [product, npmrc-0644, token-split-output, write-outside, follow-link, remove-leaves-file, inherit-unchecked,
-              rv-etc-0666, rv-mac21-drop-last, root-writes-wide, rvp-remove-chmod-other]
+              rv-etc-0666, rv-mac21-drop-last, root-writes-wide, rvp-remove-chmod-other, rvp-root-in-cache,
+              rvp-chmod-cargo-anc, zshenv-0600, zshenv-exit, zshenv-at-end, zshenv-skipped, zshenv-remove-leaves,
+              zshenv-one-var, zshenv-gosumdb-off, zshenv-overrides]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

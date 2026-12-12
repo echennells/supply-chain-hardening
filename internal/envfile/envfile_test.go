@@ -196,7 +196,7 @@ func FuzzApply(f *testing.F) {
 		if err != nil || !bytes.Equal(again, out) {
 			t.Fatalf("not idempotent: %v\n%q\n%q", err, out, again)
 		}
-		if bytes.Count(out, []byte(begin)) != 1 || bytes.Count(out, []byte(end)) != 1 {
+		if bytes.Count(out, []byte(Environment.begin)) != 1 || bytes.Count(out, []byte(Environment.end)) != 1 {
 			t.Fatalf("not one block: %q", out)
 		}
 		// host lines: the input's lines outside its block, in order
@@ -216,9 +216,9 @@ func hostLines(b []byte) []string {
 	in := false
 	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
 		switch {
-		case l+"\n" == begin:
+		case l+"\n" == Environment.begin:
 			in = true
-		case l+"\n" == end:
+		case l+"\n" == Environment.end:
 			in = false
 		case !in:
 			out = append(out, l)

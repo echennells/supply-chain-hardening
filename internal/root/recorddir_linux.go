@@ -16,6 +16,7 @@ const RecordDir = "/var/lib/supply-chain-hardening"
 // at /root, which `sudo yarn` and `sudo composer` there do not read.
 const RootHome = "/root"
 
-// EnvLayerSupported: Linux shells read /etc/profile.d and pam_env reads
-// /etc/environment, so the env layer is on by default (recorddir_darwin.go).
-const EnvLayerSupported = true
+// zshenvLayerDefault: on Linux the env layer is the profile.d script (login
+// shells) and /etc/environment's block (pam_env), as v2's role writes them
+// (envlayer.go).
+const zshenvLayerDefault = false
