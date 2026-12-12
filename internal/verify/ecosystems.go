@@ -585,9 +585,17 @@ func (c *runCtx) checkPnpm() {
 				fmt.Sprintf("pnpm %s: caller environment sets wildcard minimumReleaseAge exclusion via %s (value omitted)", verStr, strings.Join(pnpmExclWild, ", ")),
 				rowMeta{class: ClassConfig})
 		} else if n, err := strconv.Atoi(strings.TrimSpace(firstLine(agOut))); agOK && err == nil && n >= wantMin {
+			var weak []string
 			if len(pnpmExclScoped) > 0 {
+				weak = append(weak, "caller environment exempts package(s) via "+strings.Join(pnpmExclScoped, ", ")+" (value omitted)")
+			}
+			if off := c.pnpmStrictOff(bin, ver, verStr); off != "" {
+				// Decision 48: the gate is not strict.
+				weak = append(weak, off)
+			}
+			if len(weak) > 0 {
 				c.report.add(StatusWEAK, EvidenceParsed, "pnpm age gate",
-					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes, but caller environment exempts package(s) via %s (value omitted)", verStr, n, strings.Join(pnpmExclScoped, ", ")),
+					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes, but %s", verStr, n, strings.Join(weak, "; and ")),
 					rowMeta{})
 			} else {
 				c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",

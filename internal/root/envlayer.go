@@ -1,6 +1,7 @@
 package root
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -54,8 +55,8 @@ func envLayerWayOut(o Options) string {
 // default env layer (EnvLayerDefault), left alone: kept, saying why, and the
 // rest of the run goes on without the env layer (decision 36). An error of
 // reading or writing it is a refusal either way (ZSH2-6). earlier is what a
-// block an earlier apply wrote leaves in force (zshenvEarlier), or "". A dry
-// run says what an apply would do (ZSH2-5).
+// block an earlier apply wrote leaves in force (zshenvEarlier, for host or
+// not), or "". A dry run says what an apply would do (ZSH2-5).
 func zshenvRefusal(s step, o Options, dry bool, earlier, why string, host bool) report.Result {
 	if s.dest != ZshenvPath {
 		return refused(s, why)
@@ -74,32 +75,53 @@ func zshenvRefusal(s step, o Options, dry bool, earlier, why string, host bool) 
 	}
 	if host {
 		why += "; " + ZshenvNotTaken
-		if earlier != "" {
-			why += "; " + earlier
-		}
+	}
+	if earlier != "" {
+		// ZFU1-3: an error of reading or writing the file leaves the block
+		// an earlier apply wrote as it is, as a host change does.
+		why += "; " + earlier
 	}
 	return refused(s, why+"; "+envLayerWayOut(o))
 }
 
-// zshenvEarlier says, for a host /etc/zshenv root does not take, what is in
-// force of the block an earlier apply wrote in it (ZSH2-4): its record names
-// the file, so root wrote the block and the host changed the file since.
-// existing is the file when root read it as a regular file (nil otherwise):
-// a block still intact in it is in force as that apply wrote it, unless a
-// /etc/zshenv.zwc beside it (zwc) is what zsh reads. "" when the record does
-// not name the file.
-func zshenvEarlier(rec *Record, existing []byte, zwc bool) string {
+// zshenvEarlier says what is in force of the block an earlier apply wrote in
+// /etc/zshenv (its record names the file) when this run does not write it:
+// host, root does not take the file as it is, so the host changed it since
+// (ZSH2-4); otherwise reading, copying or writing it failed (ZFU1-3), and
+// --env-layer=false, which the refusal names, does not take that block out
+// either. existing is the file when root read it as a regular file (nil
+// otherwise): a block still intact in it is in force as ZshenvBlockInForce
+// says, for a zsh that reads the file and not a /etc/zshenv.zwc beside it
+// (zwc). "" when the record does not name the file.
+func zshenvEarlier(rec *Record, existing []byte, zwc, host bool) string {
 	if _, ok := rec.Files[ZshenvPath]; !ok {
 		return ""
 	}
-	const keep = "; sch does not update it, nor take it out with --env-layer=false, while the file is so"
-	switch {
-	case existing != nil && envfile.Zshenv.Intact(existing) && zwc:
-		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file and not /etc/zshenv.zwc" + keep
-	case existing != nil && envfile.Zshenv.Intact(existing):
-		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" + keep
+	keep, kept := "; sch does not update it, nor take it out with --env-layer=false, while the file is so", "the change kept is still in force"
+	if !host {
+		keep, kept = "; this apply did not update it, and --env-layer=false does not take it out", "is still in it stays in force"
 	}
-	return "an earlier apply wrote sch's block in it (root's record names the file): what of that block the change kept is still in force, with that apply's values" + keep
+	if existing != nil && envfile.Zshenv.Intact(existing) {
+		return ZshenvBlockInForce(envfile.Zshenv.AboveIntact(existing), zwc) + keep
+	}
+	return "an earlier apply wrote sch's block in it (root's record names the file): what of that block " + kept + ", with that apply's values" + keep
+}
+
+// ZshenvBlockInForce says, for root and sch verify, where sch's block from
+// an earlier apply, still intact in /etc/zshenv, is in force (ZSH2-4): for
+// every zsh that reads the file and, where a /etc/zshenv.zwc is beside it
+// (zwc), not that; and, where above lines of the host's stand above it,
+// only for a zsh those lines let through to it (ZFU1-2: a return among them
+// keeps every zsh from the block).
+func ZshenvBlockInForce(above int, zwc bool) string {
+	reads := "reads the file"
+	if zwc {
+		reads += " and not /etc/zshenv.zwc"
+	}
+	if above > 0 {
+		return fmt.Sprintf("sch's block from an earlier apply is still in it, with that apply's values, below %d line(s) of the host's that zsh runs first: it is in force only for a zsh that %s and that those lines let through to it (a return, an exit, an open quote or a line ending in a backslash among them keeps zsh from the block)", above, reads)
+	}
+	return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that " + reads
 }
 
 // zshenvUnchecked is a preview's result for a /etc/zshenv the account it runs
@@ -115,6 +137,11 @@ func zshenvUnchecked(s step, o Options, why string) report.Result {
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Unchecked, Reason: s.reason,
 		Detail: why + "; this account may not read it, so only root can check it: sch apply writes the env layer into it if root takes it as it is, and " + then}
 }
+
+// ZshenvOwnerGroupOnly is in the result of a merge_env step that writes, or
+// finds already there, the block in a /etc/zshenv whose kept mode lets
+// other accounts not read it; sch apply's note then says so (ZFU1-6).
+const ZshenvOwnerGroupOnly = "so only its owner and group read it"
 
 // ZshenvNotTaken is in the result of a merge_env step on a host /etc/zshenv
 // root does not take (zshenvRefusal), refused or kept.

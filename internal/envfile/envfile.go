@@ -30,6 +30,7 @@ package envfile
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -237,8 +238,26 @@ func (f Format) Above(existing []byte) int {
 	if err != nil || n0 <= 0 {
 		return 0
 	}
+	return runLines(lines[:n0])
+}
+
+// AboveIntact is Above for a file Intact takes, whatever its other lines
+// hold (ZFU1-2: a host line above the block that Block refuses, a CR in a
+// `return 0`, is still run before it): the lines above the one begin marker
+// that are not blank or a comment, a CR at a line's end taken as blank. 0
+// when Intact does not take the file.
+func (f Format) AboveIntact(existing []byte) int {
+	if !f.Intact(existing) {
+		return 0
+	}
+	lines := splitKeep(existing)
+	return runLines(lines[:slices.Index(lines, f.begin)])
+}
+
+// runLines counts the lines that are not blank or a comment.
+func runLines(lines []string) int {
 	n := 0
-	for _, l := range lines[:n0] {
+	for _, l := range lines {
 		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
 			n++
 		}

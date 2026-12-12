@@ -20,11 +20,19 @@
 # Decision 43 (ZSH2-2): a session's own value of a preference is a note on
 # an OK row; of a protective variable, WEAK; no value is printed.
 # ZSH2-1: preflight as an account that may not read /etc/zshenv (0600, an
-# ACL denying it, an owner 0044 denies) says unchecked, exit 0, as the
-# default apply refuses nothing there.
+# ACL denying it) says unchecked, exit 0, as the default apply refuses
+# nothing there; ZFU1-1: an owner 0044 denies is judged from a stat (kept),
+# and with --env-layer the preflight counts the unchecked step and exits 1,
+# as the apply refuses (0044, ACL) or may.
+# ZFU1-6: an apply into a 0600 /etc/zshenv does not note that every zsh
+# reads it. ZFU1-7: verify blames an ACL, not the mode, for a 0644 file it
+# may not read.
 # ZSH2-3: a 300 KiB /etc/zshenv with sch's block is no gap in verify.
 # ZSH2-4: after the host changes a file sch wrote, the re-apply's line and
-# note and verify say the earlier block is still in force, as it is.
+# note and verify say the earlier block is still in force, as it is; ZFU1-2:
+# not "for every zsh" where a host line above it keeps zsh from it.
+# ZFU1-3: a write error (uchg) says the earlier block stays, and after
+# --env-layer=false verify's propagation row is WEAK, not N/A.
 set -euo pipefail
 SCH=$1
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -158,7 +166,7 @@ d = rows[0]["detail"]
 assert "this account cannot read /etc/zshenv (mode 0600)" in d and "re-run sch apply" not in d, d
 PY
 
-echo "== preflight, as an account that may not read /etc/zshenv (ZSH2-1)"
+echo "== preflight, as an account that may not read /etc/zshenv (ZSH2-1, ZFU1-1)"
 for c in 0600 acl 0044; do
   case $c in
     0600) sudo chmod 0600 /private/etc/zshenv;;
@@ -168,8 +176,39 @@ for c in 0600 acl 0044; do
   ! cat /private/etc/zshenv > /dev/null 2>&1 || fail "CONTROL: $c: this account reads /etc/zshenv"
   rc=0; "$SCH" preflight > "$T/z-pf-$c.txt" 2>&1 || rc=$?
   grep -F '/etc/zshenv' "$T/z-pf-$c.txt" || true
-  [ "$rc" -eq 0 ] && grep -E '^unchecked +merge_env +/etc/zshenv: ' "$T/z-pf-$c.txt" | grep -qF 'only root can check it' && ! grep -qE '^refused ' "$T/z-pf-$c.txt" ||
-    { cat "$T/z-pf-$c.txt"; fail "preflight with a $c /etc/zshenv exited $rc, or did not say unchecked"; }
+  grep -E '^sch: preflight complete' "$T/z-pf-$c.txt" || true
+  if [ "$c" = 0044 ]; then
+    [ "$rc" -eq 0 ] && grep -E '^kept +merge_env +/etc/zshenv: ' "$T/z-pf-$c.txt" | grep -qF 'may not read it but others may' && ! grep -qE '^(refused|unchecked) ' "$T/z-pf-$c.txt" ||
+      { cat "$T/z-pf-$c.txt"; fail "preflight with a $c /etc/zshenv exited $rc, or did not say kept"; }
+  else
+    [ "$rc" -eq 0 ] && grep -E '^unchecked +merge_env +/etc/zshenv: ' "$T/z-pf-$c.txt" | grep -qF 'only root can check it' && ! grep -qE '^refused ' "$T/z-pf-$c.txt" &&
+      grep -qE '^sch: preflight complete \(.*, 0 refused, 1 unchecked\)$' "$T/z-pf-$c.txt" ||
+      { cat "$T/z-pf-$c.txt"; fail "preflight with a $c /etc/zshenv exited $rc, or did not say and count unchecked"; }
+  fi
+  # ZFU1-1: --env-layer asked for. The preview does not pass where the
+  # apply refuses, or may.
+  rc=0; "$SCH" preflight --env-layer > "$T/z-pfe-$c.txt" 2>&1 || rc=$?
+  grep -F '/etc/zshenv' "$T/z-pfe-$c.txt" || true
+  rce=0; "$SCH" apply --env-layer > "$T/z-ape-$c.txt" 2>&1 || rce=$?
+  grep -F '/etc/zshenv' "$T/z-ape-$c.txt" || true
+  case $c in
+    0044) [ "$rc" -eq 1 ] && grep -qE '^refused +merge_env +/etc/zshenv: ' "$T/z-pfe-$c.txt" && [ "$rce" -eq 1 ] ||
+            { cat "$T/z-pfe-$c.txt" "$T/z-ape-$c.txt"; fail "--env-layer, $c: preflight $rc, apply $rce"; };;
+    acl) [ "$rc" -eq 1 ] && grep -qE '^unchecked +merge_env +/etc/zshenv: ' "$T/z-pfe-$c.txt" && grep -qF 'sch apply --dry-run asks root' "$T/z-pfe-$c.txt" &&
+            grep -qE ', 1 unchecked\)$' "$T/z-pfe-$c.txt" && [ "$rce" -eq 1 ] ||
+            { cat "$T/z-pfe-$c.txt" "$T/z-ape-$c.txt"; fail "--env-layer, $c: preflight $rc, apply $rce"; };;
+    0600) [ "$rc" -eq 1 ] && grep -qF 'sch apply --dry-run asks root' "$T/z-pfe-$c.txt" && [ "$rce" -eq 0 ] ||
+            { cat "$T/z-pfe-$c.txt" "$T/z-ape-$c.txt"; fail "--env-layer, $c: preflight $rc, apply $rce"; }
+          # ZFU1-6: the apply wrote into a 0600 file: no note that every zsh reads it.
+          ! grep -qxF "$ONLY" "$T/z-ape-$c.txt" && grep -qF "note: on macOS the env layer is a block in /etc/zshenv, and this file's mode, which sch keeps, lets only its owner and group read it" "$T/z-ape-$c.txt" ||
+            { cat "$T/z-ape-$c.txt"; fail "the apply into a 0600 /etc/zshenv: the note"; };;
+  esac
+  if [ "$c" = acl ]; then
+    # ZFU1-7: the mode lets every account read it; an ACL denies this one.
+    zverify > "$T/z-vacl.json"
+    r=$(vrow "$T/z-vacl.json" "env layer propagation"); echo "$r"
+    case "$r" in "GAP "*"though its mode (0644) lets every account read it: an ACL or another access policy denies it"*) ;; *) fail "verify with an ACL denying the read: $r";; esac
+  fi
   rc=0; "$SCH" apply > "$T/z-ap-$c.txt" 2>&1 || rc=$?
   grep -F '/etc/zshenv' "$T/z-ap-$c.txt" || true
   [ "$rc" -eq 0 ] || { cat "$T/z-ap-$c.txt"; fail "the default apply with a $c /etc/zshenv exited $rc"; }
@@ -219,6 +258,37 @@ r=$(vrow "$T/z-vcr.json" "env layer propagation"); echo "$r"
 case "$r" in "GAP "*"still in it, with that apply's values, and in force"*) ;; *) fail "verify after a host edit: $r";; esac
 sudo /usr/bin/sed -i '' '$d' /private/etc/zshenv
 "$SCH" apply > /dev/null 2>&1 || fail "the apply after the host line went failed"
+
+echo "== a host line above the block keeps zsh from it (ZFU1-2)"
+{ printf 'return 0 # host\r\n'; sudo cat /private/etc/zshenv; } > "$T/z-above"
+sudo install -o root -g wheel -m 0644 "$T/z-above" /private/etc/zshenv
+got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"' < /dev/null)
+[ "$got" = unset ] || fail "CONTROL: a zsh read the block below the return ($got)"
+rc=0; "$SCH" apply > "$T/z-above.txt" 2>&1 || rc=$?
+grep -F '/etc/zshenv' "$T/z-above.txt"
+[ "$rc" -eq 0 ] && grep -E '^kept +merge_env +/etc/zshenv: ' "$T/z-above.txt" | grep -qF "below 1 line(s) of the host's that zsh runs first" &&
+  ! grep -E '^kept +merge_env +/etc/zshenv: ' "$T/z-above.txt" | grep -qF "in force for every zsh" || fail "the re-apply with a return above the block"
+zverify > "$T/z-vabove.json"
+r=$(vrow "$T/z-vabove.json" "env layer propagation"); echo "$r"
+case "$r" in *"in force for every zsh"*) fail "verify with a return above the block: $r";; "GAP "*"below 1 line(s) of the host's that zsh runs first"*) ;; *) fail "verify with a return above the block: $r";; esac
+sudo /usr/bin/sed -i '' '1d' /private/etc/zshenv
+"$SCH" apply > /dev/null 2>&1 || fail "the apply after the return went failed"
+
+echo "== a write error after an apply, then --env-layer=false (ZFU1-3)"
+sudo chflags uchg /private/etc/zshenv
+rc=0; "$SCH" apply --release-age-hours 72 > "$T/z-uchg.txt" 2>&1 || rc=$?
+grep -F '/etc/zshenv' "$T/z-uchg.txt"
+[ "$rc" -eq 1 ] && grep -E '^refused +merge_env +/etc/zshenv: ' "$T/z-uchg.txt" | grep -qF "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file; this apply did not update it, and --env-layer=false does not take it out" ||
+  { cat "$T/z-uchg.txt"; fail "the write error does not say the earlier block stays"; }
+rc=0; "$SCH" apply --release-age-hours 72 --env-layer=false > "$T/z-uchg-off.txt" 2>&1 || rc=$?
+[ "$rc" -eq 0 ] || { cat "$T/z-uchg-off.txt"; fail "--env-layer=false after the write error exited $rc"; }
+got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${pnpm_config_minimum_release_age-unset}"' < /dev/null)
+[ "$got" = 2880 ] || fail "CONTROL: the 48 h block is not what stays ($got)"
+zverify > "$T/z-voff.json"
+r=$(vrow "$T/z-voff.json" "env layer propagation"); echo "$r"
+case "$r" in "WEAK this host's configuration does not ask for the env layer, but sch's block in /etc/zshenv from an earlier apply is still there"*) ;; *) fail "verify after --env-layer=false: $r";; esac
+sudo chflags nouchg /private/etc/zshenv
+"$SCH" apply > /dev/null 2>&1 || fail "the apply after the write error failed"
 
 echo "== remove, with a compiled /etc/zshenv.zwc beside it (ZSH1-6)"
 sudo /bin/zsh -f -c 'zcompile /private/etc/zshenv'

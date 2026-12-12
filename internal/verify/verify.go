@@ -627,12 +627,9 @@ func (z zshenvSeen) why() (string, bool) {
 // /etc/zshenv (root's record names the file) now that sch does not take it.
 func (z zshenvSeen) earlierBlock() string {
 	const keep = "; while the file is so, sch apply neither updates it nor, with --env-layer=false, takes it out"
-	intact := z.readErr == nil && z.ent.Kind == safefs.Regular && envfile.Zshenv.Intact(z.data)
-	switch {
-	case intact && (z.zwcErr != nil || z.zwc != safefs.Missing):
-		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file and not /etc/zshenv.zwc" + keep
-	case intact:
-		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" + keep
+	if z.readErr == nil && z.ent.Kind == safefs.Regular && envfile.Zshenv.Intact(z.data) {
+		// ZFU1-2: in force only past the host's lines above it.
+		return root.ZshenvBlockInForce(envfile.Zshenv.AboveIntact(z.data), z.zwcErr != nil || z.zwc != safefs.Missing) + keep
 	}
 	return "an earlier apply wrote sch's block in it (root's record names the file): what of that block the change kept is still in force, with that apply's values" + keep
 }
@@ -640,6 +637,10 @@ func (z zshenvSeen) earlierBlock() string {
 // whyNot is why without what an earlier block leaves in force.
 func (z zshenvSeen) whyNot() (string, bool) {
 	switch err := z.readErr; {
+	case (errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)) && z.mode&0o004 != 0:
+		// ZFU1-7: the mode lets others read it, so something else denies
+		// this account: an ACL, or another access policy.
+		return fmt.Sprintf("this account cannot read /etc/zshenv, though its mode (%04o) lets every account read it: an ACL or another access policy denies it, so its zsh skips the file and sch's block with it; applying again does not change that, and sch does not take a file with an ACL", z.mode), false
 	case errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM):
 		// ZSH1-4: re-running apply does not help, it keeps the mode.
 		return fmt.Sprintf("this account cannot read /etc/zshenv (mode %04o), so its zsh skips the file and sch's block with it; sch apply keeps the file's mode, so applying again does not change that: a mode every account may read (0644) does", z.mode), false
@@ -685,6 +686,9 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			reason = "applied with --home-only (writes no system env layer)"
 		} else if c.opts.ApplyRun {
 			reason = "skipped during --apply-run (start a new login shell to check propagation)"
+		} else if left := c.earlierEnvLayer(); left != "" {
+			c.report.add(StatusWEAK, EvidencePresent, "env layer propagation", left+c.zshShells(), rowMeta{skipTools: true})
+			return
 		}
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", reason, rowMeta{skipTools: true})
 		return
@@ -809,6 +813,32 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			fmt.Sprintf("0 of %d %s from %s are set in this shell — %s; config files still apply, repo-local overrides are not blocked by env vars%s", protective, what, name, none, shells),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
+}
+
+// earlierEnvLayer says, where this host's configuration does not ask for
+// the env layer, what an earlier apply's env layer leaves in force (ZFU1-3):
+// root's record names the env layer's file, and sch apply without the env
+// layer (--env-layer=false) neither updates nor takes out what is in it, nor
+// does an apply whose write of it failed. "" where the record does not name
+// the file, or sch's variables are not in it.
+func (c *runCtx) earlierEnvLayer() string {
+	if _, ok := c.sysRec.Files[envLayerPath()]; !ok {
+		return ""
+	}
+	const off = "this host's configuration does not ask for the env layer, but "
+	const keep = "; sch apply without the env layer (--env-layer=false) neither updates it nor takes it out: apply with the env layer to update it"
+	if vars, ok := c.envLayerVars(); ok && len(vars) > 0 {
+		return fmt.Sprintf("%s%s from an earlier apply is still there, with that apply's values (%d variable(s)), and a shell that reads it gets them%s", off, envLayerName(), len(vars), keep)
+	}
+	if !zshenvLayer() {
+		return ""
+	}
+	// A /etc/zshenv sch does not take as it is: what of the block is in
+	// force, as the rows say where the env layer is asked for (ZSH2-4).
+	if why, again := c.zshenvWhyNot(); !again && strings.Contains(why, "earlier apply") {
+		return off + why
+	}
+	return ""
 }
 
 // stricterNote is the propagation row's note on the protective variables
@@ -955,6 +985,12 @@ func (c *runCtx) checkRedirectEnvVars() {
 			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
 				add(k)
 			}
+		case pnpmStrictEnv:
+			// Decision 48: anything but true can leave pnpm's age gate
+			// lenient (pnpmStrictOff).
+			if v != "true" {
+				add(k)
+			}
 		case "pnpm_config_block_exotic_subdeps", "npm_config_block_exotic_subdeps":
 			if isComposerFalsy(v) {
 				add(k)
@@ -1026,6 +1062,16 @@ func (c *runCtx) checkRedirectEnvVars() {
 	}
 	if v, ok := c.env["PIP_UPLOADED_PRIOR_TO"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true) {
 		add("PIP_UPLOADED_PRIOR_TO")
+	}
+	// Decision 48's question asked of the other tools: each of these, in the
+	// caller's environment, let an exact pin younger than the gate install,
+	// while the tool's own config query still reported the gate (MEASURED:
+	// uv 0.13.15, Poetry 2.5.3, yarn 4.19.0). UV_NO_CONFIG drops uv.toml
+	// whole; the others exempt the packages or indexes they name.
+	for _, k := range []string{"UV_NO_CONFIG", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE_SOURCE", "YARN_NPM_PREAPPROVED_PACKAGES"} {
+		if v, ok := c.env[k]; ok && strings.TrimSpace(v) != "" {
+			add(k)
+		}
 	}
 	if len(seen) == 0 {
 		return
@@ -1284,6 +1330,9 @@ func (c *runCtx) checkRootConfigFiles() {
 		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		})
+	} else if left := c.earlierEnvLayer(); left != "" {
+		// ZFU1-3: an earlier apply's env layer is still in force.
+		c.report.add(StatusWEAK, EvidencePresent, "env layer propagation", left, rowMeta{skipTools: true})
 	} else {
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", "env_layer not enabled", rowMeta{skipTools: true})
 	}

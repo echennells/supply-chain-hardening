@@ -108,6 +108,13 @@ func IsTooLarge(err error) bool {
 	return errors.As(err, &e) && e.Reason == tooLarge
 }
 
+// TooLarge is ReadFile's refusal of name in dir as larger than its limit,
+// for a caller that knows the size from a stat (ZFU1-1: a preview that may
+// not read the file).
+func TooLarge(dir *trust.Handle, name string) error {
+	return refusal(dir, name, tooLarge, nil)
+}
+
 func entryPath(dir *trust.Handle, name string) string {
 	if dir.Path() == "/" {
 		return "/" + name

@@ -921,25 +921,44 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec
 	ef := envFormat(s.dest)
 	// envRefused: the step's refusal; host says it is the host's file that
 	// is not taken (decision 36), not an error of reading or writing it.
-	// earlier: what a block an earlier apply wrote leaves in force (ZSH2-4).
-	earlier := ""
+	// With it goes what a block an earlier apply wrote leaves in force
+	// (zshenvEarlier: ZSH2-4, ZFU1-3), from seen, the file as root read it
+	// (nil until then), and zwc, a /etc/zshenv.zwc beside it.
+	var seen []byte
+	zwc := false
 	envRefused := func(why string, host bool) report.Result {
+		earlier := ""
+		if s.dest == ZshenvPath {
+			earlier = zshenvEarlier(rec, seen, zwc, host)
+		}
 		return zshenvRefusal(s, o, e.DryRun, earlier, why, host)
 	}
-	if s.dest == ZshenvPath {
-		earlier = zshenvEarlier(rec, nil, false)
-	}
+	const zwcWhy = "/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away"
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
 		if s.dest == ZshenvPath && e.DryRun && os.Geteuid() != 0 && (errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)) {
 			// ZSH2-1: a preview as the person (sch preflight) of a file
-			// only root may read.
+			// only root may read. ZFU1-1: what root's apply judges from the
+			// file's stat and the entries beside it, in the order it does,
+			// the preview judges too; only what is in the file is unchecked.
+			if st, serr := safefs.Stat(h, name); serr == nil && st.Kind == safefs.Regular {
+				if st.Info.Size > maxConfigFile {
+					return envRefused(safefs.TooLarge(h, name).Error(), true)
+				}
+				if m, zerr := safefs.Stat(h, zshenvShadow); zerr == nil && m.Kind != safefs.Missing {
+					zwc = true
+					return envRefused(zwcWhy, true)
+				}
+				if _, _, why := keptModeAndGroup(s.mode, st); why != "" {
+					return envRefused(why, true)
+				}
+			}
 			return zshenvUnchecked(s, o, err.Error())
 		}
 		return envRefused(err.Error(), safefs.IsTooLarge(err))
 	}
-	if s.dest == ZshenvPath && ent.Kind == safefs.Regular {
-		earlier = zshenvEarlier(rec, existing, false)
+	if ent.Kind == safefs.Regular {
+		seen = existing
 	}
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return envRefused("exists and is "+ent.Kind.String()+", not a regular file", true)
@@ -950,16 +969,18 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec
 			return envRefused(err.Error(), false)
 		}
 		if m.Kind != safefs.Missing {
-			if ent.Kind == safefs.Regular {
-				earlier = zshenvEarlier(rec, existing, true)
-			}
-			return envRefused("/etc/zshenv.zwc is there, and zsh reads it instead of /etc/zshenv when it is not older, so the block might never be read; take /etc/zshenv.zwc away", true)
+			zwc = true
+			return envRefused(zwcWhy, true)
 		}
 	}
 	merged, err := ef.Apply(existing, ent.Kind == safefs.Regular, s.content)
 	if err != nil {
 		var fe *envfile.FileError
 		return envRefused(err.Error(), errors.As(err, &fe))
+	}
+	if int64(len(merged)) > maxConfigFile {
+		// ZFU1-4: root does not write a file larger than it reads again.
+		return envRefused(fmt.Sprintf("with sch's block it would be larger than root reads (%d MiB), so a later apply, sch verify and sch remove could not read it", maxConfigFile>>20), true)
 	}
 	sum := sha256.Sum256(merged)
 	mode, gid, why := keptModeAndGroup(s.mode, ent)
@@ -968,7 +989,7 @@ func (e *Executor) mergeEnv(h *trust.Handle, name string, s step, o Options, rec
 	}
 	var notes []string
 	if s.dest == ZshenvPath && mode&0o004 == 0 {
-		notes = append(notes, fmt.Sprintf("its mode %04o is kept, so only its owner and group read it: the zsh of every other account skips it", mode))
+		notes = append(notes, fmt.Sprintf("its mode %04o is kept, "+ZshenvOwnerGroupOnly+": the zsh of every other account skips it", mode))
 	}
 	if n := ef.Above(merged); s.dest == ZshenvPath && n > 0 {
 		// ZSH1-7: decision 37 puts a new block first; one the host has since

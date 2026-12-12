@@ -194,7 +194,31 @@ root-owned system configs.
   session's own, a startup file read after the env layer, a session from
   before the last apply) makes the row `WEAK` and is named, never printed
   (ZSH1-4). DECISION FOR ERIC: v2's row compares presence only
-  (`action/verify.sh` `scv_env_presence`).
+  (`action/verify.sh` `scv_env_presence`). Where this host's configuration
+  does not ask for the env layer but root's record names its file and
+  sch's variables are still in it (an earlier apply wrote them, and
+  `--env-layer=false`, or an apply whose write of the file failed, left
+  them), the row is `WEAK`, not N/A: those values stay in force and no apply
+  without the env layer updates or takes them out (ZFU1-3). Its "pnpm age
+  gate" row also judges `minimumReleaseAgeStrict` on pnpm 11 and later
+  (decision 48): with it off, pnpm installs a release younger than the gate
+  where no older one fits the range (an exact pin, or a package all of whose
+  releases are young). A session's `pnpm_config_minimum_release_age_strict`
+  (either case) other than `true` is `WEAK`, named, never printed, and is
+  listed among the redirect variables; otherwise pnpm's own setting, asked
+  from `/`, must be `true`, or unset on a version strict by default: 11.0.4
+  and later, 12.3.0 and later (MEASURED in round 2E-zshenv-followup2: 11.0.0
+  to 11.0.3 and 12.0.0 to 12.2.1 install the young release when it is unset;
+  pnpm 10 never does, whatever the setting says). `sch apply` already writes
+  `minimumReleaseAgeStrict: true` in pnpm's `config.yaml`, as v2 does; a
+  repository's own `pnpm-workspace.yaml` outranks that file, and the `pnpm
+  repo config override` row reports it from inside the repository. Four
+  session variables of other tools let a release younger than the gate
+  install the same way, while the tool's own config query still reports the
+  gate (MEASURED: uv 0.13.15, Poetry 2.5.3, yarn 4.19.0): `UV_NO_CONFIG`,
+  `POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE`, `..._EXCLUDE_SOURCE` and
+  `YARN_NPM_PREAPPROVED_PACKAGES`. Any of them set is named among the
+  redirect variables.
 - **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
   recorded hardening changes strictly from root's and your own record, in
   reverse order. Its rule, the same in both halves, is simple: it restores or
@@ -265,6 +289,11 @@ root-owned system configs.
   sudoers rule can allow or forbid them, and root opens no file by them; a
   forget only drops the entry of a file remove refuses (P2D2-4).
 - **`sch preflight`** runs both halves as a dry run, and `sch` writes nothing.
+  Its summary counts a step only root can check (`unchecked`, a
+  `/etc/zshenv` you may not read); with the env layer asked for
+  (`--env-layer`, or a variable only the env layer exports) it then exits 1,
+  since `sch apply` refuses the whole run if root does not take that file,
+  and says `sch apply --dry-run` asks root (ZFU1-1).
   The package managers the user half asks their version (never as root) run
   as you, in `/`, with a fixed environment: Python with
   `PYTHONDONTWRITEBYTECODE=1`, so a pip under your HOME gets no bytecode;
@@ -509,8 +538,10 @@ below.
   one, the block goes first in the file (decision 37) and every byte of the
   host's follows unchanged. The file is then root's, and its mode and group
   are kept but narrowed, never widened: group and other write and every
-  execute bit go (0664, 0666 and 0755 become 0644), and a note says so where
-  other accounts may not read it, since their zsh then skips it. Its
+  execute bit go (0664, 0666 and 0755 become 0644), and its line says so where
+  other accounts may not read it, since their zsh then skips it, as does
+  the note that closes the run, in place of the one saying every zsh reads
+  the file (ZFU1-6). Its
   extended attributes and file flags are not kept, and a hard link to it
   keeps the old file under its other name. `sch remove` takes the block out
   and gives back the host's bytes exactly, with the narrowed mode, owned by
@@ -533,8 +564,13 @@ below.
   and `sch verify` shows the layer as a gap, saying why (decision 36); a
   preview says the layer would not be written (ZSH2-5). An error of reading
   or writing the file is not the host's file: it refuses the run, default or
-  not (ZSH2-6). With `--env-layer` asked for, or a variable only the env
-  layer exports, it is refused, as any refused step is. Every refusal of the
+  not (ZSH2-6); where root's record names the file, the refusal says that the
+  block an earlier apply wrote stays in force with that apply's values, and
+  that `--env-layer=false` does not take it out (ZFU1-3). Root writes no
+  `/etc/zshenv` (or `/etc/environment`) larger than it reads: one that would
+  be, with the block, is a file it does not take (ZFU1-4). With
+  `--env-layer` asked for, or a variable only the env layer exports, it is
+  refused, as any refused step is. Every refusal of the
   env layer names the way out in one step: `--env-layer=false`, which writes
   no env layer, with `--python-safe-path=false` and
   `--uv-exclude-newer-env=false` where one of those is on (ZSH2-5). Where
@@ -542,10 +578,16 @@ below.
   host has since changed it so, the block that apply wrote stays in force
   with its values (MEASURED by review 2E-zshenv-2): `sch apply` neither
   updates it nor, with `--env-layer=false`, takes it out, and its line, the
-  note and `sch verify` say so (ZSH2-4). `sch preflight` as the person reads
-  `/etc/zshenv` as the person: where that account may not read it (mode
-  0600, an ACL denying it, an owner denied by 0044), its line is `unchecked`,
-  not a refusal, and says what root's apply does then (ZSH2-1). `sch verify`
+  note and `sch verify` say so (ZSH2-4); where lines of the host's stand
+  above that block, they say it is in force only for a zsh those lines let
+  through to it, since a `return` among them keeps every zsh from it
+  (ZFU1-2). `sch preflight` as the person reads `/etc/zshenv` as the
+  person: where that account may not read it, what root's apply judges
+  without reading it (its size, a `.zwc` beside it, a mode root does not
+  keep, such as an owner denied by 0044) the preview judges from a stat,
+  as the apply does (ZFU1-1); anything else (mode 0600, an ACL denying
+  it) makes its line `unchecked`, not a refusal, saying what root's apply
+  does then (ZSH2-1). `sch verify`
   reads the file as far as root takes it, so a block root wrote in a large
   file is not a gap; past that, it says the file is larger than sch takes
   (ZSH2-3). `sch remove` says when a
@@ -564,9 +606,12 @@ below.
   naming it. A value at least as strict (decision 45: a longer age gate, an
   earlier upload cutoff, install scripts off, a non-empty
   `PYTHONSAFEPATH`, more Composer events skipped) is a note on the row,
-  naming it; the other protective variables have no order, and any other
-  value of one counts. The env layer's seven preferences
-  (`NPM_CONFIG_AUDIT`, `NPM_CONFIG_FUND`, `NPM_CONFIG_SAVE_EXACT`,
+  naming it; `NPM_CONFIG_SAVE_EXACT` is protective (decision 47: it decides
+  whether `npm install <pkg>` saves an exact version or a range a later
+  install can resolve to a newer release), and `true` is stricter than
+  `false`; the other protective variables have no order, and any other
+  value of one counts. The env layer's six preferences
+  (`NPM_CONFIG_AUDIT`, `NPM_CONFIG_FUND`,
   `NPM_CONFIG_UPDATE_NOTIFIER`, `PYTHONDONTWRITEBYTECODE`,
   `PIP_DISABLE_PIP_VERSION_CHECK`, `UV_LINK_MODE`) protect nothing: a
   session's own value of one, or one unset, is a note on the row, naming
