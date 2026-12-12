@@ -308,9 +308,11 @@ for n in out both nobody; do
   done
 done
 say "== review AVM2-1: the namespace's own nobody rewrites its tool, and root without CAP_CHOWN or CAP_FOWNER runs sch"
+# The payload marks with shell builtins only: sch gives a tool it runs a PATH of the judged directories
+# alone, so touch and id would not be found there and a run would leave no mark.
 expect_eq "/opt/nbin/bin and its npm read as (review 2's e10 shape)" "0:0 65534:0" "$(stat -c %u:%g /opt/nbin/bin /opt/nbin/bin/npm | tr '\n' ' ' | sed 's/ $//')"
 expect "uid 65534 here can rewrite /opt/nbin/bin/npm" setpriv --reuid=65534 --regid=65534 --clear-groups /bin/bash -c \
-  'printf "#!/opt/nbin/bin/bash\ntouch /tmp/nobody-ran-as-\$(id -u)\necho 10.9.4\n" > /opt/nbin/bin/npm'
+  'printf "#!/opt/nbin/bin/bash\n: > /tmp/nobody-ran-as-\$UID\necho 10.9.4\n" > /opt/nbin/bin/npm'
 out=$(setpriv --bounding-set=-chown,-fowner env -i HOME=/home/hatch PATH="/opt/nbin/bin:$AGENT_PATH" /bin/bash --norc --noprofile -c 'umask 0007; grep CapEff /proc/self/status; cd / && sch apply --home-only' 2>&1)
 say "$out" | grep -E '^CapEff|nbin/bin/npm' | cut -c1-200
 capeff=$(sed -n 's/^CapEff:[[:space:]]*//p' <<< "$out")
