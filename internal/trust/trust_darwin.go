@@ -335,16 +335,19 @@ func onNosuidMount(fd int) (bool, error) {
 	return st.Flags&unix.MNT_NOSUID != 0, nil
 }
 
-// platformOwnerOutsideIDMap: macOS has no user namespaces, so no owner is
-// outside an id map (decision 40 is Linux only): on a Mac, root runs only
-// root-owned tools.
-func platformOwnerOutsideIDMap(fd int, info Info, isLink, readOnly bool) (bool, string) {
-	return false, ""
+// rootToolJudge: macOS has no user namespaces, so no owner or group is
+// outside an id map (decision 44 is Linux only): on a Mac, root runs only
+// root-owned tools, and Judge's refusal stands.
+func rootToolJudge(fd int, path string, info Info) error {
+	return Root().Judge(path, info)
 }
 
 func (r *Resolver) linkOwnerOutside(dirfd int, name, path string, linfo Info, p Policy) (bool, string) {
 	return false, ""
 }
+
+// groupBitsAreMask: a macOS ACL is not a mask over the group bits.
+func groupBitsAreMask(fd int, info Info) bool { return false }
 
 // platformGroupOutsideIDMap: macOS has no user namespaces, so no group is
 // outside an id map (decision 17 is Linux only).

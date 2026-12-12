@@ -202,8 +202,8 @@ var ambientAllow = map[string]allow{
 	"os.Getgid":  {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
 		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups", "internal/trust.readOwnIDs"}},
-	"unix.Getresuid": {why: "decision 40: none of the process's own uids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
-	"unix.Getresgid": {why: "decision 40: none of the process's own gids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
+	"unix.Getresuid": {why: "decision 44: none of the process's own uids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
+	"unix.Getresgid": {why: "decision 44: none of the process's own gids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
 	"os.Getpid":      {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
 	"os.Args":        {why: whyMain, in: inMain},
 	"os.Exit":        {why: whyMain, in: inMain},
@@ -352,10 +352,11 @@ var ambientAllow = map[string]allow{
 	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
 	// Paths resolved against the working directory: constant absolute only.
-	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decisions 17 and 40: this process's own gid and uid maps and the kernel's overflow ids (enforced constant paths; the descriptor must be on procfs)",
-		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID", "internal/trust.readUIDMapIsIdentity", "internal/trust.readOverflowUID"},
-		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid", "/proc/self/uid_map", "/proc/sys/kernel/overflowuid"}, varPathIn: []string{"internal/trust.Open"}},
-	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
+	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decisions 17 and 44: this process's own gid and uid maps and the kernel's overflow ids; decisions 44 and 46: this process's mount table (enforced constant paths; the descriptor must be on procfs)",
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID", "internal/trust.readUIDMapText", "internal/trust.readGIDMapText", "internal/trust.readOverflowUID", "internal/mounttab.Read"},
+		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid", "/proc/self/uid_map", "/proc/sys/kernel/overflowuid", "/proc/self/mountinfo"}, varPathIn: []string{"internal/trust.Open"}},
+	"unix.Getfsstat": {why: "decision 46 (macOS): the mount table, to find a mount below HOME; it names no path", in: []string{"internal/mounttab.Read"}},
+	"unix.Stat":      {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
 	// Descriptor-relative calls.
 	"unix.Openat":      {why: whyAt},
@@ -368,9 +369,9 @@ var ambientAllow = map[string]allow{
 	"unix.RenameatxNp": {why: whyAt},
 	"unix.Linkat":      {why: whyAt},
 	"unix.Faccessat":   {why: whyAt},
-	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory already has can be set on it; decision 40: whether the overflow uid can be set as the owner of a tool's file that reads as it (refused, EPERM, when the owner is outside the namespace; a no-op when it is the namespace's own), and as the control a change of nothing (-1, -1); all on the trust walk's descriptor with an empty name (AT_EMPTY_PATH), and none changes an owner or a group",
-		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner", "internal/trust.fchownOwner", "internal/trust.fchownNothing"}},
-	"unix.Statx": {why: whyAt + " (decision 40: the immutable and append-only attributes of what the trust walk holds open, with an empty name)", in: []string{"internal/trust.readImmutableOrAppend"}},
+	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory of root's own HOME already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); neither changes an owner or a group. Decision 44 asks nothing of the kernel (reviews AVM2-1, AVM2-2)",
+		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner"}},
+	"unix.Statx": {why: whyAt + " (decision 44: the mount id of what the trust walk holds open, with an empty name, to find its mount in the mount table)", in: []string{"internal/trust.readOnIdmappedMount"}},
 
 	// Descriptor calls.
 	"unix.Close":      {why: whyFD},
@@ -391,8 +392,8 @@ var ambientAllow = map[string]allow{
 	"unix.Statfs_t":   {why: whyStat},
 	"unix.Stat_t.*":   {why: whyStat},
 	"unix.Statfs_t.*": {why: whyStat},
-	"unix.Statx_t":    {why: whyStat, in: []string{"internal/trust.readImmutableOrAppend"}},
-	"unix.Statx_t.*":  {why: whyStat, in: []string{"internal/trust.readImmutableOrAppend"}},
+	"unix.Statx_t":    {why: whyStat, in: []string{"internal/trust.readOnIdmappedMount"}},
+	"unix.Statx_t.*":  {why: whyStat, in: []string{"internal/trust.readOnIdmappedMount"}},
 	"unix.Rlimit.*":   {why: whyStat},
 
 	"unix.Timespec.Sec":  {why: whyStat + " (cache invalidation on ctime change; decision 21)", in: []string{"internal/trust.statCtime"}},
@@ -415,7 +416,7 @@ var ambientAllow = map[string]allow{
 	"unix.RLIMIT_RTTIME": {why: whyFlag}, "unix.RLIMIT_STACK": {why: whyFlag},
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFCHR": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
 	"unix.ST_NOSUID": {why: whyFlag}, "unix.MNT_NOSUID": {why: whyFlag},
-	"unix.STATX_ATTR_IMMUTABLE": {why: whyFlag}, "unix.STATX_ATTR_APPEND": {why: whyFlag},
+	"unix.STATX_MNT_ID": {why: whyFlag}, "unix.MNT_NOWAIT": {why: whyFlag},
 	"unix.S_ISUID": {why: whyFlag}, "unix.S_ISGID": {why: whyFlag},
 
 	// Errnos.
@@ -424,7 +425,6 @@ var ambientAllow = map[string]allow{
 	"unix.ELOOP": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
 	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
 	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
-	"unix.EROFS": {why: whyErrno},
 }
 
 // pathParam and fdParam classify parameters by name: x/sys and os name them

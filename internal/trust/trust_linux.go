@@ -116,3 +116,20 @@ func onNosuidMount(fd int) (bool, error) {
 	}
 	return st.Flags&unix.ST_NOSUID != 0, nil
 }
+
+// groupBitsAreMask: does what fd is open on have a POSIX access ACL, so that
+// its group bits are the ACL's mask and a "writable by group" refusal is
+// about the users and groups the ACL names (review AVM2-6)? false when it
+// cannot be read: the refusal then names the group.
+func groupBitsAreMask(fd int, info Info) bool {
+	if info.IsDir() {
+		rd, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return false
+		}
+		defer unix.Close(rd)
+		fd = rd
+	}
+	acl, err := HasACL(fd)
+	return err == nil && acl
+}

@@ -186,7 +186,9 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 // environment names (COREPACK_HOME, else XDG_CACHE_HOME/node/corepack) when
 // that directory passes the caller's policy, and is still kept offline; a
 // pnpm that then prints no version is a gap sch cannot confirm (decision
-// 41), saying why and what to run. On 0460de3 the child had no
+// 41), saying why and what would settle it: running pnpm once to fill a
+// cache that is missing or empty, but not one the rule refused, which a
+// filled cache would not change (review AVM2-3). On 0460de3 the child had no
 // COREPACK_HOME (CONTROL: then the first three cases were gaps too).
 func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 	testfs.RequireRoot(t)
@@ -202,6 +204,7 @@ func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 		{"XDG_CACHE_HOME", map[string]string{"XDG_CACHE_HOME": "/home/u/xc"}, "/home/u/xc/node/corepack", 0o755, true, ""},
 		{"default", nil, "/home/u/.cache/node/corepack", 0o755, true, ""},
 		{"empty cache", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "", 0o755, false, `Corepack found no pnpm it could run in its cache /home/u/cp`},
+		{"no cache", map[string]string{"COREPACK_HOME": "/home/u/none"}, "", 0o755, false, `it was given no Corepack cache: /home/u/none`},
 		{"untrusted cache", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "/home/u/cp", 0o777, false, "it was given no Corepack cache: /home/u/cp: writable by others"},
 	} {
 		tr := testfs.New(t)
@@ -249,8 +252,12 @@ func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 			switch {
 			case c.checked && strings.Contains(row.Detail, "cannot confirm"):
 				t.Errorf("%s: %s not checked: %+v (child COREPACK_HOME %v)", c.name, prot, row, sawEnv)
-			case !c.checked && (row.Status != StatusGAP || gapClass(t, rep, prot) != ClassToolchain || !strings.Contains(row.Detail, "sch cannot confirm this") || !strings.Contains(row.Detail, c.why) || !strings.Contains(row.Detail, "Corepack shim") || !strings.Contains(row.Detail, "run `pnpm --version` once with the network on")):
-				t.Errorf("%s: %s = %+v; want GAP (toolchain), cannot confirm, %q, and what to run", c.name, prot, row, c.why)
+			case !c.checked && (row.Status != StatusGAP || gapClass(t, rep, prot) != ClassToolchain || !strings.Contains(row.Detail, "sch cannot confirm this") || !strings.Contains(row.Detail, c.why) || !strings.Contains(row.Detail, "Corepack shim")):
+				t.Errorf("%s: %s = %+v; want GAP (toolchain), cannot confirm, %q", c.name, prot, row, c.why)
+			case !c.checked && c.mode == 0o777 && (strings.Contains(row.Detail, "once with the network on") || !strings.Contains(row.Detail, "would not change this") || !strings.Contains(row.Detail, "what would settle it: a Corepack cache that every directory")):
+				t.Errorf("review AVM2-3: %s: %s tells the caller to fill a cache sch refused: %s", c.name, prot, row.Detail)
+			case !c.checked && c.mode != 0o777 && !strings.Contains(row.Detail, "run `pnpm --version` once with the network on"):
+				t.Errorf("%s: %s does not say what to run: %s", c.name, prot, row.Detail)
 			}
 		}
 		if !c.checked && sawEnv[0] != "/dev/null/corepack" && c.mode == 0o777 {

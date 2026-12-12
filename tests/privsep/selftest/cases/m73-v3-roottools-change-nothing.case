@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-roottools-change-nothing
+mode=control
+match=V3D fchownat .*root product fchownat with an empty name on /etc/shadow to \(-1, -1\)
+note=Review AVM2-5 (V3_ROOT_TOOLS=1, V3_ID_MAP=1): round 2's checker let the root product's change-nothing fchownat (-1, -1) through on any file, /etc/shadow included; decision 44 asks the kernel nothing, so this program's change-nothing call on /etc/shadow's descriptor is flagged

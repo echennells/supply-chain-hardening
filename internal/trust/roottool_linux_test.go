@@ -76,11 +76,13 @@ func TestHelperRootToolReadOnly(t *testing.T) {
 	}
 }
 
-// Decision 40 (review AVM1-1): a read-only mount counts for nothing. Anyone
-// may make one (udisks, a FUSE image, a bind in a namespace of their own),
-// with any owner on its files, so root's tool rule does not take one as
-// root's. Round 1 accepted Hatch's nobody-owned npm here. CONTROL: a
-// root-owned tool on the same read-only mount passes.
+// Decision 40 (review AVM1-1), kept by decision 44: a read-only mount counts
+// for nothing. Anyone may make one (udisks, a FUSE image, a bind in a
+// namespace of their own), with any owner on its files, so root's tool rule
+// does not take one as root's. Round 1 accepted Hatch's nobody-owned npm
+// here. Here 65534 is either an account (the initial namespace) or a number
+// the map gives (a rootless container), so decision 44 does not hold either.
+// CONTROL: a root-owned tool on the same read-only mount passes.
 func TestRootToolTakesNoReadOnlyMount(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := rootToolTree(t)

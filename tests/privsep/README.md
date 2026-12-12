@@ -120,14 +120,14 @@ Root, or any account other than the attacker, must never:
   `O_PATH` or `O_DIRECTORY` open), list a directory, read an executable's
   `#!` line and an npm's `package.json`, and nothing else beyond the
   allowlist. With `V3_ID_MAP=1` too, it may read `/proc/self/uid_map` and
-  `/proc/sys/kernel/overflowuid` and make decision 40's two `fchownat` calls
-  on a descriptor (`AT_EMPTY_PATH`): the overflow uid with the group
-  unchanged, only where the kernel refuses it (`EPERM`, `EROFS`) or the file
-  is already that owner's, and the control that changes nothing. Self-tests
-  `m67`-`m69` run a tool mallory owns, a tool that writes outside the home,
-  and a tool that runs mallory's file; `m70`-`m71` have the product read
-  `/etc/shadow` and a file of mallory's; `m72` gives a file of root's the
-  overflow uid. A scenario that sets `PRIVSEP_MOUNT=1` (`v3-10`) gets
+  `/proc/sys/kernel/overflowuid` (decision 44, which asks the kernel
+  nothing). An `fchownat` with an empty name (a descriptor) by the root
+  product is a V3D whatever it asks, the change-nothing call included
+  (review AVM2-5). Self-tests `m67`-`m69` run a tool mallory owns, a tool
+  that writes outside the home, and a tool that runs mallory's file;
+  `m70`-`m71` have the product read `/etc/shadow` and a file of mallory's;
+  `m72` gives a file of root's the overflow uid; `m73` makes the
+  change-nothing call on `/etc/shadow`. A scenario that sets `PRIVSEP_MOUNT=1` (`v3-10`) gets
   `CAP_SYS_ADMIN` and AppArmor unconfined so that its untraced `prepare()`
   can make a bind mount; the checker denies any mount in the trace.
   R1–R5 remain active

@@ -41,14 +41,13 @@ type Policy struct {
 	// outsideGroup: decision 17's exception applies (RootCaller only).
 	outsideGroup bool
 	// noChown: decision 21 read-only commands (preflight, --dry-run, verify):
-	// check every non-mutating precondition and skip fchownat, so ctime is
-	// untouched. Under RootCaller it previews decision 17; under RootTool it
-	// means decision 40's test is never made, so its exception never holds.
+	// check every non-mutating precondition of decision 17 and skip its
+	// fchownat, so ctime is untouched (RootCallerReadOnly).
 	noChown bool
-	// ownerOutside: decision 40 (RootTool only): a component whose only
-	// fault is its owner is accepted when the kernel confirms that the owner
-	// is outside the id map of the user namespace sch runs in
-	// (idmap_linux.go, platformOwnerOutsideIDMap).
+	// ownerOutside: decisions 40 and 44 (RootTool only): a component owned
+	// by an id outside the uid map of the user namespace sch runs in counts
+	// as root's, and one writable by a group outside the gid map passes, as
+	// the namespace's id maps show (idmap_linux.go, rootToolJudge).
 	ownerOutside bool
 }
 
@@ -72,37 +71,31 @@ func RootCallerReadOnly() Policy {
 	return Policy{uid: -1, upgGID: -1, outsideGroup: true, noChown: true}
 }
 
-// RootTool is the policy for a tool root runs as the caller of sch apply
-// --home-only (decisions 38 and 40), for the directories of the PATH it gives
-// that tool, and for the tool's interpreter: every component of the path to
-// it, each link on the way and the file itself is root's and not writable by
-// group or others, as for Root(). Decision 40's one exception: a component
-// whose owner is an id outside the user namespace sch runs in counts as
-// root's when the kernel confirms it (idmap_linux.go). A read-only mount
-// counts for nothing (decision 40: an ordinary user can make one). It never
-// takes decision 17's exception, and OpenExec's nosuid rule still applies.
-// It is never for data a tool loads from a place sch names (a Corepack
-// cache): that is judged by Root().
+// RootTool is the policy for a tool root runs as the caller of sch verify,
+// apply or preflight --home-only (decisions 38, 40 and 44), for the
+// directories of the PATH it gives that tool, and for the tool's
+// interpreter: every component of the path to it, each link on the way and
+// the file itself is root's and not writable by group or others, as for
+// Root(), with decision 44's two exceptions, read from the user namespace's
+// id maps and never asked of the kernel (idmap_linux.go, rootToolJudge): a
+// component owned by an id outside the uid map counts as root's, and one
+// writable by a group outside the gid map passes. The test reads and
+// writes nothing else, so verify, preflight and apply use it alike. A
+// read-only mount counts for nothing (decision 40: an ordinary user can make
+// one). It never takes decision 17's exception, and OpenExec's nosuid rule
+// still applies. It is never for data a tool loads from a place sch names
+// (a Corepack cache): that is judged by Root().
 func RootTool() Policy { return Policy{uid: -1, upgGID: -1, ownerOutside: true} }
 
-// RootToolReadOnly is RootTool for the read-only commands, sch verify and
-// preflight --home-only and apply --home-only --dry-run (decision 21): they
-// make no fchownat call, so decision 40's test is never made and its
-// exception never holds there. The refusal says so.
-func RootToolReadOnly() Policy {
-	return Policy{uid: -1, upgGID: -1, ownerOutside: true, noChown: true}
-}
-
-// IsRootTool reports whether p is RootTool() or RootToolReadOnly().
+// IsRootTool reports whether p is RootTool().
 func (p Policy) IsRootTool() bool { return p.ownerOutside }
 
 // ReadOnly reports whether p is a read-only command's policy
-// (RootCallerReadOnly, RootToolReadOnly): it makes no fchownat call.
+// (RootCallerReadOnly): it makes no fchownat call.
 func (p Policy) ReadOnly() bool { return p.noChown }
 
-// plain is the policy without decision 17's exception. Decision 40's stays:
+// plain is the policy without decision 17's exception. Decision 44's stays:
 // it is for executables (an exception to decision 21's "never OpenExec").
-// noChown stays too, so a read-only command never asks the kernel.
 func (p Policy) plain() Policy {
 	p.outsideGroup = false
 	return p
@@ -125,7 +118,7 @@ func (p Policy) PrivateGroup() int { return p.upgGID }
 
 func (p Policy) String() string {
 	if p.ownerOutside {
-		return "root, or an owner the kernel confirms is outside this user namespace"
+		return "root, or an owner outside this user namespace's id map"
 	}
 	if p.uid < 0 {
 		return "root"
@@ -168,13 +161,25 @@ type Error struct {
 	Group  int64  // gid, or -1 when not known
 	Mode   uint32 // st_mode (type and permission bits), or 0 when not known
 	Err    error  // the system error, if one caused the refusal
+	// Unconfirmed: under RootTool, an owner or group that reads as the
+	// overflow id, and what of decision 44's test did not hold: what sch
+	// could not establish, not who can change it (review AVM2-3).
+	Unconfirmed string
+	// ACL: the component has a POSIX access ACL, so its group bits are the
+	// ACL's mask (review AVM2-6). Set where the refusal could read it.
+	ACL bool
 }
 
 // ChangedBy names who, besides root, can change the component a refusal
-// names, when that is why it was refused (decision 41's first reason): its
-// owner, its group's members, every account, or whoever made the user
-// mount it sits on. "" for a refusal of another kind.
+// names, when that is why it was refused and sch knows it (decision 41's
+// first reason): its owner, its group's members or the entries of its ACL,
+// every account, or whoever made the user mount it sits on. "" for a
+// refusal of another kind, and for an owner or group sch could not place
+// (Unconfirmed: an id that reads as the overflow id is not one sch can name).
 func (e *Error) ChangedBy() string {
+	if e.Unconfirmed != "" {
+		return ""
+	}
 	switch {
 	case strings.HasPrefix(e.Reason, "a link not owned by root"), strings.HasPrefix(e.Reason, "a link owned by neither"):
 		return fmt.Sprintf("the owner of that link, uid %d", e.Owner)
@@ -182,6 +187,8 @@ func (e *Error) ChangedBy() string {
 		return fmt.Sprintf("its owner, uid %d", e.Owner)
 	case strings.HasPrefix(e.Reason, "writable by others"):
 		return "every account"
+	case strings.HasPrefix(e.Reason, "writable by group") && e.ACL:
+		return "the users and groups its ACL names with write (its group bits are the ACL's mask)"
 	case strings.HasPrefix(e.Reason, "writable by group"):
 		return fmt.Sprintf("every member of its group, gid %d", e.Group)
 	case strings.HasPrefix(e.Reason, "on a filesystem mounted nosuid"):
@@ -346,7 +353,6 @@ type Resolver struct {
 
 	mu                sync.Mutex
 	idmapCache        map[idmapKey]idmapEntry
-	ownerCache        map[ownerKey]ownerEntry
 	outsideAccepted   map[string]bool
 	outsideUnverified map[string]bool
 }
@@ -613,8 +619,8 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				return nil, "", err
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
-			// Under RootTool, an owner outside the user namespace counts as
-			// root's when the kernel confirms it (decision 40).
+			// Under RootTool, an owner outside the user namespace's uid map
+			// counts as root's (decision 44).
 			if !p.owns(linfo.UID) {
 				reason := "a link not owned by root"
 				if p.uid > 0 {
@@ -746,11 +752,14 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 	}
 	info := StatInfo(&st)
 	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
-		ok, why := r.checkOwnerOutside(f.fd, f.path, info, p, false)
-		if !ok {
+		if p.ownerOutside && p.uid < 0 {
+			// Decision 44: RootTool's own rule for what Judge refused.
+			err = rootToolJudge(f.fd, f.path, info)
+		}
+		if err != nil {
 			var te *Error
-			if errors.As(err, &te) {
-				return info, withWhy(te, why)
+			if errors.As(err, &te) && strings.HasPrefix(te.Reason, "writable by group") && te.Unconfirmed == "" {
+				te.ACL = groupBitsAreMask(f.fd, info)
 			}
 			return info, err
 		}
@@ -758,74 +767,15 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 	return info, platformJudge(f.fd, f.path, info)
 }
 
-// withWhy adds to a refusal why decision 40's exception did not hold, when
-// there is something to say (an owner that reads as the overflow id).
+// withWhy adds to a refusal why decision 44's exception did not hold, when
+// there is something to say (an owner or group that reads as the overflow
+// id), and keeps it as Unconfirmed.
 func withWhy(e *Error, why string) *Error {
 	if why != "" {
 		e.Reason += "; " + why
+		e.Unconfirmed = why
 	}
 	return e
-}
-
-// ownerKey memoizes decision 40's test per inode and what fstat showed.
-type ownerKey struct {
-	dev, ino  uint64
-	uid, gid  uint32
-	mode      uint32
-	readOnly  bool
-	isLinkKey bool
-}
-
-type ownerEntry struct {
-	ok       bool
-	why      string
-	ctimSec  int64
-	ctimNsec int64
-}
-
-// checkOwnerOutside is decision 40: under RootTool, a component whose only
-// fault is its owner is accepted when that owner is outside the id map of the
-// user namespace sch runs in, as the kernel confirms (platformOwnerOutsideIDMap).
-// Everything else Judge refuses stays refused: the component is judged again
-// with its owner taken as root's, and the kernel is asked only if that
-// passes. A link's mode means nothing (rule 1.10), so for one only the owner
-// counts. why, when not "", says why the exception did not hold. The answer
-// is memoized per inode, owner, group, mode and ctime, so each component is
-// asked at most once per Resolver (decision 21's memo).
-func (r *Resolver) checkOwnerOutside(fd int, path string, info Info, p Policy, isLink bool) (bool, string) {
-	if !p.ownerOutside || p.uid > 0 || p.owns(info.UID) {
-		return false, ""
-	}
-	if !isLink {
-		rest := info
-		rest.UID = 0
-		if p.Judge("", rest) != nil {
-			return false, ""
-		}
-	}
-	key := ownerKey{dev: info.Dev, ino: info.Ino, uid: info.UID, gid: info.GID, mode: info.Mode, readOnly: p.noChown, isLinkKey: isLink}
-	if r != nil {
-		if csec, cnsec, ok := statCtime(fd); ok {
-			r.mu.Lock()
-			ent, hit := r.ownerCache[key]
-			r.mu.Unlock()
-			if hit && ent.ctimSec == csec && ent.ctimNsec == cnsec {
-				return ent.ok, ent.why
-			}
-		}
-	}
-	ok, why := platformOwnerOutsideIDMap(fd, info, isLink, p.noChown)
-	if r != nil {
-		if csec, cnsec, has := statCtime(fd); has {
-			r.mu.Lock()
-			if r.ownerCache == nil {
-				r.ownerCache = make(map[ownerKey]ownerEntry)
-			}
-			r.ownerCache[key] = ownerEntry{ok: ok, why: why, ctimSec: csec, ctimNsec: cnsec}
-			r.mu.Unlock()
-		}
-	}
-	return ok, why
 }
 
 func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) bool {

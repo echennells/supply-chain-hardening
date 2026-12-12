@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/mounttab"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -126,14 +127,19 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 // 40, RootEnv): the Corepack cache is the one below HOME, given only when
 // every file in it passes Root() (RootCorepack). pol judges the files read
 // below HOME (trust.RootCaller, or RootCallerReadOnly for preflight and
-// --dry-run, which then judge the tools by trust.RootToolReadOnly). Without
-// --home-only, root never calls this (decision 1).
+// --dry-run); the tools are judged by trust.RootTool on every command
+// (decision 44). Decision 46: while the mount table shows a mount below
+// HOME, no tool is run, and the one note says which. Without --home-only,
+// root never calls this (decision 1).
 func RunRootHomeOnly(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if os.Geteuid() != 0 || r == nil {
 		return Result{}
 	}
 	if err := RootHomeCheck(r, pol, home); err != nil {
 		return Result{}
+	}
+	if err := RootHomeMounts(r, pol, home); err != nil {
+		return Result{NotRun: []string{"no tool was run as root, so no tool's version is known: " + err.Error()}}
 	}
 	env := readUserEnv(true)
 	if env == nil {
@@ -157,6 +163,50 @@ func RootHomeCheck(r *trust.Resolver, pol trust.Policy, home string) error {
 	}
 	h.Close()
 	return nil
+}
+
+// mountTable is the mount table RootHomeMounts reads; a test may replace it.
+var mountTable = mounttab.Read
+
+// maxMountsNamed is how many mount points RootHomeMounts's refusal names.
+const maxMountsNamed = 8
+
+// RootHomeMounts is decision 46: as root, --home-only runs no tool while the
+// mount table of the mount namespace sch runs in shows a mount point below
+// HOME (Linux: /proc/self/mountinfo, its escapes decoded; macOS: getfsstat).
+// A tool run as root reads its configuration below HOME, and some of it
+// names code; a mount there is whatever its maker put in it, whoever that
+// was (review AVM2-4: a volume a desktop user's label puts at
+// $HOME/.config). HOME itself being a mount is fine, and so is a mount
+// above it. HOME is compared as the trust walk resolved it (links
+// followed), as the mount table gives paths. nil when there is none; the
+// error names them, or says the table could not be read (then no tool runs
+// either). It looks once, before the tools run: a mount made below HOME
+// while they run is not seen (docs/v3/README.md).
+func RootHomeMounts(r *trust.Resolver, pol trust.Policy, home string) error {
+	h, err := r.OpenDir(home, pol)
+	if err != nil {
+		return fmt.Errorf("as root, sch runs no tool when it cannot place HOME to compare it with the mount table (decision 46): %v", err)
+	}
+	where := h.HostPath()
+	h.Close()
+	ms, err := mountTable()
+	if err != nil {
+		return fmt.Errorf("as root, sch runs no tool when it cannot read the mount table to rule out a mount below HOME (decision 46): %v", err)
+	}
+	below := mounttab.Below(ms, where)
+	if len(below) == 0 {
+		return nil
+	}
+	named := make([]string, 0, maxMountsNamed)
+	for i, m := range below {
+		if i == maxMountsNamed {
+			named = append(named, fmt.Sprintf("and %d more", len(below)-maxMountsNamed))
+			break
+		}
+		named = append(named, trust.Quote(m))
+	}
+	return fmt.Errorf("as root, sch runs no tool while a mount sits below HOME (decision 46): the mount table shows %s; a tool run there reads its configuration below HOME, and some of it names code, which that mount's maker chose; what would settle it: nothing mounted below HOME %s", strings.Join(named, ", "), trust.Quote(where))
 }
 
 // readUserEnv is the single place allowed to read the invoking user's
@@ -609,6 +659,10 @@ type Corepack struct {
 	Dir string // the cache the caller's Corepack uses, or "" when none can be named
 	Env string // COREPACK_HOME=<Dir as the child sees it>, or COREPACK_HOME=NoCorepackHome
 	Why string // why Dir is not given: "" when it is
+	// Refused: Dir is not given because the trust rule refused a part of
+	// it, not because it is not there. Running the tool once to fill the
+	// cache would then not help (review AVM2-3).
+	Refused bool
 }
 
 // NoCorepackHome is a COREPACK_HOME in which Corepack finds nothing and can
@@ -641,7 +695,7 @@ func CorepackFor(r *trust.Resolver, pol trust.Policy, rootHost string, env map[s
 	}
 	h, err := r.OpenDir(dir, pol)
 	if err != nil {
-		return Corepack{Dir: dir, Env: "COREPACK_HOME=" + NoCorepackHome, Why: err.Error()}
+		return Corepack{Dir: dir, Env: "COREPACK_HOME=" + NoCorepackHome, Why: err.Error(), Refused: !notThere(err)}
 	}
 	h.Close()
 	return Corepack{Dir: dir, Env: "COREPACK_HOME=" + hostJoin(rootHost, dir)}
@@ -665,7 +719,8 @@ func RootCorepack(r *trust.Resolver, rootHost, home string) Corepack {
 	}
 	dir := filepath.Join(home, ".cache", "node", "corepack")
 	if err := r.CheckTree(dir, trust.Root(), MaxCorepackEntries); err != nil {
-		return Corepack{Dir: dir, Env: "COREPACK_HOME=" + NoCorepackHome, Why: "as root, sch gives a Corepack shim only the cache below HOME, and only when every file in it is root's and not writable by others (decision 40): " + err.Error()}
+		return Corepack{Dir: dir, Env: "COREPACK_HOME=" + NoCorepackHome, Refused: !notThere(err),
+			Why: "as root, sch gives a Corepack shim only the cache below HOME, and only when it, every directory above it and every file in it are root's and not writable by group or others (decision 40): " + err.Error()}
 	}
 	return Corepack{Dir: dir, Env: "COREPACK_HOME=" + hostJoin(rootHost, dir)}
 }

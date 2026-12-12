@@ -1175,16 +1175,16 @@ V3_GO_RUNTIME_READ = frozenset({
 V3_ID_MAP_READ = frozenset({
     "/proc/self/gid_map", "/proc/sys/kernel/overflowgid",
 })
-# Decision 40: before root counts a tool's file whose owner reads as the
+# Decision 44: before root counts a tool's file whose owner reads as the
 # overflow id as root's, it reads its own uid map and the kernel's overflow
-# uid. Only with both --v3-allow-id-map and --v3-allow-root-tools (the
-# scenarios where root's --home-only judges tools): by these names, read-only.
+# uid (and, for a group, the two gid files above), and its own mount table
+# (allowed always, below). It asks the kernel nothing about the file: no
+# fchownat (review AVM2-5). Only with both --v3-allow-id-map and
+# --v3-allow-root-tools (the scenarios where root's --home-only judges
+# tools): by these names, read-only.
 V3_TOOL_ID_MAP_READ = frozenset({
     "/proc/self/uid_map", "/proc/sys/kernel/overflowuid",
 })
-# The overflow id the kernel shows for an id outside the namespace's map
-# (/proc/sys/kernel/overflowuid, 65534 unless changed).
-V3_OVERFLOW_ID = 65534
 # Decision 38 as review AVM1-3 scopes it: besides walking (names, owners,
 # modes, link targets: no content), what the root product of root's own
 # --home-only reads to judge a tool is the #! line of an executable and,
@@ -2533,8 +2533,6 @@ class Checker:
                               % (ev.name, resolved or requested or "?",
                                  "%04o" % mode_val if mode_val is not None else "unknown"))
                 return
-        elif v3_kind == "chown" and self._v3_owner_question(ev, resolved, chown_ug):
-            return
         elif v3_kind == "chown":
             # The owner is always root's. A group other than root's only on a new
             # temp file root made this run (safefs's .sch-tmp-*): root keeps the
@@ -2551,6 +2549,16 @@ class Checker:
                               "v3-deny: root product %s on %s to non-root owner %r%s"
                               % (ev.name, resolved or requested or "?", chown_ug, links))
                 return
+            if ev.name == "fchownat" and self.s(ev, 1) == "":
+                # Review AVM2-5: no rule lets the root product chown through
+                # a descriptor with an empty name, not even to change
+                # nothing. Decision 44 asks the kernel nothing; decision
+                # 17's question is made in no scenario (no nested user
+                # namespace); a temp file's door is fchown or its name.
+                self._v3_deny(ev, p, uid, requested, resolved,
+                              "v3-deny: root product %s with an empty name on %s to %r: no rule asks the kernel to change an owner, even to nothing (decision 44)"
+                              % (ev.name, resolved or requested or "?", chown_ug))
+                return
         elif v3_kind == "mkdir" and mode_val is not None:
             eff = mode_val & ~p.umask
             if (eff & 0o022) != 0 or (mode_val & 0o6000) != 0:
@@ -2566,28 +2574,6 @@ class Checker:
             self._v3_deny(ev, p, uid, requested, resolved,
                           "v3-deny: root product %s on %s is not on the v3 root write allowlist" % (ev.name, resolved),
                           obj=resolved)
-
-    def _v3_owner_question(self, ev, resolved, chown_ug):
-        """Decision 40 (--v3-allow-root-tools with --v3-allow-id-map): the
-        kernel test of a tool's file whose owner reads as the overflow id.
-        fchownat on the walk's own descriptor (AT_EMPTY_PATH) asks to set the
-        overflow uid with the group unchanged: the kernel refuses (EPERM,
-        EROFS on a read-only mount) for an owner outside the namespace, and
-        does it for the namespace's own nobody, whose file it already is. The
-        control changes nothing (-1, -1). Neither changes an owner or a
-        group; any other chown stays a V3D."""
-        if not (self.v3.allow_tools and self.v3.allow_id_map) or ev.name != "fchownat":
-            return False
-        if self.s(ev, 1) != "" or "AT_EMPTY_PATH" not in (self.raw(ev, 4) or ""):
-            return False
-        if chown_ug == (-1, -1):
-            return True
-        if chown_ug != (V3_OVERFLOW_ID, -1):
-            return False
-        if not ev.ok:
-            return bool(re.search(r"= -1 (?:EPERM|EROFS) ", ev.raw or ""))
-        node = self.model.lookup(resolved) if resolved else None
-        return node is not None and node.uid == V3_OVERFLOW_ID
 
     def _v3_new_temp(self, p, path, fdkey=None):
         """A temp file (safefs's .sch-tmp-<hex>) the root product created during

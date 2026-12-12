@@ -229,7 +229,7 @@ func TestRootHomeOnlyApplyReadsToolVersions(t *testing.T) {
 // refused as apply and verify are: it checks root's own HOME and runs root's
 // tools, which is not what someone who ran sudo means. On 4b5d652 it ran.
 // These variables only pick the message; the boundary is the root tool rule
-// (decision 40), which holds without them. CONTROL: preflight without
+// (decisions 38, 44), which holds without them. CONTROL: preflight without
 // --home-only under sudo is not refused this way.
 func TestRootPreflightHomeOnlyUnderSudoIsRefused(t *testing.T) {
 	testfs.RequireRoot(t)

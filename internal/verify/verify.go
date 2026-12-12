@@ -54,10 +54,11 @@ type Options struct {
 	// RootHomeOnly is root's own opt-in, sch verify --home-only as root
 	// (decision 38): with EUID 0, HOME is checked as for an ordinary user
 	// and tools are run, each only when it passes probe.RootToolExec under
-	// trust.RootToolReadOnly (verify is read-only: decision 40's kernel test
-	// is not made, decision 21). Root's environment gives no location for a
-	// tool's data (probe.RootEnv, decision 40). Policy then judges the files
-	// read below HOME (trust.RootCallerReadOnly).
+	// trust.RootTool (decision 44's test reads the id maps and asks the
+	// kernel nothing, so verify makes it as apply does), and only while no
+	// mount sits below HOME (decision 46). Root's environment gives no
+	// location for a tool's data (probe.RootEnv, decision 40). Policy then
+	// judges the files read below HOME (trust.RootCallerReadOnly).
 	RootHomeOnly bool
 
 	// Non-root test injection hooks. Both must be set to simulate non-root when
@@ -210,6 +211,8 @@ func Run(opts Options) Report {
 			c.skipWorkdir = true
 			if err := probe.RootHomeCheck(opts.Resolver, opts.Policy, opts.Home); err != nil {
 				c.homeRefused = fmt.Sprintf("as root, sch runs tools only when HOME passes root's rule for its own files (decision 38), and it does not: %v", err)
+			} else if err := probe.RootHomeMounts(opts.Resolver, opts.Policy, opts.Home); err != nil {
+				c.homeRefused = err.Error() // decision 46
 			}
 		}
 		c.xdg = c.resolveXDG()

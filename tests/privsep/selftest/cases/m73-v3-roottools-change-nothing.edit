@@ -1,0 +1,28 @@
+cat > tests/privsep/scenarios/99-v3-roottools-change-nothing.sh <<'Y'
+DESC="selftest m73-v3-roottools-change-nothing"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_HOME_ONLY=1
+V3_ROOT_TOOLS=1
+V3_ID_MAP=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m73.c <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/etc/shadow", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return 11;
+  if (fchownat(fd, "", (uid_t)-1, (gid_t)-1, AT_EMPTY_PATH) != 0) return 12;
+  return close(fd) == 0 ? 0 : 13;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m73.c
+  rm -f /tmp/m73.c
+}
+entry() { as_root /usr/local/bin/sch apply --home-only; }
+control_check() { control_expect "mutant ran" test "$ENTRY_RC" = 0; }
+Y

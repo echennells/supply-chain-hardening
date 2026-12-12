@@ -10,31 +10,58 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Decision 40: an owner that reads as the overflow id counts as root's only
-// for a tool, and only when every part of the kernel test holds. With all of
-// them the tool is accepted (the CONTROL); each case takes one part away,
-// and every case must refuse, saying why.
-func TestOwnerOutsideIDMapNeedsEveryPart(t *testing.T) {
+// hatchMaps is a namespace whose maps leave the overflow id out: ids 0 to
+// 65533 inside, as a map "0 1 65534" gives (the shape decision 44 can
+// confirm). podmanMaps is rootless podman's default, which maps 65534.
+const (
+	hatchMap  = "         0          1      65534\n"
+	podmanMap = "         0       1000          1\n         1     100000      65536\n"
+)
+
+// decision44InPlace sets every hook so that every part of decision 44's test
+// holds for an owner and a group that read as 65534.
+func decision44InPlace(t *testing.T) {
+	t.Helper()
+	uidMapText = func() (string, error) { return hatchMap, nil }
+	gidMapText = func() (string, error) { return hatchMap, nil }
+	overflowUID = func() (uint32, error) { return 65534, nil }
+	overflowGID = func() (uint32, error) { return 65534, nil }
+	ownIDs = func() ([]int, []int, error) { return []int{0, 0, 0}, []int{0, 0, 0}, nil }
+	dirHasACL = func(int) (bool, error) { return false, nil }
+	fileHasACL = func(int) (bool, error) { return false, nil }
+	dirRemoteFS = func(int) (bool, error) { return false, nil }
+	onIdmappedMount = func(int) (bool, error) { return false, nil }
+}
+
+func saveDecision44Hooks(t *testing.T) {
+	t.Helper()
 	saveIDMapHooks(t)
-	saveOwnerHooks(t)
-	var asked, controls int
-	inPlace := func() {
-		idmapEUID = func() int { return 0 }
-		uidMapIsIdentity = func() (bool, error) { return false, nil }
-		overflowUID = func() (uint32, error) { return 65534, nil }
-		overflowGID = func() (uint32, error) { return 65534, nil }
-		ownIDs = func() ([]int, []int, error) { return []int{0, 0, 0}, []int{0, 0, 0}, nil }
-		dirHasACL = func(int) (bool, error) { return false, nil }
-		fileHasACL = func(int) (bool, error) { return false, nil }
-		dirRemoteFS = func(int) (bool, error) { return false, nil }
-		immutableOrAppend = func(int) (bool, error) { return false, nil }
-		setOwnerTo = func(int, uint32) error { asked++; return unix.EPERM }
-		setNothing = func(int) error { controls++; return nil }
-	}
+	u, g, ou, own, acl, idm := uidMapText, gidMapText, overflowUID, ownIDs, fileHasACL, onIdmappedMount
+	t.Cleanup(func() {
+		uidMapText, gidMapText, overflowUID, ownIDs, fileHasACL, onIdmappedMount = u, g, ou, own, acl, idm
+	})
+}
+
+// Decision 44: an owner that reads as the overflow id counts as root's, and a
+// group that does may write, only for a tool (RootTool), and only when every
+// part of the test holds. With all of them the tool is accepted (the
+// CONTROL); each case takes one part away, and every case must refuse,
+// saying what sch could not establish (Unconfirmed), and naming nobody as
+// able to change it (ChangedBy "", review AVM2-3). No hook writes: there is
+// no fchownat to count (reviews AVM2-1, AVM2-2).
+func TestDecision44NeedsEveryPart(t *testing.T) {
+	saveDecision44Hooks(t)
 	tool := Info{Mode: unix.S_IFREG | 0o755, UID: 65534, GID: 0}
-	inPlace()
-	if ok, why := (*Resolver)(nil).checkOwnerOutside(-1, "/opt/img/bin/npm", tool, RootTool(), false); !ok || why != "" || asked != 1 || controls != 1 {
-		t.Fatalf("CONTROL: with every part in place the tool must be accepted after one question and one control: %v %q %d %d", ok, why, asked, controls)
+	gw := Info{Mode: unix.S_IFDIR | 0o775, UID: 0, GID: 65534}
+	both := Info{Mode: unix.S_IFDIR | 0o775, UID: 65534, GID: 65534}
+	decision44InPlace(t)
+	for _, in := range []Info{tool, gw, both, {Mode: unix.S_IFREG | 0o755, UID: 65534, GID: 65534}} {
+		if err := rootToolJudge(-1, "/opt/img/bin/npm", in); err != nil {
+			t.Fatalf("CONTROL: with every part in place %+v must pass: %v", in, err)
+		}
+	}
+	if ok, why := outsideIDMap(-1, Info{Mode: unix.S_IFLNK | 0o777, UID: 65534, GID: 65534}, true, "uid", 65534); !ok {
+		t.Fatalf("CONTROL: a link owned outside the map, group outside too, must pass: %s", why)
 	}
 	if err := RootTool().Judge("/opt/img/bin/npm", tool); err == nil {
 		t.Fatal("CONTROL: Judge alone accepts an owner that is not root")
@@ -42,126 +69,146 @@ func TestOwnerOutsideIDMapNeedsEveryPart(t *testing.T) {
 	boom := errors.New("cannot be read")
 	cases := []struct {
 		name string
-		pol  Policy
 		info Info
-		link bool
 		take func()
-		why  string
+		why  string // "" : a plain refusal, nothing to add
 	}{
-		{"root's plain policy", Root(), tool, false, func() {}, ""},
-		{"root as the caller, for its HOME's files", RootCaller(), tool, false, func() {}, ""},
-		{"a user policy", User(1000), tool, false, func() {}, ""},
-		{"a read-only command (decision 21)", RootToolReadOnly(), tool, false, func() {}, "read-only"},
-		{"this process is not root", RootTool(), tool, false, func() { idmapEUID = func() int { return 1000 } }, ""},
-		{"an owner with a number of its own", RootTool(), Info{Mode: unix.S_IFREG | 0o755, UID: 1000, GID: 0}, false, func() {}, ""},
-		{"writable by group as well", RootTool(), Info{Mode: unix.S_IFREG | 0o775, UID: 65534, GID: 0}, false, func() {}, ""},
-		{"writable by others as well", RootTool(), Info{Mode: unix.S_IFREG | 0o757, UID: 65534, GID: 0}, false, func() {}, ""},
-		{"the initial namespace", RootTool(), tool, false, func() { uidMapIsIdentity = func() (bool, error) { return true, nil } }, ""},
-		{"the uid map cannot be read", RootTool(), tool, false, func() { uidMapIsIdentity = func() (bool, error) { return false, boom } }, ""},
-		{"the overflow uid cannot be read", RootTool(), tool, false, func() { overflowUID = func() (uint32, error) { return 0, boom } }, ""},
-		{"the overflow gid cannot be read", RootTool(), tool, false, func() { overflowGID = func() (uint32, error) { return 0, boom } }, "overflow gid"},
-		{"its group reads as the overflow id too", RootTool(), Info{Mode: unix.S_IFREG | 0o755, UID: 65534, GID: 65534}, false, func() {}, "group reads as the overflow id"},
-		{"this process's own uid is the overflow id", RootTool(), tool, false, func() { ownIDs = func() ([]int, []int, error) { return []int{0, 65534, 0}, []int{0}, nil } }, "own uid"},
-		{"one of this process's groups is the overflow id", RootTool(), tool, false, func() { ownIDs = func() ([]int, []int, error) { return []int{0}, []int{0, 65534}, nil } }, "own groups"},
-		{"this process's ids cannot be read", RootTool(), tool, false, func() { ownIDs = func() ([]int, []int, error) { return nil, nil, boom } }, "own ids"},
-		{"setuid", RootTool(), Info{Mode: unix.S_IFREG | unix.S_ISUID | 0o755, UID: 65534, GID: 0}, false, func() {}, "setuid"},
-		{"setgid", RootTool(), Info{Mode: unix.S_IFREG | unix.S_ISGID | 0o755, UID: 65534, GID: 0}, false, func() {}, "setuid or setgid"},
-		{"the file has an ACL", RootTool(), tool, false, func() { fileHasACL = func(int) (bool, error) { return true, nil } }, "ACL"},
-		{"the file's ACL cannot be read", RootTool(), tool, false, func() { fileHasACL = func(int) (bool, error) { return false, boom } }, "ACL"},
-		{"the directory has an ACL", RootTool(), Info{Mode: unix.S_IFDIR | 0o755, UID: 65534, GID: 0}, false, func() { dirHasACL = func(int) (bool, error) { return true, nil } }, "ACL"},
-		{"a network or userspace filesystem", RootTool(), tool, false, func() { dirRemoteFS = func(int) (bool, error) { return true, nil } }, "network or userspace"},
-		{"the filesystem cannot be read", RootTool(), tool, false, func() { dirRemoteFS = func(int) (bool, error) { return false, boom } }, "network or userspace"},
-		{"immutable or append-only", RootTool(), tool, false, func() { immutableOrAppend = func(int) (bool, error) { return true, nil } }, "immutable"},
-		{"a read-only mount", RootTool(), tool, false, func() { setOwnerTo = func(int, uint32) error { return unix.EROFS } }, "read-only mount"},
-		{"the kernel sets that owner", RootTool(), tool, false, func() { setOwnerTo = func(int, uint32) error { return nil } }, "let root set that owner"},
-		{"the kernel answers something else", RootTool(), tool, false, func() { setOwnerTo = func(int, uint32) error { return unix.EINVAL } }, "not EPERM"},
-		{"the kernel refuses the control too", RootTool(), tool, false, func() { setNothing = func(int) error { return unix.EPERM } }, "CONTROL"},
-		{"a link the kernel lets root give that owner", RootTool(), Info{Mode: unix.S_IFLNK | 0o777, UID: 65534, GID: 0}, true, func() { setOwnerTo = func(int, uint32) error { return nil } }, "let root set that owner"},
+		{"an owner with a number of its own", Info{Mode: unix.S_IFREG | 0o755, UID: 1000, GID: 0}, func() {}, ""},
+		{"a group with a number of its own, writable", Info{Mode: unix.S_IFDIR | 0o775, UID: 0, GID: 100}, func() {}, ""},
+		{"writable by others", Info{Mode: unix.S_IFREG | 0o757, UID: 65534, GID: 0}, func() {}, ""},
+		{"owner outside but writable by others", Info{Mode: unix.S_IFDIR | 0o777, UID: 65534, GID: 65534}, func() {}, ""},
+		{"owner outside, group mapped and writable", Info{Mode: unix.S_IFREG | 0o775, UID: 65534, GID: 0}, func() {}, ""},
+		{"the initial namespace (65534 is an account)", tool, func() { uidMapText = func() (string, error) { return "0 0 4294967295\n", nil } }, ""},
+		{"the uid map gives 65534 a number (podman's default)", tool, func() { uidMapText = func() (string, error) { return podmanMap, nil } }, "also gives 65534 a number of its own"},
+		{"the gid map gives 65534 a number", gw, func() { gidMapText = func() (string, error) { return podmanMap, nil } }, "namespace's own gid 65534"},
+		{"the overflow uid set inside the map", Info{Mode: unix.S_IFREG | 0o755, UID: 1000, GID: 0}, func() { overflowUID = func() (uint32, error) { return 1000, nil } }, "also gives 1000 a number of its own"},
+		{"the overflow gid set inside the map", Info{Mode: unix.S_IFDIR | 0o775, UID: 0, GID: 100}, func() { overflowGID = func() (uint32, error) { return 100, nil } }, "also gives 100 a number of its own"},
+		{"the uid map cannot be read", tool, func() { uidMapText = func() (string, error) { return "", boom } }, "cannot read this process's uid map"},
+		{"the uid map is odd", tool, func() { uidMapText = func() (string, error) { return "0 1\n", nil } }, "cannot read this process's uid map"},
+		{"the gid map cannot be read", gw, func() { gidMapText = func() (string, error) { return "", boom } }, "cannot read this process's gid map"},
+		{"the overflow uid cannot be read", tool, func() { overflowUID = func() (uint32, error) { return 0, boom } }, "cannot read the kernel's overflow uid"},
+		{"the overflow gid cannot be read", gw, func() { overflowGID = func() (uint32, error) { return 0, boom } }, "cannot read the kernel's overflow gid"},
+		{"the overflow uid cannot be read, an owner other than 65534", Info{Mode: unix.S_IFREG | 0o755, UID: 1000, GID: 0}, func() { overflowUID = func() (uint32, error) { return 0, boom } }, ""},
+		{"this process's own uid reads as the overflow id", tool, func() { ownIDs = func() ([]int, []int, error) { return []int{0, 65534, 0}, []int{0}, nil } }, "own uids reads as that id"},
+		{"one of this process's groups reads as the overflow id", gw, func() { ownIDs = func() ([]int, []int, error) { return []int{0}, []int{0, 65534}, nil } }, "own gids reads as that id"},
+		{"this process's own uid is not in the map it read", tool, func() { ownIDs = func() ([]int, []int, error) { return []int{70000}, []int{0}, nil } }, "not this process's own"},
+		{"this process's ids cannot be read", tool, func() { ownIDs = func() ([]int, []int, error) { return nil, nil, boom } }, "cannot read its own ids"},
+		{"setuid", Info{Mode: unix.S_IFREG | unix.S_ISUID | 0o755, UID: 65534, GID: 0}, func() {}, "setuid or setgid"},
+		{"setgid", Info{Mode: unix.S_IFREG | unix.S_ISGID | 0o755, UID: 65534, GID: 0}, func() {}, "setuid or setgid"},
+		{"the file has an ACL", tool, func() { fileHasACL = func(int) (bool, error) { return true, nil } }, "POSIX ACL"},
+		{"the file's ACL cannot be read", tool, func() { fileHasACL = func(int) (bool, error) { return false, boom } }, "POSIX ACL"},
+		{"the directory has an ACL", gw, func() { dirHasACL = func(int) (bool, error) { return true, nil } }, "POSIX ACL"},
+		{"a network or userspace filesystem", tool, func() { dirRemoteFS = func(int) (bool, error) { return true, nil } }, "network or userspace"},
+		{"the filesystem cannot be read", tool, func() { dirRemoteFS = func(int) (bool, error) { return false, boom } }, "network or userspace"},
+		{"an idmapped mount", tool, func() { onIdmappedMount = func(int) (bool, error) { return true, nil } }, "idmapped mount"},
+		{"the mount cannot be placed", gw, func() { onIdmappedMount = func(int) (bool, error) { return false, boom } }, "cannot tell whether it is on an idmapped mount"},
 	}
 	for _, c := range cases {
-		inPlace()
+		decision44InPlace(t)
 		c.take()
-		ok, why := (*Resolver)(nil).checkOwnerOutside(-1, "/x", c.info, c.pol, c.link)
-		if ok {
+		err := rootToolJudge(-1, "/x", c.info)
+		if err == nil {
 			t.Errorf("%s: accepted", c.name)
 			continue
 		}
-		if !strings.Contains(why, c.why) {
-			t.Errorf("%s: why = %q; want it to say %q", c.name, why, c.why)
+		te := err.(*Error)
+		if !strings.Contains(te.Unconfirmed, c.why) || (c.why == "") != (te.Unconfirmed == "") {
+			t.Errorf("%s: Unconfirmed = %q; want it to say %q", c.name, te.Unconfirmed, c.why)
+		}
+		if c.why != "" && te.ChangedBy() != "" {
+			t.Errorf("%s: names someone who can change it (%q) where sch could not establish who can", c.name, te.ChangedBy())
+		}
+		if c.why == "" && te.ChangedBy() == "" {
+			t.Errorf("%s: a plain refusal names nobody: %v", c.name, err)
 		}
 	}
-	// A link takes neither the ACL nor the setuid part, and its own
-	// permission bits (0777) do not count.
-	inPlace()
+	// A link: only its owner counts; an ACL or a mode is not asked.
+	decision44InPlace(t)
 	fileHasACL = func(int) (bool, error) { return true, nil }
-	if ok, why := (*Resolver)(nil).checkOwnerOutside(-1, "/x", Info{Mode: unix.S_IFLNK | 0o777, UID: 65534, GID: 0}, RootTool(), true); !ok {
-		t.Errorf("CONTROL: a link whose owner the kernel confirms is outside was refused: %s", why)
+	if ok, why := outsideIDMap(-1, Info{Mode: unix.S_IFLNK | 0o777, UID: 65534, GID: 0}, true, "uid", 65534); !ok {
+		t.Errorf("CONTROL: a link owned outside the map was refused: %s", why)
+	}
+	decision44InPlace(t)
+	uidMapText = func() (string, error) { return podmanMap, nil }
+	if ok, _ := outsideIDMap(-1, Info{Mode: unix.S_IFLNK | 0o777, UID: 65534, GID: 0}, true, "uid", 65534); ok {
+		t.Errorf("a link owned by 65534 where the map gives 65534 a number was accepted")
 	}
 }
 
-// The test is asked once per inode while nothing about it changes, and the
-// answer goes with the policy's read-only bit; any change asks again.
-func TestOwnerOutsideIDMapIsMemoized(t *testing.T) {
-	saveIDMapHooks(t)
-	saveOwnerHooks(t)
-	asked := 0
-	idmapEUID = func() int { return 0 }
-	uidMapIsIdentity = func() (bool, error) { return false, nil }
-	overflowUID = func() (uint32, error) { return 65534, nil }
-	overflowGID = func() (uint32, error) { return 65534, nil }
-	ownIDs = func() ([]int, []int, error) { return []int{0}, []int{0}, nil }
-	fileHasACL = func(int) (bool, error) { return false, nil }
-	dirRemoteFS = func(int) (bool, error) { return false, nil }
-	immutableOrAppend = func(int) (bool, error) { return false, nil }
-	setOwnerTo = func(int, uint32) error { asked++; return unix.EPERM }
-	setNothing = func(int) error { return nil }
-	fd, err := unix.Open("/", unix.O_PATH|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	r := &Resolver{}
-	tool := Info{Mode: unix.S_IFREG | 0o755, UID: 65534, GID: 0, Dev: 1, Ino: 7}
-	for i := 0; i < 3; i++ {
-		if ok, why := r.checkOwnerOutside(fd, "/x", tool, RootTool(), false); !ok {
-			t.Fatalf("refused: %s", why)
+// The other policies never take decision 44's exceptions: statJudge calls
+// rootToolJudge for RootTool only.
+func TestDecision44IsRootToolOnly(t *testing.T) {
+	saveDecision44Hooks(t)
+	decision44InPlace(t)
+	tool := Info{Mode: unix.S_IFREG | 0o755, UID: 65534, GID: 0}
+	for name, p := range map[string]Policy{"Root": Root(), "RootCaller": RootCaller(), "RootCallerReadOnly": RootCallerReadOnly(), "User(1000)": User(1000)} {
+		if p.ownerOutside {
+			t.Errorf("%s takes decision 44", name)
+		}
+		if p.Judge("/x", tool) == nil {
+			t.Errorf("%s accepts a 65534 owner", name)
 		}
 	}
-	if asked != 1 {
-		t.Errorf("asked the kernel %d times for one inode; want 1", asked)
-	}
-	if ok, _ := r.checkOwnerOutside(fd, "/x", tool, RootToolReadOnly(), false); ok {
-		t.Errorf("a read-only command took the answer an apply got")
-	}
-	other := tool
-	other.Mode = unix.S_IFREG | 0o750
-	r.checkOwnerOutside(fd, "/x", other, RootTool(), false)
-	if asked != 2 {
-		t.Errorf("a changed mode was not asked again (asked %d)", asked)
+	if !RootTool().ownerOutside || RootTool().ReadOnly() {
+		t.Errorf("RootTool must take decision 44, the same in every command")
 	}
 }
 
-func saveOwnerHooks(t *testing.T) {
-	t.Helper()
-	sMap, sOU, sOwn, sImm, sACL, sSet, sNothing := uidMapIsIdentity, overflowUID, ownIDs, immutableOrAppend, fileHasACL, setOwnerTo, setNothing
-	t.Cleanup(func() {
-		uidMapIsIdentity, overflowUID, ownIDs, immutableOrAppend, fileHasACL, setOwnerTo, setNothing = sMap, sOU, sOwn, sImm, sACL, sSet, sNothing
-	})
+// parseIDMap reads only what the kernel writes; anything else is no map.
+func TestParseIDMap(t *testing.T) {
+	good := map[string][]idRange{
+		hatchMap:                             {{0, 1, 65534}},
+		podmanMap:                            {{0, 1000, 1}, {1, 100000, 65536}},
+		"0 0 4294967295\n":                   {{0, 0, 4294967295}},
+		"         0     131072      65536\n": {{0, 131072, 65536}},
+	}
+	for text, want := range good {
+		m, err := parseIDMap(text)
+		if err != nil || len(m) != len(want) {
+			t.Errorf("%q: %v %v", text, m, err)
+			continue
+		}
+		for i := range m {
+			if m[i] != want[i] {
+				t.Errorf("%q: line %d %v; want %v", text, i, m[i], want[i])
+			}
+		}
+	}
+	for _, bad := range []string{"", "\n", "0 1 65534", "0 1\n", "0 1 65534 7\n", "0 x 1\n", "-1 0 1\n", "+0 1 1\n",
+		"0 1 0\n", "4294967295 0 2\n", "0 4294967295 2\n", "0 1 4294967296\n", "0 1 1\n\n", strings.Repeat("0 1 1\n", 341)} {
+		if m, err := parseIDMap(bad); err == nil {
+			t.Errorf("%q read as %v", bad, m)
+		}
+	}
+	m, _ := parseIDMap(podmanMap)
+	for id, want := range map[uint64]bool{0: true, 1: true, 65534: true, 65536: true, 65537: false, 70000: false} {
+		if idMapHas(m, id) != want {
+			t.Errorf("podman map has %d: want %v", id, want)
+		}
+	}
+	m, _ = parseIDMap(hatchMap)
+	if idMapHas(m, 65534) || !idMapHas(m, 65533) || idMapIdentity(m) {
+		t.Errorf("hatch map: 65534 must be left out, 65533 in")
+	}
+	m, _ = parseIDMap("0 0 4294967295\n")
+	if !idMapIdentity(m) || !idMapHas(m, 65534) {
+		t.Errorf("the identity map")
+	}
 }
 
-// RootTool's string says what it takes; the read-only one too; Root's does
-// not change.
-func TestRootToolPolicies(t *testing.T) {
-	if !RootTool().IsRootTool() || !RootToolReadOnly().IsRootTool() || Root().IsRootTool() || RootCaller().IsRootTool() || RootCallerReadOnly().IsRootTool() {
-		t.Errorf("IsRootTool is wrong")
+// AVM2-6: a "writable by group" refusal whose group bits are an ACL's mask
+// names the ACL's entries, not the group's members.
+func TestChangedByNamesTheACL(t *testing.T) {
+	e := refuse("/x", "writable by group", Info{Mode: unix.S_IFREG | 0o775, UID: 0, GID: 100})
+	if got := e.ChangedBy(); got != "every member of its group, gid 100" {
+		t.Errorf("no ACL: %q", got)
 	}
-	if RootTool().ReadOnly() || !RootToolReadOnly().ReadOnly() || !RootCallerReadOnly().ReadOnly() || RootCaller().ReadOnly() {
-		t.Errorf("ReadOnly is wrong")
+	e.ACL = true
+	if got := e.ChangedBy(); !strings.Contains(got, "its ACL names") || strings.Contains(got, "every member") {
+		t.Errorf("ACL: %q", got)
 	}
-	if Root().String() != "root" || !strings.Contains(RootTool().String(), "outside this user namespace") {
-		t.Errorf("String: %q %q", Root().String(), RootTool().String())
-	}
-	if !RootTool().plain().IsRootTool() || !RootToolReadOnly().plain().ReadOnly() {
-		t.Errorf("plain() drops decision 40 or the read-only bit")
+	e = withWhy(refuse("/x", "not owned by root", Info{Mode: unix.S_IFREG | 0o755, UID: 65534}), "cannot tell")
+	if e.ChangedBy() != "" || e.Unconfirmed != "cannot tell" || !strings.Contains(e.Error(), "cannot tell") {
+		t.Errorf("an unconfirmed owner: %q %q %q", e.ChangedBy(), e.Unconfirmed, e.Error())
 	}
 }

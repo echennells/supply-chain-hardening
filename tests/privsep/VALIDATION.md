@@ -518,14 +518,24 @@ tests, all in the tests named below; their controls pass on both).
   with the round-2 binary 0 in both modes and its control passes. `v3-05`
   and `v3-09` stay at 0 under the scoped rule.
 
+- *Reviews AVM2-1, AVM2-2, AVM2-5; decision 44.* Decision 40's kernel test
+  (an `fchownat` asking for the overflow uid, and a change-nothing control)
+  is gone: decision 44 reads the id maps, the overflow ids and the mount
+  table and asks the kernel nothing about a file. The checker's allowance
+  for those two calls is gone with it: an `fchownat` with an empty name by
+  the root product is a V3D whatever it asks (`test_avm2_5_no_owner_question`,
+  `m72`, `m73`; round 2's checker passed the change-nothing call on
+  `/etc/shadow`). The uid map and overflow uid reads still need both
+  `V3_ID_MAP=1` and `V3_ROOT_TOOLS=1` (`test_decision44_tool_id_map_reads`).
+
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
 `getgroups`, the ACL read on the directory, and `fchownat` on the directory
 itself with `AT_EMPTY_PATH`. No scenario runs in a nested user namespace, so
-the gate never sees those calls and has no rule for them (decision 40's
-calls for a tool's file have the rule above, which no scenario reaches for
-the same reason: the checker does not model a namespace's ids, and `/` in
-one is owned by an id outside it). They are run by
+the gate never sees those calls and has no rule for them beyond the one
+above (an `fchownat` on a descriptor is a V3D; decision 44 for a tool's
+file makes none, and its reads are allowed as above; the checker does not
+model a namespace's ids, and `/` in one is owned by an id outside it). They are run by
 `internal/plan`'s tests in a real user namespace and by `tests/env`'s hatch
 scenario, which checks from outside the namespace that no directory's group
 changed.

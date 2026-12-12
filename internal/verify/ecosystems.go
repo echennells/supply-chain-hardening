@@ -197,6 +197,15 @@ func (c *runCtx) noVersionWhy(tool, virt string) string {
 	if !shim {
 		return what
 	}
+	if c.corepack.Refused {
+		// Review AVM2-3: the cache was refused by the rule, not missing, so
+		// running the tool to fill it would change nothing sch decides.
+		settle := fmt.Sprintf("a Corepack cache that every directory from / down to it, and every file in it, pass (each root's or this account's, and not writable by group or others), or a %s installed outside Corepack", tool)
+		if c.rootTools {
+			settle = fmt.Sprintf("a %s installed outside Corepack that passes the root tool rule; as root, sch gives a Corepack shim only HOME's own ~/.cache/node/corepack, and only when every directory from / down to it and every file in it is root's and not writable by group or others", tool)
+		}
+		return fmt.Sprintf("%s is a Corepack shim and gave no version, so sch cannot confirm this: it was given no Corepack cache: %s; running `%s --version` to fill that cache would not change this; what would settle it: %s", trust.Quote(virt), c.corepack.Why, tool, settle)
+	}
 	where := "it was given no Corepack cache: " + c.corepack.Why
 	if c.corepack.Why == "" {
 		where = fmt.Sprintf("Corepack found no %s it could run in its cache %s", tool, trust.Quote(c.corepack.Dir))

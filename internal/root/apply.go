@@ -714,7 +714,8 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 // its group access too. Root does not ask the kernel which of the two it is.
 // It could: a chown of the old file to the number it shows is refused for a
 // group outside the map and granted for the namespace's own (MEASURED by
-// review 1 of v3/kept-group-userns, KG1-2, as root of a user namespace). That
+// review 1 of v3/kept-group-userns, KG1-2, as root of a user namespace),
+// but only while root holds CAP_CHOWN (review AVM2-1). That
 // question is a write to a file root has not yet decided to change, so root
 // drops the group in both cases instead.
 //

@@ -24,9 +24,10 @@ const maxInterpreters = 4
 // apply or preflight --home-only (decisions 38 and 40), and returns the path
 // to execute, or why not. p must pass trust.RootTool() as an executable:
 // every component, each link on the way and the file itself root's and not
-// writable by group or others, or owned by an id the kernel confirms is
-// outside the user namespace (decision 40); a regular file with an execute
-// bit, not on a nosuid mount. A read-only mount counts for nothing. A file
+// writable by group or others, or owned by an id outside the user
+// namespace's uid map, writable by group only for a group outside its gid
+// map (decision 44); a regular file with an execute bit, not on a nosuid
+// mount. A read-only mount counts for nothing. A file
 // whose first line is "#!" runs its interpreter, which must pass the same
 // rule, to the depth Linux follows. An interpreter named through env
 // ("#!/usr/bin/env node") is found by env along the PATH the tool is given,
@@ -43,30 +44,31 @@ func RootToolExec(r *trust.Resolver, rootHost, p string, envPath []string) (stri
 }
 
 // RootToolPolicy is the policy root's tools are judged by when pol judges
-// its HOME's files: trust.RootToolReadOnly for a read-only command
-// (decision 21: no fchownat, so decision 40's exception never holds there),
-// trust.RootTool otherwise.
-func RootToolPolicy(pol trust.Policy) trust.Policy {
-	if pol.ReadOnly() {
-		return trust.RootToolReadOnly()
-	}
-	return trust.RootTool()
-}
+// its HOME's files: trust.RootTool, for every command. Decision 44's test
+// reads the namespace's id maps and asks the kernel nothing, so a read-only
+// command (decision 21) uses it as apply does.
+func RootToolPolicy(pol trust.Policy) trust.Policy { return trust.RootTool() }
 
 // RootToolRefusal says why root does not run a tool, as decision 41's first
-// reason asks: the part of its path someone other than root can change, who
-// that is (which alone lets them run code as root whenever root runs it),
-// and what to do. For a refusal of another kind (an interpreter not found,
-// a #! line sch does not follow), the reason and the same way out.
+// reason asks, to a caller who is root and may be the only account (review
+// AVM2-3: "run it as yourself" is no way out there). When sch knows who
+// besides root can change the part of its path that failed, it names them
+// (which alone lets them run code as root whenever root runs it) and what
+// would settle it. When that part's owner or group reads as the overflow id
+// and decision 44's test does not hold, it says what sch could not establish
+// and what would settle it, and names nobody. For a refusal of another kind
+// (an interpreter not found, a #! line sch does not follow), the reason.
 func RootToolRefusal(err error) string {
-	const fix = "install it root-owned, or run sch verify as yourself"
 	var te *trust.Error
 	if errors.As(err, &te) {
+		if te.Unconfirmed != "" {
+			return fmt.Sprintf("sch could not establish that only root can change %s, so it does not run it as root (decisions 38, 44): %s", trust.Quote(te.Path), te.Unconfirmed)
+		}
 		if who := te.ChangedBy(); who != "" {
-			return fmt.Sprintf("%s can be changed by %s, not only by root, and that alone would let them run code as root whenever root runs this tool, so sch does not run it as root (decisions 38, 40): %s (%v)", trust.Quote(te.Path), who, fix, err)
+			return fmt.Sprintf("%s can be changed by %s, not only by root, and that alone would let them run code as root whenever root runs this tool, so sch does not run it as root (decisions 38, 44); what would settle it: that part root's and not writable by group or others (%v)", trust.Quote(te.Path), who, err)
 		}
 	}
-	return fmt.Sprintf("as root, sch runs a tool only when every part of its path, its interpreter included, is root's and not writable by others (decisions 38, 40), and this one does not pass: %v; %s", err, fix)
+	return fmt.Sprintf("as root, sch runs a tool only when every part of its path, its interpreter included, is root's and not writable by group or others, or owned outside this user namespace's id map (decisions 38, 44), and this one does not pass: %v", err)
 }
 
 func rootToolExec(r *trust.Resolver, pol trust.Policy, rootHost, p string, envPath []string, depth int) (string, error) {
@@ -141,8 +143,8 @@ func shebang(head []byte) (interp, arg string, ok bool, err error) {
 	return interp, arg, true, nil
 }
 
-// RootToolDirs keeps the directories, of dirs, that pass pol (RootTool or
-// RootToolReadOnly) and are on no nosuid mount: the PATH root gives a tool
+// RootToolDirs keeps the directories, of dirs, that pass pol (RootTool) and
+// are on no nosuid mount: the PATH root gives a tool
 // it runs (decision 38), so no interpreter env finds there, and nothing the
 // tool itself starts by name, comes from a directory another account may
 // write or a mount a user made. Both forms are returned, as
@@ -154,7 +156,7 @@ func RootToolDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relDirs, 
 // LookRootTool finds name for root along dirs, in order, as the shell would
 // (decision 38). The first file of that name that is there decides, whether
 // or not its directory passes the rule: when it passes RootToolExec under
-// pol (RootTool, or RootToolReadOnly for a read-only command), virt is its
+// pol (RootTool), virt is its
 // path and exe the path to run; when it does not, virt is its path, exe is
 // "" and refused says why root does not run it. Nothing found: all empty.
 // envPath is the PATH the tool will be given (RootToolDirs).

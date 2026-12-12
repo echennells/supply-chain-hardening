@@ -4,6 +4,7 @@ package testfs
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -58,14 +59,46 @@ type NSCred struct {
 	// MountNS gives the child a mount namespace of its own, so it may bind
 	// mount below its tree without the mount reaching this namespace.
 	MountNS bool
+	// Count, when not 0, is how many ids the map gives (from NSRoot here,
+	// 0 there). The default, NSNobody, maps 0 to 65534, so the namespace has
+	// a uid and gid 65534 of its own; NSNoOverflow maps 0 to 65533 and leaves
+	// 65534 out, so only an id outside the map reads as 65534 (decision 44).
+	Count int
+	// DropCaps, when not "", is a setpriv --bounding-set list ("-chown,
+	// -fowner"): the child starts through setpriv, which drops them from
+	// its bounding set, so uid 0 there runs without them (review AVM2-1).
+	DropCaps string
 }
+
+// NSNoOverflow is an NSCred.Count that leaves 65534 out of the map.
+const NSNoOverflow = 65534
 
 // RunInUserNamespaceAs is RunInUserNamespace with the child's groups chosen.
 func RunInUserNamespaceAs(t testing.TB, test string, cred NSCred, env ...string) (string, error) {
 	t.Helper()
 	RequireRoot(t)
-	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: NSRoot, Size: NSNobody}}
+	size := NSNobody
+	if cred.Count != 0 {
+		size = cred.Count
+	}
+	ids := []syscall.SysProcIDMap{{ContainerID: 0, HostID: NSRoot, Size: size}}
 	cmd := exec.Command("/proc/self/exe", "-test.run=^"+test+"$", "-test.count=1", "-test.v")
+	if cred.DropCaps != "" {
+		// setpriv runs the test binary through a descriptor (fd 3): its
+		// path may sit below a directory the child cannot search, as
+		// /proc/self/exe does not.
+		self, err := os.Open("/proc/self/exe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer self.Close()
+		setpriv, err := exec.LookPath("setpriv")
+		if err != nil {
+			t.Skipf("no setpriv here to drop %s: %v", cred.DropCaps, err)
+		}
+		cmd = exec.Command(setpriv, "--bounding-set="+cred.DropCaps, "/proc/self/fd/3", "-test.run=^"+test+"$", "-test.count=1", "-test.v")
+		cmd.ExtraFiles = []*os.File{self}
+	}
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "SCH_REQUIRE_ROOT_TESTS=1"}, env...)
 	cmd.Dir = "/"
 	c := &syscall.Credential{Uid: 0, Gid: cred.GID, Groups: cred.Groups}

@@ -2543,14 +2543,18 @@ class V3DefaultDenyGate(unittest.TestCase):
         # Root's own home is readable either way; a tool's reads are R1b's.
         self.assertEqual(self._v3_rules(self._run(op("/root/.ssh/id_ed25519") + end, extra=extra, v3_allow_tools=True, v3_home_only=True)), [])
 
-    def test_decision40_tool_id_map_reads(self):
-        """Decision 40: root reads its own uid map and the overflow uid before
-        it counts a tool's file whose owner reads as the overflow id as
-        root's: only with both --v3-allow-id-map and --v3-allow-root-tools,
+    def test_decision44_tool_id_map_reads(self):
+        """Decision 44: root reads its own uid and gid maps, the overflow ids
+        and its mount table before it counts a tool's file whose owner or
+        group reads as the overflow id as outside the namespace: the uid
+        files only with both --v3-allow-id-map and --v3-allow-root-tools,
         read-only, by those names."""
         end = '10 +++ exited with 0 +++\n'
         ok = ('10 openat(AT_FDCWD</>, "/proc/self/uid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/uid_map>\n'
-              '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 4</proc/sys/kernel/overflowuid>\n')
+              '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 4</proc/sys/kernel/overflowuid>\n'
+              '10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 5</proc/10/gid_map>\n'
+              '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowgid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 6</proc/sys/kernel/overflowgid>\n'
+              '10 openat(AT_FDCWD</>, "/proc/self/mountinfo", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 7</proc/10/mountinfo>\n')
         self.assertEqual(self._v3_rules(self._run(ok + end, v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)), [])
         for kw in ({"v3_allow_id_map": True}, {"v3_allow_tools": True}, {}):
             with self.subTest(**{k: True for k in kw}):
@@ -2558,38 +2562,38 @@ class V3DefaultDenyGate(unittest.TestCase):
         wr = '10 openat(AT_FDCWD</>, "/proc/self/uid_map", O_WRONLY|O_CLOEXEC) = 3</proc/10/uid_map>\n'
         self.assertTrue(self._v3_rules(self._run(wr + end, v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)))
 
-    def test_decision40_owner_question(self):
-        """Decision 40: the kernel test asks, on the walk's own descriptor,
-        to set the overflow uid (refused for an owner outside the namespace)
-        and, as the control, to change nothing. Allowed only with both
-        opt-ins; any other chown, or that one taking effect on a file that
-        was not already the overflow id's, is a V3D."""
+    def test_avm2_5_no_owner_question(self):
+        """Review AVM2-5: decision 44 asks the kernel nothing, so with every
+        opt-in the root product's fchownat with an empty name is a V3D,
+        whatever it asks, refused or not: decision 40's owner question, its
+        change-nothing control (on a tool, on /etc/shadow, on setuid sudo:
+        the review's probe, which round 2's checker passed), a group.
+        CONTROL: a temp file's own door (fchown on its descriptor, fchownat
+        by its name) still passes (test_s3c2r3_1_controls)."""
         extra = {"/opt/img": ("dir", 65534, 0, 0o755),
                  "/opt/img/npm": ("file", 65534, 0, 0o755, "\x7fELF"),
-                 "/usr/bin/true": ("file", ROOT, ROOT, 0o755, "\x7fELF")}
+                 "/usr/bin/true": ("file", ROOT, ROOT, 0o755, "\x7fELF"),
+                 "/usr/bin/sudo": ("file", ROOT, ROOT, 0o4755, "\x7fELF"),
+                 "/etc/shadow": ("file", ROOT, ROOT, 0o640, "x")}
         end = '10 +++ exited with 0 +++\n'
         def fd(path):
             return '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_PATH) = 5<%s>\n' % (path, path)
         def ch(path, u, g, ret="0"):
             return '10 fchownat(5<%s>, "", %s, %s, AT_EMPTY_PATH) = %s\n' % (path, u, g, ret)
         kw = dict(extra=extra, v3_allow_tools=True, v3_allow_id_map=True, v3_home_only=True)
-        good = fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1, "-1 EPERM (Operation not permitted)") + ch("/opt/img/npm", -1, -1)
-        self.assertEqual(self._v3_rules(self._run(good + end, **kw)), [])
-        ro = fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1, "-1 EROFS (Read-only file system)")
-        self.assertEqual(self._v3_rules(self._run(ro + end, **kw)), [])
-        nobody = fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1)   # its own nobody: no change
-        self.assertEqual(self._v3_rules(self._run(nobody + end, **kw)), [])
         for name, bad in (
-                ("CONTROL: without the opt-ins", None),
+                ("the owner question, refused", fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1, "-1 EPERM (Operation not permitted)")),
+                ("the owner question, read-only", fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1, "-1 EROFS (Read-only file system)")),
+                ("the owner question on the namespace's own nobody", fd("/opt/img/npm") + ch("/opt/img/npm", 65534, -1)),
+                ("change nothing on a tool", fd("/opt/img/npm") + ch("/opt/img/npm", -1, -1)),
+                ("change nothing on /etc/shadow", fd("/etc/shadow") + ch("/etc/shadow", -1, -1)),
+                ("change nothing on setuid sudo", fd("/usr/bin/sudo") + ch("/usr/bin/sudo", -1, -1)),
                 ("a file of root's given the overflow id", fd("/usr/bin/true") + ch("/usr/bin/true", 65534, -1)),
-                ("another owner", fd("/opt/img/npm") + ch("/opt/img/npm", 1000, -1, "-1 EPERM (Operation not permitted)")),
                 ("a group", fd("/opt/img/npm") + ch("/opt/img/npm", -1, 65534, "-1 EPERM (Operation not permitted)")),
-                ("by name, not on the descriptor", '10 fchownat(AT_FDCWD</>, "/opt/img/npm", 65534, -1, 0) = -1 EPERM (Operation not permitted)\n')):
-            with self.subTest(name):
-                if bad is None:
-                    self.assertTrue(self._v3_rules(self._run(good + end, extra=extra, v3_home_only=True)))
-                else:
-                    self.assertTrue(self._v3_rules(self._run(bad + end, **kw)), name)
+                ("by name", '10 fchownat(AT_FDCWD</>, "/opt/img/npm", 65534, -1, 0) = -1 EPERM (Operation not permitted)\n')):
+            for opt in (kw, dict(extra=extra, v3_home_only=True)):
+                with self.subTest(name, opt_ins=len(opt)):
+                    self.assertTrue(self._v3_rules(self._run(bad + end, **opt)), name)
 
     def test_v3g2_3_allow_exec_execveat_empty_path_and_proc_fd_allowed(self):
         extra = {
