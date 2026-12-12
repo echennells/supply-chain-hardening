@@ -9,7 +9,10 @@ import (
 
 // pnpmStrictEnv is the variable through which a session sets pnpm's
 // minimumReleaseAgeStrict. pnpm 11 and 12 read it from the environment, and
-// its upper-case form too except at 11.0.0 to 11.0.3; npm_config_*, the
+// its upper-case form too except at 11.0.0 to 11.0.4 (round
+// 2E-zshenv-followup2-2 MEASURED 11.0.2 to 11.0.4 not reading it, and
+// 11.29.1, 12.2.1 and 12.29.0 reading it), never a mixed-case one
+// (decision 52, envcase.go); npm_config_*, the
 // camelCase name, pnpm's rc files, ~/.npmrc, a project .npmrc and
 // package.json's "pnpm" field change nothing (MEASURED in round
 // 2E-zshenv-followup2: pnpm 10.34.10, 11.0.0, 11.29.1 and 12.29.0 on Linux
@@ -46,7 +49,7 @@ func (c *runCtx) pnpmStrictOff(bin string, ver policy.Version, verStr string) st
 	}
 	var bad []string
 	lower := false
-	for _, k := range envMatchesFold(c.env, pnpmStrictEnv) {
+	for _, k := range envSpellings(c.env, pnpmStrictEnv) {
 		switch {
 		case c.env[k] != "true":
 			bad = append(bad, k)

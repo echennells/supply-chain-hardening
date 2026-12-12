@@ -126,7 +126,7 @@ func (c *runCtx) checkNpm() {
 
 	// Lifecycle scripts (check disabling case-insensitive caller env overrides first; P2B1-6).
 	var badIgnoreEnv []string
-	for _, k := range envMatchesFold(c.env, "npm_config_ignore_scripts") {
+	for _, k := range envSpellings(c.env, "npm_config_ignore_scripts") {
 		if !strings.EqualFold(strings.TrimSpace(c.env[k]), "true") {
 			badIgnoreEnv = append(badIgnoreEnv, k)
 		}
@@ -185,13 +185,13 @@ func (c *runCtx) checkNpm() {
 	default:
 		beforeSet, beforeChecked := npmBeforeState(cfg, parsedJSON, cfgText, hasPlain, c.env)
 		var badAgeEnv []string
-		for _, k := range envMatchesFold(c.env, "npm_config_min_release_age") {
+		for _, k := range envSpellings(c.env, "npm_config_min_release_age") {
 			if d, err := parsePosFloat(c.env[k]); err != nil || d < float64(wantDays) {
 				badAgeEnv = append(badAgeEnv, k)
 			}
 		}
 		var exclEnvWild, exclEnvScoped []string
-		for _, k := range envMatchesFold(c.env, "npm_config_min_release_age_exclude") {
+		for _, k := range envSpellings(c.env, "npm_config_min_release_age_exclude") {
 			tv := strings.TrimSpace(c.env[k])
 			if tv == "" || tv == "[]" {
 				continue
@@ -328,7 +328,7 @@ func npmFloatSetting(cfg map[string]any, isJSON bool, text, key string) (float64
 // available to distinguish explicit `before=null` from npm's unset default
 // (`"before": null` in `--json`).
 func npmBeforeState(cfg map[string]any, isJSON bool, plainText string, hasPlain bool, env map[string]string) (isSet, verified bool) {
-	if len(envMatchesFold(env, "npm_config_before")) > 0 {
+	if len(envSpellings(env, "npm_config_before")) > 0 {
 		return true, true
 	}
 	if isJSON {
@@ -403,9 +403,11 @@ func (c *runCtx) checkYarn() {
 			rowMeta{class: ClassToolchain})
 	} else {
 		esOut, esOK := c.runTool(bin, c.childEnv, "config", "get", "enableScripts")
-		if ev, hasEv := c.env["YARN_ENABLE_SCRIPTS"]; hasEv && !strings.EqualFold(strings.TrimSpace(ev), "false") && strings.TrimSpace(ev) != "0" {
+		// ZFU2-2, decision 52: Yarn reads its YARN_ names in any case
+		// (envcase.go), and verify asks it with a clean environment.
+		if bad := envSpellingsWhere(c.env, "YARN_ENABLE_SCRIPTS", yarnScriptsOn); len(bad) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "yarn lifecycle scripts blocked",
-				fmt.Sprintf("yarn %s: caller environment overrides enableScripts via YARN_ENABLE_SCRIPTS (value omitted)", verStr),
+				fmt.Sprintf("yarn %s: caller environment overrides enableScripts via %s (value omitted)", verStr, strings.Join(bad, ", ")),
 				rowMeta{class: ClassConfig})
 		} else if esOK && strings.EqualFold(strings.TrimSpace(firstLine(esOut)), "false") {
 			c.report.add(StatusOK, EvidenceParsed, "yarn lifecycle scripts blocked",
@@ -418,9 +420,11 @@ func (c *runCtx) checkYarn() {
 			c.report.add(StatusGAP, EvidenceParsed, "yarn age gate",
 				fmt.Sprintf("yarn %s has no npmMinimalAgeGate (added in Yarn 4.10.0)", verStr),
 				rowMeta{class: ClassToolchain})
-		} else if ev, hasEv := c.env["YARN_NPM_MINIMAL_AGE_GATE"]; hasEv && !yarnAgeCoversHours(ver, strings.TrimSpace(ev), c.wantHours) {
+		} else if bad := envSpellingsWhere(c.env, "YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
+			return !yarnAgeCoversHours(ver, strings.TrimSpace(v), c.wantHours)
+		}); len(bad) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "yarn age gate",
-				fmt.Sprintf("yarn %s: caller environment lowers npmMinimalAgeGate via YARN_NPM_MINIMAL_AGE_GATE (value omitted; want >= %dh)", verStr, c.wantHours),
+				fmt.Sprintf("yarn %s: caller environment lowers npmMinimalAgeGate via %s (value omitted; want >= %dh)", verStr, strings.Join(bad, ", "), c.wantHours),
 				rowMeta{class: ClassConfig})
 		} else {
 			agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "npmMinimalAgeGate")
@@ -525,7 +529,7 @@ func (c *runCtx) checkPnpm() {
 
 	var badPnpmIgnoreEnv []string
 	for _, target := range []string{"pnpm_config_ignore_scripts", "npm_config_ignore_scripts"} {
-		for _, k := range envMatchesFold(c.env, target) {
+		for _, k := range envSpellings(c.env, target) {
 			if !strings.EqualFold(strings.TrimSpace(c.env[k]), "true") {
 				badPnpmIgnoreEnv = append(badPnpmIgnoreEnv, k)
 			}
@@ -553,14 +557,14 @@ func (c *runCtx) checkPnpm() {
 	} else {
 		var badPnpmAgeEnv, pnpmExclWild, pnpmExclScoped []string
 		for _, target := range []string{"pnpm_config_minimum_release_age", "npm_config_minimum_release_age"} {
-			for _, k := range envMatchesFold(c.env, target) {
+			for _, k := range envSpellings(c.env, target) {
 				if mins, err := parsePosFloat(c.env[k]); err != nil || mins < float64(wantMin) {
 					badPnpmAgeEnv = append(badPnpmAgeEnv, k)
 				}
 			}
 		}
 		for _, target := range []string{"pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude"} {
-			for _, k := range envMatchesFold(c.env, target) {
+			for _, k := range envSpellings(c.env, target) {
 				tv := strings.TrimSpace(c.env[k])
 				if tv == "" || tv == "[]" {
 					continue
@@ -619,7 +623,7 @@ func (c *runCtx) checkPnpm() {
 	} else {
 		var badExEnv []string
 		for _, target := range []string{"pnpm_config_block_exotic_subdeps", "npm_config_block_exotic_subdeps"} {
-			for _, k := range envMatchesFold(c.env, target) {
+			for _, k := range envSpellings(c.env, target) {
 				if isComposerFalsy(c.env[k]) {
 					badExEnv = append(badExEnv, k)
 				}
@@ -853,6 +857,14 @@ func (c *runCtx) checkUV() {
 }
 
 func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, srcPath, val string, isUV bool) {
+	// A cutoff from the session's environment (srcPath a variable's name,
+	// not a path or "pip config list") is graded by name, its value never
+	// printed (rule 1.9).
+	fromEnv := envNameRe.MatchString(srcPath)
+	quoted := fmt.Sprintf("%q", val)
+	if fromEnv {
+		quoted = "(value omitted)"
+	}
 	if val == "" {
 		c.report.add(StatusGAP, EvidencePresent, protection,
 			fmt.Sprintf("%s has no cutoff configured; run sch apply", trust.Quote(srcPath)),
@@ -865,18 +877,18 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		if h, err := strconv.Atoi(hStr); err == nil {
 			if ver != nil && ver.Less(policy.MustVersion("0.9.17")) {
 				c.report.add(StatusGAP, EvidencePresent, protection,
-					fmt.Sprintf("uv %s rejects relative exclude-newer span %q (needs uv >= 0.9.17)", verStr, val),
+					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17)", verStr, quoted),
 					rowMeta{class: ClassToolchain})
 				return
 			}
 			if h >= c.wantHours {
 				c.report.add(StatusWEAK, EvidencePresent, protection,
-					fmt.Sprintf("%s sets relative cutoff %q (want >= %dh; file presence check)", trust.Quote(srcPath), val, c.wantHours),
+					fmt.Sprintf("%s sets relative cutoff %s (want >= %dh; file presence check)", trust.Quote(srcPath), quoted, c.wantHours),
 					rowMeta{})
 				return
 			}
 			c.report.add(StatusGAP, EvidencePresent, protection,
-				fmt.Sprintf("%s sets relative cutoff %q, shorter than %dh window; re-run sch apply", trust.Quote(srcPath), val, c.wantHours),
+				fmt.Sprintf("%s sets relative cutoff %s, shorter than %dh window; re-run sch apply", trust.Quote(srcPath), quoted, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
 		}
@@ -887,13 +899,17 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
 		return
 	}
+	shown := ts.UTC().Format(time.RFC3339)
+	if fromEnv {
+		shown = "(value omitted)"
+	}
 	if !c.opts.Now.IsZero() {
 		age := c.opts.Now.Sub(ts)
 		minAge := time.Duration(c.wantHours) * time.Hour
 		maxAge := time.Duration(c.wantHours+staleGraceHours) * time.Hour
 		if age+time.Minute < minAge {
 			c.report.add(StatusGAP, EvidencePresent, protection,
-				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), ts.UTC().Format(time.RFC3339), c.wantHours),
+				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), shown, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
 		}
@@ -901,13 +917,13 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 			staleHrs := int(age / time.Hour)
 			c.report.add(StatusWEAK, EvidencePresent, protection,
 				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run sch apply to advance it",
-					trust.Quote(srcPath), ts.UTC().Format(time.RFC3339), staleHrs, c.wantHours, staleGraceHours),
+					trust.Quote(srcPath), shown, staleHrs, c.wantHours, staleGraceHours),
 				rowMeta{})
 			return
 		}
 	}
 	c.report.add(StatusWEAK, EvidencePresent, protection,
-		fmt.Sprintf("%s sets fresh cutoff %s (%dh window; file presence check)", trust.Quote(srcPath), ts.UTC().Format(time.RFC3339), c.wantHours),
+		fmt.Sprintf("%s sets fresh cutoff %s (%dh window; file presence check)", trust.Quote(srcPath), shown, c.wantHours),
 		rowMeta{})
 }
 
@@ -958,6 +974,35 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 
 // ---- 6. pip & poetry ----
 
+// envNameRe matches an environment variable's name, as pip and npm read
+// them (a - among the letters too).
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// pipCutoffEnv is the session's spelling of PIP_UPLOADED_PRIOR_TO (decision
+// 52: pip reads PIP_ and then any case) that the age gate row grades, and
+// its value: the first that does not cover the window, since which of
+// several pip uses depends on their order in the environment; else the
+// first set. "" where none is set.
+func (c *runCtx) pipCutoffEnv() (string, string) {
+	var first string
+	for _, k := range envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO") {
+		ev := strings.TrimSpace(c.env[k])
+		if ev == "" {
+			continue
+		}
+		if !cutoffCoversWindow(ev, c.opts.Now, c.wantHours, false, true) {
+			return k, ev
+		}
+		if first == "" {
+			first = k
+		}
+	}
+	if first == "" {
+		return "", ""
+	}
+	return first, strings.TrimSpace(c.env[first])
+}
+
 func (c *runCtx) checkPipAndPoetry() {
 	_, pyBin, hasPy := c.findTool("python3")
 	var pipVer *policy.Version
@@ -973,20 +1018,19 @@ func (c *runCtx) checkPipAndPoetry() {
 		c.absRow("pip native age gate", "pip not installed")
 	} else {
 		cfgOut, cfgOK := c.runTool(pyBin, c.childEnv, "-m", "pip", "config", "list")
-		onlyBinEnvBad := false
-		if ev, hasEv := c.env["PIP_ONLY_BINARY"]; hasEv && strings.TrimSpace(ev) != ":all:" {
-			onlyBinEnvBad = true
-		}
-		noBinEnvBad := strings.TrimSpace(c.env["PIP_NO_BINARY"]) != ""
+		// Decision 52: pip reads PIP_ and then the name in any case
+		// (envcase.go), PIP_No_Binary too (ZFU2-7).
+		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
+		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", func(v string) bool { return strings.TrimSpace(v) != "" })
 		obGlobal := parsePipConfigSectionVal(cfgOut, "global", "only-binary")
 		obInstall := parsePipConfigSectionVal(cfgOut, "install", "only-binary")
 		switch {
-		case onlyBinEnvBad:
+		case len(onlyBinEnvBad) > 0:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"caller environment overrides only-binary via PIP_ONLY_BINARY (value omitted)", rowMeta{class: ClassConfig})
-		case noBinEnvBad:
+				"caller environment overrides only-binary via "+strings.Join(onlyBinEnvBad, ", ")+" (value omitted)", rowMeta{class: ClassConfig})
+		case len(noBinEnvBad) > 0:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"caller environment forces source builds via PIP_NO_BINARY (value omitted)", rowMeta{class: ClassConfig})
+				"caller environment forces source builds via "+strings.Join(noBinEnvBad, ", ")+" (value omitted)", rowMeta{class: ClassConfig})
 		case cfgOK && (obGlobal == ":all:" || obInstall == ":all:"):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
 				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
@@ -1000,11 +1044,11 @@ func (c *runCtx) checkPipAndPoetry() {
 			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 				fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
 				rowMeta{class: ClassToolchain})
-		} else if ev := strings.TrimSpace(c.env["PIP_UPLOADED_PRIOR_TO"]); ev != "" {
+		} else if k, ev := c.pipCutoffEnv(); ev != "" {
 			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, "PIP_UPLOADED_PRIOR_TO", ev, true)
+				c.gradePipDuration(*pipVer, k, ev, true)
 			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "PIP_UPLOADED_PRIOR_TO", ev, false)
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false)
 			}
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never

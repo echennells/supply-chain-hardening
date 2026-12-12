@@ -199,7 +199,21 @@ root-owned system configs.
   sch's variables are still in it (an earlier apply wrote them, and
   `--env-layer=false`, or an apply whose write of the file failed, left
   them), the row is `WEAK`, not N/A: those values stay in force and no apply
-  without the env layer updates or takes them out (ZFU1-3). Its "pnpm age
+  without the env layer updates or takes them out (ZFU1-3); the row names the
+  way out, `sch remove` and then `sch apply --env-layer=false` (ZFU2-5).
+  Every session variable verify judges, on this row and the others, is
+  matched the way its tool reads its name (decision 52, MEASURED per tool in
+  round 2E-zshenv-followup2-2; `internal/verify/envcase.go` and its table
+  test): npm, pnpm 10 and Yarn Classic read `npm_config_` names in any case
+  and with `-` for `_`; Yarn reads `YARN_` names the same way; pnpm 11 and 12
+  read `pnpm_config_` names in lower case (11.29.1 and later 12s in upper
+  case too), never mixed; pip reads `PIP_` exactly and then any case, but
+  loads `PIP_CONFIG_FILE` under that name only; Go, uv, Poetry, Composer,
+  Bundler, cargo, bun, node and Python match exactly. So
+  `yarn_npm_preapproved_packages`, `yarn_enable_scripts=true` and
+  `npm_config_save_exact=false` count, each named, and `gosumdb=off` does
+  not. Where several spellings are set, which one the tool uses depends on
+  their order, which sch does not see: each is judged. Its "pnpm age
   gate" row also judges `minimumReleaseAgeStrict` on pnpm 11 and later
   (decision 48): with it off, pnpm installs a release younger than the gate
   where no older one fits the range (an exact pin, or a package all of whose
@@ -755,3 +769,18 @@ below.
   says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).
+- A repository can choose an older package manager, and verify does not see
+  it (ZFU2-3, decision 53; a later follow-up with decision 51's switches set
+  in files). A checkout whose `package.json` has `"packageManager":
+  "pnpm@10.15.0"` makes pnpm 10.34.10, 11 and 12 hand over to 10.15.0, which
+  has no age gate, and a release younger than the gate installs; `sch
+  verify` in that checkout still says the env layer, the pnpm age gate and
+  the repo override row are fine, since it asks the host's pnpm (MEASURED
+  by review 2E-zshenv-followup2-1). Whether sch should turn off pnpm's
+  version switching on the host (`manage-package-manager-versions`), which
+  trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
+  ERIC.
+- The off-switches set in files that round 2E-zshenv-followup2's survey
+  found verify does not judge wait for the same follow-up (decision 51), and
+  a switch given on a tool's command line (`pnpm add
+  --config.minimum-release-age-strict=false`) is out of verify's sight.

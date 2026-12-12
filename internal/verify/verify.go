@@ -739,29 +739,37 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	// value, and an unset one is taken the same way here. Decision 45: a
 	// protective variable at least as strict as the layer's (envOrders) is a
 	// note too; a weaker value, or one sch cannot compare, counts.
+	// Decision 52 (ZFU2-4): every spelling of the variable its tool reads
+	// (envcase.go) is this session's value of it, and each is judged and
+	// named: which wins where several are set depends on their order in the
+	// environment, which sch does not see.
 	present, protective := 0, 0
 	var missing, differ, stricter, prefOwn, prefUnset []string
 	for _, v := range vars {
-		got, set := c.env[v.name]
+		spell := envSpellings(c.env, v.name)
 		switch pref := envPreference(v.name); {
-		case pref && !set:
+		case pref && len(spell) == 0:
 			prefUnset = append(prefUnset, v.name)
 		case pref:
-			if v.known && got != v.value {
-				prefOwn = append(prefOwn, v.name)
+			for _, k := range spell {
+				if v.known && c.env[k] != v.value {
+					prefOwn = append(prefOwn, k)
+				}
 			}
-		case !set:
+		case len(spell) == 0:
 			protective++
 			missing = append(missing, v.name)
 		default:
 			protective++
 			present++
-			switch {
-			case !v.known || got == v.value:
-			case envAtLeastAsStrict(v.name, v.value, got):
-				stricter = append(stricter, v.name)
-			default:
-				differ = append(differ, v.name)
+			for _, k := range spell {
+				switch got := c.env[k]; {
+				case !v.known || got == v.value:
+				case envAtLeastAsStrict(v.name, v.value, got):
+					stricter = append(stricter, k)
+				default:
+					differ = append(differ, k)
+				}
 			}
 		}
 	}
@@ -826,7 +834,8 @@ func (c *runCtx) earlierEnvLayer() string {
 		return ""
 	}
 	const off = "this host's configuration does not ask for the env layer, but "
-	const keep = "; sch apply without the env layer (--env-layer=false) neither updates it nor takes it out: apply with the env layer to update it"
+	// ZFU2-5: and the way out for a host that is to have no env layer.
+	const keep = "; sch apply without the env layer (--env-layer=false) neither updates it nor takes it out: apply with the env layer to update it, or, to take it out, run sch remove, then sch apply --env-layer=false"
 	if vars, ok := c.envLayerVars(); ok && len(vars) > 0 {
 		return fmt.Sprintf("%s%s from an earlier apply is still there, with that apply's values (%d variable(s)), and a shell that reads it gets them%s", off, envLayerName(), len(vars), keep)
 	}
@@ -908,7 +917,7 @@ func isEnvKeyName(s string) bool {
 	return true
 }
 
-// redirectEnvVars lists exact-case variables that redirect tool configs or
+// redirectEnvVars lists variables that redirect tool configs or
 // inject code loaders. Only names are reported — never values (rule 1.9).
 var redirectEnvVars = []string{
 	"PIP_CONFIG_FILE",
@@ -927,162 +936,116 @@ var redirectEnvVars = []string{
 	"COMPOSER_ALLOW_SUPERUSER",
 }
 
-// envMatchesFold returns sorted caller env keys matching target (ASCII
-// case-insensitive), matching @npmcli/config and pnpm's env parsing (P2B1-6).
-func envMatchesFold(env map[string]string, target string) []string {
-	var keys []string
-	for k := range env {
-		if strings.EqualFold(k, target) {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func (c *runCtx) checkRedirectEnvVars() {
 	seen := map[string]bool{}
-	add := func(name string) {
-		seen[name] = true
-	}
-	for _, name := range redirectEnvVars {
-		if v, ok := c.env[name]; ok && v != "" {
-			add(name)
+	// flag names each spelling of name its tool reads (decision 52) whose
+	// value bad reports.
+	flag := func(name string, bad func(string) bool) {
+		for _, k := range envSpellingsWhere(c.env, name, bad) {
+			seen[k] = true
 		}
+	}
+	set := func(v string) bool { return v != "" }
+	setTrim := func(v string) bool { return strings.TrimSpace(v) != "" }
+	for _, name := range redirectEnvVars {
+		flag(name, set)
 	}
 	wantNpmDays := float64(policy.NpmMinReleaseAgeDays(c.wantHours))
 	wantPnpmMin := policy.PnpmMinReleaseAgeMinutes(c.wantHours)
-	for k, v := range c.env {
-		lk := strings.ToLower(k)
-		switch lk {
-		case "npm_config_userconfig", "npm_config_globalconfig":
-			if v != "" {
-				add(k)
-			}
-		case "npm_config_before":
-			add(k)
-		case "npm_config_ignore_scripts", "pnpm_config_ignore_scripts":
-			if !strings.EqualFold(strings.TrimSpace(v), "true") {
-				add(k)
-			}
-		case "npm_config_min_release_age":
-			if days, err := parsePosFloat(v); err != nil || days < wantNpmDays {
-				add(k)
-			}
-		case "npm_config_min_release_age_exclude":
-			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
-				add(k)
-			}
-		case "npm_config_allow_git":
-			if tv := strings.TrimSpace(v); tv != "" && !strings.EqualFold(tv, "none") {
-				add(k)
-			}
-		case "pnpm_config_minimum_release_age", "npm_config_minimum_release_age":
-			if mins, err := parsePosFloat(v); err != nil || mins < float64(wantPnpmMin) {
-				add(k)
-			}
-		case "pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude":
-			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
-				add(k)
-			}
-		case pnpmStrictEnv:
-			// Decision 48: anything but true can leave pnpm's age gate
-			// lenient (pnpmStrictOff).
-			if v != "true" {
-				add(k)
-			}
-		case "pnpm_config_block_exotic_subdeps", "npm_config_block_exotic_subdeps":
-			if isComposerFalsy(v) {
-				add(k)
-			}
-		}
+	for _, name := range []string{"npm_config_userconfig", "npm_config_globalconfig"} {
+		flag(name, set)
 	}
-	if v, ok := c.env["GOSUMDB"]; ok && strings.TrimSpace(v) != "sum.golang.org" {
-		add("GOSUMDB")
+	flag("npm_config_before", func(string) bool { return true })
+	notTrue := func(v string) bool { return !strings.EqualFold(strings.TrimSpace(v), "true") }
+	flag("npm_config_ignore_scripts", notTrue)
+	flag("pnpm_config_ignore_scripts", notTrue)
+	flag("npm_config_min_release_age", func(v string) bool {
+		days, err := parsePosFloat(v)
+		return err != nil || days < wantNpmDays
+	})
+	excludes := func(v string) bool { tv := strings.TrimSpace(v); return tv != "" && tv != "[]" }
+	flag("npm_config_min_release_age_exclude", excludes)
+	flag("npm_config_allow_git", func(v string) bool {
+		tv := strings.TrimSpace(v)
+		return tv != "" && !strings.EqualFold(tv, "none")
+	})
+	for _, name := range []string{"pnpm_config_minimum_release_age", "npm_config_minimum_release_age"} {
+		flag(name, func(v string) bool {
+			mins, err := parsePosFloat(v)
+			return err != nil || mins < float64(wantPnpmMin)
+		})
 	}
-	if v, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(v) != "local" {
-		add("GOTOOLCHAIN")
-	}
-	for _, k := range []string{"GONOSUMDB", "GOPRIVATE"} {
-		if v, ok := c.env[k]; ok && strings.TrimSpace(v) != "" {
-			add(k)
-		}
-	}
+	flag("pnpm_config_minimum_release_age_exclude", excludes)
+	flag("npm_config_minimum_release_age_exclude", excludes)
+	// Decision 48: anything but true can leave pnpm's age gate lenient
+	// (pnpmStrictOff).
+	flag(pnpmStrictEnv, func(v string) bool { return v != "true" })
+	flag("pnpm_config_block_exotic_subdeps", isComposerFalsy)
+	flag("npm_config_block_exotic_subdeps", isComposerFalsy)
+	flag("GOSUMDB", func(v string) bool { return strings.TrimSpace(v) != "sum.golang.org" })
+	flag("GOTOOLCHAIN", func(v string) bool { return strings.TrimSpace(v) != "local" })
+	flag("GONOSUMDB", setTrim)
+	flag("GOPRIVATE", setTrim)
 	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
-		if v, ok := c.env[k]; ok && v != "" && isComposerFalsy(v) {
-			add(k)
-		}
+		flag(k, func(v string) bool { return v != "" && isComposerFalsy(v) })
 	}
-	if v, ok := c.env["COMPOSER_AUDIT_ABANDONED"]; ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail") {
-		add("COMPOSER_AUDIT_ABANDONED")
-	}
+	flag("COMPOSER_AUDIT_ABANDONED", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail")
+	})
 	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
-		if v, ok := c.env[k]; ok && isTruthyEnv(v) {
-			add(k)
+		flag(k, isTruthyEnv)
+	}
+	flag("COMPOSER_POLICY_COOLDOWN_PERIOD", func(v string) bool {
+		if strings.TrimSpace(v) == "" {
+			return false
+		}
+		sec, sok := parseComposerPeriodSeconds(v)
+		return !sok || sec < policy.ComposerCooldownSeconds(c.wantHours)
+	})
+	flag("DOTNET_NUGET_SIGNATURE_VERIFICATION", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
+	shorterDays := func(want int) func(string) bool {
+		return func(v string) bool {
+			if strings.TrimSpace(v) == "" {
+				return false
+			}
+			d, err := parsePosFloat(v)
+			return err != nil || d < float64(want)
 		}
 	}
-	if v, ok := c.env["COMPOSER_POLICY_COOLDOWN_PERIOD"]; ok && strings.TrimSpace(v) != "" {
-		if sec, sok := parseComposerPeriodSeconds(v); !sok || sec < policy.ComposerCooldownSeconds(c.wantHours) {
-			add("COMPOSER_POLICY_COOLDOWN_PERIOD")
-		}
-	}
-	if v, ok := c.env["DOTNET_NUGET_SIGNATURE_VERIFICATION"]; ok && strings.TrimSpace(v) != "" && isComposerFalsy(v) {
-		add("DOTNET_NUGET_SIGNATURE_VERIFICATION")
-	}
-	if v, ok := c.env["POETRY_SOLVER_MIN_RELEASE_AGE"]; ok && strings.TrimSpace(v) != "" {
-		if d, err := parsePosFloat(v); err != nil || d < float64(policy.PoetryMinReleaseAgeDays(c.wantHours)) {
-			add("POETRY_SOLVER_MIN_RELEASE_AGE")
-		}
-	}
-	if v, ok := c.env["BUNDLE_COOLDOWN"]; ok && strings.TrimSpace(v) != "" {
-		if d, err := parsePosFloat(v); err != nil || d < float64(policy.BundlerCooldownDays(c.wantHours)) {
-			add("BUNDLE_COOLDOWN")
-		}
-	}
-	if v, ok := c.env["BUNDLE_FROZEN"]; ok && strings.TrimSpace(v) != "" && isComposerFalsy(v) {
-		add("BUNDLE_FROZEN")
-	}
-	if v, ok := c.env["YARN_ENABLE_SCRIPTS"]; ok && !strings.EqualFold(strings.TrimSpace(v), "false") && strings.TrimSpace(v) != "0" {
-		add("YARN_ENABLE_SCRIPTS")
-	}
-	if v, ok := c.env["YARN_NPM_MINIMAL_AGE_GATE"]; ok && strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours) {
-		add("YARN_NPM_MINIMAL_AGE_GATE")
-	}
-	if v, ok := c.env["UV_NO_BUILD"]; ok && isComposerFalsy(v) {
-		add("UV_NO_BUILD")
-	}
-	if v, ok := c.env["UV_EXCLUDE_NEWER"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false) {
-		add("UV_EXCLUDE_NEWER")
-	}
-	if v, ok := c.env["PIP_ONLY_BINARY"]; ok && strings.TrimSpace(v) != ":all:" {
-		add("PIP_ONLY_BINARY")
-	}
-	if v, ok := c.env["PIP_NO_BINARY"]; ok && strings.TrimSpace(v) != "" {
-		add("PIP_NO_BINARY")
-	}
-	if v, ok := c.env["PIP_UPLOADED_PRIOR_TO"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true) {
-		add("PIP_UPLOADED_PRIOR_TO")
-	}
+	flag("POETRY_SOLVER_MIN_RELEASE_AGE", shorterDays(policy.PoetryMinReleaseAgeDays(c.wantHours)))
+	flag("BUNDLE_COOLDOWN", shorterDays(policy.BundlerCooldownDays(c.wantHours)))
+	flag("BUNDLE_FROZEN", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
+	flag("YARN_ENABLE_SCRIPTS", yarnScriptsOn)
+	flag("YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours)
+	})
+	flag("UV_NO_BUILD", isComposerFalsy)
+	flag("UV_EXCLUDE_NEWER", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false)
+	})
+	flag("PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
+	flag("PIP_NO_BINARY", setTrim)
+	flag("PIP_UPLOADED_PRIOR_TO", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true)
+	})
 	// Decision 48's question asked of the other tools: each of these, in the
 	// caller's environment, let an exact pin younger than the gate install,
 	// while the tool's own config query still reported the gate (MEASURED:
 	// uv 0.13.15, Poetry 2.5.3, yarn 4.19.0). UV_NO_CONFIG drops uv.toml
 	// whole; the others exempt the packages or indexes they name.
 	for _, k := range []string{"UV_NO_CONFIG", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE_SOURCE", "YARN_NPM_PREAPPROVED_PACKAGES"} {
-		if v, ok := c.env[k]; ok && strings.TrimSpace(v) != "" {
-			add(k)
-		}
+		flag(k, setTrim)
 	}
 	if len(seen) == 0 {
 		return
 	}
-	set := make([]string, 0, len(seen))
+	names := make([]string, 0, len(seen))
 	for k := range seen {
-		set = append(set, k)
+		names = append(names, k)
 	}
-	sort.Strings(set)
+	sort.Strings(names)
 	c.report.add(StatusWEAK, EvidenceFunctional, "env config-redirect vars",
-		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", strings.Join(set, ", ")),
+		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", strings.Join(names, ", ")),
 		rowMeta{skipTools: true})
 }
 
