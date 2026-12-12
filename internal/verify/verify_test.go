@@ -716,8 +716,9 @@ func TestSanitizeTextAndPureParsers(t *testing.T) {
 	if !isEnvKeyName("pnpm_config_minimum_release_age") || !isEnvKeyName("pnpm_config_minimum_release_age_exclude") {
 		t.Fatal("isEnvKeyName rejected lowercase pnpm_config_* key")
 	}
-	if keys := parseExportedEnvKeys("export A=1\nexport pnpm_config_minimum_release_age=2880\n"); !slices.Equal(keys, []string{"A", "pnpm_config_minimum_release_age"}) {
-		t.Fatalf("parseExportedEnvKeys = %v", keys)
+	if vars := parseExportedEnv("export A=1\nexport pnpm_config_minimum_release_age=2880\nexport Q='[]'\nexport B=$HOME\n"); !slices.Equal(vars,
+		[]envVar{{"A", "1", true}, {"B", "", false}, {"Q", "[]", true}, {"pnpm_config_minimum_release_age", "2880", true}}) {
+		t.Fatalf("parseExportedEnv = %v", vars)
 	}
 	for _, line := range []string{"[policy.cooldown.ignore] [*]", "[policy.cooldown.ignore] [*/*]", "[policy.cooldown.ignore] [acme/a, *]"} {
 		if cnt, wild := parseComposerCooldownIgnores(line); !wild || cnt == 0 {

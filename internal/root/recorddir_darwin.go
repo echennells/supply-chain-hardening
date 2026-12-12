@@ -12,13 +12,11 @@ const RecordDir = "/var/db/supply-chain-hardening"
 // configs (/var -> /private/var via platformAliases).
 const RootHome = "/var/root"
 
-// EnvLayerSupported is false on macOS: no macOS shell reads /etc/profile.d
-// or /etc/environment, and a stock Mac has neither (MEASURED on
-// macos-15.8.3: bash reads /etc/profile and /etc/bashrc, zsh /etc/zprofile
-// and /etc/zshrc, sh is bash; a variable planted in each was unset in
-// login, interactive and sudo -i shells of all three). The default apply
-// writes no env layer there and an explicit --env-layer is refused
-// (policy.EnvLayerOffMacOS). DECISION FOR ERIC (2D polish): v2's role refuses
-// macOS for the same reason, and v2's harden.sh writes an env file there
-// instead.
-const EnvLayerSupported = false
+// zshenvLayerDefault: on macOS the env layer is sch's block in /etc/zshenv
+// (decision 33). No macOS shell reads /etc/profile.d or /etc/environment, and
+// a stock Mac has neither (MEASURED on macos-15.8.3); every zsh reads
+// /etc/zshenv first, login or not, and bash and sh never do (MEASURED on
+// macos-15.8.2, zsh 5.9, probe run 48672760582). DECISION FOR ERIC: v2's
+// harden.sh keeps the macOS env layer in an env file the caller sources (and
+// in $GITHUB_ENV), and writes no shell file.
+const zshenvLayerDefault = true

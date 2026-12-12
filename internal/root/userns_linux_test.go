@@ -343,7 +343,7 @@ func TestSystemMergeHandsBackNoGroupFromOutsideTheIDMap(t *testing.T) {
 			s.dest = "/etc/m/" + n
 			var res report.Result
 			if n[0] == 'e' {
-				res = e.mergeEnv(h, n, s, &rec)
+				res = e.mergeEnv(h, n, s, Options{}, &rec)
 			} else {
 				res = e.mergeNpmrc(h, n, s, &rec)
 			}

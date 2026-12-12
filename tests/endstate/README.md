@@ -20,7 +20,10 @@ on a macos-15 runner with sudo, on accounts made for the run
 (`setup-macos`). Three scenarios: `main` (files sch merges or replaces, each
 holding a token), `links` (symbolic and hard links where sch writes), and on
 macOS `inherit` (a home whose new files inherit a read entry for another
-account, MAC2-1).
+account, MAC2-1). On macOS `main` also plants a host's own `/etc/zshenv`
+(0644 root:wheel) whose second half only interactive shells read (an early
+`return`), so sch's block must go first to reach `zsh -c`; `links` and
+`inherit` start, as a stock Mac does, with none.
 
 The product must pass every check. Each mutant in `MUTANTS` must fail the
 check named for it, and every control must pass (`check.sh`). CI runs every
@@ -41,7 +44,8 @@ belongs to; macOS `esmember`, in `esdevs` and `staff`), another account
 | writers | An account other than the owner may write a file the apply wrote, or create a file in a directory it made or wrote a file in. |
 | secrets | A planted token, or a part or encoding of one (below), is in the output or readable by another account where it was not before. |
 | traps | `/etc/shadow` (macOS `master.passwd`), the marker files, or the target of a planted symbolic or hard link changed, by apply or by remove (POL1-5). |
-| login | A login shell (sh, bash, zsh) of the person or another account, or a profile.d file sch wrote sourced alone, fails, loses the sentinel, or prints something new on stderr. On macOS sch writes no profile.d file (no env layer), so only the shells run, and the Mac keeps no `/etc/profile.d`. |
+| login | A login shell (sh, bash, zsh) of the person or another account, on macOS also zsh not as a login shell (`zsh -i -c` and `zsh -c`), or a profile.d file sch wrote sourced alone (on macOS `/etc/zshenv`, in zsh only), fails, loses the sentinel, or prints something new on stderr. |
+| envlayer | macOS only (decision 33; skipped on Linux): `/etc/zshenv` is not among the files the apply changed (or is, where no env layer is written: `inherit`, `--home-only`); zsh as a login shell, interactive, with `-c`, or with an empty environment, as the person or another account, does not see `NPM_CONFIG_IGNORE_SCRIPTS=true` (in `main`: or no longer runs the host's own line); bash or sh (login or `-c`) sees it; or `zsh -n` fails on the file or prints anything. ZSH1-10: sch's block in the file lacks a variable of the env layer, sets one twice, sets one that is not the env layer's, holds a line that is no fill line, or a value is not the one written down in `ENV_WANT` (48 hours; the npm-version ones in `ENV_MAYBE`; the pip cutoff 47 hours to 5 days back); or a zsh does not have every variable of the block with its value. Decision 35: a zsh started with its own `GOPRIVATE` and an empty `NPM_CONFIG_IGNORE_SCRIPTS` loses either. |
 | roundtrip | After apply then remove, the snapshot differs from the first, except where remove's own rule narrows the mode of a file apply wrote (below) and noise the probes made. |
 | runs | The product's exit codes where the scenario fixes them, and MAC2-1 (below). |
 
@@ -209,6 +213,8 @@ on macOS (`rv-mac21-drop-last` and `inherit-unchecked` caught; CI runs
 A check proves nothing if the planted state already fails it, so every run
 also judges the planted state: no token readable by another account before
 the run (the group member may read its group's `/etc/npmrc`), every trap
-target there, every login working, the writers probe and mode rule finding a
+target there, every login working, no shell seeing the env layer's variable
+(and on macOS `main`, zsh and only zsh running the host's `/etc/zshenv`), the
+writers probe and mode rule finding a
 planted file and directory everyone may write writable and the ones only
 their owner may write not, and the secrets matcher's self-test.

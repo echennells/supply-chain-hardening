@@ -349,6 +349,11 @@ func (e *Executor) step(s Step) report.Result {
 				err = below
 			}
 		}
+		if sr.Backup != "" && !e.DryRun {
+			// PL2-5: the step copied the file before its write was refused,
+			// and no record names that copy (it may hold a token).
+			return refused(s, err.Error()+"; the file as it was is in the 0600 copy "+filepath.Join(filepath.Dir(s.Dest), sr.Backup)+", which no record names")
+		}
 		return refused(s, err.Error())
 	}
 	if s.Op == EnsureDir && out == safefs.Created {

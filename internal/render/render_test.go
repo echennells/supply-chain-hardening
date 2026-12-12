@@ -276,7 +276,10 @@ func TestRenderMatchesV2(t *testing.T) {
 			distinct[blob] = true
 		}
 		for name := range got {
-			if _, ok := c.Files[name]; !ok {
+			// sch's block in /etc/zshenv (decision 33) is v3's: v2 wrote no
+			// shell file on macOS. Its variables are the profile.d script's
+			// (root's TestZshenvBlockMatchesProfile).
+			if _, ok := c.Files[name]; !ok && name != ZshenvBlock {
 				t.Errorf("%s: Render made %s, which v2's matrix does not have", c.Name, name)
 			}
 		}

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -332,7 +331,11 @@ func (e *Executor) removeEntry(dest string, entry RecordEntry, recProblem error)
 		return refuse("is in a directory root does not trust: " + err.Error())
 	}
 	defer h.Close()
-	return e.removeOneFile(h, dest, entry)
+	r, done := e.removeOneFile(h, dest, entry)
+	if dest == ZshenvPath {
+		r = zshenvShadowNote(h, r)
+	}
+	return r, done
 }
 
 func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry) (report.Result, bool) {
@@ -437,7 +440,7 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		// tokens (/etc/npmrc) or variables (/etc/environment) picked up by a
 		// repeat `sch apply` are never silently deleted.
 		switch dest {
-		case "/etc/environment":
+		case "/etc/environment", ZshenvPath:
 			return e.removeMergedFile(h, base, dest, entry, curSHA, false, true, refuse)
 		case "/etc/npmrc", "/usr/etc/npmrc", "/usr/local/etc/npmrc":
 			return e.removeMergedFile(h, base, dest, entry, curSHA, true, true, refuse)
@@ -592,7 +595,7 @@ func (e *Executor) removeMergedFile(h *trust.Handle, base, dest string, entry Re
 	if isNpmrc {
 		stripped, ok, err = npmrc.StripBlock(existing)
 	} else {
-		stripped, ok, err = envfile.Remove(existing, entry.PriorTrimNL)
+		stripped, ok, err = envFormat(dest).Remove(existing, entry.PriorTrimNL)
 	}
 	if err != nil {
 		return refuse(err.Error())

@@ -90,9 +90,10 @@ var rootRules = []Rule{
 	{Path: "/usr/local/cargo/bin", Dir: true, Names: []string{"cargo"}, Ops: wrap},
 }
 
-// DefaultAllowlist is the root allowlist for this platform.
+// DefaultAllowlist is the root allowlist for this platform: rootRules, and
+// on macOS merge_env on /etc/zshenv (envlayer.go).
 func DefaultAllowlist() Allowlist {
-	return Allowlist{Rules: rootRules, Aliases: platformAliases}
+	return Allowlist{Rules: platformRules(), Aliases: platformAliases}
 }
 
 // Match finds the rule allowing op on dest, and returns the directory dest

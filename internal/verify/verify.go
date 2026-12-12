@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
@@ -260,8 +262,9 @@ func (c *runCtx) loadRecords() {
 		c.wantEnvLayer = c.intent.EnvLayer
 		c.wantPnpmRC = c.intent.PnpmBlockExoticSubdeps
 	} else {
-		// No recorded intent yet: check env layer if /etc/profile.d file exists.
-		c.wantEnvLayer = c.sysFileExists("/etc/profile.d", "supply-chain-hardening.sh")
+		// No recorded intent yet: check the env layer if sch's file (the
+		// profile.d script, or its block in /etc/zshenv) is there.
+		_, c.wantEnvLayer = c.envLayerVars()
 	}
 
 	if c.opts.ReleaseAgeHours > 0 && policy.CheckHours(c.opts.ReleaseAgeHours) == nil {
@@ -476,15 +479,153 @@ func (c *runCtx) checkRebuildDrift() {
 	c.report.add(StatusWEAK, EvidencePresent, "system layer rebuild drift", detail, rowMeta{skipTools: true})
 }
 
-func (c *runCtx) checkEnvLayerPropagation() {
-	if !root.EnvLayerSupported {
-		reason := policy.EnvLayerOffMacOS
-		if c.sysFileExists("/etc/profile.d", "supply-chain-hardening.sh") {
-			reason += " (a /etc/profile.d/supply-chain-hardening.sh is there, and no shell reads it)"
-		}
-		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", reason, rowMeta{skipTools: true})
-		return
+// The platform's env layer (root.ZshenvLayer): a variable so a test runs
+// the macOS rows on Linux.
+var zshenvLayer = root.ZshenvLayer
+
+// envLayerPath is the file the env layer's variables are in.
+func envLayerPath() string {
+	if zshenvLayer() {
+		return root.ZshenvPath
 	}
+	return "/etc/profile.d/supply-chain-hardening.sh"
+}
+
+// envLayerName says where the variables are, in a row's words.
+func envLayerName() string {
+	if zshenvLayer() {
+		return "sch's block in /etc/zshenv"
+	}
+	return envLayerPath()
+}
+
+// envVar is a variable of the env layer and the value it sets (known false
+// where the profile.d script's word is not one render.ShellUnquote reads:
+// then only its presence is compared).
+type envVar struct {
+	name, value string
+	known       bool
+}
+
+// envLayerVars reads the env layer file as root's (readTrustedRootFile) and
+// returns the variables sch wrote in it, with their values: the export lines
+// of the profile.d script, or the fill lines of sch's block in /etc/zshenv
+// (false when the file has none, or a block that is not only the lines
+// envfile.ZshenvVars takes).
+func (c *runCtx) envLayerVars() ([]envVar, bool) {
+	p := envLayerPath()
+	data, ok := c.readTrustedRootFile(filepath.Dir(p), filepath.Base(p))
+	if !ok {
+		return nil, false
+	}
+	if !zshenvLayer() {
+		return parseExportedEnv(string(data)), true
+	}
+	b, ok, err := envfile.Zshenv.Block(data)
+	if !ok || err != nil {
+		return nil, false
+	}
+	zv, err := envfile.ZshenvVars(b)
+	if err != nil {
+		return nil, false
+	}
+	vars := make([]envVar, 0, len(zv))
+	for _, v := range zv {
+		vars = append(vars, envVar{v.Name, v.Value, true})
+	}
+	return vars, true
+}
+
+// zshNote is what a macOS propagation row adds (decision 33, ZSH1-4): which
+// shells read /etc/zshenv, and whether this session's does.
+const zshNote = "; only zsh reads /etc/zshenv (every zsh, login or not): a bash or sh not started from a zsh, and a GUI app or launchd job started without a shell, get none of the env layer"
+
+// zshShells is zshNote, naming $SHELL when it is not zsh.
+func (c *runCtx) zshShells() string {
+	if !zshenvLayer() {
+		return ""
+	}
+	note := zshNote
+	if sh := c.env["SHELL"]; sh != "" && filepath.Base(sh) != "zsh" {
+		note += ", and this session's $SHELL is " + sanitizeText(sh)
+	}
+	return note
+}
+
+// zshenvNotTaken is how verify says why a default apply wrote no block in
+// /etc/zshenv (decision 36).
+const zshenvNotTaken = "which sch does not take as it is, so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it"
+
+// zshenvSeen is what this account finds at /etc/zshenv and beside it.
+type zshenvSeen struct {
+	ent     safefs.Entry
+	data    []byte
+	readErr error
+	mode    uint32 // from a stat, when the file could not be read
+	zwc     safefs.Kind
+	zwcErr  error
+}
+
+// zshenvWhyNot says why this account finds no block of sch's in /etc/zshenv
+// that it can read (ZSH1-2, ZSH1-4), looking at the file as this account may,
+// and whether applying again would give one.
+func (c *runCtx) zshenvWhyNot() (why string, again bool) {
+	dh, err := c.openAllowedChildDir("/etc")
+	if err != nil {
+		return "/etc cannot be checked (" + sanitizeText(err.Error()) + ")", false
+	}
+	defer dh.Close()
+	var z zshenvSeen
+	z.ent, z.data, z.readErr = safefs.ReadFile(dh, "zshenv", maxConfigBytes)
+	if m, err := safefs.Stat(dh, "zshenv"); err == nil {
+		z.mode = m.Info.Perm()
+	}
+	if m, err := safefs.Stat(dh, "zshenv.zwc"); err != nil {
+		z.zwcErr = err
+	} else {
+		z.zwc = m.Kind
+	}
+	return z.why()
+}
+
+// why is zshenvWhyNot's answer for what was seen.
+func (z zshenvSeen) why() (string, bool) {
+	switch err := z.readErr; {
+	case errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM):
+		// ZSH1-4: re-running apply does not help, it keeps the mode.
+		return fmt.Sprintf("this account cannot read /etc/zshenv (mode %04o), so its zsh skips the file and sch's block with it; sch apply keeps the file's mode, so applying again does not change that: a mode every account may read (0644) does", z.mode), false
+	case safefs.IsTooLarge(err):
+		return fmt.Sprintf("/etc/zshenv is larger than sch verify reads (%d KiB)", maxConfigBytes>>10), false
+	case err != nil:
+		return "/etc/zshenv cannot be read (" + sanitizeText(err.Error()) + ")", false
+	case z.ent.Kind == safefs.Missing:
+		return "there is no /etc/zshenv", true
+	case z.ent.Kind != safefs.Regular:
+		return "/etc/zshenv is " + z.ent.Kind.String() + " (nix-darwin makes a link there), " + zshenvNotTaken, false
+	}
+	if z.zwcErr != nil || z.zwc != safefs.Missing {
+		return "/etc/zshenv.zwc is beside /etc/zshenv (or cannot be told), and zsh reads it in place of /etc/zshenv when it is not older, " + zshenvNotTaken, false
+	}
+	if z.ent.ACL || z.ent.ACLRefusal != "" {
+		return "/etc/zshenv has an ACL, " + zshenvNotTaken, false
+	}
+	if z.ent.Info.UID != 0 || z.ent.Info.Mode&0o022 != 0 {
+		return fmt.Sprintf("/etc/zshenv is not a file only root may write (uid %d, mode %04o), so a block in it is not taken as sch's", z.ent.Info.UID, z.ent.Info.Perm()), true
+	}
+	blk, has, err := envfile.Zshenv.Block(z.data)
+	switch {
+	case err != nil:
+		return "/etc/zshenv holds what sch does not take as it is (" + err.Error() + "), so sch apply leaves the env layer out (decision 36): change that and apply again, or apply with --env-layer=false to go without it", false
+	case !has:
+		return "/etc/zshenv holds no block of sch's", true
+	}
+	if _, err := envfile.ZshenvVars(blk); err != nil {
+		return "sch's block in /etc/zshenv is not as sch writes it (" + err.Error() + ")", true
+	}
+	return "sch's block in /etc/zshenv cannot be read", true
+}
+
+func (c *runCtx) checkEnvLayerPropagation() {
 	if c.homeOnly || c.opts.ApplyRun || (c.intent != nil && !c.intent.EnvLayer) {
 		reason := "not requested by this host's configuration"
 		if c.homeOnly {
@@ -495,54 +636,98 @@ func (c *runCtx) checkEnvLayerPropagation() {
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", reason, rowMeta{skipTools: true})
 		return
 	}
-	data, ok := c.readTrustedRootFile("/etc/profile.d", "supply-chain-hardening.sh")
+	name, shells := envLayerName(), c.zshShells()
+	vars, ok := c.envLayerVars()
 	if !ok {
+		why, again := "", true
+		if zshenvLayer() {
+			why, again = c.zshenvWhyNot()
+		}
 		if c.wantEnvLayer {
-			c.report.add(StatusGAP, EvidencePresent, "env layer propagation",
-				"/etc/profile.d/supply-chain-hardening.sh is missing despite env_layer=true in declared intent; re-run sch apply",
+			detail := name + " is missing despite env_layer=true in declared intent; re-run sch apply"
+			if zshenvLayer() {
+				// Decision 36 and ZSH1-4: why, and whether applying again helps.
+				detail = why
+				if again {
+					detail += "; re-run sch apply"
+				}
+				detail += "; config files still apply"
+			}
+			c.report.add(StatusGAP, EvidencePresent, "env layer propagation", detail+shells,
 				rowMeta{class: ClassConfig, skipTools: true})
 		} else {
+			none := "no " + name + " installed"
+			if zshenvLayer() {
+				none = why
+			}
 			c.report.add(StatusWEAK, EvidencePresent, "env layer propagation",
-				"no /etc/profile.d/supply-chain-hardening.sh installed; config files still apply, shell env overrides do not",
+				none+"; config files still apply, shell env overrides do not"+shells,
 				rowMeta{skipTools: true})
 		}
 		return
 	}
-	keys := parseExportedEnvKeys(string(data))
-	if len(keys) == 0 {
+	if len(vars) == 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "env layer propagation",
-			"/etc/profile.d/supply-chain-hardening.sh exports no recognized variables",
+			name+" exports no recognized variables"+shells,
 			rowMeta{skipTools: true})
 		return
 	}
+	// ZSH1-4: each variable's value is compared, not only its presence.
+	// DECISION FOR ERIC: v2's row (action/verify.sh scv_env_presence)
+	// compares presence only. A value other than the env layer's is named,
+	// never printed (rule 1.9).
 	present := 0
-	var missing []string
-	for _, k := range keys {
-		if _, set := c.env[k]; set {
-			present++
-		} else {
-			missing = append(missing, k)
+	var missing, differ []string
+	for _, v := range vars {
+		got, set := c.env[v.name]
+		if !set {
+			missing = append(missing, v.name)
+			continue
+		}
+		present++
+		if v.known && got != v.value {
+			differ = append(differ, v.name)
 		}
 	}
+	sort.Strings(missing)
+	sort.Strings(differ)
+	stale, none := "non-login shell or stale session", "non-login shell loaded no startup file"
+	if zshenvLayer() {
+		stale, none = "stale session, or a later startup file unset them", "this shell did not read /etc/zshenv"
+	}
+	other := ""
+	if len(differ) > 0 {
+		other = fmt.Sprintf("%d set to a value other than the env layer's (%s): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
+	}
 	switch {
-	case present == len(keys):
+	case present == len(vars) && len(differ) == 0:
 		c.report.add(StatusOK, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("all %d variable(s) from /etc/profile.d/supply-chain-hardening.sh are set in this shell", len(keys)),
+			fmt.Sprintf("all %d variable(s) from %s are set in this shell, with its values%s", len(vars), name, shells),
+			rowMeta{skipTools: true})
+	case present == len(vars):
+		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
+			fmt.Sprintf("all %d variable(s) from %s are set in this shell, %s; config files still apply, and the tool rows say what each tool reads%s", len(vars), name, other, shells),
 			rowMeta{skipTools: true})
 	case present > 0:
+		if other != "" {
+			other = "; " + other
+		}
 		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("%d of %d env-layer variable(s) set in this shell (missing: %s) — non-login shell or stale session; config files still apply",
-				present, len(keys), summarizeList(missing, 5)),
+			fmt.Sprintf("%d of %d env-layer variable(s) set in this shell (missing: %s) — %s%s; config files still apply%s",
+				present, len(vars), summarizeList(missing, 5), stale, other, shells),
 			rowMeta{skipTools: true})
 	default:
 		c.report.add(StatusGAP, EvidenceFunctional, "env layer propagation",
-			fmt.Sprintf("0 of %d variable(s) from /etc/profile.d/supply-chain-hardening.sh are set in this shell — non-login shell loaded no startup file; config files still apply, repo-local overrides are not blocked by env vars", len(keys)),
+			fmt.Sprintf("0 of %d variable(s) from %s are set in this shell — %s; config files still apply, repo-local overrides are not blocked by env vars%s", len(vars), name, none, shells),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
 }
 
-func parseExportedEnvKeys(body string) []string {
-	var keys []string
+// parseExportedEnv reads the profile.d script's export lines: each variable
+// once (the first line), and its value where render.ShellUnquote reads the
+// word the template wrote.
+func parseExportedEnv(body string) []envVar {
+	var vars []envVar
 	seen := map[string]bool{}
 	for _, line := range strings.Split(body, "\n") {
 		t := strings.TrimSpace(line)
@@ -550,15 +735,16 @@ func parseExportedEnvKeys(body string) []string {
 			continue
 		}
 		rest := strings.TrimSpace(strings.TrimPrefix(t, "export "))
-		k, _, ok := strings.Cut(rest, "=")
+		k, raw, ok := strings.Cut(rest, "=")
 		if !ok || !isEnvKeyName(k) || seen[k] {
 			continue
 		}
 		seen[k] = true
-		keys = append(keys, k)
+		v, known := render.ShellUnquote(raw)
+		vars = append(vars, envVar{k, v, known})
 	}
-	sort.Strings(keys)
-	return keys
+	sort.Slice(vars, func(i, j int) bool { return vars[i].name < vars[j].name })
+	return vars
 }
 
 func isEnvKeyName(s string) bool {
@@ -975,8 +1161,24 @@ func (c *runCtx) checkRootConfigFiles() {
 	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build = true", func(b []byte) bool {
 		return uvNoBuildRe.Match(b)
 	})
-	if !root.EnvLayerSupported {
-		c.checkEnvLayerPropagation() // the macOS by-design row (2D polish)
+	if c.wantEnvLayer && zshenvLayer() {
+		if _, ok := c.readTrustedRootFile("/etc", "zshenv"); !ok {
+			// Decision 36: say why, and whether applying again helps.
+			why, again := c.zshenvWhyNot()
+			if again {
+				why += "; run sch apply"
+			}
+			c.report.add(StatusGAP, EvidencePresent, "env layer zshenv block", why, rowMeta{class: ClassConfig, skipTools: true})
+		} else {
+			checkFile("/etc", "zshenv", "env layer zshenv block", "", "NPM_CONFIG_IGNORE_SCRIPTS=true in sch's block", func(b []byte) bool {
+				blk, ok, err := envfile.Zshenv.Block(b)
+				if !ok || err != nil {
+					return false
+				}
+				vars, err := envfile.ZshenvVars(blk)
+				return err == nil && slices.Contains(vars, envfile.Var{Name: "NPM_CONFIG_IGNORE_SCRIPTS", Value: "true"})
+			})
+		}
 	} else if c.wantEnvLayer {
 		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")

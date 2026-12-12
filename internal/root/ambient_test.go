@@ -208,7 +208,7 @@ var ambientAllow = map[string]allow{
 	"os.Stdin":  {why: whyMain, in: inMain},
 	"os.Stdout": {why: whyMain, in: inMain},
 	"os.Stderr": {why: whyMain, in: inMain},
-	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove refusal under sudo (decision 1); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID"}},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove refusal under sudo (decision 1); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
@@ -275,13 +275,14 @@ var ambientAllow = map[string]allow{
 	"signal.Notify":   {why: "catches the stop signals, for the whole run (I5, CLN1-1, POL1-2, POL1-3)", in: []string{"cmd/sch.startStops"}},
 	"signal.Ignored":  {why: "a stop signal the process was started with ignored (nohup) stays ignored", in: []string{"cmd/sch.startStops"}},
 	"os.Signal":       {why: "the type of a caught signal", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
+	"syscall.Signal":  {why: "the signal sigDefault puts back to SIG_DFL (PL2-2)", in: []string{"cmd/sch.sigDefault"}},
 	"syscall.SIGINT":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGHUP":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGQUIT": {why: "stops the run between steps (CLN1-1: Go's default ended it with a goroutine dump)", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGTSTP": {why: "ignored by root: it is not stopped part way (CLN1-1)", in: []string{"cmd/sch.startStops"}},
 	"syscall.SIGTTIN": {why: "ignored by root: not stopped part way, and a background read fails at once (POL1-1)", in: []string{"cmd/sch.startStops"}},
-	"syscall.SIGTTOU": {why: "ignored by root: not stopped part way, and a background write with TOSTOP goes ahead instead of looping (POL1-1)", in: []string{"cmd/sch.startStops"}},
+	"syscall.SIGTTOU": {why: "ignored by root: not stopped part way, and a background write with TOSTOP goes ahead instead of looping (POL1-1); back to SIG_DFL once the command has returned, before root writes its report (PL2-2)", in: []string{"cmd/sch.startStops", "cmd/sch.stops.ttouDefault"}},
 	"syscall.SIGPIPE": {why: "ignored by root: a write to a closed output fails, it does not end root (CLN1-1)", in: []string{"cmd/sch.startStops"}},
 	"signal.Ignore":   {why: "P2D1-1: a write past a file size limit fails, it does not kill; POL1-1: root ignores the terminal's stop signals and SIGPIPE", in: []string{"internal/proc.ResetLimits", "cmd/sch.startStops"}},
 	"syscall.SIGXFSZ": {why: "the file size limit's signal, ignored", in: []string{"internal/proc.ResetLimits"}},
@@ -328,7 +329,14 @@ var ambientAllow = map[string]allow{
 	// Raw syscalls (macOS freadlink).
 	"syscall.Syscall": {why: "freadlink(2), syscall 551, on the link's own descriptor (macOS 13+); enforced constant sysFreadlink (551)",
 		in: inDarwinR, constArg: 1, constVals: []string{"551"}, constIdent: "sysFreadlink"},
-	"unsafe.Pointer": {why: "the buffers freadlink(2) and fgetattrlist(2) fill", in: []string{"internal/trust.readLinkFD", "internal/trust.aclOf"}},
+	"unsafe.Pointer": {why: "the buffers freadlink(2) and fgetattrlist(2) fill; the all-zero struct sigaction sigDefault hands the kernel (PL2-2)", in: []string{"internal/trust.readLinkFD", "internal/trust.aclOf", "cmd/sch.sigDefault"}},
+	// PL2-2, PL2-8: SIGTTOU back to SIG_DFL, which os/signal cannot do once
+	// signal.Ignore ran: rt_sigaction(2) (Linux: 13 on amd64, 134 on arm64)
+	// and sigaction(2) (macOS: 46), with an all-zero action.
+	"unix.RawSyscall6":      {why: "rt_sigaction(2), SIG_DFL for one signal (Linux)", in: []string{"cmd/sch.sigDefault"}, constArg: 1, constVals: []string{"13", "134"}},
+	"unix.SYS_RT_SIGACTION": {why: "the number of rt_sigaction(2)", in: []string{"cmd/sch.sigDefault"}},
+	"syscall.RawSyscall":    {why: "sigaction(2), SIG_DFL for one signal (macOS)", in: []string{"cmd/sch.sigDefault"}, constArg: 1, constVals: []string{"46"}},
+	"syscall.SYS_SIGACTION": {why: "the number of sigaction(2)", in: []string{"cmd/sch.sigDefault"}},
 	// 2d-macos-acl: a file's ACL for any caller (the xattr answers EPERM to all but root).
 	"syscall.Syscall6": {why: "fgetattrlist(2), syscall 228, ATTR_CMN_EXTENDED_SECURITY of a descriptor already opened and judged (macOS); enforced constant sysFgetattrlist (228)",
 		in: []string{"internal/trust.aclOf"}, constArg: 1, constVals: []string{"228"}, constIdent: "sysFgetattrlist"},
@@ -398,7 +406,7 @@ var ambientAllow = map[string]allow{
 	"unix.RLIMIT_CORE": {why: whyFlag}, "unix.RLIMIT_FSIZE": {why: whyFlag}, "unix.RLIMIT_CPU": {why: whyFlag},
 	"unix.RLIMIT_AS": {why: whyFlag}, "unix.RLIMIT_DATA": {why: whyFlag}, "unix.RLIMIT_NPROC": {why: whyFlag}, "unix.RLIM_INFINITY": {why: whyFlag},
 	"unix.RLIMIT_RTTIME": {why: whyFlag}, "unix.RLIMIT_STACK": {why: whyFlag},
-	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
+	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFCHR": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
 	"unix.ST_NOSUID": {why: whyFlag}, "unix.MNT_NOSUID": {why: whyFlag},
 
 	// Errnos.

@@ -119,10 +119,29 @@ func polishChild(t *testing.T, tr *testfs.Tree, cmd, opts string, sig syscall.Si
 		t.Fatalf("%s under %s: ended by a signal (%v), so its record may not name what it wrote:\n%s", cmd, unix.SignalName(sig), err, out)
 	case err != nil && !errors.As(err, &ee):
 		t.Fatal(err)
-	case strings.Contains(string(out), "goroutine ") || !strings.Contains(string(out), "SENT true\n"):
-		t.Fatalf("%s under %s: a goroutine dump, or the signal was never sent:\n%s", cmd, unix.SignalName(sig), out)
+	case strings.Contains(string(out), "goroutine "):
+		t.Fatalf("%s under %s: a goroutine dump:\n%s", cmd, unix.SignalName(sig), out)
 	}
 	return string(out)
+}
+
+// untilSent runs attempt, which sets up a fresh tree and runs a signal
+// child on it, until the child sent its signal ("SENT true"), five times at
+// most. The child's watcher polls for the change of a file, and under load a
+// run can be over before it sees one (PL2-6: 2 of 60 loops, "SENT false");
+// such a run tested nothing, so it is run again on a fresh tree. If none of
+// five sent it, the file never changed: the test fails (the CONTROL).
+func untilSent(t *testing.T, attempt func() string) string {
+	t.Helper()
+	out := ""
+	for i := 1; i <= 5; i++ {
+		if out = attempt(); strings.Contains(out, "SENT true\n") {
+			return out
+		}
+		t.Logf("attempt %d: the signal was not sent (the watcher saw no change); again, on a fresh tree", i)
+	}
+	t.Fatalf("CONTROL: the signal was never sent, in five runs:\n%s", out)
+	return out
 }
 
 // polishNote: a signal root holds lets the run go to the end, with no note;
@@ -193,10 +212,14 @@ func TestCLN1_1RootApplySurvivesCallerSignals(t *testing.T) {
 	testfs.RequireRoot(t)
 	for _, c := range callerSignals {
 		t.Run(unix.SignalName(c.sig), func(t *testing.T) {
-			tr := fakeHost(t)
-			tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:CLN11SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
-			before := contentSnap(t, tr)
-			out := polishChild(t, tr, "root-apply", p2d2Opts(48), c.sig)
+			var before map[string]string
+			var tr *testfs.Tree
+			out := untilSent(t, func() string {
+				tr = fakeHost(t)
+				tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:CLN11SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
+				before = contentSnap(t, tr)
+				return polishChild(t, tr, "root-apply", p2d2Opts(48), c.sig)
+			})
 			polishNote(t, out, c.sig, c.stop)
 			code, rout := p2d2RootRemove(t)
 			if code != 0 {
@@ -214,11 +237,15 @@ func TestCLN1_1RootRemoveSurvivesCallerSignals(t *testing.T) {
 	testfs.RequireRoot(t)
 	for _, c := range callerSignals {
 		t.Run(unix.SignalName(c.sig), func(t *testing.T) {
-			tr := fakeHost(t)
-			tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:CLN11SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
-			before := contentSnap(t, tr)
-			p2d2RootApply(t, tr, p2d2Opts(48))
-			out := polishChild(t, tr, "root-remove", "", c.sig)
+			var before map[string]string
+			var tr *testfs.Tree
+			out := untilSent(t, func() string {
+				tr = fakeHost(t)
+				tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:CLN11SECRET@pypi.corp.invalid/simple\n", 0, 0, 0o640)
+				before = contentSnap(t, tr)
+				p2d2RootApply(t, tr, p2d2Opts(48))
+				return polishChild(t, tr, "root-remove", "", c.sig)
+			})
 			polishNote(t, out, c.sig, c.stop)
 			if code, rout := p2d2RootRemove(t); code != 0 {
 				t.Fatalf("the remove after root-remove under %s: exit %d:\n%s\n(root-remove:\n%s)", unix.SignalName(c.sig), code, rout, out)
