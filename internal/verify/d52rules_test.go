@@ -11,7 +11,8 @@ import (
 // read back with the tool's own config query or an effect; the separator
 // forms also through the tools' own name code, d54oracle_test.go). read
 // lists the spellings the tool took as the variable, ignored those it did
-// not. envKey must agree with every row.
+// not. envKey must agree with every row. Spellings yarn reads that verify
+// leaves to the catch-all row (non-ASCII) are in d52CatchAll (d55_test.go).
 var d52Table = []struct {
 	tools, name   string
 	read, ignored []string
@@ -43,11 +44,11 @@ var d52Table = []struct {
 		[]string{"YARN_ENABLE_SCRIPTS", "yarn_enable_scripts", "Yarn_Enable_Scripts", "yarn_enable-scripts", "YaRn_EnAbLe_ScRiPtS",
 			"YARN_ENABLE__SCRIPTS", "YARN__ENABLE_SCRIPTS", "YARN_ENABLE_SCRIPTS_", "yarn_enable__scripts", "YARN_ENABLE.SCRIPTS",
 			"YARN_ENABLE SCRIPTS", "YARN_ENABLE_SCRIPTS\t", "YARN_ ENABLE_SCRIPTS", "YARN_ENABLE-_-SCRIPTS", "YARN_.ENABLE_SCRIPTS"},
-		[]string{"YARN_ENABLESCRIPTS", "YARN_ENABLE_SCRIPTS2", "yarn_enable_\u017fcripts", "YARN_ENABLE_SCRIPTS\u00a0"}},
+		[]string{"YARN_ENABLESCRIPTS", "YARN_ENABLE_SCRIPTS2", "yarn_enable_\u017fcripts"}},
 	{"yarn 4.19.0", "YARN_NPM_PREAPPROVED_PACKAGES",
 		[]string{"YARN_NPM_PREAPPROVED_PACKAGES", "yarn_npm_preapproved_packages", "Yarn_Npm_Preapproved_Packages", "yarn_npm-preapproved-packages",
 			"YARN_NPM_PREAPPROVED__PACKAGES", "YARN__NPM_PREAPPROVED_PACKAGES"},
-		[]string{"YARN_NPM_PREAPPROVED_PAC\u212aAGES"}},
+		nil},
 	{"pip 24.0, 26.3.1", "PIP_NO_BINARY",
 		[]string{"PIP_NO_BINARY", "PIP_No_Binary", "PIP_no_binary", "PIP_no-binary", "PIP___NO_BINARY", "PIP_--no-binary", "PIP_-_NO_BINARY"},
 		[]string{"pip_no_binary", "Pip_No_Binary", "Pip_NO_BINARY", "pip_NO_BINARY", "PIP____NO_BINARY", "PIP_NO__BINARY", "PIP_NO_BINARY_", "Pip___NO_BINARY"}},

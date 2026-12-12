@@ -233,7 +233,11 @@ root-owned system configs.
   `.`, a space, `--`, `${` or any non-ASCII character, makes the "env
   non-canonical names" row `WEAK` and is named there, with the tool whose
   settings it may change (decision 54); npm's registry credentials
-  (`npm_config_//host/:_authToken`) are not judged. So
+  (`npm_config_//host/:_authToken`) are not judged, nor are `npm_config_`
+  and `pnpm_config_` names whose rest starts with `_` (`_auth`, the
+  `npm_config__jsr_registry` pnpm 10 puts in every script's environment):
+  npm keeps that `_`, so no gate setting can be one, and pnpm 11 and 12
+  ignore them (MEASURED by review 2E-zshenv-followup2-3). So
   `yarn_npm_preapproved_packages`, `yarn_enable_scripts=true`,
   `YARN_ENABLE__SCRIPTS=true` and `npm_config_save_exact=false` count, each
   named; `npm_config_ignore-${x}scripts=false` is named on the
@@ -266,7 +270,41 @@ root-owned system configs.
   gate (MEASURED: uv 0.13.15, Poetry 2.5.3, yarn 4.19.0): `UV_NO_CONFIG`,
   `POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE`, `..._EXCLUDE_SOURCE` and
   `YARN_NPM_PREAPPROVED_PACKAGES`. Any of them set is named among the
-  redirect variables.
+  redirect variables. Some session variables make a tool run other code,
+  or load hooks that can change its config, and verify, which asks each
+  tool in a clean environment, cannot confirm what that code enforces
+  (decision 55; MEASURED in round 2E-zshenv-followup2-4): with any of these
+  set, by any spelling its tool reads, the gate rows it can turn off are
+  `GAP`, the variable is named among the redirect variables, and no value
+  is printed.
+  - `YARN_YARN_PATH` (yarn 4.19.0 runs that file instead: yarn 4.9.4
+    there installed a 43-hour-old release; not while every spelling of
+    `YARN_IGNORE_PATH` set is `1` or `true`) and `YARN_PLUGINS` (loaded on
+    every command): both yarn gate rows.
+  - `YARN_CONFIG`, exactly (Yarn Classic reads that rc file, whose
+    `yarn-path` names another yarn): the "yarn hardening" row.
+  - `npm_config_pnpmfile`, `npm_config_global_pnpmfile` (pnpm 10),
+    `pnpm_config_pnpmfile` and `pnpm_config_global_pnpmfile` (11 and 12):
+    pnpm loads that pnpmfile, whose `updateConfig` hook set
+    `minimumReleaseAge` to 0 and the young release installed. All three
+    pnpm gate rows; `ignore-pnpmfile` is not modelled.
+  - `COREPACK_HOME`, exactly: a Corepack yarn or pnpm shim runs the
+    release that home names (yarn 4.9.4 and pnpm 10.0.0 there). The yarn
+    and pnpm rows.
+  - `PIP_PYTHON` (pip runs itself under that program): both pip rows.
+  - `BUNDLER_VERSION`, exactly (RubyGems runs that Bundler; 2.4.20 has no
+    cooldown): both Bundler rows.
+
+  These are named among the redirect variables only, as `NODE_OPTIONS` and
+  `PYTHONPATH` already were: the runtimes' own hooks `PYTHONUSERBASE`,
+  `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`, `PHP_INI_SCAN_DIR` and `PHPRC` (each
+  ran code in pip, bundle or Composer); `RUSTUP_TOOLCHAIN` and
+  `RUSTUP_HOME`, which ran another cargo, but the cargo row reads a file and
+  never asks cargo; and `BUN_OPTIONS`, whose `--config` let a young release
+  in. npm's `node-options` is not among them: npm passes it to the scripts
+  it runs, not to itself. A switch set in a file (a project `.yarnrc.yml`'s
+  `yarnPath`, a `.pnpmfile.cjs`) is reported by the repo config override
+  rows, not here.
 - **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
   recorded hardening changes strictly from root's and your own record, in
   reverse order. Its rule, the same in both halves, is simple: it restores or
@@ -686,7 +724,11 @@ below.
   other in those tools' families that is not in canonical form, is named on
   the `WEAK` "env non-canonical names" row without saying which setting it
   changes, if any. It does not ask the tool, as v2 does: that would hand
-  the caller's variables to a child that runs code (decision 54).
+  the caller's variables to a child that runs code (decision 54). For the
+  same reason it cannot see what a session switch that runs other code
+  (`YARN_YARN_PATH`, a pnpmfile, `PIP_PYTHON`, ...) enforces: those rows are
+  `GAP` while one is set (decision 55), and a switch not on that list is
+  not seen.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple

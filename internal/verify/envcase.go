@@ -205,9 +205,17 @@ var envNamespaces = []struct{ prefix, tools string }{
 // no ., space or other control, no -- or ${, and nothing outside ASCII. A
 // tool that collapses or strips separators, expands ${VAR} or folds a
 // non-ASCII letter may read such a name as one of its settings, whatever
-// verify's own matching says. Only npm's registry-scoped names (//host/:key)
-// are left out: npm takes them as they are (loadEnv) and uses them for that
-// registry's credentials only.
+// verify's own matching says. Two kinds are left out:
+//   - npm's registry-scoped names (//host/:key): npm takes them as they are
+//     (loadEnv) and uses them for that registry's credentials only;
+//   - npm_config_ and pnpm_config_ names whose rest starts with _ (any case;
+//     decision 55's ZFU2c-2): npm and Yarn Classic keep that first _, so the
+//     key is _x, which no gate setting is (CHECKED), and pnpm 11.29.1 and
+//     12.29.0 ignore them (MEASURED by review 2E-zshenv-followup2-3). pnpm 10
+//     and Yarn Classic put such names in every script's environment
+//     (npm_config__jsr_registry for pnpm's own @jsr: registry,
+//     npm_config__acme_registry for an @acme:registry line), and CI sets
+//     NPM_CONFIG__AUTH; the row stayed WEAK inside every such script.
 func envNonCanonical(name string) int {
 	for i, ns := range envNamespaces {
 		if !hasPrefixFold(name, ns.prefix) {
@@ -215,6 +223,9 @@ func envNonCanonical(name string) int {
 		}
 		rest := name[len(ns.prefix):]
 		if ns.prefix == nsNpm && strings.HasPrefix(rest, "//") {
+			return -1
+		}
+		if (ns.prefix == nsNpm || ns.prefix == nsPnpm) && strings.HasPrefix(rest, "_") {
 			return -1
 		}
 		if canonicalEnvRest(rest) {

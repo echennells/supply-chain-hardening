@@ -1042,7 +1042,7 @@ func (c *runCtx) checkPipAndPoetry() {
 				rowMeta{class: ClassToolchain})
 		} else if k, ev := c.pipCutoffEnv(); ev != "" {
 			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, k, ev, true)
+				c.gradePipDuration(*pipVer, k, ev, true, true)
 			} else {
 				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true)
 			}
@@ -1051,7 +1051,7 @@ func (c *runCtx) checkPipAndPoetry() {
 			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
 			if gCut := parsePipConfigSectionVal(cfgOut, "global", "uploaded-prior-to"); gCut != "" {
 				if strings.HasPrefix(gCut, "P") {
-					c.gradePipDuration(*pipVer, "pip config list", gCut, true)
+					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
 				} else {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false)
 				}
@@ -1081,7 +1081,7 @@ func (c *runCtx) checkPipAndPoetry() {
 				}
 			}
 			if strings.HasPrefix(cutoff, "P") {
-				c.gradePipDuration(*pipVer, src, cutoff, false)
+				c.gradePipDuration(*pipVer, src, cutoff, false, false)
 			} else {
 				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false)
 			}
@@ -1146,7 +1146,10 @@ func parsePipDurationDays(val string) (days int, overflow, ok bool) {
 	return int(u), false, true
 }
 
-func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed bool) {
+// gradePipDuration grades a relative uploaded-prior-to (P<n>D) from src.
+// fromEnv: src is a session variable, whose value (the number of days) is
+// never printed (decision 54, ZFU2c-3).
+func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed, fromEnv bool) {
 	ev := EvidencePresent
 	if parsed {
 		ev = EvidenceParsed
@@ -1173,13 +1176,20 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 	}
 	wantDays := (c.wantHours + 23) / 24
 	if !overflow && days < wantDays {
+		shown := fmt.Sprintf("%d day(s) (%dh from %s)", days, days*24, trust.Quote(src))
+		if fromEnv {
+			shown = "(value omitted) from " + trust.Quote(src)
+		}
 		c.report.add(StatusWEAK, ev, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to of %d day(s) (%dh from %s), shorter than %dh declared window", pipVer, days, days*24, trust.Quote(src), c.wantHours),
+			fmt.Sprintf("pip %s reports uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
 			rowMeta{})
 		return
 	}
 	durDesc := fmt.Sprintf("%d day(s) (%dh >= %dh", days, days*24, c.wantHours)
-	if overflow {
+	switch {
+	case fromEnv:
+		durDesc = fmt.Sprintf("(value omitted; >= %dh", c.wantHours)
+	case overflow:
 		durDesc = fmt.Sprintf(">= %d day(s) (exceeds clamp, >= %dh", wantDays, c.wantHours)
 	}
 	if !parsed {
@@ -1392,10 +1402,10 @@ func (c *runCtx) checkComposer() {
 			rowMeta{class: ClassConfig})
 	} else {
 		cper := parseComposerVal(cfgOut, "policy.cooldown.period")
-		cpsrc := "global config"
+		cpsrc, cpEnv := "global config", false
 		if ev := strings.TrimSpace(c.env["COMPOSER_POLICY_COOLDOWN_PERIOD"]); ev != "" {
 			cper = ev
-			cpsrc = "COMPOSER_POLICY_COOLDOWN_PERIOD"
+			cpsrc, cpEnv = "COMPOSER_POLICY_COOLDOWN_PERIOD", true
 		}
 		cblk := parseComposerVal(cfgOut, "policy.cooldown.block")
 		if ev := strings.TrimSpace(c.env["COMPOSER_POLICY_COOLDOWN_BLOCK"]); ev != "" {
@@ -1416,6 +1426,11 @@ func (c *runCtx) checkComposer() {
 			}
 		}
 		sec, secOK := parseComposerPeriodSeconds(cper)
+		// A period from the session is never printed (decision 54, ZFU2c-3).
+		secShown := strconv.Itoa(sec) + "s"
+		if cpEnv {
+			secShown = "(value omitted)"
+		}
 		switch {
 		case cper == "" || cper == "null":
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
@@ -1439,15 +1454,15 @@ func (c *runCtx) checkComposer() {
 				rowMeta{class: ClassConfig})
 		case sec < wantSec:
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s, below declared %ds (%dh); re-run sch apply", verStr, sec, cpsrc, wantSec, c.wantHours),
+				fmt.Sprintf("composer %s reports policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
 				rowMeta{class: ClassConfig})
 		case ignCount > 0:
 			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports cooldown %ds from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, sec, cpsrc, ignCount),
+				fmt.Sprintf("composer %s reports cooldown %s from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, secShown, cpsrc, ignCount),
 				rowMeta{})
 		default:
 			c.report.add(StatusOK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%ds from %s (want >= %ds)", verStr, sec, cpsrc, wantSec),
+				fmt.Sprintf("composer %s reports policy.cooldown.period=%s from %s (want >= %ds)", verStr, secShown, cpsrc, wantSec),
 				rowMeta{})
 		}
 	}

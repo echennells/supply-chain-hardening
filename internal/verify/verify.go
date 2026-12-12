@@ -452,6 +452,7 @@ func (c *runCtx) runUserChecks() {
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
 	c.checkPathReachability()
+	c.gradeCodeSwitches()
 }
 
 func (c *runCtx) checkRebuildDrift() {
@@ -931,6 +932,25 @@ var redirectEnvVars = []string{
 	"NODE_OPTIONS",
 	"PYTHONPATH",
 	"PYTHONSTARTUP",
+	// Decision 55 (codeswitch.go): the language runtimes' own hooks, as
+	// NODE_OPTIONS and PYTHONPATH. Each ran code in the tool's process
+	// (MEASURED, round 2E-zshenv-followup2-4): a .pth file under
+	// PYTHONUSERBASE ran in pip; PYTHONHOME replaces the standard library;
+	// RUBYOPT and RUBYLIB loaded a file in bundle; PHP_INI_SCAN_DIR and PHPRC
+	// added an ini whose auto_prepend_file ran in Composer. And three that
+	// change which cargo runs or bun's config, whose rows do not depend on
+	// asking the tool: RUSTUP_TOOLCHAIN (a path is taken as a toolchain) and
+	// RUSTUP_HOME ran another cargo; BUN_OPTIONS=--config=<file> let a young
+	// release in.
+	"PYTHONUSERBASE",
+	"PYTHONHOME",
+	"RUBYOPT",
+	"RUBYLIB",
+	"PHP_INI_SCAN_DIR",
+	"PHPRC",
+	"RUSTUP_TOOLCHAIN",
+	"RUSTUP_HOME",
+	"BUN_OPTIONS",
 	"CARGO_HOME",
 	"RUSTC_WRAPPER",
 	"COMPOSER_HOME",
@@ -950,6 +970,12 @@ func (c *runCtx) checkRedirectEnvVars() {
 	setTrim := func(v string) bool { return strings.TrimSpace(v) != "" }
 	for _, name := range redirectEnvVars {
 		flag(name, set)
+	}
+	// Decision 55: switches that make a tool run other code (codeswitch.go).
+	for _, sw := range codeSwitches {
+		for _, k := range codeSwitchNames(c.env, sw) {
+			seen[k] = true
+		}
 	}
 	wantNpmDays := float64(policy.NpmMinReleaseAgeDays(c.wantHours))
 	wantPnpmMin := policy.PnpmMinReleaseAgeMinutes(c.wantHours)
