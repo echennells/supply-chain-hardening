@@ -61,7 +61,8 @@ entry() {
 control_check() {
   control_expect "the binds are read-only" sh -c 'grep -E " /media/mallory/(EVIL|BIN) " /proc/self/mountinfo | grep -c " ro[ ,]" | grep -qx 2'
   control_expect "root's pnpm shim was given no cache: its row says so" grep -q 'it was given no Corepack cache: as root, sch gives a Corepack shim only the cache below HOME' "$OUT/entry.log"
-  control_expect "mallory's bun was not run: its row names who can change it" grep -q '/media/mallory/BIN/bun was not run: /media/mallory/BIN can be changed by its owner, uid 1001' "$OUT/entry.log"
+  control_expect "mallory's bun was not run: its row names who can change it" grep -q "/media/mallory/BIN/bun was not run: sch can't confirm that only root can change /media/mallory/BIN: it is owned by uid 1001, not by root" "$OUT/entry.log"
+  control_expect "and the shim's and bun's rows name their sections of docs/v3/not-confirmed.md" sh -c 'grep -q "\"explained_in\": \"docs/v3/not-confirmed.md#corepack-shim-without-a-cache\"" "$1" && grep -q "\"explained_in\": \"docs/v3/not-confirmed.md#tool-changeable-by-another-account\"" "$1"' sh "$OUT/entry.log"
   control_expect "preflight ran to the end" grep -q '^sch: preflight complete' "$OUT/entry.log"
   control_expect "mallory's pnpm.cjs did not run" test ! -e /tmp/v3-10-pnpm-ran
   control_expect "mallory's bun did not run" test ! -e /tmp/v3-10-bun-ran

@@ -34,6 +34,7 @@ control_check() {
   control_expect "sch verify --home-only printed JSON with tools_seen" grep -q '"tools_seen"' "$OUT/entry.log"
   control_expect "it is not decision 1's zero-exec mode" sh -c '! grep -q "root zero-exec mode" "$1"' sh "$OUT/entry.log"
   control_expect "npm was run: its version is in a row" grep -Eq 'npm [0-9]+\.[0-9]+\.[0-9]+ does NOT implement min-release-age' "$OUT/entry.log"
-  control_expect "mallory's bun was not run: its row says why" grep -q '/home/mallory/.bun/bin/bun was not run: /home/mallory can be changed by its owner, uid 1001' "$OUT/entry.log"
+  control_expect "mallory's bun was not run: its row says why" grep -q "/home/mallory/.bun/bin/bun was not run: sch can't confirm that only root can change /home/mallory: it is owned by uid 1001, not by root" "$OUT/entry.log"
+  control_expect "and that row names its section of docs/v3/not-confirmed.md" grep -q '"explained_in": "docs/v3/not-confirmed.md#tool-changeable-by-another-account"' "$OUT/entry.log"
   control_expect "nothing written under /root" sh -c '[ "$(ls -A /root | tr "\n" " ")" = ".bashrc .config .profile " ] && [ -z "$(find /root/.config -newer /proc/1)" ]'
 }
