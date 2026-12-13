@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1231,8 +1232,11 @@ func (c *runCtx) checkGo() {
 		c.absRow("go toolchain switching", "go not installed")
 		return
 	}
-	out, ok := c.runTool(bin, c.childEnv, "env", "-json", "GOTOOLCHAIN", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS")
+	out, ok := c.runTool(bin, c.childEnv, "env", "-json", "GOTOOLCHAIN", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
 	vals := map[string]string{}
+	if ok && json.Unmarshal([]byte(out), &vals) == nil {
+		c.goRoot = vals["GOROOT"]
+	}
 	if !ok || json.Unmarshal([]byte(out), &vals) != nil {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env -json failed", rowMeta{class: ClassToolchain})
@@ -1248,10 +1252,19 @@ func (c *runCtx) checkGo() {
 	if ev, ok := c.env["GOPRIVATE"]; ok && strings.TrimSpace(ev) != "" {
 		badSumEnv = append(badSumEnv, "GOPRIVATE")
 	}
+	// Decision 60 (envinventory.go, CHECKED in go 1.25.14): GO111MODULE=off
+	// is GOPATH mode, with no go.sum and no checksum database.
+	if c.env["GO111MODULE"] == "off" {
+		badSumEnv = append(badSumEnv, "GO111MODULE")
+	}
 	sumdb := vals["GOSUMDB"]
 	if len(badSumEnv) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
+			rowMeta{class: ClassConfig})
+	} else if vals["GO111MODULE"] == "off" {
+		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
+			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
 			rowMeta{class: ClassConfig})
 	} else if sumdb == "sum.golang.org" && vals["GONOSUMDB"] == "" && vals["GOPRIVATE"] == "" {
 		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
@@ -1933,6 +1946,12 @@ func (c *runCtx) checkCargo() {
 		cargoHome = ch
 	}
 	cp := filepath.Join(cargoHome, "cooldown.toml")
+	if bad := c.cargoAgeEnvOff(); len(bad) > 0 {
+		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
+			fmt.Sprintf("caller environment turns off or shortens cargo's publish-age gate via %s (value omitted)", envNameList(bad)),
+			rowMeta{class: ClassConfig})
+		return
+	}
 	if data, ok := c.readUserFile(cp); ok {
 		rawAge := findTOMLSectionString(string(data), "registry", "global-min-publish-age")
 		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
@@ -1948,6 +1967,38 @@ func (c *runCtx) checkCargo() {
 	}
 	c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
 		"cargo cooldown.toml missing; run sch apply", rowMeta{class: ClassConfig})
+}
+
+// cargoAgeEnvOff returns the session variables that turn off or shorten
+// cargo's publish-age gate (decision 60, envinventory.go; CHECKED in cargo
+// 1.100.1, resolver/version_prefs.rs and context/mod.rs, and in
+// cargo-cooldown 0.4.2, which reads cooldown.toml): a global or per-registry
+// minimum shorter than the window, an incompatible-publish-age policy of
+// allow, and two test hooks cargo reads in release builds: the time it takes
+// as now, and another crates.io index.
+func (c *runCtx) cargoAgeEnvOff() []string {
+	short := func(v string) bool {
+		sec, ok := parseComposerPeriodSeconds(v)
+		return !ok || sec < c.wantHours*3600
+	}
+	var bad []string
+	for k, v := range c.env {
+		switch {
+		case v == "":
+		case k == "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", strings.HasPrefix(k, "CARGO_REGISTRIES_") && strings.HasSuffix(k, "_MIN_PUBLISH_AGE"):
+			if short(v) {
+				bad = append(bad, k)
+			}
+		case k == "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE":
+			if strings.TrimSpace(v) == "allow" {
+				bad = append(bad, k)
+			}
+		case k == "__CARGO_TEST_INVOCATION_TIME", k == "__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS":
+			bad = append(bad, k)
+		}
+	}
+	sort.Strings(bad)
+	return bad
 }
 
 func (c *runCtx) checkDeno() {

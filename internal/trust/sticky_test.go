@@ -21,6 +21,11 @@ func TestMissingInSticky(t *testing.T) {
 	tr.Dir("/b/open/s", 0, 0, 0o1777)
 	tr.File("/a/s/f", "x", testfs.Nobody, testfs.Nobody, 0o644)
 	tr.Link("/a/s/l", "/nowhere", testfs.Nobody, testfs.Nobody)
+	// A dangling link the directory's owner owns: fs.protected_symlinks
+	// lets that one be followed (another's gives EACCES), so only this case
+	// tells a link that is there from a name that is missing (review 6,
+	// mutant T04).
+	tr.Link("/a/s/l0", "/nowhere", 0, 0)
 	tr.Link("/a/ls", "s", 0, 0)
 	r := resolver(t, tr)
 	for _, tc := range []struct {
@@ -32,6 +37,7 @@ func TestMissingInSticky(t *testing.T) {
 		{"/a/s", "none", true, trust.Root()},
 		{"/a/s", "f", false, trust.User(u)},
 		{"/a/s", "l", false, trust.User(u)},
+		{"/a/s", "l0", false, trust.User(u)},
 		{"/a/us", "none", false, trust.User(u)},
 		{"/a/w", "none", false, trust.User(u)},
 		{"/a", "none", false, trust.User(u)},

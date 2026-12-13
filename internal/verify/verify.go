@@ -88,11 +88,15 @@ type runCtx struct {
 	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
 	pnpmGot      map[string]string // pnpm config get answers, asked once (pnpmOwn)
 	npmCfg       map[string]any    // npm config list --json in a clean environment (npmOwn)
+	goRoot       string            // GOROOT the go found reports in a clean environment (decision 60)
 	judgedEnv    map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
-	report       *Report
-	skipWorkdir  bool
-	foundGradle  bool
-	foundMaven   bool
+	// layerCompared: envKey of each env layer variable whose value the
+	// propagation row compared with this session's (ZFU2f-10).
+	layerCompared map[string]bool
+	report        *Report
+	skipWorkdir   bool
+	foundGradle   bool
+	foundMaven    bool
 }
 
 // UserRecordPath returns the per-user record.json path under xdg.
@@ -759,7 +763,11 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	// environment, which sch does not see.
 	present, protective := 0, 0
 	var missing, differ, stricter, prefOwn, prefUnset []string
+	c.layerCompared = map[string]bool{}
 	for _, v := range vars {
+		if v.known {
+			c.layerCompared[envKey(v.name)] = true
+		}
 		spell := envSpellings(c.env, v.name)
 		switch pref := envPreference(v.name); {
 		case pref && len(spell) == 0:
@@ -967,6 +975,50 @@ var redirectEnvVars = []string{
 	"RUSTC_WRAPPER",
 	"COMPOSER_HOME",
 	"COMPOSER_ALLOW_SUPERUSER",
+	// Decision 60 (envinventory.go): go's own hooks, as RUSTC_WRAPPER:
+	// GOCACHEPROG runs a program that supplies build outputs; GOAUTH runs a
+	// program on every module fetch (GOFLAGS is judged by value below). And
+	// the variables that make a tool trust another TLS certificate
+	// authority, or none, for a registry whose answers carry the publish
+	// times the age gates read (go's checksum database is signed, so go is
+	// not among them).
+	"GOCACHEPROG",
+	"GOAUTH",
+	// Ruby's own hook, as RUBYOPT: every ruby that loads RubyGems requires
+	// the file BUNDLER_SETUP names (RubyGems 3.4.20 and 3.6.9, CHECKED).
+	// PHP_BINARY: the PHP Composer restarts itself and runs scripts with.
+	"BUNDLER_SETUP",
+	"PHP_BINARY",
+	// Decision 60 (envinventory.go): more of the same kind. RubyGems
+	// evaluates the Gemfile RUBYGEMS_GEMDEPS names at every start; GEMRC
+	// replaces ~/.gemrc (sources, ssl_verify_mode); Composer restarts PHP
+	// with the ini files COMPOSER_ORIGINAL_INIS lists; Python loads cached
+	// bytecode from PYTHONPYCACHEPREFIX and its library from
+	// PYTHONPLATLIBDIR; pip and Poetry import the keyring backend
+	// PYTHON_KEYRING_BACKEND names; virtualenv seeds Poetry's environments
+	// from VIRTUALENV_OVERRIDE_APP_DATA or the file VIRTUALENV_CONFIG_FILE
+	// names; cargo runs RUSTC (and RUSTC_WORKSPACE_WRAPPER) to resolve too.
+	"RUBYGEMS_GEMDEPS",
+	"GEMRC",
+	"COMPOSER_ORIGINAL_INIS",
+	"PYTHONPYCACHEPREFIX",
+	"PYTHONPLATLIBDIR",
+	"PYTHON_KEYRING_BACKEND",
+	"VIRTUALENV_OVERRIDE_APP_DATA",
+	"VIRTUALENV_CONFIG_FILE",
+	"RUSTC",
+	"RUSTC_WORKSPACE_WRAPPER",
+	"RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS",
+	"DEBIAN_RUBY_STANDALONE",
+	"NODE_EXTRA_CA_CERTS",
+	"NODE_TLS_REJECT_UNAUTHORIZED",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"REQUESTS_CA_BUNDLE",
+	"CURL_CA_BUNDLE",
+	"NODE_USE_SYSTEM_CA",
+	"OPENSSL_CONF",
+	"_PIP_STANDALONE_CERT",
 }
 
 func (c *runCtx) checkRedirectEnvVars() {
@@ -1030,6 +1082,49 @@ func (c *runCtx) checkRedirectEnvVars() {
 	flag("GOTOOLCHAIN", func(v string) bool { return strings.TrimSpace(v) != "local" })
 	flag("GONOSUMDB", setTrim)
 	flag("GOPRIVATE", setTrim)
+	flag("GO111MODULE", func(v string) bool { return v == "off" })
+	// Bundler 4.1.2 (CHECKED): each BUNDLER_ORIG_<KEY> becomes KEY
+	// (RUBYOPT, RUBYLIB among them) for the Bundler it switches to.
+	for k, v := range c.env {
+		if strings.HasPrefix(k, "BUNDLER_ORIG_") && v != "" {
+			seen[k] = true
+		}
+	}
+	if c.rowFound("cargo publish-age gate") {
+		// cargo 1.100.1 and cargo-cooldown 0.4.2 (CHECKED, envinventory.go):
+		// cargo's own hooks, read in release builds (run argv[1] as rustc,
+		// stop the config walk, nightly features on a stable cargo, no
+		// known_hosts for git), and the cargo-cooldown settings that turn
+		// off or move the gate the cargo row's file is for.
+		for _, k := range []string{"__CARGO_FIX_PLZ", "__CARGO_TEST_ROOT", "__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS",
+			"__CARGO_TEST_DISABLE_GLOBAL_KNOWN_HOST", "RUSTC_BOOTSTRAP", "COOLDOWN_MINUTES", "COOLDOWN_ENFORCEMENT",
+			"COOLDOWN_SKIP_REGISTRIES", "COOLDOWN_NOW", "COOLDOWN_FALLBACK_ACCEPT", "COOLDOWN_CARGO_COMPATIBLE_ACCEPT",
+			"COOLDOWN_INCOMPATIBLE_PUBLISH_AGE", "COOLDOWN_LOCKFILE_BASELINE", "COOLDOWN_CACHE_DIR", "COOLDOWN_BACKEND",
+			"COOLDOWN_TTL_SECONDS"} {
+			if c.env[k] != "" {
+				seen[k] = true
+			}
+		}
+		for _, k := range c.cargoAgeEnvOff() {
+			c.judgedEnv[k] = true
+			seen[k] = true
+		}
+	}
+	for _, k := range []string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE", "__CARGO_TEST_INVOCATION_TIME", "__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS"} {
+		c.judgedEnv[k] = true
+	}
+	// A GOFLAGS word other than the env layer's own -mod= (goflags_mod) can
+	// run another program for every build tool (-toolexec), swap source
+	// files (-overlay), or take module hashes from another go.sum (-modfile,
+	// also a switch: codeswitch.go).
+	flag("GOFLAGS", func(v string) bool {
+		for _, f := range strings.Fields(v) {
+			if !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "mod=") {
+				return true
+			}
+		}
+		return false
+	})
 	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
 		flag(k, func(v string) bool { return v != "" && isComposerFalsy(v) })
 	}

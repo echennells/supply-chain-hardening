@@ -43,7 +43,11 @@ import (
 //     release that home names as its default (yarn 4.9.4 and pnpm 10.0.0
 //     over 4.19.0 and 10.34.10), offline too. Only a shim reads it
 //     (corepackShim, ZFU2d-2): a yarn installed on its own stayed hardened
-//     (MEASURED by review 2E-zshenv-followup2-4).
+//     (MEASURED by review 2E-zshenv-followup2-4). Decision 60: the home is
+//     worked out as Corepack does (corepackHome), so XDG_CACHE_HOME and
+//     LOCALAPPDATA count where they pick it (ZFU2f-1), an npm or npx shim
+//     counts as yarn and pnpm do (ZFU2f-2), and COREPACK_HOME set to the
+//     default home does not.
 //   - PIP_PYTHON: pip 26.3.1 runs itself under that interpreter (--python),
 //     which can be any program.
 //   - BUNDLER_VERSION, this exact name: RubyGems runs that installed Bundler
@@ -129,6 +133,8 @@ type codeSwitch struct {
 	also  []string // with exact: the tool's other exact spellings
 	fold  bool     // the name in any ASCII case, and nothing else, is read
 	file  bool     // decisions 58 and 59: it names a settings file, directory or prefix, not code
+	dir   bool     // decision 60: with file, it picks a directory of package metadata or a location
+	off   bool     // decision 60: a known switch, whose value itself turns the gate off
 	does  string   // what the tool then does, for the row detail
 	rows  []string // the gate rows it can turn off
 	// when, if set, says whether the switch, set in the session, turns row
@@ -140,6 +146,13 @@ type codeSwitch struct {
 	// present, if set, says whether the file the set value names may exist;
 	// a switch whose file cannot exist is not taken at all.
 	present func(c *runCtx, names []string) bool
+	// loc, if set, makes this a location rule (decision 60, envlocation.go):
+	// the switch is the variable that makes the directory loc works out in
+	// the session differ from the one it works out in verify's environment,
+	// whatever its value says, and it is taken only while a row it can turn
+	// off is in the report (the tool was found).
+	loc  locFunc
+	vars []string // with loc: every variable loc reads (envinventory.go)
 }
 
 var (
@@ -163,7 +176,8 @@ var (
 	npmrcDoes    = "npm and pnpm 10 read that npmrc"
 	bundleUser   = "Bundler reads that user config instead of ~/.bundle/config"
 	bundleApp    = "Bundler reads that app config, which outranks the environment"
-	corepackRows = append(slices.Clone(yarnRows), pnpmRows...)
+	corepackRows = slices.Concat(yarnRows, pnpmRows, npmRows)
+	cacheDoes    = "the tool takes package metadata, publish times included, from the cache there"
 )
 
 var codeSwitches = []codeSwitch{
@@ -178,7 +192,8 @@ var codeSwitches = []codeSwitch{
 		when: func(c *runCtx, _ string) bool { return pnpmBelow11(c) }},
 	{name: "pnpm_config_lockfile_dir", does: "pnpm runs the .pnpmfile.cjs there", rows: pnpmRows,
 		when: func(c *runCtx, _ string) bool { return !pnpmIs10(c) }},
-	{name: "COREPACK_HOME", exact: true, does: "a Corepack shim runs the release that home names", when: corepackFound, rows: corepackRows},
+	{name: "COREPACK_HOME", exact: true, does: "a Corepack shim runs the release named in the Corepack home that picks", when: corepackFound, rows: corepackRows, loc: corepackHome,
+		vars: []string{"COREPACK_HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"}},
 	{name: "PIP_PYTHON", does: "pip runs under another interpreter", rows: pipRows},
 	{name: "BUNDLER_VERSION", exact: true, does: "RubyGems runs that Bundler release", rows: bundlerRows},
 
@@ -208,6 +223,30 @@ var codeSwitches = []codeSwitch{
 			v := strings.TrimSpace(c.env["UV_NO_CONFIG"])
 			return v != "" && !isComposerFalsy(v)
 		}},
+	// Decision 60 (envinventory.go, CHECKED in uv 0.13.15): UV_NO_SYSTEM_CONFIG
+	// drops /etc/uv/uv.toml, which verify reads where no user uv.toml can
+	// exist; UV_INDEX_STRATEGY other than first-index undoes the
+	// dependency-confusion gate; uv merges UV_FIND_LINKS distributions with no
+	// exclude-newer filter (REASONED from flat_index.rs); and
+	// UV_INTERNAL__TEST_CURRENT_TIMESTAMP, read in release builds, moves
+	// relative cutoffs.
+	{name: "UV_NO_SYSTEM_CONFIG", exact: true, file: true, does: "uv reads no /etc/uv/uv.toml", rows: uvRows,
+		when: func(c *runCtx, _ string) bool { return !c.mayExist(c.xdg, "uv", "uv.toml") },
+		present: func(c *runCtx, _ []string) bool {
+			v := strings.TrimSpace(c.env["UV_NO_SYSTEM_CONFIG"])
+			return v != "" && !isComposerFalsy(v)
+		}},
+	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv takes packages from every index, not the first that has the name", rows: uvRows[2:],
+		present: func(c *runCtx, _ []string) bool {
+			v := strings.TrimSpace(c.env["UV_INDEX_STRATEGY"])
+			return v != "" && !strings.EqualFold(v, "first-index")
+		}},
+	{name: "UV_FIND_LINKS", exact: true, dir: true, does: "uv adds the distributions found there, which no exclude-newer filters", rows: uvRows[1:2]},
+	{name: "UV_INTERNAL__TEST_CURRENT_TIMESTAMP", exact: true, off: true, does: "uv takes that time as now for a relative exclude-newer", rows: uvRows[1:2]},
+	// pnpm 11.29.1 and 12.29.0 (CHECKED; not behind a debug build): every
+	// pending dependency build is approved and run, in CI too.
+	{name: "PNPM_AUTO_APPROVE_BUILDS_FOR_TESTS", exact: true, off: true, does: "pnpm approves and runs every pending dependency build", rows: pnpmRows[1:2],
+		when: func(c *runCtx, _ string) bool { return !pnpmBelow11(c) }},
 	{name: "PIP_CONFIG_FILE", exact: true, file: true, does: "pip reads that file last (or none for /dev/null), which can name another interpreter", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool {
 			v := c.env["PIP_CONFIG_FILE"]
@@ -225,12 +264,40 @@ var codeSwitches = []codeSwitch{
 		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_USER_HOME", c.opts.Home, ".bundle") }},
 	{name: "BUNDLE_APP_CONFIG", exact: true, file: true, does: bundleApp, rows: bundlerRows,
 		present: func(c *runCtx, _ []string) bool { return c.mayExist(c.env["BUNDLE_APP_CONFIG"], "config") }},
+	// Decision 60 (envinventory.go, CHECKED in Bundler 4.1.2 and RubyGems
+	// 3.4.20 and 3.6.9): BUNDLE_IGNORE_CONFIG makes Bundler read neither its
+	// global nor its app config, where sch writes the cooldown; a
+	// BUNDLE_VERSION other than system makes bundle install that Bundler
+	// and run it (any release, 2.x without a cooldown too), as
+	// GEM_REQUIREMENT_BUNDLER limits which one RubyGems activates.
+	{name: "BUNDLE_IGNORE_CONFIG", exact: true, off: true, does: "Bundler reads neither its global nor its app config", rows: bundlerRows},
+	{name: "BUNDLE_VERSION", exact: true, does: "bundle runs the Bundler release that names", rows: bundlerRows,
+		present: func(c *runCtx, _ []string) bool { return c.env["BUNDLE_VERSION"] != "system" }},
+	{name: "GEM_REQUIREMENT_BUNDLER", exact: true, does: "RubyGems activates the Bundler release that allows", rows: bundlerRows},
 	{name: "BUNDLE_GEMFILE", exact: true, file: true, does: bundleApp, rows: bundlerRows,
 		present: func(c *runCtx, _ []string) bool {
 			return c.env["BUNDLE_APP_CONFIG"] == "" && c.mayExist(filepath.Dir(c.env["BUNDLE_GEMFILE"]), ".bundle", "config")
 		}},
 	{name: "GOENV", exact: true, file: true, does: "go reads that env file instead (or none, for off)", rows: goRows,
 		when: func(c *runCtx, _ string) bool { return !c.sameDir("GOENV", c.xdg, "go", "env") }},
+	// Decision 60, MEASURED (round 2E-zshenv-followup2-7, x7-go.sh, go
+	// 1.25.14): GOROOT naming another tree made go read that tree's go.env
+	// (GONOSUMDB=* there, under a user env file that set GOSUMDB); and
+	// GOFLAGS=-modfile= made go take module hashes from that go.mod's go.sum,
+	// where a module the checksum database refused (from the same proxy,
+	// without it) was built and ran. GOROOT counts unless it is the one the
+	// go found reports in a clean environment.
+	{name: "GOROOT", exact: true, file: true, does: "go reads the go.env of that tree", rows: goRows,
+		when: func(c *runCtx, _ string) bool {
+			return c.rowFound(goRows[0]) && (c.goRoot == "" || !sameLocDir(c.env["GOROOT"], c.goRoot))
+		}},
+	{name: "GOFLAGS", exact: true, file: true, does: "-modfile makes go take module hashes from the go.sum beside that go.mod", rows: goRows[:1],
+		present: func(c *runCtx, _ []string) bool { return goflagsModfile(c.env["GOFLAGS"]) }},
+	// CHECKED (go 1.25.14, cmd/go/internal/modload): a go.work names the
+	// modules go builds and replaces others with local directories, which
+	// no checksum covers; "auto" (the default) and "off" name none.
+	{name: "GOWORK", exact: true, file: true, does: "go builds the modules and replacements that go.work names", rows: goRows[:1],
+		present: func(c *runCtx, _ []string) bool { v := c.env["GOWORK"]; return v != "auto" && v != "off" }},
 	{name: "BUN_OPTIONS", exact: true, file: true, does: "bun takes another bunfig or release age from it", rows: bunRows, when: bunOptionsOff},
 	{name: "COREPACK_ENV_FILE", exact: true, file: true, does: "a Corepack shim takes COREPACK_HOME and its other settings from that file", rows: corepackRows,
 		when: corepackFound,
@@ -242,6 +309,109 @@ var codeSwitches = []codeSwitch{
 		present: func(c *runCtx, _ []string) bool { return probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]) == "" }},
 	{name: "CARGO_HOME", exact: true, file: true, does: "cargo reads its config under that path as it is, verify under the default", rows: cargoRows,
 		present: func(c *runCtx, _ []string) bool { return probe.CleanAbsEnv(c.env["CARGO_HOME"]) == "" }},
+
+	// Decision 60 (ZFU2f-4): a metadata cache the session chooses. Each was
+	// MEASURED (round 2E-zshenv-followup2-7, x7-cache.sh, x7-cache2.sh): a
+	// cache seeded by an older install, with the young release's publish
+	// time set to 2020 in it, let that release in; without the variable the
+	// gate refused it. npm 11.21.3 (its cacache entry, rewritten through
+	// npm's own cacache); pnpm 10.34.10 (metadata-ff-v1.3/<registry>/
+	// <name>.json); pnpm 11.29.1 and 12.29.0 (v12/metadata/<registry>/
+	// <name>.jsonl, a "pnpm-meta-v1" header line, then JSON); yarn 4.19.0
+	// (<global folder>/metadata/npm/). YARN_CACHE_FOLDER did not: yarn 4
+	// keeps its global cache under the global folder. Not taken where the
+	// value is the tool's own default directory. A forged cache at that
+	// default answers too (npm's ~/.npm did): a file of the user's own,
+	// deferred with decisions 51 and 53 (README known limits).
+	{name: "npm_config_cache", file: true, dir: true, does: cacheDoes, rows: npmRows,
+		when: func(c *runCtx, _ string) bool { return c.cacheSwitchOff("npm_config_cache", npmCacheDir) }},
+	{name: "npm_config_cache_dir", file: true, dir: true, does: cacheDoes, rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool {
+			return pnpmBelow11(c) && c.cacheSwitchOff("npm_config_cache_dir", pnpmCacheDir)
+		}},
+	{name: "pnpm_config_cache_dir", file: true, dir: true, does: cacheDoes, rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool {
+			return !pnpmIs10(c) && c.cacheSwitchOff("pnpm_config_cache_dir", pnpmCacheDir)
+		}},
+	{name: "YARN_GLOBAL_FOLDER", file: true, dir: true, does: cacheDoes, rows: yarnBerryRows,
+		when: func(c *runCtx, _ string) bool { return c.cacheSwitchOff("YARN_GLOBAL_FOLDER", yarnGlobalFolder) }},
+	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "pnpm takes package metadata, publish times included, from its cache under that directory", rows: pnpmRows, loc: pnpmCacheDir,
+		vars: []string{"XDG_CACHE_HOME"}},
+	{name: "XDG_DATA_HOME", exact: true, file: true, dir: true, does: "yarn takes package metadata, publish times included, from its global folder under that directory", rows: yarnBerryRows, loc: yarnGlobalFolder,
+		vars: []string{"XDG_DATA_HOME"}},
+
+	// Decision 60: pnpm 12's own directories outside its config dir
+	// (CHECKED in its source, tag v12.29.0, config/src/dirs.rs): the pnpm
+	// home's pnpm-workspace.yaml holds the settings of every -g command
+	// (minimumReleaseAge, allowBuilds), and its store holds the pnpm a
+	// packageManager switch runs; the state directory holds what its global
+	// shims trust and run; PNPM_CONFIG_HOME replaces the config dir whole.
+	// verify reads none of them, so a session that moves one is GAP; the
+	// default places are the user's own files (decisions 51 and 53).
+	{name: "PNPM_HOME", exact: true, file: true, dir: true, does: "pnpm 12 takes the settings of -g commands, and the pnpm releases it switches to, from the pnpm home that picks", rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool { return pnpmFrom12(c) }, loc: pnpmHomeDir, vars: []string{"PNPM_HOME", "XDG_DATA_HOME"}},
+	{name: "XDG_STATE_HOME", exact: true, file: true, dir: true, does: "pnpm 12's global shims run what its state directory under that path trusts", rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool { return pnpmFrom12(c) }, loc: pnpmStateDir, vars: []string{"XDG_STATE_HOME"}},
+	{name: "PNPM_CONFIG_HOME", exact: true, file: true, does: "pnpm 12 reads its config.yaml there", rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool { return pnpmFrom12(c) }, loc: pnpmConfigDir, vars: []string{"PNPM_CONFIG_HOME"}},
+
+	// Decision 60: the metadata caches of pip, uv, Poetry and bun under
+	// XDG_CACHE_HOME (CHECKED in their source, envinventory.go): each keeps
+	// index pages, upload or publish times included, that it uses without
+	// asking the index while they are fresh (pip 26.3.1 does not revalidate
+	// them at all). REASONED that a forged entry answers the gate, as the
+	// caches above were MEASURED to. The tools' own cache-dir variables
+	// (PIP_CACHE_DIR, UV_CACHE_DIR, POETRY_CACHE_DIR, BUN_INSTALL_CACHE_DIR)
+	// are not measured and stay on the unreviewed-variables row.
+	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "pip takes index pages, upload times included, from its cache under that directory", rows: pipRows,
+		loc: pipCacheDir, vars: []string{"XDG_CACHE_HOME"}},
+	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "uv takes index pages, upload times included, from its cache under that directory", rows: uvRows,
+		loc: uvCacheDir, vars: []string{"XDG_CACHE_HOME"}},
+	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "Poetry takes index pages, upload times included, from its cache under that directory", rows: poetryRows,
+		loc: poetryCacheDir, vars: []string{"XDG_CACHE_HOME"}},
+	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "bun takes package manifests, publish times included, from its cache under that directory", rows: bunRows,
+		loc: bunCacheDir, vars: []string{"XDG_CACHE_HOME", "BUN_INSTALL"}},
+
+	// Composer 2.11.4 on Linux (CHECKED): its cache is
+	// (XDG_CACHE_HOME, else ~/.cache)/composer where neither
+	// COMPOSER_CACHE_DIR nor COMPOSER_HOME is set (a legacy ~/.composer with
+	// a cache in it comes first; counted here all the same, the safe side).
+	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "Composer takes package metadata from its cache under that directory", rows: composerRows,
+		when: func(c *runCtx, _ string) bool {
+			return c.env["COMPOSER_CACHE_DIR"] == "" && c.env["COMPOSER_HOME"] == ""
+		},
+		loc: composerCacheDir, vars: []string{"XDG_CACHE_HOME"}},
+
+	// Decision 60: pip 26.3.1 on macOS reads its user config dir from an
+	// absolute XDG_DATA_HOME (pip there, when it exists) and its site config
+	// from each absolute XDG_DATA_DIRS entry (CHECKED, platformdirs 4.12.4).
+	{name: "XDG_DATA_HOME", exact: true, file: true, does: "pip reads the pip.conf under that directory", rows: pipRows,
+		present: func(c *runCtx, _ []string) bool {
+			v := c.env["XDG_DATA_HOME"]
+			return goosDarwin && filepath.IsAbs(v) && c.mayExist(v, "pip", "pip.conf")
+		}},
+	{name: "XDG_DATA_DIRS", exact: true, file: true, does: "pip reads the pip.conf in a directory that lists", rows: pipRows,
+		present: func(c *runCtx, _ []string) bool { return goosDarwin && c.dataDirsHold("pip", "pip.conf") }},
+
+	// Decision 60: a site configuration directory pip or uv reads that
+	// verify's run of it does not (ZFU2f-3: a pip.conf there whose python=
+	// ran another pip, MEASURED by review 6).
+	{name: "XDG_CONFIG_DIRS", exact: true, file: true, does: "pip reads the pip.conf in a directory that lists", rows: pipRows,
+		present: func(c *runCtx, _ []string) bool { return c.configDirsHold("pip", "pip.conf") }},
+	{name: "XDG_CONFIG_DIRS", exact: true, file: true, does: "uv reads the uv.toml in a directory that lists", rows: uvRows,
+		present: func(c *runCtx, _ []string) bool { return c.configDirsHold("uv", "uv.toml") }},
+}
+
+// goflagsModfile reports whether a GOFLAGS value sets -modfile. go reads
+// GOFLAGS as space-separated -flag=value words, one or two dashes.
+func goflagsModfile(v string) bool {
+	for _, f := range strings.Fields(v) {
+		f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
+		if f == "modfile" || strings.HasPrefix(f, "modfile=") {
+			return true
+		}
+	}
+	return false
 }
 
 // yarnIgnorePath reports whether yarn ignores yarnPath in this session: some
@@ -266,6 +436,8 @@ func yarnIgnorePath(env map[string]string) bool {
 func (c *runCtx) codeSwitchNames(sw codeSwitch) []string {
 	var names []string
 	switch {
+	case sw.loc != nil:
+		names = c.locNames(sw.loc)
 	case sw.exact:
 		for _, n := range append([]string{sw.name}, sw.also...) {
 			if c.env[n] != "" {
@@ -294,15 +466,26 @@ func (c *runCtx) codeSwitchNames(sw codeSwitch) []string {
 // own value, or one only a tool version not found reads, points nowhere new.
 func (c *runCtx) switchTaken(sw codeSwitch) []string {
 	names := c.codeSwitchNames(sw)
-	if len(names) == 0 || sw.when == nil {
+	if len(names) == 0 || (sw.when == nil && sw.loc == nil) {
 		return names
 	}
 	for _, r := range sw.rows {
-		if sw.when(c, r) {
+		if (sw.when == nil || sw.when(c, r)) && (sw.loc == nil || c.rowFound(r)) {
 			return names
 		}
 	}
 	return nil
+}
+
+// rowFound reports whether the report has row with a status other than N/A:
+// the tool it belongs to was found.
+func (c *runCtx) rowFound(row string) bool {
+	for _, r := range c.report.Rows {
+		if r.Protection == row && r.Status != StatusNA {
+			return true
+		}
+	}
+	return false
 }
 
 // gradeCodeSwitches makes GAP each gate row that a switch set in the session
@@ -315,7 +498,7 @@ func (c *runCtx) gradeCodeSwitches() {
 			continue
 		}
 		var parts []string
-		code, file := false, false
+		code, file, dir, off := false, false, false, false
 		for _, sw := range codeSwitches {
 			if !slices.Contains(sw.rows, row.Protection) {
 				continue
@@ -326,22 +509,21 @@ func (c *runCtx) gradeCodeSwitches() {
 			}
 			sort.Strings(names)
 			parts = append(parts, fmt.Sprintf("%s (%s)", envNameList(names), sw.does))
-			if sw.file {
+			switch {
+			case sw.off:
+				off = true
+			case sw.dir:
+				dir = true
+			case sw.file:
 				file = true
-			} else {
+			default:
 				code = true
 			}
 		}
 		if len(parts) == 0 {
 			continue
 		}
-		why := "verify cannot confirm what that other code enforces (decision 55)"
-		switch {
-		case code && file:
-			why = "verify cannot confirm what that other code or file enforces (decisions 55 and 59)"
-		case file:
-			why = "verify cannot confirm what that file sets (decision 59)"
-		}
+		why := switchWhy(code, file, dir, off)
 		c.report.Rows[i] = Row{
 			Status:     StatusGAP,
 			Evidence:   EvidencePresent,
@@ -351,6 +533,50 @@ func (c *runCtx) gradeCodeSwitches() {
 		}
 		c.report.meta[i].class = ClassConfig
 	}
+}
+
+// switchWhy is why a row with switches of these kinds is GAP: other code
+// (decision 55), another settings file (decision 59), another directory of
+// package metadata or another location (decision 60), or a setting whose
+// value turns the gate off (decision 60).
+func switchWhy(code, file, dir, off bool) string {
+	if off && !code && !file && !dir {
+		return "that setting turns the gate off (decision 60)"
+	}
+	var what, decs []string
+	add := func(w, d string) {
+		what = append(what, w)
+		if !slices.Contains(decs, d) {
+			decs = append(decs, d)
+		}
+	}
+	if code {
+		add("other code", "55")
+	}
+	if file {
+		add("file", "59")
+	}
+	if dir {
+		add("directory", "60")
+	}
+	if off {
+		add("setting", "60")
+	}
+	if len(what) == 1 {
+		switch {
+		case code:
+			return "verify cannot confirm what that other code enforces (decision 55)"
+		case file:
+			return "verify cannot confirm what that file sets (decision 59)"
+		}
+		return "verify cannot confirm what that directory holds (decision 60)"
+	}
+	last := len(what) - 1
+	dec := "(decision " + decs[0] + ")"
+	if n := len(decs) - 1; n > 0 {
+		dec = "(decisions " + strings.Join(decs[:n], ", ") + " and " + decs[n] + ")"
+	}
+	return "verify cannot confirm what that " + strings.Join(what[:last], ", ") + " or " + what[last] + " enforces " + dec
 }
 
 // setIn reports whether env sets each of names, by its tool's name rule
@@ -364,28 +590,33 @@ func setIn(env map[string]string, names ...string) bool {
 	return true
 }
 
-// corepackShim reports whether bin, the path the yarn or pnpm verify found
-// resolves to, is a Corepack shim: corepack's dist/<name>.js, which
+// corepackShim reports whether bin, the path the yarn, pnpm or npm verify
+// found resolves to, is a Corepack shim: corepack's dist/<name>.js, which
 // `corepack enable` and npm's bin links point at, or one of its shims/
-// scripts (CHECKED, corepack 0.36.0). ZFU2d-2: COREPACK_HOME changes what
-// runs only there; a yarn or pnpm installed on its own reads no
-// COREPACK_HOME (MEASURED by the review: yarn 4.19.0 stayed hardened).
+// scripts (CHECKED, corepack 0.36.0; `corepack enable npm` links npm and
+// npx, ZFU2f-2). ZFU2d-2: Corepack's home changes what runs only there; a
+// yarn or pnpm installed on its own reads no COREPACK_HOME (MEASURED by the
+// review: yarn 4.19.0 stayed hardened).
 func corepackShim(bin string) bool {
 	dir := filepath.Dir(bin)
 	if d := filepath.Base(dir); (d != "dist" && d != "shims") || filepath.Base(filepath.Dir(dir)) != "corepack" {
 		return false
 	}
-	return slices.Contains([]string{"yarn", "yarn.js", "yarnpkg", "yarnpkg.js", "pnpm", "pnpm.js", "pnpx", "pnpx.js"}, filepath.Base(bin))
+	return slices.Contains([]string{"yarn", "yarn.js", "yarnpkg", "yarnpkg.js", "pnpm", "pnpm.js", "pnpx", "pnpx.js", "npm", "npm.js", "npx", "npx.js"}, filepath.Base(bin))
 }
 
-// corepackFound: COREPACK_HOME turns a yarn row off only when the yarn
-// found is a Corepack shim, and a pnpm row when the pnpm found is: the file
+// corepackFound: Corepack's home turns a yarn row off only when the yarn
+// found is a Corepack shim, a pnpm row when the pnpm found is, and an npm
+// row when the npm found is (decision 60): the file
 // its PATH entry resolves to, links followed (`corepack enable` links
 // yarn and pnpm to dist/). One that cannot be examined counts.
 func corepackFound(c *runCtx, row string) bool {
 	tool := "pnpm"
-	if strings.HasPrefix(row, "yarn ") {
+	switch {
+	case strings.HasPrefix(row, "yarn "):
 		tool = "yarn"
+	case strings.HasPrefix(row, "npm "):
+		tool = "npm"
 	}
 	h, err := c.opts.Resolver.OpenFile(c.checkedTools[tool], c.opts.Policy)
 	if err != nil {
@@ -399,6 +630,12 @@ func corepackFound(c *runCtx, row string) bool {
 // it did not say (the safe side, for a setting only pnpm 10 reads).
 func pnpmBelow11(c *runCtx) bool {
 	return c.pnpmVer == nil || c.pnpmVer.Less(policy.MustVersion("11.0.0"))
+}
+
+// pnpmFrom12 reports whether the pnpm found may be 12 or later: it is, or it
+// did not say (the safe side, for a setting only pnpm 12 reads).
+func pnpmFrom12(c *runCtx) bool {
+	return c.pnpmVer == nil || !c.pnpmVer.Less(policy.MustVersion("12.0.0"))
 }
 
 // pnpmIs10 reports whether the pnpm found said it is older than 11 (for a

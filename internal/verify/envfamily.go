@@ -97,10 +97,6 @@ var envFamilies = []envFamily{
 			"verify-deps-before-run": {why: famVerPnpm + ": whether pnpm run first checks, or installs, the dependencies; an install it starts is gated as any other (pnpm run sets it to false for its scripts)"},
 			"verify-store-integrity": {why: famVerPnpm + ": sch writes true to pnpm's rc and pnpm run passes it on; only true, which checks the store's files",
 				ok: func(c *runCtx, v string) bool { return v == "true" }},
-			"cache": {why: famVerNpm + ": npm's cache directory; only npm's default, ~/.npm (definitions.js; npm run passes it on)",
-				ok: func(c *runCtx, v string) bool {
-					return c.opts.Home != "" && sameCleanPath(v, filepath.Join(c.opts.Home, ".npm"))
-				}},
 			"init-module": {why: famVerNpm + ": the module npm init loads; only npm's own, or its default ~/.npm-init.js (npm run passes it on)",
 				ok: func(c *runCtx, v string) bool {
 					return sameCleanPath(v, c.npmOwn("init-module")) || (c.opts.Home != "" && sameCleanPath(v, filepath.Join(c.opts.Home, ".npm-init.js")))
@@ -173,11 +169,13 @@ var envFamilies = []envFamily{
 	{label: "Corepack", tools: []string{"corepack"}, in: exactFamily("COREPACK_"),
 		allow: map[string]famEntry{
 			"COREPACK_ENABLE_DOWNLOAD_PROMPT": {why: famVerCorepack + ": only whether it asks before a download (it prompts on 1 only); a Corepack shim sets it for the tool it runs"},
-			"COREPACK_ROOT":                   {why: famVerCorepack + ": Corepack sets it to its own directory for the tool it runs and does not read it; Yarn Classic only skips a notice"},
-			"COREPACK_ENABLE_AUTO_PIN":        {why: famVerCorepack + ": only whether it writes the release already running into packageManager (on 1 only)"},
-			"COREPACK_NPM_TOKEN":              {why: famVerCorepack + ": a credential for the registry Corepack downloads from; it does not change that registry"},
-			"COREPACK_NPM_USERNAME":           {why: famVerCorepack + ": as COREPACK_NPM_TOKEN"},
-			"COREPACK_NPM_PASSWORD":           {why: famVerCorepack + ": as COREPACK_NPM_TOKEN"},
+			"COREPACK_ROOT": {why: famVerCorepack + ": Corepack sets it for the tool it runs and does not read it. Set by hand (CHECKED, round 7): pnpm 10, 11 and 12 stop switching to the" +
+				" packageManager release, so the pnpm verify asked runs; Yarn Classic, whose rows are GAP already, runs in a project pinned to another manager; yarn 4's script shims run" +
+				" $COREPACK_ROOT/dist/yarn.js inside scripts only, which the gate blocks"},
+			"COREPACK_ENABLE_AUTO_PIN": {why: famVerCorepack + ": only whether it writes the release already running into packageManager (on 1 only)"},
+			"COREPACK_NPM_TOKEN":       {why: famVerCorepack + ": a credential for the registry Corepack downloads from; it does not change that registry"},
+			"COREPACK_NPM_USERNAME":    {why: famVerCorepack + ": as COREPACK_NPM_TOKEN"},
+			"COREPACK_NPM_PASSWORD":    {why: famVerCorepack + ": as COREPACK_NPM_TOKEN"},
 		}},
 	{label: "bun", tools: []string{"bun"}, in: exactFamily("BUN_"),
 		allow: map[string]famEntry{
@@ -227,11 +225,12 @@ func (c *runCtx) familyToolFound(f envFamily) bool {
 	return false
 }
 
-// corepackShimFound reports whether the yarn or the pnpm verify found is a
-// Corepack shim (corepackFound).
+// corepackShimFound reports whether the yarn, the pnpm or the npm verify
+// found is a Corepack shim (corepackFound).
 func (c *runCtx) corepackShimFound() bool {
 	return (c.checkedTools["yarn"] != "" && corepackFound(c, "yarn hardening")) ||
-		(c.checkedTools["pnpm"] != "" && corepackFound(c, "pnpm age gate"))
+		(c.checkedTools["pnpm"] != "" && corepackFound(c, "pnpm age gate")) ||
+		(c.checkedTools["npm"] != "" && corepackFound(c, "npm age gate"))
 }
 
 // switchMatches reports whether name is a spelling sw is read by, whatever
@@ -239,7 +238,7 @@ func (c *runCtx) corepackShimFound() bool {
 func switchMatches(sw codeSwitch, name string) bool {
 	switch {
 	case sw.exact:
-		return name == sw.name || slices.Contains(sw.also, name)
+		return name == sw.name || slices.Contains(sw.also, name) || slices.Contains(sw.vars, name)
 	case sw.fold:
 		return asciiLower(name) == asciiLower(sw.name)
 	}
@@ -255,8 +254,9 @@ func (c *runCtx) envReviewed(f envFamily, name, key, v string, layer map[string]
 		return true
 	}
 	if layer[k] {
-		// The env layer's own names: the propagation row compares each
-		// value with the layer's (ZSH1-4).
+		// The env layer's own names, where the propagation row compared
+		// each value with the layer's (ZSH1-4); not where that row is N/A
+		// or never got to the values (ZFU2f-10).
 		return true
 	}
 	for _, sw := range codeSwitches {
@@ -281,14 +281,7 @@ func (c *runCtx) envReviewed(f envFamily, name, key, v string, layer map[string]
 // a covered tool's own family that verify neither judges nor has on its
 // reviewed list (decision 59).
 func (c *runCtx) checkUnreviewedEnvNames() {
-	layer := map[string]bool{}
-	if vars, ok := c.envLayerVars(); ok {
-		for _, v := range vars {
-			if v.known {
-				layer[envKey(v.name)] = true
-			}
-		}
-	}
+	layer := c.layerCompared
 	byFam := make([][]string, len(envFamilies))
 	for name, v := range c.env {
 		i, key, ok := envFamilyOf(name)
@@ -341,15 +334,13 @@ func (c *runCtx) ownNodeGyp(v string) bool {
 			inOwn = true
 		}
 	}
-	if !inOwn && c.checkedTools["pnpm"] != "" && corepackFound(c, "pnpm age gate") {
-		// A Corepack shim runs the pnpm in Corepack's cache (Corepack
-		// 0.36.0: COREPACK_HOME, else $XDG_CACHE_HOME/node/corepack, else
-		// ~/.cache/node/corepack; COREPACK_HOME is a switch of its own).
-		cache := probe.CleanAbsEnv(c.env["XDG_CACHE_HOME"])
-		if cache == "" && c.opts.Home != "" {
-			cache = filepath.Join(c.opts.Home, ".cache")
-		}
-		inOwn = cache != "" && strings.HasPrefix(cv, filepath.Join(cache, "node", "corepack", "v1", "pnpm")+"/")
+	if !inOwn && c.opts.Home != "" && c.checkedTools["pnpm"] != "" && corepackFound(c, "pnpm age gate") {
+		// A Corepack shim runs the pnpm in Corepack's home. Only the
+		// default home, ~/.cache/node/corepack, is the shim's own: a home
+		// the session picks (COREPACK_HOME, XDG_CACHE_HOME, LOCALAPPDATA)
+		// is a switch of its own (decision 60, ZFU2f-6).
+		home, _ := corepackHome(c.verifyLocEnv(), c.opts.Home)
+		inOwn = strings.HasPrefix(cv, filepath.Join(home, "v1", "pnpm")+"/")
 	}
 	if !inOwn {
 		return false

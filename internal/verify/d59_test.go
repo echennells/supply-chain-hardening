@@ -43,7 +43,7 @@ func d59Gap(t *testing.T, label string, rep Report, gap, names []string, code bo
 		r := zfu3Row(rep, p)
 		why := has58(r.Detail)
 		if code {
-			why = strings.Contains(r.Detail, "decision 55") || strings.Contains(r.Detail, "decisions 55 and 59")
+			why = strings.Contains(r.Detail, "(decision 55)") || strings.Contains(r.Detail, "(decisions 55 ")
 		}
 		if r.Status != StatusGAP || !why {
 			t.Errorf("%s: %q is %+v, want a GAP for the switch", label, p, r)
@@ -413,9 +413,9 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 			"npm_config_//r.example/:_authToken": "zzv"}, nil},
 		{"npm own values", npm, map[string]string{"npm_config_cache": "/home/u/.npm", "npm_config_init_module": "/home/u/.npm-init.js", "npm_config_registry": "https://registry.npmjs.org/",
 			"npm_config_save_exact": "true", "npm_config_verify_store_integrity": "true", "npm_config__jsr_registry": "https://npm.jsr.io/"}, nil},
-		{"npm other values", npm, map[string]string{"npm_config_cache": "/zzv/c", "NPM_CONFIG_REGISTRY": "https://zzv.example/", "npm_config_save_exact": "false",
+		{"npm other values", npm, map[string]string{"NPM_CONFIG_REGISTRY": "https://zzv.example/", "npm_config_save_exact": "false",
 			"npm_config__jsr_registry": "https://zzv.example/", "npm_config_node_gyp": "/zzv/node-gyp.js", "npm_config_minimum_release_age_strict": "false"},
-			[]string{"npm_config_cache", "NPM_CONFIG_REGISTRY", "npm_config_save_exact", "npm_config__jsr_registry", "npm_config_node_gyp", "npm_config_minimum_release_age_strict"}},
+			[]string{"NPM_CONFIG_REGISTRY", "npm_config_save_exact", "npm_config__jsr_registry", "npm_config_node_gyp", "npm_config_minimum_release_age_strict"}},
 		{"npm strict true", npm, map[string]string{"npm_config_minimum_release_age_strict": "true"}, nil},
 		{"npm unlisted", npm, map[string]string{"npm_config_yes": "true", "npm_config_call": "zzv", "Npm_Config_Script_Shell": "/zzv/sh", "npm_config_//r.example/:registry": "zzv"},
 			[]string{"npm_config_yes", "npm_config_call", "Npm_Config_Script_Shell", "npm_config_//r.example/:registry"}},
@@ -426,8 +426,8 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 		{"pnpm", pnpm10, map[string]string{"pnpm_config_verify_deps_before_run": "false", "PNPM_CONFIG_STORE_DIR": "/zzv", "Pnpm_Config_Store_Dir": "/zzv", "pnpm_config_dir": "/zzv"},
 			[]string{"PNPM_CONFIG_STORE_DIR", "pnpm_config_dir"}},
 		// Yarn: its camelcase rule, any case.
-		{"yarn", zfu3Yarn, map[string]string{"YARN_VERSION": "1.22.22", "yarn_ignore_path": "1", "YARN_NPM_REGISTRY_SERVER": "https://zzv.example/", "Yarn_Global_Folder": "/zzv"},
-			[]string{"YARN_NPM_REGISTRY_SERVER", "Yarn_Global_Folder"}},
+		{"yarn", zfu3Yarn, map[string]string{"YARN_VERSION": "1.22.22", "yarn_ignore_path": "1", "YARN_NPM_REGISTRY_SERVER": "https://zzv.example/", "Yarn_Cache_Folder": "/zzv"},
+			[]string{"YARN_NPM_REGISTRY_SERVER", "Yarn_Cache_Folder"}},
 		{"yarn judged", zfu3Yarn, map[string]string{"YARN_ENABLE_SCRIPTS": "false", "yarn_npm_minimal_age_gate": "2880", "YARN_RC_FILENAME": ".zzv.yml", "YARN_ENABLE__SCRIPTS": "zzv"}, nil},
 		// pip: PIP_, exact upper-case prefix.
 		{"pip", zfu3Pip(t), map[string]string{"PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_INDEX_URL": "https://zzv.example/", "PIP_NO_CACHE_DIR": "1", "pip_index_url": "zzv"},
@@ -442,7 +442,9 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 		{"cargo", map[string]map[string]string{"cargo": {"--version": "cargo 1.95.0\n"}}, map[string]string{"CARGO_HOME": "/zzv", "CARGO_TARGET_DIR": "/zzv", "CARGO_REGISTRIES_X_INDEX": "zzv"},
 			[]string{"CARGO_TARGET_DIR", "CARGO_REGISTRIES_X_INDEX"}},
 		{"bun", map[string]map[string]string{"bun": {"--version": "1.4.5\n"}}, map[string]string{"BUN_INSTALL": "/home/u/.bun", "BUN_CONFIG_REGISTRY": "zzv", "BUN_OPTIONS": "--smol"}, []string{"BUN_CONFIG_REGISTRY"}},
-		{"bun, another BUN_INSTALL", map[string]map[string]string{"bun": {"--version": "1.4.5\n"}}, map[string]string{"BUN_INSTALL": "/zzv"}, []string{"BUN_INSTALL"}},
+		// Another BUN_INSTALL moves bun's cache: a decision-60 redirect
+		// (TestD60_Caches), no longer an unreviewed name.
+		{"bun, another BUN_INSTALL", map[string]map[string]string{"bun": {"--version": "1.4.5\n"}}, map[string]string{"BUN_INSTALL": "/zzv"}, nil},
 		// Corepack: only where the yarn or pnpm found is a shim.
 		{"corepack, plain yarn", zfu3Yarn, map[string]string{"COREPACK_NPM_REGISTRY": "zzv", "COREPACK_ROOT": "/zzv"}, nil},
 	})

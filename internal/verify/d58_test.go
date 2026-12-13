@@ -24,6 +24,12 @@ import (
 // files (a body starting "#!").
 func d58Run(t *testing.T, tools map[string]map[string]string, env, files, links map[string]string) Report {
 	t.Helper()
+	return d58RunWith(t, tools, env, files, links, nil)
+}
+
+// d58RunWith is d58Run with mod applied to the options first.
+func d58RunWith(t *testing.T, tools map[string]map[string]string, env, files, links map[string]string, mod func(*Options)) Report {
+	t.Helper()
 	tr := testfs.New(t)
 	dirs := []string{"/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work", "/work/ws"}
 	for _, p := range append(slices.Collect(maps.Keys(files)), slices.Collect(maps.Keys(links))...) {
@@ -55,20 +61,29 @@ func d58Run(t *testing.T, tools map[string]map[string]string, env, files, links 
 	defer r.Close()
 	e := map[string]string{"PATH": "/usr/bin"}
 	maps.Copy(e, env)
-	return Run(Options{
+	opts := Options{
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
 			return out, ok
 		},
-	})
+	}
+	if mod != nil {
+		mod(&opts)
+	}
+	return Run(opts)
 }
 
 // has58 reports whether a row's detail gives a settings file as the reason:
 // decision 58, bounded by decision 59.
 func has58(detail string) bool {
-	return strings.Contains(detail, "(decision 59)") || strings.Contains(detail, "(decisions 55 and 59)")
+	for _, w := range []string{"(decision 59)", "(decision 60)", "(decisions 55 and 59)", "(decisions 55 and 60)", "(decisions 59 and 60)", "(decisions 55, 59 and 60)"} {
+		if strings.Contains(detail, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // d58Case: with env in the session, each row in gap is a decision-58 GAP
@@ -393,7 +408,7 @@ func TestD58_BundlerConfig(t *testing.T) {
 // 8465114 both go rows keep their status where GOTOOLCHAIN is set.
 func TestD58_GoEnv(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"go": {
-		"env -json GOTOOLCHAIN GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS": `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`,
+		d60GoEnvArgs: d60GoEnvOut,
 	}}, files: map[string]string{"/work/zzv-go/env": "GONOSUMDB=*\n"}, links: map[string]string{"/work/zzv-loop": "zzv-loop"},
 		rows: []string{"go checksum verification", "go toolchain switching"}}
 	d58Check(t, s, []d58Case{
@@ -492,7 +507,9 @@ func TestD58_CorepackHomeOnlyForAShim(t *testing.T) {
 			t.Errorf("%s: value printed", tc.label)
 		}
 	}
-	if !corepackShim("/opt/node/lib/node_modules/corepack/dist/pnpm.js") || corepackShim("/opt/node/lib/node_modules/corepack/dist/npm.js") ||
+	// Decision 60 (ZFU2f-2): `corepack enable npm` makes npm and npx shims.
+	if !corepackShim("/opt/node/lib/node_modules/corepack/dist/pnpm.js") || !corepackShim("/opt/node/lib/node_modules/corepack/dist/npm.js") ||
+		!corepackShim("/x/corepack/shims/npx") || corepackShim("/opt/node/lib/node_modules/npm/bin/npm-cli.js") ||
 		corepackShim("/usr/bin/yarn") || !corepackShim("/x/corepack/shims/pnpx") || corepackShim("/x/corepack/bin/yarn") {
 		t.Error("corepackShim")
 	}
