@@ -38,6 +38,10 @@ func (c *runCtx) verifyLocEnv() map[string]string {
 	return e
 }
 
+// absPath reports whether p is an absolute path, as filepath.IsAbs does on
+// Linux and macOS (a string test; the tools' own rule).
+func absPath(p string) bool { return strings.HasPrefix(p, "/") }
+
 // sameLocDir reports whether a and b are the same absolute directory. A
 // relative one is taken from where the tool runs, which verify does not
 // know, so it is never the same.
@@ -186,7 +190,7 @@ func pnpmHomeDir(env map[string]string, home string) (string, string) {
 // XDG_STATE_HOME/pnpm when that is absolute (any other value is ignored),
 // else ~/.local/state/pnpm, on macOS too.
 func pnpmStateDir(env map[string]string, home string) (string, string) {
-	if v := env["XDG_STATE_HOME"]; filepath.IsAbs(v) {
+	if v := env["XDG_STATE_HOME"]; absPath(v) {
 		return filepath.Join(v, "pnpm"), "XDG_STATE_HOME"
 	}
 	return filepath.Join(home, ".local", "state", "pnpm"), ""
@@ -217,7 +221,7 @@ func pnpmConfigDir(env map[string]string, home string) (string, string) {
 // (26.3.1; older pip keeps ~/Library/Caches/pip, the safe side here), else
 // ~/.cache/pip or ~/Library/Caches/pip.
 func pipCacheDir(env map[string]string, home string) (string, string) {
-	if v := strings.TrimSpace(env["XDG_CACHE_HOME"]); v != "" && (!goosDarwin || filepath.IsAbs(v)) {
+	if v := strings.TrimSpace(env["XDG_CACHE_HOME"]); v != "" && (!goosDarwin || absPath(v)) {
 		return filepath.Join(v, "pip"), "XDG_CACHE_HOME"
 	}
 	if goosDarwin {
@@ -231,7 +235,7 @@ func pipCacheDir(env map[string]string, home string) (string, string) {
 // (a legacy ~/Library/Caches/uv that exists comes first, whatever the
 // session sets, so it is the same for verify).
 func uvCacheDir(env map[string]string, home string) (string, string) {
-	if v := env["XDG_CACHE_HOME"]; filepath.IsAbs(v) {
+	if v := env["XDG_CACHE_HOME"]; absPath(v) {
 		return filepath.Join(v, "uv"), "XDG_CACHE_HOME"
 	}
 	return filepath.Join(home, ".cache", "uv"), ""
@@ -242,7 +246,7 @@ func uvCacheDir(env map[string]string, home string) (string, string) {
 // XDG_CACHE_HOME/pypoetry, else ~/.cache/pypoetry or
 // ~/Library/Caches/pypoetry.
 func poetryCacheDir(env map[string]string, home string) (string, string) {
-	if v := env["XDG_CACHE_HOME"]; filepath.IsAbs(v) {
+	if v := env["XDG_CACHE_HOME"]; absPath(v) {
 		return filepath.Join(v, "pypoetry"), "XDG_CACHE_HOME"
 	}
 	if goosDarwin {
@@ -284,7 +288,7 @@ func composerCacheDir(env map[string]string, home string) (string, string) {
 // only absolute entries count there.
 func (c *runCtx) dataDirsHold(elem ...string) bool {
 	for _, d := range strings.Split(c.env["XDG_DATA_DIRS"], ":") {
-		if d = strings.TrimSpace(d); filepath.IsAbs(d) && c.mayExist(d, elem...) {
+		if d = strings.TrimSpace(d); absPath(d) && c.mayExist(d, elem...) {
 			return true
 		}
 	}

@@ -388,7 +388,7 @@ var codeSwitches = []codeSwitch{
 	{name: "XDG_DATA_HOME", exact: true, file: true, does: "pip reads the pip.conf under that directory", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool {
 			v := c.env["XDG_DATA_HOME"]
-			return goosDarwin && filepath.IsAbs(v) && c.mayExist(v, "pip", "pip.conf")
+			return goosDarwin && absPath(v) && c.mayExist(v, "pip", "pip.conf")
 		}},
 	{name: "XDG_DATA_DIRS", exact: true, file: true, does: "pip reads the pip.conf in a directory that lists", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool { return goosDarwin && c.dataDirsHold("pip", "pip.conf") }},
