@@ -457,6 +457,9 @@ func TestD60_Caches(t *testing.T) {
 		want := tc.lin
 		if goosDarwin {
 			want = tc.mac
+			if tc.mac != tc.lin && strings.Contains(tc.mac, "/Library/") {
+				tc.by = "" // the tool's macOS default picked it
+			}
 		}
 		d, by := tc.f(tc.env, home)
 		if d != want || (by != "") != (tc.by != "") || (by != "" && by != tc.by) {

@@ -37,7 +37,10 @@ func invSetups(t *testing.T) map[string][]invSetup {
 		"cargo":          {cargo},
 		"cargo-cooldown": {cargo},
 		"rustup":         {cargo},
-		"pip":            {{ver: "26.3.1", tools: zfu3Pip(t)}},
+		// A pip.conf under the path value: pip 26.3.1 on macOS reads one in
+		// XDG_DATA_HOME and each XDG_DATA_DIRS entry, and verify flags only
+		// a directory that may hold one.
+		"pip": {{ver: "26.3.1", tools: zfu3Pip(t), files: map[string]string{"/work/zzv-inv/pip/pip.conf": "[global]\n"}}},
 		"uv": {{tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
 			files: map[string]string{"/home/u/.config/uv/uv.toml": "no-build = true\nexclude-newer = \"" + cut + "\"\nindex-strategy = \"first-index\"\n"}}},
 		"poetry": {{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}},
@@ -98,7 +101,7 @@ func invWant(c invClass) string {
 // against base, the report of a clean session.
 func invObserve(t *testing.T, s invSetup, base Report, name, val string) string {
 	rep := d58Run(t, s.tools, map[string]string{name: val}, s.files, s.links)
-	if strings.Contains(d54Text(t, rep), "zzv") {
+	if strings.Contains(d54Text(t, rep), "zzv") && !invShown[name] {
 		t.Errorf("%s: a value is printed", name)
 	}
 	was := map[string]string{}
@@ -144,6 +147,11 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 	}
 	return saw
 }
+
+// invShown are the names whose value verify prints by design: with the
+// zshenv layer (macOS), the env layer row names a $SHELL that is not zsh
+// (zshShells).
+var invShown = map[string]bool{"SHELL": goosDarwin}
 
 // invValues are the values an entry is tried with when it gives none: a
 // path, a relative one, and the two ends of a switch.
