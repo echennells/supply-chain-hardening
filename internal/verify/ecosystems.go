@@ -20,19 +20,47 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
+// reason is one reason sch verify gives for not confirming a protection
+// (decisions 41, 56): the text, and the section of NotConfirmedDoc that
+// explains it. The zero value is no reason.
+type reason struct{ why, doc string }
+
+// The sections of NotConfirmedDoc (docs/v3/not-confirmed.md), one per
+// reason; a test holds each to a heading of the doc.
+const (
+	docToolChangeable   = "tool-changeable-by-another-account"
+	docToolNotJudged    = "tool-sch-could-not-judge"
+	docHome             = "home-that-fails-the-root-rule"
+	docMount            = "mount-below-home"
+	docNoVersion        = "tool-gave-no-version"
+	docCorepackNoCache  = "corepack-shim-without-a-cache"
+	docCorepackDistrust = "corepack-cache-sch-does-not-trust"
+	docHomeGroup        = "home-writable-by-a-group-sch-cannot-place"
+	docRootNoTools      = "root-without-home-only"
+)
+
 func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 	if c.rootTools {
 		// Decision 38: the first file of that name decides, as the shell's
 		// lookup would; one root does not run is reported, never skipped.
 		var err error
 		virt, bin, err = probe.LookRootTool(c.opts.Resolver, c.toolPol, c.rootHost, name, c.rootSearch, c.searchPath)
-		if virt != "" && c.homeRefused != "" {
-			c.refused[name] = c.homeRefused
+		if err != nil {
+			// Decision 41's first reason: what keeps it from being root's
+			// alone, or why sch could not judge it; and the way out. The
+			// tool's own reason comes first: it stays when HOME is fixed.
+			why := reason{fmt.Sprintf("%s was not run: %s", trust.Quote(virt), probe.RootToolRefusal(err)), docToolNotJudged}
+			if probe.RootToolChangeable(err) {
+				why.doc = docToolChangeable
+			}
+			if c.homeRefused.why != "" {
+				why.why += "; and as well, " + c.homeRefused.why
+			}
+			c.refused[name] = why
 			return virt, "", false
 		}
-		if err != nil {
-			// Decision 41's first reason: who else can change it, and the way out.
-			c.refused[name] = fmt.Sprintf("%s was not run: %s", trust.Quote(virt), probe.RootToolRefusal(err))
+		if virt != "" && c.homeRefused.why != "" {
+			c.refused[name] = reason{fmt.Sprintf("%s was not run: %s", trust.Quote(virt), c.homeRefused.why), c.homeRefused.doc}
 			return virt, "", false
 		}
 	} else {
@@ -113,9 +141,9 @@ func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string)
 }
 
 func (c *runCtx) absRow(protection, detail string) {
-	if why := c.refusedFor(detail); why != "" {
+	if why := c.refusedFor(detail); why.why != "" {
 		// Decision 41: a protection sch cannot confirm is a GAP.
-		c.report.add(StatusGAP, EvidenceFunctional, protection, why, rowMeta{class: ClassToolchain})
+		c.report.addExplained(StatusGAP, EvidenceFunctional, protection, why.why, why.doc, rowMeta{class: ClassToolchain})
 		return
 	}
 	c.report.add(StatusNA, c.report.absentEvidence(), protection, detail, rowMeta{skipTools: true})
@@ -126,20 +154,22 @@ func (c *runCtx) absRow(protection, detail string) {
 // configuration file found missing or wrong: that stays the reason whatever
 // the tool does (review AVM1-4; class config, so --fail-on=config fails on
 // it). Otherwise the reason is why, why the tool did not confirm it (class
-// toolchain): toolWhy's two texts.
-func (c *runCtx) unconfirmed(protection, why, fileGap string) {
+// toolchain): toolWhy's two texts. Either way the row names the section of
+// NotConfirmedDoc that explains why (decision 56).
+func (c *runCtx) unconfirmed(protection string, why reason, fileGap string) {
 	if fileGap != "" {
-		c.report.add(StatusGAP, EvidencePresent, protection, fileGap+"; also, "+why, rowMeta{class: ClassConfig})
+		c.report.addExplained(StatusGAP, EvidencePresent, protection, fileGap+"; also, "+why.why, why.doc, rowMeta{class: ClassConfig})
 		return
 	}
-	c.report.add(StatusGAP, EvidenceFunctional, protection, why, rowMeta{class: ClassToolchain})
+	c.report.addExplained(StatusGAP, EvidenceFunctional, protection, why.why, why.doc, rowMeta{class: ClassToolchain})
 }
 
 // toolWhy is why name's protections cannot be confirmed through it
-// (decision 41): root does not run the one found (who else can change it,
-// and what to do), or it gave no version (what to run).
-func (c *runCtx) toolWhy(name, virt string) string {
-	if why := c.refused[name]; why != "" {
+// (decision 41): root does not run the one found (what keeps it from being
+// root's alone, and what would settle it), or it gave no version (what to
+// run).
+func (c *runCtx) toolWhy(name, virt string) reason {
+	if why := c.refused[name]; why.why != "" {
 		return why
 	}
 	return c.noVersionWhy(name, virt)
@@ -147,9 +177,9 @@ func (c *runCtx) toolWhy(name, virt string) string {
 
 // refusedFor: when detail says a tool is not installed and one was found
 // that root's --home-only does not run (decision 38), why not.
-func (c *runCtx) refusedFor(detail string) string {
+func (c *runCtx) refusedFor(detail string) reason {
 	if len(c.refused) == 0 {
-		return ""
+		return reason{}
 	}
 	var names []string
 	if n, ok := strings.CutSuffix(detail, " not installed"); ok {
@@ -164,11 +194,11 @@ func (c *runCtx) refusedFor(detail string) string {
 		case "bundler":
 			n = "bundle"
 		}
-		if why := c.refused[n]; why != "" {
+		if why := c.refused[n]; why.why != "" {
 			return why
 		}
 	}
-	return ""
+	return reason{}
 }
 
 // notChecked reports protections that need the version a tool did not give
@@ -186,16 +216,16 @@ func (c *runCtx) notChecked(tool, virt string, protections ...string) {
 // cannot confirm what needs it, and what to run. For a Corepack shim (a file
 // below a corepack directory, as v2 tells one), also the cache it was given,
 // or why it was given none.
-func (c *runCtx) noVersionWhy(tool, virt string) string {
+func (c *runCtx) noVersionWhy(tool, virt string) reason {
 	what := fmt.Sprintf("%s gave no version (`%s --version`, run from /, printed none), so sch cannot confirm this; run `%s --version` to see what it says", trust.Quote(virt), tool, trust.ShellWord(virt))
 	h, err := c.opts.Resolver.OpenFile(virt, c.opts.Policy)
 	if err != nil {
-		return what
+		return reason{what, docNoVersion}
 	}
 	shim := strings.Contains(h.Path(), "/corepack/")
 	h.Close()
 	if !shim {
-		return what
+		return reason{what, docNoVersion}
 	}
 	if c.corepack.Refused {
 		// Review AVM2-3: the cache was refused by the rule, not missing, so
@@ -204,20 +234,20 @@ func (c *runCtx) noVersionWhy(tool, virt string) string {
 		if c.rootTools {
 			settle = fmt.Sprintf("a %s installed outside Corepack that passes the root tool rule; as root, sch gives a Corepack shim only HOME's own ~/.cache/node/corepack, and only when every directory from / down to it and every file in it is root's and not writable by group or others", tool)
 		}
-		return fmt.Sprintf("%s is a Corepack shim and gave no version, so sch cannot confirm this: it was given no Corepack cache: %s; running `%s --version` to fill that cache would not change this; what would settle it: %s", trust.Quote(virt), c.corepack.Why, tool, settle)
+		return reason{fmt.Sprintf("%s is a Corepack shim and gave no version, so sch cannot confirm this: it was given no Corepack cache: %s; running `%s --version` to fill that cache would not change this; what would settle it: %s", trust.Quote(virt), c.corepack.Why, tool, settle), docCorepackDistrust}
 	}
 	where := "it was given no Corepack cache: " + c.corepack.Why
 	if c.corepack.Why == "" {
 		where = fmt.Sprintf("Corepack found no %s it could run in its cache %s", tool, trust.Quote(c.corepack.Dir))
 	}
-	return fmt.Sprintf("%s is a Corepack shim and gave no version, so sch cannot confirm this: %s, and sch keeps Corepack offline (COREPACK_ENABLE_NETWORK=0), so it downloads nothing; run `%s --version` once with the network on, as this account, so Corepack caches %s", trust.Quote(virt), where, tool, tool)
+	return reason{fmt.Sprintf("%s is a Corepack shim and gave no version, so sch cannot confirm this: %s, and sch keeps Corepack offline (COREPACK_ENABLE_NETWORK=0), so it downloads nothing; run `%s --version` once with the network on, as this account, so Corepack caches %s", trust.Quote(virt), where, tool, tool), docCorepackNoCache}
 }
 
 // ---- 1. npm ----
 
 func (c *runCtx) checkNpm() {
 	virt, bin, ok := c.findTool("npm")
-	if !ok && c.refused["npm"] != "" {
+	if !ok && c.refused["npm"].why != "" {
 		// Decision 41; what sch's own read of ~/.npmrc finds missing stays
 		// a config gap whatever npm would say (review AVM1-4).
 		gap := ""
@@ -849,7 +879,7 @@ func (c *runCtx) checkBun() {
 		ageGap = fmt.Sprintf("%s missing minimumReleaseAge >= %d", trust.Quote(bunPath), wantSec)
 	}
 	if !ok {
-		if c.refused["bun"] != "" {
+		if c.refused["bun"].why != "" {
 			c.unconfirmed("bun install scripts blocked", c.toolWhy("bun", virt), scriptsGap)
 			c.unconfirmed("bun install age gate", c.toolWhy("bun", virt), ageGap)
 			return
@@ -949,7 +979,7 @@ var (
 
 func (c *runCtx) checkUV() {
 	uvVirt, bin, ok := c.findTool("uv")
-	if !ok && c.refused["uv"] != "" {
+	if !ok && c.refused["uv"].why != "" {
 		userUVPath := filepath.Join(c.xdg, "uv", "uv.toml")
 		userData, hasUser := c.readUserFile(userUVPath)
 		sysData, hasSys := c.readTrustedRootFile("/etc/uv", "uv.toml")
@@ -1246,7 +1276,7 @@ func (c *runCtx) checkPipAndPoetry() {
 		return fmt.Sprintf("%s missing active [solver] min-release-age >= %d", trust.Quote(pPath), wantPDays)
 	}
 	if !hasPoetry {
-		if c.refused["poetry"] != "" {
+		if c.refused["poetry"].why != "" {
 			c.unconfirmed("poetry publish-age gate", c.toolWhy("poetry", poetryVirt), poetryFileGap())
 			return
 		}
@@ -1469,7 +1499,7 @@ func (c *runCtx) checkComposer() {
 		}
 		return "no trusted global config.json exists"
 	}
-	if !ok && c.refused["composer"] != "" {
+	if !ok && c.refused["composer"].why != "" {
 		c.unconfirmed("composer config in effect", c.toolWhy("composer", composerVirt), composerFileGap())
 		for _, p := range []string{"composer plugin execution blocked", "composer audit blocking", "composer publish-age gate", "composer lifecycle scripts blocked", "composer repo config override"} {
 			c.unconfirmed(p, c.toolWhy("composer", composerVirt), "")
@@ -2046,7 +2076,7 @@ func missingComposerSkipEvents(raw string) []string {
 
 func (c *runCtx) checkBundler() {
 	bundleVirt, bin, ok := c.findTool("bundle")
-	if !ok && c.refused["bundle"] != "" {
+	if !ok && c.refused["bundle"].why != "" {
 		cfgData, hasCfg := c.readUserFile(filepath.Join(c.opts.Home, ".bundle", "config"))
 		frozenGap := ""
 		if !(hasCfg && strings.EqualFold(parseYAMLKeyVal(string(cfgData), "BUNDLE_FROZEN"), "true")) {

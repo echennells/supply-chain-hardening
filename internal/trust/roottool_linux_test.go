@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// rootToolTree is Hatch's image in small, as round 1 had it: /opt/img is
-// owned by nobody and so is all below it, a link included; /opt is root's.
+// rootToolTree is Hatch's image in small: /opt/img is owned by nobody and
+// so is all below it, a link included; /opt is root's.
 // /opt/rootimg is the same, root's.
 func rootToolTree(t *testing.T) *testfs.Tree {
 	tr := testfs.New(t)
@@ -76,13 +76,11 @@ func TestHelperRootToolReadOnly(t *testing.T) {
 	}
 }
 
-// Decision 40 (review AVM1-1), kept by decision 44: a read-only mount counts
-// for nothing. Anyone may make one (udisks, a FUSE image, a bind in a
-// namespace of their own), with any owner on its files, so root's tool rule
-// does not take one as root's. Round 1 accepted Hatch's nobody-owned npm
-// here. Here 65534 is either an account (the initial namespace) or a number
-// the map gives (a rootless container), so decision 44 does not hold either.
-// CONTROL: a root-owned tool on the same read-only mount passes.
+// Decision 40, kept by decision 56: a read-only mount counts for nothing.
+// Anyone may make one (udisks, a FUSE image, a bind in a namespace of their
+// own), with any owner on its files, so root's tool rule does not take one
+// as root's: a nobody-owned npm on a read-only mount, Hatch's shape, is
+// refused. CONTROL: a root-owned tool on the same read-only mount passes.
 func TestRootToolTakesNoReadOnlyMount(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := rootToolTree(t)

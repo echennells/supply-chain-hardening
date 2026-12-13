@@ -191,7 +191,12 @@ root-owned system configs.
   recorded files whose hashes only root may read as checkable only with
   `sudo sch verify`. `--home-only` changes nothing for a normal user. Root
   with `--home-only` checks its own home instead, as below
-  ([Root's own --home-only](#roots-own---home-only)). Its "env layer
+  ([Root's own --home-only](#roots-own---home-only)). A row it cannot
+  confirm names the section of [not-confirmed.md](not-confirmed.md) that
+  explains why, at the end of its detail and, in `--json`, in an
+  `explained_in` field that only such rows have (decision 56; DECISION FOR
+  ERIC: v2's rows have exactly four keys). **An agent asked why a row is not
+  confirmed reads that section and answers from it.** Its "env layer
   propagation" row compares each variable's value in this shell with the
   env layer's, not only its presence: one set to another value (the
   session's own, a startup file read after the env layer, a session from
@@ -364,6 +369,10 @@ part of this must hold, and anything else is refused as "writable by group":
 - `sch` is in a user namespace (`/proc/self/gid_map` is not the identity map);
 - the directory's group reads as the kernel's overflow id
   (`/proc/sys/kernel/overflowgid`, normally 65534);
+- the gid map gives the overflow id a number of its own: otherwise the
+  kernel rejects that number outright (`EINVAL`), so it cannot be asked
+  below, and every command, read-only ones included, refuses the directory
+  (decision 56);
 - none of `sch`'s own groups (real gid, effective gid, supplementary groups)
   reads as the overflow id;
 - the directory has no POSIX ACL, access or default;
@@ -381,10 +390,9 @@ What it is not used for:
   AVM1-5): what covers it is that a tool, its interpreter, the directories
   and links on their way are judged by the root tool rule, which refuses a
   group-writable directory such as this home (a tool or a config below it is
-  not run or not given), and that root gives its tools no location from its
-  environment ([Root's own --home-only](#roots-own---home-only)). Decision
-  40's owner-outside test for a tool's file is a second, separate exception,
-  for executables only.
+  not run or not given); that root runs no tool at all unless `HOME` passes
+  the same rule (decision 56); and that root gives its tools no location
+  from its environment ([Root's own --home-only](#roots-own---home-only)).
 
 What `sch` cannot see: who else holds that group. A process keeps the groups
 it held when it entered the namespace, and the kernel grants it their access.
@@ -403,7 +411,9 @@ probe), so it is not refused. Read-only `sch preflight` and
 `sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
 so directory change times are untouched (note: a directory whose `65534` group
 is actually mapped inside the namespace previews with an unverified note on
-preflight/dry-run and is refused by real `sch apply` before writing). Real
+preflight/dry-run, shows in `sch verify` as a `WEAK` row it could not confirm
+([not-confirmed.md](not-confirmed.md#home-writable-by-a-group-sch-cannot-place)),
+and is refused by real `sch apply` before writing). Real
 `sch apply` caches each verified `fchownat` result on the resolver keyed by
 `(dev, ino, uid, gid, mode, ctime)` — one `fchownat` pair on a steady-state
 re-apply, or re-probed when creating top-level entries advances the home's
@@ -508,77 +518,70 @@ environment (decision 19): the flag decides. Under `sudo`, `doas` or
 `pkexec`, `sch verify --home-only` refuses (exit 2): it checks the caller's
 own home.
 
-**Which tool root runs.** A tool runs only when every part of its path is
-root's and not writable by group or others: each directory from `/` down,
-every link on the way and the link's owner, and the file, which must be a
-regular executable file on a mount without `nosuid`. A read-only mount counts
-for nothing (decision 40): an ordinary user can make one (a disk image on
-macOS, attached without `sudo`; a `udisks` mount on Linux), with any owner on
-its files. A file that starts with `#!` is judged with its interpreter, by the
-same rule, up to four deep. The interpreter must be a clean absolute path. For
-`#!/usr/bin/env X`, `env` is judged, and so is the first `X` along the
-child's `PATH`, as `env` itself searches it (an `X` that is missing there
-does not stop the search). An `env` with an option, or an `X` that is a path
-or holds `=`, is refused. A tool that fails is not run: `sch verify` still
-finds it, and its rows are GAPs (decision 41) that name the path that failed
-and either who can change it, when `sch` knows, or what `sch` could not
-establish; each says what would settle it. None tells root to run `sch` as
+**Which tool root runs (decisions 38, 40, 56).** A tool runs only when every
+part of its path is root's and not writable by group or others: each
+directory from `/` down, every link on the way and the link's owner, and the
+file, which must be a regular executable file on a mount without `nosuid`.
+None of them may sit on an idmapped mount: there `fstat` shows that mount's
+view of the owner, and through another mount the same file may belong to
+another account (`idmapped` among its mount's options in
+`/proc/self/mountinfo`, found by the mount id `statx` gives; a mount `sch`
+cannot place is refused too). A read-only mount counts for nothing (decision
+40): an ordinary user can make one (a disk image on macOS, attached without
+`sudo`; a `udisks` mount on Linux), with any owner on its files. A file that
+starts with `#!` is judged with its interpreter, by the same rule, up to four
+deep. The interpreter must be a clean absolute path. For `#!/usr/bin/env X`,
+`env` is judged, and so is the first `X` along the child's `PATH`, as `env`
+itself searches it (an `X` that is missing there does not stop the search).
+An `env` with an option, or an `X` that is a path or holds `=`, is refused.
+There is no exception for an owner or a group that reads as the overflow id
+(`nobody`, 65534): inside a user namespace that number stands both for every
+id outside the namespace's map and for the namespace's own `nobody`, and
+neither the file nor the account list tells them apart, so `sch` cannot
+confirm that root is the only account able to change such a file
+([not-confirmed.md](not-confirmed.md#why-sch-does-not-assume-root-is-the-only-account)).
+A group-writable directory is refused here even where decision 17 accepts it
+for root's own files (DECISION FOR ERIC: "not writable by others" read
+strictly). A tool that fails is not run: `sch verify` still finds it, and its
+rows are GAPs (decision 41) that name the path that failed and what `fstat`
+showed (an owner other than root, a group or every account that may write
+it, a `nosuid` or idmapped mount), or what `sch` could not establish; each
+says what would settle it and names its section of
+[not-confirmed.md](not-confirmed.md). None tells root to run `sch` as
 someone else: on an agent VM root may be the only account (review AVM2-3).
 `apply` and `preflight` print a note for each one they would have run (a
 directory on `PATH` that fails is not searched there, so a tool only in it
-gets no note). A group-writable directory is refused here even where
-decision 17 accepts it for root's own files (DECISION FOR ERIC: "not
-writable by others" read strictly), except as below.
+gets no note). On an ordinary machine `sch` is not in a user namespace and
+the same rule holds; macOS has no user namespaces or idmapped mounts.
 
-**An owner outside the user namespace (decision 44).** On an agent VM, root
-may run in a user namespace whose image files belong to an id outside it; the
-kernel shows that owner as the overflow id (`nobody`, 65534). For a tool,
-its interpreter and the directories and links on their way, `sch` counts
-such an owner as root's, and lets such a group write, by reading what the
-kernel publishes and asking it nothing about the file: so `apply`,
-`preflight` and `verify` decide alike, nothing is written, and no capability
-is needed. An owner counts when all of these hold: `sch` is in a user
-namespace (its uid map is not the identity); `/proc/self/uid_map` and
-`/proc/sys/kernel/overflowuid` read, from procfs, as the kernel writes them;
-the owner reads as the overflow uid; no line of the uid map gives the
-overflow uid a number (otherwise the owner may be the namespace's own
-`nobody`, which any process running as it has, and the row says `sch`
-cannot tell which); none of `sch`'s own uids reads as the overflow uid, and
-each is in the map it read; the file is not setuid or setgid and has no
-POSIX ACL; it is not on a network or userspace filesystem (NFS, CIFS, FUSE
-and the like); and it is not on an idmapped mount (`idmapped` among its
-mount's options in `/proc/self/mountinfo`, found by the mount id `statx`
-gives): there `fstat` shows that mount's view, and through another mount
-the same file may belong to an id inside the namespace. A group-writable
-part passes only when its group passes the same test on the gid map and
-`/proc/sys/kernel/overflowgid`; any part writable by others is refused.
-Why this holds, each claim against Linux 7.0's source:
-`reports/v3/2e-agent-vms-round-3.md` (not in this repo). What it cannot see
-(decision 44's residual): a process that the host or a parent namespace
-puts in the namespace holding an unmapped id, the namespace's creator before
-it changes ids, a process that kept supplementary groups from outside (for
-the group test: `sch` refuses when one of its own groups reads as the
-overflow id, but cannot see another process's), and whoever has that id
-outside the namespace. On an ordinary machine `sch` is not in a user
-namespace and only root-owned tools run. macOS has no user namespaces: there
-root runs only root-owned tools.
+**One HOME rule for the tools (decision 56).** Root runs no tool unless
+`HOME` and every directory above it are root's and not writable by group or
+others (`trust.Root()`), in `sch apply`, `sch preflight` and `sch verify`
+alike. A tool reads its configuration below `HOME`, and some of it names code
+to run. Decision 17's exception, a group outside the namespace's id map, is
+for root's own files only: `sch apply` asks the kernel before it writes them,
+and the read-only commands do not ask (decision 21), so they could not give
+apply's answer; for the tools, every command refuses such a `HOME`. `apply`
+and `preflight` print one note saying why no tool ran; `verify`'s tool rows
+are GAPs that say it. A `HOME` of Hatch's shape (`0:65534`, mode `2770`)
+therefore runs no tool, while `sch apply --home-only` still writes root's own
+files there when the kernel confirms the group is outside the map. DECISION
+FOR ERIC: the stricter answer was chosen; the alternative is the kernel's
+answer in the read-only commands too, which decision 21 rules out.
 
-**What it does with Hatch's image (UNVERIFIED on the VM).** The 2026-12-05
-probe reported `/opt/hatch-image/bin/npm` and `bun` as links owned
-`65534:65534` on a read-only overlay, and an id map giving ids 0 to 65535 a
-number (FROM REPORTS, `reports/v3/environments.md`). That map gives 65534 a
-number, so decision 44 cannot tell those owners from the namespace's own
-`nobody`: root does not run them, and the rows are GAPs saying so. If
-Hatch's map leaves 65534 out, they run. Not known without the VM: its uid and
-gid maps and overflow ids (`vmcompare/prompt-muse-hatchids.md`), the owners
-of the links' targets and of `/opt/hatch-image`, and its mounts.
-`tests/env`'s `hatch` runs both shapes in nested user namespaces: the
-reported map (each image refused, on every command, with the namespace's
-own `nobody` rewriting a tool and root without `CAP_CHOWN` and `CAP_FOWNER`
-as review 2 measured it), and a map that leaves 65534 out (npm and bun run
-as root on every command, with and without those capabilities and on a
-read-only bind; an image of an ordinary user's, or with a directory its
-group inside the map may write, refused).
+**What it does with Hatch's image (FROM REPORTS, 2026-12-12 probe).** Hatch
+runs root in a user namespace whose maps are `0 131072 65536`, so 65534 has
+a number there. `/opt/hatch-image/bin` and its `npm` (a link to
+`npm-package/bin/npm-cli.js`, `#!/usr/bin/env node`) and `bun` are owned
+`65534:65534` on a read-only overlay; `node` is `/usr/bin/node`, root's. Root
+does not run npm or bun (their owner is not root), and their rows are GAPs
+saying so. It would run a root-owned tool, but on Hatch it runs none: the
+home is `0:65534` mode `2770` (the HOME rule above), and three mounts sit
+below it (decision 46). `tests/env`'s `hatch` builds that shape in nested
+user namespaces: `apply --home-only` writes the home's files, `verify`
+shows npm and bun as GAPs, a root-owned tool runs with a root-owned home in
+the same map, and every command refuses the tools with a group-writable home,
+whether its group is outside the map or the namespace's own.
 
 **A mount below HOME (decision 46).** With `--home-only`, root runs no tool
 while the mount table of the mount namespace `sch` runs in shows a mount
@@ -632,16 +635,23 @@ its interpreter, and the product may walk any path but read only what
 judging a tool needs; selftest cases `m67`-`m73` show a run that breaks
 either is flagged (`m72`, `m73`: the root product's `fchownat` on a
 descriptor, which no rule makes now, review AVM2-5). `tests/env`'s `hatch`
-runs decision 44's test and decision 46 as described above.
+runs the root tool rule, the HOME rule and decision 46 as described above.
 
 ## What verify reports for a tool it cannot fully check
 
 A protection `sch` cannot confirm is a GAP (decision 41), with the reason and
-what to do:
+what to do. Each such row names the section of
+[not-confirmed.md](not-confirmed.md) that explains its reason in plain words
+(what it means, what is still in force, what `sch` cannot know, what would
+settle it): at the end of its detail, and in `--json` in the row's
+`explained_in` field (decision 56). The table's footer names the page
+whenever a row does. When someone asks why a row is not confirmed, read that
+section and answer from it.
 
 - **A tool root would not run** (see above): the row names the path that
-  failed and who can change it, or what `sch` could not establish, and what
-  would settle it.
+  failed and what `fstat` showed, or what `sch` could not establish, and what
+  would settle it. With a `HOME` that fails the HOME rule, or a mount below
+  it, every tool row says that instead.
 - **A tool that gives no version:** the row says so and what to run (`X
   --version`). A Corepack shim with no cached release (Corepack stays
   offline, `COREPACK_ENABLE_NETWORK=0`, so it downloads nothing): run `X
@@ -651,7 +661,7 @@ what to do:
   root, a tool installed outside Corepack, since root takes only
   `~/.cache/node/corepack`, and only when every directory from `/` down to
   it is root's and not writable by group or others (on Hatch,
-  `/home/hatch` is group-writable).
+  `/home/hatch` is group-writable, so no tool runs at all).
 - A missing or wrong config file stays a GAP whatever the tool does: such a
   row names the file first (for example `~/.npmrc missing
   ignore-scripts=true`), then the tool's reason, and is classed as config.

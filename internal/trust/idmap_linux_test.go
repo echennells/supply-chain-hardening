@@ -25,6 +25,7 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		idmapEUID = func() int { return 0 }
 		gidMapIsIdentity = func() (bool, error) { return false, nil }
 		overflowGID = func() (uint32, error) { return 65534, nil }
+		gidMapGives = func(uint32) (bool, error) { return true, nil }
 		ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
 		dirHasACL = func(int) (bool, error) { return false, nil }
 		dirRemoteFS = func(int) (bool, error) { return false, nil }
@@ -57,6 +58,9 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		{"the id map cannot be read", RootCaller(), home, func() { gidMapIsIdentity = func() (bool, error) { return false, boom } }},
 		{"the overflow id cannot be read", RootCaller(), home, func() { overflowGID = func() (uint32, error) { return 65534, boom } }},
 		{"the group has a number of its own", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 4242}, func() {}},
+		{"the gid map gives the overflow id no number (chgrp to it is EINVAL)", RootCaller(), home, func() { gidMapGives = func(uint32) (bool, error) { return false, nil } }},
+		{"the gid map cannot be read for the overflow id", RootCaller(), home, func() { gidMapGives = func(uint32) (bool, error) { return true, boom } }},
+		{"read-only: the gid map gives the overflow id no number", RootCallerReadOnly(), home, func() { gidMapGives = func(uint32) (bool, error) { return false, nil } }},
 		{"the kernel sets the group", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return nil } }},
 		{"the kernel refuses for another reason: EACCES", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return unix.EACCES } }},
 		{"the kernel refuses for another reason: EROFS", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return unix.EROFS } }},
@@ -78,6 +82,16 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		if c.pol.groupOutsideIDMap(-1, c.info) {
 			t.Errorf("%s: accepted", c.name)
 		}
+	}
+	// Decision 56: where the map gives the overflow id no number, the read-
+	// only commands give apply's answer, without asking the kernel: no
+	// chown is tried.
+	inPlace()
+	tried := 0
+	setSameGroup = func(int, uint32) error { tried++; return unix.EPERM }
+	gidMapGives = func(uint32) (bool, error) { return false, nil }
+	if RootCallerReadOnly().groupOutsideIDMap(-1, home) || RootCaller().groupOutsideIDMap(-1, home) || tried != 0 {
+		t.Errorf("a map without the overflow id: accepted, or a chown was tried (%d)", tried)
 	}
 	// The kernel's half alone holds the same parts: it does not rely on its
 	// caller having judged the owner.
@@ -104,6 +118,7 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	idmapEUID = func() int { return 0 }
 	gidMapIsIdentity = func() (bool, error) { asked++; return false, nil }
 	overflowGID = func() (uint32, error) { asked++; return 65534, nil }
+	gidMapGives = func(uint32) (bool, error) { asked++; return true, nil }
 	ownGroups = func() ([]int, error) { asked++; return []int{0, 0}, nil }
 	dirHasACL = func(int) (bool, error) { asked++; return false, nil }
 	dirRemoteFS = func(int) (bool, error) { asked++; return false, nil }
@@ -183,6 +198,7 @@ func TestResolverCachesOutsideIDMapProbe(t *testing.T) {
 	idmapEUID = func() int { return 0 }
 	gidMapIsIdentity = func() (bool, error) { return false, nil }
 	overflowGID = func() (uint32, error) { return 65534, nil }
+	gidMapGives = func(uint32) (bool, error) { return true, nil }
 	ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
 	dirHasACL = func(int) (bool, error) { return false, nil }
 	dirRemoteFS = func(int) (bool, error) { return false, nil }
@@ -281,9 +297,9 @@ func TestIsRemoteFSMagic(t *testing.T) {
 
 func saveIDMapHooks(t *testing.T) {
 	t.Helper()
-	sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner
+	sEUID, sMap, sOverflow, sGives, sOwn, sACL, sRemote, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, gidMapGives, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner
 	t.Cleanup(func() {
-		idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner
+		idmapEUID, gidMapIsIdentity, overflowGID, gidMapGives, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sGives, sOwn, sACL, sRemote, sGroup, sOwner
 	})
 }
 

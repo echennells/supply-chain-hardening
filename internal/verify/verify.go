@@ -54,11 +54,12 @@ type Options struct {
 	// RootHomeOnly is root's own opt-in, sch verify --home-only as root
 	// (decision 38): with EUID 0, HOME is checked as for an ordinary user
 	// and tools are run, each only when it passes probe.RootToolExec under
-	// trust.RootTool (decision 44's test reads the id maps and asks the
-	// kernel nothing, so verify makes it as apply does), and only while no
-	// mount sits below HOME (decision 46). Root's environment gives no
-	// location for a tool's data (probe.RootEnv, decision 40). Policy then
-	// judges the files read below HOME (trust.RootCallerReadOnly).
+	// trust.RootTool (root's alone, decision 56), only when HOME passes
+	// probe.RootHomeCheck (the same HOME rule as apply and preflight), and
+	// only while no mount sits below HOME (decision 46). Root's environment
+	// gives no location for a tool's data (probe.RootEnv, decision 40).
+	// Policy then judges the files read below HOME
+	// (trust.RootCallerReadOnly).
 	RootHomeOnly bool
 
 	// Non-root test injection hooks. Both must be set to simulate non-root when
@@ -81,8 +82,8 @@ type runCtx struct {
 	corepack     probe.Corepack    // the Corepack cache childEnv names, or why none
 	rootTools    bool              // decision 38: root's --home-only; tools judged by probe.RootToolExec
 	toolPol      trust.Policy      // rootTools: what tools, their interpreters and PATH are judged by
-	refused      map[string]string // rootTools: tool name -> why root does not run the one found
-	homeRefused  string            // rootTools: why no tool is run at all, or ""
+	refused      map[string]reason // rootTools: tool name -> why root does not run the one found
+	homeRefused  reason            // rootTools: why no tool is run at all, or none
 	rawCaller    []string          // rootTools: the caller's PATH, every clean absolute entry
 	rootSearch   []string          // rootTools: where tools are looked for, before the rule
 	xdg          string
@@ -161,7 +162,7 @@ func Run(opts Options) Report {
 		opts:         opts,
 		isRoot:       isRoot,
 		rootTools:    rootTools,
-		refused:      map[string]string{},
+		refused:      map[string]reason{},
 		checkedTools: map[string]string{},
 		report:       &rep,
 	}
@@ -209,10 +210,13 @@ func Run(opts Options) Report {
 			toolPol = probe.RootToolPolicy(opts.Policy)
 			c.toolPol = toolPol
 			c.skipWorkdir = true
-			if err := probe.RootHomeCheck(opts.Resolver, opts.Policy, opts.Home); err != nil {
-				c.homeRefused = fmt.Sprintf("as root, sch runs tools only when HOME passes root's rule for its own files (decision 38), and it does not: %v", err)
-			} else if err := probe.RootHomeMounts(opts.Resolver, opts.Policy, opts.Home); err != nil {
-				c.homeRefused = err.Error() // decision 46
+			// One HOME rule for the tools on every command (decision 56):
+			// HOME root's and not writable by group or others; then no
+			// mount below it (decision 46).
+			if err := probe.RootHomeCheck(opts.Resolver, opts.Home); err != nil {
+				c.homeRefused = reason{err.Error(), docHome}
+			} else if err := probe.RootHomeMounts(opts.Resolver, opts.Home); err != nil {
+				c.homeRefused = reason{err.Error(), docMount}
 			}
 		}
 		c.xdg = c.resolveXDG()
@@ -354,6 +358,14 @@ func isNotExist(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT)
 }
 
+// checkOutsideIDMapNote is decision 17's row for root's --home-only: a
+// directory of HOME's path whose group may write it, and whose group reads
+// as the overflow id, was accepted for root's own files. sch verify, read-
+// only, does not ask the kernel which group that is (decision 21): one
+// outside this user namespace's id map, which no process here holds, or the
+// namespace's own group of that number. So it can't confirm that only root
+// can change what is there: WEAK, with the section that explains it. sch
+// apply asks before it writes, and refuses the second.
 func (c *runCtx) checkOutsideIDMapNote() {
 	var dirs []string
 	dirs = append(dirs, c.opts.Resolver.OutsideAcceptedDirs()...)
@@ -367,17 +379,17 @@ func (c *runCtx) checkOutsideIDMapNote() {
 	for i, d := range dirs {
 		quoted[i] = trust.Quote(d)
 	}
-	c.report.add(StatusWEAK, EvidencePresent, "outside-idmap home group",
-		fmt.Sprintf("group-writable directory with group outside the user-namespace id map: %s (decision 17/21)", strings.Join(quoted, ", ")),
-		rowMeta{skipTools: true})
+	c.report.addExplained(StatusWEAK, EvidencePresent, "outside-idmap home group",
+		fmt.Sprintf("%s: writable by a group that reads as the overflow id, as a group outside this user namespace's id map does; sch verify does not ask the kernel which group it is (decision 21), so it can't confirm that no account here can change the files there; sch apply asks before it writes (decision 17)", strings.Join(quoted, ", ")),
+		docHomeGroup, rowMeta{skipTools: true})
 }
 
 // runRootChecks performs strictly read-only, zero-exec verification restricted
 // to V3_ROOT_WRITE_FILES and V3_WRAPPER_DIRS so root obeys decision 1 and v3-deny.
 func (c *runCtx) runRootChecks() {
-	c.report.add(StatusWEAK, EvidencePresent, "root zero-exec mode",
+	c.report.addExplained(StatusWEAK, EvidencePresent, "root zero-exec mode",
 		"running as root (decision 1): checked allowlisted system configs and tool-dir ownership only; run sch verify as a normal user for live tool readback, shell env propagation, repo overrides, and /usr/local/lib/node_modules scan",
-		rowMeta{skipTools: true})
+		docRootNoTools, rowMeta{skipTools: true})
 
 	if c.sysRecErr != nil {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening run record",

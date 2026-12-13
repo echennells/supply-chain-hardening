@@ -62,7 +62,7 @@ type NSCred struct {
 	// Count, when not 0, is how many ids the map gives (from NSRoot here,
 	// 0 there). The default, NSNobody, maps 0 to 65534, so the namespace has
 	// a uid and gid 65534 of its own; NSNoOverflow maps 0 to 65533 and leaves
-	// 65534 out, so only an id outside the map reads as 65534 (decision 44).
+	// 65534 out, so only an id outside the map reads as 65534.
 	Count int
 	// DropCaps, when not "", is a setpriv --bounding-set list ("-chown,
 	// -fowner"): the child starts through setpriv, which drops them from

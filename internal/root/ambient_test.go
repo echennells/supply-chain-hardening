@@ -201,16 +201,14 @@ var ambientAllow = map[string]allow{
 	"os.Getegid": {why: "the process's own effective gid"},
 	"os.Getgid":  {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
-		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups", "internal/trust.readOwnIDs"}},
-	"unix.Getresuid": {why: "decision 44: none of the process's own uids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
-	"unix.Getresgid": {why: "decision 44: none of the process's own gids reads as the overflow id", in: []string{"internal/trust.readOwnIDs"}},
-	"os.Getpid":      {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
-	"os.Args":        {why: whyMain, in: inMain},
-	"os.Exit":        {why: whyMain, in: inMain},
-	"os.Stdin":       {why: whyMain, in: inMain},
-	"os.Stdout":      {why: whyMain, in: inMain},
-	"os.Stderr":      {why: whyMain, in: inMain},
-	"os.Getenv":      {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove (and verify/preflight --home-only) refusal under sudo (decisions 1, 38; review AVM1-2); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.cmdVerify", "cmd/sch.cmdPreflight", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK"}},
+		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups"}},
+	"os.Getpid": {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
+	"os.Args":   {why: whyMain, in: inMain},
+	"os.Exit":   {why: whyMain, in: inMain},
+	"os.Stdin":  {why: whyMain, in: inMain},
+	"os.Stdout": {why: whyMain, in: inMain},
+	"os.Stderr": {why: whyMain, in: inMain},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove (and verify/preflight --home-only) refusal under sudo (decisions 1, 38; review AVM1-2); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.cmdVerify", "cmd/sch.cmdPreflight", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing, or root's own for its --home-only opt-in (decision 38; guarded by os.Geteuid(); never reachable from root-apply or root-remove)", in: []string{"internal/probe.readUserEnv"}},
@@ -352,9 +350,9 @@ var ambientAllow = map[string]allow{
 	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
 	// Paths resolved against the working directory: constant absolute only.
-	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decisions 17 and 44: this process's own gid and uid maps and the kernel's overflow ids; decisions 44 and 46: this process's mount table (enforced constant paths; the descriptor must be on procfs)",
-		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID", "internal/trust.readUIDMapText", "internal/trust.readGIDMapText", "internal/trust.readOverflowUID", "internal/mounttab.Read"},
-		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid", "/proc/self/uid_map", "/proc/sys/kernel/overflowuid", "/proc/self/mountinfo"}, varPathIn: []string{"internal/trust.Open"}},
+	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid; decisions 46 and 56: this process's mount table (enforced constant paths; the descriptor must be on procfs)",
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapText", "internal/trust.readOverflowGID", "internal/mounttab.Read"},
+		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid", "/proc/self/mountinfo"}, varPathIn: []string{"internal/trust.Open"}},
 	"unix.Getfsstat": {why: "decision 46 (macOS): the mount table, to find a mount below HOME; it names no path", in: []string{"internal/mounttab.Read"}},
 	"unix.Stat":      {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
@@ -369,9 +367,9 @@ var ambientAllow = map[string]allow{
 	"unix.RenameatxNp": {why: whyAt},
 	"unix.Linkat":      {why: whyAt},
 	"unix.Faccessat":   {why: whyAt},
-	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory of root's own HOME already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); neither changes an owner or a group. Decision 44 asks nothing of the kernel (reviews AVM2-1, AVM2-2)",
+	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory of root's own HOME already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); neither changes an owner or a group. The root tool rule (decision 56) asks nothing of the kernel",
 		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner"}},
-	"unix.Statx": {why: whyAt + " (decision 44: the mount id of what the trust walk holds open, with an empty name, to find its mount in the mount table)", in: []string{"internal/trust.readOnIdmappedMount"}},
+	"unix.Statx": {why: whyAt + " (decision 56: the mount id of what the trust walk holds open, with an empty name, to find its mount in the mount table)", in: []string{"internal/trust.readOnIdmappedMount"}},
 
 	// Descriptor calls.
 	"unix.Close":      {why: whyFD},
@@ -417,7 +415,6 @@ var ambientAllow = map[string]allow{
 	"unix.S_IFMT": {why: whyFlag}, "unix.S_IFCHR": {why: whyFlag}, "unix.S_IFDIR": {why: whyFlag}, "unix.S_IFREG": {why: whyFlag}, "unix.S_IFLNK": {why: whyFlag},
 	"unix.ST_NOSUID": {why: whyFlag}, "unix.MNT_NOSUID": {why: whyFlag},
 	"unix.STATX_MNT_ID": {why: whyFlag}, "unix.MNT_NOWAIT": {why: whyFlag},
-	"unix.S_ISUID": {why: whyFlag}, "unix.S_ISGID": {why: whyFlag},
 
 	// Errnos.
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},

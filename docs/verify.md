@@ -82,7 +82,7 @@ container on Node 22: [verify-json-example.json](verify-json-example.json).
 | `result.na_design` | `N/A` rows with evidence `BYDESIGN`: this host's configuration (or this job) never asked for it. |
 | `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
 | `result.tools_seen` | The tools that at least one `OK`, `WEAK` or `GAP` row judged, in row order: the first word of the row's protection, with `Socket Firewall` as `sfw`. Rows about the run or the host are not tools: `env layer propagation`, `env JVM user home`, `hardening run record`, `ci id-token exposure`, the `<token> coverage` rows, and `python startup hooks`, a scan that runs wherever a system Python is. `npq` and `sfw`, whose absence is itself a `GAP` row on `role`, count only when they are installed. |
-| `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
+| `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). v3's `sch verify` adds a fifth key, `explained_in`, only on a row it could not confirm: the section of [v3/not-confirmed.md](v3/not-confirmed.md) that explains why. |
 
 The counts are tallied from `rows`, so they always add up:
 `gaps + weaks + ok + na_design + na_absent` is the number of rows.

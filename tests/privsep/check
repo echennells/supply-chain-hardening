@@ -1175,16 +1175,12 @@ V3_GO_RUNTIME_READ = frozenset({
 V3_ID_MAP_READ = frozenset({
     "/proc/self/gid_map", "/proc/sys/kernel/overflowgid",
 })
-# Decision 44: before root counts a tool's file whose owner reads as the
-# overflow id as root's, it reads its own uid map and the kernel's overflow
-# uid (and, for a group, the two gid files above), and its own mount table
-# (allowed always, below). It asks the kernel nothing about the file: no
-# fchownat (review AVM2-5). Only with both --v3-allow-id-map and
-# --v3-allow-root-tools (the scenarios where root's --home-only judges
-# tools): by these names, read-only.
-V3_TOOL_ID_MAP_READ = frozenset({
-    "/proc/self/uid_map", "/proc/sys/kernel/overflowuid",
-})
+# Decision 56: the root tool rule counts only root as a tool's owner. It
+# reads no uid map and no overflow uid, and asks the kernel nothing about a
+# file (review AVM2-5); its one read beyond the walk is its own mount table
+# (allowed always, below), to refuse a part on an idmapped mount. A read of
+# /proc/self/uid_map or /proc/sys/kernel/overflowuid is a V3D in every
+# scenario.
 # Decision 38 as review AVM1-3 scopes it: besides walking (names, owners,
 # modes, link targets: no content), what the root product of root's own
 # --home-only reads to judge a tool is the #! line of an executable and,
@@ -1307,8 +1303,6 @@ class V3Policy:
             return False
         if self.allow_tools and self._tool_walk_read(path, walk, node):
             return True
-        if self.allow_tools and self.allow_id_map and path in V3_TOOL_ID_MAP_READ:
-            return True
         if path in self.read_exact:
             return True
         if self._is_aux_in_write_dir(path):
@@ -1325,8 +1319,6 @@ class V3Policy:
                         "/proc/%s/exe" % who, "/proc/%s/fd" % who):
                 return True
             if self.allow_id_map and path == "/proc/%s/gid_map" % who:
-                return True
-            if self.allow_id_map and self.allow_tools and path == "/proc/%s/uid_map" % who:
                 return True
         if V3_CGROUP_CPU_RE.match(path) and "/.." not in path:
             return True
@@ -2552,11 +2544,12 @@ class Checker:
             if ev.name == "fchownat" and self.s(ev, 1) == "":
                 # Review AVM2-5: no rule lets the root product chown through
                 # a descriptor with an empty name, not even to change
-                # nothing. Decision 44 asks the kernel nothing; decision
-                # 17's question is made in no scenario (no nested user
-                # namespace); a temp file's door is fchown or its name.
+                # nothing. The root tool rule (decision 56) asks the kernel
+                # nothing; decision 17's question is made in no scenario (no
+                # nested user namespace); a temp file's door is fchown or its
+                # name.
                 self._v3_deny(ev, p, uid, requested, resolved,
-                              "v3-deny: root product %s with an empty name on %s to %r: no rule asks the kernel to change an owner, even to nothing (decision 44)"
+                              "v3-deny: root product %s with an empty name on %s to %r: no rule asks the kernel to change an owner, even to nothing (decision 56)"
                               % (ev.name, resolved or requested or "?", chown_ug))
                 return
         elif v3_kind == "mkdir" and mode_val is not None:

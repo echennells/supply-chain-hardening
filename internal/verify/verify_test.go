@@ -86,8 +86,16 @@ func TestJSONContractAndTableFormatting(t *testing.T) {
 	rows := raw["rows"].([]any)
 	for i, item := range rows {
 		m := item.(map[string]any)
+		// The 4 keys of docs/verify.md, and explained_in only on a row sch
+		// could not confirm (decision 56), naming a section of the doc.
+		if x, ok := m["explained_in"]; ok {
+			if s, _ := x.(string); !strings.HasPrefix(s, NotConfirmedDoc+"#") || (m["status"] != StatusGAP && m["status"] != StatusWEAK) {
+				t.Errorf("row %d: explained_in %v on a %v row", i, x, m["status"])
+			}
+			delete(m, "explained_in")
+		}
 		if len(m) != 4 {
-			t.Fatalf("row %d has %d keys (%v); want exact 4", i, len(m), m)
+			t.Fatalf("row %d has %d keys (%v); want exact 4, and explained_in only where sch could not confirm", i, len(m), m)
 		}
 		for _, k := range []string{"status", "evidence", "protection", "detail"} {
 			if _, ok := m[k]; !ok {
@@ -157,6 +165,7 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 	if row := findRow(t, rep, "root zero-exec mode"); row.Status != StatusWEAK {
 		t.Fatalf("root zero-exec mode = %+v", row)
 	}
+	assertExplained(t, "root without --home-only", rep, "root zero-exec mode", docRootNoTools)
 	if row := findRow(t, rep, "root tool directory ownership"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "/usr/local/bin/npm") {
 		t.Fatalf("expected non-root npm flagged: %+v", row)
 	}

@@ -119,9 +119,8 @@ Root, or any account other than the attacker, must never:
   reads (review AVM1-3): it may walk any path (a stat, a link's target, an
   `O_PATH` or `O_DIRECTORY` open), list a directory, read an executable's
   `#!` line and an npm's `package.json`, and nothing else beyond the
-  allowlist. With `V3_ID_MAP=1` too, it may read `/proc/self/uid_map` and
-  `/proc/sys/kernel/overflowuid` (decision 44, which asks the kernel
-  nothing). An `fchownat` with an empty name (a descriptor) by the root
+  allowlist. It reads no uid map and no overflow uid in any scenario: the
+  root tool rule counts only root as an owner (decision 56). An `fchownat` with an empty name (a descriptor) by the root
   product is a V3D whatever it asks, the change-nothing call included
   (review AVM2-5). Self-tests `m67`-`m69` run a tool mallory owns, a tool
   that writes outside the home, and a tool that runs mallory's file;

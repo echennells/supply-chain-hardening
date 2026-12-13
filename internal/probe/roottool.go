@@ -21,19 +21,17 @@ import (
 const maxInterpreters = 4
 
 // RootToolExec judges p as a tool root may run as the caller of sch verify,
-// apply or preflight --home-only (decisions 38 and 40), and returns the path
-// to execute, or why not. p must pass trust.RootTool() as an executable:
-// every component, each link on the way and the file itself root's and not
-// writable by group or others, or owned by an id outside the user
-// namespace's uid map, writable by group only for a group outside its gid
-// map (decision 44); a regular file with an execute bit, not on a nosuid
-// mount. A read-only mount counts for nothing. A file
-// whose first line is "#!" runs its interpreter, which must pass the same
-// rule, to the depth Linux follows. An interpreter named through env
-// ("#!/usr/bin/env node") is found by env along the PATH the tool is given,
-// so the first file of that name in envPath must pass too; envPath is that
-// PATH (virtual directories), and root gives a tool only directories that
-// pass the rule (RootToolDirs).
+// apply or preflight --home-only (decisions 38, 40 and 56), and returns the
+// path to execute, or why not. p must pass trust.RootTool() as an
+// executable: every component, each link on the way and the file itself
+// root's and not writable by group or others, none on an idmapped mount; a
+// regular file with an execute bit, not on a nosuid mount. A read-only mount
+// counts for nothing. A file whose first line is "#!" runs its interpreter,
+// which must pass the same rule, to the depth Linux follows. An interpreter
+// named through env ("#!/usr/bin/env node") is found by env along the PATH
+// the tool is given, so the first file of that name in envPath must pass
+// too; envPath is that PATH (virtual directories), and root gives a tool
+// only directories that pass the rule (RootToolDirs).
 //
 // Residuals (docs/v3/README.md): the dynamic loader and the libraries a
 // binary loads, and the modules an interpreter loads (npm's own JavaScript
@@ -44,31 +42,59 @@ func RootToolExec(r *trust.Resolver, rootHost, p string, envPath []string) (stri
 }
 
 // RootToolPolicy is the policy root's tools are judged by when pol judges
-// its HOME's files: trust.RootTool, for every command. Decision 44's test
-// reads the namespace's id maps and asks the kernel nothing, so a read-only
-// command (decision 21) uses it as apply does.
+// its HOME's files: trust.RootTool, for every command (decision 56).
 func RootToolPolicy(pol trust.Policy) trust.Policy { return trust.RootTool() }
 
 // RootToolRefusal says why root does not run a tool, as decision 41's first
 // reason asks, to a caller who is root and may be the only account (review
-// AVM2-3: "run it as yourself" is no way out there). When sch knows who
-// besides root can change the part of its path that failed, it names them
-// (which alone lets them run code as root whenever root runs it) and what
-// would settle it. When that part's owner or group reads as the overflow id
-// and decision 44's test does not hold, it says what sch could not establish
-// and what would settle it, and names nobody. For a refusal of another kind
-// (an interpreter not found, a #! line sch does not follow), the reason.
+// AVM2-3: "run it as yourself" is no way out there). When a part of the
+// tool's path is not root's alone, it says what fstat showed (an owner
+// other than root, a group or every account that may write it, a mount an
+// ordinary user can make, an idmapped mount), the rule, and what would
+// settle it; it names no account as able to change it beyond what fstat
+// showed (on an agent VM an owner may read as an id no process there has,
+// and sch does not tell those apart: decision 56). For a refusal of another
+// kind (an interpreter not found, a #! line sch does not follow), the rule
+// and the reason.
 func RootToolRefusal(err error) string {
 	var te *trust.Error
 	if errors.As(err, &te) {
-		if te.Unconfirmed != "" {
-			return fmt.Sprintf("sch could not establish that only root can change %s, so it does not run it as root (decisions 38, 44): %s", trust.Quote(te.Path), te.Unconfirmed)
-		}
-		if who := te.ChangedBy(); who != "" {
-			return fmt.Sprintf("%s can be changed by %s, not only by root, and that alone would let them run code as root whenever root runs this tool, so sch does not run it as root (decisions 38, 44); what would settle it: that part root's and not writable by group or others (%v)", trust.Quote(te.Path), who, err)
+		if what := notRootsAlone(te); what != "" {
+			return fmt.Sprintf("sch can't confirm that only root can change %s: %s; root never runs a program another account could change, since that account could then run code as root, so sch does not run it as root (decisions 38, 56); what would settle it: that path root's and not writable by group or others (%v)", trust.Quote(te.Path), what, err)
 		}
 	}
-	return fmt.Sprintf("as root, sch runs a tool only when every part of its path, its interpreter included, is root's and not writable by group or others, or owned outside this user namespace's id map (decisions 38, 44), and this one does not pass: %v", err)
+	return fmt.Sprintf("as root, sch runs a tool only when it, its interpreter and every directory and link on the way are root's and not writable by group or others (decisions 38, 56), and sch could not establish that for this one: %v", err)
+}
+
+// RootToolChangeable reports whether err, a refusal from RootToolExec or
+// LookRootTool, is because a part of the tool's path is not root's alone
+// (RootToolRefusal's first text), not for another reason.
+func RootToolChangeable(err error) bool {
+	var te *trust.Error
+	return errors.As(err, &te) && notRootsAlone(te) != ""
+}
+
+// notRootsAlone is what fstat showed that keeps a part of a tool's path
+// from being root's alone, in words; "" for a refusal of another kind.
+func notRootsAlone(te *trust.Error) string {
+	r := te.Reason
+	switch {
+	case strings.HasPrefix(r, "a link not owned by root"):
+		return fmt.Sprintf("that link is owned by uid %d, not by root", te.Owner)
+	case strings.HasPrefix(r, "not owned by root"):
+		return fmt.Sprintf("it is owned by uid %d, not by root", te.Owner)
+	case strings.HasPrefix(r, "writable by others"):
+		return "every account may write it"
+	case strings.HasPrefix(r, "writable by group") && te.ACL:
+		return "its ACL lets other users or groups write it"
+	case strings.HasPrefix(r, "writable by group"):
+		return fmt.Sprintf("the members of its group, gid %d, may write it", te.Group)
+	case strings.HasPrefix(r, "on a filesystem mounted nosuid"):
+		return "it is on a filesystem mounted nosuid, which an ordinary user can mount with any owner on its files"
+	case strings.HasPrefix(r, "on an idmapped mount"):
+		return "it is on an idmapped mount, which shows that mount's view of its owner: through another mount it may belong to another account"
+	}
+	return ""
 }
 
 func rootToolExec(r *trust.Resolver, pol trust.Policy, rootHost, p string, envPath []string, depth int) (string, error) {

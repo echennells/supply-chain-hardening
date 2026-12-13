@@ -525,16 +525,21 @@ tests, all in the tests named below; their controls pass on both).
   for those two calls is gone with it: an `fchownat` with an empty name by
   the root product is a V3D whatever it asks (`test_avm2_5_no_owner_question`,
   `m72`, `m73`; round 2's checker passed the change-nothing call on
-  `/etc/shadow`). The uid map and overflow uid reads still need both
-  `V3_ID_MAP=1` and `V3_ROOT_TOOLS=1` (`test_decision44_tool_id_map_reads`).
+  `/etc/shadow`).
+
+- *Decision 56.* Decision 44 is gone: the root tool rule counts only root as
+  a tool's owner. The checker's allowance for the uid map and overflow uid
+  reads is gone with it: they are a V3D in every scenario, with every
+  opt-in (`test_decision56_no_uid_map_read`; the gid files decision 17 reads
+  and the mount table stay allowed).
 
 **Outside the gate.** What decision 17 does after those two reads happens
 only in a user namespace whose id map leaves the directory's group out:
 `getgroups`, the ACL read on the directory, and `fchownat` on the directory
 itself with `AT_EMPTY_PATH`. No scenario runs in a nested user namespace, so
 the gate never sees those calls and has no rule for them beyond the one
-above (an `fchownat` on a descriptor is a V3D; decision 44 for a tool's
-file makes none, and its reads are allowed as above; the checker does not
+above (an `fchownat` on a descriptor is a V3D; the root tool rule makes
+none, and reads only the mount table; the checker does not
 model a namespace's ids, and `/` in one is owned by an id outside it). They are run by
 `internal/plan`'s tests in a real user namespace and by `tests/env`'s hatch
 scenario, which checks from outside the namespace that no directory's group

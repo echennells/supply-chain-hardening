@@ -40,6 +40,11 @@ import (
 //   - fstat shows the directory's group as the kernel's overflow id
 //     (/proc/sys/kernel/overflowgid), which is how an id outside the map
 //     reads;
+//   - the gid map gives the overflow id a number of its own. Otherwise the
+//     kernel cannot be asked below: a chown to a gid the map leaves out is
+//     EINVAL, so sch apply refuses the directory, and the read-only commands
+//     (decision 21), which do not ask, refuse it too, so every command gives
+//     the same answer (decision 56);
 //   - none of this process's own groups (real gid, effective gid,
 //     supplementary groups) reads as the overflow id. One that does is either
 //     a group from outside the map that the process kept, or the namespace's
@@ -86,6 +91,7 @@ import (
 var (
 	idmapEUID        = effectiveUID
 	gidMapIsIdentity = readGIDMapIsIdentity
+	gidMapGives      = readGIDMapGives
 	overflowGID      = readOverflowGID
 	ownGroups        = readOwnGroups
 	dirHasACL        = readDirACL
@@ -228,6 +234,9 @@ func platformGroupOutsideIDMapReadOnly(fd int, info Info) bool {
 	if err != nil || info.GID != og {
 		return false
 	}
+	if gives, err := gidMapGives(og); err != nil || !gives {
+		return false
+	}
 	// Before the kernel is asked anything about the directory: this process
 	// holds no group that reads as the overflow id.
 	own, err := ownGroups()
@@ -283,15 +292,21 @@ func readProcFD(fd int, name string) ([]byte, error) {
 }
 
 func readGIDMapIsIdentity() (bool, error) {
+	text, err := readGIDMapText()
+	if err != nil {
+		return false, err
+	}
+	return idMapIsIdentity(text)
+}
+
+// readGIDMapText is the text of this process's gid map, read from procfs.
+func readGIDMapText() (string, error) {
 	fd, err := unix.Open("/proc/self/gid_map", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	b, err := readProcFD(fd, "/proc/self/gid_map")
-	if err != nil {
-		return false, err
-	}
-	return idMapIsIdentity(string(b))
+	return string(b), err
 }
 
 // idMapIsIdentity reports whether an id map (the text of /proc/self/gid_map)
@@ -326,69 +341,30 @@ func readOverflowGID() (uint32, error) {
 	return uint32(n), err
 }
 
-// Decision 44 (replaces decision 40's kernel probe, reviews AVM2-1/AVM2-2):
-// for a tool root runs as the caller of --home-only (RootTool), its
-// interpreter, the directories on the way and the links there, a component
-// whose owner is outside the id map of the user namespace sch runs in counts
-// as root's, and one whose group is outside the gid map may be writable by
-// that group. sch asks the kernel nothing about the file: it reads what the
-// kernel publishes, so the test is the same in verify, preflight and apply,
-// writes nothing and needs no capability.
-//
-// Why it holds (each claim labelled in reports/v3/2e-agent-vms-round-3.md,
-// against Linux 7.0's source):
-//   - fstat shows an owner through from_kuid_munged (fs/stat.c): the
-//     namespace's own number for an id its map gives one, else the global
-//     overflowuid. So when the overflow uid is a number the map does not give
-//     (no line of /proc/self/uid_map covers it), an owner that reads as it
-//     has no number in this namespace. The map is written once
-//     (kernel/user_namespace.c map_write), and a child namespace may map only
-//     ids its parent maps, so no namespace below this one gives it one either.
-//   - No process here can take that id: setuid, setfsuid and the rest take
-//     only mapped ids, a setuid file whose owner is unmapped does not change
-//     ids on exec (fs/exec.c bprm_fill_uid), and setns into a namespace needs
-//     CAP_SYS_ADMIN there, which a process has only in its own namespace and
-//     those below it. A process can only bring such an id in: the residual.
-//   - No capability here reaches the file: capable_wrt_inode_uidgid needs
-//     owner AND group mapped (kernel/capability.c), and inode_owner_or_capable
-//     (chmod, ACLs, xattrs) needs to be the owner or hold CAP_FOWNER over a
-//     mapped owner (fs/inode.c). So only the group and other bits, and an
-//     ACL's entries, let anyone here write it (fs/namei.c
-//     acl_permission_check): other-writable is refused always, an ACL is
-//     refused, and group-writable is accepted only when the group passes the
-//     same test on the gid map.
-//   - What fstat shows is the mount's view (generic_fillattr through the
-//     mount's idmap). On an idmapped mount an owner can read as the overflow
-//     id while, through another mount of the same file, it is an id inside
-//     the namespace, who can write it there. So a component on an idmapped
-//     mount ("idmapped" in /proc/self/mountinfo for its mount id) is refused.
-//   - Where a server decides permissions (NFS, CIFS, FUSE and the others in
-//     isRemoteFSMagic), what fstat shows decides nothing: refused.
-//
-// Residual (decision 44): a process that the host or a parent namespace puts
-// in this namespace holding an unmapped id: the namespace's creator before it
-// changes ids, a process a privileged parent moves in with setns, and, for
-// the group, a process that kept supplementary groups from outside (EF1-1:
-// rootless podman's keep-groups, a namespace made without dropping groups).
-// sch sees only its own ids, and refuses when one of them reads as the
-// overflow id. Also, as before, whoever owns the id outside the namespace.
-//
-// Every part must hold; anything that cannot be read refuses.
+// readGIDMapGives reports whether this process's gid map gives id a number
+// of its own (decision 17's precondition above).
+func readGIDMapGives(id uint32) (bool, error) {
+	text, err := readGIDMapText()
+	if err != nil {
+		return false, err
+	}
+	m, err := parseIDMap(text)
+	if err != nil {
+		return false, err
+	}
+	return idMapHas(m, uint64(id)), nil
+}
 
 // idRange is one line of an id map: this namespace's ids first to
 // first+count-1 stand for the parent's lower to lower+count-1.
 type idRange struct{ first, lower, count uint64 }
 
-// defaultOverflowID is the kernel's overflowuid and overflowgid unless the
-// host changed them (DEFAULT_OVERFLOWUID).
-const defaultOverflowID = 65534
-
 // maxIDMapLines is UID_GID_MAP_MAX_EXTENTS.
 const maxIDMapLines = 340
 
-// parseIDMap reads the text of /proc/self/uid_map or gid_map, strictly: one
-// to 340 lines of three unsigned 32-bit numbers, each count at least one, no
-// range past 2^32. Anything else is an error, not a map.
+// parseIDMap reads the text of /proc/self/gid_map, strictly: one to 340
+// lines of three unsigned 32-bit numbers, each count at least one, no range
+// past 2^32. Anything else is an error, not a map.
 func parseIDMap(text string) ([]idRange, error) {
 	if text == "" {
 		return nil, fmt.Errorf("the id map is empty")
@@ -432,56 +408,15 @@ func idMapHas(m []idRange, id uint64) bool {
 	return false
 }
 
-// idMapIdentity: the initial namespace's map, every id to itself.
-func idMapIdentity(m []idRange) bool {
-	return len(m) == 1 && m[0] == idRange{0, 0, 4294967295}
-}
-
-// More hooks a test may replace.
-var (
-	uidMapText      = readUIDMapText
-	gidMapText      = readGIDMapText
-	overflowUID     = readOverflowUID
-	ownIDs          = readOwnIDs
-	fileHasACL      = HasACL
-	onIdmappedMount = readOnIdmappedMount
-)
-
-// readUIDMapText is /proc/self/uid_map's text, read from procfs only.
-func readUIDMapText() (string, error) {
-	fd, err := unix.Open("/proc/self/uid_map", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return "", err
-	}
-	b, err := readProcFD(fd, "/proc/self/uid_map")
-	return string(b), err
-}
-
-// readGIDMapText is /proc/self/gid_map's text, read from procfs only.
-func readGIDMapText() (string, error) {
-	fd, err := unix.Open("/proc/self/gid_map", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return "", err
-	}
-	b, err := readProcFD(fd, "/proc/self/gid_map")
-	return string(b), err
-}
-
-// readOwnIDs is every uid and gid this process acts with.
-func readOwnIDs() (uids, gids []int, err error) {
-	ru, eu, su := unix.Getresuid()
-	rg, eg, sg := unix.Getresgid()
-	gs, err := unix.Getgroups()
-	if err != nil {
-		return nil, nil, err
-	}
-	return []int{ru, eu, su}, append(gs, rg, eg, sg), nil
-}
+// onIdmappedMount is RootTool's mount question (trust.go, toolMount); a test
+// may replace it.
+var onIdmappedMount = readOnIdmappedMount
 
 // readOnIdmappedMount reports whether what fd is open on sits on an idmapped
 // mount: its mount id (statx STATX_MNT_ID, Linux 5.8) looked up in this
 // process's mount table. fd pins the mount, so its id cannot pass to another
-// mount meanwhile; a mount the table no longer shows is an error.
+// mount meanwhile, and a mount is made idmapped only before it is attached;
+// a mount the table no longer shows is an error.
 func readOnIdmappedMount(fd int) (bool, error) {
 	var stx unix.Statx_t
 	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &stx); err != nil {
@@ -499,136 +434,4 @@ func readOnIdmappedMount(fd int) (bool, error) {
 		return false, fmt.Errorf("its mount (id %d) is not in this process's mount table", stx.Mnt_id)
 	}
 	return m.Idmapped, nil
-}
-
-func readOverflowUID() (uint32, error) {
-	fd, err := unix.Open("/proc/sys/kernel/overflowuid", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return 0, err
-	}
-	b, err := readProcFD(fd, "/proc/sys/kernel/overflowuid")
-	if err != nil {
-		return 0, err
-	}
-	n, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32)
-	return uint32(n), err
-}
-
-// outsideIDMap is decision 44's test, for the owner (kind "uid") or the group
-// (kind "gid") of a component that reads as id: true when no process with an
-// id inside this namespace has it. why, when id is the overflow id and the
-// test does not hold, says what sch could not establish and what would
-// settle it; "" when id is simply an id of this namespace (the plain refusal
-// names it).
-func outsideIDMap(fd int, info Info, isLink bool, kind string, id uint32) (bool, string) {
-	read, mapText, what := overflowUID, uidMapText, "its owner"
-	if kind == "gid" {
-		read, mapText, what = overflowGID, gidMapText, "its group (which may write it)"
-	}
-	over, err := read()
-	if err != nil && id == defaultOverflowID {
-		return false, fmt.Sprintf("%s reads as %s %d, the kernel's default overflow id, and sch cannot read the kernel's overflow %s (/proc/sys/kernel/overflow%s) to tell whether that is an id outside this user namespace: %v (decision 44)", what, kind, id, kind, kind, err)
-	}
-	if err != nil || id != over {
-		return false, ""
-	}
-	text, err := mapText()
-	var m []idRange
-	if err == nil {
-		m, err = parseIDMap(text)
-	}
-	if err != nil {
-		return false, fmt.Sprintf("%s reads as %s %d, the overflow id, and sch cannot read this process's %s map (/proc/self/%s_map) to tell whether that is an id outside this user namespace: %v (decision 44)", what, kind, over, kind, kind, err)
-	}
-	if idMapIdentity(m) {
-		return false, "" // the initial namespace: every id has a number, and this one is an account
-	}
-	if idMapHas(m, uint64(over)) {
-		return false, fmt.Sprintf("%s reads as %s %d, the overflow id, and this user namespace's %s map also gives %d a number of its own, so sch cannot tell whether it is an id outside the namespace, which no process here has, or the namespace's own %s %d, which any process running as it has; what would settle it: that part root's own and not writable by group or others, or a namespace whose %s map leaves %d out (decision 44)", what, kind, over, kind, over, kind, over, kind, over)
-	}
-	uids, gids, err := ownIDs()
-	if err != nil {
-		return false, fmt.Sprintf("%s reads as %s %d, outside this namespace's %s map, but sch cannot read its own ids to rule out holding it itself: %v (decision 44)", what, kind, over, kind, err)
-	}
-	mine := uids
-	if kind == "gid" {
-		mine = gids
-	}
-	for _, x := range mine {
-		if x < 0 || uint64(x) == uint64(over) {
-			return false, fmt.Sprintf("%s reads as %s %d, outside this namespace's %s map, but one of this process's own %ss reads as that id too: an id from outside the map that it kept, which other processes here may hold as well (decision 44)", what, kind, over, kind, kind)
-		}
-		if !idMapHas(m, uint64(x)) {
-			return false, fmt.Sprintf("this process's own %s %d is not in the %s map sch read, so that map is not this process's own (decision 44)", kind, x, kind)
-		}
-	}
-	no := func(why string) (bool, string) {
-		return false, fmt.Sprintf("%s is outside this namespace's %s map, so no process here has it, but %s (decision 44)", what, kind, why)
-	}
-	if !isLink && info.Mode&(unix.S_ISUID|unix.S_ISGID) != 0 {
-		return no("it is setuid or setgid")
-	}
-	if !isLink {
-		has := fileHasACL
-		if info.IsDir() {
-			has = dirHasACL
-		}
-		if acl, err := has(fd); err != nil || acl {
-			return no("it has a POSIX ACL, whose entries may let a user or group here write it, or its ACL cannot be read")
-		}
-	}
-	if remote, err := dirRemoteFS(fd); err != nil || remote {
-		return no("it is on a network or userspace filesystem (NFS, CIFS, FUSE and the like), where a server, not this kernel, decides who may write it, or its filesystem cannot be read")
-	}
-	if idm, err := onIdmappedMount(fd); err != nil {
-		return no("sch cannot tell whether it is on an idmapped mount: " + err.Error())
-	} else if idm {
-		return no("it is on an idmapped mount, where what fstat shows is that mount's view: through another mount the same file may belong to an id inside this namespace")
-	}
-	return true, ""
-}
-
-// linkOwnerOutside is decision 44 for a link the walk met: the link itself
-// is opened again (O_PATH|O_NOFOLLOW), must be the inode readLinkFD judged,
-// and its owner is tested. A link's group and mode mean nothing (rule 1.10):
-// it cannot be rewritten in place, only replaced in its directory, which the
-// walk judges, and its target is judged when the walk follows it.
-func (r *Resolver) linkOwnerOutside(dirfd int, name, path string, linfo Info, p Policy) (bool, string) {
-	if !p.ownerOutside {
-		return false, ""
-	}
-	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return false, ""
-	}
-	defer unix.Close(fd)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return false, ""
-	}
-	if got := StatInfo(&st); !got.IsLink() || !got.SameFile(linfo) || got.UID != linfo.UID {
-		return false, "it changed while being checked"
-	}
-	return outsideIDMap(fd, linfo, true, "uid", linfo.UID)
-}
-
-// rootToolJudge is RootTool's rule for a directory or file Judge refused:
-// never writable by others; owned by root or by an id outside the uid map;
-// writable by group only when that group is outside the gid map (decision
-// 44). nil when it passes.
-func rootToolJudge(fd int, path string, info Info) error {
-	if info.Mode&0o002 != 0 {
-		return refuse(path, "writable by others", info)
-	}
-	if info.UID != 0 {
-		if ok, why := outsideIDMap(fd, info, false, "uid", info.UID); !ok {
-			return withWhy(refuse(path, "not owned by root", info), why)
-		}
-	}
-	if info.Mode&0o020 != 0 {
-		if ok, why := outsideIDMap(fd, info, false, "gid", info.GID); !ok {
-			return withWhy(refuse(path, "writable by group", info), why)
-		}
-	}
-	return nil
 }

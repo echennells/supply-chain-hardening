@@ -199,13 +199,14 @@ func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 		mode    uint32 // the cache directory's mode
 		checked bool
 		why     string
+		section string // of NotConfirmedDoc (decision 56)
 	}{
-		{"COREPACK_HOME", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "/home/u/cp", 0o755, true, ""},
-		{"XDG_CACHE_HOME", map[string]string{"XDG_CACHE_HOME": "/home/u/xc"}, "/home/u/xc/node/corepack", 0o755, true, ""},
-		{"default", nil, "/home/u/.cache/node/corepack", 0o755, true, ""},
-		{"empty cache", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "", 0o755, false, `Corepack found no pnpm it could run in its cache /home/u/cp`},
-		{"no cache", map[string]string{"COREPACK_HOME": "/home/u/none"}, "", 0o755, false, `it was given no Corepack cache: /home/u/none`},
-		{"untrusted cache", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "/home/u/cp", 0o777, false, "it was given no Corepack cache: /home/u/cp: writable by others"},
+		{"COREPACK_HOME", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "/home/u/cp", 0o755, true, "", ""},
+		{"XDG_CACHE_HOME", map[string]string{"XDG_CACHE_HOME": "/home/u/xc"}, "/home/u/xc/node/corepack", 0o755, true, "", ""},
+		{"default", nil, "/home/u/.cache/node/corepack", 0o755, true, "", ""},
+		{"empty cache", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "", 0o755, false, `Corepack found no pnpm it could run in its cache /home/u/cp`, docCorepackNoCache},
+		{"no cache", map[string]string{"COREPACK_HOME": "/home/u/none"}, "", 0o755, false, `it was given no Corepack cache: /home/u/none`, docCorepackNoCache},
+		{"untrusted cache", map[string]string{"COREPACK_HOME": "/home/u/cp"}, "/home/u/cp", 0o777, false, "it was given no Corepack cache: /home/u/cp: writable by others", docCorepackDistrust},
 	} {
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/local/bin", "/usr/local/lib/node_modules/corepack/dist", "/home/u/.cache/node/corepack", "/home/u/xc/node/corepack")
@@ -248,6 +249,7 @@ func TestCorepackShimGetsTheCallersCache(t *testing.T) {
 			t.Fatalf("%s: pnpm never ran", c.name)
 		}
 		for _, prot := range []string{"pnpm lifecycle scripts blocked", "pnpm age gate"} {
+			assertExplained(t, c.name, rep, prot, c.section)
 			row := findRow(t, rep, prot)
 			switch {
 			case c.checked && strings.Contains(row.Detail, "cannot confirm"):

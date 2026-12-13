@@ -3,6 +3,7 @@
 package probe
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -178,8 +179,8 @@ func TestRootToolsProbeNamesOnlyToolsThatAreThere(t *testing.T) {
 	defer r2.Close()
 	ctl := runWith(r2, trust.RootCaller(), "/home/r", 0, env, sys, true)
 	if len(ctl.NotRun) != 1 || !strings.HasPrefix(ctl.NotRun[0], "/home/r/.bun/bin/bun: not run as root") ||
-		!strings.Contains(ctl.NotRun[0], "every member of its group") {
-		t.Errorf("CONTROL: the bun below the home is not named once, with who can change it: %q", ctl.NotRun)
+		!strings.Contains(ctl.NotRun[0], "the members of its group, gid 0, may write it") || !strings.Contains(ctl.NotRun[0], "sch can't confirm that only root can change /home/r") {
+		t.Errorf("CONTROL: the bun below the home is not named once, with what fstat showed: %q", ctl.NotRun)
 	}
 	if ctl.BunVersion != nil {
 		t.Errorf("CONTROL: root ran a bun below a group-writable home: %v", ctl.BunVersion)
@@ -282,6 +283,43 @@ func TestRootEnvKeepsNoPlaces(t *testing.T) {
 	for k := range got {
 		if strings.HasPrefix(k, "XDG_") || (k != "PATH" && strings.HasPrefix(got[k], "/")) {
 			t.Errorf("%s=%s kept", k, got[k])
+		}
+	}
+}
+
+// Decision 41's first reason in Decision 56's words: what fstat showed that
+// keeps a part of the tool's path from being root's alone, the rule, and
+// what would settle it; a refusal of another kind gives the rule and the
+// reason, and RootToolChangeable tells the two apart, through wrapping too.
+func TestRootToolRefusalSaysWhatFstatShowed(t *testing.T) {
+	const rule = "root never runs a program another account could change, since that account could then run code as root"
+	for _, c := range []struct {
+		err  *trust.Error
+		want string
+	}{
+		{&trust.Error{Path: "/opt/x", Reason: "not owned by root", Owner: 65534}, "it is owned by uid 65534, not by root"},
+		{&trust.Error{Path: "/opt/x/npm", Reason: "a link not owned by root", Owner: 1000}, "that link is owned by uid 1000, not by root"},
+		{&trust.Error{Path: "/opt/x", Reason: "writable by others"}, "every account may write it"},
+		{&trust.Error{Path: "/opt/x", Reason: "writable by group", Group: 100}, "the members of its group, gid 100, may write it"},
+		{&trust.Error{Path: "/opt/x", Reason: "writable by group", Group: 100, ACL: true}, "its ACL lets other users or groups write it"},
+		{&trust.Error{Path: "/opt/x", Reason: "on a filesystem mounted nosuid (a user mount); root does not run or copy executables from there"}, "it is on a filesystem mounted nosuid"},
+		{&trust.Error{Path: "/opt/x", Reason: "on an idmapped mount, which shows that mount's view of who owns it"}, "it is on an idmapped mount"},
+	} {
+		for _, err := range []error{c.err, fmt.Errorf("/opt/x/npm runs /opt/x/node: %w", c.err)} {
+			got := RootToolRefusal(err)
+			if !strings.HasPrefix(got, "sch can't confirm that only root can change "+trust.Quote(c.err.Path)+": "+c.want) || !strings.Contains(got, "; "+rule) ||
+				!strings.Contains(got, "what would settle it: that path root's and not writable by group or others") || !RootToolChangeable(err) {
+				t.Errorf("%v: %q (changeable %v)", err, got, RootToolChangeable(err))
+			}
+		}
+	}
+	for _, err := range []error{
+		&trust.Error{Path: "/opt/x/npm", Reason: "not executable"},
+		fmt.Errorf("/opt/x/npm: its interpreter node is on none of the directories root gives it"),
+	} {
+		got := RootToolRefusal(err)
+		if RootToolChangeable(err) || strings.Contains(got, "sch can't confirm") || !strings.Contains(got, "sch could not establish that for this one: "+err.Error()) {
+			t.Errorf("another kind: %v: %q", err, got)
 		}
 	}
 }

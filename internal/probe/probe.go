@@ -127,18 +127,18 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 // 40, RootEnv): the Corepack cache is the one below HOME, given only when
 // every file in it passes Root() (RootCorepack). pol judges the files read
 // below HOME (trust.RootCaller, or RootCallerReadOnly for preflight and
-// --dry-run); the tools are judged by trust.RootTool on every command
-// (decision 44). Decision 46: while the mount table shows a mount below
-// HOME, no tool is run, and the one note says which. Without --home-only,
-// root never calls this (decision 1).
+// --dry-run). The tools run only when HOME passes RootHomeCheck, the same
+// rule on every command (decision 56), and, decision 46, while no mount sits
+// below HOME; otherwise none runs, and the one note says why. Without
+// --home-only, root never calls this (decision 1).
 func RunRootHomeOnly(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if os.Geteuid() != 0 || r == nil {
 		return Result{}
 	}
-	if err := RootHomeCheck(r, pol, home); err != nil {
-		return Result{}
+	if err := RootHomeCheck(r, home); err != nil {
+		return Result{NotRun: []string{"no tool was run as root, so no tool's version is known: " + err.Error()}}
 	}
-	if err := RootHomeMounts(r, pol, home); err != nil {
+	if err := RootHomeMounts(r, home); err != nil {
 		return Result{NotRun: []string{"no tool was run as root, so no tool's version is known: " + err.Error()}}
 	}
 	env := readUserEnv(true)
@@ -148,18 +148,24 @@ func RunRootHomeOnly(r *trust.Resolver, pol trust.Policy, home string) Result {
 	return runWith(r, pol, home, 0, env, nil, true)
 }
 
-// RootHomeCheck: root runs a tool for --home-only only when HOME itself
-// passes pol, root's policy for its own files (decision 38). The tools read
-// their configuration from HOME, some of which names code to run (a
-// yarnPath, a bunfig preload, a plugin), so a HOME another account controls
-// is not one root runs tools in.
-func RootHomeCheck(r *trust.Resolver, pol trust.Policy, home string) error {
+// RootHomeCheck is the HOME rule for root's tools, the same for sch apply,
+// preflight and verify --home-only (decisions 38 and 56): root runs a tool
+// only when HOME, and every directory above it, is root's and not writable
+// by group or others (trust.Root()). The tools read their configuration
+// below HOME, and some of it names code to run (a yarnPath, a bunfig
+// preload, a plugin), so a HOME another account may write is not one root
+// runs tools in. Decision 17's exception, a group outside the user
+// namespace's id map, is for root's own files only: sch apply asks the
+// kernel before it writes them, and the read-only commands do not ask
+// (decision 21), so they could not give apply's answer; for the tools,
+// every command refuses such a HOME. The error is the whole reason.
+func RootHomeCheck(r *trust.Resolver, home string) error {
 	if !isCleanAbsPath(home) {
-		return fmt.Errorf("HOME %s is not a clean absolute path", trust.Quote(home))
+		return fmt.Errorf("as root, sch runs tools only with a HOME that is a clean absolute path, and %s is not (decisions 38, 56)", trust.Quote(home))
 	}
-	h, err := r.OpenDir(home, pol)
+	h, err := r.OpenDir(home, trust.Root())
 	if err != nil {
-		return err
+		return fmt.Errorf("as root, sch runs tools only when HOME and every directory above it are root's and not writable by group or others, since a tool reads its settings below HOME and some settings name code to run (decisions 38, 56), and HOME is not: %v; what would settle it: a HOME that passes that rule", err)
 	}
 	h.Close()
 	return nil
@@ -183,8 +189,8 @@ const maxMountsNamed = 8
 // error names them, or says the table could not be read (then no tool runs
 // either). It looks once, before the tools run: a mount made below HOME
 // while they run is not seen (docs/v3/README.md).
-func RootHomeMounts(r *trust.Resolver, pol trust.Policy, home string) error {
-	h, err := r.OpenDir(home, pol)
+func RootHomeMounts(r *trust.Resolver, home string) error {
+	h, err := r.OpenDir(home, trust.Root())
 	if err != nil {
 		return fmt.Errorf("as root, sch runs no tool when it cannot place HOME to compare it with the mount table (decision 46): %v", err)
 	}

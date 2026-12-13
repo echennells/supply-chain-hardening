@@ -3,7 +3,9 @@
 package verify
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -95,27 +97,80 @@ func TestHelperRootHomeOnlyVerify(t *testing.T) {
 		opts.RootHomeOnly, opts.Policy, opts.Home = true, trust.RootCallerReadOnly(), "/root"
 	}
 	rep := Run(opts)
+	printRows(rep)
+}
+
+// printRows prints the npm rows, root's mode row and decision 17's row, as
+// "ROW protection | status | class | detail"; each row's explained_in as the
+// JSON report gives it ("JSON protection | explained_in"); and the table
+// footer's line that names NotConfirmedDoc ("FOOTER ...").
+func printRows(rep Report) {
+	shown := func(p string) bool {
+		return strings.HasPrefix(p, "npm ") || p == "root zero-exec mode" || p == "outside-idmap home group"
+	}
 	for i, row := range rep.Rows {
-		if strings.HasPrefix(row.Protection, "npm ") || row.Protection == "root zero-exec mode" {
+		if shown(row.Protection) {
 			fmt.Printf("ROW %s | %s | %s | %s\n", row.Protection, row.Status, rep.meta[i].class, row.Detail)
+		}
+	}
+	var jb bytes.Buffer
+	if err := FormatJSON(&jb, rep); err != nil {
+		fmt.Printf("SETUP json: %v\n", err)
+		return
+	}
+	var doc struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	if err := json.Unmarshal(jb.Bytes(), &doc); err != nil {
+		fmt.Printf("SETUP json: %v\n", err)
+		return
+	}
+	for _, row := range doc.Rows {
+		if p, _ := row["protection"].(string); shown(p) {
+			x, _ := row["explained_in"].(string)
+			fmt.Printf("JSON %s | %s\n", p, x)
+		}
+	}
+	var tb bytes.Buffer
+	FormatTable(&tb, rep, FormatOptions{})
+	for _, l := range strings.Split(tb.String(), "\n") {
+		if strings.Contains(l, NotConfirmedDoc) {
+			fmt.Printf("FOOTER %s\n", strings.TrimSpace(l))
 		}
 	}
 }
 
-// Decision 38 (Muse, 2026-12-11), as decisions 40, 44 and 46 amend it: as
+// explains asserts that out (printRows's) names section of NotConfirmedDoc
+// for protection, at the end of the row's detail and in its explained_in, and
+// that the table's footer names the doc.
+func explains(t *testing.T, name, out, protection, section string) {
+	t.Helper()
+	x := NotConfirmedDoc + "#" + section
+	if !strings.Contains(out, "ROW "+protection+" | ") || !strings.Contains(out, "(explained in "+x+")\n") {
+		t.Errorf("%s: the %s row's detail does not end naming %s", name, protection, x)
+	}
+	if !strings.Contains(out, "JSON "+protection+" | "+x+"\n") {
+		t.Errorf("%s: the %s row's explained_in is not %s", name, protection, x)
+	}
+	if !strings.Contains(out, "FOOTER ") {
+		t.Errorf("%s: the table's footer does not name %s", name, NotConfirmedDoc)
+	}
+}
+
+// Decision 38 (Muse, 2026-12-11), as decisions 40, 46 and 56 amend it: as
 // root, sch verify --home-only checks HOME and runs the tools that pass the
-// root tool rule. Without --home-only root runs no tool (the CONTROL "plain"
-// case). Decision 40: a read-only mount counts for nothing, so Hatch's
-// nobody-owned image, which round 1 ran on a read-only mount, is not run,
-// read-only or not. Here the test runs in a namespace whose map gives 65534
-// a number (a rootless container) or in the initial namespace: either way
-// decision 44 cannot place 65534 outside a map. Decision 41: each row sch
-// cannot confirm is a GAP that says why, names who can change the tool when
-// sch knows, and never tells root to run sch as someone else (review
-// AVM2-3); a missing ~/.npmrc stays a config gap (review AVM1-4). Root's
-// environment names no Corepack cache (review AVM1-1). Decision 46: no tool
-// runs while a mount sits below HOME, and the rows name it; HOME being a
-// mount itself is fine.
+// root tool rule: root's alone, the tool, its interpreter and every
+// directory and link on the way. Without --home-only root runs no tool (the
+// CONTROL "plain" case). Decision 40: a read-only mount counts for nothing,
+// so Hatch's nobody-owned image is not run, read-only or not. Decision 41:
+// each row sch cannot confirm is a GAP that says why and what would settle
+// it, never tells root to run sch as someone else (review AVM2-3), and
+// names the section of docs/v3/not-confirmed.md that explains it, in the
+// text and the JSON (decision 56); a missing ~/.npmrc stays a config gap
+// (review AVM1-4). Root's environment names no Corepack cache (review
+// AVM1-1). Decision 46: no tool runs while a mount sits below HOME, and the
+// rows name it; HOME being a mount itself is fine. Decision 56: no tool runs
+// with a HOME that is not root's alone.
 func TestRootHomeOnlyVerifyRunsOnlyRuleTools(t *testing.T) {
 	testfs.RequireRoot(t)
 	run := func(tr *testfs.Tree, args ...string) string {
@@ -164,7 +219,7 @@ func TestRootHomeOnlyVerifyRunsOnlyRuleTools(t *testing.T) {
 		}
 	}
 
-	notRun := func(name, out string, why ...string) {
+	notRun := func(name, out, section string, why ...string) {
 		t.Helper()
 		t.Logf("%s:\n%s", name, out)
 		if strings.Contains(out, "RAN /opt/img") {
@@ -175,15 +230,14 @@ func TestRootHomeOnlyVerifyRunsOnlyRuleTools(t *testing.T) {
 				t.Errorf("%s: npm rows do not say %q", name, w)
 			}
 		}
+		explains(t, name, out, "npm age gate", section)
+		explains(t, name, out, "npm lifecycle scripts blocked", section)
 	}
-	const fix = "what would settle it: that part root's and not writable by group or others"
-	nobody := []string{"/opt/img can be changed by its owner, uid 65534, not only by root", fix}
-	if !initialUserNS(t) {
-		nobody = []string{"sch could not establish that only root can change /opt/img, so it does not run it as root (decisions 38, 44)", "also gives 65534 a number of its own"}
-	}
+	const fix = "what would settle it: that path root's and not writable by group or others"
 	for _, o := range []string{"ro", "rw"} {
 		out := run(hatchTree(t, 65534), o, hatchPath, "home-only")
-		notRun("Hatch's nobody-owned image, "+o+" (round 1 ran it read-only)", out, nobody...)
+		notRun("Hatch's nobody-owned image, "+o, out, docToolChangeable,
+			"sch can't confirm that only root can change /opt/img: it is owned by uid 65534, not by root", "root never runs a program another account could change", fix)
 		if strings.Contains(out, "as yourself") {
 			t.Errorf("review AVM2-3: root is told to run sch as someone else")
 		}
@@ -191,27 +245,51 @@ func TestRootHomeOnlyVerifyRunsOnlyRuleTools(t *testing.T) {
 
 	tr := hatchTree(t, 0)
 	tr.File("/usr/local/bin/node", "\x7fELF", 1000, 1000, 0o755)
-	notRun("CONTROL env finds someone else's node first", run(tr, "rw", "/usr/local/bin:"+hatchPath, "home-only"),
-		"runs /usr/local/bin/node from PATH", "can be changed by its owner, uid 1000", fix)
+	notRun("CONTROL env finds someone else's node first", run(tr, "rw", "/usr/local/bin:"+hatchPath, "home-only"), docToolChangeable,
+		"runs /usr/local/bin/node from PATH", "sch can't confirm that only root can change /usr/local/bin/node: it is owned by uid 1000, not by root", fix)
+
+	// An interpreter env does not find on the PATH root gives a tool: a
+	// refusal of another kind, with its own section.
+	noNode := hatchTree(t, 0)
+	if err := os.Remove(noNode.Root + "/opt/img/bin/node"); err != nil {
+		t.Fatal(err)
+	}
+	notRun("an interpreter that is not there", run(noNode, "rw", hatchPath, "home-only"), docToolNotJudged,
+		"its interpreter node is on none of the directories root gives it")
 
 	// Decision 46 (review AVM2-4): a mount below HOME, named in the rows,
 	// its octal escapes decoded; CONTROL HOME itself a mount (Hatch's home
 	// is a btrfs mount).
 	below := hatchTree(t, 0)
-	notRun("decision 46: a bind mount below HOME", run(below, "below", hatchPath, "home-only"),
+	notRun("decision 46: a bind mount below HOME", run(below, "below", hatchPath, "home-only"), docMount,
 		"as root, sch runs no tool while a mount sits below HOME (decision 46): the mount table shows "+trust.Quote(below.Root+"/root/.config"))
 	esc := hatchTree(t, 0)
-	notRun("decision 46: a mount below HOME whose name mountinfo escapes", run(esc, "below-escaped", hatchPath, "home-only"),
+	notRun("decision 46: a mount below HOME whose name mountinfo escapes", run(esc, "below-escaped", hatchPath, "home-only"), docMount,
 		"the mount table shows "+trust.Quote(esc.Root+"/root/"+escapedName))
 	hm := run(hatchTree(t, 0), "home-mount", hatchPath, "home-only")
 	t.Logf("CONTROL HOME a mount:\n%s", hm)
-	if !strings.Contains(hm, npmRan) || strings.Contains(hm, "decision 46") {
-		t.Errorf("CONTROL decision 46: with HOME itself a mount, npm was not run")
+	if !strings.Contains(hm, npmRan) || strings.Contains(hm, "decision 46") || strings.Contains(hm, "FOOTER") {
+		t.Errorf("CONTROL decision 46: with HOME itself a mount, npm was not run, or a row was not confirmed")
 	}
 
+	// Decision 56: one HOME rule for the tools on every command. A HOME
+	// another account owns, and a HOME root owns that its group may write:
+	// no tool runs, whatever the group.
+	const homeRule = "as root, sch runs tools only when HOME and every directory above it are root's and not writable by group or others"
 	homeTr := hatchTree(t, 0)
-	homeTr.Dir("/root", 1000, 1000, 0o700) // HOME is not root's
-	notRun("CONTROL HOME not root's", run(homeTr, "rw", hatchPath, "home-only"), "HOME passes root's rule")
+	homeTr.Dir("/root", 1000, 1000, 0o700)
+	notRun("HOME not root's", run(homeTr, "rw", hatchPath, "home-only"), docHome, homeRule, "/root: not owned by root")
+	for _, g := range []int{1000, 65534} {
+		gw := hatchTree(t, 0)
+		gw.Dir("/root", 0, g, 0o2770)
+		notRun(fmt.Sprintf("HOME root's, writable by group %d", g), run(gw, "rw", hatchPath, "home-only"), docHome, homeRule, "/root: writable by group")
+	}
+	// Both: a tool not root's, and a HOME that fails the rule. The tool's
+	// own reason comes first, with its section: it stays when HOME is fixed.
+	both := hatchTree(t, 65534)
+	both.Dir("/root", 0, 1000, 0o2770)
+	notRun("a tool not root's, with a HOME that fails the rule", run(both, "rw", hatchPath, "home-only"), docToolChangeable,
+		"/opt/img/bin/npm was not run: sch can't confirm that only root can change /opt/img: it is owned by uid 65534, not by root", "; and as well, "+homeRule)
 
 	plain := run(hatchTree(t, 0), "rw", hatchPath, "plain")
 	t.Logf("CONTROL plain:\n%s", plain)
@@ -223,17 +301,6 @@ func TestRootHomeOnlyVerifyRunsOnlyRuleTools(t *testing.T) {
 // escapedName is a directory name /proc/self/mountinfo escapes: a space, a
 // tab, a newline and a backslash.
 const escapedName = "my dir\tx\ny\\z"
-
-// initialUserNS: is this test in the initial user namespace (its uid map
-// the identity)?
-func initialUserNS(t *testing.T) bool {
-	b, err := os.ReadFile("/proc/self/uid_map")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := strings.Fields(string(b))
-	return len(f) == 3 && f[0] == "0" && f[1] == "0" && f[2] == "4294967295"
-}
 
 func envLine(out string) string {
 	for _, l := range strings.Split(out, "\n") {

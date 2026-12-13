@@ -2543,27 +2543,25 @@ class V3DefaultDenyGate(unittest.TestCase):
         # Root's own home is readable either way; a tool's reads are R1b's.
         self.assertEqual(self._v3_rules(self._run(op("/root/.ssh/id_ed25519") + end, extra=extra, v3_allow_tools=True, v3_home_only=True)), [])
 
-    def test_decision44_tool_id_map_reads(self):
-        """Decision 44: root reads its own uid and gid maps, the overflow ids
-        and its mount table before it counts a tool's file whose owner or
-        group reads as the overflow id as outside the namespace: the uid
-        files only with both --v3-allow-id-map and --v3-allow-root-tools,
-        read-only, by those names."""
+    def test_decision56_no_uid_map_read(self):
+        """Decision 56: the root tool rule counts only root as a tool's
+        owner and reads no uid map and no overflow uid, so with every opt-in
+        those reads are a V3D. CONTROL: decision 17's gid files and the
+        mount table stay readable with the same opt-ins."""
         end = '10 +++ exited with 0 +++\n'
-        ok = ('10 openat(AT_FDCWD</>, "/proc/self/uid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3</proc/10/uid_map>\n'
-              '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowuid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 4</proc/sys/kernel/overflowuid>\n'
-              '10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 5</proc/10/gid_map>\n'
+        ok = ('10 openat(AT_FDCWD</>, "/proc/self/gid_map", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 5</proc/10/gid_map>\n'
               '10 openat(AT_FDCWD</>, "/proc/sys/kernel/overflowgid", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 6</proc/sys/kernel/overflowgid>\n'
               '10 openat(AT_FDCWD</>, "/proc/self/mountinfo", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 7</proc/10/mountinfo>\n')
-        self.assertEqual(self._v3_rules(self._run(ok + end, v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)), [])
-        for kw in ({"v3_allow_id_map": True}, {"v3_allow_tools": True}, {}):
-            with self.subTest(**{k: True for k in kw}):
-                self.assertTrue(self._v3_rules(self._run(ok + end, v3_home_only=True, **kw)))
-        wr = '10 openat(AT_FDCWD</>, "/proc/self/uid_map", O_WRONLY|O_CLOEXEC) = 3</proc/10/uid_map>\n'
-        self.assertTrue(self._v3_rules(self._run(wr + end, v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)))
+        kw = dict(v3_allow_id_map=True, v3_allow_tools=True, v3_home_only=True)
+        self.assertEqual(self._v3_rules(self._run(ok + end, **kw)), [])
+        for path, ret in (("/proc/self/uid_map", "/proc/10/uid_map"), ("/proc/10/uid_map", "/proc/10/uid_map"),
+                          ("/proc/sys/kernel/overflowuid", "/proc/sys/kernel/overflowuid")):
+            with self.subTest(path=path):
+                line = '10 openat(AT_FDCWD</>, "%s", O_RDONLY|O_NOFOLLOW|O_CLOEXEC) = 3<%s>\n' % (path, ret)
+                self.assertTrue(self._v3_rules(self._run(line + end, **kw)), path)
 
     def test_avm2_5_no_owner_question(self):
-        """Review AVM2-5: decision 44 asks the kernel nothing, so with every
+        """Review AVM2-5: the root tool rule asks the kernel nothing, so with every
         opt-in the root product's fchownat with an empty name is a V3D,
         whatever it asks, refused or not: decision 40's owner question, its
         change-nothing control (on a tool, on /etc/shadow, on setuid sudo:

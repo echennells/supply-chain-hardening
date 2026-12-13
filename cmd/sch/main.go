@@ -362,7 +362,7 @@ func cmdPreflight(args []string, stdout, stderr io.Writer) int {
 	// As for apply and verify (review AVM1-2): --home-only as root checks
 	// root's own HOME and runs root's tools, which is not what someone who
 	// ran sudo means. These variables only pick this message; the boundary
-	// is the root tool rule (decisions 38, 44), which holds without them (plain
+	// is the root tool rule (decisions 38, 56), which holds without them (plain
 	// su sets none).
 	if os.Geteuid() == 0 && f.homeOnly && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
 		fmt.Fprintln(stderr, "sch preflight: --home-only checks the caller's own HOME; run it as yourself, not under sudo")
@@ -760,7 +760,7 @@ func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result,
 func outsideGroupNotes(r *trust.Resolver) []string {
 	var out []string
 	for _, d := range r.OutsideUnverifiedDirs() {
-		out = append(out, fmt.Sprintf("%s is group-writable with the user-namespace overflow group; read-only preflight/dry-run skipped fchownat verification (sch apply verifies before writing)", trust.Quote(d)))
+		out = append(out, fmt.Sprintf("%s is group-writable with the user-namespace overflow group; read-only preflight/dry-run skipped fchownat verification (sch apply verifies before writing, and refuses it when that group is this namespace's own)", trust.Quote(d)))
 	}
 	for _, d := range r.OutsideAcceptedDirs() {
 		out = append(out, fmt.Sprintf("%s is group-writable with a group outside this user namespace; accepted for caller home files only assuming no other process or host account holds that group", trust.Quote(d)))

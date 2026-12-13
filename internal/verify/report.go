@@ -47,13 +47,24 @@ const (
 )
 
 // Row is one row of the verifier table and one element of JSON rows[].
-// Exact 4 keys match docs/verify.md and docs/verify-json-example.json.
+// The 4 keys of docs/verify.md and docs/verify-json-example.json, and one
+// more on a row sch could not confirm (decisions 41, 56): explained_in, the
+// section of NotConfirmedDoc that explains its reason. DECISION FOR ERIC
+// (rule 1.11): v2's rows have exactly the 4 keys.
 type Row struct {
 	Status     string `json:"status"`
 	Evidence   string `json:"evidence"`
 	Protection string `json:"protection"`
 	Detail     string `json:"detail"`
+	// ExplainedIn is NotConfirmedDoc#<section>, and the detail ends with it
+	// too; "" (and left out of the JSON) on every other row.
+	ExplainedIn string `json:"explained_in,omitempty"`
 }
+
+// NotConfirmedDoc is the repo's explainer of every reason sch verify gives
+// for not confirming a protection (decision 56): what it means, what is
+// still in force, what sch can't know, and what would settle it.
+const NotConfirmedDoc = "docs/v3/not-confirmed.md"
 
 type rowMeta struct {
 	class     string
@@ -142,13 +153,36 @@ func condenseDetail(s string) string {
 }
 
 func (r *Report) add(status, evidence, protection, detail string, m rowMeta) {
-	r.Rows = append(r.Rows, Row{
+	r.addExplained(status, evidence, protection, detail, "", m)
+}
+
+// addExplained is add for a row sch could not confirm: section is the
+// section of NotConfirmedDoc that explains why ("" for none), named at the
+// end of the detail and in explained_in.
+func (r *Report) addExplained(status, evidence, protection, detail, section string, m rowMeta) {
+	row := Row{
 		Status:     status,
 		Evidence:   evidence,
 		Protection: sanitizeText(protection),
 		Detail:     sanitizeText(detail),
-	})
+	}
+	if section != "" {
+		row.ExplainedIn = NotConfirmedDoc + "#" + section
+		row.Detail += " (explained in " + row.ExplainedIn + ")"
+	}
+	r.Rows = append(r.Rows, row)
 	r.meta = append(r.meta, m)
+}
+
+// Explained counts the rows that name NotConfirmedDoc.
+func (r Report) Explained() int {
+	n := 0
+	for _, row := range r.Rows {
+		if row.ExplainedIn != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *Report) absentEvidence() string {
@@ -324,5 +358,8 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	}
 	if r.Result.NAAbsent > 0 {
 		fmt.Fprintf(w, "        %d row(s) N/A — tool or project config absent.\n", r.Result.NAAbsent)
+	}
+	if n := r.Explained(); n > 0 {
+		fmt.Fprintf(w, "        %d row(s) not confirmed: why, what is still in force, and what would settle it: %s (--verbose names the section for each).\n", n, NotConfirmedDoc)
 	}
 }

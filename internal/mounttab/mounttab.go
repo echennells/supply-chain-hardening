@@ -3,9 +3,9 @@
 // Package mounttab reads the mount table of the mount namespace sch runs in:
 // where each mount sits and, on Linux, whether it is idmapped. Two rules ask
 // it. Decision 46: as root, --home-only runs no tool while a mount sits below
-// HOME. Decision 44: an owner read through an idmapped mount is that mount's
-// view of the file, not the file's own owner, so root counts no owner read
-// there as outside its user namespace.
+// HOME. Decision 56: an owner read through an idmapped mount is that mount's
+// view of the file, not the file's own owner, so root runs no tool with a
+// part on one.
 package mounttab
 
 import (

@@ -53,7 +53,7 @@ func TestRootHomeOnlyRunsNoToolWithAMountBelowHome(t *testing.T) {
 		{"the table cannot be read", func() ([]mounttab.Mount, error) { return nil, errors.New("no table") }, "cannot read the mount table"},
 	} {
 		mountTable = c.tab
-		err := RootHomeMounts(r, trust.RootCaller(), "/home/r")
+		err := RootHomeMounts(r, "/home/r")
 		switch {
 		case c.want == "" && err != nil:
 			t.Errorf("%s: refused: %v", c.name, err)
@@ -73,7 +73,7 @@ func TestRootHomeOnlyRunsNoToolWithAMountBelowHome(t *testing.T) {
 		many = append(many, home+"/m"+string(rune('a'+i)))
 	}
 	mountTable = table(many...)
-	if err := RootHomeMounts(r, trust.RootCaller(), "/home/r"); err == nil || !strings.Contains(err.Error(), "and 3 more") {
+	if err := RootHomeMounts(r, "/home/r"); err == nil || !strings.Contains(err.Error(), "and 3 more") {
 		t.Errorf("more mounts than are named: %v", err)
 	}
 }
