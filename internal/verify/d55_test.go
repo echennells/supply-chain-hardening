@@ -156,7 +156,8 @@ func TestD55_YarnSwitchesMakeRowsGAP(t *testing.T) {
 		{"yarn_plugins", map[string]string{"yarn_plugins": pl}, true, []string{"yarn_plugins"}},
 		{"YARN_PLUGINS beside ignorePath", map[string]string{"YARN_PLUGINS": pl, "YARN_IGNORE_PATH": "1"}, true, []string{"YARN_PLUGINS"}},
 		{"both", map[string]string{"YARN_PLUGINS": pl, "yarn_yarn_path": p}, true, []string{"YARN_PLUGINS", "yarn_yarn_path"}},
-		{"COREPACK_HOME", map[string]string{"COREPACK_HOME": "/zz/corepack-val"}, true, []string{"COREPACK_HOME"}},
+		// ZFU2d-2: this yarn is no Corepack shim (TestD58_CorepackHomeOnlyForAShim).
+		{"COREPACK_HOME", map[string]string{"COREPACK_HOME": "/zz/corepack-val"}, false, nil},
 		{"corepack_home", map[string]string{"corepack_home": "/zz/corepack-val"}, false, nil},
 		{"COREPACK_HOME empty", map[string]string{"COREPACK_HOME": ""}, false, nil},
 		{"Yarn Classic's YARN_CONFIG", map[string]string{"YARN_CONFIG": "/zz/rc-val"}, false, nil},
@@ -203,7 +204,7 @@ func TestD55_PnpmfileMakesRowsGAP(t *testing.T) {
 		{"npm_config_global_pnpmfile", map[string]string{"npm_config_global_pnpmfile": f}, true, []string{"npm_config_global_pnpmfile"}},
 		{"Npm_Config_Pnpmfile", map[string]string{"Npm_Config_Pnpmfile": f}, true, []string{"Npm_Config_Pnpmfile"}},
 		{"npm_config_global-pnpmfile", map[string]string{"npm_config_global-pnpmfile": f}, true, []string{"npm_config_global-pnpmfile"}},
-		{"COREPACK_HOME", map[string]string{"COREPACK_HOME": "/zz/corepack-val"}, true, []string{"COREPACK_HOME"}},
+		{"COREPACK_HOME, no Corepack shim (ZFU2d-2)", map[string]string{"COREPACK_HOME": "/zz/corepack-val"}, false, nil},
 		{"Pnpm_Config_Pnpmfile", map[string]string{"Pnpm_Config_Pnpmfile": f}, false, nil},
 		{"pnpm_config_pnpmfile empty", map[string]string{"pnpm_config_pnpmfile": ""}, false, nil},
 		{"YARN_YARN_PATH", map[string]string{"YARN_YARN_PATH": f}, false, nil},

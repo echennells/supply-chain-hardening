@@ -290,7 +290,9 @@ root-owned system configs.
     pnpm gate rows; `ignore-pnpmfile` is not modelled.
   - `COREPACK_HOME`, exactly: a Corepack yarn or pnpm shim runs the
     release that home names (yarn 4.9.4 and pnpm 10.0.0 there). The yarn
-    and pnpm rows.
+    rows when the yarn found is a Corepack shim (its PATH entry resolves to
+    corepack's `dist/` or `shims/`), the pnpm rows when the pnpm found is;
+    a yarn or pnpm installed on its own reads no `COREPACK_HOME`.
   - `PIP_PYTHON` (pip runs itself under that program): both pip rows.
   - `BUNDLER_VERSION`, exactly (RubyGems runs that Bundler; 2.4.20 has no
     cooldown): both Bundler rows.
@@ -300,11 +302,51 @@ root-owned system configs.
   `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`, `PHP_INI_SCAN_DIR` and `PHPRC` (each
   ran code in pip, bundle or Composer); `RUSTUP_TOOLCHAIN` and
   `RUSTUP_HOME`, which ran another cargo, but the cargo row reads a file and
-  never asks cargo; and `BUN_OPTIONS`, whose `--config` let a young release
-  in. npm's `node-options` is not among them: npm passes it to the scripts
-  it runs, not to itself. A switch set in a file (a project `.yarnrc.yml`'s
-  `yarnPath`, a `.pnpmfile.cjs`) is reported by the repo config override
-  rows, not here.
+  never asks cargo. npm's `node-options` is not among them: npm passes it
+  to the scripts it runs, not to itself (decision 57). A switch set in a
+  file (a project `.yarnrc.yml`'s `yarnPath`, a `.pnpmfile.cjs`) is
+  reported by the repo config override rows, not here.
+
+  Decision 58 does the same for a session variable that makes a tool read a
+  settings file verify does not read, where it was measured to turn a gate
+  off (MEASURED in round 2E-zshenv-followup2-5, with and without the env
+  layer). Where the session itself sets, by a variable the tool takes over
+  that file, what a row judges, that row is left to its own checks; a file
+  that cannot exist does not count.
+  - `NPM_CONFIG_WORKSPACE_DIR` and `npm_config_workspace_dir` (pnpm 10, 11
+    and 12) and `PNPM_CONFIG_WORKSPACE_DIR` and `pnpm_config_workspace_dir`
+    (11 and 12), exactly: pnpm reads the `pnpm-workspace.yaml` there. All
+    pnpm rows; on 11 and 12 the age row is kept while the session sets the
+    three `pnpm_config_minimum_release_age*` names, as the env layer does.
+  - `npm_config_userconfig`, by npm's rule (npm, and pnpm 10): both npm
+    rows, each kept while the session sets `npm_config_ignore_scripts` or
+    `npm_config_min_release_age`; pnpm 10's rows likewise.
+    `npm_config_globalconfig`, and `npm_config_prefix` while
+    `<prefix>/etc/npmrc` may exist: pnpm 10's age and exotic rows.
+  - `YARN_RC_FILENAME`, in any case: both yarn gate rows (yarn reads project
+    files of that name instead of `.yarnrc.yml`).
+  - `UV_CONFIG_FILE`, and `UV_NO_CONFIG` set true: both uv rows.
+  - `PIP_CONFIG_FILE` (`/dev/null` reads no file): both pip rows, the age row
+    kept while the session sets `PIP_UPLOADED_PRIOR_TO`.
+  - `POETRY_CONFIG_DIR`: the Poetry row, kept while the session sets
+    `POETRY_SOLVER_MIN_RELEASE_AGE`.
+  - `COMPOSER_HOME`: the Composer config, plugin, audit and age rows;
+    `COMPOSER` (another `composer.json`): the last three.
+  - `BUNDLE_USER_CONFIG` and `BUNDLE_USER_HOME`: both Bundler rows, each
+    kept while the session sets `BUNDLE_FROZEN` true or `BUNDLE_COOLDOWN`;
+    `BUNDLE_APP_CONFIG`, and `BUNDLE_GEMFILE` beside a `.bundle/config`,
+    whose app config outranked both: both rows.
+  - `GOENV`: the checksum row (not for `off`), and the toolchain row unless
+    the session sets `GOTOOLCHAIN`.
+  - `BUN_OPTIONS` carrying `--config`/`-c`: both bun rows (the scripts row
+    kept while `NPM_CONFIG_IGNORE_SCRIPTS=true`); `--minimum-release-age`
+    or `--minimum-release-age-excludes`: the age row.
+
+  Measured and left out, as none turned a gate off: `pnpm_config_userconfig`,
+  `pnpm_config_globalconfig`, `PNPM_HOME`, `BUN_INSTALL`, `POETRY_HOME`,
+  `PIP_ISOLATED_MODE`, npm's global config and prefix for npm itself, and
+  `BUN_OPTIONS=--cwd` (another project's `bunfig.toml`, which verify reads
+  for no project). `XDG_CONFIG_HOME` and `CARGO_HOME` are already followed.
 - **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
   recorded hardening changes strictly from root's and your own record, in
   reverse order. Its rule, the same in both halves, is simple: it restores or
@@ -726,9 +768,10 @@ below.
   changes, if any. It does not ask the tool, as v2 does: that would hand
   the caller's variables to a child that runs code (decision 54). For the
   same reason it cannot see what a session switch that runs other code
-  (`YARN_YARN_PATH`, a pnpmfile, `PIP_PYTHON`, ...) enforces: those rows are
-  `GAP` while one is set (decision 55), and a switch not on that list is
-  not seen.
+  (`YARN_YARN_PATH`, a pnpmfile, `PIP_PYTHON`, ...) enforces, or what a
+  settings file one names says (`NPM_CONFIG_WORKSPACE_DIR`,
+  `npm_config_userconfig`, `GOENV`, ...): those rows are `GAP` while one is
+  set (decisions 55 and 58), and a switch not on those lists is not seen.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple

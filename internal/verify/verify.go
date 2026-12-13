@@ -84,6 +84,7 @@ type runCtx struct {
 	wantEnvLayer bool
 	wantPnpmRC   bool
 	checkedTools map[string]string // tool -> virtual path graded
+	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
 	report       *Report
 	skipWorkdir  bool
 	foundGradle  bool
@@ -937,11 +938,11 @@ var redirectEnvVars = []string{
 	// (MEASURED, round 2E-zshenv-followup2-4): a .pth file under
 	// PYTHONUSERBASE ran in pip; PYTHONHOME replaces the standard library;
 	// RUBYOPT and RUBYLIB loaded a file in bundle; PHP_INI_SCAN_DIR and PHPRC
-	// added an ini whose auto_prepend_file ran in Composer. And three that
-	// change which cargo runs or bun's config, whose rows do not depend on
-	// asking the tool: RUSTUP_TOOLCHAIN (a path is taken as a toolchain) and
-	// RUSTUP_HOME ran another cargo; BUN_OPTIONS=--config=<file> let a young
-	// release in.
+	// added an ini whose auto_prepend_file ran in Composer. And two that
+	// change which cargo runs, whose row does not depend on asking cargo:
+	// RUSTUP_TOOLCHAIN (a path is taken as a toolchain) and RUSTUP_HOME ran
+	// another cargo. BUN_OPTIONS is named whatever it carries; with
+	// --config it also makes the bun rows GAP (decision 58, codeswitch.go).
 	"PYTHONUSERBASE",
 	"PYTHONHOME",
 	"RUBYOPT",
@@ -971,9 +972,10 @@ func (c *runCtx) checkRedirectEnvVars() {
 	for _, name := range redirectEnvVars {
 		flag(name, set)
 	}
-	// Decision 55: switches that make a tool run other code (codeswitch.go).
+	// Decisions 55 and 58: switches that make a tool run other code or read
+	// a settings file verify does not (codeswitch.go).
 	for _, sw := range codeSwitches {
-		for _, k := range codeSwitchNames(c.env, sw) {
+		for _, k := range c.codeSwitchNames(sw) {
 			seen[k] = true
 		}
 	}

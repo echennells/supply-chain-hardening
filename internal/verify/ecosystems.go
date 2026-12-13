@@ -526,6 +526,7 @@ func (c *runCtx) checkPnpm() {
 			"pnpm did not report a version; project override precedence not verified", rowMeta{})
 		return
 	}
+	c.pnpmVer = ver
 
 	var badPnpmIgnoreEnv []string
 	for _, target := range []string{"pnpm_config_ignore_scripts", "npm_config_ignore_scripts"} {
