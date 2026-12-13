@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -480,13 +481,23 @@ func TestD59_FamilyOwnValues(t *testing.T) {
 			t.Errorf("node_gyp %s: named %v, want %v", v, got, named)
 		}
 	}
-	layer := map[string]string{"/etc/profile.d/supply-chain-hardening.sh": "#!/bin/sh\n# Managed by ansible-supply-chain-security\nexport NPM_CONFIG_SAVE_EXACT=true\n"}
-	env := map[string]string{"NPM_CONFIG_SAVE_EXACT": "false"}
-	if r := zfu3Row(d58Run(t, d59NpmPrefix, env, layer, nil), d59Unrev); r.Protection != "" {
-		t.Errorf("a layer name: %+v", r)
-	}
-	if r := zfu3Row(d58Run(t, d59NpmPrefix, env, nil, nil), d59Unrev); !strings.Contains(r.Detail, "NPM_CONFIG_SAVE_EXACT") {
-		t.Errorf("no layer: %+v", r)
+	// Both kinds of env layer: /etc/profile.d (Linux) and sch's block in
+	// /etc/zshenv (macOS).
+	for _, zsh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("zshenv=%v", zsh), func(t *testing.T) {
+			withZshenvLayer(t, zsh)
+			layer := map[string]string{"/etc/profile.d/supply-chain-hardening.sh": "#!/bin/sh\n# Managed by ansible-supply-chain-security\nexport NPM_CONFIG_SAVE_EXACT=true\n"}
+			if zsh {
+				layer = map[string]string{"/etc/zshenv": "# BEGIN SUPPLY CHAIN HARDENING (managed by sch)\n# the env layer\n[ -n \"${NPM_CONFIG_SAVE_EXACT+x}\" ] || export NPM_CONFIG_SAVE_EXACT='true'\n# END SUPPLY CHAIN HARDENING (managed by sch)\n"}
+			}
+			env := map[string]string{"NPM_CONFIG_SAVE_EXACT": "false"}
+			if r := zfu3Row(d58Run(t, d59NpmPrefix, env, layer, nil), d59Unrev); r.Protection != "" {
+				t.Errorf("a layer name: %+v", r)
+			}
+			if r := zfu3Row(d58Run(t, d59NpmPrefix, env, nil, nil), d59Unrev); !strings.Contains(r.Detail, "NPM_CONFIG_SAVE_EXACT") {
+				t.Errorf("no layer: %+v", r)
+			}
+		})
 	}
 }
 
