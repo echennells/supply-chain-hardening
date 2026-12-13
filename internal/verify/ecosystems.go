@@ -112,6 +112,7 @@ func (c *runCtx) checkNpm() {
 	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
 		if err := json.Unmarshal([]byte(out), &cfg); err == nil {
 			parsedJSON = true
+			c.npmCfg = cfg
 		}
 	}
 	var cfgText string
@@ -527,6 +528,7 @@ func (c *runCtx) checkPnpm() {
 		return
 	}
 	c.pnpmVer = ver
+	c.pnpmBin = bin
 
 	var badPnpmIgnoreEnv []string
 	for _, target := range []string{"pnpm_config_ignore_scripts", "npm_config_ignore_scripts"} {
@@ -647,9 +649,9 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 
-	hits, skipped := c.walkUpFiles("pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs")
+	hits, skipped := c.walkUpFiles("pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
 	if len(hits) == 0 && len(skipped) == 0 {
-		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml, .npmrc, or .pnpmfile.cjs at or above working directory")
+		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml, .npmrc, .pnpmfile.cjs or .pnpmfile.mjs at or above working directory")
 		return
 	}
 	var flagged []string
@@ -676,7 +678,9 @@ func (c *runCtx) checkPnpm() {
 	for _, f := range hits {
 		base := filepath.Base(f.path)
 		switch base {
-		case ".pnpmfile.cjs":
+		case ".pnpmfile.cjs", ".pnpmfile.mjs":
+			// pnpm 11.29.1 tries .pnpmfile.mjs, then .pnpmfile.cjs
+			// (buildPnpmfileEntries; ZFU2e-7).
 			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
 		case ".npmrc":
 			keys, uncertain := npmrc.ScanPnpmProjectNpmrc(f.data)

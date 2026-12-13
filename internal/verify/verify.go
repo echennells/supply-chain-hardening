@@ -85,6 +85,10 @@ type runCtx struct {
 	wantPnpmRC   bool
 	checkedTools map[string]string // tool -> virtual path graded
 	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
+	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
+	pnpmGot      map[string]string // pnpm config get answers, asked once (pnpmOwn)
+	npmCfg       map[string]any    // npm config list --json in a clean environment (npmOwn)
+	judgedEnv    map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
 	report       *Report
 	skipWorkdir  bool
 	foundGradle  bool
@@ -431,7 +435,10 @@ func (c *runCtx) runUserChecks() {
 	}
 	c.checkRebuildDrift()
 	c.checkEnvLayerPropagation()
-	c.checkRedirectEnvVars()
+	// The redirect row and decision 59's row stand here, but are worked out
+	// after the tools' checks: a switch set to a tool's own value points
+	// nowhere new, and that needs the tool's answer (codeswitch.go).
+	envRowsAt := len(c.report.Rows)
 	c.checkNonCanonicalEnvNames()
 	c.checkRootToolOwnership(true)
 	c.checkSystemNpmrcCredentials()
@@ -453,6 +460,10 @@ func (c *runCtx) runUserChecks() {
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
 	c.checkPathReachability()
+	n := len(c.report.Rows)
+	c.checkRedirectEnvVars()
+	c.checkUnreviewedEnvNames()
+	c.report.moveRows(n, envRowsAt)
 	c.gradeCodeSwitches()
 }
 
@@ -962,7 +973,11 @@ func (c *runCtx) checkRedirectEnvVars() {
 	seen := map[string]bool{}
 	// flag names each spelling of name its tool reads (decision 52) whose
 	// value bad reports.
+	if c.judgedEnv == nil {
+		c.judgedEnv = map[string]bool{}
+	}
 	flag := func(name string, bad func(string) bool) {
+		c.judgedEnv[envKey(name)] = true
 		for _, k := range envSpellingsWhere(c.env, name, bad) {
 			seen[k] = true
 		}
@@ -975,18 +990,18 @@ func (c *runCtx) checkRedirectEnvVars() {
 	// Decisions 55 and 58: switches that make a tool run other code or read
 	// a settings file verify does not (codeswitch.go).
 	for _, sw := range codeSwitches {
-		for _, k := range c.codeSwitchNames(sw) {
+		for _, k := range c.switchTaken(sw) {
 			seen[k] = true
 		}
 	}
 	wantNpmDays := float64(policy.NpmMinReleaseAgeDays(c.wantHours))
 	wantPnpmMin := policy.PnpmMinReleaseAgeMinutes(c.wantHours)
-	for _, name := range []string{"npm_config_userconfig", "npm_config_globalconfig"} {
-		flag(name, set)
-	}
 	flag("npm_config_before", func(string) bool { return true })
 	notTrue := func(v string) bool { return !strings.EqualFold(strings.TrimSpace(v), "true") }
 	flag("npm_config_ignore_scripts", notTrue)
+	// sch writes ignore-extension=true (npm 12 runs .npm-extension.cjs
+	// otherwise), and npm run passes it on to every script.
+	flag("npm_config_ignore_extension", notTrue)
 	flag("pnpm_config_ignore_scripts", notTrue)
 	flag("npm_config_min_release_age", func(v string) bool {
 		days, err := parsePosFloat(v)

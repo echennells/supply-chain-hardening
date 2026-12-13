@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
 // Decision 55: a session variable that makes a tool run code other than the
@@ -61,93 +62,80 @@ import (
 // RUBYLIB, PHP_INI_SCAN_DIR, PHPRC) are on the redirect row only, as
 // NODE_OPTIONS always was (decision 57).
 //
-// Decision 58 widens this to a session variable that makes the tool read a
-// settings file verify does not read, where it was measured to turn a gate
-// off (round 2E-zshenv-followup2-5, x5-explore.sh and x5-follow.sh, after
-// sch apply, in a login shell with the env layer and in one with no startup
-// file). Where the session itself sets, by a variable the tool takes over
-// that file, what a row judges, that row is left to its own checks (when):
+// Decision 59 makes the rule bounded: a session variable that points a tool
+// at a settings file, a directory, a prefix or an env file that verify does
+// not itself read and judge makes that tool's gate rows GAP, with no
+// exceptions for what the session sets beside it (round 5's "holds" are
+// gone: the named file can carry keys the env layer does not override,
+// ZFU2e-4). A switch is not taken only where it cannot point anywhere new:
+// its value is the tool's own default (the file it reads anyway), or the
+// file it names cannot exist. And a tool that does not read the variable at
+// all (by version, or because it is not a Corepack shim) is left alone.
+// Each was MEASURED (rounds 2E-zshenv-followup2-5 and -6, x5-*.sh, x6-*.sh,
+// r6-case.sh, and review 5's e2..e7), after sch apply, in a login shell with
+// the env layer and in one with no startup file:
 //   - NPM_CONFIG_WORKSPACE_DIR and npm_config_workspace_dir, these exact
 //     names (pnpm 10.34.10, 11.29.1, 12.29.0), and PNPM_CONFIG_WORKSPACE_DIR
 //     and pnpm_config_workspace_dir (11 and 12): pnpm reads the
-//     pnpm-workspace.yaml there, wherever the project is. Its
-//     minimumReleaseAge: 0 let a young release in; its ignoreScripts: false
-//     read back false and a dependency's postinstall ran (12.29.0); its
-//     blockExoticSubdeps: false read back false. pnpm 11 and 12 keep the
-//     age gate under the env layer's three pnpm_config_minimum_release_age*
-//     names; pnpm 10 reads none of them, and its scripts setting went false
-//     beside NPM_CONFIG_IGNORE_SCRIPTS=true.
-//   - npm_config_userconfig, by npm's rule: npm 11.21.3 and pnpm 10 read that
-//     file instead of ~/.npmrc. A young release installed and a postinstall
-//     ran under npm; pnpm 10 installed a young release and read back
-//     ignore-scripts false. npm keeps each gate while the session sets its
-//     variable (NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_MIN_RELEASE_AGE: a
-//     user config's before=2099-01-01 then changed nothing); pnpm 10 keeps
-//     its scripts setting so; pnpm 11 and 12 read none of these files.
-//   - npm_config_globalconfig and npm_config_prefix, by npm's rule: pnpm 10
-//     reads that global npmrc (prefix/etc/npmrc), above its own rc, and
-//     minimum-release-age=0 there let a young release in. npm's own gates
-//     held (its user config outranks a global one). npm_config_prefix counts
-//     only while prefix/etc/npmrc may exist: NPM_CONFIG_PREFIX is a common
-//     setting.
+//     pnpm-workspace.yaml there, and runs the .pnpmfile.cjs there (review 5,
+//     ZFU2e-4c), wherever the project is.
+//   - npm_config_lockfile_dir (pnpm 10, npm's rule) and
+//     pnpm_config_lockfile_dir (11 and 12, pnpm's rule; 11 ignores the npm
+//     spelling): pnpm runs the .pnpmfile.cjs there (ZFU2e-1). A pnpm that
+//     gave no version counts for both.
+//   - npm_config_userconfig, npm_config_globalconfig and npm_config_prefix
+//     (npm's rule), and PREFIX and DESTDIR (these exact names; @npmcli/config
+//     and @pnpm/npm-conf take the global prefix from PREFIX, else from node's
+//     own prefix under DESTDIR, ZFU2e-2): npm 11.21.3 and pnpm 10 read that
+//     user or global npmrc; a min-release-age-exclude, a pnpmfile= or a
+//     minimum-release-age=0 there let a young release or a postinstall in.
+//     Not taken where the value is the tool's own (npm config list in a clean
+//     environment; pnpm 10's globalconfig and npm-globalconfig): npm run
+//     puts npm's own userconfig, globalconfig and prefix into every script's
+//     environment, and pnpm 10 run its own rc as the globalconfig. pnpm 11
+//     and 12 read none of these, and pnpm 10 does not read
+//     npm_config_npm_globalconfig (MEASURED, x6-more.sh: a pnpmfile= and a
+//     minimum-release-age=0 in the file were not taken).
 //   - YARN_RC_FILENAME, its name in any case (yarn 4.19.0 compares the
 //     lower-cased name): yarn reads project files of that name instead of
-//     .yarnrc.yml, which the repo config override row looks for; one setting
-//     npmMinimalAgeGate: 0 let a young release in. ~/.yarnrc.yml is still
-//     read (a name no file has changed nothing).
-//   - UV_CONFIG_FILE and UV_NO_CONFIG, these exact names: uv 0.13.15 reads
-//     that file, or none, instead of uv.toml, and an sdist built where
-//     no-build had refused it; UV_NO_BUILD=1 did not keep it refused.
-//   - PIP_CONFIG_FILE, this exact name: pip 26.3.1 reads that file last, or
-//     no file for /dev/null, and then built an sdist and read back no
-//     cutoff. PIP_UPLOADED_PRIOR_TO in the session keeps the cutoff.
-//   - POETRY_CONFIG_DIR, this exact name: Poetry 2.5.3 read back
-//     min-release-age 0; POETRY_SOLVER_MIN_RELEASE_AGE keeps it.
-//   - COMPOSER_HOME, this exact name: Composer 2.11.4 read back that
-//     config.json's cooldown 0, allow-plugins true and block-insecure
-//     false. COMPOSER names the project composer.json, whose config read
-//     back the same from outside the working directory. No hold: the env
-//     layer's COMPOSER_POLICY_COOLDOWN_* outrank a file's period, but what
-//     else such a file sets for the gate was not measured.
-//   - BUNDLE_USER_CONFIG and BUNDLE_USER_HOME, these exact names: Bundler
-//     4.1.2 reads that user config instead of ~/.bundle/config (frozen
-//     false, cooldown 0); BUNDLE_FROZEN and BUNDLE_COOLDOWN keep theirs.
-//     BUNDLE_APP_CONFIG and BUNDLE_GEMFILE name the app config, which
-//     outranked BUNDLE_FROZEN=true and BUNDLE_COOLDOWN=2; they count while
-//     that file may exist (bundle exec sets BUNDLE_GEMFILE).
-//   - GOENV, this exact name: go 1.25.14 reads that file instead, and its
-//     GONOSUMDB=* and GOPRIVATE=* held beside the env layer's empty exports;
-//     GOENV=off, and that file's GOTOOLCHAIN=auto, only without the layer's
-//     GOTOOLCHAIN=local.
-//   - BUN_OPTIONS, this exact name, carrying --config=<file> (another bunfig;
-//     quoted too) or --minimum-release-age(-excludes)= (bun 1.4.5): a young
-//     release installed, and a postinstall ran unless
-//     NPM_CONFIG_IGNORE_SCRIPTS=true was set. "--config <file>" and
-//     "-c <file>" exited 0 and installed nothing; "-c=<file>" and
-//     "-c<file>" were not taken; verify still takes the separate forms (the
-//     safe side, and decision 58 names -c).
+//     .yarnrc.yml.
+//   - UV_CONFIG_FILE and UV_NO_CONFIG, PIP_CONFIG_FILE (its file can also
+//     name another interpreter, python=, ZFU2e-6), POETRY_CONFIG_DIR,
+//     COMPOSER_HOME, COMPOSER, BUNDLE_USER_CONFIG, BUNDLE_USER_HOME,
+//     BUNDLE_APP_CONFIG and BUNDLE_GEMFILE (while that app config may
+//     exist), GOENV (also off), these exact names: the tool reads that file,
+//     or none, instead of the one sch wrote.
+//   - COREPACK_ENV_FILE, this exact name, unless "0" (Corepack 0.36.0's own
+//     test): a Corepack shim takes COREPACK_HOME and the other COREPACK_
+//     settings from that file (ZFU2e-3), so it counts as COREPACK_HOME does.
+//   - XDG_CONFIG_HOME and CARGO_HOME when set but not a clean absolute path
+//     (probe.CleanAbsEnv): verify falls back to the default, while pnpm, pip
+//     and the others take the value as it is ("~/.config" is relative to the
+//     working directory), so the file verify reads is not theirs (ZFU2e-5).
+//   - BUN_OPTIONS carrying --config=<file> or -c (another bunfig), and
+//     --minimum-release-age(-excludes) (the age gate itself). bun 1.4.5 takes
+//     quotes off.
 //
-// Left out (measured not to turn a gate off): pnpm_config_userconfig,
-// pnpm_config_globalconfig, PNPM_HOME, BUN_INSTALL, POETRY_HOME,
-// PIP_ISOLATED_MODE, and npm_config_globalconfig and npm_config_prefix for
-// npm itself. BUN_OPTIONS=--cwd=<dir> let a young release in through that
-// project's bunfig.toml, which verify reads for no project (a known limit),
-// so it changes nothing a cd would not. Already read by verify:
-// XDG_CONFIG_HOME (forwarded to the tools it asks; the files it reads are
-// under it) and CARGO_HOME (the cargo row reads cooldown.toml there).
+// Left out, as each changes only where the tool works, like a cd, and is
+// named on the unreviewed-variables row (envfamily.go): pnpm_config_dir
+// (pnpm 11 installs into that directory) and BUN_OPTIONS=--cwd. The default
+// .corepack.env in the working directory or above is a project or user file
+// (decisions 51 and 53; README known limits). Already read by verify: a clean
+// XDG_CONFIG_HOME (forwarded to the tools it asks) and a clean CARGO_HOME
+// (the cargo row reads cooldown.toml there).
 type codeSwitch struct {
 	name  string   // the canonical spelling
 	exact bool     // only this exact name, and also, are read (no name rule)
 	also  []string // with exact: the tool's other exact spellings
 	fold  bool     // the name in any ASCII case, and nothing else, is read
-	file  bool     // decision 58: it names a settings file or directory, not code
+	file  bool     // decisions 58 and 59: it names a settings file, directory or prefix, not code
 	does  string   // what the tool then does, for the row detail
 	rows  []string // the gate rows it can turn off
 	// when, if set, says whether the switch, set in the session, turns row
-	// off: what its value says (BUN_OPTIONS), which tool was found
-	// (COREPACK_HOME), or whether the session itself sets, by a variable
-	// the tool takes over the file, what the row judges (the row's own
-	// checks then judge that variable).
+	// off: what its value says (BUN_OPTIONS), which tool was found and
+	// whether it reads the switch (COREPACK_HOME, pnpm's version), or
+	// whether the value is that tool's own default (it then points nowhere
+	// new).
 	when func(c *runCtx, row string) bool
 	// present, if set, says whether the file the set value names may exist;
 	// a switch whose file cannot exist is not taken at all.
@@ -156,16 +144,26 @@ type codeSwitch struct {
 
 var (
 	yarnBerryRows = []string{"yarn lifecycle scripts blocked", "yarn age gate"}
+	yarnRows      = append([]string{"yarn hardening"}, yarnBerryRows...)
 	pnpmRows      = []string{"pnpm age gate", "pnpm lifecycle scripts blocked", "pnpm exotic-dep blocking"}
 	pnpmfileDoes  = "pnpm loads that pnpmfile, whose hooks can change its config"
 	npmRows       = []string{"npm lifecycle scripts blocked", "npm age gate"}
+	npmPnpmRows   = append(slices.Clone(npmRows), pnpmRows...)
 	pipRows       = []string{"pip native age gate", "pip source-build blocking"}
+	uvRows        = []string{"uv sdist builds blocked", "uv age gate", "uv dependency-confusion gate"}
+	poetryRows    = []string{"poetry publish-age gate"}
+	goRows        = []string{"go checksum verification", "go toolchain switching", "go module mode"}
+	bunRows       = []string{"bun install scripts blocked", "bun install age gate"}
 	bundlerRows   = []string{"bundler publish-age gate", "bundler lockfile pinning"}
-	composerRows  = []string{"composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
-	wsDoes        = "pnpm reads the pnpm-workspace.yaml there"
-	npmGlobalDoes = "pnpm 10 reads that global npmrc"
-	bundleUser    = "Bundler reads that user config instead of ~/.bundle/config"
-	bundleApp     = "Bundler reads that app config, which outranks the environment"
+	composerRows  = []string{"composer config in effect", "composer lifecycle scripts blocked", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
+	cargoRows     = []string{"cargo publish-age gate"}
+	// The tools that read a file under XDG_CONFIG_HOME verify reads too.
+	xdgRows      = slices.Concat(pnpmRows, uvRows, pipRows, poetryRows, goRows, bunRows, composerRows)
+	wsDoes       = "pnpm reads the pnpm-workspace.yaml and runs the .pnpmfile.cjs there"
+	npmrcDoes    = "npm and pnpm 10 read that npmrc"
+	bundleUser   = "Bundler reads that user config instead of ~/.bundle/config"
+	bundleApp    = "Bundler reads that app config, which outranks the environment"
+	corepackRows = append(slices.Clone(yarnRows), pnpmRows...)
 )
 
 var codeSwitches = []codeSwitch{
@@ -176,60 +174,74 @@ var codeSwitches = []codeSwitch{
 	{name: "npm_config_global_pnpmfile", does: pnpmfileDoes, rows: pnpmRows},
 	{name: "pnpm_config_pnpmfile", does: pnpmfileDoes, rows: pnpmRows},
 	{name: "pnpm_config_global_pnpmfile", does: pnpmfileDoes, rows: pnpmRows},
-	{name: "COREPACK_HOME", exact: true, does: "a Corepack shim runs the release that home names", when: corepackFound,
-		rows: append([]string{"yarn hardening"}, append(slices.Clone(yarnBerryRows), pnpmRows...)...)},
-	{name: "PIP_PYTHON", does: "pip runs under another interpreter", rows: []string{"pip native age gate", "pip source-build blocking"}},
+	{name: "npm_config_lockfile_dir", does: "pnpm runs the .pnpmfile.cjs there", rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool { return pnpmBelow11(c) }},
+	{name: "pnpm_config_lockfile_dir", does: "pnpm runs the .pnpmfile.cjs there", rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool { return !pnpmIs10(c) }},
+	{name: "COREPACK_HOME", exact: true, does: "a Corepack shim runs the release that home names", when: corepackFound, rows: corepackRows},
+	{name: "PIP_PYTHON", does: "pip runs under another interpreter", rows: pipRows},
 	{name: "BUNDLER_VERSION", exact: true, does: "RubyGems runs that Bundler release", rows: bundlerRows},
 
-	// Decision 58: a settings file verify does not read.
-	{name: "NPM_CONFIG_WORKSPACE_DIR", exact: true, also: []string{"npm_config_workspace_dir"}, file: true, does: wsDoes, rows: pnpmRows, when: pnpmWorkspaceOff},
+	// Decisions 58 and 59: a settings file, directory or prefix verify does
+	// not read.
+	{name: "NPM_CONFIG_WORKSPACE_DIR", exact: true, also: []string{"npm_config_workspace_dir"}, file: true, does: wsDoes, rows: pnpmRows},
 	{name: "PNPM_CONFIG_WORKSPACE_DIR", exact: true, also: []string{"pnpm_config_workspace_dir"}, file: true, does: wsDoes, rows: pnpmRows,
-		when: func(c *runCtx, row string) bool { return !pnpmIs10(c) && pnpmWorkspaceOff(c, row) }},
-	{name: "npm_config_userconfig", file: true, does: "npm and pnpm 10 read that user config instead of ~/.npmrc",
-		rows: append(slices.Clone(npmRows), pnpmRows...), when: npmUserconfigOff},
-	{name: "npm_config_globalconfig", file: true, does: npmGlobalDoes, rows: []string{"pnpm age gate", "pnpm exotic-dep blocking"},
-		when:    func(c *runCtx, _ string) bool { return pnpmBelow11(c) },
+		when: func(c *runCtx, _ string) bool { return !pnpmIs10(c) }},
+	{name: "npm_config_userconfig", file: true, does: "npm and pnpm 10 read that user config instead of ~/.npmrc", rows: npmPnpmRows,
+		when: func(c *runCtx, row string) bool { return c.npmrcSwitchOff("userconfig", row) }},
+	{name: "npm_config_globalconfig", file: true, does: npmrcDoes, rows: npmPnpmRows,
+		when:    func(c *runCtx, row string) bool { return c.npmrcSwitchOff("globalconfig", row) },
 		present: func(c *runCtx, names []string) bool { return c.anyMayExist(names) }},
-	{name: "npm_config_prefix", file: true, does: npmGlobalDoes, rows: []string{"pnpm age gate", "pnpm exotic-dep blocking"},
-		when:    func(c *runCtx, _ string) bool { return pnpmBelow11(c) },
+	{name: "npm_config_prefix", file: true, does: "npm and pnpm 10 read the global npmrc under that prefix", rows: npmPnpmRows,
+		when:    func(c *runCtx, row string) bool { return c.npmrcSwitchOff("prefix", row) },
 		present: func(c *runCtx, names []string) bool { return c.anyMayExist(names, "etc", "npmrc") }},
+	{name: "PREFIX", exact: true, file: true, does: "npm and pnpm 10 read the global npmrc under that prefix", rows: npmPnpmRows,
+		when:    func(c *runCtx, row string) bool { return c.npmrcSwitchOff("PREFIX", row) },
+		present: func(c *runCtx, names []string) bool { return c.anyMayExist(names, "etc", "npmrc") }},
+	{name: "DESTDIR", exact: true, file: true, does: "npm and pnpm 10 read the global npmrc under node's prefix there", rows: npmPnpmRows,
+		when:    func(c *runCtx, row string) bool { return !strings.HasPrefix(row, "pnpm ") || pnpmBelow11(c) },
+		present: func(c *runCtx, _ []string) bool { return c.destdirMayExist() }},
 	{name: "YARN_RC_FILENAME", fold: true, file: true, does: "yarn reads project config files of that name", rows: yarnBerryRows},
-	{name: "UV_CONFIG_FILE", exact: true, file: true, does: "uv reads that file instead of uv.toml", rows: []string{"uv sdist builds blocked", "uv age gate"}},
-	{name: "UV_NO_CONFIG", exact: true, file: true, does: "uv reads no uv.toml", rows: []string{"uv sdist builds blocked", "uv age gate"},
+	{name: "UV_CONFIG_FILE", exact: true, file: true, does: "uv reads that file instead of uv.toml", rows: uvRows},
+	{name: "UV_NO_CONFIG", exact: true, file: true, does: "uv reads no uv.toml", rows: uvRows,
 		present: func(c *runCtx, _ []string) bool {
 			v := strings.TrimSpace(c.env["UV_NO_CONFIG"])
 			return v != "" && !isComposerFalsy(v)
 		}},
-	{name: "PIP_CONFIG_FILE", exact: true, file: true, does: "pip reads that file last, or none for /dev/null", rows: pipRows,
-		when: func(c *runCtx, row string) bool {
-			return row != "pip native age gate" || !setIn(c.env, "PIP_UPLOADED_PRIOR_TO")
-		},
+	{name: "PIP_CONFIG_FILE", exact: true, file: true, does: "pip reads that file last (or none for /dev/null), which can name another interpreter", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool {
 			v := c.env["PIP_CONFIG_FILE"]
 			return v == "/dev/null" || c.mayExist(v) // pip's os.devnull
 		}},
-	{name: "POETRY_CONFIG_DIR", exact: true, file: true, does: "Poetry reads its config.toml there", rows: []string{"poetry publish-age gate"},
-		when: func(c *runCtx, _ string) bool { return !setIn(c.env, "POETRY_SOLVER_MIN_RELEASE_AGE") }},
-	{name: "COMPOSER_HOME", exact: true, file: true, does: "Composer reads its global config.json there",
-		rows: append([]string{"composer config in effect"}, composerRows...)},
-	{name: "COMPOSER", exact: true, file: true, does: "Composer reads that composer.json's config", rows: composerRows},
-	{name: "BUNDLE_USER_CONFIG", exact: true, file: true, does: bundleUser, rows: bundlerRows, when: bundleUserOff},
-	{name: "BUNDLE_USER_HOME", exact: true, file: true, does: bundleUser, rows: bundlerRows, when: bundleUserOff},
+	{name: "POETRY_CONFIG_DIR", exact: true, file: true, does: "Poetry reads its config.toml there", rows: poetryRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("POETRY_CONFIG_DIR", c.xdg, "pypoetry") }},
+	{name: "COMPOSER_HOME", exact: true, file: true, does: "Composer reads its global config.json there", rows: composerRows},
+	{name: "COMPOSER", exact: true, file: true, does: "Composer reads that composer.json's config", rows: composerRows[1:]},
+	{name: "BUNDLE_USER_CONFIG", exact: true, file: true, does: bundleUser, rows: bundlerRows,
+		when: func(c *runCtx, _ string) bool {
+			return !c.sameDir("BUNDLE_USER_CONFIG", c.opts.Home, ".bundle", "config")
+		}},
+	{name: "BUNDLE_USER_HOME", exact: true, file: true, does: bundleUser, rows: bundlerRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_USER_HOME", c.opts.Home, ".bundle") }},
 	{name: "BUNDLE_APP_CONFIG", exact: true, file: true, does: bundleApp, rows: bundlerRows,
 		present: func(c *runCtx, _ []string) bool { return c.mayExist(c.env["BUNDLE_APP_CONFIG"], "config") }},
 	{name: "BUNDLE_GEMFILE", exact: true, file: true, does: bundleApp, rows: bundlerRows,
 		present: func(c *runCtx, _ []string) bool {
 			return c.env["BUNDLE_APP_CONFIG"] == "" && c.mayExist(filepath.Dir(c.env["BUNDLE_GEMFILE"]), ".bundle", "config")
 		}},
-	{name: "GOENV", exact: true, file: true, does: "go reads that env file instead", rows: []string{"go checksum verification", "go toolchain switching"},
-		when: func(c *runCtx, row string) bool {
-			if row == "go checksum verification" {
-				return c.env["GOENV"] != "off" && c.mayExist(c.env["GOENV"])
-			}
-			return !setIn(c.env, "GOTOOLCHAIN")
+	{name: "GOENV", exact: true, file: true, does: "go reads that env file instead (or none, for off)", rows: goRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("GOENV", c.xdg, "go", "env") }},
+	{name: "BUN_OPTIONS", exact: true, file: true, does: "bun takes another bunfig or release age from it", rows: bunRows, when: bunOptionsOff},
+	{name: "COREPACK_ENV_FILE", exact: true, file: true, does: "a Corepack shim takes COREPACK_HOME and its other settings from that file", rows: corepackRows,
+		when: corepackFound,
+		present: func(c *runCtx, _ []string) bool {
+			v := c.env["COREPACK_ENV_FILE"]
+			return v != "0" && c.mayExist(v)
 		}},
-	{name: "BUN_OPTIONS", exact: true, file: true, does: "bun takes another bunfig or release age from it",
-		rows: []string{"bun install scripts blocked", "bun install age gate"}, when: bunOptionsOff},
+	{name: "XDG_CONFIG_HOME", exact: true, file: true, does: "the tools read their config under that path as it is, verify under the default", rows: xdgRows,
+		present: func(c *runCtx, _ []string) bool { return probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]) == "" }},
+	{name: "CARGO_HOME", exact: true, file: true, does: "cargo reads its config under that path as it is, verify under the default", rows: cargoRows,
+		present: func(c *runCtx, _ []string) bool { return probe.CleanAbsEnv(c.env["CARGO_HOME"]) == "" }},
 }
 
 // yarnIgnorePath reports whether yarn ignores yarnPath in this session: some
@@ -277,6 +289,22 @@ func (c *runCtx) codeSwitchNames(sw codeSwitch) []string {
 	return names
 }
 
+// switchTaken returns codeSwitchNames(sw) when the switch turns at least
+// one of its rows off (when), for the redirect row: a switch set to the tool's
+// own value, or one only a tool version not found reads, points nowhere new.
+func (c *runCtx) switchTaken(sw codeSwitch) []string {
+	names := c.codeSwitchNames(sw)
+	if len(names) == 0 || sw.when == nil {
+		return names
+	}
+	for _, r := range sw.rows {
+		if sw.when(c, r) {
+			return names
+		}
+	}
+	return nil
+}
+
 // gradeCodeSwitches makes GAP each gate row that a switch set in the session
 // can turn off (decisions 55 and 58), naming the switch (value omitted) and
 // keeping what the installed tool reported. It runs after the tools' own
@@ -310,9 +338,9 @@ func (c *runCtx) gradeCodeSwitches() {
 		why := "verify cannot confirm what that other code enforces (decision 55)"
 		switch {
 		case code && file:
-			why = "verify cannot confirm what that other code or file enforces (decisions 55 and 58)"
+			why = "verify cannot confirm what that other code or file enforces (decisions 55 and 59)"
 		case file:
-			why = "verify cannot confirm what that file sets (decision 58)"
+			why = "verify cannot confirm what that file sets (decision 59)"
 		}
 		c.report.Rows[i] = Row{
 			Status:     StatusGAP,
@@ -379,51 +407,118 @@ func pnpmIs10(c *runCtx) bool {
 	return c.pnpmVer != nil && c.pnpmVer.Less(policy.MustVersion("11.0.0"))
 }
 
-// pnpmWorkspaceOff: a workspace directory turns each pnpm row off, but the
-// age gate of pnpm 11 and 12 while the session sets all three of the env
-// layer's pnpm_config_minimum_release_age* names, which those versions take
-// over pnpm-workspace.yaml (MEASURED); the age row then judges their values.
-func pnpmWorkspaceOff(c *runCtx, row string) bool {
-	if row != "pnpm age gate" || pnpmBelow11(c) {
-		return true
+// npmrcSwitchOff: npm_config_userconfig, npm_config_globalconfig,
+// npm_config_prefix and PREFIX turn npm's rows off, and pnpm 10's (pnpm 11 and 12 read none of them; an unknown version
+// counts), unless the value is that tool's own, asked in a clean environment:
+// the switch then points at the file the tool reads anyway. npm run and pnpm
+// run put their own values into every script's environment (MEASURED,
+// x6-scriptenv.sh).
+func (c *runCtx) npmrcSwitchOff(key, row string) bool {
+	vals := envSpellingsWhere(c.env, "npm_config_"+strings.ReplaceAll(key, "-", "_"), func(v string) bool { return v != "" })
+	if key == "PREFIX" {
+		vals = []string{"PREFIX"}
 	}
-	return !setIn(c.env, "pnpm_config_minimum_release_age", "pnpm_config_minimum_release_age_strict", "pnpm_config_minimum_release_age_exclude")
-}
-
-// npmUserconfigOff: another user config turns npm's rows off unless the
-// session sets the row's own variable, and pnpm 10's rows (its scripts row
-// kept so too); pnpm 11 and 12 do not read it.
-func npmUserconfigOff(c *runCtx, row string) bool {
-	switch row {
-	case "npm lifecycle scripts blocked":
-		return !setIn(c.env, "npm_config_ignore_scripts")
-	case "npm age gate":
-		return !setIn(c.env, "npm_config_min_release_age")
-	case "pnpm lifecycle scripts blocked":
-		return pnpmBelow11(c) && !setIn(c.env, "npm_config_ignore_scripts")
-	}
-	return pnpmBelow11(c)
-}
-
-// bundleUserOff: another user config turns a Bundler row off unless the
-// session sets that row's own variable, which Bundler takes over a user
-// config (MEASURED).
-func bundleUserOff(c *runCtx, row string) bool {
-	if row == "bundler lockfile pinning" {
-		// Bundler's own rule: false, f, no, n, 0 or empty, any case, is false.
-		switch strings.ToLower(strings.TrimSpace(c.env["BUNDLE_FROZEN"])) {
-		case "", "false", "f", "no", "n", "0":
-			return true
-		}
+	pnpm := strings.HasPrefix(row, "pnpm ")
+	if pnpm && !pnpmBelow11(c) {
 		return false
 	}
-	return !setIn(c.env, "BUNDLE_COOLDOWN")
+	for _, n := range vals {
+		v := c.env[n]
+		if v == "" {
+			continue
+		}
+		var own []string
+		switch {
+		case !pnpm && key == "PREFIX":
+			own = []string{c.npmOwn("prefix")}
+		case !pnpm:
+			own = []string{c.npmOwn(key)}
+		case key == "userconfig":
+			own = []string{filepath.Join(c.opts.Home, ".npmrc")}
+		case key == "prefix", key == "PREFIX":
+			// pnpm 10 reads the npmrc under the prefix as npm's global config.
+			v = filepath.Join(v, "etc", "npmrc")
+			own = []string{c.pnpmOwn("npm-globalconfig")}
+		default:
+			// pnpm run sets npm_config_globalconfig to pnpm's own rc, and
+			// npm run to npm's global npmrc: both are files pnpm 10 reads.
+			own = []string{c.pnpmOwn("npm-globalconfig"), c.pnpmOwn("globalconfig")}
+		}
+		if !sameCleanPath(v, own...) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameCleanPath reports whether v, a clean absolute path, is one of own.
+func sameCleanPath(v string, own ...string) bool {
+	cv := probe.CleanAbsEnv(v)
+	if cv == "" {
+		return false
+	}
+	for _, o := range own {
+		if o != "" && probe.CleanAbsEnv(o) == cv {
+			return true
+		}
+	}
+	return false
+}
+
+// sameDir reports whether the session's name is set to the tool's own
+// default, dir joined with elem (it then points nowhere new).
+func (c *runCtx) sameDir(name, dir string, elem ...string) bool {
+	if dir == "" {
+		return false
+	}
+	return sameCleanPath(c.env[name], filepath.Join(append([]string{dir}, elem...)...))
+}
+
+// npmOwn is npm's own value of key, from npm config list in a clean
+// environment, or "" when npm was not asked or did not say.
+func (c *runCtx) npmOwn(key string) string {
+	if v, ok := c.npmCfg[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+// pnpmOwn is the pnpm found's own value of key (pnpm config get, in a clean
+// environment, asked once), or "".
+func (c *runCtx) pnpmOwn(key string) string {
+	if v, ok := c.pnpmGot[key]; ok {
+		return v
+	}
+	v := ""
+	if bin := c.pnpmBin; bin != "" {
+		if out, ok := c.runTool(bin, c.childEnv, "config", "get", key); ok {
+			if l := strings.TrimSpace(firstLine(out)); l != "undefined" {
+				v = l
+			}
+		}
+	}
+	if c.pnpmGot == nil {
+		c.pnpmGot = map[string]string{}
+	}
+	c.pnpmGot[key] = v
+	return v
+}
+
+// destdirMayExist: with DESTDIR set, npm and pnpm 10 take their global
+// prefix as node's own under DESTDIR (@npmcli/config loadGlobalPrefix), so
+// DESTDIR counts while <DESTDIR><prefix>/etc/npmrc may exist; with npm's
+// prefix unknown, while DESTDIR itself may.
+func (c *runCtx) destdirMayExist() bool {
+	d := c.env["DESTDIR"]
+	if p := probe.CleanAbsEnv(c.npmOwn("prefix")); p != "" && strings.HasPrefix(d, "/") {
+		return c.mayExist(filepath.Join(d, p), "etc", "npmrc")
+	}
+	return c.mayExist(d)
 }
 
 // bunOptionsOff reads BUN_OPTIONS's words (bun takes quotes off): --config
 // or -c names another bunfig, for both rows; --minimum-release-age and
-// --minimum-release-age-excludes, for the age gate. A dependency's scripts
-// stayed off beside NPM_CONFIG_IGNORE_SCRIPTS=true (MEASURED).
+// --minimum-release-age-excludes, for the age gate.
 func bunOptionsOff(c *runCtx, row string) bool {
 	cfg, age := false, false
 	for _, w := range strings.Fields(c.env["BUN_OPTIONS"]) {
@@ -438,23 +533,28 @@ func bunOptionsOff(c *runCtx, row string) bool {
 	if row == "bun install age gate" {
 		return cfg || age
 	}
-	return cfg && !strings.EqualFold(strings.TrimSpace(c.env["NPM_CONFIG_IGNORE_SCRIPTS"]), "true")
+	return cfg
 }
 
 // mayExist reports whether dir joined with elem may name a file: a relative
 // dir (taken from where the tool runs, which verify does not know), or a path
 // that exists or cannot be examined (an untrusted directory on the way, a
-// device), counts. Only a missing file or directory does not.
+// device), counts. Only a missing file or directory does not, including one
+// missing from a root-owned sticky directory the walk itself refuses
+// (trust.MissingInSticky): the official ruby images export
+// BUNDLE_APP_CONFIG=/usr/local/bundle, mode 1777, with no config in it
+// (ZFU2e-10, MEASURED: x6-ruby.sh, ruby:3.4).
 func (c *runCtx) mayExist(dir string, elem ...string) bool {
 	if !strings.HasPrefix(dir, "/") {
 		return true
 	}
-	h, err := c.opts.Resolver.OpenFile(filepath.Join(append([]string{dir}, elem...)...), c.opts.Policy)
+	p := filepath.Join(append([]string{dir}, elem...)...)
+	h, err := c.opts.Resolver.OpenFile(p, c.opts.Policy)
 	if err == nil {
 		h.Close()
 		return true
 	}
-	return !isNotExist(err)
+	return !isNotExist(err) && !c.opts.Resolver.MissingInSticky(filepath.Dir(p), filepath.Base(p), c.opts.Policy)
 }
 
 // anyMayExist is mayExist for any of names's values.

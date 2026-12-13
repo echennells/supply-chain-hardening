@@ -288,6 +288,11 @@ root-owned system configs.
     pnpm loads that pnpmfile, whose `updateConfig` hook set
     `minimumReleaseAge` to 0 and the young release installed. All three
     pnpm gate rows; `ignore-pnpmfile` is not modelled.
+  - `npm_config_lockfile_dir` (pnpm 10, by npm's rule) and
+    `pnpm_config_lockfile_dir` (11 and 12, by pnpm's rule; 11 ignores the
+    npm spelling): pnpm loads the `.pnpmfile.cjs` in that directory (review
+    2E-zshenv-followup2-5, ZFU2e-1). All pnpm gate rows; a pnpm that gives
+    no version counts for both.
   - `COREPACK_HOME`, exactly: a Corepack yarn or pnpm shim runs the
     release that home names (yarn 4.9.4 and pnpm 10.0.0 there). The yarn
     rows when the yarn found is a Corepack shim (its PATH entry resolves to
@@ -308,45 +313,96 @@ root-owned system configs.
   reported by the repo config override rows, not here.
 
   Decision 58 does the same for a session variable that makes a tool read a
-  settings file verify does not read, where it was measured to turn a gate
-  off (MEASURED in round 2E-zshenv-followup2-5, with and without the env
-  layer). Where the session itself sets, by a variable the tool takes over
-  that file, what a row judges, that row is left to its own checks; a file
-  that cannot exist does not count.
+  settings file verify does not read, and decision 59 makes it a bounded
+  rule (review 2E-zshenv-followup2-5): a session variable that points a tool
+  at a settings file, a directory, a prefix or an env file that verify does
+  not itself read and judge makes that tool's gate rows `GAP`, and is named
+  among the redirect variables, value omitted. There are no exceptions for
+  what the session sets beside it: round 5 kept a row where the session set
+  the setting itself, but the file can carry other keys that beat it (a
+  `min-release-age-exclude[]` or a `pnpmfile=` in an npmrc, a
+  `.pnpmfile.cjs` beside a workspace yaml, a `python=` in a pip config). A
+  switch does not count only where it cannot point anywhere new: its value
+  is the tool's own (asked in a clean environment, or the tool's documented
+  default), or the file it names cannot exist (a file missing from a
+  root-owned sticky directory, such as the official ruby images'
+  `/usr/local/bundle`, counts as missing; ZFU2e-10).
   - `NPM_CONFIG_WORKSPACE_DIR` and `npm_config_workspace_dir` (pnpm 10, 11
     and 12) and `PNPM_CONFIG_WORKSPACE_DIR` and `pnpm_config_workspace_dir`
-    (11 and 12), exactly: pnpm reads the `pnpm-workspace.yaml` there. All
-    pnpm rows; on 11 and 12 the age row is kept while the session sets the
-    three `pnpm_config_minimum_release_age*` names, as the env layer does.
-  - `npm_config_userconfig`, by npm's rule (npm, and pnpm 10): both npm
-    rows, each kept while the session sets `npm_config_ignore_scripts` or
-    `npm_config_min_release_age`; pnpm 10's rows likewise.
-    `npm_config_globalconfig`, and `npm_config_prefix` while
-    `<prefix>/etc/npmrc` may exist: pnpm 10's age and exotic rows.
+    (11 and 12), exactly: pnpm reads the `pnpm-workspace.yaml` there and
+    runs the `.pnpmfile.cjs` there. All pnpm rows.
+  - `npm_config_userconfig`, `npm_config_globalconfig` and
+    `npm_config_prefix`, by npm's rule, and `PREFIX` and `DESTDIR`, exactly
+    (npm and pnpm 10 take the global prefix from `PREFIX`, else node's own
+    under `DESTDIR`, and read `<prefix>/etc/npmrc`; ZFU2e-2): both npm rows,
+    and pnpm 10's rows; not where the value is the tool's own, as `npm run`
+    and `pnpm run` pass theirs to every script. The global config and the
+    prefixes count while that npmrc may exist. pnpm 11 and 12 read none of
+    them (MEASURED, x6-more.sh).
   - `YARN_RC_FILENAME`, in any case: both yarn gate rows (yarn reads project
     files of that name instead of `.yarnrc.yml`).
-  - `UV_CONFIG_FILE`, and `UV_NO_CONFIG` set true: both uv rows.
-  - `PIP_CONFIG_FILE` (`/dev/null` reads no file): both pip rows, the age row
-    kept while the session sets `PIP_UPLOADED_PRIOR_TO`.
-  - `POETRY_CONFIG_DIR`: the Poetry row, kept while the session sets
-    `POETRY_SOLVER_MIN_RELEASE_AGE`.
-  - `COMPOSER_HOME`: the Composer config, plugin, audit and age rows;
-    `COMPOSER` (another `composer.json`): the last three.
-  - `BUNDLE_USER_CONFIG` and `BUNDLE_USER_HOME`: both Bundler rows, each
-    kept while the session sets `BUNDLE_FROZEN` true or `BUNDLE_COOLDOWN`;
-    `BUNDLE_APP_CONFIG`, and `BUNDLE_GEMFILE` beside a `.bundle/config`,
-    whose app config outranked both: both rows.
-  - `GOENV`: the checksum row (not for `off`), and the toolchain row unless
-    the session sets `GOTOOLCHAIN`.
-  - `BUN_OPTIONS` carrying `--config`/`-c`: both bun rows (the scripts row
-    kept while `NPM_CONFIG_IGNORE_SCRIPTS=true`); `--minimum-release-age`
-    or `--minimum-release-age-excludes`: the age row.
+  - `UV_CONFIG_FILE`, and `UV_NO_CONFIG` set true: the three uv rows.
+  - `PIP_CONFIG_FILE` (`/dev/null` reads no file; the file can also name
+    another interpreter with `python=`, ZFU2e-6): both pip rows.
+  - `POETRY_CONFIG_DIR`, unless it is Poetry's own directory: the Poetry row.
+  - `COMPOSER_HOME`: every Composer gate row; `COMPOSER` (another
+    `composer.json`): all but the config row.
+  - `BUNDLE_USER_CONFIG` and `BUNDLE_USER_HOME`, unless they name
+    `~/.bundle`; `BUNDLE_APP_CONFIG`, and `BUNDLE_GEMFILE` beside a
+    `.bundle/config`, whose app config outranked the environment: both
+    Bundler rows.
+  - `GOENV`, `off` too, unless it names go's own env file: every go row.
+  - `BUN_OPTIONS` carrying `--config`/`-c`: both bun rows;
+    `--minimum-release-age` or `--minimum-release-age-excludes`: the age row.
+  - `COREPACK_ENV_FILE`, exactly, unless `0`: a Corepack shim takes
+    `COREPACK_HOME` and its other `COREPACK_` settings from that file
+    (Corepack 0.36.0; ZFU2e-3), so it counts where `COREPACK_HOME` does.
+  - `XDG_CONFIG_HOME` and `CARGO_HOME` set to something that is not a clean
+    absolute path (`~/.config`, a path with `..`): verify falls back to the
+    default, while pnpm and the others take the value as it is, so every row
+    of a tool whose file is under it (ZFU2e-5). A clean value is followed.
 
-  Measured and left out, as none turned a gate off: `pnpm_config_userconfig`,
-  `pnpm_config_globalconfig`, `PNPM_HOME`, `BUN_INSTALL`, `POETRY_HOME`,
-  `PIP_ISOLATED_MODE`, npm's global config and prefix for npm itself, and
-  `BUN_OPTIONS=--cwd` (another project's `bunfig.toml`, which verify reads
-  for no project). `XDG_CONFIG_HOME` and `CARGO_HOME` are already followed.
+  Decision 59 also checks each covered tool's own variable family, read by
+  its own name rule: `npm_config_` (npm, pnpm 10, Yarn Classic, bun),
+  `pnpm_config_`, `YARN_`, `PIP_`, `UV_`, `POETRY_`, `COMPOSER`, `BUNDLE_`,
+  `CARGO_`, `COREPACK_` (only with a Corepack shim) and `BUN_`. A name in a
+  family whose tool was found, that verify neither judges (the redirect row,
+  the switches above, the env layer's own names, the non-canonical row) nor
+  has on its reviewed list, is named on its own `WEAK` row, "env unreviewed
+  tool variables", value omitted. A name goes on the list
+  (`internal/verify/envfamily.go`, each with the tool version read) only
+  where the tool's source shows it cannot change release age, install
+  scripts, the registry, where settings or code are read from, or what code
+  runs; some only at the tool's own value. The list holds every such name
+  that the official node, python, ruby, php, rust and composer images, the
+  devcontainer images, the GitHub runners, Corepack and `npm run`, `npx`,
+  `pnpm run`, `yarn run` and `bun run` were measured to set (round
+  2E-zshenv-followup2-6). What still shows there, and why:
+  - inside `npx`: `npm_config_call` (the command npm exec runs) and
+    `npm_config_yes` (it installs without asking);
+  - inside Yarn Classic's `yarn run`: `npm_config_registry`
+    (`registry.yarnpkg.com`, another registry address) and the empty
+    `npm_config_ignore_scripts` (on the redirect row, and the npm and pnpm 10
+    scripts rows, as before);
+  - inside `pnpm run` of pnpm 10 (also through Corepack): npm's two rows are
+    a `GAP`, as pnpm 10 passes its own rc as `npm_config_globalconfig` and an
+    npm started there reads that file instead of npm's global npmrc;
+  - on the official ruby images, run as a user other than root:
+    `BUNDLE_APP_CONFIG` on the redirect row, which names it whatever its
+    value. Its directory, `/usr/local/bundle`, is writable by every user, so
+    anyone can put a `config` there that Bundler then reads. The Bundler
+    rows themselves stay as they are while no such file exists;
+  - any name a user exports in a family that is not on the list
+    (`PIP_INDEX_URL`, `UV_INDEX_URL`, `PIP_NO_CACHE_DIR`, `POETRY_HOME`, ...):
+    by design, until reviewed.
+
+  Changes only where the tool works, as a `cd` does: `pnpm_config_dir` (pnpm
+  11 installs into that directory and runs its pnpmfile), named on that row,
+  and `BUN_OPTIONS=--cwd`, which the redirect row names whatever
+  `BUN_OPTIONS` carries. Measured and still not read by the
+  tool: `pnpm_config_userconfig`, `pnpm_config_globalconfig` (pnpm 10, 11,
+  12) and `npm_config_npm_globalconfig` (pnpm 10 passes it to scripts and
+  does not read it back).
 - **`sch remove`** (`[--dry-run] [--home-only] [--forget=<path>]...`) reverts
   recorded hardening changes strictly from root's and your own record, in
   reverse order. Its rule, the same in both halves, is simple: it restores or
@@ -771,7 +827,13 @@ below.
   (`YARN_YARN_PATH`, a pnpmfile, `PIP_PYTHON`, ...) enforces, or what a
   settings file one names says (`NPM_CONFIG_WORKSPACE_DIR`,
   `npm_config_userconfig`, `GOENV`, ...): those rows are `GAP` while one is
-  set (decisions 55 and 58), and a switch not on those lists is not seen.
+  set (decisions 55, 58 and 59). A name in a covered tool's own family that
+  is on no list is named on the `WEAK` "env unreviewed tool variables" row
+  (decision 59); a variable outside those families that a tool reads (a
+  runtime's own, such as `NODE_OPTIONS`, or one not yet known) is seen only
+  where the redirect row lists it. `XDG_CONFIG_HOME` and `CARGO_HOME` are
+  followed only when they are clean absolute paths; otherwise their rows are
+  `GAP`.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple
@@ -901,6 +963,16 @@ below.
   version switching on the host (`manage-package-manager-versions`), which
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.
+- A `.corepack.env` in the working directory or any directory above it,
+  `~/.corepack.env` included, is read by a Corepack shim (0.36.0) for its
+  `COREPACK_` settings, `COREPACK_HOME` among them, without any session
+  variable: yarn 4.9.4 ran from such a home while verify said OK (MEASURED
+  by review 2E-zshenv-followup2-5). verify does not look for that file; as a
+  project or user file, it waits with decision 51's files. The same review
+  found `pnpm_config_dir` on pnpm 11 works like a `cd`: pnpm installs into
+  that directory and runs the pnpmfile there. verify names it on the
+  unreviewed-variables row only (decision 59), as it reads no project's
+  pnpm files but the working directory's.
 - The off-switches set in files that round 2E-zshenv-followup2's survey
   found verify does not judge wait for the same follow-up (decision 51), and
   a switch given on a tool's command line (`pnpm add

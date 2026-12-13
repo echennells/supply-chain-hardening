@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -149,6 +150,20 @@ func (r *Report) add(status, evidence, protection, detail string, m rowMeta) {
 		Detail:     sanitizeText(detail),
 	})
 	r.meta = append(r.meta, m)
+}
+
+// moveRows moves the rows added from index from on to index at (at <= from),
+// keeping their order and the order of the rows between.
+func (r *Report) moveRows(from, at int) {
+	if at >= from || from >= len(r.Rows) {
+		return
+	}
+	rows := slices.Clone(r.Rows[from:])
+	meta := slices.Clone(r.meta[from:])
+	copy(r.Rows[at+len(rows):], r.Rows[at:from])
+	copy(r.meta[at+len(meta):], r.meta[at:from])
+	copy(r.Rows[at:], rows)
+	copy(r.meta[at:], meta)
 }
 
 func (r *Report) absentEvidence() string {

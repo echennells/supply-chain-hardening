@@ -65,9 +65,10 @@ func d58Run(t *testing.T, tools map[string]map[string]string, env, files, links 
 	})
 }
 
-// has58 reports whether a row's detail gives decision 58 as the reason.
+// has58 reports whether a row's detail gives a settings file as the reason:
+// decision 58, bounded by decision 59.
 func has58(detail string) bool {
-	return strings.Contains(detail, "(decision 58)") || strings.Contains(detail, "(decisions 55 and 58)")
+	return strings.Contains(detail, "(decision 59)") || strings.Contains(detail, "(decisions 55 and 59)")
 }
 
 // d58Case: with env in the session, each row in gap is a decision-58 GAP
@@ -165,9 +166,10 @@ func d58With(a map[string]string, kv ...string) map[string]string {
 // while verify said OK. npm_config_userconfig, npm_config_globalconfig and
 // npm_config_prefix (prefix/etc/npmrc) make pnpm 10 read another npmrc:
 // minimum-release-age=0 there let a young release in too. pnpm 10 reads no
-// pnpm_config_ name, so the env layer's age trio holds nothing, but
-// NPM_CONFIG_IGNORE_SCRIPTS=true held its scripts setting against a user
-// config. CONTROL: on 8465114 every pnpm row keeps its status.
+// pnpm_config_ name, so the env layer's age trio holds nothing. Decision 59:
+// NPM_CONFIG_IGNORE_SCRIPTS=true holds nothing either, as that npmrc can name
+// a pnpmfile (review 2E-zshenv-followup2-5, ZFU2e-4a). CONTROL: on 8465114
+// every pnpm row keeps its status.
 func TestD58_Pnpm10ReadsAnotherFile(t *testing.T) {
 	d58Check(t, d58Setup{tools: d58PnpmAt("10.34.10"), files: d58NpmFiles, rows: []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}}, []d58Case{
 		{"NPM_CONFIG_WORKSPACE_DIR", map[string]string{"NPM_CONFIG_WORKSPACE_DIR": "/zzv/ws"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"NPM_CONFIG_WORKSPACE_DIR"}},
@@ -182,11 +184,11 @@ func TestD58_Pnpm10ReadsAnotherFile(t *testing.T) {
 		{"workspace dir empty", map[string]string{"NPM_CONFIG_WORKSPACE_DIR": ""}, nil, nil},
 		{"NPM_CONFIG_USERCONFIG", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"NPM_CONFIG_USERCONFIG"}},
 		{"Npm_Config_Userconfig", map[string]string{"Npm_Config_Userconfig": "/zzv/u"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"Npm_Config_Userconfig"}},
-		{"userconfig, ignore-scripts set", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_IGNORE_SCRIPTS": "true"}, []string{"pnpm age gate"}, []string{"NPM_CONFIG_USERCONFIG"}},
-		{"globalconfig", map[string]string{"npm_config_globalconfig": "/work/zzv-g/npmrc"}, []string{"pnpm age gate"}, []string{"npm_config_globalconfig"}},
+		{"userconfig, ignore-scripts set", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_IGNORE_SCRIPTS": "true"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"NPM_CONFIG_USERCONFIG"}},
+		{"globalconfig", map[string]string{"npm_config_globalconfig": "/work/zzv-g/npmrc"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"npm_config_globalconfig"}},
 		{"globalconfig, no such file", map[string]string{"npm_config_globalconfig": "/work/zzv-none/npmrc"}, nil, nil},
-		{"globalconfig, relative", map[string]string{"npm_config_globalconfig": "zzv-g/npmrc"}, []string{"pnpm age gate"}, []string{"npm_config_globalconfig"}},
-		{"prefix", map[string]string{"NPM_CONFIG_PREFIX": "/work/zzv-p"}, []string{"pnpm age gate"}, []string{"NPM_CONFIG_PREFIX"}},
+		{"globalconfig, relative", map[string]string{"npm_config_globalconfig": "zzv-g/npmrc"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"npm_config_globalconfig"}},
+		{"prefix", map[string]string{"NPM_CONFIG_PREFIX": "/work/zzv-p"}, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"}, []string{"NPM_CONFIG_PREFIX"}},
 		{"prefix, no etc/npmrc", map[string]string{"NPM_CONFIG_PREFIX": "/work/zzv-g"}, nil, nil},
 		{"pnpm_config_userconfig", map[string]string{"pnpm_config_userconfig": "/zzv/u", "pnpm_config_globalconfig": "/work/zzv-g/npmrc"}, nil, nil},
 	})
@@ -195,10 +197,10 @@ func TestD58_Pnpm10ReadsAnotherFile(t *testing.T) {
 // ZFU2d-1, pnpm 11.29.1 and 12.29.0: they read the workspace directory from
 // all four exact names (PNPM_ and NPM_, upper and lower case). Its
 // pnpm-workspace.yaml turned ignoreScripts and blockExoticSubdeps off (a
-// postinstall ran, 12.29.0) under the env layer too; the age gate held only
-// while the session set all three pnpm_config_minimum_release_age* names,
-// which the age row then judges. They read no npm user or global config.
-// CONTROL: on 8465114 every pnpm row keeps its status.
+// postinstall ran, 12.29.0) under the env layer too. Decision 59: the age
+// trio in the session holds nothing, as a .pnpmfile.cjs beside that yaml
+// runs (ZFU2e-4c). They read no npm user or global config. CONTROL: on
+// 8465114 every pnpm row keeps its status.
 func TestD58_Pnpm11WorkspaceDir(t *testing.T) {
 	all := []string{"pnpm age gate", "pnpm lifecycle scripts blocked", "pnpm exotic-dep blocking"}
 	d58Check(t, d58Setup{tools: d58PnpmAt("11.29.1"), files: d58NpmFiles, rows: all}, []d58Case{
@@ -207,8 +209,8 @@ func TestD58_Pnpm11WorkspaceDir(t *testing.T) {
 		{"NPM_CONFIG_WORKSPACE_DIR", map[string]string{"NPM_CONFIG_WORKSPACE_DIR": "/zzv/ws"}, all, []string{"NPM_CONFIG_WORKSPACE_DIR"}},
 		{"npm_config_workspace_dir", map[string]string{"npm_config_workspace_dir": "/zzv/ws"}, all, []string{"npm_config_workspace_dir"}},
 		{"two names", map[string]string{"npm_config_workspace_dir": "/zzv/ws", "PNPM_CONFIG_WORKSPACE_DIR": "/zzv/ws2"}, all, []string{"npm_config_workspace_dir", "PNPM_CONFIG_WORKSPACE_DIR"}},
-		{"trio set", d58With(d58PnpmTrio, "PNPM_CONFIG_WORKSPACE_DIR", "/zzv/ws"), all[1:], []string{"PNPM_CONFIG_WORKSPACE_DIR"}},
-		{"trio set, upper case", map[string]string{"PNPM_CONFIG_MINIMUM_RELEASE_AGE": "2880", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_STRICT": "true", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": "[]", "npm_config_workspace_dir": "/zzv/ws"}, all[1:], []string{"npm_config_workspace_dir"}},
+		{"trio set", d58With(d58PnpmTrio, "PNPM_CONFIG_WORKSPACE_DIR", "/zzv/ws"), all, []string{"PNPM_CONFIG_WORKSPACE_DIR"}},
+		{"trio set, upper case", map[string]string{"PNPM_CONFIG_MINIMUM_RELEASE_AGE": "2880", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_STRICT": "true", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": "[]", "npm_config_workspace_dir": "/zzv/ws"}, all, []string{"npm_config_workspace_dir"}},
 		{"no exclude", d58With(d58PnpmTrio, "pnpm_config_minimum_release_age_exclude", " ", "PNPM_CONFIG_WORKSPACE_DIR", "/zzv/ws"), all, []string{"PNPM_CONFIG_WORKSPACE_DIR"}},
 		{"no strict", d58With(d58PnpmTrio, "pnpm_config_minimum_release_age_strict", "", "PNPM_CONFIG_WORKSPACE_DIR", "/zzv/ws"), all, []string{"PNPM_CONFIG_WORKSPACE_DIR"}},
 		{"Pnpm_Config_Workspace_Dir", map[string]string{"Pnpm_Config_Workspace_Dir": "/zzv/ws"}, nil, nil},
@@ -227,20 +229,23 @@ var d58Npm = map[string]map[string]string{"npm": {
 
 // npm 11.21.3 reads the user config npm_config_userconfig names (npm's
 // name rule) instead of ~/.npmrc: a young release installed and a
-// postinstall ran. Each gate held while the session set its own variable
-// (the env layer's NPM_CONFIG_IGNORE_SCRIPTS and NPM_CONFIG_MIN_RELEASE_AGE),
-// which the row then judges. Another global config or prefix changed nothing
-// for npm. CONTROL: on 8465114 both npm rows keep their status.
+// postinstall ran. Decision 59: the env layer's NPM_CONFIG_IGNORE_SCRIPTS and
+// NPM_CONFIG_MIN_RELEASE_AGE hold nothing, as a min-release-age-exclude in
+// that file let a young pin in (ZFU2e-4b); the same for another global
+// config or prefix with an npmrc (ZFU2e-2). CONTROL: on 8465114 both npm
+// rows keep their status where the env layer's two are set, and with a
+// global config or prefix.
 func TestD58_NpmUserconfig(t *testing.T) {
 	rows := []string{"npm lifecycle scripts blocked", "npm age gate"}
 	d58Check(t, d58Setup{tools: d58Npm, files: d58NpmFiles, rows: rows}, []d58Case{
 		{"NPM_CONFIG_USERCONFIG", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u"}, rows, []string{"NPM_CONFIG_USERCONFIG"}},
 		{"npm_config_userconfig", map[string]string{"npm_config_userconfig": "/zzv/u"}, rows, []string{"npm_config_userconfig"}},
-		{"ignore-scripts held", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_IGNORE_SCRIPTS": "true"}, rows[1:], []string{"NPM_CONFIG_USERCONFIG"}},
-		{"age held", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_MIN_RELEASE_AGE": "2"}, rows[:1], []string{"NPM_CONFIG_USERCONFIG"}},
-		{"both held", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_IGNORE_SCRIPTS": "true", "npm_config_min_release_age": "2"}, nil, nil},
-		{"globalconfig", map[string]string{"npm_config_globalconfig": "/work/zzv-g/npmrc"}, nil, nil},
-		{"prefix", map[string]string{"NPM_CONFIG_PREFIX": "/work/zzv-p"}, nil, nil},
+		{"ignore-scripts set", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_IGNORE_SCRIPTS": "true"}, rows, []string{"NPM_CONFIG_USERCONFIG"}},
+		{"age set", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_MIN_RELEASE_AGE": "2"}, rows, []string{"NPM_CONFIG_USERCONFIG"}},
+		{"both set", map[string]string{"NPM_CONFIG_USERCONFIG": "/zzv/u", "NPM_CONFIG_IGNORE_SCRIPTS": "true", "npm_config_min_release_age": "2"}, rows, []string{"NPM_CONFIG_USERCONFIG"}},
+		{"globalconfig", map[string]string{"npm_config_globalconfig": "/work/zzv-g/npmrc"}, rows, []string{"npm_config_globalconfig"}},
+		{"prefix", map[string]string{"NPM_CONFIG_PREFIX": "/work/zzv-p"}, rows, []string{"NPM_CONFIG_PREFIX"}},
+		{"prefix, no etc/npmrc", map[string]string{"NPM_CONFIG_PREFIX": "/work/zzv-g"}, nil, nil},
 	})
 }
 
@@ -260,7 +265,7 @@ func TestD58_YarnRcFilename(t *testing.T) {
 	})
 	// A row both kinds of switch turn off gives both decisions.
 	rep := d58Run(t, zfu3Yarn, map[string]string{"YARN_RC_FILENAME": ".zzv.yml", "YARN_PLUGINS": "/zzv/p.cjs"}, nil, nil)
-	if r := zfu3Row(rep, "yarn age gate"); r.Status != StatusGAP || !strings.Contains(r.Detail, "(decisions 55 and 58)") ||
+	if r := zfu3Row(rep, "yarn age gate"); r.Status != StatusGAP || !strings.Contains(r.Detail, "(decisions 55 and 59)") ||
 		!strings.Contains(r.Detail, "YARN_PLUGINS") || !strings.Contains(r.Detail, "YARN_RC_FILENAME") {
 		t.Errorf("both: %+v", r)
 	}
@@ -295,9 +300,10 @@ func TestD58_UvConfigFile(t *testing.T) {
 
 // pip 26.3.1 reads the file PIP_CONFIG_FILE (this exact name) names last,
 // and no file for /dev/null: an sdist then built and no cutoff was read
-// back. PIP_UPLOADED_PRIOR_TO in the session keeps the cutoff (the age row
-// judges it). A file that does not exist adds nothing. CONTROL: on 8465114
-// both pip rows keep their status.
+// back. Decision 59: PIP_UPLOADED_PRIOR_TO in the session holds nothing, as
+// that file's python= runs pip under another interpreter (ZFU2e-6). A file
+// that does not exist adds nothing. CONTROL: on 8465114 both pip rows keep
+// their status.
 func TestD58_PipConfigFile(t *testing.T) {
 	s := d58Setup{tools: zfu3Pip(t), files: map[string]string{"/work/zzv-pip/pip.conf": "[install]\nonly-binary = :none:\n"},
 		rows: []string{"pip native age gate", "pip source-build blocking"}}
@@ -305,23 +311,25 @@ func TestD58_PipConfigFile(t *testing.T) {
 		{"/dev/null", map[string]string{"PIP_CONFIG_FILE": "/dev/null"}, s.rows, []string{"PIP_CONFIG_FILE"}},
 		{"a file", map[string]string{"PIP_CONFIG_FILE": "/work/zzv-pip/pip.conf"}, s.rows, []string{"PIP_CONFIG_FILE"}},
 		{"relative", map[string]string{"PIP_CONFIG_FILE": "zzv-pip.conf"}, s.rows, []string{"PIP_CONFIG_FILE"}},
-		{"cutoff held", map[string]string{"PIP_CONFIG_FILE": "/dev/null", "PIP_UPLOADED_PRIOR_TO": "P3D"}, s.rows[1:], []string{"PIP_CONFIG_FILE"}},
+		{"cutoff set", map[string]string{"PIP_CONFIG_FILE": "/dev/null", "PIP_UPLOADED_PRIOR_TO": "P3D"}, s.rows, []string{"PIP_CONFIG_FILE"}},
 		{"no such file", map[string]string{"PIP_CONFIG_FILE": "/work/zzv-none/pip.conf"}, nil, nil},
 		{"pip_config_file", map[string]string{"pip_config_file": "/dev/null", "PIP_Config_File": "/dev/null"}, nil, nil},
 	})
 }
 
 // Poetry 2.5.3 reads config.toml in POETRY_CONFIG_DIR: min-release-age read
-// back 0 from a lax file or an empty directory; the env layer's
-// POETRY_SOLVER_MIN_RELEASE_AGE kept it. CONTROL: on 8465114 the row keeps
-// its status.
+// back 0 from a lax file or an empty directory. Decision 59: the env layer's
+// POETRY_SOLVER_MIN_RELEASE_AGE holds nothing (that file can exclude
+// packages). Its own directory is no redirect. CONTROL: on 8465114 the row
+// keeps its status.
 func TestD58_PoetryConfigDir(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}},
 		files: map[string]string{"/home/u/.config/pypoetry/config.toml": "[solver]\nmin-release-age = 2\n"},
 		rows:  []string{"poetry publish-age gate"}}
 	d58Check(t, s, []d58Case{
 		{"POETRY_CONFIG_DIR", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p"}, s.rows, []string{"POETRY_CONFIG_DIR"}},
-		{"held", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p", "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}, nil, nil},
+		{"age set", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p", "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}, s.rows, []string{"POETRY_CONFIG_DIR"}},
+		{"its own directory", map[string]string{"POETRY_CONFIG_DIR": "/home/u/.config/pypoetry"}, nil, nil},
 		{"poetry_config_dir", map[string]string{"poetry_config_dir": "/zzv/p", "POETRY_HOME": "/zzv/h"}, nil, nil},
 	})
 }
@@ -347,11 +355,11 @@ func TestD58_ComposerHome(t *testing.T) {
 
 // Bundler 4.1.2 reads the user config BUNDLE_USER_CONFIG names, or
 // BUNDLE_USER_HOME/config, instead of ~/.bundle/config: frozen false and
-// cooldown 0; BUNDLE_FROZEN and BUNDLE_COOLDOWN in the session kept theirs
-// (BUNDLE_FROZEN=f is false to Bundler, though the row's own check passes it).
-// An app config, at BUNDLE_APP_CONFIG or beside BUNDLE_GEMFILE, outranked
-// them both; it counts while it may exist. CONTROL: on 8465114 both bundler
-// rows keep their status.
+// cooldown 0. Decision 59: BUNDLE_FROZEN and BUNDLE_COOLDOWN in the session
+// hold nothing; ~/.bundle itself is no redirect. An app config, at
+// BUNDLE_APP_CONFIG or beside BUNDLE_GEMFILE, outranked them both; it counts
+// while it may exist. CONTROL: on 8465114 both bundler rows keep their
+// status where the session sets both.
 func TestD58_BundlerConfig(t *testing.T) {
 	s := d58Setup{tools: d55Bundle, rows: []string{"bundler publish-age gate", "bundler lockfile pinning"}, files: map[string]string{
 		"/home/u/.bundle/config":       d55BundleConfig,
@@ -363,10 +371,11 @@ func TestD58_BundlerConfig(t *testing.T) {
 	d58Check(t, s, []d58Case{
 		{"BUNDLE_USER_CONFIG", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"BUNDLE_USER_HOME", map[string]string{"BUNDLE_USER_HOME": "/zzv/h"}, s.rows, []string{"BUNDLE_USER_HOME"}},
-		{"user config, frozen held", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "true"}, s.rows[:1], []string{"BUNDLE_USER_CONFIG"}},
+		{"user config, frozen set", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "true"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"user config, frozen f", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "f"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
-		{"user config, cooldown held", map[string]string{"BUNDLE_USER_HOME": "/zzv/h", "BUNDLE_COOLDOWN": "2"}, s.rows[1:], []string{"BUNDLE_USER_HOME"}},
-		{"user config, both held", d58With(held, "BUNDLE_USER_CONFIG", "/zzv/b"), nil, nil},
+		{"user config, cooldown set", map[string]string{"BUNDLE_USER_HOME": "/zzv/h", "BUNDLE_COOLDOWN": "2"}, s.rows, []string{"BUNDLE_USER_HOME"}},
+		{"user config, both set", d58With(held, "BUNDLE_USER_CONFIG", "/zzv/b"), s.rows, []string{"BUNDLE_USER_CONFIG"}},
+		{"its own user config", map[string]string{"BUNDLE_USER_CONFIG": "/home/u/.bundle/config", "BUNDLE_USER_HOME": "/home/u/.bundle/"}, nil, nil},
 		{"BUNDLE_APP_CONFIG", d58With(held, "BUNDLE_APP_CONFIG", "/work/zzv-bac"), s.rows, []string{"BUNDLE_APP_CONFIG"}},
 		{"BUNDLE_APP_CONFIG relative", map[string]string{"BUNDLE_APP_CONFIG": "zzv-bac"}, s.rows, []string{"BUNDLE_APP_CONFIG"}},
 		{"BUNDLE_APP_CONFIG, no config", map[string]string{"BUNDLE_APP_CONFIG": "/work/zzv-app"}, nil, nil},
@@ -378,11 +387,10 @@ func TestD58_BundlerConfig(t *testing.T) {
 }
 
 // go 1.25.14 reads the env file GOENV names instead of its own: GONOSUMDB=*
-// and GOPRIVATE=* there held beside the env layer's empty exports. GOENV=off
-// (and that file's GOTOOLCHAIN=auto) took the toolchain gate off only
-// without a GOTOOLCHAIN in the session, which the row then judges. A path
-// that cannot be examined (here a link loop) may be a file. CONTROL: on
-// 8465114 both go rows keep their status.
+// and GOPRIVATE=* there held beside the env layer's empty exports. Decision
+// 59: GOENV=off, or a file that is not there, reads none, and GOTOOLCHAIN in
+// the session holds nothing; go's own file is no redirect. CONTROL: on
+// 8465114 both go rows keep their status where GOTOOLCHAIN is set.
 func TestD58_GoEnv(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"go": {
 		"env -json GOTOOLCHAIN GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS": `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`,
@@ -390,18 +398,19 @@ func TestD58_GoEnv(t *testing.T) {
 		rows: []string{"go checksum verification", "go toolchain switching"}}
 	d58Check(t, s, []d58Case{
 		{"GOENV", map[string]string{"GOENV": "/work/zzv-go/env"}, s.rows, []string{"GOENV"}},
-		{"GOENV, toolchain held", map[string]string{"GOENV": "/work/zzv-go/env", "GOTOOLCHAIN": "local"}, s.rows[:1], []string{"GOENV"}},
-		{"GOENV=off", map[string]string{"GOENV": "off"}, s.rows[1:], []string{"GOENV"}},
-		{"GOENV, no such file", map[string]string{"GOENV": "/work/zzv-none/env"}, s.rows[1:], []string{"GOENV"}},
+		{"GOENV, toolchain set", map[string]string{"GOENV": "/work/zzv-go/env", "GOTOOLCHAIN": "local"}, s.rows, []string{"GOENV"}},
+		{"GOENV=off", map[string]string{"GOENV": "off"}, s.rows, []string{"GOENV"}},
+		{"GOENV, no such file", map[string]string{"GOENV": "/work/zzv-none/env"}, s.rows, []string{"GOENV"}},
 		{"GOENV, a path that cannot be examined", map[string]string{"GOENV": "/work/zzv-loop"}, s.rows, []string{"GOENV"}},
-		{"GOENV=off, held", map[string]string{"GOENV": "off", "GOTOOLCHAIN": "local"}, nil, nil},
+		{"GOENV=off, toolchain set", map[string]string{"GOENV": "off", "GOTOOLCHAIN": "local"}, s.rows, []string{"GOENV"}},
+		{"go's own file", map[string]string{"GOENV": "/home/u/.config/go/env"}, nil, nil},
 		{"goenv", map[string]string{"goenv": "/work/zzv-go/env"}, nil, nil},
 	})
 }
 
 // bun 1.4.5 takes BUN_OPTIONS (this exact name) as arguments: --config=<file>
-// (quoted too) let a young release in, and a postinstall ran unless
-// NPM_CONFIG_IGNORE_SCRIPTS=true; --minimum-release-age=0 and
+// (quoted too) let a young release in, and a postinstall ran
+// (NPM_CONFIG_IGNORE_SCRIPTS=true holds nothing, decision 59); --minimum-release-age=0 and
 // --minimum-release-age-excludes=<pkg> let a young release in. The separate
 // forms "--config <f>" and "-c <f>" are taken too (decision 58 names -c);
 // "-c=<f>", "-c<f>", --cwd and --smol are not. CONTROL: on 8465114 both
@@ -419,7 +428,7 @@ func TestD58_BunOptions(t *testing.T) {
 		{"quoted, after another", opt(`--smol "--config=/zzv/b.toml"`), both, []string{"BUN_OPTIONS"}},
 		{"--config <f>", opt("--config /zzv/b.toml"), both, []string{"BUN_OPTIONS"}},
 		{"-c <f>", opt("-c /zzv/b.toml"), both, []string{"BUN_OPTIONS"}},
-		{"scripts held", opt("--config=/zzv/b.toml", "NPM_CONFIG_IGNORE_SCRIPTS", "true"), age, []string{"BUN_OPTIONS"}},
+		{"scripts set", opt("--config=/zzv/b.toml", "NPM_CONFIG_IGNORE_SCRIPTS", "true"), both, []string{"BUN_OPTIONS"}},
 		{"scripts not held by false", opt("--config=/zzv/b.toml", "NPM_CONFIG_IGNORE_SCRIPTS", "false"), both, []string{"BUN_OPTIONS"}},
 		{"--minimum-release-age=0", opt("--minimum-release-age=0"), age, []string{"BUN_OPTIONS"}},
 		{"--minimum-release-age-excludes=", opt("--minimum-release-age-excludes=zzv-pkg"), age, []string{"BUN_OPTIONS"}},
@@ -534,11 +543,9 @@ func TestD58_PnpmVersionUnknown(t *testing.T) {
 		for _, p := range []string{"pnpm age gate", "pnpm lifecycle scripts blocked"} {
 			if r := zfu3Row(rep, p); r.Status != StatusGAP || !strings.Contains(r.Detail, "pnpm --version returned no version") {
 				t.Errorf("%v: %q is %+v", env, p, r)
-			} else if want := p == "pnpm age gate" || !strings.Contains(fmtKeys(env), "globalconfig"); has58(r.Detail) != want {
-				t.Errorf("%v: %q gives decision 58 %v, want %v: %s", env, p, has58(r.Detail), want, r.Detail)
+			} else if !has58(r.Detail) {
+				t.Errorf("%v: %q gives no decision 59: %s", env, p, r.Detail)
 			}
 		}
 	}
 }
-
-func fmtKeys(m map[string]string) string { return strings.Join(slices.Collect(maps.Keys(m)), ",") }
