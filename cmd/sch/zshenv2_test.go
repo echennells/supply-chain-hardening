@@ -2,7 +2,7 @@
 
 package main
 
-// ZSH1-2 (decision 36): a default macOS sch apply applies everything else
+// ZSH1-2 (decision 36): a default macOS sch apply goes on with the rest
 // when root does not take the host's /etc/zshenv as it is, leaving the env
 // layer out with a note that says why and names --env-layer=false; sch verify
 // shows the layer as a gap. --env-layer asked for, or an env-only variable,
@@ -52,31 +52,31 @@ func TestZSH1_2EnvLayerDefaultFlags(t *testing.T) {
 
 // The note: ZshenvKept in place of ZshenvOnlyZsh when root's result for
 // /etc/zshenv is kept, whether root ran in this process or through sudo.
+// ZSH2-5: the zsh-only note only where the block is written, would be, or is
+// there; none where the env layer was refused, skipped or not checked.
 func TestZSH1_2ZshenvKeptNote(t *testing.T) {
 	kept := []report.Result{{Op: string(root.OpMergeEnv), Dest: "/etc/npmrc", Outcome: "created"},
 		{Op: string(root.OpMergeEnv), Dest: root.ZshenvPath, Outcome: report.Kept, Detail: "exists and is a symbolic link; " + root.ZshenvNotTaken}}
 	var printed bytes.Buffer
 	report.Print(&printed, kept)
 	base := []string{"a", policy.ZshenvOnlyZsh, "b"}
+	only := []string{"a", "b", policy.ZshenvOnlyZsh}
+	none := []string{"a", "b"}
 	for _, tc := range []struct {
 		name string
 		rs   []report.Result
 		out  string
-		kept bool
+		want []string
 	}{
-		{"in this process", kept, "", true},
-		{"through sudo", nil, "== root\n" + printed.String() + "sch: done\n", true},
-		{"refused", []report.Result{{Op: string(root.OpMergeEnv), Dest: root.ZshenvPath, Outcome: report.Refused}}, "", false},
-		{"another file kept", []report.Result{{Op: string(root.OpMergeEnv), Dest: "/etc/environment", Outcome: report.Kept}}, "", false},
-		{"written", []report.Result{{Op: string(root.OpMergeEnv), Dest: root.ZshenvPath, Outcome: "created"}}, "created       merge_env       /etc/zshenv\n", false},
-		{"a detail that quotes the words", nil, "created       write_file      /etc/npmrc: kept merge_env /etc/zshenv\n", false},
+		{"in this process", kept, "", []string{"a", "b", policy.ZshenvKept}},
+		{"through sudo", nil, "== root\n" + printed.String() + "sch: done\n", []string{"a", "b", policy.ZshenvKept}},
+		{"refused", []report.Result{{Op: string(root.OpMergeEnv), Dest: root.ZshenvPath, Outcome: report.Refused}}, "", none},
+		{"another file kept", []report.Result{{Op: string(root.OpMergeEnv), Dest: "/etc/environment", Outcome: report.Kept}}, "", none},
+		{"written", []report.Result{{Op: string(root.OpMergeEnv), Dest: root.ZshenvPath, Outcome: "created"}}, "created       merge_env       /etc/zshenv\n", only},
+		{"a detail that quotes the words", nil, "created       write_file      /etc/npmrc: kept merge_env /etc/zshenv\n", none},
 	} {
-		got := zshenvNotes(append([]string(nil), base...), tc.rs, tc.out)
-		want := base
-		if tc.kept {
-			want = []string{"a", "b", policy.ZshenvKept}
-		}
-		if strings.Join(got, "|") != strings.Join(want, "|") {
+		got := zshenvNotes(append([]string(nil), base...), tc.rs, tc.out, false)
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
 			t.Errorf("%s: %q", tc.name, got)
 		}
 	}
@@ -96,9 +96,9 @@ func TestZSH1_2DefaultApplyLeavesAHostZshenvAlone(t *testing.T) {
 	tr.Link(root.ZshenvPath, "static-zshenv", 0, 0)
 	only, keptNote := "note: "+policy.ZshenvOnlyZsh, "note: "+policy.ZshenvKept
 
-	// The preview says what the apply does.
+	// The preview says what the apply would do (ZSH2-5).
 	code, out, errs := runSch("", "sch", "preflight")
-	if code != 0 || !strings.Contains(out, "kept ") || strings.Count(out, keptNote) != 1 || strings.Contains(out, only) {
+	if code != 0 || !strings.Contains(out, "kept ") || strings.Count(out, "note: "+policy.ZshenvKeptNote(true, false)) != 1 || strings.Contains(out, keptNote) || strings.Contains(out, only) {
 		t.Fatalf("preflight: %d\n%s%s", code, out, errs)
 	}
 	// --env-layer asked for: refused, naming the way out; nothing written.

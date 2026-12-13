@@ -2,6 +2,7 @@ package root
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
 	"github.com/echennells/supply-chain-hardening/internal/render"
@@ -16,30 +17,103 @@ import (
 // the environment does not have it (decision 35).
 const ZshenvPath = "/etc/zshenv"
 
+// MaxZshenvBytes is the largest /etc/zshenv root takes (maxConfigFile); a
+// larger one is a host file it does not take (decision 36). sch verify reads
+// it as far (ZSH2-3), so it does not call a block root wrote a gap.
+const MaxZshenvBytes = maxConfigFile
+
 // EnvLayerWayOut ends every refusal of the env layer in /etc/zshenv
-// (decision 36).
+// (decision 36) where no variable needs the env layer; envLayerWayOut names
+// the rest of what has to be turned off with it (ZSH2-5).
 const EnvLayerWayOut = "pass --env-layer=false to apply without the env layer"
+
+// envLayerWayOut is EnvLayerWayOut for o: with an env-only variable on
+// (--agent-host, --python-safe-path, --uv-exclude-newer-env), --env-layer=false
+// alone is refused in turn (POL1-7), so the way out turns those off too.
+func envLayerWayOut(o Options) string {
+	flags := []string{"--env-layer=false"}
+	for _, v := range o.EnvOnlyVars() {
+		switch v {
+		case "PYTHONSAFEPATH":
+			flags = append(flags, "--python-safe-path=false")
+		case "UV_EXCLUDE_NEWER":
+			flags = append(flags, "--uv-exclude-newer-env=false")
+		}
+	}
+	if len(flags) == 1 {
+		return EnvLayerWayOut
+	}
+	return "pass " + strings.Join(flags, " ") + " to apply without the env layer (" + strings.Join(o.EnvOnlyVars(), " and ") + " would be exported only by it)"
+}
 
 // zshenvRefusal is the result of a merge_env step that does not go ahead.
 // For /etc/environment (Linux) it is the refusal, as before. For /etc/zshenv
-// every refusal names --env-layer=false; and a host file root does not take
-// as it is (host: its kind, its size, what envfile refuses in it, a .zwc
-// beside it, an ACL or a mode keptModeAndGroup refuses) is, for the default
-// env layer (EnvLayerDefault), left alone: kept, saying why, and the rest of
-// the run goes on without the env layer (decision 36). An error of reading
-// or writing it is a refusal either way.
-func zshenvRefusal(s step, o Options, why string, host bool) report.Result {
+// every refusal names the way out (envLayerWayOut); and a host file root does
+// not take as it is (host: its kind, its size, what envfile refuses in it, a
+// .zwc beside it, an ACL or a mode keptModeAndGroup refuses) is, for the
+// default env layer (EnvLayerDefault), left alone: kept, saying why, and the
+// rest of the run goes on without the env layer (decision 36). An error of
+// reading or writing it is a refusal either way (ZSH2-6). earlier is what a
+// block an earlier apply wrote leaves in force (zshenvEarlier), or "". A dry
+// run says what an apply would do (ZSH2-5).
+func zshenvRefusal(s step, o Options, dry bool, earlier, why string, host bool) report.Result {
 	if s.dest != ZshenvPath {
 		return refused(s, why)
 	}
 	if host && o.EnvLayerDefault {
-		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Kept, Reason: s.reason,
-			Detail: why + "; " + ZshenvNotTaken + ", so the env layer was not written and the rest was applied: to have it, change what is said here and apply again; to go without it, apply with --env-layer=false"}
+		left, wayOut := "was not written", "to go without it, apply with --env-layer=false"
+		if dry {
+			left = "would not be written"
+		}
+		detail := why + "; " + ZshenvNotTaken + ", so the env layer " + left + " (decision 36): to have it, change what is said here and apply again; " + wayOut
+		if earlier != "" {
+			// ZSH2-4: --env-layer=false would not take the old block out.
+			detail = why + "; " + ZshenvNotTaken + ", so the env layer " + left + " (decision 36); " + earlier + ": to have this apply's values, change what is said here and apply again"
+		}
+		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Kept, Reason: s.reason, Detail: detail}
 	}
 	if host {
 		why += "; " + ZshenvNotTaken
+		if earlier != "" {
+			why += "; " + earlier
+		}
 	}
-	return refused(s, why+"; "+EnvLayerWayOut)
+	return refused(s, why+"; "+envLayerWayOut(o))
+}
+
+// zshenvEarlier says, for a host /etc/zshenv root does not take, what is in
+// force of the block an earlier apply wrote in it (ZSH2-4): its record names
+// the file, so root wrote the block and the host changed the file since.
+// existing is the file when root read it as a regular file (nil otherwise):
+// a block still intact in it is in force as that apply wrote it, unless a
+// /etc/zshenv.zwc beside it (zwc) is what zsh reads. "" when the record does
+// not name the file.
+func zshenvEarlier(rec *Record, existing []byte, zwc bool) string {
+	if _, ok := rec.Files[ZshenvPath]; !ok {
+		return ""
+	}
+	const keep = "; sch does not update it, nor take it out with --env-layer=false, while the file is so"
+	switch {
+	case existing != nil && envfile.Zshenv.Intact(existing) && zwc:
+		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file and not /etc/zshenv.zwc" + keep
+	case existing != nil && envfile.Zshenv.Intact(existing):
+		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" + keep
+	}
+	return "an earlier apply wrote sch's block in it (root's record names the file): what of that block the change kept is still in force, with that apply's values" + keep
+}
+
+// zshenvUnchecked is a preview's result for a /etc/zshenv the account it runs
+// as may not read (ZSH2-1): only root can check it, so the preview says what
+// root's apply does in each case instead of calling it refused, which the
+// default apply never is for this (it writes the block, or leaves the file
+// alone as decision 36 says).
+func zshenvUnchecked(s step, o Options, why string) report.Result {
+	then := "if it does not, it leaves the file as it is and goes on without the env layer (decision 36)"
+	if !o.EnvLayerDefault {
+		then = "if it does not, it refuses; " + envLayerWayOut(o)
+	}
+	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Unchecked, Reason: s.reason,
+		Detail: why + "; this account may not read it, so only root can check it: sch apply writes the env layer into it if root takes it as it is, and " + then}
 }
 
 // ZshenvNotTaken is in the result of a merge_env step on a host /etc/zshenv

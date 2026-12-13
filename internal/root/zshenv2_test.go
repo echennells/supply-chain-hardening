@@ -86,7 +86,7 @@ func TestZSH1_2HostZshenvNotTaken(t *testing.T) {
 			}
 			z = zshenvResult(t, rs)
 			if z.Outcome != report.Kept || !strings.Contains(z.Detail, tc.want) || !strings.Contains(z.Detail, ZshenvNotTaken) ||
-				!strings.Contains(z.Detail, "--env-layer=false") || !strings.Contains(z.Detail, "the env layer was not written and the rest was applied") {
+				!strings.Contains(z.Detail, "--env-layer=false") || !strings.Contains(z.Detail, "so the env layer was not written (decision 36)") {
 				t.Fatalf("default: %s %q", z.Outcome, z.Detail)
 			}
 			if zbefore != "" {

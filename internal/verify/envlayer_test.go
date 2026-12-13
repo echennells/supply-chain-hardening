@@ -146,7 +146,7 @@ func TestZSH1_4WhyNoBlock(t *testing.T) {
 		{"an ACL", zshenvSeen{ent: acl}, "has an ACL", false},
 		{"CR", zshenvSeen{ent: reg, data: []byte("export A=1\r\n")}, "control character", false},
 		{"a lookalike marker", zshenvSeen{ent: reg, data: []byte("# SUPPLY CHAIN HARDENING\n")}, "looks like a marker", false},
-		{"too large", zshenvSeen{readErr: &safefs.Error{Path: "/etc/zshenv", Reason: "too large to be read"}}, "larger than sch verify reads", false},
+		{"too large", zshenvSeen{readErr: &safefs.Error{Path: "/etc/zshenv", Reason: "too large to be read"}}, "larger than sch takes (16 MiB)", false},
 		{"missing", zshenvSeen{}, "there is no /etc/zshenv", true},
 		{"no block", zshenvSeen{ent: reg, data: []byte("export A=1\n")}, "holds no block of sch's", true},
 		{"not root's", zshenvSeen{ent: userOwned, data: []byte(zshenvWithBlock)}, "not a file only root may write (uid 501", true},
