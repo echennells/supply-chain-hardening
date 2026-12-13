@@ -2,7 +2,6 @@ package verify
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -207,7 +206,7 @@ var codeSwitches = []codeSwitch{
 		},
 		present: func(c *runCtx, _ []string) bool {
 			v := c.env["PIP_CONFIG_FILE"]
-			return v == os.DevNull || c.mayExist(v)
+			return v == "/dev/null" || c.mayExist(v) // pip's os.devnull
 		}},
 	{name: "POETRY_CONFIG_DIR", exact: true, file: true, does: "Poetry reads its config.toml there", rows: []string{"poetry publish-age gate"},
 		when: func(c *runCtx, _ string) bool { return !setIn(c.env, "POETRY_SOLVER_MIN_RELEASE_AGE") }},
@@ -447,7 +446,7 @@ func bunOptionsOff(c *runCtx, row string) bool {
 // that exists or cannot be examined (an untrusted directory on the way, a
 // device), counts. Only a missing file or directory does not.
 func (c *runCtx) mayExist(dir string, elem ...string) bool {
-	if !filepath.IsAbs(dir) {
+	if !strings.HasPrefix(dir, "/") {
 		return true
 	}
 	h, err := c.opts.Resolver.OpenFile(filepath.Join(append([]string{dir}, elem...)...), c.opts.Policy)
