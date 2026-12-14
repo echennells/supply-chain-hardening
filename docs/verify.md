@@ -187,8 +187,10 @@ Container's group-writable tool directories, or files another account owns. A
 binary another local account planted there is code already on the machine,
 outside the threat model (decision 62), and it is the copy the person runs on
 every install anyway. Only this, the user's own run, relaxes the trust checks:
-as root, verify runs nothing, and `sch apply`'s own tool probes keep refusing
-those directories. The tools it asks find the programs they start by name on
+as root, verify runs nothing, and `sch apply` runs no tool from those
+directories (it looks there for `mvn`, `gradle`, `dotnet` and `java`, to decide
+whether to write Maven's, Gradle's and NuGet's files, and runs none of them:
+decision 68). The tools it asks find the programs they start by name on
 the session's own `PATH`, project directories taken out. The same goes for the
 program a `#!/usr/bin/env` line names, and for the next copy a version
 manager's shim hands over to (volta with `VOLTA_BYPASS` set or no default

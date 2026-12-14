@@ -1132,6 +1132,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	addWrite(goEnvPath(home, xdg), "go-env", "0644", "", render.GoEnvMarker, "go toolchain and checksum hardening", false)
 
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
+	// The gates are v2's role's: mvn, gradle, dotnet or java found on the
+	// searched PATH whoever else could write it, or an executable
+	// $JAVA_HOME/bin/java, with nothing run (probe, decision 68).
 	// Maven and Gradle take their home from the JVM's user.home, which is the
 	// account's passwd home, not $HOME (as v2: docs/limitations.md). Their
 	// files go there. Where that is outside the directory this run may write

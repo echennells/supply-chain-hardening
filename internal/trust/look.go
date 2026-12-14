@@ -15,7 +15,8 @@ import (
 // exec reports whether this process may execute what path names: a regular
 // file that access(2) with X_OK allows. It judges no owner or mode: it is for
 // places verify does not trust (decision 66: which copy of a tool the session
-// would run, and whether a checkout's marker is there). It opens directories
+// would run, and whether a checkout's marker is there), and for the user
+// half's Maven, Gradle and NuGet gates (decision 68). It opens directories
 // only to walk them, opens no file, and runs nothing.
 func (r *Resolver) Look(path string) (info Info, exec bool, err error) {
 	p, err := r.look(path, 0)

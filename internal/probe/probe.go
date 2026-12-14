@@ -256,16 +256,18 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 	}
 	res.HasUV = firstExec(r, pol, rootHost, uvCandidates, "uv", searchPath) != ""
 
-	// 10. Maven, Gradle, NuGet tool gates (tasks/{maven,gradle,nuget}.yml).
-	javaBin := lookPath(r, pol, rootHost, "java", searchPath)
-	if javaBin == "" {
-		if jh := cleanAbsEnv(env["JAVA_HOME"]); jh != "" {
-			javaBin = resolveUserExec(r, pol, rootHost, filepath.Join(jh, "bin", "java"))
-		}
-	}
-	res.HasMaven = lookPath(r, pol, rootHost, "mvn", searchPath) != "" || javaBin != ""
-	res.HasGradle = lookPath(r, pol, rootHost, "gradle", searchPath) != "" || javaBin != ""
-	res.HasDotnet = lookPath(r, pol, rootHost, "dotnet", searchPath) != ""
+	// 10. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
+	// tasks/gradle.yml: the tool or java found by `command -v`, or an
+	// executable $JAVA_HOME/bin/java; tasks/nuget.yml: `which dotnet`). They
+	// decide only whether a per-user file is written, so the tool is looked
+	// for in every absolute PATH entry as the kernel resolves it ("..", links)
+	// and in the fixed search directories, whoever else could write them, and
+	// nothing is run (decision 68).
+	gateDirs := mergeUniqueDirs(defaultSearch, absPathEntries(env["PATH"]))
+	java := onPath(r, "java", gateDirs) || javaHomeJava(r, env)
+	res.HasMaven = onPath(r, "mvn", gateDirs) || java
+	res.HasGradle = onPath(r, "gradle", gateDirs) || java
+	res.HasDotnet = onPath(r, "dotnet", gateDirs)
 
 	return res
 }
@@ -653,6 +655,42 @@ func lookPath(r *trust.Resolver, pol trust.Policy, rootHost, name string, dirs [
 		}
 	}
 	return ""
+}
+
+// absPathEntries is raw's absolute entries as they are, ".." and all, in
+// order and once each: the entries a shell's PATH search reads from the
+// root. Empty and relative entries, which it reads from the working
+// directory, are left out (decision 68).
+func absPathEntries(raw string) []string {
+	var out []string
+	for _, e := range strings.Split(raw, ":") {
+		if strings.HasPrefix(e, "/") && !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// onPath reports whether a directory in dirs (absolute) holds an executable
+// regular file called name, the way a shell's PATH search finds one: the
+// path walked as the kernel walks it, links followed whoever owns them, no
+// trust rule, nothing opened but the directories walked, and nothing run
+// (decision 68).
+func onPath(r *trust.Resolver, name string, dirs []string) bool {
+	for _, d := range dirs {
+		if _, exec, err := r.Look(strings.TrimSuffix(d, "/") + "/" + name); err == nil && exec {
+			return true
+		}
+	}
+	return false
+}
+
+// javaHomeJava reports whether $JAVA_HOME/bin/java is executable, as
+// tasks/maven.yml's `[ -x "$JAVA_HOME/bin/java" ]` asks, for an absolute
+// JAVA_HOME (decision 68).
+func javaHomeJava(r *trust.Resolver, env map[string]string) bool {
+	jh := env["JAVA_HOME"]
+	return strings.HasPrefix(jh, "/") && onPath(r, "java", []string{strings.TrimSuffix(jh, "/") + "/bin"})
 }
 
 func firstExec(r *trust.Resolver, pol trust.Policy, rootHost string, candidates []string, fallbackName string, pathDirs []string) string {

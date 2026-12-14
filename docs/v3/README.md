@@ -1340,15 +1340,28 @@ below.
   instead. In both cases Maven's and Gradle's files go below `$HOME` too; a
   JVM that takes another home for the account (its NSS home) does not read
   them there.
+- Maven's `settings.xml`, Gradle's init script and `NuGet.Config` are
+  written when v2's role would write them (decision 68): Maven's when `mvn`
+  or `java` is on `PATH` or `$JAVA_HOME/bin/java` is executable, Gradle's
+  when `gradle` or `java` is, or that same `JAVA_HOME` java (v2's
+  `tasks/gradle.yml`), and NuGet's when `dotnet` is. `PATH` here is its
+  absolute entries, walked as the kernel walks them (links, `..`), and
+  `/usr/local/bin`, `/usr/bin`, `/bin` and `~/.local/bin`; an empty or
+  relative entry, or a relative `JAVA_HOME`, counts for nothing. The
+  user half looks for these four names wherever those directories are,
+  whoever else could write them (a runner's tool cache, Homebrew's prefix),
+  and runs nothing it finds: the answer only decides whether a file under
+  the home is written. Every tool `sch apply` does run, to ask its version,
+  it still runs only from a directory the trust rule accepts.
 - Gradle and Maven take their home from the passwd entry, not from `$HOME`,
   so their two files go below the passwd home. They are not written, and a
   note says so, where `$HOME` is another directory and the run writes below
   `$HOME` only (`--home-only`), and where the passwd entry's home cannot be a
   home directory (`/`, or a path that is not clean). If the passwd home fails
   the trust rule, that step is refused, and with it the whole run.
-- Root as the caller runs no tool, so it does not look for Maven, Gradle or
-  NuGet and writes none of their per-user files, wherever its home is. A note
-  says so.
+- Root as the caller runs no tool and reads no `PATH`, so it does not look
+  for Maven, Gradle or NuGet and writes none of their per-user files,
+  wherever its home is (decision 68 leaves this as it was). A note says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).
 - A repository can choose an older package manager, and verify does not see

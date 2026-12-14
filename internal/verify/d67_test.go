@@ -171,8 +171,12 @@ func TestD67_SharedCopyInterpreter(t *testing.T) {
 // Resolver.Peek, the unjudged read that finds the shell's copy, is called
 // from shellFile alone, which refuses on root's side
 // (TestD67_ShellFileNotForRoot). Apply's own tool discovery is probe's,
-// which keeps the strict policy (TestProbeRefusesSharedToolDirs). CONTROL:
-// on 367e5f6 the root and user runs pass as here; Peek is new there.
+// which keeps the strict policy for every tool it runs
+// (TestProbeRefusesSharedToolDirs); Resolver.Look is called from verify's
+// hasMarker and from probe's onPath, decision 68's Maven, Gradle and NuGet
+// gates, which run nothing and which probe.Run never reaches as root
+// (TestRunAsRootReturnsEmpty). CONTROL: on 367e5f6 the root and user runs
+// pass as here; Peek is new there.
 func TestD67_RootSideStaysStrict(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
@@ -241,7 +245,7 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/verify.shellFile"}) {
 		t.Errorf("Peek is called from %v, want internal/verify.shellFile alone", got)
 	}
-	if got := callers["Look"]; !slices.Equal(got, []string{"internal/verify.hasMarker"}) {
-		t.Errorf("Look is called from %v, want internal/verify.hasMarker alone", got)
+	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/verify.hasMarker"}) {
+		t.Errorf("Look is called from %v, want internal/probe.onPath and internal/verify.hasMarker alone", got)
 	}
 }
