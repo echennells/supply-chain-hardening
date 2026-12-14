@@ -93,6 +93,8 @@ func TestD68_ToolGatesFindAnyCopy(t *testing.T) {
 		// (/home/u/bin, where only gradle is).
 		{".. after a link, as the kernel takes it", "/home/u/lnk/../bin:/usr/bin", "", want{maven: true, gradle: true}},
 		{"a JAVA_HOME with ..", "/usr/bin", "/opt/other/../jdk", want{maven: true, gradle: true}},
+		// /home/u/lnk/../.. is /opt as the kernel takes it, / lexically.
+		{"a JAVA_HOME with .. after a link", "/usr/bin", "/home/u/lnk/../../jdk", want{maven: true, gradle: true}},
 		// CONTROL.
 		{"nothing", "/usr/bin", "", want{}},
 		{"not executable", "/opt/noexec:/usr/bin", "", want{}},
