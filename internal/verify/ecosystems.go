@@ -20,8 +20,28 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
+// findTool returns the copy of name verify asks (decision 66: the one the
+// shell would run). Where the shell would run one verify may not ask, or
+// that one would start an interpreter or hand over to a copy verify may not
+// ask, it records why (gradeShellCopies) and returns none.
 func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
-	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	virt, bin, where := c.sessionCopy(name)
+	why := ""
+	switch {
+	case where != "":
+		why = d66Detail(name, where)
+	case bin != "":
+		if why = c.interpreterGap(name, virt); why == "" {
+			why = c.handOverGap(name, virt)
+		}
+	}
+	if why != "" {
+		if c.d66 == nil {
+			c.d66 = map[string]string{}
+		}
+		c.d66[name] = why
+		return "", "", false
+	}
 	if bin == "" {
 		return "", "", false
 	}

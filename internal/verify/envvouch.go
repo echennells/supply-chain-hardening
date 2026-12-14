@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -50,29 +51,32 @@ type vouch struct {
 
 // Reasons and sources several entries share.
 const (
-	vwOutput   = "Output only: colour, width, progress, language of messages."
-	vwOnAsk    = "Runs a program only on a command that asks for one (an editor, a pager, a browser) at a terminal, never in an install, a build or a script."
-	vwSession  = "Session bookkeeping: identifies the login, terminal or desktop; no covered tool or program they start takes code, settings or packages from it."
-	vwDesktop  = "Read by desktop and GUI programs (toolkits, input methods, accessibility, the session manager); no covered tool or program they start reads it."
-	vwCI       = "CI job metadata: provenance, telemetry and output only."
-	vwOtherSDK = "Read only by another SDK's own programs (Android, Java, .NET, Haskell, Swift, Homebrew, conda's own launcher), which no covered tool or program it starts runs."
-	vwImage    = "Set by an official image's Dockerfile to record what it built; read by no covered tool, nor by node, python, ruby, php, git or sh."
-	vwShellRC  = "Set by a shell's or a version manager's own startup code for its own functions or prompt; read by no covered tool and by no non-interactive shell."
-	vwEditor   = "Read by the editor's own helper scripts (shell integration, its git and browser helpers), which run only from the editor's own terminal or on request."
-	vsInv      = "envinventory_list.go (each tool that reads it classes it irrelevant)"
-	vsNotRead  = "not in any covered tool's inventory; no runtime or program reader (research/runtime-envs.md, round 63.1 notes)"
-	vsRuntime  = "research/runtime-envs.md section 11 (round 63.1 notes)"
-	vsGlibc    = "glibc setlocale(3), locale(7): a name, not a path; no '/' in the value"
-	vsPosixEnv = "POSIX environ(7), login(1)"
-	vsGH       = "GitHub Actions runner (actions/runner RunnerContext.cs, GitHubContext.cs) and runner-images; " + vsInv
-	vsVSCode   = "VS Code terminalEnvironment.ts, shellIntegration-*.sh, extensions/git (round 63.1 notes); " + vsNotRead
+	vwOutput      = "Output only: colour, width, progress, language of messages."
+	vwOnAsk       = "Runs a program only on a command that asks for one (an editor, a pager, a browser) at a terminal, never in an install, a build or a script."
+	vwSession     = "Session bookkeeping: identifies the login, terminal or desktop; no covered tool or program they start takes code, settings or packages from it."
+	vwDesktop     = "Read by desktop and GUI programs (toolkits, input methods, accessibility, the session manager); no covered tool or program they start reads it."
+	vwCI          = "CI job metadata: provenance, telemetry and output only."
+	vwOtherSDK    = "Read only by another SDK's own programs (Android, Java, .NET, Haskell, Swift, Homebrew, conda's own launcher), which no covered tool or program it starts runs."
+	vwImage       = "Set by an official image's Dockerfile to record what it built; read by no covered tool, nor by node, python, ruby, php, git or sh."
+	vwShellRC     = "Set by a shell's or a version manager's own startup code for its own functions or prompt; read by no covered tool and by no non-interactive shell."
+	vwIntegration = "Set by a terminal's shell integration for its own functions and prompt; read by no covered tool and by no non-interactive shell."
+	vwEditor      = "Read by the editor's own helper scripts (shell integration, its git and browser helpers), which run only from the editor's own terminal or on request."
+	vsInv         = "envinventory_list.go (each tool that reads it classes it irrelevant)"
+	vsNotRead     = "not in any covered tool's inventory; no runtime or program reader (research/runtime-envs.md, round 63.1 notes)"
+	vsRuntime     = "research/runtime-envs.md section 11 (round 63.1 notes)"
+	vsGlibc       = "glibc setlocale(3), locale(7): a name, not a path; no '/' in the value"
+	vsPosixEnv    = "POSIX environ(7), login(1)"
+	vsGH          = "GitHub Actions runner (actions/runner RunnerContext.cs, GitHubContext.cs) and runner-images; " + vsInv
+	vsVSCode      = "VS Code terminalEnvironment.ts, shellIntegration-*.sh, extensions/git (round 63.1 notes); " + vsNotRead
 )
 
 // vouchedEnv is the list. Keep each entry to one name (or one prefix or
 // rule) and one reason.
 var vouchedEnv = []vouch{
 	// Followed by verify itself.
-	{name: "PATH", why: "verify finds each tool on the session PATH, as the shell does, and asks the one the shell would run.", src: "probe.SafePathDirs, probe.FilterTrustedDirs; inventory class followed"},
+	{name: "PATH", ok: func(c *runCtx, _ string) bool { return c.pathVouched() },
+		why: "Where no entry is empty, relative or has \"..\", and, for each tool verify checks, for the interpreter its \"#!/usr/bin/env\" line names, for the copy a version manager's shim hands over to, and for git, ssh, sh, bash, node, python, php, ruby, mktemp, cat and rm, the copy the shell would run is the one verify asks or one it trusts outside a project directory (decision 66).",
+		src: "verify shellpath.go (trust.Resolver.Look: the shell's search, stat and access X_OK); inventory class followed"},
 	{name: "HOME", ok: func(c *runCtx, v string) bool { return c.opts.Home != "" && v == c.opts.Home },
 		why: "verify takes its home from HOME (sch's callerHome) and gives the tools that home, so every file under it that a tool or runtime reads is the one verify reads.", src: "cmd/sch callerHome; inventory class followed"},
 	{name: "XDG_CONFIG_HOME", ok: func(c *runCtx, v string) bool { return c.xdgAtDefault("XDG_CONFIG_HOME", v) },
@@ -83,8 +87,8 @@ var vouchedEnv = []vouch{
 	{name: "USER", why: vwSession, src: vsPosixEnv + "; " + vsInv},
 	{name: "LOGNAME", why: vwSession, src: vsPosixEnv + "; " + vsRuntime},
 	{name: "USERNAME", why: vwSession, src: vsInv},
-	{name: "SHELL", ok: func(c *runCtx, v string) bool { return c.rootFile(v) },
-		why: "The login shell, where it is a root-owned program: npm, pnpm, Yarn, bun and Composer run scripts with sh, never $SHELL; ssh runs a configured ProxyCommand through it.", src: vsInv + "; " + vsRuntime},
+	{name: "SHELL", ok: func(c *runCtx, v string) bool { return c.rootFile(v) && c.loginShell(v) },
+		why: "The login shell, where it is a root-owned program that root's /etc/shells lists: npm, pnpm, Yarn, bun and Composer run scripts with sh, never $SHELL; ssh runs a configured ProxyCommand through it.", src: vsInv + "; " + vsRuntime + "; shells(5)"},
 	{name: "PWD", why: "The shell's working directory: shells, glibc, go and git use it only where it names the same directory as \".\".", src: vsInv + "; " + vsRuntime},
 	{name: "OLDPWD", why: vwSession, src: vsRuntime},
 	{name: "SHLVL", why: "The shell's nesting level, at any value: a command run over ssh, or by bash -c with none set, gets 0 (bash execs it and lowers the level first, MEASURED in bash 5.2). The one thing it changes is that a bash started as bash -c under ssh at level 0 reads the user's own ~/.bashrc, as the ssh session's shell already did; the covered tools run sh, and bash run as sh reads no startup file.", src: "bash 5.2 shell.c run_startup_files (SSH_SOURCE_BASHRC), variables.c adjust_shell_level; " + vsRuntime},
@@ -105,6 +109,7 @@ var vouchedEnv = []vouch{
 	{name: "HISTCONTROL", why: "Interactive history only.", src: vsRuntime},
 	{name: "HISTSIZE", why: "Interactive history only.", src: vsRuntime},
 	{name: "HISTFILESIZE", why: "Interactive history only.", src: vsRuntime},
+	{name: "HISTFILE", why: "Interactive history only: bash and zsh read and write it only in an interactive shell.", src: "bash(1), zshparam(1) HISTFILE; " + vsNotRead},
 	{name: "ZDOTDIR", ok: func(c *runCtx, v string) bool { return c.opts.Home != "" && v == c.opts.Home },
 		why: "At HOME only: zsh reads $ZDOTDIR/.zshenv even non-interactive, and HOME is followed (VS Code's zsh integration ends with ZDOTDIR=$USER_ZDOTDIR, the user's HOME).", src: vsRuntime + " (zsh)"},
 	{name: "USER_ZDOTDIR", why: vwEditor, src: vsVSCode},
@@ -137,11 +142,13 @@ var vouchedEnv = []vouch{
 	{name: "MANPAGER", why: vwOnAsk, src: vsNotRead},
 	{name: "BROWSER", why: vwOnAsk, src: vsInv + "; " + vsRuntime},
 	{name: "LESS", ok: func(_ *runCtx, v string) bool { return lessOptions(v) },
-		why: "less's options, with no '+' (a startup command) and no '=' (a key file): output only, and less runs only on request.", src: vsRuntime},
-	{name: "LESSOPEN", ok: func(c *runCtx, v string) bool { return c.rootCommand(v) },
-		why: "less's input filter, where it runs a root-owned program (Ubuntu's lesspipe): less runs only on request.", src: vsRuntime + "; less(1)"},
-	{name: "LESSCLOSE", ok: func(c *runCtx, v string) bool { return c.rootCommand(v) },
-		why: "As LESSOPEN.", src: vsRuntime + "; less(1)"},
+		why: "less's short options, letters, digits, '-' and spaces only, none of k, o, O, t or T (the options that name a file): output only, and less runs only on request.", src: vsRuntime + "; less(1) OPTIONS"},
+	{name: "LESSOPEN", ok: func(c *runCtx, v string) bool { return c.lessFilter(v, 1) },
+		why: "less's input filter, where the whole command is a root-owned lesspipe or lesspipe.sh given %s and nothing else (Ubuntu's \"| /usr/bin/lesspipe %s\"): less runs only on request.", src: vsRuntime + "; less(1) INPUT PREPROCESSOR"},
+	{name: "LESSCLOSE", ok: func(c *runCtx, v string) bool { return c.lessFilter(v, 2) },
+		why: "less's input postprocessor, where the whole command is a root-owned lesspipe or lesspipe.sh given %s %s and nothing else: less runs only on request.", src: vsRuntime + "; less(1) INPUT PREPROCESSOR"},
+	{name: "LESSHISTFILE", why: "Where less keeps its search history: less runs only on request.", src: "less(1) ENVIRONMENT; " + vsNotRead},
+	{name: "GIT_EDITOR", why: "git runs it only for a command that edits a message or a list with none given (commit without -m, rebase -i, merge --edit, tag -a without -m); no covered tool runs one of those (npm version commits and tags with -m). Claude Code sets it to true.", src: "git-var(1) GIT_EDITOR, git editor.c (REASONED from each tool's git calls); " + vsInv},
 	{name: "MANPATH", why: "Where man looks: man runs only on request.", src: vsInv},
 	{name: "INFOPATH", why: "Where info looks: info runs only on request.", src: vsNotRead},
 	{name: "DEBUGINFOD_URLS", why: "Where gdb and elfutils fetch debug symbols: debuggers only.", src: vsNotRead},
@@ -173,7 +180,10 @@ var vouchedEnv = []vouch{
 	{name: "GIO_LAUNCHED_DESKTOP_FILE", why: vwDesktop, src: vsNotRead},
 	{name: "GIO_LAUNCHED_DESKTOP_FILE_PID", why: vwDesktop, src: vsNotRead},
 	{name: "ORIGINAL_XDG_CURRENT_DESKTOP", why: vwDesktop, src: vsNotRead},
-	{name: "DBUS_SESSION_BUS_ADDRESS", why: "The session bus: Poetry's keyring asks it for credentials only.", src: vsInv},
+	{name: "DBUS_SESSION_BUS_ADDRESS", ok: func(_ *runCtx, v string) bool { return dbusSocket(v) },
+		why: "The session bus, where every address is a unix:path= or unix:abstract= socket (a unixexec: or autolaunch: address would start a program): Poetry's keyring asks it for credentials only.", src: vsInv + "; D-Bus specification, Server Addresses"},
+	{name: "IM_CONFIG_CHECK_ENV", why: vwDesktop, src: "im-config (Ubuntu) xinputrc; " + vsNotRead},
+	{name: "SSH_AGENT_LAUNCHER", why: "GNOME's record of which program started the ssh agent; OpenSSH's ssh and ssh-add do not read it (MEASURED: not among the names in OpenSSH 10.2p1's ssh and ssh-add).", src: "gnome-keyring / gcr ssh-agent session scripts; " + vsNotRead},
 	{name: "GSM_SKIP_SSH_AGENT_WORKAROUND", why: vwDesktop, src: vsNotRead},
 	{name: "GPG_AGENT_INFO", why: "Ignored by GnuPG 2.1 and later; gpg runs only to sign or verify on request.", src: "gpg-agent(1); " + vsNotRead},
 	{name: "GPG_TTY", why: "Where pinentry asks for a passphrase.", src: vsRuntime},
@@ -203,6 +213,48 @@ var vouchedEnv = []vouch{
 	{name: "SSH_CLIENT", why: "Server-side connection data; with SHLVL 0 it makes a bash -c read the user's own ~/.bashrc (see SHLVL).", src: "ssh(1) ENVIRONMENT; " + vsRuntime},
 	{name: "SSH_CONNECTION", why: vwSession, src: "ssh(1) ENVIRONMENT; " + vsInv},
 	{name: "SSH_TTY", why: vwSession, src: "ssh(1) ENVIRONMENT; " + vsInv},
+	// Terminal multiplexers and emulators, WSL.
+	{name: "TMUX", why: vwSession + " (tmux's own socket and session).", src: "tmux(1) ENVIRONMENT; " + vsInv},
+	{name: "TMUX_PANE", why: vwSession, src: "tmux(1) ENVIRONMENT; " + vsNotRead},
+	{name: "STY", why: vwSession + " (screen's session name).", src: "screen(1); " + vsInv},
+	{name: "WINDOW", why: vwSession + " (screen's window number).", src: "screen(1); " + vsNotRead},
+	{name: "TERMCAP", why: vwOutput + " The terminal's capabilities, for programs that read termcap.", src: "screen(1), termcap(5); " + vsNotRead},
+	{name: "TERMINAL_EMULATOR", why: vwSession + " (JetBrains' terminal).", src: "JetBrains terminal; " + vsInv},
+	{name: "__INTELLIJ_COMMAND_HISTFILE__", why: vwIntegration, src: "JetBrains terminal; " + vsNotRead},
+	{name: "IDEA_INITIAL_DIRECTORY", why: vwIntegration, src: "JetBrains terminal; " + vsNotRead},
+	{name: "KITTY_WINDOW_ID", why: vwSession, src: "kitty glossary; " + vsNotRead},
+	{name: "KITTY_PID", why: vwSession, src: "kitty glossary; " + vsNotRead},
+	{name: "KITTY_PUBLIC_KEY", why: vwSession + " (kitty's remote-control key exchange).", src: "kitty glossary; " + vsNotRead},
+	{name: "KITTY_INSTALLATION_DIR", why: vwIntegration, src: "kitty shell integration; " + vsNotRead},
+	{name: "ALACRITTY_WINDOW_ID", why: vwSession, src: "alacritty(1); " + vsNotRead},
+	{name: "ALACRITTY_SOCKET", why: vwSession, src: "alacritty msg; " + vsNotRead},
+	{name: "ALACRITTY_LOG", why: vwSession + " (alacritty's own log file).", src: "alacritty(1); " + vsInv},
+	{name: "GHOSTTY_RESOURCES_DIR", why: vwIntegration, src: "Ghostty shell integration; " + vsNotRead},
+	{name: "GHOSTTY_BIN_DIR", why: vwIntegration, src: "Ghostty shell integration; " + vsNotRead},
+	{name: "GHOSTTY_SHELL_FEATURES", why: vwIntegration, src: "Ghostty shell integration; " + vsNotRead},
+	{name: "KONSOLE_VERSION", why: vwSession, src: "Konsole; " + vsInv},
+	{name: "KONSOLE_DBUS_SERVICE", why: vwSession, src: "Konsole; " + vsNotRead},
+	{name: "KONSOLE_DBUS_SESSION", why: vwSession, src: "Konsole; " + vsNotRead},
+	{name: "KONSOLE_DBUS_WINDOW", why: vwSession, src: "Konsole; " + vsNotRead},
+	{name: "PROFILEHOME", why: vwSession + " (Konsole's profile).", src: "Konsole; " + vsNotRead},
+	{name: "SHELL_SESSION_ID", why: vwSession + " (Konsole's session restore).", src: "Konsole; " + vsNotRead},
+	{name: "WSL_DISTRO_NAME", why: vwSession, src: "WSL; " + vsNotRead},
+	{name: "WSL2_GUI_APPS_ENABLED", why: vwSession, src: "WSL; " + vsNotRead},
+	{name: "WSL_INTEROP", why: vwSession + " (the socket WSL starts Windows programs through, when one is run).", src: "WSL interop; " + vsNotRead},
+	{name: "WSLENV", why: "Which variables WSL passes between Linux and a Windows program it starts: it names variables and moves none into a Linux program.", src: "WSL WSLENV; " + vsNotRead},
+	{name: "WT_SESSION", why: vwSession + " (Windows Terminal).", src: "Windows Terminal; " + vsInv},
+	{name: "WT_PROFILE_ID", why: vwSession + " (Windows Terminal).", src: "Windows Terminal; " + vsNotRead},
+	{name: "NAME", why: vwSession + " (WSL sets the machine's name).", src: "WSL; " + vsNotRead},
+	{name: "PULSE_SERVER", why: vwDesktop + " (The sound server.)", src: "pulseaudio(1), WSLg; " + vsNotRead},
+	// Agents that run commands.
+	{name: "CLAUDECODE", why: "Set by Claude Code in the commands it runs, to say so: read by no covered tool or program they start.", src: "Claude Code's command environment (MEASURED by review 1); " + vsInv},
+	{name: "CLAUDE_CODE_ENTRYPOINT", why: "As CLAUDECODE: which Claude Code front end started the session.", src: "Claude Code's command environment (MEASURED by review 1); " + vsNotRead},
+	// Other programs' own settings.
+	{name: "AWS_PROFILE", why: "Which profile of the user's own AWS config the AWS CLI and SDKs use: no covered tool or program they start reads it.", src: "AWS CLI environment variables; " + vsInv},
+	{name: "AWS_REGION", why: "The AWS region for the AWS CLI and SDKs: no covered tool or program they start reads it.", src: "AWS CLI environment variables; " + vsInv},
+	{name: "KUBECONFIG", why: "kubectl's config files: no covered tool or program they start reads it.", src: "kubectl; " + vsNotRead},
+	{name: "DOCKER_HOST", why: "The docker CLI's daemon: no covered tool or program they start runs docker.", src: "docker(1) ENVIRONMENT; " + vsNotRead},
+	{name: "SDKMAN_*", why: vwShellRC, src: "SDKMAN! sdkman-init.sh; " + vsNotRead},
 	// Proxies: the proxy names themselves change where requests go and are
 	// named on their own row; these only exempt hosts from one.
 	{name: "NO_PROXY", why: "Can only exempt hosts from a proxy, so a request goes direct to the host it names; it never sends one elsewhere.", src: vsInv + "; curl(1) (git)"},
@@ -218,6 +270,15 @@ var vouchedEnv = []vouch{
 		why: "pam_tmpdir sets it beside TMPDIR; no covered tool or runtime reads it.", src: "pam_tmpdir.c set_environment; " + vsNotRead},
 	// CI.
 	{name: "CI", why: vwCI + " Yarn makes installs immutable under it.", src: vsInv},
+	{name: "CI_*", why: vwCI + " (GitLab's predefined variables; npm and pnpm read some to describe a publish's provenance, ci-info to detect CI.)", src: "GitLab CI/CD predefined variables; " + vsInv},
+	{name: "GITLAB_*", why: vwCI + " (GitLab's predefined variables.)", src: "GitLab CI/CD predefined variables; " + vsInv},
+	{name: "FF_*", why: vwCI + " (GitLab Runner's feature flags, read by the runner.)", src: "GitLab Runner feature flags; " + vsNotRead},
+	{re: regexp.MustCompile(`^(BUILD_(ID|NUMBER|TAG|URL|DISPLAY_NAME)|JOB_(NAME|BASE_NAME|URL)|RUN_(DISPLAY|ARTIFACTS_DISPLAY|CHANGES_DISPLAY|TESTS_DISPLAY)_URL|JENKINS_(URL|HOME)|HUDSON_(HOME|URL|SERVER_COOKIE)|WORKSPACE|WORKSPACE_TMP|NODE_NAME|NODE_LABELS|EXECUTOR_NUMBER)$`),
+		name: "Jenkins <job metadata>", why: vwCI + " (Jenkins' predefined variables; node reads none of NODE_NAME and NODE_LABELS.)", src: "Jenkins env-vars.html; node(1) ENVIRONMENT; " + vsInv},
+	{name: "CIRCLECI", why: vwCI, src: "CircleCI built-in environment variables; " + vsInv},
+	{name: "CIRCLE_*", why: vwCI + " (CircleCI's built-in variables.)", src: "CircleCI built-in environment variables; " + vsNotRead},
+	{name: "BUILDKITE", why: vwCI, src: "Buildkite environment variables; " + vsInv},
+	{name: "BUILDKITE_*", why: vwCI + " (Buildkite's variables, read by its agent and plugins.)", src: "Buildkite environment variables; " + vsNotRead},
 	{name: "GITHUB_ACTIONS", why: vwCI, src: vsGH},
 	{name: "GITHUB_API_URL", ok: func(_ *runCtx, v string) bool { return v == "https://api.github.com" },
 		why: "At GitHub's own API only: bun fetches github: dependencies from it.", src: vsGH},
@@ -275,8 +336,10 @@ var vouchedEnv = []vouch{
 	{name: "Python_ROOT_DIR", why: "A CMake hint (FindPython): read by CMake only, in a native build.", src: "actions/setup-python find-python.ts; " + vsNotRead},
 	{name: "Python2_ROOT_DIR", why: "As Python_ROOT_DIR.", src: "actions/setup-python find-python.ts; " + vsNotRead},
 	{name: "Python3_ROOT_DIR", why: "As Python_ROOT_DIR.", src: "actions/setup-python find-python.ts; " + vsNotRead},
-	{name: "PKG_CONFIG_PATH", ok: func(_ *runCtx, v string) bool { return absList(v) },
-		why: "Where every entry is absolute: read by pkg-config alone, which runs only inside a native build a gate has already let run (a build script, a gem's extconf.rb, an allowed wheel build), to pick the .pc files that build reads; no covered tool's gate, source or release reads it, and no cloned project's directory is on it.",
+	{name: "PKG_CONFIG_PATH", ok: func(c *runCtx, v string) bool {
+		return absList(v) && !slices.ContainsFunc(strings.Split(v, ":"), c.projectEntry)
+	},
+		why: "Where every entry is an absolute path outside a project directory (decision 66): read by pkg-config alone, which runs only inside a native build a gate has already let run (a build script, a gem's extconf.rb, an allowed wheel build), to pick the .pc files that build reads; no covered tool's gate, source or release reads it.",
 		src: "pkg-config(1) ENVIRONMENT; actions/setup-python find-python.ts; " + vsNotRead},
 	// Images.
 	{name: "container", why: "Set by podman, systemd-nspawn and flatpak for the container's init: detection only.", src: vsRuntime},
@@ -304,11 +367,15 @@ var vouchedEnv = []vouch{
 	{name: "APACHE_CONFDIR", why: vwImage, src: "docker-library/php Dockerfile; " + vsNotRead},
 	{name: "APACHE_ENVVARS", why: vwImage, src: "docker-library/php Dockerfile; " + vsNotRead},
 	// Editors and their terminals.
-	{name: "GIT_ASKPASS", ok: func(c *runCtx, v string) bool { return c.rootFile(v) },
-		why: "The program git runs for a password, where it is a root-owned file (a system-wide editor's helper): it then runs only what root installed.", src: vsInv + "; git-credential(1); " + vsVSCode},
-	{name: "VSCODE_GIT_ASKPASS_NODE", ok: func(c *runCtx, v string) bool { return c.rootFile(v) }, why: "The node the editor's askpass helper runs, where it is root-owned.", src: vsVSCode},
-	{name: "VSCODE_GIT_ASKPASS_MAIN", ok: func(c *runCtx, v string) bool { return c.rootFile(v) }, why: "The script the editor's askpass helper runs, where it is root-owned.", src: vsVSCode},
-	{name: "VSCODE_GIT_ASKPASS_EXTRA_ARGS", why: vwEditor, src: vsVSCode},
+	{name: "GIT_ASKPASS", ok: func(c *runCtx, v string) bool { return c.vscodeAskpass(v).root != "" || c.sshAskpass(v) },
+		why: "The program git runs for a password, where it is VS Code's own helper (extensions/git/dist/askpass.sh or askpass-empty.sh of a root-owned VS Code install, or of a macOS app bundle or a VS Code Server (under HOME, or Dev Containers' shared copy in /vscode) in directories only the user and root can write, outside a project directory, its text VS Code's byte for byte: it runs \"$VSCODE_GIT_ASKPASS_NODE\" \"$VSCODE_GIT_ASKPASS_MAIN\" $VSCODE_GIT_ASKPASS_EXTRA_ARGS $*, with mktemp, cat and rm), or a root-owned ssh-askpass program (ssh-askpass, x11-ssh-askpass, gnome-ssh-askpass, ksshaskpass, lxqt-openssh-askpass, ssh-askpass-fullscreen), so named after its links: it shows a prompt and prints what is typed.",
+		src: "vscode extensions/git/src/askpass.sh (a6272c9416), askpass.ts; MEASURED: VS Code 1.150.0's .deb and server-linux-x64 c1c08d4b ship the same askpass.sh (sha256 93817f42); CHECKED: Dev Containers 0.490.0 server folders; git-credential(1)"},
+	{name: "VSCODE_GIT_ASKPASS_NODE", ok: func(c *runCtx, v string) bool { return c.vscodeAskpassNode(v) },
+		why: "The program VS Code's helper runs, where GIT_ASKPASS is that helper and this is its own install's: the server's node, or the editor's own executable (code, code-insiders; on macOS its Helper (Plugin)).", src: "vscode askpass.ts (process.execPath); " + vsVSCode},
+	{name: "VSCODE_GIT_ASKPASS_MAIN", ok: func(c *runCtx, v string) bool { return c.vscodeAskpassMain(v) },
+		why: "The script VS Code's helper runs, where GIT_ASKPASS is that helper and this is askpass-main.js beside it.", src: "vscode askpassManager.ts; " + vsVSCode},
+	{name: "VSCODE_GIT_ASKPASS_EXTRA_ARGS", ok: func(_ *runCtx, v string) bool { return v == "" || v == "--ms-enable-electron-run-as-node" },
+		why: "Empty, as VS Code sets it (or the one flag older releases set).", src: "vscode askpass.ts; " + vsVSCode},
 	{name: "VSCODE_GIT_IPC_HANDLE", why: vwEditor, src: vsVSCode},
 	{name: "VSCODE_IPC_HOOK_CLI", why: vwEditor, src: vsVSCode},
 	{name: "VSCODE_INJECTION", why: vwEditor, src: vsVSCode},
@@ -370,11 +437,11 @@ func tzName(v string) bool {
 // file named ('=').
 func lessOptions(v string) bool {
 	for _, r := range v {
-		if !(r == '-' || r == ' ' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+		if !(r == '-' || r == ' ' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') || strings.ContainsRune("koOtT", r) {
 			return false
 		}
 	}
-	return true
+	return !strings.Contains(v, "--")
 }
 
 // rootFile reports whether v names a file only root can have written, all
@@ -391,11 +458,70 @@ func (c *runCtx) rootFile(v string) bool {
 	return true
 }
 
-// rootCommand reports whether v, a less filter ("|prog %s", "||prog %s"
-// or "prog %s"), runs a root-owned program.
-func (c *runCtx) rootCommand(v string) bool {
-	f := strings.Fields(strings.TrimLeft(strings.TrimSpace(v), "|-"))
-	return len(f) > 0 && c.rootFile(f[0])
+// loginShell reports whether root's /etc/shells lists v.
+func (c *runCtx) loginShell(v string) bool {
+	b, ok := c.rootFileText("/etc/shells")
+	if !ok {
+		return false
+	}
+	for _, line := range strings.Split(b, "\n") {
+		if strings.TrimSpace(line) == v {
+			return true
+		}
+	}
+	return false
+}
+
+// rootFileText reads a small file only root can have written.
+func (c *runCtx) rootFileText(p string) (string, bool) {
+	if c.opts.Resolver == nil {
+		return "", false
+	}
+	b, err := probe.ReadSmallFile(c.opts.Resolver, trust.Root(), p, 64<<10)
+	return string(b), err == nil
+}
+
+// lessFilter reports whether v, a less filter ("|prog %s", "||prog %s",
+// "prog %s %s"), is as a whole a root-owned lesspipe or lesspipe.sh given
+// n "%s" arguments and nothing else.
+func (c *runCtx) lessFilter(v string, n int) bool {
+	f := strings.Split(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(v), "|-")), " ")
+	if len(f) != n+1 || !slices.Contains([]string{"lesspipe", "lesspipe.sh"}, filepath.Base(f[0])) {
+		return false
+	}
+	for _, a := range f[1:] {
+		if a != "%s" {
+			return false
+		}
+	}
+	return c.rootFile(f[0])
+}
+
+// dbusSocket reports whether v, a D-Bus address list, names only unix
+// sockets (unix:path= or unix:abstract=, with a guid at most).
+func dbusSocket(v string) bool {
+	for _, a := range strings.Split(v, ";") {
+		rest, ok := strings.CutPrefix(a, "unix:")
+		if !ok {
+			return false
+		}
+		kv := strings.Split(rest, ",")
+		if !strings.HasPrefix(kv[0], "path=") && !strings.HasPrefix(kv[0], "abstract=") {
+			return false
+		}
+		for _, x := range kv[1:] {
+			if !strings.HasPrefix(x, "guid=") {
+				return false
+			}
+		}
+	}
+	return v != ""
+}
+
+// projectEntry reports whether p, a path list entry, is a project
+// directory (decision 66).
+func (c *runCtx) projectEntry(p string) bool {
+	return !absPath(p) || hasDotDotEntry(p) || c.opts.Resolver != nil && c.projectDir(filepath.Clean(p))
 }
 
 // absList reports whether v is a ":"-separated list of absolute paths, none

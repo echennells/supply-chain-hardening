@@ -84,8 +84,8 @@ func TestZshenvLayerPropagation(t *testing.T) {
 	}{
 		{"zsh, all set", zshenvWithBlock, map[string]string{"SHELL": "/bin/zsh", "NPM_CONFIG_IGNORE_SCRIPTS": "true", "GOTOOLCHAIN": "local"},
 			StatusOK, []string{"all 2 variable(s) from sch's block in /etc/zshenv are set", only}},
-		{"bash, none set", zshenvWithBlock, map[string]string{"SHELL": "/bin/bash"},
-			StatusGAP, []string{"0 of 2", "this shell did not read /etc/zshenv", only, "this session's $SHELL is /bin/bash"}},
+		{"bash, none set", zshenvWithBlock, map[string]string{"SHELL": "/opt/zzv-shell/bash"},
+			StatusGAP, []string{"0 of 2", "this shell did not read /etc/zshenv", only, "this session's $SHELL is not zsh"}},
 		{"zsh, one unset later", zshenvWithBlock, map[string]string{"SHELL": "/bin/zsh", "GOTOOLCHAIN": "local"},
 			StatusWEAK, []string{"1 of 2", "missing: NPM_CONFIG_IGNORE_SCRIPTS", only}},
 		{"no block", "export HOSTVAR=1\n", map[string]string{"SHELL": "/bin/zsh"},
@@ -104,6 +104,10 @@ func TestZshenvLayerPropagation(t *testing.T) {
 			}
 			if strings.Contains(row.Detail, "$SHELL") != strings.Contains(tc.env["SHELL"], "bash") {
 				t.Fatalf("$SHELL named when it should not be, or not when it should: %q", row.Detail)
+			}
+			// Review EVV1-8: the row says $SHELL is not zsh, never its value.
+			if strings.Contains(row.Detail, "zzv") {
+				t.Fatalf("$SHELL's value printed: %q", row.Detail)
 			}
 		})
 	}

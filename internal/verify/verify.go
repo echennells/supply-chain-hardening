@@ -103,7 +103,14 @@ type runCtx struct {
 	unvouchedEnv []unvouched
 	// follow: the selectors verify passes to each version manager's shim it
 	// runs, by host path (envselect.go).
-	follow      map[string][]string
+	follow map[string][]string
+	// Decision 66 (shellpath.go): the session's PATH as the shell searches
+	// it (cwdPath: an entry is empty, relative or has ".."), the project
+	// directories seen, and why verify did not ask each tool it did not ask.
+	pathEntries []pathEntry
+	cwdPath     bool
+	projectSeen map[string]bool
+	d66         map[string]string
 	report      *Report
 	skipWorkdir bool
 	foundGradle bool
@@ -196,9 +203,12 @@ func Run(opts Options) Report {
 			return run(bin, append(slices.Clone(env), c.follow[bin]...), args...)
 		}
 		c.xdg = c.resolveXDG()
-		rawCaller := probe.SafePathDirs(c.env["PATH"])
+		// Decision 66: verify searches no project directory, so it runs
+		// no tool, and no program a tool starts, from one.
+		c.readSessionPath()
+		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		c.callerPath, _ = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, rawCaller)
-		merged := probe.MergeUniqueDirs(rawCaller, probe.DefaultSearchDirs(opts.Home))
+		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
 		c.searchPath, c.hostPath = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, merged)
 		childHome := ""
 		if opts.Home != "" {
@@ -482,6 +492,7 @@ func (c *runCtx) runUserChecks() {
 	c.checkJVMHome()
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
+	c.gradeShellCopies()
 	c.checkPathReachability()
 	n := len(c.report.Rows)
 	c.checkRedirectEnvVars()
@@ -592,14 +603,15 @@ func (c *runCtx) readZshenv() ([]byte, bool) {
 // shells read /etc/zshenv, and whether this session's does.
 const zshNote = "; only zsh reads /etc/zshenv (every zsh, login or not): a bash or sh not started from a zsh, and a GUI app or launchd job started without a shell, get none of the env layer"
 
-// zshShells is zshNote, naming $SHELL when it is not zsh.
+// zshShells is zshNote, saying when $SHELL is not zsh (never its value:
+// review EVV1-8).
 func (c *runCtx) zshShells() string {
 	if !zshenvLayer() {
 		return ""
 	}
 	note := zshNote
 	if sh := c.env["SHELL"]; sh != "" && filepath.Base(sh) != "zsh" {
-		note += ", and this session's $SHELL is " + sanitizeText(sh)
+		note += ", and this session's $SHELL is not zsh"
 	}
 	return note
 }

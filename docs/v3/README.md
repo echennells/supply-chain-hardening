@@ -443,36 +443,70 @@ root-owned system configs.
     `EDITOR`, `PAGER`, `LESSOPEN`, ...). The narrower scope keeps a Node
     setting off pip's rows; the wider one is the safe side for a name
     nothing has read.
-  - What is on it (245 entries: 233 names, 5 prefixes and 7 name rules; 26
+  - What is on it (297 entries: 278 names, 11 prefixes and 8 name rules; 29
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
-    macOS's and ssh's; the GitHub runner's job metadata and its other SDKs'
-    names (Android, Java, .NET, Haskell, Swift, ...); the official images'
-    records (`NODE_VERSION`, `PYTHON_SHA256`, `GPG_KEY`, `PHP_*`, ...); VS
-    Code's terminal names; and the version managers' shell state
+    macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
+    Ghostty, Konsole, JetBrains and Windows terminals and of WSL; the GitHub
+    runner's job metadata and its other SDKs' names (Android, Java, .NET,
+    Haskell, Swift, ...), and GitLab's, Jenkins', CircleCI's and Buildkite's
+    predefined variables; the official images' records (`NODE_VERSION`,
+    `PYTHON_SHA256`, `GPG_KEY`, `PHP_*`, ...); VS Code's terminal names;
+    Claude Code's `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT`; `GIT_EDITOR`
+    (git runs it only to edit a message no covered tool leaves out);
+    `AWS_PROFILE`, `AWS_REGION`, `KUBECONFIG`, `DOCKER_HOST`, `SDKMAN_*`,
+    `HISTFILE` and `LESSHISTFILE`; GNOME's `IM_CONFIG_CHECK_ENV` and
+    `SSH_AGENT_LAUNCHER`; the version managers' shell state
     (`PYENV_SHELL`, `MISE_SHELL`, `NVM_DIR`, `DIRENV_DIR`, ...); and
     `NO_PROXY`, which can only exempt hosts from a proxy (the proxy names
     themselves stay named). Some only at values that
-    cannot load code or pick a file: `TZ` a zone name, not a path, `LANG` and `LC_*` without `/`, `LESS` without `+` or `=`,
-    `LESSOPEN` and `LESSCLOSE` running a root-owned program, `SHELL` and
-    `GIT_ASKPASS` a root-owned file, `ZDOTDIR` the home, `XDG_CONFIG_HOME`
-    its default, `TMPDIR`, `TMP` and `TEMP` `/tmp`, macOS's per-login
-    directory, or one only the user and root can write (pam_tmpdir's
-    `/tmp/user/<uid>`), `XDG_RUNTIME_DIR` the same, `PKG_CONFIG_PATH`
-    absolute entries only (pkg-config alone reads it, inside a native build
-    a gate already let run), and `GITHUB_API_URL` and `GITHUB_SERVER_URL`
-    GitHub's own. A version manager's selector that verify followed, and its
+    cannot load code or pick a file: `TZ` a zone name, not a path, `LANG`
+    and `LC_*` without `/`, `LESS` short options only and none that names a
+    file (no `k`, `o`, `O`, `t`, `T` or `--`), `LESSOPEN` and `LESSCLOSE` a
+    root-owned `lesspipe` given `%s` and nothing else, `SHELL` a root-owned
+    login shell that `/etc/shells` lists, `GIT_ASKPASS` VS Code's own helper
+    or a root-owned ssh-askpass (below), `ZDOTDIR` the home,
+    `XDG_CONFIG_HOME` its default, `TMPDIR`, `TMP` and `TEMP` `/tmp`,
+    macOS's per-login directory, or one only the user and root can write
+    (pam_tmpdir's `/tmp/user/<uid>`), `XDG_RUNTIME_DIR` the same,
+    `DBUS_SESSION_BUS_ADDRESS` unix sockets only (`unix:path=`,
+    `unix:abstract=`; another transport can start a program),
+    `PKG_CONFIG_PATH` absolute entries outside a project directory
+    (pkg-config alone reads it, inside a native build a gate already let
+    run), `PATH` where decision 66 finds the shell runs the copies verify
+    asks, and `GITHUB_API_URL` and `GITHUB_SERVER_URL` GitHub's own.
+  - The askpass helper (review EVV1-3). git runs `GIT_ASKPASS` for a
+    password, so it is vouched only where it is VS Code's own
+    `extensions/git/dist/askpass.sh` or `askpass-empty.sh`, its text VS
+    Code's byte for byte (MEASURED: VS Code 1.150.0's .deb and
+    server-linux-x64 ship the same `askpass.sh`, sha256 93817f42...), in an
+    install only root can have written (Linux: the .deb, .rpm, snap), or
+    in a macOS app bundle or a VS Code Server (`~/.vscode-server/bin/<commit>`,
+    `~/.vscode-server/cli/servers/Stable-<commit>/server`, or Dev Containers'
+    shared copy under `/vscode`) that only the user and root can write, and
+    not in a project directory; or where it is a root-owned
+    `ssh-askpass`, `x11-ssh-askpass`, `gnome-ssh-askpass`, `ksshaskpass`,
+    `lxqt-openssh-askpass` or `ssh-askpass-fullscreen`, so named after its
+    links. Never a shell or an interpreter. That helper runs
+    `"$VSCODE_GIT_ASKPASS_NODE" "$VSCODE_GIT_ASKPASS_MAIN"
+    $VSCODE_GIT_ASKPASS_EXTRA_ARGS $*`, so those are vouched only at that
+    same install's own `node` (the server's) or editor executable, and its
+    `askpass-main.js`, and `_EXTRA_ARGS` only empty. A repository's
+    settings cannot name another program there: the text is pinned, and
+    the files beside it are the install's own. A version manager's selector that verify followed, and its
     root variable where it names the shim's own root, are vouched too:
     verify passed them into its run of the shim. Not on it, whatever the value:
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
-    `BASH_ENV`, `GIT_*` but `GIT_ASKPASS`, and every name a tool's
-    inventory classes as a switch, redirect, hook or selector.
+    `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
+    file it names, the version managers' shims included), `GIT_*` but
+    `GIT_ASKPASS` and `GIT_EDITOR`, and every name a tool's inventory
+    classes as a switch, redirect, hook or selector.
   - Adding a name. Show, in the source of each covered tool that reads it
     (its inventory entry) and of node, python, ruby, git and sh, that it
     cannot change a gate, where settings, packages or code come from, or
     what runs. Then add one entry to `vouchedEnv` with a one-line reason
-    and that source. Use a prefix only where no tool reads any name under
-    it. `TestD631_VouchedAgreesWithInventory` fails if a tool's inventory
+    and that source. Use a prefix only where every name under it that a
+    tool's inventory lists is harmless (CI job metadata, say). `TestD631_VouchedAgreesWithInventory` fails if a tool's inventory
     says a vouched name can change a gate, or if a vouched name is a
     selector, a switch or on the redirect list. A name that one of verify's
     own rules judges (an `npm_config_` key on the reviewed list, a location

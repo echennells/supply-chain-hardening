@@ -44,6 +44,12 @@ type d631Setup struct {
 	files, links map[string]string
 	prep         func(tr *testfs.Tree)
 	answer       func(tool string, env []string, args string) (string, bool, bool)
+	// policy is the trust policy (default root); workDir the working
+	// directory (default /work/ws); ran, where set, gets the path of each
+	// program verify runs (decision 66).
+	policy  *trust.Policy
+	workDir string
+	ran     *[]string
 }
 
 // d631Run runs verify on s and returns the report and, per tool, the
@@ -86,13 +92,26 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	maps.Copy(e, s.env)
 	var mu sync.Mutex
 	seen := map[string][]string{}
+	pol, wd := trust.Root(), "/work/ws"
+	if s.policy != nil {
+		pol = *s.policy
+	}
+	if s.workDir != "" {
+		wd = s.workDir
+	}
+	if wd == "-" { // not known (os.Getwd failed)
+		wd = ""
+	}
 	rep := Run(Options{
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: testfs.UID,
-		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
+		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: testfs.UID,
+		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
 			tool := bin[strings.LastIndex(bin, "/")+1:]
 			mu.Lock()
 			seen[tool] = slices.Clone(env)
+			if s.ran != nil {
+				*s.ran = append(*s.ran, strings.TrimPrefix(bin, tr.Root))
+			}
 			mu.Unlock()
 			a := strings.Join(args, " ")
 			if s.answer != nil {
@@ -238,22 +257,33 @@ var d631Session = map[string]string{
 	"GITHUB_SERVER_URL": "https://github.com", "RUNNER_OS": "Linux", "RUNNER_TEMP": "/work/tmp", "ImageOS": "ubuntu24",
 	"GOROOT_1_25_X64": "/opt/hostedtoolcache/go/1.25.14/x64", "JAVA_HOME_17_X64": "/usr/lib/jvm/17", "ANDROID_HOME": "/usr/local/lib/android/sdk",
 	"NODE_VERSION": "22.23.5", "PYTHON_VERSION": "3.12.13", "PYTHON_SHA256": "ab12", "GPG_KEY": "7169605F", "GOLANG_VERSION": "1.25.14",
-	"GIT_ASKPASS": "/usr/share/code/resources/app/extensions/git/dist/askpass.sh", "VSCODE_GIT_IPC_HANDLE": "/run/user/1000/vscode-git-1.sock",
+	"GIT_ASKPASS": d631Askpass, "VSCODE_GIT_IPC_HANDLE": "/run/user/1000/vscode-git-1.sock",
 	"VSCODE_INJECTION": "1", "USER_ZDOTDIR": "/home/u", "ZDOTDIR": "/home/u", "PYTHONSTARTUP": "/home/u/.config/Code/User/pythonrc.py",
 	"PYENV_SHELL": "bash", "NVM_DIR": "/home/u/.nvm", "DIRENV_DIR": "-/work/ws", "container": "podman", "DEBIAN_FRONTEND": "noninteractive",
 }
 
+// d631Askpass is VS Code's git helper in a root-owned install: the .deb's
+// on Linux, the app bundle's on macOS.
+var d631Askpass = func() string {
+	if goosDarwin {
+		return "/Applications/Visual Studio Code.app/Contents/Resources/app/extensions/git/dist/askpass.sh"
+	}
+	return "/usr/share/code/resources/app/extensions/git/dist/askpass.sh"
+}()
+
 // d631Prep makes the session's directories: pam_tmpdir's /tmp/user/<uid>,
-// systemd's /run/user/<uid>, and root-owned programs it names.
+// systemd's /run/user/<uid>, and root-owned programs it names (/etc/shells
+// lists its shell; VS Code's helper has VS Code's text).
 func d631Prep(tr *testfs.Tree) {
 	tr.Dir("/tmp", 0, 0, 0o1777)
 	tr.Dir("/tmp/user", 0, 0, 0o711)
 	tr.Dir("/tmp/user/1000", testfs.UID, testfs.UserGID, 0o700)
-	tr.Dirs("/run/user", "/bin", "/usr/share/code/resources/app/extensions/git/dist")
+	tr.Dirs("/run/user", "/bin", parentDir(d631Askpass))
 	tr.Dir("/run/user/1000", testfs.UID, testfs.UserGID, 0o700)
 	tr.File("/bin/bash", "#!/bin/sh\n", 0, 0, 0o755)
+	tr.File("/etc/shells", "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n", 0, 0, 0o644)
 	tr.File("/usr/bin/lesspipe", "#!/bin/sh\n", 0, 0, 0o755)
-	tr.File("/usr/share/code/resources/app/extensions/git/dist/askpass.sh", "#!/bin/sh\n", 0, 0, 0o755)
+	tr.File(d631Askpass, vscodeAskpassText, 0, 0, 0o755)
 }
 
 // Decision 63.1: an ordinary honest session keeps every row as a clean one
@@ -272,9 +302,9 @@ func TestD631_VouchedSessionStaysOK(t *testing.T) {
 		if strings.HasPrefix(r.Protection, "bun ") {
 			got.Detail = strings.ReplaceAll(got.Detail, "/home/u/.config/.bunfig.toml", "/home/u/.bunfig.toml")
 		}
-		// On macOS the propagation row names a $SHELL that is not zsh
-		// (decision 33, zshShells): the session's is bash.
-		got.Detail = strings.TrimSuffix(got.Detail, ", and this session's $SHELL is "+d631Session["SHELL"])
+		// On macOS the propagation row says the session's $SHELL is not
+		// zsh (decision 33, zshShells), never which.
+		got.Detail = strings.TrimSuffix(got.Detail, ", and this session's $SHELL is not zsh")
 		if got != r {
 			t.Errorf("%q: %+v, want %+v", r.Protection, got, r)
 		}
@@ -308,9 +338,8 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 	} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		// A file row names the file it read (ZFU2f-9), so a config
-		// directory's path is shown, and on macOS the propagation row
-		// names a $SHELL that is not zsh (decision 33); no other value is.
-		if tc.name != "XDG_CONFIG_HOME" && !(tc.name == "SHELL" && zshenvLayer()) && strings.Contains(d54Text(t, rep), "zzv") {
+		// directory's path is shown; no other value is.
+		if tc.name != "XDG_CONFIG_HOME" && strings.Contains(d54Text(t, rep), "zzv") {
 			t.Errorf("%s=%s: a value is printed", tc.name, tc.val)
 		}
 		named := false

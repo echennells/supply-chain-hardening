@@ -170,6 +170,28 @@ option that names the directory, such as `dotnet nuget config
 --working-directory`). A tool still runs in the project only where it was
 measured to read nothing there but settings.
 
+**Which copy it asks (decision 66).** It asks the copy of each tool the shell
+would run: it searches the session's `PATH` as it is, entry by entry, as the
+shell does. When that copy is in a project directory, it runs no copy of the
+tool, and that tool's rows are `GAP`: "the shell would run npm from a project
+directory; verify does not run project code (decision 66)". The directory is
+not printed. A project directory is a `PATH` entry that is empty, relative or
+has `..` (the shell reads those from the working directory), a directory inside
+the working directory's tree, one below a version-control marker (`.git`,
+`.hg`, `.svn`, `.jj`, ...), or anything under `node_modules`. Where the copy is
+in a directory or a file the verifier does not trust (one other accounts can
+write), the rows are `GAP` and say why: it never asks a different copy instead.
+The same goes for the program a `#!/usr/bin/env` line names, and for the next
+copy a version manager's shim hands over to (volta with `VOLTA_BYPASS` set or no
+default toolchain; pyenv, nodenv, rbenv and goenv with the `system` release; asdf
+and mise with `system` in the home's `.tool-versions` or mise's global config).
+A working directory of `/`, HOME or a directory above HOME makes no tree, nor
+does a directory only root can change; a marker at HOME or above (a versioned
+home), at a version manager installed by cloning (`~/.pyenv`, `~/.nvm`, ...)
+or at Homebrew's prefix marks no project. `PATH` itself is vouched for only
+when it leads the shell to the copies the verifier asks, and, for git, ssh, sh,
+bash, node, python, php, ruby, mktemp, cat and rm, to copies it trusts.
+
 This matters because tools read files from the working directory and every
 directory above it, and several of those files name code that runs on any
 command, `--version` included. MEASURED, each with a marker file the checkout

@@ -1,0 +1,448 @@
+package verify
+
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
+)
+
+// Decision 66: verify asks the copy of each tool that the shell would run,
+// found on the session's PATH as it is, and never runs a tool from a project
+// directory. When the shell's copy is in a project directory, or somewhere
+// verify does not trust, verify runs no copy of that tool and its gate rows
+// are GAP; it never quietly asks a different one.
+
+// pathEntry is one entry of the session's PATH, as the shell searches it.
+type pathEntry struct {
+	// dir is the directory the shell searches, for trust.Look: the entry,
+	// or the working directory it names (an empty or relative entry); ""
+	// when that directory is not known.
+	dir string
+	// clean is the entry as verify searches it: a clean absolute path, ""
+	// for an empty, relative or ".." entry, which verify never searches.
+	clean   string
+	project bool // decision 66's project directory
+}
+
+// vcsMarkers are the names a version-control checkout keeps at its top (CVS
+// in every directory of one).
+var vcsMarkers = []string{".git", ".hg", ".svn", ".bzr", "_darcs", ".jj", ".pijul", ".fslckout", "_FOSSIL_", "CVS"}
+
+// pathPrograms are programs the covered tools, and the helpers the vouched
+// list takes, start by name, so the shell finds them on PATH too: git (git
+// dependencies, for every tool), ssh (git's default transport), sh and bash
+// (scripts, and the version managers' shims), node (npm, pnpm and Yarn, and
+// the scripts they run), php (Composer), ruby (Bundler), python (Poetry,
+// uv), and mktemp, cat and rm (VS Code's askpass.sh). PATH is vouched only
+// when, for each, the copy the shell would run is one verify trusts.
+var pathPrograms = []string{"bash", "cat", "git", "mktemp", "node", "php", "python", "rm", "ruby", "sh", "ssh"}
+
+// toolRoots are directories that are git clones by design and hold tools on
+// PATH, so a ".git" there marks no project: the version managers installed
+// by cloning (pyenv, nodenv, rbenv, goenv, asdf before 0.16, nvm, jenv,
+// plenv) at their default homes, and Homebrew's repository where it is also
+// the prefix (/opt/homebrew on Apple silicon; old Linuxbrew at
+// ~/.linuxbrew and /home/linuxbrew/.linuxbrew).
+func (c *runCtx) toolRoots() []string {
+	roots := []string{"/opt/homebrew", "/home/linuxbrew/.linuxbrew"}
+	if h := c.opts.Home; absPath(h) {
+		for _, d := range []string{".pyenv", ".nodenv", ".rbenv", ".goenv", ".asdf", ".nvm", ".config/nvm", ".jenv", ".plenv", ".linuxbrew"} {
+			roots = append(roots, filepath.Join(h, d))
+		}
+	}
+	return roots
+}
+
+// readSessionPath splits the session's PATH into the entries the shell
+// searches, and marks each project directory (decision 66).
+func (c *runCtx) readSessionPath() {
+	raw, ok := c.env["PATH"]
+	if !ok {
+		return
+	}
+	wd := ""
+	if c.opts.WorkDir != "" && strings.HasPrefix(c.opts.WorkDir, "/") {
+		wd = c.opts.WorkDir
+	}
+	for _, e := range strings.Split(raw, ":") {
+		switch {
+		case e == "" || !strings.HasPrefix(e, "/"):
+			// The working directory, or a directory named from it.
+			d := ""
+			if wd != "" {
+				d = wd
+				if e != "" {
+					d = wd + "/" + e
+				}
+			}
+			c.pathEntries = append(c.pathEntries, pathEntry{dir: d, project: true})
+			c.cwdPath = true
+		case hasDotDotEntry(e):
+			c.pathEntries = append(c.pathEntries, pathEntry{dir: e, project: true})
+			c.cwdPath = true
+		default:
+			cl := filepath.Clean(e)
+			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
+		}
+	}
+}
+
+func hasDotDotEntry(p string) bool {
+	return slices.Contains(strings.Split(p, "/"), "..")
+}
+
+// projectDir reports whether d, a clean absolute directory, is a project
+// directory (decision 66): under node_modules, inside the working
+// directory's tree, or below a version-control marker.
+func (c *runCtx) projectDir(d string) bool {
+	if v, ok := c.projectSeen[d]; ok {
+		return v
+	}
+	v := slices.Contains(strings.Split(d, "/"), "node_modules") || c.inWorkTree(d) || c.belowMarker(d)
+	if c.projectSeen == nil {
+		c.projectSeen = map[string]bool{}
+	}
+	c.projectSeen[d] = v
+	return v
+}
+
+// inWorkTree reports whether d is the working directory or below it. A
+// working directory that is "/", HOME or one of HOME's parents makes no
+// tree (it would hold every directory, or every per-user one), and a
+// directory only root can change is no checkout the user made.
+func (c *runCtx) inWorkTree(d string) bool {
+	wd := filepath.Clean(c.opts.WorkDir)
+	if c.opts.WorkDir == "" || !strings.HasPrefix(wd, "/") || wd == "/" || wd == c.opts.Home || within(c.opts.Home, wd) {
+		return false
+	}
+	if d != wd && !within(d, wd) {
+		return false
+	}
+	h, err := c.opts.Resolver.OpenDir(d, trust.Root())
+	if err == nil {
+		h.Close()
+		return false
+	}
+	return true
+}
+
+// within reports whether p is strictly below dir (both clean).
+func within(p, dir string) bool {
+	return dir != "" && strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// belowMarker reports whether d, or a directory above it, holds a
+// version-control marker, other than HOME or a directory above it (a
+// versioned home) and the tool roots.
+func (c *runCtx) belowMarker(d string) bool {
+	roots := c.toolRoots()
+	for a := d; a != "/" && a != "."; a = filepath.Dir(a) {
+		if !c.hasMarker(a) {
+			continue
+		}
+		return !(a == c.opts.Home || within(c.opts.Home, a) || slices.Contains(roots, a))
+	}
+	return false
+}
+
+func (c *runCtx) hasMarker(dir string) bool {
+	for _, m := range vcsMarkers {
+		if _, _, err := c.opts.Resolver.Look(dir + "/" + m); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// shellHit returns the index of the first PATH entry where the shell would
+// find name (an executable regular file), skipping the entries that are
+// skip (a shim's own directory, which its manager takes off PATH), and the
+// file's path; -1 when the shell would find none. An entry whose directory
+// is not known (an empty or relative entry with no working directory) is
+// taken as holding it.
+func (c *runCtx) shellHit(name, skip string) (int, string) {
+	for i, e := range c.pathEntries {
+		if skip != "" && e.clean == skip {
+			continue
+		}
+		if e.dir == "" {
+			return i, ""
+		}
+		p := strings.TrimSuffix(e.dir, "/") + "/" + name
+		if _, exec, err := c.opts.Resolver.Look(p); err == nil && exec {
+			return i, p
+		}
+	}
+	return -1, ""
+}
+
+// copyGap is why verify cannot ask the copy of name the shell would run
+// from entry i (file p): "" when it can, with that copy's virtual and host
+// paths.
+func (c *runCtx) copyGap(i int, p, name string) (why, virt, bin string) {
+	e := c.pathEntries[i]
+	if e.project {
+		return "from a project directory", "", ""
+	}
+	if !slices.Contains(c.searchPath, e.clean) {
+		return "from a directory verify does not trust (" + trustWhy(c.opts.Resolver.OpenDir(e.clean, c.opts.Policy)) + ")", "", ""
+	}
+	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, []string{e.clean})
+	if bin == "" {
+		return "from a file verify does not trust (" + trustWhy(c.opts.Resolver.OpenFile(p, c.opts.Policy)) + ")", "", ""
+	}
+	return "", virt, bin
+}
+
+// trustWhy is the reason in a trust refusal, without the path.
+func trustWhy(h *trust.Handle, err error) string {
+	if err == nil {
+		h.Close()
+		return "not a regular executable file"
+	}
+	var te *trust.Error
+	if errors.As(err, &te) {
+		return te.Reason
+	}
+	return "it could not be checked"
+}
+
+// d66Detail is a gate row's detail where verify does not ask a tool.
+func d66Detail(what, where string) string {
+	if where == "from a project directory" {
+		return "the shell would run " + what + " " + where + "; verify does not run project code (decision 66)"
+	}
+	return "the shell would run " + what + " " + where + "; verify does not ask a different copy instead (decision 66)"
+}
+
+// sessionCopy returns the copy of name verify asks: the one the shell would
+// run, when verify may ask it; else, where the shell would run none, the
+// first verify trusts on its search path. where is set, and no copy
+// returned, when the shell would run one verify may not ask (decision 66).
+func (c *runCtx) sessionCopy(name string) (virt, bin, where string) {
+	if i, p := c.shellHit(name, ""); i >= 0 {
+		if p == "" {
+			return "", "", whereUnknown
+		}
+		where, virt, bin = c.copyGap(i, p, name)
+		return virt, bin, where
+	}
+	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	return virt, bin, ""
+}
+
+const whereUnknown = "from a directory named from the working directory, which verify could not read"
+
+// interpreterGap is why the shell's run of the script at virt would start
+// an interpreter verify may not ask: the program its "#!/usr/bin/env" line
+// names, found on PATH.
+func (c *runCtx) interpreterGap(tool, virt string) string {
+	prog := envInterpreter(c.head(virt))
+	if prog == "" {
+		return ""
+	}
+	i, p := c.shellHit(prog, "")
+	if i < 0 {
+		return ""
+	}
+	if p == "" {
+		return d66Detail(tool+" with "+prog, whereUnknown)
+	}
+	if why, _, _ := c.copyGap(i, p, prog); why != "" {
+		return d66Detail(tool+" with "+prog, why)
+	}
+	return ""
+}
+
+// head returns the first bytes of the trusted file at virt.
+func (c *runCtx) head(virt string) string {
+	h, err := c.opts.Resolver.OpenFile(virt, c.opts.Policy)
+	if err != nil {
+		return ""
+	}
+	defer h.Close()
+	buf := make([]byte, 256)
+	n, _ := h.File().ReadAt(buf, 0)
+	return string(buf[:n])
+}
+
+// envInterpreter returns the program a "#!" line runs through env, found on
+// PATH ("#!/usr/bin/env node", "#!/usr/bin/env -S node --flag"); "" for
+// none.
+func envInterpreter(head string) string {
+	line, ok := strings.CutPrefix(head, "#!")
+	if !ok {
+		return ""
+	}
+	line, _, _ = strings.Cut(line, "\n")
+	f := strings.Fields(line)
+	if len(f) < 2 || filepath.Base(f[0]) != "env" {
+		return ""
+	}
+	for _, a := range f[1:] {
+		if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
+			continue
+		}
+		if strings.Contains(a, "/") {
+			return ""
+		}
+		return a
+	}
+	return ""
+}
+
+// handOverGap is why the shell's run of a version manager's shim at virt
+// would hand over to a copy verify may not ask: the next one of tool on
+// PATH, which the shim runs where its manager selects no release of its own
+// (volta: VOLTA_BYPASS set, or no default toolchain; the others: the
+// release "system").
+func (c *runCtx) handOverGap(tool, virt string) string {
+	for _, m := range versionManagers {
+		root, ok := c.shimRoot(m, virt)
+		if !ok {
+			continue
+		}
+		if !c.mayHandOver(m, root) {
+			return ""
+		}
+		i, p := c.shellHit(tool, filepath.Dir(virt))
+		if i < 0 {
+			return ""
+		}
+		what := "the " + tool + " that the " + m.name + " shim hands over to (the next one on PATH)"
+		if p == "" {
+			return d66Detail(what, whereUnknown)
+		}
+		if why, _, _ := c.copyGap(i, p, tool); why != "" {
+			return d66Detail(what, why)
+		}
+		return ""
+	}
+	return ""
+}
+
+// mayHandOver reports whether m's shim under root may run the next copy on
+// PATH: volta with VOLTA_BYPASS set at any value (run/mod.rs get_executor:
+// var_os().is_some()) or without a default platform
+// (tools/user/platform.json; run/node.rs and npm.rs take the system PATH
+// then); pyenv, nodenv, rbenv and goenv where <M>_VERSION, or with it unset
+// the global version file (<root>/version, "system" when there is none),
+// names "system"; asdf and mise where the home's .tool-versions, or mise's
+// global config.toml, names "system" anywhere.
+func (c *runCtx) mayHandOver(m versionManager, root string) bool {
+	// read: the file's text; absent when it is not there; a file verify
+	// cannot read counts as naming "system".
+	read := func(p string) (body string, absent bool) {
+		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, p, 64<<10)
+		if err != nil {
+			if isNotExist(err) {
+				return "", true
+			}
+			return "system", false
+		}
+		return string(b), false
+	}
+	hasSystem := func(s string) bool {
+		return slices.Contains(strings.FieldsFunc(s, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.')
+		}), "system")
+	}
+	switch m.name {
+	case "volta":
+		if _, set := c.env["VOLTA_BYPASS"]; set {
+			return true
+		}
+		body, absent := read(filepath.Join(root, "tools", "user", "platform.json"))
+		return absent || hasSystem(body)
+	case "pyenv", "nodenv", "rbenv", "goenv":
+		if v := c.env[m.release]; v != "" {
+			return hasSystem(v)
+		}
+		// No global version file reads as "", which is "system" too.
+		body, _ := read(filepath.Join(root, "version"))
+		return strings.TrimSpace(body) == "" || hasSystem(body)
+	case "asdf", "mise":
+		files := []string{filepath.Join(c.opts.Home, ".tool-versions")}
+		if m.name == "mise" {
+			files = append(files, filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
+		}
+		for _, f := range files {
+			if body, _ := read(f); hasSystem(body) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// xdgConfigDir is the session's XDG config directory: XDG_CONFIG_HOME where
+// it is a clean absolute path, else ~/.config.
+func (c *runCtx) xdgConfigDir() string {
+	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
+		return x
+	}
+	return filepath.Join(c.opts.Home, ".config")
+}
+
+// pathVouched reports whether PATH leads the shell to the copies verify
+// asks (decision 66): no entry the shell resolves from the working
+// directory or through "..", no tool verify did not ask for that reason,
+// and, for each program the covered tools start by name, the copy the shell
+// would run is one verify trusts.
+func (c *runCtx) pathVouched() bool {
+	if c.cwdPath || len(c.d66) > 0 {
+		return false
+	}
+	for _, prog := range pathPrograms {
+		i, p := c.shellHit(prog, "")
+		if i < 0 {
+			continue
+		}
+		if p == "" {
+			return false
+		}
+		if why, _, _ := c.copyGap(i, p, prog); why != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// d66Rows are the rows each tool's check adds.
+func d66Rows(tool string) []string {
+	switch tool {
+	case "python3":
+		return []string{"pip source-build blocking", "pip native age gate"}
+	case "deno":
+		return []string{"deno publish-age gate"}
+	case "mvn":
+		return []string{"maven"}
+	case "gradle":
+		return []string{"gradle HTTPS-only repos"}
+	case "dotnet":
+		return []string{"nuget config read by dotnet"}
+	}
+	return toolRows[tool]
+}
+
+// gradeShellCopies makes the rows of each tool verify did not ask, for
+// decision 66, GAP with the reason.
+func (c *runCtx) gradeShellCopies() {
+	for i, row := range c.report.Rows {
+		for tool, detail := range c.d66 {
+			if row.Status == StatusNA && slices.Contains(d66Rows(tool), row.Protection) {
+				c.report.Rows[i] = Row{Status: StatusGAP, Evidence: EvidenceParsed, Protection: row.Protection, Detail: sanitizeText(detail)}
+				c.report.meta[i] = rowMeta{class: ClassConfig}
+			}
+		}
+	}
+}
+
+// notProject is dirs without the project directories.
+func (c *runCtx) notProject(dirs []string) []string {
+	return slices.DeleteFunc(dirs, c.projectDir)
+}
