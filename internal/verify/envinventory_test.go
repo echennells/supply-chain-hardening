@@ -289,10 +289,11 @@ var invValues = []string{"/work/zzv-inv", "zzv-inv", "0", "1"}
 // at each version it names, at its own value or else at each of invValues
 // (the strongest outcome counts): a switch or a redirect turns a gate row
 // GAP naming it, a hook is named on the redirect row, a selector on the
-// version-manager row, a family name on the unreviewed-variables row, and
-// anything else changes no row (decision 64: no class is silent about a
-// name that can change what runs). A name rule is tried as invTry makes
-// it. CONTROL: on 890fd24 the version-manager entries, the split names and
+// version-manager row, a family name on the unreviewed-variables row, a
+// followed name (at a clean absolute value) is named nowhere, and anything
+// else changes no row (decision 64: no class is silent about a name that
+// can change what runs). A name rule is tried as invTry makes it, a file
+// reference as a name no file references. CONTROL: on 890fd24 the version-manager entries, the split names and
 // the reclassified ones fail (round 2E-zshenv-followup2-8 notes).
 func TestD60_InventoryAgrees(t *testing.T) {
 	setups := invSetups(t)
@@ -371,9 +372,6 @@ func TestD60_InventoryAgrees(t *testing.T) {
 			runs = append(runs, setupRun{s, d58Run(t, s.tools, s.env, s.files, s.links)})
 		}
 		for _, e := range inv.entries {
-			if e.class == invFollowed {
-				continue
-			}
 			byVer := map[string]*job{}
 			var vers []string
 			for _, r := range runs {
@@ -404,8 +402,15 @@ func TestD60_InventoryAgrees(t *testing.T) {
 			for j := range ch {
 				name, _ := invTry(j.e)
 				vals := invValues
-				if j.e.val != "" {
+				switch {
+				case j.e.val != "":
 					vals = []string{j.e.val}
+				case j.e.class == invFollowed:
+					// Followed as the tool follows it: a clean absolute
+					// value is no switch (a relative XDG_CONFIG_HOME is,
+					// as its own entry's reason says). A file row names
+					// the path it read (ZFU2f-9), so no zzv here.
+					vals = []string{"/work/qq-followed"}
 				}
 				saw := invSawNone
 				for _, r := range j.runs {
@@ -418,6 +423,9 @@ func TestD60_InventoryAgrees(t *testing.T) {
 				want := invWant(j.e.class)
 				if strings.HasPrefix(j.e.why, "macOS only:") && !goosDarwin || strings.HasPrefix(j.e.why, "Linux only:") && goosDarwin {
 					want = invSawNone
+				}
+				if j.e.class == invFollowed && saw == invSawChanged {
+					saw = invSawNone // it moves what verify reads, naming nothing
 				}
 				if saw != want {
 					mu.Lock()

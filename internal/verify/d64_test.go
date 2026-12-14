@@ -91,6 +91,7 @@ func TestD64_VersionSelectors(t *testing.T) {
 	miseShim, misePath := d64Shim("/home/u/.local/share/mise/shims", "npm")
 	voltaShim, voltaPath := d64Shim("/home/u/.volta/bin", "npm")
 	movedShim, movedPath := d64Shim("/opt/zzv-nodenv/shims", "npm")
+	rootBin, rootBinPath := d64Shim("/home/u/.nodenv/bin", "npm")
 	const says = "verify asked each shim without them, so that tool's rows describe the release the manager picks by default"
 	d64Check(t, []d64Case{
 		{label: "nodenv", tools: d59NpmPrefix, env: d64Env(npmPath, "NODENV_VERSION", "zzv-11.9.0"), files: npmShim, row: d64Selectors,
@@ -109,6 +110,7 @@ func TestD64_VersionSelectors(t *testing.T) {
 		{label: "volta", tools: d59NpmPrefix, env: d64Env(voltaPath, "VOLTA_HOME", "/work/zzv-v"), files: voltaShim, row: d64Selectors, named: []string{"VOLTA_HOME"}},
 		{label: "volta at its default", tools: d59NpmPrefix, env: d64Env(voltaPath, "VOLTA_HOME", "/home/u/.volta"), files: voltaShim, unnamed: []string{"VOLTA_HOME"}},
 		{label: "a moved root", tools: d59NpmPrefix, env: d64Env(movedPath, "NODENV_ROOT", "/opt/zzv-nodenv", "NODENV_VERSION", "zzv"), files: movedShim, row: d64Selectors, named: []string{"NODENV_VERSION"}},
+		{label: "in the manager's root, not its shims", tools: d59NpmPrefix, env: d64Env(rootBinPath, "NODENV_VERSION", "zzv"), files: rootBin, unnamed: []string{"NODENV_VERSION"}},
 		{label: "npm not a shim", tools: d59NpmPrefix, env: map[string]string{"NODENV_VERSION": "zzv", "PYENV_VERSION": "zzv"}, unnamed: []string{"NODENV_VERSION", "PYENV_VERSION"}},
 		{label: "another manager's selector", tools: d59NpmPrefix, env: d64Env(npmPath, "PYENV_VERSION", "zzv"), files: npmShim, unnamed: []string{"PYENV_VERSION"}},
 	})
@@ -137,6 +139,7 @@ func TestD64_NodeCompileCache(t *testing.T) {
 		{label: "pnpm 11", tools: d59Pnpm("11.29.1"), env: map[string]string{"TMPDIR": "/work/zzv"}, row: d64Redirect, named: []string{"TMPDIR"}},
 		{label: "pnpm 12 only", tools: d59Pnpm("12.29.0"), env: map[string]string{"TMPDIR": "/work/zzv"}, unnamed: []string{"TMPDIR"}},
 		{label: "a Corepack pnpm shim", tools: d60PnpmShim.tools, files: d60PnpmShim.files, links: d60PnpmShim.links, env: map[string]string{"TMPDIR": "/work/zzv"}, row: d64Redirect, named: []string{"TMPDIR"}},
+		{label: "a Corepack shim running pnpm 12", tools: map[string]map[string]string{"pnpm.js": d59Pnpm("12.29.0")["pnpm"]}, files: d60PnpmShim.files, links: d60PnpmShim.links, env: map[string]string{"TMPDIR": "/work/zzv"}, row: d64Redirect, named: []string{"TMPDIR"}},
 		{label: "no node tool", tools: map[string]map[string]string{"cargo": {"--version": "cargo 1.100.1\n"}}, env: map[string]string{"TMPDIR": "/work/zzv"}, unnamed: []string{"TMPDIR"}},
 	})
 }
