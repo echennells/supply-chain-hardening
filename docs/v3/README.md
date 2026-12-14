@@ -188,7 +188,13 @@ root-owned system configs.
   with its recorded SHA-256, the private ones included; as a normal user it
   runs offline tool probes from `/`, reads optional policy intent from root
   and per-user `record.json`, and names the recorded files whose hashes only
-  root may read as checkable only with `sudo sch verify`. Its "env layer
+  root may read as checkable only with `sudo sch verify`. It asks the copy
+  of each tool the shell would run, searching the session's `PATH` as the
+  shell does; where that copy is in a project directory, or in a directory
+  or file it does not trust, it runs no copy and that tool's rows are `GAP`
+  (decision 66, review EVV1-1 and EVV1-2;
+  [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
+  Its "env layer
   propagation" row compares each variable's value in this shell with the
   env layer's, not only its presence: one set to another value (the
   session's own, a startup file read after the env layer, a session from
@@ -520,24 +526,38 @@ root-owned system configs.
     `sch verify` fails on `WEAK` only with `--strict`; `sch apply`, with
     `--agent-host` or without, does not run verify, so nothing here can
     fail an apply.
-  - What honest sessions see (measured in round 63.1: 48 container
-    sessions, and 7 on GitHub's ubuntu-24.04 and macos-15 runners; no row
-    became `GAP`). No `OK` gate row changes in a plain login, a command run
-    over ssh or by `bash -c` with no `SHLVL` set (bash gives it `SHLVL=0`), an Ubuntu GNOME
-    desktop session, VS Code installed from the .deb, pam_tmpdir, a moved
+  - What honest sessions see (measured in round 2 of this list, review
+    EVV1-5: 80 container sessions, as a new user and, for the Dev
+    Containers and node images, as the image's own user too, and 8 on
+    GitHub's ubuntu-24.04 and macos-15 runners). No `OK` gate row changes
+    in a plain login, a command run over ssh or by `bash -c` with no
+    `SHLVL` set (bash gives it `SHLVL=0`), tmux, screen, an Ubuntu GNOME
+    desktop session, a JetBrains terminal, WSL, a GitLab, Jenkins or
+    Buildkite job, VS Code installed from the .deb, over Remote-SSH or in a
+    Dev Container (its askpass helper, above), pam_tmpdir, a moved
     `XDG_CACHE_HOME`, nix home-manager, a venv, conda, pyenv, nodenv, asdf,
     mise and volta shims (a selector naming an installed release is
-    followed, and the selectors row is `OK`), the official node, python,
-    ruby, php and composer images, the golang image with `GOPATH` empty,
-    or macOS Terminal. These stay `WEAK`, naming the variable: VS Code's
-    git askpass names where the editor is not root-owned (the macOS app,
-    Remote-SSH, Dev Containers), because git runs that program;
+    followed, and the selectors row is `OK`), the official python, ruby,
+    php and composer images, or the golang image with `GOPATH` empty.
+    These stay `WEAK`, naming the variable: CircleCI's `BASH_ENV`;
     setup-python's `LD_LIBRARY_PATH` on Linux runners, because it loads
     libraries into every program from the runner's tool cache, which any
-    local account can write (mode 0777); pnpm/action-setup's `PNPM_HOME`, which the redirect row names;
-    the golang image's `GOPATH=/go`, a world-writable module cache;
-    Flatpak VS Code, nix-shell and mise's own settings, each of which
-    changes where settings or tools come from.
+    local account can write (mode 0777); setup-node's `NODE_AUTH_TOKEN`;
+    pnpm/action-setup's `PNPM_HOME`, which the redirect row names; the
+    golang image's `GOPATH=/go`, a world-writable module cache; Codespaces'
+    own names; Flatpak VS Code, nix-shell and mise's own settings, each of
+    which changes where settings or tools come from. Decision 66 makes
+    these `GAP`, as it asks, where verify said "not installed" before: a
+    tool the shell would run from a file or directory other accounts can
+    write. That is the node images' yarn (its files keep the archive's
+    owner, uid 503), the Dev Containers images' npm-global, Go and Cargo
+    directories (group-writable by a group the user is in, or mode 0777),
+    the rust image's `/usr/local/cargo/bin` (0777), the tool cache on
+    GitHub's Linux runners (0777) and Homebrew's prefix on macOS
+    (writable by the admin group); and pnpm/action-setup's pnpm, which is
+    under `node_modules`. With such a tool on it, `PATH` is not vouched, so
+    the other tools' `OK` rows are `WEAK` (the node images' npm, and npm
+    and go on the macOS runner).
   - The threat model is decision 62's, unchanged. The list bounds what an
     honest session, or the environment a repository's settings bring in,
     can do unseen; it is no defence against code already running.
@@ -1135,7 +1155,8 @@ below.
   and a launchd job running `env` saw none of the block's variables
   (MEASURED). `sch verify` checks the block, compares each variable's value
   in this shell with it, and says, under bash or sh, that this shell read
-  none of it, naming `$SHELL`. Only protective variables count (decision
+  none of it, and that `$SHELL` is not zsh, without printing its value
+  (review EVV1-8). Only protective variables count (decision
   43, on both platforms): a session value of one that is weaker than the
   block's, or that sch cannot compare with it, or one unset, is WEAK,
   naming it. A value at least as strict (decision 45: a longer age gate, an

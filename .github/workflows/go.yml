@@ -185,7 +185,7 @@ jobs:
           only = "only zsh reads /etc/zshenv (every zsh, login or not): a bash or sh not started from a zsh, and a GUI app or launchd job started without a shell, get none of the env layer"
           assert z["status"] == "OK" and z["detail"].startswith("all ") and only in z["detail"] and "$SHELL" not in z["detail"], z
           assert b["status"] == "GAP" and "this shell did not read /etc/zshenv" in b["detail"], b
-          assert b["detail"].endswith(only + ", and this session's $SHELL is /bin/bash"), b
+          assert b["detail"].endswith(only + ", and this session's $SHELL is not zsh") and "/bin/bash" not in b["detail"], b
           PY
           before=$(shasum -a 256 /private/etc/zshenv)
           rc=0; /opt/sch-ci/sch apply --agent-host --env-layer=false > "$RUNNER_TEMP/off.txt" 2>&1 || rc=$?
