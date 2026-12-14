@@ -17,7 +17,9 @@ import (
 func d631bNamed(rep Report, name string) bool {
 	re := regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `([^A-Za-z0-9_]|$)`)
 	for _, r := range rep.Rows {
-		if len(r.Protection) > 4 && r.Protection[:4] == "env " && r.Status == StatusWEAK && re.MatchString(r.Detail) {
+		// The macOS env layer row ends with a note about $SHELL, not a name.
+		d := strings.TrimSuffix(r.Detail, ", and this session's $SHELL is not zsh")
+		if len(r.Protection) > 4 && r.Protection[:4] == "env " && r.Status == StatusWEAK && re.MatchString(d) {
 			return true
 		}
 	}
@@ -268,6 +270,10 @@ func TestD631_HonestSessionNames(t *testing.T) {
 	env := map[string]string{
 		"TMUX": "/tmp/tmux-1000/default,1234,0", "TMUX_PANE": "%0", "STY": "1234.pts-0.h", "WINDOW": "0", "TERMCAP": "SC|screen|VT 100/ANSI X3.64 virtual terminal:",
 		"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "GIT_EDITOR": "true",
+		"CLAUDE_CODE_SESSION_ID": "0123", "CLAUDE_CODE_EXECPATH": "/home/u/.local/share/claude/versions/2/claude", "CLAUDE_CODE_SESSION_ATTENDED": "1",
+		"CLAUDE_CONFIG_DIR": "/home/u/.claude", "CLAUDE_PID": "1234", "CLAUDE_EFFORT": "high", "AI_AGENT": "claude-code", "NoDefaultCurrentDirectoryInExePath": "1",
+		"WEZTERM_EXECUTABLE": "/usr/bin/wezterm-gui", "WEZTERM_PANE": "0", "WEZTERM_UNIX_SOCKET": "/run/user/1000/wezterm/gui-sock-1234",
+		"STARSHIP_SHELL": "bash", "STARSHIP_SESSION_KEY": "0123456789abcdef",
 		"TERMINAL_EMULATOR": "JetBrains-JediTerm", "__INTELLIJ_COMMAND_HISTFILE__": "/home/u/.cache/JetBrains/x/history", "IDEA_INITIAL_DIRECTORY": "/work/ws",
 		"WSL_DISTRO_NAME": "Ubuntu", "WSLENV": "WT_SESSION:WT_PROFILE_ID::", "WT_SESSION": "0123", "WT_PROFILE_ID": "{0123}", "WSL_INTEROP": "/run/WSL/1_interop",
 		"WSL2_GUI_APPS_ENABLED": "1", "NAME": "h", "PULSE_SERVER": "unix:/mnt/wslg/PulseServer",

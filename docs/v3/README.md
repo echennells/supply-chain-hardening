@@ -449,16 +449,19 @@ root-owned system configs.
     `EDITOR`, `PAGER`, `LESSOPEN`, ...). The narrower scope keeps a Node
     setting off pip's rows; the wider one is the safe side for a name
     nothing has read.
-  - What is on it (297 entries: 278 names, 11 prefixes and 8 name rules; 29
+  - What is on it (307 entries: 287 names, 12 prefixes and 8 name rules; 29
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
-    Ghostty, Konsole, JetBrains and Windows terminals and of WSL; the GitHub
+    Ghostty, Konsole, WezTerm, JetBrains and Windows terminals, of the
+    starship prompt and of WSL; the GitHub
     runner's job metadata and its other SDKs' names (Android, Java, .NET,
     Haskell, Swift, ...), and GitLab's, Jenkins', CircleCI's and Buildkite's
     predefined variables; the official images' records (`NODE_VERSION`,
     `PYTHON_SHA256`, `GPG_KEY`, `PHP_*`, ...); VS Code's terminal names;
-    Claude Code's `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT`; `GIT_EDITOR`
+    Claude Code's command environment (`CLAUDECODE`, `CLAUDE_CODE_*`,
+    `CLAUDE_CONFIG_DIR`, `CLAUDE_PID`, `CLAUDE_EFFORT`, `AI_AGENT`, and
+    `NoDefaultCurrentDirectoryInExePath`, which only Windows reads); `GIT_EDITOR`
     (git runs it only to edit a message no covered tool leaves out);
     `AWS_PROFILE`, `AWS_REGION`, `KUBECONFIG`, `DOCKER_HOST`, `SDKMAN_*`,
     `HISTFILE` and `LESSHISTFILE`; GNOME's `IM_CONFIG_CHECK_ENV` and
@@ -527,12 +530,14 @@ root-owned system configs.
     `--agent-host` or without, does not run verify, so nothing here can
     fail an apply.
   - What honest sessions see (measured in round 2 of this list, review
-    EVV1-5: 80 container sessions, as a new user and, for the Dev
+    EVV1-5: 84 container sessions, as a new user and, for the Dev
     Containers and node images, as the image's own user too, and 8 on
     GitHub's ubuntu-24.04 and macos-15 runners). No `OK` gate row changes
     in a plain login, a command run over ssh or by `bash -c` with no
-    `SHLVL` set (bash gives it `SHLVL=0`), tmux, screen, an Ubuntu GNOME
-    desktop session, a JetBrains terminal, WSL, a GitLab, Jenkins or
+    `SHLVL` set (bash gives it `SHLVL=0`), a command Claude Code runs,
+    tmux, screen, the kitty, Alacritty, Ghostty, Konsole and WezTerm
+    terminals with starship, an Ubuntu GNOME desktop session, a JetBrains
+    terminal, WSL, a GitLab, Jenkins or
     Buildkite job, VS Code installed from the .deb, over Remote-SSH or in a
     Dev Container (its askpass helper, above), pam_tmpdir, a moved
     `XDG_CACHE_HOME`, nix home-manager, a venv, conda, pyenv, nodenv, asdf,
