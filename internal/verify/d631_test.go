@@ -339,6 +339,30 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 			t.Errorf("go only, TMPDIR=%s: %+v", v, r)
 		}
 	}
+	// The hosted runners' own names the round 63.1 probe found (run
+	// 49213329943), on ubuntu-24.04 and macos-15.
+	for _, k := range []string{"GITHUB_ARTIFACTS", "GITHUB_ARTIFACTS_LIST", "ENABLE_RUNNER_TRACING", "HCA_CLOUD_PROVIDER",
+		"ACTIONS_RUNNER_RETURN_JOB_RESULT_FOR_HOSTED", "XCODE_16_DEVELOPER_DIR", "XCODE_26_1_DEVELOPER_DIR"} {
+		rep, _ := d631Run(t, d631With(gs, map[string]string{k: "/Applications/Xcode_16.4.app/Contents/Developer"}))
+		if r := zfu3Row(rep, "go toolchain switching"); r != zfu3Row(gbase, "go toolchain switching") {
+			t.Errorf("%s: %+v, want it vouched", k, r)
+		}
+	}
+	// NO_PROXY can only exempt hosts from a proxy (decision 65 left it for
+	// this list).
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		rep, _ := d631Run(t, d631With(gs, map[string]string{k: "localhost,127.0.0.1,.internal"}))
+		if r := zfu3Row(rep, "go toolchain switching"); r != zfu3Row(gbase, "go toolchain switching") {
+			t.Errorf("%s: %+v, want it vouched", k, r)
+		}
+	}
+	// PKG_CONFIG_PATH (setup-python's) only where each entry is absolute.
+	for v, want := range map[string]bool{"/opt/hostedtoolcache/Python/3.13.1/x64/lib/pkgconfig": true, "/usr/lib/pkgconfig:lib/pkgconfig": false, "/usr/lib/pkgconfig:": false} {
+		rep, _ := d631Run(t, d631With(gs, map[string]string{"PKG_CONFIG_PATH": v}))
+		if r := zfu3Row(rep, "go toolchain switching"); (r == zfu3Row(gbase, "go toolchain switching")) != want {
+			t.Errorf("PKG_CONFIG_PATH=%q: %+v, want vouched %v", v, r, want)
+		}
+	}
 	// SSH_CLIENT is vouched for only beside a SHLVL of 1 or more.
 	rep, _ := d631Run(t, d631With(s, map[string]string{"SSH_CLIENT": "10.0.0.1 5555 22"}))
 	if r := zfu3Row(rep, "env unvouched variables"); !strings.Contains(r.Detail, "SSH_CLIENT") {
@@ -412,6 +436,19 @@ func TestD631_NamedAndSwitchedNames(t *testing.T) {
 	if r := zfu3Row(rep, "npm age gate"); r != zfu3Row(base, "npm age gate") {
 		t.Errorf("npm: %+v", r)
 	}
+	// A switch no other row names: its row GAP, the tool's other OK row
+	// WEAK (mutant V10).
+	rep, _ = d631Run(t, d631With(s, map[string]string{"PNPM_AUTO_APPROVE_BUILDS_FOR_TESTS": "1"}))
+	if r := zfu3Row(rep, pnpmRows[1]); r.Status != StatusGAP {
+		t.Errorf("pnpm switch row: %+v, want GAP", r)
+	}
+	for _, p := range pnpmRows {
+		if b := zfu3Row(base, p); p != pnpmRows[1] && b.Status == StatusOK {
+			if r := zfu3Row(rep, p); r.Status != StatusWEAK || !strings.Contains(r.Detail, "PNPM_AUTO_APPROVE_BUILDS_FOR_TESTS") || pre631(r) != b {
+				t.Errorf("the pnpm switch's other row %q: %+v", p, r)
+			}
+		}
+	}
 	// A name only the redirect row names (no switch, no location rule).
 	rep, _ = d631Run(t, d631With(s, map[string]string{"NODE_OPTIONS": "--require /work/zzv.js"}))
 	if r := zfu3Row(rep, "npm age gate"); r.Status != StatusWEAK || !strings.Contains(r.Detail, "NODE_OPTIONS") {
@@ -429,6 +466,13 @@ func TestD631_NamedAndSwitchedNames(t *testing.T) {
 	c.envNamed = map[string]bool{}
 	if !c.envVouched("LANG") || !c.envVouched("ZZV") {
 		t.Error("an unnamed name on the list, or judged, is not vouched for")
+	}
+	// A switch the session takes is named, so never vouched for, even where
+	// no other row names it (mutant V10).
+	c = &runCtx{env: map[string]string{"PIP_PYTHON": "/work/zzv/python"}}
+	c.noteSwitchJudgements()
+	if !c.envNamed["PIP_PYTHON"] || c.envOK["PIP_PYTHON"] || c.envVouched("PIP_PYTHON") {
+		t.Errorf("a taken switch: named %v, judged %v", c.envNamed["PIP_PYTHON"], c.envOK["PIP_PYTHON"])
 	}
 }
 
@@ -713,6 +757,40 @@ func TestD631_FollowsEachManager(t *testing.T) {
 			if slices.Contains(seen[tc.tool], tc.sel+"="+v) {
 				t.Errorf("%s %s: passed", tc.label, v)
 			}
+		}
+	}
+}
+
+// The over-flag measurement (round 63.1) found a volta user's VOLTA_HOME,
+// at the shim's own root, and a mise user's MISE_SHELL, which `mise
+// activate` sets for its hook, unvouched: verify passes the first into its
+// run of the shim (it is followed), and mise's own source says the second
+// picks nothing (vouched, as pyenv's PYENV_SHELL is). Each leaves the gate
+// rows OK; the root moved elsewhere, or a mise setting, does not.
+// CONTROL: on 9688613 the first two make the npm rows WEAK.
+func TestD631_ManagerStateAtItsOwnValues(t *testing.T) {
+	for _, tc := range []struct {
+		label, shim string
+		env         map[string]string
+		ok          bool
+	}{
+		{"volta, its own root", "/home/u/.volta/bin", map[string]string{"VOLTA_HOME": "/home/u/.volta"}, true},
+		{"mise, activate's hook state", "/home/u/.local/share/mise/shims", map[string]string{"MISE_SHELL": "bash"}, true},
+		{"volta, another root", "/home/u/.volta/bin", map[string]string{"VOLTA_HOME": "/work/zzv"}, false},
+		{"mise, a setting", "/home/u/.local/share/mise/shims", map[string]string{"MISE_ENV": "zzv"}, false},
+	} {
+		s := d631Setup{tools: map[string]map[string]string{"npm": d59NpmPrefix["npm"]},
+			files: map[string]string{tc.shim + "/npm": "#!/bin/sh\n"}, prep: d631Prep,
+			env: map[string]string{"PATH": tc.shim + ":/usr/bin"}}
+		base := d631Base(t, s, "npm lifecycle scripts blocked")
+		maps.Copy(s.env, tc.env)
+		rep, _ := d631Run(t, s)
+		r := zfu3Row(rep, "npm lifecycle scripts blocked")
+		if tc.ok && (r != zfu3Row(base, "npm lifecycle scripts blocked") || zfu3Row(rep, "env unvouched variables").Status != "") {
+			t.Errorf("%s: %+v, unvouched row %+v", tc.label, r, zfu3Row(rep, "env unvouched variables"))
+		}
+		if !tc.ok && r.Status == StatusOK {
+			t.Errorf("%s: %+v, want it not OK", tc.label, r)
 		}
 	}
 }

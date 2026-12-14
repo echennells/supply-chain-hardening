@@ -1962,6 +1962,7 @@ var envInventory = []toolInventory{
 		{"CURL_CA_BUNDLE", invHook, "", "", "requests/sessions.py:857-858 (requests 2.34.2)", "Used when Poetry's verify is True (no per-repo cert) (REASONED). (Listed with: REQUESTS_CA_BUNDLE / CURL_CA_BUNDLE.)"},
 		{"<scheme>_proxy", invHook, "", "", "requests/utils.py (requests 2.34.2) -> CPython urllib.request", "proxy (trust) (Listed with: <scheme>_proxy / no_proxy (urllib getproxies).)"},
 		{"no_proxy", invIrrelevant, "", "", "requests/utils.py (requests 2.34.2) -> CPython urllib.request", "Can only exempt hosts from a proxy (REASONED)."},
+		{"NO_PROXY", invIrrelevant, "", "", "requests/utils.py get_proxy (requests 2.34.2); CPython urllib.request getproxies_environment lower-cases each name", "Can only exempt hosts from a proxy (REASONED); listed in round 63.1, where the vouched list's agreement check found the upper-case spelling missing."},
 		{"NETRC", invIrrelevant, "", "", "requests/utils.py:239", "credentials only"},
 		{"SSLKEYLOGFILE", invIrrelevant, "", "", "urllib3/util/ssl_.py:321-322 (urllib3 2.8.0)", "output only"},
 		{"GITHUB_TOKEN", invIrrelevant, "", "", "pbs_installer/_install.py:26", "credentials only"},

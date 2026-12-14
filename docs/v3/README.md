@@ -424,7 +424,10 @@ root-owned system configs.
   variable makes the `OK` gate rows of the tools that may read it `WEAK`.
   The row keeps the tool's own answer after "the installed tool:", and a
   `WEAK` row of its own, "env unvouched variables", names each such
-  variable with the tools it affects (names only, never values). A
+  variable with the tools it affects (names only, never values), names
+  first, because the default table shows only a detail's first 66
+  characters; the redirect and selectors rows still begin with their
+  explanation, so `--verbose` or `--json` shows their names. A
   variable another row already names (the redirect, selectors or
   unreviewed-variables row) is not vouched either, so its tools' `OK` rows
   are `WEAK` too. A switch's `GAP` rows stay `GAP`, and decision 64's named
@@ -440,14 +443,16 @@ root-owned system configs.
     `EDITOR`, `PAGER`, `LESSOPEN`, ...). The narrower scope keeps a Node
     setting off pip's rows; the wider one is the safe side for a name
     nothing has read.
-  - What is on it (238 entries: 227 names, 5 prefixes and 6 name rules; 27
+  - What is on it (245 entries: 233 names, 5 prefixes and 7 name rules; 28
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; the GitHub runner's job metadata and its other SDKs'
     names (Android, Java, .NET, Haskell, Swift, ...); the official images'
     records (`NODE_VERSION`, `PYTHON_SHA256`, `GPG_KEY`, `PHP_*`, ...); VS
     Code's terminal names; and the version managers' shell state
-    (`PYENV_SHELL`, `NVM_DIR`, `DIRENV_DIR`, ...). Some only at values that
+    (`PYENV_SHELL`, `MISE_SHELL`, `NVM_DIR`, `DIRENV_DIR`, ...); and
+    `NO_PROXY`, which can only exempt hosts from a proxy (the proxy names
+    themselves stay named). Some only at values that
     cannot load code or pick a file: `SHLVL` a number of 1 or more (below
     that, Ubuntu's `bash -c` reads `~/.bashrc`), `TZ` a zone name, not a
     path, `LANG` and `LC_*` without `/`, `LESS` without `+` or `=`,
@@ -455,8 +460,12 @@ root-owned system configs.
     `GIT_ASKPASS` a root-owned file, `ZDOTDIR` the home, `XDG_CONFIG_HOME`
     its default, `TMPDIR`, `TMP` and `TEMP` `/tmp`, macOS's per-login
     directory, or one only the user and root can write (pam_tmpdir's
-    `/tmp/user/<uid>`), `XDG_RUNTIME_DIR` the same, and `GITHUB_API_URL`
-    and `GITHUB_SERVER_URL` GitHub's own. Not on it, whatever the value:
+    `/tmp/user/<uid>`), `XDG_RUNTIME_DIR` the same, `PKG_CONFIG_PATH`
+    absolute entries only (pkg-config alone reads it, inside a native build
+    a gate already let run), and `GITHUB_API_URL` and `GITHUB_SERVER_URL`
+    GitHub's own. A version manager's selector that verify followed, and its
+    root variable where it names the shim's own root, are vouched too:
+    verify passed them into its run of the shim. Not on it, whatever the value:
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
     `BASH_ENV`, `GIT_*` but `GIT_ASKPASS`, and every name a tool's
     inventory classes as a switch, redirect, hook or selector.
@@ -479,6 +488,23 @@ root-owned system configs.
     `sch verify` fails on `WEAK` only with `--strict`; `sch apply`, with
     `--agent-host` or without, does not run verify, so nothing here can
     fail an apply.
+  - What honest sessions see (measured in round 63.1: 48 container
+    sessions, and 7 on GitHub's ubuntu-24.04 and macos-15 runners; no row
+    became `GAP`). No `OK` gate row changes in a plain login, an Ubuntu GNOME
+    desktop session, VS Code installed from the .deb, pam_tmpdir, a moved
+    `XDG_CACHE_HOME`, nix home-manager, a venv, conda, pyenv, nodenv, asdf,
+    mise and volta shims (a selector naming an installed release is
+    followed, and the selectors row is `OK`), the official node, python,
+    ruby, php and composer images, the golang image with `GOPATH` empty,
+    or macOS Terminal. These stay `WEAK`, naming the variable: VS Code's
+    git askpass names where the editor is not root-owned (the macOS app,
+    Remote-SSH, Dev Containers), because git runs that program;
+    setup-python's `LD_LIBRARY_PATH` on Linux runners, because it loads
+    libraries into every program from the runner's tool cache, which any
+    local account can write (mode 0777); pnpm/action-setup's `PNPM_HOME`, which the redirect row names;
+    the golang image's `GOPATH=/go`, a world-writable module cache;
+    Flatpak VS Code, nix-shell and mise's own settings, each of which
+    changes where settings or tools come from.
   - The threat model is decision 62's, unchanged. The list bounds what an
     honest session, or the environment a repository's settings bring in,
     can do unseen; it is no defence against code already running.

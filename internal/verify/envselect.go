@@ -376,11 +376,16 @@ func (c *runCtx) checkVersionSelectors() {
 		if len(tools) == 0 {
 			continue
 		}
+		// A followed name verify passed into its run of the shim, so the
+		// rows describe what runs with it; a root variable at the shim's
+		// own root is one such and is no selector (selectorsSet).
+		for _, n := range followed {
+			c.envOK[n] = true
+		}
 		var not, done []string
 		for _, n := range m.selectorsSet(c) {
 			if slices.Contains(followed, n) {
 				done = append(done, n)
-				c.envOK[n] = true
 			} else {
 				not = append(not, n)
 				c.envNamed[n] = true

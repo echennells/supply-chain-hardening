@@ -206,6 +206,10 @@ var vouchedEnv = []vouch{
 		why: "Server-side connection data, while SHLVL is 1 or more (below that, Ubuntu's bash -c reads ~/.bashrc when SSH_CLIENT is set).", src: "ssh(1) ENVIRONMENT; " + vsRuntime},
 	{name: "SSH_CONNECTION", why: vwSession, src: "ssh(1) ENVIRONMENT; " + vsInv},
 	{name: "SSH_TTY", why: vwSession, src: "ssh(1) ENVIRONMENT; " + vsInv},
+	// Proxies: the proxy names themselves change where requests go and are
+	// named on their own row; these only exempt hosts from one.
+	{name: "NO_PROXY", why: "Can only exempt hosts from a proxy, so a request goes direct to the host it names; it never sends one elsewhere.", src: vsInv + "; curl(1) (git)"},
+	{name: "no_proxy", why: "As NO_PROXY.", src: vsInv + "; curl(1) (git)"},
 	// Temporary directories.
 	{name: "TMPDIR", ok: func(c *runCtx, v string) bool { return c.safeTempDir(v) },
 		why: "At /tmp, macOS's per-login directory, or a directory only the user and root can write (pam_tmpdir's /tmp/user/<uid>): node's compile cache under it then holds only what the user's own runs put there; the other tools make unique scratch directories.", src: vsInv + "; tmpdirMoved"},
@@ -223,12 +227,14 @@ var vouchedEnv = []vouch{
 	{name: "GITHUB_SERVER_URL", ok: func(_ *runCtx, v string) bool { return v == "https://github.com" },
 		why: "At GitHub's own server only: pnpm and bun build git URLs from it.", src: vsGH},
 	{name: "GITHUB_TOKEN", why: "A credential: tools use it to authenticate to GitHub, not to pick what to fetch.", src: vsGH},
-	{re: regexp.MustCompile(`^GITHUB_(ACTION|ACTION_PATH|ACTION_REF|ACTION_REPOSITORY|ACTOR|ACTOR_ID|GRAPHQL_URL|BASE_REF|HEAD_REF|ENV|OUTPUT|PATH|STATE|STEP_SUMMARY|EVENT_NAME|EVENT_PATH|JOB|REF|REF_NAME|REF_PROTECTED|REF_TYPE|REPOSITORY|REPOSITORY_ID|REPOSITORY_OWNER|REPOSITORY_OWNER_ID|RETENTION_DAYS|RUN_ATTEMPT|RUN_ID|RUN_NUMBER|SHA|TRIGGERING_ACTOR|WORKFLOW|WORKFLOW_REF|WORKFLOW_SHA|WORKSPACE|USER|CODESPACES_PORT_FORWARDING_DOMAIN)$`),
+	{re: regexp.MustCompile(`^GITHUB_(ACTION|ACTION_PATH|ACTION_REF|ACTION_REPOSITORY|ACTOR|ACTOR_ID|GRAPHQL_URL|BASE_REF|HEAD_REF|ENV|OUTPUT|PATH|STATE|STEP_SUMMARY|EVENT_NAME|EVENT_PATH|JOB|REF|REF_NAME|REF_PROTECTED|REF_TYPE|REPOSITORY|REPOSITORY_ID|REPOSITORY_OWNER|REPOSITORY_OWNER_ID|RETENTION_DAYS|RUN_ATTEMPT|RUN_ID|RUN_NUMBER|SHA|TRIGGERING_ACTOR|WORKFLOW|WORKFLOW_REF|WORKFLOW_SHA|WORKSPACE|USER|CODESPACES_PORT_FORWARDING_DOMAIN|ARTIFACTS|ARTIFACTS_LIST)$`),
 		name: "GITHUB_<job metadata>", why: vwCI, src: vsGH},
 	{re: regexp.MustCompile(`^RUNNER_(OS|ARCH|NAME|ENVIRONMENT|TEMP|TOOL_CACHE|WORKSPACE|TRACKING_ID|DEBUG)$`), name: "RUNNER_<job metadata>", why: vwCI, src: vsGH},
-	{re: regexp.MustCompile(`^ACTIONS_(ORCHESTRATION_ID|RUNNER_ACTION_ARCHIVE_CACHE|ID_TOKEN_REQUEST_URL|ID_TOKEN_REQUEST_TOKEN)$`), name: "ACTIONS_<job metadata>",
+	{re: regexp.MustCompile(`^ACTIONS_(ORCHESTRATION_ID|RUNNER_ACTION_ARCHIVE_CACHE|RUNNER_RETURN_JOB_RESULT_FOR_HOSTED|ID_TOKEN_REQUEST_URL|ID_TOKEN_REQUEST_TOKEN)$`), name: "ACTIONS_<job metadata>",
 		why: vwCI + " The OIDC request names let npm and pnpm publish with provenance; they pick nothing an install takes.", src: vsGH},
 	{name: "ImageOS", why: vwCI, src: vsGH},
+	{name: "ENABLE_RUNNER_TRACING", why: vwCI + " The hosted runner's own setting.", src: "hosted runners' step environment (round 63.1 probe); " + vsNotRead},
+	{name: "HCA_CLOUD_PROVIDER", why: vwCI + " The hosted runner's host agent's own record.", src: "hosted runners' step environment (round 63.1 probe); " + vsNotRead},
 	{name: "ImageVersion", why: vwCI, src: vsGH},
 	{name: "AGENT_TOOLSDIRECTORY", why: "The runner's tool cache, read by setup actions only.", src: vsGH},
 	{name: "ACCEPT_EULA", why: vwOtherSDK, src: vsGH},
@@ -240,6 +246,8 @@ var vouchedEnv = []vouch{
 	{re: regexp.MustCompile(`^GOROOT_[0-9]+_[0-9]+_(X64|ARM64|AARCH64)$`), name: "GOROOT_<version>_<arch>",
 		why: "The runner's record of a go in its tool cache: go reads GOROOT, never these names; setup-go puts the release asked for on PATH.", src: vsGH + "; go help environment"},
 	{name: "ANDROID_*", why: vwOtherSDK, src: vsGH},
+	{re: regexp.MustCompile(`^XCODE_[0-9]+(_[0-9]+)*_DEVELOPER_DIR$`), name: "XCODE_<version>_DEVELOPER_DIR",
+		why: "The macOS runner's record of each Xcode it holds: xcrun and xcode-select read DEVELOPER_DIR, never these names.", src: vsGH + "; xcrun(1)"},
 	{re: regexp.MustCompile(`^DOTNET_(NOLOGO|SKIP_FIRST_TIME_EXPERIENCE|MULTILEVEL_LOOKUP|CLI_TELEMETRY_OPTOUT|RUNNING_IN_CONTAINER|USE_POLLING_FILE_WATCHER)$`), name: "DOTNET_<first-run and telemetry>",
 		why: vwOtherSDK + " These only quiet the dotnet CLI's banner and telemetry or tune its file watcher.", src: vsGH},
 	{name: "ANT_HOME", why: vwOtherSDK, src: vsGH},
@@ -270,6 +278,9 @@ var vouchedEnv = []vouch{
 	{name: "Python_ROOT_DIR", why: "A CMake hint (FindPython): read by CMake only, in a native build.", src: "actions/setup-python find-python.ts; " + vsNotRead},
 	{name: "Python2_ROOT_DIR", why: "As Python_ROOT_DIR.", src: "actions/setup-python find-python.ts; " + vsNotRead},
 	{name: "Python3_ROOT_DIR", why: "As Python_ROOT_DIR.", src: "actions/setup-python find-python.ts; " + vsNotRead},
+	{name: "PKG_CONFIG_PATH", ok: func(_ *runCtx, v string) bool { return absList(v) },
+		why: "Where every entry is absolute: read by pkg-config alone, which runs only inside a native build a gate has already let run (a build script, a gem's extconf.rb, an allowed wheel build), to pick the .pc files that build reads; no covered tool's gate, source or release reads it, and no cloned project's directory is on it.",
+		src: "pkg-config(1) ENVIRONMENT; actions/setup-python find-python.ts; " + vsNotRead},
 	// Images.
 	{name: "container", why: "Set by podman, systemd-nspawn and flatpak for the container's init: detection only.", src: vsRuntime},
 	{name: "DEBIAN_FRONTEND", why: "apt and debconf's prompts: no covered tool reads it.", src: vsRuntime},
@@ -323,6 +334,7 @@ var vouchedEnv = []vouch{
 	{name: "RBENV_SHELL", why: vwShellRC, src: "rbenv libexec/rbenv-init; " + vsNotRead},
 	{name: "GOENV_SHELL", why: vwShellRC, src: "goenv libexec/goenv-init; " + vsInv},
 	{name: "PYENV_VIRTUALENV_INIT", why: vwShellRC, src: "pyenv-virtualenv bin/pyenv-virtualenv-init; " + vsNotRead},
+	{name: "MISE_SHELL", why: vwShellRC, src: "mise src/env.rs:17 (`mise activate` sets it for its hook; it picks no release); " + vsInv},
 	{name: "NODENV_ROOT", why: "The nodenv shim exports its own, so the session's is not read by it.", src: vsInv},
 	{name: "RBENV_ROOT", why: "The rbenv shim exports its own, so the session's is not read by it.", src: vsInv},
 	{name: "GOENV_ROOT", why: "The goenv shim exports its own, so the session's is not read by it.", src: vsInv},
@@ -393,6 +405,18 @@ func (c *runCtx) rootFile(v string) bool {
 func (c *runCtx) rootCommand(v string) bool {
 	f := strings.Fields(strings.TrimLeft(strings.TrimSpace(v), "|-"))
 	return len(f) > 0 && c.rootFile(f[0])
+}
+
+// absList reports whether v is a ":"-separated list of absolute paths, none
+// empty (an empty or relative entry names a place under the working
+// directory).
+func absList(v string) bool {
+	for _, p := range strings.Split(v, ":") {
+		if !absPath(p) {
+			return false
+		}
+	}
+	return v != ""
 }
 
 // xdgAtDefault reports whether v is the XDG name's own default under the
