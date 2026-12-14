@@ -470,6 +470,7 @@ func TestD59_FamilyOwnValues(t *testing.T) {
 		"/usr/lib/node_modules/npm/bin/npm-cli.js":                        "#!/usr/bin/env node\n",
 		"/usr/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js": "x\n",
 		"/opt/zzv/node_modules/node-gyp/bin/node-gyp.js":                  "x\n",
+		"/usr/lib/node_modules/zzv/node_modules/node-gyp/bin/node-gyp.js": "x\n",
 	}
 	links := map[string]string{"/usr/bin/npm": "../lib/node_modules/npm/bin/npm-cli.js"}
 	for v, named := range map[string]bool{
@@ -477,6 +478,9 @@ func TestD59_FamilyOwnValues(t *testing.T) {
 		"/opt/zzv/node_modules/node-gyp/bin/node-gyp.js":                      true,
 		"/usr/lib/node_modules/npm/bin/npm-cli.js":                            true,
 		"/usr/lib/node_modules/npm/node_modules/zzv/node-gyp/bin/node-gyp.js": true,
+		// another package's node-gyp, beside npm's: npm's own tree is where
+		// its link leads, not where the link is (mutant N03, round 3)
+		"/usr/lib/node_modules/zzv/node_modules/node-gyp/bin/node-gyp.js": true,
 	} {
 		rep := d58Run(t, tools, map[string]string{"npm_config_node_gyp": v}, files, links)
 		if got := strings.Contains(zfu3Row(rep, d59Unrev).Detail, "npm_config_node_gyp"); got != named {
