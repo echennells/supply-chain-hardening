@@ -529,9 +529,9 @@ root-owned system configs.
     `sch verify` fails on `WEAK` only with `--strict`; `sch apply`, with
     `--agent-host` or without, does not run verify, so nothing here can
     fail an apply.
-  - What honest sessions see (measured in round 2 of this list, review
-    EVV1-5: 84 container sessions, as a new user and, for the Dev
-    Containers and node images, as the image's own user too, and 8 on
+  - What honest sessions see (measured in rounds 2 and 3 of this list,
+    review EVV1-5: 84 container sessions, as a new user and, for the Dev
+    Containers and node images, as the image's own user too, and 10 on
     GitHub's ubuntu-24.04 and macos-15 runners). No `OK` gate row changes
     in a plain login, a command run over ssh or by `bash -c` with no
     `SHLVL` set (bash gives it `SHLVL=0`), a command Claude Code runs,
@@ -551,18 +551,22 @@ root-owned system configs.
     pnpm/action-setup's `PNPM_HOME`, which the redirect row names; the
     golang image's `GOPATH=/go`, a world-writable module cache; Codespaces'
     own names; Flatpak VS Code, nix-shell and mise's own settings, each of
-    which changes where settings or tools come from. Decision 66 makes
-    these `GAP`, as it asks, where verify said "not installed" before: a
-    tool the shell would run from a file or directory other accounts can
-    write. That is the node images' yarn (its files keep the archive's
-    owner, uid 503), the Dev Containers images' npm-global, Go and Cargo
-    directories (group-writable by a group the user is in, or mode 0777),
-    the rust image's `/usr/local/cargo/bin` (0777), the tool cache on
-    GitHub's Linux runners (0777) and Homebrew's prefix on macOS
-    (writable by the admin group); and pnpm/action-setup's pnpm, which is
-    under `node_modules`. With such a tool on it, `PATH` is not vouched, so
-    the other tools' `OK` rows are `WEAK` (the node images' npm, and npm
-    and go on the macOS runner).
+    which changes where settings or tools come from. No session has a
+    decision 66 row: decision 67 has verify ask the copy the shell runs
+    wherever other accounts could write it, so the node images' yarn (its
+    files keep the archive's owner, uid 503), the Dev Containers images'
+    npm-global, Go and Cargo directories (group-writable, or mode 0777),
+    the rust image's `/usr/local/cargo/bin` (0777), the runners' tool
+    cache (0777), Homebrew's prefix on macOS (writable by the admin group)
+    and pnpm/action-setup's `~/setup-pnpm/node_modules/.bin` are checked
+    like any other copy. What they show is the tool's own state, `GAP`
+    where it is: Yarn 1.22 Classic (no age gate) in the node and Dev
+    Containers JavaScript images; pnpm 12.21.0 there, which does not report
+    `blockExoticSubdeps`; Cargo's cooldown in the rust images, whose
+    `CARGO_HOME` is outside HOME, so `--home-only` does not write it; and on
+    the runners Maven's, Gradle's and NuGet's files, which `sch apply` does
+    not write because its own probe, still strict, does not run tools from
+    those directories.
   - The threat model is decision 62's, unchanged. The list bounds what an
     honest session, or the environment a repository's settings bring in,
     can do unseen; it is no defence against code already running.
