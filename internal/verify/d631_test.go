@@ -296,7 +296,7 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 	}
 	base := d631Base(t, s, d631Need...)
 	for _, tc := range []struct{ name, val string }{
-		{"SHLVL", "0"}, {"SHLVL", "x"}, {"TZ", "/work/zzv-tz"}, {"TZ", ":/work/zzv-tz"}, {"TZ", "Etc/../../work/zzv"},
+		{"TZ", "/work/zzv-tz"}, {"TZ", ":/work/zzv-tz"}, {"TZ", "Etc/../../work/zzv"},
 		{"LANG", "/work/zzv-locale"}, {"LC_ALL", "/work/zzv-locale"}, {"TERM", "../zzv"}, {"SHELL", "/home/u/zzv-sh"},
 		{"LESS", "+!zzv"}, {"LESS", "--lesskey-file=zzv"}, {"LESSOPEN", "| /home/u/zzv-sh %s"}, {"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"},
 		{"XDG_CONFIG_HOME", "/work/zzv-config"}, {"XDG_RUNTIME_DIR", "/tmp/zzv-mine"}, {"TEMPDIR", "/tmp/zzv-mine"},
@@ -363,14 +363,18 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 			t.Errorf("PKG_CONFIG_PATH=%q: %+v, want vouched %v", v, r, want)
 		}
 	}
-	// SSH_CLIENT is vouched for only beside a SHLVL of 1 or more.
-	rep, _ := d631Run(t, d631With(s, map[string]string{"SSH_CLIENT": "10.0.0.1 5555 22"}))
-	if r := zfu3Row(rep, "env unvouched variables"); !strings.Contains(r.Detail, "SSH_CLIENT") {
-		t.Errorf("SSH_CLIENT without SHLVL: %+v", r)
-	}
-	rep, _ = d631Run(t, d631With(s, map[string]string{"SSH_CLIENT": "10.0.0.1 5555 22", "SHLVL": "1"}))
-	if r := zfu3Row(rep, "env unvouched variables"); r.Protection != "" {
-		t.Errorf("SSH_CLIENT with SHLVL=1: %+v", r)
+	// A command run over ssh (sshd starts the login shell with -c) or by
+	// bash -c from an environment with no SHLVL gets SHLVL=0: bash 5.2
+	// execs the last command and lowers the level first (MEASURED, round
+	// 63.1). SHLVL and SSH_CLIENT are vouched for at any value.
+	for _, env := range []map[string]string{
+		{"SSH_CLIENT": "10.0.0.1 5555 22", "SSH_CONNECTION": "10.0.0.1 5555 10.0.0.2 22", "SHLVL": "0"},
+		{"SSH_CLIENT": "10.0.0.1 5555 22"}, {"SHLVL": "0"}, {"SHLVL": "x"}, {"SHLVL": "1"},
+	} {
+		rep, _ := d631Run(t, d631With(s, env))
+		if !slices.Equal(rep.Rows, base.Rows) {
+			t.Errorf("%v: rows changed, want them vouched (unvouched row: %+v)", slices.Sorted(maps.Keys(env)), zfu3Row(rep, "env unvouched variables"))
+		}
 	}
 }
 

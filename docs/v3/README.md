@@ -443,7 +443,7 @@ root-owned system configs.
     `EDITOR`, `PAGER`, `LESSOPEN`, ...). The narrower scope keeps a Node
     setting off pip's rows; the wider one is the safe side for a name
     nothing has read.
-  - What is on it (245 entries: 233 names, 5 prefixes and 7 name rules; 28
+  - What is on it (245 entries: 233 names, 5 prefixes and 7 name rules; 26
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; the GitHub runner's job metadata and its other SDKs'
@@ -453,9 +453,7 @@ root-owned system configs.
     (`PYENV_SHELL`, `MISE_SHELL`, `NVM_DIR`, `DIRENV_DIR`, ...); and
     `NO_PROXY`, which can only exempt hosts from a proxy (the proxy names
     themselves stay named). Some only at values that
-    cannot load code or pick a file: `SHLVL` a number of 1 or more (below
-    that, Ubuntu's `bash -c` reads `~/.bashrc`), `TZ` a zone name, not a
-    path, `LANG` and `LC_*` without `/`, `LESS` without `+` or `=`,
+    cannot load code or pick a file: `TZ` a zone name, not a path, `LANG` and `LC_*` without `/`, `LESS` without `+` or `=`,
     `LESSOPEN` and `LESSCLOSE` running a root-owned program, `SHELL` and
     `GIT_ASKPASS` a root-owned file, `ZDOTDIR` the home, `XDG_CONFIG_HOME`
     its default, `TMPDIR`, `TMP` and `TEMP` `/tmp`, macOS's per-login
@@ -490,7 +488,8 @@ root-owned system configs.
     fail an apply.
   - What honest sessions see (measured in round 63.1: 48 container
     sessions, and 7 on GitHub's ubuntu-24.04 and macos-15 runners; no row
-    became `GAP`). No `OK` gate row changes in a plain login, an Ubuntu GNOME
+    became `GAP`). No `OK` gate row changes in a plain login, a command run
+    over ssh or by `bash -c` with no `SHLVL` set (bash gives it `SHLVL=0`), an Ubuntu GNOME
     desktop session, VS Code installed from the .deb, pam_tmpdir, a moved
     `XDG_CACHE_HOME`, nix home-manager, a venv, conda, pyenv, nodenv, asdf,
     mise and volta shims (a selector naming an installed release is

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -88,8 +87,7 @@ var vouchedEnv = []vouch{
 		why: "The login shell, where it is a root-owned program: npm, pnpm, Yarn, bun and Composer run scripts with sh, never $SHELL; ssh runs a configured ProxyCommand through it.", src: vsInv + "; " + vsRuntime},
 	{name: "PWD", why: "The shell's working directory: shells, glibc, go and git use it only where it names the same directory as \".\".", src: vsInv + "; " + vsRuntime},
 	{name: "OLDPWD", why: vwSession, src: vsRuntime},
-	{name: "SHLVL", ok: func(_ *runCtx, v string) bool { return shellLevel(v) },
-		why: "The shell's nesting level, at 1 or more: below that, Ubuntu's bash -c reads ~/.bashrc where stdin is a socket or SSH_CLIENT is set.", src: vsRuntime},
+	{name: "SHLVL", why: "The shell's nesting level, at any value: a command run over ssh, or by bash -c with none set, gets 0 (bash execs it and lowers the level first, MEASURED in bash 5.2). The one thing it changes is that a bash started as bash -c under ssh at level 0 reads the user's own ~/.bashrc, as the ssh session's shell already did; the covered tools run sh, and bash run as sh reads no startup file.", src: "bash 5.2 shell.c run_startup_files (SSH_SOURCE_BASHRC), variables.c adjust_shell_level; " + vsRuntime},
 	{name: "_", why: "The shell's last command: bookkeeping, overwritten by bash and zsh.", src: vsRuntime},
 	{name: "HOSTNAME", why: vwSession, src: vsInv + "; " + vsRuntime},
 	{name: "HOSTTYPE", why: vwSession, src: vsRuntime},
@@ -202,8 +200,7 @@ var vouchedEnv = []vouch{
 	// SSH.
 	{name: "SSH_AUTH_SOCK", why: "The ssh agent's socket: keys for authentication only.", src: "ssh(1) ENVIRONMENT; " + vsRuntime},
 	{name: "SSH_AGENT_PID", why: vwSession, src: "ssh-agent(1)"},
-	{name: "SSH_CLIENT", ok: func(c *runCtx, _ string) bool { return shellLevel(c.env["SHLVL"]) },
-		why: "Server-side connection data, while SHLVL is 1 or more (below that, Ubuntu's bash -c reads ~/.bashrc when SSH_CLIENT is set).", src: "ssh(1) ENVIRONMENT; " + vsRuntime},
+	{name: "SSH_CLIENT", why: "Server-side connection data; with SHLVL 0 it makes a bash -c read the user's own ~/.bashrc (see SHLVL).", src: "ssh(1) ENVIRONMENT; " + vsRuntime},
 	{name: "SSH_CONNECTION", why: vwSession, src: "ssh(1) ENVIRONMENT; " + vsInv},
 	{name: "SSH_TTY", why: vwSession, src: "ssh(1) ENVIRONMENT; " + vsInv},
 	// Proxies: the proxy names themselves change where requests go and are
@@ -361,12 +358,6 @@ var vouchedEnv = []vouch{
 
 // noSlash: a value with no "/", so a name, never a path.
 func noSlash(_ *runCtx, v string) bool { return !strings.Contains(v, "/") }
-
-// shellLevel: an integer of 1 or more.
-func shellLevel(v string) bool {
-	n, err := strconv.Atoi(v)
-	return err == nil && n >= 1
-}
 
 // tzName: a time zone ID (or a POSIX rule), not a file path: no leading
 // '/', none after the optional ':', and no ".." element.
