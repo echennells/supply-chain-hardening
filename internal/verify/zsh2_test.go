@@ -102,12 +102,13 @@ func TestZSH2_2EveryVariableIsClassified(t *testing.T) {
 const zsh22Mark = "zsh22-value-never-printed"
 
 // zsh22Preferences is decision 43's classification as this round settled
-// it (notes: 2e-zshenv-followup-round-1.md), held here apart from
-// envclass.go: the behaviour test expects a preference's note for these and
-// WEAK for every other variable, so a protective variable moved to the
-// preferences fails it, whatever envclass.go says.
+// it (notes: 2e-zshenv-followup-round-1.md), less NPM_CONFIG_SAVE_EXACT,
+// which decision 47 makes protective, held here apart from envclass.go: the
+// behaviour test expects a preference's note for these and WEAK for every
+// other variable, so a protective variable moved to the preferences fails
+// it, whatever envclass.go says.
 var zsh22Preferences = []string{
-	"NPM_CONFIG_AUDIT", "NPM_CONFIG_FUND", "NPM_CONFIG_SAVE_EXACT", "NPM_CONFIG_UPDATE_NOTIFIER",
+	"NPM_CONFIG_AUDIT", "NPM_CONFIG_FUND", "NPM_CONFIG_UPDATE_NOTIFIER",
 	"PIP_DISABLE_PIP_VERSION_CHECK", "PYTHONDONTWRITEBYTECODE", "UV_LINK_MODE",
 }
 

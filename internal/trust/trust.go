@@ -847,6 +847,38 @@ func (h *Handle) at(name string, want kind) (*Handle, error) {
 	return got, err
 }
 
+// MissingInSticky reports whether dir has no entry name, where dir is a
+// root-owned sticky directory inside a directory the policy trusts: the mode
+// of /tmp, or of the official ruby images' /usr/local/bundle. The walk
+// refuses such a directory (anyone may write it), so a caller that only needs
+// to know whether a file is there now cannot ask OpenFile. The answer holds
+// for this moment only: anyone may create name later. False whenever any of
+// that does not hold, or the entry is there, or it cannot be told.
+func (r *Resolver) MissingInSticky(dir, name string, p Policy) bool {
+	const modeSticky = 0o1000 // S_ISVTX in st_mode, on Linux and macOS alike
+	if ValidName(name) != nil || dir == "/" || ValidName(filepath.Base(dir)) != nil {
+		return false
+	}
+	h, err := r.OpenDir(filepath.Dir(dir), p)
+	if err != nil {
+		return false
+	}
+	defer h.Close()
+	fd, err := unix.Openat(h.Fd(), filepath.Base(dir), walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil {
+		return false
+	}
+	if info := StatInfo(&st); !info.IsDir() || info.UID != 0 || info.Mode&modeSticky == 0 {
+		return false
+	}
+	return errors.Is(unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
+}
+
 // ValidName checks one directory entry name: not empty, not "." or "..", no
 // "/" and no NUL, at most 255 bytes.
 func ValidName(name string) error {

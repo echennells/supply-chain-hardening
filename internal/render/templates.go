@@ -665,6 +665,16 @@ export NPM_CONFIG_ALLOW_GIT=none
 `)
 	w.line("export pnpm_config_minimum_release_age=", itoa(policy.PnpmMinReleaseAgeMinutes(d.h)))
 	w.line("export pnpm_config_minimum_release_age_exclude=", shellQuote(d.pnpmExcludes))
+	// Decision 50 (v3's, not v2's: rule 1.11; TestRenderMatchesV2 puts it
+	// into v2's bytes as v3Additions).
+	w.text(`# pnpm 11+ installs a release younger than minimumReleaseAge, where no older
+# one fits the range, when minimumReleaseAgeStrict is off. 11.0.0 to 11.0.3 and
+# 12.0.0 to 12.2.1 leave it off when nothing sets it, and a project's
+# pnpm-workspace.yaml can turn it off; this outranks both, and only the word
+# true turns it on (MEASURED, decision 50; not in v2). pnpm 10 is strict
+# whatever it says.
+export pnpm_config_minimum_release_age_strict=true
+`)
 	w.text(`
 # === Python (pip / uv) ===
 `)

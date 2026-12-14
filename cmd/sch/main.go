@@ -647,6 +647,13 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	if rootErr != nil {
 		rootFailSuffix = "; root half failed"
 	}
+	if suffix, stop := uncheckedSummary(append(slices.Clone(userRs), rootRs...), preflight, f.opts); suffix != "" {
+		rootFailSuffix = suffix + rootFailSuffix
+		if stop != "" {
+			failed = true
+			fmt.Fprintln(stderr, stop)
+		}
+	}
 	switch {
 	case preflight:
 		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
@@ -660,6 +667,29 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	return exit(failed)
 }
 
+// uncheckedSummary (ZFU1-1) is what a run's summary says of the results in
+// rs only root's run can check (report.Unchecked, ZSH2-1): their count
+// (suffix, "" when there are none); and, for a preflight with the env layer
+// asked for (not the default), where an apply refuses the whole run if root
+// does not take the file, the line that says the preview cannot say the run
+// would go through (stop): the preflight then exits 1.
+func uncheckedSummary(rs []report.Result, preflight bool, o root.Options) (suffix, stop string) {
+	n := 0
+	for _, r := range rs {
+		if r.Outcome == report.Unchecked {
+			n++
+		}
+	}
+	if n == 0 {
+		return "", ""
+	}
+	suffix = fmt.Sprintf(", %d unchecked", n)
+	if preflight && o.EnvLayer && !o.EnvLayerDefault {
+		stop = "sch: only root can check the unchecked line, and with the env layer asked for, sch apply refuses the whole run if root does not take that file: sch apply --dry-run asks root"
+	}
+	return suffix, stop
+}
+
 // zshenvNotes is notes with the note on the env layer in /etc/zshenv that
 // root's result for it calls for, in its results (rs, run in this process) or
 // in its report (out, through sudo): policy.ZshenvOnlyZsh where the block is
@@ -671,12 +701,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 // preflight, a dry run, or a run a refusal stopped), so the note says what
 // an apply would do.
 func zshenvNotes(notes []string, rs []report.Result, out string, preview bool) []string {
-	notes = slices.DeleteFunc(notes, func(n string) bool { return n == policy.ZshenvOnlyZsh })
+	notes = slices.DeleteFunc(notes, func(n string) bool { return n == policy.ZshenvOnlyZsh || n == policy.ZshenvOwnerGroupOnly })
 	outcome, detail := zshenvResult(rs, out)
 	switch {
 	case outcome == report.Kept:
 		earlier := strings.Contains(detail, "from an earlier apply") || strings.Contains(detail, "an earlier apply wrote")
 		return append(notes, policy.ZshenvKeptNote(preview, earlier))
+	case (outcome == "unchanged" || outcome != "" && report.Changes(outcome)) && strings.Contains(detail, root.ZshenvOwnerGroupOnly):
+		// ZFU1-6: the kept mode keeps other accounts' zsh out of the file.
+		return append(notes, policy.ZshenvOwnerGroupOnly)
 	case outcome == "unchanged" || outcome != "" && report.Changes(outcome):
 		return append(notes, policy.ZshenvOnlyZsh)
 	}

@@ -25,8 +25,9 @@ import (
 // default apply writes the block (a root 0600 file) or leaves the file alone
 // (the owner may not read it, others may: kept). The preview now says the
 // file is unchecked, and what root's apply does in each case; it refuses
-// nothing. With --env-layer asked for it says root's apply refuses in the
-// second case. The apply as root is the measure the preview must agree with.
+// nothing. With --env-layer asked for it says root's apply refuses where it
+// does not take the file. (ZFU1-1: what a stat tells, the 0044 file among
+// it, is judged, not unchecked.) The apply as root is the measure the preview must agree with.
 // CONTROL: on 3807685 the preview's outcome is refused, naming
 // "permission denied".
 func TestZSH2_1PreviewOfAZshenvOnlyRootMayRead(t *testing.T) {
@@ -38,7 +39,8 @@ func TestZSH2_1PreviewOfAZshenvOnlyRootMayRead(t *testing.T) {
 		apply    string // the default apply's outcome, as root
 	}{
 		{"root's 0600 file", 0, 0, 0o600, "replaced"},
-		{"the person's 0044 file", testfs.UID, testfs.UserGID, 0o044, report.Kept},
+		// ZFU1-1: the person's 0044 file, whose mode root does not keep, is
+		// judged from a stat now (TestZFU1_1PreviewJudgesWhatAStatTells).
 	} {
 		for _, flag := range []string{"default", "env-layer"} {
 			t.Run(tc.name+" "+flag, func(t *testing.T) {

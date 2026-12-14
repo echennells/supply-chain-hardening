@@ -84,10 +84,20 @@ type runCtx struct {
 	wantEnvLayer bool
 	wantPnpmRC   bool
 	checkedTools map[string]string // tool -> virtual path graded
-	report       *Report
-	skipWorkdir  bool
-	foundGradle  bool
-	foundMaven   bool
+	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
+	pipVer       policy.Version    // the pip found, when it reported a version (pipConfigDirs)
+	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
+	pnpmGot      map[string]string // pnpm config get answers, asked once (pnpmOwn)
+	npmCfg       map[string]any    // npm config list --json in a clean environment (npmOwn)
+	goRoot       string            // GOROOT the go found reports in a clean environment (decision 60)
+	judgedEnv    map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
+	// layerCompared: envKey of each env layer variable whose value the
+	// propagation row compared with this session's (ZFU2f-10).
+	layerCompared map[string]bool
+	report        *Report
+	skipWorkdir   bool
+	foundGradle   bool
+	foundMaven    bool
 }
 
 // UserRecordPath returns the per-user record.json path under xdg.
@@ -430,7 +440,11 @@ func (c *runCtx) runUserChecks() {
 	}
 	c.checkRebuildDrift()
 	c.checkEnvLayerPropagation()
-	c.checkRedirectEnvVars()
+	// The redirect row and decision 59's row stand here, but are worked out
+	// after the tools' checks: a switch set to a tool's own value points
+	// nowhere new, and that needs the tool's answer (codeswitch.go).
+	envRowsAt := len(c.report.Rows)
+	c.checkNonCanonicalEnvNames()
 	c.checkRootToolOwnership(true)
 	c.checkSystemNpmrcCredentials()
 	c.checkUserNpmrcCredentials()
@@ -451,6 +465,12 @@ func (c *runCtx) runUserChecks() {
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
 	c.checkPathReachability()
+	n := len(c.report.Rows)
+	c.checkRedirectEnvVars()
+	c.checkUnreviewedEnvNames()
+	c.checkVersionSelectors()
+	c.report.moveRows(n, envRowsAt)
+	c.gradeCodeSwitches()
 }
 
 func (c *runCtx) checkRebuildDrift() {
@@ -627,12 +647,9 @@ func (z zshenvSeen) why() (string, bool) {
 // /etc/zshenv (root's record names the file) now that sch does not take it.
 func (z zshenvSeen) earlierBlock() string {
 	const keep = "; while the file is so, sch apply neither updates it nor, with --env-layer=false, takes it out"
-	intact := z.readErr == nil && z.ent.Kind == safefs.Regular && envfile.Zshenv.Intact(z.data)
-	switch {
-	case intact && (z.zwcErr != nil || z.zwc != safefs.Missing):
-		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file and not /etc/zshenv.zwc" + keep
-	case intact:
-		return "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" + keep
+	if z.readErr == nil && z.ent.Kind == safefs.Regular && envfile.Zshenv.Intact(z.data) {
+		// ZFU1-2: in force only past the host's lines above it.
+		return root.ZshenvBlockInForce(envfile.Zshenv.AboveIntact(z.data), z.zwcErr != nil || z.zwc != safefs.Missing) + keep
 	}
 	return "an earlier apply wrote sch's block in it (root's record names the file): what of that block the change kept is still in force, with that apply's values" + keep
 }
@@ -640,6 +657,10 @@ func (z zshenvSeen) earlierBlock() string {
 // whyNot is why without what an earlier block leaves in force.
 func (z zshenvSeen) whyNot() (string, bool) {
 	switch err := z.readErr; {
+	case (errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)) && z.mode&0o004 != 0:
+		// ZFU1-7: the mode lets others read it, so something else denies
+		// this account: an ACL, or another access policy.
+		return fmt.Sprintf("this account cannot read /etc/zshenv, though its mode (%04o) lets every account read it: an ACL or another access policy denies it, so its zsh skips the file and sch's block with it; applying again does not change that, and sch does not take a file with an ACL", z.mode), false
 	case errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM):
 		// ZSH1-4: re-running apply does not help, it keeps the mode.
 		return fmt.Sprintf("this account cannot read /etc/zshenv (mode %04o), so its zsh skips the file and sch's block with it; sch apply keeps the file's mode, so applying again does not change that: a mode every account may read (0644) does", z.mode), false
@@ -685,6 +706,9 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			reason = "applied with --home-only (writes no system env layer)"
 		} else if c.opts.ApplyRun {
 			reason = "skipped during --apply-run (start a new login shell to check propagation)"
+		} else if left := c.earlierEnvLayer(); left != "" {
+			c.report.add(StatusWEAK, EvidencePresent, "env layer propagation", left+c.zshShells(), rowMeta{skipTools: true})
+			return
 		}
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", reason, rowMeta{skipTools: true})
 		return
@@ -735,29 +759,41 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	// value, and an unset one is taken the same way here. Decision 45: a
 	// protective variable at least as strict as the layer's (envOrders) is a
 	// note too; a weaker value, or one sch cannot compare, counts.
+	// Decision 52 (ZFU2-4): every spelling of the variable its tool reads
+	// (envcase.go) is this session's value of it, and each is judged and
+	// named: which wins where several are set depends on their order in the
+	// environment, which sch does not see.
 	present, protective := 0, 0
 	var missing, differ, stricter, prefOwn, prefUnset []string
+	c.layerCompared = map[string]bool{}
 	for _, v := range vars {
-		got, set := c.env[v.name]
+		if v.known {
+			c.layerCompared[envKey(v.name)] = true
+		}
+		spell := envSpellings(c.env, v.name)
 		switch pref := envPreference(v.name); {
-		case pref && !set:
+		case pref && len(spell) == 0:
 			prefUnset = append(prefUnset, v.name)
 		case pref:
-			if v.known && got != v.value {
-				prefOwn = append(prefOwn, v.name)
+			for _, k := range spell {
+				if v.known && c.env[k] != v.value {
+					prefOwn = append(prefOwn, k)
+				}
 			}
-		case !set:
+		case len(spell) == 0:
 			protective++
 			missing = append(missing, v.name)
 		default:
 			protective++
 			present++
-			switch {
-			case !v.known || got == v.value:
-			case envAtLeastAsStrict(v.name, v.value, got):
-				stricter = append(stricter, v.name)
-			default:
-				differ = append(differ, v.name)
+			for _, k := range spell {
+				switch got := c.env[k]; {
+				case !v.known || got == v.value:
+				case envAtLeastAsStrict(v.name, v.value, got):
+					stricter = append(stricter, k)
+				default:
+					differ = append(differ, k)
+				}
 			}
 		}
 	}
@@ -809,6 +845,33 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			fmt.Sprintf("0 of %d %s from %s are set in this shell — %s; config files still apply, repo-local overrides are not blocked by env vars%s", protective, what, name, none, shells),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
+}
+
+// earlierEnvLayer says, where this host's configuration does not ask for
+// the env layer, what an earlier apply's env layer leaves in force (ZFU1-3):
+// root's record names the env layer's file, and sch apply without the env
+// layer (--env-layer=false) neither updates nor takes out what is in it, nor
+// does an apply whose write of it failed. "" where the record does not name
+// the file, or sch's variables are not in it.
+func (c *runCtx) earlierEnvLayer() string {
+	if _, ok := c.sysRec.Files[envLayerPath()]; !ok {
+		return ""
+	}
+	const off = "this host's configuration does not ask for the env layer, but "
+	// ZFU2-5: and the way out for a host that is to have no env layer.
+	const keep = "; sch apply without the env layer (--env-layer=false) neither updates it nor takes it out: apply with the env layer to update it, or, to take it out, run sch remove, then sch apply --env-layer=false"
+	if vars, ok := c.envLayerVars(); ok && len(vars) > 0 {
+		return fmt.Sprintf("%s%s from an earlier apply is still there, with that apply's values (%d variable(s)), and a shell that reads it gets them%s", off, envLayerName(), len(vars), keep)
+	}
+	if !zshenvLayer() {
+		return ""
+	}
+	// A /etc/zshenv sch does not take as it is: what of the block is in
+	// force, as the rows say where the env layer is asked for (ZSH2-4).
+	if why, again := c.zshenvWhyNot(); !again && strings.Contains(why, "earlier apply") {
+		return off + why
+	}
+	return ""
 }
 
 // stricterNote is the propagation row's note on the protective variables
@@ -878,7 +941,7 @@ func isEnvKeyName(s string) bool {
 	return true
 }
 
-// redirectEnvVars lists exact-case variables that redirect tool configs or
+// redirectEnvVars lists variables that redirect tool configs or
 // inject code loaders. Only names are reported — never values (rule 1.9).
 var redirectEnvVars = []string{
 	"PIP_CONFIG_FILE",
@@ -891,152 +954,336 @@ var redirectEnvVars = []string{
 	"NODE_OPTIONS",
 	"PYTHONPATH",
 	"PYTHONSTARTUP",
+	// Decision 55 (codeswitch.go): the language runtimes' own hooks, as
+	// NODE_OPTIONS and PYTHONPATH. Each ran code in the tool's process
+	// (MEASURED, round 2E-zshenv-followup2-4): a .pth file under
+	// PYTHONUSERBASE ran in pip; PYTHONHOME replaces the standard library;
+	// RUBYOPT and RUBYLIB loaded a file in bundle; PHP_INI_SCAN_DIR and PHPRC
+	// added an ini whose auto_prepend_file ran in Composer. And two that
+	// change which cargo runs, whose row does not depend on asking cargo:
+	// RUSTUP_TOOLCHAIN (a path is taken as a toolchain) and RUSTUP_HOME ran
+	// another cargo. BUN_OPTIONS is named whatever it carries; with
+	// --config it also makes the bun rows GAP (decision 58, codeswitch.go).
+	"PYTHONUSERBASE",
+	"PYTHONHOME",
+	"RUBYOPT",
+	"RUBYLIB",
+	"PHP_INI_SCAN_DIR",
+	"PHPRC",
+	"RUSTUP_TOOLCHAIN",
+	"RUSTUP_HOME",
+	"BUN_OPTIONS",
 	"CARGO_HOME",
 	"RUSTC_WRAPPER",
 	"COMPOSER_HOME",
 	"COMPOSER_ALLOW_SUPERUSER",
-}
-
-// envMatchesFold returns sorted caller env keys matching target (ASCII
-// case-insensitive), matching @npmcli/config and pnpm's env parsing (P2B1-6).
-func envMatchesFold(env map[string]string, target string) []string {
-	var keys []string
-	for k := range env {
-		if strings.EqualFold(k, target) {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	return keys
+	// Decision 60 (envinventory.go): go's own hooks, as RUSTC_WRAPPER:
+	// GOCACHEPROG runs a program that supplies build outputs; GOAUTH runs a
+	// program on every module fetch (GOFLAGS is judged by value below). And
+	// the variables that make a tool trust another TLS certificate
+	// authority, or none, for a registry whose answers carry the publish
+	// times the age gates read (go's checksum database is signed, so go is
+	// not among them).
+	"GOCACHEPROG",
+	"GOAUTH",
+	// Ruby's own hook, as RUBYOPT: every ruby that loads RubyGems requires
+	// the file BUNDLER_SETUP names (RubyGems 3.4.20 and 3.6.9, CHECKED).
+	// PHP_BINARY: the PHP Composer restarts itself and runs scripts with.
+	"BUNDLER_SETUP",
+	"PHP_BINARY",
+	// Decision 60 (envinventory.go): more of the same kind. RubyGems
+	// evaluates the Gemfile RUBYGEMS_GEMDEPS names at every start; GEMRC
+	// replaces ~/.gemrc (sources, ssl_verify_mode); Composer restarts PHP
+	// with the ini files COMPOSER_ORIGINAL_INIS lists; Python loads cached
+	// bytecode from PYTHONPYCACHEPREFIX and its library from
+	// PYTHONPLATLIBDIR; pip and Poetry import the keyring backend
+	// PYTHON_KEYRING_BACKEND names; virtualenv seeds Poetry's environments
+	// from VIRTUALENV_OVERRIDE_APP_DATA or the file VIRTUALENV_CONFIG_FILE
+	// names; cargo runs RUSTC (and RUSTC_WORKSPACE_WRAPPER) to resolve too.
+	"RUBYGEMS_GEMDEPS",
+	"GEMRC",
+	"COMPOSER_ORIGINAL_INIS",
+	"PYTHONPYCACHEPREFIX",
+	"PYTHONPLATLIBDIR",
+	"PYTHON_KEYRING_BACKEND",
+	"VIRTUALENV_OVERRIDE_APP_DATA",
+	"VIRTUALENV_CONFIG_FILE",
+	"RUSTC",
+	"RUSTC_WORKSPACE_WRAPPER",
+	"RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS",
+	"DEBIAN_RUBY_STANDALONE",
+	"NODE_EXTRA_CA_CERTS",
+	"NODE_TLS_REJECT_UNAUTHORIZED",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"REQUESTS_CA_BUNDLE",
+	"CURL_CA_BUNDLE",
+	"NODE_USE_SYSTEM_CA",
+	"OPENSSL_CONF",
+	"_PIP_STANDALONE_CERT",
+	// Decision 64: nothing the inventory lists is silent (envinventory.go).
+	// node's compile cache (ZFU2g-2, MEASURED by review 7: a forged entry
+	// under NODE_COMPILE_CACHE ran in npm 11.21.3, a Corepack yarn and yarn
+	// 4.19.0, and set the age gate to 0) and Yarn Classic's and Corepack's
+	// v8-compile-cache (REASONED: the same check); Python imports the
+	// module a PYTHONWARNINGS category names (CPython warnings.py
+	// _getcategory, CHECKED); RubyGems and Bundler load gems from GEM_HOME
+	// and GEM_PATH, and Debian's RubyGems moves its gem directory where
+	// DEBIAN_DISABLE_RUBYGEMS_INTEGRATION is set (decision 57 kept the
+	// first two off the row; 64 names them); node takes the proxy
+	// variables where NODE_USE_ENV_PROXY is set (the proxy variables
+	// themselves: proxyEnvName).
+	"NODE_COMPILE_CACHE",
+	"V8_COMPILE_CACHE_CACHE_DIR",
+	"PYTHONWARNINGS",
+	"GEM_HOME",
+	"GEM_PATH",
+	"DEBIAN_DISABLE_RUBYGEMS_INTEGRATION",
+	"NODE_USE_ENV_PROXY",
+	// CPython on macOS takes sys.executable from these, which pip re-runs
+	// and Poetry builds its environments from (envinventory.go, CHECKED).
+	"PYTHONEXECUTABLE",
+	"__PYVENV_LAUNCHER__",
 }
 
 func (c *runCtx) checkRedirectEnvVars() {
 	seen := map[string]bool{}
-	add := func(name string) {
-		seen[name] = true
+	// flag names each spelling of name its tool reads (decision 52) whose
+	// value bad reports.
+	if c.judgedEnv == nil {
+		c.judgedEnv = map[string]bool{}
 	}
+	flag := func(name string, bad func(string) bool) {
+		c.judgedEnv[envKey(name)] = true
+		for _, k := range envSpellingsWhere(c.env, name, bad) {
+			seen[k] = true
+		}
+	}
+	set := func(v string) bool { return v != "" }
+	setTrim := func(v string) bool { return strings.TrimSpace(v) != "" }
 	for _, name := range redirectEnvVars {
-		if v, ok := c.env[name]; ok && v != "" {
-			add(name)
+		flag(name, set)
+	}
+	// Decisions 55 and 58: switches that make a tool run other code or read
+	// a settings file verify does not (codeswitch.go).
+	for _, sw := range codeSwitches {
+		for _, k := range c.switchTaken(sw) {
+			seen[k] = true
 		}
 	}
 	wantNpmDays := float64(policy.NpmMinReleaseAgeDays(c.wantHours))
 	wantPnpmMin := policy.PnpmMinReleaseAgeMinutes(c.wantHours)
+	flag("npm_config_before", func(string) bool { return true })
+	notTrue := func(v string) bool { return !strings.EqualFold(strings.TrimSpace(v), "true") }
+	flag("npm_config_ignore_scripts", notTrue)
+	// sch writes ignore-extension=true (npm 12 runs .npm-extension.cjs
+	// otherwise), and npm run passes it on to every script.
+	flag("npm_config_ignore_extension", notTrue)
+	flag("pnpm_config_ignore_scripts", notTrue)
+	flag("npm_config_min_release_age", func(v string) bool {
+		days, err := parsePosFloat(v)
+		return err != nil || days < wantNpmDays
+	})
+	excludes := func(v string) bool { tv := strings.TrimSpace(v); return tv != "" && tv != "[]" }
+	flag("npm_config_min_release_age_exclude", excludes)
+	flag("npm_config_allow_git", func(v string) bool {
+		tv := strings.TrimSpace(v)
+		return tv != "" && !strings.EqualFold(tv, "none")
+	})
+	for _, name := range []string{"pnpm_config_minimum_release_age", "npm_config_minimum_release_age"} {
+		flag(name, func(v string) bool {
+			mins, err := parsePosFloat(v)
+			return err != nil || mins < float64(wantPnpmMin)
+		})
+	}
+	flag("pnpm_config_minimum_release_age_exclude", excludes)
+	flag("npm_config_minimum_release_age_exclude", excludes)
+	// Decision 48: anything but true can leave pnpm's age gate lenient
+	// (pnpmStrictOff).
+	flag(pnpmStrictEnv, func(v string) bool { return v != "true" })
+	flag("pnpm_config_block_exotic_subdeps", isComposerFalsy)
+	flag("npm_config_block_exotic_subdeps", isComposerFalsy)
+	flag("GOSUMDB", func(v string) bool { return strings.TrimSpace(v) != "sum.golang.org" })
+	flag("GOTOOLCHAIN", func(v string) bool { return strings.TrimSpace(v) != "local" })
+	flag("GONOSUMDB", setTrim)
+	flag("GOPRIVATE", setTrim)
+	flag("GO111MODULE", func(v string) bool { return v == "off" })
+	// Bundler 4.1.2 (CHECKED): each BUNDLER_ORIG_<KEY> becomes KEY
+	// (RUBYOPT, RUBYLIB among them) for the Bundler it switches to.
 	for k, v := range c.env {
-		lk := strings.ToLower(k)
-		switch lk {
-		case "npm_config_userconfig", "npm_config_globalconfig":
-			if v != "" {
-				add(k)
-			}
-		case "npm_config_before":
-			add(k)
-		case "npm_config_ignore_scripts", "pnpm_config_ignore_scripts":
-			if !strings.EqualFold(strings.TrimSpace(v), "true") {
-				add(k)
-			}
-		case "npm_config_min_release_age":
-			if days, err := parsePosFloat(v); err != nil || days < wantNpmDays {
-				add(k)
-			}
-		case "npm_config_min_release_age_exclude":
-			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
-				add(k)
-			}
-		case "npm_config_allow_git":
-			if tv := strings.TrimSpace(v); tv != "" && !strings.EqualFold(tv, "none") {
-				add(k)
-			}
-		case "pnpm_config_minimum_release_age", "npm_config_minimum_release_age":
-			if mins, err := parsePosFloat(v); err != nil || mins < float64(wantPnpmMin) {
-				add(k)
-			}
-		case "pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude":
-			if tv := strings.TrimSpace(v); tv != "" && tv != "[]" {
-				add(k)
-			}
-		case "pnpm_config_block_exotic_subdeps", "npm_config_block_exotic_subdeps":
-			if isComposerFalsy(v) {
-				add(k)
-			}
+		if strings.HasPrefix(k, "BUNDLER_ORIG_") && v != "" {
+			seen[k] = true
 		}
 	}
-	if v, ok := c.env["GOSUMDB"]; ok && strings.TrimSpace(v) != "sum.golang.org" {
-		add("GOSUMDB")
-	}
-	if v, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(v) != "local" {
-		add("GOTOOLCHAIN")
-	}
-	for _, k := range []string{"GONOSUMDB", "GOPRIVATE"} {
-		if v, ok := c.env[k]; ok && strings.TrimSpace(v) != "" {
-			add(k)
+	if c.rowFound("cargo publish-age gate") {
+		// cargo 1.100.1 and cargo-cooldown 0.4.2 (CHECKED, envinventory.go):
+		// cargo's own hooks, read in release builds (run argv[1] as rustc,
+		// stop the config walk, nightly features on a stable cargo, no
+		// known_hosts for git), and the cargo-cooldown settings that turn
+		// off or move the gate the cargo row's file is for.
+		for _, k := range []string{"__CARGO_FIX_PLZ", "__CARGO_TEST_ROOT", "__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS",
+			"__CARGO_TEST_DISABLE_GLOBAL_KNOWN_HOST", "RUSTC_BOOTSTRAP", "COOLDOWN_MINUTES", "COOLDOWN_ENFORCEMENT",
+			"COOLDOWN_SKIP_REGISTRIES", "COOLDOWN_NOW", "COOLDOWN_FALLBACK_ACCEPT", "COOLDOWN_CARGO_COMPATIBLE_ACCEPT",
+			"COOLDOWN_INCOMPATIBLE_PUBLISH_AGE", "COOLDOWN_LOCKFILE_BASELINE", "COOLDOWN_CACHE_DIR", "COOLDOWN_BACKEND",
+			"COOLDOWN_TTL_SECONDS"} {
+			if c.env[k] != "" {
+				seen[k] = true
+			}
+		}
+		for _, k := range c.cargoAgeEnvOff() {
+			c.judgedEnv[k] = true
+			seen[k] = true
 		}
 	}
+	for _, k := range []string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE", "__CARGO_TEST_INVOCATION_TIME", "__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS"} {
+		c.judgedEnv[k] = true
+	}
+	// A GOFLAGS word other than the env layer's own -mod= (goflags_mod) can
+	// run another program for every build tool (-toolexec), swap source
+	// files (-overlay), or take module hashes from another go.sum (-modfile,
+	// also a switch: codeswitch.go). Split as go splits it (goFlagsWords).
+	flag("GOFLAGS", func(v string) bool {
+		words, ok := goFlagsWords(v)
+		if !ok {
+			return true
+		}
+		for _, f := range words {
+			if !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "mod=") {
+				return true
+			}
+		}
+		return false
+	})
 	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
-		if v, ok := c.env[k]; ok && v != "" && isComposerFalsy(v) {
-			add(k)
-		}
+		flag(k, func(v string) bool { return v != "" && isComposerFalsy(v) })
 	}
-	if v, ok := c.env["COMPOSER_AUDIT_ABANDONED"]; ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail") {
-		add("COMPOSER_AUDIT_ABANDONED")
-	}
+	flag("COMPOSER_AUDIT_ABANDONED", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail")
+	})
 	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
-		if v, ok := c.env[k]; ok && isTruthyEnv(v) {
-			add(k)
+		flag(k, isTruthyEnv)
+	}
+	flag("COMPOSER_POLICY_COOLDOWN_PERIOD", func(v string) bool {
+		if strings.TrimSpace(v) == "" {
+			return false
+		}
+		sec, sok := parseComposerPeriodSeconds(v)
+		return !sok || sec < policy.ComposerCooldownSeconds(c.wantHours)
+	})
+	flag("DOTNET_NUGET_SIGNATURE_VERIFICATION", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
+	shorterDays := func(want int) func(string) bool {
+		return func(v string) bool {
+			if strings.TrimSpace(v) == "" {
+				return false
+			}
+			d, err := parsePosFloat(v)
+			return err != nil || d < float64(want)
 		}
 	}
-	if v, ok := c.env["COMPOSER_POLICY_COOLDOWN_PERIOD"]; ok && strings.TrimSpace(v) != "" {
-		if sec, sok := parseComposerPeriodSeconds(v); !sok || sec < policy.ComposerCooldownSeconds(c.wantHours) {
-			add("COMPOSER_POLICY_COOLDOWN_PERIOD")
+	flag("POETRY_SOLVER_MIN_RELEASE_AGE", shorterDays(policy.PoetryMinReleaseAgeDays(c.wantHours)))
+	// Bundler 4.1.2 takes only a whole number of days and ignores any other
+	// value (Gem::CooldownSettings.days, CHECKED; ZFU2g-9).
+	flag("BUNDLE_COOLDOWN", func(v string) bool {
+		if strings.TrimSpace(v) == "" {
+			return false
 		}
+		d, ok := rubyDays(v)
+		return !ok || d < policy.BundlerCooldownDays(c.wantHours)
+	})
+	flag("BUNDLE_FROZEN", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
+	flag("YARN_ENABLE_SCRIPTS", yarnScriptsOn)
+	flag("YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours)
+	})
+	flag("UV_NO_BUILD", isComposerFalsy)
+	flag("UV_EXCLUDE_NEWER", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false)
+	})
+	flag("PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
+	flag("PIP_NO_BINARY", setTrim)
+	flag("PIP_UPLOADED_PRIOR_TO", func(v string) bool {
+		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true)
+	})
+	// Decision 48's question asked of the other tools: each of these, in the
+	// caller's environment, let an exact pin younger than the gate install,
+	// while the tool's own config query still reported the gate (MEASURED:
+	// uv 0.13.15, Poetry 2.5.3, yarn 4.19.0). UV_NO_CONFIG drops uv.toml
+	// whole; the others exempt the packages or indexes they name.
+	for _, k := range []string{"UV_NO_CONFIG", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE_SOURCE", "YARN_NPM_PREAPPROVED_PACKAGES"} {
+		flag(k, setTrim)
 	}
-	if v, ok := c.env["DOTNET_NUGET_SIGNATURE_VERIFICATION"]; ok && strings.TrimSpace(v) != "" && isComposerFalsy(v) {
-		add("DOTNET_NUGET_SIGNATURE_VERIFICATION")
+	// Decision 64 (ZFU2g-2): node's compile cache under the temporary
+	// directory, where the session moves it, for the tools that turn the
+	// cache on.
+	if k := c.tmpdirMoved(); k != "" && c.nodeCacheToolFound() {
+		seen[k] = true
 	}
-	if v, ok := c.env["POETRY_SOLVER_MIN_RELEASE_AGE"]; ok && strings.TrimSpace(v) != "" {
-		if d, err := parsePosFloat(v); err != nil || d < float64(policy.PoetryMinReleaseAgeDays(c.wantHours)) {
-			add("POETRY_SOLVER_MIN_RELEASE_AGE")
+	for k, v := range c.env {
+		// Decision 61: the proxy variables are named (proxyEnvName); and
+		// pnpm 11 and 12 take built packages from a remote cache these name.
+		if v != "" && (proxyEnvName(k) || pnpmRemoteCacheName(k) && c.checkedTools["pnpm"] != "" && !pnpmIs10(c)) {
+			seen[k] = true
 		}
-	}
-	if v, ok := c.env["BUNDLE_COOLDOWN"]; ok && strings.TrimSpace(v) != "" {
-		if d, err := parsePosFloat(v); err != nil || d < float64(policy.BundlerCooldownDays(c.wantHours)) {
-			add("BUNDLE_COOLDOWN")
+		// virtualenv 20 (Poetry 2.5.3's, CHECKED) reads every option from a
+		// VIRTUALENV_ name: --extra-search-dir seeds pip from a directory,
+		// --python picks the interpreter.
+		if v != "" && strings.HasPrefix(k, "VIRTUALENV_") && c.checkedTools["poetry"] != "" {
+			seen[k] = true
 		}
-	}
-	if v, ok := c.env["BUNDLE_FROZEN"]; ok && strings.TrimSpace(v) != "" && isComposerFalsy(v) {
-		add("BUNDLE_FROZEN")
-	}
-	if v, ok := c.env["YARN_ENABLE_SCRIPTS"]; ok && !strings.EqualFold(strings.TrimSpace(v), "false") && strings.TrimSpace(v) != "0" {
-		add("YARN_ENABLE_SCRIPTS")
-	}
-	if v, ok := c.env["YARN_NPM_MINIMAL_AGE_GATE"]; ok && strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours) {
-		add("YARN_NPM_MINIMAL_AGE_GATE")
-	}
-	if v, ok := c.env["UV_NO_BUILD"]; ok && isComposerFalsy(v) {
-		add("UV_NO_BUILD")
-	}
-	if v, ok := c.env["UV_EXCLUDE_NEWER"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false) {
-		add("UV_EXCLUDE_NEWER")
-	}
-	if v, ok := c.env["PIP_ONLY_BINARY"]; ok && strings.TrimSpace(v) != ":all:" {
-		add("PIP_ONLY_BINARY")
-	}
-	if v, ok := c.env["PIP_NO_BINARY"]; ok && strings.TrimSpace(v) != "" {
-		add("PIP_NO_BINARY")
-	}
-	if v, ok := c.env["PIP_UPLOADED_PRIOR_TO"]; ok && strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true) {
-		add("PIP_UPLOADED_PRIOR_TO")
+		// pnpm 11 bundles node-gyp-build, which loads a native addon from
+		// the directory a <PACKAGE>_PREBUILD names (dist/pnpm.mjs:148761,
+		// CHECKED); any pnpm found names them all.
+		if v != "" && strings.HasSuffix(k, "_PREBUILD") && c.checkedTools["pnpm"] != "" {
+			seen[k] = true
+		}
+		// RubyGems activates a gem's executable at the release a
+		// GEM_REQUIREMENT_<NAME> allows (lib/rubygems.rb env_requirement,
+		// CHECKED); GEM_REQUIREMENT_BUNDLER is a code switch.
+		if v != "" && strings.HasPrefix(k, "GEM_REQUIREMENT_") && k != "GEM_REQUIREMENT_BUNDLER" && c.checkedTools["bundle"] != "" {
+			seen[k] = true
+		}
 	}
 	if len(seen) == 0 {
 		return
 	}
-	set := make([]string, 0, len(seen))
+	names := make([]string, 0, len(seen))
 	for k := range seen {
-		set = append(set, k)
+		names = append(names, k)
 	}
-	sort.Strings(set)
+	sort.Strings(names)
 	c.report.add(StatusWEAK, EvidenceFunctional, "env config-redirect vars",
-		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", strings.Join(set, ", ")),
+		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", envNameList(names)),
+		rowMeta{skipTools: true})
+}
+
+// checkNonCanonicalEnvNames names the session's variables in a tool's name
+// family (npm_config_, pnpm_config_, yarn_, pip_, in any ASCII case) that
+// are not in canonical form, whatever their values (decision 54,
+// envNonCanonical): Yarn collapses and strips separators, pip strips a
+// leading --, npm and pnpm 10 expand ${VAR} in a name, and a non-ASCII
+// letter may fold, so such a name can set one of the tool's settings by a
+// spelling verify's own matching does not take. Names only: no value is
+// printed, whatever the name looks like (rule 1.9).
+func (c *runCtx) checkNonCanonicalEnvNames() {
+	byNs := make([][]string, len(envNamespaces))
+	for k := range c.env {
+		if i := envNonCanonical(k); i >= 0 {
+			byNs[i] = append(byNs[i], k)
+		}
+	}
+	var parts []string
+	for i, names := range byNs {
+		if len(names) == 0 {
+			continue
+		}
+		sort.Strings(names)
+		parts = append(parts, fmt.Sprintf("%s (may change %s)", envNameList(names), envNamespaces[i].tools))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	c.report.add(StatusWEAK, EvidenceFunctional, "env non-canonical names",
+		"caller environment sets variable(s) in a tool's name family whose names are not in canonical form (a doubled, leading or trailing separator, a dot, a space, --, ${ or a non-ASCII character); the tool may read one as one of its settings by a spelling verify does not judge (names only, values omitted; decision 54): "+strings.Join(parts, "; "),
 		rowMeta{skipTools: true})
 }
 
@@ -1284,6 +1531,9 @@ func (c *runCtx) checkRootConfigFiles() {
 		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		})
+	} else if left := c.earlierEnvLayer(); left != "" {
+		// ZFU1-3: an earlier apply's env layer is still in force.
+		c.report.add(StatusWEAK, EvidencePresent, "env layer propagation", left, rowMeta{skipTools: true})
 	} else {
 		c.report.add(StatusNA, EvidenceByDesign, "env layer propagation", "env_layer not enabled", rowMeta{skipTools: true})
 	}
@@ -1507,4 +1757,95 @@ func summarizeList(items []string, capN int) string {
 		return strings.Join(items, ", ")
 	}
 	return fmt.Sprintf("%s (+%d more)", strings.Join(items[:capN], ", "), len(items)-capN)
+}
+
+// rubyDays reads v as Ruby's Integer(v, 10) does a number of days (the
+// whitespace Ruby skips around it, a + sign, digits with single underscores
+// between them), and only a non-negative one; anything else is not ok (a
+// value Ruby takes and this does not counts too, the safe side).
+func rubyDays(v string) (int, bool) {
+	s := strings.Trim(v, " \t\n\v\f\r")
+	s = strings.TrimPrefix(s, "+")
+	if s == "" || s[0] == '_' || s[len(s)-1] == '_' || strings.Contains(s, "__") {
+		return 0, false
+	}
+	n := 0
+	for _, r := range s {
+		switch {
+		case r == '_':
+		case r >= '0' && r <= '9':
+			if n > 1<<20 {
+				return n, true
+			}
+			n = n*10 + int(r-'0')
+		default:
+			return 0, false
+		}
+	}
+	return n, true
+}
+
+// proxyEnvName reports whether a tool takes name as a proxy (decision 61:
+// named, not GAP): urllib and Bundler take any <scheme>_proxy in any case,
+// npm, pnpm and yarn the http, https and plain proxy names; no_proxy only
+// sends a host around the proxy.
+func proxyEnvName(name string) bool {
+	l := asciiLower(name)
+	return l == "proxy" || strings.HasSuffix(l, "_proxy") && l != "no_proxy"
+}
+
+// pnpmRemoteCacheName reports whether name is one of pnpm 11's and 12's
+// remote side-effects cache settings (CHECKED, envinventory.go): where
+// built packages come from, and the keys they are trusted by.
+func pnpmRemoteCacheName(name string) bool {
+	for _, p := range []string{"PNPM_SIDE_EFFECTS_CACHE_REMOTE_", "PNPM_REMOTE_SIDE_EFFECTS_CACHE_", "PNPM_REMOTE_CACHE_"} {
+		if strings.HasPrefix(name, p) && len(name) > len(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// tmpdirMoved returns the variable that makes node's temporary directory
+// one other than the system's own, or "". node 24.22.3 takes the first of
+// TMPDIR, TMP and TEMP that is not empty, else /tmp (MEASURED, round
+// 2E-zshenv-followup2-8). macOS sets TMPDIR for every login to a
+// /var/folders/<x>/<y>/T/ of its own (ZFU2g-2: compare, do not count
+// presence).
+func (c *runCtx) tmpdirMoved() string {
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		v := c.env[k]
+		if v == "" {
+			continue
+		}
+		if sameLocDir(v, "/tmp") || goosDarwin && launchdTemp(v) {
+			return ""
+		}
+		return k
+	}
+	return ""
+}
+
+// launchdTemp reports whether v is the shape of the temporary directory
+// macOS gives a login: /var/folders/<x>/<y>/T, or the same under /private.
+func launchdTemp(v string) bool {
+	if !absPath(v) {
+		return false
+	}
+	p := strings.Split(strings.TrimPrefix(filepath.Clean(v), "/private"), "/")
+	return len(p) == 6 && p[0] == "" && p[1] == "var" && p[2] == "folders" && p[3] != "" && p[4] != "" && p[5] == "T"
+}
+
+// nodeCacheToolFound reports whether verify found a tool that turns node's
+// compile cache on (CHECKED, envinventory.go): npm 10 and 11, yarn 4 and
+// Yarn Classic, a Corepack shim, and pnpm 10 and 11 (pnpm 12 is a native
+// program).
+func (c *runCtx) nodeCacheToolFound() bool {
+	if c.checkedTools["npm"] != "" || c.checkedTools["yarn"] != "" {
+		return true
+	}
+	if c.checkedTools["pnpm"] == "" {
+		return false
+	}
+	return c.pnpmVer == nil || c.pnpmVer.Less(policy.MustVersion("12.0.0")) || corepackFound(c, "pnpm age gate")
 }

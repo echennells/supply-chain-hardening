@@ -27,11 +27,6 @@ import (
 //     config). defaults/main.yml (npm_audit): "observability, NOT a control:
 //     it prints "found N vulnerabilities" and blocks nothing";
 //     docs/how-it-works.md: "not counted among the protections here".
-//   - NPM_CONFIG_SAVE_EXACT: "Dependencies saved to package.json will be
-//     configured with an exact version rather than using npm's default semver
-//     range operator" (npm config). It changes the range npm install writes
-//     into package.json, not what is resolved or installed; no verify row
-//     grades it.
 //   - NPM_CONFIG_FUND: "displays the message at the end of each npm install
 //     acknowledging the number of dependencies looking for funding" (npm
 //     config).
@@ -49,8 +44,14 @@ import (
 //     hardlink install the same files. Decision 43 names it as a preference.
 //
 // Every other variable is protective, and so is a name this table does not
-// know (TestZSH2_2EveryVariableIsClassified keeps the table whole). Those
-// that are a judgement, for Eric's review: GOPROXY, GONOPROXY and
+// know (TestZSH2_2EveryVariableIsClassified keeps the table whole).
+// NPM_CONFIG_SAVE_EXACT is protective (decision 47): it decides the range
+// npm install <pkg> writes into package.json ("Dependencies saved to
+// package.json will be configured with an exact version rather than using
+// npm's default semver range operator", npm config), and with a caret range
+// a later install without a lockfile can resolve a newer release; v2's docs
+// list it among what the env layer covers. Those that are a judgement, for
+// Eric's review: GOPROXY, GONOPROXY and
 // GOINSECURE. Go's checksum database "makes untrusted proxies possible since
 // they can't serve the wrong code without it going unnoticed", and
 // "GOINSECURE does not disable module checksum database validation" (go.dev
@@ -61,7 +62,6 @@ import (
 // checks what came.
 var envPreferences = map[string]bool{
 	"NPM_CONFIG_AUDIT":              true,
-	"NPM_CONFIG_SAVE_EXACT":         true,
 	"NPM_CONFIG_FUND":               true,
 	"NPM_CONFIG_UPDATE_NOTIFIER":    true,
 	"PYTHONDONTWRITEBYTECODE":       true,
@@ -73,10 +73,12 @@ var envPreferences = map[string]bool{
 // that every variable render writes is in one list or the other.
 var envProtective = []string{
 	"NPM_CONFIG_IGNORE_SCRIPTS",               // install scripts
+	"NPM_CONFIG_SAVE_EXACT",                   // the range npm install writes (decision 47)
 	"NPM_CONFIG_MIN_RELEASE_AGE",              // npm's age gate
 	"NPM_CONFIG_ALLOW_GIT",                    // git dependencies
 	"pnpm_config_minimum_release_age",         // pnpm's age gate
 	"pnpm_config_minimum_release_age_exclude", // what pnpm's age gate exempts
+	"pnpm_config_minimum_release_age_strict",  // whether it refuses or falls back (decision 50)
 	"PYTHONSAFEPATH",                          // stdlib shadowing from the working directory
 	"PIP_UPLOADED_PRIOR_TO",                   // pip's age gate
 	"UV_EXCLUDE_NEWER",                        // uv's age gate
@@ -110,6 +112,11 @@ func envPreference(name string) bool { return envPreferences[name] }
 //     specified in package.json files" (npm config, ignore-scripts). The
 //     word true is stricter than false; only the two words the template
 //     writes are compared (npm reads other words its own way).
+//     NPM_CONFIG_SAVE_EXACT (decision 47) is ordered the same way: true
+//     writes an exact version, false a range. So is
+//     pnpm_config_minimum_release_age_strict (decision 50): true refuses a
+//     release younger than the gate where no older one fits, false installs
+//     it; only the word true turns it on (MEASURED, pnpmstrict.go).
 //   - NPM_CONFIG_MIN_RELEASE_AGE (days), pnpm_config_minimum_release_age
 //     (minutes), COMPOSER_POLICY_COOLDOWN_PERIOD (seconds), BUNDLE_COOLDOWN
 //     (days), POETRY_SOLVER_MIN_RELEASE_AGE (days): the age a release must
@@ -141,16 +148,18 @@ func envPreference(name string) bool { return envPreferences[name] }
 // GOINSECURE and pnpm_config_minimum_release_age_exclude (pattern lists
 // whose matching sch does not model); GOFLAGS (a flag list).
 var envOrders = map[string]func(layer, session string) bool{
-	"NPM_CONFIG_IGNORE_SCRIPTS":       scriptsOff,
-	"NPM_CONFIG_MIN_RELEASE_AGE":      longerAge(86400),
-	"pnpm_config_minimum_release_age": longerAge(60),
-	"COMPOSER_POLICY_COOLDOWN_PERIOD": longerAge(1),
-	"BUNDLE_COOLDOWN":                 longerAge(86400),
-	"POETRY_SOLVER_MIN_RELEASE_AGE":   longerAge(86400),
-	"PIP_UPLOADED_PRIOR_TO":           earlierCutoff,
-	"UV_EXCLUDE_NEWER":                earlierCutoff,
-	"PYTHONSAFEPATH":                  safePathSet,
-	"COMPOSER_SKIP_SCRIPTS":           moreEvents,
+	"NPM_CONFIG_IGNORE_SCRIPTS":              trueIsStricter,
+	"NPM_CONFIG_SAVE_EXACT":                  trueIsStricter,
+	"pnpm_config_minimum_release_age_strict": trueIsStricter,
+	"NPM_CONFIG_MIN_RELEASE_AGE":             longerAge(86400),
+	"pnpm_config_minimum_release_age":        longerAge(60),
+	"COMPOSER_POLICY_COOLDOWN_PERIOD":        longerAge(1),
+	"BUNDLE_COOLDOWN":                        longerAge(86400),
+	"POETRY_SOLVER_MIN_RELEASE_AGE":          longerAge(86400),
+	"PIP_UPLOADED_PRIOR_TO":                  earlierCutoff,
+	"UV_EXCLUDE_NEWER":                       earlierCutoff,
+	"PYTHONSAFEPATH":                         safePathSet,
+	"COMPOSER_SKIP_SCRIPTS":                  moreEvents,
 }
 
 // envAtLeastAsStrict reports whether this session's value of the env layer's
@@ -161,7 +170,9 @@ func envAtLeastAsStrict(name, layer, session string) bool {
 	return f != nil && f(layer, session)
 }
 
-func scriptsOff(layer, session string) bool {
+// trueIsStricter: of the two words the template writes, true is the
+// stricter (scripts off; an exact version saved).
+func trueIsStricter(layer, session string) bool {
 	return (layer == "true" || layer == "false") && session == "true"
 }
 

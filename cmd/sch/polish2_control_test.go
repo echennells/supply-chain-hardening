@@ -380,10 +380,6 @@ func TestHelperPOL2Signal(t *testing.T) {
 	treeRoot, watch := args[0], args[2]
 	sig, _ := strconv.Atoi(args[1])
 	pol2Hooks(treeRoot)
-	var sentFlag atomic.Bool
-	if pol2Sync != nil {
-		pol2Sync(&sentFlag)
-	}
 	state := func() string {
 		var st syscall.Stat_t
 		if syscall.Stat(watch, &st) != nil {
@@ -392,6 +388,10 @@ func TestHelperPOL2Signal(t *testing.T) {
 		return fmt.Sprint(st.Ino, st.Size, st.Mtim, st.Ctim)
 	}
 	s0 := state()
+	var sentFlag atomic.Bool
+	if pol2Sync != nil {
+		pol2Sync(syscall.Signal(sig), &sentFlag, func() bool { return state() != s0 })
+	}
 	quit, sent := make(chan struct{}), make(chan bool, 1)
 	go func() {
 		for {
@@ -416,11 +416,19 @@ func TestHelperPOL2Signal(t *testing.T) {
 }
 
 // pol2Sync, when set (polish2_stop_test.go, which needs the stopCtx seam
-// 70f7874 does not have), makes the run's next check for a stop signal wait
-// until one the watcher sent has reached it. Without it, a run under load
-// can finish its last steps before Go delivers the signal (once in a root
-// gate run, MEASURED), and then looks like one that dropped it.
-var pol2Sync func(sent *atomic.Bool)
+// 70f7874 does not have), makes the run's next check for a stop signal wait,
+// once the watcher has sent sig or the watched file has changed (changed),
+// until the watcher has sent it and, for a signal that stops the run, until
+// it has reached the run. Without it, a run under load can finish its last
+// steps before Go delivers the signal (once in a root gate run, MEASURED),
+// and then looks like one that dropped it. Waiting only once the watcher had
+// sent was not enough: a watcher the scheduler held back saw the change
+// after the run's last check (POL1-3: 2 of 200 runs of go test -count=50
+// ./cmd/sch, review 2e-zshenv-followup2-2 ZFU2b-6), or sent SIGTTOU after
+// root had put it back to its default to print, which stopped root (CLN1-1,
+// TestHelperPolishSignal: once in 50 runs on a loaded host; both MEASURED in
+// round 2e-zshenv-followup2-3).
+var pol2Sync func(sig syscall.Signal, sent *atomic.Bool, changed func() bool)
 
 // pol2Child runs TestHelperPOL2Signal (through TestHelperPOL2Fresh) as uid
 // in a process group of its own, and fails the test if a signal ended it.

@@ -503,6 +503,7 @@ ENV_WANT = {
     "NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_AUDIT": "true", "NPM_CONFIG_SAVE_EXACT": "true",
     "NPM_CONFIG_FUND": "false", "NPM_CONFIG_UPDATE_NOTIFIER": "false",
     "pnpm_config_minimum_release_age": "2880", "pnpm_config_minimum_release_age_exclude": "[]",
+    "pnpm_config_minimum_release_age_strict": "true",  # decision 50
     "PYTHONDONTWRITEBYTECODE": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_UPLOADED_PRIOR_TO": None,
     "UV_LINK_MODE": "copy", "GOSUMDB": "sum.golang.org", "GOPROXY": "https://proxy.golang.org,direct",
     "GOPRIVATE": "", "GONOPROXY": "", "GOINSECURE": "", "GONOSUMDB": "", "GOTOOLCHAIN": "local",
