@@ -190,9 +190,9 @@ root-owned system configs.
   and per-user `record.json`, and names the recorded files whose hashes only
   root may read as checkable only with `sudo sch verify`. It asks the copy
   of each tool the shell would run, searching the session's `PATH` as the
-  shell does; where that copy is in a project directory, or in a directory
-  or file it does not trust, it runs no copy and that tool's rows are `GAP`
-  (decision 66, review EVV1-1 and EVV1-2;
+  shell does; where that copy is in a project directory it runs no copy and
+  that tool's rows are `GAP`, and elsewhere it asks that copy whoever else
+  could write it (decisions 66 and 67, review EVV1-1 and EVV1-2;
   [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
   Its "env layer
   propagation" row compares each variable's value in this shell with the
@@ -482,7 +482,7 @@ root-owned system configs.
     `unix:abstract=`; another transport can start a program),
     `PKG_CONFIG_PATH` absolute entries outside a project directory
     (pkg-config alone reads it, inside a native build a gate already let
-    run), `PATH` where decision 66 finds the shell runs the copies verify
+    run), `PATH` where decisions 66 and 67 find the shell runs the copies verify
     asks, and `GITHUB_API_URL` and `GITHUB_SERVER_URL` GitHub's own.
   - The askpass helper (review EVV1-3). git runs `GIT_ASKPASS` for a
     password, so it is vouched only where it is VS Code's own

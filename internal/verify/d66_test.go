@@ -74,20 +74,16 @@ func d66RanUnder(ran []string, dir string) []string {
 	return out
 }
 
-// Decision 66, review cases A1, A2, C1 and ed.sh: where the shell would run
-// npm from a project directory (a relative entry, an empty entry, an
-// absolute entry under node_modules, inside the working directory's tree,
-// or below a checkout's marker) or from a directory verify does not trust,
-// verify runs no npm and the npm gate rows are GAP, naming no directory.
-// CONTROL: on c132e1c every case grades the trusted /usr/bin/npm OK (and
-// runs the checkout's npm in the absolute cases).
+// Decision 66, review cases A1, A2 and ed.sh, with decision 67's project
+// directory: where the shell would run npm from a project directory (a
+// relative entry, an empty entry, an absolute entry inside the working
+// directory's tree, node_modules there included whoever owns it, or below a
+// checkout's marker, node_modules there included), verify runs no npm and
+// the npm gate rows are GAP, naming no directory. CONTROL: on c132e1c every
+// case grades the trusted /usr/bin/npm OK (and runs the checkout's npm in
+// the absolute cases). Decision 67's shared tool directories, which this
+// test made GAP in round 2, are TestD67_SharedToolDirsAsked's.
 func TestD66_ShellCopyVerifyMayNotAsk(t *testing.T) {
-	untrusted := func(tr *testfs.Tree) {
-		tr.Dirs("/opt")
-		tr.Dir("/opt/team", 0, 0, 0o755)
-		tr.Dir("/opt/team/bin", 0, testfs.OtherGID, 0o2775)
-		tr.File("/opt/team/bin/npm", "#!/bin/sh\n", 0, 0, 0o755)
-	}
 	for _, tc := range []struct {
 		d66Case
 		want, dir string
@@ -105,7 +101,14 @@ func TestD66_ShellCopyVerifyMayNotAsk(t *testing.T) {
 		{d66Case: d66Case{name: "empty entry, working directory unknown", path: ":/usr/bin", workDir: "-", files: map[string]string{"/work/ws/npm": "#!/bin/sh\n"}},
 			want: "the shell would run npm from a directory named from the working directory, which verify could not read; verify does not ask a different copy instead (decision 66)", dir: "/work/ws", every: true},
 		{d66Case: d66Case{name: "ed.sh node_modules by absolute path", path: "/work/ws/node_modules/.bin:/usr/bin", files: map[string]string{"/work/ws/node_modules/.bin/npm": "#!/bin/sh\n"}}, want: d66Project, dir: "/work/ws"},
-		{d66Case: d66Case{name: "node_modules elsewhere", path: "/srv/app/node_modules/.bin:/usr/bin", files: map[string]string{"/srv/app/node_modules/.bin/npm": "#!/bin/sh\n"}, workDir: "/"}, want: d66Project, dir: "/srv/app"},
+		{d66Case: d66Case{name: "the checkout's node_modules, the user's own", path: "/work/ws/node_modules/.bin:/usr/bin", user: true,
+			prep: func(tr *testfs.Tree) {
+				tr.Dir("/work/ws/node_modules", testfs.UID, testfs.UserGID, 0o755)
+				tr.Dir("/work/ws/node_modules/.bin", testfs.UID, testfs.UserGID, 0o755)
+				tr.File("/work/ws/node_modules/.bin/npm", "#!/bin/sh\n", testfs.UID, testfs.UserGID, 0o755)
+			}}, want: d66Project, dir: "/work/ws"},
+		{d66Case: d66Case{name: "node_modules below a marker, working directory elsewhere", path: "/srv/app/node_modules/.bin:/usr/bin", workDir: "/",
+			files: map[string]string{"/srv/app/node_modules/.bin/npm": "#!/bin/sh\n", "/srv/app/.git/HEAD": "ref: x\n"}}, want: d66Project, dir: "/srv/app"},
 		{d66Case: d66Case{name: "below a checkout's marker", path: "/home/u/src/p/bin:/usr/bin", files: map[string]string{"/home/u/src/p/bin/npm": "#!/bin/sh\n", "/home/u/src/p/.git/HEAD": "ref: refs/heads/main\n"}}, want: d66Project, dir: "/home/u/src"},
 		{d66Case: d66Case{name: "hg marker", path: "/srv/p/bin:/usr/bin", files: map[string]string{"/srv/p/bin/npm": "#!/bin/sh\n", "/srv/p/.hg/requires": "store\n"}}, want: d66Project, dir: "/srv/p"},
 		{d66Case: d66Case{name: "inside the working directory's tree", path: "/work/ws/tools:/usr/bin", user: true,
@@ -113,15 +116,6 @@ func TestD66_ShellCopyVerifyMayNotAsk(t *testing.T) {
 				tr.Dir("/work/ws/tools", testfs.UID, testfs.UserGID, 0o755)
 				tr.File("/work/ws/tools/npm", "#!/bin/sh\n", testfs.UID, testfs.UserGID, 0o755)
 			}}, want: d66Project, dir: "/work/ws"},
-		{d66Case: d66Case{name: "C1 group-writable shared dir", path: "/opt/team/bin:/usr/bin", prep: untrusted},
-			want: "the shell would run npm from a directory verify does not trust (writable by group); verify does not ask a different copy instead (decision 66)", dir: "/opt/team"},
-		{d66Case: d66Case{name: "link to an untrusted file", path: "/usr/local/bin:/usr/bin",
-			prep: func(tr *testfs.Tree) {
-				untrusted(tr)
-				tr.Dirs("/usr/local/bin")
-				tr.Link("/usr/local/bin/npm", "/opt/team/bin/npm", 0, 0)
-			}},
-			want: "the shell would run npm from a file verify does not trust (writable by group); verify does not ask a different copy instead (decision 66)", dir: "/opt/team"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rep, ran := d66Run(t, tc.d66Case)
@@ -304,10 +298,12 @@ func TestD66_ShimHandOver(t *testing.T) {
 }
 
 // Decision 66: PATH is vouched only where the shell's copies are the ones
-// verify asks or trusts: an empty or relative entry anywhere, or a program
-// the tools start (here node, git) that the shell would run from a project
-// or untrusted directory, leaves PATH unvouched, so the OK gate rows are
-// WEAK naming PATH. CONTROL: on c132e1c the rows stay OK.
+// verify asks: an empty or relative entry anywhere, or a program the tools
+// start (here node) that the shell would run from a project directory,
+// leaves PATH unvouched, so the OK gate rows are WEAK naming PATH. CONTROL:
+// on c132e1c the rows stay OK. Decision 67: one the shell would run from a
+// directory other accounts can write (here git) leaves it vouched; CONTROL:
+// on 367e5f6 that case is WEAK.
 func TestD66_PathVouched(t *testing.T) {
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
@@ -315,12 +311,7 @@ func TestD66_PathVouched(t *testing.T) {
 		{name: "empty entry last", path: "/usr/bin:"},
 		{name: "relative entry last", path: "/usr/bin:bin"},
 		{name: "node in a project after", path: "/usr/bin:/work/ws/node_modules/.bin", files: map[string]string{"/work/ws/node_modules/.bin/node": "#!/bin/sh\n"}},
-		{name: "git in an untrusted dir", path: "/opt/team/bin:/usr/bin", prep: func(tr *testfs.Tree) {
-			tr.Dirs("/opt")
-			tr.Dir("/opt/team", 0, 0, 0o755)
-			tr.Dir("/opt/team/bin", 0, testfs.OtherGID, 0o2775)
-			tr.File("/opt/team/bin/git", "#!/bin/sh\n", 0, 0, 0o755)
-		}},
+		{name: "git below a marker", path: "/srv/p/bin:/usr/bin", files: map[string]string{"/srv/p/bin/git": "#!/bin/sh\n", "/srv/p/.hg/requires": "store\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rep, _ := d66Run(t, tc)
@@ -335,6 +326,13 @@ func TestD66_PathVouched(t *testing.T) {
 		{name: "plain", path: "/usr/bin"},
 		{name: "node trusted, project after", path: "/usr/bin:/work/ws/node_modules/.bin", files: map[string]string{"/usr/bin/node": "#!/bin/sh\n", "/work/ws/node_modules/.bin/node": "#!/bin/sh\n"}},
 		{name: "missing dir", path: "/nonexistent/bin:/usr/bin"},
+		{name: "git in a group-writable dir (decision 67)", path: "/opt/team/bin:/usr/bin", prep: func(tr *testfs.Tree) {
+			tr.Dirs("/opt")
+			tr.Dir("/opt/team", 0, 0, 0o755)
+			tr.Dir("/opt/team/bin", 0, testfs.OtherGID, 0o2775)
+			tr.File("/opt/team/bin/git", "#!/bin/sh\n", 0, 0, 0o755)
+		}},
+		{name: "git in a tool's own node_modules (decision 67)", path: "/home/u/setup-pnpm/node_modules/.bin:/usr/bin", files: map[string]string{"/home/u/setup-pnpm/node_modules/.bin/git": "#!/bin/sh\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rep, _ := d66Run(t, tc)

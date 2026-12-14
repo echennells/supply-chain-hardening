@@ -331,7 +331,7 @@ func (c *runCtx) checkUnreviewedEnvNames() {
 
 // ownNodeGyp reports whether v names the node-gyp bundled with the npm or
 // pnpm verify found (its package's own node_modules, links followed), a file
-// verify can open as trusted.
+// that is there (decision 67: whoever else could write it, as that copy).
 func (c *runCtx) ownNodeGyp(v string) bool {
 	cv := probe.CleanAbsEnv(v)
 	if cv == "" || !strings.HasSuffix(cv, "/node_modules/node-gyp/bin/node-gyp.js") {
@@ -342,13 +342,13 @@ func (c *runCtx) ownNodeGyp(v string) bool {
 		if c.checkedTools[t] == "" {
 			continue
 		}
-		h, err := c.opts.Resolver.OpenFile(c.checkedTools[t], c.opts.Policy)
-		if err != nil {
+		// Decision 67: the copy verify asked, whoever else could write it.
+		f, ok := c.shellFile(c.checkedTools[t], 0)
+		if !ok {
 			continue
 		}
 		// npm: <root>/bin/npm-cli.js; pnpm: <root>/bin/pnpm.cjs.
-		root := filepath.Dir(filepath.Dir(h.Path()))
-		h.Close()
+		root := filepath.Dir(filepath.Dir(f.Path))
 		if strings.HasPrefix(cv, root+"/") {
 			inOwn = true
 		}
@@ -364,10 +364,6 @@ func (c *runCtx) ownNodeGyp(v string) bool {
 	if !inOwn {
 		return false
 	}
-	h, err := c.opts.Resolver.OpenFile(cv, c.opts.Policy)
-	if err != nil {
-		return false
-	}
-	h.Close()
-	return true
+	f, ok := c.shellFile(cv, 0)
+	return ok && f.Info.IsRegular()
 }

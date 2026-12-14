@@ -170,27 +170,37 @@ option that names the directory, such as `dotnet nuget config
 --working-directory`). A tool still runs in the project only where it was
 measured to read nothing there but settings.
 
-**Which copy it asks (decision 66).** It asks the copy of each tool the shell
-would run: it searches the session's `PATH` as it is, entry by entry, as the
-shell does. When that copy is in a project directory, it runs no copy of the
+**Which copy it asks (decisions 66 and 67).** It asks the copy of each tool the
+shell would run: it searches the session's `PATH` as it is, entry by entry, as
+the shell does. When that copy is in a project directory, it runs no copy of the
 tool, and that tool's rows are `GAP`: "the shell would run npm from a project
 directory; verify does not run project code (decision 66)". The directory is
 not printed. A project directory is a `PATH` entry that is empty, relative or
 has `..` (the shell reads those from the working directory), a directory inside
-the working directory's tree, one below a version-control marker (`.git`,
-`.hg`, `.svn`, `.jj`, ...), or anything under `node_modules`. Where the copy is
-in a directory or a file the verifier does not trust (one other accounts can
-write), the rows are `GAP` and say why: it never asks a different copy instead.
-The same goes for the program a `#!/usr/bin/env` line names, and for the next
-copy a version manager's shim hands over to (volta with `VOLTA_BYPASS` set or no
-default toolchain; pyenv, nodenv, rbenv and goenv with the `system` release; asdf
-and mise with `system` in the home's `.tool-versions` or mise's global config).
-A working directory of `/`, HOME or a directory above HOME makes no tree, nor
-does a directory only root can change; a marker at HOME or above (a versioned
-home), at a version manager installed by cloning (`~/.pyenv`, `~/.nvm`, ...)
-or at Homebrew's prefix marks no project. `PATH` itself is vouched for only
-when it leads the shell to the copies the verifier asks, and, for git, ssh, sh,
-bash, node, python, php, ruby, mktemp, cat and rm, to copies it trusts.
+the working directory's tree, or one below a version-control marker (`.git`,
+`.hg`, `.svn`, `.jj`, ...); a `node_modules` counts in either place, and one in
+neither, such as pnpm/action-setup's `~/setup-pnpm`, is a tool's own directory,
+not a project. It never asks a different copy instead. Anywhere else it asks the
+shell's copy whoever else could write it (decision 67): Homebrew's prefix
+(writable by the admin group), a runner's tool cache (mode 0777), a Dev
+Container's group-writable tool directories, or files another account owns. A
+binary another local account planted there is code already on the machine,
+outside the threat model (decision 62), and it is the copy the person runs on
+every install anyway. Only this, the user's own run, relaxes the trust checks:
+as root, verify runs nothing, and `sch apply`'s own tool probes keep refusing
+those directories. The tools it asks find the programs they start by name on
+the session's own `PATH`, project directories taken out. The same goes for the
+program a `#!/usr/bin/env` line names, and for the next copy a version
+manager's shim hands over to (volta with `VOLTA_BYPASS` set or no default
+toolchain; pyenv, nodenv, rbenv and goenv with the `system` release; asdf and
+mise with `system` in the home's `.tool-versions` or mise's global config). A
+working directory of `/`, HOME or a directory above HOME makes no tree, nor does
+a directory only root can change (unless it is under `node_modules`); a marker
+at HOME or above (a versioned home), at a version manager installed by cloning
+(`~/.pyenv`, `~/.nvm`, ...) or at Homebrew's prefix marks no project. `PATH`
+itself is vouched for only when it leads the shell to the copies the verifier
+asks, and, for git, ssh, sh, bash, node, python, php, ruby, mktemp, cat and rm,
+to copies outside project directories.
 
 This matters because tools read files from the working directory and every
 directory above it, and several of those files name code that runs on any

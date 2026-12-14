@@ -233,6 +233,61 @@ exit 1
 	}
 }
 
+// Decision 67 leaves apply's tool discovery strict: the shared tool
+// directories user-side verify now asks (Homebrew's prefix, the user's own
+// but writable by the admin group; a runner's 0777 tool cache; a link to
+// another account's yarn, as the node images have) are refused here, and
+// none of their tools runs. CONTROL: a tool's own node_modules outside any
+// checkout, the user's own and private (pnpm/action-setup's ~/setup-pnpm),
+// is probed, as it always was.
+func TestProbeRefusesSharedToolDirs(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/opt", "/home")
+	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
+	marker := filepath.Join(t.TempDir(), "ran")
+	trap := "#!/bin/sh\ntouch " + marker + "\necho 99.0.0\n"
+	tr.Dir("/opt/homebrew", testfs.UID, testfs.OtherGID, 0o775)
+	tr.Dir("/opt/homebrew/bin", testfs.UID, testfs.OtherGID, 0o775)
+	tr.File("/opt/homebrew/bin/pnpm", trap, testfs.UID, testfs.OtherGID, 0o755)
+	tr.File("/opt/homebrew/bin/bun", trap, testfs.UID, testfs.OtherGID, 0o755)
+	tr.Dir("/opt/hostedtoolcache", testfs.UID, testfs.UserGID, 0o777)
+	tr.Dir("/opt/hostedtoolcache/bin", testfs.UID, testfs.UserGID, 0o777)
+	tr.File("/opt/hostedtoolcache/bin/mvn", trap, testfs.UID, testfs.UserGID, 0o777)
+	tr.Dir("/opt/yarn", testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.File("/opt/yarn/yarn", trap, testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.Link("/usr/local/bin/yarn", "/opt/yarn/yarn", 0, 0)
+	for _, d := range []string{"/home/u/setup-pnpm", "/home/u/setup-pnpm/node_modules", "/home/u/setup-pnpm/node_modules/.bin"} {
+		tr.Dir(d, testfs.UID, testfs.UserGID, 0o755)
+	}
+	res, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	sys := &sysDirs{
+		etcXDG:      "/etc/xdg",
+		binDirs:     []string{"/usr/local/bin", "/usr/bin"},
+		npmBins:     []string{"/usr/bin/npm"},
+		pnpmDirs:    []string{"/usr/local/bin", "/usr/bin"},
+		nPrefixRoot: "/usr/local",
+	}
+	env := map[string]string{"PATH": "/opt/homebrew/bin:/opt/hostedtoolcache/bin:/usr/local/bin:/usr/bin"}
+	got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("a tool from a shared directory ran")
+	}
+	if got.PnpmVersion != nil || got.BunVersion != nil || got.YarnVersion != nil || got.HasMaven {
+		t.Fatalf("a shared directory's tool was probed: %+v", got)
+	}
+	// CONTROL: ~/setup-pnpm's pnpm is probed.
+	tr.File("/home/u/setup-pnpm/node_modules/.bin/pnpm", "#!/bin/sh\necho 11.2.0\n", testfs.UID, testfs.UserGID, 0o755)
+	env["PATH"] = "/home/u/setup-pnpm/node_modules/.bin:" + env["PATH"]
+	got = runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+	if got.PnpmVersion == nil || got.PnpmVersion.String() != "11.2.0" {
+		t.Fatalf("CONTROL: ~/setup-pnpm's pnpm = %v; want 11.2.0", got.PnpmVersion)
+	}
+}
+
 // Rule 1.1: probe MUST refuse to execute binaries owned by another unprivileged
 // account (e.g. mallory's PATH entry), in world-writable directories (0777),
 // or reached through untrusted symlinks, while still probing trusted root- and

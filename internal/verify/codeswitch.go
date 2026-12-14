@@ -740,12 +740,12 @@ func corepackFound(c *runCtx, row string) bool {
 	case strings.HasPrefix(row, "npm "):
 		tool = "npm"
 	}
-	h, err := c.opts.Resolver.OpenFile(c.checkedTools[tool], c.opts.Policy)
-	if err != nil {
+	// Decision 67: the copy verify asked, whoever else could write it.
+	f, ok := c.shellFile(c.checkedTools[tool], 0)
+	if !ok {
 		return true
 	}
-	defer h.Close()
-	return corepackShim(h.Path())
+	return corepackShim(f.Path)
 }
 
 // pnpmBelow11 reports whether the pnpm found may be older than 11: it is, or

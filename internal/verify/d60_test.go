@@ -219,7 +219,7 @@ func TestD60_ConfigDirs(t *testing.T) {
 
 // ZFU2f-6 and the review's surviving mutants F20, F24: the node-gyp a
 // Corepack pnpm shim runs is its own only under the default Corepack home,
-// in pnpm's own folder, and only as a file verify can open as trusted. One
+// in pnpm's own folder, and only as a file that is there. One
 // under a home the session picks is named (and that home is a switch).
 func TestD60_CorepackNodeGyp(t *testing.T) {
 	const gyp = "node_modules/node-gyp/bin/node-gyp.js"

@@ -64,7 +64,6 @@ type runCtx struct {
 	rootHost     string
 	env          map[string]string
 	runTool      func(bin string, childEnv []string, args ...string) (string, bool)
-	callerPath   []string
 	searchPath   []string
 	hostPath     []string
 	childEnv     []string
@@ -204,12 +203,17 @@ func Run(opts Options) Report {
 		}
 		c.xdg = c.resolveXDG()
 		// Decision 66: verify searches no project directory, so it runs
-		// no tool, and no program a tool starts, from one.
+		// no tool, and no program a tool starts, from one. Decision 67:
+		// the tools it asks start programs from the session's own PATH
+		// directories, in its order, whoever else could write them; the
+		// fixed search directories after them, and the copy verify picks
+		// where the shell would run none, stay ones it trusts.
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
-		c.callerPath, _ = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, rawCaller)
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
-		c.searchPath, c.hostPath = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, merged)
+		var trustedHost []string
+		c.searchPath, trustedHost = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, merged)
+		c.hostPath = c.childPath(rawCaller, c.searchPath, trustedHost)
 		childHome := ""
 		if opts.Home != "" {
 			childHome = hostJoin(c.rootHost, opts.Home)
@@ -1717,7 +1721,9 @@ func (c *runCtx) checkPathReachability() {
 		if graded == "" {
 			continue
 		}
-		bareVirt, _ := probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, tool, c.callerPath)
+		// The copy the shell would run (decision 67: whoever else could
+		// write it); one in a project directory is no tool verify graded.
+		_, bareVirt, _ := c.shellHit(tool, "")
 		if bareVirt == graded {
 			continue
 		}

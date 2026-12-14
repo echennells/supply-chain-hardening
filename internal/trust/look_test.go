@@ -68,3 +68,47 @@ func TestLookFindsWhatTheShellFinds(t *testing.T) {
 		}
 	}
 }
+
+// Peek is Look, with where the lookup ended (links resolved, inside the
+// resolver root) and up to n bytes from the start of a regular file found
+// there, whoever owns it; nothing read from a named pipe, a directory, or
+// with n 0.
+func TestPeekReadsWhatTheShellFinds(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr/bin", "/opt/a/b")
+	tr.Dir("/opt/w", testfs.Nobody, testfs.OtherGID, 0o777)
+	tr.File("/opt/w/tool", "#!/usr/bin/env node\n", testfs.Nobody, testfs.OtherGID, 0o777)
+	tr.File("/usr/bin/tool", "#!/bin/sh\n", 0, 0, 0o755)
+	tr.FIFO("/opt/w/fifo", testfs.Nobody, testfs.OtherGID, 0o666)
+	tr.Link("/opt/abs", "/usr/bin", testfs.Nobody, testfs.OtherGID)
+	tr.Link("/opt/rel", "a/b", 0, 0)
+	tr.Link("/opt/w/t", "tool", testfs.Nobody, testfs.OtherGID)
+	r := resolver(t, tr)
+	for _, tc := range []struct {
+		path string
+		n    int
+		at   string
+		head string
+		exec bool
+	}{
+		{"/opt/w/tool", 64, "/opt/w/tool", "#!/usr/bin/env node\n", true},
+		{"/opt/w/tool", 8, "/opt/w/tool", "#!/usr/b", true},
+		{"/opt/w/t", 64, "/opt/w/tool", "#!/usr/bin/env node\n", true},
+		{"/opt/w/tool", 0, "/opt/w/tool", "", true},
+		{"/opt/abs/tool", 64, "/usr/bin/tool", "#!/bin/sh\n", true},
+		{"/opt/rel/..", 64, "/opt/a", "", false},
+		{"/opt/w/fifo", 64, "/opt/w/fifo", "", false},
+	} {
+		p, err := r.Peek(tc.path, tc.n)
+		if err != nil || p.Path != tc.at || p.HostPath != tr.Root+tc.at || string(p.Head) != tc.head || p.Exec != tc.exec {
+			t.Errorf("Peek(%s, %d) = %+v, %v; want at %s, head %q, exec %v", tc.path, tc.n, p, err, tc.at, tc.head, tc.exec)
+		}
+		info, exec, err := r.Look(tc.path)
+		if err != nil || exec != p.Exec || !info.SameFile(p.Info) {
+			t.Errorf("Look(%s) = %v %v, Peek found %+v", tc.path, exec, err, p)
+		}
+	}
+	if _, err := r.Peek("/opt/none", 8); err == nil {
+		t.Error("Peek of a missing path: no error")
+	}
+}

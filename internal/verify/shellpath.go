@@ -1,7 +1,6 @@
 package verify
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,9 +11,12 @@ import (
 
 // Decision 66: verify asks the copy of each tool that the shell would run,
 // found on the session's PATH as it is, and never runs a tool from a project
-// directory. When the shell's copy is in a project directory, or somewhere
-// verify does not trust, verify runs no copy of that tool and its gate rows
-// are GAP; it never quietly asks a different one.
+// directory. When the shell's copy is in a project directory, verify runs no
+// copy of that tool and its gate rows are GAP; it never quietly asks a
+// different one. Decision 67: it asks the shell's copy whoever else could
+// write its directory or file (another account's binary is code already on
+// the machine, decision 62); all of this is the user's side only, and root's
+// rules keep the strict trust policy.
 
 // pathEntry is one entry of the session's PATH, as the shell searches it.
 type pathEntry struct {
@@ -38,7 +40,8 @@ var vcsMarkers = []string{".git", ".hg", ".svn", ".bzr", "_darcs", ".jj", ".piju
 // (scripts, and the version managers' shims), node (npm, pnpm and Yarn, and
 // the scripts they run), php (Composer), ruby (Bundler), python (Poetry,
 // uv), and mktemp, cat and rm (VS Code's askpass.sh). PATH is vouched only
-// when, for each, the copy the shell would run is one verify trusts.
+// when, for each, the copy the shell would run is not in a project
+// directory.
 var pathPrograms = []string{"bash", "cat", "git", "mktemp", "node", "php", "python", "rm", "ruby", "sh", "ssh"}
 
 // toolRoots are directories that are git clones by design and hold tools on
@@ -96,13 +99,14 @@ func hasDotDotEntry(p string) bool {
 }
 
 // projectDir reports whether d, a clean absolute directory, is a project
-// directory (decision 66): under node_modules, inside the working
-// directory's tree, or below a version-control marker.
+// directory (decisions 66 and 67): inside the working directory's tree, or
+// below a version-control marker. A node_modules in neither (a tool's own,
+// as pnpm/action-setup's ~/setup-pnpm) is none.
 func (c *runCtx) projectDir(d string) bool {
 	if v, ok := c.projectSeen[d]; ok {
 		return v
 	}
-	v := slices.Contains(strings.Split(d, "/"), "node_modules") || c.inWorkTree(d) || c.belowMarker(d)
+	v := c.inWorkTree(d) || c.belowMarker(d)
 	if c.projectSeen == nil {
 		c.projectSeen = map[string]bool{}
 	}
@@ -113,7 +117,8 @@ func (c *runCtx) projectDir(d string) bool {
 // inWorkTree reports whether d is the working directory or below it. A
 // working directory that is "/", HOME or one of HOME's parents makes no
 // tree (it would hold every directory, or every per-user one), and a
-// directory only root can change is no checkout the user made.
+// directory only root can change is no checkout the user made, unless it is
+// under node_modules (what a checkout's install put there, as root or not).
 func (c *runCtx) inWorkTree(d string) bool {
 	wd := filepath.Clean(c.opts.WorkDir)
 	if c.opts.WorkDir == "" || !strings.HasPrefix(wd, "/") || wd == "/" || wd == c.opts.Home || within(c.opts.Home, wd) {
@@ -121,6 +126,9 @@ func (c *runCtx) inWorkTree(d string) bool {
 	}
 	if d != wd && !within(d, wd) {
 		return false
+	}
+	if slices.Contains(strings.Split(d, "/"), "node_modules") {
+		return true
 	}
 	h, err := c.opts.Resolver.OpenDir(d, trust.Root())
 	if err == nil {
@@ -160,55 +168,58 @@ func (c *runCtx) hasMarker(dir string) bool {
 
 // shellHit returns the index of the first PATH entry where the shell would
 // find name (an executable regular file), skipping the entries that are
-// skip (a shim's own directory, which its manager takes off PATH), and the
-// file's path; -1 when the shell would find none. An entry whose directory
-// is not known (an empty or relative entry with no working directory) is
-// taken as holding it.
-func (c *runCtx) shellHit(name, skip string) (int, string) {
+// skip (a shim's own directory, which its manager takes off PATH), the
+// file's path, and what is there; -1 when the shell would find none. An
+// entry whose directory is not known (an empty or relative entry with no
+// working directory) is taken as holding it.
+func (c *runCtx) shellHit(name, skip string) (int, string, trust.Peeked) {
 	for i, e := range c.pathEntries {
 		if skip != "" && e.clean == skip {
 			continue
 		}
 		if e.dir == "" {
-			return i, ""
+			return i, "", trust.Peeked{}
 		}
 		p := strings.TrimSuffix(e.dir, "/") + "/" + name
-		if _, exec, err := c.opts.Resolver.Look(p); err == nil && exec {
-			return i, p
+		if f, ok := c.shellFile(p, 0); ok && f.Exec {
+			return i, p, f
 		}
 	}
-	return -1, ""
+	return -1, "", trust.Peeked{}
 }
 
-// copyGap is why verify cannot ask the copy of name the shell would run
-// from entry i (file p): "" when it can, with that copy's virtual and host
-// paths.
-func (c *runCtx) copyGap(i int, p, name string) (why, virt, bin string) {
-	e := c.pathEntries[i]
-	if e.project {
+// copyGap is why verify cannot ask the copy the shell would run from entry
+// i (file p, found as f): "" when it can, with that copy's virtual and host
+// paths. Decision 67: only a project directory stops it, not who else could
+// write the directory or the file.
+func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string) {
+	if c.pathEntries[i].project {
 		return "from a project directory", "", ""
 	}
-	if !slices.Contains(c.searchPath, e.clean) {
-		return "from a directory verify does not trust (" + trustWhy(c.opts.Resolver.OpenDir(e.clean, c.opts.Policy)) + ")", "", ""
-	}
-	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, []string{e.clean})
-	if bin == "" {
-		return "from a file verify does not trust (" + trustWhy(c.opts.Resolver.OpenFile(p, c.opts.Policy)) + ")", "", ""
-	}
-	return "", virt, bin
+	return "", p, c.runPath(p, f)
 }
 
-// trustWhy is the reason in a trust refusal, without the path.
-func trustWhy(h *trust.Handle, err error) string {
-	if err == nil {
-		h.Close()
-		return "not a regular executable file"
+// shellFile is what the shell would find at p, an absolute path, followed
+// as the kernel follows it whoever owns each step, with up to n bytes from
+// the start of the file (decision 67). Never on root's side: root's rules
+// judge every file with the strict trust policy.
+func (c *runCtx) shellFile(p string, n int) (trust.Peeked, bool) {
+	if c.isRoot || c.opts.Resolver == nil {
+		return trust.Peeked{}, false
 	}
-	var te *trust.Error
-	if errors.As(err, &te) {
-		return te.Reason
+	f, err := c.opts.Resolver.Peek(p, n)
+	return f, err == nil
+}
+
+// runPath is the path verify runs the shell's copy at p (found as f) by: p
+// itself on the real root, so a shim that reads argv[0] sees its own name
+// (as probe's resolveUserExec); below a test's resolver root, where p's
+// links lead there, so an absolute link cannot leave it.
+func (c *runCtx) runPath(p string, f trust.Peeked) string {
+	if c.rootHost == "/" {
+		return p
 	}
-	return "it could not be checked"
+	return f.HostPath
 }
 
 // d66Detail is a gate row's detail where verify does not ask a tool.
@@ -224,11 +235,11 @@ func d66Detail(what, where string) string {
 // first verify trusts on its search path. where is set, and no copy
 // returned, when the shell would run one verify may not ask (decision 66).
 func (c *runCtx) sessionCopy(name string) (virt, bin, where string) {
-	if i, p := c.shellHit(name, ""); i >= 0 {
+	if i, p, f := c.shellHit(name, ""); i >= 0 {
 		if p == "" {
 			return "", "", whereUnknown
 		}
-		where, virt, bin = c.copyGap(i, p, name)
+		where, virt, bin = c.copyGap(i, p, f)
 		return virt, bin, where
 	}
 	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
@@ -245,29 +256,23 @@ func (c *runCtx) interpreterGap(tool, virt string) string {
 	if prog == "" {
 		return ""
 	}
-	i, p := c.shellHit(prog, "")
+	i, p, f := c.shellHit(prog, "")
 	if i < 0 {
 		return ""
 	}
 	if p == "" {
 		return d66Detail(tool+" with "+prog, whereUnknown)
 	}
-	if why, _, _ := c.copyGap(i, p, prog); why != "" {
+	if why, _, _ := c.copyGap(i, p, f); why != "" {
 		return d66Detail(tool+" with "+prog, why)
 	}
 	return ""
 }
 
-// head returns the first bytes of the trusted file at virt.
+// head returns the first bytes of the file at virt, the copy verify asks.
 func (c *runCtx) head(virt string) string {
-	h, err := c.opts.Resolver.OpenFile(virt, c.opts.Policy)
-	if err != nil {
-		return ""
-	}
-	defer h.Close()
-	buf := make([]byte, 256)
-	n, _ := h.File().ReadAt(buf, 0)
-	return string(buf[:n])
+	f, _ := c.shellFile(virt, 256)
+	return string(f.Head)
 }
 
 // envInterpreter returns the program a "#!" line runs through env, found on
@@ -309,7 +314,7 @@ func (c *runCtx) handOverGap(tool, virt string) string {
 		if !c.mayHandOver(m, root) {
 			return ""
 		}
-		i, p := c.shellHit(tool, filepath.Dir(virt))
+		i, p, f := c.shellHit(tool, filepath.Dir(virt))
 		if i < 0 {
 			return ""
 		}
@@ -317,7 +322,7 @@ func (c *runCtx) handOverGap(tool, virt string) string {
 		if p == "" {
 			return d66Detail(what, whereUnknown)
 		}
-		if why, _, _ := c.copyGap(i, p, tool); why != "" {
+		if why, _, _ := c.copyGap(i, p, f); why != "" {
 			return d66Detail(what, why)
 		}
 		return ""
@@ -389,23 +394,20 @@ func (c *runCtx) xdgConfigDir() string {
 }
 
 // pathVouched reports whether PATH leads the shell to the copies verify
-// asks (decision 66): no entry the shell resolves from the working
+// asks (decisions 66 and 67): no entry the shell resolves from the working
 // directory or through "..", no tool verify did not ask for that reason,
 // and, for each program the covered tools start by name, the copy the shell
-// would run is one verify trusts.
+// would run is not in a project directory.
 func (c *runCtx) pathVouched() bool {
 	if c.cwdPath || len(c.d66) > 0 {
 		return false
 	}
 	for _, prog := range pathPrograms {
-		i, p := c.shellHit(prog, "")
+		i, p, _ := c.shellHit(prog, "")
 		if i < 0 {
 			continue
 		}
-		if p == "" {
-			return false
-		}
-		if why, _, _ := c.copyGap(i, p, prog); why != "" {
+		if p == "" || c.pathEntries[i].project {
 			return false
 		}
 	}
@@ -440,6 +442,27 @@ func (c *runCtx) gradeShellCopies() {
 			}
 		}
 	}
+}
+
+// childPath is the PATH the tools verify asks are given (decision 67): each
+// of the session's own directories (session, project ones already taken
+// out) that is there, whoever else could write it, then the trusted fixed
+// search directories (rel, host aligned) not among them.
+func (c *runCtx) childPath(session, rel, host []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range session {
+		if f, ok := c.shellFile(d, 0); ok && f.Info.IsDir() && !strings.Contains(f.HostPath, ":") {
+			out = append(out, f.HostPath)
+			seen[d] = true
+		}
+	}
+	for i, d := range rel {
+		if !seen[d] {
+			out = append(out, host[i])
+		}
+	}
+	return out
 }
 
 // notProject is dirs without the project directories.

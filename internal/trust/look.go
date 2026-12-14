@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"os"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -17,17 +18,42 @@ import (
 // would run, and whether a checkout's marker is there). It opens directories
 // only to walk them, opens no file, and runs nothing.
 func (r *Resolver) Look(path string) (info Info, exec bool, err error) {
+	p, err := r.look(path, 0)
+	return p.Info, p.Exec, err
+}
+
+// Peeked is what Peek found.
+type Peeked struct {
+	Path     string // where the lookup ended, links resolved, below the resolver root
+	HostPath string // Path on the host
+	Info     Info
+	Exec     bool   // as Look's exec
+	Head     []byte // up to n bytes from the start of the regular file found
+}
+
+// Peek is Look, and also reports where the lookup ended and up to n bytes
+// from the start of the regular file it found there, read through a
+// descriptor opened (O_NOFOLLOW, O_NONBLOCK) from the walk's own directory
+// descriptor; no bytes when this process may not read it or it changed under
+// the walk. Like Look it judges no owner or mode: it is for user-side verify
+// only, which asks the copy of a tool the shell would run whoever could write
+// its directory (decision 67). Root's rules never call it.
+func (r *Resolver) Peek(path string, n int) (Peeked, error) {
+	return r.look(path, n)
+}
+
+func (r *Resolver) look(path string, n int) (Peeked, error) {
 	switch {
 	case path == "" || path[0] != '/':
-		return Info{}, false, failed(path, "not an absolute path", nil)
+		return Peeked{}, failed(path, "not an absolute path", nil)
 	case strings.IndexByte(path, 0) >= 0:
-		return Info{}, false, failed(path, "contains a NUL byte", nil)
+		return Peeked{}, failed(path, "contains a NUL byte", nil)
 	case len(path) > maxLinkTarget:
-		return Info{}, false, failed(path[:64]+"...", "longer than PATH_MAX", nil)
+		return Peeked{}, failed(path[:64]+"...", "longer than PATH_MAX", nil)
 	}
 	root, err := r.rootFrame()
 	if err != nil {
-		return Info{}, false, err
+		return Peeked{}, err
 	}
 	stack := []frame{root}
 	defer func() {
@@ -57,22 +83,22 @@ func (r *Resolver) Look(path string) (info Info, exec bool, err error) {
 		}
 		where := join(cur.path, c)
 		if len(c) > 255 {
-			return Info{}, false, failed(where, "an entry name longer than 255 bytes", nil)
+			return Peeked{}, failed(where, "an entry name longer than 255 bytes", nil)
 		}
 		var st unix.Stat_t
 		if err := unix.Fstatat(cur.fd, c, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return Info{}, false, lookupError(where, err)
+			return Peeked{}, lookupError(where, err)
 		}
 		got := StatInfo(&st)
 		switch got.Mode & unix.S_IFMT {
 		case unix.S_IFLNK:
 			links++
 			if links > MaxLinks {
-				return Info{}, false, failed(where, "more than 40 links on the way", unix.ELOOP)
+				return Peeked{}, failed(where, "more than 40 links on the way", unix.ELOOP)
 			}
 			target, _, err := readLinkFD(cur.fd, c, where)
 			if err != nil {
-				return Info{}, false, err
+				return Peeked{}, err
 			}
 			if strings.HasPrefix(target, "/") {
 				for _, f := range stack {
@@ -86,20 +112,43 @@ func (r *Resolver) Look(path string) (info Info, exec bool, err error) {
 		case unix.S_IFDIR:
 			fd, err := unix.Openat(cur.fd, c, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			if err != nil {
-				return Info{}, false, lookupError(where, err)
+				return Peeked{}, lookupError(where, err)
 			}
 			stack = append(stack, frame{fd: fd, path: where, own: true})
 		default:
 			if len(comps) > 0 {
-				return Info{}, false, failed(where, "not a directory", unix.ENOTDIR)
+				return Peeked{}, failed(where, "not a directory", unix.ENOTDIR)
 			}
-			return got, got.IsRegular() && unix.Faccessat(cur.fd, c, unix.X_OK, 0) == nil, nil
+			p := Peeked{Path: where, HostPath: r.hostPath(where), Info: got, Exec: got.IsRegular() && unix.Faccessat(cur.fd, c, unix.X_OK, 0) == nil}
+			if n > 0 && got.IsRegular() {
+				p.Head = readHead(cur.fd, c, where, got, n)
+			}
+			return p, nil
 		}
 	}
 	top := stack[len(stack)-1]
 	var st unix.Stat_t
 	if err := unix.Fstat(top.fd, &st); err != nil {
-		return Info{}, false, failed(top.path, "cannot be examined", err)
+		return Peeked{}, failed(top.path, "cannot be examined", err)
 	}
-	return StatInfo(&st), false, nil
+	return Peeked{Path: top.path, HostPath: r.hostPath(top.path), Info: StatInfo(&st)}, nil
+}
+
+// readHead reads up to n bytes from the start of name in dirfd, the regular
+// file the walk found there (info): none when it cannot be opened for
+// reading or is no longer that file.
+func readHead(dirfd int, name, where string, info Info, n int) []byte {
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(fd), where)
+	defer f.Close()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || !StatInfo(&st).SameFile(info) || !StatInfo(&st).IsRegular() {
+		return nil
+	}
+	buf := make([]byte, n)
+	m, _ := f.ReadAt(buf, 0)
+	return buf[:m]
 }
