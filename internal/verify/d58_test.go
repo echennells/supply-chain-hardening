@@ -145,7 +145,9 @@ func d58Check(t *testing.T, s d58Setup, cases []d58Case) {
 				}
 			}
 		}
-		if len(tc.gap) > 0 {
+		// Round 8: a name held to WEAK (gap empty) is named on the redirect
+		// row too.
+		if len(tc.gap) > 0 || len(tc.names) > 0 {
 			red := zfu3Row(rep, "env config-redirect vars")
 			for _, n := range tc.names {
 				if red.Status != StatusWEAK || !strings.Contains(red.Detail, n) {
@@ -418,7 +420,7 @@ func TestD58_GoEnv(t *testing.T) {
 		{"GOENV, no such file", map[string]string{"GOENV": "/work/zzv-none/env"}, s.rows, []string{"GOENV"}},
 		{"GOENV, a path that cannot be examined", map[string]string{"GOENV": "/work/zzv-loop"}, s.rows, []string{"GOENV"}},
 		{"GOENV=off, toolchain set", map[string]string{"GOENV": "off", "GOTOOLCHAIN": "local"}, s.rows, []string{"GOENV"}},
-		{"go's own file", map[string]string{"GOENV": "/home/u/.config/go/env"}, nil, nil},
+		{"go's own file", map[string]string{"GOENV": map[bool]string{false: "/home/u/.config/go/env", true: "/home/u/Library/Application Support/go/env"}[goosDarwin]}, nil, nil},
 		{"goenv", map[string]string{"goenv": "/work/zzv-go/env"}, nil, nil},
 	})
 }

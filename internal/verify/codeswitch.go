@@ -132,11 +132,16 @@ type codeSwitch struct {
 	exact bool     // only this exact name, and also, are read (no name rule)
 	also  []string // with exact: the tool's other exact spellings
 	fold  bool     // the name in any ASCII case, and nothing else, is read
+	pre   bool     // every name that starts with name (exact case), as cargo reads a table
 	file  bool     // decisions 58 and 59: it names a settings file, directory or prefix, not code
 	dir   bool     // decision 60: with file, it picks a directory of package metadata or a location
 	off   bool     // decision 60: a known switch, whose value itself turns the gate off
-	does  string   // what the tool then does, for the row detail
-	rows  []string // the gate rows it can turn off
+	// weak (decision 64): named on the redirect row only, value omitted; its
+	// rows keep their status. For a location not measured to turn a gate
+	// off, or code verify cannot judge, where honest setups set it.
+	weak bool
+	does string   // what the tool then does, for the row detail
+	rows []string // the gate rows it can turn off
 	// when, if set, says whether the switch, set in the session, turns row
 	// off: what its value says (BUN_OPTIONS), which tool was found and
 	// whether it reads the switch (COREPACK_HOME, pnpm's version), or
@@ -242,6 +247,10 @@ var codeSwitches = []codeSwitch{
 			return v != "" && !strings.EqualFold(v, "first-index")
 		}},
 	{name: "UV_FIND_LINKS", exact: true, dir: true, does: "uv adds the distributions found there, which no exclude-newer filters", rows: uvRows[1:2]},
+	// Decision 64 (ZFU2g-7, MEASURED by review 7, pip 26.3.1): a young wheel
+	// in a find-links directory installed under uploaded-prior-to, as
+	// UV_FIND_LINKS does under exclude-newer. pip's own name rule.
+	{name: "PIP_FIND_LINKS", dir: true, does: "pip adds the distributions found there, which uploaded-prior-to does not filter", rows: pipRows[:1]},
 	{name: "UV_INTERNAL__TEST_CURRENT_TIMESTAMP", exact: true, off: true, does: "uv takes that time as now for a relative exclude-newer", rows: uvRows[1:2]},
 	// pnpm 11.29.1 and 12.29.0 (CHECKED; not behind a debug build): every
 	// pending dependency build is approved and run, in CI too.
@@ -260,6 +269,11 @@ var codeSwitches = []codeSwitch{
 		when: func(c *runCtx, _ string) bool {
 			return !c.sameDir("BUNDLE_USER_CONFIG", c.opts.Home, ".bundle", "config")
 		}},
+	// Bundler 4.1.2 (CHECKED, settings.rb global_config_file, ZFU2g-9): a
+	// non-empty BUNDLE_CONFIG names the global config, before
+	// BUNDLE_USER_CONFIG.
+	{name: "BUNDLE_CONFIG", exact: true, file: true, does: "Bundler reads that global config instead of ~/.bundle/config", rows: bundlerRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_CONFIG", c.opts.Home, ".bundle", "config") }},
 	{name: "BUNDLE_USER_HOME", exact: true, file: true, does: bundleUser, rows: bundlerRows,
 		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_USER_HOME", c.opts.Home, ".bundle") }},
 	{name: "BUNDLE_APP_CONFIG", exact: true, file: true, does: bundleApp, rows: bundlerRows,
@@ -278,8 +292,11 @@ var codeSwitches = []codeSwitch{
 		present: func(c *runCtx, _ []string) bool {
 			return c.env["BUNDLE_APP_CONFIG"] == "" && c.mayExist(filepath.Dir(c.env["BUNDLE_GEMFILE"]), ".bundle", "config")
 		}},
+	// Decision 64 (ZFU2g-5, MEASURED by review 7 on macos-15): go's own
+	// default is os.UserConfigDir()/go/env, which on macOS is
+	// ~/Library/Application Support, whatever XDG_CONFIG_HOME says.
 	{name: "GOENV", exact: true, file: true, does: "go reads that env file instead (or none, for off)", rows: goRows,
-		when: func(c *runCtx, _ string) bool { return !c.sameDir("GOENV", c.xdg, "go", "env") }},
+		when: func(c *runCtx, _ string) bool { return !sameCleanPath(c.env["GOENV"], c.goEnvFile()) }},
 	// Decision 60, MEASURED (round 2E-zshenv-followup2-7, x7-go.sh, go
 	// 1.25.14): GOROOT naming another tree made go read that tree's go.env
 	// (GONOSUMDB=* there, under a user env file that set GOSUMDB); and
@@ -299,6 +316,15 @@ var codeSwitches = []codeSwitch{
 	{name: "GOWORK", exact: true, file: true, does: "go builds the modules and replacements that go.work names", rows: goRows[:1],
 		present: func(c *runCtx, _ []string) bool { v := c.env["GOWORK"]; return v != "auto" && v != "off" }},
 	{name: "BUN_OPTIONS", exact: true, file: true, does: "bun takes another bunfig or release age from it", rows: bunRows, when: bunOptionsOff},
+	// cargo 1.100.1 (CHECKED, workspace.rs:1829 local_overlays, read in
+	// release builds; review 7): <url>=<path> lays a local registry
+	// directory over that registry, whose crates carry no publish time
+	// (REASONED: as UV_FIND_LINKS).
+	{name: "__CARGO_TEST_DEPENDENCY_CONFUSION_VULNERABILITY_DO_NOT_USE_THIS", exact: true, dir: true, does: "cargo takes crates from that local registry directory", rows: cargoRows},
+	// cargo 1.100.1 (CHECKED, the [source] table, ZFU2g-8): a
+	// CARGO_SOURCE_<NAME>_ key replaces a source, crates.io included, with a
+	// directory, a local registry or another registry or git repository.
+	{name: "CARGO_SOURCE_", pre: true, dir: true, does: "cargo replaces a source with the one that names", rows: cargoRows},
 	{name: "COREPACK_ENV_FILE", exact: true, file: true, does: "a Corepack shim takes COREPACK_HOME and its other settings from that file", rows: corepackRows,
 		when: corepackFound,
 		present: func(c *runCtx, _ []string) bool {
@@ -359,59 +385,146 @@ var codeSwitches = []codeSwitch{
 	// XDG_CACHE_HOME (CHECKED in their source, envinventory.go): each keeps
 	// index pages, upload or publish times included, that it uses without
 	// asking the index while they are fresh (pip 26.3.1 does not revalidate
-	// them at all). REASONED that a forged entry answers the gate, as the
-	// caches above were MEASURED to. The tools' own cache-dir variables
-	// (PIP_CACHE_DIR, UV_CACHE_DIR, POETRY_CACHE_DIR, BUN_INSTALL_CACHE_DIR)
-	// are not measured and stay on the unreviewed-variables row.
-	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "pip takes index pages, upload times included, from its cache under that directory", rows: pipRows,
+	// them at all). REASONED, not measured, that a forged entry answers the
+	// gate, as the caches above were MEASURED to; so, by decision 64 (it
+	// revises 61, ZFU2g-11: a Flatpak terminal sets XDG_CACHE_HOME), each
+	// is named on the redirect row (weak), not GAP. The tools' own cache-dir
+	// variables (PIP_CACHE_DIR, UV_CACHE_DIR, POETRY_CACHE_DIR,
+	// BUN_INSTALL_CACHE_DIR) stay on the unreviewed-variables row.
+	{name: "XDG_CACHE_HOME", exact: true, weak: true, file: true, dir: true, does: "pip takes index pages, upload times included, from its cache under that directory", rows: pipRows,
 		loc: pipCacheDir, vars: []string{"XDG_CACHE_HOME"}},
-	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "uv takes index pages, upload times included, from its cache under that directory", rows: uvRows,
+	{name: "XDG_CACHE_HOME", exact: true, weak: true, file: true, dir: true, does: "uv takes index pages, upload times included, from its cache under that directory", rows: uvRows,
 		loc: uvCacheDir, vars: []string{"XDG_CACHE_HOME"}},
-	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "Poetry takes index pages, upload times included, from its cache under that directory", rows: poetryRows,
+	{name: "XDG_CACHE_HOME", exact: true, weak: true, file: true, dir: true, does: "Poetry takes index pages, upload times included, from its cache under that directory", rows: poetryRows,
 		loc: poetryCacheDir, vars: []string{"XDG_CACHE_HOME"}},
-	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "bun takes package manifests, publish times included, from its cache under that directory", rows: bunRows,
+	{name: "XDG_CACHE_HOME", exact: true, weak: true, file: true, dir: true, does: "bun takes package manifests, publish times included, from its cache under that directory", rows: bunRows,
 		loc: bunCacheDir, vars: []string{"XDG_CACHE_HOME", "BUN_INSTALL"}},
 
 	// Composer 2.11.4 on Linux (CHECKED): its cache is
 	// (XDG_CACHE_HOME, else ~/.cache)/composer where neither
 	// COMPOSER_CACHE_DIR nor COMPOSER_HOME is set (a legacy ~/.composer with
 	// a cache in it comes first; counted here all the same, the safe side).
-	{name: "XDG_CACHE_HOME", exact: true, file: true, dir: true, does: "Composer takes package metadata from its cache under that directory", rows: composerRows,
+	{name: "XDG_CACHE_HOME", exact: true, weak: true, file: true, dir: true, does: "Composer takes package metadata from its cache under that directory", rows: composerRows,
 		when: func(c *runCtx, _ string) bool {
 			return c.env["COMPOSER_CACHE_DIR"] == "" && c.env["COMPOSER_HOME"] == ""
 		},
 		loc: composerCacheDir, vars: []string{"XDG_CACHE_HOME"}},
 
+	// Decision 64: no name the inventory lists is silent. Each of these
+	// picks where a tool takes code or packages from that runs without a
+	// fresh hash check, and is named on the redirect row (weak) where the
+	// session picks other than the tool's own default; following them is
+	// decision 63. pnpm 10 and 11 (CHECKED, pnpmHomeDir): the pnpm home
+	// holds the store, the releases a packageManager switch runs, and for
+	// pnpm 11 the pnpm-workspace.yaml every -g command reads (ZFU2g-3,
+	// MEASURED by review 7: minimumReleaseAge 0 there let a young release
+	// in; judging that file is decision 63.2). go 1.25.14 (CHECKED,
+	// envinventory.go): the module cache, whose files go trusts once
+	// extracted (ZFU2g-6, MEASURED by review 7: an edited module there ran),
+	// and the build cache. uv 0.13.15 and Poetry 2.5.3 (CHECKED): the
+	// managed Pythons under the data directory, which they run.
+	{name: "PNPM_HOME", exact: true, weak: true, file: true, dir: true, does: "pnpm 10 and 11 take the store, switched-to releases and -g settings from that pnpm home", rows: pnpmRows,
+		when: func(c *runCtx, _ string) bool { return !pnpmFrom12(c) }, loc: pnpmHomeDir, vars: []string{"PNPM_HOME", "XDG_DATA_HOME"}},
+	{name: "GOMODCACHE", exact: true, weak: true, file: true, dir: true, does: "go takes module source from that module cache", rows: goRows[:1],
+		loc: goModCache, vars: []string{"GOMODCACHE", "GOPATH"}},
+	{name: "GOCACHE", exact: true, weak: true, file: true, dir: true, does: "go takes compiled packages from that build cache", rows: goRows[:1],
+		loc: goBuildCache, vars: []string{"GOCACHE", "XDG_CACHE_HOME"}},
+	{name: "XDG_DATA_HOME", exact: true, weak: true, file: true, dir: true, does: "uv runs the managed Pythons under that directory", rows: uvRows,
+		loc: uvDataDir, vars: []string{"XDG_DATA_HOME"}},
+	{name: "XDG_DATA_HOME", exact: true, weak: true, file: true, dir: true, does: "Poetry runs the managed Pythons under that directory", rows: poetryRows,
+		loc: poetryDataDir, vars: []string{"XDG_DATA_HOME"}},
+	// uv 0.13.15 and Poetry 2.5.3 (CHECKED): the environment whose
+	// interpreter they run and install into. An activated one is where the
+	// python3 verify asked is (its bin first on PATH), and is not named.
+	{name: "VIRTUAL_ENV", exact: true, weak: true, file: true, does: "uv and Poetry run that environment's interpreter", rows: slices.Concat(uvRows, poetryRows),
+		present: func(c *runCtx, _ []string) bool { return !c.foundIn("python3", c.env["VIRTUAL_ENV"], "bin") }},
+	{name: "CONDA_PREFIX", exact: true, weak: true, file: true, does: "uv and Poetry run that environment's interpreter", rows: slices.Concat(uvRows, poetryRows),
+		present: func(c *runCtx, _ []string) bool { return !c.foundIn("python3", c.env["CONDA_PREFIX"], "bin") }},
+	// Poetry 2.5.3's findpython 0.8.0 (CHECKED): where it looks for a
+	// Python to run when the one on PATH does not fit the project.
+	{name: "PYENV_ROOT", exact: true, weak: true, file: true, does: "Poetry may run a Python from there", rows: poetryRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("PYENV_ROOT", c.opts.Home, ".pyenv") }},
+	{name: "ASDF_DATA_DIR", exact: true, weak: true, file: true, does: "Poetry may run a Python from there", rows: poetryRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("ASDF_DATA_DIR", c.opts.Home, ".asdf") }},
+	{name: "RYE_PY_ROOT", exact: true, weak: true, file: true, does: "Poetry may run a Python from there", rows: poetryRows,
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("RYE_PY_ROOT", c.opts.Home, ".rye", "py") }},
+
 	// Decision 60: pip 26.3.1 on macOS reads its user config dir from an
-	// absolute XDG_DATA_HOME (pip there, when it exists) and its site config
-	// from each absolute XDG_DATA_DIRS entry (CHECKED, platformdirs 4.12.4).
-	{name: "XDG_DATA_HOME", exact: true, file: true, does: "pip reads the pip.conf under that directory", rows: pipRows,
+	// XDG_DATA_HOME that is absolute once stripped (pip there, when that
+	// directory exists, whatever it holds: an empty one makes pip skip
+	// ~/.config/pip, ZFU2g-4) and its site config from each XDG_DATA_DIRS
+	// entry that is (CHECKED, platformdirs 4.12.4, pyStrip).
+	{name: "XDG_DATA_HOME", exact: true, file: true, does: "pip takes its user config from that directory", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool {
-			v := c.env["XDG_DATA_HOME"]
-			return goosDarwin && absPath(v) && c.mayExist(v, "pip", "pip.conf")
+			v := pyStrip(c.env["XDG_DATA_HOME"])
+			return goosDarwin && absPath(v) && c.mayExistDir(v, "pip")
 		}},
 	{name: "XDG_DATA_DIRS", exact: true, file: true, does: "pip reads the pip.conf in a directory that lists", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool { return goosDarwin && c.dataDirsHold("pip", "pip.conf") }},
 
-	// Decision 60: a site configuration directory pip or uv reads that
-	// verify's run of it does not (ZFU2f-3: a pip.conf there whose python=
-	// ran another pip, MEASURED by review 6).
+	// Decision 60: a site configuration directory pip (on Linux; on macOS it
+	// reads XDG_DATA_DIRS instead) or uv reads that verify's run of it does
+	// not (ZFU2f-3: a pip.conf there whose python= ran another pip, MEASURED
+	// by review 6). Each tool's own split (ZFU2g-4): pipConfigDirs,
+	// uvConfigDirs.
 	{name: "XDG_CONFIG_DIRS", exact: true, file: true, does: "pip reads the pip.conf in a directory that lists", rows: pipRows,
-		present: func(c *runCtx, _ []string) bool { return c.configDirsHold("pip", "pip.conf") }},
+		present: func(c *runCtx, _ []string) bool {
+			return !goosDarwin && c.configDirsHold(c.pipConfigDirs(), "pip", "pip.conf")
+		}},
 	{name: "XDG_CONFIG_DIRS", exact: true, file: true, does: "uv reads the uv.toml in a directory that lists", rows: uvRows,
-		present: func(c *runCtx, _ []string) bool { return c.configDirsHold("uv", "uv.toml") }},
+		present: func(c *runCtx, _ []string) bool {
+			return c.configDirsHold(uvConfigDirs(c.env["XDG_CONFIG_DIRS"]), "uv", "uv.toml")
+		}},
 }
 
 // goflagsModfile reports whether a GOFLAGS value sets -modfile. go reads
-// GOFLAGS as space-separated -flag=value words, one or two dashes.
+// GOFLAGS as -flag=value words, one or two dashes, split as goFlagsWords
+// does; a value go cannot split counts (the safe side).
 func goflagsModfile(v string) bool {
-	for _, f := range strings.Fields(v) {
+	words, ok := goFlagsWords(v)
+	if !ok {
+		return true
+	}
+	for _, f := range words {
 		f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
 		if f == "modfile" || strings.HasPrefix(f, "modfile=") {
 			return true
 		}
 	}
 	return false
+}
+
+// goFlagsWords splits GOFLAGS as go 1.25.14 does (cmd/internal/quoted.Split,
+// CHECKED; ZFU2g-9): fields separated by space, tab, newline or carriage
+// return, where a field that starts with ' or " runs to the next same quote
+// and loses both, with no escapes. ok is false where a quote is not closed
+// (go then refuses the value).
+func goFlagsWords(s string) (words []string, ok bool) {
+	space := func(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+	for len(s) > 0 {
+		for len(s) > 0 && space(s[0]) {
+			s = s[1:]
+		}
+		if len(s) == 0 {
+			break
+		}
+		if q := s[0]; q == '"' || q == '\'' {
+			i := strings.IndexByte(s[1:], q)
+			if i < 0 {
+				return nil, false
+			}
+			words = append(words, s[1:1+i])
+			s = s[2+i:]
+			continue
+		}
+		i := 0
+		for i < len(s) && !space(s[i]) {
+			i++
+		}
+		words = append(words, s[:i])
+		s = s[i:]
+	}
+	return words, true
 }
 
 // yarnIgnorePath reports whether yarn ignores yarnPath in this session: some
@@ -451,6 +564,13 @@ func (c *runCtx) codeSwitchNames(sw codeSwitch) []string {
 			}
 		}
 		sort.Strings(names)
+	case sw.pre:
+		for k, v := range c.env {
+			if v != "" && strings.HasPrefix(k, sw.name) && len(k) > len(sw.name) {
+				names = append(names, k)
+			}
+		}
+		sort.Strings(names)
 	case sw.name == "YARN_YARN_PATH" && yarnIgnorePath(c.env):
 	default:
 		names = envSpellingsWhere(c.env, sw.name, func(v string) bool { return v != "" })
@@ -464,13 +584,15 @@ func (c *runCtx) codeSwitchNames(sw codeSwitch) []string {
 // switchTaken returns codeSwitchNames(sw) when the switch turns at least
 // one of its rows off (when), for the redirect row: a switch set to the tool's
 // own value, or one only a tool version not found reads, points nowhere new.
+// A location switch or a weak one counts only while a tool it is for was
+// found (round 8: PYENV_ROOT was named on a host with no Poetry).
 func (c *runCtx) switchTaken(sw codeSwitch) []string {
 	names := c.codeSwitchNames(sw)
-	if len(names) == 0 || (sw.when == nil && sw.loc == nil) {
+	if len(names) == 0 || (sw.when == nil && sw.loc == nil && !sw.weak) {
 		return names
 	}
 	for _, r := range sw.rows {
-		if (sw.when == nil || sw.when(c, r)) && (sw.loc == nil || c.rowFound(r)) {
+		if (sw.when == nil || sw.when(c, r)) && (sw.loc == nil && !sw.weak || c.rowFound(r)) {
 			return names
 		}
 	}
@@ -500,7 +622,7 @@ func (c *runCtx) gradeCodeSwitches() {
 		var parts []string
 		code, file, dir, off := false, false, false, false
 		for _, sw := range codeSwitches {
-			if !slices.Contains(sw.rows, row.Protection) {
+			if sw.weak || !slices.Contains(sw.rows, row.Protection) {
 				continue
 			}
 			names := c.codeSwitchNames(sw)
@@ -787,6 +909,21 @@ func (c *runCtx) mayExist(dir string, elem ...string) bool {
 	}
 	p := filepath.Join(append([]string{dir}, elem...)...)
 	h, err := c.opts.Resolver.OpenFile(p, c.opts.Policy)
+	if err == nil {
+		h.Close()
+		return true
+	}
+	return !isNotExist(err) && !c.opts.Resolver.MissingInSticky(filepath.Dir(p), filepath.Base(p), c.opts.Policy)
+}
+
+// mayExistDir is mayExist for a directory: one that exists or cannot be
+// examined counts, a missing one does not.
+func (c *runCtx) mayExistDir(dir string, elem ...string) bool {
+	if !strings.HasPrefix(dir, "/") {
+		return true
+	}
+	p := filepath.Join(append([]string{dir}, elem...)...)
+	h, err := c.opts.Resolver.OpenDir(p, c.opts.Policy)
 	if err == nil {
 		h.Close()
 		return true

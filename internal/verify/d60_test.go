@@ -163,6 +163,15 @@ func TestD60_MetadataCache(t *testing.T) {
 	}
 }
 
+// onLinux is s on Linux and nil on macOS, where pip takes its site config
+// from XDG_DATA_DIRS, not XDG_CONFIG_DIRS (round 8).
+func onLinux(s []string) []string {
+	if goosDarwin {
+		return nil
+	}
+	return s
+}
+
 func nameIf(ok bool, name string) []string {
 	if ok {
 		return []string{name}
@@ -183,9 +192,21 @@ func TestD60_ConfigDirs(t *testing.T) {
 		{"/etc/xdg/", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg/"}, nil, nil},
 		{"blank", map[string]string{"XDG_CONFIG_DIRS": " "}, nil, nil},
 		{"a dir with no pip.conf", map[string]string{"XDG_CONFIG_DIRS": "/work/zzv-none:/etc/xdg"}, nil, nil},
-		{"a dir with one", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg:/work/zzv-s"}, pip, []string{"XDG_CONFIG_DIRS"}},
-		{"relative", map[string]string{"XDG_CONFIG_DIRS": "zzv-s:/etc/xdg"}, pip, []string{"XDG_CONFIG_DIRS"}},
-		{"an empty entry", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg::/work/zzv-none"}, pip, []string{"XDG_CONFIG_DIRS"}},
+		{"a dir with one", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg:/work/zzv-s"}, onLinux(pip), onLinux([]string{"XDG_CONFIG_DIRS"})},
+		// Round 8 (ZFU2g-4): pip 26.3.1's platformdirs 4.12.4 strips each
+		// entry and drops a relative or empty one; pip 25.3 and 24.3.1 use
+		// them as they are (below).
+		{"relative", map[string]string{"XDG_CONFIG_DIRS": "zzv-s:/etc/xdg"}, nil, nil},
+		{"an empty entry", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg::/work/zzv-none"}, nil, nil},
+		{"spaces around one", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg: /work/zzv-s\t"}, onLinux(pip), onLinux([]string{"XDG_CONFIG_DIRS"})},
+	})
+	pip25 := invVersion(zfu3Pip(t), "python3", "-m pip --version", "pip 25.3 from /usr/lib/python3/dist-packages/pip (python 3.12)\n")
+	d58Check(t, d58Setup{tools: pip25, rows: pip[1:], files: map[string]string{"/etc/xdg/pip/pip.conf": "[global]\n", "/work/zzv-s/pip/pip.conf": "[global]\npython = /zzv\n"}}, []d58Case{
+		{"pip 25, relative", map[string]string{"XDG_CONFIG_DIRS": "zzv-s:/etc/xdg"}, onLinux(pip[1:]), onLinux([]string{"XDG_CONFIG_DIRS"})},
+		{"pip 25, an empty entry", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg::/work/zzv-none"}, onLinux(pip[1:]), onLinux([]string{"XDG_CONFIG_DIRS"})},
+		{"pip 25, spaces around one (not stripped)", map[string]string{"XDG_CONFIG_DIRS": "/etc/xdg: /work/zzv-none"}, onLinux(pip[1:]), onLinux([]string{"XDG_CONFIG_DIRS"})},
+		{"pip 25, blank", map[string]string{"XDG_CONFIG_DIRS": " \t"}, nil, nil},
+		{"pip 25, Ubuntu desktop", map[string]string{"XDG_CONFIG_DIRS": ubuntu}, nil, nil},
 	})
 	cut := fixedNow.Add(-55 * 3600e9).UTC().Format("2006-01-02T15:04:05Z")
 	uv := []string{"uv sdist builds blocked", "uv age gate"}
@@ -339,8 +360,8 @@ func TestD60_GoSwitches(t *testing.T) {
 // (PNPM_HOME, else XDG_DATA_HOME/pnpm), the state directory (an absolute
 // XDG_STATE_HOME/pnpm) and PNPM_CONFIG_HOME hold settings or code verify does
 // not read: GAP on pnpm 12 (and a pnpm that did not say) while one moves
-// them. pnpm 10 and 11 keep only their content-addressed store and the
-// releases a packageManager switch runs there (a known limit, as GOPATH).
+// them. pnpm 10 and 11 keep their global packages there, and pnpm 11 its
+// global config: WEAK, named (decision 64; its keys are decision 63.2).
 // pnpm setup's own PNPM_HOME, and an XDG default spelled out, are no
 // redirect.
 func TestD60_Pnpm12Dirs(t *testing.T) {
@@ -356,8 +377,15 @@ func TestD60_Pnpm12Dirs(t *testing.T) {
 			}
 			return s.rows, []string{n}
 		}
-		g1, n1 := want("PNPM_HOME")
-		g2, n2 := want("XDG_DATA_HOME")
+		// Decision 64: pnpm 11's home is WEAK, named (round 8).
+		weak := func(n string) ([]string, []string) {
+			if ver == "11.29.1" {
+				return nil, []string{n}
+			}
+			return s.rows, []string{n}
+		}
+		g1, n1 := weak("PNPM_HOME")
+		g2, n2 := weak("XDG_DATA_HOME")
 		g3, n3 := want("XDG_STATE_HOME")
 		g4, n4 := want("PNPM_CONFIG_HOME")
 		t.Run(ver, func(t *testing.T) {
@@ -375,37 +403,39 @@ func TestD60_Pnpm12Dirs(t *testing.T) {
 	}
 }
 
-// Decision 60: the metadata caches of pip, uv, Poetry, bun and Composer under
-// XDG_CACHE_HOME (CHECKED in their source; REASONED that a forged entry
-// answers the gate, as pnpm's and yarn's did when MEASURED): GAP while the
-// session moves the cache, none for the XDG default spelled out. bun's cache
-// moves with BUN_INSTALL too; Composer's only where neither
-// COMPOSER_CACHE_DIR nor COMPOSER_HOME is set, and on Linux.
+// Decision 60, as decision 64 revises it (ZFU2g-11): the metadata caches of
+// pip, uv, Poetry, bun and Composer under XDG_CACHE_HOME (CHECKED in their
+// source) are WEAK, named on the redirect row while the session moves the
+// cache, and leave the gate rows as they are: no gate-off was measured
+// (pnpm's and yarn's, which were, stay GAP). None for the XDG default
+// spelled out. bun's cache moves with BUN_INSTALL too; Composer's only where
+// neither COMPOSER_CACHE_DIR nor COMPOSER_HOME is set, and on Linux.
+// CONTROL: fails on 890fd24 (GAP there).
 func TestD60_Caches(t *testing.T) {
 	xdg := map[string]string{"XDG_CACHE_HOME": "/work/zzv-c"}
 	own := map[string]string{"XDG_CACHE_HOME": "/home/u/.cache"}
 	d58Check(t, d58Setup{tools: zfu3Pip(t), rows: pipRows}, []d58Case{
-		{"pip, XDG_CACHE_HOME", xdg, pipRows, []string{"XDG_CACHE_HOME"}},
+		{"pip, XDG_CACHE_HOME", xdg, nil, []string{"XDG_CACHE_HOME"}},
 		{"pip, its default", own, nil, nil},
 	})
 	cut := fixedNow.Add(-55 * 3600e9).UTC().Format("2006-01-02T15:04:05Z")
 	uv := uvRows[:2]
 	d58Check(t, d58Setup{tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}}, rows: uv,
 		files: map[string]string{"/home/u/.config/uv/uv.toml": "no-build = true\nexclude-newer = \"" + cut + "\"\n"}}, []d58Case{
-		{"uv, XDG_CACHE_HOME", xdg, uv, []string{"XDG_CACHE_HOME"}},
+		{"uv, XDG_CACHE_HOME", xdg, nil, []string{"XDG_CACHE_HOME"}},
 		{"uv, a relative one", map[string]string{"XDG_CACHE_HOME": "zzv-c"}, nil, nil},
 		{"uv, its default", own, nil, nil},
 	})
 	d58Check(t, d58Setup{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}, rows: poetryRows,
 		files: map[string]string{"/home/u/.config/pypoetry/config.toml": "[solver]\nmin-release-age = 2\n"}}, []d58Case{
-		{"poetry, XDG_CACHE_HOME", xdg, poetryRows, []string{"XDG_CACHE_HOME"}},
+		{"poetry, XDG_CACHE_HOME", xdg, nil, []string{"XDG_CACHE_HOME"}},
 		{"poetry, its default", own, nil, nil},
 	})
 	bun := map[string]map[string]string{"bun": {"--version": "1.4.5\n"}}
 	bunfig := map[string]string{"/home/u/.bunfig.toml": "[install]\nignoreScripts = true\nminimumReleaseAge = 172800\n"}
 	d58Check(t, d58Setup{tools: bun, rows: bunRows, files: bunfig}, []d58Case{
-		{"bun, XDG_CACHE_HOME", xdg, bunRows, []string{"XDG_CACHE_HOME"}},
-		{"bun, BUN_INSTALL", map[string]string{"BUN_INSTALL": "/work/zzv-b"}, bunRows, []string{"BUN_INSTALL"}},
+		{"bun, XDG_CACHE_HOME", xdg, nil, []string{"XDG_CACHE_HOME"}},
+		{"bun, BUN_INSTALL", map[string]string{"BUN_INSTALL": "/work/zzv-b"}, nil, []string{"BUN_INSTALL"}},
 		{"bun, BUN_INSTALL its own", map[string]string{"BUN_INSTALL": "/home/u/.bun"}, nil, nil},
 		{"bun, its default", map[string]string{"XDG_CACHE_HOME": "/home/u/.cache", "BUN_INSTALL": "/home/u/.bun"}, nil, nil},
 	})
@@ -414,12 +444,9 @@ func TestD60_Caches(t *testing.T) {
 		"--no-ansi --no-plugins config --global --list": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
 	}}
 	crow := []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
-	cgap := crow
-	if goosDarwin {
-		cgap = nil // Composer on macOS keeps ~/Library/Caches/composer
-	}
+	// Composer on macOS keeps ~/Library/Caches/composer: nothing named there.
 	d58Check(t, d58Setup{tools: comp, rows: crow, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`}}, []d58Case{
-		{"composer, XDG_CACHE_HOME", xdg, cgap, map[bool][]string{true: nil, false: {"XDG_CACHE_HOME"}}[goosDarwin]},
+		{"composer, XDG_CACHE_HOME", xdg, nil, map[bool][]string{true: nil, false: {"XDG_CACHE_HOME"}}[goosDarwin]},
 		{"composer, its default", own, nil, nil},
 	})
 	// The location functions themselves, as each tool works its cache out.

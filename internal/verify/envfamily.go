@@ -241,6 +241,8 @@ func switchMatches(sw codeSwitch, name string) bool {
 		return name == sw.name || slices.Contains(sw.also, name) || slices.Contains(sw.vars, name)
 	case sw.fold:
 		return asciiLower(name) == asciiLower(sw.name)
+	case sw.pre:
+		return strings.HasPrefix(name, sw.name) && len(name) > len(sw.name)
 	}
 	return envKey(name) == envKey(sw.name)
 }

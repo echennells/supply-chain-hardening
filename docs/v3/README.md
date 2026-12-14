@@ -404,26 +404,65 @@ root-owned system configs.
   12) and `npm_config_npm_globalconfig` (pnpm 10 passes it to scripts and
   does not read it back).
 
-  Decision 60 (review 2E-zshenv-followup2-6) lists every variable each
-  covered tool reads, at the versions read (npm 10.9.9 and 11.21.3, pnpm
-  10.34.10, 11.29.1 and 12.29.0, Yarn 1.22.22 and 4.19.0, Corepack 0.36.0,
-  bun 1.4.5, pip 24.3.1 to 26.3.1, uv 0.13.15, Poetry 2.5.3, go 1.25.14,
-  cargo 1.100.1, rustup 1.29.3, cargo-cooldown 0.4.2, Bundler 4.1.2,
-  RubyGems 3.4.20 and 3.6.9, Composer 2.11.4), the path and cache libraries
-  they bundle included, in `internal/verify/envinventory_list.go`: one entry
-  per name, with the source it was read in and the reason for its class
-  (reviewed, switch, redirect, hook, family, irrelevant, known limit,
-  followed; `envinventory.go`). `TestD60_InventoryTotal` sets each listed
-  name against a stub of its tool, at each version it names, and checks
-  that verify does what its class says, and that every name the code acts
-  on is listed. What it changed:
+  What verify's user-side checks are for (decision 62). They report on
+  what a person or an agent brings in without meaning to run it: a cloned
+  repository, a PR branch, a downloaded project or package, and the
+  environment such content sets through other programs
+  (`devcontainer.json`, `.vscode/settings.json`, a direnv `.envrc`,
+  `mise.toml`'s `[env]`, an agent's project settings), and an agent steered
+  by it; and they aim to be accurate on honest setups (version managers,
+  Corepack, CI, old tools, dotfiles). They cannot defend against code that
+  is already running on the machine, as the user or as root: such code can
+  turn the protections off, or forge what verify reads, directly, so no row
+  means anything against it. The root side is unchanged: root acts on
+  nothing a user could have rigged.
+
+  Planned, not done (decision 63, each its own branch, in this order):
+  1. a vouched list of session variables: verify follows each exactly
+     (passing a version manager's selector into its own run, so that it
+     asks the release that runs), and a gate row is `OK` only where every
+     other session variable is vouched;
+  2. the keys of the settings files in HOME and the files verify follows,
+     each classified (gate, risky, harmless, unknown), pnpm 11's
+     `global/v11/pnpm-workspace.yaml` included;
+  3. a repo check: the same key lists for a project's own files and
+     version files, and the env-setting files judged against the vouched
+     list (detection only).
+
+  Decision 60 (review 2E-zshenv-followup2-6) lists the variables each
+  covered tool reads, as read in its source at these versions (npm 10.9.9
+  and 11.21.3, pnpm 10.34.10, 11.29.1 and 12.29.0, Yarn 1.22.22 and 4.19.0,
+  Corepack 0.36.0, bun 1.4.5, pip 24.3.1 to 26.3.1, uv 0.13.15, Poetry
+  2.5.3, go 1.25.14, cargo 1.100.1, rustup 1.29.3, cargo-cooldown 0.4.2,
+  Bundler 4.1.2, RubyGems 3.4.20 and 3.6.9, Composer 2.11.4; and, for
+  their selectors, pyenv 2.9.0, nodenv 1.6.2, rbenv 1.3.2, asdf 0.20.2,
+  mise 2026.12.7 and volta 2.0.2), the path and cache libraries they bundle
+  included, in `internal/verify/envinventory_list.go`: one entry per name
+  or name rule (`npm_config_<key>`), or per kind of `${NAME}` reference a
+  file makes, with the source it was read in and the reason for its class
+  (reviewed, switch, redirect, hook, selector, family, irrelevant,
+  followed, file reference; `envinventory.go`). It is a reading, not a
+  proof that no name is missing: review 7 found three it lacked
+  (`NODE_COMPILE_CACHE` and the temporary directory for npm,
+  `PYTHONWARNINGS`, a cargo test hook), added in round 8. Decision 63.1's
+  vouched list is what will bound the session's names without relying on
+  it. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
+  as an example name), against a stub of its tool at each version it
+  names, and checks that verify does what its class says; and that each
+  name the code acts on is in the inventory of the tool it acts for. What
+  it changed:
   - A location variable is a redirect for the tools that read it, and only
     for them. verify works out the directory as the tool does, with no code
     run: where it is the one verify reads, nothing is flagged; otherwise
     that tool's gate rows are `GAP`, and the variable is named, value
     omitted. An XDG variable set to its own default under the home
-    (`~/.cache`, `~/.local/share`, `~/.local/state`, `~/.config`) is no
-    redirect.
+    (`~/.cache`, `~/.local/share`, `~/.local/state`, `~/.config`) is not
+    flagged. That is not because it is the directory verify reads: on
+    macOS `XDG_CACHE_HOME=~/.cache` moves pnpm and pip off
+    `~/Library/Caches`, and `XDG_DATA_HOME=~/.local/share` moves yarn 4 off
+    `~/.yarn/berry` everywhere. It is because either directory is the
+    user's own, and what the user's own files hold is decision 63.2's
+    (ZFU2g-10).
     - Corepack's home is `COREPACK_HOME`, else `XDG_CACHE_HOME`, else
       `LOCALAPPDATA` (on Linux and macOS too), else `~/.cache`, then
       `node/corepack`; an empty value counts. Any home but the default
@@ -436,22 +475,34 @@ root-owned system configs.
       4's global folder (`YARN_GLOBAL_FOLDER`, `XDG_DATA_HOME`) (MEASURED,
       x7-cache.sh; ZFU2f-4). Yarn 4 keeps only archives in its
       `YARN_CACHE_FOLDER`. pnpm 11 and 12 keep metadata as JSON lines under
-      `<cache>/v12/metadata`. REASONED to be the same: `XDG_CACHE_HOME` for
-      pip (Linux; an absolute one on macOS with pip 26.3.1), uv (absolute
+      `<cache>/v12/metadata`. Not measured: `XDG_CACHE_HOME` for pip
+      (Linux; an absolute one on macOS with pip 26.3.1), uv (absolute
       only), Poetry, bun (`.bun/install/cache`, after `BUN_INSTALL`) and
       Composer (Linux, where neither `COMPOSER_CACHE_DIR` nor
-      `COMPOSER_HOME` is set).
+      `COMPOSER_HOME` is set). Decision 64 makes these `WEAK`, named on
+      the redirect row, not `GAP`, until a gate-off is measured (ZFU2g-11).
     - pnpm 12 takes the settings of `-g` commands from its home
       (`PNPM_HOME`, else `XDG_DATA_HOME/pnpm`), and reads its state
-      directory (an absolute `XDG_STATE_HOME`) and `PNPM_CONFIG_HOME`. In
-      pnpm 10 and 11 the home holds only the content-addressed store and
-      the releases a `packageManager` switch runs: a known limit, as
-      `GOPATH` is (`pnpm setup` and pnpm/action-setup set it).
+      directory (an absolute `XDG_STATE_HOME`) and `PNPM_CONFIG_HOME`:
+      `GAP`. pnpm 10 and 11 keep their global packages and bins in the
+      home too, and pnpm 11 reads `global/v11/pnpm-workspace.yaml` there
+      for `-g` commands, all its keys (review 7 MEASURED one turning both
+      gates off and running a pnpmfile: ZFU2g-3). A home other than the
+      one HOME gives is `WEAK`, named on the redirect row (decision 64);
+      reading that file's keys is decision 63.2. `pnpm setup` and
+      pnpm/action-setup set `PNPM_HOME`.
     - `XDG_CONFIG_DIRS` counts for pip and uv only, and only where a listed
       directory other than verify's own holds `pip/pip.conf` or
       `uv/uv.toml`: an Ubuntu desktop's `/etc/xdg/xdg-ubuntu:/etc/xdg` does
       not count by itself (ZFU2f-3). No JavaScript tool reads it. pip
-      26.3.1 on macOS also reads `XDG_DATA_HOME` and `XDG_DATA_DIRS`.
+      26.3.1 on macOS also reads `XDG_DATA_HOME` and `XDG_DATA_DIRS`: its
+      user config is `<XDG_DATA_HOME>/pip` where that directory exists,
+      else `~/.config/pip`, and verify tests the same directory
+      (ZFU2g-5). Each entry is taken as pip's platformdirs takes it
+      (ZFU2g-4): pip 26.3.1's (4.12.4) strips it as Python's `str.strip()`
+      does and drops a relative or empty one; pip 25.3's and 24.3.1's use
+      each as it is once the whole value is not blank. uv drops empty
+      entries only.
   - Switches the reading found, each `GAP` on its rows. Where the value
     itself turns the gate off, the row says so ("that setting turns the
     gate off (decision 60)"); where it picks other code, a file or a
@@ -470,11 +521,21 @@ root-owned system configs.
     - uv: `UV_NO_SYSTEM_CONFIG` where only `/etc/uv/uv.toml` holds the
       gate, `UV_INDEX_STRATEGY` other than `first-index`, `UV_FIND_LINKS`
       (no exclude-newer filter there, REASONED) and
-      `UV_INTERNAL__TEST_CURRENT_TIMESTAMP`.
+      `UV_INTERNAL__TEST_CURRENT_TIMESTAMP`. pip: `PIP_FIND_LINKS`, for the
+      same reason (ZFU2g-7).
+    - cargo: a `CARGO_SOURCE_<NAME>_` key (source replacement, crates.io
+      included) and the local-registry overlay
+      `__CARGO_TEST_DEPENDENCY_CONFUSION_VULNERABILITY_DO_NOT_USE_THIS`
+      (ZFU2g-8).
+    - go: `GOENV` other than go's own default for the platform (on macOS
+      `~/Library/Application Support/go/env`, ZFU2g-5); `GOFLAGS` is split
+      as go splits it, quotes included.
     - pnpm 11 and 12: `PNPM_AUTO_APPROVE_BUILDS_FOR_TESTS` (approves and
       runs every pending build, in CI too).
     - Bundler: `BUNDLE_IGNORE_CONFIG`, `BUNDLE_VERSION` other than `system`
-      and `GEM_REQUIREMENT_BUNDLER` (another Bundler; 2.x has no cooldown).
+      and `GEM_REQUIREMENT_BUNDLER` (another Bundler; 2.x has no cooldown),
+      and `BUNDLE_CONFIG` other than `~/.bundle/config`. `BUNDLE_COOLDOWN`
+      counts only as a whole number of days, as Bundler 4.1.2 reads it.
   - Named on the redirect row, as hooks (decision 57): the trust-store
     variables (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`,
     `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
@@ -487,7 +548,49 @@ root-owned system configs.
     `RUSTC_WORKSPACE_WRAPPER`, `RUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS`;
     and, where cargo is found, cargo's own hooks (`__CARGO_FIX_PLZ`,
     `__CARGO_TEST_ROOT`, ...), `RUSTC_BOOTSTRAP` and cargo-cooldown's
-    `COOLDOWN_` settings.
+    `COOLDOWN_` settings. `RUSTUP_HOME` and `GEMRC` stay here (`WEAK`), as
+    the code had them; decision 60's text said `GAP` (decision 64).
+  - Named on the redirect row since decision 64 (round 8), `WEAK`, so that
+    no name that can change what runs or what is installed goes unreported:
+    - node's compile cache, `NODE_COMPILE_CACHE`, and the temporary
+      directory under which node keeps it by default (the first non-empty
+      of `TMPDIR`, `TMP` and `TEMP`, other than `/tmp` or macOS's per-user
+      one), where npm, yarn, a pnpm before 12 or a Corepack shim is found;
+    - go's module and build caches other than go's default (`GOMODCACHE`,
+      `GOPATH`, `GOCACHE`, and on Linux `XDG_CACHE_HOME`): go checks a
+      module against `go.sum` when it downloads it, not when it reads the
+      cache. The golang images' `GOPATH=/go` is named;
+    - pnpm 10's and 11's home (above); uv's and Poetry's data directories
+      (their tools and the Pythons they installed); the Python that
+      `VIRTUAL_ENV` or `CONDA_PREFIX` picks for uv and Poetry, unless the
+      `python3` found is in its `bin` (an activated environment), and
+      `PYENV_ROOT`, `ASDF_DATA_DIR` and `RYE_PY_ROOT` other than their
+      default for Poetry; `GEM_HOME` and `GEM_PATH` (the ruby images set
+      `GEM_HOME`) and `DEBIAN_DISABLE_RUBYGEMS_INTEGRATION`;
+    - `PYTHONWARNINGS` (a filter imports the module its category names),
+      macOS's `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__`, every
+      `VIRTUALENV_` option where Poetry is found, a `GEM_REQUIREMENT_`
+      where `bundle` is, a `<PACKAGE>_PREBUILD` where pnpm is (pnpm 11
+      bundles node-gyp-build), pnpm 11's and 12's remote side-effects cache
+      settings, and every proxy variable but `no_proxy` (decision 61).
+    A location or weak name counts only while a tool that reads it is
+    found.
+  - Named on its own `WEAK` row, "env version-manager selectors": a
+    version manager's selector, set while a tool verify found is that
+    manager's shim (on PATH, or the file it resolves to): `PYENV_VERSION`,
+    `PYENV_DIR`, `PYENV_HOOK_PATH` and the same for nodenv and rbenv;
+    `ASDF_<TOOL>_VERSION`, the version-file names, and `ASDF_DATA_DIR` or
+    `ASDF_CONFIG_FILE` other than the default; every `MISE_` name but
+    `MISE_SHELL`, and `MISE_DATA_DIR`, `MISE_INSTALLS_DIR`,
+    `XDG_DATA_HOME` or `XDG_CONFIG_HOME` other than the default; and
+    `VOLTA_HOME` other than `~/.volta`, `VOLTA_INSTALL_DIR`,
+    `VOLTA_BYPASS`, `VOLTA_FEATURE_PNPM` and `VOLTA_UNSAFE_GLOBAL`. Review
+    7 MEASURED `NODENV_VERSION` running npm 11.9.0 and `PYENV_VERSION`
+    pip 24.3.1, both without the age gate, while verify said OK
+    (ZFU2g-1). verify asks each shim without them, so the row says that
+    tool's rows describe the release the manager picks by default;
+    following them is decision 63.1. A project's own version file
+    (`.python-version`, `.tool-versions`) is decision 63.3.
   - Named only, by design: a tool's own cache variable (`PIP_CACHE_DIR`,
     `UV_CACHE_DIR`, `POETRY_CACHE_DIR`, `COMPOSER_CACHE_DIR`,
     `BUN_INSTALL_CACHE_DIR`, `BUNDLE_USER_CACHE`): not measured, and
@@ -499,11 +602,12 @@ root-owned system configs.
     gate was on (MEASURED, x7-sw.sh). `COREPACK_ROOT` stays on the reviewed
     list: set by hand, pnpm stops switching releases, and yarn 4 runs it
     inside scripts only.
-  - Not flagged, as known limits (below): the code and package caches the
-    common images set, and the Python a virtualenv, conda or pyenv picks.
-    A build toolchain variable (`CC`, `CGO_*`, `RUSTFLAGS`, `PYTHON` for
-    node-gyp) is used only in a build, which runs only where the gates let
-    it, or always (cargo build scripts, Ruby extensions, cgo).
+  - Not flagged: a build toolchain variable (`CC`, `CGO_*`, `RUSTFLAGS`,
+    `PYTHON` for node-gyp) is used only in a build, which runs only where
+    the gates let it, or always (cargo build scripts, Ruby extensions,
+    cgo); git's own variables, which git reads the same way through
+    `~/.gitconfig` for any clone; `no_proxy`, which can only exempt hosts
+    from a proxy.
   - The layer's own names count as reviewed only where the propagation row
     compared their values (ZFU2f-10).
   - Still deferred to the decision 51 and 53 round: keys that choose code
@@ -943,17 +1047,20 @@ below.
   runtime's own, such as `NODE_OPTIONS`, or one not yet known) is seen only
   where the redirect row lists it. `XDG_CONFIG_HOME` and `CARGO_HOME` are
   followed only when they are clean absolute paths; otherwise their rows are
-  `GAP`. Decision 60's inventory lists each variable the covered tools read
-  at the versions read; another version can read more.
+  `GAP`. Decision 60's inventory lists the variables the covered tools read
+  at the versions read, as read; another version can read more, and the
+  reading can miss one (review 7 found three). Decision 63.1's vouched list
+  is planned to bound this.
 - Caches and environments that hold code or metadata, which verify does not
-  read (decision 60): a metadata cache at the tool's default path, which a
-  same-user process can forge as it could one the session picks; a tool's
-  own cache variable (`UV_CACHE_DIR`, ...), named only; `GOPATH`,
-  `GOMODCACHE`, `GOCACHE` (the golang images set `GOPATH`), `GEM_HOME` and
-  `GEM_PATH` (the ruby images), pnpm 10's and 11's `PNPM_HOME`, Debian's
-  RubyGems integration, and the
-  Python that `VIRTUAL_ENV`, conda, pyenv, asdf or rye picks, or that uv or
-  Poetry installed under `XDG_DATA_HOME`: their contents run, with no row.
+  read (decision 60): a metadata cache at the tool's default path, which
+  code already on the box can forge (out of scope, decision 62); and the
+  contents of a cache, home or Python environment the session picks
+  (`GOMODCACHE`, `PNPM_HOME`, `VIRTUAL_ENV`, a tool's own cache variable,
+  ...). Each such variable is named, `WEAK` (decision 64); what the
+  directory holds is not judged.
+- A version manager's selectors: named, `WEAK`, and not followed. verify's
+  rows describe the release the manager picks by default (decision 64);
+  following the selector is decision 63.1.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple

@@ -85,6 +85,7 @@ type runCtx struct {
 	wantPnpmRC   bool
 	checkedTools map[string]string // tool -> virtual path graded
 	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
+	pipVer       policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
 	pnpmGot      map[string]string // pnpm config get answers, asked once (pnpmOwn)
 	npmCfg       map[string]any    // npm config list --json in a clean environment (npmOwn)
@@ -467,6 +468,7 @@ func (c *runCtx) runUserChecks() {
 	n := len(c.report.Rows)
 	c.checkRedirectEnvVars()
 	c.checkUnreviewedEnvNames()
+	c.checkVersionSelectors()
 	c.report.moveRows(n, envRowsAt)
 	c.gradeCodeSwitches()
 }
@@ -1019,6 +1021,29 @@ var redirectEnvVars = []string{
 	"NODE_USE_SYSTEM_CA",
 	"OPENSSL_CONF",
 	"_PIP_STANDALONE_CERT",
+	// Decision 64: nothing the inventory lists is silent (envinventory.go).
+	// node's compile cache (ZFU2g-2, MEASURED by review 7: a forged entry
+	// under NODE_COMPILE_CACHE ran in npm 11.21.3, a Corepack yarn and yarn
+	// 4.19.0, and set the age gate to 0) and Yarn Classic's and Corepack's
+	// v8-compile-cache (REASONED: the same check); Python imports the
+	// module a PYTHONWARNINGS category names (CPython warnings.py
+	// _getcategory, CHECKED); RubyGems and Bundler load gems from GEM_HOME
+	// and GEM_PATH, and Debian's RubyGems moves its gem directory where
+	// DEBIAN_DISABLE_RUBYGEMS_INTEGRATION is set (decision 57 kept the
+	// first two off the row; 64 names them); node takes the proxy
+	// variables where NODE_USE_ENV_PROXY is set (the proxy variables
+	// themselves: proxyEnvName).
+	"NODE_COMPILE_CACHE",
+	"V8_COMPILE_CACHE_CACHE_DIR",
+	"PYTHONWARNINGS",
+	"GEM_HOME",
+	"GEM_PATH",
+	"DEBIAN_DISABLE_RUBYGEMS_INTEGRATION",
+	"NODE_USE_ENV_PROXY",
+	// CPython on macOS takes sys.executable from these, which pip re-runs
+	// and Poetry builds its environments from (envinventory.go, CHECKED).
+	"PYTHONEXECUTABLE",
+	"__PYVENV_LAUNCHER__",
 }
 
 func (c *runCtx) checkRedirectEnvVars() {
@@ -1116,9 +1141,13 @@ func (c *runCtx) checkRedirectEnvVars() {
 	// A GOFLAGS word other than the env layer's own -mod= (goflags_mod) can
 	// run another program for every build tool (-toolexec), swap source
 	// files (-overlay), or take module hashes from another go.sum (-modfile,
-	// also a switch: codeswitch.go).
+	// also a switch: codeswitch.go). Split as go splits it (goFlagsWords).
 	flag("GOFLAGS", func(v string) bool {
-		for _, f := range strings.Fields(v) {
+		words, ok := goFlagsWords(v)
+		if !ok {
+			return true
+		}
+		for _, f := range words {
 			if !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "mod=") {
 				return true
 			}
@@ -1152,7 +1181,15 @@ func (c *runCtx) checkRedirectEnvVars() {
 		}
 	}
 	flag("POETRY_SOLVER_MIN_RELEASE_AGE", shorterDays(policy.PoetryMinReleaseAgeDays(c.wantHours)))
-	flag("BUNDLE_COOLDOWN", shorterDays(policy.BundlerCooldownDays(c.wantHours)))
+	// Bundler 4.1.2 takes only a whole number of days and ignores any other
+	// value (Gem::CooldownSettings.days, CHECKED; ZFU2g-9).
+	flag("BUNDLE_COOLDOWN", func(v string) bool {
+		if strings.TrimSpace(v) == "" {
+			return false
+		}
+		d, ok := rubyDays(v)
+		return !ok || d < policy.BundlerCooldownDays(c.wantHours)
+	})
 	flag("BUNDLE_FROZEN", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
 	flag("YARN_ENABLE_SCRIPTS", yarnScriptsOn)
 	flag("YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
@@ -1174,6 +1211,37 @@ func (c *runCtx) checkRedirectEnvVars() {
 	// whole; the others exempt the packages or indexes they name.
 	for _, k := range []string{"UV_NO_CONFIG", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE", "POETRY_SOLVER_MIN_RELEASE_AGE_EXCLUDE_SOURCE", "YARN_NPM_PREAPPROVED_PACKAGES"} {
 		flag(k, setTrim)
+	}
+	// Decision 64 (ZFU2g-2): node's compile cache under the temporary
+	// directory, where the session moves it, for the tools that turn the
+	// cache on.
+	if k := c.tmpdirMoved(); k != "" && c.nodeCacheToolFound() {
+		seen[k] = true
+	}
+	for k, v := range c.env {
+		// Decision 61: the proxy variables are named (proxyEnvName); and
+		// pnpm 11 and 12 take built packages from a remote cache these name.
+		if v != "" && (proxyEnvName(k) || pnpmRemoteCacheName(k) && c.checkedTools["pnpm"] != "" && !pnpmIs10(c)) {
+			seen[k] = true
+		}
+		// virtualenv 20 (Poetry 2.5.3's, CHECKED) reads every option from a
+		// VIRTUALENV_ name: --extra-search-dir seeds pip from a directory,
+		// --python picks the interpreter.
+		if v != "" && strings.HasPrefix(k, "VIRTUALENV_") && c.checkedTools["poetry"] != "" {
+			seen[k] = true
+		}
+		// pnpm 11 bundles node-gyp-build, which loads a native addon from
+		// the directory a <PACKAGE>_PREBUILD names (dist/pnpm.mjs:148761,
+		// CHECKED); any pnpm found names them all.
+		if v != "" && strings.HasSuffix(k, "_PREBUILD") && c.checkedTools["pnpm"] != "" {
+			seen[k] = true
+		}
+		// RubyGems activates a gem's executable at the release a
+		// GEM_REQUIREMENT_<NAME> allows (lib/rubygems.rb env_requirement,
+		// CHECKED); GEM_REQUIREMENT_BUNDLER is a code switch.
+		if v != "" && strings.HasPrefix(k, "GEM_REQUIREMENT_") && k != "GEM_REQUIREMENT_BUNDLER" && c.checkedTools["bundle"] != "" {
+			seen[k] = true
+		}
 	}
 	if len(seen) == 0 {
 		return
@@ -1689,4 +1757,95 @@ func summarizeList(items []string, capN int) string {
 		return strings.Join(items, ", ")
 	}
 	return fmt.Sprintf("%s (+%d more)", strings.Join(items[:capN], ", "), len(items)-capN)
+}
+
+// rubyDays reads v as Ruby's Integer(v, 10) does a number of days (the
+// whitespace Ruby skips around it, a + sign, digits with single underscores
+// between them), and only a non-negative one; anything else is not ok (a
+// value Ruby takes and this does not counts too, the safe side).
+func rubyDays(v string) (int, bool) {
+	s := strings.Trim(v, " \t\n\v\f\r")
+	s = strings.TrimPrefix(s, "+")
+	if s == "" || s[0] == '_' || s[len(s)-1] == '_' || strings.Contains(s, "__") {
+		return 0, false
+	}
+	n := 0
+	for _, r := range s {
+		switch {
+		case r == '_':
+		case r >= '0' && r <= '9':
+			if n > 1<<20 {
+				return n, true
+			}
+			n = n*10 + int(r-'0')
+		default:
+			return 0, false
+		}
+	}
+	return n, true
+}
+
+// proxyEnvName reports whether a tool takes name as a proxy (decision 61:
+// named, not GAP): urllib and Bundler take any <scheme>_proxy in any case,
+// npm, pnpm and yarn the http, https and plain proxy names; no_proxy only
+// sends a host around the proxy.
+func proxyEnvName(name string) bool {
+	l := asciiLower(name)
+	return l == "proxy" || strings.HasSuffix(l, "_proxy") && l != "no_proxy"
+}
+
+// pnpmRemoteCacheName reports whether name is one of pnpm 11's and 12's
+// remote side-effects cache settings (CHECKED, envinventory.go): where
+// built packages come from, and the keys they are trusted by.
+func pnpmRemoteCacheName(name string) bool {
+	for _, p := range []string{"PNPM_SIDE_EFFECTS_CACHE_REMOTE_", "PNPM_REMOTE_SIDE_EFFECTS_CACHE_", "PNPM_REMOTE_CACHE_"} {
+		if strings.HasPrefix(name, p) && len(name) > len(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// tmpdirMoved returns the variable that makes node's temporary directory
+// one other than the system's own, or "". node 24.22.3 takes the first of
+// TMPDIR, TMP and TEMP that is not empty, else /tmp (MEASURED, round
+// 2E-zshenv-followup2-8). macOS sets TMPDIR for every login to a
+// /var/folders/<x>/<y>/T/ of its own (ZFU2g-2: compare, do not count
+// presence).
+func (c *runCtx) tmpdirMoved() string {
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		v := c.env[k]
+		if v == "" {
+			continue
+		}
+		if sameLocDir(v, "/tmp") || goosDarwin && launchdTemp(v) {
+			return ""
+		}
+		return k
+	}
+	return ""
+}
+
+// launchdTemp reports whether v is the shape of the temporary directory
+// macOS gives a login: /var/folders/<x>/<y>/T, or the same under /private.
+func launchdTemp(v string) bool {
+	if !absPath(v) {
+		return false
+	}
+	p := strings.Split(strings.TrimPrefix(filepath.Clean(v), "/private"), "/")
+	return len(p) == 6 && p[0] == "" && p[1] == "var" && p[2] == "folders" && p[3] != "" && p[4] != "" && p[5] == "T"
+}
+
+// nodeCacheToolFound reports whether verify found a tool that turns node's
+// compile cache on (CHECKED, envinventory.go): npm 10 and 11, yarn 4 and
+// Yarn Classic, a Corepack shim, and pnpm 10 and 11 (pnpm 12 is a native
+// program).
+func (c *runCtx) nodeCacheToolFound() bool {
+	if c.checkedTools["npm"] != "" || c.checkedTools["yarn"] != "" {
+		return true
+	}
+	if c.checkedTools["pnpm"] == "" {
+		return false
+	}
+	return c.pnpmVer == nil || c.pnpmVer.Less(policy.MustVersion("12.0.0")) || corepackFound(c, "pnpm age gate")
 }

@@ -1013,6 +1013,9 @@ func (c *runCtx) checkPipAndPoetry() {
 		if out, ok := c.runTool(pyBin, c.childEnv, "-m", "pip", "--version"); ok {
 			pipVer = probe.ParseMajorMinor(out)
 			pipOK = pipVer != nil
+			if pipOK {
+				c.pipVer = *pipVer
+			}
 		}
 	}
 	if !pipOK {

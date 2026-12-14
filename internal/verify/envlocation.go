@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
@@ -114,20 +115,38 @@ func corepackHome(env map[string]string, home string) (string, string) {
 	return filepath.Join(home, ".cache", "node", "corepack"), ""
 }
 
-// configDirsHold reports whether a directory XDG_CONFIG_DIRS lists, other
-// than the default /etc/xdg (which the tool reads in verify's environment
-// too), may hold elem (pip/pip.conf, uv/uv.toml): only then does the list
-// point the tool at a file verify does not read. Desktop sessions set it
-// (Ubuntu: /etc/xdg/xdg-ubuntu:/etc/xdg), so its presence alone does not
-// count. A blank list is the default, /etc/xdg; an empty entry or a
-// relative one in a list is taken from where the tool runs, and counts
-// (mayExist).
-func (c *runCtx) configDirsHold(elem ...string) bool {
-	list := strings.TrimSpace(c.env["XDG_CONFIG_DIRS"])
-	if list == "" {
-		return false
+// pyStrip is Python's str.strip() with no argument, which platformdirs
+// applies to each XDG value (CHECKED, platformdirs 4.12.4 _xdg.py:158-166):
+// it takes off every character str.isspace() holds (pySpace).
+func pyStrip(s string) string {
+	return strings.TrimFunc(s, pySpace)
+}
+
+// pySpace reports whether Python's str.isspace() holds for r: U+0009 to
+// U+000D, U+001C to U+0020, U+0085, U+00A0, U+1680, U+2000 to U+200A,
+// U+2028, U+2029, U+202F, U+205F and U+3000 (MEASURED, Python 3.14.4, every
+// code point; Go's unicode.IsSpace lacks U+001C to U+001F).
+func pySpace(r rune) bool {
+	switch {
+	case r >= 0x09 && r <= 0x0d, r >= 0x1c && r <= 0x20, r >= 0x2000 && r <= 0x200a:
+		return true
 	}
-	for _, d := range strings.Split(list, ":") {
+	switch r {
+	case 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000:
+		return true
+	}
+	return false
+}
+
+// configDirsHold reports whether a directory in dirs, the XDG_CONFIG_DIRS
+// entries a tool reads (pipConfigDirs, uvConfigDirs), other than the
+// default /etc/xdg (which the tool reads in verify's environment too), may
+// hold elem (pip/pip.conf, uv/uv.toml): only then does the list point the
+// tool at a file verify does not read. Desktop sessions set it (Ubuntu:
+// /etc/xdg/xdg-ubuntu:/etc/xdg), so its presence alone does not count. A
+// relative entry is taken from where the tool runs, and counts (mayExist).
+func (c *runCtx) configDirsHold(dirs []string, elem ...string) bool {
+	for _, d := range dirs {
 		if sameLocDir(d, "/etc/xdg") {
 			continue
 		}
@@ -136,6 +155,43 @@ func (c *runCtx) configDirsHold(elem ...string) bool {
 		}
 	}
 	return false
+}
+
+// pipConfigDirs are the XDG_CONFIG_DIRS entries the pip found reads on
+// Linux (CHECKED). pip 26 (platformdirs 4.12.4, _xdg_dir_list): each entry
+// stripped (pyStrip), and only the absolute ones, else the default.
+// pip 24.3.1 and 25.3 (platformdirs unix.py): the list as it is, split at
+// each colon, when it is not blank once stripped, so a padded, empty or
+// relative entry is a directory of its own. A pip that gave no version
+// counts for both.
+func (c *runCtx) pipConfigDirs() []string {
+	raw := c.env["XDG_CONFIG_DIRS"]
+	var dirs []string
+	if c.pipVer == nil || !c.pipVer.Less(policy.MustVersion("26.0")) {
+		for _, d := range strings.Split(raw, ":") {
+			if d = pyStrip(d); absPath(d) {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	if (c.pipVer == nil || c.pipVer.Less(policy.MustVersion("26.0"))) && pyStrip(raw) != "" {
+		dirs = append(dirs, strings.Split(raw, ":")...)
+	}
+	return dirs
+}
+
+// uvConfigDirs are the XDG_CONFIG_DIRS entries uv 0.13.15 reads (CHECKED,
+// uv-dirs lib.rs locate_system_config_xdg): the value as it is, split at
+// each colon, empty entries skipped; no entry is stripped, and a relative
+// one is taken from where uv runs.
+func uvConfigDirs(raw string) []string {
+	var dirs []string
+	for _, d := range strings.Split(raw, ":") {
+		if d != "" {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
 }
 
 // npmCacheDir is npm's cache directory where nothing sets it: ~/.npm on
@@ -284,11 +340,12 @@ func composerCacheDir(env map[string]string, home string) (string, string) {
 	return filepath.Join(home, ".cache", "composer"), ""
 }
 
-// dataDirsHold is configDirsHold for XDG_DATA_DIRS on macOS (pip 26.3.1):
-// only absolute entries count there.
+// dataDirsHold is configDirsHold for XDG_DATA_DIRS on macOS (pip 26.3.1,
+// platformdirs 4.12.4 _xdg_dir_list): each entry stripped (pyStrip), and
+// only the absolute ones count.
 func (c *runCtx) dataDirsHold(elem ...string) bool {
 	for _, d := range strings.Split(c.env["XDG_DATA_DIRS"], ":") {
-		if d = strings.TrimSpace(d); absPath(d) && c.mayExist(d, elem...) {
+		if d = pyStrip(d); absPath(d) && c.mayExist(d, elem...) {
 			return true
 		}
 	}
@@ -306,4 +363,88 @@ func (c *runCtx) cacheSwitchOff(name string, def locFunc) bool {
 		}
 	}
 	return false
+}
+
+// goEnvFile is go's own default GOENV in verify's environment (go 1.25.14,
+// cfg.go, CHECKED): os.UserConfigDir()/go/env, which is
+// ~/Library/Application Support on macOS (ZFU2g-5) and XDG_CONFIG_HOME, or
+// ~/.config, elsewhere; "" where there is no home.
+func (c *runCtx) goEnvFile() string {
+	if goosDarwin {
+		if c.opts.Home == "" {
+			return ""
+		}
+		return filepath.Join(c.opts.Home, "Library", "Application Support", "go", "env")
+	}
+	if c.xdg == "" {
+		return ""
+	}
+	return filepath.Join(c.xdg, "go", "env")
+}
+
+// goModCache is go's module cache (go 1.25.14, cfg.go, CHECKED):
+// GOMODCACHE when not empty, else the first GOPATH entry's pkg/mod, else
+// ~/go/pkg/mod. go refuses a relative one; it counts all the same.
+func goModCache(env map[string]string, home string) (string, string) {
+	if v := env["GOMODCACHE"]; v != "" {
+		return v, "GOMODCACHE"
+	}
+	if v := env["GOPATH"]; v != "" {
+		first, _, _ := strings.Cut(v, ":")
+		return filepath.Join(first, "pkg", "mod"), "GOPATH"
+	}
+	return filepath.Join(home, "go", "pkg", "mod"), ""
+}
+
+// goBuildCache is go's build cache (go 1.25.14, cache/default.go and
+// os.UserCacheDir, CHECKED): GOCACHE when not empty ("off" makes go refuse
+// to build, so nothing is taken from anywhere), else
+// XDG_CACHE_HOME/go-build on Linux when not empty, else ~/.cache/go-build,
+// or ~/Library/Caches/go-build on macOS.
+func goBuildCache(env map[string]string, home string) (string, string) {
+	if v := env["GOCACHE"]; v != "" {
+		if v == "off" {
+			return "", ""
+		}
+		return v, "GOCACHE"
+	}
+	if goosDarwin {
+		return filepath.Join(home, "Library", "Caches", "go-build"), ""
+	}
+	if v := env["XDG_CACHE_HOME"]; v != "" {
+		return filepath.Join(v, "go-build"), "XDG_CACHE_HOME"
+	}
+	return filepath.Join(home, ".cache", "go-build"), ""
+}
+
+// uvDataDir is uv's data directory (uv 0.13.15, uv-dirs and etcetera 0.11.0,
+// CHECKED): an absolute XDG_DATA_HOME/uv, else ~/.local/share/uv, on macOS
+// too (a legacy ~/Library/Application Support/uv that exists comes first,
+// whatever the session sets).
+func uvDataDir(env map[string]string, home string) (string, string) {
+	if v := env["XDG_DATA_HOME"]; absPath(v) {
+		return filepath.Join(v, "uv"), "XDG_DATA_HOME"
+	}
+	return filepath.Join(home, ".local", "share", "uv"), ""
+}
+
+// poetryDataDir is Poetry's data directory (Poetry 2.5.3, platformdirs
+// 4.14.10, CHECKED): XDG_DATA_HOME stripped (pyStrip), when absolute, then
+// pypoetry, else ~/.local/share/pypoetry, or ~/Library/Application
+// Support/pypoetry on macOS.
+func poetryDataDir(env map[string]string, home string) (string, string) {
+	if v := pyStrip(env["XDG_DATA_HOME"]); absPath(v) {
+		return filepath.Join(v, "pypoetry"), "XDG_DATA_HOME"
+	}
+	if goosDarwin {
+		return filepath.Join(home, "Library", "Application Support", "pypoetry"), ""
+	}
+	return filepath.Join(home, ".local", "share", "pypoetry"), ""
+}
+
+// foundIn reports whether the tool verify found (its path on PATH) is in
+// dir joined with elem, an absolute directory.
+func (c *runCtx) foundIn(tool, dir string, elem ...string) bool {
+	p := c.checkedTools[tool]
+	return p != "" && sameLocDir(filepath.Dir(p), filepath.Join(append([]string{dir}, elem...)...))
 }
