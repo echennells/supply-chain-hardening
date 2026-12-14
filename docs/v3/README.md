@@ -563,10 +563,12 @@ root-owned system configs.
     where it is: Yarn 1.22 Classic (no age gate) in the node and Dev
     Containers JavaScript images; pnpm 12.21.0 there, which does not report
     `blockExoticSubdeps`; Cargo's cooldown in the rust images, whose
-    `CARGO_HOME` is outside HOME, so `--home-only` does not write it; and on
-    the runners Maven's, Gradle's and NuGet's files, which `sch apply` does
-    not write because its own probe, still strict, does not run tools from
-    those directories.
+    `CARGO_HOME` is outside HOME, so `--home-only` does not write it. On the
+    runners `sch apply` now writes Maven's, Gradle's and NuGet's files for
+    the copies there (decision 68: Ubuntu's `mvn`, `gradle`, `dotnet` and
+    `java` lead into mode 0777 directories, macOS has Maven and Gradle in
+    Homebrew's prefix and `dotnet` under `~/.dotnet`), so their rows are
+    `WEAK` file-presence rows, as for any host, not `GAP`.
   - The threat model is decision 62's, unchanged. The list bounds what an
     honest session, or the environment a repository's settings bring in,
     can do unseen; it is no defence against code already running.
