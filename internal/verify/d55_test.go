@@ -101,7 +101,7 @@ func d55Check(t *testing.T, tools map[string]map[string]string, files map[string
 		for _, p := range rows {
 			r := zfu3Row(rep, p)
 			if !tc.want {
-				if b := zfu3Row(base, p); r.Status != b.Status || strings.Contains(r.Detail, "decision 55") {
+				if b := zfu3Row(base, p); pre631(r).Status != b.Status || strings.Contains(r.Detail, "decision 55") {
 					t.Errorf("%s: %q is %+v, want %s as with a clean session", tc.label, p, r, b.Status)
 				}
 				continue

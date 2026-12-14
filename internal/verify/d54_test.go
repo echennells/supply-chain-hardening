@@ -188,8 +188,10 @@ func TestD54_SeparatorSpellingsCount(t *testing.T) {
 		{"pip_no_binary", ":all:", "pip source-build blocking", StatusWEAK},
 	} {
 		rep := zfu3Run(t, d54Tools(t), map[string]string{tc.name: tc.val})
-		if row := findRow(t, rep, tc.row); row.Status != tc.status || strings.Contains(row.Detail, tc.name) {
-			t.Errorf("%q=%s: want %s not naming it: %+v", tc.name, tc.val, tc.status, row)
+		// Decision 63.1: a spelling no tool reads is not vouched for either,
+		// so an OK row is WEAK naming it as unvouched, and nothing else.
+		if row := findRow(t, rep, tc.row); pre631(row).Status != tc.status || strings.Contains(pre631(row).Detail, tc.name) || row.Status == StatusOK {
+			t.Errorf("%q=%s: want %s not naming it but as unvouched: %+v", tc.name, tc.val, tc.status, row)
 		}
 		if out := d54Text(t, rep); strings.Contains(out, "2099") {
 			t.Errorf("%q: a value is printed", tc.name)

@@ -267,13 +267,13 @@ var codeSwitches = []codeSwitch{
 	{name: "COMPOSER", exact: true, file: true, does: "Composer reads that composer.json's config", rows: composerRows[1:]},
 	{name: "BUNDLE_USER_CONFIG", exact: true, file: true, does: bundleUser, rows: bundlerRows,
 		when: func(c *runCtx, _ string) bool {
-			return !c.sameDir("BUNDLE_USER_CONFIG", c.opts.Home, ".bundle", "config")
+			return !c.sameFile("BUNDLE_USER_CONFIG", c.opts.Home, ".bundle", "config")
 		}},
 	// Bundler 4.1.2 (CHECKED, settings.rb global_config_file, ZFU2g-9): a
 	// non-empty BUNDLE_CONFIG names the global config, before
 	// BUNDLE_USER_CONFIG.
 	{name: "BUNDLE_CONFIG", exact: true, file: true, does: "Bundler reads that global config instead of ~/.bundle/config", rows: bundlerRows,
-		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_CONFIG", c.opts.Home, ".bundle", "config") }},
+		when: func(c *runCtx, _ string) bool { return !c.sameFile("BUNDLE_CONFIG", c.opts.Home, ".bundle", "config") }},
 	{name: "BUNDLE_USER_HOME", exact: true, file: true, does: bundleUser, rows: bundlerRows,
 		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_USER_HOME", c.opts.Home, ".bundle") }},
 	{name: "BUNDLE_APP_CONFIG", exact: true, file: true, does: bundleApp, rows: bundlerRows,
@@ -296,7 +296,7 @@ var codeSwitches = []codeSwitch{
 	// default is os.UserConfigDir()/go/env, which on macOS is
 	// ~/Library/Application Support, whatever XDG_CONFIG_HOME says.
 	{name: "GOENV", exact: true, file: true, does: "go reads that env file instead (or none, for off)", rows: goRows,
-		when: func(c *runCtx, _ string) bool { return !sameCleanPath(c.env["GOENV"], c.goEnvFile()) }},
+		when: func(c *runCtx, _ string) bool { return !c.sameFile("GOENV", c.goEnvFile()) }},
 	// Decision 60, MEASURED (round 2E-zshenv-followup2-7, x7-go.sh, go
 	// 1.25.14): GOROOT naming another tree made go read that tree's go.env
 	// (GONOSUMDB=* there, under a user env file that set GOSUMDB); and
@@ -831,6 +831,19 @@ func (c *runCtx) sameDir(name, dir string, elem ...string) bool {
 		return false
 	}
 	return sameCleanPath(c.env[name], filepath.Join(append([]string{dir}, elem...)...))
+}
+
+// sameFile reports whether the session's name, a file the tool opens as
+// given, is spelled exactly as the tool's own default file, dir joined with
+// elem: go and Bundler open the value as it is, so "<default>/" or
+// "<default>/." is no file at all (ZFU2h-5: go then reads no env file), and
+// only the clean spelling is the default.
+func (c *runCtx) sameFile(name, dir string, elem ...string) bool {
+	v := c.env[name]
+	if dir == "" || v != filepath.Clean(v) {
+		return false
+	}
+	return sameCleanPath(v, filepath.Join(append([]string{dir}, elem...)...))
 }
 
 // npmOwn is npm's own value of key, from npm config list in a clean

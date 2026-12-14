@@ -1118,7 +1118,9 @@ func TestRound2RegressionFixes(t *testing.T) {
 			{"cargo publish-age gate", StatusGAP},
 			{"pip native age gate", StatusOK},
 		} {
-			if row := findRow(t, rep, want.prot); row.Status != want.st {
+			// Decision 63.1: DOTNET_NUGET_SIGNATURE_VERIFICATION is not
+			// vouched for, so pip's OK row is WEAK naming it.
+			if row := findRow(t, rep, want.prot); pre631(row).Status != want.st {
 				t.Errorf("%s = %+v; want %s", want.prot, row, want.st)
 			}
 		}

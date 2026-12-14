@@ -94,10 +94,20 @@ type runCtx struct {
 	// layerCompared: envKey of each env layer variable whose value the
 	// propagation row compared with this session's (ZFU2f-10).
 	layerCompared map[string]bool
-	report        *Report
-	skipWorkdir   bool
-	foundGradle   bool
-	foundMaven    bool
+	// Decision 63.1 (envvouch.go): envOK holds each session variable a rule
+	// of verify's judged at its value and found to change nothing, envNamed
+	// each one an env row names, and unvouchedEnv what the vouched list and
+	// those judgements leave.
+	envOK        map[string]bool
+	envNamed     map[string]bool
+	unvouchedEnv []unvouched
+	// follow: the selectors verify passes to each version manager's shim it
+	// runs, by host path (envselect.go).
+	follow      map[string][]string
+	report      *Report
+	skipWorkdir bool
+	foundGradle bool
+	foundMaven  bool
 }
 
 // UserRecordPath returns the per-user record.json path under xdg.
@@ -151,6 +161,9 @@ func Run(opts Options) Report {
 		opts:         opts,
 		isRoot:       isRoot,
 		checkedTools: map[string]string{},
+		envOK:        map[string]bool{},
+		envNamed:     map[string]bool{},
+		follow:       map[string][]string{},
 		report:       &rep,
 	}
 
@@ -172,10 +185,15 @@ func Run(opts Options) Report {
 		if c.env == nil {
 			c.env = map[string]string{}
 		}
+		run := probe.RunTool
 		if opts.RunToolFn != nil {
-			c.runTool = opts.RunToolFn
-		} else {
-			c.runTool = probe.RunTool
+			run = opts.RunToolFn
+		}
+		// Decision 63.1: a version manager's shim is asked with the
+		// selectors verify follows (envselect.go), so it answers for the
+		// release that runs in the session.
+		c.runTool = func(bin string, env []string, args ...string) (string, bool) {
+			return run(bin, append(slices.Clone(env), c.follow[bin]...), args...)
 		}
 		c.xdg = c.resolveXDG()
 		rawCaller := probe.SafePathDirs(c.env["PATH"])
@@ -469,8 +487,10 @@ func (c *runCtx) runUserChecks() {
 	c.checkRedirectEnvVars()
 	c.checkUnreviewedEnvNames()
 	c.checkVersionSelectors()
+	c.checkUnvouchedEnv()
 	c.report.moveRows(n, envRowsAt)
 	c.gradeCodeSwitches()
+	c.gradeUnvouched()
 }
 
 func (c *runCtx) checkRebuildDrift() {
@@ -776,6 +796,8 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			prefUnset = append(prefUnset, v.name)
 		case pref:
 			for _, k := range spell {
+				// Decision 63.1: a preference changes no gate (envclass.go).
+				c.envOK[k] = true
 				if v.known && c.env[k] != v.value {
 					prefOwn = append(prefOwn, k)
 				}
@@ -788,10 +810,14 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			present++
 			for _, k := range spell {
 				switch got := c.env[k]; {
-				case !v.known || got == v.value:
+				case !v.known:
+				case got == v.value:
+					c.envOK[k] = true
 				case envAtLeastAsStrict(v.name, v.value, got):
+					c.envOK[k] = true
 					stricter = append(stricter, k)
 				default:
+					c.envNamed[k] = true
 					differ = append(differ, k)
 				}
 			}
@@ -953,7 +979,8 @@ var redirectEnvVars = []string{
 	"GOENV",
 	"NODE_OPTIONS",
 	"PYTHONPATH",
-	"PYTHONSTARTUP",
+	// PYTHONSTARTUP, named here from decision 57, is vouched since decision
+	// 63.1: Python runs it only in an interactive session (envvouch.go).
 	// Decision 55 (codeswitch.go): the language runtimes' own hooks, as
 	// NODE_OPTIONS and PYTHONPATH. Each ran code in the tool's process
 	// (MEASURED, round 2E-zshenv-followup2-4): a .pth file under
@@ -1059,6 +1086,17 @@ func (c *runCtx) checkRedirectEnvVars() {
 			seen[k] = true
 		}
 	}
+	// Decision 63.1: each spelling a value check here passed changes
+	// nothing (envvouch.go), unless something names it.
+	defer func() {
+		for k := range c.env {
+			if seen[k] {
+				c.envNamed[k] = true
+			} else if c.judgedEnv[envKey(k)] || c.judgedEnv[k] {
+				c.envOK[k] = true
+			}
+		}
+	}()
 	set := func(v string) bool { return v != "" }
 	setTrim := func(v string) bool { return strings.TrimSpace(v) != "" }
 	for _, name := range redirectEnvVars {
@@ -1269,6 +1307,7 @@ func (c *runCtx) checkNonCanonicalEnvNames() {
 	for k := range c.env {
 		if i := envNonCanonical(k); i >= 0 {
 			byNs[i] = append(byNs[i], k)
+			c.envNamed[k] = true
 		}
 	}
 	var parts []string
@@ -1811,14 +1850,17 @@ func pnpmRemoteCacheName(name string) bool {
 // TMPDIR, TMP and TEMP that is not empty, else /tmp (MEASURED, round
 // 2E-zshenv-followup2-8). macOS sets TMPDIR for every login to a
 // /var/folders/<x>/<y>/T/ of its own (ZFU2g-2: compare, do not count
-// presence).
+// presence). Decision 63.1: a directory only the user and root can write,
+// made by a root-side setup (pam_tmpdir's /tmp/user/<uid>), is no move
+// either: node's compile cache there holds only what the user's own runs
+// put there (safeTempDir).
 func (c *runCtx) tmpdirMoved() string {
 	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
 		v := c.env[k]
 		if v == "" {
 			continue
 		}
-		if sameLocDir(v, "/tmp") || goosDarwin && launchdTemp(v) {
+		if sameLocDir(v, "/tmp") || c.safeTempDir(v) {
 			return ""
 		}
 		return k

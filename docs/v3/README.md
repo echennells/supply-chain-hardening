@@ -417,11 +417,73 @@ root-owned system configs.
   means anything against it. The root side is unchanged: root acts on
   nothing a user could have rigged.
 
+  Decision 63.1, the vouched list (`internal/verify/envvouch.go`). A gate
+  row is `OK` only when every variable in the session is one sch vouches
+  for: a name on the list, at the values its entry allows, or one a rule of
+  verify's has judged at its value and found to change nothing. Any other
+  variable makes the `OK` gate rows of the tools that may read it `WEAK`.
+  The row keeps the tool's own answer after "the installed tool:", and a
+  `WEAK` row of its own, "env unvouched variables", names each such
+  variable with the tools it affects (names only, never values). A
+  variable another row already names (the redirect, selectors or
+  unreviewed-variables row) is not vouched either, so its tools' `OK` rows
+  are `WEAK` too. A switch's `GAP` rows stay `GAP`, and decision 64's named
+  rows stay as they were.
+  - Which tools' rows. Those whose inventory (decision 60) says they read
+    the name in a way that can change a gate, a source or the code run;
+    those whose runtime reads it by its prefix (`NODE_`: npm, pnpm, Yarn and
+    bun; `PYTHON`: pip, uv and Poetry; `RUBY`, `GEM_` and `BUNDLER_`:
+    Bundler; `PHP`: Composer); and every tool found for a name that no
+    inventory lists, or that a program they all start reads (git's `GIT_`,
+    the loader's `LD_` and `DYLD_`, the shell's `BASH_`, `ENV`,
+    `SHELLOPTS`, `PS4`, OpenSSL's, `HOME`, `PATH`, the temporary directory,
+    `EDITOR`, `PAGER`, `LESSOPEN`, ...). The narrower scope keeps a Node
+    setting off pip's rows; the wider one is the safe side for a name
+    nothing has read.
+  - What is on it (238 entries: 227 names, 5 prefixes and 6 name rules; 27
+    of them only at some values): the login's and
+    the shell's own names, the terminal's, the desktop session's, systemd's,
+    macOS's and ssh's; the GitHub runner's job metadata and its other SDKs'
+    names (Android, Java, .NET, Haskell, Swift, ...); the official images'
+    records (`NODE_VERSION`, `PYTHON_SHA256`, `GPG_KEY`, `PHP_*`, ...); VS
+    Code's terminal names; and the version managers' shell state
+    (`PYENV_SHELL`, `NVM_DIR`, `DIRENV_DIR`, ...). Some only at values that
+    cannot load code or pick a file: `SHLVL` a number of 1 or more (below
+    that, Ubuntu's `bash -c` reads `~/.bashrc`), `TZ` a zone name, not a
+    path, `LANG` and `LC_*` without `/`, `LESS` without `+` or `=`,
+    `LESSOPEN` and `LESSCLOSE` running a root-owned program, `SHELL` and
+    `GIT_ASKPASS` a root-owned file, `ZDOTDIR` the home, `XDG_CONFIG_HOME`
+    its default, `TMPDIR`, `TMP` and `TEMP` `/tmp`, macOS's per-login
+    directory, or one only the user and root can write (pam_tmpdir's
+    `/tmp/user/<uid>`), `XDG_RUNTIME_DIR` the same, and `GITHUB_API_URL`
+    and `GITHUB_SERVER_URL` GitHub's own. Not on it, whatever the value:
+    `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
+    `BASH_ENV`, `GIT_*` but `GIT_ASKPASS`, and every name a tool's
+    inventory classes as a switch, redirect, hook or selector.
+  - Adding a name. Show, in the source of each covered tool that reads it
+    (its inventory entry) and of node, python, ruby, git and sh, that it
+    cannot change a gate, where settings, packages or code come from, or
+    what runs. Then add one entry to `vouchedEnv` with a one-line reason
+    and that source. Use a prefix only where no tool reads any name under
+    it. `TestD631_VouchedAgreesWithInventory` fails if a tool's inventory
+    says a vouched name can change a gate, or if a vouched name is a
+    selector, a switch or on the redirect list. A name that one of verify's
+    own rules judges (an `npm_config_` key on the reviewed list, a location
+    at the tool's own value) needs no entry.
+  - What "unvouched" means for the person reading it: verify cannot say
+    the gate holds in this session, because the session sets something sch
+    has not checked. The tool's own answer is still shown. If the variable
+    is yours and you know what it does, the row is as good as `OK`; if it
+    came with a repository (a direnv `.envrc`, a `devcontainer.json`, a
+    `mise.toml`), find out what sets it before you install anything there.
+    `sch verify` fails on `WEAK` only with `--strict`; `sch apply`, with
+    `--agent-host` or without, does not run verify, so nothing here can
+    fail an apply.
+  - The threat model is decision 62's, unchanged. The list bounds what an
+    honest session, or the environment a repository's settings bring in,
+    can do unseen; it is no defence against code already running.
+
   Planned, not done (decision 63, each its own branch, in this order):
-  1. a vouched list of session variables: verify follows each exactly
-     (passing a version manager's selector into its own run, so that it
-     asks the release that runs), and a gate row is `OK` only where every
-     other session variable is vouched;
   2. the keys of the settings files in HOME and the files verify follows,
      each classified (gate, risky, harmless, unknown), pnpm 11's
      `global/v11/pnpm-workspace.yaml` included;
@@ -444,13 +506,16 @@ root-owned system configs.
   followed, file reference; `envinventory.go`). It is a reading, not a
   proof that no name is missing: review 7 found three it lacked
   (`NODE_COMPILE_CACHE` and the temporary directory for npm,
-  `PYTHONWARNINGS`, a cargo test hook), added in round 8. Decision 63.1's
-  vouched list is what will bound the session's names without relying on
-  it. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
+  `PYTHONWARNINGS`, a cargo test hook), added in round 8, and round 63.1
+  added yarn's `NODE_COMPILE_CACHE`. Decision 63.1's vouched list bounds the
+  session's names without relying on it: a name the inventory misses is
+  unvouched, so `WEAK` for every tool. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
   as an example name), against a stub of its tool at each version it
-  names, and checks that verify does what its class says; and that each
-  name the code acts on is in the inventory of the tool it acts for. What
-  it changed:
+  names, and checks that verify does what its class says (a harmless
+  entry not on the vouched list may be named as unvouched, nothing else).
+  `TestD631_InventoryListsWhatTheCodeActsOn` checks that each name the code
+  acts on, by its lists or by its rules, is in the inventory of each tool
+  and version it acts for, under that name (ZFU2h-3). What it changed:
   - A location variable is a redirect for the tools that read it, and only
     for them. verify works out the directory as the tool does, with no code
     run: where it is the one verify reads, nothing is flagged; otherwise
@@ -575,22 +640,35 @@ root-owned system configs.
       settings, and every proxy variable but `no_proxy` (decision 61).
     A location or weak name counts only while a tool that reads it is
     found.
-  - Named on its own `WEAK` row, "env version-manager selectors": a
-    version manager's selector, set while a tool verify found is that
-    manager's shim (on PATH, or the file it resolves to): `PYENV_VERSION`,
-    `PYENV_DIR`, `PYENV_HOOK_PATH` and the same for nodenv and rbenv;
-    `ASDF_<TOOL>_VERSION`, the version-file names, and `ASDF_DATA_DIR` or
-    `ASDF_CONFIG_FILE` other than the default; every `MISE_` name but
-    `MISE_SHELL`, and `MISE_DATA_DIR`, `MISE_INSTALLS_DIR`,
-    `XDG_DATA_HOME` or `XDG_CONFIG_HOME` other than the default; and
-    `VOLTA_HOME` other than `~/.volta`, `VOLTA_INSTALL_DIR`,
-    `VOLTA_BYPASS`, `VOLTA_FEATURE_PNPM` and `VOLTA_UNSAFE_GLOBAL`. Review
-    7 MEASURED `NODENV_VERSION` running npm 11.9.0 and `PYENV_VERSION`
-    pip 24.3.1, both without the age gate, while verify said OK
-    (ZFU2g-1). verify asks each shim without them, so the row says that
-    tool's rows describe the release the manager picks by default;
-    following them is decision 63.1. A project's own version file
-    (`.python-version`, `.tool-versions`) is decision 63.3.
+  - The "env version-manager selectors" row: a version manager's
+    selectors, set while a tool verify found is that manager's shim (on
+    PATH, or the file it resolves to). Review 7 MEASURED `NODENV_VERSION`
+    running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
+    gate, while verify said OK (ZFU2g-1). Decision 63.1 follows the
+    selectors that only pick an installed release: verify passes them into
+    its own clean run of the shim, so it asks the release that runs, and
+    the row is `OK`, naming what it followed. These are `PYENV_VERSION`,
+    `NODENV_VERSION`, `RBENV_VERSION` and `GOENV_VERSION` (pyenv and goenv:
+    several, `:`-separated; `system`, the tool next on PATH, too), and
+    `ASDF_<TOOL>_VERSION`, `MISE_<TOOL>_VERSION` and `PROTO_<TOOL>_VERSION`,
+    each only where every release it names is a plain name (no `/`, `..` or
+    `path:`) installed under the shim's own root; the root variable where
+    it names that root; and volta's `VOLTA_BYPASS`, `VOLTA_FEATURE_PNPM`
+    and `VOLTA_UNSAFE_GLOBAL`, as they are. Following one runs only a
+    release the user installed, as the user; it never downloads one. A
+    selector that loads code or names a file (`<M>_HOOK_PATH`, `<M>_DIR`,
+    asdf's version-file names and `ASDF_CONFIG_FILE`, `GOENV_RC_FILE`, every
+    other `MISE_`, `PROTO_` and `GOENV_` setting, mise's `__MISE_` activate
+    state, volta's `_VOLTA_TOOL_RECURSION`), a release not installed, and a
+    root or data directory other than the shim's own, are not followed:
+    named on that row, `WEAK`, value omitted, and that tool's gate rows are
+    `WEAK`. A shim is told by where it is (the root variable's or the
+    default home's shim directory, or one under a directory named as the
+    home) or by what it is, wherever it is (ZFU2h-1): a pyenv, nodenv,
+    rbenv or goenv shim exports its own root, an asdf shim runs `asdf
+    exec`, a mise or volta shim is a link to the manager's program. A
+    project's own version file (`.python-version`, `.tool-versions`) is
+    decision 63.3.
   - Named only, by design: a tool's own cache variable (`PIP_CACHE_DIR`,
     `UV_CACHE_DIR`, `POETRY_CACHE_DIR`, `COMPOSER_CACHE_DIR`,
     `BUN_INSTALL_CACHE_DIR`, `BUNDLE_USER_CACHE`): not measured, and
@@ -610,7 +688,7 @@ root-owned system configs.
     from a proxy.
   - The layer's own names count as reviewed only where the propagation row
     compared their values (ZFU2f-10).
-  - Still deferred to the decision 51 and 53 round: keys that choose code
+  - Still deferred, to decision 63.2: keys that choose code
     inside the user files verify reads, or the files it follows a clean
     `XDG_CONFIG_HOME` to: pip's `python=`, pnpm's `pnpmfile` and
     `global-pnpmfile`. verify reads those files but does not judge those
@@ -1050,7 +1128,9 @@ below.
   `GAP`. Decision 60's inventory lists the variables the covered tools read
   at the versions read, as read; another version can read more, and the
   reading can miss one (review 7 found three). Decision 63.1's vouched list
-  is planned to bound this.
+  bounds this: a name that is neither vouched for nor judged makes the gate
+  rows `WEAK`, so a missed name can no longer leave a row `OK`. What it
+  cannot see is a name on the list whose reading was wrong.
 - Caches and environments that hold code or metadata, which verify does not
   read (decision 60): a metadata cache at the tool's default path, which
   code already on the box can forge (out of scope, decision 62); and the
@@ -1058,9 +1138,12 @@ below.
   (`GOMODCACHE`, `PNPM_HOME`, `VIRTUAL_ENV`, a tool's own cache variable,
   ...). Each such variable is named, `WEAK` (decision 64); what the
   directory holds is not judged.
-- A version manager's selectors: named, `WEAK`, and not followed. verify's
-  rows describe the release the manager picks by default (decision 64);
-  following the selector is decision 63.1.
+- A version manager's selectors: followed where they only pick an installed
+  release (decision 63.1); any other is named, `WEAK`, and verify's rows
+  describe the release the manager picks without it (decision 64). A
+  project's own version file is not read (decision 63.3), and a manager not
+  among the eight (fnm, nvm's own shell function, `n`, ...) is not
+  recognised: the tool it put on PATH is judged as it is.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple

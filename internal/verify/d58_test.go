@@ -124,14 +124,16 @@ func d58Check(t *testing.T, s d58Setup, cases []d58Case) {
 		}
 		ctl := d58Run(t, s.tools, envNo, s.files, s.links)
 		for _, p := range s.rows {
-			r, b, c := zfu3Row(rep, p), zfu3Row(base, p), zfu3Row(ctl, p)
+			// Decision 63.1: an unvouched variable makes an OK row WEAK
+			// around the tool's own answer; pre631 takes the answer back.
+			r, b, c := zfu3Row(rep, p), pre631(zfu3Row(base, p)), pre631(zfu3Row(ctl, p))
 			if !slices.Contains(tc.gap, p) {
 				// Held: as without the switch; named nothing: as a clean session.
 				want := b
 				if len(tc.names) > 0 {
 					want = c
 				}
-				if r.Status != want.Status || has58(r.Detail) {
+				if pre631(r).Status != want.Status || has58(r.Detail) {
 					t.Errorf("%s: %q is %+v, want %s", tc.label, p, r, want.Status)
 				}
 				continue

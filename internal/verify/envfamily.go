@@ -270,13 +270,21 @@ func (c *runCtx) envReviewed(f envFamily, name, key, v string, layer map[string]
 		return true
 	}
 	if strings.HasPrefix(key, "//") {
-		// A registry-scoped credential: npm and pnpm 10 use it for that
-		// registry's requests only (nerf-darted keys).
-		i := strings.LastIndex(key, ":")
-		return i > 0 && slices.Contains([]string{"_authToken", "_auth", "_password", "username"}, key[i+1:])
+		return registryCredential(key)
 	}
 	e, ok := f.allow[key]
 	return ok && (e.ok == nil || e.ok(c, v))
+}
+
+// registryCredential reports whether key is a registry-scoped credential:
+// npm and pnpm 10 use it for that registry's requests only (nerf-darted
+// keys).
+func registryCredential(key string) bool {
+	if !strings.HasPrefix(key, "//") {
+		return false
+	}
+	i := strings.LastIndex(key, ":")
+	return i > 0 && slices.Contains([]string{"_authToken", "_auth", "_password", "username"}, key[i+1:])
 }
 
 // checkUnreviewedEnvNames names, without values, the session's variables in
@@ -291,9 +299,18 @@ func (c *runCtx) checkUnreviewedEnvNames() {
 			continue
 		}
 		f := envFamilies[i]
-		if !c.familyToolFound(f) || c.envReviewed(f, name, key, v, layer) {
+		if !c.familyToolFound(f) {
 			continue
 		}
+		if c.envReviewed(f, name, key, v, layer) {
+			// Decision 63.1: on the reviewed list at a value its entry
+			// takes, or a registry's own credential: it changes nothing.
+			if e, ok := f.allow[key]; ok && (e.ok == nil || e.ok(c, v)) || registryCredential(key) {
+				c.envOK[name] = true
+			}
+			continue
+		}
+		c.envNamed[name] = true
 		byFam[i] = append(byFam[i], name)
 	}
 	var parts []string

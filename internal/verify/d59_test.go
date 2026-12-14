@@ -66,7 +66,7 @@ func d59Gap(t *testing.T, label string, rep Report, gap, names []string, code bo
 func d59NoGap(t *testing.T, label string, rep Report, rows []string) {
 	t.Helper()
 	for _, p := range rows {
-		if r := zfu3Row(rep, p); strings.Contains(r.Detail, "caller environment sets") {
+		if r := pre631(zfu3Row(rep, p)); strings.Contains(r.Detail, "caller environment sets") {
 			t.Errorf("%s: %q is %+v, want no switch", label, p, r)
 		}
 	}

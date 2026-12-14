@@ -26,6 +26,7 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 		return "", "", false
 	}
 	c.checkedTools[name] = virt
+	c.noteShim(virt, bin)
 	return virt, bin, true
 }
 

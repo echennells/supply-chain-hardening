@@ -879,6 +879,72 @@ func (r *Resolver) MissingInSticky(dir, name string, p Policy) bool {
 	return errors.Is(unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
 }
 
+// PrivateDir reports whether dir is a directory that only uid (and root) can
+// change: owned by uid, with no group or other permission bits, in a parent
+// owned by root that only root may write, reached with no link on the way
+// through directories the policy trusts or through root-owned sticky ones
+// (the mode of /tmp). pam_tmpdir's /tmp/user/<uid> and systemd's
+// /run/user/<uid> are such directories: a root-side setup made each, and no
+// one but uid and root can put anything in it, so no file a cloned project
+// brings can be there unless uid's own code put it there. False whenever any
+// of that does not hold, or it cannot be told.
+func (r *Resolver) PrivateDir(dir string, uid int, p Policy) bool {
+	const modeSticky = 0o1000
+	comps, err := components(dir)
+	if err != nil || len(comps) < 2 || uid <= 0 {
+		return false
+	}
+	root, err := r.rootFrame()
+	if err != nil {
+		return false
+	}
+	if _, err := r.statJudge(root, p); err != nil {
+		return false
+	}
+	fd, path := root.fd, "/"
+	defer func() {
+		if fd != root.fd {
+			unix.Close(fd)
+		}
+	}()
+	for i, c := range comps {
+		if ValidName(c) != nil {
+			return false
+		}
+		next, err := unix.Openat(fd, c, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return false
+		}
+		if fd != root.fd {
+			unix.Close(fd)
+		}
+		fd, path = next, join(path, c)
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil {
+			return false
+		}
+		info := StatInfo(&st)
+		if !info.IsDir() || platformJudge(fd, path, info) != nil {
+			return false
+		}
+		switch i {
+		case len(comps) - 1:
+			if int64(info.UID) != int64(uid) || info.Mode&0o077 != 0 {
+				return false
+			}
+		case len(comps) - 2:
+			if info.UID != 0 || info.Mode&0o022 != 0 {
+				return false
+			}
+		default:
+			if p.Judge(path, info) != nil && (info.UID != 0 || info.Mode&modeSticky == 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ValidName checks one directory entry name: not empty, not "." or "..", no
 // "/" and no NUL, at most 255 bytes.
 func ValidName(name string) error {

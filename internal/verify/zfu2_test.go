@@ -144,7 +144,16 @@ func TestD48_SessionStrictOffIsWeak(t *testing.T) {
 	} {
 		row, redirect, _ := zfu2Pnpm(t, tc.ver, tc.strict, tc.env)
 		if !tc.weak {
-			if row.Status != StatusOK || strings.Contains(redirect.Detail, "_STRICT") || strings.Contains(redirect.Detail, "_strict") {
+			// Decision 63.1: a spelling pnpm does not read is not vouched
+			// for either, so the OK row is WEAK naming it as unvouched; true
+			// in a spelling pnpm reads is judged and keeps the row OK.
+			got := row
+			if tc.name == "npm_config_" || tc.name == "camelCase" {
+				if got = pre631(row); row.Status != StatusWEAK {
+					t.Errorf("%s: %+v, want WEAK as unvouched", tc.name, row)
+				}
+			}
+			if got.Status != StatusOK || strings.Contains(redirect.Detail, "_STRICT") || strings.Contains(redirect.Detail, "_strict") {
 				t.Errorf("%s: %+v; redirect %+v", tc.name, row, redirect)
 			}
 			continue
@@ -204,7 +213,7 @@ func TestD48_PnpmStrictSetting(t *testing.T) {
 // 11.0.0 with the same is WEAK.
 func TestD48_Pnpm10IsStrictWhateverItSays(t *testing.T) {
 	env := map[string]string{pnpmStrictEnv: "false"}
-	if row, _, asked := zfu2Pnpm(t, "10.34.10", zfu2Str("false"), env); row.Status != StatusOK || asked {
+	if row, _, asked := zfu2Pnpm(t, "10.34.10", zfu2Str("false"), env); pre631(row).Status != StatusOK || asked {
 		t.Fatalf("pnpm 10: %+v (asked %v)", row, asked)
 	}
 	if row, _, _ := zfu2Pnpm(t, "11.0.0", zfu2Str("false"), env); row.Status != StatusWEAK {
