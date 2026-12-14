@@ -272,6 +272,9 @@ func TestD631_VouchedSessionStaysOK(t *testing.T) {
 		if strings.HasPrefix(r.Protection, "bun ") {
 			got.Detail = strings.ReplaceAll(got.Detail, "/home/u/.config/.bunfig.toml", "/home/u/.bunfig.toml")
 		}
+		// On macOS the propagation row names a $SHELL that is not zsh
+		// (decision 33, zshShells): the session's is bash.
+		got.Detail = strings.TrimSuffix(got.Detail, ", and this session's $SHELL is "+d631Session["SHELL"])
 		if got != r {
 			t.Errorf("%q: %+v, want %+v", r.Protection, got, r)
 		}
@@ -305,8 +308,9 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 	} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		// A file row names the file it read (ZFU2f-9), so a config
-		// directory's path is shown; no other value is.
-		if tc.name != "XDG_CONFIG_HOME" && strings.Contains(d54Text(t, rep), "zzv") {
+		// directory's path is shown, and on macOS the propagation row
+		// names a $SHELL that is not zsh (decision 33); no other value is.
+		if tc.name != "XDG_CONFIG_HOME" && !(tc.name == "SHELL" && zshenvLayer()) && strings.Contains(d54Text(t, rep), "zzv") {
 			t.Errorf("%s=%s: a value is printed", tc.name, tc.val)
 		}
 		named := false
