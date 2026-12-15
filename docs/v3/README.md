@@ -1100,7 +1100,9 @@ below.
     conflicting setting by key, without printing its value. When an empty
     or absent `GONOSUMDB` inherits `GOPRIVATE`, only `GOPRIVATE` needs
     editing. If both keys explicitly set the same exemption, verify names
-    both. Rerunning apply preserves those settings. If a person changes an existing key in a
+    both. Rerunning apply preserves those settings. If verify cannot read
+    the file, including files over 256 KiB, it reports the gap without
+    guessing which file entry to edit. If a person changes an existing key in a
     file sch created, a repeat apply that leaves it untouched retains the
     earlier file digest. Remove then refuses to delete the edited file.
     Go preserves a carriage return in a CRLF file, so only the exact

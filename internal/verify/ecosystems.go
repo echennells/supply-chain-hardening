@@ -1317,9 +1317,17 @@ func (c *runCtx) checkGo() {
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
 	// value comes from there, the row says so: a re-run does not change it.
 	fileSets := map[string]bool{}
-	var inheritsPrivate bool
+	var data []byte
+	var inheritsPrivate, fileKnown bool
 	envFile := probe.CleanAbsEnv(vals["GOENV"])
-	if data, ok := c.readUserFile(envFile); ok {
+	if !c.isRoot && envFile != "" {
+		// Only a missing file establishes that apply can supply every
+		// key. A refused or oversized file can already set any of them.
+		var err error
+		data, err = probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, envFile, maxConfigBytes)
+		fileKnown = err == nil || isNotExist(err)
+	}
+	if fileKnown {
 		// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. Explicit
 		// equal values still require changing both keys in the file.
 		inheritsPrivate = vals["GONOSUMDB"] == vals["GOPRIVATE"] && !goenv.HasValue(data, "GONOSUMDB")
@@ -1327,7 +1335,11 @@ func (c *runCtx) checkGo() {
 			fileSets[k] = true
 		}
 	}
+	const unknownSource = "could not confirm the source in go/env"
 	fix := func(keys ...string) string {
+		if !fileKnown {
+			return unknownSource
+		}
 		var set []string
 		for _, k := range keys {
 			if fileSets[k] {
@@ -1375,6 +1387,9 @@ func (c *runCtx) checkGo() {
 	} else if len(badSum) == 0 {
 		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
 			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
+	} else if !fileKnown {
+		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
+			"Go checksum settings differ, "+unknownSource, rowMeta{class: ClassConfig})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			"Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...),

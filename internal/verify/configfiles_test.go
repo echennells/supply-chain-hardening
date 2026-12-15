@@ -281,3 +281,34 @@ func TestGoChecksumInherited(t *testing.T) {
 		})
 	}
 }
+
+func TestGoChecksumReadLimit(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, size := range []int{maxConfigBytes, maxConfigBytes + 1} {
+		tr := testfs.New(t)
+		tr.Dirs("/etc", "/usr/bin", "/home/u/.config/go")
+		tr.File("/usr/bin/go", "#!/bin/sh\n", 0, 0, 0o755)
+		const start = "GOPRIVATE=corp.example.test\nGONOSUMDB=\nGOTOOLCHAIN=auto\n#"
+		tr.File("/home/u/.config/go/env", start+strings.Repeat("x", size-len(start)), 0, 0, 0o600)
+		rep := userRun(t, tr, nil, func(bin string, env []string, args ...string) (string, bool) {
+			switch strings.Join(args, " ") {
+			case "env GOTOOLCHAIN":
+				return "auto\n", true
+			case d60GoEnvArgs:
+				return `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"corp.example.test","GOPRIVATE":"corp.example.test","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+			}
+			return "", false
+		})
+		for _, name := range []string{"go checksum verification", "go toolchain switching"} {
+			row := findRow(t, rep, name)
+			if row.Status != StatusGAP || strings.Contains(row.Detail, "re-run sch apply") ||
+				strings.Contains(row.Detail, "GONOSUMDB") || strings.Contains(row.Detail, "corp.example.test") {
+				t.Errorf("%d bytes: %+v", size, row)
+			}
+			if size == maxConfigBytes && !strings.Contains(row.Detail, "sets ") ||
+				size > maxConfigBytes && !strings.Contains(row.Detail, "could not confirm") {
+				t.Errorf("%d bytes: unexpected source guidance: %+v", size, row)
+			}
+		}
+	}
+}
