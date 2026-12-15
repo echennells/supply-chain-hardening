@@ -177,3 +177,65 @@ func TestSelectorPresenceOnly(t *testing.T) {
 		}
 	}
 }
+
+// XDG_CONFIG_HOME is part of the common probe environment when clean.
+// It can reach a mise shim without being a verified release selector.
+func TestSelectorCommonEnvironment(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		for _, clean := range []bool{false, true} {
+			const name = "XDG_CONFIG_HOME"
+			path := "relative-zzv"
+			if clean {
+				path = "/home/u/zzv"
+			}
+			s := d631Setup{
+				tools: map[string]map[string]string{"go": d631All(t).tools["go"]},
+				files: map[string]string{"/home/u/.local/share/mise/shims/go": "#!/bin/sh\n"},
+				env:   map[string]string{"PATH": "/home/u/.local/share/mise/shims:/usr/bin", name: path},
+			}
+			if mixed {
+				s.files["/home/u/.local/share/mise/shims/cargo"] = "#!/bin/sh\n"
+			}
+			rep, seen := d631Run(t, s)
+			received := slices.ContainsFunc(seen["go"], func(v string) bool {
+				return strings.HasPrefix(v, name+"=") && strings.HasSuffix(v, path)
+			})
+			if len(seen["go"]) == 0 || received != clean || len(seen["cargo"]) != 0 {
+				t.Fatalf("probe control: mixed=%v clean=%v received=%v", mixed, clean, received)
+			}
+			r := findRow(t, rep, d64Selectors)
+			if r.Status != StatusWEAK || strings.Contains(r.Detail, "zzv") ||
+				!strings.Contains(r.Detail, name+" (mise shim: go)") ||
+				mixed != strings.Contains(r.Detail, name+" (mise shim: cargo)") ||
+				received != strings.Contains(r.Detail, "received") ||
+				received == strings.Contains(r.Detail, "without") {
+				t.Errorf("mixed=%v received=%v: %+v", mixed, received, r)
+			}
+		}
+	}
+}
+
+func TestSelectorReceivedAndOmitted(t *testing.T) {
+	const dir = "/home/u/.local/share/mise/shims"
+	s := d631Setup{
+		tools: map[string]map[string]string{"go": d631All(t).tools["go"]},
+		files: map[string]string{dir + "/go": "#!/bin/sh\n", dir + "/cargo": "#!/bin/sh\n"},
+		env:   map[string]string{"PATH": dir + ":/usr/bin", "XDG_CONFIG_HOME": "/home/u/zzv", "MISE_ENV": "zzv"},
+	}
+	rep, seen := d631Run(t, s)
+	r := findRow(t, rep, d64Selectors)
+	if len(seen["cargo"]) > 0 || !slices.ContainsFunc(seen["go"], func(v string) bool {
+		return strings.HasPrefix(v, "XDG_CONFIG_HOME=") && strings.HasSuffix(v, "/home/u/zzv")
+	}) || slices.ContainsFunc(seen["go"], func(v string) bool { return strings.HasPrefix(v, "MISE_ENV=") }) {
+		t.Fatal("mixed probe control failed")
+	}
+	for _, part := range []string{
+		"not queried: MISE_ENV, XDG_CONFIG_HOME (mise shim: cargo)",
+		"received these settings, but their effect was not verified: XDG_CONFIG_HOME (mise shim: go)",
+		"without these settings: MISE_ENV (mise shim: go)",
+	} {
+		if !strings.Contains(r.Detail, part) || r.Status != StatusWEAK || strings.Contains(r.Detail, "zzv") {
+			t.Errorf("want %q on WEAK selector row, got %+v", part, r)
+		}
+	}
+}

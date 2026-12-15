@@ -375,7 +375,7 @@ func (c *runCtx) checkVersionSelectors() {
 	for _, tool := range c.pendingShims {
 		unasked[tool] = true
 	}
-	var parts, followedParts, presence []string
+	var parts, followedParts, presence, received []string
 	for _, m := range versionManagers {
 		shims := c.shimPass[m.name]
 		if len(shims) == 0 {
@@ -400,16 +400,25 @@ func (c *runCtx) checkVersionSelectors() {
 			for _, n := range followed {
 				c.envOK[n] = true
 			}
-			var not, done []string
+			var not, done, common []string
 			for _, n := range selectors {
 				if slices.Contains(followed, n) {
 					done = append(done, n)
 				} else {
-					not = append(not, n)
+					// The common child environment can pass a setting (notably
+					// mise's XDG_CONFIG_HOME) independently of release selection.
+					if slices.ContainsFunc(c.childEnv, func(v string) bool { return strings.HasPrefix(v, n+"=") }) {
+						common = append(common, n)
+					} else {
+						not = append(not, n)
+					}
 					c.envNamed[n] = true
 				}
 			}
 			shim := fmt.Sprintf("%s shim: %s", m.name, tool)
+			if len(common) > 0 {
+				received = append(received, fmt.Sprintf("%s (%s)", envNameList(common), shim))
+			}
 			if len(not) > 0 {
 				parts = append(parts, fmt.Sprintf("%s (%s)", envNameList(not), shim))
 			}
@@ -421,20 +430,30 @@ func (c *runCtx) checkVersionSelectors() {
 	sort.Strings(parts)
 	sort.Strings(followedParts)
 	sort.Strings(presence)
+	sort.Strings(received)
 	followedNote := ""
 	if len(followedParts) > 0 {
 		followedNote = "verify followed " + strings.Join(followedParts, "; ") + ", asking the release each picks (decision 63.1)"
 	}
 	switch {
-	case len(presence) > 0:
-		detail := "Shims found but not queried (selector names only, values omitted): " + strings.Join(presence, "; ")
+	case len(presence) > 0 || len(received) > 0:
+		evidence := EvidenceFunctional
+		var notes []string
+		if len(presence) > 0 {
+			evidence = EvidencePresent
+			notes = append(notes, "Shims found but not queried: "+strings.Join(presence, "; "))
+		}
+		if len(received) > 0 {
+			notes = append(notes, "Queried shims received these settings, but their effect was not verified: "+strings.Join(received, "; "))
+		}
 		if len(parts) > 0 {
-			detail += ". Queried without these settings: " + strings.Join(parts, "; ")
+			notes = append(notes, "Queried without these settings: "+strings.Join(parts, "; "))
 		}
 		if followedNote != "" {
-			detail += ". " + followedNote
+			notes = append(notes, followedNote)
 		}
-		c.report.add(StatusWEAK, EvidencePresent, "env version-manager selectors", detail, rowMeta{skipTools: true})
+		detail := strings.Join(notes, ". ") + " (selector names only, values omitted)"
+		c.report.add(StatusWEAK, evidence, "env version-manager selectors", detail, rowMeta{skipTools: true})
 	case len(parts) > 0:
 		detail := "caller environment sets variable(s) that pick the release a version manager's shim runs, or the code or files it reads, which verify does not follow (names only, values omitted): " + strings.Join(parts, "; ")
 		if followedNote == "" {
