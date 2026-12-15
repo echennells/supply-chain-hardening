@@ -526,8 +526,8 @@ root-owned system configs.
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
     `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
     file it names, the version managers' shims included), `GIT_*` but
-    `GIT_ASKPASS`, `GIT_EDITOR` and the advice settings above, and every name a tool's inventory
-    classes as a switch, redirect, hook or selector.
+    `GIT_ASKPASS`, `GIT_EDITOR` and the display settings above, and every
+    name a tool's inventory classes as a switch, redirect, hook or selector.
   - Adding a name. Show, in the source of each covered tool that reads it
     (its inventory entry) and of node, python, ruby, git and sh, that it
     cannot change a gate, where settings, packages or code come from, or
