@@ -435,17 +435,20 @@ root-owned system configs.
     such as Git, the shell, the dynamic loader and temporary directories
     can affect every tool. Runtime settings apply to their tools, for
     example `NODE_` to npm, pnpm, Yarn and bun, and `PYTHON` to pip, uv
-    and Poetry. Python alone does not count as pip. A match in an
-    inventory for metadata alone does not make a setting shared. For
-    example, `PNPM_WORKERS` can affect pnpm's grade even when Go is
-    installed alongside it. Go's grade stays the same.
+    and Poetry. Python alone does not count as pip for family warnings
+    or unvouched names. Metadata in a tool inventory does not make
+    a setting shared. For example, `PNPM_WORKERS` can affect pnpm's
+    grade while Go's grade stays the same.
   - For unknown names, the verifier checks the tool's setting prefixes,
     version manager prefixes and a fixed set of general settings. These
     include `GO`, `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
-    settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Names outside those
-    rules appear in `env other variables` as `N/A BYDESIGN`. This row
-    changes neither coverage nor the exit status. A new setting outside
-    all those rules can go unrecognised.
+    settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Shared names such as
+    `HOME` and `PATH` require the exact spelling. Proxy names accept
+    case variants. Volta pass-through settings preserve an empty value
+    when set, since even an empty `VOLTA_BYPASS` selects by presence.
+    Names outside those rules appear in `env other variables` as
+    `N/A BYDESIGN`. This row changes neither coverage nor the exit
+    status. A new setting outside all those rules can go unrecognised.
   - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
     canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
     zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Only

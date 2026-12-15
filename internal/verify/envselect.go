@@ -283,8 +283,10 @@ func (c *runCtx) followFor(m versionManager, root string) (pass, names []string)
 	if v := c.env["MISE_INSTALLS_DIR"]; m.name == "mise" && v != "" && v == filepath.Clean(v) && sameLocDir(v, filepath.Join(root, m.releases)) {
 		add("MISE_INSTALLS_DIR")
 	}
+	// A pass-through flag can select by presence alone. Preserve the
+	// difference between absent and empty, as mayHandOver does for Volta.
 	for _, k := range m.passOn {
-		if c.env[k] != "" {
+		if _, set := c.env[k]; set {
 			add(k)
 		}
 	}
@@ -315,8 +317,13 @@ func (m versionManager) selectorsSet(c *runCtx) []string {
 	if m.release != "" && c.env[m.release] != "" {
 		names = append(names, m.release)
 	}
-	for _, n := range append(slices.Clone(m.selectors), m.passOn...) {
+	for _, n := range m.selectors {
 		if c.env[n] != "" {
+			names = append(names, n)
+		}
+	}
+	for _, n := range m.passOn {
+		if _, set := c.env[n]; set {
 			names = append(names, n)
 		}
 	}

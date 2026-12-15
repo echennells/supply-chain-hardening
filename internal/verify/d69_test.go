@@ -140,7 +140,7 @@ func TestD69_ReaderScope(t *testing.T) {
 	if base.ExitCode(true, "any") != 0 {
 		t.Fatalf("invalid strict control: %+v", base.Result)
 	}
-	for _, name := range []string{"PNPM_WORKERS", "RUSTUP_LOG", "GITHUB_CUSTOM_LABEL", "DEBUG_APP", "PYTHON_FUTURE"} {
+	for _, name := range []string{"PNPM_WORKERS", "RUSTUP_LOG", "GITHUB_CUSTOM_LABEL", "DEBUG_APP", "PYTHON_FUTURE", "PIP_FUTURE", "PIP_NO_INPUT", "path", "Home", "prefix", "TmpDir", "cc"} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{name: "2"}))
 		if rep.ExitCode(true, "any") != 0 || !slices.Equal(d631GateOK(base), d631GateOK(rep)) {
 			t.Errorf("%s changed an unrelated gate or strict exit: %+v", name, zfu3Row(rep, "env unvouched variables"))
@@ -172,7 +172,7 @@ func TestD69_ReaderScope(t *testing.T) {
 func TestD69_InventorySpelling(t *testing.T) {
 	s := d631Setup{applyRun: true, tools: map[string]map[string]string{"go": d631All(t).tools["go"]}}
 	base := d631Base(t, s, "go checksum verification", "go toolchain switching")
-	for _, name := range []string{"gosumdb", "Gotoolchain", "gotoolchain", "goflags", "Goproxy", "goenv"} {
+	for _, name := range []string{"path", "Home", "prefix", "TmpDir", "cc", "gosumdb", "Gotoolchain", "gotoolchain", "goflags", "Goproxy", "goenv"} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{name: "off"}))
 		if rep.ExitCode(true, "any") != 0 || !slices.Equal(d631GateOK(base), d631GateOK(rep)) || !invNames(zfu3Row(rep, "env other variables").Detail, name) {
 			t.Errorf("Go ignored %s, verify did not: %+v", name, rep.Result)
@@ -223,5 +223,32 @@ func TestD69_EnterpriseEndpoints(t *testing.T) {
 				t.Errorf("%s changed %q", tc.name, p)
 			}
 		}
+	}
+}
+
+func TestD69_VoltaEmptySelector(t *testing.T) {
+	const shim = "/home/u/.volta/bin"
+	s := d631Setup{
+		applyRun: true,
+		tools:    map[string]map[string]string{"npm": d59NpmPrefix["npm"]},
+		files:    map[string]string{shim + "/npm": "#!/bin/sh\n"},
+		env:      map[string]string{"PATH": shim + ":/usr/bin"},
+	}
+	base := d631Base(t, s, "npm lifecycle scripts blocked", "npm age gate")
+	for _, v := range []string{"", "1"} {
+		s.env["VOLTA_BYPASS"] = v
+		rep, calls := d631Run(t, s)
+		row := zfu3Row(rep, d64Selectors)
+		if !slices.Contains(calls["npm"], "VOLTA_BYPASS="+v) || row.Status != StatusOK || !invNames(row.Detail, "VOLTA_BYPASS") {
+			t.Errorf("selector not followed for %q: %+v", v, row)
+		}
+		if rep.ExitCode(true, "any") != base.ExitCode(true, "any") || !slices.Equal(d631GateOK(base), d631GateOK(rep)) {
+			t.Errorf("unexpected result for %q: %+v", v, rep.Result)
+		}
+	}
+	delete(s.env, "VOLTA_BYPASS")
+	_, calls := d631Run(t, s)
+	if slices.Contains(calls["npm"], "VOLTA_BYPASS=") {
+		t.Error("absent selector passed as empty")
 	}
 }

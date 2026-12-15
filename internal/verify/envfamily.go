@@ -218,7 +218,7 @@ func (c *runCtx) familyToolFound(f envFamily) bool {
 			}
 			continue
 		}
-		if c.checkedTools[t] != "" {
+		if c.readerFound(t) {
 			return true
 		}
 	}

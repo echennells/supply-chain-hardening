@@ -12,10 +12,14 @@ import (
 // covers the loader, shell, Git, SSH and TLS. A reviewed value or a more
 // precise inventory match still takes precedence over this fallback.
 func generalSetting(name string) bool {
-	switch asciiUpper(name) {
+	// Proxy spellings are the exception. POSIX names such as PATH and
+	// HOME are exact, just as they are for the corresponding checks.
+	if proxyEnvName(name) || asciiLower(name) == "no_proxy" {
+		return true
+	}
+	switch name {
 	case "TMPDIR", "TEMPDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA",
-		"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY",
-		"PROXY", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "CA_BUNDLE",
+		"CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "CA_BUNDLE",
 		"SSL_CERT_FILE", "SSL_CERT_DIR", "EDITOR", "VISUAL", "BROWSER",
 		"SHELL", "HOME", "PATH", "PREFIX", "DESTDIR", "CC", "CXX", "PROMPT_COMMAND",
 		"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH":
