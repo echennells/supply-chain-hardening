@@ -1097,7 +1097,11 @@ below.
     proxy or a weaker setting. Apply adds only missing keys and saves a private
     copy before changing a personal file (decision 39). Verify reports a
     conflicting setting by key, without printing its value. Rerunning apply
-    preserves that setting. The toolchain query runs separately so that the
+    preserves that setting. If a person changes an existing key in a
+    file sch created, a repeat apply that leaves it untouched retains the
+    earlier file digest. Remove then refuses to delete the edited file.
+    Go preserves a carriage return in a CRLF file, so only the exact
+    value `local` passes. The toolchain query runs separately so that the
     remaining Go checks can use the installed toolchain.
   - Both v2 headers on Cargo's `cooldown.toml` are recognised. A complete
     file alone leaves the age gate at `GAP` because the file belongs to
@@ -1105,7 +1109,8 @@ below.
   - The Bun install checks and the runtime checks have separate rows.
     Without wrappers, the runtime auto-install and bunx rows are toolchain
     gaps even when install settings are present. A missing standalone
-    bunx still leaves `bun x` available when Bun is installed.
+    bunx still leaves `bun x` available when Bun is installed. A skipped
+    project copy is reported as a gap with the reason it was skipped.
 
 ## Known limits
 

@@ -632,8 +632,12 @@ func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte,
 	merged, added := goenv.Merge(existing, want)
 	if len(added) == 0 {
 		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
-		if _, tracked := e.KnownSHA[s.Dest]; !tracked {
+		if known, tracked := e.KnownSHA[s.Dest]; !tracked {
 			sr.Prior = "preexisting"
+		} else if known != "" {
+			// Nothing was written. Preserve the last sch digest so remove
+			// still detects edits to a file originally created by sch.
+			sr.SHA256 = known
 		}
 		return safefs.Unchanged, "sets every key sch writes; kept as it is", sr, nil
 	}

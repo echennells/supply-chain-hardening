@@ -156,3 +156,44 @@ func TestV2HardenFilesAreRecognised(t *testing.T) {
 		})
 	}
 }
+
+func TestGoEnvRepeatKeepsEditsOnRemove(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	for _, existed := range []bool{false, true} {
+		tr := fakeHost(t)
+		const path = "/var/roothome/.config/go/env"
+		tr.Dirs("/etc", filepath.Dir(path))
+		if existed {
+			tr.File(path, "GOSUMDB=sum.golang.org\n", 0, 0, 0o600)
+		}
+		apply := func() {
+			t.Helper()
+			if code, out, err := runSch("", "sch", "apply", "--home-only"); code != 0 {
+				t.Fatalf("apply returned %d: %s%s", code, out, err)
+			}
+		}
+		apply()
+		raw, ok := tr.Read(path)
+		if !ok || !strings.Contains(raw, "GOPROXY=") {
+			t.Fatalf("missing initial Go file: %q", raw)
+		}
+		lines := strings.Split(raw, "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "GOPROXY=") {
+				lines[i] = "GOPROXY=https://example.test,direct"
+			}
+		}
+		edited := strings.Join(lines, "\n")
+		tr.File(path, edited, 0, 0, 0o600)
+		apply()
+		apply()
+		if got, ok := tr.Read(path); !ok || got != edited {
+			t.Fatal("apply changed a personal edit")
+		}
+		code, _, _ := runSch("", "sch", "remove", "--home-only")
+		if got, ok := tr.Read(path); code == 0 || !ok || got != edited {
+			t.Errorf("preexisting=%t: remove returned %d, file present=%t, edit preserved=%t", existed, code, ok, got == edited)
+		}
+	}
+}

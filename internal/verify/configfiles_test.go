@@ -180,3 +180,47 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 		}
 	}
 }
+
+// Go preserves a carriage return in a file value. Only the linefeed
+// terminating the answer to go env is part of the output format.
+func TestGoToolchainExact(t *testing.T) {
+	for _, tc := range []struct{ answer, want string }{
+		{"local\n", StatusOK}, {"local\r\n", StatusGAP}, {" local\n", StatusGAP},
+		{"local \n", StatusGAP}, {"local\nextra\n", StatusGAP},
+	} {
+		goTool := map[string]string{"env GOTOOLCHAIN": tc.answer, d60GoEnvArgs: d60GoEnvOut}
+		rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": goTool}})
+		if r := findRow(t, rep, "go toolchain switching"); r.Status != tc.want {
+			t.Errorf("%q: got %+v, want %s", tc.answer, r, tc.want)
+		}
+	}
+}
+
+func TestBunRuntimeProjectCopy(t *testing.T) {
+	const runtimeRow = "bun runtime auto-install blocked"
+	const bunxRow = "bunx fetch-and-execute blocked"
+	for _, tc := range []struct {
+		project, installed string
+		rows               []string
+	}{
+		{"bun", "", []string{runtimeRow, bunxRow}},
+		{"bunx", "", []string{bunxRow}},
+		{"bunx", "bun", []string{bunxRow}},
+		{"bun", "bunx", []string{runtimeRow}},
+	} {
+		s := d631Setup{
+			env:   map[string]string{"PATH": "/work/ws/bin:/usr/bin"},
+			files: map[string]string{"/work/ws/.git/config": "", "/work/ws/bin/" + tc.project: "#!/bin/sh\n"},
+			tools: map[string]map[string]string{},
+		}
+		if tc.installed != "" {
+			s.tools[tc.installed] = map[string]string{"--version": "1.4.5\n"}
+		}
+		rep, _ := d631Run(t, s)
+		for _, p := range tc.rows {
+			if r := findRow(t, rep, p); r.Status != StatusGAP || !strings.Contains(r.Detail, "project directory") {
+				t.Errorf("project %s, installed %q: %+v", tc.project, tc.installed, r)
+			}
+		}
+	}
+}

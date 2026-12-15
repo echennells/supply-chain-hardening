@@ -811,13 +811,14 @@ func (c *runCtx) checkBun() {
 // Phase 3, so both are gaps of the toolchain class whatever the wrapper rows
 // say (they say whether wrappers were asked for, not what bun does).
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
-	bunxVirt, _, _ := c.findTool("bunx")
-	hasBunx := bunxVirt != ""
+	bunxVirt, _, hasBunx := c.findTool("bunx")
 	wrapper := "only a wrapper closes this (v3 wrappers: Phase 3)"
 	if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
 			fmt.Sprintf("bun at %s is not wrapped: `bun run` downloads and executes missing imports, and bunfig is not consulted for `bun run`; %s", trust.Quote(bunVirt), wrapper),
 			rowMeta{class: ClassToolchain})
+	} else if why := c.d66["bun"]; why != "" {
+		c.report.add(StatusGAP, EvidenceParsed, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
 	} else {
 		c.absRow("bun runtime auto-install blocked", "bun not installed")
 	}
@@ -826,10 +827,17 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
 			fmt.Sprintf("bunx at %s is not wrapped: `bunx <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunxVirt), wrapper),
 			rowMeta{class: ClassToolchain, skipTools: true})
+	case c.d66["bunx"] != "":
+		c.report.add(StatusGAP, EvidenceParsed, "bunx fetch-and-execute blocked", c.d66["bunx"],
+			rowMeta{class: ClassConfig, skipTools: true})
 	case hasBun:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
 			fmt.Sprintf("bunx is not on PATH, but bun at %s is not wrapped: `bun x <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunVirt), wrapper),
 			rowMeta{class: ClassToolchain, skipTools: true})
+	case c.d66["bun"] != "":
+		// The shell could still run bun x through the skipped Bun.
+		c.report.add(StatusGAP, EvidenceParsed, "bunx fetch-and-execute blocked", c.d66["bun"],
+			rowMeta{class: ClassConfig, skipTools: true})
 	default:
 		c.absRow("bunx fetch-and-execute blocked", "neither bun nor bunx installed")
 	}
@@ -1359,11 +1367,10 @@ func (c *runCtx) checkGo() {
 			"go GOSUMDB is disabled or exempted via GONOSUMDB/GOPRIVATE; "+fix("GOSUMDB", "GONOSUMDB", "GOPRIVATE"),
 			rowMeta{class: ClassConfig})
 	}
-	tc := ""
-	if tcOK {
-		tc = firstLine(tcOut)
-	}
-	if ev, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(ev) != "local" {
+	// Only the final linefeed belongs to the command. Go preserves
+	// whitespace in a file value, including the CR in a CRLF file.
+	tc := strings.TrimSuffix(tcOut, "\n")
+	if ev, ok := c.env["GOTOOLCHAIN"]; ok && ev != "local" {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})
