@@ -78,10 +78,12 @@ func gitConfigField(name string) bool {
 }
 
 // Git's git-config(1), ENVIRONMENT: the count selects zero-based key/value
-// pairs. Accept only complete, canonical groups of display advice toggles.
+// pairs. Accept only complete, canonical groups of display settings.
+// core.quotePath controls how Git quotes non-ASCII pathnames in text
+// output (git-config(1), core.quotePath).
 // Even one stray field leaves the whole group unvouched. The count is
 // bounded by the fields actually present before any indexed lookups.
-func gitAdviceOnly(env map[string]string) bool {
+func gitDisplayOnly(env map[string]string) bool {
 	raw, ok := env["GIT_CONFIG_COUNT"]
 	if !ok {
 		return false
@@ -102,7 +104,7 @@ func gitAdviceOnly(env map[string]string) bool {
 	for i := range n {
 		index := strconv.Itoa(i)
 		switch asciiUpper(env["GIT_CONFIG_KEY_"+index]) {
-		case "ADVICE.DETACHEDHEAD", "ADVICE.STATUSHINTS":
+		case "ADVICE.DETACHEDHEAD", "ADVICE.STATUSHINTS", "CORE.QUOTEPATH":
 		default:
 			return false
 		}

@@ -62,7 +62,13 @@ func TestD69_SessionGitConfig(t *testing.T) {
 		"GIT_CONFIG_KEY_0": "advice.detachedHead", "GIT_CONFIG_VALUE_0": "false",
 		"GIT_CONFIG_KEY_1": "advice.statusHints", "GIT_CONFIG_VALUE_1": "true",
 	}
-	for _, env := range []map[string]string{safe, {"GIT_CONFIG_COUNT": "0"}, {"NODE_DISABLE_COMPILE_CACHE": "1"}} {
+	display := maps.Clone(safe)
+	display["GIT_CONFIG_KEY_1"] = "core.quotePath"
+	for _, env := range []map[string]string{
+		safe, display, {"GIT_CONFIG_COUNT": "0"}, {"NODE_DISABLE_COMPILE_CACHE": "1"},
+		{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.quotePath", "GIT_CONFIG_VALUE_0": "false"},
+		{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "CORE.QUOTEPATH", "GIT_CONFIG_VALUE_0": "true"},
+	} {
 		rep, calls := d631Run(t, d631With(s, env))
 		if !slices.Equal(rep.Rows, base.Rows) {
 			t.Errorf("unexpected change for %v: %+v", slices.Sorted(maps.Keys(env)), zfu3Row(rep, "env unvouched variables"))
@@ -77,10 +83,12 @@ func TestD69_SessionGitConfig(t *testing.T) {
 		{"GIT_CONFIG_COUNT", ""}, {"GIT_CONFIG_COUNT", "-1"}, {"GIT_CONFIG_COUNT", "02"},
 		{"GIT_CONFIG_COUNT", "999999999999999999999"}, {"GIT_CONFIG_COUNT", "3"},
 		{"GIT_CONFIG_COUNT", "1"}, {"GIT_CONFIG_KEY_1", "other.private-key"},
+		{"GIT_CONFIG_KEY_1", "core.quotePathExtra"}, {"GIT_CONFIG_KEY_1", "core.otherSetting"},
+		{"GIT_CONFIG_KEY_0", "other.private-key"}, {"GIT_CONFIG_VALUE_1", "yes"},
 		{"GIT_CONFIG_VALUE_1", "private-value"}, {"GIT_CONFIG_KEY_00", "advice.statusHints"},
 		{"GIT_CONFIG_VALUE_3", "private-value"}, {"GIT_CONFIG_KEY_0", ""}, {"GIT_CONFIG_VALUE_0", ""},
 	} {
-		env := maps.Clone(safe)
+		env := maps.Clone(display)
 		if tc.value == "" {
 			delete(env, tc.key)
 		} else {
@@ -96,7 +104,8 @@ func TestD69_SessionGitConfig(t *testing.T) {
 				t.Errorf("invalid group (%s) omitted %s", tc.key, k)
 			}
 		}
-		if strings.Contains(d54Text(t, rep), "private-") {
+		text := d54Text(t, rep)
+		if strings.Contains(text, "private-") || strings.Contains(text, "core.") {
 			t.Errorf("reported a Git key or value for %s", tc.key)
 		}
 	}

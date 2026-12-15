@@ -455,10 +455,13 @@ root-owned system configs.
     status. A new setting outside all those rules can go unrecognised.
   - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
     canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
-    zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Only
-    `advice.detachedHead` and `advice.statusHints` with literal `true`
-    or `false` qualify. Unknown keys, extra fields and incomplete groups
-    leave the whole group unvouched. The report omits Git keys and values.
+    zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Each
+    key must be `advice.detachedHead`, `advice.statusHints` or
+    [`core.quotePath`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corequotePath),
+    which controls how Git displays non-ASCII pathnames. Only literal
+    `true` and `false` qualify. An unknown key, extra field or incomplete
+    group leaves the whole group unvouched. The report omits Git keys
+    and values.
   - The vouched list (308 entries: 288 names, 12 prefixes and 8 name rules; 29
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
