@@ -165,3 +165,62 @@ func TestD69_ReaderScope(t *testing.T) {
 		}
 	}
 }
+
+// Decision 52 applies at inventory lookup too. Exact readers must not
+// acquire an alias just because the inventory contains a similar name.
+func TestD69_InventorySpelling(t *testing.T) {
+	s := d631Setup{applyRun: true, tools: map[string]map[string]string{"go": d631All(t).tools["go"]}}
+	base := d631Base(t, s, "go checksum verification", "go toolchain switching")
+	for _, name := range []string{"gosumdb", "Gotoolchain", "gotoolchain", "goflags", "Goproxy", "goenv"} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{name: "off"}))
+		if rep.ExitCode(true, "any") != 0 || !slices.Equal(d631GateOK(base), d631GateOK(rep)) || !invNames(zfu3Row(rep, "env other variables").Detail, name) {
+			t.Errorf("Go ignored %s, verify did not: %+v", name, rep.Result)
+		}
+	}
+	for _, name := range []string{"cargo_home", "uv_index_demo_username", "pythonpath", "node_options", "bundle_build__gem"} {
+		if tools := invReaders(name); len(tools) != 0 {
+			t.Errorf("unexpected readers for %s: %v", name, tools)
+		}
+	}
+	for _, pair := range [][2]string{
+		{"npm_config_ignore_scripts", "Npm_Config_Ignore_Scripts"},
+		{"YARN_ENABLE_SCRIPTS", "yarn_enable_scripts"},
+		{"PIP_ONLY_BINARY", "PIP_Only_Binary"},
+		{"PNPM_CONFIG_MINIMUM_RELEASE_AGE", "pnpm_config_minimum_release_age"},
+	} {
+		want, got := invReaders(pair[0]), invReaders(pair[1])
+		if len(want) == 0 || !slices.Equal(want, got) {
+			t.Errorf("reader mismatch %q: %v and %v", pair, want, got)
+		}
+	}
+}
+
+func TestD69_EnterpriseEndpoints(t *testing.T) {
+	all := d631All(t)
+	onlyGo := d631Setup{applyRun: true, tools: map[string]map[string]string{"go": all.tools["go"]}}
+	base := d631Base(t, all, d631Need...)
+	for _, tc := range []struct{ name, tools string }{
+		{"GITHUB_API_URL", "bun"}, {"GITHUB_SERVER_URL", "bun, pnpm"},
+	} {
+		env := map[string]string{tc.name: "https://enterprise.example.test"}
+		rep, _ := d631Run(t, d631With(onlyGo, env))
+		if rep.ExitCode(true, "any") != 0 {
+			t.Errorf("%s changed Go-only strict status", tc.name)
+		}
+		rep, _ = d631Run(t, d631With(all, env))
+		r := zfu3Row(rep, "env unvouched variables")
+		if r.Status != StatusWEAK || !strings.Contains(r.Detail, tc.name+" ("+tc.tools+")") || strings.Contains(d54Text(t, rep), "enterprise.example.test") {
+			t.Errorf("%s: wrong readers or value shown: %+v", tc.name, r)
+		}
+		for _, p := range d631GateOK(base) {
+			row := zfu3Row(rep, p)
+			if tc.name == "GITHUB_SERVER_URL" && slices.Contains(pnpmRows, p) || slices.Contains(bunRows, p) {
+				if row.Status != StatusWEAK || !invNames(row.Detail, tc.name) {
+					t.Errorf("%s: missing scoped warning for %q", tc.name, p)
+				}
+			} else if row != zfu3Row(base, p) {
+				t.Errorf("%s changed %q", tc.name, p)
+			}
+		}
+	}
+}

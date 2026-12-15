@@ -694,13 +694,13 @@ type invRule struct {
 
 var (
 	invIdxOnce  sync.Once
-	invIdxExact map[string][]invRule // by upper-cased name
+	invIdxExact map[string][]invRule // by the setting key the tool compares
 	invIdxRules []invRule
 )
 
-// invIndex builds the runtime index of the inventory: who reads which name,
-// in any ASCII case (npm's and pnpm's rules fold it; the wider match is the
-// safe side here).
+// invIndex uses the same comparison keys as the setting parsers (decision
+// 52). For example, npm folds case and Go requires the exact spelling.
+// Apply the same rule to the fixed parts of inventory patterns.
 func invIndex() {
 	invIdxExact = map[string][]invRule{}
 	hole := regexp.MustCompile(`<[^<>]+>`)
@@ -710,11 +710,11 @@ func invIndex() {
 				continue
 			}
 			if !strings.Contains(e.name, "<") {
-				k := asciiUpper(e.name)
+				k := envKey(e.name)
 				invIdxExact[k] = append(invIdxExact[k], invRule{tool: inv.tool, class: e.class})
 				continue
 			}
-			re, err := regexp.Compile("(?i)^" + hole.ReplaceAllString(regexp.QuoteMeta(e.name), ".+") + "$")
+			re, err := regexp.Compile("^" + hole.ReplaceAllString(regexp.QuoteMeta(envKey(e.name)), ".+") + "$")
 			if err != nil {
 				continue
 			}
@@ -733,11 +733,12 @@ func invReaders(name string) (tools []string) {
 			tools = append(tools, r.tool)
 		}
 	}
-	for _, r := range invIdxExact[asciiUpper(name)] {
+	key := envKey(name)
+	for _, r := range invIdxExact[key] {
 		add(r)
 	}
 	for _, r := range invIdxRules {
-		if r.re.MatchString(name) {
+		if r.re.MatchString(key) {
 			add(r)
 		}
 	}
@@ -780,6 +781,14 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 		return c.foundTools(), true
 	}
 	readers := invReaders(name)
+	// The default GitHub endpoints are vouched. A different endpoint
+	// matters only where the tool uses it as a package or metadata source.
+	switch name {
+	case "GITHUB_API_URL":
+		readers = []string{"bun"}
+	case "GITHUB_SERVER_URL":
+		readers = []string{"bun", "pnpm"}
+	}
 	rt, isRT := c.runtimeTools(name)
 	if len(readers) == 0 && !isRT {
 		if generalSetting(name) || vouchFor(name) != nil {

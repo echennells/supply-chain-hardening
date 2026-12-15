@@ -335,7 +335,7 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 		{"LANG", "/work/zzv-locale"}, {"LC_ALL", "/work/zzv-locale"}, {"TERM", "../zzv"}, {"SHELL", "/home/u/zzv-sh"},
 		{"LESS", "+!zzv"}, {"LESS", "--lesskey-file=zzv"}, {"LESSOPEN", "| /home/u/zzv-sh %s"}, {"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"},
 		{"XDG_CONFIG_HOME", "/work/zzv-config"}, {"XDG_RUNTIME_DIR", "/tmp/zzv-mine"}, {"TEMPDIR", "/tmp/zzv-mine"},
-		{"GITHUB_API_URL", "https://zzv.example"}, {"GITHUB_SERVER_URL", "https://zzv.example"}, {"ZDOTDIR", "/work/zzv"},
+		{"ZDOTDIR", "/work/zzv"},
 		{"TERM_SESSION_ID", "w0t0p0:../zzv"}, {"HOME", "/work/zzv-home"},
 	} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))

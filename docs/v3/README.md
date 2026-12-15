@@ -487,6 +487,11 @@ root-owned system configs.
     (pkg-config alone reads it, inside a native build a gate already let
     run), `PATH` where decisions 66 and 67 find the shell runs the copies verify
     asks, and `GITHUB_API_URL` and `GITHUB_SERVER_URL` GitHub's own.
+    A custom API URL affects Bun. A custom server URL affects Bun and
+    pnpm. The inventory uses the same spelling rules as each setting
+    parser, so lowercase `gosumdb` remains informational. Python's
+    interactive-only `PYTHONSTARTUP` is vouched for these noninteractive
+    checks. `PYTHONPATH` still gets a warning.
   - The askpass helper (review EVV1-3). git runs `GIT_ASKPASS` for a
     password, so it is vouched only where it is VS Code's own
     `extensions/git/dist/askpass.sh` or `askpass-empty.sh`, its text VS
