@@ -455,10 +455,13 @@ root-owned system configs.
     status. A new setting outside all those rules can go unrecognised.
   - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
     canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
-    zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Only
-    `advice.detachedHead` and `advice.statusHints` with literal `true`
-    or `false` qualify. Unknown keys, extra fields and incomplete groups
-    leave the whole group unvouched. The report omits Git keys and values.
+    zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Each
+    key must be `advice.detachedHead`, `advice.statusHints` or
+    [`core.quotePath`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corequotePath),
+    which controls how Git displays non-ASCII pathnames. Only literal
+    `true` and `false` qualify. An unknown key, extra field or incomplete
+    group leaves the whole group unvouched. The report omits Git keys
+    and values.
   - The vouched list (308 entries: 288 names, 12 prefixes and 8 name rules; 29
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
@@ -523,8 +526,8 @@ root-owned system configs.
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
     `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
     file it names, the version managers' shims included), `GIT_*` but
-    `GIT_ASKPASS`, `GIT_EDITOR` and the advice settings above, and every name a tool's inventory
-    classes as a switch, redirect, hook or selector.
+    `GIT_ASKPASS`, `GIT_EDITOR` and the display settings above, and every
+    name a tool's inventory classes as a switch, redirect, hook or selector.
   - Adding a name. Show, in the source of each covered tool that reads it
     (its inventory entry) and of node, python, ruby, git and sh, that it
     cannot change a gate, where settings, packages or code come from, or
@@ -763,6 +766,9 @@ root-owned system configs.
     Results are tracked per tool. If two
     installations of a version manager differ, the report names each
     tool that received the selector and each tool that did not.
+    A file-only check can find a shim without asking it for a release.
+    With a selector set, the row then shows `WEAK` and identifies the
+    unqueried shim separately from tools that received the selector.
     Explicitly naming asdf's default `~/.asdfrc` file leaves the same
     check in place. Review 7 MEASURED `NODENV_VERSION`
     running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
@@ -802,12 +808,10 @@ root-owned system configs.
     gate was on (MEASURED, x7-sw.sh). `COREPACK_ROOT` stays on the reviewed
     list: set by hand, pnpm stops switching releases, and yarn 4 runs it
     inside scripts only.
-  - Not flagged: a build toolchain variable (`CC`, `CGO_*`, `RUSTFLAGS`,
-    `PYTHON` for node-gyp) is used only in a build, which runs only where
-    the gates let it, or always (cargo build scripts, Ruby extensions,
-    cgo); git's own variables, which git reads the same way through
-    `~/.gitconfig` for any clone; `no_proxy`, which can only exempt hosts
-    from a proxy.
+  - Decision 69 also covers build and Git settings. Shared names such
+    as `CC` and `CXX` can affect every tool. Git settings follow the
+    exceptions for reviewed names and complete display groups above.
+    Both `no_proxy` and `NO_PROXY` are reviewed.
   - The layer's own names count as reviewed only where the propagation row
     compared their values (ZFU2f-10).
   - Still deferred, to decision 63.2: keys that choose code

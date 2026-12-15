@@ -868,9 +868,9 @@ func (c *runCtx) checkUnvouchedEnv() {
 	c.noteSwitchJudgements()
 	c.unvouchedEnv = nil
 	var other []string
-	advice := gitAdviceOnly(c.env)
+	displayOnly := gitDisplayOnly(c.env)
 	for k := range c.env {
-		if c.envVouched(k) || advice && gitConfigField(k) && !c.envNamed[k] {
+		if c.envVouched(k) || displayOnly && gitConfigField(k) && !c.envNamed[k] {
 			continue
 		}
 		// A switch it takes keeps the rows it turns off GAP

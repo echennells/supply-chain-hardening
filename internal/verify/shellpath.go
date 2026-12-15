@@ -463,9 +463,14 @@ func (c *runCtx) pathVouched() bool {
 	return true
 }
 
-// d66Rows are the rows each tool's check adds.
+// d66Rows are the rows a tool's check emits when findTool returns false.
+// They can differ from the gate rows of an installed tool.
 func d66Rows(tool string) []string {
 	switch tool {
+	case "uv":
+		return []string{"uv"}
+	case "bundle":
+		return append(slices.Clone(bundlerRows), "bundler local config override")
 	case "python3":
 		return []string{"pip source-build blocking", "pip native age gate"}
 	case "deno":
@@ -486,7 +491,7 @@ func (c *runCtx) gradeShellCopies() {
 	for i, row := range c.report.Rows {
 		for tool, detail := range c.d66 {
 			if row.Status == StatusNA && slices.Contains(d66Rows(tool), row.Protection) {
-				c.report.Rows[i] = Row{Status: StatusGAP, Evidence: EvidenceParsed, Protection: row.Protection, Detail: sanitizeText(detail)}
+				c.report.Rows[i] = Row{Status: StatusGAP, Evidence: EvidencePresent, Protection: row.Protection, Detail: sanitizeText(detail)}
 				c.report.meta[i] = rowMeta{class: ClassConfig}
 			}
 		}
