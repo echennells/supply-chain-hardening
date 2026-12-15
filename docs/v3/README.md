@@ -762,6 +762,9 @@ root-owned system configs.
     A file-only check can find a shim without asking it for a release.
     With a selector set, the row then shows `WEAK` and identifies the
     unqueried shim separately from tools that received the selector.
+    A clean absolute `XDG_CONFIG_HOME` reaches a queried mise shim in
+    the common probe environment. Its effect on release selection is
+    unconfirmed, so a nondefault path still gives a `WEAK` selector row.
     Explicitly naming asdf's default `~/.asdfrc` file leaves the same
     check in place. Review 7 MEASURED `NODENV_VERSION`
     running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
@@ -1258,8 +1261,9 @@ below.
   ...). Each such variable is named, `WEAK` (decision 64); what the
   directory holds is not judged.
 - A version manager's selectors: followed where they only pick an installed
-  release (decision 63.1); any other is named, `WEAK`, and verify's rows
-  describe the release the manager picks without it (decision 64). A
+  release (decision 63.1). The selector row names other settings as
+  `WEAK` and distinguishes settings omitted from the query, settings
+  received with unconfirmed effect and shims left unqueried (decision 64). A
   project's own version file is not read (decision 63.3), and a manager not
   among the eight (fnm, nvm's own shell function, `n`, ...) is not
   recognised: the tool it put on PATH is judged as it is.
