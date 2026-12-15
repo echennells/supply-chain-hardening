@@ -24,7 +24,7 @@ func generalSetting(name string) bool {
 	return strings.HasPrefix(name, "XDG_")
 }
 
-// settingTools supplies readers for names not yet in an inventory. Reuse
+// settingTools supplies readers when no inventory identifies one. Reuse
 // the setting parsers so the spelling rules stay the same. The second
 // result distinguishes an absent reader from an unrelated session name.
 func (c *runCtx) settingTools(name string) ([]string, bool) {
@@ -33,7 +33,7 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 		if f.label == "Corepack" {
 			var tools []string
 			for _, tool := range []string{"npm", "pnpm", "yarn"} {
-				if c.checkedTools[tool] != "" && corepackFound(c, tool+" age gate") {
+				if c.readerFound(tool) && corepackFound(c, tool+" age gate") {
 					tools = append(tools, tool)
 				}
 			}
@@ -41,7 +41,7 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 		}
 		var tools []string
 		for _, tool := range f.tools {
-			if c.checkedTools[tool] != "" {
+			if c.readerFound(tool) {
 				tools = append(tools, tool)
 			}
 		}
@@ -50,7 +50,8 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 	}
 	for _, m := range versionManagers {
 		if strings.HasPrefix(name, asciiUpper(m.name)+"_") {
-			return c.shimTools(m), true
+			tools := c.shimTools(m)
+			return slices.DeleteFunc(tools, func(t string) bool { return !c.readerFound(t) }), true
 		}
 	}
 	for _, family := range []struct{ prefix, tool string }{
@@ -59,7 +60,7 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 		{"GRADLE_", "gradle"}, {"DOTNET_", "dotnet"}, {"NUGET_", "dotnet"},
 	} {
 		if strings.HasPrefix(name, family.prefix) {
-			if c.checkedTools[family.tool] != "" {
+			if c.readerFound(family.tool) {
 				return []string{family.tool}, true
 			}
 			return nil, true

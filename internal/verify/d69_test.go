@@ -128,3 +128,40 @@ func TestD69_Scope(t *testing.T) {
 		t.Errorf("known GAP changed: %+v", r)
 	}
 }
+
+// An inventory entry for output, metadata or parallelism alone does not
+// give a name readers in unrelated tools. Keep both gates and strict exit
+// stable in a Go session, even with a Python interpreter but no pip.
+func TestD69_ReaderScope(t *testing.T) {
+	all := d631All(t)
+	s := d631Setup{applyRun: true, tools: map[string]map[string]string{"go": all.tools["go"], "python3": {}}}
+	base := d631Base(t, s, "go checksum verification", "go toolchain switching")
+	if base.ExitCode(true, "any") != 0 {
+		t.Fatalf("invalid strict control: %+v", base.Result)
+	}
+	for _, name := range []string{"PNPM_WORKERS", "RUSTUP_LOG", "GITHUB_CUSTOM_LABEL", "DEBUG_APP", "PYTHON_FUTURE"} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{name: "2"}))
+		if rep.ExitCode(true, "any") != 0 || !slices.Equal(d631GateOK(base), d631GateOK(rep)) {
+			t.Errorf("%s changed an unrelated gate or strict exit: %+v", name, zfu3Row(rep, "env unvouched variables"))
+		}
+		if (name == "GITHUB_CUSTOM_LABEL" || name == "DEBUG_APP") && !invNames(zfu3Row(rep, "env other variables").Detail, name) {
+			t.Errorf("missing informational name %s", name)
+		}
+	}
+	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_FUTURE": "1"}))
+	if rep.ExitCode(true, "any") != 1 || len(d631GateOK(rep)) != 0 {
+		t.Error("shared setting left the Go gates OK")
+	}
+	for _, tc := range []struct{ name, row string }{
+		{"PNPM_WORKERS", "pnpm age gate"}, {"GOMAXPROCS", "go checksum verification"},
+		{"GOOS", "go checksum verification"},
+	} {
+		rep, _ := d631Run(t, d631With(all, map[string]string{tc.name: "2"}))
+		if r := zfu3Row(rep, tc.row); r.Status != StatusWEAK || !invNames(r.Detail, tc.name) {
+			t.Errorf("%s: missing scoped warning: %+v", tc.name, r)
+		}
+		if r := zfu3Row(rep, "pip native age gate"); r.Status != StatusOK {
+			t.Errorf("%s changed pip: %+v", tc.name, r)
+		}
+	}
+}

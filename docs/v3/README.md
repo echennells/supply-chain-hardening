@@ -435,7 +435,10 @@ root-owned system configs.
     such as Git, the shell, the dynamic loader and temporary directories
     can affect every tool. Runtime settings apply to their tools, for
     example `NODE_` to npm, pnpm, Yarn and bun, and `PYTHON` to pip, uv
-    and Poetry.
+    and Poetry. Python alone does not count as pip. A match in an
+    inventory for metadata alone does not make a setting shared. For
+    example, `PNPM_WORKERS` can affect pnpm's grade even when Go is
+    installed alongside it. Go's grade stays the same.
   - For unknown names, the verifier checks the tool's setting prefixes,
     version manager prefixes and a fixed set of general settings. These
     include `GO`, `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate

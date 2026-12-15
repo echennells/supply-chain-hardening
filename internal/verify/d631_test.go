@@ -39,6 +39,7 @@ func pre631(r Row) Row {
 // where set, answers a tool's call before the stubs do and sees the
 // environment verify passes it.
 type d631Setup struct {
+	applyRun     bool
 	tools        map[string]map[string]string
 	env          map[string]string
 	files, links map[string]string
@@ -103,6 +104,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 		wd = ""
 	}
 	rep := Run(Options{
+		ApplyRun: s.applyRun,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: testfs.UID,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {

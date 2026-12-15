@@ -671,7 +671,7 @@ func (c *runCtx) runtimeTools(name string) (tools []string, ok bool) {
 		}
 		ok = true
 		for _, t := range r.tools {
-			if c.checkedTools[t] != "" {
+			if c.readerFound(t) {
 				tools = append(tools, t)
 			}
 		}
@@ -723,13 +723,12 @@ func invIndex() {
 	}
 }
 
-// invReaders returns the inventories' tools that class name as one that
-// can change a gate, a source or the code run, and whether any inventory
-// lists it at all.
-func invReaders(name string) (tools []string, listed bool) {
+// invReaders returns only readers for which the inventory says name
+// can change a gate, a source or the code run. A match for metadata
+// alone leaves the ordinary namespace rules in force.
+func invReaders(name string) (tools []string) {
 	invIdxOnce.Do(invIndex)
 	add := func(r invRule) {
-		listed = true
 		if !invHarmless(r.class) && !slices.Contains(tools, r.tool) {
 			tools = append(tools, r.tool)
 		}
@@ -743,7 +742,7 @@ func invReaders(name string) (tools []string, listed bool) {
 		}
 	}
 	sort.Strings(tools)
-	return tools, listed
+	return tools
 }
 
 // unvouched is one session variable sch does not vouch for, and the gate
@@ -755,11 +754,17 @@ type unvouched struct {
 	named bool     // another env row names it already
 }
 
+// The pip rows use the python3 tool key. Finding the interpreter alone
+// does not make it a reader for those rows (checkPipAndPoetry).
+func (c *runCtx) readerFound(tool string) bool {
+	return c.checkedTools[tool] != "" && (tool != "python3" || c.pipVer != nil)
+}
+
 // foundTools returns the covered tools verify found, by checkedTools key.
 func (c *runCtx) foundTools() []string {
 	var out []string
 	for t := range toolRows {
-		if c.checkedTools[t] != "" {
+		if c.readerFound(t) {
 			out = append(out, t)
 		}
 	}
@@ -774,10 +779,10 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 	if programWide(name) {
 		return c.foundTools(), true
 	}
-	readers, listed := invReaders(name)
+	readers := invReaders(name)
 	rt, isRT := c.runtimeTools(name)
 	if len(readers) == 0 && !isRT {
-		if listed || generalSetting(name) || vouchFor(name) != nil {
+		if generalSetting(name) || vouchFor(name) != nil {
 			return c.foundTools(), true
 		}
 		if tools, ok := c.settingTools(name); ok {
@@ -790,7 +795,7 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 	}
 	var out []string
 	add := func(t string) {
-		if c.checkedTools[t] != "" && !slices.Contains(out, t) {
+		if c.readerFound(t) && !slices.Contains(out, t) {
 			out = append(out, t)
 		}
 	}
@@ -803,7 +808,7 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 		}
 		if r == "corepack" {
 			for _, t := range []string{"npm", "pnpm", "yarn"} {
-				if c.checkedTools[t] != "" && corepackFound(c, t+" age gate") {
+				if c.readerFound(t) && corepackFound(c, t+" age gate") {
 					add(t)
 				}
 			}
