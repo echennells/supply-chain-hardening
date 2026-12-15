@@ -26,14 +26,13 @@ import (
 // ask, it records why (gradeShellCopies) and returns none.
 func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 	virt, bin, where := c.sessionCopy(name)
+	var sites []shimSite
 	why := ""
 	switch {
 	case where != "":
 		why = d66Detail(name, where)
 	case bin != "":
-		if why = c.interpreterGap(name, virt); why == "" {
-			why = c.handOverGap(name, virt)
-		}
+		sites, why = c.toolShims(name, virt)
 	}
 	if why != "" {
 		if c.d66 == nil {
@@ -46,7 +45,7 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 		return "", "", false
 	}
 	c.checkedTools[name] = virt
-	c.noteShim(name, virt, bin)
+	c.noteShims(name, bin, sites)
 	return virt, bin, true
 }
 

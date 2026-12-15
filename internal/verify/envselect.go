@@ -253,13 +253,9 @@ func (c *runCtx) installed(v, sep, dir string, system bool) bool {
 	return n > 0
 }
 
-// followFor returns the selectors of m verify passes, as NAME=value, to m's
-// shim under root, and the names it follows.
-func (c *runCtx) followFor(m versionManager, root string) (pass, names []string) {
-	add := func(k string) {
-		pass = append(pass, k+"="+c.env[k])
-		names = append(names, k)
-	}
+// followFor returns the selector names usable by m's shim under root.
+func (c *runCtx) followFor(m versionManager, root string) (names []string) {
+	add := func(k string) { names = append(names, k) }
 	if v := c.env[m.release]; m.release != "" && v != "" && c.installed(v, m.releaseSep, filepath.Join(root, m.releases), true) {
 		add(m.release)
 	}
@@ -288,44 +284,36 @@ func (c *runCtx) followFor(m versionManager, root string) (pass, names []string)
 			add(k)
 		}
 	}
-	sort.Strings(pass)
 	sort.Strings(names)
-	return pass, names
+	return names
 }
 
-// noteShim records the same decision for the child environment and
-// the report. A script can reach a shim through its env interpreter.
-// interpreterGap has already checked the copy it would start.
-func (c *runCtx) noteShim(tool, virt, bin string) {
-	if c.isRoot || c.opts.Resolver == nil {
+// noteShims records what the child will receive for each manager in
+// the chain. For a repeated manager, require the same selector to be
+// usable at every installation before passing it in the shared environment.
+func (c *runCtx) noteShims(tool, bin string, sites []shimSite) {
+	if c.isRoot || len(sites) == 0 {
 		return
 	}
-	paths := []string{virt}
-	if prog := envInterpreter(c.head(virt)); prog != "" {
-		if _, p, _ := c.shellHit(prog, ""); p != "" {
-			paths = append(paths, p)
+	for _, site := range sites {
+		m := site.manager
+		if c.shimPass[m.name] == nil {
+			c.shimPass[m.name] = map[string][]string{}
 		}
+		names := c.followFor(m, site.root)
+		if prior, ok := c.shimPass[m.name][tool]; ok {
+			names = slices.DeleteFunc(names, func(k string) bool { return !slices.Contains(prior, k) })
+		}
+		c.shimPass[m.name][tool] = names
 	}
 	var env []string
-	for _, path := range paths {
-		for _, m := range versionManagers {
-			root, ok := c.shimRoot(m, path)
-			if !ok {
-				continue
-			}
-			if c.shimPass[m.name] == nil {
-				c.shimPass[m.name] = map[string][]string{}
-			}
-			pass, names := c.followFor(m, root)
-			c.shimPass[m.name][tool] = names
-			env = append(env, pass...)
-			break
+	for _, byTool := range c.shimPass {
+		for _, k := range byTool[tool] {
+			env = append(env, k+"="+c.env[k])
 		}
 	}
-	if len(env) > 0 {
-		sort.Strings(env)
-		c.follow[bin] = slices.Compact(env)
-	}
+	sort.Strings(env)
+	c.follow[bin] = slices.Compact(env)
 }
 
 // selectorsSet returns the selectors of m the session sets.

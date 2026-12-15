@@ -379,7 +379,9 @@ root-owned system configs.
   (`internal/verify/envfamily.go`, each with the tool version read) only
   where the tool's source shows it cannot change release age, install
   scripts, the registry, where settings or code are read from, or what code
-  runs; some only at the tool's own value. The list holds every such name
+  runs; some only at the tool's own value. For `npm_config_registry`,
+  verify checks npm and pnpm 10 separately. A match for one can still
+  change the registry for the other. The list holds every such name
   that the official node, python, ruby, php, rust and composer images, the
   devcontainer images, the GitHub runners, Corepack and `npm run`, `npx`,
   `pnpm run`, `yarn run` and `bun run` were measured to set (round
@@ -743,7 +745,10 @@ root-owned system configs.
   - The "env version-manager selectors" row: a version manager's
     selectors, set while a tool verify found is that manager's shim (on
     PATH, the file it resolves to, or the interpreter named by an
-    `/usr/bin/env` shebang). Results are tracked per tool. If two
+    `/usr/bin/env` shebang). If a shim selects `system`, verify also
+    checks the next tool on PATH. For example, goenv can hand off to an
+    asdf shim that uses `ASDF_GOLANG_VERSION` to pick Go.
+    Results are tracked per tool. If two
     installations of a version manager differ, the report names each
     tool that received the selector and each tool that did not.
     Explicitly naming asdf's default `~/.asdfrc` file leaves the same

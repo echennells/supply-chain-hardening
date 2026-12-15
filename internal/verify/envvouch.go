@@ -780,6 +780,16 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 	if programWide(name) {
 		return c.foundTools(), true
 	}
+	// Noncanonical spellings have a known family even where the tool's
+	// regular parser would ignore their casing or separators.
+	if envNonCanonical(name) >= 0 {
+		return c.settingTools(asciiUpper(name))
+	}
+	if envKey(name) == "npm registry" {
+		if changed, read := c.registryReaders(c.env[name]); read {
+			return changed, true
+		}
+	}
 	readers := invReaders(name)
 	// The default GitHub endpoints are vouched. A different endpoint
 	// matters only where the tool uses it as a package or metadata source.
@@ -810,6 +820,14 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 	}
 	for _, t := range rt {
 		add(t)
+	}
+	// Suffix rules can also match a new setting in a different
+	// namespace. Include both sets of readers in that case.
+	if strings.HasSuffix(name, "_PREBUILD") || proxyEnvName(name) {
+		prefixTools, _ := c.settingTools(name)
+		for _, t := range prefixTools {
+			add(t)
+		}
 	}
 	for _, r := range readers {
 		for _, t := range invFound[r] {

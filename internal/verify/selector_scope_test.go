@@ -79,3 +79,38 @@ func TestSelectorDefaultAsdfConfig(t *testing.T) {
 		t.Error("a trailing slash is not the file default")
 	}
 }
+
+func TestSelectorHandOver(t *testing.T) {
+	const version = "ASDF_GOLANG_VERSION=1.24.0"
+	s := d631Setup{
+		tools: map[string]map[string]string{"go": d631All(t).tools["go"]},
+		files: map[string]string{
+			"/home/u/.goenv/shims/go":                    "#!/bin/sh\n",
+			"/home/u/.asdf/shims/go":                     "#!/bin/sh\n",
+			"/home/u/.asdf/installs/golang/1.24.0/.keep": "x",
+		},
+		env: map[string]string{
+			"PATH":          "/home/u/.goenv/shims:/home/u/.asdf/shims:/usr/bin",
+			"GOENV_VERSION": "system", "ASDF_GOLANG_VERSION": "1.24.0",
+		},
+		answer: d631Picked("go", version, map[string]string{
+			"env GOTOOLCHAIN": "local",
+			d60GoEnvArgs:      strings.Replace(d60GoEnvOut, "sum.golang.org", "off", 1),
+		}),
+	}
+	rep, calls := d631Run(t, s)
+	if !slices.Contains(calls["go"], version) || !slices.Contains(calls["go"], "GOENV_VERSION=system") ||
+		zfu3Row(rep, "go checksum verification").Status != StatusGAP {
+		t.Errorf("wrong handover: %+v", zfu3Row(rep, "go checksum verification"))
+	}
+	r := zfu3Row(rep, d64Selectors)
+	if r.Status != StatusOK || !invNames(r.Detail, "ASDF_GOLANG_VERSION") || !invNames(r.Detail, "GOENV_VERSION") {
+		t.Errorf("selectors: %+v", r)
+	}
+	s.env["ASDF_GOLANG_VERSION"] = "1.22.0"
+	rep, calls = d631Run(t, s)
+	if zfu3Row(rep, d64Selectors).Status != StatusWEAK || zfu3Row(rep, "go checksum verification").Status != StatusWEAK ||
+		slices.Contains(calls["go"], "ASDF_GOLANG_VERSION=1.22.0") {
+		t.Error("an unavailable second selector must remain unconfirmed")
+	}
+}

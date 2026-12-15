@@ -172,9 +172,9 @@ func (c *runCtx) hasMarker(dir string) bool {
 // file's path, and what is there; -1 when the shell would find none. An
 // entry whose directory is not known (an empty or relative entry with no
 // working directory) is taken as holding it.
-func (c *runCtx) shellHit(name, skip string) (int, string, trust.Peeked) {
+func (c *runCtx) shellHit(name string, skip map[string]bool) (int, string, trust.Peeked) {
 	for i, e := range c.pathEntries {
-		if skip != "" && e.clean == skip {
+		if skip[e.clean] {
 			continue
 		}
 		if e.dir == "" {
@@ -235,7 +235,7 @@ func d66Detail(what, where string) string {
 // first verify trusts on its search path. where is set, and no copy
 // returned, when the shell would run one verify may not ask (decision 66).
 func (c *runCtx) sessionCopy(name string) (virt, bin, where string) {
-	if i, p, f := c.shellHit(name, ""); i >= 0 {
+	if i, p, f := c.shellHit(name, nil); i >= 0 {
 		if p == "" {
 			return "", "", whereUnknown
 		}
@@ -248,25 +248,62 @@ func (c *runCtx) sessionCopy(name string) (virt, bin, where string) {
 
 const whereUnknown = "from a directory named from the working directory, which verify could not read"
 
-// interpreterGap is why the shell's run of the script at virt would start
-// an interpreter verify may not ask: the program its "#!/usr/bin/env" line
-// names, found on PATH.
-func (c *runCtx) interpreterGap(tool, virt string) string {
-	prog := envInterpreter(c.head(virt))
-	if prog == "" {
+type shimSite struct {
+	manager versionManager
+	root    string
+}
+
+// toolShims follows the same scripts and system handovers for the copy
+// check and selector forwarding. A manager drops its own shim directory
+// before handing over. Visit each executable path at most once.
+func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
+	type program struct{ name, path string }
+	queue := []program{{tool, virt}}
+	seen := map[string]bool{virt: true}
+	skip := map[string]bool{}
+	var sites []shimSite
+	next := func(name, what string) string {
+		i, path, file := c.shellHit(name, skip)
+		if i < 0 {
+			return ""
+		}
+		if path == "" {
+			return d66Detail(what, whereUnknown)
+		}
+		if why, _, _ := c.copyGap(i, path, file); why != "" {
+			return d66Detail(what, why)
+		}
+		if !seen[path] {
+			seen[path] = true
+			queue = append(queue, program{name, path})
+		}
 		return ""
 	}
-	i, p, f := c.shellHit(prog, "")
-	if i < 0 {
-		return ""
+	for len(queue) != 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if prog := envInterpreter(c.head(cur.path)); prog != "" {
+			if why := next(prog, cur.name+" with "+prog); why != "" {
+				return nil, why
+			}
+		}
+		for _, m := range versionManagers {
+			root, ok := c.shimRoot(m, cur.path)
+			if !ok {
+				continue
+			}
+			sites = append(sites, shimSite{m, root})
+			if c.mayHandOver(m, root) {
+				skip[filepath.Dir(cur.path)] = true
+				what := "the " + cur.name + " that the " + m.name + " shim hands over to (the next one on PATH)"
+				if why := next(cur.name, what); why != "" {
+					return nil, why
+				}
+			}
+			break
+		}
 	}
-	if p == "" {
-		return d66Detail(tool+" with "+prog, whereUnknown)
-	}
-	if why, _, _ := c.copyGap(i, p, f); why != "" {
-		return d66Detail(tool+" with "+prog, why)
-	}
-	return c.handOverGap(prog, p)
+	return sites, ""
 }
 
 // head returns the first bytes of the file at virt, the copy verify asks.
@@ -296,36 +333,6 @@ func envInterpreter(head string) string {
 			return ""
 		}
 		return a
-	}
-	return ""
-}
-
-// handOverGap is why the shell's run of a version manager's shim at virt
-// would hand over to a copy verify may not ask: the next one of tool on
-// PATH, which the shim runs where its manager selects no release of its own
-// (volta: VOLTA_BYPASS set, or no default toolchain; the others: the
-// release "system").
-func (c *runCtx) handOverGap(tool, virt string) string {
-	for _, m := range versionManagers {
-		root, ok := c.shimRoot(m, virt)
-		if !ok {
-			continue
-		}
-		if !c.mayHandOver(m, root) {
-			return ""
-		}
-		i, p, f := c.shellHit(tool, filepath.Dir(virt))
-		if i < 0 {
-			return ""
-		}
-		what := "the " + tool + " that the " + m.name + " shim hands over to (the next one on PATH)"
-		if p == "" {
-			return d66Detail(what, whereUnknown)
-		}
-		if why, _, _ := c.copyGap(i, p, f); why != "" {
-			return d66Detail(what, why)
-		}
-		return ""
 	}
 	return ""
 }
@@ -403,7 +410,7 @@ func (c *runCtx) pathVouched() bool {
 		return false
 	}
 	for _, prog := range pathPrograms {
-		i, p, _ := c.shellHit(prog, "")
+		i, p, _ := c.shellHit(prog, nil)
 		if i < 0 {
 			continue
 		}

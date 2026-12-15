@@ -252,3 +252,37 @@ func TestD69_VoltaEmptySelector(t *testing.T) {
 		t.Error("absent selector passed as empty")
 	}
 }
+
+func TestD69_SharedRegistry(t *testing.T) {
+	const npm = "https://registry.npmjs.org/"
+	const pnpm = "https://pnpm.example.test/"
+	tools := d59Pnpm("10.34.10")
+	tools["npm"] = d59NpmPrefix["npm"]
+	tools["pnpm"]["config get registry"] = pnpm + "\n"
+	s := d631Setup{tools: tools}
+	base := d631Base(t, s, "npm age gate", "pnpm age gate")
+	for _, v := range []string{npm, pnpm, "https://other.example.test/"} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{"npm_config_registry": v}))
+		for row, own := range map[string]string{"npm age gate": npm, "pnpm age gate": pnpm} {
+			r := zfu3Row(rep, row)
+			if v == own && r != zfu3Row(base, row) || v != own && (r.Status != StatusWEAK || !invNames(r.Detail, "npm_config_registry")) {
+				t.Errorf("%s changed incorrectly for registry %s: %+v", row, v, r)
+			}
+		}
+	}
+}
+
+func TestD69_NamesWithMultipleMatches(t *testing.T) {
+	s := d631Setup{tools: map[string]map[string]string{"go": d631All(t).tools["go"]}}
+	base := d631Base(t, s, "go checksum verification", "go toolchain switching")
+	for _, k := range []string{"Pip___NO_BINARY", "PnPm_CoNfIg_foo__bar"} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{k: "1"}))
+		if !slices.Equal(d631GateOK(base), d631GateOK(rep)) || !invNames(zfu3Row(rep, "env non-canonical names").Detail, k) {
+			t.Errorf("wrong tool scope for %s", k)
+		}
+	}
+	rep, _ := d631Run(t, d631With(s, map[string]string{"GO_FUTURE_PREBUILD": "1"}))
+	if zfu3Row(rep, "go checksum verification").Status != StatusWEAK {
+		t.Error("inventory suffix hid a Go prefix")
+	}
+}

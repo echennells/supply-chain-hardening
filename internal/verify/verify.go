@@ -1727,7 +1727,7 @@ func (c *runCtx) checkPathReachability() {
 		}
 		// The copy the shell would run (decision 67: whoever else could
 		// write it); one in a project directory is no tool verify graded.
-		_, bareVirt, _ := c.shellHit(tool, "")
+		_, bareVirt, _ := c.shellHit(tool, nil)
 		if bareVirt == graded {
 			continue
 		}
