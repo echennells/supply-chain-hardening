@@ -756,15 +756,14 @@ root-owned system configs.
     direction, a `python system` line in the home `.tool-versions` file
     does not change an installed Go selection. The check for possible
     copies on PATH still covers every `system` entry.
-    Results are tracked per tool. If two
-    installations of a version manager differ, the report names each
-    tool that received the selector and each tool that did not.
-    A file-only check can find a shim without asking it for a release.
-    With a selector set, the row then shows `WEAK` and identifies the
-    unqueried shim separately from tools that received the selector.
-    A clean absolute `XDG_CONFIG_HOME` reaches a queried mise shim in
-    the common probe environment. Its effect on release selection is
-    unconfirmed, so a nondefault path still gives a `WEAK` selector row.
+    The report lists which selectors the verifier included in each
+    tool's query environment and which it omitted. An attempted query
+    alone cannot confirm that the tool started. A file-only check can
+    find a shim without querying it. With a selector set, the row then
+    shows `WEAK` and names the unqueried shim separately.
+    The common query environment for mise includes a clean absolute
+    `XDG_CONFIG_HOME`. Its effect on release selection is unconfirmed,
+    so a nondefault path still gives a `WEAK` selector row.
     Explicitly naming asdf's default `~/.asdfrc` file leaves the same
     check in place. Review 7 MEASURED `NODENV_VERSION`
     running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
@@ -1263,7 +1262,7 @@ below.
 - A version manager's selectors: followed where they only pick an installed
   release (decision 63.1). The selector row names other settings as
   `WEAK` and distinguishes settings omitted from the query, settings
-  received with unconfirmed effect and shims left unqueried (decision 64). A
+  included with unconfirmed effect and shims left unqueried (decision 64). A
   project's own version file is not read (decision 63.3), and a manager not
   among the eight (fnm, nvm's own shell function, `n`, ...) is not
   recognised: the tool it put on PATH is judged as it is.
