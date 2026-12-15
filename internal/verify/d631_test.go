@@ -203,25 +203,25 @@ var d631Need = []string{
 	"go checksum verification", "go toolchain switching", "composer config in effect",
 }
 
-// Decision 63.1: a variable sch does not vouch for, and no rule of verify's
-// judges, makes every OK gate row WEAK, naming it (never its value), and the
+// Decision 63.1: an unknown Git variable can affect all tools. It
+// makes every OK gate row WEAK, naming it (never its value), and the
 // unvouched row names it for every tool found. CONTROL: on 4645c54 every row
 // stays OK and there is no unvouched row.
 func TestD631_UnvouchedMakesGateRowsWeak(t *testing.T) {
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
-	rep, _ := d631Run(t, d631With(s, map[string]string{"ZZV_UNLISTED_NAME": "/work/zzv-value"}))
+	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_ZZV_UNLISTED_NAME": "/work/zzv-value"}))
 	if strings.Contains(d54Text(t, rep), "zzv-value") {
 		t.Error("a value is printed")
 	}
 	for _, p := range d631GateOK(base) {
 		r := zfu3Row(rep, p)
-		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "ZZV_UNLISTED_NAME") || pre631(r) != zfu3Row(base, p) {
+		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "GIT_ZZV_UNLISTED_NAME") || pre631(r) != zfu3Row(base, p) {
 			t.Errorf("%q: %+v, want WEAK naming the variable around %q", p, r, zfu3Row(base, p).Detail)
 		}
 	}
 	u := zfu3Row(rep, "env unvouched variables")
-	if u.Status != StatusWEAK || !strings.Contains(u.Detail, "ZZV_UNLISTED_NAME (every tool found)") {
+	if u.Status != StatusWEAK || !strings.Contains(u.Detail, "GIT_ZZV_UNLISTED_NAME (every tool found)") {
 		t.Errorf("unvouched row: %+v", u)
 	}
 	// Rows that are not a tool's gate keep their status.
@@ -414,8 +414,8 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 // Decision 63.1: an unvouched name changes the gate rows of the tools that
 // may read it: those whose inventory classes it as able to change a gate,
 // source or code, and those whose runtime reads it; a name a program every
-// tool starts reads (git, the loader), or one no inventory lists, changes
-// every tool's. CONTROL: on 4645c54 every row stays OK.
+// tool starts reads (git, the loader) changes every tool's. An unrelated
+// name changes none (decision 69). CONTROL: on 4645c54 every row stays OK.
 func TestD631_ScopeFollowsReaders(t *testing.T) {
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
@@ -427,12 +427,12 @@ func TestD631_ScopeFollowsReaders(t *testing.T) {
 		{"NODE_ZZV", "1", []string{npm, "pnpm age gate", "yarn age gate"}, []string{pip, gorows, comp}},
 		{"PYTHONZZV", "1", []string{pip}, []string{npm, gorows, comp}},
 		{"COMPOSER_HOME", "/work/zzv-c", nil, []string{npm, pip, gorows}},
-		// A name no inventory lists may be any program's: every tool.
-		{"COMPOSER_ZZV_UNKNOWN", "1", []string{npm, pip, gorows, comp}, nil},
+		// Unlisted Composer settings affect Composer alone.
+		{"COMPOSER_ZZV_UNKNOWN", "1", []string{comp}, []string{npm, pip, gorows}},
 		{"GOMODCACHE", "/work/zzv-mod", []string{gorows}, []string{npm, pip, comp}},
 		{"GIT_CONFIG_COUNT", "1", []string{npm, pip, gorows, comp}, nil},
 		{"LD_LIBRARY_PATH", "/work/zzv", []string{npm, pip, gorows, comp}, nil},
-		{"ZZV_ANYTHING", "1", []string{npm, pip, gorows, comp}, nil},
+		{"ZZV_ANYTHING", "1", nil, []string{npm, pip, gorows, comp}},
 	} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		for _, p := range tc.weak {
@@ -932,12 +932,12 @@ func TestD631_EachToolsPlatformdirs(t *testing.T) {
 // characters, so the unvouched row puts the names first. CONTROL: on
 // 4645c54 there is no such row.
 func TestD631_TableShowsTheNames(t *testing.T) {
-	rep, _ := d631Run(t, d631With(d631All(t), map[string]string{"ZZV_A": "1"}))
+	rep, _ := d631Run(t, d631With(d631All(t), map[string]string{"GIT_ZZV_A": "1"}))
 	var b strings.Builder
 	FormatTable(&b, rep, FormatOptions{})
 	for _, line := range strings.Split(b.String(), "\n") {
 		if strings.Contains(line, "env unvouched variables") {
-			if !strings.Contains(line, "ZZV_A (every tool found)") {
+			if !strings.Contains(line, "GIT_ZZV_A (every tool found)") {
 				t.Errorf("table line %q", line)
 			}
 			return

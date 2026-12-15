@@ -204,6 +204,13 @@ itself is vouched for only when it leads the shell to the copies the verifier
 asks, and, for git, ssh, sh, bash, node, python, php, ruby, mktemp, cat and rm,
 to copies outside project directories.
 
+In v3, `env unvouched variables` identifies session settings whose effects
+the verifier could not confirm. Affected `OK` rows become `WEAK`. The
+`env other variables` row lists names outside the checked setting patterns
+as `N/A BYDESIGN`. It is informational and does not affect `--strict`.
+Both rows omit variable values. See the [v3 session rules](v3/README.md)
+for the scope and limits.
+
 This matters because tools read files from the working directory and every
 directory above it, and several of those files name code that runs on any
 command, `--version` included. MEASURED, each with a marker file the checkout

@@ -208,7 +208,6 @@ func TestD631_EntryConditions(t *testing.T) {
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:path=/run/user/1000/bus,zzv=1"},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:tmpdir=/tmp"},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unixexec:path=/bin/zzv"},
-		{name: "LCZZ", val: "x"}, {name: "LC_", val: "C"}, {name: "SDKMANZZ", val: "x"},
 		{name: "TMP", val: "/work/zzv-tmp"},
 		{name: "LESS", val: "+Gg"}, {name: "LESS", val: "-kzzv"}, {name: "LESS", val: "-ozzv"}, {name: "LESS", val: "-Tzzv"},
 		{name: "LESS", val: "--RAW-CONTROL-CHARS"}, {name: "LESS", val: "-R --RAW"}, {name: "LESS", val: "-FRX", vouched: true}, {name: "LESS", val: "FRSX -x4", vouched: true},

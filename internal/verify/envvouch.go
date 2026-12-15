@@ -15,16 +15,17 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-// Decision 63.1: the vouched list. verify says OK on a gate row only while
-// every variable in the session is one sch vouches for: a name on the list
+// Decisions 63.1 and 69: the vouched list. An OK gate needs a judgement
+// for each relevant session variable. This can be a name on the list
 // below (at a value its condition takes), or a name a rule of verify's own
 // judged at the value the session gives it and found to change nothing (the
 // redirect row's value checks, a code switch set to the tool's own value, a
 // reviewed family name at a value its entry takes, an env layer variable at
 // the layer's value or one at least as strict, a version manager's selector
-// verify followed). Every other variable is unvouched: the gate rows of each
-// tool that may read it are WEAK, naming it (never its value), and an "env
-// unvouched variables" row names those no other row names. Known switches
+// verify followed). Unrelated names are informational. For an unvouched
+// setting, the gate rows of each affected tool are WEAK. They show the
+// name but omit its value. The "env unvouched variables" row lists the
+// names that have no row of their own. Known switches
 // stay GAP, and the named WEAK rows of decisions 57 to 64 stay.
 //
 // A name is on the list only if each covered tool whose inventory
@@ -354,6 +355,7 @@ var vouchedEnv = []vouch{
 	// Images.
 	{name: "container", why: "Set by podman, systemd-nspawn and flatpak for the container's init: detection only.", src: vsRuntime},
 	{name: "DEBIAN_FRONTEND", why: "apt and debconf's prompts: no covered tool reads it.", src: vsRuntime},
+	{name: "NODE_DISABLE_COMPILE_CACHE", why: "Only disables the Node compile cache. It selects no directory.", src: vsInv},
 	{name: "NODE_VERSION", why: vwImage, src: "docker-library/node Dockerfile; research/runtime-envs.md section 2"},
 	{name: "PYTHON_VERSION", why: vwImage, src: "docker-library/python Dockerfile; research/runtime-envs.md section 3"},
 	{name: "PYTHON_SHA256", why: vwImage, src: "docker-library/python Dockerfile; research/runtime-envs.md section 3"},
@@ -765,20 +767,26 @@ func (c *runCtx) foundTools() []string {
 	return out
 }
 
-// scopeOf returns the found tools whose gate rows name can change: those
-// whose inventory (or whose version manager's or Corepack's) classes it as
-// able to, and those whose runtime reads it (runtimeTools); every found
-// tool for a name a program they all may start reads, or one nothing
-// classes so.
-func (c *runCtx) scopeOf(name string) []string {
-	found := c.foundTools()
+// scopeOf returns affected tools and whether the name is a setting.
+// Known names keep their existing checks, even if a conditional vouch
+// failed. Only a name outside all rules is informational (decision 69).
+func (c *runCtx) scopeOf(name string) ([]string, bool) {
 	if programWide(name) {
-		return found
+		return c.foundTools(), true
 	}
-	readers, _ := invReaders(name)
+	readers, listed := invReaders(name)
 	rt, isRT := c.runtimeTools(name)
 	if len(readers) == 0 && !isRT {
-		return found
+		if listed || generalSetting(name) || vouchFor(name) != nil {
+			return c.foundTools(), true
+		}
+		if tools, ok := c.settingTools(name); ok {
+			return tools, true
+		}
+		if c.envNamed[name] {
+			return c.foundTools(), true
+		}
+		return nil, false
 	}
 	var out []string
 	add := func(t string) {
@@ -809,7 +817,7 @@ func (c *runCtx) scopeOf(name string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, true
 }
 
 // envVouched reports whether the session's variable k is vouched for: named
@@ -829,14 +837,20 @@ func (c *runCtx) envVouched(k string) bool {
 func (c *runCtx) checkUnvouchedEnv() {
 	c.noteSwitchJudgements()
 	c.unvouchedEnv = nil
+	var other []string
+	advice := gitAdviceOnly(c.env)
 	for k := range c.env {
-		if c.envVouched(k) {
+		if c.envVouched(k) || advice && gitConfigField(k) && !c.envNamed[k] {
 			continue
 		}
 		// A switch it takes keeps the rows it turns off GAP
 		// (gradeCodeSwitches); the other OK rows of the tools that may read
 		// it are WEAK, as for any unvouched name.
-		tools := c.scopeOf(k)
+		tools, setting := c.scopeOf(k)
+		if !setting {
+			other = append(other, k)
+			continue
+		}
 		if len(tools) == 0 {
 			continue
 		}
@@ -845,6 +859,12 @@ func (c *runCtx) checkUnvouchedEnv() {
 			rows = append(rows, toolRows[t]...)
 		}
 		c.unvouchedEnv = append(c.unvouchedEnv, unvouched{name: k, rows: rows, tools: tools, named: c.envNamed[k]})
+	}
+	if len(other) > 0 {
+		sort.Strings(other)
+		c.report.add(StatusNA, EvidenceByDesign, "env other variables",
+			envNameList(other)+": outside the checked setting names and prefixes (names only, no effect on grades)",
+			rowMeta{skipTools: true})
 	}
 	sort.Slice(c.unvouchedEnv, func(i, j int) bool { return c.unvouchedEnv[i].name < c.unvouchedEnv[j].name })
 	byTools := map[string][]string{}

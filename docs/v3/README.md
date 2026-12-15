@@ -423,33 +423,33 @@ root-owned system configs.
   means anything against it. The root side is unchanged: root acts on
   nothing a user could have rigged.
 
-  Decision 63.1, the vouched list (`internal/verify/envvouch.go`). A gate
-  row is `OK` only when every variable in the session is one sch vouches
-  for: a name on the list, at the values its entry allows, or one a rule of
-  verify's has judged at its value and found to change nothing. Any other
-  variable makes the `OK` gate rows of the tools that may read it `WEAK`.
-  The row keeps the tool's own answer after "the installed tool:", and a
-  `WEAK` row of its own, "env unvouched variables", names each such
-  variable with the tools it affects (names only, never values), names
-  first, because the default table shows only a detail's first 66
-  characters; the redirect and selectors rows still begin with their
-  explanation, so `--verbose` or `--json` shows their names. A
-  variable another row already names (the redirect, selectors or
-  unreviewed-variables row) is not vouched either, so its tools' `OK` rows
-  are `WEAK` too. A switch's `GAP` rows stay `GAP`, and decision 64's named
-  rows stay as they were.
-  - Which tools' rows. Those whose inventory (decision 60) says they read
-    the name in a way that can change a gate, a source or the code run;
-    those whose runtime reads it by its prefix (`NODE_`: npm, pnpm, Yarn and
-    bun; `PYTHON`: pip, uv and Poetry; `RUBY`, `GEM_` and `BUNDLER_`:
-    Bundler; `PHP`: Composer); and every tool found for a name that no
-    inventory lists, or that a program they all start reads (git's `GIT_`,
-    the loader's `LD_` and `DYLD_`, the shell's `BASH_`, `ENV`,
-    `SHELLOPTS`, `PS4`, OpenSSL's, `HOME`, `PATH`, the temporary directory,
-    `EDITOR`, `PAGER`, `LESSOPEN`, ...). The narrower scope keeps a Node
-    setting off pip's rows; the wider one is the safe side for a name
-    nothing has read.
-  - What is on it (307 entries: 287 names, 12 prefixes and 8 name rules; 29
+  Decisions 63.1 and 69, session variables (`internal/verify/envvouch.go`
+  and `internal/verify/envscope.go`). The verifier judges known names and
+  values first. A known switch that disables a gate still produces a
+  `GAP`. If a variable can affect the result and the verifier cannot vouch
+  for it, the affected tool's `OK` rows become `WEAK`. Their details
+  preserve the tool's answer. The `env unvouched variables` row lists
+  names that no other warning has reported. Use `--verbose` or `--json`
+  to see the full list. Values are omitted.
+  - The inventory identifies readers of known variables. Shared settings
+    such as Git, the shell, the dynamic loader and temporary directories
+    can affect every tool. Runtime settings apply to their tools, for
+    example `NODE_` to npm, pnpm, Yarn and bun, and `PYTHON` to pip, uv
+    and Poetry.
+  - For unknown names, the verifier checks the tool's setting prefixes,
+    version manager prefixes and a fixed set of general settings. These
+    include `GO`, `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
+    settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Names outside those
+    rules appear in `env other variables` as `N/A BYDESIGN`. This row
+    changes neither coverage nor the exit status. A new setting outside
+    all those rules can go unrecognised.
+  - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
+    canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
+    zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Only
+    `advice.detachedHead` and `advice.statusHints` with literal `true`
+    or `false` qualify. Unknown keys, extra fields and incomplete groups
+    leave the whole group unvouched. The report omits Git keys and values.
+  - The vouched list (308 entries: 288 names, 12 prefixes and 8 name rules; 29
     of them only at some values): the login's and
     the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
@@ -508,7 +508,7 @@ root-owned system configs.
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
     `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
     file it names, the version managers' shims included), `GIT_*` but
-    `GIT_ASKPASS` and `GIT_EDITOR`, and every name a tool's inventory
+    `GIT_ASKPASS`, `GIT_EDITOR` and the advice settings above, and every name a tool's inventory
     classes as a switch, redirect, hook or selector.
   - Adding a name. Show, in the source of each covered tool that reads it
     (its inventory entry) and of node, python, ruby, git and sh, that it
@@ -529,7 +529,7 @@ root-owned system configs.
     `sch verify` fails on `WEAK` only with `--strict`; `sch apply`, with
     `--agent-host` or without, does not run verify, so nothing here can
     fail an apply.
-  - What honest sessions see (measured in rounds 2 and 3 of this list,
+  - Measurements before Decision 69 (rounds 2 and 3 of this list,
     review EVV1-5: 84 container sessions, as a new user and, for the Dev
     Containers and node images, as the image's own user too, and 10 on
     GitHub's ubuntu-24.04 and macos-15 runners). No `OK` gate row changes
@@ -544,7 +544,7 @@ root-owned system configs.
     mise and volta shims (a selector naming an installed release is
     followed, and the selectors row is `OK`), the official python, ruby,
     php and composer images, or the golang image with `GOPATH` empty.
-    These stay `WEAK`, naming the variable: CircleCI's `BASH_ENV`;
+    These were `WEAK` in those measurements, naming the variable: CircleCI's `BASH_ENV`;
     setup-python's `LD_LIBRARY_PATH` on Linux runners, because it loads
     libraries into every program from the runner's tool cache, which any
     local account can write (mode 0777); setup-node's `NODE_AUTH_TOKEN`;
@@ -597,9 +597,8 @@ root-owned system configs.
   proof that no name is missing: review 7 found three it lacked
   (`NODE_COMPILE_CACHE` and the temporary directory for npm,
   `PYTHONWARNINGS`, a cargo test hook), added in round 8, and round 63.1
-  added yarn's `NODE_COMPILE_CACHE`. Decision 63.1's vouched list bounds the
-  session's names without relying on it: a name the inventory misses is
-  unvouched, so `WEAK` for every tool. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
+  added yarn's `NODE_COMPILE_CACHE`. Decision 69 checks unknown names
+  against the setting prefixes and general names above. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
   as an example name), against a stub of its tool at each version it
   names, and checks that verify does what its class says (a harmless
   entry not on the vouched list may be named as unvouched, nothing else).
@@ -1218,10 +1217,9 @@ below.
   followed only when they are clean absolute paths; otherwise their rows are
   `GAP`. Decision 60's inventory lists the variables the covered tools read
   at the versions read, as read; another version can read more, and the
-  reading can miss one (review 7 found three). Decision 63.1's vouched list
-  bounds this: a name that is neither vouched for nor judged makes the gate
-  rows `WEAK`, so a missed name can no longer leave a row `OK`. What it
-  cannot see is a name on the list whose reading was wrong.
+  reading can miss one (review 7 found three). A tool may read a name
+  outside the known setting patterns or use a reviewed name differently.
+  In either case a gate can still say `OK` (decision 69).
 - Caches and environments that hold code or metadata, which verify does not
   read (decision 60): a metadata cache at the tool's default path, which
   code already on the box can forge (out of scope, decision 62); and the

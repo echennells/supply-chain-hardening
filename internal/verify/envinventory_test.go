@@ -256,6 +256,12 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 				better(invSawSelector)
 			}
 			continue
+		case "env other variables":
+			// An informational row does not change any gate (decision 69).
+			if r.Status != StatusNA || r.Evidence != EvidenceByDesign {
+				t.Errorf("unexpected status for session information: %+v", r)
+			}
+			continue
 		case "env unvouched variables":
 			if invNames(r.Detail, name) {
 				better(invSawUnvouched)
