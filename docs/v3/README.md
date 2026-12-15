@@ -632,12 +632,18 @@ root-owned system configs.
     `~/.yarn/berry` everywhere. It is because either directory is the
     user's own, and what the user's own files hold is decision 63.2's
     (ZFU2g-10).
-    - Corepack's home is `COREPACK_HOME`, else `XDG_CACHE_HOME`, else
-      `LOCALAPPDATA` (on Linux and macOS too), else `~/.cache`, then
-      `node/corepack`; an empty value counts. Any home but the default
-      counts as `COREPACK_HOME` (decision 58), now for npm and npx shims as
-      well as yarn and pnpm ones, and a node-gyp under it is not the tool's
-      own (ZFU2f-1, -2, -6).
+    - Corepack uses `COREPACK_HOME` directly. Otherwise it appends
+      `node/corepack` to the first of `XDG_CACHE_HOME`, `LOCALAPPDATA`
+      (also on Linux and macOS) or `~/.cache`. An empty value counts.
+      For user checks, verify passes the resolved cache to the shim if
+      the directory exists, passes the directory checks and is outside
+      projects. An unusable selection disables the cache for the check.
+      Network access through Corepack, automatic pinning, download prompts
+      and loading its environment file are disabled for these queries.
+      A non-default cache still leaves the affected npm, npx, yarn or pnpm
+      shim rows at `GAP` (decision 58). Finding a release there does
+      not establish that its settings hold. A node-gyp under a redirected
+      cache is outside the tool's own files (ZFU2f-1, -2, -6).
     - Metadata caches: a forged entry answered the age gate in npm's cache
       (`npm_config_cache`), pnpm's (`npm_config_cache_dir` in 10,
       `pnpm_config_cache_dir` in 11 and 12, and `XDG_CACHE_HOME`) and yarn

@@ -13,7 +13,7 @@ import (
 // Decision 60: a variable outside the families that picks a directory a
 // tool reads settings, code or package metadata from is a redirect for the
 // tools that read it. verify works out the directory the way the tool does,
-// from the session's environment and from the one verify asks the tool in
+// from the session's environment and from verify's reference environment
 // (probe.BuildVerifyEnv: HOME, and XDG_CONFIG_HOME only when it is a clean
 // absolute path), with no code run. Where the two are the same directory,
 // nothing is flagged; otherwise the tool's gate rows are GAP and the
@@ -26,8 +26,9 @@ import (
 // the tool's default did).
 type locFunc func(env map[string]string, home string) (dir, by string)
 
-// verifyLocEnv is the part of the environment verify asks the tools in
-// that a locFunc reads (probe.BuildVerifyEnv and Run).
+// verifyLocEnv is the reference for directory changes. For Corepack the
+// reference stays the default cache, even when a probe can use another
+// one. A successful query alone does not vouch for that release (decision 58).
 func (c *runCtx) verifyLocEnv() map[string]string {
 	e := map[string]string{}
 	if c.opts.Home != "" {
@@ -93,6 +94,32 @@ func (c *runCtx) xdgDefault(name string) string {
 func envSet(env map[string]string, name string) (string, bool) {
 	v, ok := env[name]
 	return v, ok
+}
+
+// corepackChildHome gives shims only the selected existing cache. A cache
+// contains the package manager the shim runs, so check both the requested
+// and resolved directories. An unusable selection must not fall through
+// to a different release under HOME. /dev/null cannot contain a cache.
+func (c *runCtx) corepackChildHome() string {
+	const off = "/dev/null/corepack"
+	dir, by := corepackHome(c.env, c.opts.Home)
+	// Check before filepath.Join can hide a parent component.
+	base := c.opts.Home
+	if by != "" {
+		base = c.env[by]
+	}
+	if probe.CleanAbsEnv(base) == "" || probe.CleanAbsEnv(dir) == "" || c.projectEntry(dir) {
+		return off
+	}
+	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy)
+	if err != nil {
+		return off
+	}
+	defer h.Close()
+	if c.projectEntry(h.Path()) {
+		return off
+	}
+	return h.HostPath()
 }
 
 // corepackHome is Corepack's home folder (Corepack 0.36.0,

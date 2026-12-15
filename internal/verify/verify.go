@@ -227,6 +227,7 @@ func Run(opts Options) Report {
 		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
+		extraEnv = append(extraEnv, "COREPACK_HOME="+c.corepackChildHome())
 		c.childEnv = probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
 	}
 
