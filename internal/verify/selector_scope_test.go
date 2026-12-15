@@ -207,7 +207,7 @@ func TestSelectorCommonEnvironment(t *testing.T) {
 			if r.Status != StatusWEAK || strings.Contains(r.Detail, "zzv") ||
 				!strings.Contains(r.Detail, name+" (mise shim: go)") ||
 				mixed != strings.Contains(r.Detail, name+" (mise shim: cargo)") ||
-				received != strings.Contains(r.Detail, "received") ||
+				received != strings.Contains(r.Detail, "query environment") ||
 				received == strings.Contains(r.Detail, "without") {
 				t.Errorf("mixed=%v received=%v: %+v", mixed, received, r)
 			}
@@ -231,11 +231,31 @@ func TestSelectorReceivedAndOmitted(t *testing.T) {
 	}
 	for _, part := range []string{
 		"not queried: MISE_ENV, XDG_CONFIG_HOME (mise shim: cargo)",
-		"received these settings, but their effect was not verified: XDG_CONFIG_HOME (mise shim: go)",
+		"Included in the query environment with unconfirmed effect: XDG_CONFIG_HOME (mise shim: go)",
 		"without these settings: MISE_ENV (mise shim: go)",
 	} {
 		if !strings.Contains(r.Detail, part) || r.Status != StatusWEAK || strings.Contains(r.Detail, "zzv") {
 			t.Errorf("want %q on WEAK selector row, got %+v", part, r)
 		}
+	}
+}
+
+// The runner can fail before the tool starts. We know which settings
+// were supplied to the runner, even when the tool gave no answer.
+func TestSelectorFailedQueryDescription(t *testing.T) {
+	const dir = "/home/u/.local/share/mise/shims"
+	rep, seen := d631Run(t, d631Setup{
+		files: map[string]string{dir + "/go": "#!/bin/sh\n"},
+		env:   map[string]string{"PATH": dir + ":/usr/bin", "XDG_CONFIG_HOME": "/home/u/zzv"},
+	})
+	r := findRow(t, rep, d64Selectors)
+	if len(seen["go"]) == 0 || r.Status != StatusWEAK || strings.Contains(r.Detail, "received") ||
+		!strings.Contains(r.Detail, "query environment") || strings.Contains(r.Detail, "zzv") {
+		t.Errorf("failed query: %+v", r)
+	}
+	var out strings.Builder
+	FormatTable(&out, rep, FormatOptions{})
+	if !strings.Contains(out.String(), "PRESENT = file, tool or setting observed") {
+		t.Error("the evidence legend must cover settings as well as files")
 	}
 }

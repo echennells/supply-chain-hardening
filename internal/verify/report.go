@@ -316,7 +316,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	if !opts.Verbose {
 		fmt.Fprintln(w, "(one-line summaries — run with --verbose for the full rationale, or --json for machine output)")
 	}
-	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported the setting back · PRESENT = a file exists and nothing more (unverified).")
+	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported the setting back · PRESENT = file, tool or setting observed (enforcement unverified).")
 	fmt.Fprintf(w, "N/A rows say %s (nothing here to check) or BYDESIGN (not requested here).\n\n", r.absentEvidence())
 
 	if r.Result.Gaps > 0 {
