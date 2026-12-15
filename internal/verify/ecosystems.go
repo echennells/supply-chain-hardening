@@ -1317,8 +1317,12 @@ func (c *runCtx) checkGo() {
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
 	// value comes from there, the row says so: a re-run does not change it.
 	fileSets := map[string]bool{}
+	var inheritsPrivate bool
 	envFile := probe.CleanAbsEnv(vals["GOENV"])
 	if data, ok := c.readUserFile(envFile); ok {
+		// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. Explicit
+		// equal values still require changing both keys in the file.
+		inheritsPrivate = vals["GONOSUMDB"] == vals["GOPRIVATE"] && !goenv.HasValue(data, "GONOSUMDB")
 		for _, k := range goenv.Keys(data) {
 			fileSets[k] = true
 		}
@@ -1354,10 +1358,11 @@ func (c *runCtx) checkGo() {
 	if vals["GOSUMDB"] != "sum.golang.org" {
 		badSum = append(badSum, "GOSUMDB")
 	}
-	for _, k := range []string{"GONOSUMDB", "GOPRIVATE"} {
-		if vals[k] != "" {
-			badSum = append(badSum, k)
-		}
+	if vals["GONOSUMDB"] != "" && !inheritsPrivate {
+		badSum = append(badSum, "GONOSUMDB")
+	}
+	if vals["GOPRIVATE"] != "" {
+		badSum = append(badSum, "GOPRIVATE")
 	}
 	if len(badSumEnv) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
@@ -1372,7 +1377,7 @@ func (c *runCtx) checkGo() {
 			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"go checksum settings differ from the required defaults for "+strings.Join(badSum, ", ")+". "+fix(badSum...),
+			"Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...),
 			rowMeta{class: ClassConfig})
 	}
 	// Only the final linefeed belongs to the command. Go preserves

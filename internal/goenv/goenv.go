@@ -23,6 +23,18 @@ func Key(line []byte) string {
 	return string(line[:i])
 }
 
+// HasValue reports whether the last assignment to name is nonempty.
+// A CR before the newline is part of the value, just as it is for Go.
+func HasValue(data []byte, name string) bool {
+	var set bool
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if k := Key(line); k != "" && k == name {
+			set = len(line) > len(name)+1
+		}
+	}
+	return set
+}
+
 // Keys are the keys data sets, in the order they first appear.
 func Keys(data []byte) []string {
 	var keys []string

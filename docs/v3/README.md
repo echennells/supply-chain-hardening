@@ -1097,8 +1097,10 @@ below.
     and omit `GOFLAGS` (decision 24). Existing keys win, including a different
     proxy or a weaker setting. Apply adds only missing keys and saves a private
     copy before changing a personal file (decision 39). Verify reports a
-    conflicting setting by key, without printing its value. Rerunning apply
-    preserves that setting. If a person changes an existing key in a
+    conflicting setting by key, without printing its value. When an empty
+    or absent `GONOSUMDB` inherits `GOPRIVATE`, only `GOPRIVATE` needs
+    editing. If both keys explicitly set the same exemption, verify names
+    both. Rerunning apply preserves those settings. If a person changes an existing key in a
     file sch created, a repeat apply that leaves it untouched retains the
     earlier file digest. Remove then refuses to delete the edited file.
     Go preserves a carriage return in a CRLF file, so only the exact

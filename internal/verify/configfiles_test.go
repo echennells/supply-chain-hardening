@@ -241,3 +241,43 @@ func TestBunRuntimeProjectCopy(t *testing.T) {
 		}
 	}
 }
+
+// Go reports the same effective exemption for both keys in these cases.
+// Only the final nonempty assignment requires changing GONOSUMDB too.
+func TestGoChecksumInherited(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, tc := range []struct {
+		name, settings, want string
+	}{
+		{"absent", "", "GOPRIVATE"},
+		{"empty", "GONOSUMDB=\n", "GOPRIVATE"},
+		{"cleared", "GONOSUMDB=corp.example.test\nGONOSUMDB=\n", "GOPRIVATE"},
+		{"explicit", "GONOSUMDB=\nGONOSUMDB=corp.example.test\n", "GONOSUMDB, GOPRIVATE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc", "/usr/bin", "/home/u/.config/go")
+			tr.File("/usr/bin/go", "#!/bin/sh\n", 0, 0, 0o755)
+			tr.File("/home/u/.config/go/env", "GOPRIVATE=corp.example.test\n"+tc.settings, 0, 0, 0o600)
+			rep := userRun(t, tr, nil, func(bin string, env []string, args ...string) (string, bool) {
+				switch strings.Join(args, " ") {
+				case "env GOTOOLCHAIN":
+					return "local\n", true
+				case d60GoEnvArgs:
+					return `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"corp.example.test","GOPRIVATE":"corp.example.test","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+				}
+				return "", false
+			})
+			row := findRow(t, rep, "go checksum verification")
+			if row.Status != StatusGAP || !strings.Contains(row.Detail, "sets "+tc.want+" there") ||
+				strings.Contains(row.Detail, "corp.example.test") || (tc.want == "GOPRIVATE" && strings.Contains(row.Detail, "GONOSUMDB")) {
+				t.Errorf("wrong file guidance: %+v", row)
+			}
+			var table strings.Builder
+			FormatTable(&table, rep, FormatOptions{})
+			if !strings.Contains(table.String(), tc.want) {
+				t.Errorf("table omitted %q: %s", tc.want, condenseDetail(row.Detail))
+			}
+		})
+	}
+}
