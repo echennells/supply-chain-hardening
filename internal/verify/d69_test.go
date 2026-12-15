@@ -107,6 +107,7 @@ func TestD69_Scope(t *testing.T) {
 	base := d631Base(t, s, d631Need...)
 	for _, tc := range []struct{ name, row string }{
 		{"GO_FUTURE", "go checksum verification"}, {"PNPM_FUTURE", "pnpm age gate"},
+		{"pnpm_config_futureKey", "pnpm age gate"},
 		{"PROMPT_COMMAND", "npm age gate"}, {"XDG_FUTURE", "npm age gate"}, {"GIT_FUTURE", "pip native age gate"},
 		{"PHP_FUTURE", "composer config in effect"}, {"nPm_cOnFiG_future", "npm age gate"},
 		{"PYTHONFUTURE", "pip native age gate"}, {"NODE_FUTURE", "npm age gate"},

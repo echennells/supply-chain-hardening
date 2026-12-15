@@ -55,7 +55,7 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 		}
 	}
 	for _, family := range []struct{ prefix, tool string }{
-		{"GO", "go"}, {"RUSTUP_", "cargo"}, {"PNPM_", "pnpm"},
+		{"GO", "go"}, {"RUSTUP_", "cargo"}, {"PNPM_", "pnpm"}, {nsPnpm, "pnpm"},
 		{"DENO_", "deno"}, {"MAVEN_", "mvn"}, {"MVN_", "mvn"},
 		{"GRADLE_", "gradle"}, {"DOTNET_", "dotnet"}, {"NUGET_", "dotnet"},
 	} {
