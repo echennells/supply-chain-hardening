@@ -235,7 +235,7 @@ func TestBunRuntimeProjectCopy(t *testing.T) {
 			t.Error("the skipped bunx copy is missing from tools_seen")
 		}
 		for _, p := range tc.rows {
-			if r := findRow(t, rep, p); r.Status != StatusGAP || !strings.Contains(r.Detail, "project directory") {
+			if r := findRow(t, rep, p); r.Status != StatusGAP || r.Evidence != EvidencePresent || !strings.Contains(r.Detail, "project directory") {
 				t.Errorf("project %s, installed %q: %+v", tc.project, tc.installed, r)
 			}
 		}
@@ -310,5 +310,63 @@ func TestGoChecksumReadLimit(t *testing.T) {
 				t.Errorf("%d bytes: unexpected source guidance: %+v", size, row)
 			}
 		}
+	}
+}
+
+// The toolchain answer and the caller's settings remain usable when the
+// separate JSON command fails or produces incomplete output.
+func TestGoIndependentResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer, raw, key, value string
+		wantTC, tcClass, sumClass     string
+	}{
+		{"local", "local\n", "", "", "", StatusOK, "", ClassToolchain},
+		{"truncated", "auto\n", `{"GOENV":"/tmp/somewhere",`, "", "", StatusGAP, ClassConfig, ClassToolchain},
+		{"both failed", "", "", "", "", StatusGAP, ClassToolchain, ClassToolchain},
+		{"caller toolchain", "local\n", "", "GOTOOLCHAIN", "auto", StatusGAP, ClassConfig, ClassToolchain},
+		{"caller checksum", "local\n", "", "GOSUMDB", "off", StatusWEAK, "", ClassConfig},
+		{"truncated with override", "local\n", `{"GOENV":`, "GOTOOLCHAIN", "auto", StatusGAP, ClassConfig, ClassToolchain},
+		{"trailing space", "local\n", d60GoEnvOut, "GOTOOLCHAIN", "local ", StatusGAP, ClassConfig, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool, env := map[string]string{}, map[string]string{}
+			if tc.answer != "" {
+				tool["env GOTOOLCHAIN"] = tc.answer
+			}
+			if tc.raw != "" {
+				tool[d60GoEnvArgs] = tc.raw
+			}
+			if tc.key != "" {
+				env[tc.key] = tc.value
+			}
+			rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}, env: env})
+			check := func(name, status, class string) {
+				t.Helper()
+				r := findRow(t, rep, name)
+				i := slices.Index(rep.Rows, r)
+				if r.Status != status || rep.meta[i].class != class {
+					t.Errorf("want %s/%s, got %+v class %q", status, class, r, rep.meta[i].class)
+				}
+			}
+			check("go toolchain switching", tc.wantTC, tc.tcClass)
+			if tc.sumClass == "" {
+				check("go checksum verification", StatusWEAK, "")
+			} else {
+				check("go checksum verification", StatusGAP, tc.sumClass)
+			}
+			wantExit := 0
+			if tc.tcClass == ClassConfig || tc.sumClass == ClassConfig {
+				wantExit = 1
+			}
+			if got := rep.ExitCode(false, "config"); got != wantExit {
+				t.Errorf("--fail-on=config exit %d, want %d", got, wantExit)
+			}
+			if tc.key != "" && !strings.Contains(zfu3Row(rep, "env config-redirect vars").Detail, tc.key) {
+				t.Errorf("missing session warning for %s", tc.key)
+			}
+			if tc.answer == "auto\n" && !strings.Contains(findRow(t, rep, "go toolchain switching").Detail, "could not confirm") {
+				t.Error("missing source uncertainty")
+			}
+		})
 	}
 }

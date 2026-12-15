@@ -10,8 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
@@ -194,6 +196,51 @@ func TestGoEnvRepeatKeepsEditsOnRemove(t *testing.T) {
 		code, _, _ := runSch("", "sch", "remove", "--home-only")
 		if got, ok := tr.Read(path); code == 0 || !ok || got != edited {
 			t.Errorf("preexisting=%t: remove returned %d, file present=%t, edit preserved=%t", existed, code, ok, got == edited)
+		}
+	}
+}
+
+// A merge must leave a file that apply and remove can read back.
+func TestGoEnvMergeLimit(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	want, err := render.GoEnv(render.Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, _ := goenv.Merge([]byte("#\n"), want)
+	room := plan.MaxPlanBytes - len(merged)
+	for _, tc := range []struct{ dry, over bool }{{true, true}, {false, true}, {false, false}} {
+		dry := tc.dry
+		tr := fakeHost(t)
+		const dir = "/var/roothome/.config/go"
+		tr.Dirs("/etc", dir)
+		padding := room
+		if tc.over {
+			padding++
+		}
+		before := "#" + strings.Repeat("x", padding) + "\n"
+		tr.File(dir+"/env", before, 0, 0, 0o600)
+		args := []string{"sch", "apply", "--home-only"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		code, out, errs := runSch("", args...)
+		if !tc.over {
+			if got, _ := tr.Read(dir + "/env"); code != 0 || len(got) != plan.MaxPlanBytes {
+				t.Fatalf("at limit: apply exit %d, got %d bytes", code, len(got))
+			}
+			if code, _, _ := runSch("", args...); code != 0 {
+				t.Fatalf("at limit: repeat apply exit %d", code)
+			}
+			if code, _, _ := runSch("", "sch", "remove", "--home-only"); code != 0 {
+				t.Fatalf("at limit: remove exit %d", code)
+			}
+		} else if code == 0 || !strings.Contains(out+errs, "merged Go env file exceeds") {
+			t.Errorf("dry=%v: expected a size error, got exit %d", dry, code)
+		}
+		if got, _ := tr.Read(dir + "/env"); got != before || len(tr.Entries(dir)) != 1 {
+			t.Errorf("dry=%v: changed the original or made a backup", dry)
 		}
 	}
 }

@@ -1168,7 +1168,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 	flag("pnpm_config_block_exotic_subdeps", isComposerFalsy)
 	flag("npm_config_block_exotic_subdeps", isComposerFalsy)
 	flag("GOSUMDB", func(v string) bool { return strings.TrimSpace(v) != "sum.golang.org" })
-	flag("GOTOOLCHAIN", func(v string) bool { return strings.TrimSpace(v) != "local" })
+	flag("GOTOOLCHAIN", nonLocalGoToolchain)
 	flag("GONOSUMDB", setTrim)
 	flag("GOPRIVATE", setTrim)
 	flag("GO111MODULE", func(v string) bool { return v == "off" })

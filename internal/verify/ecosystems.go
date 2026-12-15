@@ -818,7 +818,7 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 			fmt.Sprintf("bun at %s is not wrapped: `bun run` downloads and executes missing imports, and bunfig is not consulted for `bun run`; %s", trust.Quote(bunVirt), wrapper),
 			rowMeta{class: ClassToolchain})
 	} else if why := c.d66["bun"]; why != "" {
-		c.report.add(StatusGAP, EvidenceParsed, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
+		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
 	} else {
 		c.absRow("bun runtime auto-install blocked", "bun not installed")
 	}
@@ -828,7 +828,7 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 			fmt.Sprintf("bunx at %s is not wrapped: `bunx <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunxVirt), wrapper),
 			rowMeta{class: ClassToolchain})
 	case c.d66["bunx"] != "":
-		c.report.add(StatusGAP, EvidenceParsed, "bunx fetch-and-execute blocked", c.d66["bunx"],
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bunx"],
 			rowMeta{class: ClassConfig})
 	case hasBun:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
@@ -836,7 +836,7 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 			rowMeta{class: ClassToolchain, skipTools: true})
 	case c.d66["bun"] != "":
 		// The shell could still run bun x through the skipped Bun.
-		c.report.add(StatusGAP, EvidenceParsed, "bunx fetch-and-execute blocked", c.d66["bun"],
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bun"],
 			rowMeta{class: ClassConfig, skipTools: true})
 	default:
 		c.absRow("bunx fetch-and-execute blocked", "neither bun nor bunx installed")
@@ -1290,6 +1290,9 @@ func parsePipConfigSectionVal(out, section, key string) string {
 
 // ---- 7. go ----
 
+// The caller and the session warning both require the literal value.
+func nonLocalGoToolchain(value string) bool { return value != "local" }
+
 func (c *runCtx) checkGo() {
 	_, bin, ok := c.findTool("go")
 	if !ok {
@@ -1308,10 +1311,11 @@ func (c *runCtx) checkGo() {
 	goEnv := append(append([]string{}, c.childEnv...), "GOTOOLCHAIN=local")
 	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
 	vals := map[string]string{}
-	if !ok || json.Unmarshal([]byte(out), &vals) != nil {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env -json failed", rowMeta{class: ClassToolchain})
-		return
+	// The two commands are independent. A failed or truncated JSON
+	// answer tells us nothing about the file, even if some fields parsed.
+	jsonOK := ok && json.Unmarshal([]byte(out), &vals) == nil && vals != nil
+	if !jsonOK {
+		vals = nil
 	}
 	c.goRoot = vals["GOROOT"]
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
@@ -1380,6 +1384,8 @@ func (c *runCtx) checkGo() {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
 			rowMeta{class: ClassConfig})
+	} else if !jsonOK {
+		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
 	} else if vals["GO111MODULE"] == "off" {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
@@ -1398,7 +1404,7 @@ func (c *runCtx) checkGo() {
 	// Only the final linefeed belongs to the command. Go preserves
 	// whitespace in a file value, including the CR in a CRLF file.
 	tc := strings.TrimSuffix(tcOut, "\n")
-	if ev, ok := c.env["GOTOOLCHAIN"]; ok && ev != "local" {
+	if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})

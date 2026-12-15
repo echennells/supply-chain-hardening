@@ -630,6 +630,10 @@ func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte,
 	}
 	existHex := hex.EncodeToString(ent.SHA256[:])
 	merged, added := goenv.Merge(existing, want)
+	// Both repeat apply and remove must be able to read the result.
+	if len(merged) > MaxPlanBytes {
+		return "", "", StepRecord{}, fmt.Errorf("%s: merged Go env file exceeds %d bytes", trust.Quote(s.Dest), MaxPlanBytes)
+	}
 	if len(added) == 0 {
 		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
 		if known, tracked := e.KnownSHA[s.Dest]; !tracked {

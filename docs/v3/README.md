@@ -1096,12 +1096,17 @@ below.
     (decision 22, `B+`); `npmrc` merges strip `before` spellings (with a `0600`
     copy), emit `ignore-extension=true` on npm 12+ / `< 11.2` / unknown versions,
     and warn on wildcard `min-release-age-exclude` globs; user applies write
-    file-backed `go/env` (`~/.config/go/env` on Linux, `~/Library/Application Support/go/env`
+    file-backed `go/env` (under the selected XDG config directory on Linux,
+    normally `~/.config/go/env`, or `~/Library/Application Support/go/env`
     on macOS). The defaults include `GOTOOLCHAIN=local` and checksum settings
     and omit `GOFLAGS` (decision 24). Existing keys win, including a different
     proxy or a weaker setting. Apply adds only missing keys and saves a private
-    copy before changing a personal file (decision 39). Verify reports a
-    conflicting setting by key, without printing its value. When an empty
+    copy before changing a personal file (decision 39). A merge that would
+    exceed 16 MiB fails before making a backup, including in a dry run.
+    Verify checks toolchain switching and checksum exemptions separately.
+    When it can identify a conflicting key, it names the key and omits the
+    value. It does not grade the file's `GOPROXY`, `GONOPROXY` or
+    `GOINSECURE` settings. When an empty
     or absent `GONOSUMDB` inherits `GOPRIVATE`, only `GOPRIVATE` needs
     editing. If both keys explicitly set the same exemption, verify names
     both. Rerunning apply preserves those settings. If verify cannot read
@@ -1111,7 +1116,9 @@ below.
     earlier file digest. Remove then refuses to delete the edited file.
     Go preserves a carriage return in a CRLF file, so only the exact
     value `local` passes. The toolchain query runs separately so that the
-    remaining Go checks can use the installed toolchain.
+    remaining Go checks can use the installed toolchain. If the checksum
+    query fails, verify still reports the toolchain result and any known
+    session overrides.
   - Both v2 headers on Cargo's `cooldown.toml` are recognised. A complete
     file alone leaves the age gate at `GAP` because the file belongs to
     cargo-cooldown. Native Cargo configuration is separate (decision 42).
