@@ -141,7 +141,7 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 	for _, c := range []struct {
 		name, file, want string
 	}{
-		{"file sets it", "GOSUMDB=off\nGOTOOLCHAIN=go1.99.0\n", "sets GOSUMDB there; sch apply keeps"},
+		{"file sets it", "GOSUMDB=off\nGONOSUMDB=\nGOPRIVATE=\nGOTOOLCHAIN=go1.99.0\n", "sets GOSUMDB there; sch apply keeps"},
 		{"CONTROL no file", "", "re-run sch apply"},
 	} {
 		tr := testfs.New(t)
@@ -182,6 +182,9 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 			t.Errorf("%s: summary must distinguish configuration from toolchain gaps without promising a repair", c.name)
 		}
 		row := findRow(t, rep, "go checksum verification")
+		if strings.Contains(row.Detail, "GONOSUMDB") || strings.Contains(row.Detail, "GOPRIVATE") {
+			t.Errorf("listed a default as conflicting: %+v", row)
+		}
 		if row.Status != StatusGAP || !strings.Contains(row.Detail, c.want) {
 			t.Errorf("%s: %+v; want %q", c.name, row, c.want)
 		}

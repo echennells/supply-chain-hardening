@@ -640,8 +640,9 @@ root-owned system configs.
       projects. An unusable selection disables the cache for the check.
       Network access through Corepack, automatic pinning, download prompts
       and loading its environment file are disabled for these queries.
-      A non-default cache still leaves the affected npm, npx, yarn or pnpm
-      shim rows at `GAP` (decision 58). Finding a release there does
+      A non-default cache still leaves the affected npm, yarn or pnpm
+      shim rows at `GAP` (decision 58). There is no separate lookup for
+      a standalone npx executable. Finding a release in the cache does
       not establish that its settings hold. A node-gyp under a redirected
       cache is outside the tool's own files (ZFU2f-1, -2, -6).
     - Metadata caches: a forged entry answered the age gate in npm's cache

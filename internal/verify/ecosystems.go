@@ -1350,7 +1350,15 @@ func (c *runCtx) checkGo() {
 	if c.env["GO111MODULE"] == "off" {
 		badSumEnv = append(badSumEnv, "GO111MODULE")
 	}
-	sumdb := vals["GOSUMDB"]
+	var badSum []string
+	if vals["GOSUMDB"] != "sum.golang.org" {
+		badSum = append(badSum, "GOSUMDB")
+	}
+	for _, k := range []string{"GONOSUMDB", "GOPRIVATE"} {
+		if vals[k] != "" {
+			badSum = append(badSum, k)
+		}
+	}
 	if len(badSumEnv) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
@@ -1359,12 +1367,12 @@ func (c *runCtx) checkGo() {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
 			rowMeta{class: ClassConfig})
-	} else if sumdb == "sum.golang.org" && vals["GONOSUMDB"] == "" && vals["GOPRIVATE"] == "" {
+	} else if len(badSum) == 0 {
 		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
 			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"go GOSUMDB is disabled or exempted via GONOSUMDB/GOPRIVATE; "+fix("GOSUMDB", "GONOSUMDB", "GOPRIVATE"),
+			"go checksum settings differ from the required defaults for "+strings.Join(badSum, ", ")+". "+fix(badSum...),
 			rowMeta{class: ClassConfig})
 	}
 	// Only the final linefeed belongs to the command. Go preserves
