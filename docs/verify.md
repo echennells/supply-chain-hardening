@@ -41,10 +41,11 @@ Every row states **how** it was established, because that is the whole point:
 - **PARSED** — the tool reported the setting back to us. Proves it read the file,
   recognized the key, and accepted the value — which is what all six failures
   above violated.
-- **PRESENT** — the verifier observed a file, tool or setting. Presence
-  alone cannot confirm enforcement. A file-only check can give `WEAK`.
-  A skipped tool, a failed query or a conflicting session setting can
-  give `GAP` with this evidence in `sch verify`.
+- **PRESENT** — a file, tool or settings check. The detail says what the
+  verifier found, including missing or unreadable items. This check alone
+  cannot confirm enforcement. A file-only check can give `WEAK`. A skipped
+  tool, failed query or conflicting session setting can give `GAP` with
+  this evidence in `sch verify`.
 
 `WEAK` is not only a PRESENT-only row. A protection the tool did report, or that
 was observed working, is also `WEAK` when the row names a caveat: a cutoff weeks

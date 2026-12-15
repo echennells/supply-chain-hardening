@@ -255,7 +255,7 @@ func TestSelectorFailedQueryDescription(t *testing.T) {
 	}
 	var out strings.Builder
 	FormatTable(&out, rep, FormatOptions{})
-	if !strings.Contains(out.String(), "PRESENT = file, tool or setting observed") {
+	if !strings.Contains(out.String(), "PRESENT = file, tool or settings check (enforcement unverified)") {
 		t.Error("the evidence legend must cover settings as well as files")
 	}
 }
