@@ -294,8 +294,8 @@ func TestD60_LayerNamesOnlyWhereCompared(t *testing.T) {
 
 // The go env query and a stub answer for it: go's own GOROOT, module mode.
 const (
-	d60GoEnvArgs = "env -json GOTOOLCHAIN GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS GOROOT GO111MODULE"
-	d60GoEnvOut  = `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOROOT":"/usr/local/go","GO111MODULE":""}`
+	d60GoEnvArgs = "env -json GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS GOROOT GO111MODULE"
+	d60GoEnvOut  = `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOROOT":"/usr/local/go","GO111MODULE":""}`
 )
 
 // Decision 60, go 1.25.14 (MEASURED, x7-go.sh): GOROOT naming another tree
@@ -305,7 +305,7 @@ const (
 // points anywhere but go's own; GOROOT where go reports it is no redirect.
 // CONTROL: on ad6f60f none of them is named and both rows keep their status.
 func TestD60_GoSwitches(t *testing.T) {
-	s := d58Setup{tools: map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}},
+	s := d58Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}},
 		rows: []string{"go checksum verification", "go toolchain switching"}}
 	sum := s.rows[:1]
 	d58Check(t, s, []d58Case{
@@ -338,7 +338,7 @@ func TestD60_GoSwitches(t *testing.T) {
 		{"GOCACHEPROG", map[string]string{"GOCACHEPROG": "/work/zzv-c"}, d60GoEnvOut, false, "GOCACHEPROG"},
 		{"GOPROXY", map[string]string{"GOPROXY": "https://zzv.example"}, d60GoEnvOut, false, ""},
 	} {
-		rep := d58Run(t, map[string]map[string]string{"go": {d60GoEnvArgs: tc.out}}, tc.env, nil, nil)
+		rep := d58Run(t, map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: tc.out}}, tc.env, nil, nil)
 		r := zfu3Row(rep, "go checksum verification")
 		if (r.Status == StatusGAP) != tc.gap {
 			t.Errorf("%s: go checksum verification is %+v, want GAP %v", tc.label, r, tc.gap)
@@ -551,8 +551,8 @@ func TestD60_CargoAgeEnv(t *testing.T) {
 		rep := d58Run(t, tools, tc.env, files, nil)
 		r := zfu3Row(rep, "cargo publish-age gate")
 		if tc.named == "" {
-			if r.Status != StatusWEAK {
-				t.Errorf("%v: %+v, want the cooldown.toml WEAK", tc.env, r)
+			if r.Status != StatusGAP || !strings.Contains(r.Detail, "nothing in force reads it") {
+				t.Errorf("%v: %+v, want the cooldown.toml toolchain GAP", tc.env, r)
 			}
 		} else if r.Status != StatusGAP || !strings.Contains(r.Detail, tc.named) {
 			t.Errorf("%v: %+v, want a GAP naming %s", tc.env, r, tc.named)

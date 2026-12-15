@@ -1092,8 +1092,20 @@ below.
     copy), emit `ignore-extension=true` on npm 12+ / `< 11.2` / unknown versions,
     and warn on wildcard `min-release-age-exclude` globs; user applies write
     file-backed `go/env` (`~/.config/go/env` on Linux, `~/Library/Application Support/go/env`
-    on macOS) with `GOTOOLCHAIN=local` and checksum defaults, omitting `GOFLAGS`
-    (decision 24).
+    on macOS). The defaults include `GOTOOLCHAIN=local` and checksum settings
+    and omit `GOFLAGS` (decision 24). Existing keys win, including a different
+    proxy or a weaker setting. Apply adds only missing keys and saves a private
+    copy before changing a personal file (decision 39). Verify reports a
+    conflicting setting by key, without printing its value. Rerunning apply
+    preserves that setting. The toolchain query runs separately so that the
+    remaining Go checks can use the installed toolchain.
+  - Both v2 headers on Cargo's `cooldown.toml` are recognised. A complete
+    file alone leaves the age gate at `GAP` because the file belongs to
+    cargo-cooldown. Native Cargo configuration is separate (decision 42).
+  - The Bun install checks and the runtime checks have separate rows.
+    Without wrappers, the runtime auto-install and bunx rows are toolchain
+    gaps even when install settings are present. A missing standalone
+    bunx still leaves `bun x` available when Bun is installed.
 
 ## Known limits
 

@@ -56,7 +56,7 @@ func invSetups(t *testing.T) map[string][]invSetup {
 			{tools: d60YarnShim.tools, files: d60YarnShim.files, links: d60YarnShim.links}},
 		"bun": {{tools: map[string]map[string]string{"bun": {"--version": "1.4.5\n"}},
 			files: map[string]string{"/home/u/.bunfig.toml": "[install]\nignoreScripts = true\nminimumReleaseAge = 172800\n"}}},
-		"go":             {{tools: map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}}},
+		"go":             {{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}}},
 		"cargo":          {cargo},
 		"cargo-cooldown": {cargo},
 		"rustup":         {cargo},
@@ -91,7 +91,7 @@ func invSetups(t *testing.T) map[string][]invSetup {
 		"asdf":   {invShim("/home/u/.asdf/shims", d59NpmPrefix, nil)},
 		"mise":   {invShim("/home/u/.local/share/mise/shims", d59NpmPrefix, nil)},
 		"volta":  {invShim("/home/u/.volta/bin", d59NpmPrefix, nil)},
-		"goenv":  {invShim("/home/u/.goenv/shims", map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}, nil)},
+		"goenv":  {invShim("/home/u/.goenv/shims", map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, nil)},
 		"proto":  {invShim("/home/u/.proto/shims", d59NpmPrefix, nil)},
 	}
 }
@@ -187,7 +187,7 @@ func invNames(detail, name string) bool {
 
 // The outcomes TestD60_InventoryAgrees tells apart, strongest first.
 const (
-	invSawGap      = "GAP"     // a gate row turned GAP naming it
+	invSawGap      = "GAP"     // a GAP row newly named it
 	invSawHook     = "NAMED-R" // the redirect row named it
 	invSawSelector = "NAMED-S" // the version-manager row named it
 	invSawFamily   = "NAMED-F" // the unreviewed-variables row named it
@@ -226,9 +226,9 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 	if strings.Contains(d54Text(t, rep), "zzv") && !invShown[name] {
 		t.Errorf("%s: a value is printed", name)
 	}
-	was := map[string]string{}
+	was := map[string]Row{}
 	for _, r := range base.Rows {
-		was[r.Protection] = r.Status
+		was[r.Protection] = r
 	}
 	saw := invSawNone
 	rank := func(s string) int { return slices.Index(invSawRank, s) }
@@ -268,14 +268,15 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 			}
 			continue
 		}
-		st, ok := was[r.Protection]
+		prev, ok := was[r.Protection]
 		switch {
-		case st == StatusOK && pre631(r) != r && invNames(r.Detail, name):
+		case prev.Status == StatusOK && pre631(r) != r && invNames(r.Detail, name):
 			// An OK gate row WEAK only for the unvouched name: what the
 			// name's own row says (named, or the unvouched row) counts.
-		case r.Status == StatusGAP && st != StatusGAP && invNames(r.Detail, name):
+		// A switch may add its own reason to an existing tool GAP.
+		case r.Status == StatusGAP && invNames(r.Detail, name) && (prev.Status != StatusGAP || !invNames(prev.Detail, name)):
 			better(invSawGap)
-		case !ok || st != r.Status:
+		case !ok || prev.Status != r.Status:
 			better(invSawChanged)
 		}
 	}

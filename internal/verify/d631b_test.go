@@ -311,7 +311,7 @@ func TestD631_HonestSessionNames(t *testing.T) {
 // is named even where no tool reads it as its temporary directory (go
 // alone). CONTROL: with TMP vouched at any value, go's row stays OK.
 func TestD631_TmpNamedAlone(t *testing.T) {
-	gs := d631Setup{tools: map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
+	gs := d631Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
 	d631Base(t, gs, "go toolchain switching")
 	rep, _ := d631Run(t, d631With(gs, map[string]string{"TMP": "/work/zzv-tmp"}))
 	if r := zfu3Row(rep, "go toolchain switching"); r.Status != StatusWEAK || !strings.Contains(r.Detail, "TMP") {

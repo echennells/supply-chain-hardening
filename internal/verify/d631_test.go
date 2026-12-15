@@ -365,7 +365,7 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 	}
 	// The temporary directory where no node tool is found (nothing names
 	// it): every tool's rows.
-	gs := d631Setup{tools: map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
+	gs := d631Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
 	gbase := d631Base(t, gs, "go toolchain switching")
 	for _, v := range []string{"/work/zzv", "/tmp/user/1000"} {
 		rep, _ := d631Run(t, d631With(gs, map[string]string{"TMPDIR": v}))
@@ -750,7 +750,7 @@ func TestD631_FollowsInstalledRelease(t *testing.T) {
 // CONTROL: on 4645c54 none is followed (goenv and proto are not managers
 // there, INFO-2).
 func TestD631_FollowsEachManager(t *testing.T) {
-	goAlt := map[string]string{d60GoEnvArgs: strings.Replace(d60GoEnvOut, "local", "auto", 1)}
+	goAlt := map[string]string{"env GOTOOLCHAIN": "auto", d60GoEnvArgs: d60GoEnvOut}
 	for _, tc := range []struct {
 		label, shim, tool, sel, val, dir, row string
 		alt                                   map[string]string
@@ -764,7 +764,7 @@ func TestD631_FollowsEachManager(t *testing.T) {
 		{"mise", "/home/u/.local/share/mise/shims", "npm", "MISE_NODE_VERSION", "22.1.0", "/home/u/.local/share/mise/installs/node/22.1.0", "npm lifecycle scripts blocked", d631OldNpm, "#!/bin/sh\n"},
 		{"proto", "/home/u/.proto/shims", "npm", "PROTO_NODE_VERSION", "22.1.0", "/home/u/.proto/tools/node/22.1.0", "npm lifecycle scripts blocked", d631OldNpm, "#!/bin/sh\n"},
 	} {
-		tools := map[string]map[string]string{"npm": d59NpmPrefix["npm"], "go": {d60GoEnvArgs: d60GoEnvOut}}
+		tools := map[string]map[string]string{"npm": d59NpmPrefix["npm"], "go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}
 		maps.Copy(tools, zfu3Pip(t))
 		s := d631Setup{tools: map[string]map[string]string{tc.tool: tools[tc.tool]},
 			files: map[string]string{tc.shim + "/" + tc.tool: tc.body, tc.dir + "/.keep": "x\n"},
@@ -869,7 +869,7 @@ func TestD631_FileValuedExactly(t *testing.T) {
 	if goosDarwin {
 		own = "/home/u/Library/Application Support/go/env"
 	}
-	s := d58Setup{tools: map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}, rows: goRows[:2]}
+	s := d58Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, rows: goRows[:2]}
 	d58Check(t, s, []d58Case{
 		{"its own", map[string]string{"GOENV": own}, nil, nil},
 		{"trailing /", map[string]string{"GOENV": own + "/"}, goRows[:2], []string{"GOENV"}},

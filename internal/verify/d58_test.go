@@ -102,14 +102,16 @@ type d58Setup struct {
 	tools        map[string]map[string]string
 	files, links map[string]string
 	rows         []string
+	gapAtRest    bool // the tool by itself already reports a GAP
 }
 
 func d58Check(t *testing.T, s d58Setup, cases []d58Case) {
 	t.Helper()
 	base := d58Run(t, s.tools, nil, s.files, s.links)
 	for _, p := range s.rows {
-		if r := zfu3Row(base, p); r.Protection == "" || r.Status == StatusGAP || r.Status == StatusNA {
-			t.Fatalf("clean session: %q is %+v; the stub should make it OK or WEAK", p, r)
+		r := zfu3Row(base, p)
+		if r.Protection == "" || r.Status == StatusNA || (r.Status == StatusGAP) != s.gapAtRest || has58(r.Detail) {
+			t.Fatalf("clean session: %q is %+v, want a tool answer with gapAtRest=%t", p, r, s.gapAtRest)
 		}
 	}
 	for _, tc := range cases {
@@ -412,7 +414,7 @@ func TestD58_BundlerConfig(t *testing.T) {
 // 8465114 both go rows keep their status where GOTOOLCHAIN is set.
 func TestD58_GoEnv(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"go": {
-		d60GoEnvArgs: d60GoEnvOut,
+		"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut,
 	}}, files: map[string]string{"/work/zzv-go/env": "GONOSUMDB=*\n"}, links: map[string]string{"/work/zzv-loop": "zzv-loop"},
 		rows: []string{"go checksum verification", "go toolchain switching"}}
 	d58Check(t, s, []d58Case{

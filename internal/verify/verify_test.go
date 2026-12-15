@@ -237,6 +237,8 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 				return "pip 24.0 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip config list":
 				return "global.only-binary=':all:'\n", true
+			case strings.HasSuffix(bin, "/go") && joined == "env GOTOOLCHAIN":
+				return "local", true
 			case strings.HasSuffix(bin, "/go") && strings.HasPrefix(joined, "env -json"):
 				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "--version"):
@@ -848,6 +850,8 @@ func TestRound1RegressionFixes(t *testing.T) {
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
 					// Only wheel.only-binary (wrong section) and no uploaded-prior-to!
 					return "wheel.only-binary=':all:'\n", true
+				case strings.HasSuffix(bin, "/go") && j == "env GOTOOLCHAIN":
+					return "local", true
 				case strings.HasSuffix(bin, "/go") && strings.HasPrefix(j, "env -json"):
 					return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":""}`, true
 				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):

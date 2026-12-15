@@ -1129,7 +1129,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
 	// and non-login/non-PAM shells; omits GOFLAGS=-mod=readonly).
-	addWrite(goEnvPath(home, xdg), "go-env", "0644", "", render.GoEnvMarker, "go toolchain and checksum hardening", false)
+	// Decision 39: an existing go/env keeps every key it sets; sch adds the
+	// ones it does not set (after a 0600 copy, for remove). DECISION FOR ERIC
+	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
+	ensureParent(goEnvPath(home, xdg))
+	steps = append(steps, plan.Step{
+		Op:      plan.WriteFile,
+		Dest:    goEnvPath(home, xdg),
+		Content: strPtr("go-env"),
+		Owner:   own,
+		Mode:    "0644",
+		Merge:   plan.MergeGoEnv,
+		Reason:  "go toolchain and checksum hardening",
+	})
 
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
 	// The gates are v2's role's: mvn, gradle, dotnet or java found on the
