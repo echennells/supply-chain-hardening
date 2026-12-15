@@ -257,12 +257,15 @@ type shimSite struct {
 // check and selector forwarding. A manager drops its own shim directory
 // before handing over. Visit each executable path at most once.
 func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
-	type program struct{ name, path string }
-	queue := []program{{tool, virt}}
+	type program struct {
+		name, path string
+		forward    bool
+	}
+	queue := []program{{tool, virt, true}}
 	seen := map[string]bool{virt: true}
 	skip := map[string]bool{}
 	var sites []shimSite
-	next := func(name, what string) string {
+	next := func(name, what string, forward bool) string {
 		i, path, file := c.shellHit(name, skip)
 		if i < 0 {
 			return ""
@@ -275,7 +278,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		}
 		if !seen[path] {
 			seen[path] = true
-			queue = append(queue, program{name, path})
+			queue = append(queue, program{name, path, forward})
 		}
 		return ""
 	}
@@ -283,7 +286,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		cur := queue[0]
 		queue = queue[1:]
 		if prog := envInterpreter(c.head(cur.path)); prog != "" {
-			if why := next(prog, cur.name+" with "+prog); why != "" {
+			if why := next(prog, cur.name+" with "+prog, cur.forward); why != "" {
 				return nil, why
 			}
 		}
@@ -292,11 +295,13 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 			if !ok {
 				continue
 			}
-			sites = append(sites, shimSite{m, root})
-			if c.mayHandOver(m, root) {
+			if cur.forward {
+				sites = append(sites, shimSite{m, root})
+			}
+			if check, forward := c.handOver(m, root, cur.name); check {
 				skip[filepath.Dir(cur.path)] = true
 				what := "the " + cur.name + " that the " + m.name + " shim hands over to (the next one on PATH)"
-				if why := next(cur.name, what); why != "" {
+				if why := next(cur.name, what, cur.forward && forward); why != "" {
 					return nil, why
 				}
 			}
@@ -337,7 +342,8 @@ func envInterpreter(head string) string {
 	return ""
 }
 
-// mayHandOver reports whether m's shim under root may run the next copy on
+// handOver reports whether to check the next copy and whether to follow
+// its selectors. The copy check includes any plausible handoff on
 // PATH: volta with VOLTA_BYPASS set at any value (run/mod.rs get_executor:
 // var_os().is_some()) or without a default platform
 // (tools/user/platform.json; run/node.rs and npm.rs take the system PATH
@@ -345,7 +351,7 @@ func envInterpreter(head string) string {
 // the global version file (<root>/version, "system" when there is none),
 // names "system"; asdf and mise where the home's .tool-versions, or mise's
 // global config.toml, names "system" anywhere.
-func (c *runCtx) mayHandOver(m versionManager, root string) bool {
+func (c *runCtx) handOver(m versionManager, root, command string) (check, forward bool) {
 	// read: the file's text; absent when it is not there; a file verify
 	// cannot read counts as naming "system".
 	read := func(p string) (body string, absent bool) {
@@ -366,17 +372,20 @@ func (c *runCtx) mayHandOver(m versionManager, root string) bool {
 	switch m.name {
 	case "volta":
 		if _, set := c.env["VOLTA_BYPASS"]; set {
-			return true
+			return true, true
 		}
 		body, absent := read(filepath.Join(root, "tools", "user", "platform.json"))
-		return absent || hasSystem(body)
+		check = absent || hasSystem(body)
+		return check, check
 	case "pyenv", "nodenv", "rbenv", "goenv":
 		if v := c.env[m.release]; v != "" {
-			return hasSystem(v)
+			check = hasSystem(v)
+			return check, check
 		}
 		// No global version file reads as "", which is "system" too.
 		body, _ := read(filepath.Join(root, "version"))
-		return strings.TrimSpace(body) == "" || hasSystem(body)
+		check = strings.TrimSpace(body) == "" || hasSystem(body)
+		return check, check
 	case "asdf", "mise":
 		files := []string{filepath.Join(c.opts.Home, ".tool-versions")}
 		if m.name == "mise" {
@@ -384,11 +393,44 @@ func (c *runCtx) mayHandOver(m versionManager, root string) bool {
 		}
 		for _, f := range files {
 			if body, _ := read(f); hasSystem(body) {
-				return true
+				if m.name == "asdf" {
+					return true, c.asdfSystem(m, root, command, body)
+				}
+				return true, true
 			}
 		}
 	}
-	return false
+	return false, false
+}
+
+// asdfSystem distinguishes a system selection for this command from an
+// unrelated entry in the same file. A followed version takes precedence.
+// Retain the conservative check for unknown plugins or unreadable files.
+func (c *runCtx) asdfSystem(m versionManager, root, command, body string) bool {
+	plugin := command
+	switch command {
+	case "go":
+		plugin = "golang"
+	case "node", "npm", "npx":
+		plugin = "nodejs"
+	case "python3", "pip", "pip3":
+		plugin = "python"
+	case "gem", "bundle", "bundler":
+		plugin = "ruby"
+	case "cargo", "rustup":
+		plugin = "rust"
+	}
+	if slices.Contains(c.followFor(m, root), "ASDF_"+asciiUpper(plugin)+"_VERSION") {
+		return false
+	}
+	for _, line := range strings.Split(body, "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		fields := strings.Fields(line)
+		if len(fields) > 1 && fields[0] == plugin {
+			return slices.Contains(fields[1:], "system")
+		}
+	}
+	return true
 }
 
 // xdgConfigDir is the session's XDG config directory: XDG_CONFIG_HOME where

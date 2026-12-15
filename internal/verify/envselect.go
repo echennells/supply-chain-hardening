@@ -278,7 +278,7 @@ func (c *runCtx) followFor(m versionManager, root string) (names []string) {
 		add("MISE_INSTALLS_DIR")
 	}
 	// A pass-through flag can select by presence alone. Preserve the
-	// difference between absent and empty, as mayHandOver does for Volta.
+	// difference between absent and empty, as handOver does for Volta.
 	for _, k := range m.passOn {
 		if _, set := c.env[k]; set {
 			add(k)

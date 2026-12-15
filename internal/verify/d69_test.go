@@ -286,3 +286,38 @@ func TestD69_NamesWithMultipleMatches(t *testing.T) {
 		t.Error("inventory suffix hid a Go prefix")
 	}
 }
+
+func TestD69_RegistryReadersIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		tool, ver string
+		warn      bool
+	}{
+		{"pnpm", "11.29.1", false},
+		{"pnpm", "12.29.0", true},
+		{"yarn", "4.19.0", false},
+		{"yarn", "1.22.22", true},
+		{"bun", "", true},
+	} {
+		for _, st := range invSetups(t)[tc.tool] {
+			if st.ver != tc.ver {
+				continue
+			}
+			for _, npm := range []bool{false, true} {
+				s := d631Setup{tools: maps.Clone(st.tools), files: st.files}
+				if npm {
+					s.tools["npm"] = d59NpmPrefix["npm"]
+				}
+				const key = "npm_config_registry"
+				base, _ := d631Run(t, s)
+				rep, _ := d631Run(t, d631With(s, map[string]string{key: "https://registry.npmjs.org/"}))
+				warn := invNames(zfu3Row(rep, "env unreviewed tool variables").Detail, key)
+				if warn != tc.warn || npm && zfu3Row(rep, "npm age gate") != zfu3Row(base, "npm age gate") {
+					t.Errorf("%s %s with npm=%t: warning %t, want %t and unchanged npm", tc.tool, tc.ver, npm, warn, tc.warn)
+				}
+				if !tc.warn && !slices.Equal(d631GateOK(rep), d631GateOK(base)) {
+					t.Errorf("%s %s with npm=%t: inactive registry changed gates", tc.tool, tc.ver, npm)
+				}
+			}
+		}
+	}
+}

@@ -102,10 +102,9 @@ var envFamilies = []envFamily{
 					return sameCleanPath(v, c.npmOwn("init-module")) || (c.opts.Home != "" && sameCleanPath(v, filepath.Join(c.opts.Home, ".npm-init.js")))
 				}},
 			"npm-globalconfig": {why: famVerNpm + ": pnpm 10 run passes its own npm-globalconfig to scripts and pnpm 10 does not read it back (MEASURED, x6-more.sh: a pnpmfile= and a minimum-release-age=0 in the file it named were not taken); npm has no such setting"},
-			"registry": {why: famVerNpm + ": the registry; only the one npm or pnpm uses anyway (pnpm run passes it on)",
+			"registry": {why: famVerNpm + ": the registry; compare the value separately for each reader",
 				ok: func(c *runCtx, v string) bool {
-					changed, read := c.registryReaders(v)
-					return read && len(changed) == 0
+					return len(c.registryReaders(v)) == 0
 				}},
 			"node-gyp": {why: famVerNpm + ": the node-gyp a build runs; only the one bundled with the npm or pnpm verify found (npm run and pnpm run pass theirs on)",
 				ok: func(c *runCtx, v string) bool { return c.ownNodeGyp(v) }},
@@ -248,22 +247,25 @@ func switchMatches(sw codeSwitch, name string) bool {
 	return envKey(name) == envKey(sw.name)
 }
 
-// registryReaders compares the session registry with each reader's
-// own default. Agreement with one says nothing about the other.
-func (c *runCtx) registryReaders(v string) (changed []string, read bool) {
-	if c.readerFound("npm") {
-		read = true
-		if v == "" || v != c.npmOwn("registry") {
-			changed = append(changed, "npm")
-		}
+// registryReaders lists the readers for which npm_config_registry is
+// unconfirmed. Only npm and pnpm 10 report comparable registry settings.
+// pnpm 11 and modern Yarn use their own config prefixes. Keep the warning
+// for the pnpm 12 installer, Yarn Classic and Bun (envinventory_list.go).
+func (c *runCtx) registryReaders(v string) (changed []string) {
+	if c.readerFound("npm") && (v == "" || v != c.npmOwn("registry")) {
+		changed = append(changed, "npm")
 	}
-	if c.readerFound("pnpm") && (c.pnpmVer == nil || pnpmIs10(c)) {
-		read = true
-		if v == "" || v != c.pnpmOwn("registry") {
-			changed = append(changed, "pnpm")
-		}
+	if c.readerFound("pnpm") && (pnpmFrom12(c) || pnpmIs10(c) && (v == "" || v != c.pnpmOwn("registry"))) {
+		changed = append(changed, "pnpm")
 	}
-	return changed, read
+	if c.readerFound("yarn") && !c.yarnModern {
+		changed = append(changed, "yarn")
+	}
+	if c.readerFound("bun") {
+		changed = append(changed, "bun")
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 // envReviewed reports whether name, in family f as key with value v, is one

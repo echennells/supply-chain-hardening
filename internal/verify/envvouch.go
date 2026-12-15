@@ -786,9 +786,7 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 		return c.settingTools(asciiUpper(name))
 	}
 	if envKey(name) == "npm registry" {
-		if changed, read := c.registryReaders(c.env[name]); read {
-			return changed, true
-		}
+		return c.registryReaders(c.env[name]), true
 	}
 	readers := invReaders(name)
 	// The default GitHub endpoints are vouched. A different endpoint

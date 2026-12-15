@@ -424,6 +424,7 @@ func (c *runCtx) checkYarn() {
 			fmt.Sprintf("yarn %s is Yarn Classic and ignores .yarnrc.yml entirely (needs Yarn 4.10+ for age gate)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
+		c.yarnModern = true
 		esOut, esOK := c.runTool(bin, c.childEnv, "config", "get", "enableScripts")
 		// ZFU2-2, decision 52: Yarn reads its YARN_ names in any case
 		// (envcase.go), and verify asks it with a clean environment.

@@ -114,3 +114,37 @@ func TestSelectorHandOver(t *testing.T) {
 		t.Error("an unavailable second selector must remain unconfirmed")
 	}
 }
+
+func TestSelectorAsdfSystemPerTool(t *testing.T) {
+	s := d631Setup{
+		tools: map[string]map[string]string{"go": d631All(t).tools["go"]},
+		files: map[string]string{
+			"/home/u/.asdf/shims/go":                     "#!/bin/sh\n",
+			"/home/u/.asdf/installs/golang/1.24.0/.keep": "x",
+			"/home/u/.goenv/shims/go":                    "#!/bin/sh\n",
+		},
+		env: map[string]string{
+			"PATH":          "/home/u/.asdf/shims:/home/u/.goenv/shims:/usr/bin",
+			"GOENV_VERSION": "missing", "ASDF_GOLANG_VERSION": "1.24.0",
+		},
+	}
+	for _, body := range []string{"golang 1.24.0\npython system\n", "golang system\n", "golang 1.24.0 # system\n"} {
+		s.files["/home/u/.tool-versions"] = body
+		rep, _ := d631Run(t, s)
+		r := zfu3Row(rep, d64Selectors)
+		if r.Status != StatusOK || invNames(r.Detail, "GOENV_VERSION") || zfu3Row(rep, "go checksum verification").Status != StatusOK {
+			t.Errorf("explicit Go selection with %q: %+v", body, r)
+		}
+	}
+	delete(s.env, "ASDF_GOLANG_VERSION")
+	s.files["/home/u/.tool-versions"] = "golang 1.24.0\npython system\n"
+	rep, _ := d631Run(t, s)
+	if zfu3Row(rep, "go checksum verification").Status != StatusOK {
+		t.Error("Python selected the downstream Go shim")
+	}
+	s.files["/home/u/.tool-versions"] = "python 3.11.0\ngolang system\n"
+	rep, _ = d631Run(t, s)
+	if zfu3Row(rep, "go checksum verification").Status != StatusWEAK || !invNames(zfu3Row(rep, d64Selectors).Detail, "GOENV_VERSION") {
+		t.Error("missed an actual downstream Go selection")
+	}
+}
