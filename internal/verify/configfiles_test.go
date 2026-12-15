@@ -344,6 +344,13 @@ func TestGoIndependentResults(t *testing.T) {
 				t.Helper()
 				r := findRow(t, rep, name)
 				i := slices.Index(rep.Rows, r)
+				evidence := EvidenceParsed
+				if class == ClassToolchain || class == ClassConfig && tc.key != "" {
+					evidence = EvidencePresent
+				}
+				if r.Evidence != evidence {
+					t.Errorf("%s: want %s evidence, got %+v", name, evidence, r)
+				}
 				if r.Status != status || rep.meta[i].class != class {
 					t.Errorf("want %s/%s, got %+v class %q", status, class, r, rep.meta[i].class)
 				}

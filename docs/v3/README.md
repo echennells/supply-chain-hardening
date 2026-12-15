@@ -1118,7 +1118,8 @@ below.
     value `local` passes. The toolchain query runs separately so that the
     remaining Go checks can use the installed toolchain. If the checksum
     query fails, verify still reports the toolchain result and any known
-    session overrides.
+    session overrides. A failed query or an override observed only in the
+    session uses `PRESENT` evidence. A setting reported by Go uses `PARSED`.
   - Both v2 headers on Cargo's `cooldown.toml` are recognised. A complete
     file alone leaves the age gate at `GAP` because the file belongs to
     cargo-cooldown. Native Cargo configuration is separate (decision 42).

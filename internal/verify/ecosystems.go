@@ -1381,11 +1381,11 @@ func (c *runCtx) checkGo() {
 		badSum = append(badSum, "GOPRIVATE")
 	}
 	if len(badSumEnv) > 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
+		c.report.add(StatusGAP, EvidencePresent, "go checksum verification",
 			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
 			rowMeta{class: ClassConfig})
 	} else if !jsonOK {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
+		c.report.add(StatusGAP, EvidencePresent, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
 	} else if vals["GO111MODULE"] == "off" {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
@@ -1405,11 +1405,11 @@ func (c *runCtx) checkGo() {
 	// whitespace in a file value, including the CR in a CRLF file.
 	tc := strings.TrimSuffix(tcOut, "\n")
 	if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
-		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
+		c.report.add(StatusGAP, EvidencePresent, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})
 	} else if !tcOK {
-		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env GOTOOLCHAIN failed", rowMeta{class: ClassToolchain})
+		c.report.add(StatusGAP, EvidencePresent, "go toolchain switching", "go env GOTOOLCHAIN failed", rowMeta{class: ClassToolchain})
 	} else if tc == "local" {
 		c.report.add(StatusOK, EvidenceParsed, "go toolchain switching",
 			"go reports GOTOOLCHAIN=local (survives stripped env via go/env)", rowMeta{})
