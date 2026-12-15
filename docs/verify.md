@@ -170,10 +170,11 @@ option that names the directory, such as `dotnet nuget config
 --working-directory`). A tool still runs in the project only where it was
 measured to read nothing there but settings.
 
-**Which copy it asks (decisions 66 and 67).** It asks the copy of each tool the
-shell would run: it searches the session's `PATH` as it is, entry by entry, as
+**Which copy `sch verify` asks (v3, decisions 66 and 67).** It asks the copy
+of each tool the shell would run. It searches the session's `PATH` as it is, entry by entry, as
 the shell does. When that copy is in a project directory, it runs no copy of the
-tool, and that tool's rows are `GAP`: "the shell would run npm from a project
+tool. Its rows show `GAP` with `PRESENT` evidence because the tool was never
+queried. For example, "the shell would run npm from a project
 directory; verify does not run project code (decision 66)". The directory is
 not printed. A project directory is a `PATH` entry that is empty, relative or
 has `..` (the shell reads those from the working directory), a directory inside

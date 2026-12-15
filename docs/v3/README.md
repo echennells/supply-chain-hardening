@@ -759,6 +759,9 @@ root-owned system configs.
     Results are tracked per tool. If two
     installations of a version manager differ, the report names each
     tool that received the selector and each tool that did not.
+    A file-only check can find a shim without asking it for a release.
+    With a selector set, the row then shows `WEAK` and identifies the
+    unqueried shim separately from tools that received the selector.
     Explicitly naming asdf's default `~/.asdfrc` file leaves the same
     check in place. Review 7 MEASURED `NODENV_VERSION`
     running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
@@ -798,12 +801,10 @@ root-owned system configs.
     gate was on (MEASURED, x7-sw.sh). `COREPACK_ROOT` stays on the reviewed
     list: set by hand, pnpm stops switching releases, and yarn 4 runs it
     inside scripts only.
-  - Not flagged: a build toolchain variable (`CC`, `CGO_*`, `RUSTFLAGS`,
-    `PYTHON` for node-gyp) is used only in a build, which runs only where
-    the gates let it, or always (cargo build scripts, Ruby extensions,
-    cgo); git's own variables, which git reads the same way through
-    `~/.gitconfig` for any clone; `no_proxy`, which can only exempt hosts
-    from a proxy.
+  - Decision 69 also covers build and Git settings. Shared names such
+    as `CC` and `CXX` can affect every tool. Git settings follow the
+    exceptions for reviewed names and complete display groups above.
+    Both `no_proxy` and `NO_PROXY` are reviewed.
   - The layer's own names count as reviewed only where the propagation row
     compared their values (ZFU2f-10).
   - Still deferred, to decision 63.2: keys that choose code

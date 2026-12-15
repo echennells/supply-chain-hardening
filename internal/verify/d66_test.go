@@ -365,3 +365,53 @@ func TestD66_ToolsPathHasNoProjectDir(t *testing.T) {
 		t.Errorf("sh in a project directory: want WEAK naming PATH, got %+v", r)
 	}
 }
+
+// Derive the rows from genuinely absent tools. Using the grading table here
+// would let a missing row go unnoticed in both the check and its test.
+func TestD66_AbsentAndSkippedTools(t *testing.T) {
+	absent, _ := d631Run(t, d631Setup{})
+	files := map[string]string{}
+	for _, name := range []string{"npm", "yarn", "pnpm", "bun", "bunx", "uv", "python3", "poetry", "go", "composer", "bundle", "cargo", "deno", "mvn", "gradle", "dotnet"} {
+		files["/work/ws/node_modules/.bin/"+name] = "#!/bin/sh\n"
+	}
+	skipped, seen := d631Run(t, d631Setup{
+		files: files,
+		env:   map[string]string{"PATH": "/work/ws/node_modules/.bin:/usr/bin"},
+	})
+	if len(seen) != 0 {
+		t.Fatalf("unexpected tool calls: %v", slices.Sorted(maps.Keys(seen)))
+	}
+	for _, label := range []string{"uv", "bundler local config override"} {
+		if r := zfu3Row(absent, label); r.Status != StatusNA || !strings.HasSuffix(r.Detail, " not installed") {
+			t.Fatalf("absent control for %s: %+v", label, r)
+		}
+	}
+	for _, r := range absent.Rows {
+		if r.Status != StatusNA || !strings.HasSuffix(r.Detail, " not installed") {
+			continue
+		}
+		got := zfu3Row(skipped, r.Protection)
+		if got.Status != StatusGAP || got.Evidence != EvidencePresent || !strings.Contains(got.Detail, "from a project directory") {
+			t.Errorf("%s: want GAP explaining the skipped copy, got %+v", r.Protection, got)
+		}
+	}
+}
+
+func TestD66_SkippedUVCounts(t *testing.T) {
+	s := d631Setup{
+		files: map[string]string{"/work/ws/node_modules/.bin/uv": "#!/bin/sh\n"},
+		env:   map[string]string{"PATH": "/work/ws/node_modules/.bin:/usr/bin"},
+	}
+	rep, _ := d631Run(t, s)
+	if r := findRow(t, rep, "uv"); r.Status != StatusGAP || r.Evidence != EvidencePresent {
+		t.Errorf("skipped uv: %+v", r)
+	}
+	if !slices.Contains(rep.Result.ToolsSeen, "uv") || rep.ExitCode(false, "config") != 1 {
+		t.Errorf("skipped uv missing from result: %+v", rep.Result)
+	}
+	s.files = nil
+	control, _ := d631Run(t, s)
+	if slices.Contains(control.Result.ToolsSeen, "uv") || rep.Result.Gaps != control.Result.Gaps+1 {
+		t.Errorf("skipped %+v, absent %+v", rep.Result, control.Result)
+	}
+}

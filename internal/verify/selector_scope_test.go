@@ -148,3 +148,32 @@ func TestSelectorAsdfSystemPerTool(t *testing.T) {
 		t.Error("missed an actual downstream Go selection")
 	}
 }
+
+// A shim on PATH does not establish that verify asked it for a release.
+// Keep a real query in the second case to check the per-tool distinction.
+func TestSelectorPresenceOnly(t *testing.T) {
+	s := d631Setup{
+		files: map[string]string{
+			"/home/u/.asdf/shims/cargo":                "#!/bin/sh\n",
+			"/home/u/.asdf/installs/rust/1.90.0/.keep": "x",
+		},
+		env: map[string]string{"PATH": "/home/u/.asdf/shims:/usr/bin", "ASDF_RUST_VERSION": "1.90.0"},
+	}
+	for _, mixed := range []bool{false, true} {
+		if mixed {
+			s.files["/home/u/.asdf/shims/go"] = "#!/bin/sh\n"
+			s.tools = d631All(t).tools
+		}
+		rep, seen := d631Run(t, s)
+		r := findRow(t, rep, d64Selectors)
+		if _, ok := seen["cargo"]; ok {
+			t.Error("unexpected Cargo invocation")
+		}
+		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "not queried") || !strings.Contains(r.Detail, "asdf shim: cargo") || strings.Contains(r.Detail, "1.90.0") {
+			t.Errorf("presence-only shim: %+v", r)
+		}
+		if mixed != slices.Contains(seen["go"], "ASDF_RUST_VERSION=1.90.0") || mixed != strings.Contains(r.Detail, "verify followed ASDF_RUST_VERSION (asdf shim: go)") {
+			t.Errorf("mixed=%v: query and report disagree: %+v", mixed, r)
+		}
+	}
+}

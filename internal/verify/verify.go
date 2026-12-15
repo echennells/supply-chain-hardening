@@ -104,9 +104,11 @@ type runCtx struct {
 	// follow: the selectors verify passes to each version manager's shim it
 	// runs, by host path (envselect.go).
 	follow map[string][]string
-	// shimPass records the names actually forwarded, by manager and
+	// shimPass records eligible selectors until the queries finish, by manager and
 	// tool. Two tools can have different installations of one manager.
 	shimPass map[string]map[string][]string
+	// pendingShims tracks discovered shims by host path until the first query.
+	pendingShims map[string]string
 	// Decision 66 (shellpath.go): the session's PATH as the shell searches
 	// it (cwdPath: an entry is empty, relative or has ".."), the project
 	// directories seen, and why verify did not ask each tool it did not ask.
@@ -175,6 +177,7 @@ func Run(opts Options) Report {
 		envNamed:     map[string]bool{},
 		follow:       map[string][]string{},
 		shimPass:     map[string]map[string][]string{},
+		pendingShims: map[string]string{},
 		report:       &rep,
 	}
 
@@ -204,6 +207,7 @@ func Run(opts Options) Report {
 		// selectors verify follows (envselect.go), so it answers for the
 		// release that runs in the session.
 		c.runTool = func(bin string, env []string, args ...string) (string, bool) {
+			delete(c.pendingShims, bin)
 			return run(bin, append(slices.Clone(env), c.follow[bin]...), args...)
 		}
 		c.xdg = c.resolveXDG()

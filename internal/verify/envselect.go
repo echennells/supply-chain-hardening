@@ -314,6 +314,7 @@ func (c *runCtx) noteShims(tool, bin string, sites []shimSite) {
 	}
 	sort.Strings(env)
 	c.follow[bin] = slices.Compact(env)
+	c.pendingShims[bin] = tool
 }
 
 // selectorsSet returns the selectors of m the session sets.
@@ -368,7 +369,13 @@ func (m versionManager) selectorsSet(c *runCtx) []string {
 // followed each one, so the rows describe the release that runs; WEAK,
 // naming the others (values omitted), where it did not.
 func (c *runCtx) checkVersionSelectors() {
-	var parts, followedParts []string
+	// File-only checks discover shims without calling them. Keep these
+	// tools in the report but count none of their selectors as forwarded.
+	unasked := map[string]bool{}
+	for _, tool := range c.pendingShims {
+		unasked[tool] = true
+	}
+	var parts, followedParts, presence []string
 	for _, m := range versionManagers {
 		shims := c.shimPass[m.name]
 		if len(shims) == 0 {
@@ -380,6 +387,16 @@ func (c *runCtx) checkVersionSelectors() {
 		}
 		selectors := m.selectorsSet(c)
 		for tool, followed := range shims {
+			if unasked[tool] {
+				shims[tool] = nil
+				for _, n := range selectors {
+					c.envNamed[n] = true
+				}
+				if len(selectors) > 0 {
+					presence = append(presence, fmt.Sprintf("%s (%s shim: %s)", envNameList(selectors), m.name, tool))
+				}
+				continue
+			}
 			for _, n := range followed {
 				c.envOK[n] = true
 			}
@@ -403,11 +420,21 @@ func (c *runCtx) checkVersionSelectors() {
 	}
 	sort.Strings(parts)
 	sort.Strings(followedParts)
+	sort.Strings(presence)
 	followedNote := ""
 	if len(followedParts) > 0 {
 		followedNote = "verify followed " + strings.Join(followedParts, "; ") + ", asking the release each picks (decision 63.1)"
 	}
 	switch {
+	case len(presence) > 0:
+		detail := "Shims found but not queried (selector names only, values omitted): " + strings.Join(presence, "; ")
+		if len(parts) > 0 {
+			detail += ". Queried without these settings: " + strings.Join(parts, "; ")
+		}
+		if followedNote != "" {
+			detail += ". " + followedNote
+		}
+		c.report.add(StatusWEAK, EvidencePresent, "env version-manager selectors", detail, rowMeta{skipTools: true})
 	case len(parts) > 0:
 		detail := "caller environment sets variable(s) that pick the release a version manager's shim runs, or the code or files it reads, which verify does not follow (names only, values omitted): " + strings.Join(parts, "; ")
 		if followedNote == "" {
