@@ -322,7 +322,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	if r.Result.Gaps > 0 {
 		fmt.Fprintf(w, "RESULT: %d gap(s) — protections NOT in effect %s.\n", r.Result.Gaps, r.Scope)
 		cfgGaps, tcGaps := r.GapCounts()
-		fmt.Fprintf(w, "        %d fixable by re-running sch apply, %d no configuration can close (tool too old, does not run, or needs wrapper).\n", cfgGaps, tcGaps)
+		fmt.Fprintf(w, "        %d configuration gap(s), %d toolchain gap(s). See the affected rows for details.\n", cfgGaps, tcGaps)
 	} else {
 		fmt.Fprintln(w, "RESULT: no gaps.")
 	}

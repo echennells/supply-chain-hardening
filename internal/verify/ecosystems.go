@@ -826,10 +826,10 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	case hasBunx:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
 			fmt.Sprintf("bunx at %s is not wrapped: `bunx <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunxVirt), wrapper),
-			rowMeta{class: ClassToolchain, skipTools: true})
+			rowMeta{class: ClassToolchain})
 	case c.d66["bunx"] != "":
 		c.report.add(StatusGAP, EvidenceParsed, "bunx fetch-and-execute blocked", c.d66["bunx"],
-			rowMeta{class: ClassConfig, skipTools: true})
+			rowMeta{class: ClassConfig})
 	case hasBun:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
 			fmt.Sprintf("bunx is not on PATH, but bun at %s is not wrapped: `bun x <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunVirt), wrapper),

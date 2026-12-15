@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,6 +101,11 @@ func TestBunRunTimeHolesAreGaps(t *testing.T) {
 			tr.File("/usr/bin/"+tool, "#!/bin/sh\n", 0, 0, 0o755)
 		}
 		rep := userRun(t, tr, nil, stub)
+		for _, tool := range []string{"bun", "bunx"} {
+			if slices.Contains(rep.Result.ToolsSeen, tool) != slices.Contains(c.tools, tool) {
+				t.Errorf("%s: tools_seen = %v, installed %v", c.name, rep.Result.ToolsSeen, c.tools)
+			}
+		}
 		hasBun := len(c.tools) > 0 && c.tools[0] == "bun"
 		rt := findRow(t, rep, "bun runtime auto-install blocked")
 		switch {
@@ -170,6 +176,11 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 		if len(calls) != 2 {
 			t.Errorf("%s: go ran %v", c.name, calls)
 		}
+		var table strings.Builder
+		FormatTable(&table, rep, FormatOptions{})
+		if !strings.Contains(table.String(), "configuration gap(s)") || strings.Contains(table.String(), "fixable by re-running") {
+			t.Errorf("%s: summary must distinguish configuration from toolchain gaps without promising a repair", c.name)
+		}
 		row := findRow(t, rep, "go checksum verification")
 		if row.Status != StatusGAP || !strings.Contains(row.Detail, c.want) {
 			t.Errorf("%s: %+v; want %q", c.name, row, c.want)
@@ -217,6 +228,9 @@ func TestBunRuntimeProjectCopy(t *testing.T) {
 			s.tools[tc.installed] = map[string]string{"--version": "1.4.5\n"}
 		}
 		rep, _ := d631Run(t, s)
+		if tc.project == "bunx" && !slices.Contains(rep.Result.ToolsSeen, "bunx") {
+			t.Error("the skipped bunx copy is missing from tools_seen")
+		}
 		for _, p := range tc.rows {
 			if r := findRow(t, rep, p); r.Status != StatusGAP || !strings.Contains(r.Detail, "project directory") {
 				t.Errorf("project %s, installed %q: %+v", tc.project, tc.installed, r)

@@ -1111,6 +1111,10 @@ below.
     gaps even when install settings are present. A missing standalone
     bunx still leaves `bun x` available when Bun is installed. A skipped
     project copy is reported as a gap with the reason it was skipped.
+    The JSON list `tools_seen` includes a detected bunx executable.
+    When only `bun x` is available, that list includes just Bun for
+    these checks. The summary separates configuration and toolchain
+    gaps. Some configuration changes require editing personal settings.
 
 ## Known limits
 
