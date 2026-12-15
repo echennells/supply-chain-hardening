@@ -1,0 +1,81 @@
+//go:build linux || darwin
+
+package verify
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSelectorSeparateRoots(t *testing.T) {
+	s := d631Setup{
+		tools: map[string]map[string]string{"npm": d59NpmPrefix["npm"], "yarn": zfu3Yarn["yarn"]},
+		files: map[string]string{
+			"/home/u/.nodenv/shims/npm":               "#!/bin/sh\n",
+			"/home/u/.nodenv/versions/22.1.0/.keep":   "x",
+			"/home/u/other/.nodenv/shims/yarn":        "#!/bin/sh\n",
+			"/home/u/other/.nodenv/versions/20/.keep": "x",
+		},
+		env: map[string]string{"PATH": "/home/u/.nodenv/shims:/home/u/other/.nodenv/shims:/usr/bin"},
+	}
+	base := d631Base(t, s, "npm age gate", "yarn age gate")
+	s.env["NODENV_VERSION"] = "22.1.0"
+	rep, calls := d631Run(t, s)
+	const kv = "NODENV_VERSION=22.1.0"
+	if !slices.Contains(calls["npm"], kv) || slices.Contains(calls["yarn"], kv) {
+		t.Fatal("selector did not match installed releases")
+	}
+	r := zfu3Row(rep, d64Selectors)
+	if r.Status != StatusWEAK || !strings.Contains(r.Detail, "NODENV_VERSION (nodenv shim: yarn)") ||
+		!strings.Contains(r.Detail, "verify followed NODENV_VERSION (nodenv shim: npm)") || strings.Contains(r.Detail, "22.1.0") {
+		t.Errorf("wrong per-tool status: %+v", r)
+	}
+	if zfu3Row(rep, "npm age gate") != zfu3Row(base, "npm age gate") || zfu3Row(rep, "yarn age gate").Status != StatusWEAK {
+		t.Errorf("wrong gate scope: npm %v, yarn %v", zfu3Row(rep, "npm age gate"), zfu3Row(rep, "yarn age gate"))
+	}
+}
+
+func TestSelectorInterpreter(t *testing.T) {
+	s := d631Setup{
+		tools: map[string]map[string]string{"npm": d59NpmPrefix["npm"]},
+		files: map[string]string{
+			"/usr/bin/npm":                          "#!/usr/bin/env node\n",
+			"/home/u/.nodenv/shims/node":            "#!/bin/sh\n",
+			"/home/u/.nodenv/versions/22.1.0/.keep": "x",
+		},
+		env: map[string]string{"PATH": "/home/u/.nodenv/shims:/usr/bin"},
+	}
+	for _, version := range []string{"22.1.0", "20.0.0"} {
+		s.env["NODENV_VERSION"] = version
+		rep, calls := d631Run(t, s)
+		r := zfu3Row(rep, d64Selectors)
+		want := StatusWEAK
+		if version == "22.1.0" {
+			want = StatusOK
+		}
+		if slices.Contains(calls["npm"], "NODENV_VERSION="+version) != (want == StatusOK) || r.Status != want ||
+			!invNames(r.Detail, "NODENV_VERSION") || zfu3Row(rep, "npm age gate").Status != want {
+			t.Errorf("node selector %s: %+v, npm %+v", version, r, zfu3Row(rep, "npm age gate"))
+		}
+	}
+}
+
+func TestSelectorDefaultAsdfConfig(t *testing.T) {
+	s := d631Setup{
+		tools: map[string]map[string]string{"npm": d59NpmPrefix["npm"]},
+		files: map[string]string{"/home/u/.asdf/shims/npm": "#!/bin/sh\n"},
+		env:   map[string]string{"PATH": "/home/u/.asdf/shims:/usr/bin"},
+	}
+	base := d631Base(t, s, "npm age gate")
+	s.env["ASDF_CONFIG_FILE"] = "/home/u/.asdfrc"
+	rep, _ := d631Run(t, s)
+	if zfu3Row(rep, "npm age gate") != zfu3Row(base, "npm age gate") || zfu3Row(rep, d64Selectors).Status != "" {
+		t.Error("explicit default changed the grade")
+	}
+	s.env["ASDF_CONFIG_FILE"] += "/"
+	rep, _ = d631Run(t, s)
+	if zfu3Row(rep, "npm age gate").Status != StatusWEAK {
+		t.Error("a trailing slash is not the file default")
+	}
+}

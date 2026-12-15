@@ -742,7 +742,12 @@ root-owned system configs.
     found.
   - The "env version-manager selectors" row: a version manager's
     selectors, set while a tool verify found is that manager's shim (on
-    PATH, or the file it resolves to). Review 7 MEASURED `NODENV_VERSION`
+    PATH, the file it resolves to, or the interpreter named by an
+    `/usr/bin/env` shebang). Results are tracked per tool. If two
+    installations of a version manager differ, the report names each
+    tool that received the selector and each tool that did not.
+    Explicitly naming asdf's default `~/.asdfrc` file leaves the same
+    check in place. Review 7 MEASURED `NODENV_VERSION`
     running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
     gate, while verify said OK (ZFU2g-1). Decision 63.1 follows the
     selectors that only pick an installed release: verify passes them into

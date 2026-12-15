@@ -266,7 +266,7 @@ func (c *runCtx) interpreterGap(tool, virt string) string {
 	if why, _, _ := c.copyGap(i, p, f); why != "" {
 		return d66Detail(tool+" with "+prog, why)
 	}
-	return ""
+	return c.handOverGap(prog, p)
 }
 
 // head returns the first bytes of the file at virt, the copy verify asks.

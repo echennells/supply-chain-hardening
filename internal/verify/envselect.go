@@ -211,14 +211,12 @@ func (m versionManager) shimBody(body, root string) bool {
 	return false
 }
 
-// shimTools returns the tools verify found that are m's shims.
-func (c *runCtx) shimTools(m versionManager) []string {
+// shimTools returns only the tools whose shim did not receive name.
+// Another installation of the same manager may have followed it.
+func (c *runCtx) shimTools(m versionManager, name string) []string {
 	var tools []string
-	for t, p := range c.checkedTools {
-		if p == "" {
-			continue
-		}
-		if _, ok := c.shimRoot(m, p); ok {
+	for t, followed := range c.shimPass[m.name] {
+		if c.readerFound(t) && !slices.Contains(followed, name) {
 			tools = append(tools, t)
 		}
 	}
@@ -295,19 +293,38 @@ func (c *runCtx) followFor(m versionManager, root string) (pass, names []string)
 	return pass, names
 }
 
-// noteShim records, for a tool verify found at virt and runs from bin,
-// the selectors to pass to it where it is a version manager's shim.
-func (c *runCtx) noteShim(virt, bin string) {
+// noteShim records the same decision for the child environment and
+// the report. A script can reach a shim through its env interpreter.
+// interpreterGap has already checked the copy it would start.
+func (c *runCtx) noteShim(tool, virt, bin string) {
 	if c.isRoot || c.opts.Resolver == nil {
 		return
 	}
-	for _, m := range versionManagers {
-		if root, ok := c.shimRoot(m, virt); ok {
-			if pass, _ := c.followFor(m, root); len(pass) > 0 {
-				c.follow[bin] = pass
-			}
-			return
+	paths := []string{virt}
+	if prog := envInterpreter(c.head(virt)); prog != "" {
+		if _, p, _ := c.shellHit(prog, ""); p != "" {
+			paths = append(paths, p)
 		}
+	}
+	var env []string
+	for _, path := range paths {
+		for _, m := range versionManagers {
+			root, ok := c.shimRoot(m, path)
+			if !ok {
+				continue
+			}
+			if c.shimPass[m.name] == nil {
+				c.shimPass[m.name] = map[string][]string{}
+			}
+			pass, names := c.followFor(m, root)
+			c.shimPass[m.name][tool] = names
+			env = append(env, pass...)
+			break
+		}
+	}
+	if len(env) > 0 {
+		sort.Strings(env)
+		c.follow[bin] = slices.Compact(env)
 	}
 }
 
@@ -337,7 +354,9 @@ func (m versionManager) selectorsSet(c *runCtx) []string {
 		} else if c.opts.Home != "" {
 			def = filepath.Join(c.opts.Home, def)
 		}
-		if !sameLocDir(v, def) {
+		// ASDF_CONFIG_FILE names a file. A trailing slash changes
+		// what the tool can open, unlike a directory setting.
+		if !sameLocDir(v, def) || n == "ASDF_CONFIG_FILE" && v != def {
 			names = append(names, n)
 		}
 	}
@@ -363,49 +382,35 @@ func (m versionManager) selectorsSet(c *runCtx) []string {
 func (c *runCtx) checkVersionSelectors() {
 	var parts, followedParts []string
 	for _, m := range versionManagers {
-		var tools, followed []string
-		for t, p := range c.checkedTools {
-			if p == "" {
-				continue
-			}
-			root, ok := c.shimRoot(m, p)
-			if !ok {
-				continue
-			}
-			tools = append(tools, t)
-			_, names := c.followFor(m, root)
-			for _, n := range names {
-				if !slices.Contains(followed, n) {
-					followed = append(followed, n)
-				}
-			}
-		}
-		if len(tools) == 0 {
+		shims := c.shimPass[m.name]
+		if len(shims) == 0 {
 			continue
 		}
-		// A followed name verify passed into its run of the shim, so the
-		// rows describe what runs with it; a root variable at the shim's
-		// own root is one such and is no selector (selectorsSet).
-		for _, n := range followed {
-			c.envOK[n] = true
+		if m.name == "asdf" && c.opts.Home != "" && c.env["ASDF_CONFIG_FILE"] == filepath.Join(c.opts.Home, ".asdfrc") {
+			// The clean probe already reads exactly this file.
+			c.envOK["ASDF_CONFIG_FILE"] = true
 		}
-		var not, done []string
-		for _, n := range m.selectorsSet(c) {
-			if slices.Contains(followed, n) {
-				done = append(done, n)
-			} else {
-				not = append(not, n)
-				c.envNamed[n] = true
+		selectors := m.selectorsSet(c)
+		for tool, followed := range shims {
+			for _, n := range followed {
+				c.envOK[n] = true
 			}
-		}
-		sort.Strings(tools)
-		shim := fmt.Sprintf("%s shim: %s", m.name, strings.Join(tools, ", "))
-		if len(not) > 0 {
-			parts = append(parts, fmt.Sprintf("%s (%s)", envNameList(not), shim))
-		}
-		if len(done) > 0 {
-			sort.Strings(done)
-			followedParts = append(followedParts, fmt.Sprintf("%s (%s)", envNameList(done), shim))
+			var not, done []string
+			for _, n := range selectors {
+				if slices.Contains(followed, n) {
+					done = append(done, n)
+				} else {
+					not = append(not, n)
+					c.envNamed[n] = true
+				}
+			}
+			shim := fmt.Sprintf("%s shim: %s", m.name, tool)
+			if len(not) > 0 {
+				parts = append(parts, fmt.Sprintf("%s (%s)", envNameList(not), shim))
+			}
+			if len(done) > 0 {
+				followedParts = append(followedParts, fmt.Sprintf("%s (%s)", envNameList(done), shim))
+			}
 		}
 	}
 	sort.Strings(parts)
@@ -416,10 +421,11 @@ func (c *runCtx) checkVersionSelectors() {
 	}
 	switch {
 	case len(parts) > 0:
-		detail := "caller environment sets variable(s) that pick the release a version manager's shim runs, or the code or files it reads, which verify does not follow (names only, values omitted): " + strings.Join(parts, "; ") +
-			"; verify asked each shim without them, so that tool's rows describe the release the manager picks by default (decisions 63.1 and 64)"
-		if followedNote != "" {
-			detail += "; " + followedNote
+		detail := "caller environment sets variable(s) that pick the release a version manager's shim runs, or the code or files it reads, which verify does not follow (names only, values omitted): " + strings.Join(parts, "; ")
+		if followedNote == "" {
+			detail += "; verify asked each shim without them, so that tool's rows describe the release the manager picks by default (decisions 63.1 and 64)"
+		} else {
+			detail += ". Each listed shim was queried without the indicated settings. " + followedNote
 		}
 		c.report.add(StatusWEAK, EvidenceFunctional, "env version-manager selectors", detail, rowMeta{skipTools: true})
 	case followedNote != "":

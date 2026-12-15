@@ -824,7 +824,7 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 		}
 		for _, m := range versionManagers {
 			if m.name == r {
-				for _, t := range c.shimTools(m) {
+				for _, t := range c.shimTools(m, name) {
 					add(t)
 				}
 			}

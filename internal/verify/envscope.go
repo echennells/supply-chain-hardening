@@ -54,8 +54,7 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 	}
 	for _, m := range versionManagers {
 		if strings.HasPrefix(name, asciiUpper(m.name)+"_") {
-			tools := c.shimTools(m)
-			return slices.DeleteFunc(tools, func(t string) bool { return !c.readerFound(t) }), true
+			return c.shimTools(m, name), true
 		}
 	}
 	for _, family := range []struct{ prefix, tool string }{

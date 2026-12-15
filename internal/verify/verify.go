@@ -103,6 +103,9 @@ type runCtx struct {
 	// follow: the selectors verify passes to each version manager's shim it
 	// runs, by host path (envselect.go).
 	follow map[string][]string
+	// shimPass records the names actually forwarded, by manager and
+	// tool. Two tools can have different installations of one manager.
+	shimPass map[string]map[string][]string
 	// Decision 66 (shellpath.go): the session's PATH as the shell searches
 	// it (cwdPath: an entry is empty, relative or has ".."), the project
 	// directories seen, and why verify did not ask each tool it did not ask.
@@ -170,6 +173,7 @@ func Run(opts Options) Report {
 		envOK:        map[string]bool{},
 		envNamed:     map[string]bool{},
 		follow:       map[string][]string{},
+		shimPass:     map[string]map[string][]string{},
 		report:       &rep,
 	}
 
