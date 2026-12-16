@@ -447,8 +447,8 @@ root-owned system configs.
     version manager prefixes and a fixed set of general settings. These
     include `GO`, `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
     settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Shared names such as
-    `HOME` and `PATH` require the exact spelling. Proxy names accept
-    case variants. Volta pass-through settings preserve an empty value
+    `HOME` and `PATH` require the exact spelling. npm and Yarn accept
+    case variants of `http_proxy`, `https_proxy` and `proxy`. Volta pass-through settings preserve an empty value
     when set, since even an empty `VOLTA_BYPASS` selects by presence.
     Names outside those rules appear in `env other variables` as
     `N/A BYDESIGN`. This row changes neither coverage nor the exit
@@ -518,7 +518,8 @@ root-owned system configs.
     `"$VSCODE_GIT_ASKPASS_NODE" "$VSCODE_GIT_ASKPASS_MAIN"
     $VSCODE_GIT_ASKPASS_EXTRA_ARGS $*`, so those are vouched only at that
     same install's own `node` (the server's) or editor executable, and its
-    `askpass-main.js`, and `_EXTRA_ARGS` only empty. A repository's
+    `askpass-main.js`, and `_EXTRA_ARGS` either empty or the legacy
+    `--ms-enable-electron-run-as-node` flag. A repository's
     settings cannot name another program there: the text is pinned, and
     the files beside it are the install's own. A version manager's selector that verify followed, and its
     root variable where it names the shim's own root, are vouched too:
@@ -754,7 +755,8 @@ root-owned system configs.
     checks the next tool on PATH. For example, goenv can hand off to an
     asdf shim that uses `ASDF_GOLANG_VERSION` to pick Go. In the other
     direction, a `python system` line in the home `.tool-versions` file
-    does not change an installed Go selection. The check for possible
+    does not change an installed Go selection under asdf or mise.
+    The check for possible
     copies on PATH still covers every `system` entry.
     The report lists which selectors the verifier included in each
     tool's query environment and which it omitted. An attempted query

@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Decision 64 (ZFU2g-1, MEASURED by review 7: with nodenv, NODENV_VERSION
@@ -150,15 +150,11 @@ func (m versionManager) defaultRoot(c *runCtx) string {
 // home, or a directory named as the home's last element), or by what it is
 // (its body exports the root or runs "<m> exec", or it is a link to the
 // manager's program), wherever it is (ZFU2h-1).
-func (c *runCtx) shimRoot(m versionManager, path string) (string, bool) {
+func (c *runCtx) shimRoot(m versionManager, path string, file trust.Peeked) (string, bool) {
 	cands := []string{path}
-	resolved := ""
-	if h, err := c.opts.Resolver.OpenFile(path, c.opts.Policy); err == nil {
-		resolved = h.Path()
-		h.Close()
-		if resolved != path {
-			cands = append(cands, resolved)
-		}
+	resolved := file.Path
+	if resolved != "" && resolved != path {
+		cands = append(cands, resolved)
 	}
 	for _, q := range cands {
 		dir := filepath.Dir(q)
@@ -175,10 +171,10 @@ func (c *runCtx) shimRoot(m versionManager, path string) (string, bool) {
 		if m.link != "" && q == path && resolved != "" && filepath.Base(resolved) == m.link {
 			return parent, true
 		}
-		if m.exports != "" || m.runs != "" {
-			if body, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, q, 4096); err == nil && m.shimBody(string(body), parent) {
-				return parent, true
-			}
+		// Identify the same copy that the user query selected. Never
+		// interpret a prefix of a larger file as a complete shim script.
+		if (m.exports != "" || m.runs != "") && int64(len(file.Head)) == file.Info.Size && m.shimBody(string(file.Head), parent) {
+			return parent, true
 		}
 		if filepath.Base(parent) == filepath.Base(m.home) {
 			return parent, true

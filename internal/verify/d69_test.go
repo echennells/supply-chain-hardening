@@ -336,6 +336,13 @@ func TestProxySpellingKeepsNpmReader(t *testing.T) {
 	gates := []string{"npm age gate", "npm lifecycle scripts blocked"}
 	base := d631Base(t, s, gates...)
 	for _, name := range []string{"HTTP_PROXY", "http_proxy", "Http_Proxy", "Http_proxy", "Http_PROXY", "Https_proxy", "HTTPS_proxy", "https_PROXY", "PrOxY"} {
+		readers := invReaders(name)
+		if !slices.Contains(readers, "npm") || !slices.Contains(readers, "yarn") {
+			t.Errorf("missing case-insensitive reader for %s: %v", name, readers)
+		}
+		if name != asciiLower(name) && name != asciiUpper(name) && slices.Contains(readers, "go") {
+			t.Errorf("exact reader gained an alias for %s", name)
+		}
 		rep, _ := d631Run(t, d631With(s, map[string]string{name: "http://proxy.example.test"}))
 		for _, label := range gates {
 			row := zfu3Row(rep, label)
@@ -347,7 +354,7 @@ func TestProxySpellingKeepsNpmReader(t *testing.T) {
 			t.Errorf("%s: %+v vs %+v", name, rep.Result, base.Result)
 		}
 	}
-	for _, name := range []string{"NO_PROXY", "no_proxy", "No_Proxy"} {
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{name: "example.test"}))
 		if !slices.Equal(d631GateOK(rep), d631GateOK(base)) {
 			t.Errorf("%s changed gate grades: %+v", name, rep.Result)

@@ -737,6 +737,17 @@ func invReaders(name string) (tools []string) {
 	for _, r := range invIdxExact[key] {
 		add(r)
 	}
+	// npm and Yarn fold these names. Other inventories (including Go)
+	// use exact spellings. A suffix match alone can miss a folded reader.
+	lower := asciiLower(name)
+	switch lower {
+	case "http_proxy", "https_proxy", "proxy":
+		for _, r := range invIdxExact[lower] {
+			if r.tool == "npm" || r.tool == "yarn" {
+				add(r)
+			}
+		}
+	}
 	for _, r := range invIdxRules {
 		if r.re.MatchString(key) {
 			add(r)
