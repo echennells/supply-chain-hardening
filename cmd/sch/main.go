@@ -506,6 +506,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			rootLabel = "== root's files (sudo sch root-apply)"
 			if sch, rootErr = rootSch(r); rootErr == nil {
 				rootErr = runRootHelper(sch, f.opts, true, &rootOut, stderr)
+			} else {
+				notes = append(notes, personalHint)
 			}
 			_, _, n := parseReportSummary(rootOut.String())
 			rootRefused = rootErr != nil || n > 0
@@ -581,6 +583,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			report.Print(stdout, userRs)
 			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
 			fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
+			fmt.Fprintln(stderr, "sch: "+personalHint)
 			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
@@ -614,7 +617,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			switch {
 			case rootSilent:
 				fmt.Fprintln(stderr, "sch: the root half failed without reporting results; your files were not changed")
-				fmt.Fprintln(stderr, "sch: if sudo is unavailable, preview user files with sch preflight --home-only. sch apply --home-only omits system files and the environment layer")
+				fmt.Fprintln(stderr, "sch: "+personalHint)
 			case rAnyChanged:
 				fmt.Fprintln(stderr, "sch: a root step was refused after partial changes; your files were not changed")
 			default:
@@ -1557,6 +1560,8 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }
+
+const personalHint = "if sudo is unavailable, preview user files with sch preflight --home-only. sch apply --home-only omits system files and the environment layer"
 
 // installHint is the one line that says how to get a root-trusted sch.
 const installHint = "install sch as root: sudo install -o root -g 0 -m 0755 ./sch /usr/local/bin/sch"

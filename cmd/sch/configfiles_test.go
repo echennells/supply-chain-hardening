@@ -233,6 +233,9 @@ func TestGoEnvMergeLimit(t *testing.T) {
 			if code, _, _ := runSch("", args...); code != 0 {
 				t.Fatalf("at limit: repeat apply exit %d", code)
 			}
+			if code, _, _ := runSch("", "sch", "verify", "--home-only", "--quiet", "--fail-on=config"); code != 0 {
+				t.Errorf("at limit: matching Go file failed verification (exit %d)", code)
+			}
 			if code, _, _ := runSch("", "sch", "remove", "--home-only"); code != 0 {
 				t.Fatalf("at limit: remove exit %d", code)
 			}
@@ -332,5 +335,77 @@ func goEnvEditedCopies(t *testing.T, keys []string) {
 		if !tr.Exists(dir + "/" + name) {
 			t.Fatal("forget removed an edited copy")
 		}
+	}
+}
+
+// A new write after the first merge must update the comparison digest.
+// The prior file and later edits each keep their own recovery copy.
+func TestGoEnvRepeatAfterPartialFile(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	tr := fakeHost(t)
+	const dir = "/var/roothome/.config/go"
+	const path = dir + "/env"
+	const record = "/var/roothome/.config/supply-chain-hardening/record.json"
+	const original = "GOPROXY=https://example.test,direct\n"
+	tr.Dirs("/etc", dir)
+	tr.File(path, original, 0, 0, 0o600)
+	apply := func() {
+		t.Helper()
+		if code, out, err := runSch("", "sch", "apply", "--home-only"); code != 0 {
+			t.Fatalf("apply returned %d: %s%s", code, out, err)
+		}
+	}
+	verify := func(want int) {
+		t.Helper()
+		if code, out, err := runSch("", "sch", "verify", "--home-only", "--fail-on=config"); code != want {
+			t.Errorf("verify returned %d, want %d: %s%s", code, want, out, err)
+		}
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, ok := tr.Read(name)
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		return data
+	}
+	apply()
+	verify(0)
+	first := read(path)
+	edited := strings.Replace(first, "GOSUMDB=sum.golang.org\n", "", 1)
+	if edited == first {
+		t.Fatal("missing GOSUMDB")
+	}
+	tr.File(path, edited, 0, 0, 0o600)
+	apply()
+	verify(0)
+	merged, saved := read(path), read(record)
+	apply()
+	verify(0)
+	if read(path) != merged || read(record) != saved {
+		t.Fatal("unchanged apply rewrote Go data or record")
+	}
+	rec, err := root.ParseRecord([]byte(saved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := rec.Files["/root/.config/go/env"]
+	if entry.Prior != root.PriorBackup || len(entry.EditedBackups) != 1 ||
+		read(dir+"/"+entry.Backup) != original || read(dir+"/"+entry.EditedBackups[0]) != edited {
+		t.Fatalf("lost original or edit: %+v", entry)
+	}
+	if code, out, errs := runSch("", "sch", "remove", "--home-only", "--dry-run"); code == 0 ||
+		!strings.Contains(out+errs, root.WhatEdited) || read(path) != merged || read(record) != saved {
+		t.Fatal("matching digest must not allow automatic removal over edited copies")
+	}
+	// A manual edit that needs no merge must still differ from the record.
+	tr.File(path, merged+"# local change\n", 0, 0, 0o600)
+	apply()
+	verify(1)
+	if code, out, errs := runSch("", "sch", "remove", "--home-only"); code == 0 ||
+		!strings.Contains(out+errs, root.WhatEdited) || read(path) != merged+"# local change\n" ||
+		read(dir+"/"+entry.Backup) != original || read(dir+"/"+entry.EditedBackups[0]) != edited {
+		t.Fatal("removal did not preserve both copies and the edited Go file")
 	}
 }

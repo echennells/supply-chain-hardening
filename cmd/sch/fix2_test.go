@@ -320,7 +320,8 @@ func TestRootSchIsRootTrusted(t *testing.T) {
 	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
 	os.Remove(tr.Path("/usr/local/bin/sch"))
 	out, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr.Root, "/home/u/bin/sch", "apply")
-	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "install sch as root") || strings.Contains(out, "ROOT-HELPER") {
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "install sch as root") ||
+		!strings.Contains(out, "sch preflight --home-only") || strings.Contains(out, "ROOT-HELPER") {
 		t.Fatalf("~/bin/sch:\n%s", out)
 	}
 }

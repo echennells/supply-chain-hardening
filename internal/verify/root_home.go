@@ -69,7 +69,12 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time) (R
 			return Report{}, errors.New("unrecognized built-in home file")
 		}
 		label := tool + " home file " + filepath.Base(step.Dest)
-		data, ok := read(step.Dest, 4<<20)
+		limit := int64(4 << 20)
+		if step.Merge == plan.MergeGoEnv {
+			// Compare the entire file that apply can merge and remove can restore.
+			limit = plan.MaxPlanBytes
+		}
+		data, ok := read(step.Dest, limit)
 		want, recorded := root.ParseSHA256(rec.Files[step.Dest].SHA256)
 		switch {
 		case !ok:

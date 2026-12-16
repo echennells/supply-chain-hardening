@@ -1183,6 +1183,11 @@ below.
     guessing which file entry to edit. If a person changes an existing key in a
     file sch created, a repeat apply that leaves it untouched retains the
     earlier file digest. Remove then refuses to delete the edited file.
+    If a repeat apply fills in a missing key, it records the new digest
+    and preserves the original and any distinct edited copies. Removal
+    stops for review when there are edited copies. Root's home-only
+    check compares the recorded bytes up to the full 16 MiB merge limit.
+    This file check does not run Go.
     Go preserves a carriage return in a CRLF file, so only the exact
     value `local` passes. The toolchain query runs separately so that the
     remaining Go checks can use the installed toolchain. If the checksum
