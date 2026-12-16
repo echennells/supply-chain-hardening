@@ -575,6 +575,23 @@ PY
   assert_file_contains "$TEST_HOME/.nuget/NuGet/NuGet.Config" "nuget.org"
   assert_file_contains "$TEST_HOME/.nuget/NuGet/NuGet.Config" "signatureValidationMode"
   [ ! -e "$TEST_HOME/.config/NuGet/NuGet.Config" ]
+  # Keep the certificate set and the rotation deadline under review.
+  local want act
+  want=$(printf '%s\n' \
+    0E5F38F57DC1BCC806D8494F4F90FBCEDD988B46760709CBEEC6F4219AA6157D \
+    1F4B311D9ACC115C8DC8018B5A49E00FCE6DA8E2855F9F014CA6F34570BC482D \
+    5A2901D6ADA3D18260B9C6DFE2133C95D74B9EEF6AE0E5DC334C8454D1477DF4)
+  act=$(sed -n 's/.*<certificate fingerprint="\([0-9A-F]*\)".*/\1/p' \
+        "$TEST_HOME/.nuget/NuGet/NuGet.Config" | sort -u)
+  [ "$act" = "$want" ]
+  grep -q 'EXPIRES 2027-05-18' "$TEST_HOME/.nuget/NuGet/NuGet.Config"
+}
+
+@test "tool installation uses pinned cargo-cooldown and sfw versions" {
+  grep -Eq '^CARGO_COOLDOWN_VERSION="[0-9]+[.][0-9]+[.][0-9]+"$' "$HARDEN_SH"
+  grep -Eq '^SFW_NPM_VERSION="[0-9]+[.][0-9]+[.][0-9]+"$' "$HARDEN_SH"
+  grep -Fq 'cargo install --locked "cargo-cooldown@${CARGO_COOLDOWN_VERSION}"' "$HARDEN_SH"
+  grep -Fq 'install -g --ignore-scripts "sfw@${SFW_NPM_VERSION}"' "$HARDEN_SH"
 }
 
 @test "the age gate window propagates to every ecosystem's own unit" {

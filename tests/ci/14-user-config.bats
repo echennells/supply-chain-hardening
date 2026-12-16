@@ -1161,3 +1161,13 @@ root_without_chown() { # <allowed: owner|nothing>
   echo 'x = 1' >> "$TEST_HOME/uv.toml"
   [ "$(PATH="$d" user_cfg_class uv "$TEST_HOME/uv.toml")" = foreign ]
 }
+
+@test "user config: the Action uses one writer for every personal config file" {
+  local k
+  [ "$(grep -c '^user_cfg_class() {' "$HARDEN_SH")" -eq 1 ]
+  [ "$(grep -c 'put_user_cfg npmrc ' "$HARDEN_SH")" -eq 1 ]
+  for k in $OTHERS composer-home; do
+    grep -q "put_user_cfg $k " "$HARDEN_SH" || { echo "missing writer for $k"; return 1; }
+  done
+  ! grep -nE '> "\$HOME/\.(npmrc|yarnrc\.yml|bundle/config|m2|config/(pnpm|pip|composer))|> "\$(cargo|nuget)_home/(config.toml|NuGet)' "$HARDEN_SH" || false
+}
