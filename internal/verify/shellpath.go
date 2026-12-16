@@ -287,7 +287,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		queue = queue[1:]
 		// One user-side lookup supplies the resolved path, interpreter
 		// and bounded script body for all managers. Release directories
-		// still have to pass installed's separate checks.
+		// still have to pass the separate checks in installed.
 		file, _ := c.shellFile(cur.path, 4096)
 		if prog := envInterpreter(string(file.Head[:min(len(file.Head), 256)])); prog != "" {
 			if why := next(prog, cur.name+" with "+prog, cur.forward); why != "" {

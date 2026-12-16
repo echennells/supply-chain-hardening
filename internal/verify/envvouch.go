@@ -714,7 +714,13 @@ func invIndex() {
 				invIdxExact[k] = append(invIdxExact[k], invRule{tool: inv.tool, class: e.class})
 				continue
 			}
-			re, err := regexp.Compile("^" + hole.ReplaceAllString(regexp.QuoteMeta(envKey(e.name)), ".+") + "$")
+			pattern := hole.ReplaceAllString(regexp.QuoteMeta(envKey(e.name)), ".+")
+			// The generic proxy readers accept mixed-case suffixes.
+			// Leave the spellings of exact inventory keys alone.
+			if e.name == "<scheme>_proxy" || e.name == "<SCHEME>_PROXY" {
+				pattern = "(?i:" + pattern + ")"
+			}
+			re, err := regexp.Compile("^" + pattern + "$")
 			if err != nil {
 				continue
 			}

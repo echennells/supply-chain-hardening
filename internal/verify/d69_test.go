@@ -340,6 +340,9 @@ func TestProxySpellingKeepsNpmReader(t *testing.T) {
 		if !slices.Contains(readers, "npm") || !slices.Contains(readers, "yarn") {
 			t.Errorf("missing case-insensitive reader for %s: %v", name, readers)
 		}
+		if strings.HasSuffix(asciiLower(name), "_proxy") && (!slices.Contains(readers, "pip") || !slices.Contains(readers, "poetry")) {
+			t.Errorf("missing proxy suffix reader for %s: %v", name, readers)
+		}
 		if name != asciiLower(name) && name != asciiUpper(name) && slices.Contains(readers, "go") {
 			t.Errorf("exact reader gained an alias for %s", name)
 		}

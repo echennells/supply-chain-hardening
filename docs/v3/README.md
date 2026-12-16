@@ -448,8 +448,9 @@ root-owned system configs.
     include `GO`, `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
     settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Shared names such as
     `HOME` and `PATH` require the exact spelling. npm and Yarn accept
-    case variants of `http_proxy`, `https_proxy` and `proxy`. Volta pass-through settings preserve an empty value
-    when set, since even an empty `VOLTA_BYPASS` selects by presence.
+    case variants of `http_proxy`, `https_proxy` and `proxy`.
+    Volta pass-through settings preserve an empty value when set,
+    since even an empty `VOLTA_BYPASS` selects by presence.
     Names outside those rules appear in `env other variables` as
     `N/A BYDESIGN`. This row changes neither coverage nor the exit
     status. A new setting outside all those rules can go unrecognised.
@@ -756,8 +757,7 @@ root-owned system configs.
     asdf shim that uses `ASDF_GOLANG_VERSION` to pick Go. In the other
     direction, a `python system` line in the home `.tool-versions` file
     does not change an installed Go selection under asdf or mise.
-    The check for possible
-    copies on PATH still covers every `system` entry.
+    The check for possible copies on PATH still covers every `system` entry.
     The report lists which selectors the verifier included in each
     tool's query environment and which it omitted. An attempted query
     alone cannot confirm that the tool started. A file-only check can
