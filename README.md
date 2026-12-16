@@ -39,7 +39,8 @@ sudo install -o root -g 0 -m 0755 ./sch /usr/local/bin/sch
 
 Open a new login session and run `/usr/local/bin/sch verify` in the
 shell where you use the tools. Use `/usr/local/bin/sch remove` only
-when you intend to undo both personal and system changes. Read the
+when you intend to undo both personal and system changes. Removal leaves
+the manually installed binary in place. Read the
 [scope guide](docs/v3/README.md#repeating-apply-at-different-scopes)
 before switching scopes.
 

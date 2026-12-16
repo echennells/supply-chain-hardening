@@ -1166,6 +1166,8 @@ root_without_chown() { # <allowed: owner|nothing>
   local k
   [ "$(grep -c '^user_cfg_class() {' "$HARDEN_SH")" -eq 1 ]
   [ "$(grep -c 'put_user_cfg npmrc ' "$HARDEN_SH")" -eq 1 ]
+  grep -Fq 'put_user_cfg yarn "$HOME/.yarnrc.yml"' "$HARDEN_SH"
+  grep -Fq 'PUT_AS_ROOT=1 put_user_cfg yarn "$root_home/.yarnrc.yml"' "$HARDEN_SH"
   for k in $OTHERS composer-home; do
     grep -q "put_user_cfg $k " "$HARDEN_SH" || { echo "missing writer for $k"; return 1; }
   done

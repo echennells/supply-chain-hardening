@@ -588,7 +588,8 @@ PY
 }
 
 @test "tool installation uses pinned cargo-cooldown and sfw versions" {
-  grep -Eq '^CARGO_COOLDOWN_VERSION="[0-9]+[.][0-9]+[.][0-9]+"$' "$HARDEN_SH"
+  # Review the minimum Rust version before updating the Cargo pin.
+  grep -Fxq 'CARGO_COOLDOWN_VERSION="0.3.5"' "$HARDEN_SH"
   grep -Eq '^SFW_NPM_VERSION="[0-9]+[.][0-9]+[.][0-9]+"$' "$HARDEN_SH"
   grep -Fq 'cargo install --locked "cargo-cooldown@${CARGO_COOLDOWN_VERSION}"' "$HARDEN_SH"
   grep -Fq 'install -g --ignore-scripts "sfw@${SFW_NPM_VERSION}"' "$HARDEN_SH"
