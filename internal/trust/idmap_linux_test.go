@@ -23,7 +23,7 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 	saveIDMapHooks(t)
 	inPlace := func() {
 		idmapEUID = func() int { return 0 }
-		gidMapIsIdentity = func() (bool, error) { return false, nil }
+		gidMapStatus = func(uint32) (bool, bool, error) { return false, true, nil }
 		overflowGID = func() (uint32, error) { return 65534, nil }
 		ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
 		dirHasACL = func(int) (bool, error) { return false, nil }
@@ -53,8 +53,9 @@ func TestGroupOutsideIDMapNeedsEveryPart(t *testing.T) {
 		{"root does not own it", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 1000, GID: 65534}, func() {}},
 		{"others may write it too", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2772, UID: 0, GID: 65534}, func() {}},
 		{"a regular file", RootCaller(), Info{Mode: unix.S_IFREG | 0o660, UID: 0, GID: 65534}, func() {}},
-		{"the initial namespace", RootCaller(), home, func() { gidMapIsIdentity = func() (bool, error) { return true, nil } }},
-		{"the id map cannot be read", RootCaller(), home, func() { gidMapIsIdentity = func() (bool, error) { return false, boom } }},
+		{"overflow number outside the map", RootCaller(), home, func() { gidMapStatus = func(uint32) (bool, bool, error) { return false, false, nil } }},
+		{"the initial namespace", RootCaller(), home, func() { gidMapStatus = func(uint32) (bool, bool, error) { return true, true, nil } }},
+		{"the id map cannot be read", RootCaller(), home, func() { gidMapStatus = func(uint32) (bool, bool, error) { return false, true, boom } }},
 		{"the overflow id cannot be read", RootCaller(), home, func() { overflowGID = func() (uint32, error) { return 65534, boom } }},
 		{"the group has a number of its own", RootCaller(), Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 4242}, func() {}},
 		{"the kernel sets the group", RootCaller(), home, func() { setSameGroup = func(int, uint32) error { return nil } }},
@@ -102,7 +103,7 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	saveIDMapHooks(t)
 	asked := 0
 	idmapEUID = func() int { return 0 }
-	gidMapIsIdentity = func() (bool, error) { asked++; return false, nil }
+	gidMapStatus = func(uint32) (bool, bool, error) { asked++; return false, true, nil }
 	overflowGID = func() (uint32, error) { asked++; return 65534, nil }
 	ownGroups = func() ([]int, error) { asked++; return []int{0, 0}, nil }
 	dirHasACL = func(int) (bool, error) { asked++; return false, nil }
@@ -127,9 +128,9 @@ func TestGroupOutsideIDMapAsksOnlyWhenNeeded(t *testing.T) {
 	setSameGroup = func(int, uint32) error { touched++; return unix.EPERM }
 	setSameOwner = func(int, uint32) error { touched++; return nil }
 	home := Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 65534}
-	gidMapIsIdentity = func() (bool, error) { return true, nil }
+	gidMapStatus = func(uint32) (bool, bool, error) { return true, true, nil }
 	RootCaller().groupOutsideIDMap(-1, home)
-	gidMapIsIdentity = func() (bool, error) { return false, nil }
+	gidMapStatus = func(uint32) (bool, bool, error) { return false, true, nil }
 	RootCaller().groupOutsideIDMap(-1, Info{Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 50})
 	dirHasACL = func(int) (bool, error) { return true, nil }
 	RootCaller().groupOutsideIDMap(-1, home)
@@ -181,7 +182,7 @@ func TestResolverCachesOutsideIDMapProbe(t *testing.T) {
 	fakeInfo := Info{Dev: uint64(st.Dev), Ino: st.Ino, Mode: unix.S_IFDIR | 0o2770, UID: 0, GID: 65534}
 
 	idmapEUID = func() int { return 0 }
-	gidMapIsIdentity = func() (bool, error) { return false, nil }
+	gidMapStatus = func(uint32) (bool, bool, error) { return false, true, nil }
 	overflowGID = func() (uint32, error) { return 65534, nil }
 	ownGroups = func() ([]int, error) { return []int{0, 0}, nil }
 	dirHasACL = func(int) (bool, error) { return false, nil }
@@ -281,9 +282,9 @@ func TestIsRemoteFSMagic(t *testing.T) {
 
 func saveIDMapHooks(t *testing.T) {
 	t.Helper()
-	sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner := idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner
+	sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner := idmapEUID, gidMapStatus, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner
 	t.Cleanup(func() {
-		idmapEUID, gidMapIsIdentity, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner
+		idmapEUID, gidMapStatus, overflowGID, ownGroups, dirHasACL, dirRemoteFS, setSameGroup, setSameOwner = sEUID, sMap, sOverflow, sOwn, sACL, sRemote, sGroup, sOwner
 	})
 }
 
@@ -315,7 +316,7 @@ func TestGroupMayBeOutsideIDMap(t *testing.T) {
 		{"neither can be read", false, unreadable, 0, unreadable, 42, true},
 	} {
 		asked := 0
-		gidMapIsIdentity = func() (bool, error) { return c.identity, c.mapErr }
+		gidMapStatus = func(uint32) (bool, bool, error) { return c.identity, true, c.mapErr }
 		overflowGID = func() (uint32, error) { asked++; return c.og, c.ogErr }
 		if got := GroupMayBeOutsideIDMap(c.gid); got != c.want {
 			t.Errorf("%s: gid %d: %v; want %v", c.name, c.gid, got, c.want)
@@ -336,13 +337,13 @@ func TestIDMapIsIdentity(t *testing.T) {
 		{"         0       1000          1\n         1     100000      65536\n", false},
 		{"0 0 1\n", false},
 	} {
-		got, err := idMapIsIdentity(c.text)
+		got, _, err := idMapStatus(c.text, 65534)
 		if err != nil || got != c.want {
 			t.Errorf("%q: %v %v; want %v", c.text, got, err, c.want)
 		}
 	}
 	for _, text := range []string{"", "0 0\n", "0 0 x\n", "a b c\n"} {
-		if got, err := idMapIsIdentity(text); err == nil || got {
+		if got, _, err := idMapStatus(text, 65534); err == nil || got {
 			t.Errorf("%q: %v %v; want an error", text, got, err)
 		}
 	}
@@ -390,7 +391,7 @@ func TestOwnGroupsChild(t *testing.T) {
 // The real files: this process's own map and the kernel's overflow id read
 // without error, from procfs.
 func TestReadsItsOwnIDMap(t *testing.T) {
-	if _, err := readGIDMapIsIdentity(); err != nil {
+	if _, _, err := readGIDMapStatus(0); err != nil {
 		t.Fatal(err)
 	}
 	if og, err := readOverflowGID(); err != nil || og == 0 {
@@ -410,5 +411,26 @@ func TestReadsItsOwnIDMap(t *testing.T) {
 	}
 	if b, err := readProcFD(fd, p); err == nil {
 		t.Fatalf("a file that is not on procfs was read: %q", b)
+	}
+}
+
+func TestLocalGroupNumberInMap(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"0 1 65534", false}, {"0 1 65535", true},
+		{"0 65534 1", false}, {"0 10 2\n65534 10000 1", true},
+		{"0 1 1\n65535 2 100", false},
+	} {
+		_, got, err := idMapStatus(tc.text, 65534)
+		if err != nil || got != tc.want {
+			t.Errorf("map %q: %v, %v", tc.text, got, err)
+		}
+	}
+	for _, text := range []string{"0 0 0", "4294967294 0 2", "0 4294967294 2"} {
+		if _, _, err := idMapStatus(text, 65534); err == nil {
+			t.Errorf("accepted invalid range %q", text)
+		}
 	}
 }

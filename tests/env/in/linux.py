@@ -77,6 +77,12 @@ def main():
     expect(personal.is_file() and snapshot() == before, "home-only leaves system files alone")
     expect(call("npm", "config", "get", "ignore-scripts", user=SECOND).stdout.strip() == "true",
            "npm reads the second user's config without the system layer")
+    p = call("sch", "verify", "--home-only", user=SECOND, codes=(2,))
+    expect("Run sch verify as your user" in p.stderr, "ordinary users keep tool verification")
+    p = call("sch", "verify", "--json", user=SECOND, codes=(0, 1))
+    r = json.loads(p.stdout)
+    expect("explained_in" not in r and "npm" in r["result"]["tools_seen"],
+           "ordinary verify still checks tools without sudo")
     call("sch", "remove", "--home-only", user=SECOND)
     expect(not personal.exists() and snapshot() == before, "home-only removal is local")
 

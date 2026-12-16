@@ -228,6 +228,7 @@ apply and preflight take:
   --skip-refused                (apply) apply clean steps and leave refused files untouched (exits 1 if any refused)
 
 verify takes:
+  --home-only                   root only, compare home files with the personal record (no tools)
   --strict                      also exit 1 on any WEAK row
   --verbose, -v                 print full rationale for every row
   --json                        emit machine-readable JSON document on stdout

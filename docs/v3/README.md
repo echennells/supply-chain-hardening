@@ -26,6 +26,11 @@ process or service. The CLI refuses these exports with `--home-only`.
 The v3 flag does not run verification. Run `sch verify` separately in the
 target session. Existing shells can retain earlier values.
 
+Run **`sch verify` as the account that uses the tools**, including after a
+home-only install without sudo. Plain root verification checks the system.
+Only on a root account, use [`sch verify --home-only`](not-confirmed.md)
+to compare home files with their record. Root runs no package tools.
+
 ## Repeating apply at different scopes
 
 A home-only pass updates the user's files. It leaves the machine's existing
@@ -217,7 +222,7 @@ from the user's record.
   which may hold a token, is in no record).
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
-  `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
+  `--apply-run`, `--release-age-hours`). As root without `--home-only` it is strictly
   read-only and zero-exec, and compares each config file root's record lists
   with its recorded SHA-256, the private ones included; as a normal user it
   runs offline tool probes from `/`, reads optional policy intent from root
@@ -1040,6 +1045,7 @@ part of this must hold, and anything else is refused as "writable by group":
 - `sch` is in a user namespace (`/proc/self/gid_map` is not the identity map);
 - the directory's group reads as the kernel's overflow id
   (`/proc/sys/kernel/overflowgid`, normally 65534);
+- the local group map includes that number, so the kernel can check it;
 - none of `sch`'s own groups (real gid, effective gid, supplementary groups)
   reads as the overflow id;
 - the directory has no POSIX ACL, access or default;
@@ -1066,7 +1072,7 @@ The last part asks the kernel with `fchownat` on the directory. Known network
 filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `kAFS`, `CODA`, `CEPH`, `9p`,
 `NCP`) and FUSE, whatever its mount options, are refused before `fchownat` via
 `fstatfs` (decision 21). The Hatch VM's home is btrfs (FROM REPORTS, 2026-12-05
-probe), so it is not refused. Read-only `sch preflight` and
+probe), so it is not refused. Read-only `sch preflight`, `sch verify --home-only` and
 `sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
 so directory change times are untouched (note: a directory whose `65534` group
 is actually mapped inside the namespace previews with an unverified note on
@@ -1121,10 +1127,14 @@ below.
 
   ```bash
   ~/.local/bin/sch apply --home-only
+  ~/.local/bin/sch verify --home-only
   ```
 
-  Exit status 0 means the files under the home are in place. The system files
-  and the env layer are not written: they would be gone at the next boot.
+  An apply exit of 0 means the home operation succeeded. System files and
+  the environment layer are omitted. Expect verify to exit 1 even with
+  matching files. Each tool in the home plan has an unconfirmed runtime
+  row. See [what root can confirm](not-confirmed.md) before interpreting
+  these gaps. A file mismatch needs separate investigation.
 
 - **An ordinary user with sudo:**
 

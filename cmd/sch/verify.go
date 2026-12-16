@@ -36,6 +36,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		asJSON   bool
 		quiet    bool
 		applyRun bool
+		homeOnly bool
 		failOn   string
 		ageHours int
 	)
@@ -44,6 +45,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&verbose, "v", false, "shorthand for --verbose")
 	fs.BoolVar(&asJSON, "json", false, "print machine-readable JSON on stdout")
 	fs.BoolVar(&quiet, "quiet", false, "suppress table output")
+	fs.BoolVar(&homeOnly, "home-only", false, "as root, compare home files with the personal record without running tools")
 	fs.BoolVar(&applyRun, "apply-run", false, "omit shell PATH and env-layer caveats")
 	fs.StringVar(&failOn, "fail-on", "any", "which GAP rows fail: any, config, or never")
 	fs.IntVar(&ageHours, "release-age-hours", 0, "override recorded release window in hours")
@@ -94,26 +96,52 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		ApplyRun:        applyRun,
 		ReleaseAgeHours: ageHours,
 	}
-	// Decision 1 / rule 1.4: root reads ZERO caller env, cwd, or hostname.
-	if euid != 0 {
-		egid := os.Getegid()
-		opts.Policy, _ = trust.PrivateGroup(r, euid, egid)
-		hs, herr := homeOf(euid)
-		if herr != nil {
-			fmt.Fprintf(stderr, "sch verify: %v\n", herr)
+	// Ordinary root verification never looks at HOME. The explicit home
+	// check uses the same built-in destinations as root's read-only preview.
+	var rep verify.Report
+	if homeOnly {
+		if euid != 0 {
+			fmt.Fprintln(stderr, "sch verify: --home-only is for root. Run sch verify as your user to check effective settings, including after a home-only install.")
 			return 2
 		}
-		opts.Home = hs.dir
-		opts.JVMHome = hs.jvm
-		if wd, werr := os.Getwd(); werr == nil {
-			opts.WorkDir = wd
+		if ageSet || applyRun {
+			fmt.Fprintln(stderr, "sch verify: --home-only checks recorded files only. Omit --release-age-hours and --apply-run.")
+			return 2
 		}
-		if host, herr := os.Hostname(); herr == nil {
-			opts.Hostname = host
+		f, ok := parseFlags("preflight", []string{"--home-only"}, stderr, false)
+		if !ok {
+			return 2
 		}
-	}
+		f.dryRun = true
+		p, ex, _, _, err := userHalf(r, f, nil)
+		if err == nil {
+			rep, err = verify.RunRootHome(r, ex.Home, p, opts.Now)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "sch verify: %v\n", err)
+			return 2
+		}
+	} else {
+		if euid != 0 {
+			egid := os.Getegid()
+			opts.Policy, _ = trust.PrivateGroup(r, euid, egid)
+			hs, herr := homeOf(euid)
+			if herr != nil {
+				fmt.Fprintf(stderr, "sch verify: %v\n", herr)
+				return 2
+			}
+			opts.Home = hs.dir
+			opts.JVMHome = hs.jvm
+			if wd, werr := os.Getwd(); werr == nil {
+				opts.WorkDir = wd
+			}
+			if host, herr := os.Hostname(); herr == nil {
+				opts.Hostname = host
+			}
+		}
 
-	rep := verify.Run(opts)
+		rep = verify.Run(opts)
+	}
 	if asJSON {
 		if err := verify.FormatJSON(stdout, rep); err != nil {
 			fmt.Fprintln(stderr, "sch verify: "+err.Error())

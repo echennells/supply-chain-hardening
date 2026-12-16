@@ -39,6 +39,8 @@ import (
 //   - fstat shows the directory's group as the kernel's overflow id
 //     (/proc/sys/kernel/overflowgid), which is how an id outside the map
 //     reads;
+//   - the namespace has a local group with that number, so the kernel can
+//     judge a request to set it;
 //   - none of this process's own groups (real gid, effective gid,
 //     supplementary groups) reads as the overflow id. One that does is either
 //     a group from outside the map that the process kept, or the namespace's
@@ -83,14 +85,14 @@ import (
 
 // Hooks a test may replace.
 var (
-	idmapEUID        = effectiveUID
-	gidMapIsIdentity = readGIDMapIsIdentity
-	overflowGID      = readOverflowGID
-	ownGroups        = readOwnGroups
-	dirHasACL        = readDirACL
-	dirRemoteFS      = isRemoteFS
-	setSameGroup     = fchownSameGroup
-	setSameOwner     = fchownSameOwner
+	idmapEUID    = effectiveUID
+	gidMapStatus = readGIDMapStatus
+	overflowGID  = readOverflowGID
+	ownGroups    = readOwnGroups
+	dirHasACL    = readDirACL
+	dirRemoteFS  = isRemoteFS
+	setSameGroup = fchownSameGroup
+	setSameOwner = fchownSameOwner
 )
 
 // effectiveUID matters here: only root's EPERM says anything about the group.
@@ -159,7 +161,7 @@ func readDirACL(fd int) (bool, error) {
 // id cannot be read either, the number an outside group reads as is not
 // known, and the answer is yes for every group.
 func GroupMayBeOutsideIDMap(gid uint32) bool {
-	if identity, err := gidMapIsIdentity(); err == nil && identity {
+	if identity, _, err := gidMapStatus(gid); err == nil && identity {
 		return false
 	}
 	og, err := overflowGID()
@@ -219,8 +221,10 @@ func platformGroupOutsideIDMapReadOnly(fd int, info Info) bool {
 	}
 	// The two that touch nothing come first: on a host that is not in a user
 	// namespace this ends at the first.
-	identity, err := gidMapIsIdentity()
-	if err != nil || identity {
+	// The same-group operation requires a local number. Without it even
+	// the preview can already determine that apply will refuse.
+	identity, mapped, err := gidMapStatus(info.GID)
+	if err != nil || identity || !mapped {
 		return false
 	}
 	og, err := overflowGID()
@@ -281,35 +285,46 @@ func readProcFD(fd int, name string) ([]byte, error) {
 	return buf[:n], nil
 }
 
-func readGIDMapIsIdentity() (bool, error) {
+func readGIDMapStatus(gid uint32) (bool, bool, error) {
 	fd, err := unix.Open("/proc/self/gid_map", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	b, err := readProcFD(fd, "/proc/self/gid_map")
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return idMapIsIdentity(string(b))
+	return idMapStatus(string(b), gid)
 }
 
-// idMapIsIdentity reports whether an id map (the text of /proc/self/gid_map)
-// is the initial namespace's: one line mapping every id to itself.
-func idMapIsIdentity(text string) (bool, error) {
+// idMapStatus reports an identity map and membership in the local ranges.
+// Membership alone cannot tell which group the directory really has.
+func idMapStatus(text string, gid uint32) (identity, mapped bool, err error) {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	for _, l := range lines {
-		f := strings.Fields(l)
+	for _, line := range lines {
+		f := strings.Fields(line)
 		if len(f) != 3 {
-			return false, fmt.Errorf("an id map line with %d fields", len(f))
+			return false, false, fmt.Errorf("an id map line with %d fields", len(f))
 		}
-		for _, s := range f {
-			if _, err := strconv.ParseUint(s, 10, 32); err != nil {
-				return false, fmt.Errorf("an id map field that is not a number: %v", err)
+		var fields [3]uint64
+		for i, s := range f {
+			n, err := strconv.ParseUint(s, 10, 32)
+			if err != nil {
+				return false, false, fmt.Errorf("an id map field that is not a number: %v", err)
 			}
+			fields[i] = n
+		}
+		start, parent, count := fields[0], fields[1], fields[2]
+		const limit = 1<<32 - 1
+		if count == 0 || start+count > limit || parent+count > limit {
+			return false, false, fmt.Errorf("invalid id map range")
+		}
+		identity = len(lines) == 1 && start == 0 && parent == 0 && count == limit
+		if uint64(gid) >= start && uint64(gid) < start+count {
+			mapped = true
 		}
 	}
-	f := strings.Fields(lines[0])
-	return len(lines) == 1 && f[0] == "0" && f[1] == "0" && f[2] == "4294967295", nil
+	return identity, mapped, nil
 }
 
 func readOverflowGID() (uint32, error) {

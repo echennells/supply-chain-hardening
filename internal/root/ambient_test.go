@@ -313,10 +313,10 @@ var ambientAllow = map[string]allow{
 	"time.Time":        {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
 	"time.Time.Unix":   {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
 	"time.Time.Sub":    {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
-	"time.Time.IsZero": {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.Run", "internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
+	"time.Time.IsZero": {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.reportTimestamp", "internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
 	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC"}},
-	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.Run", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
-	"time.Time.Format": {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.Run", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
+	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.reportTimestamp", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
+	"time.Time.Format": {why: "renders UTC timestamps (receiver enforced to .UTC())", in: []string{"internal/safefs.CopyBeside", "internal/root.intentFromOptions", "cmd/sch.saveUserRecord", "internal/verify.reportTimestamp", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
 	"flag.ErrHelp":     {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify/remove", in: []string{"cmd/sch.cmdVerify", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}},
 
 	// Path strings.
@@ -349,7 +349,7 @@ var ambientAllow = map[string]allow{
 
 	// Paths resolved against the working directory: constant absolute only.
 	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
-		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapIsIdentity", "internal/trust.readOverflowGID"},
+		in:      []string{"internal/trust.Open", "internal/trust.readGIDMapStatus", "internal/trust.readOverflowGID"},
 		cwdPath: 1, constVals: []string{"/proc/self/gid_map", "/proc/sys/kernel/overflowgid"}, varPathIn: []string{"internal/trust.Open"}},
 	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 

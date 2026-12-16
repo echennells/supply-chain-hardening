@@ -5,8 +5,9 @@
 //
 // Security invariants (rules 1.1, 1.4, 1.8, 1.9, decision 1):
 //   - Every path is opened through the ONE fd-based trust walk (internal/trust).
-//   - When euid == 0, verify runs strictly read-only with ZERO environment reads,
-//     ZERO working-directory reads, and ZERO subprocess executions.
+//   - Root runs no subprocesses and never uses the working directory. Ordinary
+//     root verification ignores the environment. Only an explicit home check
+//     uses the caller home chosen by the CLI.
 //   - When euid != 0, subprocesses run solely via internal/probe.RunTool in "/"
 //     with a hardened offline minimal environment and fixed trusted binaries
 //     (never selected from redirect env vars like POETRY_HOME or CARGO_HOME).
@@ -76,6 +77,7 @@ type Result struct {
 type Report struct {
 	Surface                string  `json:"surface"`
 	Scope                  string  `json:"scope"`
+	ExplainedIn            string  `json:"explained_in,omitempty"`
 	Generated              string  `json:"generated"`
 	DeclaredIntentRecorded *string `json:"declared_intent_recorded"`
 	MinAgeHours            *int    `json:"min_age_hours"`
@@ -287,14 +289,25 @@ func FormatJSON(w io.Writer, r Report) error {
 
 // FormatTable prints the scannable table and footer matching docs/verify.md.
 func FormatTable(w io.Writer, r Report, opts FormatOptions) {
-	fmt.Fprintf(w, "supply-chain-hardening — what is ACTUALLY enforcing %s\n", r.Scope)
+	if r.Scope == rootHomeScope {
+		fmt.Fprintln(w, "supply-chain-hardening — root home files only")
+		fmt.Fprintln(w, "File matches show recorded content. No package tools were run.")
+	} else {
+		fmt.Fprintf(w, "supply-chain-hardening — what is ACTUALLY enforcing %s\n", r.Scope)
+	}
 	fmt.Fprintf(w, "%s\n", r.Generated)
 	if r.DeclaredIntentRecorded != nil {
 		age := ""
 		if r.MinAgeHours != nil {
 			age = fmt.Sprintf(" · age window %dh", *r.MinAgeHours)
 		}
-		fmt.Fprintf(w, "declared intent recorded %s%s — re-run sch apply to refresh it\n", sanitizeText(*r.DeclaredIntentRecorded), age)
+		if r.Scope == rootHomeScope {
+			fmt.Fprintf(w, "home record from %s%s\n", sanitizeText(*r.DeclaredIntentRecorded), age)
+		} else {
+			fmt.Fprintf(w, "declared intent recorded %s%s — re-run sch apply to refresh it\n", sanitizeText(*r.DeclaredIntentRecorded), age)
+		}
+	} else if r.Scope == rootHomeScope {
+		fmt.Fprintln(w, "No dated home record available.")
 	} else {
 		age := ""
 		if r.MinAgeHours != nil {
@@ -317,6 +330,11 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		fmt.Fprintln(w, "(one-line summaries — run with --verbose for the full rationale, or --json for machine output)")
 	}
 	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported the setting back · PRESENT = file, tool or settings check (enforcement unverified).")
+	if r.Scope == rootHomeScope {
+		cfg, tools := r.GapCounts()
+		fmt.Fprintf(w, "RESULT: %d file gap(s), %d runtime check(s) unconfirmed. See %s\n", cfg, tools, r.ExplainedIn)
+		return
+	}
 	fmt.Fprintf(w, "N/A rows say %s (nothing here to check) or BYDESIGN (not requested here).\n\n", r.absentEvidence())
 
 	if r.Result.Gaps > 0 {

@@ -127,6 +127,13 @@ func UserRecordPath(xdg string) string {
 	return filepath.Join(xdg, UserRecordSubdir, root.RecordName)
 }
 
+func reportTimestamp(now time.Time) string {
+	if now.IsZero() {
+		return ""
+	}
+	return now.UTC().Format(time.RFC3339)
+}
+
 // Run evaluates host and user protections and returns a complete Report.
 // When opts.EUID == 0 (or real os.Geteuid() == 0 when opts.Env/RunToolFn are
 // unset), Run executes zero subprocesses, reads zero caller env vars, and reads
@@ -142,15 +149,10 @@ func Run(opts Options) Report {
 	} else if h := sanitizeText(opts.Hostname); h != "" && opts.EUID != 0 {
 		scope = "on " + h
 	}
-	now := opts.Now
-	gen := ""
-	if !now.IsZero() {
-		gen = now.UTC().Format(time.RFC3339)
-	}
 	rep := Report{
 		Surface:   surface,
 		Scope:     scope,
-		Generated: gen,
+		Generated: reportTimestamp(opts.Now),
 	}
 	if opts.Resolver == nil {
 		rep.add(StatusGAP, EvidencePresent, "hardening verifier", "internal error: nil trust resolver", rowMeta{class: ClassConfig, skipTools: true})
@@ -1796,6 +1798,11 @@ func (c *runCtx) readTrustedRootFileCap(dir, name string, limit int64) ([]byte, 
 		return nil, 0, false
 	}
 	defer dh.Close()
+	return readRootFileAt(dh, name, limit)
+}
+
+// readRootFileAt reads a regular root-owned file in an already checked directory.
+func readRootFileAt(dh *trust.Handle, name string, limit int64) ([]byte, uint32, bool) {
 	meta, err := safefs.Stat(dh, name)
 	if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Mode&0o022 != 0 || meta.Info.Size > limit {
 		return nil, 0, false
