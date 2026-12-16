@@ -40,6 +40,11 @@ def snapshot():
     return [(p.read_bytes(), p.stat().st_mode) if p.exists() else None for p in SYSTEM]
 
 
+def home_state(home):
+    return sorted((str(p.relative_to(home)), p.lstat().st_mode, p.lstat().st_size,
+                   p.lstat().st_mtime_ns) for p in home.rglob("*"))
+
+
 def grades(*settings):
     p = call("env", *settings, "sch", "verify", "--json", login=True, codes=(0, 1))
     return {r["protection"]: r["status"] for r in json.loads(p.stdout)["rows"]}
@@ -63,9 +68,11 @@ def main():
     call("sudo", "-n", "true", user=SECOND, codes=(1,))
     personal = Path("/home") / SECOND / ".npmrc"
     expect(not personal.exists(), "second account starts clean")
+    personal_before = home_state(personal.parent)
     p = call("sch", "apply", user=SECOND, codes=(1,))
     expect("--home-only" in p.stdout + p.stderr, "explains the limited option after sudo fails")
-    expect(not personal.exists() and snapshot() == before, "no writes after sudo failure")
+    expect(home_state(personal.parent) == personal_before and snapshot() == before,
+           "no writes after sudo failure")
     call("sch", "apply", "--home-only", user=SECOND)
     expect(personal.is_file() and snapshot() == before, "home-only leaves system files alone")
     expect(call("npm", "config", "get", "ignore-scripts", user=SECOND).stdout.strip() == "true",
@@ -74,10 +81,13 @@ def main():
     expect(not personal.exists() and snapshot() == before, "home-only removal is local")
 
     p = call("sch", "preflight", "--agent-host")
+    expect("does not test sudo access" in p.stdout + p.stderr,
+           "preview explains the sudo requirement")
     expect("all users who load" in p.stdout and snapshot() == before,
            "preflight describes the shared profile without writing")
     call("sch", "preflight", "--agent-host", "--home-only", codes=(2,))
-    call("sch", "apply")
+    p = call("sch", "apply")
+    expect("system-wide setting for all users" not in p.stderr, "ordinary apply omits profile warning")
     profile(False, False)
     full = snapshot()
     expect(full != before and PROFILE.is_file(), "full install wrote the profile")
@@ -93,11 +103,16 @@ def main():
         expect(snapshot() == full, f"stable system files after repeat {scope}")
         expect(grades() == base, f"stable grades after repeat {scope}")
 
-    call("sch", "apply", "--agent-host")
+    p = call("sch", "apply", "--agent-host")
+    expect(all(msg in p.stderr for msg in ("all users", "Python sibling imports", "project cutoff")),
+           "successful apply warns about both settings")
     profile(True, True)
-    call("sch", "apply", "--agent-host", "--python-safe-path=false")
+    p = call("sch", "apply", "--agent-host", "--python-safe-path=false")
+    expect("project cutoff" in p.stderr and "Python sibling imports" not in p.stderr,
+           "apply warnings reflect overrides")
     profile(False, True)
-    call("sch", "apply")
+    p = call("sch", "apply")
+    expect("system-wide setting for all users" not in p.stderr, "ordinary apply omits profile warning")
     profile(False, False)
     call("sch", "remove")
     expect(snapshot() == before, "removal restores original system settings")
