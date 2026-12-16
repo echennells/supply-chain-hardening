@@ -275,7 +275,7 @@ func (c *runCtx) loadRecords() {
 	// User policy wins a tie with the system. The active XDG record
 	// wins a tie between user records.
 	user := c.userRec.Intent
-	if c.extraHome != nil && appliedTime(c.extraHome.AppliedAt).After(appliedTime(user.AppliedAt)) {
+	if c.extraHome != nil && appliedLater(c.extraHome, user) {
 		user = c.extraHome
 	}
 	sys := c.sysRec.Intent
@@ -284,7 +284,7 @@ func (c *runCtx) loadRecords() {
 		c.intent = &cp
 	}
 	if c.hasUserRec && user != nil {
-		if c.intent == nil || !appliedTime(user.AppliedAt).Before(appliedTime(c.intent.AppliedAt)) {
+		if c.intent == nil || !appliedLater(c.intent, user) {
 			cp := *user
 			c.intent = &cp
 		}
@@ -335,21 +335,24 @@ func (c *runCtx) loadRecords() {
 	}
 }
 
-func appliedTime(raw string) time.Time {
-	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
+// Records accept the same RFC3339 and calendar date formats as cutoffs.
+// Compare instants so that equivalent offsets tie. Undated records sort first.
+func appliedLater(a, b *root.Intent) bool {
+	ta, aOK := parseCutoffTime(a.AppliedAt)
+	tb, bOK := parseCutoffTime(b.AppliedAt)
+	return aOK && (!bOK || ta.After(tb))
 }
 
 func formatAppliedDay(raw string) (string, bool) {
-	t := appliedTime(raw)
-	if t.IsZero() {
+	if raw == "" {
 		return "", false
 	}
-	return sanitizeText(t.UTC().Format("2006-01-02")), true
+	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return sanitizeText(t.UTC().Format("2006-01-02")), true
+		}
+	}
+	return "", false
 }
 
 func isNotExist(err error) bool {

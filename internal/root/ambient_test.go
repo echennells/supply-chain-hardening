@@ -313,6 +313,7 @@ var ambientAllow = map[string]allow{
 	"time.Time":        {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
 	"time.Time.Unix":   {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
 	"time.Time.Sub":    {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
+	"time.Time.After":  {why: "compares two parsed record instants without reading the clock or zone", in: []string{"internal/verify.appliedLater"}},
 	"time.Time.IsZero": {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.reportTimestamp", "internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
 	"time.Now":         {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC"}},
 	"time.Time.UTC":    {why: "converts to UTC so Format/cutoffs never read $TZ or open a tzdata file (I5-a)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "internal/root.intentFromOptions", "cmd/sch.defaultNowUTC", "cmd/sch.saveUserRecord", "internal/probe.Result.Facts", "internal/verify.reportTimestamp", "internal/verify.formatAppliedDay", "internal/verify.runCtx.gradeCutoffRow"}},
