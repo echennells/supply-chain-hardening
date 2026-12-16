@@ -58,7 +58,7 @@ func Refusal(dest, what string, entry RecordEntry, present func(name string) boo
 		}
 	}
 	for _, n := range entry.EditedBackups {
-		add(n, "a version edited after sch wrote the file; it holds sch's settings")
+		add(n, "an edited copy that may still contain sch's settings")
 	}
 	where := "sch made no copy of it"
 	if len(copies) > 0 {
