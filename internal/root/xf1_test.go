@@ -105,7 +105,7 @@ func TestRefusalNamesCopiesAndWayOut(t *testing.T) {
 	for _, want := range []string{
 		WhatEdited + "; left alone. ",
 		"/etc/" + b1 + " (the file from before sch)",
-		"/etc/" + b2 + " (a version edited after sch wrote the file; it holds sch's settings; now missing)",
+		"/etc/" + b2 + " (an edited copy that may still contain sch's settings; now missing)",
 		"run sch remove --forget=/etc/pip.conf (it drops /etc/pip.conf from sch's record and touches no file)",
 	} {
 		if !strings.Contains(d, want) {
