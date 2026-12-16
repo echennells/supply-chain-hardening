@@ -51,10 +51,15 @@ record breaks a same-second tie with the system. Between user records,
 the active XDG directory wins an exact tie. User records keep fractions
 of a second so rapid changes can be ordered. Rewriting managed files
 refreshes the request time even when restoring an earlier policy. An
-unchanged repeat leaves the record alone. The newest user request sets
-the pnpm preference. If valid windows differ, verify shows one WEAK row
-with the recorded windows and the comparison in use. A verify override
-changes only that comparison.
+unchanged repeat leaves the record alone. If valid windows differ, verify
+shows one WEAK row with the recorded windows and the comparison in use.
+A verify override changes only that comparison.
+
+The pnpm preference belongs to the directory containing its `pnpm/rc`.
+When both user records exist, the active `XDG_CONFIG_HOME` record sets
+that preference even if a later home-only apply wrote a different rc file.
+With just a home-only record, verify checks the requested preference
+against the tool in the current session.
 
 ## How it splits the work
 

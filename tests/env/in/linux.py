@@ -69,6 +69,9 @@ def main():
     personal = Path("/home") / SECOND / ".npmrc"
     expect(not personal.exists(), "second account starts clean")
     personal_before = home_state(personal.parent)
+    p = call("sch", "apply", "--dry-run", user=SECOND, codes=(1,))
+    expect("sch preflight --home-only" in p.stdout + p.stderr,
+           "dry run explains the personal option after sudo fails")
     p = call("sch", "apply", user=SECOND, codes=(1,))
     expect("--home-only" in p.stdout + p.stderr, "explains the limited option after sudo fails")
     expect(home_state(personal.parent) == personal_before and snapshot() == before,

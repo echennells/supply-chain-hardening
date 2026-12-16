@@ -506,7 +506,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			rootLabel = "== root's files (sudo sch root-apply)"
 			if sch, rootErr = rootSch(r); rootErr == nil {
 				rootErr = runRootHelper(sch, f.opts, true, &rootOut, stderr)
-			} else {
+			}
+			if rootErr != nil && rootOut.Len() == 0 {
 				notes = append(notes, personalHint)
 			}
 			_, _, n := parseReportSummary(rootOut.String())

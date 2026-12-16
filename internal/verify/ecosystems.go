@@ -640,8 +640,11 @@ func (c *runCtx) checkPnpm() {
 
 	// pnpm < 10.26.0 echoes block-exotic-subdeps back while enforcing nothing (P2B1-2).
 	if ver.Less(policy.MustVersion("11.0.0")) && !c.wantPnpmRC {
-		c.report.add(StatusNA, EvidenceByDesign, "pnpm exotic-dep blocking",
-			fmt.Sprintf("pnpm %s < 11 and --pnpm-block-exotic-subdeps not enabled", verStr), rowMeta{})
+		detail := fmt.Sprintf("pnpm %s < 11 and --pnpm-block-exotic-subdeps not enabled", verStr)
+		if c.extraHome != nil && c.extraHome.PnpmBlockExoticSubdeps {
+			detail += " for the active XDG_CONFIG_HOME. The home-only request applies to a different pnpm rc file."
+		}
+		c.report.add(StatusNA, EvidenceByDesign, "pnpm exotic-dep blocking", detail, rowMeta{})
 	} else if ver.Less(policy.MustVersion("10.26.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
 			fmt.Sprintf("pnpm %s does NOT implement block-exotic-subdeps (added in pnpm 10.26.0)", verStr),

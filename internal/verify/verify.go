@@ -288,9 +288,10 @@ func (c *runCtx) loadRecords() {
 			cp := *user
 			c.intent = &cp
 		}
-		// The pnpm preference belongs to this account even after
-		// another user's system update.
-		c.intent.PnpmBlockExoticSubdeps = user.PnpmBlockExoticSubdeps
+		// The pnpm option controls a particular rc file. When the two
+		// scopes have different directories, prefer the record for the
+		// active directory, regardless of the shared window's date.
+		c.intent.PnpmBlockExoticSubdeps = c.userRec.Intent.PnpmBlockExoticSubdeps
 		// A separate home-only record cannot cancel the full install's
 		// system checks, even if the system record has since disappeared.
 		if sys == nil && c.extraHome != nil && !c.userRec.Intent.HomeOnly {

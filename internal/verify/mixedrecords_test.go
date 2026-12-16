@@ -112,3 +112,38 @@ func TestReferenceExternalXDGRecords(t *testing.T) {
 		})
 	}
 }
+
+// When the scopes write separate pnpm rc files, the current configuration
+// directory owns this switch. A repeat apply there can be a no-op even
+// though the other directory has a more recent, different preference.
+func TestReferenceExternalXDGPnpm(t *testing.T) {
+	const xdg = "/home/u-settings"
+	const active = `{"schema":"sch.record/v1","intent":{"applied_at":"2026-12-05","release_age_hours":48,"pnpm_block_exotic_subdeps":true},"files":{}}`
+	const personal = `{"schema":"sch.record/v1","intent":{"applied_at":"2026-12-06","release_age_hours":48,"home_only":true,"pnpm_block_exotic_subdeps":false},"files":{}}`
+	for _, tc := range []struct {
+		name, external, home, want string
+	}{
+		{"active enabled", active, personal, StatusGAP},
+		{"active disabled", strings.Replace(active, "true", "false", 1), strings.Replace(personal, "false", "true", 1), StatusNA},
+		{"personal only", "", strings.Replace(personal, "false", "true", 1), StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				env:   map[string]string{"XDG_CONFIG_HOME": xdg},
+				files: map[string]string{UserRecordPath("/home/u/.config"): tc.home},
+				tools: map[string]map[string]string{"pnpm": {
+					"--version":                       "10.28.0",
+					"config get block-exotic-subdeps": "false",
+				}},
+			}
+			if tc.external != "" {
+				s.files[UserRecordPath(xdg)] = tc.external
+			}
+			rep, _ := d631Run(t, s)
+			if r := zfu3Row(rep, "pnpm exotic-dep blocking"); r.Status != tc.want ||
+				(tc.want == StatusNA && !strings.Contains(r.Detail, "XDG_CONFIG_HOME")) {
+				t.Errorf("pnpm: %+v, want %s", r, tc.want)
+			}
+		})
+	}
+}
