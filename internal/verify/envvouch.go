@@ -269,7 +269,6 @@ var vouchedEnv = []vouch{
 	// Proxies: the proxy names themselves change where requests go and are
 	// named on their own row; these only exempt hosts from one.
 	{name: "NO_PROXY", why: "Can only exempt hosts from a proxy, so a request goes direct to the host it names; it never sends one elsewhere.", src: vsInv + "; curl(1) (git)"},
-	{name: "no_proxy", why: "As NO_PROXY.", src: vsInv + "; curl(1) (git)"},
 	// Temporary directories.
 	{name: "TMPDIR", ok: func(c *runCtx, v string) bool { return c.safeTempDir(v) },
 		why: "At /tmp, macOS's per-login directory, or a directory only the user and root can write (pam_tmpdir's /tmp/user/<uid>): node's compile cache under it then holds only what the user's own runs put there; the other tools make unique scratch directories.", src: vsInv + "; tmpdirMoved"},
@@ -579,6 +578,11 @@ func (c *runCtx) privateDir(v string) bool {
 
 // vouchFor returns the list's entry for name, or nil.
 func vouchFor(name string) *vouch {
+	// Match the exact exemption name in any ASCII case, as proxyEnvName
+	// does. A scheme, prefix or suffix still needs its own check.
+	if len(name) == len("NO_PROXY") && asciiUpper(name) == "NO_PROXY" {
+		name = "NO_PROXY"
+	}
 	for i, e := range vouchedEnv {
 		switch p, prefix := strings.CutSuffix(e.name, "*"); {
 		case e.re != nil:

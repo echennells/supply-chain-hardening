@@ -746,9 +746,11 @@ root-owned system configs.
       `VIRTUALENV_` option where Poetry is found, a `GEM_REQUIREMENT_`
       where `bundle` is, a `<PACKAGE>_PREBUILD` where pnpm is (pnpm 11
       bundles node-gyp-build), pnpm 11's and 12's remote side-effects cache
-      settings, and every proxy variable but `no_proxy` (decision 61).
-    A location or weak name counts only while a tool that reads it is
-    found.
+      settings, and nonempty proxy variables except `no_proxy` (decision 61).
+    Most names count only when verify finds a tool that reads them.
+    Proxy settings also trigger a separate WEAK redirect warning, even
+    when no tool found reads that spelling. With Go alone, `Http_Proxy`
+    can leave both Go checks OK and still make `--strict` exit 1.
   - The "env version-manager selectors" row: a version manager's
     selectors, set while a tool verify found is that manager's shim (on
     PATH, the file it resolves to, or the interpreter named by an
@@ -808,7 +810,8 @@ root-owned system configs.
   - Decision 69 also covers build and Git settings. Shared names such
     as `CC` and `CXX` can affect every tool. Git settings follow the
     exceptions for reviewed names and complete display groups above.
-    Both `no_proxy` and `NO_PROXY` are reviewed.
+    The exact name `no_proxy` is reviewed in any ASCII case, including
+    `NO_PROXY` and `No_Proxy`.
   - The layer's own names count as reviewed only where the propagation row
     compared their values (ZFU2f-10).
   - Still deferred, to decision 63.2: keys that choose code
