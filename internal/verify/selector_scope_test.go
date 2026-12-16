@@ -259,3 +259,48 @@ func TestSelectorFailedQueryDescription(t *testing.T) {
 		t.Error("the evidence legend must cover settings as well as files")
 	}
 }
+
+func TestSelectorMiseSystemPerTool(t *testing.T) {
+	const root = "/home/u/.local/share/mise"
+	const tools = "/home/u/.tool-versions"
+	const config = "/home/u/.config/mise/config.toml"
+	for _, tc := range []struct {
+		name, version, body, toml string
+		handoff                   bool
+	}{
+		{"unrelated system", "1.24.0", "go 1.24.0\npython system\n", "", false},
+		{"installed selection overrides file", "1.24.0", "go system\n", "", false},
+		{"installed selection overrides global", "1.24.0", "", "[tools]\npython = 'system'\n", false},
+		{"file selection", "", "go 1.24.0\npython system\n", "", false},
+		{"file hands off", "", "go system\npython 3.11.0\n", "", true},
+		{"global still checked", "", "go 1.24.0\npython system\n", "[tools]\ngo = 'system'\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"go": d631All(t).tools["go"]},
+				files: map[string]string{
+					root + "/shims/go":                 "#!/bin/sh\n",
+					root + "/installs/go/1.24.0/.keep": "x",
+					"/home/u/.goenv/shims/go":          "#!/bin/sh\n",
+					tools:                              tc.body, config: tc.toml,
+				},
+				env: map[string]string{"PATH": root + "/shims:/home/u/.goenv/shims:/usr/bin", "GOENV_VERSION": "missing"},
+			}
+			if tc.version != "" {
+				s.env["MISE_GO_VERSION"] = tc.version
+			}
+			rep, seen := d631Run(t, s)
+			r := zfu3Row(rep, d64Selectors)
+			want := StatusOK
+			if tc.handoff {
+				want = StatusWEAK
+			}
+			if invNames(r.Detail, "GOENV_VERSION") != tc.handoff ||
+				slices.Contains(seen["go"], "MISE_GO_VERSION=1.24.0") != (tc.version != "") ||
+				zfu3Row(rep, "go checksum verification").Status != want ||
+				zfu3Row(rep, "go toolchain switching").Status != want {
+				t.Errorf("selectors %+v, Go %+v", r, zfu3Row(rep, "go checksum verification"))
+			}
+		})
+	}
+}

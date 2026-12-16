@@ -714,7 +714,13 @@ func invIndex() {
 				invIdxExact[k] = append(invIdxExact[k], invRule{tool: inv.tool, class: e.class})
 				continue
 			}
-			re, err := regexp.Compile("^" + hole.ReplaceAllString(regexp.QuoteMeta(envKey(e.name)), ".+") + "$")
+			pattern := hole.ReplaceAllString(regexp.QuoteMeta(envKey(e.name)), ".+")
+			// The generic proxy readers accept mixed-case suffixes.
+			// Leave the spellings of exact inventory keys alone.
+			if e.name == "<scheme>_proxy" || e.name == "<SCHEME>_PROXY" {
+				pattern = "(?i:" + pattern + ")"
+			}
+			re, err := regexp.Compile("^" + pattern + "$")
 			if err != nil {
 				continue
 			}
@@ -736,6 +742,17 @@ func invReaders(name string) (tools []string) {
 	key := envKey(name)
 	for _, r := range invIdxExact[key] {
 		add(r)
+	}
+	// npm and Yarn fold these names. Other inventories (including Go)
+	// use exact spellings. A suffix match alone can miss a folded reader.
+	lower := asciiLower(name)
+	switch lower {
+	case "http_proxy", "https_proxy", "proxy":
+		for _, r := range invIdxExact[envKey(lower)] {
+			if r.tool == "npm" || r.tool == "yarn" {
+				add(r)
+			}
+		}
 	}
 	for _, r := range invIdxRules {
 		if r.re.MatchString(key) {

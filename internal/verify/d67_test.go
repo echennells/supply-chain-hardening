@@ -249,3 +249,35 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 		t.Errorf("Look is called from %v, want internal/probe.onPath and internal/verify.hasMarker alone", got)
 	}
 }
+
+// The copy selected by the user may be a shim even when its shared
+// prefix is not eligible for strict release-directory validation.
+func TestSharedGoShimSelectors(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		for _, explicit := range []bool{false, true} {
+			for _, version := range []string{"1.25.0", "missing"} {
+				tc := d66Case{user: true, path: "/opt/team/shims:/usr/bin", env: map[string]string{"GOENV_VERSION": version}}
+				if explicit {
+					tc.env["GOENV_ROOT"] = "/opt/team"
+				}
+				if linked {
+					tc.path = "/opt/links:/usr/bin"
+				}
+				tc.prep = func(tr *testfs.Tree) {
+					tr.Dirs("/opt", "/opt/team", "/opt/team/shims", "/opt/team/versions", "/opt/team/versions/1.25.0", "/opt/links")
+					tr.Dir("/opt/team", 0, testfs.OtherGID, 0o775)
+					tr.File("/opt/team/shims/go", "#!/bin/sh\nexport GOENV_ROOT=\"/opt/team\"\n", 0, 0, 0o755)
+					tr.Link("/opt/links/go", "/opt/team/shims/go", 0, 0)
+				}
+				rep, _, seen := d67Run(t, tc)
+				selector := zfu3Row(rep, d64Selectors)
+				if selector.Status != StatusWEAK || !invNames(selector.Detail, "GOENV_VERSION") ||
+					slices.Contains(seen["go"], "GOENV_VERSION="+version) ||
+					zfu3Row(rep, "go checksum verification").Status != StatusWEAK ||
+					zfu3Row(rep, "go toolchain switching").Status != StatusWEAK {
+					t.Errorf("linked=%t explicit=%t version=%s: selector %+v, checksum %+v", linked, explicit, version, selector, zfu3Row(rep, "go checksum verification"))
+				}
+			}
+		}
+	}
+}

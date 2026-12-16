@@ -285,13 +285,17 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 	for len(queue) != 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		if prog := envInterpreter(c.head(cur.path)); prog != "" {
+		// One user-side lookup supplies the resolved path, interpreter
+		// and bounded script body for all managers. Release directories
+		// still have to pass the separate checks in installed.
+		file, _ := c.shellFile(cur.path, 4096)
+		if prog := envInterpreter(string(file.Head[:min(len(file.Head), 256)])); prog != "" {
 			if why := next(prog, cur.name+" with "+prog, cur.forward); why != "" {
 				return nil, why
 			}
 		}
 		for _, m := range versionManagers {
-			root, ok := c.shimRoot(m, cur.path)
+			root, ok := c.shimRoot(m, cur.path, file)
 			if !ok {
 				continue
 			}
@@ -309,12 +313,6 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		}
 	}
 	return sites, ""
-}
-
-// head returns the first bytes of the file at virt, the copy verify asks.
-func (c *runCtx) head(virt string) string {
-	f, _ := c.shellFile(virt, 256)
-	return string(f.Head)
 }
 
 // envInterpreter returns the program a "#!" line runs through env, found on
@@ -387,32 +385,37 @@ func (c *runCtx) handOver(m versionManager, root, command string) (check, forwar
 		check = strings.TrimSpace(body) == "" || hasSystem(body)
 		return check, check
 	case "asdf", "mise":
-		files := []string{filepath.Join(c.opts.Home, ".tool-versions")}
+		body, _ := read(filepath.Join(c.opts.Home, ".tool-versions"))
+		check = hasSystem(body)
+		global := false
 		if m.name == "mise" {
-			files = append(files, filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
+			config, _ := read(filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
+			global = hasSystem(config)
 		}
-		for _, f := range files {
-			if body, _ := read(f); hasSystem(body) {
-				if m.name == "asdf" {
-					return true, c.asdfSystem(m, root, command, body)
-				}
-				return true, true
-			}
+		if check || global {
+			// Still check the next copy for any possible handoff. A
+			// selector from it applies only if this tool can hand off.
+			return true, c.systemSelection(m, root, command, body, global)
 		}
 	}
 	return false, false
 }
 
-// asdfSystem distinguishes a system selection for this command from an
-// unrelated entry in the same file. A followed version takes precedence.
-// Retain the conservative check for unknown plugins or unreadable files.
-func (c *runCtx) asdfSystem(m versionManager, root, command, body string) bool {
+// systemSelection separates a selection for this command from unrelated
+// .tool-versions entries. An installed release selector takes precedence.
+// Retain the conservative fallback for unknown plugins and global config.
+func (c *runCtx) systemSelection(m versionManager, root, command, body string, global bool) bool {
 	plugin := command
 	switch command {
 	case "go":
-		plugin = "golang"
+		if m.name == "asdf" {
+			plugin = "golang"
+		}
 	case "node", "npm", "npx":
-		plugin = "nodejs"
+		plugin = "node"
+		if m.name == "asdf" {
+			plugin = "nodejs"
+		}
 	case "python3", "pip", "pip3":
 		plugin = "python"
 	case "gem", "bundle", "bundler":
@@ -420,8 +423,12 @@ func (c *runCtx) asdfSystem(m versionManager, root, command, body string) bool {
 	case "cargo", "rustup":
 		plugin = "rust"
 	}
-	if slices.Contains(c.followFor(m, root), "ASDF_"+asciiUpper(plugin)+"_VERSION") {
+	selector := asciiUpper(m.name + "_" + plugin + "_VERSION")
+	if slices.Contains(c.followFor(m, root), selector) {
 		return false
+	}
+	if global {
+		return true
 	}
 	for _, line := range strings.Split(body, "\n") {
 		line, _, _ = strings.Cut(line, "#")
