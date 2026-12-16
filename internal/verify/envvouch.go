@@ -742,7 +742,7 @@ func invReaders(name string) (tools []string) {
 	lower := asciiLower(name)
 	switch lower {
 	case "http_proxy", "https_proxy", "proxy":
-		for _, r := range invIdxExact[lower] {
+		for _, r := range invIdxExact[envKey(lower)] {
 			if r.tool == "npm" || r.tool == "yarn" {
 				add(r)
 			}
