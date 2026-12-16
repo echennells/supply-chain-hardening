@@ -364,3 +364,29 @@ func TestProxySpellingKeepsNpmReader(t *testing.T) {
 		}
 	}
 }
+
+func TestD69_ProxyExemptionAndStrictExit(t *testing.T) {
+	all := d631All(t)
+	base := d631Base(t, all, "pip native age gate", "npm age gate", "go checksum verification")
+	for _, key := range []string{"NO_PROXY", "no_proxy", "No_Proxy", "nO_pRoXY"} {
+		rep, _ := d631Run(t, d631With(all, map[string]string{key: "localhost"}))
+		if !slices.Equal(rep.Rows, base.Rows) {
+			t.Errorf("%s changed grades: %+v", key, zfu3Row(rep, "pip native age gate"))
+		}
+	}
+	for _, key := range []string{"HTTP_PROXY", "No_Proxy_Extra", "xNo_Proxy", "No-Proxy"} {
+		if vouchFor(key) != nil {
+			t.Errorf("unexpected exemption for %s", key)
+		}
+	}
+
+	// The redirect row is global, even when Go ignores this spelling.
+	s := d631Setup{applyRun: true, tools: map[string]map[string]string{"go": all.tools["go"]}}
+	control := d631Base(t, s, "go checksum verification", "go toolchain switching")
+	rep, _ := d631Run(t, d631With(s, map[string]string{"Http_Proxy": "localhost"}))
+	if !slices.Equal(d631GateOK(rep), d631GateOK(control)) || rep.Result.Weaks != 1 ||
+		zfu3Row(rep, "env config-redirect vars").Status != StatusWEAK ||
+		rep.ExitCode(false, "any") != 0 || rep.ExitCode(true, "any") != 1 {
+		t.Errorf("unexpected redirect result: %+v", rep.Result)
+	}
+}
