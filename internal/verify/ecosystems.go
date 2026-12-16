@@ -812,10 +812,10 @@ func (c *runCtx) checkBun() {
 // say (they say whether wrappers were asked for, not what bun does).
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	bunxVirt, _, hasBunx := c.findTool("bunx")
-	wrapper := "only a wrapper closes this (v3 wrappers: Phase 3)"
+	wrapper := "Wrapper checks are planned for Phase 3."
 	if hasBun {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
-			fmt.Sprintf("bun at %s is not wrapped: `bun run` downloads and executes missing imports, and bunfig is not consulted for `bun run`; %s", trust.Quote(bunVirt), wrapper),
+			fmt.Sprintf("bun at %s: cannot confirm a wrapper blocks runtime auto-install. Without one, `bun run` can fetch missing imports regardless of bunfig. %s", trust.Quote(bunVirt), wrapper),
 			rowMeta{class: ClassToolchain})
 	} else if why := c.d66["bun"]; why != "" {
 		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
@@ -825,14 +825,14 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	switch {
 	case hasBunx:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
-			fmt.Sprintf("bunx at %s is not wrapped: `bunx <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunxVirt), wrapper),
+			fmt.Sprintf("bunx at %s: cannot confirm a wrapper blocks `bunx <pkg>` from fetching and running a package. %s", trust.Quote(bunxVirt), wrapper),
 			rowMeta{class: ClassToolchain})
 	case c.d66["bunx"] != "":
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bunx"],
 			rowMeta{class: ClassConfig})
 	case hasBun:
 		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
-			fmt.Sprintf("bunx is not on PATH, but bun at %s is not wrapped: `bun x <pkg>` fetches and executes a package in one step, with no age gate and no script blocking; %s", trust.Quote(bunVirt), wrapper),
+			fmt.Sprintf("bunx is not on PATH, but bun at %s supports `bun x <pkg>`. sch cannot confirm a wrapper blocks fetching and running a package. %s", trust.Quote(bunVirt), wrapper),
 			rowMeta{class: ClassToolchain, skipTools: true})
 	case c.d66["bun"] != "":
 		// The shell could still run bun x through the skipped Bun.

@@ -460,6 +460,17 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 			PriorUID:       sr.PriorUID,
 			PriorGID:       sr.PriorGID,
 		}
+		// A Go file that began absent can acquire a backup on a later
+		// merge after the user unsets a key. That copy contains an edit
+		// of our generated file. There is still no original to restore.
+		if prev := rec.Files[s.Dest]; s.Merge == plan.MergeGoEnv && prev.Prior == root.PriorAbsent && entry.Prior == root.PriorBackup {
+			if !slices.Contains(prev.EditedBackups, entry.Backup) {
+				prev.EditedBackups = append(slices.Clone(prev.EditedBackups), entry.Backup)
+			}
+			prev.SHA256 = entry.SHA256
+			rec.Files[s.Dest] = prev
+			continue
+		}
 		rec.SetEntryWithPrev(s.Dest, entry, sr.ExistingSHA256)
 	}
 	if madeXDG {

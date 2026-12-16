@@ -195,7 +195,7 @@ func parseRecord(raw []byte, kind recordKind) (Record, error) {
 		if ent.PriorUID != nil && ent.Prior != PriorPreexisting && ent.Prior != PriorBackup {
 			return Record{}, errors.New("the record contains an unexpected prior_uid")
 		}
-		if len(ent.EditedBackups) > 0 && ent.Prior != PriorBackup {
+		if len(ent.EditedBackups) > 0 && ent.Prior != PriorBackup && !(kind == userRecord && ent.Prior == PriorAbsent) {
 			return Record{}, errors.New("the record contains unexpected edited_backups")
 		}
 		for _, b := range ent.EditedBackups {
@@ -500,7 +500,8 @@ func publicView(rec Record) Record {
 //     the per-user record (the caller's own 0600 file) keeps it here.
 //   - EditedBackups (XR1-4): later 0600 copies of versions someone edited
 //     after sch applied, which a re-apply then replaced. Backup stays the
-//     pre-sch copy. Remove restores neither: it refuses the file and names
+//     pre-sch copy, empty for a user file that began absent. Remove
+//     refuses the file and names
 //     every copy, so the person puts back what they want by hand.
 //   - BackupHasBlock (P2C3-1): the copy is of a merged npmrc as an earlier
 //     apply left it, sch's block included (the file was absent or merged

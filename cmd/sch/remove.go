@@ -636,6 +636,11 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 	if !hasSHA {
 		return refuse("the record holds no sha256 for it")
 	}
+	// A later apply copied an edit. Refuse and name every copy,
+	// including when the file did not exist before the first apply.
+	if len(entry.EditedBackups) > 0 {
+		return refuse(root.WhatEdited)
+	}
 	switch entry.Prior {
 	case root.PriorPreexisting:
 		// P2C1-8: file existed identically before sch first ran; it stays.
@@ -644,11 +649,6 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		return removeUserPreexisting(h, base, dest, entry, curSHA, euid, inPlace, dryRun, outLabel, refuse)
 
 	case root.PriorBackup:
-		if len(entry.EditedBackups) > 0 {
-			// XR1-4: neither the copy from before sch nor the edited one is
-			// restored; the refusal names both (the same rule as root's half).
-			return refuse(root.WhatEdited)
-		}
 		bakSHA, ok := root.ParseSHA256(entry.BackupSHA256)
 		if !ok {
 			return refuse("the record holds no sha256 for its copy")

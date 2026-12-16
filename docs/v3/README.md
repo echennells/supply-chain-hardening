@@ -1103,7 +1103,10 @@ below.
     on macOS). The defaults include `GOTOOLCHAIN=local` and checksum settings
     and omit `GOFLAGS` (decision 24). Existing keys win, including a different
     proxy or a weaker setting. Apply adds only missing keys and saves a private
-    copy before changing a personal file (decision 39). A merge that would
+    copy before changing a personal file (decision 39). If you unset a key
+    in a file sch created, a later apply saves the edit and adds the missing
+    key. Removal then refuses that file and lists the saved copies.
+    A merge that would
     exceed 16 MiB fails before making a backup, including in a dry run.
     Verify checks toolchain switching and checksum exemptions separately.
     When it can identify a conflicting key, it names the key and omits the
@@ -1122,12 +1125,13 @@ below.
     query fails, verify still reports the toolchain result and any known
     session overrides. A failed query or an override observed only in the
     session uses `PRESENT` evidence. A setting reported by Go uses `PARSED`.
-  - Both v2 headers on Cargo's `cooldown.toml` are recognised. A complete
+  - The user plan recognises both v2 headers on Cargo's `cooldown.toml`.
+    Root's separate file policy still applies to system writes. A complete
     file alone leaves the age gate at `GAP` because the file belongs to
     cargo-cooldown. Native Cargo configuration is separate (decision 42).
   - The Bun install checks and the runtime checks have separate rows.
-    Without wrappers, the runtime auto-install and bunx rows are toolchain
-    gaps even when install settings are present. A missing standalone
+    The verifier cannot confirm wrapper coverage, so runtime auto-install
+    and bunx remain toolchain gaps even when install settings are present. A missing standalone
     bunx still leaves `bun x` available when Bun is installed. A skipped
     project copy is reported as a gap with the reason it was skipped.
     The JSON list `tools_seen` includes a detected bunx executable.

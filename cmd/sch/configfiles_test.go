@@ -213,8 +213,8 @@ func TestGoEnvMergeLimit(t *testing.T) {
 	for _, tc := range []struct{ dry, over bool }{{true, true}, {false, true}, {false, false}} {
 		dry := tc.dry
 		tr := fakeHost(t)
-		const dir = "/var/roothome/.config/go"
-		tr.Dirs("/etc", dir)
+		const dir = "/root/.config/go"
+		tr.Dirs("/etc", "/var/roothome/.config/go")
 		padding := room
 		if tc.over {
 			padding++
@@ -251,10 +251,10 @@ func TestGoEnvEditedGeneratedCopy(t *testing.T) {
 	testfs.RequireRoot(t)
 	clearPrivEnv(t)
 	tr := fakeHost(t)
-	const dir = "/var/roothome/.config/go"
+	const dir = "/root/.config/go"
 	const path = dir + "/env"
 	const record = "/var/roothome/.config/supply-chain-hardening/record.json"
-	tr.Dirs("/etc", dir)
+	tr.Dirs("/etc", "/var/roothome/.config/go")
 	apply := func() {
 		t.Helper()
 		if code, out, err := runSch("", "sch", "apply", "--home-only"); code != 0 {
