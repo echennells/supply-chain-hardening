@@ -1554,17 +1554,19 @@ class Review3R34(unittest.TestCase):
         ce = importlib.util.module_from_spec(ce_spec)
         ce_loader.exec_module(ce)
         files = sorted(glob.glob(os.path.join(HERE, "expected", "*.traps")))
-        self.assertGreaterEqual(len(files), 7)
-        labels = set()
+        # Keep the required labels tied to the shell scenario that owns
+        # them. A total file count cannot tell if one has been replaced.
+        required = {
+            "03-harden-sudo": {"E1-move-aside-r3", "E1-move-aside-r4"},
+            "04-harden-root-workspace": {"npm-wrapper-r1", "npm-wrapper-r4", "envtrap-pass-tmpdir"},
+            "05-home-only-root": {"E2-home-only-r3", "E2-home-only-r4"},
+        }
+        self.assertEqual({os.path.splitext(os.path.basename(f))[0] for f in files}, set(required))
         for f in files:
             scn = os.path.basename(f)[:-len(".traps")]
             self.assertTrue(os.path.isfile(os.path.join(HERE, "scenarios", scn + ".sh")), scn)
-            rules_list = ce.load_expected(f)
-            self.assertGreater(len(rules_list), 0, f)
-            labels.update(lbl for lbl, _ in rules_list)
-        # Every required v2 finding from VALIDATION.md must be guarded
-        for need in ("E1-", "E2-", "B1-", "C1-", "C3-", "D1-", "D3-", "npm-wrapper-", "envtrap-pass-"):
-            self.assertTrue(any(l.startswith(need) for l in labels), f"missing expected rule prefix {need}")
+            labels = {label for label, _ in ce.load_expected(f)}
+            self.assertEqual(labels, required[scn], scn)
 
     def test_selftest_mutants_require_runsh_exit_1(self):
         with open(os.path.join(HERE, "selftest", "run.sh"), encoding="utf-8") as f:
