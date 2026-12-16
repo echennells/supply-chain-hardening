@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -195,6 +196,27 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 	if c, out, _ := runSch("", "sch", "verify", "--home-only"); c != 1 || !strings.Contains(out, "docs/v3/not-confirmed.md") || strings.Contains(out, "protections NOT in effect") || strings.Contains(out, "checking every installed tool") {
 		t.Fatalf("home table: %s", out)
 	}
+	if c, _, _ := runSch("", "sch", "verify", "--home-only", "--apply-run"); c != 2 {
+		t.Error("accepted --apply-run for a file-only check")
+	}
+	recordPath := "/var/roothome/.config/supply-chain-hardening/record.json"
+	saved, ok := tr.Read(recordPath)
+	if !ok {
+		t.Fatal("expected the personal record")
+	}
+	if err := os.Remove(tr.Path(recordPath)); err != nil {
+		t.Fatal(err)
+	}
+	missing := check(1, "--fail-on=config")
+	if missing.Result.OK != 0 || missing.Result.Gaps != 24 {
+		t.Fatalf("missing record: %+v", missing.Result)
+	}
+	for _, row := range missing.Rows {
+		if strings.Contains(row.Protection, " home file ") && !strings.Contains(row.Detail, "No usable home record") {
+			t.Errorf("file without record: %+v", row)
+		}
+	}
+	tr.File(recordPath, saved, 0, 0, 0o600)
 	tr.File("/var/roothome/.npmrc", "private-test-marker\n", 0, 0, 0600)
 	if rep := check(1, "--fail-on=config"); rep.Result.OK != 12 || rep.Result.Gaps != 12 {
 		t.Errorf("missed changed file: %+v", rep.Result)

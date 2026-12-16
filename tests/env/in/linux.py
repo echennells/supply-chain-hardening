@@ -81,7 +81,10 @@ def main():
     expect("Run sch verify as your user" in p.stderr, "ordinary users keep tool verification")
     p = call("sch", "verify", "--json", user=SECOND, codes=(0, 1))
     r = json.loads(p.stdout)
-    expect("explained_in" not in r and "npm" in r["result"]["tools_seen"],
+    npm = [(row["status"], row["evidence"]) for row in r["rows"]
+           if row["protection"] == "npm lifecycle scripts blocked"]
+    expect("explained_in" not in r and "npm" in r["result"]["tools_seen"]
+           and npm == [("OK", "PARSED")],
            "ordinary verify still checks tools without sudo")
     call("sch", "remove", "--home-only", user=SECOND)
     expect(not personal.exists() and snapshot() == before, "home-only removal is local")
@@ -108,6 +111,15 @@ def main():
         call("sch", "apply", *scope, login=True)
         expect(snapshot() == full, f"stable system files after repeat {scope}")
         expect(grades() == base, f"stable grades after repeat {scope}")
+
+    call("sch", "apply", "--home-only", "--release-age-hours=72", login=True)
+    result = json.loads(call("sch", "verify", "--json", login=True, codes=(0, 1)).stdout)
+    windows = [row for row in result["rows"] if row["protection"] == "recorded release windows"]
+    expect(snapshot() == full and result["min_age_hours"] == 72 and len(windows) == 1
+           and windows[0]["status"] == "WEAK" and "48h" in windows[0]["detail"]
+           and "72h" in windows[0]["detail"], "a real window change is reported once")
+    call("sch", "apply", login=True)
+    expect(grades() == base and snapshot() == full, "aligning the windows clears the warning")
 
     p = call("sch", "apply", "--agent-host")
     expect(all(msg in p.stderr for msg in ("all users", "Python sibling imports", "project cutoff")),
