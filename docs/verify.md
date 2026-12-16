@@ -16,15 +16,13 @@ exactly what we intended, the tool ignored it, and the run reported success:
 | bun's whole bunfig | on bun 1.3.0 through 1.4.3, one bad value (a quoted `minimumReleaseAge`) makes bun reject the entire file, exit 1. bun 1.4.4 accepts a quoted duration, which the verifier reports as WEAK |
 | npq on Node < 20.13 | passes through to npm and exits 0 |
 
-Grepping our own files catches none of these. So the role ships a verifier that
-asks the **tools** what they ended up believing, on the real host, against the
-real installed versions:
+Run the verifier from the session where you use the tools.
 
 ```bash
-supply-chain-verify           # what is actually enforcing right now (scannable, one line per row)
-supply-chain-verify --verbose # the full rationale behind each row
-supply-chain-verify --strict  # also fail on any WEAK row (PRESENT-only, or in effect with a stated caveat)
-supply-chain-verify --json    # machine-readable; exit is non-zero on any GAP, so it doubles as a CI pre-install gate
+sch verify           # what is actually enforcing right now (scannable, one line per row)
+sch verify --verbose # the full rationale behind each row
+sch verify --strict  # also fail on any WEAK row (PRESENT-only, or in effect with a stated caveat)
+sch verify --json    # machine-readable; exit is non-zero on any GAP, so it doubles as a CI pre-install gate
 ```
 
 ```
@@ -66,17 +64,17 @@ completed successfully.
 
 ## `--json`
 
-`supply-chain-verify --json` and `action/verify.sh --json` print one JSON
+`sch verify --json` and `action/verify.sh --json` print one JSON
 document on stdout instead of the table. Warnings and annotations go to stderr.
 The exit code is the same as without `--json`. A real one, from the test
 container on Node 22: [verify-json-example.json](verify-json-example.json).
 
 | Field | Meaning |
 |---|---|
-| `surface` | `role` (`supply-chain-verify`) or `ci` (`action/verify.sh`). |
+| `surface` | The host value `role` is retained for JSON compatibility. The shell Action reports `ci`. |
 | `scope` | `on <hostname>` or `in this job`. |
 | `generated` | When this run happened, UTC. |
-| `declared_intent_recorded` | The day the role recorded what this host asked for (the date of the apply), so a GAP can be read against it. `null` on `ci`, which reads the record harden.sh wrote in the same job. |
+| `declared_intent_recorded` | The date of the recorded installation, when available. |
 | `min_age_hours` | The age window the host or job promised, in hours. `null` when nothing recorded one. |
 | `result.gaps` | Rows whose status is `GAP`: a protection that was asked for and is not in effect. Non-zero means exit 1. |
 | `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. Either only `PRESENT` evidence, or in effect with a caveat the row states. `--strict` fails on these. |
@@ -107,7 +105,7 @@ agent runs its commands, and read these rows:
 
 | Row | What it says |
 |---|---|
-| `env layer propagation` | On `role`: whether the variables `/etc/profile.d/supply-chain-hardening.sh` exports are set here. `OK` all, `WEAK` some (a shell that got `/etc/environment` only, or a shell state saved before the last apply), `GAP` none: this shell loaded no startup file. The config files still apply; the variables do not. On `ci`: the variables in harden.sh's env file, as before, and `N/A BYDESIGN` after `harden.sh --home-only`, which writes no env file. |
+| `env layer propagation` | On the host: whether the variables `/etc/profile.d/supply-chain-hardening.sh` exports are set here. `OK` all, `WEAK` some (a shell that got `/etc/environment` only, or a shell state saved before the last apply), `GAP` none: this shell loaded no startup file. The config files still apply; the variables do not. On `ci`: the variables in harden.sh's env file, as before, and `N/A BYDESIGN` after `harden.sh --home-only`, which writes no env file. |
 | `env JVM user home` | `WEAK` when gradle (with `GRADLE_USER_HOME` unset) or maven is installed, this run checks it, and `HOME` is not the passwd home of this uid. The JVM takes `user.home` from the passwd entry, so they read that home, not files under `HOME` (measured for gradle; inferred for maven). No row otherwise. |
 | `<tool> on this shell's PATH` | `WEAK` when the rows for a tool grade a binary a bare call here does not run: the verifier also looks in a few fixed places (`~/.local/bin`, `~/.bun/bin`, `/usr/local/go/bin`, ...), and found it only there, or a copy there now comes first. No row when `PATH` finds the same file, or a symlink to it. |
 
@@ -126,10 +124,7 @@ A pip `uploaded-prior-to` duration is `OK` only as whole days (`P2D`) on pip
 pip refuses it and every `pip install` exits 2. A pip that refuses its value
 gets that `GAP` too, not the one for a pip too old to have the setting.
 
-The role's own run at the end of an apply is ansible's process, not anyone's
-shell, so it passes `--apply-run`: the env layer row is `N/A` there and the
-`PATH` rows are left out. It is a flag and not a variable, so nothing left in
-a shell's environment does the same. After `harden.sh --home-only`, the fixes
+After `harden.sh --home-only`, the fixes
 the rows give say to re-run it in that mode. Two kinds of row change there,
 because that mode writes nothing outside HOME and no env file, and a re-run
 cannot close them: `uv system config (sudo/other users)` with no system layer

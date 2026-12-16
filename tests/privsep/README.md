@@ -3,7 +3,7 @@
 A container test. An unprivileged account plants traps; every privileged entry
 point runs under `strace -f -yy`; a checker judges every syscall the entry made
 against the rules below. It tests **behaviour, not code**, so the same harness
-gates v2's bash and role and (later) v3's `sch` binary. It exists because the
+gates the shell Action and the v3 `sch` binary. It exists because the
 privilege-escalation review (`reports/privesc/REPORT.md`) found five HIGH
 issues that are all "root acts on a path, environment or PATH someone else
 controls": the kind of bug a unit test keeps missing and a trace catches.
@@ -242,7 +242,6 @@ On a machine with `podman` (or `docker`) and the `SYS_PTRACE` capability:
 tests/privsep/run.sh                       # build, then every scenario, control and traps
 tests/privsep/run.sh 03-harden-sudo        # one v2 scenario
 tests/privsep/run.sh v3-01-sch-apply-sudo  # one v3 scenario (builds static sch if PRIVSEP_SCH_BIN unset)
-tests/privsep/run.sh -m traps 07-verify-root-checkout
 PRIVSEP_RULES=v3 tests/privsep/run.sh      # count R1b on v2 scenarios
 tests/privsep/selftest/run.sh              # the self-test (the image must exist)
 ```

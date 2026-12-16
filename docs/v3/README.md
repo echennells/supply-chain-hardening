@@ -1482,14 +1482,13 @@ below.
   instead. In both cases Maven's and Gradle's files go below `$HOME` too; a
   JVM that takes another home for the account (its NSS home) does not read
   them there.
-- Maven's `settings.xml`, Gradle's init script and `NuGet.Config` are
-  written when v2's role would write them (decision 68): Maven's when `mvn`
-  or `java` is on `PATH` or `$JAVA_HOME/bin/java` is executable, Gradle's
-  when `gradle` or `java` is, or that same `JAVA_HOME` java (v2's
-  `tasks/gradle.yml`), and NuGet's when `dotnet` is. `PATH` here is its
-  absolute entries, walked as the kernel walks them (links, `..`), and
-  `/usr/local/bin`, `/usr/bin`, `/bin` and `~/.local/bin`; an empty or
-  relative entry, or a relative `JAVA_HOME`, counts for nothing. The
+- The program writes Maven's `settings.xml` when it finds `mvn` or `java`,
+  or when `$JAVA_HOME/bin/java` is executable. The corresponding Gradle check
+  looks for `gradle` or Java. For `NuGet.Config` it looks for `dotnet`.
+  It searches absolute entries in `PATH`, resolving links and `..` as
+  the kernel does. It also searches `/usr/local/bin`, `/usr/bin`, `/bin`
+  and `~/.local/bin`. It ignores empty or relative entries and a relative
+  `JAVA_HOME`. The
   user half looks for these four names wherever those directories are,
   whoever else could write them (a runner's tool cache, Homebrew's prefix),
   and runs nothing it finds: the answer only decides whether a file under

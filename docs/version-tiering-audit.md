@@ -1,5 +1,7 @@
 # Version-tiering audit (May 2026)
 
+> Historical reference for v2. For current behavior and commands, use the [v3 guide](v3/README.md).
+
 Audit of fast-moving package managers in the role to identify hardening settings the role isn't currently using. Methodology: latest version's config reference → release notes back-walked → cross-reference against what `templates/<eco>.<format>.j2` currently deploys → flag gaps.
 
 Scope: **uv, yarn, bun** — chosen because their release cadence and security-feature evolution are high enough that the role's static config files have plausibly fallen behind.

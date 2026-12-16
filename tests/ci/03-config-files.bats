@@ -153,16 +153,11 @@ npm_keys() {
   npm_keys 1 1
 }
 
-@test "npm: the role looks for npms in the same places, by the same thresholds" {
+@test "npm: the script distinguishes versions that warn on newer settings" {
   local root="${BATS_TEST_DIRNAME}/../.."
-  local norm='/# >>> npm installs/,/# <<< npm installs/{s/^[[:space:]]*//;p;}'
-  diff <(sed -n "$norm" "$root/action/harden.sh") <(sed -n "$norm" "$root/tasks/npm_versions.yml")
-  [ "$(sed -n "$norm" "$root/tasks/npm_versions.yml" | wc -l)" -gt 10 ]
   grep -qx 'NPM_WARNS_FROM="11.2.0"' "$root/action/harden.sh"
   grep -qx 'NPM_KNOWS_MIN_RELEASE_AGE="11.10.0"' "$root/action/harden.sh"
   grep -qx 'NPM_KNOWS_ALLOW_GIT="11.9.0"' "$root/action/harden.sh"
-  grep -q "^sch_npm_writes_min_release_age: .*first) is version('11.2.0', '<').*select('version', '11.10.0', '>=')" "$root/defaults/main.yml"
-  grep -q "^sch_npm_writes_allow_git: .*first) is version('11.2.0', '<').*select('version', '11.9.0', '>=')" "$root/defaults/main.yml"
 }
 
 @test "pnpm: blanket script block by default, no build allowlist" {
@@ -523,7 +518,7 @@ npm_keys() {
   [[ "$output" != *"gradle: replaced"* ]]
 }
 
-@test "maven: settings.xml enforces strict checksums (fail), matching the role" {
+@test "maven: settings.xml enforces strict checksums (fail)" {
   # Maven's default checksum policy is 'warn' — a mismatch installs anyway. The
   # role sets checksumPolicy=fail via an active profile; the action lacked it.
   run harden ECOSYSTEMS=maven -- --emit=plain

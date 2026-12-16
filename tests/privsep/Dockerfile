@@ -10,7 +10,7 @@
 #
 # Tool layout ("user" layout, what tests/privsep/lib/layout.sh starts from):
 #   node 22 + npm   /usr/bin, /usr/lib/node_modules (NodeSource, root-owned)
-#   python3         /usr/bin/python3 (Ubuntu's), ansible from apt
+#   python3         /usr/bin/python3 (Ubuntu's)
 #   uv              /usr/local/bin/uv (root-owned)
 #   rust            rustup at /usr/local/rustup + /usr/local/cargo (the
 #                   official rust image's paths, but root-owned 0755; the
@@ -23,13 +23,10 @@
 # tool by version, with a checksum where the project publishes one. An upstream
 # change can then only fail the build, never move a trap's target silently.
 # Not pinned: Ubuntu's apt packages (the archive moves; a package that changes
-# layout fails a trap loudly, see plant.py's absent_ok), and ansible-core,
-# which scenario 02 resolves at run time exactly as AGENTS.md documents
-# (`ansible-core>=2.14`); the image warms that cache at the version below.
+# layout fails a trap loudly, see plant.py's absent_ok).
 FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    ANSIBLE_INJECT_FACT_VARS=False \
     LANG=C.UTF-8 \
     RUSTUP_HOME=/usr/local/rustup \
     PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -44,13 +41,10 @@ ARG BUN_VERSION=1.4.5
 ARG DENO_VERSION=2.9.8
 ARG COMPOSER_VERSION=2.11.3
 ARG COMPOSER_SHA256=04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec
-ARG ANSIBLE_CORE_WARM=2.21.6
-# The role's pin (defaults/main.yml cargo_cooldown_version), built --locked.
 ARG CARGO_COOLDOWN_VERSION=0.3.5
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-venv python3-setuptools \
-      ansible \
       curl git ca-certificates sudo jq unzip xz-utils build-essential \
       php-cli php-mbstring php-zip \
       strace procps util-linux acl \
@@ -97,8 +91,6 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
 RUN curl -fsSL https://deno.land/install.sh | sh -s "v${DENO_VERSION}" \
     && ~/.deno/bin/deno --version | grep -q "^deno ${DENO_VERSION} "
 RUN mkdir -p ~/.local/bin && install -m 0755 /opt/privsep/dist/composer ~/.local/bin/composer
-# The documented no-Ansible path, warmed so a run does not depend on PyPI for it.
-RUN uv tool run --from "ansible-core==${ANSIBLE_CORE_WARM}" ansible-playbook --version
 
 USER root
 WORKDIR /

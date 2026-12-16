@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# --json, the verifier's machine contract, on both surfaces.
+# --json, the verifier's machine contract, in the Action.
 #
 # `"gaps": 0` is what an agent cites. On a host with nothing installed it is
 # exactly as true as on a host where every protection was checked, which is the
@@ -7,10 +7,6 @@
 # every status, the counts add up to the rows, and tools_seen says what was
 # judged at all. These tests hold the JSON to that: it parses, the result agrees
 # with the rows it came from, and an empty host says it checked nothing.
-#
-# The role's report fragment (templates/verify-report.sh.j2) holds no Jinja, so
-# it runs here directly with rows staged by hand; the container suite runs the
-# rendered one (tests/bats/39-verify-behavioral.bats).
 
 load helpers
 
@@ -19,7 +15,6 @@ bats_require_minimum_version 1.5.0
 setup() { common_setup; }
 
 ROOT="${BATS_TEST_DIRNAME}/../.."
-REPORT="${ROOT}/templates/verify-report.sh.j2"
 
 # The rule docs/verify.md states, written out again so the test does not just
 # re-run the code under test: counts per status, and the first word of each OK,
@@ -61,31 +56,22 @@ print("gaps=%d ok=%d tools=%s" % (r["gaps"], r["ok"], ",".join(r["tools_seen"]))
 '
 check_json() { python3 -c "$CHECK_PY" "$1"; }
 
-# Run the role's report fragment on rows given one per line as
-# "STATUS|EVIDENCE|PROTECTION|DETAIL", with row()'s accounting.
-role_report() { # <rows> [JSON=1 ...]
-  local rows="$1"; shift
+# Run the Action's renderer with synthetic rows. The end-to-end verifier
+# tests below cover its exit policy separately.
+action_report() { # <rows> [environment overrides ...]
+  local rows="$1" REPORT="$BATS_TEST_TMPDIR/report.sh"; shift
+  sed -n '/^# >>> json report$/,/^# <<< json report$/p' "$VERIFY_SH" > "$REPORT"
   env -i PATH="${TEST_BIN}:${PATH}" "$@" bash -c '
-    set -u
-    GAPS=0; WEAKS=0; WEAK_PRESENT=0; NA_DESIGN=0; ROWS=""; STRICT=0; QUIET=0
-    SCV_SURFACE=role SCV_SCOPE_LABEL="on testhost" SCV_APPLIED_AT=2026-11-23 SCV_MIN_AGE_HOURS=48
+    set -eu
+    ROWS=""
+    SCV_SURFACE=ci SCV_SCOPE_LABEL="on testhost" SCV_APPLIED_AT=2026-11-23 SCV_MIN_AGE_HOURS=48
     while IFS="|" read -r s e p d; do
       [ -n "$s" ] || continue
       d=${d//\\/\\\\}
       ROWS="${ROWS}${s}\t${e}\t${p}\t${d}\n"
-      [ "$s" = GAP ] && GAPS=$((GAPS + 1))
-      [ "$s" = WEAK ] && WEAKS=$((WEAKS + 1))
-      [ "$e" = BYDESIGN ] && NA_DESIGN=$((NA_DESIGN + 1))
     done <<< "$1"
-    . "$2"' _ "$rows" "$REPORT"
-}
-
-@test "json report: the block is byte-identical on both surfaces, and holds nothing Jinja would read" {
-  block() { sed -n '/^# >>> json report$/,/^# <<< json report$/p' "$1"; }
-  [ -n "$(block "$VERIFY_SH")" ]
-  diff <(block "$REPORT") <(block "$VERIFY_SH")
-  # The role's copy is rendered by the template module.
-  ! grep -nE '\{\{|\{%|\{#' "$REPORT"
+    . "$2"
+    scv_json_report' _ "$rows" "$REPORT"
 }
 
 @test "json report: every protection the verifier names starts with a tool, or is a row about the run" {
@@ -95,7 +81,7 @@ role_report() { # <rows> [JSON=1 ...]
   local run=" env hardening ci "
   local vars=' $w $tok $ngp $uvpr $1 $2 $4 '
   local out w bad=""
-  out=$(python3 "${BATS_TEST_DIRNAME}/protections.py" "$ROOT/templates/verify.sh.j2" "$ROOT/files/verify-probes.sh" "$VERIFY_SH")
+  out=$(python3 "${BATS_TEST_DIRNAME}/protections.py" "$ROOT/files/verify-probes.sh" "$VERIFY_SH")
   [ "$(wc -l <<<"$out")" -gt 400 ]   # it found the probes, not just a few lines
   while IFS=$'\t' read -r w where; do
     case "$tools$run$vars" in *" $w "*) ;; *) bad="$bad$w ($where); " ;; esac
@@ -105,7 +91,6 @@ role_report() { # <rows> [JSON=1 ...]
   # "<token> coverage" row, $ngp and $uvpr loops over nuget and uv names,
   # $1 and $4 the helpers that pass a caller's protection on, and $2 the
   # "<tool> on this shell's PATH" row, whose callers name the tool.
-  grep -q "^SCV_WRAPPERS='npm pip pip3 bun bunx composer deno cargo'$" "$ROOT/templates/verify.sh.j2"
   grep -q 'row GAP PRESENT "$tok coverage"' "$VERIFY_SH"
   # Every $2 row is scv_reach_row's, and every word its callers pass is a tool.
   local f ln
@@ -124,7 +109,7 @@ role_report() { # <rows> [JSON=1 ...]
   [ "$n" -ge 15 ]
 }
 
-@test "json report (role): the result counts every status, adds up to the rows, and names the tools judged" {
+@test "json report (Action): the result counts every status, adds up to the rows, and names the tools judged" {
   local rows='OK|PARSED|npm lifecycle scripts blocked|npm reports ignore-scripts=true
 GAP|PARSED|yarn age gate|yarn 4.1.0 has no "npmMinimalAgeGate" C:\path
 WEAK|PRESENT|npm PATH wrapper|position only
@@ -135,8 +120,8 @@ GAP|PRESENT|maven coverage|declared, no row
 OK|FUNCTIONAL|env layer propagation|all present
 OK|PRESENT|python startup hooks|none found'
   stub_bin sfw
-  run --separate-stderr role_report "$rows" JSON=1
-  [ "$status" -eq 1 ]                     # two GAP rows: the exit code is unchanged
+  run --separate-stderr action_report "$rows"
+  [ "$status" -eq 0 ]
   [ -z "$stderr" ]
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/r.json"
   run check_json "$BATS_TEST_TMPDIR/r.json"
@@ -146,7 +131,7 @@ OK|PRESENT|python startup hooks|none found'
   python3 - "$BATS_TEST_TMPDIR/r.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d["surface"] == "role" and d["scope"] == "on testhost", d
+assert d["surface"] == "ci" and d["scope"] == "on testhost", d
 assert d["declared_intent_recorded"] == "2026-11-23" and d["min_age_hours"] == 48, d
 r = d["result"]
 assert (r["gaps"], r["weaks"], r["ok"], r["na_design"], r["na_absent"]) == (2, 1, 4, 1, 1), r
@@ -155,7 +140,7 @@ assert d["rows"][1]["detail"] == 'yarn 4.1.0 has no "npmMinimalAgeGate" C:\\path
 PY
 }
 
-@test "json report (role): npq and sfw are not tools seen when their row says they are missing" {
+@test "json report (Action): npq and sfw are not tools seen when their row says they are missing" {
   # A missing component is a GAP, and stays one; it was not found, so it was not
   # seen. Only basic utilities on PATH, so a real sfw or npq here cannot answer.
   local min="$BATS_TEST_TMPDIR/minbin" t p
@@ -164,7 +149,7 @@ PY
   local rows='GAP|PRESENT|npq reputation checks|npq-hero not installed
 GAP|PRESENT|Socket Firewall|sfw not installed
 N/A|-|npm|npm not installed'
-  run --separate-stderr role_report "$rows" JSON=1 PATH="$min"
+  run --separate-stderr action_report "$rows" PATH="$min"
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/r.json"
   ABSENT="npq sfw" run check_json "$BATS_TEST_TMPDIR/r.json"
   echo "$output"
@@ -172,14 +157,14 @@ N/A|-|npm|npm not installed'
   [ "$output" = "gaps=2 ok=0 tools=" ]
   # Control: with both installed, the same rows are about tools that are here.
   printf '#!/bin/sh\n' > "$min/sfw"; printf '#!/bin/sh\n' > "$min/npq-hero"; chmod +x "$min/sfw" "$min/npq-hero"
-  run --separate-stderr role_report "$rows" JSON=1 PATH="$min"
+  run --separate-stderr action_report "$rows" PATH="$min"
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/r.json"
   run check_json "$BATS_TEST_TMPDIR/r.json"
   [ "$output" = "gaps=2 ok=0 tools=npq,sfw" ]
 }
 
-@test "json report (role): no rows at all is a valid document with nothing seen" {
-  run --separate-stderr role_report "" JSON=1
+@test "json report (Action): no rows at all is a valid document with nothing seen" {
+  run --separate-stderr action_report ""
   [ "$status" -eq 0 ]
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/r.json"
   run check_json "$BATS_TEST_TMPDIR/r.json"

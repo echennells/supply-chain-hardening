@@ -669,7 +669,7 @@ esac'
 @test "home-only: --preflight with it, and a HOME_ONLY that is not true or false, are refused" {
   run harden_agent -- --preflight
   [ "$status" -eq 2 ]
-  [[ "$output" == *"does not combine with --home-only"* ]]
+  [[ "$output" == *"sch preflight"* ]]
   run harden HOME_ONLY=yes ECOSYSTEMS=npm -- --emit=plain
   [ "$status" -eq 2 ]
   [[ "$output" == *"HOME_ONLY must be true or false"* ]]

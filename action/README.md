@@ -24,9 +24,9 @@ Before your workflow runs any package install (`npm install`, `pnpm install`, `p
 
 The action sets env vars via `$GITHUB_ENV` (every subsequent step inherits) and writes config files to user-home paths (and optionally `/etc/*` for `sudo` callers). Both layers apply independently — env vars catch CLI invocations, config files catch direct binary calls.
 
-## Scope: this is the CI-shaped subset of the role
+## Scope
 
-This action ships the hardening that makes sense for **ephemeral CI runners**. For long-lived production servers, run the [parent Ansible role](https://github.com/echennells/supply-chain-hardening) directly — it does more.
+Use this Action for ephemeral CI runners. For the host program, see the [v3 guide](../docs/v3/README.md).
 
 **Included in the action (relevant in CI):**
 - All 14 ecosystems' config-file + env-var hardening
@@ -156,11 +156,9 @@ re-hardens every run, so it never notices. A long-lived host hardened with
 starts calling it a freeze after 7 days. Re-run the two lines above (cron is
 fine), and re-source the env file in any shell that sourced the old one: it
 carries `PIP_UPLOADED_PRIOR_TO`, which outranks `pip.conf`. A plain run ends
-with a one-line reminder. The Ansible role installs
-`supply-chain-age-gate-refresh.timer` for this; the action has none.
+with a one-line reminder. There is no refresh timer.
 
-For **long-lived hosts** rather than CI runners, run the parent Ansible role
-directly. For **any CI that runs containers**, a third option is to bake the
+For CI that runs in containers, another option is to bake the
 hardening into an image and skip the adapter question altogether
 ([docs/container-images.md](../docs/container-images.md),
 [`examples/Dockerfile`](examples/Dockerfile)).
@@ -203,7 +201,7 @@ included, and checked against HOME before anything is written there. In this mod
   and does not count a bun, bunx, cargo, deno or composer outside HOME left unwrapped,
   or NuGet signatures that need `DOTNET_NUGET_SIGNATURE_VERIFICATION`, as a gap a re-run closes
   ([verify.md](../docs/verify.md#run-it-from-the-shell-you-want-checked)).
-- `--preflight` is refused: it asks sudo whether it needs a password.
+- For a host preview use `sch preflight`. The shell script refuses `--preflight` without applying changes.
 
 A second run on the same day changes nothing but its own run record, makes no copy,
 and prints only the summary and lines it has not printed before. Run it at the start
@@ -399,24 +397,11 @@ nothing on npm 9.2.0, 11.19.1 or 12.2.3; adding `--ignore-scripts=false` built i
 `ignore-scripts` stayed `true` for the next install on all three. A `yarn.lock` or
 bun lockfile is told that the action has no per-package allowlist for them.
 
-The same evidence is printed for the Ansible role, as extra vars in JSON (the
-role's `pnpm_built_dependencies` is a list, so `key=value` would hand it a
-string):
-
-```
-With the Ansible role, the same exceptions as extra vars:
-
-      ansible-playbook site.yml --limit localhost -e '{"pnpm_built_dependencies": ["esbuild", "sharp"], "composer_allow_plugins": true}'
-```
-
-`install_cargo_cooldown` has no role counterpart: the role builds cargo-cooldown
-by default (`cargo_cooldown_enforce`).
-
 **Repo-local config that outranks the host's** comes last. A `.npmrc`, `uv.toml`
 or `[tool.uv]`, `bunfig.toml`, `poetry.toml`, `pnpm-workspace.yaml`,
 `.yarnrc.yml`, `.bundle/config`, `composer.json` policy, `.cargo/config.toml`,
 `cooldown.toml` or `rust-toolchain.toml` `path` at the top of the repo can lift a protection the
-host deploys, and neither the action nor the role can stop most of them; each
+host deploys. The action cannot prevent most of these overrides. Each
 line says which one can be outranked and by what. `--suggest` names them before
 you apply anything, because the verifier reports them only when it is run from
 inside the repo. It reads the files as text (a JSON file with an isolated
@@ -577,10 +562,8 @@ in the `yarn repo config override` row, not run
 The harden step, which also runs in the checkout, asks each tool its version
 from `/` for the same reason.
 
-The probes themselves live in `files/verify-probes.sh` — the same bytes the
-Ansible role installs as `/usr/local/bin/supply-chain-verify`, so the two
-surfaces cannot drift. `action/verify.sh` is the CI half: what this job
-promised, the runner-only probes, and the report. It **exits 2** if the probe
+The probes live in `files/verify-probes.sh`. The `action/verify.sh` entry point checks
+what this job promised, runs the probes and prints the report. It **exits 2** if the probe
 body is missing rather than quietly skipping ten ecosystems and printing a
 short green table.
 
@@ -690,7 +673,7 @@ Example consumption:
 - **Doesn't protect a job's OIDC token.** `id-token: write` is granted per job, so anything that executes there can mint a token, which is how TanStack (May 2026) was published from with no npm token stolen. Install in one job and publish from a separate, gated one. `action/verify.sh` prints a WEAK `ci id-token exposure` row when a job holds the permission.
 - **Doesn't audit which secrets a pushed branch can read.** A stolen token with push access can commit a workflow to a throwaway branch, and it runs with every secret the repository can use that isn't scoped to a protected environment. That is how Shai-Hulud exfiltrated them. Keep publish and deploy credentials in an environment with required reviewers or a deployment-branch rule, and prefer OIDC or trusted publishing to stored tokens. An audit here would only limit damage after a token is stolen, and a job's `GITHUB_TOKEN` cannot list secrets anyway.
 - **Doesn't remove sudo.** A later step can use the runner's passwordless sudo to undo what this action configured. Taking sudo away is anti-tamper, which this project leaves out of scope, and it breaks any later `sudo apt-get`. If you want it gone, harden-runner's `disable-sudo-and-containers` input does that (its older `disable-sudo` "will be deprecated in the future", per its action.yml at v2.23.0).
-- **Has no agent host profile.** The Ansible role's `agent_host` makes a GAP fail the play and turns on `python_safe_path` and `uv_exclude_newer_env`. The action sets neither: a CI job runs its own project's code, where a script importing a file next to it and a lockfile the project pinned are the job (`tests/ci/env-parity.py` records why). Its gate is the verify step's `fail-on`.
+- **Host profiles are separate.** The Action leaves `PYTHONSAFEPATH` and `UV_EXCLUDE_NEWER` to the project. Use the verify step to choose the job’s failure threshold.
 - **Doesn't scan your workflow files** the way [zizmor](https://github.com/woodruffw/zizmor) does. That's a static-analysis tool for the workflow YAML itself; this action is a runtime defense against package-manager attacks.
 - **Doesn't install language runtimes.** It assumes Node/Python/Ruby/PHP/etc. are already installed (typically via `actions/setup-node`, `actions/setup-python`, `ruby/setup-ruby`, etc.). The action configures whatever's there.
 - **Doesn't fix existing lockfiles.** If `package-lock.json` already pins to a known-malicious version, the install will still attempt it (and the age gate may reject; lifecycle scripts won't run). Combine with a dependency-audit step for full coverage.
@@ -701,8 +684,8 @@ Example consumption:
 - **`pip install <local-sdist-path>` is not blocked by `only-binary=:all:`.** pip's `only-binary` setting applies to PyPI resolution, not to explicit file path arguments — `python3 -m pip install ./some-malicious.tar.gz` will build the sdist and execute setup.py. Verified in CI; locked in by a smoke test that documents the gap. Use `uv pip install` instead, which honors `no-build` regardless of source.
 - **Per-job, not per-workflow.** Each job in a workflow gets a fresh runner; the action only protects the job it runs in. Add `- uses:` to every job that does installs.
 - **pnpm 11 vs 10 nuance.** pnpm 11 only reads `config.yaml` in its config directory; pnpm 10 reads `rc` there. The action writes both, so you're covered either way. The directory is `$XDG_CONFIG_HOME/pnpm` when that is set, `~/Library/Preferences/pnpm` on macOS, `~/.config/pnpm` otherwise.
-- **pnpm 11+: the action exports no `pnpm_config_*` variable, so a repo's own `pnpm-workspace.yaml` settings stand in CI.** pnpm 11+ reads those variables, and they outrank the workspace file (MEASURED on pnpm 11.0.0 to 12.21.0), but in CI the repository is the project being built: the age variable would set the window exactly, cutting a project's longer `minimumReleaseAge` down to the action's, and the exclude variable would wipe its own `minimumReleaseAgeExclude` list. A project that sets neither gets the action's window from `config.yaml`; a workspace `minimumReleaseAge: 0` is the project's call, and `verify.sh` run from the checkout reports it in its `pnpm repo config override` row (GAP for `0`, WEAK for a shorter window or an exclude list). (The Ansible role does export both on a host, where the repository may be one someone cloned.) `pnpm_config_ignore_scripts` is not set: `true` would silently skip the builds a project approves with its own `ignoreScripts: false` + `allowBuilds`, so a repo's own `ignoreScripts: false` still runs its scripts. pnpm 10 reads none of these.
-- **A repo's own `exclude-newer` and `no-build` win over the action's `uv.toml`.** `UV_EXCLUDE_NEWER` would outrank a repo's `exclude-newer`, but it outranks a project that pins an earlier one too, and uv records the cutoff in `uv.lock`: MEASURED, such a project's `uv sync --locked` fails with it set on uv 0.8.17, 0.11.16 and 0.12.7, and on 0.13.9 a lockfile written with it set fails `--locked` without it. A CI job is where `--locked` runs, so the action does not export it (the Ansible role can, opt-in). `UV_NO_BUILD` is not exported either: no `uv pip` command reads it. See [docs/limitations.md](../docs/limitations.md).
+- **pnpm 11+: the action exports no `pnpm_config_*` variable, so a repo's own `pnpm-workspace.yaml` settings stand in CI.** pnpm 11+ reads those variables, and they outrank the workspace file (MEASURED on pnpm 11.0.0 to 12.21.0), but in CI the repository is the project being built: the age variable would set the window exactly, cutting a project's longer `minimumReleaseAge` down to the action's, and the exclude variable would wipe its own `minimumReleaseAgeExclude` list. A project that sets neither gets the action's window from `config.yaml`; a workspace `minimumReleaseAge: 0` is the project's call, and `verify.sh` run from the checkout reports it in its `pnpm repo config override` row (GAP for `0`, WEAK for a shorter window or an exclude list). `pnpm_config_ignore_scripts` is not set: `true` would silently skip the builds a project approves with its own `ignoreScripts: false` + `allowBuilds`, so a repo's own `ignoreScripts: false` still runs its scripts. pnpm 10 reads none of these.
+- **A repo's own `exclude-newer` and `no-build` win over the action's `uv.toml`.** `UV_EXCLUDE_NEWER` would outrank a repo's `exclude-newer`, but it outranks a project that pins an earlier one too, and uv records the cutoff in `uv.lock`: MEASURED, such a project's `uv sync --locked` fails with it set on uv 0.8.17, 0.11.16 and 0.12.7, and on 0.13.9 a lockfile written with it set fails `--locked` without it. A CI job is where `--locked` runs, so the action does not export it. `UV_NO_BUILD` is not exported either: no `uv pip` command reads it. See [docs/limitations.md](../docs/limitations.md).
 - **`block-exotic-subdeps` needs pnpm 10.26.0.** The action writes it to `rc` (pnpm 10) and `config.yaml` (pnpm 11, where it is also the default). pnpm 10.26.0 to 10.34.9 honour it in `rc` (MEASURED with a tarball-URL dependency of a dependency); below 10.26.0 there is no such control, so a transitive git, http or tarball dependency is not refused there.
 - **Doesn't validate node/python versions.** If you're targeting older toolchains, some settings are silently ignored. The sharpest case: **npm's `min-release-age` landed in npm 11.10.0**, so on npm 10.x the action writes the key, `npm config get` echoes it back, and *nothing enforces it*. Age-gate keys in general tend to be accepted-and-ignored by older versions rather than rejected, so an old toolchain looks hardened and is not. `action/verify.sh` detects exactly this and reports it as a GAP — run it if your runners pin a Node version.
 - **Cargo `build.rs` and proc-macro execution CANNOT be blocked** by cargo config — structural gap in cargo itself. Cargo runs them at *compile* time with your privileges, before any of your code, and has no `--ignore-scripts` equivalent. Refusing to *resolve* a too-new version is the only control that prevents execution, which is what the publish-age gate does. For vetting the code itself, run `cargo deny check` / `cargo audit` as a separate step.
@@ -710,12 +693,6 @@ Example consumption:
 - **A repo-local `cooldown.toml` overrides the deployed one.** The gate is deployed at `$CARGO_HOME`, the weakest level of cargo-cooldown's precedence chain and the only one that applies to every project without per-repo opt-in. That is cargo-cooldown's design, not something this can close — treat a committed `cooldown.toml` in an untrusted repo as a hardening bypass.
 - **The cargo wrapper is a first-invocation control, not a boundary.** Cargo overwrites `$CARGO` with its own resolved toolchain path, so build scripts and third-party subcommands re-enter unwrapped; a repo-local `rust-toolchain.toml` with `path =` supplies its own cargo; `RUSTC_WRAPPER` executes code with no registry involvement at all.
 - **Deno's age gate covers only subcommands that accept the flag.** `run`, `cache`, `install`, `test`, `compile`, `eval`, `info`, `doc`, `bench`, `publish`. Deno *errors* when given `--minimum-dependency-age` on a subcommand that doesn't take it, so widening this list would break commands rather than extend the gate — notably `deno task`, which is how most projects invoke everything.
-
-## Why this exists
-
-The Ansible role at [echennells/supply-chain-hardening](https://github.com/echennells/supply-chain-hardening) hardens long-lived hosts (production servers, AI-agent runners). CI workflows have the same attack surface — `npm install <malicious>` in a build step exfiltrates `NPM_TOKEN`, `AWS_*` env vars, and any secrets exposed to that job — but production hardening tools don't reach into CI runners by default.
-
-This action ports the role's most-impactful defenses to a CI-shaped deployment. Same templates, same rationale, two-line adoption.
 
 ## The default ecosystem set
 
@@ -774,4 +751,4 @@ keeps proving the previous major still works while nothing checks the new one.
 
 ## License
 
-MIT. Same as the parent role.
+MIT. See [LICENSE](../LICENSE).

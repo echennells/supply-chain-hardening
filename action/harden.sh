@@ -2,11 +2,7 @@
 # Supply Chain Hardening — CI runtime.
 #
 # Applies package-manager-level hardening to a CI runner before subsequent
-# steps execute. Mirrors a subset of the echennells.supply_chain_hardening
-# Ansible role — the parts that apply in an ephemeral CI runner context.
-# Skips role concerns that don't (podman policy, preflight conflict
-# detection, systemd /etc/environment loading), keeps the parts that do
-# (config files, PATH wrappers, env vars, optional sfw wrapper).
+# steps execute. It configures the selected tools, wrappers and environment.
 #
 # PORTABILITY
 #
@@ -86,10 +82,7 @@ PNPM_BUILT_DEPENDENCIES="${PNPM_BUILT_DEPENDENCIES:-}"
 INSTALL_CARGO_COOLDOWN="${INSTALL_CARGO_COOLDOWN:-false}"
 # --home-only, or HOME_ONLY=true: see "--home-only" below the argument loop.
 HOME_ONLY="${HOME_ONLY:-false}"
-# Tool pins this script installs. Kept equal to the role's defaults/main.yml
-# (cargo_cooldown_version, sfw_version, and for the sfw binary
-# sfw_binary_version and sfw_binary_checksums); tests/ci/06-role-parity.bats
-# checks.
+# Tool versions pinned by the Action.
 # Unpinned, `cargo install cargo-cooldown` took 0.4.2 (MSRV 1.97): the install
 # FAILED on rust 1.93 with the error discarded, and on rust >= 1.97 every
 # later `cargo build` in an MSRV job died with "requires Cargo 1.97".
@@ -127,15 +120,14 @@ EMIT="${EMIT:-auto}"
 # this only fires when a human or a non-GitHub CI calls the script directly.
 SUGGEST=0
 SUGGEST_PATH="."
-PREFLIGHT=0
-PREFLIGHT_REPO=""
 for _arg in "$@"; do
   case "$_arg" in
     --emit=*) EMIT="${_arg#--emit=}" ;;
+    --preflight|--preflight=*)
+      echo "[supply-chain-harden] Host preflight is available through sch preflight. No changes made." >&2
+      exit 2 ;;
     --suggest) SUGGEST=1 ;;
     --suggest=*) SUGGEST=1; SUGGEST_PATH="${_arg#--suggest=}" ;;
-    --preflight) PREFLIGHT=1 ;;
-    --preflight=*) PREFLIGHT=1; PREFLIGHT_REPO="${_arg#--preflight=}" ;;
     --home-only) HOME_ONLY=true ;;
     --help|-h)
       echo "usage: harden.sh [--emit=auto|github|gitlab|circleci|azure|buildkite|plain]"
@@ -143,12 +135,8 @@ for _arg in "$@"; do
       echo "                                    no /etc, no env file, no sudo, wrappers only for"
       echo "                                    tools under HOME; for an agent's VM, at the start"
       echo "                                    of every session"
-      echo "       harden.sh --suggest[=PATH]   inspect a repo and print the inputs it needs,"
-      echo "                                    the same as Ansible extra vars, and any"
+      echo "       harden.sh --suggest[=PATH]   inspect a repo and print the inputs it needs and"
       echo "                                    repo-local config that outranks the host's"
-      echo "       harden.sh --preflight[=REPO] say what applying would stop on and which"
-      echo "                                    package managers are here, and with REPO the"
-      echo "                                    --suggest output for it; writes nothing"
       echo "       configuration is read from env: ECOSYSTEMS, RELEASE_AGE_HOURS,"
       echo "       STRICT, INSTALL_SFW, WRITE_ETC, COMPOSER_ALLOW_PLUGINS,"
       echo "       PNPM_BUILT_DEPENDENCIES, INSTALL_CARGO_COOLDOWN, HOME_ONLY"
@@ -182,10 +170,6 @@ case "$HOME_ONLY" in
     exit 2 ;;
 esac
 if [ "$HOME_ONLY" = true ]; then
-  if [ "$PREFLIGHT" = 1 ]; then
-    echo "[supply-chain-harden] error: --preflight describes a full apply and asks sudo whether it needs a password; it does not combine with --home-only, which never runs sudo" >&2
-    exit 2
-  fi
   [ "$_SCH_IN_WRITE_ETC" != true ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, WRITE_ETC=true"
   [ "$INSTALL_SFW" != true ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, intel=sfw"
   [ "$INSTALL_CARGO_COOLDOWN" != true ] || HOME_ONLY_IGNORED="$HOME_ONLY_IGNORED, INSTALL_CARGO_COOLDOWN=true"
@@ -197,12 +181,6 @@ if [ "$HOME_ONLY" = true ]; then
   INSTALL_CARGO_COOLDOWN=false
   CARGO_SOCKET_FIREWALL=false
 fi
-
-# ---- helpers the read-only modes share with the run ----
-#
-# --suggest and --preflight run and exit before anything below is written, so
-# the functions they need are defined here, ahead of them. The run uses the same
-# ones: the preflight must judge a file or a version exactly as the apply will.
 
 # >>> user_config
 # ---- the per-user config files this project writes ----
@@ -221,15 +199,13 @@ fi
 #   carries a checksum of the rest of the file (ucf_sign), so a line added later
 #   shows. JSON has no comment to carry one, so Composer's is judged by its lines:
 #   ours when some version of this project has written every one of them.
-#   Anything else is the user's: the role refuses to touch it, and harden.sh
+#   Anything else belongs to the user. Before replacing a file, harden.sh
 #   copies it next to itself (0600) and says so.
 #
 # Nothing here prints a line from a user's file: paths, key names from this
 # project's own list, and line numbers only.
 
-UCF_KINDS="npmrc pnpm-yaml pnpm-rc yarn pip uv bun bundler cargo maven nuget composer composer-home"
-
-# ucf_path <kind>: where that file is for this user, as the role resolves it.
+# ucf_path <kind> prints the config path for this user.
 ucf_path() {
   local d="${XDG_CONFIG_HOME:-$HOME/.config}"
   case "$1" in
@@ -249,16 +225,8 @@ ucf_path() {
     bundler)   printf '%s\n' "$HOME/.bundle/config" ;;
     cargo)     printf '%s\n' "${CARGO_HOME:-$HOME/.cargo}/config.toml" ;;
     maven)
-      # In the home the JVM reads it from (ucf_jvm_home), so a preflight judges the
-      # file the apply writes. The role resolves that home itself
-      # (tasks/passwd_home.yml) and passes it in SCH_UCF_MAVEN_HOME, so the two
-      # lookups cannot disagree; harden.sh never sets it.
-      if [ -n "${SCH_UCF_MAVEN_HOME:-}" ]; then
-        d=$SCH_UCF_MAVEN_HOME
-      else
-        d=$(ucf_jvm_home)
-        case "$d" in "home "*) d=${d#home } ;; *) d=$HOME ;; esac
-      fi
+      d=$(ucf_jvm_home)
+      case "$d" in "home "*) d=${d#home } ;; *) d=$HOME ;; esac
       printf '%s\n' "$d/.m2/settings.xml" ;;
     nuget)     printf '%s\n' "${DOTNET_CLI_HOME:-$HOME}/.nuget/NuGet/NuGet.Config" ;;
     composer)  printf '%s\n' "$(ucf_composer_base)/config.json" ;;
@@ -272,7 +240,7 @@ ucf_path() {
   esac
 }
 
-# ucf_npm: the npm tasks/npm.yml finds, in its order.
+# Locate the npm executable used for global config discovery.
 ucf_npm() {
   local p
   for p in /usr/bin/npm /usr/local/bin/npm "$HOME/.volta/bin/npm" "$HOME/.asdf/shims/npm" "$HOME/.nodenv/shims/npm" \
@@ -395,18 +363,6 @@ ucf_jvm_home() {
   printf 'none %s\n' "$pw"
 }
 
-# ucf_applies <kind>: whether the role would write that file on this host.
-# maven and nuget have a tool gate (tasks/maven.yml: mvn, or a JDK a ./mvnw build
-# would run on; tasks/nuget.yml); every other file is written ahead of its tool.
-ucf_applies() {
-  case "$1" in
-    maven) command -v mvn >/dev/null 2>&1 || command -v java >/dev/null 2>&1 \
-             || { [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME:-}/bin/java" ]; } ;;
-    nuget) command -v dotnet >/dev/null 2>&1 ;;
-    composer-home) command -v composer >/dev/null 2>&1 && [ -n "$(ucf_path composer-home)" ] ;;
-  esac
-}
-
 # ucf_sum [algorithm]: "<algorithm>:<checksum>" of stdin. sha256 where a tool for
 # it exists, else cksum, which POSIX requires. Given an algorithm, that one or
 # nothing, so a file whose checksum cannot be computed here counts as changed.
@@ -436,9 +392,8 @@ ucf_same() {
 }
 
 # ucf_body <n>: stdin without line <n> (the marker), as the checksum covers it.
-# The cutoff line supply-chain-age-gate-refresh advances in place (uv.toml and
-# pip.conf, the exact shape templates/age-gate-refresh.sh.j2 matches) counts
-# without its date, so an advanced file is still the one that was written.
+# Ignore the date in a managed pip or uv cutoff so an updated date alone
+# does not change the checksum.
 ucf_body() {
   local ts='[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T[0-9:.]*Z'
   LC_ALL=C sed -e "${1}d" -e "s/^exclude-newer = \"$ts\"\$/exclude-newer = \"\"/" \
@@ -717,20 +672,6 @@ ucf_kept_out() {
   fi
 }
 
-# ucf_global_by <path>: "user" or "root", who writes npm's global config there: the user
-# in a home or prefix of the user's own, root anywhere else.
-ucf_global_by() {
-  local d o
-  if [ "$(id -u)" != 0 ]; then
-    case "$1" in "$HOME"/*) echo user; return 0 ;; esac
-    d=$(dirname -- "$1")
-    while [ ! -d "$d" ] && [ "$d" != / ]; do d=$(dirname -- "$d"); done
-    o=$(ucf_ls "$d/."); o=${o#* }
-    if [ "${o%% *}" = "$(id -u)" ]; then echo user; return 0; fi
-  fi
-  echo root
-}
-
 # ucf_blocked <kind> <path>: why that file cannot be written as it has to be;
 # nothing when it can. Judged before anything is touched.
 ucf_blocked() {
@@ -767,29 +708,6 @@ ucf_blocked() {
     echo "holds NUL bytes (UTF-16?), which npm does not read either"
   fi
   return 0
-}
-
-# ucf_stuck <kind> <path>: the same, as a preflight has to judge it. A file that is
-# ours need not stop anything: the write comes only if it has to change (a shared
-# CARGO_HOME, where another account already wrote the same one). Only where that is
-# still open, though. One from before the checksum is always written again (what is
-# written now carries one), and so is one whose mode has to change, so either stops
-# here like any other. MEASURED before this (tests/ci/14): the files v2.0.0 and v2.1.0
-# wrote, in a directory the account could not write, all passed this, so both
-# preflights cleared the host, and ucf_replace then stopped the run at that file,
-# after the ones before it. Composer's file has no marker; what is written to it is
-# the same as before.
-ucf_stuck() {
-  local why real
-  why=$(ucf_blocked "$1" "$2")
-  [ -n "$why" ] || return 0
-  if [ "$1" != npmrc ] && [ -z "$(ucf_kept_out "$1" "$2")" ] && [ -f "$2" ] && [ -r "$2" ] \
-     && [ "$(user_cfg_class "$1" "$2")" = ours ] && real=$(ucf_real "$2") \
-     && [ "$(ucf_ls "$real" | cut -c1-10)" = "$(ucf_mode "$real" 644)" ]; then
-    case "$1" in composer*) return 0 ;; esac
-    case "$(ucf_marker "$2")" in *" "?*) return 0 ;; esac
-  fi
-  printf '%s\n' "$why"
 }
 
 # ucf_mode <path> <600|644|=644>: the mode string that file ends with: what it has,
@@ -872,7 +790,7 @@ ucf_put() (
   exit 1
 )
 
-# ucf_copy_new <path>: a 0600 copy next to it, named as ansible's backup names one
+# ucf_copy_new <path>: a 0600 copy next to it, using the historical backup format
 # (<file>.<pid>.<YYYY-MM-DD@HH:MM:SS>~); prints the name. Complete before it has
 # that name, and never over anything already there.
 ucf_copy_new() {
@@ -1294,14 +1212,11 @@ version_ge() {
 }
 
 # is_our_wrapper <file>: whether this file is a PATH wrapper this project wrote,
-# judged by its first two lines and nothing else. Every wrapper either surface
-# has shipped opens with a shell shebang and then one of these lines (read from
-# every commit that touched action/harden.sh or templates/*-wrapper.sh.j2, and
-# v2.0.0's and v2.1.0's were generated and checked):
+# judged by its first two lines. Recognize current and historical headers.
 #   # Managed by supply-chain-harden action     composer, bun, npm, npx
 #   # Managed by supply-chain-harden            bunx
 #   # cargo — supply-chain-harden wrapper       cargo, deno
-#   # ... — supply-chain-hardening wrapper      the role's, every tool
+#   # ... — supply-chain-hardening wrapper      historical host wrapper
 # It used to be `grep -q "supply-chain-harden"` over the whole file, so a script
 # that only mentions the name read as an existing wrapper: MEASURED, a cargo
 # script with "kept in a supply-chain-hardening checkout" in a comment was left
@@ -1326,7 +1241,7 @@ is_our_wrapper() {
 # pnpm_config_dir: the directory pnpm reads its user config from, as pnpm's own
 # getConfigDir does: $XDG_CONFIG_HOME/pnpm when that is set, on every platform;
 # ~/Library/Preferences/pnpm on macOS; ~/.config/pnpm otherwise. The same rule as
-# tasks/pnpm.yml and scv_pnpm_dir in files/verify-probes.sh. This script wrote
+# scv_pnpm_dir in files/verify-probes.sh. This script wrote
 # ~/.config/pnpm everywhere. MEASURED on GitHub's macos-15 (XDG_CONFIG_HOME unset):
 # pnpm 11.29.0 then ran a project's postinstall with every ecosystem hardened and
 # reported minimumReleaseAge undefined (issue 48, item 2).
@@ -1350,10 +1265,8 @@ pnpm_config_dir() {
 # control?"), and the observed consequence of failing it is not a support
 # ticket — it is the two lines being deleted from the workflow.
 #
-# This mode reads the manifests and prints the `with:` block the repo needs (and
-# the same exceptions as extra vars for the Ansible role), so the exceptions
-# are chosen at adoption time from evidence rather than reverse-engineered from
-# a stack trace. It also lists repo-local config that outranks the host's.
+# Read the manifests and suggest Action inputs for this repository.
+# Also list repository settings that can take precedence over those inputs.
 #
 # It reports; it changes nothing. Run it locally, or as a one-off job.
 #
@@ -1615,9 +1528,8 @@ PY
 
 # What outranks a repo's value, if anything. One place, so the wording and the
 # facts change together.
-_sg_role_env="on a host hardened by the role, the env layer outranks it in login shells and PAM sessions, not in systemd units, a container CMD or a cleaned environment"
 _sg_ci_env="in CI, later steps that have the action's env layer carry it too"
-_sg_open="Not closed by the role or the action."
+_sg_open="Not closed by the action."
 
 # Appends to the caller's `overrides` array: "<file>: <line> — <effect>".
 _sg_override() { overrides+=("$1: $2 — $3"); }
@@ -1633,11 +1545,11 @@ suggest_overrides() {
     _sg_hits < <(_sg_ini "$d/.npmrc" ignore-scripts min-release-age min-release-age-exclude minimum-release-age allow-git)
     for l in ${hits[@]+"${hits[@]}"}; do
       case "$l" in
-        ignore-scripts=*) _sg_override .npmrc "$l" "this project's npm runs install scripts when it is false. NPM_CONFIG_IGNORE_SCRIPTS outranks it: ${_sg_role_env}; ${_sg_ci_env}." ;;
-        min-release-age=*) _sg_override .npmrc "$l" "this project's npm age gate, in days; 0 turns it off. NPM_CONFIG_MIN_RELEASE_AGE outranks it: ${_sg_role_env}; ${_sg_ci_env}." ;;
+        ignore-scripts=*) _sg_override .npmrc "$l" "this project's npm runs install scripts when it is false. NPM_CONFIG_IGNORE_SCRIPTS outranks it: ${_sg_ci_env}." ;;
+        min-release-age=*) _sg_override .npmrc "$l" "this project's npm age gate, in days; 0 turns it off. NPM_CONFIG_MIN_RELEASE_AGE outranks it: ${_sg_ci_env}." ;;
         min-release-age-exclude*) _sg_override .npmrc "$l" "these packages skip npm's age gate (npm 11.17+). ${_sg_open}" ;;
         minimum-release-age=*) _sg_override .npmrc "$l" "pnpm 10's age gate for this project (pnpm 11 does not read .npmrc for this). ${_sg_open}" ;;
-        allow-git=*) _sg_override .npmrc "$l" "whether this project's npm installs git dependencies. NPM_CONFIG_ALLOW_GIT=none outranks it on npm 11.9.0+: ${_sg_role_env}; ${_sg_ci_env}." ;;
+        allow-git=*) _sg_override .npmrc "$l" "whether this project's npm installs git dependencies. NPM_CONFIG_ALLOW_GIT=none outranks it on npm 11.9.0+: ${_sg_ci_env}." ;;
       esac
     done
     _sg_net .npmrc "$d/.npmrc" ini ignore-scripts min-release-age min-release-age-exclude minimum-release-age allow-git
@@ -1655,7 +1567,7 @@ suggest_overrides() {
       case "$l" in
         *exclude-newer-package*) _sg_override "$f" "$l" "loosens uv's cutoff for the packages it names. ${_sg_open}" ;;
         *pip.exclude-newer*) _sg_override "$f" "$l" "\`uv pip\`'s own cutoff for this project. Whether UV_EXCLUDE_NEWER outranks this form was not measured; treat it as not closed." ;;
-        *exclude-newer*) _sg_override "$f" "$l" "this project's own uv cutoff, instead of the host's. On a role host with uv_exclude_newer_env (agent_host turns it on), UV_EXCLUDE_NEWER outranks it in login shells; otherwise, and in CI, not closed." ;;
+        *exclude-newer*) _sg_override "$f" "$l" "this project's own uv cutoff, instead of the host's. UV_EXCLUDE_NEWER can override this setting when exported." ;;
         *no-build*) _sg_override "$f" "$l" "uv's source-build block for this project; false lifts it for every uv command run here. ${_sg_open}" ;;
       esac
     done
@@ -1680,7 +1592,7 @@ suggest_overrides() {
     for l in ${hits[@]+"${hits[@]}"}; do
       case "$l" in
         *min-release-age-exclude*) _sg_override poetry.toml "$l" "these skip Poetry's age gate; it outranks POETRY_SOLVER_MIN_RELEASE_AGE too. ${_sg_open}" ;;
-        *min-release-age*) _sg_override poetry.toml "$l" "this project's Poetry age gate, in days. POETRY_SOLVER_MIN_RELEASE_AGE outranks it: ${_sg_role_env}; ${_sg_ci_env}." ;;
+        *min-release-age*) _sg_override poetry.toml "$l" "this project's Poetry age gate, in days. POETRY_SOLVER_MIN_RELEASE_AGE outranks it: ${_sg_ci_env}." ;;
       esac
     done
     _sg_net poetry.toml "$d/poetry.toml" toml min-release-age min-release-age-exclude min-release-age-exclude-source
@@ -1690,9 +1602,9 @@ suggest_overrides() {
     _sg_hits < <(_sg_yaml "$d/pnpm-workspace.yaml" minimumReleaseAge minimumReleaseAgeExclude minimumReleaseAgeStrict ignoreScripts)
     for l in ${hits[@]+"${hits[@]}"}; do
       case "$l" in
-        minimumReleaseAgeExclude:*) _sg_override pnpm-workspace.yaml "$l" "these packages skip pnpm's age gate. On pnpm 11+, pnpm_config_minimum_release_age_exclude outranks it: ${_sg_role_env}. On pnpm 10, and in CI, not closed." ;;
+        minimumReleaseAgeExclude:*) _sg_override pnpm-workspace.yaml "$l" "these packages skip pnpm's age gate. On pnpm 11+, pnpm_config_minimum_release_age_exclude outranks it when exported. The action leaves this open." ;;
         minimumReleaseAgeStrict:*) _sg_override pnpm-workspace.yaml "$l" "false lets a too-new exact pin install. ${_sg_open}" ;;
-        minimumReleaseAge:*) _sg_override pnpm-workspace.yaml "$l" "this project's pnpm age gate, in minutes. On pnpm 11+, pnpm_config_minimum_release_age outranks it: ${_sg_role_env}. On pnpm 10, and in CI, not closed." ;;
+        minimumReleaseAge:*) _sg_override pnpm-workspace.yaml "$l" "this project's pnpm age gate, in minutes. On pnpm 11+, pnpm_config_minimum_release_age outranks it when exported. The action leaves this open." ;;
         ignoreScripts:*) _sg_override pnpm-workspace.yaml "$l" "false runs this project's own lifecycle scripts and the builds it allows. ${_sg_open}" ;;
       esac
     done
@@ -1740,7 +1652,7 @@ suggest_overrides() {
       case "$l" in
         unreadable:*) _sg_override composer.json "$l" "config.policy could not be read; look for it in the file." ;;
         *cooldown.ignore*) _sg_override composer.json "$l" "these packages skip Composer's age gate (\"*\" is every package); it outranks COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK (measured on Composer 2.11.1). ${_sg_open}" ;;
-        *cooldown.period*|*cooldown.block*) _sg_override composer.json "$l" "Composer's age gate for this project. COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank it (measured on 2.11.1): ${_sg_role_env}; ${_sg_ci_env}." ;;
+        *cooldown.period*|*cooldown.block*) _sg_override composer.json "$l" "Composer's age gate for this project. COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank it (measured on 2.11.1): ${_sg_ci_env}." ;;
         config.policy*) _sg_override composer.json "$l" "false turns Composer's policy off, age gate and advisory blocking included (measured on 2.11.2). Neither surface exports COMPOSER_POLICY, which outranks it. ${_sg_open}" ;;
       esac
     done
@@ -1770,8 +1682,8 @@ suggest_overrides() {
 
 suggest_for_repo() {
   local dir="${1:-.}"
-  local -a with_lines=() notes=() overrides=() ansible=()
-  local found_any=0 cargo_note=0
+  local -a with_lines=() notes=() overrides=()
+  local found_any=0
 
   if [ ! -d "$dir" ]; then
     echo "[supply-chain-harden] error: '$dir' is not a directory" >&2
@@ -1815,7 +1727,6 @@ suggest_for_repo() {
     notes+=("These packages run code at install time: ${scripted}. \`ignore-scripts\` blocks that by default, which for native modules means the install 'succeeds' and the binding is missing.")
     if [ -f "$dir/pnpm-lock.yaml" ]; then
       with_lines+=("          pnpm_built_dependencies: '$scripted'")
-      ansible+=("pnpm_built_dependencies")
       notes+=("pnpm: allowlisting them restores their build scripts and nothing else. On pnpm 11+ that input cannot allowlist anything: pnpm 11 has no global build allowlist. Also list these as \`allowBuilds\` in the project's pnpm-workspace.yaml.")
     fi
     if [ -f "$dir/package-lock.json" ]; then
@@ -1860,7 +1771,6 @@ suggest_for_repo() {
     if [ "$needs_plugins" = "1" ]; then
       found_any=1
       with_lines+=("          composer_allow_plugins: 'true'")
-      ansible+=("composer_allow_plugins")
       notes+=("composer.json declares plugins. The wrapper injects \`--no-plugins\` by default, which silently skips them; \`--no-scripts\` still applies either way.")
     fi
     if grep -q '"scripts"' "$dir/composer.json" 2>/dev/null; then
@@ -1873,7 +1783,6 @@ suggest_for_repo() {
   if [ -f "$dir/Cargo.toml" ]; then
     found_any=1
     with_lines+=("          install_cargo_cooldown: 'true'")
-    cargo_note=1
     notes+=("Rust detected. Without the cargo-cooldown backend the publish-age gate's config is written but nothing enforces it — you get \`--locked\` only. It compiles from source (minutes on a cold runner), so cache it or accept the cost. cargo is also the one ecosystem where \`build.rs\` runs at compile time with your privileges and cannot be blocked, which is what the age gate is standing in for.")
   fi
 
@@ -1890,10 +1799,6 @@ suggest_for_repo() {
     echo "No exceptions needed. The defaults should work as-is:"
     echo ""
     echo "      - uses: echennells/supply-chain-hardening/action@v2"
-    echo ""
-    echo "With the Ansible role, no extra vars are needed either:"
-    echo ""
-    echo "      ansible-playbook site.yml --limit localhost"
     echo ""
     echo "Still put it after your setup-* steps and before your installs, and add"
     echo "the verify action after your installs."
@@ -1912,37 +1817,6 @@ suggest_for_repo() {
     echo "No action inputs need changing. Read the notes below before your first build."
     echo ""
   fi
-
-  # The same evidence for the role. Extra vars in JSON: pnpm_built_dependencies
-  # is a list, and key=value would hand the role a string.
-  local ev=""
-  case " ${ansible[*]:-} " in
-    *" pnpm_built_dependencies "*)
-      local names="" n
-      for n in ${scripted//,/ }; do
-        case "$n" in *[!A-Za-z0-9@/._-]*) continue ;; esac
-        names="${names:+$names, }\"$n\""
-      done
-      [ -n "$names" ] && ev="${ev:+$ev, }\"pnpm_built_dependencies\": [$names]" ;;
-  esac
-  case " ${ansible[*]:-} " in
-    *" composer_allow_plugins "*) ev="${ev:+$ev, }\"composer_allow_plugins\": true" ;;
-  esac
-  if [ -n "$ev" ]; then
-    echo "With the Ansible role, the same exceptions as extra vars:"
-    echo ""
-    echo "      ansible-playbook site.yml --limit localhost -e '{$ev}'"
-  else
-    echo "With the Ansible role, no extra vars are needed:"
-    echo ""
-    echo "      ansible-playbook site.yml --limit localhost"
-  fi
-  if [ "$cargo_note" = "1" ]; then
-    echo ""
-    echo "      (install_cargo_cooldown has no role counterpart to pass: the role"
-    echo "       builds cargo-cooldown by default, cargo_cooldown_enforce=true.)"
-  fi
-  echo ""
 
   if [ ${#notes[@]} -gt 0 ]; then
     echo "Why, and what else to know:"
@@ -1982,360 +1856,26 @@ _sg_print_overrides() {
   echo ""
 }
 
-# ---- --preflight: what applying would meet here, before anything is written ----
-#
-# For the agent or person who is about to apply the role (or this script) and
-# owes the host's owner a picture of what will happen first. It answers, before
-# a single task runs: can the play run at all (Ansible present and recent
-# enough, the caller not root, sudo, GNU date), which existing files would stop
-# it, which package managers are here, and, for a repo, what --suggest says.
-#
-# WHY HERE AND NOT IN ANSIBLE. The first thing to know is whether Ansible is
-# there at all, which a play cannot answer. And the role's own preflight is not
-# a preview: it stops at the first refusal, and its /etc check escalates, so a
-# host whose sudo needs a password gets a prompt before anything is reported.
-# `ansible-playbook --check` is not one either: the role's probes really run
-# under it (check_mode: false, by design, so a dry run is accurate), and it
-# stops at the first refusal and prints the whole task stream.
-#
-# The judgement is the role's: the same files and markers as tasks/preflight.yml
-# (tests/ci/11-preflight.bats compares the two), the same user_cfg_class as the
-# apply, and the same ansible-core and GNU-date conditions.
-#
-# IT CHANGES NO FILE, AND NEVER READS ONE AS ROOT. MEASURED in the test image
-# with `find / -newer` over the whole filesystem, as root and as a user with
-# passwordless sudo: nothing moved but the test's own output. The container has
-# no syslog, so that could not show the one trace there is: a non-root caller
-# runs `sudo -n true` once, to learn whether sudo needs a password, as the role's
-# preflight does, and sudo logs it like any other call (MEASURED on Ubuntu 24.04,
-# a journal and auth.log line). It never prompts. Not measured: macOS, sudo-rs.
-# Versions come from files where a command that prints one writes something
-# (ansible-core, go) or downloads (pnpm, yarn), and for npm; otherwise the
-# command runs from / (_pf_version says which). For a tool whose version would be
-# a write, or that was not measured, only its path is printed.
-#
-# Exit 0 when nothing above would stop the play, 1 when something would: each
-# such line starts with STOP.
-preflight_report() {
-  local repo="${1:-}" block=0 me uid f cls ver sv is_rs=0 need_pw=1 path note out=""
-  me=$(id -un 2>/dev/null || echo "?"); uid=$(id -u)
-  local marker='Managed by (ansible-supply-chain-security|supply-chain-harden)'
-  _pf_stop() { block=1; printf '  STOP  %s\n' "$*"; }
-  _pf_note() { printf '  note  %s\n' "$*"; }
-  _pf_line() { printf '        %s\n' "$*"; }
-
-  echo "supply-chain-hardening preflight for ${me}@$(hostname 2>/dev/null || echo this host). It reads; it changes nothing."
-  echo ""
-
-  # tasks/preflight.yml refuses a macOS target first of all. This runs on the
-  # host that would be hardened, so here it is this machine.
-  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
-    echo "This machine:"
-    _pf_stop "it is macOS, and the Ansible role supports Linux only: the play refuses it before anything is written. Use action/harden.sh --emit=plain here (AGENTS.md, \"Apply without Ansible\"). Applying the role FROM a Mac to a Linux host works; run this on that host."
-    echo ""
+# Read an npm installation's package metadata without starting npm.
+_npm_installed_version() {
+  local t=npm r d
+  r=$1
+  if is_our_wrapper "$r"; then
+    d=$(sed -n "s/^REAL_[A-Z]*='\([^']*\)'.*/\1/p" "$r" 2>/dev/null | head -1) || true
+    [ -n "$d" ] && r=$d
   fi
-
-  echo "Who would run the play (as this user, without sudo or --become):"
-  _pf_line "user $me (uid $uid), HOME=${HOME:-<unset>}"
-  if [ -z "${HOME:-}" ]; then
-    _pf_stop "HOME is not set, so there is nowhere for per-user config to go and nothing under it was looked at."
-    echo ""
-    echo "Set HOME and run this again. Nothing was changed here."
-    return 1
-  fi
-  if [ "$uid" -eq 0 ]; then
-    # The role's guard (tasks/preflight.yml): HOME is root's and the account
-    # that started this is not root.
-    if [ "${HOME:-}" = /root ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
-      _pf_stop "running as root under sudo from '$SUDO_USER': the role refuses that, because per-user config would land in root's home. Run ansible-playbook as $SUDO_USER, and the role escalates by itself where root is needed."
-    elif [ "${HOME:-}" != /root ]; then
-      _pf_note "running as root with HOME=${HOME:-<unset>}; per-user config lands there."
-    else
-      _pf_note "running as root: the role hardens root's own home and the system files."
-    fi
-    need_pw=0
-  elif command -v sudo >/dev/null 2>&1; then
-    if sudo -n true >/dev/null 2>&1; then
-      need_pw=0; _pf_line "sudo works without a password"
-    else
-      _pf_line "sudo asks for a password: run ansible-playbook with -K (or this user has no sudo rights at all)"
-    fi
-    sv=$(sudo --version 2>/dev/null | head -1) || true
-    case "$sv" in sudo-rs*) is_rs=1 ;; esac
-  else
-    _pf_stop "no sudo on PATH and not root: the role needs root for /etc, /usr/local/bin and /etc/environment, and Ansible escalates with sudo unless told otherwise."
-  fi
-
-  echo ""
-  echo "Ansible on this machine:"
-  if path=$(command -v ansible-playbook 2>/dev/null); then
-    ver=$(_pf_ansible_version "$path")
-    _pf_line "ansible-core ${ver:-(version not read)} ($path)"
-    [ -n "$ver" ] || _pf_note "its version could not be read without starting it; the role needs ansible-core >= 2.14, and on sudo-rs with a password prompt 2.20.11+, 2.21.6+ or 2.22+."
-    if [ -n "$ver" ]; then
-      version_ge "$ver" 2.14 || _pf_stop "ansible-core $ver is below 2.14, the role's documented minimum (README.md)."
-      # tasks/preflight.yml: sudo-rs's prompt is not one this ansible-core can
-      # answer, so every task that needs root would time out or hang.
-      if [ "$is_rs" = 1 ] && [ "$need_pw" = 1 ] \
-         && { ! version_ge "$ver" 2.20.11 || { version_ge "$ver" 2.21.0 && ! version_ge "$ver" 2.21.6; }; }; then
-        _pf_stop "this host's sudo is sudo-rs and asks for a password, which ansible-core $ver cannot answer (measured on 2.16 to 2.21.5). Use ansible-core 2.20.11+, 2.21.6+ or 2.22+ for this user (pipx install 'ansible-core>=2.21.6'), or NOPASSWD sudo for the apply."
+  r=$(readlink -f "$r" 2>/dev/null) || return 0
+  case "$r" in */corepack/*|*/corepack.js) return 0 ;; esac
+  d=${r%/*}
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    if [ -f "$d/package.json" ]; then
+      if [ "$(sed -n 's/^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$d/package.json" 2>/dev/null | head -1)" = "$t" ]; then
+        sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9][^"]*\)".*/\1/p' "$d/package.json" 2>/dev/null | head -1 || true
       fi
-    fi
-  else
-    # No ansible-playbook. uv and pipx run ansible-core's without installing it, and
-    # leave only their cache. MEASURED with uv: `uv tool run --from ansible-core
-    # ansible-playbook site.yml --limit localhost -e agent_host=true` applied the role
-    # on an agent VM with uv 0.13.9 and no Ansible on disk (2026-11-27). pipx: its
-    # syntax checked, an apply not measured. Here neither is run to apply anything:
-    # uv is only asked --version, by the package-manager listing above.
-    local pfmin=2.14 pfk=""
-    if [ "$is_rs" = 1 ] && [ "$need_pw" = 1 ]; then pfmin=2.21.6; fi
-    [ "$need_pw" = 1 ] && pfk=" -K"
-    if path=$(command -v uv 2>/dev/null); then
-      _pf_line "ansible-playbook is not installed, but uv is ($path). Run the role through it; nothing gets installed:"
-      _pf_line "  uv tool run --from 'ansible-core>=$pfmin' ansible-playbook site.yml --limit localhost$pfk"
-      _pf_note "the play then finds uv's own Python first on PATH: its own python and pip lines, and the verifier it runs at the end (which can read pip as N/A), describe that Python, not this host's. Run supply-chain-verify from your own shell after it."
-    elif path=$(command -v pipx 2>/dev/null); then
-      _pf_line "ansible-playbook is not installed, but pipx is ($path). Run the role through it; nothing gets installed:"
-      _pf_line "  pipx run --spec 'ansible-core>=$pfmin' ansible-playbook site.yml --limit localhost$pfk"
-      _pf_note "the play then finds pipx's own Python first on PATH: its own python and pip lines, and the verifier it runs at the end (which can read pip as N/A), describe that Python, not this host's. Run supply-chain-verify from your own shell after it."
-    else
-      _pf_stop "ansible-playbook not found, and neither uv nor pipx is here to run it without installing it. Install ansible-core >= $pfmin for this user, or use action/harden.sh --emit=plain (narrower, see AGENTS.md)."
-    fi
-  fi
-  # The role's probe is `date -u -d @0`. Not on macOS, where the play stops above
-  # and BSD date reads -d as "set the kernel's daylight-saving value".
-  f=$(date --version 2>/dev/null | head -1) || true
-  if [ "${f#*GNU}" != "$f" ] || [ "$(uname -s 2>/dev/null)" = Darwin ]; then
-    :
-  elif [ "$(date -u -d @0 +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" != "1970-01-01T00:00:00Z" ]; then
-    _pf_stop "this machine's date is not GNU date, which the role's rolling uv/pip cutoff needs (install GNU coreutils and put its date first on PATH for this shell, or pin uv_exclude_newer to an instant)."
-  fi
-
-  echo ""
-  echo "Files the play stops on (it did not write them; nothing is changed until they are dealt with):"
-  for f in /etc/npmrc /etc/pip.conf /etc/uv/uv.toml; do
-    [ -f "$f" ] || continue
-    if [ ! -r "$f" ]; then
-      _pf_note "$f: not readable by $me; the role reads it as root and decides."
-    elif grep -qE "$marker" "$f" 2>/dev/null; then
-      _pf_line "$f: written by this project, replaced as before"
-    else
-      _pf_stop "$f: not written by this project, and often a corporate registry. Show it to the owner; only with their agreement, -e accept_etc_overwrite=true replaces it."
-    fi
-  done
-  # npm's global config, where that is not /etc/npmrc. action/harden.sh does not
-  # write it.
-  f=$(ucf_path npm-global)
-  if [ -n "$f" ]; then
-    case "$(ucf_global_by "$f")" in
-      root) out=$(ucf_no_root npm-global "$f") ;;
-      user) out=$(ucf_stuck npm-global "$f") ;;
-    esac
-  fi
-  if [ -n "$out" ]; then
-    _pf_note "$f: npm's global config. It $out. The role leaves it alone and lists it in the run summary."
-  elif [ -n "$f" ] && [ ! -e "$f" ]; then
-    _pf_line "$f: npm's global config, not there, will be created"
-  elif [ -n "$f" ] && [ ! -f "$f" ]; then
-    _pf_stop "$f: npm's global config, and not a regular file."
-  elif [ -n "$f" ] && [ ! -r "$f" ]; then
-    _pf_note "$f: npm's global config, not readable by $me; the role reads it as root and decides."
-  elif [ -n "$f" ] && [ "$(user_cfg_class npm-global "$f")" = ours ]; then
-    _pf_line "$f: npm's global config, exactly what this project last wrote, replaced as before"
-  elif [ -n "$f" ]; then
-    _pf_stop "$f: npm's global config, not exactly what this project last wrote, and often a corporate registry and its token. Tell the owner, without printing it; only with their agreement, -e accept_etc_overwrite=true copies it next to itself (0600) and replaces it."
-  fi
-  # The files in a home directory. Same code as the apply (ucf_*, user_cfg_class),
-  # so what is said here is what happens; which file is whose is asked of the file
-  # itself, and no line of one is printed.
-  local l gone maybe longer mode hours="$RELEASE_AGE_HOURS"
-  _pf_user_file() { # <kind>
-    ucf_applies "$1" || return 0
-    f=$(ucf_path "$1")
-    out=$(ucf_stuck "$1" "$f")
-    if [ -n "$out" ]; then
-      _pf_stop "$f: $out. Both the role and action/harden.sh stop on that; accept_user_config_overwrite does not change it."
       return 0
     fi
-    if [ ! -e "$f" ]; then _pf_line "$f: not there, will be created"; return 0; fi
-    [ "$1" != npmrc ] || { _pf_npmrc; return 0; }
-    case "$(user_cfg_class "$1" "$f")" in
-      ours)
-        # Not stuck, yet not writable: ucf_stuck leaves it to the run, which writes it
-        # only if what it writes has changed.
-        out=$(ucf_blocked "$1" "$f")
-        if [ -n "$out" ]; then
-          _pf_note "$f: exactly what this project last wrote, but it $out. A run that writes the same leaves it as it is; one that writes anything else stops at that file, after the ones before it."
-        else
-          _pf_line "$f: exactly what this project last wrote, replaced as before"
-        fi ;;
-      stock) _pf_note "$f: dotnet's own first-run file; replaced without stopping, after a copy next to it (0600)." ;;
-      *) _pf_stop "$f: not exactly what this project last wrote, so it may hold a private registry or a login token. Tell the owner, without printing it; only with their agreement, -e accept_user_config_overwrite=true copies it next to itself (0600) and replaces it." ;;
-    esac
-  }
-  _pf_npmrc() { # ~/.npmrc is merged, so it never stops the play; say what changes in it
-    case "$hours" in ""|*[!0-9]*) hours=48 ;; esac
-    hours=$((10#$hours / 24)); [ "$hours" -ge 1 ] || hours=1
-    local npm_v npm_vs npm_age=true npm_git=true
-    npm_v=$(type -P npm 2>/dev/null) || npm_v=""
-    [ -z "$npm_v" ] || npm_v=$(_pf_version npm "$npm_v")
-    npm_vs=$(npm_versions_found "$npm_v") || npm_vs=$npm_v
-    npm_writes_key "$NPM_KNOWS_MIN_RELEASE_AGE" "$npm_v" "$npm_vs" || npm_age=false
-    npm_writes_key "$NPM_KNOWS_ALLOW_GIT" "$npm_v" "$npm_vs" || npm_git=false
-    out=$(npm_settings "$hours" "$npm_age" "$npm_git" | UCF_DRY=1 ucf_npmrc "$f") || true
-    gone="" maybe="" longer="" mode=""
-    while IFS= read -r l; do
-      case "$l" in
-        "removed "*) gone="${gone:+$gone, }${l#removed }" ;;
-        "unsure "*)  maybe="${maybe:+$maybe; }${l#unsure }" ;;
-        "stricter "*) longer=${l#stricter } ;;
-        "mode "*)    mode=${l#mode } ;;
-      esac
-    done <<<"$out"
-    _pf_note "$f: merged, never replaced. Its own lines stay as they are, login tokens and registries included, below this project's block of settings."
-    if [ -n "$gone" ]; then
-      _pf_note "$f: except your own setting of $gone, which would win over the block (min-release-age compared with $hours days). It is taken out, after a copy of the file next to it (0600)."
-    fi
-    [ -z "$longer" ] || _pf_note "$f: your own $longer stays, because it is longer than this project's ($hours days). It applies where NPM_CONFIG_MIN_RELEASE_AGE is not set; that variable outranks the file."
-    [ -z "$maybe" ] || _pf_note "$f: kept, but may set or defeat one of the settings in the block: $maybe."
-    [ -z "$mode" ] || _pf_note "$f: other accounts can read it ($mode); it becomes 0600."
-  }
-  for l in $UCF_KINDS; do _pf_user_file "$l"; done
-  # Not a stop, and not read: as a non-root user the role leaves root's yarn file
-  # alone if it did not write it, and lists it in the run summary
-  # (tasks/yarn.yml). Finding out needs root, and nobody has agreed to anything
-  # yet, so the preflight never escalates to read a file.
-  if [ "$uid" -ne 0 ]; then
-    _pf_note "/root/.yarnrc.yml: not looked at (needs root). If it is there and not this project's, the role leaves it alone and says so in the run summary."
-  fi
-  _pf_line "(action/harden.sh does not stop on a per-user file it did not write: it copies it next to itself, replaces it and warns. It writes /etc with sudo where it can.)"
-
-  echo ""
-  echo "Package managers here (the role configures what it finds; it installs none of them):"
-  for f in node npm pnpm yarn bun deno uv python3 go rustc cargo composer bundle gem poetry mvn gradle dotnet npq-hero sfw; do
-    path=$(command -v "$f" 2>/dev/null) || continue
-    ver=$(_pf_version "$f" "$path")
-    note=""
-    case "$f" in
-      npm)   if _pf_below "$ver" 11.10.0; then note="; its age gate needs npm 11.10.0"; fi ;;
-      yarn)  if _pf_below "$ver" 4.10.0; then note="; its age gate needs Yarn 4.10"; fi ;;
-      bun)   if _pf_below "$ver" 1.3.0; then note="; its age gate needs Bun 1.3.0"; fi ;;
-      rustc) if _pf_below "$ver" 1.91.1; then note="; the cargo age gate's backend needs rustc 1.91.1"; fi ;;
-    esac
-    _pf_line "$f ${ver:-(version not read)} ($path)$note"
+    d=${d%/*}
   done
-  if [ -n "$(command -v python3 2>/dev/null)" ]; then
-    _pf_line "(pip: the role redirects pip to uv where uv is present; pip's own age gate needs pip 26)"
-  fi
-
-  if [ -n "$repo" ]; then
-    echo ""
-    echo "What --suggest says for $repo:"
-    echo ""
-    suggest_for_repo "$repo" | sed 's/^/  /' || true
-    echo ""
-  else
-    echo ""
-    echo "For a repo headed into CI, or whose agents will run on this host, add its path:"
-    echo "  action/harden.sh --preflight=/path/to/repo"
-  fi
-
-  echo ""
-  if [ "$block" = 1 ]; then
-    echo "STOP lines above end the play before it changes anything. Show this to the"
-    echo "person who owns the host and wait for their answer. Nothing was changed here."
-    return 1
-  fi
-  echo "Nothing above would stop the play. Show this to the person who owns the host"
-  echo "and wait for their OK before applying. Nothing was changed here."
-}
-
-# _pf_ansible_version <ansible-playbook>: ansible-core's version, from its own
-# package files. Not `ansible-playbook --version`: that creates ~/.ansible
-# (MEASURED, ansible-core 2.16.3, find -newer over the filesystem). Empty when
-# the package is not where the script's interpreter puts it.
-_pf_ansible_version() {
-  local r py pre d
-  r=$(readlink -f "$1" 2>/dev/null) || return 0
-  py=$(head -1 "$r" 2>/dev/null | sed -e 's/^#![[:space:]]*//' -e 's/[[:space:]].*//') || true
-  # `#!/usr/bin/env python3`: which python3 that is here.
-  case "$py" in */env) py=$(command -v python3 2>/dev/null) || true ;; esac
-  # The interpreter's own lib directories; for the system's python, also where
-  # pip and pip --user put packages. A launcher that names neither (a shell
-  # wrapper) says nothing about which ansible it starts.
-  case "$py" in
-    /*/bin/*)
-      pre=${py%/bin/*}
-      case "$pre" in
-        /usr|/usr/local) set -- "$pre"/lib/python3*/dist-packages /usr/lib/python3/dist-packages \
-            /usr/local/lib/python3*/dist-packages "${HOME:-/nonexistent}"/.local/lib/python3*/site-packages ;;
-        *) set -- "$pre"/lib/python3*/site-packages "$pre"/lib/python3*/dist-packages ;;
-      esac ;;
-    *) return 0 ;;
-  esac
-  for d in "$@"; do
-    [ -f "$d/ansible/release.py" ] || continue
-    sed -n "s/^__version__[[:space:]]*=[[:space:]]*['\"]\([0-9][^'\"]*\)['\"].*/\1/p" "$d/ansible/release.py" 2>/dev/null | head -1
-    return 0
-  done
-  return 0
-}
-
-# _pf_below <version> <minimum>: 0 when a version was read and is below minimum.
-_pf_below() { [ -n "$1" ] && ! version_ge "$1" "$2"; }
-
-# _pf_version <tool> <path>: a version without writing anything, or nothing.
-# The commands run here wrote nothing in the measurement above. Others download
-# (a corepack shim), write a telemetry file (go, read from GOROOT instead), or
-# start a JVM or a first-run setup that was not measured (gradle, mvn, dotnet,
-# composer, gem, bundle, poetry, npq, sfw): those print nothing and are named
-# with their path only.
-_pf_version() {
-  local t="$1" r d
-  case "$t" in
-    node|deno|bun|uv) detect_version "$t" "$t --version" ;;
-    # Go writes telemetry counters under ~/.config/go for every `go` command,
-    # `go version` included (MEASURED, go1.24.2), so GOROOT's VERSION file is
-    # read instead.
-    go)
-      r=$(readlink -f "$2" 2>/dev/null) || return 0
-      sed -n 's/^go\([0-9][0-9.]*\).*/\1/p' "${r%/bin/*}/VERSION" 2>/dev/null | head -1 || true ;;
-    python3) detect_version python3 "python3 -V" ;;
-    # A rustup proxy would otherwise download the toolchain to answer. In a home with no
-    # rustup state it also writes ~/.rustup/settings.toml there (MEASURED, GitHub's
-    # macos-15-intel), and this changes nothing, so there it is not asked.
-    rustc|cargo)
-      if [ ! -f "${RUSTUP_HOME:-$HOME/.rustup}/settings.toml" ]; then
-        r=$(readlink -f "$2" 2>/dev/null) || r=$2
-        case "${r##*/}" in rustup|rustup-init) return 0 ;; esac
-        d=$(command -v rustup 2>/dev/null) || d=""
-        if [ -n "$d" ] && [ "$2" -ef "$d" ]; then return 0; fi
-      fi
-      RUSTUP_AUTO_INSTALL=0 detect_version "$t" "$t --version" ;;
-    npm|pnpm|yarn)
-      # From the package itself, not by running it: pnpm and yarn behind corepack
-      # fetch a release to answer, and npm is node startup either way. A wrapper
-      # this project deployed names the real binary in REAL_NPM=.
-      r=$2
-      if is_our_wrapper "$r"; then
-        d=$(sed -n "s/^REAL_[A-Z]*='\([^']*\)'.*/\1/p" "$r" 2>/dev/null | head -1) || true
-        [ -n "$d" ] && r=$d
-      fi
-      r=$(readlink -f "$r" 2>/dev/null) || return 0
-      case "$r" in */corepack/*|*/corepack.js) return 0 ;; esac
-      d=${r%/*}
-      while [ -n "$d" ] && [ "$d" != / ]; do
-        if [ -f "$d/package.json" ]; then
-          if [ "$(sed -n 's/^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$d/package.json" 2>/dev/null | head -1)" = "$t" ]; then
-            sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9][^"]*\)".*/\1/p' "$d/package.json" 2>/dev/null | head -1 || true
-          fi
-          return 0
-        fi
-        d=${d%/*}
-      done ;;
-    *) : ;;
-  esac
   return 0
 }
 
@@ -2370,11 +1910,9 @@ npm_versions_found() {
   local p f
   [ -z "$1" ] || printf '%s\n' "$1"
   while IFS= read -r p; do
-    [ -z "$p" ] || _pf_version npm "$p"
+    [ -z "$p" ] || _npm_installed_version "$p"
   done < <(type -ap npm 2>/dev/null || true)
   # >>> npm installs
-  # The same list in tasks/npm_versions.yml (tests/ci/03-config-files.bats compares
-  # them). Versions are read from each npm's package.json: nothing is run.
   for f in "${NVM_DIR:-$HOME/.nvm}"/versions/node/*/lib/node_modules/npm/package.json \
            "${FNM_DIR:-$HOME/.local/share/fnm}"/node-versions/*/installation/lib/node_modules/npm/package.json \
            "$HOME"/.local/share/fnm/node-versions/*/installation/lib/node_modules/npm/package.json \
@@ -2406,11 +1944,6 @@ npm_writes_key() {
 
 if [ "$SUGGEST" = "1" ]; then
   suggest_for_repo "$SUGGEST_PATH"
-  exit $?
-fi
-
-if [ "$PREFLIGHT" = "1" ]; then
-  preflight_report "$PREFLIGHT_REPO"
   exit $?
 fi
 
@@ -2548,9 +2081,8 @@ err() {
 # assigned on the call (`VAR=x run_bounded ...`) reach the command. Like
 # timeout(1), which signals its whole process group, the fallback stops what
 # the command started as well (found with pgrep), so a child left holding a
-# $( ) open cannot keep the hang going. The same block is in action/harden.sh,
-# action/verify.sh and templates/verify.sh.j2; tests/ci/07-verify.bats checks
-# that they match.
+# $( ) open cannot keep the hang going. The same block is in action/harden.sh
+# and action/verify.sh.
 run_bounded() {
   local _rb_secs="$1" _rb_pid _rb_w _rb_rc=0 _rb_t0="$SECONDS"
   shift
@@ -3027,9 +2559,7 @@ YARN_AGE=$(( RELEASE_AGE_HOURS * 60 ))
 # #16814). MEASURED: 0.9.16 fails the whole config with "failed to parse
 # year in date", breaking every uv invocation; 0.9.17 resolves the span to
 # now minus 48h. The runner's uv version is not known here, so the absolute
-# form is the one every uv reads. Same bug the Ansible role had in
-# defaults/main.yml (fixed in b96bb7e); the action re-introduced it
-# independently at the bash layer.
+# form is the one every uv reads.
 #
 # BSD date (macOS runners) takes -v-Nh where GNU takes -d "N hours ago".
 # Try GNU first, fall back to BSD — CI runners are usually Linux but
@@ -3042,8 +2572,7 @@ else
   err "cannot compute the uv exclude-newer timestamp: neither GNU nor BSD date syntax worked"
   exit 2
 fi
-# --home-only runs every session: rounded down to midnight UTC, as the role does
-# (defaults/main.yml, sch_uv_cutoff), so a second run on the same day writes the same
+# In home-only mode round down to midnight UTC so runs on the same day write the same
 # files, and a uv.lock made under the cutoff does not change with every session.
 # Rounding down only moves the cutoff further back. Outside this mode it stays to the
 # second, as it always has.
@@ -3709,7 +3238,7 @@ harden_pnpm() {
   # default-denies dependency build scripts regardless (the approve-builds
   # gate), and false is what lets a project's allowBuilds take effect. It does
   # let the project's own lifecycle scripts run (MEASURED on pnpm 11.28.12 and
-  # 12.21.0); the role's pnpm-config.yaml.j2 makes the same trade.
+  # 12.21.0).
   # (Both files go through a function and a here-string, not a pipe, so put_user_cfg
   # runs in this shell and a --home-only failure can stop only pnpm.)
   _pnpm_yaml() {
@@ -3823,7 +3352,7 @@ harden_yarn() {
     echo "defaultSemverRangePrefix: \"\""
     echo "enableTelemetry: false"
     echo "enableImmutableInstalls: true"
-    echo "enableImmutableCache: false"   # true fails every cold-cache install (YN0056); see the role default
+    echo "enableImmutableCache: false"   # true fails every cold-cache install (YN0056)
     echo "checksumBehavior: throw"
     # Empty allowlist = no host may be fetched over plain HTTP. yarn treats an
     # absent key as "no restriction", so emitting [] is what closes it.
@@ -4158,7 +3687,7 @@ harden_composer() {
     fi
     # The publish-age gate is written on every version: MEASURED 2.0.9 -> 2.10.3
     # ignore it with exit 0, and it enforces from 2.11.0. It does not disturb the
-    # audit block above (MEASURED on 2.11.1, see templates/composer-config.json.j2).
+    # audit block above (MEASURED on 2.11.1).
     echo "    \"policy\": {"
     echo "      \"cooldown\": {"
     echo "        \"period\": $COMPOSER_COOLDOWN_SECONDS,"
@@ -4205,7 +3734,7 @@ harden_composer() {
   # In the job's environment it switched off composer's root guard for every
   # caller that bypasses the wrapper (MEASURED 2.7.1/2.11.2: without it a
   # non-interactive root run disables plugins; with it a checkout-allowed plugin
-  # ran). See templates/supply-chain-env.sh.j2.
+  # ran).
   # The env form outranks a checked-out composer.json (MEASURED on 2.11.1: a
   # repo's "period": null or "block": false turns off the config.json gate and
   # not these). A repo's "ignore" list still wins; verify.sh reports that.
@@ -4276,8 +3805,7 @@ harden_composer() {
 
   # Two heredocs: the first is UNQUOTED and carries only the values decided
   # here; the second is QUOTED, so the wrapper's own $variables, $(...) and
-  # backticks reach the file as written (tests/ci/heredoc-scan.py). The body
-  # is the same logic as templates/composer-wrapper.sh.j2.
+  # backticks reach the file as written (tests/ci/heredoc-scan.py).
   {
     cat <<EOF
 #!/bin/bash
@@ -4320,7 +3848,6 @@ EOF
 # built-in (`req`, `upd`, `check`), or a "scripts-aliases" alias spelled like a
 # built-in (`i`, `upgrade`), is refused: composer runs the script there
 # (MEASURED on 2.7.1 and 2.11.2) although the caller typed a built-in.
-# Full reasoning: templates/composer-wrapper.sh.j2.
 
 # RUN-PROBE. Record that this wrapper actually executed.
 #
@@ -4806,8 +4333,7 @@ EOF
   # global bunfig does not apply to it either — so none of
   # minimumReleaseAge / ignoreScripts / frozenLockfile reach this path.
   # Verified 2026-08 on a host where the bun wrapper was already deployed:
-  # `bunx cowsay` still auto-downloaded and executed. That is finding V5;
-  # the role fixed it in templates/bunx-wrapper.sh.j2 and this is the port.
+  # `bunx cowsay` still auto-downloaded and executed. That is finding V5.
   #
   # TWO SUBTLETIES, both load-bearing:
   #  1. bun decides it is in "bunx mode" from argv[0], so the real binary
@@ -4963,7 +4489,7 @@ EOF
   # From /: through a rustup proxy a checkout's rust-toolchain.toml `path =`
   # picks the cargo that answers (MEASURED, rustup 1.29.3). See detect_version.
   # --home-only: not where rustup would write its own settings outside HOME (see
-  # _pf_version: in a RUSTUP_HOME with no state it writes settings.toml there).
+  # in a RUSTUP_HOME with no state it writes settings.toml there).
   if home_guard "${RUSTUP_HOME:-$HOME/.rustup}"; then
     set_tool_version "cargo" "$(cd / && RUSTUP_AUTO_INSTALL=0 cargo --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1 || true)"
   fi
@@ -5170,8 +4696,7 @@ if [ -n "${SCH_WRAPPER_PROBE:-}" ]; then
 fi
 
 
-# THE GATE BACKEND, BY ABSOLUTE PATH, AND WHOSE IT IS. Parity with the role's
-# templates/cargo-wrapper.sh.j2, which carries the measurement record (VM#2):
+# THE GATE BACKEND, BY ABSOLUTE PATH, AND WHOSE IT IS (VM#2).
 # this wrapper used to PREPEND $CARGO_HOME/bin to PATH, and at a system path
 # (/usr/bin/cargo) that made root and every other account run the hardening
 # user's cargo-cooldown and ~/.cargo/bin/cargo, files that user can replace.
@@ -5250,7 +4775,7 @@ run_real() {
 # root) ends the walk, yes (your own file, or a root-owned file in your own
 # directory); a root-owned one must be writable by neither group nor others, or
 # for a directory be sticky (/tmp), and the walk goes on; anything else is no.
-# Parity with the role's templates/cargo-wrapper.sh.j2. find(1), not stat(1):
+# Use find(1) here for portability.
 # `stat -c` is GNU-only and this runs on macOS runners.
 backend_trusted() {
   _bt_why=""
@@ -5399,8 +4924,7 @@ exec_sub() {
 }
 
 # Occupy cargo-cooldown's TOP precedence level (environment) with this run's
-# policy, instead of leaving it to the caller. Parity with the role's
-# templates/cargo-wrapper.sh.j2, which carries the full measurement record:
+# policy, instead of leaving it to the caller.
 # cargo-cooldown ranks env > member > workspace > $CARGO_HOME/cooldown.toml, so
 # any of ten exported variables, or simply relocating CARGO_HOME, switched the
 # gate off while the rows still read healthy.
@@ -5464,8 +4988,7 @@ sanitize_cooldown_env() {
   # newest itoa and printed nothing; cargo 1.99.0 locked the newest too and
   # printed "warning: ignoring `registry.min-publish-age` without
   # `-Zmin-publish-age`", so on 1.99 each routed build shows that line.
-  # Cargo's own gate is CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE, from 1.100. See
-  # the role's templates/cargo-wrapper.sh.j2 for the measurement.
+  # Cargo's own gate is CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE, from 1.100.
   export CARGO_REGISTRY_MIN_PUBLISH_AGE="__RELEASE_AGE_HOURS__ hours"
   export COOLDOWN_INCOMPATIBLE_PUBLISH_AGE=__VIOLATION_ACTION__
   export COOLDOWN_LOCKFILE_BASELINE=floor
@@ -5651,8 +5174,7 @@ harden_go() {
   # directory that is Go's default already, and with one it makes Go IGNORE
   # vendor/: offline the build fails on a proxy.golang.org dial error that names
   # neither GOFLAGS nor this action; online it compiles the proxy copy instead
-  # of the vendored one. MEASURED on go1.22.12 and go1.27.4 (defaults/main.yml,
-  # goflags_mod, has the detail; the role no longer sets it either).
+  # of the vendored one. MEASURED on go1.22.12 and go1.27.4.
   write_env GOTOOLCHAIN "local"
   # Empty knobs — explicit setting means no module bypasses sumdb / proxy / HTTPS.
   write_env GOPRIVATE   ""
@@ -5664,9 +5186,6 @@ harden_go() {
   # `go help environment` groups GOPRIVATE, GONOPROXY and GONOSUMDB as
   # prefixes 'not compared against the checksum database', and names
   # GONOSUMDB under GOINSECURE as a way to disable sumdb validation.
-  # Omitted because tests/bats/10-go-adversarial.bats asserted it was not
-  # a real variable - a wrong test comment is the documented reason a
-  # recommended sweep (SOURCES.md:16) was dropped.
   write_env GONOSUMDB   ""
 
   local go_version
@@ -5834,8 +5353,7 @@ harden_bundler() {
 harden_deno() {
   section "deno"
   # Deno has no global config file; env vars are the only host-wide knob.
-  # The role deploys a PATH wrapper that injects --minimum-dependency-age
-  # — we mirror that here as the actual enforcement layer.
+  # The PATH wrapper injects --minimum-dependency-age.
   HARDENED+=("deno")
   set_tool_version "deno" "$(detect_version deno "deno --version")"
 
@@ -5930,7 +5448,7 @@ for arg in "$@"; do
   # by deno, and without this the scan picked "debug" as the subcommand and
   # exec'd deno with NO --minimum-dependency-age. `--flag=value` is one token
   # starting with `-`, so `-*` already covers it; only separate-word values
-  # matter. This mirrors the role wrapper (templates/deno-wrapper.sh.j2).
+  # matter.
   if [ "$skip_value" = "1" ]; then skip_value=0; continue; fi
   case "$arg" in
     --config|-c|--import-map|--lock|--cert|--log-level|-L|--v8-flags|--seed)
@@ -6073,9 +5591,7 @@ harden_maven() {
   </mirrors>
   <!-- Integrity: refuse an artifact whose content does not match its published
        checksum (Maven's default is 'warn', which installs anyway). This covers
-       Central-sourced artifacts; the role additionally routes ALL repos through
-       Central (mirrorOf=*), which the action does not, to avoid breaking a
-       project's own HTTPS repositories.
+       Central-sourced artifacts and leaves project HTTPS repositories in place.
        Maven keeps TWO repository lists, and the super POM declares 'central'
        in both: <repositories> for dependencies, <pluginRepositories> for
        plugins. Redefining it only under <repositories> left plugin jars, code
@@ -6670,7 +6186,7 @@ for arg in "\$@"; do
   esac
 done
 case "\$subcmd" in
-  # Parity with the role wrapper (templates/npm-wrapper.sh.j2): rebuild/exec/x/
+  # rebuild/exec/x/
   # link/view/info/show/search/outdated also touch the registry and were routed
   # there but not here, so \`npm exec\`/\`npx\`-style fetch-and-run went unfiltered.
   install|i|add|ci|update|up|rebuild|exec|x|dedupe|link|audit|view|info|show|search|outdated)
@@ -7023,5 +6539,5 @@ fi
 # refresh, by design). A CI job re-hardens every run and never notices; a
 # long-lived host does, so plain mode says so once, at the end.
 if [[ "$PLATFORM" == "plain" && "$HOME_ONLY" != true ]] && [[ " ${HARDENED[*]:-} " == *" uv "* || " ${HARDENED[*]:-} " == *" pip "* ]]; then
-  notice "the uv/pip age-gate cutoff is fixed at $UV_EXCLUDE_NEWER and nothing advances it. On a long-lived host, re-run harden.sh (and re-source $HARDENING_ENV_FILE) to move it, or apply the Ansible role, which installs a refresh timer."
+  notice "the uv/pip age-gate cutoff is fixed at $UV_EXCLUDE_NEWER and nothing advances it. On a long-lived host, re-run harden.sh (and re-source $HARDENING_ENV_FILE) to move it."
 fi

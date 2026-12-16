@@ -6,29 +6,19 @@ covers the user and the `HOME` it was built with more fully than any other. This
 says what to watch. A worked recipe is
 [`action/examples/Dockerfile`](../action/examples/Dockerfile).
 
-## Pick a tool
-
-**The Ansible role is the default** for a container image, as for any Linux host
-([AGENTS.md](../AGENTS.md#pick-a-path)). CI applies it inside an image twice: as root in
-[`tests/Dockerfile`](../tests/Dockerfile), and as a non-root user with sudo in
-[`tests/Dockerfile.nonroot`](../tests/Dockerfile.nonroot), whose apply runs the verifier
-during the build.
-
-**`action/harden.sh --emit=plain` is lighter**: no Ansible, and narrower than the role
-([AGENTS.md](../AGENTS.md#apply-without-ansible) says how). The example Dockerfile uses
-it, and CI builds that file as it is shipped and runs the verifier in the image it makes
+The example Dockerfile uses `action/harden.sh --emit=plain`. CI builds
+the example and runs the verifier in the resulting image
 (`ci-script.yml`, job `agent-shells`, cell `image-recipe`, driven by
 [`tests/ci/agent-shell/run.sh`](../tests/ci/agent-shell/run.sh)).
 
 ## Install the toolchains first, harden last
 
-Both hardeners write most config files whether or not the tool is there yet
-([how it works](how-it-works.md#config-files-deployed-unconditionally)), but some
+The script writes many config files in advance, but some
 settings depend on the version they find, and a wrapper is written only in place of a
 binary they find. So install every package manager first and harden after it, and harden
 again after any layer that installs, upgrades or self-updates one: `npm install -g npm`,
 `composer self-update` and the like can replace a wrapped binary
-([AGENTS.md](../AGENTS.md#apply-with-ansible),
+([host instructions](../AGENTS.md),
 [design principles](design-principles.md#self-update-overwrites-wrapper)).
 
 ## Build as the user the image runs as, with its HOME
@@ -40,7 +30,7 @@ part that does not depend on `HOME`:
 
 | Read whatever the user and HOME | Read only with the HOME it was written for |
 |---|---|
-| `/etc/pip.conf`, `/etc/uv/uv.toml` and `/etc/npmrc`, from the role or from `harden.sh` with `WRITE_ETC=true`. Only Debian's and Ubuntu's apt npm reads `/etc/npmrc`; the role also writes the global config other npms read, and pnpm reads none of the three ([how it works](how-it-works.md#config-files-deployed-unconditionally)) | `~/.npmrc` and every other per-user file ([AGENTS.md](../AGENTS.md#before-you-apply) lists them), for pnpm, Yarn and bun among others. Yarn reads no `/etc/yarnrc.yml` |
+| `/etc/pip.conf`, `/etc/uv/uv.toml` and `/etc/npmrc` with `WRITE_ETC=true`. Some npm installations read a different global config. | `~/.npmrc` and the per-user pnpm, Yarn and Bun files. |
 | The PATH wrappers written in place of a binary (bun, bunx, composer, deno and cargo, from `harden.sh`) | Maven's `settings.xml` and Gradle's init script, which go to the passwd home of the uid, not to `HOME` |
 
 The example builds as root with `WRITE_ETC=true`, and on its base image no tool reads
@@ -82,11 +72,7 @@ npm's, pnpm's, Yarn's and bun's windows are durations, and move with the clock. 
 runs ([limitations](limitations.md)), and the env file carries the same
 `PIP_UPLOADED_PRIOR_TO`, which outranks `pip.conf`
 ([action/README.md](../action/README.md#portability-github-is-the-first-adapter-not-the-only-target)).
-The role's refresh timer, which advances them, needs a running systemd
-(`tasks/age_gate_refresh.yml`); `harden.sh` has none. The verifier calls a cutoff older
-than 7 days a freeze. So **rebuild the image at least every 7 days**, or pin the cutoffs
-on purpose with the role's `uv_exclude_newer` and `pip_uploaded_prior_to`
-([configuration](configuration.md#commonly-tuned-variables)).
+The shell script has no refresh timer. Rebuild the image at least every seven days to keep these cutoffs current.
 
 A rebuild alone moves nothing: the build cache keeps the layer that hardened, cutoffs
 and all, while nothing above it changes. The example declares `ARG HARDEN_STAMP` and
@@ -100,8 +86,6 @@ ones; with the same stamp again the cache served the same.
 
 Run the verifier in the build, after the hardening, and let a GAP fail it:
 
-- **The role:** `-e verify_fail_on_gap=true` ([README.md](../README.md),
-  [verify.md](verify.md)).
 - **`harden.sh`:** a `RUN` of `action/verify.sh` with the env layer loaded (without it,
   the env layer's own row is a GAP, as above), and with
   `HARDENING_ENV_FILE` and `HARDENING_OUTPUT_FILE` set to where `harden.sh` wrote them:
@@ -135,9 +119,7 @@ the env layer's GAP.
 
 ## Take build-time sudo out
 
-The role, applied as a non-root user, needs sudo
-([AGENTS.md](../AGENTS.md#apply-with-ansible)); `tests/Dockerfile.nonroot` grants it with
-a `NOPASSWD` sudoers entry. Remove that entry in a later layer.
+Remove temporary sudo privileges after the build step that needs them.
 Anything that can still become root in the container can rewrite those files, and the
 hardening is not a sandbox against code running as the user it protects
 ([threat model](threat-model.md)).

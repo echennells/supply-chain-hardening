@@ -1,8 +1,5 @@
 name: Go (v3)
 
-# The v3 Go program (cmd/sch, internal/...). v2's bash and role have their own
-# workflows and are untouched by this one.
-#
 # test: vet (every target), gofmt, the dependency rule (the standard library and
 # golang.org/x/sys only), go test -race as the runner user, and then the same
 # tests as root. The root run is the one that matters for the security tests:

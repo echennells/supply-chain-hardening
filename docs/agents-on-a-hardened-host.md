@@ -1,6 +1,6 @@
 # Agents on a hardened host
 
-For an AI agent that is working in some project on a host this role hardened.
+For an agent working on a configured host.
 Give it this file, or the rules in it; nothing installs or loads it for you.
 
 ## What the hardening is

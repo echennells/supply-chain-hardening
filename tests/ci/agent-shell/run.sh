@@ -45,7 +45,7 @@ W="$BASE/$CELL"
 CTR="$PREFIX-$CELL"
 IMG="localhost/$PREFIX-$CELL"
 
-# Tags, as the repo's other workflows use them (verify-matrix.yml: ubuntu:24.04).
+# Tags, as the repo's other workflows use them.
 # node:22-bookworm is what action/examples/Dockerfile builds FROM.
 UBUNTU_IMAGE=docker.io/library/ubuntu:24.04
 NODE_IMAGE=docker.io/library/node:22-bookworm
@@ -145,19 +145,6 @@ cleanup() {
 copy_tree() { # <dir in the container>
   in_ctr mkdir -p "$1"
   tar -C "$REPO" -cf - action files | in_ctr tar -C "$1" --no-same-owner -xf -
-}
-
-# The contents of /etc/profile.d/npq-aliases.sh, as the role deploys it: the
-# `content: |` block of the task whose dest is that file, in tasks/npq.yml. Read
-# from the role, so this cell follows any change to it.
-npq_aliases_from_role() {
-  awk '
-    /dest: \/etc\/profile\.d\/npq-aliases\.sh/ { want = 1; next }
-    want && /^    content: \|$/ { body = 1; next }
-    body && /^      / { sub(/^      /, ""); print; next }
-    body && /^$/ { print; next }
-    body { exit }
-  ' "$REPO/tasks/npq.yml"
 }
 
 # ============================================================== vm-a ======
@@ -432,8 +419,15 @@ rs_setup() {
   printf '%s\n' "$OUT" | tail -25
   [ "$RC" -eq 0 ] || { echo "harden.sh failed (rc $RC)"; exit 1; }
   in_ctr sh -c "echo '. $RS_ENV' >> /etc/profile.d/00-hardening.sh"
-  # And the role's npq aliases file, which a role-hardened host like VM B has.
-  npq_aliases_from_role | in_ctr sh -c 'cat > /etc/profile.d/npq-aliases.sh'
+  # A pre-existing interactive alias file in the replayed shell.
+  in_ctr sh -c 'cat > /etc/profile.d/npq-aliases.sh' <<'ALIASES'
+case $- in
+  *i*) if [ -t 0 ] && [ -t 1 ]; then
+    alias yarn='NPQ_PKG_MGR=yarn npq-hero'
+    alias pnpm='NPQ_PKG_MGR=pnpm npq-hero'
+  fi ;;
+esac
+ALIASES
 }
 rs_contents() {
   say "replayed-state: what the cell contains"
@@ -441,7 +435,7 @@ rs_contents() {
     command -v script; command -v npq-hero || echo 'no npq-hero'; command -v yarn; yarn --version; bash --version | head -1"
   show "container" "$OUT"
   check "the env layer is sourced from /etc/profile.d, as the example's option A does it" has "$OUT" ". $RS_ENV"
-  check "the role's npq-aliases.sh is in /etc/profile.d" \
+  check "npq-aliases.sh is in /etc/profile.d" \
     eval 'has "$OUT" "npq-aliases.sh" && in_ctr grep -q "alias yarn=" /etc/profile.d/npq-aliases.sh'
   check "yarn is on PATH and npq-hero is not, so an applied alias fails visibly" \
     eval 'has "$OUT" "/usr/local/bin/yarn" && has "$OUT" "no npq-hero"'

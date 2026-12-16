@@ -14,7 +14,7 @@ name: privilege separation
 #   - A HARNESS ERROR (run.sh exit 2: a run that did not prove it observed the
 #     product) always fails, as does any self-test failure: the harness must
 #     catch its reviewer's mutants and detect its breakages.
-#   - Violations (run.sh exit 1) on v2 scenarios (01..10) are ADVISORY while
+#   - Violations (run.sh exit 1) on legacy shell scenarios are ADVISORY while
 #     PRIVSEP_ADVISORY is "true", EXCEPT that expected/*.traps is ALWAYS
 #     enforced (missing required findings or rc=0 with expected findings fail).
 #   - Violations on v3 scenarios (v3-*) under the default-deny gate (V3D,
@@ -60,8 +60,8 @@ jobs:
         run: |
           # Product code in v2 and v3 layouts, and the harness. Anything we
           # cannot diff (a new branch, a force push, a manual run) runs.
-          re='^(action|files|defaults|tasks|templates|inventories|meta|handlers|vars|cmd|internal|pkg|tests/privsep|tests/env)/'
-          re="$re"'|^(ansible\.cfg|site\.yml|go\.mod|go\.sum|[^/]+\.go|\.github/workflows/privsep\.yml)$'
+          re='^(action|files|cmd|internal|pkg|tests/privsep|tests/env)/'
+          re="$re"'|^(go\.mod|go\.sum|[^/]+\.go|\.github/workflows/privsep\.yml)$'
           case "$EVENT" in
             pull_request) range="$PR_BASE...$PR_HEAD" ;;
             push) range="$BEFORE..$AFTER" ;;

@@ -1196,11 +1196,6 @@ exec "$@"'
   grep -q 'rustc auto=0 args=--version' "$log"       # the verifier asked, guarded
   run grep -E 'auto=unset args=(--version|-V)' "$log"
   [ "$status" -ne 0 ] || { echo "unguarded: $output"; false; }
-  # The role asks rustc the same question; it has to carry the guard too.
-  run grep -nE 'cmd: .*(rustc|cargo) --version' "${BATS_TEST_DIRNAME}/../../tasks/cargo.yml"
-  [ "$status" -eq 0 ]
-  [[ "$output" != *$'\n'* ]] || { echo "more than one probe; check each: $output"; false; }
-  [[ "$output" == *"RUSTUP_AUTO_INSTALL=0 "* ]]
 }
 
 # --- which file counts as our wrapper (issue 48, item 3) ---------------------
@@ -1285,11 +1280,7 @@ esac'
   [[ "$output" == *"does not implement min-release-age; script blocking still applies; npm PATH wrapper not deployed"* ]]
 }
 
-@test "wrap: every wrapper either surface has shipped is recognised, by harden.sh and by the role" {
-  # One marker line per wrapper, read from every commit that touched
-  # action/harden.sh or templates/*-wrapper.sh.j2, so a host wrapped by v2.0.0 or
-  # v2.1.0 is recognised, plus what today's sources write.
-  python3 -c 'import yaml' 2>/dev/null || skip "needs python3-yaml"
+@test "wrap: harden.sh recognises current and historical wrapper markers" {
   local d="$BATS_TEST_TMPDIR/markers" root="${BATS_TEST_DIRNAME}/../.." n=0 f
   mkdir -p "$d"
   mk() { n=$((n + 1)); printf '%s\n%s\nexit 0\n' "$2" "$3" > "$d/$(printf %02d "$n")-$1"; }
@@ -1307,10 +1298,9 @@ esac'
 L
   mk ours '#!/bin/sh' '# /usr/local/bin/npm — supply-chain-hardening wrapper'
   mk ours '#!/bin/sh' '# pip3 — supply-chain-hardening wrapper: pip3 is redirected to `uv pip`'
-  # Today's heredocs and templates, so a new header cannot be added unnoticed.
+  # Today's heredocs, so a new header cannot be added unnoticed.
   while IFS= read -r l; do mk ours '#!/bin/bash' "$l"; done < <(grep -A1 -x '#!/bin/bash' "$root/action/harden.sh" | grep '^# ' | sort -u)
-  for f in "$root"/templates/*-wrapper.sh.j2; do mk ours "$(sed -n 1p "$f")" "$(sed -n 2p "$f")"; done
-  [ "$n" -ge 23 ] || { echo "only $n markers; did the sources move?"; false; }
+  [ "$n" -ge 16 ] || { echo "only $n markers; did the sources move?"; false; }
   # Not ours: the name elsewhere, a config file's marker without a shebang, the
   # rustup argv[0] shim (a -real), another interpreter, a binary, nothing.
   mk other '#!/bin/bash' '# kept in a supply-chain-hardening checkout'
@@ -1320,18 +1310,16 @@ L
   printf '#!/usr/bin/env node\n# Managed by supply-chain-harden action\n' > "$d/93-other"
   printf '\177ELF\0\0\n# Managed by supply-chain-harden action\n' > "$d/94-other"
   : > "$d/95-other"
-  local role bad=""
-  role=$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["sch_is_wrapper_sh"])' "$root/defaults/main.yml")
+  local bad=""
   sed -n '/^is_our_wrapper() {/,/^}/p' "$root/action/harden.sh" > "$BATS_TEST_TMPDIR/fn.sh"
   for f in "$d"/*; do
-    local want=other a=other r=other
+    local want=other a=other
     case "$f" in *-ours) want=ours ;; esac
     if bash -c 'set -euo pipefail; . "$1"; is_our_wrapper "$2"' x "$BATS_TEST_TMPDIR/fn.sh" "$f"; then a=ours; fi
-    if bash -c "$role \"\$1\"" x "$f" 2>/dev/null; then r=ours; fi
-    [ "$a" = "$want" ] && [ "$r" = "$want" ] || bad="$bad ${f##*/}(harden.sh=$a role=$r): $(sed -n 2p "$f" | cut -c1-60);"
+    [ "$a" = "$want" ] || bad="$bad ${f##*/}(harden.sh=$a): $(sed -n 2p "$f" | cut -c1-60);"
   done
   [ -z "$bad" ] || { echo "$bad"; false; }
   # And no task still looks for the name anywhere in the file.
-  run grep -rnE "grep -q[a-zA-Z]* ['\"]?supply-chain-harden(ing)?['\"]? ['\"{\$/]" "$root/tasks" "$root/action/harden.sh"
+  run grep -rnE "grep -q[a-zA-Z]* ['\"]?supply-chain-harden(ing)?['\"]? ['\"{\$/]" "$root/action/harden.sh"
   [ "$status" -ne 0 ] || { echo "$output"; false; }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # What THIS shell gets: the verifier's rows about the shell it runs in (the
-# "shell reachability" block in action/verify.sh and templates/verify.sh.j2).
+# "shell reachability" block in action/verify.sh).
 #
 # MEASURED on two agent VMs (2026-11-26): one runner started every command as
 # `/bin/bash --norc --noprofile -c "umask 0007; ..."`, as root with
@@ -26,7 +26,6 @@ setup() {
 teardown() { chmod -R u+w "$BATS_TEST_TMPDIR" 2>/dev/null || true; }
 
 ROOT="${BATS_TEST_DIRNAME}/../.."
-ROLE_TPL="${ROOT}/templates/verify.sh.j2"
 PROBES="${ROOT}/files/verify-probes.sh"
 
 # agent_sh [VAR=value ...] <PATH> <command> [$0 [$1 ...]]: the first VM's
@@ -68,13 +67,10 @@ block() { sed -n '/^# >>> shell reachability$/,/^# <<< shell reachability$/p' "$
 
 # ---------------------------------------------------------------- the block --
 
-@test "reach: the block is byte-identical on both surfaces, and both save PATH and HOME before anything moves them" {
+@test "reach: the verifier saves PATH and HOME before changing them" {
   [ -n "$(block "$VERIFY_SH")" ]
-  diff <(block "$ROLE_TPL") <(block "$VERIFY_SH")
-  # The role's copy is a Jinja template.
-  ! block "$ROLE_TPL" | grep -nE '\{\{|\{%|\{#' || false
   local f s p h
-  for f in "$ROLE_TPL" "$VERIFY_SH"; do
+  for f in "$VERIFY_SH"; do
     s=$(grep -n '^set -u$' "$f" | head -1 | cut -d: -f1)
     p=$(grep -nxF 'SCV_CALLER_PATH=${PATH-}' "$f" | cut -d: -f1)
     h=$(grep -nxF 'SCV_CALLER_HOME=${HOME-}' "$f" | cut -d: -f1)
@@ -86,7 +82,6 @@ block() { sed -n '/^# >>> shell reachability$/,/^# <<< shell reachability$/p' "$
     [ "$(grep -n '^# <<< shell reachability$' "$f" | cut -d: -f1)" -lt "$(grep -n '^# >>> go discovery$' "$f" | cut -d: -f1)" ]
   done
   [ "$(grep -n '^# <<< shell reachability$' "$VERIFY_SH" | cut -d: -f1)" -lt "$(grep -nF 'scv_env_presence "$ENV_FILE"' "$VERIFY_SH" | cut -d: -f1)" ]
-  [ "$(grep -n '^# <<< shell reachability$' "$ROLE_TPL" | cut -d: -f1)" -lt "$(grep -n '^scv_profile_env_row ' "$ROLE_TPL" | cut -d: -f1)" ]
 }
 
 # The shared body under a preamble with only what it requires (row, have,
@@ -121,36 +116,6 @@ $(block "$VERIFY_SH")"
   [[ "$output" != *"command not found"* ]]
   [[ "$output" == *"ROW|WEAK|PARSED|uv on this shell's PATH|the uv rows grade $TEST_HOME/.local/bin/uv,"* ]]
   [[ "$output" == *"ROW|GAP|PARSED|yarn age gate|"*". yarn is at $ro/yarn, in a directory its owner cannot write"* ]]
-}
-
-@test "reach: the role checks the profile.d file the role deploys, and its apply run says it is one" {
-  local dest
-  dest=$(sed -n 's/^[[:space:]]*dest: \(\/etc\/profile\.d\/supply-chain-hardening\.sh\)$/\1/p' "$ROOT/tasks/shell_env.yml")
-  [ "$dest" = /etc/profile.d/supply-chain-hardening.sh ]
-  grep -qx "scv_profile_env_row $dest" "$ROLE_TPL"
-  grep -qx 'scv_jvm_home_row' "$ROLE_TPL"
-  grep -qx 'scv_jvm_home_row' "$VERIFY_SH"
-  # The apply's own run passes --apply-run, and no longer sets the variable.
-  grep -qx '  ansible.builtin.command: /usr/local/bin/supply-chain-verify --apply-run' "$ROOT/tasks/verify.yml"
-  ! grep -n 'SCV_APPLY_RUN' "$ROOT/tasks/verify.yml" || false
-}
-
-@test "reach: only the role's --apply-run sets SCV_APPLY_RUN; one exported by the caller does nothing" {
-  # The role's reset line and argument loop, run as they are in the template
-  # (the rest of the preamble is Jinja).
-  local code
-  [ "$(grep -cx 'SCV_APPLY_RUN=0' "$ROLE_TPL")" = 1 ]
-  [ "$(grep -n '^SCV_APPLY_RUN=0$' "$ROLE_TPL" | cut -d: -f1)" -lt "$(grep -n '^for arg in "\$@"; do$' "$ROLE_TPL" | cut -d: -f1)" ]
-  code="$(grep -x 'SCV_APPLY_RUN=0' "$ROLE_TPL")
-$(sed -n '/^for arg in "\$@"; do$/,/^done$/p' "$ROLE_TPL")
-echo \"apply=\$SCV_APPLY_RUN\""
-  run env SCV_APPLY_RUN=1 /bin/bash --norc --noprofile -c "usage() { :; }; $code" _ --verbose
-  [ "$output" = "apply=0" ]
-  # Control: the flag.
-  run env -u SCV_APPLY_RUN /bin/bash --norc --noprofile -c "usage() { :; }; $code" _ --verbose --apply-run
-  [ "$output" = "apply=1" ]
-  # The ci surface clears it too, before the block reads it.
-  [ "$(grep -n '^SCV_APPLY_RUN=0$' "$VERIFY_SH" | cut -d: -f1)" -lt "$(grep -n '^# >>> shell reachability$' "$VERIFY_SH" | cut -d: -f1)" ]
 }
 
 # ------------------------------------------------------------ env layer (ci) --
@@ -233,47 +198,6 @@ echo \"apply=\$SCV_APPLY_RUN\""
   [[ "$(row_of "env layer propagation")" == "GAP    FUNCTIONAL  env layer propagation"*"NONE of 2"* ]]
 }
 
-# ---------------------------------------------------------- env layer (role) --
-
-# The role's row on its own: the block from the template, a row() that prints,
-# and the profile file named. In a fresh shell, so only what is passed is set.
-role_env() { # [VAR=value ...] -- <profile file>
-  local -a pre=()
-  while [ "$1" != -- ]; do pre+=("$1"); shift; done
-  shift
-  env -i PATH="$BARE_PATH" HOME="$TEST_HOME" ${pre[@]+"${pre[@]}"} /bin/bash --norc --noprofile -c \
-    "$(block "$ROLE_TPL")"$'\n''row() { printf "%s|%s|%s|%s\n" "$@"; }; scv_profile_env_row "$1"' _ "$1"
-}
-
-@test "env layer (role): all set is OK, none is a GAP naming the likely cause, some is WEAK" {
-  local f="$BATS_TEST_TMPDIR/profile.sh"
-  printf '# managed\nexport NPM_CONFIG_IGNORE_SCRIPTS=true\nexport GONOSUMDB=\nexport UV_LINK_MODE=copy\n' > "$f"
-  run role_env -- "$f"
-  echo "$output"
-  [[ "$output" == "GAP|FUNCTIONAL|env layer propagation|NONE of the 3 variables $f exports are set in this shell. Most likely it loaded no startup file"* ]]
-  # Control: the same shell after sourcing the file has every one.
-  run env -i PATH="$BARE_PATH" HOME="$TEST_HOME" /bin/bash --norc --noprofile -c \
-    ". \"\$1\"; $(block "$ROLE_TPL")"$'\n''row() { printf "%s|%s|%s|%s\n" "$@"; }; scv_profile_env_row "$1"' _ "$f"
-  [ "$output" = "OK|FUNCTIONAL|env layer propagation|all 3 variables $f exports are set in this shell" ]
-  # Empty counts as set: GONOSUMDB is empty on purpose.
-  run role_env NPM_CONFIG_IGNORE_SCRIPTS=true GONOSUMDB= UV_LINK_MODE=copy -- "$f"
-  [[ "$output" == "OK|FUNCTIONAL|"* ]]
-  run role_env NPM_CONFIG_IGNORE_SCRIPTS=true -- "$f"
-  [[ "$output" == "WEAK|FUNCTIONAL|env layer propagation|1/3 variables $f exports are set in this shell; missing: GONOSUMDB UV_LINK_MODE."* ]]
-}
-
-@test "env layer (role): the apply's own run is N/A, and a missing file is a GAP" {
-  local f="$BATS_TEST_TMPDIR/profile.sh"
-  printf 'export UV_LINK_MODE=copy\n' > "$f"
-  run role_env SCV_APPLY_RUN=1 -- "$f"
-  [[ "$output" == "N/A|BYDESIGN|env layer propagation|this is the apply's own run"* ]]
-  # Control: the same shell without the marker.
-  run role_env -- "$f"
-  [[ "$output" == "GAP|FUNCTIONAL|"* ]]
-  run role_env -- "$BATS_TEST_TMPDIR/nonexistent.sh"
-  [ "$output" = "GAP|PRESENT|env layer propagation|$BATS_TEST_TMPDIR/nonexistent.sh is not there, so no shell gets the env layer. Re-apply the role" ]
-}
-
 # --------------------------------------------------- tools PATH does not reach --
 
 # A uv that reports a span or an instant, in the Debug shape of
@@ -306,11 +230,6 @@ uv_stub() { # <dir> <version> [span]
   run reach_verify "$TEST_HOME/.local/bin:$BARE_PATH"
   [ -n "$(row_of "uv age gate")" ]
   [ -z "$(row_of "uv on this shell's PATH")" ]
-  # The role's apply run leaves these rows out (--apply-run, the test above);
-  # the variable exported by a caller does not.
-  run reach_verify SCV_APPLY_RUN=1 "$BARE_PATH"
-  [ -n "$(row_of "uv age gate")" ]
-  [[ "$(row_of "uv on this shell's PATH")" == "WEAK"* ]]
 }
 
 @test "reach: the row does not stand in for the tool's own rows in the coverage check" {
@@ -746,15 +665,6 @@ EOF
   [[ "$(row_of "uv system config (sudo/other users)")" == "OK     PARSED      uv system config (sudo/other users)"*"cutoff 2026-11-25T00:00:00Z"* ]]
   [ "$status" -eq 0 ]
 
-  # The role never applies --home-only: on its surface a SCV_HOME_ONLY from the
-  # environment does nothing (action/verify.sh sets its own, never inherited).
-  local def
-  def=$(grep '^scv_home_only() ' "$PROBES")
-  [ -n "$def" ]
-  run env SCV_HOME_ONLY=1 bash -c "SCV_SURFACE=role; $def"$'\n''scv_home_only'
-  [ "$status" -eq 1 ]
-  run env SCV_HOME_ONLY=1 bash -c "SCV_SURFACE=ci; $def"$'\n''scv_home_only'
-  [ "$status" -eq 0 ]
 }
 
 # A bun 1.4.4, unwrapped, as far as the bun rows ask it: bun usage for --help,

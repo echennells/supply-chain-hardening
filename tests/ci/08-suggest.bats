@@ -186,55 +186,6 @@ EOF
   [[ "$output" == *"--suggest"* ]]
 }
 
-# ------------------------------------------------------------- the Ansible form
-
-@test "the same exceptions are printed as Ansible extra vars, as JSON" {
-  # pnpm_built_dependencies is a list in the role: `-e pnpm_built_dependencies=a,b`
-  # would hand it a string, and the role would loop over its characters.
-  cat > "$FIX/pnpm-lock.yaml" <<'YML'
-lockfileVersion: '9.0'
-packages:
-  '@swc/core@1.4.0':
-    requiresBuild: true
-  sharp@0.33.0:
-    requiresBuild: true
-YML
-  echo '{"config":{"allow-plugins":{"composer/installers":true}}}' > "$FIX/composer.json"
-  run suggest
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"          pnpm_built_dependencies: '@swc/core,sharp'"* ]]
-  local line; line=$(grep -m1 "ansible-playbook" <<<"$output")
-  [[ "$line" == *"site.yml --limit localhost -e '{"* ]] || { echo "$line"; return 1; }
-  # The extra vars parse, and they are what the role defines: a list and a bool.
-  local ev; ev=$(sed "s/.*-e '\(.*\)'$/\1/" <<<"$line")
-  python3 - "$ev" "${BATS_TEST_DIRNAME}/../../defaults/main.yml" <<'PY'
-import json, re, sys
-d = json.loads(sys.argv[1])
-assert d == {"pnpm_built_dependencies": ["@swc/core", "sharp"], "composer_allow_plugins": True}, d
-src = open(sys.argv[2]).read()
-assert re.search(r"(?m)^pnpm_built_dependencies: \[\]", src) and re.search(r"(?m)^composer_allow_plugins: false", src)
-PY
-}
-
-@test "a clean repo needs no Ansible extra vars, and says so" {
-  echo '{"dependencies":{"lodash":"^4"}}' > "$FIX/package.json"
-  run suggest
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"no extra vars are needed"* ]]
-  [[ "$output" == *"ansible-playbook site.yml --limit localhost"* ]]
-  [[ "$output" != *" -e "* ]]
-}
-
-@test "a Rust repo gets the role's cargo-cooldown note instead of an extra var" {
-  # install_cargo_cooldown is an action input; the role builds cargo-cooldown by
-  # default (cargo_cooldown_enforce: true in defaults/main.yml).
-  echo '[package]' > "$FIX/Cargo.toml"
-  run suggest
-  [[ "$output" == *"install_cargo_cooldown: 'true'"* ]]
-  [[ "$output" == *"cargo_cooldown_enforce=true"* ]]
-  grep -q '^cargo_cooldown_enforce: true' "${BATS_TEST_DIRNAME}/../../defaults/main.yml"
-}
-
 # ------------------------------------------------- repo-local config, as files
 
 # One line of the overrides list for file $1.
@@ -254,7 +205,7 @@ ov() { grep -F "  - $1: " <<<"$output"; }
   [ "$status" -eq 0 ]
   [[ "$(ov .npmrc)" == *".npmrc: ignore-scripts=false — this project's npm runs install scripts"*"NPM_CONFIG_IGNORE_SCRIPTS outranks it"* ]]
   [[ "$(ov .npmrc)" == *".npmrc: min-release-age=0 — "* ]]
-  [[ "$(ov .npmrc)" == *".npmrc: min-release-age-exclude[]=lodash — "*"Not closed by the role or the action."* ]]
+  [[ "$(ov .npmrc)" == *".npmrc: min-release-age-exclude[]=lodash — "*"Not closed by the action."* ]]
   [[ "$(ov .npmrc)" == *".npmrc: allow-git=all — "*"NPM_CONFIG_ALLOW_GIT=none"* ]]
   [[ "$output" != *"SECRET123"* ]]
   [[ "$output" != *"audit=false"* ]]
@@ -264,8 +215,8 @@ ov() { grep -F "  - $1: " <<<"$output"; }
   printf '%s\n' '[project]' 'name = "x"' '[tool.uv]' 'no-build = false' 'exclude-newer = "2099-01-01T00:00:00Z"' \
     '[tool.uv.exclude-newer-package]' 'foo = "2099-01-01"' > "$FIX/pyproject.toml"
   run suggest
-  [[ "$(ov pyproject.toml)" == *"tool.uv.no-build = false"*"Not closed by the role or the action."* ]]
-  [[ "$(ov pyproject.toml)" == *'tool.uv.exclude-newer = "2099-01-01T00:00:00Z"'*"uv_exclude_newer_env (agent_host turns it on)"* ]]
+  [[ "$(ov pyproject.toml)" == *"tool.uv.no-build = false"*"Not closed by the action."* ]]
+  [[ "$(ov pyproject.toml)" == *'tool.uv.exclude-newer = "2099-01-01T00:00:00Z"'*"UV_EXCLUDE_NEWER can override"* ]]
   [[ "$(ov pyproject.toml)" == *"tool.uv.exclude-newer-package (a table)"* ]]
   # uv reads uv.toml instead of [tool.uv] when both are there.
   printf 'no-build = false\npip.exclude-newer = "2099-01-01"\n' > "$FIX/uv.toml"

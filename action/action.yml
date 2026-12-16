@@ -28,8 +28,7 @@ inputs:
   strict:
     description: >-
       When true, the age gate fails the install rather than silently falling
-      back to whatever older version is available. Default true matches the
-      role's "fail loud, not fail silent" posture.
+      back to whatever older version is available. The default is true.
     required: false
     default: 'true'
   intel:
@@ -88,7 +87,6 @@ inputs:
       the action blocking all scripts, and the packages must be listed as
       `allowBuilds` in the project's pnpm-workspace.yaml (the action warns).
       Default empty = block all build scripts via `ignore-scripts=true`.
-      Mirrors the role's `pnpm_built_dependencies` var.
     required: false
     default: ''
   composer_allow_plugins:
@@ -102,7 +100,7 @@ inputs:
   cargo_socket_firewall:
     description: >-
       Route cargo's registry-touching commands through Socket Firewall for
-      threat-intel blocking, mirroring the role's `cargo_socket_firewall`.
+      threat-intel blocking.
       Default (empty) follows `intel`: on with `intel: sfw`, off otherwise.
       Set true to route through an sfw installed by an earlier step (verify
       reports a GAP if it is missing), or false to keep cargo unfiltered
