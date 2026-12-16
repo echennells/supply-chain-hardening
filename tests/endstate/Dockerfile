@@ -5,6 +5,9 @@
 # /etc/npmrc belongs to). nobody is Ubuntu's own.
 ARG BASE=localhost/sch-v220-privsep:pinned
 FROM ${BASE}
+# The Linux cache ownership check needs an existing, user-owned cache.
+# Do not rely on an unrelated package install to create it.
+RUN install -d -m 0700 -o dev -g dev /home/dev/.cache
 RUN apt-get update && apt-get install -y --no-install-recommends zsh \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1100 devs \
