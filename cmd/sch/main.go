@@ -216,7 +216,7 @@ apply and preflight take:
   --env-layer                   write the env layer (default true): /etc/profile.d/supply-chain-hardening.sh
                                 and /etc/environment; on macOS a block in /etc/zshenv, which only zsh reads
   --podman                      write /etc/containers/policy.json and registries.conf
-  --agent-host                  enable agent-host defaults (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
+  --agent-host                  system-wide defaults for dedicated agent hosts (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
   --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
@@ -306,7 +306,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
 	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write the env layer ("+root.EnvLayerFile()+")")
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
-	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "enable agent-host defaults")
+	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide defaults for dedicated agent hosts")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
 	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in the env layer")
 	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
@@ -412,6 +412,25 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
 		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 2
+	}
+	// Announce the effective choices before the privileged step. The two
+	// variables can be overridden independently of the profile.
+	if names := f.opts.EnvOnlyVars(); len(names) != 0 {
+		warning := "system-wide setting for all users who load the system profile: " + strings.Join(names, ", ") + "."
+		if slices.Contains(names, "PYTHONSAFEPATH") {
+			warning += " Python sibling imports can fail."
+		}
+		if slices.Contains(names, "UV_EXCLUDE_NEWER") {
+			warning += " uv can override a project cutoff."
+		}
+		if f.dryRun {
+			notes = append(notes, warning)
+		} else {
+			fmt.Fprintln(stderr, "sch: "+warning)
+		}
+	}
+	if preflight && euid != 0 && !f.homeOnly {
+		notes = append(notes, "this preview does not test sudo access. For user files only, run sch preflight --home-only")
 	}
 	// POL1-3: a stop signal ends the user half between steps, and its record
 	// is written for the steps done (recordUser).
@@ -594,6 +613,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			switch {
 			case rootSilent:
 				fmt.Fprintln(stderr, "sch: the root half failed without reporting results; your files were not changed")
+				fmt.Fprintln(stderr, "sch: if sudo is unavailable, preview user files with sch preflight --home-only. sch apply --home-only omits system files and the environment layer")
 			case rAnyChanged:
 				fmt.Fprintln(stderr, "sch: a root step was refused after partial changes; your files were not changed")
 			default:

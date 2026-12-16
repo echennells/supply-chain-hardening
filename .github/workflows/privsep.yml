@@ -275,7 +275,7 @@ jobs:
           exit "$rc"
 
   env:
-    name: "env scenarios (hatch, grokbot)"
+    name: "env scenarios (linux, hatch, grokbot)"
     needs: [plan, image, build-sch]
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
@@ -296,14 +296,14 @@ jobs:
         run: |
           chmod 0755 "$RUNNER_TEMP/sch"
           zstd -dc "$RUNNER_TEMP/privsep-image.tar.zst" | docker load
-      - name: Run grokbot scenario (default container confinement)
+      - name: Run ordinary Linux and grokbot scenarios (default container confinement)
         env:
           ENV_ENGINE: docker
           ENV_IMAGE: ${{ env.PRIVSEP_IMAGE }}
           ENV_SCH_BIN: ${{ runner.temp }}/sch
         run: |
           set -euo pipefail
-          bash tests/env/run.sh -o "$RUNNER_TEMP/env-grokbot" grokbot
+          bash tests/env/run.sh -o "$RUNNER_TEMP/env-grokbot" linux grokbot
       - name: Run hatch scenario (nested user namespace)
         env:
           ENV_ENGINE: docker

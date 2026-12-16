@@ -1,0 +1,109 @@
+"""Ordinary persistent Linux account, a second user, and a shared profile.
+
+Run only inside the disposable tests/env container. See tests/env/run.sh.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+PROFILE = Path("/etc/profile.d/supply-chain-hardening.sh")
+SYSTEM = [PROFILE, Path("/etc/environment"), Path("/etc/npmrc"),
+          Path("/etc/pip.conf"), Path("/etc/uv/uv.toml")]
+SECOND = "mallory"  # The image's ordinary account without sudo.
+failures = []
+
+
+def expect(ok, description):
+    print("PASS" if ok else "FAIL", description)
+    if not ok:
+        failures.append(description)
+
+
+def call(*args, user="dev", login=False, codes=(0,)):
+    home = "/home/" + user
+    env = dict(HOME=home, USER=user, LOGNAME=user, SHELL="/bin/bash",
+               LANG="C.UTF-8", PATH="/usr/local/bin:/usr/bin:/bin")
+    cmd = ["setpriv", "--reuid=" + user, "--regid=" + user, "--init-groups"]
+    if login:
+        cmd += ["/bin/bash", "--noprofile", "--norc", "-c",
+                'set -e; . "$1"; shift; exec "$@"', "session", str(PROFILE)]
+    p = subprocess.run(cmd + list(args), cwd=home, env=env, text=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=75)
+    if p.returncode not in codes:
+        raise RuntimeError(f"{user}: {args[0]} exited {p.returncode}, expected {codes}")
+    return p
+
+
+def snapshot():
+    return [(p.read_bytes(), p.stat().st_mode) if p.exists() else None for p in SYSTEM]
+
+
+def grades(*settings):
+    p = call("env", *settings, "sch", "verify", "--json", login=True, codes=(0, 1))
+    return {r["protection"]: r["status"] for r in json.loads(p.stdout)["rows"]}
+
+
+def profile(python, uv):
+    # The second account has never run sch with administrator permissions.
+    for user in ("dev", SECOND):
+        result = call("python3", "-c",
+                      "import os,sys;print(int(sys.flags.safe_path),"
+                      "int('UV_EXCLUDE_NEWER' in os.environ))", user=user, login=True)
+        expect(result.stdout.strip() == f"{int(python)} {int(uv)}",
+               f"{user} sees Python safe path={python}, uv cutoff={uv}")
+
+
+def main():
+    if os.getuid() != 0 or not Path("/in-bin/sch").is_file():
+        raise RuntimeError("Use the Linux scenario in tests/env/run.sh")
+    subprocess.run(["install", "-m", "0755", "/in-bin/sch", "/usr/local/bin/sch"], check=True)
+    before = snapshot()
+    call("sudo", "-n", "true", user=SECOND, codes=(1,))
+    personal = Path("/home") / SECOND / ".npmrc"
+    expect(not personal.exists(), "second account starts clean")
+    p = call("sch", "apply", user=SECOND, codes=(1,))
+    expect("--home-only" in p.stdout + p.stderr, "explains the limited option after sudo fails")
+    expect(not personal.exists() and snapshot() == before, "no writes after sudo failure")
+    call("sch", "apply", "--home-only", user=SECOND)
+    expect(personal.is_file() and snapshot() == before, "home-only leaves system files alone")
+    expect(call("npm", "config", "get", "ignore-scripts", user=SECOND).stdout.strip() == "true",
+           "npm reads the second user's config without the system layer")
+    call("sch", "remove", "--home-only", user=SECOND)
+    expect(not personal.exists() and snapshot() == before, "home-only removal is local")
+
+    p = call("sch", "preflight", "--agent-host")
+    expect("all users who load" in p.stdout and snapshot() == before,
+           "preflight describes the shared profile without writing")
+    call("sch", "preflight", "--agent-host", "--home-only", codes=(2,))
+    call("sch", "apply")
+    profile(False, False)
+    full = snapshot()
+    expect(full != before and PROFILE.is_file(), "full install wrote the profile")
+    base = grades()
+    for key in ("npm lifecycle scripts blocked", "env layer propagation"):
+        expect(base.get(key) == "OK", key + " positive control")
+    for change in ("GIT_AUTHOR_NAME=example", "GIT_PAGER=cat", "BASH_VERSION=5.2"):
+        current = grades(change)
+        expect(all(current.get(k) == "OK" for k, v in base.items() if v == "OK"),
+               "metadata preserves OK rows: " + change.split("=")[0])
+    for scope in (["--home-only"], []):
+        call("sch", "apply", *scope, login=True)
+        expect(snapshot() == full, f"stable system files after repeat {scope}")
+        expect(grades() == base, f"stable grades after repeat {scope}")
+
+    call("sch", "apply", "--agent-host")
+    profile(True, True)
+    call("sch", "apply", "--agent-host", "--python-safe-path=false")
+    profile(False, True)
+    call("sch", "apply")
+    profile(False, False)
+    call("sch", "remove")
+    expect(snapshot() == before, "removal restores original system settings")
+    print(f"RESULT: FAIL ({len(failures)})" if failures else "RESULT: PASS")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,27 @@ implements `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
 `root-remove` with strict privilege separation between your user configs and
 root-owned system configs.
 
+## Choose the scope before applying
+
+On a shared Linux workstation, use plain `sch preflight` and `sch apply`.
+Preflight previews the system work without checking permission to use sudo.
+For an account without administrator access, use `sch preflight --home-only`
+and `sch apply --home-only`. This leaves system files alone.
+
+**Reserve `--agent-host` for a dedicated machine.** It is off by default.
+It affects all users who load the system profile, including other accounts.
+Running an agent does not enable it automatically.
+
+- `PYTHONSAFEPATH` can break imports of modules next to a Python script.
+  Use `--python-safe-path=false` to omit it.
+- `UV_EXCLUDE_NEWER` can override a project's cutoff and affect locked
+  installs. Use `--uv-exclude-newer-env=false` to omit it.
+
+For one agent on a shared host, keep its additional settings local to its
+process or service. The CLI refuses these exports with `--home-only`.
+The v3 flag does not run verification. Run `sch verify` separately in the
+target session. Existing shells can retain earlier values.
+
 ## Repeating apply at different scopes
 
 A home-only pass updates the user's files. It leaves the machine's existing
