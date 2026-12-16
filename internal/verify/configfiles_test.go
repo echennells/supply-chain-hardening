@@ -90,9 +90,9 @@ func TestBunRunTimeHolesAreGaps(t *testing.T) {
 		tools []string
 		bunx  string // what the bunx row's detail must hold; "" = N/A
 	}{
-		{"bun and bunx", []string{"bun", "bunx"}, "bunx at /usr/bin/bunx is not wrapped"},
+		{"bun and bunx", []string{"bun", "bunx"}, "bunx at /usr/bin/bunx"},
 		{"bun only", []string{"bun"}, "bunx is not on PATH, but bun at"},
-		{"bunx only", []string{"bunx"}, "bunx at /usr/bin/bunx is not wrapped"},
+		{"bunx only", []string{"bunx"}, "bunx at /usr/bin/bunx"},
 		{"CONTROL neither", nil, ""},
 	} {
 		tr := testfs.New(t)
@@ -123,6 +123,11 @@ func TestBunRunTimeHolesAreGaps(t *testing.T) {
 			}
 		} else if gapClass(t, rep, "bunx fetch-and-execute blocked") != ClassToolchain || !strings.Contains(bx.Detail, c.bunx) {
 			t.Errorf("%s: bunx row %+v", c.name, bx)
+		}
+		for _, row := range []Row{rt, bx} {
+			if row.Status == StatusGAP && (!strings.Contains(row.Detail, "cannot confirm") || strings.Contains(row.Detail, "is not wrapped")) {
+				t.Errorf("%s: unexpected claim about an unverified wrapper: %q", c.name, row.Detail)
+			}
 		}
 		// The wrapper row is untouched: N/A BYDESIGN, wrappers not asked for.
 		if w := findRow(t, rep, "bun PATH wrapper"); w.Status != StatusNA || w.Evidence != EvidenceByDesign {

@@ -244,3 +244,88 @@ func TestGoEnvMergeLimit(t *testing.T) {
 		}
 	}
 }
+
+// A saved edit of a generated file must not become the pre-apply original.
+// Removing a key, unlike changing its value, forces the next apply to write.
+func TestGoEnvEditedGeneratedCopy(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	tr := fakeHost(t)
+	const dir = "/var/roothome/.config/go"
+	const path = dir + "/env"
+	const record = "/var/roothome/.config/supply-chain-hardening/record.json"
+	tr.Dirs("/etc", dir)
+	apply := func() {
+		t.Helper()
+		if code, out, err := runSch("", "sch", "apply", "--home-only"); code != 0 {
+			t.Fatalf("apply returned %d: %s%s", code, out, err)
+		}
+	}
+	read := func(p string) string {
+		t.Helper()
+		b, ok := tr.Read(p)
+		if !ok {
+			t.Fatalf("missing %s", p)
+		}
+		return b
+	}
+	apply()
+	var copies []string
+	for _, key := range []string{"GOSUMDB", "GOTOOLCHAIN"} {
+		raw := read(path)
+		var kept []string
+		for _, line := range strings.Split(raw, "\n") {
+			if !strings.HasPrefix(line, key+"=") {
+				kept = append(kept, line)
+			}
+		}
+		edited := strings.Join(kept, "\n")
+		if edited == raw {
+			t.Fatalf("no %s line", key)
+		}
+		tr.File(path, edited, 0, 0, 0o600)
+		apply()
+		apply()
+		if got := read(path); !strings.HasPrefix(got, edited) || !strings.Contains(got, "\n"+key+"=") {
+			t.Fatalf("missing key was not restored by apply: %s", key)
+		}
+		cp := xf1UserCopies(tr, dir, "env.")[edited]
+		if cp == "" {
+			t.Fatalf("no copy of edit removing %s", key)
+		}
+		copies = append(copies, cp)
+	}
+	live := read(path)
+	before := read(record)
+	for _, extra := range [][]string{{"--dry-run"}, nil, nil} {
+		args := append([]string{"sch", "remove", "--home-only"}, extra...)
+		code, out, err := runSch("", args...)
+		if code == 0 || !strings.Contains(out+err, root.WhatEdited) {
+			t.Fatalf("%v: expected refusal; exit %d\n%s%s", args, code, out, err)
+		}
+		for _, name := range copies {
+			if !tr.Exists(dir+"/"+name) || !strings.Contains(out+err, dir+"/"+name) {
+				t.Errorf("missing edited copy or refusal detail: %s", name)
+			}
+		}
+		if read(path) != live {
+			t.Fatal("remove changed the edited file")
+		}
+		raw := read(record)
+		if len(extra) > 0 && raw != before {
+			t.Fatal("preview changed the record")
+		}
+		rec, parseErr := root.ParseRecord([]byte(raw))
+		if parseErr != nil || rec.Files[path].Prior != root.PriorAbsent || len(rec.Files[path].EditedBackups) != 2 {
+			t.Fatalf("original absence or edits lost: %+v (%v)", rec.Files[path], parseErr)
+		}
+	}
+	if code, out, err := runSch("", "sch", "remove", "--home-only", "--forget="+path); code != 0 || read(path) != live || tr.Exists(record) {
+		t.Fatalf("forget returned %d: %s%s", code, out, err)
+	}
+	for _, name := range copies {
+		if !tr.Exists(dir + "/" + name) {
+			t.Fatal("forget removed an edited copy")
+		}
+	}
+}
