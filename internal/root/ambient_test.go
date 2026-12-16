@@ -304,6 +304,8 @@ var ambientAllow = map[string]allow{
 	"debug.BuildSetting.Value": {why: whyVer, in: inVer},
 
 	// Time (UTC only: never reads $TZ or opens a zone file, I5-a).
+	"time.RFC3339Nano": {why: "UTC timestamp format preserving the order of rapid user applies", in: []string{"cmd/sch.saveUserRecord"}},
+
 	"time.Second":      {why: "a duration constant"},
 	"time.Minute":      {why: "a duration constant"},
 	"time.Hour":        {why: "a duration constant"},

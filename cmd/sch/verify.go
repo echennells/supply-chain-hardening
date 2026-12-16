@@ -377,7 +377,8 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	rootOwnedFile := rootOwnedFileFunc(r, allow, euid, f, hs.dir)
 	// Check whether at least one non-refused, non-CreateOnly-kept file step
 	// succeeded before creating supply-chain-hardening/record.json.
-	if succeeded, _ := recordedSteps(ex, p, userRs, rootOwnedFile); succeeded == 0 {
+	succeeded, changes := recordedSteps(ex, p, userRs, rootOwnedFile)
+	if succeeded == 0 {
 		return "", nil
 	}
 
@@ -513,7 +514,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 	}
 
 	wantIntent := root.Intent{
-		AppliedAt:              nowUTC().UTC().Format(time.RFC3339),
+		AppliedAt:              nowUTC().UTC().Format(time.RFC3339Nano),
 		ReleaseAgeHours:        f.opts.ReleaseAgeHours,
 		Configs:                f.opts.Configs,
 		EnvLayer:               f.opts.EnvLayer && !f.homeOnly,
@@ -525,7 +526,10 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Res
 		HomeOnly:               f.homeOnly,
 		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
 	}
-	if hasPrev && prevRec.Intent.SamePolicy(&wantIntent) &&
+	// Alternating scopes can put the same bytes back while a different
+	// record describes the intervening apply. A write must advance the
+	// request time even when this record already has the correct hashes.
+	if !changes && hasPrev && prevRec.Intent.SamePolicy(&wantIntent) &&
 		recordFilesEqual(prevRec.Files, rec.Files) &&
 		slices.Equal(prevRec.Order, rec.Order) &&
 		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) && prevPerm == uint32(userRecordMode) {

@@ -26,7 +26,7 @@ func TestReferenceMixedRecords(t *testing.T) {
 	}
 	run(StatusOK)
 	// A maintenance pass can change the requested window without
-	// changing the system files. Timestamps have only second precision.
+	// changing the system files. Older records have only second precision.
 	for _, day := range []string{"2026-12-05", "2026-12-06"} {
 		s.files[user] = strings.Replace(strings.Replace(home, "2026-12-06", day, 1), ":48", ":72", 1)
 		rep, _ := d631Run(t, s)
@@ -71,6 +71,7 @@ func TestReferenceExternalXDGRecords(t *testing.T) {
 		{"bad personal", outside, "{", full, "", 48, local, StatusGAP, ""},
 		{"newer personal", outside, home, full, "", 72, "", StatusGAP, StatusWEAK},
 		{"newer external", outside, home, strings.Replace(full, "12-05", "12-07", 1), "", 48, "", StatusGAP, StatusWEAK},
+		{"rapid switch", outside, strings.Replace(home, "00Z", "00.1Z", 1), strings.Replace(full, "12-05", "12-06", 1), "", 72, "", StatusGAP, StatusWEAK},
 		{"equal time", outside, home, strings.Replace(full, "12-05T00:00:00Z", "12-05T19:00:00-05:00", 1), "", 48, "", StatusGAP, StatusWEAK},
 		{"system newest", outside, home, full, system, 96, "", "", StatusWEAK},
 		{"personal and system", outside, home, "", system, 96, "", "", StatusWEAK},

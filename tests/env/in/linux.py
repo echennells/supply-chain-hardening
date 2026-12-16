@@ -154,6 +154,25 @@ def main():
     profile(False, False)
     call("sch", "remove")
     expect(snapshot() == before, "removal restores original system settings")
+
+    # With two user records, the second personal change can produce the
+    # same file hashes as the first. It is still the latest request.
+    outside = Path("/home/dev-settings")
+    outside.mkdir(mode=0o700)
+    owner = Path("/home/dev").stat()
+    os.chown(outside, owner.st_uid, owner.st_gid)
+    session = ("env", "XDG_CONFIG_HOME=" + str(outside), "sch")
+    for index, hours in enumerate((48, 72, 48, 72), 1):
+        scope = ["--home-only"] if hours == 72 else []
+        call(*session, "apply", *scope, f"--release-age-hours={hours}")
+        result = json.loads(call(*session, "verify", "--json", codes=(0, 1)).stdout)
+        windows = [r for r in result["rows"] if r["protection"] == "recorded release windows"]
+        expect(result["min_age_hours"] == hours and len(windows) == int(index > 1),
+               f"external XDG pass {index} checks the latest {hours}h request")
+    record = Path("/home/dev/.config/supply-chain-hardening/record.json")
+    previous = record.stat().st_mtime_ns
+    call(*session, "apply", "--home-only", "--release-age-hours=72")
+    expect(record.stat().st_mtime_ns == previous, "an identical repeat preserves the record timestamp")
     print(f"RESULT: FAIL ({len(failures)})" if failures else "RESULT: PASS")
     sys.exit(1 if failures else 0)
 

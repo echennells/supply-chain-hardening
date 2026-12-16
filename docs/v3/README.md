@@ -48,7 +48,10 @@ a missing system layer.
 
 For a shared release window the newest recorded request wins. A user
 record breaks a same-second tie with the system. Between user records,
-the active XDG directory wins a tie. The newest user request also sets
+the active XDG directory wins an exact tie. User records keep fractions
+of a second so rapid changes can be ordered. Rewriting managed files
+refreshes the request time even when restoring an earlier policy. An
+unchanged repeat leaves the record alone. The newest user request sets
 the pnpm preference. If valid windows differ, verify shows one WEAK row
 with the recorded windows and the comparison in use. A verify override
 changes only that comparison.
