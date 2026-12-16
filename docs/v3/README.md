@@ -463,9 +463,9 @@ root-owned system configs.
     `true` and `false` qualify. An unknown key, extra field or incomplete
     group leaves the whole group unvouched. The report omits Git keys
     and values.
-  - The vouched list (308 entries: 288 names, 12 prefixes and 8 name rules; 29
-    of them only at some values): the login's and
-    the shell's own names, the terminal's, the desktop session's, systemd's,
+  - The vouched list has 307 entries covering 287 names, 12 prefixes and
+    8 name rules. Of these, 29 apply only at certain values. The list covers
+    the login's and the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
     Ghostty, Konsole, WezTerm, JetBrains and Windows terminals, of the
     starship prompt and of WSL; the GitHub
