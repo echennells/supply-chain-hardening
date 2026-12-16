@@ -280,21 +280,28 @@ func (c *runCtx) loadRecords() {
 		}
 	}
 
-	// Prefer the most recent declared intent across system and user records.
+	// The newest record supplies shared policy (user wins same-second
+	// ties). System switches always belong to the system record. A
+	// home-only maintenance run cannot disable an existing host layer.
 	if c.hasSysRec && c.sysRec.Intent != nil {
 		cp := *c.sysRec.Intent
 		c.intent = &cp
 	}
 	if c.hasUserRec && c.userRec.Intent != nil {
-		if c.intent == nil || c.userRec.Intent.AppliedAt > c.intent.AppliedAt {
+		if c.intent == nil || c.userRec.Intent.AppliedAt >= c.intent.AppliedAt {
 			cp := *c.userRec.Intent
-			// Preserve system-only switches when both records exist and latest wasn't home-only.
-			if c.hasSysRec && c.sysRec.Intent != nil && !cp.HomeOnly {
-				cp.EnvLayer = c.sysRec.Intent.EnvLayer
-				cp.Podman = c.sysRec.Intent.Podman
-				cp.Wrappers = c.sysRec.Intent.Wrappers
-			}
 			c.intent = &cp
+		}
+		// The pnpm preference applies to this account even if another
+		// user has subsequently run a system update.
+		c.intent.PnpmBlockExoticSubdeps = c.userRec.Intent.PnpmBlockExoticSubdeps
+		if sys := c.sysRec.Intent; c.hasSysRec && sys != nil {
+			c.intent.EnvLayer = sys.EnvLayer
+			c.intent.Podman = sys.Podman
+			c.intent.Wrappers = sys.Wrappers
+			c.intent.AgentHost = sys.AgentHost
+			c.intent.PythonSafePath = sys.PythonSafePath
+			c.intent.UVExcludeNewerEnv = sys.UVExcludeNewerEnv
 		}
 	}
 
@@ -478,6 +485,14 @@ func (c *runCtx) runUserChecks() {
 	if c.userRecErr != nil {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening user record",
 			fmt.Sprintf("user record at %s could not be read: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),
+			rowMeta{skipTools: true})
+	}
+	// Both records can be current for their own files while disagreeing
+	// about the intended window. Keep a comparison override separate.
+	if sys, user := c.sysRec.Intent, c.userRec.Intent; c.hasSysRec && c.hasUserRec && sys != nil && user != nil &&
+		sys.ReleaseAgeHours != user.ReleaseAgeHours && policy.CheckHours(sys.ReleaseAgeHours) == nil && policy.CheckHours(user.ReleaseAgeHours) == nil {
+		c.report.add(StatusWEAK, EvidencePresent, "recorded release windows",
+			fmt.Sprintf("user and system windows differ (user %dh, system %dh, checking %dh). Review both policies before applying again.", user.ReleaseAgeHours, sys.ReleaseAgeHours, c.wantHours),
 			rowMeta{skipTools: true})
 	}
 	c.checkRebuildDrift()

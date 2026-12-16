@@ -29,7 +29,9 @@ not set the derived values individually. The unit trap is spelled out in
 ansible-playbook site.yml --limit localhost -e agent_host=true
 ```
 
-For a host whose job is running agents in repositories nobody vetted. It turns
+**Dedicated machines only.** The profile exports affect all users who load
+the system profile, including other accounts. On a shared workstation, keep
+the extra settings local to the agent process. The Ansible role turns
 on three settings that are off by default:
 
 | Setting | What it does there | What it breaks |

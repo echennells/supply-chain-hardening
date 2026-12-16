@@ -28,6 +28,27 @@ func generalSetting(name string) bool {
 	return strings.HasPrefix(name, "XDG_")
 }
 
+// goSettingName is a fallback after the exact inventory and manager
+// selectors. Keep compact names (GOTOOLCHAIN), GO_ names and extensions
+// of a known Go setting. A different namespace such as GOLDEN_BUILD_ID
+// does not belong to Go just because its first two letters match.
+func goSettingName(name string) bool {
+	if !strings.HasPrefix(name, "GO") {
+		return false
+	}
+	stem, _, split := strings.Cut(name, "_")
+	if !split || stem == "GO" {
+		return true
+	}
+	invIdxOnce.Do(invIndex)
+	for _, r := range invIdxExact[envKey(stem)] {
+		if r.tool == "go" {
+			return true
+		}
+	}
+	return false
+}
+
 // settingTools supplies readers when no inventory identifies one. Reuse
 // the setting parsers so the spelling rules stay the same. The second
 // result distinguishes an absent reader from an unrelated session name.
@@ -57,8 +78,14 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 			return c.shimTools(m, name), true
 		}
 	}
+	if goSettingName(name) {
+		if c.readerFound("go") {
+			return []string{"go"}, true
+		}
+		return nil, true
+	}
 	for _, family := range []struct{ prefix, tool string }{
-		{"GO", "go"}, {"RUSTUP_", "cargo"}, {"PNPM_", "pnpm"}, {nsPnpm, "pnpm"},
+		{"RUSTUP_", "cargo"}, {"PNPM_", "pnpm"}, {nsPnpm, "pnpm"},
 		{"DENO_", "deno"}, {"MAVEN_", "mvn"}, {"MVN_", "mvn"},
 		{"GRADLE_", "gradle"}, {"DOTNET_", "dotnet"}, {"NUGET_", "dotnet"},
 	} {

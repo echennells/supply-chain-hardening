@@ -13,17 +13,18 @@ probe printed and which are inferred. The privilege-separation harness
 
 | Scenario | The shape | What must hold |
 |---|---|---|
+| `linux` | Persistent host, two ordinary accounts, one without sudo. | Check full and home-only updates, stable session grades, explicit profile choices for both accounts, and removal. |
 | `hatch` | Root inside a user namespace, with gid 0 and no other group. `HOME=/home/hatch`; root's passwd home is `/root`. The home is root's, mode `2770`, and its group is outside the namespace's id map. Each command is a fresh `bash --norc --noprofile -c` with umask `0007`. `sch` is kept under the home, because nothing else survives a rebuild. | Before: an install script runs (control). `sch apply --home-only` exits 0 and says `HOME` is not the account's home. After: npm reports `ignore-scripts=true` from `/home/hatch/.npmrc`, an install script is blocked, pip reports `only-binary`, the line that was in `~/.npmrc` is kept, nothing new is at `/root` or under `/etc`. A second run changes nothing. Controls, each refused with nothing written: `sch apply` without `--home-only` (the copy under the home is not a program root trusts); a home whose group is inside the map; a process that is in the namespace's own group 65534; a process that kept a group from outside the map. Seen from outside the namespace, no home's group has changed. |
 | `grokbot` | An ordinary user with passwordless sudo. `HOME` is its passwd home, mode `710`. Each command is `bash -O extglob -c`, not a login shell. Then a new container that keeps only the home, with every file time changed. | Before: an install script runs (control). `sch apply` exits 0 and writes both halves; an install script is blocked. After the rebuild: nothing root wrote is left, and the user's files still block an install script; `sch preflight` reports every user file unchanged and lists the missing system files; `sch apply` from a copy under the home exits 1 and prints the `sudo install` line; after that install, `sch apply` writes the system level again, also when it is the copy under the home that runs. |
 
 ## Running
 
 ```
-tests/env/run.sh [-o DIR] [hatch] [grokbot]
+tests/env/run.sh [-o DIR] [linux] [hatch] [grokbot]
 ```
 
 It needs podman or docker, and an image with npm, pip, sudo and a `dev` user
-with passwordless sudo. The default is the image `tests/privsep/run.sh` builds.
+with passwordless sudo. The Linux scenario also uses Python 3.11+, setpriv and the image’s unprivileged `mallory` account. The default is the image `tests/privsep/run.sh` builds.
 `ENV_SCH_BIN` names a prebuilt static `sch`; without it the driver builds one
 with `go`. No network is used. The header of `run.sh` lists every setting.
 

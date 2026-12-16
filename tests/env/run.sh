@@ -4,6 +4,7 @@
 # in a container and judges sch by the outcome: what npm and pip report, and
 # whether a project's install script runs. With no scenario, all of them.
 #
+#   linux    persistent installation, two accounts, home-only and full operations
 #   hatch    root in a user namespace, HOME other than its passwd home, a home
 #            whose group is outside the id map; sch kept under the home;
 #            sch apply --home-only
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     *) scenarios+=("$1"); shift ;;
   esac
 done
-[ ${#scenarios[@]} -gt 0 ] || scenarios=(hatch grokbot)
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(linux hatch grokbot)
 engine=${ENV_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}
 image=${ENV_IMAGE:-localhost/privsep-harness:latest}
 prefix=${ENV_PREFIX:-sch-env}
@@ -69,6 +70,9 @@ verdict() { # verdict <scenario> <container status> <log>
 }
 for s in "${scenarios[@]}"; do
   case "$s" in
+    linux)
+      run linux "$out/linux.log" -- -c 'exec python3 -B /in/linux.py'
+      verdict linux $? "$out/linux.log" ;;
     hatch)
       run hatch "$out/hatch.log" -- /in/hatch.sh
       verdict hatch $? "$out/hatch.log" ;;
@@ -85,7 +89,7 @@ for s in "${scenarios[@]}"; do
         echo "grokbot (after a rebuild): not run, the first apply did not pass"; [ "$rc" = 2 ] || rc=1
       fi
       "$engine" volume rm "$vol" >/dev/null 2>&1 || echo "run.sh: volume $vol was not removed" >&2 ;;
-    *) die "unknown scenario '$s' (hatch, grokbot)" ;;
+    *) die "unknown scenario '$s' (linux, hatch, grokbot)" ;;
   esac
 done
 echo "results: $out"

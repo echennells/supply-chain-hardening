@@ -163,8 +163,8 @@ func TestD69_ReaderScope(t *testing.T) {
 		t.Error("shared setting left the Go gates OK")
 	}
 	for _, tc := range []struct{ name, row string }{
-		{"PNPM_WORKERS", "pnpm age gate"}, {"GOMAXPROCS", "go checksum verification"},
-		{"GOOS", "go checksum verification"},
+		{"PNPM_WORKERS", "pnpm age gate"}, {"GO_FUTURE", "go checksum verification"},
+		{"GOFUTURE", "go checksum verification"},
 	} {
 		rep, _ := d631Run(t, d631With(all, map[string]string{tc.name: "2"}))
 		if r := zfu3Row(rep, tc.row); r.Status != StatusWEAK || !invNames(r.Detail, tc.name) {
