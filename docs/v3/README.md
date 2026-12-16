@@ -464,7 +464,7 @@ root-owned system configs.
     group leaves the whole group unvouched. The report omits Git keys
     and values.
   - The vouched list has 307 entries covering 287 names, 12 prefixes and
-    8 name rules. Of these, 29 apply only at certain values. The list covers
+    8 name rules. Of these, 29 are conditional. The list covers
     the login's and the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
     Ghostty, Konsole, WezTerm, JetBrains and Windows terminals, of the
