@@ -445,7 +445,7 @@ root-owned system configs.
     grade while Go's grade stays the same.
   - For unknown names, the verifier checks the tool's setting prefixes,
     version manager prefixes and a fixed set of general settings. These
-    include `GO`, `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
+    include `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
     settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Shared names such as
     `HOME` and `PATH` require the exact spelling. npm and Yarn accept
     case variants of `http_proxy`, `https_proxy` and `proxy`.
@@ -454,6 +454,13 @@ root-owned system configs.
     Names outside those rules appear in `env other variables` as
     `N/A BYDESIGN`. This row changes neither coverage nor the exit
     status. A new setting outside all those rules can go unrecognised.
+  - Go retains compact `GO` names, `GO_` names and extensions of known
+    Go settings. Other namespaces such as `GOOGLE_CLOUD_PROJECT` and
+    `GOLDEN_BUILD_ID` are informational unless another rule applies.
+    Reviewed metadata includes `GOMAXPROCS`, `GOARCH`, `GOOS`, Git author
+    and committer names and email, `GIT_PAGER`, `BASH_VERSION`,
+    `PYTHONUNBUFFERED` and `XDG_SEAT_PATH`. An unknown shared setting
+    still affects every relevant tool. Reports omit values.
   - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
     canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
     zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Each
@@ -463,7 +470,7 @@ root-owned system configs.
     `true` and `false` qualify. An unknown key, extra field or incomplete
     group leaves the whole group unvouched. The report omits Git keys
     and values.
-  - The vouched list has 307 entries covering 287 names, 12 prefixes and
+  - The vouched list has 318 entries covering 298 names, 12 prefixes and
     8 name rules. Of these, 29 are conditional. The list covers
     the login's and the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
@@ -528,7 +535,7 @@ root-owned system configs.
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
     `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
     file it names, the version managers' shims included), `GIT_*` but
-    `GIT_ASKPASS`, `GIT_EDITOR` and the display settings above, and every
+    `GIT_ASKPASS`, `GIT_EDITOR` and the metadata and display settings above, and every
     name a tool's inventory classes as a switch, redirect, hook or selector.
   - Adding a name. Show, in the source of each covered tool that reads it
     (its inventory entry) and of node, python, ruby, git and sh, that it
