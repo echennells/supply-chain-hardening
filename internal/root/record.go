@@ -501,8 +501,8 @@ func publicView(rec Record) Record {
 //   - EditedBackups (XR1-4): later 0600 copies of versions someone edited
 //     after sch applied, which a re-apply then replaced. Backup stays the
 //     pre-sch copy, empty for a user file that began absent. Remove
-//     refuses the file and names
-//     every copy, so the person puts back what they want by hand.
+//     refuses the file and names every copy so the person can restore
+//     the desired version by hand.
 //   - BackupHasBlock (P2C3-1): the copy is of a merged npmrc as an earlier
 //     apply left it, sch's block included (the file was absent or merged
 //     before sch, and edited after). Remove puts the copy back without that

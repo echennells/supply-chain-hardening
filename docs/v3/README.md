@@ -1106,8 +1106,8 @@ below.
     copy before changing a personal file (decision 39). If you unset a key
     in a file sch created, a later apply saves the edit and adds the missing
     key. Removal then refuses that file and lists the saved copies.
-    A merge that would
-    exceed 16 MiB fails before making a backup, including in a dry run.
+    A merge that would exceed 16 MiB fails before making a backup,
+    including in a dry run.
     Verify checks toolchain switching and checksum exemptions separately.
     When it can identify a conflicting key, it names the key and omits the
     value. It does not grade the file's `GOPROXY`, `GONOPROXY` or
@@ -1131,8 +1131,9 @@ below.
     cargo-cooldown. Native Cargo configuration is separate (decision 42).
   - The Bun install checks and the runtime checks have separate rows.
     The verifier cannot confirm wrapper coverage, so runtime auto-install
-    and bunx remain toolchain gaps even when install settings are present. A missing standalone
-    bunx still leaves `bun x` available when Bun is installed. A skipped
+    and bunx remain toolchain gaps even when install settings are present.
+    A missing standalone bunx still leaves `bun x` available when Bun is
+    installed. A skipped
     project copy is reported as a gap with the reason it was skipped.
     The JSON list `tools_seen` includes a detected bunx executable.
     When only `bun x` is available, that list includes just Bun for

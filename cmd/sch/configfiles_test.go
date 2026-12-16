@@ -213,8 +213,8 @@ func TestGoEnvMergeLimit(t *testing.T) {
 	for _, tc := range []struct{ dry, over bool }{{true, true}, {false, true}, {false, false}} {
 		dry := tc.dry
 		tr := fakeHost(t)
-		const dir = "/root/.config/go"
-		tr.Dirs("/etc", "/var/roothome/.config/go")
+		const dir = "/var/roothome/.config/go"
+		tr.Dirs("/etc", dir)
 		padding := room
 		if tc.over {
 			padding++
@@ -248,6 +248,11 @@ func TestGoEnvMergeLimit(t *testing.T) {
 // A saved edit of a generated file must not become the pre-apply original.
 // Removing a key, unlike changing its value, forces the next apply to write.
 func TestGoEnvEditedGeneratedCopy(t *testing.T) {
+	t.Run("one edit", func(t *testing.T) { goEnvEditedCopies(t, []string{"GOSUMDB"}) })
+	t.Run("two edits", func(t *testing.T) { goEnvEditedCopies(t, []string{"GOSUMDB", "GOTOOLCHAIN"}) })
+}
+
+func goEnvEditedCopies(t *testing.T, keys []string) {
 	testfs.RequireRoot(t)
 	clearPrivEnv(t)
 	tr := fakeHost(t)
@@ -271,7 +276,7 @@ func TestGoEnvEditedGeneratedCopy(t *testing.T) {
 	}
 	apply()
 	var copies []string
-	for _, key := range []string{"GOSUMDB", "GOTOOLCHAIN"} {
+	for _, key := range keys {
 		raw := read(path)
 		var kept []string
 		for _, line := range strings.Split(raw, "\n") {
@@ -316,7 +321,7 @@ func TestGoEnvEditedGeneratedCopy(t *testing.T) {
 			t.Fatal("preview changed the record")
 		}
 		rec, parseErr := root.ParseRecord([]byte(raw))
-		if parseErr != nil || rec.Files[path].Prior != root.PriorAbsent || len(rec.Files[path].EditedBackups) != 2 {
+		if parseErr != nil || rec.Files[path].Prior != root.PriorAbsent || len(rec.Files[path].EditedBackups) != len(keys) {
 			t.Fatalf("original absence or edits lost: %+v (%v)", rec.Files[path], parseErr)
 		}
 	}
