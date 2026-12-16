@@ -75,7 +75,8 @@ type runCtx struct {
 	sysPrivErr   error // root's private record (XR1-2), read only as root
 	userRec      root.Record
 	hasUserRec   bool
-	userRecErr   error
+	userRecNotes []string
+	extraHome    *root.Intent // separate home-only record alongside the active XDG record
 	intent       *root.Intent
 	homeOnly     bool
 	wantPodman   bool
@@ -268,36 +269,35 @@ func (c *runCtx) loadRecords() {
 		c.sysPrivErr = root.ReadPrivate(c.opts.Resolver, c.opts.Allow, &c.sysRec)
 	}
 	if !c.isRoot && c.xdg != "" {
-		up := UserRecordPath(c.xdg)
-		raw, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, up, 1<<20)
-		if err == nil {
-			if rec, perr := root.ParseRecord(raw); perr == nil {
-				c.userRec = rec
-				c.hasUserRec = true
-			} else {
-				c.userRecErr = perr
-			}
-		} else if !isNotExist(err) {
-			c.userRecErr = err
-		}
+		c.loadUserRecords()
 	}
 
-	// The newest record supplies shared policy (user wins same-second
-	// ties). System switches always belong to the system record. A
-	// home-only maintenance run cannot disable an existing host layer.
-	if c.hasSysRec && c.sysRec.Intent != nil {
-		cp := *c.sysRec.Intent
+	// User policy wins a tie with the system. The active XDG record
+	// wins a tie between user records.
+	user := c.userRec.Intent
+	if c.extraHome != nil && appliedTime(c.extraHome.AppliedAt).After(appliedTime(user.AppliedAt)) {
+		user = c.extraHome
+	}
+	sys := c.sysRec.Intent
+	if c.hasSysRec && sys != nil {
+		cp := *sys
 		c.intent = &cp
 	}
-	if c.hasUserRec && c.userRec.Intent != nil {
-		if c.intent == nil || c.userRec.Intent.AppliedAt >= c.intent.AppliedAt {
-			cp := *c.userRec.Intent
+	if c.hasUserRec && user != nil {
+		if c.intent == nil || !appliedTime(user.AppliedAt).Before(appliedTime(c.intent.AppliedAt)) {
+			cp := *user
 			c.intent = &cp
 		}
-		// The pnpm preference applies to this account even if another
-		// user has subsequently run a system update.
-		c.intent.PnpmBlockExoticSubdeps = c.userRec.Intent.PnpmBlockExoticSubdeps
-		if sys := c.sysRec.Intent; c.hasSysRec && sys != nil {
+		// The pnpm preference belongs to this account even after
+		// another user's system update.
+		c.intent.PnpmBlockExoticSubdeps = user.PnpmBlockExoticSubdeps
+		// A separate home-only record cannot cancel the full install's
+		// system checks, even if the system record has since disappeared.
+		if sys == nil && c.extraHome != nil && !c.userRec.Intent.HomeOnly {
+			sys = c.userRec.Intent
+		}
+		if sys != nil {
+			c.intent.HomeOnly = false
 			c.intent.EnvLayer = sys.EnvLayer
 			c.intent.Podman = sys.Podman
 			c.intent.Wrappers = sys.Wrappers
@@ -335,16 +335,21 @@ func (c *runCtx) loadRecords() {
 	}
 }
 
-func formatAppliedDay(raw string) (string, bool) {
-	if raw == "" {
-		return "", false
-	}
+func appliedTime(raw string) time.Time {
 	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
 		if t, err := time.Parse(layout, raw); err == nil {
-			return sanitizeText(t.UTC().Format("2006-01-02")), true
+			return t
 		}
 	}
-	return "", false
+	return time.Time{}
+}
+
+func formatAppliedDay(raw string) (string, bool) {
+	t := appliedTime(raw)
+	if t.IsZero() {
+		return "", false
+	}
+	return sanitizeText(t.UTC().Format("2006-01-02")), true
 }
 
 func isNotExist(err error) bool {
@@ -484,19 +489,11 @@ func (c *runCtx) runUserChecks() {
 			rowMeta{skipTools: true})
 	}
 	c.noteRootPrivateHashes()
-	if c.userRecErr != nil {
+	if len(c.userRecNotes) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening user record",
-			fmt.Sprintf("user record at %s could not be read: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),
-			rowMeta{skipTools: true})
+			strings.Join(c.userRecNotes, ". "), rowMeta{skipTools: true})
 	}
-	// Both records can be current for their own files while disagreeing
-	// about the intended window. Keep a comparison override separate.
-	if sys, user := c.sysRec.Intent, c.userRec.Intent; c.hasSysRec && c.hasUserRec && sys != nil && user != nil &&
-		sys.ReleaseAgeHours != user.ReleaseAgeHours && policy.CheckHours(sys.ReleaseAgeHours) == nil && policy.CheckHours(user.ReleaseAgeHours) == nil {
-		c.report.add(StatusWEAK, EvidencePresent, "recorded release windows",
-			fmt.Sprintf("user and system windows differ (user %dh, system %dh, checking %dh). Review both policies before applying again.", user.ReleaseAgeHours, sys.ReleaseAgeHours, c.wantHours),
-			rowMeta{skipTools: true})
-	}
+	c.checkRecordedWindows()
 	c.checkRebuildDrift()
 	c.checkEnvLayerPropagation()
 	// The redirect row and decision 59's row stand here, but are worked out

@@ -89,6 +89,25 @@ def main():
     call("sch", "remove", "--home-only", user=SECOND)
     expect(not personal.exists() and snapshot() == before, "home-only removal is local")
 
+    # A full install could use this external directory. A personal one
+    # must keep its record inside HOME, even when verify sees the redirect.
+    outside = Path("/home") / (SECOND + "-settings")
+    outside.mkdir(mode=0o700)
+    owner = personal.parent.stat()
+    os.chown(outside, owner.st_uid, owner.st_gid)
+    session = ("env", "XDG_CONFIG_HOME=" + str(outside), "sch")
+    call(*session, "apply", "--home-only", "--release-age-hours=72", user=SECOND)
+    expect(not any(outside.iterdir()) and snapshot() == before,
+           "home-only apply leaves the external directory and system alone")
+    p = call(*session, "verify", "--json", user=SECOND, codes=(0, 1))
+    r = json.loads(p.stdout)
+    expect(r["min_age_hours"] == 72 and
+           all(row["protection"] != "system layer rebuild drift" for row in r["rows"]),
+           "ordinary verify finds the personal window with an external XDG directory")
+    call(*session, "remove", "--home-only", user=SECOND)
+    expect(not personal.exists() and snapshot() == before,
+           "external XDG home-only removal leaves the system alone")
+
     p = call("sch", "preflight", "--agent-host")
     expect("does not test sudo access" in p.stdout + p.stderr,
            "preview explains the sudo requirement")

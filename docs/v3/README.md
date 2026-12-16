@@ -38,11 +38,20 @@ profile, container settings and wrappers under the system record. Verify
 still checks those layers. An explicitly disabled system layer stays off.
 With only a home-only record, verify does not expect a system installation.
 
-For a shared release window the newest recorded request wins. The user's
-record breaks a same-second tie. If the two valid windows differ, verify
-shows one WEAK row with both windows and the comparison in use. A verify
-override changes only that comparison. Per-user pnpm preferences come
-from the user's record.
+When `XDG_CONFIG_HOME` is outside the home directory, a full apply
+keeps the user record there. A home-only apply keeps its record in
+`$HOME/.config`. Ordinary verification checks both locations in this
+case and accepts only a home-only record from the second location.
+Tools continue to use the session's configuration directory. An older
+full install in the active directory still counts when checking for
+a missing system layer.
+
+For a shared release window the newest recorded request wins. A user
+record breaks a same-second tie with the system. Between user records,
+the active XDG directory wins a tie. The newest user request also sets
+the pnpm preference. If valid windows differ, verify shows one WEAK row
+with the recorded windows and the comparison in use. A verify override
+changes only that comparison.
 
 ## How it splits the work
 
