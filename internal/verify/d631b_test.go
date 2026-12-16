@@ -120,7 +120,7 @@ func d631bRun(t *testing.T, env map[string]string) Report {
 // helper (its text byte for byte, a root-owned install on Linux or a VS
 // Code Server under HOME) or a root-owned ssh-askpass program, never a
 // shell or an interpreter; VSCODE_GIT_ASKPASS_NODE and _MAIN only at that
-// install's own files, _EXTRA_ARGS only empty. CONTROL: on c132e1c /bin/sh,
+// install's own files, _EXTRA_ARGS empty or the legacy Electron flag. CONTROL: on c132e1c /bin/sh,
 // dash, env and the root-owned helper with another text are vouched, and
 // the VS Code Server's is not.
 func TestD631_AskpassOnlyTheHelpers(t *testing.T) {
@@ -130,6 +130,8 @@ func TestD631_AskpassOnlyTheHelpers(t *testing.T) {
 	vs := func(askpass, node, main string) map[string]string {
 		return map[string]string{"GIT_ASKPASS": askpass, "VSCODE_GIT_ASKPASS_NODE": node, "VSCODE_GIT_ASKPASS_MAIN": main, "VSCODE_GIT_ASKPASS_EXTRA_ARGS": ""}
 	}
+	legacy := vs(d631Askpass, d631bDesktopNode, dist+"/askpass-main.js")
+	legacy["VSCODE_GIT_ASKPASS_EXTRA_ARGS"] = "--ms-enable-electron-run-as-node"
 	base := d631bRun(t, nil)
 	ok := d631GateOK(base)
 	for _, p := range d631Need {
@@ -143,6 +145,7 @@ func TestD631_AskpassOnlyTheHelpers(t *testing.T) {
 		named []string // the names an env row names; none: the rows stay OK
 	}{
 		{name: "desktop", env: vs(d631Askpass, d631bDesktopNode, dist+"/askpass-main.js")},
+		{name: "legacy Electron flag", env: legacy},
 		{name: "desktop empty helper", env: vs(dist+"/askpass-empty.sh", d631bDesktopNode, dist+"/askpass-main.js")},
 		{name: "server", env: vs(srv+"/extensions/git/dist/askpass.sh", srv+"/node", srv+"/extensions/git/dist/askpass-main.js")},
 		{name: "server, CLI layout", env: vs(cli+"/extensions/git/dist/askpass.sh", cli+"/node", cli+"/extensions/git/dist/askpass-main.js")},

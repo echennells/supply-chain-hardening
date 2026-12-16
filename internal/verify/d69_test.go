@@ -330,3 +330,27 @@ func TestD69_RegistryReadersIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestProxySpellingKeepsNpmReader(t *testing.T) {
+	s := d631Setup{applyRun: true, tools: map[string]map[string]string{"npm": d59NpmPrefix["npm"]}}
+	gates := []string{"npm age gate", "npm lifecycle scripts blocked"}
+	base := d631Base(t, s, gates...)
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "Http_Proxy", "Http_proxy", "Http_PROXY", "Https_proxy", "HTTPS_proxy", "https_PROXY", "PrOxY"} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{name: "http://proxy.example.test"}))
+		for _, label := range gates {
+			row := zfu3Row(rep, label)
+			if row.Status != StatusWEAK || !invNames(row.Detail, name) || strings.Contains(row.Detail, "example.test") {
+				t.Errorf("%s: %+v", name, row)
+			}
+		}
+		if rep.Result.OK != base.Result.OK-2 || rep.Result.Weaks != base.Result.Weaks+3 || rep.Result.Gaps != base.Result.Gaps {
+			t.Errorf("%s: %+v vs %+v", name, rep.Result, base.Result)
+		}
+	}
+	for _, name := range []string{"NO_PROXY", "no_proxy", "No_Proxy"} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{name: "example.test"}))
+		if !slices.Equal(d631GateOK(rep), d631GateOK(base)) {
+			t.Errorf("%s changed gate grades: %+v", name, rep.Result)
+		}
+	}
+}
