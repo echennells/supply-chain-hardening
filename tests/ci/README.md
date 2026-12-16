@@ -48,8 +48,7 @@ start `harden.sh` while one is in place.
 `run.sh <cell>` does what this suite, run as a normal user on the host, cannot: it runs
 `harden.sh` as root, with a real read-only mount and as a uid with no passwd entry,
 replays a shell state saved from a login shell that read a real `/etc/profile.d`, and
-builds the example Dockerfile ([TESTS.md](../../TESTS.md#in-agent-shells) lists the
-cells). It is
+builds the example Dockerfile ([agent shell scenarios](agent-shell/run.sh)). It is
 outside the suite (bats does not look in subdirectories) and needs docker, or podman with
 `DOCKER=podman`. `ci-script.yml` runs one cell per job, a phase per step: `setup`,
 `contents` (what the container really holds), `checks` and `cleanup`; with no phase it

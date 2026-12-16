@@ -170,7 +170,7 @@ hardening into an image and skip the adapter question altogether
 ```
 
 For a VM where only HOME is the agent's and its runner loads no startup files
-([AGENTS.md](../AGENTS.md#an-agents-vm---home-only)). It writes the per-user config
+([agent guidance](../AGENTS.md#pick-a-path)). It writes the per-user config
 files under `$HOME` and nothing outside it: each path is resolved, symbolic links
 included, and checked against HOME before anything is written there. In this mode:
 

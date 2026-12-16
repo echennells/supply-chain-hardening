@@ -44,8 +44,7 @@ refused, and that this host is set up to refuse it. Let the user decide.
 - unset, clear or override the environment these tools were given
 - edit a file this project manages (`~/.npmrc`, `uv.toml`, `.bundle/config`,
   `pnpm` config, the policy in `composer.json`, and the rest)
-- reach for `supply-chain-allow-build`: it exists so a person can vouch for a
-  build they trust, and you are not that person
+- grant a package permission to run its build scripts without the user’s approval
 
 Retrying the same install in a different way is the same thing. Installing an
 older release that is outside the window, or waiting, are not workarounds, but

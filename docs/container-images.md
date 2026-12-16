@@ -55,7 +55,7 @@ wrote, so sourcing it as another user points Gradle at the build user's.
 ## Load the env layer with an entrypoint
 
 A container's `CMD` loads no env layer: nothing sources `/etc/profile.d` or the env file
-for it ([how it works](how-it-works.md#system-wide-environment-variables)). The config
+for it ([shell Action](../action/README.md#what-it-does)). The config
 files hold without it; the env layer is the second line. To have it in every command,
 use an entrypoint that sources the env file, option B in the example, which is on there.
 MEASURED with the `image-recipe` cell (podman 5.7.0, 2026-11-27): through the entrypoint
@@ -105,7 +105,7 @@ without an age gate, install npm 11.10.0 or later (and Yarn 4.10 or later, or no
 above the hardening, in the same image, and use `any`.
 
 **Pin the base image by digest** (`FROM node:22-bookworm@sha256:...`), as for any image
-pull ([AGENTS.md](../AGENTS.md#what-this-does-not-cover)). A tag moves, and with it
+pull ([scope limits](threat-model.md#where-coverage-ends)). A tag moves, and with it
 the npm and Yarn the image brings and what the verifier finds. The example uses the tag
 so that CI builds it against what the tag gives today.
 
@@ -127,7 +127,7 @@ hardening is not a sandbox against code running as the user it protects
 ## Agent platforms with a read-only image
 
 Some agent platforms build the image themselves and give the agent only its `HOME`
-([AGENTS.md](../AGENTS.md#an-agents-vm---home-only)). There, everything outside `HOME`
+([personal installations](v3/README.md#hosts-where-only-the-home-survives)). There, everything outside `HOME`
 can only come from the image: the `/etc` files, a wrapper for a tool outside `HOME`, and
 a newer npm or pip where the image's copy is read-only. MEASURED with the `vm-a` cell
 (podman 5.7.0, 2026-11-27), set up like one such VM, with npm 10.9.4 and bun 1.4.4 in a

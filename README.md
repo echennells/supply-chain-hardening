@@ -7,28 +7,41 @@ describes the implemented features and current limits.
 
 ## Start on an ordinary Linux machine
 
-Build from a trusted checkout with Go 1.25.14. Run the preview as the account
-that will use the tools.
+Build from a trusted checkout with Go 1.25.14 using `make build`.
+Choose the scope that matches your account. Review the preview before
+applying changes.
+
+### Personal installation without sudo
+
+Run these commands as the account that uses the tools.
 
 ```sh
-make build
-./sch preflight
-```
-
-Review the proposed changes before proceeding. A full installation includes
-shared system settings. Run the following as your normal user. The program
-requests the privileges it needs for system changes.
-
-```sh
-./sch apply
+./sch preflight --home-only
+./sch apply --home-only
 ./sch verify
 ```
 
-For a personal installation without sudo, use `./sch preflight --home-only`
-and `./sch apply --home-only`. Run `./sch verify` in the shell where you use
-the tools. Use `./sch remove` to remove recorded changes. See the
-[scope guide](docs/v3/README.md#choose-the-scope-before-applying) before
-switching between full and personal installations.
+To remove just your personal changes, use `./sch remove --home-only`.
+This leaves the system installation in place.
+
+### Full installation
+
+A full install includes shared system settings. The privileged steps
+require a root-owned copy of the same build in a trusted directory.
+The install command below replaces any existing binary at that location.
+Run `apply` as your normal user. It requests sudo for the system steps.
+
+```sh
+./sch preflight
+sudo install -o root -g 0 -m 0755 ./sch /usr/local/bin/sch
+/usr/local/bin/sch apply
+```
+
+Open a new login session and run `/usr/local/bin/sch verify` in the
+shell where you use the tools. Use `/usr/local/bin/sch remove` only
+when you intend to undo both personal and system changes. Read the
+[scope guide](docs/v3/README.md#repeating-apply-at-different-scopes)
+before switching scopes.
 
 **Keep `--agent-host` off on shared machines.** Its environment settings
 can affect other accounts and projects. An agent running on a computer
@@ -48,7 +61,7 @@ your account can change that account's settings. Root verification has
 ## More information
 
 - [Configuration and installation scope](docs/configuration.md)
-- [Verification](docs/verify.md) and [existing installations](docs/v3/inherited-state.md)
+- [Verification](docs/verify.md) and [inherited process state](docs/v3/inherited-state.md)
 - [Shell Action for CI](action/README.md) and [container images](docs/container-images.md)
 - [Checks for contributors](TESTS.md) and [instructions for agents](AGENTS.md)
 

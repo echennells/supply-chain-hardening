@@ -51,23 +51,21 @@ old, a narrow exemption list, a value that is also the tool's default. The
 footer gives both numbers: how many rows are `WEAK`, and how many of those were
 verified only as PRESENT.
 
-It runs at the end of every apply and is installed as a standalone command, so
-you can re-check at any time — including long after the apply, when tool
-versions have drifted underneath the config. That drift is how several of these
-bugs arrived. Set `verify_fail_on_gap=true` to make a gap fail the play; use it
-on CI images and any host where agents run untrusted installs. Exit status is 0
-when there are no gaps, 1 otherwise, so it drops into a health check directly.
+Run `sch verify` separately after `sch apply`. Use the shell where the
+tools run, opening a new login session first if you changed the system
+profile. Repeat the check after tool upgrades or changes to your environment.
 
-This is a different question from the end-of-run coverage summary, which reports
-which *tasks skipped*. Five of the six failures above happened in tasks that
-completed successfully.
+By default a gap makes verification exit 1. Use `--strict` to fail on
+weak results too. Root checks files without starting package managers.
+See [what root can confirm](v3/not-confirmed.md) before interpreting a
+root report.
 
 ## `--json`
 
 `sch verify --json` and `action/verify.sh --json` print one JSON
 document on stdout instead of the table. Warnings and annotations go to stderr.
-The exit code is the same as without `--json`. A real one, from the test
-container on Node 22: [verify-json-example.json](verify-json-example.json).
+The exit code is the same as without `--json`. A historical example of the
+report format from a Node 22 test container: [verify-json-example.json](verify-json-example.json).
 
 | Field | Meaning |
 |---|---|
