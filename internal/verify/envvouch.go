@@ -175,6 +175,14 @@ var vouchedEnv = []vouch{
 	{name: "XDG_VTNR", why: vwSession, src: vsRuntime},
 	{name: "XDG_CURRENT_DESKTOP", why: vwSession, src: vsInv + "; " + vsRuntime},
 	{name: "XDG_MENU_PREFIX", why: vwSession, src: vsRuntime},
+	// Composer checks for any XDG_ name. Its config lookup already
+	// follows that choice even when one of these is the only XDG name.
+	{name: "XDG_BIN_HOME",
+		why: "uv uses this as an executable install destination. The verifier checks PATH and program selection separately.",
+		src: "uv-dirs/src/lib.rs (XDG_BIN_HOME) and Composer Factory::useXdg in envinventory_list.go, research/runtime-envs.md sections 2–10"},
+	{re: regexp.MustCompile(`^XDG_(DESKTOP|DOWNLOAD|TEMPLATES|PUBLICSHARE|DOCUMENTS|MUSIC|PICTURES|VIDEOS)_DIR$`), name: "XDG_<user directory>_DIR",
+		why: "Desktop folder locations from user-dirs.dirs. The covered tools take no settings, packages or code from these values.",
+		src: "user-dirs.dirs(5), Composer Factory::useXdg in envinventory_list.go, research/runtime-envs.md sections 2–10"},
 	{name: "DESKTOP_SESSION", why: vwSession, src: vsNotRead},
 	{name: "GDMSESSION", why: vwSession, src: vsNotRead},
 	{name: "GNOME_SHELL_SESSION_MODE", why: vwSession, src: vsNotRead},

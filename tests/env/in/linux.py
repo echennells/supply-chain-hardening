@@ -84,7 +84,8 @@ def main():
     base = grades()
     for key in ("npm lifecycle scripts blocked", "env layer propagation"):
         expect(base.get(key) == "OK", key + " positive control")
-    for change in ("GIT_AUTHOR_NAME=example", "GIT_PAGER=cat", "BASH_VERSION=5.2"):
+    for change in ("GIT_AUTHOR_NAME=example", "GIT_PAGER=cat", "BASH_VERSION=5.2",
+                   "XDG_BIN_HOME=/home/dev/.local/bin", "XDG_DESKTOP_DIR=/home/dev/Desktop"):
         current = grades(change)
         expect(all(current.get(k) == "OK" for k, v in base.items() if v == "OK"),
                "metadata preserves OK rows: " + change.split("=")[0])
