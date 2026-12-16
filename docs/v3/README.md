@@ -5,6 +5,19 @@ implements `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
 `root-remove` with strict privilege separation between your user configs and
 root-owned system configs.
 
+## Repeating apply at different scopes
+
+A home-only pass updates the user's files. It leaves the machine's existing
+profile, container settings and wrappers under the system record. Verify
+still checks those layers. An explicitly disabled system layer stays off.
+With only a home-only record, verify does not expect a system installation.
+
+For a shared release window the newest recorded request wins. The user's
+record breaks a same-second tie. If the two valid windows differ, verify
+shows one WEAK row with both windows and the comparison in use. A verify
+override changes only that comparison. Per-user pnpm preferences come
+from the user's record.
+
 ## How it splits the work
 
 - **`sch apply` runs as you.** It resolves `$HOME` (or your passwd home if
