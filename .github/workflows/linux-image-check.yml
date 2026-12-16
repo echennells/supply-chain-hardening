@@ -1,0 +1,71 @@
+name: v3 Linux test image build log and environment simulation
+on:
+  push:
+    branches: [ci/linux-image-20261216]
+permissions:
+  contents: read
+env:
+  GO_VERSION: '1.25.14'
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+
+jobs:
+  environments:
+    name: "${{ matrix.rev }} · Linux, Grokbot and Hatch simulations"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [492eafe0330587312cda426a15fe369658dbf13d]
+    env:
+      PRIVSEP_IMAGE: privsep-harness:ci
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ matrix.rev }}
+          persist-credentials: false
+      - name: Confirm source commit
+        run: test "$(git rev-parse HEAD)" = "${{ matrix.rev }}"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build the product and environment image
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
+          docker build --progress=plain -t "$PRIVSEP_IMAGE" -f tests/privsep/Dockerfile tests/privsep
+      - name: Run ordinary Linux and grokbot scenarios (default container confinement)
+        env:
+          ENV_ENGINE: docker
+          ENV_IMAGE: ${{ env.PRIVSEP_IMAGE }}
+          ENV_SCH_BIN: ${{ runner.temp }}/sch
+        run: |
+          set -euo pipefail
+          bash tests/env/run.sh -o "$RUNNER_TEMP/env-grokbot" linux grokbot
+      - name: Run hatch scenario (nested user namespace)
+        env:
+          ENV_ENGINE: docker
+          ENV_IMAGE: ${{ env.PRIVSEP_IMAGE }}
+          ENV_SCH_BIN: ${{ runner.temp }}/sch
+          # hatch creates a user namespace inside the container (tests/env/in/nsroot.py).
+          ENV_RUN_ARGS: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 enables kernel.apparmor_restrict_unprivileged_userns=1, which
+          # denies setgroups()/setgid(0) inside a nested user namespace under Docker.
+          prev=""
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            prev=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)
+            trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns="$prev" >/dev/null' EXIT
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bash tests/env/run.sh -o "$RUNNER_TEMP/env-hatch" hatch
+      - name: Confirm the XDG regression checks ran
+        run: |
+          set -euo pipefail
+          for key in XDG_BIN_HOME XDG_DESKTOP_DIR; do
+            grep -Fx "PASS metadata preserves OK rows: $key" "$RUNNER_TEMP/env-grokbot/linux.log"
+          done
