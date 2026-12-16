@@ -509,8 +509,16 @@ from the user's record.
     `true` and `false` qualify. An unknown key, extra field or incomplete
     group leaves the whole group unvouched. The report omits Git keys
     and values.
-  - The vouched list has 318 entries covering 298 names, 12 prefixes and
-    8 name rules. Of these, 29 are conditional. The list covers
+  - `XDG_BIN_HOME` can select [where uv installs executables](https://docs.astral.sh/uv/reference/storage/#executable-directory).
+    The verifier checks `PATH` and the tools it finds there. It does not
+    lower grades solely because the session sets `XDG_BIN_HOME` or one
+    of the eight [desktop folder names](https://manpages.debian.org/trixie/xdg-user-dirs/user-dirs.dirs.5.en.html)
+    such as `XDG_DESKTOP_DIR`. It still follows Composer's choice of
+    configuration directory and checks configuration, cache, data and
+    runtime locations. An unknown `XDG_` setting can still make a grade
+    `WEAK`.
+  - The vouched list has 320 entries covering 299 names, 12 prefixes and
+    9 name rules. Of these, 29 are conditional. The list covers
     the login's and the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
     Ghostty, Konsole, WezTerm, JetBrains and Windows terminals, of the
