@@ -1,5 +1,7 @@
 # Validation: the harness against v2
 
+> Historical reference for v2. For current behavior and commands, use the [v3 guide](../../docs/v3/README.md).
+
 Acceptance criterion (design, "The privilege-separation harness" → Validation):
 run against this branch's v2 code, the harness must flag, unprompted, each of
 E1, E2, B1, C1, C3, D1, D3 and the npm wrapper. A miss is a harness bug: fix

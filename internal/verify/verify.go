@@ -64,7 +64,6 @@ type runCtx struct {
 	rootHost     string
 	env          map[string]string
 	runTool      func(bin string, childEnv []string, args ...string) (string, bool)
-	callerPath   []string
 	searchPath   []string
 	hostPath     []string
 	childEnv     []string
@@ -76,7 +75,8 @@ type runCtx struct {
 	sysPrivErr   error // root's private record (XR1-2), read only as root
 	userRec      root.Record
 	hasUserRec   bool
-	userRecErr   error
+	userRecNotes []string
+	extraHome    *root.Intent // separate home-only record alongside the active XDG record
 	intent       *root.Intent
 	homeOnly     bool
 	wantPodman   bool
@@ -84,6 +84,7 @@ type runCtx struct {
 	wantEnvLayer bool
 	wantPnpmRC   bool
 	checkedTools map[string]string // tool -> virtual path graded
+	yarnModern   bool              // Yarn reported version 2 or later
 	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
 	pipVer       policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
@@ -94,15 +95,44 @@ type runCtx struct {
 	// layerCompared: envKey of each env layer variable whose value the
 	// propagation row compared with this session's (ZFU2f-10).
 	layerCompared map[string]bool
-	report        *Report
-	skipWorkdir   bool
-	foundGradle   bool
-	foundMaven    bool
+	// Decision 63.1 (envvouch.go): envOK holds each session variable a rule
+	// of verify's judged at its value and found to change nothing, envNamed
+	// each one an env row names, and unvouchedEnv what the vouched list and
+	// those judgements leave.
+	envOK        map[string]bool
+	envNamed     map[string]bool
+	unvouchedEnv []unvouched
+	// follow: the selectors verify passes to each version manager's shim it
+	// runs, by host path (envselect.go).
+	follow map[string][]string
+	// shimPass records eligible selectors until the queries finish, by manager and
+	// tool. Two tools can have different installations of one manager.
+	shimPass map[string]map[string][]string
+	// pendingShims tracks discovered shims by host path until the first query.
+	pendingShims map[string]string
+	// Decision 66 (shellpath.go): the session's PATH as the shell searches
+	// it (cwdPath: an entry is empty, relative or has ".."), the project
+	// directories seen, and why verify did not ask each tool it did not ask.
+	pathEntries []pathEntry
+	cwdPath     bool
+	projectSeen map[string]bool
+	d66         map[string]string
+	report      *Report
+	skipWorkdir bool
+	foundGradle bool
+	foundMaven  bool
 }
 
 // UserRecordPath returns the per-user record.json path under xdg.
 func UserRecordPath(xdg string) string {
 	return filepath.Join(xdg, UserRecordSubdir, root.RecordName)
+}
+
+func reportTimestamp(now time.Time) string {
+	if now.IsZero() {
+		return ""
+	}
+	return now.UTC().Format(time.RFC3339)
 }
 
 // Run evaluates host and user protections and returns a complete Report.
@@ -120,15 +150,10 @@ func Run(opts Options) Report {
 	} else if h := sanitizeText(opts.Hostname); h != "" && opts.EUID != 0 {
 		scope = "on " + h
 	}
-	now := opts.Now
-	gen := ""
-	if !now.IsZero() {
-		gen = now.UTC().Format(time.RFC3339)
-	}
 	rep := Report{
 		Surface:   surface,
 		Scope:     scope,
-		Generated: gen,
+		Generated: reportTimestamp(opts.Now),
 	}
 	if opts.Resolver == nil {
 		rep.add(StatusGAP, EvidencePresent, "hardening verifier", "internal error: nil trust resolver", rowMeta{class: ClassConfig, skipTools: true})
@@ -151,6 +176,11 @@ func Run(opts Options) Report {
 		opts:         opts,
 		isRoot:       isRoot,
 		checkedTools: map[string]string{},
+		envOK:        map[string]bool{},
+		envNamed:     map[string]bool{},
+		follow:       map[string][]string{},
+		shimPass:     map[string]map[string][]string{},
+		pendingShims: map[string]string{},
 		report:       &rep,
 	}
 
@@ -172,16 +202,30 @@ func Run(opts Options) Report {
 		if c.env == nil {
 			c.env = map[string]string{}
 		}
+		run := probe.RunTool
 		if opts.RunToolFn != nil {
-			c.runTool = opts.RunToolFn
-		} else {
-			c.runTool = probe.RunTool
+			run = opts.RunToolFn
+		}
+		// Decision 63.1: a version manager's shim is asked with the
+		// selectors verify follows (envselect.go), so it answers for the
+		// release that runs in the session.
+		c.runTool = func(bin string, env []string, args ...string) (string, bool) {
+			delete(c.pendingShims, bin)
+			return run(bin, append(slices.Clone(env), c.follow[bin]...), args...)
 		}
 		c.xdg = c.resolveXDG()
-		rawCaller := probe.SafePathDirs(c.env["PATH"])
-		c.callerPath, _ = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, rawCaller)
-		merged := probe.MergeUniqueDirs(rawCaller, probe.DefaultSearchDirs(opts.Home))
-		c.searchPath, c.hostPath = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, merged)
+		// Decision 66: verify searches no project directory, so it runs
+		// no tool, and no program a tool starts, from one. Decision 67:
+		// the tools it asks start programs from the session's own PATH
+		// directories, in its order, whoever else could write them; the
+		// fixed search directories after them, and the copy verify picks
+		// where the shell would run none, stay ones it trusts.
+		c.readSessionPath()
+		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
+		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
+		var trustedHost []string
+		c.searchPath, trustedHost = probe.FilterTrustedDirs(opts.Resolver, opts.Policy, merged)
+		c.hostPath = c.childPath(rawCaller, c.searchPath, trustedHost)
 		childHome := ""
 		if opts.Home != "" {
 			childHome = hostJoin(c.rootHost, opts.Home)
@@ -190,6 +234,7 @@ func Run(opts Options) Report {
 		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
+		extraEnv = append(extraEnv, "COREPACK_HOME="+c.corepackChildHome())
 		c.childEnv = probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
 	}
 
@@ -224,35 +269,42 @@ func (c *runCtx) loadRecords() {
 		c.sysPrivErr = root.ReadPrivate(c.opts.Resolver, c.opts.Allow, &c.sysRec)
 	}
 	if !c.isRoot && c.xdg != "" {
-		up := UserRecordPath(c.xdg)
-		raw, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, up, 1<<20)
-		if err == nil {
-			if rec, perr := root.ParseRecord(raw); perr == nil {
-				c.userRec = rec
-				c.hasUserRec = true
-			} else {
-				c.userRecErr = perr
-			}
-		} else if !isNotExist(err) {
-			c.userRecErr = err
-		}
+		c.loadUserRecords()
 	}
 
-	// Prefer the most recent declared intent across system and user records.
-	if c.hasSysRec && c.sysRec.Intent != nil {
-		cp := *c.sysRec.Intent
+	// User policy wins a tie with the system. The active XDG record
+	// wins a tie between user records.
+	user := c.userRec.Intent
+	if c.extraHome != nil && appliedLater(c.extraHome, user) {
+		user = c.extraHome
+	}
+	sys := c.sysRec.Intent
+	if c.hasSysRec && sys != nil {
+		cp := *sys
 		c.intent = &cp
 	}
-	if c.hasUserRec && c.userRec.Intent != nil {
-		if c.intent == nil || c.userRec.Intent.AppliedAt > c.intent.AppliedAt {
-			cp := *c.userRec.Intent
-			// Preserve system-only switches when both records exist and latest wasn't home-only.
-			if c.hasSysRec && c.sysRec.Intent != nil && !cp.HomeOnly {
-				cp.EnvLayer = c.sysRec.Intent.EnvLayer
-				cp.Podman = c.sysRec.Intent.Podman
-				cp.Wrappers = c.sysRec.Intent.Wrappers
-			}
+	if c.hasUserRec && user != nil {
+		if c.intent == nil || !appliedLater(c.intent, user) {
+			cp := *user
 			c.intent = &cp
+		}
+		// The pnpm option controls a particular rc file. When the two
+		// scopes have different directories, prefer the record for the
+		// active directory, regardless of the shared window's date.
+		c.intent.PnpmBlockExoticSubdeps = c.userRec.Intent.PnpmBlockExoticSubdeps
+		// A separate home-only record cannot cancel the full install's
+		// system checks, even if the system record has since disappeared.
+		if sys == nil && c.extraHome != nil && !c.userRec.Intent.HomeOnly {
+			sys = c.userRec.Intent
+		}
+		if sys != nil {
+			c.intent.HomeOnly = false
+			c.intent.EnvLayer = sys.EnvLayer
+			c.intent.Podman = sys.Podman
+			c.intent.Wrappers = sys.Wrappers
+			c.intent.AgentHost = sys.AgentHost
+			c.intent.PythonSafePath = sys.PythonSafePath
+			c.intent.UVExcludeNewerEnv = sys.UVExcludeNewerEnv
 		}
 	}
 
@@ -282,6 +334,14 @@ func (c *runCtx) loadRecords() {
 		h := c.opts.ReleaseAgeHours
 		c.report.MinAgeHours = &h
 	}
+}
+
+// Records accept the same RFC3339 and calendar date formats as cutoffs.
+// Compare instants so that equivalent offsets tie. Undated records sort first.
+func appliedLater(a, b *root.Intent) bool {
+	ta, aOK := parseCutoffTime(a.AppliedAt)
+	tb, bOK := parseCutoffTime(b.AppliedAt)
+	return aOK && (!bOK || ta.After(tb))
 }
 
 func formatAppliedDay(raw string) (string, bool) {
@@ -433,11 +493,11 @@ func (c *runCtx) runUserChecks() {
 			rowMeta{skipTools: true})
 	}
 	c.noteRootPrivateHashes()
-	if c.userRecErr != nil {
+	if len(c.userRecNotes) > 0 {
 		c.report.add(StatusWEAK, EvidencePresent, "hardening user record",
-			fmt.Sprintf("user record at %s could not be read: %s", trust.Quote(UserRecordPath(c.xdg)), c.userRecErr.Error()),
-			rowMeta{skipTools: true})
+			strings.Join(c.userRecNotes, ". "), rowMeta{skipTools: true})
 	}
+	c.checkRecordedWindows()
 	c.checkRebuildDrift()
 	c.checkEnvLayerPropagation()
 	// The redirect row and decision 59's row stand here, but are worked out
@@ -464,13 +524,16 @@ func (c *runCtx) runUserChecks() {
 	c.checkJVMHome()
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
+	c.gradeShellCopies()
 	c.checkPathReachability()
 	n := len(c.report.Rows)
 	c.checkRedirectEnvVars()
 	c.checkUnreviewedEnvNames()
 	c.checkVersionSelectors()
+	c.checkUnvouchedEnv()
 	c.report.moveRows(n, envRowsAt)
 	c.gradeCodeSwitches()
+	c.gradeUnvouched()
 }
 
 func (c *runCtx) checkRebuildDrift() {
@@ -572,14 +635,15 @@ func (c *runCtx) readZshenv() ([]byte, bool) {
 // shells read /etc/zshenv, and whether this session's does.
 const zshNote = "; only zsh reads /etc/zshenv (every zsh, login or not): a bash or sh not started from a zsh, and a GUI app or launchd job started without a shell, get none of the env layer"
 
-// zshShells is zshNote, naming $SHELL when it is not zsh.
+// zshShells is zshNote, saying when $SHELL is not zsh (never its value:
+// review EVV1-8).
 func (c *runCtx) zshShells() string {
 	if !zshenvLayer() {
 		return ""
 	}
 	note := zshNote
 	if sh := c.env["SHELL"]; sh != "" && filepath.Base(sh) != "zsh" {
-		note += ", and this session's $SHELL is " + sanitizeText(sh)
+		note += ", and this session's $SHELL is not zsh"
 	}
 	return note
 }
@@ -776,6 +840,8 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			prefUnset = append(prefUnset, v.name)
 		case pref:
 			for _, k := range spell {
+				// Decision 63.1: a preference changes no gate (envclass.go).
+				c.envOK[k] = true
 				if v.known && c.env[k] != v.value {
 					prefOwn = append(prefOwn, k)
 				}
@@ -788,10 +854,14 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			present++
 			for _, k := range spell {
 				switch got := c.env[k]; {
-				case !v.known || got == v.value:
+				case !v.known:
+				case got == v.value:
+					c.envOK[k] = true
 				case envAtLeastAsStrict(v.name, v.value, got):
+					c.envOK[k] = true
 					stricter = append(stricter, k)
 				default:
+					c.envNamed[k] = true
 					differ = append(differ, k)
 				}
 			}
@@ -953,7 +1023,8 @@ var redirectEnvVars = []string{
 	"GOENV",
 	"NODE_OPTIONS",
 	"PYTHONPATH",
-	"PYTHONSTARTUP",
+	// PYTHONSTARTUP, named here from decision 57, is vouched since decision
+	// 63.1: Python runs it only in an interactive session (envvouch.go).
 	// Decision 55 (codeswitch.go): the language runtimes' own hooks, as
 	// NODE_OPTIONS and PYTHONPATH. Each ran code in the tool's process
 	// (MEASURED, round 2E-zshenv-followup2-4): a .pth file under
@@ -1059,6 +1130,17 @@ func (c *runCtx) checkRedirectEnvVars() {
 			seen[k] = true
 		}
 	}
+	// Decision 63.1: each spelling a value check here passed changes
+	// nothing (envvouch.go), unless something names it.
+	defer func() {
+		for k := range c.env {
+			if seen[k] {
+				c.envNamed[k] = true
+			} else if c.judgedEnv[envKey(k)] || c.judgedEnv[k] {
+				c.envOK[k] = true
+			}
+		}
+	}()
 	set := func(v string) bool { return v != "" }
 	setTrim := func(v string) bool { return strings.TrimSpace(v) != "" }
 	for _, name := range redirectEnvVars {
@@ -1104,7 +1186,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 	flag("pnpm_config_block_exotic_subdeps", isComposerFalsy)
 	flag("npm_config_block_exotic_subdeps", isComposerFalsy)
 	flag("GOSUMDB", func(v string) bool { return strings.TrimSpace(v) != "sum.golang.org" })
-	flag("GOTOOLCHAIN", func(v string) bool { return strings.TrimSpace(v) != "local" })
+	flag("GOTOOLCHAIN", nonLocalGoToolchain)
 	flag("GONOSUMDB", setTrim)
 	flag("GOPRIVATE", setTrim)
 	flag("GO111MODULE", func(v string) bool { return v == "off" })
@@ -1269,6 +1351,7 @@ func (c *runCtx) checkNonCanonicalEnvNames() {
 	for k := range c.env {
 		if i := envNonCanonical(k); i >= 0 {
 			byNs[i] = append(byNs[i], k)
+			c.envNamed[k] = true
 		}
 	}
 	var parts []string
@@ -1666,7 +1749,9 @@ func (c *runCtx) checkPathReachability() {
 		if graded == "" {
 			continue
 		}
-		bareVirt, _ := probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, tool, c.callerPath)
+		// The copy the shell would run (decision 67: whoever else could
+		// write it); one in a project directory is no tool verify graded.
+		_, bareVirt, _ := c.shellHit(tool, nil)
 		if bareVirt == graded {
 			continue
 		}
@@ -1714,6 +1799,11 @@ func (c *runCtx) readTrustedRootFileCap(dir, name string, limit int64) ([]byte, 
 		return nil, 0, false
 	}
 	defer dh.Close()
+	return readRootFileAt(dh, name, limit)
+}
+
+// readRootFileAt reads a regular root-owned file in an already checked directory.
+func readRootFileAt(dh *trust.Handle, name string, limit int64) ([]byte, uint32, bool) {
 	meta, err := safefs.Stat(dh, name)
 	if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Mode&0o022 != 0 || meta.Info.Size > limit {
 		return nil, 0, false
@@ -1811,14 +1901,17 @@ func pnpmRemoteCacheName(name string) bool {
 // TMPDIR, TMP and TEMP that is not empty, else /tmp (MEASURED, round
 // 2E-zshenv-followup2-8). macOS sets TMPDIR for every login to a
 // /var/folders/<x>/<y>/T/ of its own (ZFU2g-2: compare, do not count
-// presence).
+// presence). Decision 63.1: a directory only the user and root can write,
+// made by a root-side setup (pam_tmpdir's /tmp/user/<uid>), is no move
+// either: node's compile cache there holds only what the user's own runs
+// put there (safeTempDir).
 func (c *runCtx) tmpdirMoved() string {
 	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
 		v := c.env[k]
 		if v == "" {
 			continue
 		}
-		if sameLocDir(v, "/tmp") || goosDarwin && launchdTemp(v) {
+		if sameLocDir(v, "/tmp") || c.safeTempDir(v) {
 			return ""
 		}
 		return k

@@ -1,6 +1,0 @@
----
-- name: Supply chain security hardening
-  hosts: all
-  gather_facts: true
-  roles:
-    - role: "{{ playbook_dir }}"

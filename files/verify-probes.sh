@@ -33,7 +33,7 @@ scv_toolchain_gap() { # id evidence protection detail
 # action/verify.sh sets SCV_HOME_ONLY, from a trusted, complete run record that
 # says home_only=true; the role never applies that way, so on its surface this
 # is false whatever the environment holds.
-scv_home_only() { [ "${SCV_SURFACE:-role}" = ci ] && [ "${SCV_HOME_ONLY:-0}" = 1 ]; }
+scv_home_only() { [ "${SCV_SURFACE:-ci}" = ci ] && [ "${SCV_HOME_ONLY:-0}" = 1 ]; }
 
 # scv_entry_outside_home <path>: 0 only when the PATH entry is shown to be
 # outside HOME, judged as harden.sh --home-only judges where it may write a
@@ -49,34 +49,26 @@ scv_entry_outside_home() {
   return 0
 }
 
-# How THIS surface puts a deployed setting back. The body is shared, so a
-# remediation that names one delivery path is wrong on the other. MEASURED
-# (VM#14, a host hardened with action/harden.sh --emit=plain): the frozen-cutoff
-# rows told the user to re-apply a role they never ran and to check a systemd
-# timer that path never installs. SCV_SURFACE is declared by both preambles.
 # A run record from harden.sh --home-only (home_only=true) makes action/verify.sh
 # set SCV_HOME_ONLY=1: the fix is then that mode again, which writes no env file
 # to re-source.
 scv_reapply() { # -> an imperative phrase, lower case
-  case "${SCV_SURFACE:-role}" in
-    ci) if [ "${SCV_HOME_ONLY:-0}" = 1 ]; then printf 're-run action/harden.sh --home-only'
-        else printf 're-run action/harden.sh'; fi ;;
-    *)  printf 're-apply the role' ;;
-  esac
+  if scv_home_only; then
+    printf 're-run action/harden.sh --home-only'
+  else
+    printf 're-run action/harden.sh'
+  fi
 }
 scv_cutoff_fix() { # -> the remedy for a frozen absolute uv/pip cutoff
-  case "${SCV_SURFACE:-role}" in
-    ci) if [ "${SCV_HOME_ONLY:-0}" = 1 ]; then
-          printf '%s' "Re-run action/harden.sh --home-only to advance it. Nothing else does in that mode, so run it at the start of each session"
-        else
-          printf '%s' "Re-run action/harden.sh to advance it, and re-source its env file in any shell that sourced the old one. harden.sh ships no refresh timer: a CI job re-hardens on every run, but a long-lived host hardened this way keeps the cutoff of its last harden.sh run until something runs it again (the Ansible role installs supply-chain-age-gate-refresh.timer for this)"
-        fi ;;
-    *)  printf '%s' "Re-apply the role to advance it; on a systemd host the role's supply-chain-age-gate-refresh.timer should be doing that, so check \`systemctl status supply-chain-age-gate-refresh.timer\` and its journal" ;;
-  esac
+  if scv_home_only; then
+    printf '%s' "Re-run action/harden.sh --home-only to advance it. Nothing else does in that mode, so run it at the start of each session"
+  else
+    printf '%s' "Re-run action/harden.sh to advance it, and re-source its env file in any shell that sourced the old one. harden.sh ships no refresh timer: a CI job re-hardens on every run, but a long-lived host hardened this way keeps the cutoff of its last harden.sh run until something runs it again"
+  fi
 }
 
 # The window this surface promised, in hours; empty when nothing recorded one.
-# The role renders it into its preamble, the action records it in OUTPUT_FILE.
+# The Action records it in OUTPUT_FILE.
 scv_want_hours() {
   if [ -n "${SCV_MIN_AGE_HOURS:-}" ]; then printf '%s' "$SCV_MIN_AGE_HOURS"; return 0; fi
   [ -f "${OUTPUT_FILE:-}" ] && grep '^release_age_hours=' "${OUTPUT_FILE:-}" 2>/dev/null | head -1 | cut -d= -f2-
@@ -159,8 +151,7 @@ scv_at_root() { (cd / && "$@"); }
 # ======================================================================
 #
 # `have <tool>` resolves against the VERIFIER's PATH, not the host's.
-# tasks/verify.yml invokes the verifier through `ansible.builtin.command`, a
-# NON-LOGIN shell whose PATH is only
+# A non-login shell may have a PATH limited to
 #     /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # so every tool whose official installer targets a per-user directory is
 # invisible to the audit, and the N/A branch then reports "<tool> not
@@ -925,7 +916,7 @@ fi
 #   - unset prints "undefined" on every version, pnpm 11's own defaults included.
 # Bounded, because a corepack shim downloads pnpm on its first run; 90 s, because that
 # download is the slow case and a stopped one would read as a pnpm that says nothing.
-scv_pnpm_dir() { # where this pnpm reads its user config (pnpm's getConfigDir; tasks/pnpm.yml)
+scv_pnpm_dir() { # where this pnpm reads its user config (pnpm's getConfigDir)
   if [ -n "${XDG_CONFIG_HOME:-}" ]; then printf '%s/pnpm' "$XDG_CONFIG_HOME"
   elif [ "$(uname -s 2>/dev/null)" = Darwin ]; then printf '%s/Library/Preferences/pnpm' "$HOME"
   else printf '%s/.config/pnpm' "$HOME"; fi
@@ -1007,26 +998,6 @@ else
             row OK PARSED "pnpm age gate" "pnpm $pnv implements minimumReleaseAge and reports $pna minutes"
           fi ;;
       esac
-    fi
-
-    # The host surface only, as before. MEASURED with a tarball-URL dependency of a
-    # dependency: pnpm 11.0.0 to 12.23.0 refuse it by default (ERR_PNPM_EXOTIC_SUBDEP)
-    # and install it with blockExoticSubdeps false; 10.26.0 to 10.34.9 refuse it
-    # only when their rc says block-exotic-subdeps=true, which the role does not
-    # write; 10.25.0 has no such control.
-    if [ "${SCV_SURFACE:-role}" != ci ]; then
-      pne=$(scv_pnpm_get block-exotic-subdeps)
-      if [ "$pnM" -lt 10 ] 2>/dev/null || { [ "$pnM" = 10 ] && [ "$pnm" -lt 26 ] 2>/dev/null; }; then
-        scv_toolchain_gap pnpm.exotic FUNCTIONAL "pnpm exotic-dep blocking" "pnpm $pnv has no blockExoticSubdeps (pnpm 10.26.0; on by default from 11): a dependency of a dependency can come from a git, http or tarball URL"
-      elif [ "$pne" = true ]; then
-        row OK PARSED "pnpm exotic-dep blocking" "pnpm $pnv reports blockExoticSubdeps=true"
-      elif [ "$pne" = false ]; then
-        row GAP PARSED "pnpm exotic-dep blocking" "pnpm $pnv reports blockExoticSubdeps=false. $pnwhere"
-      elif [ "$pnM" -ge 11 ]; then
-        row GAP PARSED "pnpm exotic-dep blocking" "pnpm $pnv reports blockExoticSubdeps=${pne:-<nothing>}, so it did not read what the hardening wrote; pnpm 11+ refuses them by its own default, which nothing here pins. $pnwhere"
-      else
-        row GAP PARSED "pnpm exotic-dep blocking" "pnpm $pnv reports blockExoticSubdeps=${pne:-<nothing>}: a dependency of a dependency can come from a git, http or tarball URL. The role writes the key for pnpm 11+ only"
-      fi
     fi
   fi
 fi
@@ -1446,7 +1417,7 @@ fi
 # THREE ARMS, because a single "empty HOME" control cannot ATTRIBUTE the
 # blocking to our bunfig. MEASURED (bun 1.4.0): `~/.npmrc` containing
 # `ignore-scripts=true` — which this project deploys by default
-# (templates/npmrc.j2, action/harden.sh) — blocks bun's root preinstall with
+# (action/harden.sh) — blocks bun's root preinstall with
 # NO bunfig present at all. An empty-HOME control strips the npmrc and the
 # bunfig together, so it moves as one variable and reports OK on a host whose
 # bunfig layer is entirely unread.
@@ -2284,8 +2255,7 @@ else
     # Not wrapped. Four distinct reasons, four different fixes, and every one of
     # them looks identical to anything that only stats a file. Evidence is
     # PRESENT, not FUNCTIONAL: a marker grep and a file test were all that
-    # established these — nothing was executed to reach the conclusion. Matches
-    # templates/verify.sh.j2:257-266, which already uses GAP PRESENT here.
+    # established these — nothing was executed to reach the conclusion.
     if dshadow=$(deno_wrapper_on_path); then
       row GAP PRESENT "deno publish-age gate" \
         "wrapper is at $dshadow but deno resolves to $dp — the wrapper is shadowed and never runs, so no invocation is age-gated"
@@ -2347,7 +2317,7 @@ else
           "\`deno run app.ts\` is gated but \`deno -A run app.ts\` is NOT (argv: $dflag) — the wrapper reads the subcommand from argv[1], so any leading flag disables the gate silently; -A is the form in most Deno READMEs"
       elif [ "$dsep_ok" = 0 ] && [ "$dsepreach" = yes ]; then
         row GAP FUNCTIONAL "deno publish-age gate" \
-          "\`deno --log-level debug run app.ts\` is passed through UNGATED (argv: $dsep) — the wrapper takes the first NON-FLAG argument as the subcommand, so the separate-word value of a global flag lands in the subcommand slot and the gate never fires. MEASURED reachable on this host: deno ${dver:-<unknown>} consumes \`--log-level debug\` before the subcommand exactly as it consumes any implemented flag, and differently from an invented one (help-listed=$dloglevel). Same class as 0b1954a; still open in BOTH surfaces — templates/deno-wrapper.sh.j2 and the DENOWRAP heredoc in action/harden.sh"
+          "\`deno --log-level debug run app.ts\` is passed through UNGATED (argv: $dsep) — the wrapper takes the first NON-FLAG argument as the subcommand, so the separate-word value of a global flag lands in the subcommand slot and the gate never fires. MEASURED reachable on this host: deno ${dver:-<unknown>} consumes \`--log-level debug\` before the subcommand exactly as it consumes any implemented flag, and differently from an invented one (help-listed=$dloglevel). Same class as 0b1954a; still open in the DENOWRAP heredoc in action/harden.sh"
       elif [ "$dsep_ok" = 0 ]; then
         row WEAK FUNCTIONAL "deno publish-age gate" \
           "\`deno --log-level debug run app.ts\` is passed through UNGATED (argv: $dsep) — the wrapper takes the first NON-FLAG argument as the subcommand, so a global flag's separate-word value steals the subcommand slot. Capped at WEAK rather than GAP because this deno did not demonstrably accept \`--log-level debug\` before the subcommand (parser-discriminator=$dsepreach, help-listed=$dloglevel), so whether the bypass is reachable HERE was not established. It is still a latent hole: any pre-subcommand flag taking a separate-word value steals the subcommand slot"
@@ -2812,7 +2782,7 @@ if have uv; then
         [ -n "$uvss" ] && uvold=$(scv_uv_below 0.9.17)
         if [ -z "$uvss" ]; then
           row WEAK PARSED "uv age gate" \
-            "uv reports a RELATIVE exclude-newer span of $uvspan, which the verifier cannot read as a length, so the window is not confirmed. The role deploys an absolute RFC 3339 instant"
+            "uv reports a RELATIVE exclude-newer span of $uvspan, which the verifier cannot read as a length, so the window is not confirmed. Use an absolute RFC 3339 instant"
         elif [ "$uvss" -eq 0 ]; then
           row GAP PARSED "uv age gate" \
             "uv reports exclude-newer span $uvspan, a window of zero: a release published minutes ago is installable"
@@ -2947,7 +2917,7 @@ if have uv; then
           # as one a re-run closes) failed --fail-on=config after every such
           # apply (MEASURED, cell vm-a). What uv says is kept in the detail.
           row "N/A" BYDESIGN "uv system config (sudo/other users)" \
-            "with the per-user config removed uv reports neither no-build nor exclude-newer, so sudo uv and other users on this host get no uv config. This run checks harden.sh --home-only, which by design writes no /etc file; /etc/uv/uv.toml can only come from the image (the role, or harden.sh with WRITE_ETC=true)"
+            "with the per-user config removed uv reports neither no-build nor exclude-newer, so sudo uv and other users on this host get no uv config. This run checks harden.sh --home-only, which by design writes no /etc file; /etc/uv/uv.toml can only come from the image (harden.sh with WRITE_ETC=true)"
         else
           row GAP PARSED "uv system config (sudo/other users)" \
             "with the per-user config removed uv reports neither no-build nor exclude-newer - sudo uv and other users on this host are unprotected (needs /etc/uv/uv.toml; write_etc / become)"
@@ -3203,7 +3173,7 @@ elif have python3 && scv_at_root python3 -m pip --version >/dev/null 2>&1; then
         pipsec=$(scv_pip_dur_secs "$pipcut"); pipwin=$(scv_window_secs)
         if ! scv_ver_ge "$pipver" 26.1; then
           row WEAK PARSED "pip native age gate" \
-            "pip $pipver reports a RELATIVE uploaded-prior-to='$pipcut' - the P<n>D form needs pip 26.1+ and is a hard error on 26.0; the role deploys an absolute instant for that reason"
+            "pip $pipver reports a RELATIVE uploaded-prior-to='$pipcut' - the P<n>D form needs pip 26.1+ and is a hard error on 26.0; use an absolute instant"
         elif [ -z "$pipsec" ]; then
           row GAP PARSED "pip native age gate" "$(scv_pip_refused "pip $pipver" "$pipcut")"
         elif [ "$pipsec" -eq 0 ]; then
@@ -3805,7 +3775,7 @@ if have composer; then
   # "Composer 2.2.6 <date>". Requiring the word "version" silently failed to
   # parse exactly the OLDEST composer - the one with the largest gap - and
   # reported "could not parse" where the answer should have been "no audit
-  # blocking at all". Keep the optional group. (from templates/verify.sh.j2:274)
+  # blocking at all". Keep the optional group.
   #
   # EVERY composer probe in this section runs with COMPOSER_ALLOW_SUPERUSER=1 and
   # --no-interaction. A root run on a terminal (`sudo supply-chain-verify`) of a
@@ -3996,9 +3966,7 @@ if have composer; then
   # pnpm rows, which carry a version tier for it too).
   # audit.abandoned alone (2.7-2.8) only annotates; it does not refuse.
   # Evidence is PARSED, never FUNCTIONAL: nothing here runs an audit, and the
-  # version-tier branches are a readback of `composer --version`. The role's
-  # row (templates/verify.sh.j2:268-291) calls that FUNCTIONAL, which is the
-  # evidence-class drift this file exists to catch.
+  # version-tier branches are a readback of `composer --version`.
   if [ -z "$cmaj" ] || [ -z "$cmin" ]; then
     row WEAK PRESENT "composer audit blocking" "could not parse a version out of 'composer --version'"
   elif [ "$cmaj" -lt 2 ] || { [ "$cmaj" -eq 2 ] && [ "$cmin" -lt 7 ]; }; then
@@ -4729,17 +4697,8 @@ else
     row WEAK PRESENT "cargo publish-age gate" \
       "CANNOT VERIFY: ${TMPDIR:-/tmp} will not execute the probe's own stub (a noexec mount, or a filesystem that drops the exec bit), so the wrapper-dispatch probe could not run at all. Nothing was observed here, so nothing is claimed - this is not evidence of a gap either"
   elif [ -z "$cw" ]; then
-    cshadow=""
-    # BOTH SURFACES' NAME FOR THE SAME HELPER: action/verify.sh calls it
-    # find_wrapper_on_path, templates/verify.sh.j2 calls it locate_wrapper.
-    # Guarding on one name meant the role surface never named a shadow and
-    # printed "cargo is not wrapped" -- the wrong diagnosis with the wrong fix --
-    # about a wrapper that was deployed but bypassed.
-    for scv__lw in find_wrapper_on_path locate_wrapper; do
-      type "$scv__lw" >/dev/null 2>&1 || continue
-      cshadow=$("$scv__lw" cargo 2>/dev/null) || cshadow=""
-      [ -n "$cshadow" ] && break
-    done
+    # Distinguish a shadowed wrapper from a missing wrapper.
+    cshadow=$(find_wrapper_on_path cargo 2>/dev/null) || cshadow=""
     if [ -n "$cshadow" ]; then
       row GAP PRESENT "cargo publish-age gate" \
         "the cargo wrapper is deployed at $cshadow but SHADOWED - PATH resolves cargo to $(command -v cargo 2>/dev/null) first, so no caller reaches it. The fix is PATH order, not redeploying the wrapper"
@@ -4788,7 +4747,7 @@ else
     # would still see `cooldown build` and credit the gate. The role re-renders
     # these on apply; this row is for a host where that has not happened.
     row GAP FUNCTIONAL "cargo publish-age gate" \
-      "the wrapper at $cw was rendered before the gate backend had a fixed path: it PREPENDS $cprep to PATH, a directory owned by $(ls -ld "$cprep" 2>/dev/null | awk '{print $3}'), not by $( [ "$(id -u)" = 0 ] && echo root || echo "$(id -un 2>/dev/null) or root"), so this account's \`cargo build\` runs that account's cargo-cooldown, and any cargo or rustc there, ahead of its own. Re-apply the role (or re-run harden.sh) to re-render it with a root-owned backend"
+      "the wrapper at $cw was rendered before the gate backend had a fixed path: it PREPENDS $cprep to PATH, a directory owned by $(ls -ld "$cprep" 2>/dev/null | awk '{print $3}'), not by $( [ "$(id -u)" = 0 ] && echo root || echo "$(id -un 2>/dev/null) or root"), so this account's \`cargo build\` runs that account's cargo-cooldown, and any cargo or rustc there, ahead of its own. Re-run harden.sh to re-render it with a root-owned backend"
   elif [ -z "$cdisp" ] && crefuse=$(cargo_wrapper_refusal) && [ -n "$crefuse" ]; then
     row GAP FUNCTIONAL "cargo publish-age gate" \
       "the wrapper at $cw REFUSES its gate backend for this account ($(id -un 2>/dev/null)), so \`cargo build\` fails here rather than run a binary another account could replace. Its message: ${crefuse#*error: }"
@@ -4924,10 +4883,10 @@ else
     # backend over a caller's "allow", not a re-read of our file. Still WEAK:
     # cargo-cooldown never reported it back and nothing here watched a refusal.
     row WEAK FUNCTIONAL "cargo age-gate refuses" \
-      "the wrapper pins incompatible-publish-age='deny' in the environment - OBSERVED handed to cargo-cooldown over a caller's 'allow' - which outranks every cooldown.toml, a repo's own included. deny is documented (harden.sh, the role's cooldown.toml) as failing the command and restoring the original Cargo.lock; that semantic is quoted, not measured here"
+      "the wrapper pins incompatible-publish-age='deny' in the environment - OBSERVED handed to cargo-cooldown over a caller's 'allow' - which outranks every cooldown.toml, a repo's own included. deny is documented (harden.sh) as failing the command and restoring the original Cargo.lock; that semantic is quoted, not measured here"
   elif [ "$cpinned" = 1 ]; then
     row GAP FUNCTIONAL "cargo age-gate refuses" \
-      "the wrapper pins incompatible-publish-age='${cpact:-<unset>}', not 'deny' (OBSERVED in the environment it hands cargo-cooldown). The action writes 'fallback' when strict=false and its own comment calls that 'a fail-open posture - only downgrades and warns'; on the role it is cargo_cooldown_violation_action. So the gate is configured NOT to refuse"
+      "the wrapper pins incompatible-publish-age='${cpact:-<unset>}', not 'deny' (OBSERVED in the environment it hands cargo-cooldown). The action writes 'fallback' when strict=false and its own comment calls that 'a fail-open posture - only downgrades and warns'. So the gate is configured NOT to refuse"
   elif [ ! -f "$ch/cooldown.toml" ]; then
     row "N/A" - "cargo age-gate refuses" \
       "no cooldown.toml at $ch - see the publish-age gate row"
@@ -4995,11 +4954,7 @@ else
   # PATH, so it answers "would this wrapper route through sfw if sfw existed",
   # independently of whether this host has sfw. Testing `have sfw` before it
   # turns any wrapper that merely MENTIONS sfw in a COMMENT into a GAP.
-  # MEASURED: rendering templates/cargo-wrapper.sh.j2 with
-  # cargo_socket_firewall: false still leaves two `sfw` COMMENTS (lines 25 and
-  # 98 of the rendered file) outside the {% if %} block, so a role-hardened
-  # self-hosted runner with the feature deliberately OFF failed strict CI both
-  # when sfw was absent (GAP PRESENT) and when it was present (GAP FUNCTIONAL).
+  # Historical wrappers mention sfw in comments even when it is disabled.
   if [ "$crc" = 2 ]; then
     row WEAK PRESENT "cargo threat-intel filtering" \
       "CANNOT VERIFY: ${TMPDIR:-/tmp} will not execute the probe's stub, the dispatch probe could not run"
@@ -5014,7 +4969,7 @@ else
     # would fail every strict run for a feature the job did not ask for - the
     # thing the `requested()` comment already warns against.
     row "N/A" - "cargo threat-intel filtering" \
-      "this wrapper does not route cargo through sfw (sfw $(have sfw && echo 'is installed but not wired into the cargo wrapper' || echo 'not installed')) - crate downloads are not threat-intel filtered, so a lockfile pinning a known-malicious crate is fetched normally. The action routes cargo through sfw with intel: sfw (or cargo_socket_firewall: true); the Ansible role with cargo_socket_firewall: true"
+      "this wrapper does not route cargo through sfw (sfw $(have sfw && echo 'is installed but not wired into the cargo wrapper' || echo 'not installed')) - crate downloads are not threat-intel filtered, so a lockfile pinning a known-malicious crate is fetched normally. The action routes cargo through sfw with intel: sfw (or cargo_socket_firewall: true)"
   elif ! have sfw; then
     row GAP PRESENT "cargo threat-intel filtering" \
       "the wrapper routes cargo through sfw but sfw is not on PATH - crate downloads are unfiltered"
@@ -5269,7 +5224,7 @@ else
     if [ -n "$bpath" ]; then
       bwhere="read from $bpath"
       [ "$bpath" = "$HOME/.bundle/config" ] || \
-        bwhere="$bwhere — NOT the \$HOME/.bundle/config both writers deploy to, so the role's own file is dead weight on this host"
+        bwhere="$bwhere — NOT the \$HOME/.bundle/config that harden.sh writes"
     elif [ "$bcfgsafe" -eq 1 ]; then
       bwhere="source file not named by bundler"
     else
@@ -6344,7 +6299,7 @@ gradle_facts() {
   # and both writers use the passwd home for that reason (scv_gradle_write_home).
   gwrite=$(scv_gradle_write_home)
   ghome=""
-  [ -n "$gguh" ] && [ "$gguh" != "$gwrite" ] && ghome=" - NOTE: gradle reads init scripts from '$(gradle_san "$gguh")', but the role and harden.sh put them in '$(gradle_san "$gwrite")' (GRADLE_USER_HOME, else the passwd home's .gradle)"
+  [ -n "$gguh" ] && [ "$gguh" != "$gwrite" ] && ghome=" - NOTE: gradle reads init scripts from '$(gradle_san "$gguh")', but harden.sh puts them in '$(gradle_san "$gwrite")' (GRADLE_USER_HOME, else the passwd home's .gradle)"
   return 0
 }
 
@@ -6384,7 +6339,7 @@ elif have gradle; then
               row WEAK FUNCTIONAL "gradle HTTPS-only repos" "PROJECT MAVEN REPOS ONLY: gradle $gver refused http:// there with our message, but ACCEPTED http:// in${gopen%,} - a plugin jar fetched over http still EXECUTES at configuration time. Loaded init scripts: $(gradle_san "$ginit")$ghome"
             fi ;;
           *)
-            row WEAK FUNCTIONAL "gradle HTTPS-only repos" "an http:// repo WAS refused, but not with our message, so the refusal is not attributable to this role: $(gradle_san "$ghmsg")$ghome" ;;
+            row WEAK FUNCTIONAL "gradle HTTPS-only repos" "an http:// repo WAS refused, but not with our message, so the refusal is not attributable to this configuration: $(gradle_san "$ghmsg")$ghome" ;;
         esac ;;
       ADDED)
         row GAP FUNCTIONAL "gradle HTTPS-only repos" "gradle $gver accepted an http:// repository in every container tried - no init script is refusing it. Loaded init scripts: $(gradle_san "${ginit:-<none>}")$ghome" ;;
@@ -6654,7 +6609,7 @@ gradle_facts() {
   # and both writers use the passwd home for that reason (scv_gradle_write_home).
   gwrite=$(scv_gradle_write_home)
   ghome=""
-  [ -n "$gguh" ] && [ "$gguh" != "$gwrite" ] && ghome=" - NOTE: gradle reads init scripts from '$(gradle_san "$gguh")', but the role and harden.sh put them in '$(gradle_san "$gwrite")' (GRADLE_USER_HOME, else the passwd home's .gradle)"
+  [ -n "$gguh" ] && [ "$gguh" != "$gwrite" ] && ghome=" - NOTE: gradle reads init scripts from '$(gradle_san "$gguh")', but harden.sh puts them in '$(gradle_san "$gwrite")' (GRADLE_USER_HOME, else the passwd home's .gradle)"
   return 0
 }
 
@@ -6677,7 +6632,7 @@ elif have gradle; then
   gbsflag=$(gradle_field SCP_BSDYNFLAG)
   if [ -z "$gend" ]; then
     if printf '%s\n' "$GRADLE_OUT" | grep -q 'Initialization script'; then
-      row GAP FUNCTIONAL "gradle dynamic-version refusal" "an init script fails to evaluate on gradle $gver, so it enforces nothing and every gradle build here fails. failOnDynamicVersions()/failOnChangingVersions() need gradle >= 6.1; the role guards each call with respondsTo() but harden.sh's Kotlin script calls them directly, so on older gradle the METHOD IS MISSING and the build dies, rather than the key lapsing quietly"
+      row GAP FUNCTIONAL "gradle dynamic-version refusal" "an init script fails to evaluate on gradle $gver, so it enforces nothing and every gradle build here fails. failOnDynamicVersions()/failOnChangingVersions() need gradle >= 6.1; harden.sh's Kotlin script calls them directly, so on older gradle the METHOD IS MISSING and the build dies, rather than the key lapsing quietly"
     elif printf '%s\n' "$GRADLE_OUT" | grep -qE 'JAVA_HOME|Could not determine java|Unsupported class file'; then
       row WEAK PRESENT "gradle dynamic-version refusal" "not observed - gradle $gver is on PATH but cannot start (no usable JVM): $(gradle_san "$gerr")"
     elif [ "$GRADLE_RC" = "124" ]; then
@@ -6710,10 +6665,10 @@ elif have gradle; then
   elif [ "$gdflag" = "true" ]; then
     row GAP FUNCTIONAL "gradle dynamic-version refusal" "gradle $gver reports failingOnDynamicVersions=true yet RESOLVED com.example:probe:1.+ - the setting is accepted and NOT enforced on this version"
   else
-    row GAP FUNCTIONAL "gradle dynamic-version refusal" "gradle $gver resolved com.example:probe:1.+; failingOnDynamicVersions=$gdflag. The role's init script IS deployed and calls failOnDynamicVersions()/failOnChangingVersions(), guarded by respondsTo() - so this is NOT 'the role deploys nothing'. But those methods need gradle >= 6.1 (@since 6.1 in gradle's ResolutionStrategy), and on an older gradle the guard correctly SKIPS them (rather than bricking the build with a missing-method error), leaving this gradle with no dynamic-version control. Upgrade to gradle >= 6.1.$ghome"
+    row GAP FUNCTIONAL "gradle dynamic-version refusal" "gradle $gver resolved com.example:probe:1.+; failingOnDynamicVersions=$gdflag. The host init script is deployed and calls failOnDynamicVersions()/failOnChangingVersions(), guarded by respondsTo(). Those methods need gradle >= 6.1 (@since 6.1 in gradle's ResolutionStrategy), and on an older gradle the guard correctly SKIPS them (rather than bricking the build with a missing-method error), leaving this gradle with no dynamic-version control. Upgrade to gradle >= 6.1.$ghome"
   fi
 elif gradle_script_deployed; then
-  row WEAK PRESENT "gradle dynamic-version refusal" "no 'gradle' on PATH, but an init script IS deployed under $(gradle_san "$gwrite") and will run for ./gradlew builds - including failOnDynamicVersions(), which the role's script skips on gradle < 6.1 and the action's script calls unguarded, a hard evaluation error there. Unexercised in both directions"
+  row WEAK PRESENT "gradle dynamic-version refusal" "no 'gradle' on PATH, but an init script IS deployed under $(gradle_san "$gwrite") and will run for ./gradlew builds - including failOnDynamicVersions(), which the Action calls unguarded and which fails on Gradle versions below 6.1. Unexercised in both directions"
 else
   row "N/A" - "gradle dynamic-version refusal" "gradle not installed and no init script deployed"
 fi

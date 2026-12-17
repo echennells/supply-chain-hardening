@@ -5,6 +5,123 @@ implements `preflight`, `apply`, `verify`, `remove`, `root-apply`, and
 `root-remove` with strict privilege separation between your user configs and
 root-owned system configs.
 
+## Choose the scope before applying
+
+On a shared Linux workstation, use plain `sch preflight` and `sch apply`.
+Preflight previews the system work without checking permission to use sudo.
+For an account without administrator access, use `sch preflight --home-only`
+and `sch apply --home-only`. This leaves system files alone.
+
+**Reserve `--agent-host` for a dedicated machine.** It is off by default.
+It affects all users who load the system profile, including other accounts.
+Running an agent does not enable it automatically.
+
+- `PYTHONSAFEPATH` can break imports of modules next to a Python script.
+  Use `--python-safe-path=false` to omit it.
+- `UV_EXCLUDE_NEWER` can override a project's cutoff and affect locked
+  installs. Use `--uv-exclude-newer-env=false` to omit it.
+
+For one agent on a shared host, keep its additional settings local to its
+process or service. The CLI refuses these exports with `--home-only`.
+The v3 flag does not run verification. Run `sch verify` separately in the
+target session. Existing shells can retain earlier values.
+
+Run **`sch verify` as the account that uses the tools**, including after a
+home-only install without sudo. Plain root verification checks the system.
+Only on a root account, use [`sch verify --home-only`](not-confirmed.md)
+to compare home files with their record. Root runs no package tools.
+
+## Design principle for safe removal
+
+**Make ordinary installations easy to undo. If `sch` cannot establish that
+a change is safe, refuse it.** Effective protection, accurate
+verification, privilege separation and the safety of personal settings
+and credentials take priority over automatic recovery.
+
+- **On apply**, preserve what was there before the first managed change.
+  If a change would leave no reliable way to recover that state, flag it
+  in preflight when detectable and refuse the change before writing.
+  Repeating the same apply should create no extra copies of sensitive files.
+- **On removal**, undo only changes attributable to `sch`. Reapplying with
+  different settings is a normal use case. With stable paths and consistent
+  records, removing either scope first must preserve the other scope's
+  settings. The last removal must restore the user's original settings.
+- **When a file has been edited**, preserve the edits or leave the file
+  alone. Stop the affected step if records conflict or `sch` cannot verify
+  the file's identity or a required backup. Explain why, report what changed
+  and what remains, identify available copies without printing their contents,
+  and give a recovery step. Keep the recovery record unless the user
+  explicitly chooses to forget the unresolved entry.
+
+A clear refusal is sufficient for an ambiguous history. Add recovery
+logic when it prevents a concrete safety problem or supports an ordinary
+workflow.
+
+Before reapplying, run `sch preflight` with the same scope and settings
+you intend to use. When a tracked whole file such as Composer's
+`config.json` still looks generated but differs from its recorded version,
+`sch` checks whether the other installation accounts for it. If the change
+is unexplained, review the edit before retrying. Keep a private copy of any
+settings you need.
+
+A missing user record is normal on first installation. If an existing
+record cannot be read or parsed, or its directory is blocked, `sch` stops
+before applying user settings, even with `--skip-refused`. Check the named
+path and its permissions. Preserve the record and any backups. If saving a
+record fails after files have changed, the command reports a failure.
+Review the changed files before retrying or removing that installation.
+
+Keep the original backups while either installation is active. They may
+contain credentials. If a required copy is missing or has changed, restore
+the verified original copy before retrying or review the affected file by
+hand. The record directory itself must be a real directory. A trusted
+symlink to the configuration base can still work within the selected scope.
+
+A byte copy cannot preserve an access control list (ACL). If replacing
+a file would lose those restrictions or inherit a default ACL that prevents
+safe restoration, `sch` refuses the replacement. Keep the access controls
+in place and manage the affected settings manually.
+
+## Repeating apply at different scopes
+
+A home-only pass updates the user's files. It leaves the machine's existing
+profile, container settings and wrappers under the system record. Verify
+still checks those layers. An explicitly disabled system layer stays off.
+With only a home-only record, verify does not expect a system installation.
+
+When `XDG_CONFIG_HOME` is outside the home directory, a full apply
+keeps the user record there. A home-only apply keeps its record in
+`$HOME/.config`. Ordinary verification checks both locations in this
+case and accepts only a home-only record from the second location.
+Tools continue to use the session's configuration directory. An older
+full install in the active directory still counts when checking for
+a missing system layer.
+
+With two records, keep the same `XDG_CONFIG_HOME` for both removals.
+If both installations use the same file, the records keep its original
+state and the writer saves the settings it displaces in a private copy
+beside the file. Removing either installation first leaves the remaining
+installation's version in place or restores it from the checked copy.
+The final removal restores the original. An edit or conflicting history
+can cause a refusal. Review the named copies before choosing what to keep.
+The home-only command can read the other user record but writes only
+inside the home directory.
+
+For a shared release window the newest recorded request wins. A user
+record breaks a same-second tie with the system. Between user records,
+the active XDG directory wins an exact tie. User records keep fractions
+of a second so rapid changes can be ordered. Rewriting managed files
+refreshes the request time even when restoring an earlier policy. An
+unchanged repeat leaves the record alone. If valid windows differ, verify
+shows one WEAK row with the recorded windows and the comparison in use.
+A verify override changes only that comparison.
+
+The pnpm preference belongs to the directory containing its `pnpm/rc`.
+When both user records exist, the active `XDG_CONFIG_HOME` record sets
+that preference even if a later home-only apply wrote a different rc file.
+With just a home-only record, verify checks the requested preference
+against the tool in the current session.
+
 ## How it splits the work
 
 - **`sch apply` runs as you.** It resolves `$HOME` (or your passwd home if
@@ -183,12 +300,18 @@ root-owned system configs.
   which may hold a token, is in no record).
 - **`sch verify`** checks what package-manager protections are active (table
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
-  `--apply-run`, `--release-age-hours`). As root (`euid == 0`) it is strictly
+  `--apply-run`, `--release-age-hours`). As root without `--home-only` it is strictly
   read-only and zero-exec, and compares each config file root's record lists
   with its recorded SHA-256, the private ones included; as a normal user it
   runs offline tool probes from `/`, reads optional policy intent from root
   and per-user `record.json`, and names the recorded files whose hashes only
-  root may read as checkable only with `sudo sch verify`. Its "env layer
+  root may read as checkable only with `sudo sch verify`. It asks the copy
+  of each tool the shell would run, searching the session's `PATH` as the
+  shell does; where that copy is in a project directory it runs no copy and
+  that tool's rows are `GAP`, and elsewhere it asks that copy whoever else
+  could write it (decisions 66 and 67, review EVV1-1 and EVV1-2;
+  [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
+  Its "env layer
   propagation" row compares each variable's value in this shell with the
   env layer's, not only its presence: one set to another value (the
   session's own, a startup file read after the env layer, a session from
@@ -373,7 +496,11 @@ root-owned system configs.
   (`internal/verify/envfamily.go`, each with the tool version read) only
   where the tool's source shows it cannot change release age, install
   scripts, the registry, where settings or code are read from, or what code
-  runs; some only at the tool's own value. The list holds every such name
+  runs; some only at the tool's own value. For `npm_config_registry`,
+  verify compares npm and pnpm 10 separately. A match for either leaves
+  warnings in place for Bun, Yarn Classic and the pnpm 12 installer,
+  whose registry values verify cannot confirm. pnpm 11 and modern Yarn
+  use their own prefixes. The list holds every such name
   that the official node, python, ruby, php, rust and composer images, the
   devcontainer images, the GitHub runners, Corepack and `npm run`, `npx`,
   `pnpm run`, `yarn run` and `bun run` were measured to set (round
@@ -417,11 +544,196 @@ root-owned system configs.
   means anything against it. The root side is unchanged: root acts on
   nothing a user could have rigged.
 
+  Decisions 63.1 and 69, session variables (`internal/verify/envvouch.go`
+  and `internal/verify/envscope.go`). The verifier judges known names and
+  values first. A known switch that disables a gate still produces a
+  `GAP`. If a variable can affect the result and the verifier cannot vouch
+  for it, the affected tool's `OK` rows become `WEAK`. Their details
+  preserve the tool's answer. The `env unvouched variables` row lists
+  names that no other warning has reported. Use `--verbose` or `--json`
+  to see the full list. Values are omitted.
+  - The inventory identifies readers of known variables. Shared settings
+    such as Git, the shell, the dynamic loader and temporary directories
+    can affect every tool. Runtime settings apply to their tools, for
+    example `NODE_` to npm, pnpm, Yarn and bun, and `PYTHON` to pip, uv
+    and Poetry. Python alone does not count as pip for family warnings
+    or unvouched names. Metadata in a tool inventory does not make
+    a setting shared. For example, `PNPM_WORKERS` can affect pnpm's
+    grade while Go's grade stays the same.
+  - For unknown names, the verifier checks the tool's setting prefixes,
+    version manager prefixes and a fixed set of general settings. These
+    include `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
+    settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Shared names such as
+    `HOME` and `PATH` require the exact spelling. npm and Yarn accept
+    case variants of `http_proxy`, `https_proxy` and `proxy`.
+    Volta pass-through settings preserve an empty value when set,
+    since even an empty `VOLTA_BYPASS` selects by presence.
+    Names outside those rules appear in `env other variables` as
+    `N/A BYDESIGN`. This row changes neither coverage nor the exit
+    status. A new setting outside all those rules can go unrecognised.
+  - Go retains compact `GO` names, `GO_` names and extensions of known
+    Go settings. Other namespaces such as `GOOGLE_CLOUD_PROJECT` and
+    `GOLDEN_BUILD_ID` are informational unless another rule applies.
+    Reviewed metadata includes `GOMAXPROCS`, `GOARCH`, `GOOS`, Git author
+    and committer names and email, `GIT_PAGER`, `BASH_VERSION`,
+    `PYTHONUNBUFFERED` and `XDG_SEAT_PATH`. An unknown shared setting
+    still affects every relevant tool. Reports omit values.
+  - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
+    canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
+    zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Each
+    key must be `advice.detachedHead`, `advice.statusHints` or
+    [`core.quotePath`](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corequotePath),
+    which controls how Git displays non-ASCII pathnames. Only literal
+    `true` and `false` qualify. An unknown key, extra field or incomplete
+    group leaves the whole group unvouched. The report omits Git keys
+    and values.
+  - `XDG_BIN_HOME` can select [where uv installs executables](https://docs.astral.sh/uv/reference/storage/#executable-directory).
+    The verifier checks `PATH` and the tools it finds there. It does not
+    lower grades solely because the session sets `XDG_BIN_HOME` or one
+    of the eight [desktop folder names](https://manpages.debian.org/trixie/xdg-user-dirs/user-dirs.dirs.5.en.html)
+    such as `XDG_DESKTOP_DIR`. It still follows Composer's choice of
+    configuration directory and checks configuration, cache, data and
+    runtime locations. An unknown `XDG_` setting can still make a grade
+    `WEAK`.
+  - On Linux the usual `XDG_RUNTIME_DIR` is a private directory under
+    `/run/user`. The verifier checks the path without following symlinks.
+    The user must own the directory, group and other permission bits must
+    be clear, and the immediate parent must be owned by root with no group
+    or other write access. An empty, missing or noncanonical path can
+    also leave the setting unconfirmed. A `WEAK` grade for this variable
+    means the session check was inconclusive. It does not establish that
+    npm or Go read configuration from that directory.
+  - The vouched list has 320 entries covering 299 names, 12 prefixes and
+    9 name rules. Of these, 29 are conditional. The list covers
+    the login's and the shell's own names, the terminal's, the desktop session's, systemd's,
+    macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
+    Ghostty, Konsole, WezTerm, JetBrains and Windows terminals, of the
+    starship prompt and of WSL; the GitHub
+    runner's job metadata and its other SDKs' names (Android, Java, .NET,
+    Haskell, Swift, ...), and GitLab's, Jenkins', CircleCI's and Buildkite's
+    predefined variables; the official images' records (`NODE_VERSION`,
+    `PYTHON_SHA256`, `GPG_KEY`, `PHP_*`, ...); VS Code's terminal names;
+    Claude Code's command environment (`CLAUDECODE`, `CLAUDE_CODE_*`,
+    `CLAUDE_CONFIG_DIR`, `CLAUDE_PID`, `CLAUDE_EFFORT`, `AI_AGENT`, and
+    `NoDefaultCurrentDirectoryInExePath`, which only Windows reads); `GIT_EDITOR`
+    (git runs it only to edit a message no covered tool leaves out);
+    `AWS_PROFILE`, `AWS_REGION`, `KUBECONFIG`, `DOCKER_HOST`, `SDKMAN_*`,
+    `HISTFILE` and `LESSHISTFILE`; GNOME's `IM_CONFIG_CHECK_ENV` and
+    `SSH_AGENT_LAUNCHER`; the version managers' shell state
+    (`PYENV_SHELL`, `MISE_SHELL`, `NVM_DIR`, `DIRENV_DIR`, ...); and
+    `NO_PROXY`, which can only exempt hosts from a proxy (the proxy names
+    themselves stay named). Some only at values that
+    cannot load code or pick a file: `TZ` a zone name, not a path, `LANG`
+    and `LC_*` without `/`, `LESS` short options only and none that names a
+    file (no `k`, `o`, `O`, `t`, `T` or `--`), `LESSOPEN` and `LESSCLOSE` a
+    root-owned `lesspipe` given `%s` and nothing else, `SHELL` a root-owned
+    login shell that `/etc/shells` lists, `GIT_ASKPASS` VS Code's own helper
+    or a root-owned ssh-askpass (below), `ZDOTDIR` the home,
+    `XDG_CONFIG_HOME` its default, `TMPDIR`, `TMP` and `TEMP` `/tmp`,
+    macOS's per-login directory, or one only the user and root can write
+    (pam_tmpdir's `/tmp/user/<uid>`), `XDG_RUNTIME_DIR` the same,
+    `DBUS_SESSION_BUS_ADDRESS` unix sockets only (`unix:path=`,
+    `unix:abstract=`; another transport can start a program),
+    `PKG_CONFIG_PATH` absolute entries outside a project directory
+    (pkg-config alone reads it, inside a native build a gate already let
+    run), `PATH` where decisions 66 and 67 find the shell runs the copies verify
+    asks, and `GITHUB_API_URL` and `GITHUB_SERVER_URL` GitHub's own.
+    A custom API URL affects Bun. A custom server URL affects Bun and
+    pnpm. The inventory uses the same spelling rules as each setting
+    parser, so lowercase `gosumdb` remains informational. Python's
+    interactive-only `PYTHONSTARTUP` is vouched for these noninteractive
+    checks. `PYTHONPATH` still gets a warning.
+  - The askpass helper (review EVV1-3). git runs `GIT_ASKPASS` for a
+    password, so it is vouched only where it is VS Code's own
+    `extensions/git/dist/askpass.sh` or `askpass-empty.sh`, its text VS
+    Code's byte for byte (MEASURED: VS Code 1.150.0's .deb and
+    server-linux-x64 ship the same `askpass.sh`, sha256 93817f42...), in an
+    install only root can have written (Linux: the .deb, .rpm, snap), or
+    in a macOS app bundle or a VS Code Server (`~/.vscode-server/bin/<commit>`,
+    `~/.vscode-server/cli/servers/Stable-<commit>/server`, or Dev Containers'
+    shared copy under `/vscode`) that only the user and root can write, and
+    not in a project directory; or where it is a root-owned
+    `ssh-askpass`, `x11-ssh-askpass`, `gnome-ssh-askpass`, `ksshaskpass`,
+    `lxqt-openssh-askpass` or `ssh-askpass-fullscreen`, so named after its
+    links. Never a shell or an interpreter. That helper runs
+    `"$VSCODE_GIT_ASKPASS_NODE" "$VSCODE_GIT_ASKPASS_MAIN"
+    $VSCODE_GIT_ASKPASS_EXTRA_ARGS $*`, so those are vouched only at that
+    same install's own `node` (the server's) or editor executable, and its
+    `askpass-main.js`, and `_EXTRA_ARGS` either empty or the legacy
+    `--ms-enable-electron-run-as-node` flag. A repository's
+    settings cannot name another program there: the text is pinned, and
+    the files beside it are the install's own. A version manager's selector that verify followed, and its
+    root variable where it names the shim's own root, are vouched too:
+    verify passed them into its run of the shim. Not on it, whatever the value:
+    `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
+    `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
+    file it names, the version managers' shims included), `GIT_*` but
+    `GIT_ASKPASS`, `GIT_EDITOR` and the metadata and display settings above, and every
+    name a tool's inventory classes as a switch, redirect, hook or selector.
+  - Adding a name. Show, in the source of each covered tool that reads it
+    (its inventory entry) and of node, python, ruby, git and sh, that it
+    cannot change a gate, where settings, packages or code come from, or
+    what runs. Then add one entry to `vouchedEnv` with a one-line reason
+    and that source. Use a prefix only where every name under it that a
+    tool's inventory lists is harmless (CI job metadata, say). `TestD631_VouchedAgreesWithInventory` fails if a tool's inventory
+    says a vouched name can change a gate, or if a vouched name is a
+    selector, a switch or on the redirect list. A name that one of verify's
+    own rules judges (an `npm_config_` key on the reviewed list, a location
+    at the tool's own value) needs no entry.
+  - What "unvouched" means for the person reading it: verify cannot say
+    the gate holds in this session, because the session sets something sch
+    has not checked. The tool's own answer is still shown. If the variable
+    is yours and you know what it does, the row is as good as `OK`; if it
+    came with a repository (a direnv `.envrc`, a `devcontainer.json`, a
+    `mise.toml`), find out what sets it before you install anything there.
+    `sch verify` fails on `WEAK` only with `--strict`; `sch apply`, with
+    `--agent-host` or without, does not run verify, so nothing here can
+    fail an apply.
+  - Measurements before Decision 69 (rounds 2 and 3 of this list,
+    review EVV1-5: 84 container sessions, as a new user and, for the Dev
+    Containers and node images, as the image's own user too, and 10 on
+    GitHub's ubuntu-24.04 and macos-15 runners). No `OK` gate row changes
+    in a plain login, a command run over ssh or by `bash -c` with no
+    `SHLVL` set (bash gives it `SHLVL=0`), a command Claude Code runs,
+    tmux, screen, the kitty, Alacritty, Ghostty, Konsole and WezTerm
+    terminals with starship, an Ubuntu GNOME desktop session, a JetBrains
+    terminal, WSL, a GitLab, Jenkins or
+    Buildkite job, VS Code installed from the .deb, over Remote-SSH or in a
+    Dev Container (its askpass helper, above), pam_tmpdir, a moved
+    `XDG_CACHE_HOME`, nix home-manager, a venv, conda, pyenv, nodenv, asdf,
+    mise and volta shims (a selector naming an installed release is
+    followed, and the selectors row is `OK`), the official python, ruby,
+    php and composer images, or the golang image with `GOPATH` empty.
+    These were `WEAK` in those measurements, naming the variable: CircleCI's `BASH_ENV`;
+    setup-python's `LD_LIBRARY_PATH` on Linux runners, because it loads
+    libraries into every program from the runner's tool cache, which any
+    local account can write (mode 0777); setup-node's `NODE_AUTH_TOKEN`;
+    pnpm/action-setup's `PNPM_HOME`, which the redirect row names; the
+    golang image's `GOPATH=/go`, a world-writable module cache; Codespaces'
+    own names; Flatpak VS Code, nix-shell and mise's own settings, each of
+    which changes where settings or tools come from. No session has a
+    decision 66 row: decision 67 has verify ask the copy the shell runs
+    wherever other accounts could write it, so the node images' yarn (its
+    files keep the archive's owner, uid 503), the Dev Containers images'
+    npm-global, Go and Cargo directories (group-writable, or mode 0777),
+    the rust image's `/usr/local/cargo/bin` (0777), the runners' tool
+    cache (0777), Homebrew's prefix on macOS (writable by the admin group)
+    and pnpm/action-setup's `~/setup-pnpm/node_modules/.bin` are checked
+    like any other copy. What they show is the tool's own state, `GAP`
+    where it is: Yarn 1.22 Classic (no age gate) in the node and Dev
+    Containers JavaScript images; pnpm 12.21.0 there, which does not report
+    `blockExoticSubdeps`; Cargo's cooldown in the rust images, whose
+    `CARGO_HOME` is outside HOME, so `--home-only` does not write it. On the
+    runners `sch apply` now writes Maven's, Gradle's and NuGet's files for
+    the copies there (decision 68: Ubuntu's `mvn`, `gradle`, `dotnet` and
+    `java` lead into mode 0777 directories, macOS has Maven and Gradle in
+    Homebrew's prefix and `dotnet` under `~/.dotnet`), so their rows are
+    `WEAK` file-presence rows, as for any host, not `GAP`.
+  - The threat model is decision 62's, unchanged. The list bounds what an
+    honest session, or the environment a repository's settings bring in,
+    can do unseen; it is no defence against code already running.
+
   Planned, not done (decision 63, each its own branch, in this order):
-  1. a vouched list of session variables: verify follows each exactly
-     (passing a version manager's selector into its own run, so that it
-     asks the release that runs), and a gate row is `OK` only where every
-     other session variable is vouched;
   2. the keys of the settings files in HOME and the files verify follows,
      each classified (gate, risky, harmless, unknown), pnpm 11's
      `global/v11/pnpm-workspace.yaml` included;
@@ -444,13 +756,15 @@ root-owned system configs.
   followed, file reference; `envinventory.go`). It is a reading, not a
   proof that no name is missing: review 7 found three it lacked
   (`NODE_COMPILE_CACHE` and the temporary directory for npm,
-  `PYTHONWARNINGS`, a cargo test hook), added in round 8. Decision 63.1's
-  vouched list is what will bound the session's names without relying on
-  it. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
+  `PYTHONWARNINGS`, a cargo test hook), added in round 8, and round 63.1
+  added yarn's `NODE_COMPILE_CACHE`. Decision 69 checks unknown names
+  against the setting prefixes and general names above. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
   as an example name), against a stub of its tool at each version it
-  names, and checks that verify does what its class says; and that each
-  name the code acts on is in the inventory of the tool it acts for. What
-  it changed:
+  names, and checks that verify does what its class says (a harmless
+  entry not on the vouched list may be named as unvouched, nothing else).
+  `TestD631_InventoryListsWhatTheCodeActsOn` checks that each name the code
+  acts on, by its lists or by its rules, is in the inventory of each tool
+  and version it acts for, under that name (ZFU2h-3). What it changed:
   - A location variable is a redirect for the tools that read it, and only
     for them. verify works out the directory as the tool does, with no code
     run: where it is the one verify reads, nothing is flagged; otherwise
@@ -463,12 +777,19 @@ root-owned system configs.
     `~/.yarn/berry` everywhere. It is because either directory is the
     user's own, and what the user's own files hold is decision 63.2's
     (ZFU2g-10).
-    - Corepack's home is `COREPACK_HOME`, else `XDG_CACHE_HOME`, else
-      `LOCALAPPDATA` (on Linux and macOS too), else `~/.cache`, then
-      `node/corepack`; an empty value counts. Any home but the default
-      counts as `COREPACK_HOME` (decision 58), now for npm and npx shims as
-      well as yarn and pnpm ones, and a node-gyp under it is not the tool's
-      own (ZFU2f-1, -2, -6).
+    - Corepack uses `COREPACK_HOME` directly. Otherwise it appends
+      `node/corepack` to the first of `XDG_CACHE_HOME`, `LOCALAPPDATA`
+      (also on Linux and macOS) or `~/.cache`. An empty value counts.
+      For user checks, verify passes the resolved cache to the shim if
+      the directory exists, passes the directory checks and is outside
+      projects. An unusable selection disables the cache for the check.
+      Network access through Corepack, automatic pinning, download prompts
+      and loading its environment file are disabled for these queries.
+      A non-default cache still leaves the affected npm, yarn or pnpm
+      shim rows at `GAP` (decision 58). There is no separate lookup for
+      a standalone npx executable. Finding a release in the cache does
+      not establish that its settings hold. A node-gyp under a redirected
+      cache is outside the tool's own files (ZFU2f-1, -2, -6).
     - Metadata caches: a forged entry answered the age gate in npm's cache
       (`npm_config_cache`), pnpm's (`npm_config_cache_dir` in 10,
       `pnpm_config_cache_dir` in 11 and 12, and `XDG_CACHE_HOME`) and yarn
@@ -572,25 +893,56 @@ root-owned system configs.
       `VIRTUALENV_` option where Poetry is found, a `GEM_REQUIREMENT_`
       where `bundle` is, a `<PACKAGE>_PREBUILD` where pnpm is (pnpm 11
       bundles node-gyp-build), pnpm 11's and 12's remote side-effects cache
-      settings, and every proxy variable but `no_proxy` (decision 61).
-    A location or weak name counts only while a tool that reads it is
-    found.
-  - Named on its own `WEAK` row, "env version-manager selectors": a
-    version manager's selector, set while a tool verify found is that
-    manager's shim (on PATH, or the file it resolves to): `PYENV_VERSION`,
-    `PYENV_DIR`, `PYENV_HOOK_PATH` and the same for nodenv and rbenv;
-    `ASDF_<TOOL>_VERSION`, the version-file names, and `ASDF_DATA_DIR` or
-    `ASDF_CONFIG_FILE` other than the default; every `MISE_` name but
-    `MISE_SHELL`, and `MISE_DATA_DIR`, `MISE_INSTALLS_DIR`,
-    `XDG_DATA_HOME` or `XDG_CONFIG_HOME` other than the default; and
-    `VOLTA_HOME` other than `~/.volta`, `VOLTA_INSTALL_DIR`,
-    `VOLTA_BYPASS`, `VOLTA_FEATURE_PNPM` and `VOLTA_UNSAFE_GLOBAL`. Review
-    7 MEASURED `NODENV_VERSION` running npm 11.9.0 and `PYENV_VERSION`
-    pip 24.3.1, both without the age gate, while verify said OK
-    (ZFU2g-1). verify asks each shim without them, so the row says that
-    tool's rows describe the release the manager picks by default;
-    following them is decision 63.1. A project's own version file
-    (`.python-version`, `.tool-versions`) is decision 63.3.
+      settings, and nonempty proxy variables except `no_proxy` (decision 61).
+    Most names count only when verify finds a tool that reads them.
+    Proxy settings also trigger a separate WEAK redirect warning, even
+    when no tool found reads that spelling. With Go alone, `Http_Proxy`
+    can leave both Go checks OK and still make `--strict` exit 1.
+  - The "env version-manager selectors" row: a version manager's
+    selectors, set while a tool verify found is that manager's shim (on
+    PATH, the file it resolves to, or the interpreter named by an
+    `/usr/bin/env` shebang). If a shim selects `system`, verify also
+    checks the next tool on PATH. For example, goenv can hand off to an
+    asdf shim that uses `ASDF_GOLANG_VERSION` to pick Go. In the other
+    direction, a `python system` line in the home `.tool-versions` file
+    does not change an installed Go selection under asdf or mise.
+    The check for possible copies on PATH still covers every `system` entry.
+    The report lists which selectors the verifier included in each
+    tool's query environment and which it omitted. An attempted query
+    alone cannot confirm that the tool started. A file-only check can
+    find a shim without querying it. With a selector set, the row then
+    shows `WEAK` and names the unqueried shim separately.
+    The common query environment for mise includes a clean absolute
+    `XDG_CONFIG_HOME`. Its effect on release selection is unconfirmed,
+    so a nondefault path still gives a `WEAK` selector row.
+    Explicitly naming asdf's default `~/.asdfrc` file leaves the same
+    check in place. Review 7 MEASURED `NODENV_VERSION`
+    running npm 11.9.0 and `PYENV_VERSION` pip 24.3.1, both without the age
+    gate, while verify said OK (ZFU2g-1). Decision 63.1 follows the
+    selectors that only pick an installed release: verify passes them into
+    its own clean run of the shim, so it asks the release that runs, and
+    the row is `OK`, naming what it followed. These are `PYENV_VERSION`,
+    `NODENV_VERSION`, `RBENV_VERSION` and `GOENV_VERSION` (pyenv and goenv:
+    several, `:`-separated; `system`, the tool next on PATH, too), and
+    `ASDF_<TOOL>_VERSION`, `MISE_<TOOL>_VERSION` and `PROTO_<TOOL>_VERSION`,
+    each only where every release it names is a plain name (no `/`, `..` or
+    `path:`) installed under the shim's own root; the root variable where
+    it names that root; and volta's `VOLTA_BYPASS`, `VOLTA_FEATURE_PNPM`
+    and `VOLTA_UNSAFE_GLOBAL`, as they are. Following one runs only a
+    release the user installed, as the user; it never downloads one. A
+    selector that loads code or names a file (`<M>_HOOK_PATH`, `<M>_DIR`,
+    asdf's version-file names and `ASDF_CONFIG_FILE`, `GOENV_RC_FILE`, every
+    other `MISE_`, `PROTO_` and `GOENV_` setting, mise's `__MISE_` activate
+    state, volta's `_VOLTA_TOOL_RECURSION`), a release not installed, and a
+    root or data directory other than the shim's own, are not followed:
+    named on that row, `WEAK`, value omitted, and that tool's gate rows are
+    `WEAK`. A shim is told by where it is (the root variable's or the
+    default home's shim directory, or one under a directory named as the
+    home) or by what it is, wherever it is (ZFU2h-1): a pyenv, nodenv,
+    rbenv or goenv shim exports its own root, an asdf shim runs `asdf
+    exec`, a mise or volta shim is a link to the manager's program. A
+    project's own version file (`.python-version`, `.tool-versions`) is
+    decision 63.3.
   - Named only, by design: a tool's own cache variable (`PIP_CACHE_DIR`,
     `UV_CACHE_DIR`, `POETRY_CACHE_DIR`, `COMPOSER_CACHE_DIR`,
     `BUN_INSTALL_CACHE_DIR`, `BUNDLE_USER_CACHE`): not measured, and
@@ -602,15 +954,14 @@ root-owned system configs.
     gate was on (MEASURED, x7-sw.sh). `COREPACK_ROOT` stays on the reviewed
     list: set by hand, pnpm stops switching releases, and yarn 4 runs it
     inside scripts only.
-  - Not flagged: a build toolchain variable (`CC`, `CGO_*`, `RUSTFLAGS`,
-    `PYTHON` for node-gyp) is used only in a build, which runs only where
-    the gates let it, or always (cargo build scripts, Ruby extensions,
-    cgo); git's own variables, which git reads the same way through
-    `~/.gitconfig` for any clone; `no_proxy`, which can only exempt hosts
-    from a proxy.
+  - Decision 69 also covers build and Git settings. Shared names such
+    as `CC` and `CXX` can affect every tool. Git settings follow the
+    exceptions for reviewed names and complete display groups above.
+    The exact name `no_proxy` is reviewed in any ASCII case, including
+    `NO_PROXY` and `No_Proxy`.
   - The layer's own names count as reviewed only where the propagation row
     compared their values (ZFU2f-10).
-  - Still deferred to the decision 51 and 53 round: keys that choose code
+  - Still deferred, to decision 63.2: keys that choose code
     inside the user files verify reads, or the files it follows a clean
     `XDG_CONFIG_HOME` to: pip's `python=`, pnpm's `pnpmfile` and
     `global-pnpmfile`. verify reads those files but does not judge those
@@ -788,6 +1139,7 @@ part of this must hold, and anything else is refused as "writable by group":
 - `sch` is in a user namespace (`/proc/self/gid_map` is not the identity map);
 - the directory's group reads as the kernel's overflow id
   (`/proc/sys/kernel/overflowgid`, normally 65534);
+- the local group map includes that number, so the kernel can check it;
 - none of `sch`'s own groups (real gid, effective gid, supplementary groups)
   reads as the overflow id;
 - the directory has no POSIX ACL, access or default;
@@ -814,7 +1166,7 @@ The last part asks the kernel with `fchownat` on the directory. Known network
 filesystems (`NFS`, `CIFS`, `SMB`, `SMB2`, `AFS`, `kAFS`, `CODA`, `CEPH`, `9p`,
 `NCP`) and FUSE, whatever its mount options, are refused before `fchownat` via
 `fstatfs` (decision 21). The Hatch VM's home is btrfs (FROM REPORTS, 2026-12-05
-probe), so it is not refused. Read-only `sch preflight` and
+probe), so it is not refused. Read-only `sch preflight`, `sch verify --home-only` and
 `sch apply --dry-run` check every non-mutating precondition and skip `fchownat`
 so directory change times are untouched (note: a directory whose `65534` group
 is actually mapped inside the namespace previews with an unverified note on
@@ -869,10 +1221,14 @@ below.
 
   ```bash
   ~/.local/bin/sch apply --home-only
+  ~/.local/bin/sch verify --home-only
   ```
 
-  Exit status 0 means the files under the home are in place. The system files
-  and the env layer are not written: they would be gone at the next boot.
+  An apply exit of 0 means the home operation succeeded. System files and
+  the environment layer are omitted. Expect verify to exit 1 even with
+  matching files. Each tool in the home plan has an unconfirmed runtime
+  row. See [what root can confirm](not-confirmed.md) before interpreting
+  these gaps. A file mismatch needs separate investigation.
 
 - **An ordinary user with sudo:**
 
@@ -892,9 +1248,52 @@ below.
     (decision 22, `B+`); `npmrc` merges strip `before` spellings (with a `0600`
     copy), emit `ignore-extension=true` on npm 12+ / `< 11.2` / unknown versions,
     and warn on wildcard `min-release-age-exclude` globs; user applies write
-    file-backed `go/env` (`~/.config/go/env` on Linux, `~/Library/Application Support/go/env`
-    on macOS) with `GOTOOLCHAIN=local` and checksum defaults, omitting `GOFLAGS`
-    (decision 24).
+    file-backed `go/env` (under the selected XDG config directory on Linux,
+    normally `~/.config/go/env`, or `~/Library/Application Support/go/env`
+    on macOS). The defaults include `GOTOOLCHAIN=local` and checksum settings
+    and omit `GOFLAGS` (decision 24). Existing keys win, including a different
+    proxy or a weaker setting. Apply adds only missing keys and saves a private
+    copy before changing a personal file (decision 39). If you unset a key
+    in a file sch created, a later apply saves the edit and adds the missing
+    key. Removal then refuses that file and lists the saved copies.
+    A merge that would exceed 16 MiB fails before making a backup,
+    including in a dry run.
+    Verify checks toolchain switching and checksum exemptions separately.
+    When it can identify a conflicting key, it names the key and omits the
+    value. It does not grade the file's `GOPROXY`, `GONOPROXY` or
+    `GOINSECURE` settings. When an empty
+    or absent `GONOSUMDB` inherits `GOPRIVATE`, only `GOPRIVATE` needs
+    editing. If both keys explicitly set the same exemption, verify names
+    both. Rerunning apply preserves those settings. If verify cannot read
+    the file, including files over 256 KiB, it reports the gap without
+    guessing which file entry to edit. If a person changes an existing key in a
+    file sch created, a repeat apply that leaves it untouched retains the
+    earlier file digest. Remove then refuses to delete the edited file.
+    If a repeat apply fills in a missing key, it records the new digest
+    and preserves the original and any distinct edited copies. Removal
+    stops for review when there are edited copies. Root's home-only
+    check compares the recorded bytes up to the full 16 MiB merge limit.
+    This file check does not run Go.
+    Go preserves a carriage return in a CRLF file, so only the exact
+    value `local` passes. The toolchain query runs separately so that the
+    remaining Go checks can use the installed toolchain. If the checksum
+    query fails, verify still reports the toolchain result and any known
+    session overrides. A failed query or an override observed only in the
+    session uses `PRESENT` evidence. A setting reported by Go uses `PARSED`.
+  - The user plan recognises both v2 headers on Cargo's `cooldown.toml`.
+    Root's separate file policy still applies to system writes. A complete
+    file alone leaves the age gate at `GAP` because the file belongs to
+    cargo-cooldown. Native Cargo configuration is separate (decision 42).
+  - The Bun install checks and the runtime checks have separate rows.
+    The verifier cannot confirm wrapper coverage, so runtime auto-install
+    and bunx remain toolchain gaps even when install settings are present.
+    A missing standalone bunx still leaves `bun x` available when Bun is
+    installed. A skipped
+    project copy is reported as a gap with the reason it was skipped.
+    The JSON list `tools_seen` includes a detected bunx executable.
+    When only `bun x` is available, that list includes just Bun for
+    these checks. The summary separates configuration and toolchain
+    gaps. Some configuration changes require editing personal settings.
 
 ## Known limits
 
@@ -998,7 +1397,8 @@ below.
   and a launchd job running `env` saw none of the block's variables
   (MEASURED). `sch verify` checks the block, compares each variable's value
   in this shell with it, and says, under bash or sh, that this shell read
-  none of it, naming `$SHELL`. Only protective variables count (decision
+  none of it, and that `$SHELL` is not zsh, without printing its value
+  (review EVV1-8). Only protective variables count (decision
   43, on both platforms): a session value of one that is weaker than the
   block's, or that sch cannot compare with it, or one unset, is WEAK,
   naming it. A value at least as strict (decision 45: a longer age gate, an
@@ -1049,8 +1449,9 @@ below.
   followed only when they are clean absolute paths; otherwise their rows are
   `GAP`. Decision 60's inventory lists the variables the covered tools read
   at the versions read, as read; another version can read more, and the
-  reading can miss one (review 7 found three). Decision 63.1's vouched list
-  is planned to bound this.
+  reading can miss one (review 7 found three). A tool may read a name
+  outside the known setting patterns or use a reviewed name differently.
+  In either case a gate can still say `OK` (decision 69).
 - Caches and environments that hold code or metadata, which verify does not
   read (decision 60): a metadata cache at the tool's default path, which
   code already on the box can forge (out of scope, decision 62); and the
@@ -1058,9 +1459,13 @@ below.
   (`GOMODCACHE`, `PNPM_HOME`, `VIRTUAL_ENV`, a tool's own cache variable,
   ...). Each such variable is named, `WEAK` (decision 64); what the
   directory holds is not judged.
-- A version manager's selectors: named, `WEAK`, and not followed. verify's
-  rows describe the release the manager picks by default (decision 64);
-  following the selector is decision 63.1.
+- A version manager's selectors: followed where they only pick an installed
+  release (decision 63.1). The selector row names other settings as
+  `WEAK` and distinguishes settings omitted from the query, settings
+  included with unconfirmed effect and shims left unqueried (decision 64). A
+  project's own version file is not read (decision 63.3), and a manager not
+  among the eight (fnm, nvm's own shell function, `n`, ...) is not
+  recognised: the tool it put on PATH is judged as it is.
 - macOS ACLs (MEASURED on macos-15, arm64 and Intel, as the runner account
   and as root; 13 and 14 are inferred): every caller reads them with
   `fgetattrlist(2)`, trapped directly as syscall 228 as `freadlink` is (Apple
@@ -1168,15 +1573,27 @@ below.
   instead. In both cases Maven's and Gradle's files go below `$HOME` too; a
   JVM that takes another home for the account (its NSS home) does not read
   them there.
+- The program writes Maven's `settings.xml` when it finds `mvn` or `java`,
+  or when `$JAVA_HOME/bin/java` is executable. The corresponding Gradle check
+  looks for `gradle` or Java. For `NuGet.Config` it looks for `dotnet`.
+  It searches absolute entries in `PATH`, resolving links and `..` as
+  the kernel does. It also searches `/usr/local/bin`, `/usr/bin`, `/bin`
+  and `~/.local/bin`. It ignores empty or relative entries and a relative
+  `JAVA_HOME`. The
+  user half looks for these four names wherever those directories are,
+  whoever else could write them (a runner's tool cache, Homebrew's prefix),
+  and runs nothing it finds: the answer only decides whether a file under
+  the home is written. Every tool `sch apply` does run, to ask its version,
+  it still runs only from a directory the trust rule accepts.
 - Gradle and Maven take their home from the passwd entry, not from `$HOME`,
   so their two files go below the passwd home. They are not written, and a
   note says so, where `$HOME` is another directory and the run writes below
   `$HOME` only (`--home-only`), and where the passwd entry's home cannot be a
   home directory (`/`, or a path that is not clean). If the passwd home fails
   the trust rule, that step is refused, and with it the whole run.
-- Root as the caller runs no tool, so it does not look for Maven, Gradle or
-  NuGet and writes none of their per-user files, wherever its home is. A note
-  says so.
+- Root as the caller runs no tool and reads no `PATH`, so it does not look
+  for Maven, Gradle or NuGet and writes none of their per-user files,
+  wherever its home is (decision 68 leaves this as it was). A note says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).
 - A repository can choose an older package manager, and verify does not see

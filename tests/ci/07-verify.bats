@@ -1286,13 +1286,6 @@ K() {
 }
 table_rows() { grep -cE '^(OK|GAP|WEAK|N/A) ' <<<"$1"; }
 
-@test "startup hooks: the probe is byte-identical on both surfaces" {
-  local role="${BATS_TEST_DIRNAME}/../../templates/verify.sh.j2"
-  block() { sed -n '/^# >>> python startup hooks$/,/^# <<< python startup hooks$/p' "$1"; }
-  [ -n "$(block "$VERIFY_SH")" ]
-  diff <(block "$role") <(block "$VERIFY_SH")
-}
-
 @test "startup hooks: an unvouched import line is WEAK, named with its owner, and warned on stderr" {
   hook_site
   mkdir -p "$HOOK_SITE/litellm-1.107.0.dist-info"
@@ -1756,13 +1749,6 @@ esac"
   [[ "$output" == *"/blob/main/docs/composer-bundler-cooldown-by-distro.md"* ]]
 }
 
-@test "npm exclude: the matcher block is byte-identical on both surfaces" {
-  block() { sed -n '/^# >>> npm exclude scope$/,/^# <<< npm exclude scope$/p' "$1"; }
-  role="${BATS_TEST_DIRNAME}/../../templates/verify.sh.j2"
-  [ -n "$(block "$VERIFY_SH")" ]
-  diff <(block "$role") <(block "$VERIFY_SH")
-}
-
 # Stage a project .npmrc whose exclude list is $1, and run the verifier there.
 npm_exclude_run() {
   mkdir -p "$BATS_TEST_TMPDIR/np"
@@ -1800,21 +1786,19 @@ npm_exclude_run() {
   [[ "$output" == *"WEAK   PARSED      npm age gate"*"exempts: @types/*"* ]]
 }
 
-@test "go discovery: both preambles look where the shared body looks, before their go rows" {
+@test "go discovery: the verifier looks where the probes look before its go rows" {
   # The shared body's `discover go` runs after the preambles. Without the same
   # lookup in each preamble, a go at /usr/local/go/bin off this PATH printed
   # "go not installed" from the preamble and OK go rows from the shared body.
   block() { sed -n '/^# >>> go discovery$/,/^# <<< go discovery$/p' "$1"; }
-  role="${BATS_TEST_DIRNAME}/../../templates/verify.sh.j2"
   probes="${BATS_TEST_DIRNAME}/../../files/verify-probes.sh"
   [ -n "$(block "$VERIFY_SH")" ]
-  diff <(block "$role") <(block "$VERIFY_SH")
   shared=$(sed -n 's/^discover go[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*|| true$/\1/p' "$probes")
   mine=$(block "$VERIFY_SH" | sed -n 's/^[[:space:]]*for scv__gd in \(.*\); do$/\1/p')
   [ -n "$shared" ] && [ "$shared" = "$mine" ]
   # And the block sits before each preamble's own go rows (the last match: the
   # block's own `if ! have go` matches too).
-  for f in "$role" "$VERIFY_SH"; do
+  for f in "$VERIFY_SH"; do
     [ "$(grep -n '^# <<< go discovery$' "$f" | cut -d: -f1)" -lt "$(grep -nE '^if (! )?have go; then$' "$f" | tail -1 | cut -d: -f1)" ]
   done
 }
@@ -1961,18 +1945,16 @@ path_without_timeout() {
   [[ "$output" == *"capture=[hi]"* ]]
 }
 
-@test "run_bounded is one block, the same in harden.sh, verify.sh and the role's verifier" {
+@test "run_bounded is one block, the same in harden.sh and verify.sh" {
   # Both verifiers run their wrapper rows before the shared probe body is
   # sourced, so each preamble carries the block (as with go discovery), and the
   # shared body uses it. A copy that drifts is a bound that differs by surface.
   block() { sed -n '/^# >>> run_bounded$/,/^# <<< run_bounded$/p' "$1"; }
-  local role="${BATS_TEST_DIRNAME}/../../templates/verify.sh.j2"
   [ -n "$(block "$VERIFY_SH")" ]
   diff <(block "$VERIFY_SH") <(block "$HARDEN_SH")
-  diff <(block "$VERIFY_SH") <(block "$role")
   # And nothing calls timeout(1) directly any more, outside that block.
   local f probes="${BATS_TEST_DIRNAME}/../../files/verify-probes.sh"
-  for f in "$VERIFY_SH" "$HARDEN_SH" "$role" "$probes"; do
+  for f in "$VERIFY_SH" "$HARDEN_SH" "$probes"; do
     run bash -c 'sed "/^# >>> run_bounded$/,/^# <<< run_bounded$/d" "$1" | grep -nE "(^|[;&|(]|then|else)[[:space:]]*([A-Z_]+=[^ ]* )*g?timeout [0-9]"' _ "$f"
     [ "$status" -ne 0 ] || { echo "$f: $output"; false; }
   done
@@ -2111,15 +2093,6 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
       [[ "$(pnpm_row 'age gate')" == *"It reads ${d:-$TEST_HOME/${want%/pnpm}}/pnpm/config.yaml"* ]] || { echo "$os '$d'"; echo "$output" | grep pnpm; false; }
     done
   done
-  # The role's expression names the same three directories in the same order.
-  python3 - "${BATS_TEST_DIRNAME}/../../tasks/pnpm.yml" <<'PY'
-import re, sys
-t = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"pnpm_config_dir: >-(.*?)\n\n", t, re.S).group(1)
-want = ["ansible_facts.env.XDG_CONFIG_HOME ~ '/pnpm'", "ansible_facts.env.HOME ~ '/Library/Preferences/pnpm'", "ansible_facts.env.HOME ~ '/.config/pnpm'"]
-at = [m.index(w) for w in want]
-assert at == sorted(at), at
-PY
 }
 
 # ---- pnpm repo config override ------------------------------------------------
@@ -2389,12 +2362,6 @@ teardown() {
   return 0
 }
 npc_block() { sed -n '/^# >>> no project code$/,/^# <<< no project code$/p' "$1"; }
-
-@test "no project code: the scratch and corepack block is byte-identical on both surfaces" {
-  local role="${BATS_TEST_DIRNAME}/../../templates/verify.sh.j2"
-  [ -n "$(npc_block "$VERIFY_SH")" ]
-  diff <(npc_block "$role") <(npc_block "$VERIFY_SH")
-}
 
 # npc_pick [VAR=value ...] -- <cwd>: source the block the way the verifier does
 # and print the scratch directory it chose (empty: none), then whether it still

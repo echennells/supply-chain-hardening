@@ -3,14 +3,9 @@
 #
 # WHAT THIS FILE IS
 #
-# The probes — the part that asks a tool what it believes and watches it act —
-# are identical on a VM, in a container and on a runner, so they live ONCE, in
-# files/verify-probes.sh, shared byte-for-byte with the Ansible role's
-# /usr/local/bin/supply-chain-verify. This file is everything that is NOT
-# universal: the CI context. It declares what THIS surface promised, supplies
-# the row API and the CI-only probes (env propagation, PATH wrappers), sources
-# the shared body, and renders the report.
-#
+# The tool probes live in files/verify-probes.sh. This script supplies the
+# CI context, row API and CI-only probes, then renders the report.
+
 # Three orthogonal things decide a row, and keeping them apart is the design:
 #
 #   PROBE        what the tool actually does. Same answer everywhere.
@@ -48,12 +43,9 @@ set -u
 # The caller's PATH and HOME, saved before anything below changes them: go
 # discovery and the shared body's discover() prepend directories to PATH, and
 # the rows about this shell ("shell reachability") compare against what a bare
-# command finds here. tests/ci/16-verify-reach.bats checks both preambles.
+# command finds here. tests/ci/16-verify-reach.bats checks the saved values.
 SCV_CALLER_PATH=${PATH-}
 SCV_CALLER_HOME=${HOME-}
-# Set only by the role's --apply-run ("shell reachability"); this surface has
-# no apply run, and an exported one changes nothing here.
-SCV_APPLY_RUN=0
 
 # ---- surface identity (the preamble half of the preamble/probes contract) ----
 # Declared by both preambles even where a given probe body does not read them
@@ -461,9 +453,8 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # assigned on the call (`VAR=x run_bounded ...`) reach the command. Like
 # timeout(1), which signals its whole process group, the fallback stops what
 # the command started as well (found with pgrep), so a child left holding a
-# $( ) open cannot keep the hang going. The same block is in action/harden.sh,
-# action/verify.sh and templates/verify.sh.j2; tests/ci/07-verify.bats checks
-# that they match.
+# $( ) open cannot keep the hang going. The same block is in action/harden.sh
+# and action/verify.sh.
 run_bounded() {
   local _rb_secs="$1" _rb_pid _rb_w _rb_rc=0 _rb_t0="$SECONDS"
   shift
@@ -502,8 +493,6 @@ run_bounded() {
 # <<< run_bounded
 
 # >>> no project code
-# BYTE-IDENTICAL in templates/verify.sh.j2 and action/verify.sh, from the line
-# above to the matching <<< line (tests/ci/07-verify.bats compares them).
 #
 # THE VERIFIER NEVER RUNS CODE A CHECKOUT SUPPLIES. AGENTS.md says to run it
 # from inside a project too, and that may be a repo nobody has reviewed. Tools
@@ -658,11 +647,6 @@ case "$_record_note_status" in
 esac
 
 # >>> python startup hooks
-# BYTE-IDENTICAL in templates/verify.sh.j2 and action/verify.sh, from the line
-# above to the matching <<< line (tests/ci/07-verify.bats compares them). It sits
-# in both preambles instead of files/verify-probes.sh because it has to run before
-# the first probe that starts Python normally, and both preambles start pip before
-# the shared body is reached.
 #
 # A wheel's .data/purelib can drop a *.pth or a sitecustomize into the
 # site-packages root, and Python runs it on EVERY interpreter start: the October
@@ -865,8 +849,6 @@ fi
 # <<< python startup hooks
 
 # >>> shell reachability
-# BYTE-IDENTICAL in templates/verify.sh.j2 and action/verify.sh, from the line
-# above to the matching <<< line (tests/ci/16-verify-reach.bats compares them).
 #
 # WHAT THIS SHELL GETS. The rows below grade the tools the verifier finds, with
 # the config it finds. An agent runner can start every command in a shell that
@@ -881,11 +863,7 @@ fi
 #
 # They compare against SCV_CALLER_PATH and SCV_CALLER_HOME, saved at the top of
 # this file: go discovery and the shared body's discover() prepend directories
-# to PATH later. The role's run at the end of an apply passes --apply-run
-# (tasks/verify.yml), which sets SCV_APPLY_RUN=1. That run is ansible's own
-# process, not a shell anyone works in, so the rows about this shell are left
-# out of it. A flag and not a variable: both preambles set SCV_APPLY_RUN=0
-# first, so one left exported in a shell rc cannot hide these rows.
+# to PATH later.
 
 # scv_passwd_home: the home the passwd database gives uid $(id -u), looked up by
 # uid, never by $USER or $LOGNAME, which a relocated-HOME container can set to
@@ -997,34 +975,6 @@ scv_env_presence() {
   done < "$1"
 }
 
-# scv_profile_env_row <file>: the role's env layer, as the profile.d file it
-# deploys exports it, against this shell. A login shell sources that file
-# (/etc/profile does); a shell that loaded no startup file has none of it.
-# MEASURED on the first agent VM above: no variable of the env layer was set.
-scv_profile_env_row() {
-  if [ "${SCV_APPLY_RUN:-}" = 1 ]; then
-    row "N/A" BYDESIGN "env layer propagation" \
-      "this is the apply's own run, in ansible's environment, which loads no startup file. Run supply-chain-verify from the shell you want checked"
-    return 0
-  fi
-  if [ ! -f "$1" ]; then
-    row GAP PRESENT "env layer propagation" "$1 is not there, so no shell gets the env layer. Re-apply the role"
-    return 0
-  fi
-  scv_env_presence "$1"
-  if [ "$SCV_EP_N" -eq 0 ]; then
-    row WEAK PRESENT "env layer propagation" "$1 exports no variables"
-  elif [ -z "$SCV_EP_MISSING" ]; then
-    row OK FUNCTIONAL "env layer propagation" "all $SCV_EP_N variables $1 exports are set in this shell"
-  elif [ "$SCV_EP_HAVE" -eq 0 ]; then
-    row GAP FUNCTIONAL "env layer propagation" \
-      "NONE of the $SCV_EP_N variables $1 exports are set in this shell. Most likely it loaded no startup file (bash --norc or -c, a container CMD, systemd, cron, an agent runner): the config files still apply, the variables do not. Run it from a login shell, or source the file first"
-  else
-    row WEAK FUNCTIONAL "env layer propagation" \
-      "$SCV_EP_HAVE/$SCV_EP_N variables $1 exports are set in this shell; missing:$SCV_EP_MISSING. A shell that got /etc/environment but not /etc/profile.d (cron, or sudo on Ubuntu) looks like this, and so does a shell state saved before the last apply: start a new session"
-  fi
-}
-
 # scv_reach_row <command> <first word of its rows> <ecosystem>: WEAK when the
 # rows below grade a <command> that a bare call in this shell does not run.
 # That happens only where the verifier added a directory to PATH (go discovery,
@@ -1034,7 +984,6 @@ scv_profile_env_row() {
 # included: test -ef), or for an ecosystem this run was not asked to check.
 scv_reach_row() {
   local scv__now scv__was
-  [ "${SCV_APPLY_RUN:-}" = 1 ] && return 0
   [ -n "${SCV_CALLER_PATH+set}" ] && [ "$PATH" != "$SCV_CALLER_PATH" ] || return 0
   scv__now=$(command -v "$1" 2>/dev/null) || return 0
   case "$scv__now" in /*) ;; *) return 0 ;; esac
@@ -1328,10 +1277,6 @@ npm_implements() {
 }
 
 # >>> npm exclude scope
-# BYTE-IDENTICAL in templates/verify.sh.j2 and action/verify.sh, from the line
-# above to the matching <<< line (tests/ci/07-verify.bats compares them). Both
-# npm rows live in the preambles, which run before the shared body, so this
-# cannot live in files/verify-probes.sh.
 #
 # WHICH NAMES DOES A min-release-age-exclude LIST EXEMPT? npm's own test is
 #   name === pattern || minimatch(name, pattern, {nonegate, nocomment, noext})
@@ -1502,10 +1447,7 @@ else
   # `pip config get install.only-binary` returns "ERROR: No such key" whenever
   # PIP_CONFIG_FILE is set — including when the file it names carries the key —
   # because `config get` does not read the env-var layer. `config list` reports
-  # the effective merged config and is immune. The role probe already uses
-  # `config list` (templates/verify.sh.j2); this row disagreed with it and
-  # emitted a false GAP on any host with PIP_CONFIG_FILE set, which is ordinary
-  # corporate CI as well as the config-poisoning attack in arXiv:2607.15143 R10.
+  # the effective merged config even when PIP_CONFIG_FILE is set.
   # Strip spaces/quotes/CR so `install.only-binary = ':all:'` normalises.
   # From /: pip reads no config from the working directory, and its entry script
   # puts its own directory, not the working one, on sys.path. Asked from / so
@@ -1515,7 +1457,7 @@ else
   # --find-links, not one named by path or URL, which still runs setup.py
   # (MEASURED on pip 22.0.2, 23.0.1, 24.0, 25.1.1 and 26.0.1; README "Known
   # limitations" and the action-pip-only-binary-limitation smoke job say the
-  # same). The role's row grades it the same way.
+  # same).
   if [ "$v" = ":all:" ]; then
     row WEAK PARSED "pip sdist execution blocked" "pip reports only-binary=:all: - it refuses an sdist it resolves from an index or --find-links, but NOT one named by path or URL (pip install ./x.tar.gz), which still runs setup.py. uv's no-build refuses both: prefer uv pip"
   else
@@ -1525,9 +1467,6 @@ fi
 
 # ============================================================ go =============
 # >>> go discovery
-# BYTE-IDENTICAL in templates/verify.sh.j2 and action/verify.sh, from the line
-# above to the matching <<< line (tests/ci/07-verify.bats compares them, and
-# checks the directories against `discover go` in files/verify-probes.sh).
 # The shared body's discovery (ECH-189) runs AFTER this preamble, so a go that
 # is installed at /usr/local/go/bin but not on this PATH (a non-login PATH,
 # another user's) read "go not installed" here, while the shared go rows below
@@ -1590,8 +1529,7 @@ fi
 # ============================================================ shared probes ==
 #
 # yarn, pnpm, bun, deno, uv, pip age gates, go checksum db + toolchain, composer,
-# cargo, bundler, maven, gradle, nuget — the same bytes the Ansible role
-# installs at /usr/local/bin/supply-chain-verify. The
+# cargo, bundler, maven, gradle and nuget. The probe
 # body needs row(), have() and requested(), all defined above. It never exits.
 if [ ! -r "$SCV_PROBES" ]; then
   echo "[supply-chain-verify] error: shared probe body not found at $SCV_PROBES" >&2
@@ -1628,12 +1566,6 @@ fi
 _reconcile_classes
 
 # >>> json report
-# BYTE-IDENTICAL in templates/verify-report.sh.j2 and action/verify.sh, from the
-# line above to the matching <<< line (tests/ci/07-verify.bats compares them).
-# The role's copy goes through Jinja, so nothing here may open a Jinja tag: no
-# doubled brace, no brace-percent, and no brace-hash, which is what bash's
-# string-length operator is.
-#
 # --json is the machine contract (ECH-195): one JSON document on stdout, the
 # rows and a result. docs/verify.md documents every field, and
 # docs/verify-json-example.json is a real one. It bypasses the table and
@@ -1659,11 +1591,7 @@ _reconcile_classes
 # tests/ci/10-verify-json.bats checks that every protection the three verifier
 # files name falls in one of those.
 #
-# npq and sfw are components the role installs, so on that surface their absence
-# is a GAP row: a row that judges something which was not found. They count only
-# when installed. MEASURED on a role-hardened host with no package manager in
-# reach, without this: tools_seen was ["npq", "sfw"], from "not installed" rows,
-# and those two were the only tools any row judged while absent.
+# A row about missing npq or sfw does not count as seeing that tool.
 #
 # JSON escaping needs only backslash and double quote: row() already turned
 # every control character into a space, so a field holds no newline or tab.
@@ -1691,14 +1619,13 @@ scv_json_report() {
     END { printf "%d %d %d %d %d|%s\n", ok, gap, weak, nd, na, list }')
   scv_c=${scv_t%%|*}
   read -r scv_ok scv_gap scv_weak scv_nd scv_na <<< "$scv_c"
-  # The window this surface promised: the role renders it into its preamble,
-  # the action reads it from harden.sh's run record. Printed bare, so only
+  # The Action reads the window from the run record. Printed bare, so only
   # digits; anything else is null.
   scv_h=${SCV_MIN_AGE_HOURS:-}
   [ -n "$scv_h" ] || scv_h=$(type scv_want_hours >/dev/null 2>&1 && scv_want_hours)
   case "$scv_h" in ''|*[!0-9]*) scv_h=null ;; esac
   printf '{\n'
-  printf '  "surface": "%s",\n' "$(scv_jesc "${SCV_SURFACE:-role}")"
+  printf '  "surface": "%s",\n' "$(scv_jesc "${SCV_SURFACE:-ci}")"
   printf '  "scope": "%s",\n' "$(scv_jesc "$SCV_SCOPE_LABEL")"
   printf '  "generated": "%s",\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   if [ -n "${SCV_APPLIED_AT:-}" ]; then

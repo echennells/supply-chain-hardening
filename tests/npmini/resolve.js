@@ -14,7 +14,7 @@ const path = require('path')
 const fs = require('fs')
 const os = require('os')
 
-// Fixed clock (matches tests/v2golden/generate.py EPOCH0: 2026-12-03T12:34:56Z)
+// Fixed clock (matches the frozen v2 fixture timestamp: 2026-12-03T12:34:56Z)
 // so npm's flat.before derived from min-release-age is deterministic and
 // resolve.json.gz regenerates byte-identically.
 Date.now = () => 1796301296000

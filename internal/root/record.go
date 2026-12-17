@@ -186,6 +186,13 @@ func parseRecord(raw []byte, kind recordKind) (Record, error) {
 				return Record{}, errors.New("the record contains an invalid sha256")
 			}
 		}
+		if c := ent.OtherScope; c != nil {
+			_, valid := ParseSHA256(c.SHA256)
+			if kind != userRecord || !valid || checkPath(c.XDG) != nil || c.Mode > 0o777 ||
+				(c.Backup != "" && (!safefs.IsBackupName(filepath.Base(p), c.Backup) || c.Backup == ent.Backup || slices.Contains(ent.EditedBackups, c.Backup))) {
+				return Record{}, errors.New("invalid copy for another user scope")
+			}
+		}
 		if ent.SHA256Private && (kind == userRecord || kind == rootPublic && ent.SHA256 != "") {
 			return Record{}, errors.New("the record contains a hash that belongs in root's private record")
 		}
@@ -195,7 +202,7 @@ func parseRecord(raw []byte, kind recordKind) (Record, error) {
 		if ent.PriorUID != nil && ent.Prior != PriorPreexisting && ent.Prior != PriorBackup {
 			return Record{}, errors.New("the record contains an unexpected prior_uid")
 		}
-		if len(ent.EditedBackups) > 0 && ent.Prior != PriorBackup {
+		if len(ent.EditedBackups) > 0 && ent.Prior != PriorBackup && !(kind == userRecord && ent.Prior == PriorAbsent) {
 			return Record{}, errors.New("the record contains unexpected edited_backups")
 		}
 		for _, b := range ent.EditedBackups {
@@ -500,8 +507,9 @@ func publicView(rec Record) Record {
 //     the per-user record (the caller's own 0600 file) keeps it here.
 //   - EditedBackups (XR1-4): later 0600 copies of versions someone edited
 //     after sch applied, which a re-apply then replaced. Backup stays the
-//     pre-sch copy. Remove restores neither: it refuses the file and names
-//     every copy, so the person puts back what they want by hand.
+//     pre-sch copy, empty for a user file that began absent. Remove
+//     refuses the file and names every copy so the person can restore
+//     the desired version by hand.
 //   - BackupHasBlock (P2C3-1): the copy is of a merged npmrc as an earlier
 //     apply left it, sch's block included (the file was absent or merged
 //     before sch, and edited after). Remove puts the copy back without that
@@ -510,18 +518,35 @@ func publicView(rec Record) Record {
 //     file already held sch's content with this owner, group and mode, which
 //     apply changed; remove puts back what it safely can.
 type RecordEntry struct {
-	SHA256         string   `json:"sha256,omitempty"`
-	SHA256Private  bool     `json:"sha256_private,omitempty"`
-	Link           string   `json:"link,omitempty"`
-	Prior          string   `json:"prior,omitempty"`
-	Backup         string   `json:"backup,omitempty"`
-	BackupSHA256   string   `json:"backup_sha256,omitempty"`
-	BackupHasBlock bool     `json:"backup_has_block,omitempty"`
-	EditedBackups  []string `json:"edited_backups,omitempty"`
-	PriorMode      uint32   `json:"prior_mode,omitempty"`
-	PriorUID       *uint32  `json:"prior_uid,omitempty"`
-	PriorGID       *uint32  `json:"prior_gid,omitempty"`
-	PriorTrimNL    bool     `json:"prior_trim_nl,omitempty"`
+	OtherScope     *ScopeCopy `json:"other_scope,omitempty"`
+	SHA256         string     `json:"sha256,omitempty"`
+	SHA256Private  bool       `json:"sha256_private,omitempty"`
+	Link           string     `json:"link,omitempty"`
+	Prior          string     `json:"prior,omitempty"`
+	Backup         string     `json:"backup,omitempty"`
+	BackupSHA256   string     `json:"backup_sha256,omitempty"`
+	BackupHasBlock bool       `json:"backup_has_block,omitempty"`
+	EditedBackups  []string   `json:"edited_backups,omitempty"`
+	PriorMode      uint32     `json:"prior_mode,omitempty"`
+	PriorUID       *uint32    `json:"prior_uid,omitempty"`
+	PriorGID       *uint32    `json:"prior_gid,omitempty"`
+	PriorTrimNL    bool       `json:"prior_trim_nl,omitempty"`
+}
+
+// ScopeCopy belongs only to a non-root user record. The ordinary Prior
+// fields describe the state before BOTH installs. This copy is the other
+// install's output displaced by this one. The directory identifies the
+// pair, never a path to open from the record.
+type ScopeCopy struct {
+	XDG    string `json:"xdg"`
+	SHA256 string `json:"sha256"`
+	Backup string `json:"backup,omitempty"`
+	Mode   uint32 `json:"mode,omitempty"`
+	GID    uint32 `json:"gid,omitempty"`
+}
+
+func sameScopeCopy(a, b *ScopeCopy) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 // HasPriorMeta reports whether a PriorPreexisting entry recorded an owner,
@@ -547,7 +572,7 @@ func uint32PtrEqual(a, b *uint32) bool {
 
 // Equal compares two RecordEntry values by value (including *PriorGID).
 func (a RecordEntry) Equal(b RecordEntry) bool {
-	return a.SHA256 == b.SHA256 &&
+	return sameScopeCopy(a.OtherScope, b.OtherScope) && a.SHA256 == b.SHA256 &&
 		a.SHA256Private == b.SHA256Private &&
 		a.Link == b.Link &&
 		a.Prior == b.Prior &&
@@ -837,6 +862,9 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 	entry.PriorUID = cloneUint32Ptr(entry.PriorUID)
 	entry.EditedBackups = slices.Clone(entry.EditedBackups)
 	if prev, ok := rec.Files[path]; ok && prev.Prior != "" {
+		// A remaining installation still owns the displaced copy after
+		// its peer is removed. Repeated applies must keep that reference.
+		entry.OtherScope = prev.OtherScope
 		editedAfterApply := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
 		if prev.Prior == PriorBackup && editedAfterApply {
 			// P2C1-1 / P2C2-1: user edited a file whose pre-sch state is in
@@ -867,7 +895,11 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 			// stays private once it was (decision 28: fail toward private).
 			entry.SHA256Private = prev.SHA256Private || private
 		} else {
-			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting)
+			// A repeat can record a personal npm setting without displacing
+			// it. Preserve the first backup even when a later policy drops
+			// that setting from a file whose recorded hash still matches.
+			firstNpmCopy := entry.BackupHasBlock && (prev.Prior == PriorAbsent || prev.Prior == PriorMergedNpmrc)
+			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting || firstNpmCopy)
 			if postApplyBackup && prev.Prior == PriorPreexisting && prev.HasPriorMeta() {
 				// XR1-3: the copy is of the file as the first apply left it;
 				// the owner, group and mode it had before sch are the ones

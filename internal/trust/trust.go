@@ -471,7 +471,8 @@ func components(path string) ([]string, error) {
 type kind int
 
 const (
-	wantDir kind = iota
+	wantDir       kind = iota
+	wantSearchDir      // internal only: a metadata lookup never hands out a walk descriptor
 	wantFile
 	wantExec
 )
@@ -597,7 +598,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			if !last {
 				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
 			}
-			if want == wantDir {
+			if want == wantDir || want == wantSearchDir {
 				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
 			}
 			if want == wantExec {
@@ -627,7 +628,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		}
 	}
 	top := stack[len(stack)-1]
-	if want != wantDir {
+	if want != wantDir && want != wantSearchDir {
 		return nil, "", failed(top.path, "is a directory, not a file", unix.EISDIR)
 	}
 	info, err := r.statJudge(top, p)
@@ -635,7 +636,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		return nil, "", err
 	}
 	switch {
-	case top.walkOnly:
+	case top.walkOnly && want != wantSearchDir:
 		// A handle must be usable for fsync and listing: reopen it readable,
 		// and judge what was opened.
 		fd, err := unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -847,6 +848,61 @@ func (h *Handle) at(name string, want kind) (*Handle, error) {
 	return got, err
 }
 
+// DistinctDirectory compares one directory entry with an opened
+// directory. The parent must be trusted and searchable, but need not
+// be readable. Never follow a final symlink or open the untrusted
+// directory itself. Any uncertainty leaves the match unresolved.
+func (r *Resolver) DistinctDirectory(dir string, current Info, p Policy) bool {
+	if _, err := components(dir); err != nil || dir == "/" || !current.IsDir() {
+		return false
+	}
+	parent, _, err := r.lookup(filepath.Dir(dir), p, wantSearchDir)
+	if err != nil {
+		return false
+	}
+	defer parent.Close()
+	var st unix.Stat_t
+	if unix.Fstatat(parent.Fd(), filepath.Base(dir), &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	info := StatInfo(&st)
+	return info.IsDir() && !info.SameFile(current)
+}
+
+// DirectoryAbsent checks only for absence when an ordinary user cannot
+// trust a configuration path. Never follow a link, read a file, or use
+// this result to authorize access to the directory. An inaccessible
+// component, a symlink or a present record directory is inconclusive.
+func (r *Resolver) DirectoryAbsent(dir string) bool {
+	parts, err := components(dir)
+	if err != nil || r.fd < 0 {
+		return false
+	}
+	fd := r.fd
+	defer func() {
+		if fd != r.fd {
+			unix.Close(fd)
+		}
+	}()
+	for i, part := range parts {
+		next, err := unix.Openat(fd, part, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			if errors.Is(err, unix.ENOENT) {
+				return true
+			}
+			// A regular file cannot contain the remaining components.
+			var st unix.Stat_t
+			return i+1 < len(parts) && errors.Is(err, unix.ENOTDIR) &&
+				unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && StatInfo(&st).IsRegular()
+		}
+		if fd != r.fd {
+			unix.Close(fd)
+		}
+		fd = next
+	}
+	return false
+}
+
 // MissingInSticky reports whether dir has no entry name, where dir is a
 // root-owned sticky directory inside a directory the policy trusts: the mode
 // of /tmp, or of the official ruby images' /usr/local/bundle. The walk
@@ -877,6 +933,72 @@ func (r *Resolver) MissingInSticky(dir, name string, p Policy) bool {
 		return false
 	}
 	return errors.Is(unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
+}
+
+// PrivateDir reports whether dir is a directory that only uid (and root) can
+// change: owned by uid, with no group or other permission bits, in a parent
+// owned by root that only root may write, reached with no link on the way
+// through directories the policy trusts or through root-owned sticky ones
+// (the mode of /tmp). pam_tmpdir's /tmp/user/<uid> and systemd's
+// /run/user/<uid> are such directories: a root-side setup made each, and no
+// one but uid and root can put anything in it, so no file a cloned project
+// brings can be there unless uid's own code put it there. False whenever any
+// of that does not hold, or it cannot be told.
+func (r *Resolver) PrivateDir(dir string, uid int, p Policy) bool {
+	const modeSticky = 0o1000
+	comps, err := components(dir)
+	if err != nil || len(comps) < 2 || uid <= 0 {
+		return false
+	}
+	root, err := r.rootFrame()
+	if err != nil {
+		return false
+	}
+	if _, err := r.statJudge(root, p); err != nil {
+		return false
+	}
+	fd, path := root.fd, "/"
+	defer func() {
+		if fd != root.fd {
+			unix.Close(fd)
+		}
+	}()
+	for i, c := range comps {
+		if ValidName(c) != nil {
+			return false
+		}
+		next, err := unix.Openat(fd, c, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return false
+		}
+		if fd != root.fd {
+			unix.Close(fd)
+		}
+		fd, path = next, join(path, c)
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil {
+			return false
+		}
+		info := StatInfo(&st)
+		if !info.IsDir() || platformJudge(fd, path, info) != nil {
+			return false
+		}
+		switch i {
+		case len(comps) - 1:
+			if int64(info.UID) != int64(uid) || info.Mode&0o077 != 0 {
+				return false
+			}
+		case len(comps) - 2:
+			if info.UID != 0 || info.Mode&0o022 != 0 {
+				return false
+			}
+		default:
+			if p.Judge(path, info) != nil && (info.UID != 0 || info.Mode&modeSticky == 0) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ValidName checks one directory entry name: not empty, not "." or "..", no

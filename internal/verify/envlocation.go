@@ -13,7 +13,7 @@ import (
 // Decision 60: a variable outside the families that picks a directory a
 // tool reads settings, code or package metadata from is a redirect for the
 // tools that read it. verify works out the directory the way the tool does,
-// from the session's environment and from the one verify asks the tool in
+// from the session's environment and from verify's reference environment
 // (probe.BuildVerifyEnv: HOME, and XDG_CONFIG_HOME only when it is a clean
 // absolute path), with no code run. Where the two are the same directory,
 // nothing is flagged; otherwise the tool's gate rows are GAP and the
@@ -26,8 +26,9 @@ import (
 // the tool's default did).
 type locFunc func(env map[string]string, home string) (dir, by string)
 
-// verifyLocEnv is the part of the environment verify asks the tools in
-// that a locFunc reads (probe.BuildVerifyEnv and Run).
+// verifyLocEnv is the reference for directory changes. For Corepack the
+// reference stays the default cache, even when a probe can use another
+// one. A successful query alone does not vouch for that release (decision 58).
 func (c *runCtx) verifyLocEnv() map[string]string {
 	e := map[string]string{}
 	if c.opts.Home != "" {
@@ -93,6 +94,32 @@ func (c *runCtx) xdgDefault(name string) string {
 func envSet(env map[string]string, name string) (string, bool) {
 	v, ok := env[name]
 	return v, ok
+}
+
+// corepackChildHome gives shims only the selected existing cache. A cache
+// contains the package manager the shim runs, so check both the requested
+// and resolved directories. An unusable selection must not fall through
+// to a different release under HOME. /dev/null cannot contain a cache.
+func (c *runCtx) corepackChildHome() string {
+	const off = "/dev/null/corepack"
+	dir, by := corepackHome(c.env, c.opts.Home)
+	// Check before filepath.Join can hide a parent component.
+	base := c.opts.Home
+	if by != "" {
+		base = c.env[by]
+	}
+	if probe.CleanAbsEnv(base) == "" || probe.CleanAbsEnv(dir) == "" || c.projectEntry(dir) {
+		return off
+	}
+	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy)
+	if err != nil {
+		return off
+	}
+	defer h.Close()
+	if c.projectEntry(h.Path()) {
+		return off
+	}
+	return h.HostPath()
 }
 
 // corepackHome is Corepack's home folder (Corepack 0.36.0,
@@ -276,8 +303,14 @@ func pnpmConfigDir(env map[string]string, home string) (string, string) {
 // directory, 26 only an absolute one) and on macOS when it is absolute
 // (26.3.1; older pip keeps ~/Library/Caches/pip, the safe side here), else
 // ~/.cache/pip or ~/Library/Caches/pip.
+//
+// ZFU2h-2: each pip's own platformdirs. 24.3.1 and 25.3 (4.2.2, 4.5.0) take
+// the value as it is unless Python's strip() leaves it blank; 26.3.1
+// (4.12.4) strips it and needs it absolute. The value is kept as it is
+// here, so a padded one counts as a move for every pip (pip 26 over-flagged,
+// on the safe side); decision 63.1 vouches only for the clean default.
 func pipCacheDir(env map[string]string, home string) (string, string) {
-	if v := strings.TrimSpace(env["XDG_CACHE_HOME"]); v != "" && (!goosDarwin || absPath(v)) {
+	if v := env["XDG_CACHE_HOME"]; pyStrip(v) != "" && (!goosDarwin || absPath(pyStrip(v))) {
 		return filepath.Join(v, "pip"), "XDG_CACHE_HOME"
 	}
 	if goosDarwin {
@@ -429,11 +462,12 @@ func uvDataDir(env map[string]string, home string) (string, string) {
 }
 
 // poetryDataDir is Poetry's data directory (Poetry 2.5.3, platformdirs
-// 4.14.10, CHECKED): XDG_DATA_HOME stripped (pyStrip), when absolute, then
-// pypoetry, else ~/.local/share/pypoetry, or ~/Library/Application
-// Support/pypoetry on macOS.
+// 4.14.10, CHECKED, _xdg.py:197-199): XDG_DATA_HOME as it is, not stripped
+// (ZFU2h-2: that is pip 26's 4.12.4), when absolute, then pypoetry, else
+// ~/.local/share/pypoetry, or ~/Library/Application Support/pypoetry on
+// macOS.
 func poetryDataDir(env map[string]string, home string) (string, string) {
-	if v := pyStrip(env["XDG_DATA_HOME"]); absPath(v) {
+	if v := env["XDG_DATA_HOME"]; absPath(v) {
 		return filepath.Join(v, "pypoetry"), "XDG_DATA_HOME"
 	}
 	if goosDarwin {

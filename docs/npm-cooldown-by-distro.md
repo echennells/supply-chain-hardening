@@ -1,5 +1,7 @@
 # Getting a cooldown-capable npm, per distro
 
+> Historical reference for v2. For current behavior and commands, use the [v3 guide](v3/README.md).
+
 npm's install **cooldown** — `min-release-age`, the defense against installing a
 *freshly-published, not-yet-flagged* compromised package version — requires
 **npm ≥ 11.10.0** (shipped 2026‑02‑11). Most distros' default package predates
@@ -55,12 +57,7 @@ and Ubuntu's apt npm is old enough that it can't even upgrade itself.
 
 ## After you upgrade npm
 
-**Re-apply the role** (`ansible-playbook site.yml --limit localhost`): it writes
-`min-release-age` if the old npm made it leave the key out (next section), and
-the npm PATH wrapper re-discovers and re-wraps the new npm. Then confirm with
-`supply-chain-verify` — the *npm age gate* row should leave `GAP`. Coming from
-npm 11.1 or older, the key was already there and the new npm honours it before
-the re-apply too.
+Preview the current settings with `sch preflight`. If a change is needed, apply it in the original scope and run `sch verify` in the target session. Check the npm age gate row.
 
 ## npm 11.2.0 to 11.9.0
 

@@ -858,7 +858,7 @@ jobs:
             # nuget.org has rotated this cert twice (2021-03, 2024-04), so a
             # single pinned fingerprint goes stale on a schedule — see ECH-168.
             if echo "$out" | grep -qiE "NU3034|NU3008|signature.*invalid|not.*trusted"; then
-              echo "::error::cert fingerprint set is STALE or WRONG — Newtonsoft.Json failed signature validation. harden_nuget and tasks/nuget.yml both need the current nuget.org fingerprints"
+              echo "::error::cert fingerprint set is STALE or WRONG — Newtonsoft.Json failed signature validation. harden_nuget needs the current nuget.org fingerprints"
               exit 1
             fi
             echo "::error::dotnet restore failed for an unexpected reason — see output above"

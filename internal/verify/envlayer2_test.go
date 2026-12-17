@@ -61,7 +61,7 @@ func TestZSH1_4PropagationComparesValues(t *testing.T) {
 		{"zshenv, one other value", true, map[string]string{"SHELL": "/bin/zsh", "NPM_CONFIG_IGNORE_SCRIPTS": "true", "GOTOOLCHAIN": secretish},
 			StatusWEAK, []string{"value other than the env layer's (GOTOOLCHAIN)", "a startup file read after the env layer"}},
 		{"zshenv, bash started from zsh", true, map[string]string{"SHELL": "/bin/bash", "NPM_CONFIG_IGNORE_SCRIPTS": "true", "GOTOOLCHAIN": "local"},
-			StatusOK, []string{"all 2 variable(s)", "a bash or sh not started from a zsh", "this session's $SHELL is /bin/bash"}},
+			StatusOK, []string{"all 2 variable(s)", "a bash or sh not started from a zsh", "this session's $SHELL is not zsh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withZshenvLayer(t, tc.zsh)

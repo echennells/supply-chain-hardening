@@ -24,7 +24,9 @@ func writeFakeTool(t *testing.T, dir, name, body string) string {
 }
 
 // Rule 1.4 / decision 1: Run() as root MUST return an empty Result without
-// reading env vars or executing any binary.
+// reading env vars or executing any binary. Decision 68's gates, which look
+// for mvn, gradle, dotnet and java without a trust rule, are not reached
+// either: as root none is set, whatever the PATH or JAVA_HOME has.
 func TestRunAsRootReturnsEmpty(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-only guard check")
@@ -33,6 +35,13 @@ func TestRunAsRootReturnsEmpty(t *testing.T) {
 	tr.Dirs("/usr/bin")
 	marker := filepath.Join(t.TempDir(), "ran")
 	tr.File("/usr/bin/npm", "#!/bin/sh\ntouch "+marker+"\necho 11.19.1\n", 0, 0, 0o755)
+	for _, tool := range []string{"mvn", "gradle", "dotnet", "java"} {
+		tr.File("/usr/bin/"+tool, "#!/bin/sh\ntouch "+marker+"\n", 0, 0, 0o755)
+	}
+	tr.Dir("/opt", 0, 0, 0o777)
+	tr.Dir("/opt/jdk", 0, 0, 0o777)
+	tr.Dir("/opt/jdk/bin", 0, 0, 0o777)
+	tr.File("/opt/jdk/bin/java", "#!/bin/sh\ntouch "+marker+"\n", 0, 0, 0o777)
 	res, err := trust.Open(tr.Root)
 	if err != nil {
 		t.Fatal(err)
@@ -40,9 +49,10 @@ func TestRunAsRootReturnsEmpty(t *testing.T) {
 	defer res.Close()
 	t.Setenv("PATH", "/usr/bin")
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/should-not-read")
+	t.Setenv("JAVA_HOME", "/opt/jdk")
 
 	r := Run(res, trust.Root(), "/root")
-	if r.Probed || r.NpmVersion != nil || r.XDGConfigHome != "" || r.HasMaven {
+	if r.Probed || r.NpmVersion != nil || r.XDGConfigHome != "" || r.HasMaven || r.HasGradle || r.HasDotnet {
 		t.Fatalf("Run as root returned non-empty result: %+v", r)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -233,10 +243,70 @@ exit 1
 	}
 }
 
+// Decision 67 leaves apply's tool discovery strict: the shared tool
+// directories user-side verify now asks (Homebrew's prefix, the user's own
+// but writable by the admin group; a runner's 0777 tool cache; a link to
+// another account's yarn, as the node images have) are refused here, and
+// none of their tools runs. The 0777 tool cache's mvn still sets the Maven
+// gate, which runs nothing (decision 68). CONTROL: a tool's own node_modules
+// outside any checkout, the user's own and private (pnpm/action-setup's
+// ~/setup-pnpm), is probed, as it always was.
+func TestProbeRefusesSharedToolDirs(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/opt", "/home")
+	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
+	marker := filepath.Join(t.TempDir(), "ran")
+	trap := "#!/bin/sh\ntouch " + marker + "\necho 99.0.0\n"
+	tr.Dir("/opt/homebrew", testfs.UID, testfs.OtherGID, 0o775)
+	tr.Dir("/opt/homebrew/bin", testfs.UID, testfs.OtherGID, 0o775)
+	tr.File("/opt/homebrew/bin/pnpm", trap, testfs.UID, testfs.OtherGID, 0o755)
+	tr.File("/opt/homebrew/bin/bun", trap, testfs.UID, testfs.OtherGID, 0o755)
+	tr.Dir("/opt/hostedtoolcache", testfs.UID, testfs.UserGID, 0o777)
+	tr.Dir("/opt/hostedtoolcache/bin", testfs.UID, testfs.UserGID, 0o777)
+	tr.File("/opt/hostedtoolcache/bin/mvn", trap, testfs.UID, testfs.UserGID, 0o777)
+	tr.Dir("/opt/yarn", testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.File("/opt/yarn/yarn", trap, testfs.Nobody, testfs.OtherGID, 0o755)
+	tr.Link("/usr/local/bin/yarn", "/opt/yarn/yarn", 0, 0)
+	for _, d := range []string{"/home/u/setup-pnpm", "/home/u/setup-pnpm/node_modules", "/home/u/setup-pnpm/node_modules/.bin"} {
+		tr.Dir(d, testfs.UID, testfs.UserGID, 0o755)
+	}
+	res, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	sys := &sysDirs{
+		etcXDG:      "/etc/xdg",
+		binDirs:     []string{"/usr/local/bin", "/usr/bin"},
+		npmBins:     []string{"/usr/bin/npm"},
+		pnpmDirs:    []string{"/usr/local/bin", "/usr/bin"},
+		nPrefixRoot: "/usr/local",
+	}
+	env := map[string]string{"PATH": "/opt/homebrew/bin:/opt/hostedtoolcache/bin:/usr/local/bin:/usr/bin"}
+	got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("a tool from a shared directory ran")
+	}
+	if got.PnpmVersion != nil || got.BunVersion != nil || got.YarnVersion != nil {
+		t.Fatalf("a shared directory's tool was probed: %+v", got)
+	}
+	if !got.HasMaven {
+		t.Fatal("the tool cache's mvn did not set the Maven gate (decision 68)")
+	}
+	// CONTROL: ~/setup-pnpm's pnpm is probed.
+	tr.File("/home/u/setup-pnpm/node_modules/.bin/pnpm", "#!/bin/sh\necho 11.2.0\n", testfs.UID, testfs.UserGID, 0o755)
+	env["PATH"] = "/home/u/setup-pnpm/node_modules/.bin:" + env["PATH"]
+	got = runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+	if got.PnpmVersion == nil || got.PnpmVersion.String() != "11.2.0" {
+		t.Fatalf("CONTROL: ~/setup-pnpm's pnpm = %v; want 11.2.0", got.PnpmVersion)
+	}
+}
+
 // Rule 1.1: probe MUST refuse to execute binaries owned by another unprivileged
 // account (e.g. mallory's PATH entry), in world-writable directories (0777),
 // or reached through untrusted symlinks, while still probing trusted root- and
-// user-owned tools.
+// user-owned tools. mallory's mvn sets the Maven gate, which runs nothing
+// (decision 68).
 func TestProbeRefusesUntrustedTools(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/home")
@@ -286,8 +356,8 @@ func TestProbeRefusesUntrustedTools(t *testing.T) {
 	if got.BunVersion != nil {
 		t.Fatalf("symlink to mallory's bun probed: %v", got.BunVersion)
 	}
-	if got.HasMaven {
-		t.Fatal("mallory's mvn triggered HasMaven")
+	if !got.HasMaven {
+		t.Fatal("mallory's mvn did not set the Maven gate (decision 68)")
 	}
 	if got.YarnVersion == nil || got.YarnVersion.String() != "4.10.2" {
 		t.Fatalf("trusted root yarn = %v; want 4.10.2", got.YarnVersion)

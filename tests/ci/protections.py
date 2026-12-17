@@ -2,8 +2,8 @@
 """Print the first word of every protection name the verifier files emit.
 
 `--json`'s result.tools_seen takes the first word of each judged row's
-protection as the tool (the json report block in templates/verify-report.sh.j2
-and action/verify.sh). That holds only while every protection starts with its
+protection as the tool (the JSON reporting block in
+action/verify.sh). That holds only while every protection starts with its
 tool's name, or is one of the few rows about the run. 07-verify.bats compares
 what this prints against that list, so a new probe whose protection starts with
 some other word fails there instead of quietly turning into a "tool".

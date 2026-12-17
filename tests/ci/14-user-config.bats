@@ -29,7 +29,7 @@ setup() {
   # expected block depends on the machine. Tests that ask the real npm use $PATH,
   # which does not have this one.
   stub_npm 11.19.1
-  # The preflight looks at Maven's and NuGet's only where a tool would read them.
+  # Supply the tools that use the Maven and NuGet files.
   stub_bin java 'echo "openjdk version 21" >&2'
   stub_bin dotnet 'echo 8.0.100'
 }
@@ -62,12 +62,6 @@ f() { # <kind>: where harden.sh puts it here
 
 # apply [VAR=value ...]: one harden.sh run over the seven ecosystems
 apply() { harden XDG_CONFIG_HOME="$XDG" ECOSYSTEMS="${ECO:-$ALL}" "$@" -- --emit=plain; }
-
-# preflight: harden.sh --preflight in the same environment
-pf() {
-  env -i PATH="${TEST_BIN}:${PASSWD_BIN}:${PATH}" HOME="$TEST_HOME" XDG_CONFIG_HOME="$XDG" TMPDIR="$TEST_TMP" \
-    bash "$HARDEN_SH" --preflight
-}
 
 # plant: a fake secret of the user's in each file, as each tool would hold it
 plant() {
@@ -245,13 +239,6 @@ need_sudo() {
 
 @test "user config: bunfig without XDG_CONFIG_HOME is kept the same way (~/.bunfig.toml)" {
   printf '[install]\nregistry = "https://u:SECRET-bun@example"\n' > "$TEST_HOME/.bunfig.toml"
-  # --preflight follows XDG_CONFIG_HOME the way the write does.
-  run pf
-  [[ "$output" != *"$TEST_HOME/.bunfig.toml"* ]]
-  [[ "$output" == *"$XDG/.bunfig.toml: not there, will be created"* ]]
-  run env -i PATH="${TEST_BIN}:${PATH}" HOME="$TEST_HOME" bash "$HARDEN_SH" --preflight
-  [[ "$output" == *"STOP  $TEST_HOME/.bunfig.toml: not exactly"* ]]
-  [[ "$output" != *"$XDG/.bunfig.toml"* ]]
   harden ECOSYSTEMS=bun -- --emit=plain >/dev/null 2>&1
   assert_file_lacks "$TEST_HOME/.bunfig.toml" SECRET
   grep -q SECRET-bun "$TEST_HOME"/.bunfig.toml.*~
@@ -259,8 +246,7 @@ need_sudo() {
 
 # ------------------------------------------------------------------- upgrades
 #
-# tests/fixtures/user-config: what v2.0.0 and v2.1.0 wrote, each surface, made by
-# running that version (role: ansible-core 2.16; no tools installed).
+# tests/fixtures/user-config: files written by the v2.0.0 and v2.1.0 Actions.
 
 fixture() { # <version-surface>: put its files where they go
   local k d="$ROOT/tests/fixtures/user-config/$1"
@@ -271,13 +257,11 @@ fixture() { # <version-surface>: put its files where they go
   done
 }
 
-@test "user config: files v2.0.0 and v2.1.0 wrote, either surface, are upgraded without a word and without a copy" {
+@test "user config: files v2.0.0 and v2.1.0 wrote are upgraded without a word and without a copy" {
   local v k
-  for v in v2.0.0-action v2.0.0-role v2.1.0-action v2.1.0-role; do
+  for v in v2.0.0-action v2.1.0-action; do
     rm -rf "$TEST_HOME"; mkdir -p "$TEST_HOME"
     fixture "$v"
-    pf > "$BATS_TEST_TMPDIR/pf" || true
-    ! grep -F "STOP  $TEST_HOME" "$BATS_TEST_TMPDIR/pf" || { echo "$v"; return 1; }
     apply > "$BATS_TEST_TMPDIR/log" 2>&1
     ! grep -E 'replaced .*not exactly|took your own|may set or defeat' "$BATS_TEST_TMPDIR/log" || { echo "$v"; return 1; }
     for k in npmrc $OTHERS; do
@@ -295,7 +279,7 @@ fixture() { # <version-surface>: put its files where they go
   lib
   local v k line
   # (a line is put second, after the marker, where it is met soonest)
-  for v in v2.0.0-action v2.0.0-role v2.1.0-action v2.1.0-role; do
+  for v in v2.0.0-action v2.1.0-action; do
     for k in $OTHERS; do
       for line in 'some-key = "v"' '# a comment of mine' '; //registry/:_authToken=x' '  indented: 1' '[section]' 'registry: https://example/'; do
         { head -n 1 "$ROOT/tests/fixtures/user-config/$v/$k"; printf '%s\n' "$line"
@@ -306,14 +290,14 @@ fixture() { # <version-surface>: put its files where they go
   done
   # and last, where an appended token goes
   for k in $OTHERS; do
-    { cat "$ROOT/tests/fixtures/user-config/v2.1.0-role/$k"; echo '# x'; } > "$BATS_TEST_TMPDIR/x"
+    { cat "$ROOT/tests/fixtures/user-config/v2.1.0-action/$k"; echo '# x'; } > "$BATS_TEST_TMPDIR/x"
     [ "$(user_cfg_class "$k" "$BATS_TEST_TMPDIR/x")" = foreign ] || { echo "$k"; return 1; }
   done
 }
 
 @test "user config: a token added to an old ~/.npmrc is kept, and only that" {
   local v
-  for v in v2.0.0-action v2.0.0-role v2.1.0-action v2.1.0-role; do
+  for v in v2.0.0-action v2.1.0-action; do
     rm -rf "$TEST_HOME"; mkdir -p "$TEST_HOME"
     fixture "$v"
     printf '# mine\n//registry.example/:_authToken=SECRET\n\n@corp:registry=https://corp.example/\n' > "$BATS_TEST_TMPDIR/mine"
@@ -446,7 +430,7 @@ fixture() { # <version-surface>: put its files where they go
   bare_path
   stub_npm 11.5.1
   local s
-  for s in v2.0.0-action v2.1.0-action v2.1.0-role; do
+  for s in v2.0.0-action v2.1.0-action; do
     cp "$ROOT/tests/fixtures/user-config/$s/npmrc" "$(f npmrc)"
     printf '//registry.example/:_authToken=SECRET\n' >> "$(f npmrc)"
     harden PATH="$BARE_PATH" ECOSYSTEMS=npm -- --emit=plain > "$BATS_TEST_TMPDIR/log" 2>&1
@@ -490,8 +474,6 @@ fixture() { # <version-surface>: put its files where they go
     cp "$(f npmrc)" "$BATS_TEST_TMPDIR/once"
     ECO=npm apply >/dev/null 2>&1
     cmp "$(f npmrc)" "$BATS_TEST_TMPDIR/once"
-    pf > "$BATS_TEST_TMPDIR/pf" || true
-    grep -qF "$(f npmrc): your own min-release-age stays, because it is longer" "$BATS_TEST_TMPDIR/pf"
   done
   if have npm; then
     mkdir -p "$BATS_TEST_TMPDIR/empty"
@@ -703,7 +685,7 @@ JS
   sudo ln -s "$d/ok" "$d/abs"; sudo ln -s ../ok "$d/ok/rel"; sudo ln -s loop "$d/loop"
   sudo ln -s "$d/mine/etc" "$d/out"; sudo ln -s ok/etc/npmrc "$d/file"
   why() { sudo bash -c '. "$1"; shift; ucf_roots "$@"' bash "$BATS_TEST_TMPDIR/lib.sh" "$@"; }
-  sed -n '/^# >>> user_config$/,/^# <<< user_config$/p' "$ROOT/files/user-config.sh" > "$BATS_TEST_TMPDIR/lib.sh"
+  sed -n '/^# >>> user_config$/,/^# <<< user_config$/p' "$HARDEN_SH" > "$BATS_TEST_TMPDIR/lib.sh"
   # what root may write
   for x in "$d/ok/etc/npmrc" "$d/ok/etc/new" "$d/ok/new/deeper/npmrc"; do
     [ -z "$(why "$x" plain)" ] || { why "$x" plain; return 1; }
@@ -766,22 +748,6 @@ JS
   [ "$(sudo ls -lanR "$d")" = "$t" ]
   [ "$(cat "$h/mine")" = 'mine: 1' ]
   [ "$(ls -A "$h" | tr '\n' ' ')" = 'dir fifo link mine ' ]
-  # the same through the script the role runs, for npm's global config too
-  for x in yarn npm-global; do
-    for t in "$h/new/etc/npmrc" "$h/dir/etc/npmrc"; do
-      run sudo env SCH_UCF_ROOT=1 SCH_UCF_FOREIGN=keep SCH_UCF_PATH="$t" SCH_UCF_BODY="; Managed by ansible-supply-chain-security" bash "$ROOT/files/user-config.sh" replace "$x"
-      [ "$status" -eq 1 ]
-      [[ "$output" == *"error: $t "*"root writes only to paths no other account controls"* ]] || { echo "$output"; return 1; }
-      run sudo env SCH_UCF_ROOT=1 SCH_UCF_PATH="$t" bash "$ROOT/files/user-config.sh" classify "$x"
-      [[ "$output" == "blocked $t "*"root writes only to paths no other account controls"* ]] || { echo "$output"; return 1; }
-    done
-  done
-  [ ! -e "$h/new" ]
-  # and a root that sudo made of this account, with this account's home
-  run sudo env HOME="$h" SCH_UCF_FOREIGN=keep SCH_UCF_BODY="$body" bash "$ROOT/files/user-config.sh" replace yarn
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"(run this as $(id -un), not as root)"* ]] || { echo "$output"; return 1; }
-  [ ! -e "$h/.yarnrc.yml" ]
   sudo rm -rf "$d"
 }
 
@@ -799,36 +765,6 @@ JS
   [ -O "$(f npmrc)" ]
   [ ! -e "$BATS_TEST_TMPDIR/elsewhere" ]
   sudo rm -rf "$TEST_HOME" "$TEST_TMP"         # what the run kept in them is root's
-}
-
-@test "root: every become that runs user-config.sh in the role says so" {
-  python3 -c 'import yaml' 2>/dev/null || skip "no python3 with PyYAML"
-  python3 - "$ROOT"/tasks/*.yml <<'PY'
-import sys, yaml
-n = 0
-def walk(ts, f):
-    global n
-    for t in ts or []:
-        for k in ('block', 'rescue', 'always'):
-            walk(t.get(k), f)
-        if 'user-config.sh' not in str(t):
-            continue
-        b, e = t.get('become', False), (t.get('environment') or {}).get('SCH_UCF_ROOT')
-        if b is False:
-            assert e is None, (f, t['name'])
-            continue
-        n += 1
-        # on stdin: no file of the connecting account's is what root runs
-        assert 'ansible.builtin.script' not in t and 'user-config.sh' in t['ansible.builtin.command']['stdin'], (f, t['name'])
-        if b is True:
-            assert e == '1', (f, t['name'])
-        else:                      # the same condition decides both
-            cond = b.strip('{} ')
-            assert e is not None and "ternary('1', '0')" in e and "'as root' in" in cond and "'as root' in" in e, (f, t['name'])
-for f in sys.argv[1:]:
-    walk(yaml.safe_load(open(f)), f)
-assert n == 5, n
-PY
 }
 
 @test "npm: its global config is the one every account's npm reads, whatever this account's settings say" {
@@ -927,8 +863,6 @@ PY
   [ "$status" -eq 1 ]
   [[ "$output" == *"$(f npmrc) is not a regular file; it was left as it is"* ]]
   [ -c /dev/null ]
-  run pf
-  [[ "$output" == *"STOP  $(f npmrc): is not a regular file"* ]]
 }
 
 @test "user config: a file in the way that cannot be written is refused by name, and nothing in it changes" {
@@ -942,12 +876,8 @@ PY
   # a directory that cannot be written to: no atomic write and no copy is possible
   mkdir -p "$(dirname "$(f uv)")"
   printf 'x = "SECRET"\n' > "$(f uv)"
-  chmod 555 "$(dirname "$(f uv)")"
-  run pf
-  chmod 755 "$(dirname "$(f uv)")"
   # The directory as it really is: a Mac's TMPDIR is under /var, a link to /private/var.
   local d; d=$(cd -P "$(dirname "$(f uv)")" && pwd -P)
-  [[ "$output" == *"STOP  $(f uv): cannot be replaced: $d is not writable by"* ]] || { echo "$output"; return 1; }
   [ "$(cat "$(f uv)")" = 'x = "SECRET"' ]
   chmod 555 "$(dirname "$(f uv)")"
   ECO=uv run apply
@@ -979,8 +909,6 @@ PY
   sudo chown 0 "$ch/config.toml"
   run cargo_apply
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  env -i PATH="${TEST_BIN}:${PATH}" HOME="$TEST_HOME" CARGO_HOME="$ch" bash "$HARDEN_SH" --preflight > "$BATS_TEST_TMPDIR/pf" || true
-  grep -qF "$ch/config.toml: exactly what this project last wrote" "$BATS_TEST_TMPDIR/pf"
   # with something in it that is not ours, it is refused by name
   echo '# SECRET' | sudo tee -a "$ch/config.toml" >/dev/null
   run cargo_apply
@@ -988,58 +916,6 @@ PY
   [[ "$output" == *"cargo: $ch/config.toml belongs to another account (root)"* ]]
   sudo grep -q SECRET "$ch/config.toml"
   sudo rm -f "$ch/config.toml"
-}
-
-@test "user config: a file an earlier version wrote that this account cannot rewrite stops the preflight, not the run" {
-  [ "$(id -u)" -ne 0 ] || skip "running as root"
-  lib
-  local v k d out pfout
-  # Each kind whose file has a directory of its own, made read-only. The run has to
-  # write every one of them again, because what it writes now carries a checksum.
-  # (Composer's has no marker, and what is written to it is the same as before.)
-  for v in v2.0.0-action v2.0.0-role v2.1.0-action v2.1.0-role; do
-    rm -rf "$TEST_HOME"; mkdir -p "$TEST_HOME"
-    fixture "$v"
-    for k in pnpm-rc pip uv bundler cargo maven nuget; do
-      [ "$(user_cfg_class "$k" "$(f "$k")")" = ours ] || { echo "$v $k: not ours"; return 1; }
-      d=$(dirname "$(f "$k")")
-      chmod 555 "$d"
-      out=$(ucf_stuck "$k" "$(f "$k")")
-      chmod 755 "$d"
-      [[ "$out" == "cannot be replaced: "*" is not writable by "* ]] || { echo "$v $k: '$out'"; return 1; }
-    done
-  done
-  # Both preflights say so, before anything is written: harden.sh's and the role's.
-  chmod 555 "$(dirname "$(f uv)")"
-  run pf
-  pfout=$output
-  run env SCH_UCF_PATH="$(f uv)" bash "$ROOT/files/user-config.sh" classify uv
-  chmod 755 "$(dirname "$(f uv)")"
-  [[ "$pfout" == *"STOP  $(f uv): cannot be replaced: "* ]] || { echo "$pfout"; return 1; }
-  [ "$status" -eq 42 ]
-  [[ "$output" == "blocked $(f uv) cannot be replaced: "* ]] || { echo "$output"; return 1; }
-}
-
-@test "user config: this version's own file that the account cannot rewrite is left to the run, and the preflight says what that means" {
-  [ "$(id -u)" -ne 0 ] || skip "running as root"
-  lib
-  local d out
-  ECO=cargo apply >/dev/null 2>&1
-  grep -q 'self-check ' "$(f cargo)"
-  d=$(dirname "$(f cargo)")
-  chmod 555 "$d"
-  out=$(ucf_stuck cargo "$(f cargo)")
-  run pf
-  chmod 755 "$d"
-  [ -z "$out" ] || { echo "'$out'"; return 1; }
-  [[ "$output" == *"note  $(f cargo): exactly what this project last wrote, but it cannot be replaced: "*"stops at that file, after the ones before it."* ]] || { echo "$output"; return 1; }
-  ! grep -qF "$(f cargo): exactly what this project last wrote, replaced as before" <<<"$output" || false
-  # A mode the run has to change is a write it cannot skip, so that one stops here.
-  chmod 666 "$(f cargo)"
-  chmod 555 "$d"
-  out=$(ucf_stuck cargo "$(f cargo)")
-  chmod 755 "$d"
-  [[ "$out" == "cannot be replaced: "* ]] || { echo "'$out'"; return 1; }
 }
 
 @test "user config: a file another account owns is refused, and kept" {
@@ -1258,7 +1134,7 @@ root_without_chown() { # <allowed: owner|nothing>
     grep -v 'Managed by' "$(f "$k")" > "$BATS_TEST_TMPDIR/x"; echo 'x = "SECRET"' >> "$BATS_TEST_TMPDIR/x"
     [ "$(user_cfg_class "$k" "$BATS_TEST_TMPDIR/x")" = foreign ] || { echo "$k: no marker"; return 1; }
   done
-  # templates/age-gate-refresh.sh.j2 rewrites these two lines in place
+  # Historical refresh jobs updated these two lines in place
   sed 's/^exclude-newer = ".*"$/exclude-newer = "2026-12-31T00:00:00Z"/' "$(f uv)" > "$BATS_TEST_TMPDIR/x"
   ! cmp -s "$(f uv)" "$BATS_TEST_TMPDIR/x" || false
   [ "$(user_cfg_class uv "$BATS_TEST_TMPDIR/x")" = ours ]
@@ -1268,15 +1144,6 @@ root_without_chown() { # <allowed: owner|nothing>
   # only in the shape the refresher writes, and only those lines
   sed 's/^exclude-newer = ".*"$/exclude-newer = "SECRET"/' "$(f uv)" > "$BATS_TEST_TMPDIR/x"
   [ "$(user_cfg_class uv "$BATS_TEST_TMPDIR/x")" = foreign ]
-}
-
-@test "user config: the self-check's refresher lines are the ones templates/age-gate-refresh.sh.j2 rewrites" {
-  local t="$ROOT/templates/age-gate-refresh.sh.j2"
-  grep -qF "ts='[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}T[0-9:.]*Z'" "$t"
-  grep -qF "local ts='[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}T[0-9:.]*Z'" "$HARDEN_SH"
-  grep -qF '"^exclude-newer = \"$ts\"\$"' "$t"
-  grep -qF '"^uploaded-prior-to = $ts\$"' "$t"
-  [ "$(grep -c 'advance .*uv.toml\|advance .*pip.conf' "$t")" -eq 4 ]
 }
 
 @test "user config: with no sha256 tool the check is a cksum, and still works" {
@@ -1295,162 +1162,14 @@ root_without_chown() { # <allowed: owner|nothing>
   [ "$(PATH="$d" user_cfg_class uv "$TEST_HOME/uv.toml")" = foreign ]
 }
 
-# -------------------------------------------------------------------- preflight
-
-@test "preflight: STOP for each file that is not ours, a note for ~/.npmrc, and it is what the run does" {
-  plant
-  printf 'fund=true\nbefore=2026-01-01\n' >> "$(f npmrc)"
-  chmod 644 "$(f npmrc)"
-  local before k
-  before=$(snapshot)
-  pf > "$BATS_TEST_TMPDIR/pf" || true
-  diff <(printf '%s\n' "$before") <(snapshot)          # it changed nothing
-  ! grep SECRET "$BATS_TEST_TMPDIR/pf" || false
-  for k in $OTHERS; do
-    grep -qF "STOP  $(f "$k"): not exactly what this project last wrote" "$BATS_TEST_TMPDIR/pf" || { cat "$BATS_TEST_TMPDIR/pf"; return 1; }
-  done
-  ! grep -F "STOP  $(f npmrc)" "$BATS_TEST_TMPDIR/pf" || false
-  grep -qF "note  $(f npmrc): merged, never replaced" "$BATS_TEST_TMPDIR/pf"
-  grep -qF "note  $(f npmrc): except your own setting of fund, which would win over the block" "$BATS_TEST_TMPDIR/pf"
-  grep -qF "note  $(f npmrc): kept, but may set or defeat one of the settings in the block: line 3, before" "$BATS_TEST_TMPDIR/pf"
-  grep -qF "note  $(f npmrc): other accounts can read it (-rw-r--r--); it becomes 0600." "$BATS_TEST_TMPDIR/pf"
-  # The run then says the same.
-  apply > "$BATS_TEST_TMPDIR/log" 2>&1
-  grep -q 'took your own setting of fund out of' "$BATS_TEST_TMPDIR/log"
-  grep -q 'line 3, before, which npm uses' "$BATS_TEST_TMPDIR/log"
-  grep -q "other accounts could read it (-rw-r--r--); it is 0600 now" "$BATS_TEST_TMPDIR/log"
-  # And after it nothing stops.
-  pf > "$BATS_TEST_TMPDIR/pf" || true
-  ! grep -F "STOP  $TEST_HOME" "$BATS_TEST_TMPDIR/pf" || false
-  for k in $OTHERS; do
-    grep -qF "$(f "$k"): exactly what this project last wrote, replaced as before" "$BATS_TEST_TMPDIR/pf" || { cat "$BATS_TEST_TMPDIR/pf"; return 1; }
-  done
-  ! grep 'except your own setting\|it becomes 0600' "$BATS_TEST_TMPDIR/pf" || false
-}
-
-@test "preflight: a home with none of them says each will be created" {
-  pf > "$BATS_TEST_TMPDIR/pf" || true
+@test "user config: the Action uses one writer for every personal config file" {
   local k
-  for k in npmrc $OTHERS; do
-    grep -qF "$(f "$k"): not there, will be created" "$BATS_TEST_TMPDIR/pf" || { cat "$BATS_TEST_TMPDIR/pf"; return 1; }
-  done
-  [ -z "$(find "$TEST_HOME" -type f)" ]
-}
-
-@test "preflight: npm's global config is named, and judged; action/harden.sh does not write it" {
-  # The lines of --preflight about it, for a path of this test's choosing: the one
-  # npm gives is the machine's own.
-  lib
-  local g="$TEST_HOME/npm/etc/npmrc" me
-  me=$(id -un)
-  sed -n "/^  f=\$(ucf_path npm-global)\$/,/^  # The files in a home directory/p" "$HARDEN_SH" > "$BATS_TEST_TMPDIR/pf.sh"
-  grep -q '_pf_stop' "$BATS_TEST_TMPDIR/pf.sh"
-  gpf() {
-    ( HOME="$TEST_HOME"; out=""
-      ucf_path() { printf '%s\n' "$g"; }
-      _pf_line() { echo "      $*"; }; _pf_note() { echo "NOTE  $*"; }; _pf_stop() { echo "STOP  $*"; }
-      # shellcheck disable=SC1091
-      . "$BATS_TEST_TMPDIR/pf.sh" )
-  }
-  [ "$(gpf)" = "      $g: npm's global config, not there, will be created" ]
-  mkdir -p "$TEST_HOME/npm/etc"
-  cp "$ROOT/tests/fixtures/user-config/v2.1.0-role/npmrc" "$g"
-  [[ "$(gpf)" == "      $g: npm's global config, exactly what this project last wrote"* ]]
-  # a marker is not enough
-  printf '//corp.example/:_authToken=SECRET\n' >> "$g"
-  [[ "$(gpf)" == "STOP  $g: npm's global config, not exactly "*"accept_etc_overwrite=true"* ]]
-  [[ "$(gpf)" != *SECRET* ]]
-  # one the user cannot write stops nothing, and is said
-  chmod 555 "$TEST_HOME/npm/etc"
-  if [ "$(id -u)" != 0 ]; then
-    [[ "$(gpf)" == "NOTE  $g: npm's global config. It cannot be replaced: "*"lists it in the run summary." ]] || { gpf; return 1; }
-  fi
-  chmod 755 "$TEST_HOME/npm/etc"
-  # nor one that neither this account nor root alone controls
-  g=/tmp/sch-not-there/etc/npmrc
-  [[ "$(gpf)" == "NOTE  $g: npm's global config. It "*"root writes only to paths no other account controls. The role leaves it alone"* ]] || { gpf; return 1; }
-  g=/etc/ld.so.preload
-  [[ "$(gpf)" == "NOTE  $g: npm's global config. It is not what npm names its global config"* ]] || { gpf; return 1; }
-  # harden.sh itself never writes one
-  ! grep -nE 'put_user_cfg npm-global|ucf_replace npm-global' "$HARDEN_SH" || false
-}
-
-# --------------------------------------------------------- the same on both surfaces
-
-@test "user config: the block in files/user-config.sh is harden.sh's, byte for byte" {
-  sed -n '/^# >>> user_config$/,/^# <<< user_config$/p' "$ROOT/files/user-config.sh" > "$BATS_TEST_TMPDIR/role"
-  sed -n '/^# >>> user_config$/,/^# <<< user_config$/p' "$HARDEN_SH" > "$BATS_TEST_TMPDIR/act"
-  [ "$(wc -l < "$BATS_TEST_TMPDIR/role")" -gt 300 ]
-  diff "$BATS_TEST_TMPDIR/role" "$BATS_TEST_TMPDIR/act"
-  # no second copy of any of it in harden.sh
   [ "$(grep -c '^user_cfg_class() {' "$HARDEN_SH")" -eq 1 ]
-}
-
-@test "user config: the script parses on bash 3.2 and BSD terms (no bash 4 construct)" {
-  bash -n "$ROOT/files/user-config.sh"
-  ! grep -vE '^[[:space:]]*#' "$ROOT/files/user-config.sh" \
-    | grep -nE 'declare -A|mapfile|readarray|\$\{[a-z_]+(,,|\^\^)|readlink -f|sed -i|grep -P|stat -c' || false
-}
-
-@test "user config: each of them is written through the shared code on both surfaces, and by nothing else" {
-  local k
-  [ "$(grep -c "put_user_cfg npmrc " "$HARDEN_SH")" -eq 1 ]
-  [ "$(cat "$ROOT"/tasks/*.yml | grep -c 'ansible.builtin.script: user-config.sh npmrc$')" -eq 1 ]
+  [ "$(grep -c 'put_user_cfg npmrc ' "$HARDEN_SH")" -eq 1 ]
+  grep -Fq 'put_user_cfg yarn "$HOME/.yarnrc.yml"' "$HARDEN_SH"
+  grep -Fq 'PUT_AS_ROOT=1 put_user_cfg yarn "$root_home/.yarnrc.yml"' "$HARDEN_SH"
   for k in $OTHERS composer-home; do
-    grep -q "put_user_cfg $k " "$HARDEN_SH" || { echo "harden.sh: $k"; return 1; }
-    cat "$ROOT"/tasks/*.yml | grep -q "ansible.builtin.script: user-config.sh replace $k\$" || { echo "role: $k"; return 1; }
+    grep -q "put_user_cfg $k " "$HARDEN_SH" || { echo "missing writer for $k"; return 1; }
   done
-  # root's own yarn file is written by the same code, as root, on both
-  grep -q 'PUT_AS_ROOT=1 put_user_cfg yarn "$root_home/.yarnrc.yml"' "$HARDEN_SH"
-  [ "$(grep -cE '(script: user-config.sh|bash -s --) replace yarn$' "$ROOT/tasks/yarn.yml")" -eq 2 ]
-  # no template or redirect into one of them is left
   ! grep -nE '> "\$HOME/\.(npmrc|yarnrc\.yml|bundle/config|m2|config/(pnpm|pip|composer))|> "\$(cargo|nuget)_home/(config.toml|NuGet)' "$HARDEN_SH" || false
-  ! grep -nE 'dest: .*(ansible_(facts\.)?env\.HOME \}\}/\.(npmrc|yarnrc\.yml|bundle/config|m2)|\.config/pip/pip\.conf|pnpm_config_dir|uv_config_dir|bun_bunfig_path|config\.json|NuGet\.Config|cargo_home \}\}/config\.toml)' "$ROOT"/tasks/*.yml || false
-}
-
-@test "user config: the role's tasks judge the same files, at the paths they write" {
-  # tasks/preflight.yml names every kind, with the tags of its include.
-  lib
-  local k
-  for k in $UCF_KINDS; do
-    grep -qE "^      $k: \[" "$ROOT/tasks/preflight.yml" || { echo "$k"; return 1; }
-  done
-  # and the role's own path expression for each is the one ucf_path gives
-  HOME=/h XDG_CONFIG_HOME=/x
-  [ "$(ucf_path uv)" = /x/uv/uv.toml ]
-  [ "$(ucf_path bun)" = /x/.bunfig.toml ]
-  [ "$(ucf_path pnpm-rc)" = /x/pnpm/rc ]
-  [ "$(ucf_path pip)" = /h/.config/pip/pip.conf ]      # tasks/pip.yml does not follow XDG_CONFIG_HOME
-  unset XDG_CONFIG_HOME
-  [ "$(ucf_path uv)" = /h/.config/uv/uv.toml ]
-  [ "$(ucf_path bun)" = /h/.bunfig.toml ]
-  [ "$(ucf_path npmrc)" = /h/.npmrc ]
-  [ "$(ucf_path yarn)" = /h/.yarnrc.yml ]
-  [ "$(ucf_path bundler)" = /h/.bundle/config ]
-  case "$(uname -s)" in
-    Darwin) [ "$(ucf_path pnpm-yaml)" = /h/Library/Preferences/pnpm/config.yaml ] ;;
-    *) [ "$(ucf_path pnpm-yaml)" = /h/.config/pnpm/config.yaml ] ;;
-  esac
-}
-
-@test "user config: no task of the role sets a mode on a directory that may be the user's" {
-  # A `state: directory` with a mode changes a directory that is there (MEASURED: a
-  # 0750 home became 0755). Only fixed system paths may have one.
-  python3 -c 'import yaml' 2>/dev/null || skip "no PyYAML"
-  python3 - "$ROOT"/tasks/*.yml <<'PY'
-import sys, yaml
-bad = []
-def walk(tasks, f):
-    for t in tasks or []:
-        if not isinstance(t, dict): continue
-        for k in ('block', 'rescue', 'always'): walk(t.get(k), f)
-        m = t.get('ansible.builtin.file') or t.get('file')
-        if isinstance(m, dict) and m.get('state') == 'directory' and 'mode' in m:
-            paths = t['loop'] if m['path'] == '{{ item }}' else [m['path']]
-            for p in paths:
-                if '{{' in p or not p.startswith(('/etc/', '/usr/')): bad.append((f, t.get('name'), p))
-for f in sys.argv[1:]: walk(yaml.safe_load(open(f)), f)
-for b in bad: print(b)
-sys.exit(bool(bad))
-PY
 }

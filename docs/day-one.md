@@ -1,5 +1,7 @@
 # Day one on a hardened host
 
+> Historical reference for v2. For current behavior and commands, use the [v3 guide](v3/README.md).
+
 Things a developer runs into in the first days, what each looks like, and the
 way through. Most of these errors do not mention this role, so they are listed
 here by what you see.
@@ -208,5 +210,4 @@ package unpacks the real binary over the wrapper. On the VM tests an apt
 reinstall of composer did exactly that; `supply-chain-verify` reported it, and
 re-applying the role restored the wrapper.
 
-Re-apply the role after installing, reinstalling or upgrading a package
-manager, and run `supply-chain-verify` afterwards.
+After changing a package manager, run `sch verify` from the same shell as the tool.

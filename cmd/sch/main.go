@@ -216,7 +216,7 @@ apply and preflight take:
   --env-layer                   write the env layer (default true): /etc/profile.d/supply-chain-hardening.sh
                                 and /etc/environment; on macOS a block in /etc/zshenv, which only zsh reads
   --podman                      write /etc/containers/policy.json and registries.conf
-  --agent-host                  enable agent-host defaults (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
+  --agent-host                  system-wide defaults for dedicated agent hosts (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
   --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
@@ -228,6 +228,7 @@ apply and preflight take:
   --skip-refused                (apply) apply clean steps and leave refused files untouched (exits 1 if any refused)
 
 verify takes:
+  --home-only                   root only, compare home files with the personal record (no tools)
   --strict                      also exit 1 on any WEAK row
   --verbose, -v                 print full rationale for every row
   --json                        emit machine-readable JSON document on stdout
@@ -289,6 +290,7 @@ func (o optBool) Set(s string) error {
 }
 
 type flags struct {
+	scopes                   *sharedFiles
 	opts                     root.Options
 	planPath                 string
 	homeOnly                 bool
@@ -306,7 +308,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
 	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write the env layer ("+root.EnvLayerFile()+")")
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
-	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "enable agent-host defaults")
+	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide defaults for dedicated agent hosts")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
 	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in the env layer")
 	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
@@ -413,6 +415,25 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintln(stderr, "sch: "+err.Error())
 		return 2
 	}
+	// Announce the effective choices before the privileged step. The two
+	// variables can be overridden independently of the profile.
+	if names := f.opts.EnvOnlyVars(); len(names) != 0 {
+		warning := "system-wide setting for all users who load the system profile: " + strings.Join(names, ", ") + "."
+		if slices.Contains(names, "PYTHONSAFEPATH") {
+			warning += " Python sibling imports can fail."
+		}
+		if slices.Contains(names, "UV_EXCLUDE_NEWER") {
+			warning += " uv can override a project cutoff."
+		}
+		if f.dryRun {
+			notes = append(notes, warning)
+		} else {
+			fmt.Fprintln(stderr, "sch: "+warning)
+		}
+	}
+	if preflight && euid != 0 && !f.homeOnly {
+		notes = append(notes, "this preview does not test sudo access. For user files only, run sch preflight --home-only")
+	}
 	// POL1-3: a stop signal ends the user half between steps, and its record
 	// is written for the steps done (recordUser).
 	ex.Stop = stopCtx()
@@ -443,8 +464,20 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	//     0 writes). Otherwise invoke root-apply once; root runs its own internal
 	//     dry-run check before writing anything, and if root refuses (without
 	//     --skip-refused) the user half is not written either.
-	if f.planPath == "" {
-		ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+	// Every built-in user write depends on a usable recovery record.
+	// --skip-refused cannot make a missing prerequisite safe to ignore.
+	loadHistory := func() *report.Result {
+		if f.planPath != "" || len(p.Steps) == 0 {
+			return nil
+		}
+		var refusal *report.Result
+		f.scopes, refusal = loadUserFiles(r, ex, euid, pr, f)
+		return refusal
+	}
+	if refusal := loadHistory(); refusal != nil {
+		report.Print(stdout, []report.Result{*refusal})
+		printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+		return 1
 	}
 	dry := ex.DryRun
 	ex.DryRun = true
@@ -453,13 +486,30 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	// MAC2-2: the per-user record is judged with the rest of the user half.
 	var recRefusal *report.Result
 	if f.planPath == "" {
-		if recRefusal = userRecordCheck(r, ex, euid, pr, f, p, userRs); recRefusal != nil {
+		if recRefusal = userRecordCheck(r, ex, euid, f, p, userRs); recRefusal != nil {
 			rr := *recRefusal
 			rr.Index = len(userRs) + 1
 			userRs = append(userRs, rr)
 		}
 	}
 	userRefused := report.AnyRefused(userRs)
+
+	writeUser := func() {
+		betweenCheckAndWrite()
+		if refusal := loadHistory(); refusal != nil {
+			userRs, userRefused = []report.Result{*refusal}, true
+			return
+		}
+		userRs = ex.Apply(p)
+		// Record every successful step even if another was refused.
+		if f.planPath == "" {
+			var note string
+			if userRs, note = recordUser(r, ex, euid, f, p, userRs, recRefusal); note != "" {
+				notes = append(notes, note)
+			}
+		}
+		userRefused = report.AnyRefused(userRs)
+	}
 
 	var rootRs []report.Result
 	var rootOut bytes.Buffer
@@ -487,6 +537,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			if sch, rootErr = rootSch(r); rootErr == nil {
 				rootErr = runRootHelper(sch, f.opts, true, &rootOut, stderr)
 			}
+			if rootErr != nil && rootOut.Len() == 0 {
+				notes = append(notes, personalHint)
+			}
 			_, _, n := parseReportSummary(rootOut.String())
 			rootRefused = rootErr != nil || n > 0
 		}
@@ -511,18 +564,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		default:
-			betweenCheckAndWrite()
-			if f.planPath == "" {
-				ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
-			}
-			userRs = ex.Apply(p)
-			if f.planPath == "" {
-				var note string
-				if userRs, note = recordUser(r, ex, euid, pr, f, p, userRs, recRefusal); note != "" {
-					notes = append(notes, note)
-				}
-			}
-			userRefused = report.AnyRefused(userRs)
+			writeUser()
 			rootRs, rootOut = nil, bytes.Buffer{}
 			switch {
 			case f.homeOnly:
@@ -561,6 +603,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			report.Print(stdout, userRs)
 			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
 			fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
+			fmt.Fprintln(stderr, "sch: "+personalHint)
 			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
@@ -594,6 +637,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			switch {
 			case rootSilent:
 				fmt.Fprintln(stderr, "sch: the root half failed without reporting results; your files were not changed")
+				fmt.Fprintln(stderr, "sch: "+personalHint)
 			case rAnyChanged:
 				fmt.Fprintln(stderr, "sch: a root step was refused after partial changes; your files were not changed")
 			default:
@@ -602,21 +646,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
-		betweenCheckAndWrite()
-		if f.planPath == "" {
-			ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
-		}
-		userRs = ex.Apply(p)
-		// P2C1-13: record every user file that actually succeeded even if a
-		// racing refusal hit another file, so `sch remove` can revert them.
-		// saveUserRecord ignores refused/skipped/kept/CreateOnly-kept steps.
-		if f.planPath == "" {
-			var note string
-			if userRs, note = recordUser(r, ex, euid, pr, f, p, userRs, recRefusal); note != "" {
-				notes = append(notes, note)
-			}
-		}
-		userRefused = report.AnyRefused(userRs)
+		writeUser()
 	}
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
@@ -755,11 +785,11 @@ const skipRefusedRecordWording = "not written; the files not refused were (--ski
 // file step was refused for an inherited entry, the record's refusal is the
 // first such refusal, and lists the directories the run made that pass the
 // entry on.
-func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, rs []report.Result, refusal *report.Result) ([]report.Result, string) {
+func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *plan.Plan, rs []report.Result, refusal *report.Result) ([]report.Result, string) {
 	note := ""
 	judged := refusal != nil
 	if refusal == nil {
-		note, refusal = saveUserRecord(r, ex, euid, pr, f, p, rs)
+		note, refusal = saveUserRecord(r, ex, euid, f, p, rs)
 	}
 	if refusal == nil {
 		return rs, note
@@ -936,6 +966,10 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		var pr probe.Result
 		if uid != 0 {
 			pr = runProbe(r, ex.Policy, home)
+			local := filepath.Join(home, ".config")
+			if pr.XDGConfigHome != "" && !underHome(home, pr.XDGConfigHome) && sameUserDirectory(r, ex.Policy, pr.XDGConfigHome, local) {
+				pr.XDGConfigHome = local
+			}
 		}
 		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, hs.jvm, f, pr)
 		return p, ex, pr, append(homeNotes, notes...), err
@@ -1129,9 +1163,24 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
 	// and non-login/non-PAM shells; omits GOFLAGS=-mod=readonly).
-	addWrite(goEnvPath(home, xdg), "go-env", "0644", "", render.GoEnvMarker, "go toolchain and checksum hardening", false)
+	// Decision 39: an existing go/env keeps every key it sets; sch adds the
+	// ones it does not set (after a 0600 copy, for remove). DECISION FOR ERIC
+	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
+	ensureParent(goEnvPath(home, xdg))
+	steps = append(steps, plan.Step{
+		Op:      plan.WriteFile,
+		Dest:    goEnvPath(home, xdg),
+		Content: strPtr("go-env"),
+		Owner:   own,
+		Mode:    "0644",
+		Merge:   plan.MergeGoEnv,
+		Reason:  "go toolchain and checksum hardening",
+	})
 
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
+	// The gates are v2's role's: mvn, gradle, dotnet or java found on the
+	// searched PATH whoever else could write it, or an executable
+	// $JAVA_HOME/bin/java, with nothing run (probe, decision 68).
 	// Maven and Gradle take their home from the JVM's user.home, which is the
 	// account's passwd home, not $HOME (as v2: docs/limitations.md). Their
 	// files go there. Where that is outside the directory this run may write
@@ -1352,7 +1401,9 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	default:
 		ch = dotDir
 	}
-	if ch != base && (!inHome || underHome(home, ch)) {
+	// The base and extra names can reach the same config.json. A
+	// duplicate write would give a single record conflicting histories.
+	if ch != "" && ch != base && (!inHome || underHome(home, ch)) && !sameUserDirectory(r, pol, base, ch) {
 		extra = ch
 	}
 	return base, extra
@@ -1521,6 +1572,8 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	report.Print(stdout, rs)
 	return exit(report.AnyRefused(rs))
 }
+
+const personalHint = "if sudo is unavailable, preview user files with sch preflight --home-only. sch apply --home-only omits system files and the environment layer"
 
 // installHint is the one line that says how to get a root-trusted sch.
 const installHint = "install sch as root: sudo install -o root -g 0 -m 0755 ./sch /usr/local/bin/sch"

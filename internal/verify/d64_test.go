@@ -149,7 +149,7 @@ func TestD64_NodeCompileCache(t *testing.T) {
 // they are not the tool's default, and only while that tool is found. The
 // golang images' GOPATH=/go is named.
 func TestD64_Locations(t *testing.T) {
-	gotool := map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}
+	gotool := map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}
 	poetry := map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}
 	uv := map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}}
 	cases := []d64Case{
@@ -215,13 +215,13 @@ func TestD64_Switches(t *testing.T) {
 		{"BUNDLE_CONFIG", map[string]string{"BUNDLE_CONFIG": "/work/zzv/config"}, bundlerRows, []string{"BUNDLE_CONFIG"}},
 		{"BUNDLE_CONFIG its own", map[string]string{"BUNDLE_CONFIG": "/home/u/.bundle/config"}, nil, nil},
 	})
-	cargo := d58Setup{tools: map[string]map[string]string{"cargo": {"--version": "cargo 1.100.1\n"}}, rows: cargoRows,
+	cargo := d58Setup{tools: map[string]map[string]string{"cargo": {"--version": "cargo 1.100.1\n"}}, rows: cargoRows, gapAtRest: true,
 		files: map[string]string{"/home/u/.cargo/cooldown.toml": "[registry]\nglobal-min-publish-age = \"3 days\"\n"}}
 	d58Check(t, cargo, []d58Case{
 		{"overlay", map[string]string{"__CARGO_TEST_DEPENDENCY_CONFUSION_VULNERABILITY_DO_NOT_USE_THIS": "sparse+https://index.crates.io/=/work/zzv"}, cargoRows, []string{"__CARGO_TEST_DEPENDENCY_CONFUSION_VULNERABILITY_DO_NOT_USE_THIS"}},
 		{"source replacement", map[string]string{"CARGO_SOURCE_CRATES_IO_REPLACE_WITH": "zzv"}, cargoRows, []string{"CARGO_SOURCE_CRATES_IO_REPLACE_WITH"}},
 	})
-	gotool := map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}
+	gotool := map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}
 	d58Check(t, d58Setup{tools: gotool, rows: goRows[:1]}, []d58Case{
 		{"GOFLAGS quoted -modfile", map[string]string{"GOFLAGS": `-mod=mod "-modfile=/work/zzv a/go.mod"`}, goRows[:1], []string{"GOFLAGS"}},
 		{"GOFLAGS unclosed quote", map[string]string{"GOFLAGS": `'-mod=mod`}, goRows[:1], []string{"GOFLAGS"}},
@@ -250,7 +250,7 @@ func TestD64_Switches(t *testing.T) {
 // path is. CONTROL: on Linux it passes on 890fd24 too (the Linux default
 // was right there); the darwin case is the fix, run by the macOS CI.
 func TestD64_GoenvDefault(t *testing.T) {
-	gotool := map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}
+	gotool := map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}
 	own, other := "/home/u/.config/go/env", "/home/u/Library/Application Support/go/env"
 	if goosDarwin {
 		own, other = other, own

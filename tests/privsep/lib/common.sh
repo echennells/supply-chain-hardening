@@ -100,15 +100,6 @@ as_root_home() {
   env -i "${ENVV[@]}" "$@"
 }
 
-# The role, applied the way AGENTS.md says, by the deploying user from its
-# checkout. The accept_* switches let planted foreign config files reach the
-# copy-aside code instead of stopping the play (with no foreign file, as in a
-# control run, they change nothing).
-ROLE_ARGS=(site.yml --limit localhost -e accept_user_config_overwrite=true -e accept_etc_overwrite=true)
-role_apply() {
-  (cd "$SCH_DEV" && as_dev ansible-playbook "${ROLE_ARGS[@]}")
-}
-
 # A workspace (a checkout another account owns, as in a CI container job
 # where the runner's uid owns it). The checkout trap fills it with hostile
 # files; without traps it is an ordinary tiny project.

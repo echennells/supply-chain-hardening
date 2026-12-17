@@ -1,5 +1,7 @@
 # Getting a cooldown-capable Composer and Bundler, per distro
 
+> Historical reference for v2. For current behavior and commands, use the [v3 guide](v3/README.md).
+
 Both tools have a publish-age **cooldown**, the defense against installing a
 *freshly-published, not-yet-flagged* compromised version:
 

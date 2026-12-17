@@ -27,6 +27,15 @@ func swapLoop(t *testing.T, tr *testfs.Tree, a, b string, stop *atomic.Bool) {
 	}
 }
 
+// swapping runs swapLoop until the test ends, and waits for it then, so it
+// never reports after the test, or its tree, is gone.
+func swapping(t *testing.T, tr *testfs.Tree, a, b string) {
+	var stop atomic.Bool
+	done := make(chan struct{})
+	go func() { defer close(done); swapLoop(t, tr, a, b, &stop) }()
+	t.Cleanup(func() { stop.Store(true); <-done })
+}
+
 func ino(tr *testfs.Tree, p string) uint64 { st, _ := tr.Stat(p); return uint64(st.Ino) }
 
 func TestRaceDirSwap(t *testing.T) {
@@ -37,9 +46,7 @@ func TestRaceDirSwap(t *testing.T) {
 	tr.File("/d/y/f", "bad", 0, 0, 0o644) // ...holding a root file it can swap at will
 	good, bad := ino(tr, "/d/x/f"), ino(tr, "/d/y/f")
 	r := resolver(t, tr)
-	var stop atomic.Bool
-	go swapLoop(t, tr, "/d/x", "/d/y", &stop)
-	defer stop.Store(true)
+	swapping(t, tr, "/d/x", "/d/y")
 	n, okN := 0, 0
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); n++ {
 		h, err := r.OpenFile("/d/x/f", trust.Root())
@@ -68,9 +75,7 @@ func TestRaceLinkSwap(t *testing.T) {
 	tr.Link("/d/ul", "z", u, u) // a user's link to another trusted place
 	bad := ino(tr, "/d/z/f")
 	r := resolver(t, tr)
-	var stop atomic.Bool
-	go swapLoop(t, tr, "/d/l", "/d/ul", &stop)
-	defer stop.Store(true)
+	swapping(t, tr, "/d/l", "/d/ul")
 	n := 0
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); n++ {
 		h, err := r.OpenFile("/d/l/f", trust.Root())
@@ -91,9 +96,7 @@ func TestRaceFileKindSwap(t *testing.T) {
 	tr.Dirs("/d/dd")
 	tr.File("/d/f", "file", 0, 0, 0o644)
 	r := resolver(t, tr)
-	var stop atomic.Bool
-	go swapLoop(t, tr, "/d/f", "/d/dd", &stop)
-	defer stop.Store(true)
+	swapping(t, tr, "/d/f", "/d/dd")
 	n := 0
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); n++ {
 		h, err := r.OpenFile("/d/f", trust.Root())

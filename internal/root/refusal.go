@@ -42,9 +42,26 @@ const (
 // prints it as it is: the way out can be pasted into a shell as printed,
 // whatever bytes the path holds (P2D2-6).
 func Refusal(dest, what string, entry RecordEntry, present func(name string) bool) string {
+	return (RemovalContext{Entry: entry}).Refusal(dest, what, present)
+}
+
+// RemovalContext keeps recovery advice tied to the installation being
+// removed and identifies the copies named by both records for this file.
+type RemovalContext struct {
+	Entry, Peer RecordEntry
+	HomeOnly    bool
+}
+
+func (c RemovalContext) Refusal(dest, what string, present func(string) bool) string {
+	entry := c.Entry
 	dir := filepath.Dir(dest)
+	seen := map[string]bool{}
 	var copies []string
 	add := func(name, kind string) {
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
 		if present != nil && !present(name) {
 			kind += "; now missing"
 		}
@@ -57,8 +74,22 @@ func Refusal(dest, what string, entry RecordEntry, present func(name string) boo
 			add(entry.Backup, "the file from before sch")
 		}
 	}
+	if c := entry.OtherScope; c != nil && c.Backup != "" {
+		add(c.Backup, "settings saved for the other installation")
+	}
 	for _, n := range entry.EditedBackups {
-		add(n, "a version edited after sch wrote the file; it holds sch's settings")
+		add(n, "an edited copy that may still contain sch's settings")
+	}
+	add(c.Peer.Backup, "original copy recorded by the other installation")
+	if copy := c.Peer.OtherScope; copy != nil {
+		add(copy.Backup, "settings saved by the other installation")
+	}
+	for _, n := range c.Peer.EditedBackups {
+		add(n, "edited copy recorded by the other installation")
+	}
+	scope := ""
+	if c.HomeOnly {
+		scope = " --home-only"
 	}
 	where := "sch made no copy of it"
 	if len(copies) > 0 {
@@ -78,7 +109,7 @@ func Refusal(dest, what string, entry RecordEntry, present func(name string) boo
 		sep = ". "
 	}
 	return what + sep + where +
-		". Way out: make " + d + " what you want by hand, then run sch remove --forget=" + d +
+		". Way out: make " + d + " what you want by hand, then run sch remove --forget=" + d + scope +
 		" (it drops " + d + " from sch's record and touches no file)"
 }
 

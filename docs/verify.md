@@ -16,15 +16,13 @@ exactly what we intended, the tool ignored it, and the run reported success:
 | bun's whole bunfig | on bun 1.3.0 through 1.4.3, one bad value (a quoted `minimumReleaseAge`) makes bun reject the entire file, exit 1. bun 1.4.4 accepts a quoted duration, which the verifier reports as WEAK |
 | npq on Node < 20.13 | passes through to npm and exits 0 |
 
-Grepping our own files catches none of these. So the role ships a verifier that
-asks the **tools** what they ended up believing, on the real host, against the
-real installed versions:
+Run the verifier from the session where you use the tools.
 
 ```bash
-supply-chain-verify           # what is actually enforcing right now (scannable, one line per row)
-supply-chain-verify --verbose # the full rationale behind each row
-supply-chain-verify --strict  # also fail on any WEAK row (PRESENT-only, or in effect with a stated caveat)
-supply-chain-verify --json    # machine-readable; exit is non-zero on any GAP, so it doubles as a CI pre-install gate
+sch verify           # what is actually enforcing right now (scannable, one line per row)
+sch verify --verbose # the full rationale behind each row
+sch verify --strict  # also fail on any WEAK row (PRESENT-only, or in effect with a stated caveat)
+sch verify --json    # machine-readable; exit is non-zero on any GAP, so it doubles as a CI pre-install gate
 ```
 
 ```
@@ -41,9 +39,11 @@ Every row states **how** it was established, because that is the whole point:
 - **PARSED** — the tool reported the setting back to us. Proves it read the file,
   recognized the key, and accepted the value — which is what all six failures
   above violated.
-- **PRESENT** — a file or binary exists and nothing more. This is the evidence
-  level that produced every bug in the table, so these rows are reported as
-  `WEAK` rather than counted as coverage.
+- **PRESENT** — a file, tool or settings check. The detail says what the
+  verifier found, including missing or unreadable items. This check alone
+  cannot confirm enforcement. A file-only check can give `WEAK`. A skipped
+  tool, failed query or conflicting session setting can give `GAP` with
+  this evidence in `sch verify`.
 
 `WEAK` is not only a PRESENT-only row. A protection the tool did report, or that
 was observed working, is also `WEAK` when the row names a caveat: a cutoff weeks
@@ -51,30 +51,28 @@ old, a narrow exemption list, a value that is also the tool's default. The
 footer gives both numbers: how many rows are `WEAK`, and how many of those were
 verified only as PRESENT.
 
-It runs at the end of every apply and is installed as a standalone command, so
-you can re-check at any time — including long after the apply, when tool
-versions have drifted underneath the config. That drift is how several of these
-bugs arrived. Set `verify_fail_on_gap=true` to make a gap fail the play; use it
-on CI images and any host where agents run untrusted installs. Exit status is 0
-when there are no gaps, 1 otherwise, so it drops into a health check directly.
+Run `sch verify` separately after `sch apply`. Use the shell where the
+tools run, opening a new login session first if you changed the system
+profile. Repeat the check after tool upgrades or changes to your environment.
 
-This is a different question from the end-of-run coverage summary, which reports
-which *tasks skipped*. Five of the six failures above happened in tasks that
-completed successfully.
+By default a gap makes verification exit 1. Use `--strict` to fail on
+weak results too. Root checks files without starting package managers.
+See [what root can confirm](v3/not-confirmed.md) before interpreting a
+root report.
 
 ## `--json`
 
-`supply-chain-verify --json` and `action/verify.sh --json` print one JSON
+`sch verify --json` and `action/verify.sh --json` print one JSON
 document on stdout instead of the table. Warnings and annotations go to stderr.
-The exit code is the same as without `--json`. A real one, from the test
-container on Node 22: [verify-json-example.json](verify-json-example.json).
+The exit code is the same as without `--json`. A historical example of the
+report format from a Node 22 test container: [verify-json-example.json](verify-json-example.json).
 
 | Field | Meaning |
 |---|---|
-| `surface` | `role` (`supply-chain-verify`) or `ci` (`action/verify.sh`). |
+| `surface` | The host value `role` is retained for JSON compatibility. The shell Action reports `ci`. |
 | `scope` | `on <hostname>` or `in this job`. |
 | `generated` | When this run happened, UTC. |
-| `declared_intent_recorded` | The day the role recorded what this host asked for (the date of the apply), so a GAP can be read against it. `null` on `ci`, which reads the record harden.sh wrote in the same job. |
+| `declared_intent_recorded` | The date of the recorded installation, when available. |
 | `min_age_hours` | The age window the host or job promised, in hours. `null` when nothing recorded one. |
 | `result.gaps` | Rows whose status is `GAP`: a protection that was asked for and is not in effect. Non-zero means exit 1. |
 | `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. Either only `PRESENT` evidence, or in effect with a caveat the row states. `--strict` fails on these. |
@@ -105,7 +103,7 @@ agent runs its commands, and read these rows:
 
 | Row | What it says |
 |---|---|
-| `env layer propagation` | On `role`: whether the variables `/etc/profile.d/supply-chain-hardening.sh` exports are set here. `OK` all, `WEAK` some (a shell that got `/etc/environment` only, or a shell state saved before the last apply), `GAP` none: this shell loaded no startup file. The config files still apply; the variables do not. On `ci`: the variables in harden.sh's env file, as before, and `N/A BYDESIGN` after `harden.sh --home-only`, which writes no env file. |
+| `env layer propagation` | On the host: whether the variables `/etc/profile.d/supply-chain-hardening.sh` exports are set here. `OK` all, `WEAK` some (a shell that got `/etc/environment` only, or a shell state saved before the last apply), `GAP` none: this shell loaded no startup file. The config files still apply; the variables do not. On `ci`: the variables in harden.sh's env file, as before, and `N/A BYDESIGN` after `harden.sh --home-only`, which writes no env file. |
 | `env JVM user home` | `WEAK` when gradle (with `GRADLE_USER_HOME` unset) or maven is installed, this run checks it, and `HOME` is not the passwd home of this uid. The JVM takes `user.home` from the passwd entry, so they read that home, not files under `HOME` (measured for gradle; inferred for maven). No row otherwise. |
 | `<tool> on this shell's PATH` | `WEAK` when the rows for a tool grade a binary a bare call here does not run: the verifier also looks in a few fixed places (`~/.local/bin`, `~/.bun/bin`, `/usr/local/go/bin`, ...), and found it only there, or a copy there now comes first. No row when `PATH` finds the same file, or a symlink to it. |
 
@@ -124,10 +122,7 @@ A pip `uploaded-prior-to` duration is `OK` only as whole days (`P2D`) on pip
 pip refuses it and every `pip install` exits 2. A pip that refuses its value
 gets that `GAP` too, not the one for a pip too old to have the setting.
 
-The role's own run at the end of an apply is ansible's process, not anyone's
-shell, so it passes `--apply-run`: the env layer row is `N/A` there and the
-`PATH` rows are left out. It is a flag and not a variable, so nothing left in
-a shell's environment does the same. After `harden.sh --home-only`, the fixes
+After `harden.sh --home-only`, the fixes
 the rows give say to re-run it in that mode. Two kinds of row change there,
 because that mode writes nothing outside HOME and no env file, and a re-run
 cannot close them: `uv system config (sudo/other users)` with no system layer
@@ -169,6 +164,48 @@ from `/`, and what a project changes is read from its files** (or through an
 option that names the directory, such as `dotnet nuget config
 --working-directory`). A tool still runs in the project only where it was
 measured to read nothing there but settings.
+
+**Which copy `sch verify` asks (v3, decisions 66 and 67).** It asks the copy
+of each tool the shell would run. It searches the session's `PATH` as it is, entry by entry, as
+the shell does. When that copy is in a project directory, it runs no copy of the
+tool. Its rows show `GAP` with `PRESENT` evidence because the tool was never
+queried. For example, "the shell would run npm from a project
+directory; verify does not run project code (decision 66)". The directory is
+not printed. A project directory is a `PATH` entry that is empty, relative or
+has `..` (the shell reads those from the working directory), a directory inside
+the working directory's tree, or one below a version-control marker (`.git`,
+`.hg`, `.svn`, `.jj`, ...); a `node_modules` counts in either place, and one in
+neither, such as pnpm/action-setup's `~/setup-pnpm`, is a tool's own directory,
+not a project. It never asks a different copy instead. Anywhere else it asks the
+shell's copy whoever else could write it (decision 67): Homebrew's prefix
+(writable by the admin group), a runner's tool cache (mode 0777), a Dev
+Container's group-writable tool directories, or files another account owns. A
+binary another local account planted there is code already on the machine,
+outside the threat model (decision 62), and it is the copy the person runs on
+every install anyway. Only this, the user's own run, relaxes the trust checks:
+as root, verify runs nothing, and `sch apply` runs no tool from those
+directories (it looks there for `mvn`, `gradle`, `dotnet` and `java`, to decide
+whether to write Maven's, Gradle's and NuGet's files, and runs none of them:
+decision 68). The tools it asks find the programs they start by name on
+the session's own `PATH`, project directories taken out. The same goes for the
+program a `#!/usr/bin/env` line names, and for the next copy a version
+manager's shim hands over to (volta with `VOLTA_BYPASS` set or no default
+toolchain; pyenv, nodenv, rbenv and goenv with the `system` release; asdf and
+mise with `system` in the home's `.tool-versions` or mise's global config). A
+working directory of `/`, HOME or a directory above HOME makes no tree, nor does
+a directory only root can change (unless it is under `node_modules`); a marker
+at HOME or above (a versioned home), at a version manager installed by cloning
+(`~/.pyenv`, `~/.nvm`, ...) or at Homebrew's prefix marks no project. `PATH`
+itself is vouched for only when it leads the shell to the copies the verifier
+asks, and, for git, ssh, sh, bash, node, python, php, ruby, mktemp, cat and rm,
+to copies outside project directories.
+
+In v3, `env unvouched variables` identifies session settings whose effects
+the verifier could not confirm. Affected `OK` rows become `WEAK`. The
+`env other variables` row lists names outside the checked setting patterns
+as `N/A BYDESIGN`. It is informational and does not affect `--strict`.
+Both rows omit variable values. See the [v3 session rules](v3/README.md)
+for the scope and limits.
 
 This matters because tools read files from the working directory and every
 directory above it, and several of those files name code that runs on any

@@ -1,5 +1,7 @@
 # Design principles: where the bugs live
 
+> Historical reference for v2. For current behavior and commands, use the [v3 guide](v3/README.md).
+
 This role exists to deploy supply-chain hardening across 14 package
 managers. Viewed as "render N Jinja templates and copy them to disk,"
 the role is straightforward. The actual bugs we keep hitting cluster on

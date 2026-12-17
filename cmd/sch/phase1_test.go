@@ -222,7 +222,7 @@ func TestUserPreflightNotesUnreadableRootHome(t *testing.T) {
 	tr2.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
 	_ = os.Remove(tr2.Path("/usr/local/bin/sch"))
 	out2, _ := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperRunAsUser", tr2.Root, "/home/u/sch", "apply", "--dry-run")
-	if !strings.Contains(out2, "EXIT 1") || !strings.Contains(out2, "root half failed") {
+	if !strings.Contains(out2, "EXIT 1") || !strings.Contains(out2, "root half failed") || !strings.Contains(out2, "sch preflight --home-only") {
 		t.Errorf("P1R1-8 dry-run missing root-half-failed suffix:\n%s", out2)
 	}
 }

@@ -56,7 +56,7 @@ func invSetups(t *testing.T) map[string][]invSetup {
 			{tools: d60YarnShim.tools, files: d60YarnShim.files, links: d60YarnShim.links}},
 		"bun": {{tools: map[string]map[string]string{"bun": {"--version": "1.4.5\n"}},
 			files: map[string]string{"/home/u/.bunfig.toml": "[install]\nignoreScripts = true\nminimumReleaseAge = 172800\n"}}},
-		"go":             {{tools: map[string]map[string]string{"go": {d60GoEnvArgs: d60GoEnvOut}}}},
+		"go":             {{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}}},
 		"cargo":          {cargo},
 		"cargo-cooldown": {cargo},
 		"rustup":         {cargo},
@@ -91,6 +91,8 @@ func invSetups(t *testing.T) map[string][]invSetup {
 		"asdf":   {invShim("/home/u/.asdf/shims", d59NpmPrefix, nil)},
 		"mise":   {invShim("/home/u/.local/share/mise/shims", d59NpmPrefix, nil)},
 		"volta":  {invShim("/home/u/.volta/bin", d59NpmPrefix, nil)},
+		"goenv":  {invShim("/home/u/.goenv/shims", map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, nil)},
+		"proto":  {invShim("/home/u/.proto/shims", d59NpmPrefix, nil)},
 	}
 }
 
@@ -185,15 +187,18 @@ func invNames(detail, name string) bool {
 
 // The outcomes TestD60_InventoryAgrees tells apart, strongest first.
 const (
-	invSawGap      = "GAP"     // a gate row turned GAP naming it
+	invSawGap      = "GAP"     // a GAP row newly named it
 	invSawHook     = "NAMED-R" // the redirect row named it
 	invSawSelector = "NAMED-S" // the version-manager row named it
 	invSawFamily   = "NAMED-F" // the unreviewed-variables row named it
-	invSawChanged  = "CHANGED" // a row changed and none named it
-	invSawNone     = "NONE"
+	// Decision 63.1: the unvouched row named it, and gate rows that were OK
+	// are WEAK naming it as unvouched.
+	invSawUnvouched = "NAMED-U"
+	invSawChanged   = "CHANGED" // a row changed and none named it
+	invSawNone      = "NONE"
 )
 
-var invSawRank = []string{invSawGap, invSawHook, invSawSelector, invSawFamily, invSawChanged, invSawNone}
+var invSawRank = []string{invSawGap, invSawHook, invSawSelector, invSawFamily, invSawUnvouched, invSawChanged, invSawNone}
 
 func invWant(c invClass) string {
 	switch c {
@@ -221,9 +226,9 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 	if strings.Contains(d54Text(t, rep), "zzv") && !invShown[name] {
 		t.Errorf("%s: a value is printed", name)
 	}
-	was := map[string]string{}
+	was := map[string]Row{}
 	for _, r := range base.Rows {
-		was[r.Protection] = r.Status
+		was[r.Protection] = r
 	}
 	saw := invSawNone
 	rank := func(s string) int { return slices.Index(invSawRank, s) }
@@ -247,21 +252,36 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 			}
 			continue
 		case "env version-manager selectors":
-			if invNames(r.Detail, name) {
+			if invNames(r.Detail, name) && r.Status != StatusOK {
 				better(invSawSelector)
 			}
 			continue
+		case "env other variables":
+			// An informational row does not change any gate (decision 69).
+			if r.Status != StatusNA || r.Evidence != EvidenceByDesign {
+				t.Errorf("unexpected status for session information: %+v", r)
+			}
+			continue
+		case "env unvouched variables":
+			if invNames(r.Detail, name) {
+				better(invSawUnvouched)
+			}
+			continue
 		}
-		st, ok := was[r.Protection]
+		prev, ok := was[r.Protection]
 		switch {
-		case r.Status == StatusGAP && st != StatusGAP && invNames(r.Detail, name):
+		case prev.Status == StatusOK && pre631(r) != r && invNames(r.Detail, name):
+			// An OK gate row WEAK only for the unvouched name: what the
+			// name's own row says (named, or the unvouched row) counts.
+		// A switch may add its own reason to an existing tool GAP.
+		case r.Status == StatusGAP && invNames(r.Detail, name) && (prev.Status != StatusGAP || !invNames(prev.Detail, name)):
 			better(invSawGap)
-		case !ok || st != r.Status:
+		case !ok || prev.Status != r.Status:
 			better(invSawChanged)
 		}
 	}
 	for p := range was {
-		if !seen[p] && p != "env config-redirect vars" && p != d59Unrev && p != "env version-manager selectors" {
+		if !seen[p] && p != "env config-redirect vars" && p != d59Unrev && p != "env version-manager selectors" && p != "env unvouched variables" {
 			better(invSawChanged)
 		}
 	}
@@ -423,6 +443,13 @@ func TestD60_InventoryAgrees(t *testing.T) {
 				want := invWant(j.e.class)
 				if strings.HasPrefix(j.e.why, "macOS only:") && !goosDarwin || strings.HasPrefix(j.e.why, "Linux only:") && goosDarwin {
 					want = invSawNone
+				}
+				if v := vouchFor(name); want == invSawNone && saw == invSawUnvouched && (v == nil || v.ok != nil) {
+					// Decision 63.1: harmless to this tool, but not vouched
+					// for (another program may read it), or vouched only at
+					// values other than the ones set here (d631_test.go
+					// tests those).
+					want = invSawUnvouched
 				}
 				if j.e.class == invFollowed && saw == invSawChanged {
 					saw = invSawNone // it moves what verify reads, naming nothing

@@ -153,16 +153,11 @@ npm_keys() {
   npm_keys 1 1
 }
 
-@test "npm: the role looks for npms in the same places, by the same thresholds" {
+@test "npm: the script distinguishes versions that warn on newer settings" {
   local root="${BATS_TEST_DIRNAME}/../.."
-  local norm='/# >>> npm installs/,/# <<< npm installs/{s/^[[:space:]]*//;p;}'
-  diff <(sed -n "$norm" "$root/action/harden.sh") <(sed -n "$norm" "$root/tasks/npm_versions.yml")
-  [ "$(sed -n "$norm" "$root/tasks/npm_versions.yml" | wc -l)" -gt 10 ]
   grep -qx 'NPM_WARNS_FROM="11.2.0"' "$root/action/harden.sh"
   grep -qx 'NPM_KNOWS_MIN_RELEASE_AGE="11.10.0"' "$root/action/harden.sh"
   grep -qx 'NPM_KNOWS_ALLOW_GIT="11.9.0"' "$root/action/harden.sh"
-  grep -q "^sch_npm_writes_min_release_age: .*first) is version('11.2.0', '<').*select('version', '11.10.0', '>=')" "$root/defaults/main.yml"
-  grep -q "^sch_npm_writes_allow_git: .*first) is version('11.2.0', '<').*select('version', '11.9.0', '>=')" "$root/defaults/main.yml"
 }
 
 @test "pnpm: blanket script block by default, no build allowlist" {
@@ -523,7 +518,7 @@ npm_keys() {
   [[ "$output" != *"gradle: replaced"* ]]
 }
 
-@test "maven: settings.xml enforces strict checksums (fail), matching the role" {
+@test "maven: settings.xml enforces strict checksums (fail)" {
   # Maven's default checksum policy is 'warn' — a mismatch installs anyway. The
   # role sets checksumPolicy=fail via an active profile; the action lacked it.
   run harden ECOSYSTEMS=maven -- --emit=plain
@@ -580,6 +575,24 @@ PY
   assert_file_contains "$TEST_HOME/.nuget/NuGet/NuGet.Config" "nuget.org"
   assert_file_contains "$TEST_HOME/.nuget/NuGet/NuGet.Config" "signatureValidationMode"
   [ ! -e "$TEST_HOME/.config/NuGet/NuGet.Config" ]
+  # Keep the certificate set and the rotation deadline under review.
+  local want act
+  want=$(printf '%s\n' \
+    0E5F38F57DC1BCC806D8494F4F90FBCEDD988B46760709CBEEC6F4219AA6157D \
+    1F4B311D9ACC115C8DC8018B5A49E00FCE6DA8E2855F9F014CA6F34570BC482D \
+    5A2901D6ADA3D18260B9C6DFE2133C95D74B9EEF6AE0E5DC334C8454D1477DF4)
+  act=$(sed -n 's/.*<certificate fingerprint="\([0-9A-F]*\)".*/\1/p' \
+        "$TEST_HOME/.nuget/NuGet/NuGet.Config" | sort -u)
+  [ "$act" = "$want" ]
+  grep -q 'EXPIRES 2027-05-18' "$TEST_HOME/.nuget/NuGet/NuGet.Config"
+}
+
+@test "tool installation uses pinned cargo-cooldown and sfw versions" {
+  # Review the minimum Rust version before updating the Cargo pin.
+  grep -Fxq 'CARGO_COOLDOWN_VERSION="0.3.5"' "$HARDEN_SH"
+  grep -Eq '^SFW_NPM_VERSION="[0-9]+[.][0-9]+[.][0-9]+"$' "$HARDEN_SH"
+  grep -Fq 'cargo install --locked "cargo-cooldown@${CARGO_COOLDOWN_VERSION}"' "$HARDEN_SH"
+  grep -Fq 'install -g --ignore-scripts "sfw@${SFW_NPM_VERSION}"' "$HARDEN_SH"
 }
 
 @test "the age gate window propagates to every ecosystem's own unit" {

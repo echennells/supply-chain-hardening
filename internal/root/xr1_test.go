@@ -196,3 +196,29 @@ func TestXR1_3RootEntryWithoutPriorLeftAlone(t *testing.T) {
 		t.Fatalf("/etc/pip.conf after remove: present %v, %q", ok, got)
 	}
 }
+
+// Only the caller's record can have an edited copy without an original.
+func TestEditedCopiesOfGeneratedUserFile(t *testing.T) {
+	const file = "/home/u/.config/go/env"
+	const copyName = "env.1.2026-12-09@00:00:00~"
+	for _, tc := range []struct {
+		kind                recordKind
+		schema, prior, copy string
+		accept              bool
+	}{
+		{userRecord, userRecordSchema, PriorAbsent, copyName, true},
+		{userRecord, userRecordSchema, PriorAbsent, "invalid", false},
+		{userRecord, userRecordSchema, PriorPreexisting, copyName, false},
+		{rootPublic, rootRecordSchema, PriorAbsent, copyName, false},
+		{rootPrivate, privateSchema, PriorAbsent, copyName, false},
+	} {
+		entry := RecordEntry{Prior: tc.prior, SHA256: strings.Repeat("a", 64), EditedBackups: []string{tc.copy}}
+		raw, err := json.Marshal(Record{Schema: tc.schema, Files: map[string]RecordEntry{file: entry}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseRecord(raw, tc.kind); (err == nil) != tc.accept {
+			t.Errorf("%s prior %s copy %s: %v", tc.schema, tc.prior, tc.copy, err)
+		}
+	}
+}

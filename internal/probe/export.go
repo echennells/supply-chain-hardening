@@ -94,6 +94,7 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 		"RUSTUP_AUTO_INSTALL=0",
 		"COREPACK_ENV_FILE=0",
 		"COREPACK_ENABLE_NETWORK=0",
+		"COREPACK_ENABLE_AUTO_PIN=0",
 		"COREPACK_ENABLE_DOWNLOAD_PROMPT=0",
 		"COMPOSER_DISABLE_NETWORK=1",
 		"GOTELEMETRY=off",

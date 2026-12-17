@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -20,12 +21,32 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
+// findTool returns the copy of name verify asks (decision 66: the one the
+// shell would run). Where the shell would run one verify may not ask, or
+// that one would start an interpreter or hand over to a copy verify may not
+// ask, it records why (gradeShellCopies) and returns none.
 func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
-	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	virt, bin, where := c.sessionCopy(name)
+	var sites []shimSite
+	why := ""
+	switch {
+	case where != "":
+		why = d66Detail(name, where)
+	case bin != "":
+		sites, why = c.toolShims(name, virt)
+	}
+	if why != "" {
+		if c.d66 == nil {
+			c.d66 = map[string]string{}
+		}
+		c.d66[name] = why
+		return "", "", false
+	}
 	if bin == "" {
 		return "", "", false
 	}
 	c.checkedTools[name] = virt
+	c.noteShims(name, bin, sites)
 	return virt, bin, true
 }
 
@@ -404,6 +425,7 @@ func (c *runCtx) checkYarn() {
 			fmt.Sprintf("yarn %s is Yarn Classic and ignores .yarnrc.yml entirely (needs Yarn 4.10+ for age gate)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
+		c.yarnModern = true
 		esOut, esOK := c.runTool(bin, c.childEnv, "config", "get", "enableScripts")
 		// ZFU2-2, decision 52: Yarn reads its YARN_ names in any case
 		// (envcase.go), and verify asks it with a clean environment.
@@ -618,8 +640,11 @@ func (c *runCtx) checkPnpm() {
 
 	// pnpm < 10.26.0 echoes block-exotic-subdeps back while enforcing nothing (P2B1-2).
 	if ver.Less(policy.MustVersion("11.0.0")) && !c.wantPnpmRC {
-		c.report.add(StatusNA, EvidenceByDesign, "pnpm exotic-dep blocking",
-			fmt.Sprintf("pnpm %s < 11 and --pnpm-block-exotic-subdeps not enabled", verStr), rowMeta{})
+		detail := fmt.Sprintf("pnpm %s < 11 and --pnpm-block-exotic-subdeps not enabled", verStr)
+		if c.extraHome != nil && c.extraHome.PnpmBlockExoticSubdeps {
+			detail += " for the active XDG_CONFIG_HOME. The home-only request applies to a different pnpm rc file."
+		}
+		c.report.add(StatusNA, EvidenceByDesign, "pnpm exotic-dep blocking", detail, rowMeta{})
 	} else if ver.Less(policy.MustVersion("10.26.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
 			fmt.Sprintf("pnpm %s does NOT implement block-exotic-subdeps (added in pnpm 10.26.0)", verStr),
@@ -719,7 +744,8 @@ func (c *runCtx) checkPnpm() {
 // ---- 4. bun ----
 
 func (c *runCtx) checkBun() {
-	_, bin, ok := c.findTool("bun")
+	virt, bin, ok := c.findTool("bun")
+	c.checkBunRuntime(virt, ok)
 	if !ok {
 		c.absRow("bun install scripts blocked", "bun not installed")
 		c.absRow("bun install age gate", "bun not installed")
@@ -778,6 +804,45 @@ func (c *runCtx) checkBun() {
 		}
 		c.report.add(StatusWEAK, EvidencePresent, "bun repo config override",
 			"project bunfig.toml override risk: "+strings.Join(parts, ", "), rowMeta{})
+	}
+}
+
+// checkBunRuntime reports the two run-time holes no bun configuration closes
+// (as v2's verifier does): `bun run` installs and executes a missing import,
+// and bunx fetches and executes a package in one step. bunfig is not
+// consulted for either. Only a wrapper closes them, and v3 has none before
+// Phase 3, so both are gaps of the toolchain class whatever the wrapper rows
+// say (they say whether wrappers were asked for, not what bun does).
+func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
+	bunxVirt, _, hasBunx := c.findTool("bunx")
+	wrapper := "Wrapper checks are planned for Phase 3."
+	if hasBun {
+		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked",
+			fmt.Sprintf("bun at %s: cannot confirm a wrapper blocks runtime auto-install. Without one, `bun run` can fetch missing imports regardless of bunfig. %s", trust.Quote(bunVirt), wrapper),
+			rowMeta{class: ClassToolchain})
+	} else if why := c.d66["bun"]; why != "" {
+		c.report.add(StatusGAP, EvidencePresent, "bun runtime auto-install blocked", why, rowMeta{class: ClassConfig})
+	} else {
+		c.absRow("bun runtime auto-install blocked", "bun not installed")
+	}
+	switch {
+	case hasBunx:
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
+			fmt.Sprintf("bunx at %s: cannot confirm a wrapper blocks `bunx <pkg>` from fetching and running a package. %s", trust.Quote(bunxVirt), wrapper),
+			rowMeta{class: ClassToolchain})
+	case c.d66["bunx"] != "":
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bunx"],
+			rowMeta{class: ClassConfig})
+	case hasBun:
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked",
+			fmt.Sprintf("bunx is not on PATH, but bun at %s supports `bun x <pkg>`. sch cannot confirm a wrapper blocks fetching and running a package. %s", trust.Quote(bunVirt), wrapper),
+			rowMeta{class: ClassToolchain, skipTools: true})
+	case c.d66["bun"] != "":
+		// The shell could still run bun x through the skipped Bun.
+		c.report.add(StatusGAP, EvidencePresent, "bunx fetch-and-execute blocked", c.d66["bun"],
+			rowMeta{class: ClassConfig, skipTools: true})
+	default:
+		c.absRow("bunx fetch-and-execute blocked", "neither bun nor bunx installed")
 	}
 }
 
@@ -1228,6 +1293,9 @@ func parsePipConfigSectionVal(out, section, key string) string {
 
 // ---- 7. go ----
 
+// The caller and the session warning both require the literal value.
+func nonLocalGoToolchain(value string) bool { return value != "local" }
+
 func (c *runCtx) checkGo() {
 	_, bin, ok := c.findTool("go")
 	if !ok {
@@ -1235,15 +1303,60 @@ func (c *runCtx) checkGo() {
 		c.absRow("go toolchain switching", "go not installed")
 		return
 	}
-	out, ok := c.runTool(bin, c.childEnv, "env", "-json", "GOTOOLCHAIN", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
+	// A GOTOOLCHAIN naming another go makes every go command download that
+	// go and run it, except `go env GOTOOLCHAIN` with exactly these two
+	// arguments, which the installed go answers (MEASURED, go 1.25.14, with a
+	// go/env holding GOTOOLCHAIN=go1.99.0: `go env -json GOTOOLCHAIN ...`
+	// tried to download go1.99.0, `go env GOTOOLCHAIN` printed it). So the
+	// verifier asks that alone, and pins GOTOOLCHAIN=local for the rest: it
+	// downloads nothing and runs no go but the one it judged.
+	tcOut, tcOK := c.runTool(bin, c.childEnv, "env", "GOTOOLCHAIN")
+	goEnv := append(append([]string{}, c.childEnv...), "GOTOOLCHAIN=local")
+	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
 	vals := map[string]string{}
-	if ok && json.Unmarshal([]byte(out), &vals) == nil {
-		c.goRoot = vals["GOROOT"]
+	// The two commands are independent. A failed or truncated JSON
+	// answer tells us nothing about the file, even if some fields parsed.
+	jsonOK := ok && json.Unmarshal([]byte(out), &vals) == nil && vals != nil
+	if !jsonOK {
+		vals = nil
 	}
-	if !ok || json.Unmarshal([]byte(out), &vals) != nil {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching", "go env -json failed", rowMeta{class: ClassToolchain})
-		return
+	c.goRoot = vals["GOROOT"]
+	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
+	// value comes from there, the row says so: a re-run does not change it.
+	fileSets := map[string]bool{}
+	var data []byte
+	var inheritsPrivate, fileKnown bool
+	envFile := probe.CleanAbsEnv(vals["GOENV"])
+	if !c.isRoot && envFile != "" {
+		// Only a missing file establishes that apply can supply every
+		// key. A refused or oversized file can already set any of them.
+		var err error
+		data, err = probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, envFile, maxConfigBytes)
+		fileKnown = err == nil || isNotExist(err)
+	}
+	if fileKnown {
+		// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. Explicit
+		// equal values still require changing both keys in the file.
+		inheritsPrivate = vals["GONOSUMDB"] == vals["GOPRIVATE"] && !goenv.HasValue(data, "GONOSUMDB")
+		for _, k := range goenv.Keys(data) {
+			fileSets[k] = true
+		}
+	}
+	const unknownSource = "could not confirm the source in go/env"
+	fix := func(keys ...string) string {
+		if !fileKnown {
+			return unknownSource
+		}
+		var set []string
+		for _, k := range keys {
+			if fileSets[k] {
+				set = append(set, k)
+			}
+		}
+		if len(set) == 0 {
+			return "re-run sch apply"
+		}
+		return fmt.Sprintf("%s sets %s there; sch apply keeps a value set in that file (decision 39), so change it there", trust.Quote(envFile), strings.Join(set, ", "))
 	}
 	var badSumEnv []string
 	if ev, ok := c.env["GOSUMDB"]; ok && strings.TrimSpace(ev) != "sum.golang.org" {
@@ -1260,33 +1373,52 @@ func (c *runCtx) checkGo() {
 	if c.env["GO111MODULE"] == "off" {
 		badSumEnv = append(badSumEnv, "GO111MODULE")
 	}
-	sumdb := vals["GOSUMDB"]
+	var badSum []string
+	if vals["GOSUMDB"] != "sum.golang.org" {
+		badSum = append(badSum, "GOSUMDB")
+	}
+	if vals["GONOSUMDB"] != "" && !inheritsPrivate {
+		badSum = append(badSum, "GONOSUMDB")
+	}
+	if vals["GOPRIVATE"] != "" {
+		badSum = append(badSum, "GOPRIVATE")
+	}
 	if len(badSumEnv) > 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
+		c.report.add(StatusGAP, EvidencePresent, "go checksum verification",
 			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
 			rowMeta{class: ClassConfig})
+	} else if !jsonOK {
+		c.report.add(StatusGAP, EvidencePresent, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
 	} else if vals["GO111MODULE"] == "off" {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
 			rowMeta{class: ClassConfig})
-	} else if sumdb == "sum.golang.org" && vals["GONOSUMDB"] == "" && vals["GOPRIVATE"] == "" {
+	} else if len(badSum) == 0 {
 		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
 			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
+	} else if !fileKnown {
+		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
+			"Go checksum settings differ, "+unknownSource, rowMeta{class: ClassConfig})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"go GOSUMDB is disabled or exempted via GONOSUMDB/GOPRIVATE; check go env and go/env",
+			"Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...),
 			rowMeta{class: ClassConfig})
 	}
-	if ev, ok := c.env["GOTOOLCHAIN"]; ok && strings.TrimSpace(ev) != "local" {
-		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
+	// Only the final linefeed belongs to the command. Go preserves
+	// whitespace in a file value, including the CR in a CRLF file.
+	tc := strings.TrimSuffix(tcOut, "\n")
+	if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
+		c.report.add(StatusGAP, EvidencePresent, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})
-	} else if vals["GOTOOLCHAIN"] == "local" {
+	} else if !tcOK {
+		c.report.add(StatusGAP, EvidencePresent, "go toolchain switching", "go env GOTOOLCHAIN failed", rowMeta{class: ClassToolchain})
+	} else if tc == "local" {
 		c.report.add(StatusOK, EvidenceParsed, "go toolchain switching",
 			"go reports GOTOOLCHAIN=local (survives stripped env via go/env)", rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidenceParsed, "go toolchain switching",
-			"go GOTOOLCHAIN is not set to 'local' (value omitted); re-run sch apply",
+			"go GOTOOLCHAIN is not set to 'local' (value omitted); "+fix("GOTOOLCHAIN"),
 			rowMeta{class: ClassConfig})
 	}
 	// Decision 24: sch deliberately omits GOFLAGS=-mod=readonly.
@@ -1958,9 +2090,11 @@ func (c *runCtx) checkCargo() {
 	if data, ok := c.readUserFile(cp); ok {
 		rawAge := findTOMLSectionString(string(data), "registry", "global-min-publish-age")
 		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
-			c.report.add(StatusWEAK, EvidencePresent, "cargo publish-age gate",
-				fmt.Sprintf("%s sets [registry] global-min-publish-age (%dh >= %dh; enforced once Cargo 1.100+ native gate or Phase 3 wrapper is active)", trust.Quote(cp), sec/3600, c.wantHours),
-				rowMeta{})
+			// Cargo reads its own age setting from config.toml. Only the
+			// separate cargo-cooldown command consumes this file.
+			c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
+				fmt.Sprintf("%s sets a %dh window, but nothing in force reads it. Only cargo-cooldown uses this file. Its wrapper is planned for Phase 3.", trust.Quote(cp), sec/3600),
+				rowMeta{class: ClassToolchain})
 			return
 		}
 		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",

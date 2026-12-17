@@ -1,10 +1,5 @@
 name: harden.sh unit tests
 
-# Fast feedback for the CI-runner script. The role's bats suite needs a built
-# container and the action smoke tests need a full runner per case; this runs
-# harden.sh directly against throwaway HOMEs and finishes in seconds, so it
-# can gate every push.
-#
 # macOS is in the matrix for one specific reason: it is the only place the
 # BSD `date` fallback for uv's exclude-newer timestamp is exercised. On Linux
 # the GNU branch always wins and that code would never run.
@@ -20,11 +15,6 @@ on:
     paths:
       - 'action/**'
       - 'files/**'
-      # Read by the suite: the parity tests compare the role with the script, and
-      # 13-central-429 reads the smoke workflow and its verdict script.
-      - 'defaults/**'
-      - 'tasks/**'
-      - 'templates/**'
       - 'tests/ci/**'
       - 'tests/lib/**'
       - 'tests/smoke/**'
@@ -34,11 +24,6 @@ on:
     paths:
       - 'action/**'
       - 'files/**'
-      # Read by the suite: the parity tests compare the role with the script, and
-      # 13-central-429 reads the smoke workflow and its verdict script.
-      - 'defaults/**'
-      - 'tasks/**'
-      - 'templates/**'
       - 'tests/ci/**'
       - 'tests/lib/**'
       - 'tests/smoke/**'

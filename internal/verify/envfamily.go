@@ -102,9 +102,9 @@ var envFamilies = []envFamily{
 					return sameCleanPath(v, c.npmOwn("init-module")) || (c.opts.Home != "" && sameCleanPath(v, filepath.Join(c.opts.Home, ".npm-init.js")))
 				}},
 			"npm-globalconfig": {why: famVerNpm + ": pnpm 10 run passes its own npm-globalconfig to scripts and pnpm 10 does not read it back (MEASURED, x6-more.sh: a pnpmfile= and a minimum-release-age=0 in the file it named were not taken); npm has no such setting"},
-			"registry": {why: famVerNpm + ": the registry; only the one npm or pnpm uses anyway (pnpm run passes it on)",
+			"registry": {why: famVerNpm + ": the registry; compare the value separately for each reader",
 				ok: func(c *runCtx, v string) bool {
-					return v != "" && (v == c.npmOwn("registry") || v == c.pnpmOwn("registry"))
+					return len(c.registryReaders(v)) == 0
 				}},
 			"node-gyp": {why: famVerNpm + ": the node-gyp a build runs; only the one bundled with the npm or pnpm verify found (npm run and pnpm run pass theirs on)",
 				ok: func(c *runCtx, v string) bool { return c.ownNodeGyp(v) }},
@@ -218,7 +218,7 @@ func (c *runCtx) familyToolFound(f envFamily) bool {
 			}
 			continue
 		}
-		if c.checkedTools[t] != "" {
+		if c.readerFound(t) {
 			return true
 		}
 	}
@@ -247,6 +247,27 @@ func switchMatches(sw codeSwitch, name string) bool {
 	return envKey(name) == envKey(sw.name)
 }
 
+// registryReaders lists the readers for which npm_config_registry is
+// unconfirmed. Only npm and pnpm 10 report comparable registry settings.
+// pnpm 11 and modern Yarn use their own config prefixes. Keep the warning
+// for the pnpm 12 installer, Yarn Classic and Bun (envinventory_list.go).
+func (c *runCtx) registryReaders(v string) (changed []string) {
+	if c.readerFound("npm") && (v == "" || v != c.npmOwn("registry")) {
+		changed = append(changed, "npm")
+	}
+	if c.readerFound("pnpm") && (pnpmFrom12(c) || pnpmIs10(c) && (v == "" || v != c.pnpmOwn("registry"))) {
+		changed = append(changed, "pnpm")
+	}
+	if c.readerFound("yarn") && !c.yarnModern {
+		changed = append(changed, "yarn")
+	}
+	if c.readerFound("bun") {
+		changed = append(changed, "bun")
+	}
+	sort.Strings(changed)
+	return changed
+}
+
 // envReviewed reports whether name, in family f as key with value v, is one
 // verify judges or has reviewed (decision 59).
 func (c *runCtx) envReviewed(f envFamily, name, key, v string, layer map[string]bool) bool {
@@ -270,13 +291,21 @@ func (c *runCtx) envReviewed(f envFamily, name, key, v string, layer map[string]
 		return true
 	}
 	if strings.HasPrefix(key, "//") {
-		// A registry-scoped credential: npm and pnpm 10 use it for that
-		// registry's requests only (nerf-darted keys).
-		i := strings.LastIndex(key, ":")
-		return i > 0 && slices.Contains([]string{"_authToken", "_auth", "_password", "username"}, key[i+1:])
+		return registryCredential(key)
 	}
 	e, ok := f.allow[key]
 	return ok && (e.ok == nil || e.ok(c, v))
+}
+
+// registryCredential reports whether key is a registry-scoped credential:
+// npm and pnpm 10 use it for that registry's requests only (nerf-darted
+// keys).
+func registryCredential(key string) bool {
+	if !strings.HasPrefix(key, "//") {
+		return false
+	}
+	i := strings.LastIndex(key, ":")
+	return i > 0 && slices.Contains([]string{"_authToken", "_auth", "_password", "username"}, key[i+1:])
 }
 
 // checkUnreviewedEnvNames names, without values, the session's variables in
@@ -291,9 +320,18 @@ func (c *runCtx) checkUnreviewedEnvNames() {
 			continue
 		}
 		f := envFamilies[i]
-		if !c.familyToolFound(f) || c.envReviewed(f, name, key, v, layer) {
+		if !c.familyToolFound(f) {
 			continue
 		}
+		if c.envReviewed(f, name, key, v, layer) {
+			// Decision 63.1: on the reviewed list at a value its entry
+			// takes, or a registry's own credential: it changes nothing.
+			if e, ok := f.allow[key]; ok && (e.ok == nil || e.ok(c, v)) || registryCredential(key) {
+				c.envOK[name] = true
+			}
+			continue
+		}
+		c.envNamed[name] = true
 		byFam[i] = append(byFam[i], name)
 	}
 	var parts []string
@@ -314,7 +352,7 @@ func (c *runCtx) checkUnreviewedEnvNames() {
 
 // ownNodeGyp reports whether v names the node-gyp bundled with the npm or
 // pnpm verify found (its package's own node_modules, links followed), a file
-// verify can open as trusted.
+// that is there (decision 67: whoever else could write it, as that copy).
 func (c *runCtx) ownNodeGyp(v string) bool {
 	cv := probe.CleanAbsEnv(v)
 	if cv == "" || !strings.HasSuffix(cv, "/node_modules/node-gyp/bin/node-gyp.js") {
@@ -325,13 +363,13 @@ func (c *runCtx) ownNodeGyp(v string) bool {
 		if c.checkedTools[t] == "" {
 			continue
 		}
-		h, err := c.opts.Resolver.OpenFile(c.checkedTools[t], c.opts.Policy)
-		if err != nil {
+		// Decision 67: the copy verify asked, whoever else could write it.
+		f, ok := c.shellFile(c.checkedTools[t], 0)
+		if !ok {
 			continue
 		}
 		// npm: <root>/bin/npm-cli.js; pnpm: <root>/bin/pnpm.cjs.
-		root := filepath.Dir(filepath.Dir(h.Path()))
-		h.Close()
+		root := filepath.Dir(filepath.Dir(f.Path))
 		if strings.HasPrefix(cv, root+"/") {
 			inOwn = true
 		}
@@ -347,10 +385,6 @@ func (c *runCtx) ownNodeGyp(v string) bool {
 	if !inOwn {
 		return false
 	}
-	h, err := c.opts.Resolver.OpenFile(cv, c.opts.Policy)
-	if err != nil {
-		return false
-	}
-	h.Close()
-	return true
+	f, ok := c.shellFile(cv, 0)
+	return ok && f.Info.IsRegular()
 }

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -141,4 +142,94 @@ func TestHelperVerifyRealHome(t *testing.T) {
 	t.Setenv("HOME", args[1])
 	code, out, errs := runSch("", append([]string{"sch"}, args[2:]...)...)
 	fmt.Printf("EXIT %d\n%s%s", code, out, errs)
+}
+
+func TestVerifyRootHomeFiles(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr := fakeHost(t)
+	clearPrivEnv(t)
+	check := func(want int, extra ...string) verify.Report {
+		t.Helper()
+		before := tr.Snapshot()
+		code, out, errs := runSch("", append([]string{"sch", "verify", "--home-only", "--json"}, extra...)...)
+		tr.SameSnapshot(before)
+		if code != want {
+			t.Fatalf("home verify exit %d want %d: %s", code, want, errs)
+		}
+		if !strings.Contains(out, `"explained_in": "docs/v3/not-confirmed.md"`) || strings.Contains(out, "private-test-marker") || strings.Contains(out, "npm system config") {
+			t.Fatalf("unexpected home report: %s", out)
+		}
+		var rep verify.Report
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Result.ToolsSeen) != 0 {
+			t.Fatalf("claimed tool discovery: %+v", rep.Result)
+		}
+		tools := map[string]bool{}
+		for _, row := range rep.Rows {
+			if tool, ok := strings.CutSuffix(row.Protection, " runtime settings"); ok {
+				if row.Status != "GAP" || !strings.Contains(row.Detail, "root runs no package tools") {
+					t.Fatalf("unconfirmed row: %+v", row)
+				}
+				tools[tool] = true
+			}
+		}
+		for _, tool := range strings.Fields("npm pnpm yarn pip poetry uv bun bundler cargo composer go") {
+			if !tools[tool] {
+				t.Errorf("missing %s", tool)
+			}
+		}
+		return rep
+	}
+	if rep := check(1, "--fail-on=config"); rep.Result.OK != 0 {
+		t.Fatal("no record should match")
+	}
+	if c, _, e := runSch("", "sch", "apply", "--home-only", "--release-age-hours=96"); c != 0 {
+		t.Fatal(e)
+	}
+	rep := check(1)
+	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != 13 || rep.Result.Gaps != 11 {
+		t.Fatalf("after apply: %+v", rep)
+	}
+	check(0, "--fail-on=config")
+	if c, out, _ := runSch("", "sch", "verify", "--home-only"); c != 1 || !strings.Contains(out, "docs/v3/not-confirmed.md") || strings.Contains(out, "protections NOT in effect") || strings.Contains(out, "checking every installed tool") {
+		t.Fatalf("home table: %s", out)
+	}
+	if c, _, _ := runSch("", "sch", "verify", "--home-only", "--apply-run"); c != 2 {
+		t.Error("accepted --apply-run for a file-only check")
+	}
+	recordPath := "/var/roothome/.config/supply-chain-hardening/record.json"
+	saved, ok := tr.Read(recordPath)
+	if !ok {
+		t.Fatal("expected the personal record")
+	}
+	if err := os.Remove(tr.Path(recordPath)); err != nil {
+		t.Fatal(err)
+	}
+	missing := check(1, "--fail-on=config")
+	if missing.Result.OK != 0 || missing.Result.Gaps != 24 {
+		t.Fatalf("missing record: %+v", missing.Result)
+	}
+	for _, row := range missing.Rows {
+		if strings.Contains(row.Protection, " home file ") && !strings.Contains(row.Detail, "No usable home record") {
+			t.Errorf("file without record: %+v", row)
+		}
+	}
+	tr.File(recordPath, saved, 0, 0, 0o600)
+	tr.File("/var/roothome/.npmrc", "private-test-marker\n", 0, 0, 0600)
+	if rep := check(1, "--fail-on=config"); rep.Result.OK != 12 || rep.Result.Gaps != 12 {
+		t.Errorf("missed changed file: %+v", rep.Result)
+	}
+	check(0, "--fail-on=never")
+	if c, _, _ := runSch("", "sch", "verify", "--home-only", "--release-age-hours=72"); c != 2 {
+		t.Error("accepted an override the file check cannot measure")
+	}
+	homeOf = func(int) (homes, error) { return homes{}, fmt.Errorf("invalid HOME") }
+	if c, _, e := runSch("", "sch", "verify", "--home-only"); c != 2 || !strings.Contains(e, "invalid HOME") {
+		t.Errorf("bad HOME: %d %s", c, e)
+	}
+	if _, out, _ := runSch("", "sch", "verify", "--json"); strings.Contains(out, "explained_in") || !strings.Contains(out, "npm system config") {
+		t.Error("plain root report changed")
+	}
 }

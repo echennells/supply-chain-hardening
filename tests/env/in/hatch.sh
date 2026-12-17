@@ -36,6 +36,10 @@ case ${1:-} in
   python3 /in/nsroot.py "$NS_ROOT" 65535 \
     env -i HOME=/home/hatch PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh inside
   FAILS=$((FAILS + $?))
+  # A shorter map has no local group numbered like the overflow gid.
+  python3 /in/nsroot.py "$NS_ROOT" 65534 \
+    env -i HOME=/home/hatch PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh shortmap
+  FAILS=$((FAILS + $?))
   setpriv --groups "$OUTSIDE" python3 /in/nsroot.py --keep-groups "$NS_ROOT" 65535 \
     env -i HOME=/home/kept PATH="$AGENT_PATH" /bin/bash --norc --noprofile /in/hatch.sh kept
   FAILS=$((FAILS + $?))
@@ -48,6 +52,18 @@ case ${1:-} in
   expect "nothing under /home has the namespace's group 65534, but the home made with it" \
     sh -c '[ "$(find /home -gid '"$NS_NOGROUP"' | sort | tr "\n" " ")" = "/home/shared " ]'
   finish ;;
+shortmap)
+  say "== preview and verification with a smaller group map"
+  before=$(stat -c %z /home/hatch)
+  for cmd in "preflight --home-only" "apply --dry-run --home-only"; do
+    out=$(agent "cd / && sch $cmd" 2>&1); rc=$?
+    expect_eq "sch $cmd refuses the home" 1 "$rc"
+    expect "explains the home refusal" has_line "home /home/hatch: writable by group" "$out"
+  done
+  out=$(agent 'cd / && sch verify --home-only' 2>&1); rc=$?
+  expect_eq "verify refuses this home" 2 "$rc"
+  expect_eq "read-only checks leave the home unchanged" "$before" "$(stat -c %z /home/hatch)"
+  exit "$FAILS" ;;
 kept)
   say "== CONTROL: a process that kept a group from outside the map"
   expect_eq "root inside the namespace" 0 "$(id -u)"
@@ -84,6 +100,20 @@ expect_eq "sch apply --home-only exit status" 0 "$rc"
 expect "the output says HOME is not the account's home" has_line "^note: HOME is /home/hatch and the account database gives /root" "$out"
 expect "nothing was refused" no_line "^refused" "$out"
 
+say "== file-only verification"
+verify_out=$(agent 'cd / && sch verify --home-only --json' 2>/dev/null); rc=$?
+expect_eq "unconfirmed runtime settings are gaps" 1 "$rc"
+expect "root compares files and makes no tool claims" python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+rows={x["protection"]:x for x in r["rows"]}
+assert rows["npm home file .npmrc"]["status"]=="OK"
+assert rows["npm runtime settings"]["status"]=="GAP"
+assert not r["result"]["tools_seen"]
+assert r["explained_in"]=="docs/v3/not-confirmed.md"
+' <<<"$verify_out"
+verify_out=$(agent 'cd / && sch verify --home-only --quiet --fail-on=config' 2>&1); rc=$?
+expect_eq "all recorded files match" 0 "$rc"
 say "== the outcome"
 expect_eq "npm ignore-scripts" true "$(agent 'cd / && npm config get ignore-scripts' 2>/dev/null)"
 expect_eq "npm reads the file sch wrote" /home/hatch/.npmrc "$(agent 'cd / && npm config get userconfig' 2>/dev/null)"

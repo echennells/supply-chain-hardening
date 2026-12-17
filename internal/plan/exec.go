@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -58,6 +59,14 @@ type Executor struct {
 	//   - unchanged pre-existing files absent from KnownSHA are marked "preexisting".
 	KnownSHA map[string]string
 
+	// CheckShared checks a destination used by two installation records.
+	// It runs inside the normal trusted directory walk, before each write.
+	CheckShared     func(*trust.Handle, Step, safefs.Entry) error
+	IndependentCopy map[string]bool
+	// A later policy can displace a setting preserved through several
+	// applies. Avoid copying credentials again if the original is intact.
+	NpmrcOriginal func(*trust.Handle, string) (bool, error)
+
 	// Records and CreatedDirs hold per-step pre-sch metadata gathered during
 	// the most recent real Apply call so cmd/sch can write record.json without
 	// claiming ownership of refused or untouched CreateOnly files. After a dry
@@ -89,6 +98,9 @@ type StepRecord struct {
 	// BackupHasBlock (P2C3-1): the copy is of an npmrc sch made or merged
 	// into, sch's block included; remove puts it back without the block.
 	BackupHasBlock bool
+	// NpmrcUserBytes distinguishes a displaced block alone from a file
+	// containing personal settings added since sch created it.
+	NpmrcUserBytes bool
 }
 
 // preexisting is the record of a file that already held exactly the content
@@ -293,6 +305,11 @@ func (e *Executor) step(s Step) report.Result {
 	}
 	dir, name := filepath.Dir(s.Dest), filepath.Base(s.Dest)
 	if e.DryRun && e.pending[dir] {
+		if e.CheckShared != nil && (s.Op == WriteFile || s.Op == MergeNpmrc) {
+			if err := e.CheckShared(nil, s, safefs.Entry{Kind: safefs.Missing}); err != nil {
+				return refused(s, err.Error())
+			}
+		}
 		return e.inPendingDir(s)
 	}
 	h, err := e.Resolver.OpenDir(dir, e.Policy)
@@ -300,7 +317,14 @@ func (e *Executor) step(s Step) report.Result {
 		return refused(s, "untrusted directory: "+err.Error())
 	}
 	defer h.Close()
-	if e.homePath != "" && h.Path() != e.homePath && !strings.HasPrefix(h.Path(), e.homePath+"/") {
+	// Home-only removal checks the resolved path as well as the name in
+	// the record. Reject an unusable directory before changing its files.
+	if e.homePath != "" {
+		if err := CheckPath(h.Path()); err != nil {
+			return refused(s, "cannot record the resolved directory for removal: "+err.Error())
+		}
+	}
+	if !e.WithinHome(h) {
 		return refused(s, fmt.Sprintf("%s is outside the home directory %s", trust.Quote(h.Path()), trust.Quote(e.homePath)))
 	}
 	// I4: a dry run promises nothing this process could not write.
@@ -369,16 +393,53 @@ func (e *Executor) step(s Step) report.Result {
 	return report.Result{Op: string(s.Op), Dest: s.Dest, Outcome: e.outcome(out), Detail: detail, Reason: s.Reason}
 }
 
+// Use the actual merge input for scope ownership, even on unchanged
+// steps. A separate earlier read could miss a concurrent user edit.
+func (e *Executor) readConfig(h *trust.Handle, name string, s Step) (safefs.Entry, []byte, error) {
+	ent, data, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	// A user record can only represent ordinary permission bits.
+	if err == nil && ent.Kind == safefs.Regular && ent.Info.Perm()&07000 != 0 {
+		return ent, nil, errors.New("special permission bits on this configuration cannot be recorded for removal")
+	}
+	if err == nil && e.CheckShared != nil {
+		err = e.CheckShared(h, s, ent)
+	}
+	return ent, data, err
+}
+
+// Restoring a copy consumes it. A displaced scope needs an independent
+// copy even when its contents match an earlier backup.
+func (e *Executor) checkCopy(h *trust.Handle, name, dest string) error {
+	if e.IndependentCopy[dest] {
+		return safefs.CheckNewBelow(h, 0, 0o600)
+	}
+	return safefs.CheckCopy(h, name)
+}
+
+func (e *Executor) copyBeside(h *trust.Handle, name, dest string) (string, bool, error) {
+	if e.IndependentCopy[dest] {
+		cp, err := safefs.CopyBeside(h, name)
+		return cp, false, err
+	}
+	return safefs.CopyBesideDedup(h, name)
+}
+
 func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
 	want := []byte(*s.Content)
 	wantSum := sha256.Sum256(want)
 	wantHex := hex.EncodeToString(wantSum[:])
 	if s.CreateOnly {
 		ent, err := safefs.Inspect(h, name)
+		if err == nil && e.CheckShared != nil {
+			err = e.CheckShared(h, s, ent)
+		}
 		if err != nil {
 			return "", "", StepRecord{}, err
 		}
 		if ent.Kind == safefs.Regular {
+			if known := e.KnownSHA[s.Dest]; known != "" && known == hex.EncodeToString(ent.SHA256[:]) {
+				return safefs.Unchanged, "exists; kept (create-only)", StepRecord{SHA256: known, ExistingSHA256: known}, nil
+			}
 			return safefs.Unchanged, "exists; kept (create-only)", StepRecord{KeptCreate: true}, nil
 		}
 		if ent.Kind != safefs.Missing {
@@ -390,8 +451,16 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	if s.ManagedMarker != "" {
 		return e.writeManagedMarker(h, name, s, want, wantHex, opts)
 	}
+	if s.Merge == MergeGoEnv {
+		return e.mergeGoEnv(h, name, s, want, wantHex, opts)
+	}
 	if s.SelfCheck == "" {
 		meta, _ := safefs.Inspect(h, name)
+		if e.CheckShared != nil {
+			if err := e.CheckShared(h, s, meta); err != nil {
+				return "", "", StepRecord{}, err
+			}
+		}
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		sr := StepRecord{SHA256: wantHex}
 		if meta.Kind == safefs.Missing {
@@ -403,7 +472,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		return out, "", sr, err
 	}
-	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	ent, existing, err := e.readConfig(h, name, s)
 	if err != nil {
 		return "", "", StepRecord{}, err
 	}
@@ -415,6 +484,12 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
 	}
 	existHex := hex.EncodeToString(ent.SHA256[:])
+	cls := selfcheck.Classify(selfcheck.Kind(s.SelfCheck), existing)
+	// Recognizing the generated format does not establish that the file
+	// is unedited. CheckShared already identified any verified peer copy.
+	if known := e.KnownSHA[s.Dest]; cls == selfcheck.Ours && known != "" && known != existHex {
+		return "", "", StepRecord{}, errors.New("changed since the last apply; keep the edit or restore the recorded version before retrying")
+	}
 	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
 		sr := StepRecord{SHA256: wantHex, ExistingSHA256: existHex}
@@ -423,28 +498,33 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		return safefs.Unchanged, "", sr, nil
 	}
+	if err := rewriteACL(ent); err != nil {
+		return "", "", StepRecord{}, err
+	}
 	if _, tracked := e.KnownSHA[s.Dest]; !tracked && bytes.Equal(existing, want) {
 		// XR1-3: exactly our content, but another owner, group or mode.
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		return out, "", preexisting(wantHex, existHex, ent, false), err
 	}
-	cls := selfcheck.Classify(selfcheck.Kind(s.SelfCheck), existing)
 	detail := ""
 	sr := StepRecord{SHA256: wantHex, ExistingSHA256: existHex}
 	switch cls {
 	case selfcheck.Ours:
 		opts.Prev = &ent.SHA256
-		if known, inKnown := e.KnownSHA[s.Dest]; inKnown && known == "" {
-			// P2C2-2 (P2C1-8): file existed identically before sch first ran
-			// (PriorPreexisting); save a 0600 copy before overwriting for a new
-			// policy window so sch remove restores the original pre-existing bytes.
+		// An intact self-check can belong to another installation record,
+		// for example after switching to --home-only with an external XDG
+		// directory. Preserve an untracked file just like a file recorded
+		// as preexisting. Both lookups return the empty string.
+		if e.KnownSHA[s.Dest] == "" {
+			// Removal consumes the backup. An identical copy may still be
+			// needed by a different record, so check and create a fresh one.
 			if e.DryRun {
-				if err := safefs.CheckCopy(h, name); err != nil {
+				if err := safefs.CheckNewBelow(h, 0, 0o600); err != nil {
 					return "", "", StepRecord{}, err
 				}
 				detail = "after a 0600 copy"
 			} else {
-				cp, reused, err := safefs.CopyBesideDedup(h, name)
+				cp, err := safefs.CopyBeside(h, name)
 				if err != nil {
 					return "", "", StepRecord{}, err
 				}
@@ -453,11 +533,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 				sr.BackupSHA256 = existHex
 				sr.PriorMode = ent.Info.Perm()
 				sr.PriorGID = uint32Ptr(ent.Info.GID)
-				if reused {
-					detail = "an identical 0600 copy already exists at " + cp
-				} else {
-					detail = "the old file was copied to " + cp + " (0600)"
-				}
+				detail = "the old file was copied to " + cp + " (0600)"
 			}
 		} else {
 			sr.Prior = "absent"
@@ -465,12 +541,12 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	case selfcheck.Stock:
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
-			if err := safefs.CheckCopy(h, name); err != nil {
+			if err := e.checkCopy(h, name, s.Dest); err != nil {
 				return "", "", StepRecord{}, err
 			}
 			detail = "stock config; after a 0600 copy"
 		} else {
-			cp, reused, err := safefs.CopyBesideDedup(h, name)
+			cp, reused, err := e.copyBeside(h, name, s.Dest)
 			if err != nil {
 				return "", "", StepRecord{}, err
 			}
@@ -491,12 +567,12 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
-			if err := safefs.CheckCopy(h, name); err != nil {
+			if err := e.checkCopy(h, name, s.Dest); err != nil {
 				return "", "", StepRecord{}, err
 			}
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
-			cp, reused, err := safefs.CopyBesideDedup(h, name)
+			cp, reused, err := e.copyBeside(h, name, s.Dest)
 			if err != nil {
 				return "", "", StepRecord{}, err
 			}
@@ -517,7 +593,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 }
 
 func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want []byte, wantHex string, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
-	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	ent, existing, err := e.readConfig(h, name, s)
 	if err != nil {
 		return "", "", StepRecord{}, err
 	}
@@ -537,6 +613,9 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		}
 		return safefs.Unchanged, "", sr, nil
 	}
+	if err := rewriteACL(ent); err != nil {
+		return "", "", StepRecord{}, err
+	}
 	if _, tracked := e.KnownSHA[s.Dest]; !tracked && bytes.Equal(existing, want) {
 		// XR1-3: exactly our content, but another owner, group or mode.
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
@@ -554,12 +633,12 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		unmodifiedOurs := e.KnownSHA != nil && e.KnownSHA[s.Dest] != "" && e.KnownSHA[s.Dest] == existHex
 		if !bytes.Equal(existing, want) && !unmodifiedOurs {
 			if e.DryRun {
-				if err := safefs.CheckCopy(h, name); err != nil {
+				if err := e.checkCopy(h, name, s.Dest); err != nil {
 					return "", "", StepRecord{}, err
 				}
 				detail = "after a 0600 copy"
 			} else {
-				cp, reused, err := safefs.CopyBesideDedup(h, name)
+				cp, reused, err := e.copyBeside(h, name, s.Dest)
 				if err != nil {
 					return "", "", StepRecord{}, err
 				}
@@ -581,12 +660,12 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		}
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
-			if err := safefs.CheckCopy(h, name); err != nil {
+			if err := e.checkCopy(h, name, s.Dest); err != nil {
 				return "", "", StepRecord{}, err
 			}
 			detail = "after a 0600 copy (--accept-user-overwrite)"
 		} else {
-			cp, reused, err := safefs.CopyBesideDedup(h, name)
+			cp, reused, err := e.copyBeside(h, name, s.Dest)
 			if err != nil {
 				return "", "", StepRecord{}, err
 			}
@@ -606,14 +685,88 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 	return out, detail, sr, err
 }
 
+// mergeGoEnv writes a Go env file (decision 39). A missing one gets want
+// whole. An existing one keeps every key it sets, whatever its value (a
+// weaker one is sch verify's to report), and gets the keys of want it does
+// not set, after a 0600 copy of it so sch remove can put it back; one that
+// sets them all is left as it is. The file keeps its narrower mode and its
+// group, as a merged npmrc does.
+func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte, wantHex string, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
+	ent, existing, err := e.readConfig(h, name, s)
+	if err != nil {
+		return "", "", StepRecord{}, err
+	}
+	if ent.Kind == safefs.Missing {
+		out, err := safefs.CreateOrReplace(h, name, want, opts)
+		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
+	}
+	if ent.Kind != safefs.Regular {
+		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	existHex := hex.EncodeToString(ent.SHA256[:])
+	merged, added := goenv.Merge(existing, want)
+	// Both repeat apply and remove must be able to read the result.
+	if len(merged) > MaxPlanBytes {
+		return "", "", StepRecord{}, fmt.Errorf("%s: merged Go env file exceeds %d bytes", trust.Quote(s.Dest), MaxPlanBytes)
+	}
+	if len(added) == 0 {
+		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
+		if known, tracked := e.KnownSHA[s.Dest]; !tracked {
+			sr.Prior = "preexisting"
+		} else if known != "" {
+			// Nothing was written. Preserve the last sch digest so remove
+			// still detects edits to a file originally created by sch.
+			sr.SHA256 = known
+		}
+		return safefs.Unchanged, "sets every key sch writes; kept as it is", sr, nil
+	}
+	if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+		return "", "", StepRecord{}, fmt.Errorf("%s: %w", trust.Quote(s.Dest), err)
+	}
+	mergedSum := sha256.Sum256(merged)
+	sr := StepRecord{SHA256: hex.EncodeToString(mergedSum[:]), ExistingSHA256: existHex}
+	opts.Prev = &ent.SHA256
+	detail := "kept the keys it sets; added " + strings.Join(added, ", ")
+	// sch's own earlier file, unchanged since (a key added to sch's set
+	// later): no copy, as for a file under sch's managed header.
+	if e.KnownSHA == nil || e.KnownSHA[s.Dest] == "" || e.KnownSHA[s.Dest] != existHex {
+		if e.DryRun {
+			if err := e.checkCopy(h, name, s.Dest); err != nil {
+				return "", "", StepRecord{}, err
+			}
+			detail += ", after a 0600 copy"
+		} else {
+			cp, reused, err := e.copyBeside(h, name, s.Dest)
+			if err != nil {
+				return "", "", StepRecord{}, err
+			}
+			sr.Prior = "backup"
+			sr.Backup = filepath.Base(cp)
+			sr.BackupSHA256 = existHex
+			sr.PriorMode = ent.Info.Perm()
+			sr.PriorGID = uint32Ptr(ent.Info.GID)
+			if reused {
+				detail += "; an identical 0600 copy already exists at " + cp
+			} else {
+				detail += "; the old file was copied to " + cp + " (0600)"
+			}
+		}
+	}
+	out, err := safefs.CreateOrReplace(h, name, merged, opts)
+	return out, detail, sr, err
+}
+
+// hasManagedHeader: line 1 or 2 is marker, or the header v2's other writer
+// put on the same file (selfcheck.ManagedHeaders).
 func hasManagedHeader(data []byte, marker string) bool {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
+	headers := selfcheck.ManagedHeaders(marker)
 	rest := string(data)
 	for i := 0; i < 2; i++ {
 		line, after, hasNL := strings.Cut(rest, "\n")
-		if strings.TrimSuffix(line, "\r") == marker {
+		if slices.Contains(headers, strings.TrimSuffix(line, "\r")) {
 			return true
 		}
 		if !hasNL {
@@ -625,7 +778,7 @@ func hasManagedHeader(data []byte, marker string) bool {
 }
 
 func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
-	ent, existing, err := safefs.ReadFile(h, name, MaxPlanBytes)
+	ent, existing, err := e.readConfig(h, name, s)
 	if err != nil {
 		return "", "", StepRecord{}, err
 	}
@@ -677,14 +830,25 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		if !preserves && tracked {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)
 		}
-		if preexisting || res.Copy || !preserves {
+		needCopy := preexisting || res.Copy || !preserves
+		if needCopy && tracked && known == existHex && e.NpmrcOriginal != nil {
+			saved, err := e.NpmrcOriginal(h, s.Dest)
+			if err != nil {
+				return "", "", StepRecord{}, err
+			}
+			if saved {
+				needCopy = false
+				notes = append(notes, "original settings already backed up")
+			}
+		}
+		if needCopy {
 			if e.DryRun {
-				if err := safefs.CheckCopy(h, name); err != nil {
+				if err := e.checkCopy(h, name, s.Dest); err != nil {
 					return "", "", StepRecord{}, err
 				}
 				notes = append(notes, "after a 0600 copy")
 			} else {
-				cp, reused, err := safefs.CopyBesideDedup(h, name)
+				cp, reused, err := e.copyBeside(h, name, s.Dest)
 				if err != nil {
 					return "", "", StepRecord{}, err
 				}
@@ -696,6 +860,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 				// already names a copy from before sch, the record keeps that
 				// one, and this flag is not used.)
 				sr.BackupHasBlock = tracked
+				if preexisting && e.IndependentCopy[s.Dest] {
+					personal, intact, err := npmrc.StripBlock(existing)
+					sr.NpmrcUserBytes = err != nil || !intact || len(personal) > 0
+				}
 				if reused {
 					notes = append(notes, "an identical 0600 copy already exists at "+cp)
 				} else {
@@ -716,6 +884,20 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 // P2C1-3).
 func KeptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.FileMode, int, error) {
 	return keptModeAndGroup(mode, gid, uid, ent)
+}
+
+// A private byte copy cannot restore access restrictions recorded in
+// an ACL. Check before replacement, including whole-file policy updates.
+func rewriteACL(ent safefs.Entry) error {
+	switch {
+	case ent.ACLRefusal != "":
+		return errors.New(ent.ACLRefusal + "; left as it is")
+	case ent.ACL:
+		return errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
+	case ent.DirDefaultACL:
+		return errors.New("parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is")
+	}
+	return nil
 }
 
 // keptModeAndGroup is how an npmrc whose other lines (tokens) stay is
@@ -754,14 +936,10 @@ func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.File
 		uid = os.Geteuid()
 	}
 	mode &= fs.FileMode(old.Perm())
-	switch {
-	case ent.ACLRefusal != "":
-		return 0, 0, errors.New(ent.ACLRefusal + "; left as it is")
-	case ent.ACL:
-		return 0, 0, errors.New("has an ACL, which a rewrite would not keep, so who may read it could change; left as it is")
-	case ent.DirDefaultACL:
-		return 0, 0, errors.New("parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is")
-	case int(old.UID) != uid && old.Perm()&0o400 == 0 && mode&0o044 != 0:
+	if err := rewriteACL(ent); err != nil {
+		return 0, 0, err
+	}
+	if int(old.UID) != uid && old.Perm()&0o400 == 0 && mode&0o044 != 0 {
 		return 0, 0, fmt.Errorf("its owner (uid %d) may not read it but others may (mode %04o): made uid %d's, uid %d could read it; left as it is",
 			old.UID, old.Perm()&0o777, uid, old.UID)
 	}
@@ -834,4 +1012,10 @@ func (e *Executor) outcome(o safefs.Outcome) string {
 		return "would move"
 	}
 	return "would " + string(o)
+}
+
+// WithinHome applies the same resolved home boundary to writes and
+// subsequent cleanup of obsolete backups. Full plans have no such limit.
+func (e *Executor) WithinHome(h *trust.Handle) bool {
+	return e.homePath == "" || h.Path() == e.homePath || strings.HasPrefix(h.Path(), e.homePath+"/")
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/report"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -291,6 +292,76 @@ func TestMergeNpmrc(t *testing.T) {
 	tr.Link("/home/u/.npmrc", "/etc/shadow", 0, 0)
 	rs = ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
 	wantOutcomes(t, rs, "refused:symbolic link")
+}
+
+// A self-check verifies content. It does not tell this installation record
+// what was at the path before the first change it recorded.
+func TestPreserveUntrackedConfig(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/home", "/home/u")
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0}
+	content := func(days string) string {
+		b, err := selfcheck.Written(selfcheck.Pip, []byte("# Managed by ansible-supply-chain-security\n[global]\nmin-release-age = "+days+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	old, next := content("2"), content("3")
+	t.Run("special mode", func(t *testing.T) {
+		dest := "/home/u/special"
+		tr.File(dest, "", 0, 0, 0o1600)
+		before := tr.Snapshot()
+		step := wf(dest, next, &Owner{UID: 0, GID: 0}, "0600")
+		step.SelfCheck = "pip"
+		for _, dry := range []bool{true, false} {
+			ex.DryRun = dry
+			wantOutcomes(t, ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}}), "refused:special permission bits")
+			tr.SameSnapshot(before)
+		}
+	})
+	for _, tc := range []struct {
+		name, original string
+	}{{"managed", old}, {"empty", ""}, {"whitespace", " \n"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := "/home/u/" + tc.name
+			tr.File(dest, tc.original, 0, 0, 0o600)
+			// Another scope may already depend on an identical copy.
+			// A successful removal consumes the copy in its own record.
+			sibling := tc.name + ".100.2026-12-17@01:02:03~"
+			tr.File("/home/u/"+sibling, tc.original, 0, 0, 0o600)
+			step := wf(dest, next, &Owner{UID: 0, GID: 0}, "0600")
+			step.SelfCheck = "pip"
+			p := &Plan{Schema: Schema, Steps: []Step{step}}
+			ex.DryRun = true
+			before := tr.Snapshot()
+			preview := ex.Apply(p)
+			tr.SameSnapshot(before)
+			ex.DryRun = false
+			wantOutcomes(t, ex.Apply(p), "replaced")
+			sr := ex.Records[dest]
+			if sr.Prior != "backup" || sr.Backup == "" || sr.BackupSHA256 != sr.ExistingSHA256 || sr.ExistingSHA256 == "" {
+				t.Fatalf("missing prior file metadata: %+v", sr)
+			}
+			if sr.Backup == sibling {
+				t.Fatal("adopted a backup that another record may still need")
+			}
+			if !strings.Contains(preview[0].Detail, "0600 copy") {
+				t.Fatalf("preview omitted the backup: %+v", preview)
+			}
+			if got, ok := tr.Read("/home/u/" + sr.Backup); !ok || got != tc.original {
+				t.Fatal("backup differs from original")
+			}
+			if st, ok := tr.Stat("/home/u/" + sr.Backup); !ok || st.Mode&0o777 != 0o600 {
+				t.Fatal("backup is missing or has the wrong mode")
+			}
+		})
+	}
 }
 
 // TestSelfCheckAndCreateOnly covers selfcheck-guarded per-user files (ours,

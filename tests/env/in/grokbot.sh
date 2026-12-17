@@ -50,6 +50,13 @@ rebuilt)
 
   say "== the user keeps a copy of sch under the home"
   box 'mkdir -p ~/.local/bin && cp /in-bin/sch ~/.local/bin/sch && chmod 755 ~/.local/bin/sch'
+  out=$(box 'cd ~ && sch verify --json' 2>/dev/null); rc=$?
+  expect_eq "verify flags the missing system layer" 1 "$rc"
+  expect "the missing system layer is a GAP" python3 -c '
+import json,sys
+rows=json.load(sys.stdin)["rows"]
+assert [r["status"] for r in rows if r["protection"]=="system layer rebuild drift"]==["GAP"]
+' <<<"$out"
   out=$(box 'cd ~ && sch preflight' 2>&1); rc=$?
   say "$out" | grep -v '^unchanged' | cut -c1-200
   expect_eq "sch preflight exit status" 0 "$rc"

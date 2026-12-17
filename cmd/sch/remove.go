@@ -5,9 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -395,32 +393,20 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	if confineHome && !underHome(homePath, recDirH.Path()) {
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "record directory resolves outside home"}}, true
 	}
-	meta, err := safefs.Stat(recDirH, root.RecordName)
+	rec, meta, err := readUserRecord(recDirH, euid, false)
 	if err != nil {
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
 	}
 	if meta.Kind == safefs.Missing {
 		return checkExtXDGRecord(r, pol, extXDG)
 	}
-	if meta.Kind != safefs.Regular || meta.Info.Size > 1<<20 {
-		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "record is not a trusted regular file"}}, true
-	}
-	fh, err := recDirH.OpenFileAt(root.RecordName)
-	if err != nil {
-		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
-	}
-	raw, rerr := io.ReadAll(io.LimitReader(fh.File(), (1<<20)+1))
-	same := fh.Info().IsRegular() && fh.Info().SameFile(meta.Info)
-	fh.Close()
-	if rerr != nil || !same || len(raw) > 1<<20 {
-		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "record cannot be read"}}, true
-	}
-	prev := sha256.Sum256(raw)
-	rec, err := root.ParseRecord(raw)
-	if err != nil {
-		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
-	}
+	prev := meta.SHA256
 
+	active := xdg
+	if extXDG != "" {
+		active = extXDG
+	}
+	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
 	labelFor := func(dry bool) func(safefs.Outcome) string {
 		return func(o safefs.Outcome) string {
 			if !dry {
@@ -444,7 +430,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	// unless dry: the result, and whether the entry leaves the record.
 	removeEntry := func(dest string, entry root.RecordEntry, dry bool) (report.Result, bool) {
 		refuse := func(what string) (report.Result, bool) {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: root.Refusal(dest, what, entry, nil)}, false
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: (root.RemovalContext{Entry: entry, HomeOnly: homeOnly, Peer: scopes.other.Files[dest]}).Refusal(dest, what, nil)}, false
 		}
 		if dest == recPath {
 			return refuse("is sch's own record, which cannot be an entry in it")
@@ -464,7 +450,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		if confineHome && h.Path() != homePath && !underHome(homePath, h.Path()) {
 			return refuse("is in a directory that resolves outside your home directory")
 		}
-		return removeUserFile(h, base, dest, entry, euid, inPlace, dry, labelFor(dry))
+		return scopes.remove(h, base, dest, euid, inPlace, dry, labelFor(dry))
 	}
 
 	paths := root.ReverseRecordOrder(rec)
@@ -561,11 +547,10 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		if dryRun {
 			rr.Outcome = "would update"
 		} else {
-			data, merr := json.MarshalIndent(remaining, "", "  ")
+			data, merr := encodeUserRecord(remaining)
 			if merr != nil {
 				rr.Outcome, rr.Detail = report.Refused, merr.Error()
 			} else {
-				data = append(data, '\n')
 				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: &prev, InPlace: inPlace}); werr != nil {
 					rr.Outcome, rr.Detail = report.Refused, werr.Error()
 				} else {
@@ -625,16 +610,25 @@ func userFileState(r *trust.Resolver, pol trust.Policy, dest string) string {
 }
 
 func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {
+	return restoreUserEntry(h, base, dest, entry, root.RemovalContext{Entry: entry}, euid, inPlace, dryRun, outLabel)
+}
+
+func restoreUserEntry(h *trust.Handle, base, dest string, entry root.RecordEntry, recorded root.RemovalContext, euid int, inPlace, dryRun bool, outLabel func(safefs.Outcome) string) (report.Result, bool) {
 	present := func(name string) bool {
 		m, err := safefs.Stat(h, name)
 		return err != nil || m.Kind != safefs.Missing
 	}
 	refuse := func(what string) (report.Result, bool) {
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: root.Refusal(dest, what, entry, present)}, false
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: recorded.Refusal(dest, what, present)}, false
 	}
 	curSHA, hasSHA := root.ParseSHA256(entry.SHA256)
 	if !hasSHA {
 		return refuse("the record holds no sha256 for it")
+	}
+	// A later apply copied an edit. Refuse and name every copy,
+	// including when the file did not exist before the first apply.
+	if len(entry.EditedBackups) > 0 {
+		return refuse(root.WhatEdited)
 	}
 	switch entry.Prior {
 	case root.PriorPreexisting:
@@ -644,11 +638,6 @@ func removeUserFile(h *trust.Handle, base, dest string, entry root.RecordEntry, 
 		return removeUserPreexisting(h, base, dest, entry, curSHA, euid, inPlace, dryRun, outLabel, refuse)
 
 	case root.PriorBackup:
-		if len(entry.EditedBackups) > 0 {
-			// XR1-4: neither the copy from before sch nor the edited one is
-			// restored; the refusal names both (the same rule as root's half).
-			return refuse(root.WhatEdited)
-		}
 		bakSHA, ok := root.ParseSHA256(entry.BackupSHA256)
 		if !ok {
 			return refuse("the record holds no sha256 for its copy")
