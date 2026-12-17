@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -74,9 +75,20 @@ func TestZshenvPlanAndAllowlist(t *testing.T) {
 		if _, ok := a.Match(OpWriteFile, ZshenvPath); ok {
 			t.Fatal("write_file on /etc/zshenv is allowed: only the block may be merged in")
 		}
-	}
-	if len(DefaultAllowlist().Rules) != len(rootRules) {
-		t.Fatal("Linux's allowlist changed")
+
+		// Toggling the shell layer does not change the platform's pip paths.
+		want := append([]Rule(nil), rootRules...)
+		if runtime.GOOS == "darwin" {
+			const pip = "/Library/Application Support/pip"
+			want = append(want, Rule{Path: pip, Ops: []Op{OpEnsureDir}},
+				Rule{Path: pip + "/pip.conf", Ops: []Op{OpWriteFile}})
+		}
+		if zsh {
+			want = append(want, Rule{Path: ZshenvPath, Ops: []Op{OpMergeEnv}})
+		}
+		if !reflect.DeepEqual(a.Rules, want) {
+			t.Fatalf("%s zshenv layer %v: got allowlist %+v, want %+v", runtime.GOOS, zsh, a.Rules, want)
+		}
 	}
 }
 
