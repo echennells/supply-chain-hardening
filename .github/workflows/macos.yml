@@ -112,3 +112,35 @@ jobs:
           grep -qE '^OK +PARSED +pnpm age gate' "$RUNNER_TEMP/verify.txt" \
             || { echo "::error::pnpm does not report our age gate"; exit 1; }
           [ "$rc" -eq 0 ] || { echo "::error::the verifier found a gap a re-run could close"; exit 1; }
+
+  supported-tools:
+    # Keep the stock images above as a separate test. This manual check pays
+    # the cost of compiling the optional Cargo backend on both architectures.
+    if: github.event_name == 'workflow_dispatch'
+    name: "Age gates with supported tools (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Stage npm and Yarn and build the control crate
+        run: bash tests/macos/age-gates.sh before
+
+      # Use a long window so a fixed, known crate can exercise an actual
+      # refusal without installing a newly released dependency.
+      - uses: ./action
+        with:
+          ecosystems: npm,yarn,cargo
+          install_cargo_cooldown: 'true'
+          release_age_hours: '87600'
+          strict: 'true'
+          write_etc: 'false'
+
+      - name: Check settings and observe the Cargo refusal
+        run: bash tests/macos/age-gates.sh after
