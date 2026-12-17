@@ -31,6 +31,57 @@ home-only install without sudo. Plain root verification checks the system.
 Only on a root account, use [`sch verify --home-only`](not-confirmed.md)
 to compare home files with their record. Root runs no package tools.
 
+## Design principle for safe removal
+
+**Make ordinary installations easy to undo. If `sch` cannot establish that
+a change is safe, refuse it.** Effective protection, accurate
+verification, privilege separation and the safety of personal settings
+and credentials take priority over automatic recovery.
+
+- **On apply**, preserve what was there before the first managed change.
+  If a change would leave no reliable way to recover that state, flag it
+  in preflight when detectable and refuse the change before writing.
+  Repeating the same apply should create no extra copies of sensitive files.
+- **On removal**, undo only changes attributable to `sch`. Reapplying with
+  different settings is a normal use case. With stable paths and consistent
+  records, removing either scope first must preserve the other scope's
+  settings. The last removal must restore the user's original settings.
+- **When a file has been edited**, preserve the edits or leave the file
+  alone. Stop the affected step if records conflict or `sch` cannot verify
+  the file's identity or a required backup. Explain why, report what changed
+  and what remains, identify available copies without printing their contents,
+  and give a recovery step. Keep the recovery record unless the user
+  explicitly chooses to forget the unresolved entry.
+
+A clear refusal is sufficient for an ambiguous history. Add recovery
+logic when it prevents a concrete safety problem or supports an ordinary
+workflow.
+
+Before reapplying, run `sch preflight` with the same scope and settings
+you intend to use. When a tracked whole file such as Composer's
+`config.json` still looks generated but differs from its recorded version,
+`sch` checks whether the other installation accounts for it. If the change
+is unexplained, review the edit before retrying. Keep a private copy of any
+settings you need.
+
+A missing user record is normal on first installation. If an existing
+record cannot be read or parsed, or its directory is blocked, `sch` stops
+before applying user settings, even with `--skip-refused`. Check the named
+path and its permissions. Preserve the record and any backups. If saving a
+record fails after files have changed, the command reports a failure.
+Review the changed files before retrying or removing that installation.
+
+Keep the original backups while either installation is active. They may
+contain credentials. If a required copy is missing or has changed, restore
+the verified original copy before retrying or review the affected file by
+hand. The record directory itself must be a real directory. A trusted
+symlink to the configuration base can still work within the selected scope.
+
+A byte copy cannot preserve an access control list (ACL). If replacing
+a file would lose those restrictions or inherit a default ACL that prevents
+safe restoration, `sch` refuses the replacement. Keep the access controls
+in place and manage the affected settings manually.
+
 ## Repeating apply at different scopes
 
 A home-only pass updates the user's files. It leaves the machine's existing
@@ -45,6 +96,16 @@ case and accepts only a home-only record from the second location.
 Tools continue to use the session's configuration directory. An older
 full install in the active directory still counts when checking for
 a missing system layer.
+
+With two records, keep the same `XDG_CONFIG_HOME` for both removals.
+If both installations use the same file, the records keep its original
+state and the writer saves the settings it displaces in a private copy
+beside the file. Removing either installation first leaves the remaining
+installation's version in place or restores it from the checked copy.
+The final removal restores the original. An edit or conflicting history
+can cause a refusal. Review the named copies before choosing what to keep.
+The home-only command can read the other user record but writes only
+inside the home directory.
 
 For a shared release window the newest recorded request wins. A user
 record breaks a same-second tie with the system. Between user records,
@@ -534,6 +595,14 @@ against the tool in the current session.
     configuration directory and checks configuration, cache, data and
     runtime locations. An unknown `XDG_` setting can still make a grade
     `WEAK`.
+  - On Linux the usual `XDG_RUNTIME_DIR` is a private directory under
+    `/run/user`. The verifier checks the path without following symlinks.
+    The user must own the directory, group and other permission bits must
+    be clear, and the immediate parent must be owned by root with no group
+    or other write access. An empty, missing or noncanonical path can
+    also leave the setting unconfirmed. A `WEAK` grade for this variable
+    means the session check was inconclusive. It does not establish that
+    npm or Go read configuration from that directory.
   - The vouched list has 320 entries covering 299 names, 12 prefixes and
     9 name rules. Of these, 29 are conditional. The list covers
     the login's and the shell's own names, the terminal's, the desktop session's, systemd's,

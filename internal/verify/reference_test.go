@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 func TestReferenceSessionMetadata(t *testing.T) {
@@ -87,6 +89,33 @@ func TestReferenceXDGSettings(t *testing.T) {
 		rep, _ := d631Run(t, d631With(desktop, map[string]string{tc.name: "/work/custom"}))
 		if r := zfu3Row(rep, tc.gate); r.Status != StatusGAP {
 			t.Errorf("%s should retain its redirect grade: %+v", tc.name, r)
+		}
+	}
+}
+
+// Runtime sockets are unrelated to a tool's policy only when the runtime
+// directory passes the existing private-directory check.
+func TestReferenceRuntimeDirectory(t *testing.T) {
+	s := d631All(t)
+	s.prep = func(tr *testfs.Tree) {
+		d631Prep(tr)
+		tr.Dir("/run/user/foreign", 0, 0, 0700)
+		tr.Dir("/run/user/open", testfs.UID, testfs.UserGID, 0755)
+		tr.Dir("/home/u/parent", testfs.UID, testfs.UserGID, 0700)
+		tr.Dir("/home/u/parent/runtime", testfs.UID, testfs.UserGID, 0700)
+		tr.Link("/run/user/link", "1000", 0, 0)
+	}
+	for _, dir := range []string{"/run/user/1000", "/run/user/foreign", "/run/user/open", "/run/user/link", "/run/user/missing", "/run/user/1000/", "/home/u/parent/runtime", ""} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{"XDG_RUNTIME_DIR": dir}))
+		for _, gate := range []string{"npm age gate", "npm lifecycle scripts blocked", "go checksum verification"} {
+			row := zfu3Row(rep, gate)
+			if dir == "/run/user/1000" {
+				if row.Status != StatusOK {
+					t.Errorf("%s: %+v", dir, row)
+				}
+			} else if row.Status != StatusWEAK || !invNames(row.Detail, "XDG_RUNTIME_DIR") {
+				t.Errorf("unconfirmed runtime directory %q: %+v", dir, row)
+			}
 		}
 	}
 }

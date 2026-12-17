@@ -1,7 +1,9 @@
 # Working with supply-chain-hardening v3
 
-For changes to the project, start with the [v3 guide](docs/v3/README.md),
-[design notes](docs/design-principles.md) and [test guide](TESTS.md).
+For changes to the project, start with the [v3 guide](docs/v3/README.md)
+and [test guide](TESTS.md). For installation and removal changes, follow
+the [safe removal principle](docs/v3/README.md#design-principle-for-safe-removal).
+The [v2 design notes](docs/design-principles.md) provide historical context.
 The Go program in `cmd/sch` and `internal/` is the host implementation.
 The [shell Action](action/README.md) is a separate CI implementation.
 

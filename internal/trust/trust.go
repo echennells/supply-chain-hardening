@@ -471,7 +471,8 @@ func components(path string) ([]string, error) {
 type kind int
 
 const (
-	wantDir kind = iota
+	wantDir       kind = iota
+	wantSearchDir      // internal only: a metadata lookup never hands out a walk descriptor
 	wantFile
 	wantExec
 )
@@ -597,7 +598,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			if !last {
 				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
 			}
-			if want == wantDir {
+			if want == wantDir || want == wantSearchDir {
 				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
 			}
 			if want == wantExec {
@@ -627,7 +628,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		}
 	}
 	top := stack[len(stack)-1]
-	if want != wantDir {
+	if want != wantDir && want != wantSearchDir {
 		return nil, "", failed(top.path, "is a directory, not a file", unix.EISDIR)
 	}
 	info, err := r.statJudge(top, p)
@@ -635,7 +636,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		return nil, "", err
 	}
 	switch {
-	case top.walkOnly:
+	case top.walkOnly && want != wantSearchDir:
 		// A handle must be usable for fsync and listing: reopen it readable,
 		// and judge what was opened.
 		fd, err := unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -845,6 +846,61 @@ func (h *Handle) at(name string, want kind) (*Handle, error) {
 	}
 	got, _, err := h.r.walk(frame{fd: h.Fd(), path: h.path}, false, []string{name}, h.policy, want)
 	return got, err
+}
+
+// DistinctDirectory compares one directory entry with an opened
+// directory. The parent must be trusted and searchable, but need not
+// be readable. Never follow a final symlink or open the untrusted
+// directory itself. Any uncertainty leaves the match unresolved.
+func (r *Resolver) DistinctDirectory(dir string, current Info, p Policy) bool {
+	if _, err := components(dir); err != nil || dir == "/" || !current.IsDir() {
+		return false
+	}
+	parent, _, err := r.lookup(filepath.Dir(dir), p, wantSearchDir)
+	if err != nil {
+		return false
+	}
+	defer parent.Close()
+	var st unix.Stat_t
+	if unix.Fstatat(parent.Fd(), filepath.Base(dir), &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	info := StatInfo(&st)
+	return info.IsDir() && !info.SameFile(current)
+}
+
+// DirectoryAbsent checks only for absence when an ordinary user cannot
+// trust a configuration path. Never follow a link, read a file, or use
+// this result to authorize access to the directory. An inaccessible
+// component, a symlink or a present record directory is inconclusive.
+func (r *Resolver) DirectoryAbsent(dir string) bool {
+	parts, err := components(dir)
+	if err != nil || r.fd < 0 {
+		return false
+	}
+	fd := r.fd
+	defer func() {
+		if fd != r.fd {
+			unix.Close(fd)
+		}
+	}()
+	for i, part := range parts {
+		next, err := unix.Openat(fd, part, walkDirFlags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			if errors.Is(err, unix.ENOENT) {
+				return true
+			}
+			// A regular file cannot contain the remaining components.
+			var st unix.Stat_t
+			return i+1 < len(parts) && errors.Is(err, unix.ENOTDIR) &&
+				unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && StatInfo(&st).IsRegular()
+		}
+		if fd != r.fd {
+			unix.Close(fd)
+		}
+		fd = next
+	}
+	return false
 }
 
 // MissingInSticky reports whether dir has no entry name, where dir is a

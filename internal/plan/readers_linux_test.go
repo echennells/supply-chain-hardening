@@ -250,3 +250,50 @@ func TestUserMergeRefusesDefaultACLDir(t *testing.T) {
 		t.Errorf("uid 2003 gained read access: before=%s after=%s", before["other"], after["other"])
 	}
 }
+
+// A backup preserves file bytes and ordinary permissions, not a named
+// user's denial. Restoring the bytes with mode 0644 would grant access.
+func TestHistoryWholeFileACL(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, tc := range []string{"personal", "recognized", "default"} {
+		t.Run(tc, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/home", "/home/u")
+			dest := "/home/u/pip.conf"
+			original := "[global]\nprogress-bar = off\n"
+			if tc == "recognized" {
+				original = ""
+			}
+			tr.File(dest, original, 0, 0, 0644)
+			path, attr := dest, "system.posix_acl_access"
+			if tc == "default" {
+				path, attr = "/home/u", "system.posix_acl_default"
+			}
+			// user::rw-, user:2003:---, group::r--, mask::r--, other::r--
+			acl := []byte{2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 2, 0, 0, 0, 0xd3, 7, 0, 0, 4, 0, 4, 0, 255, 255, 255, 255,
+				0x10, 0, 4, 0, 255, 255, 255, 255, 0x20, 0, 4, 0, 255, 255, 255, 255}
+			if err := unix.Setxattr(tr.Path(path), attr, acl, 0); err != nil {
+				t.Skipf("no POSIX ACLs here: %v", err)
+			}
+			r, err := trust.Open(tr.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0, AcceptForeign: true}
+			step := wf(dest, "[global]\nonly-binary = :all:\n", &Owner{UID: 0, GID: 0}, "0644")
+			step.SelfCheck = "pip"
+			p := &Plan{Schema: Schema, Steps: []Step{step}}
+			before := tr.Snapshot()
+			for _, dry := range []bool{true, false} {
+				ex.DryRun = dry
+				wantOutcomes(t, ex.Apply(p), "refused:ACL")
+				tr.SameSnapshot(before)
+			}
+			if err := unix.Removexattr(tr.Path(path), attr); err != nil {
+				t.Fatal(err)
+			}
+			wantOutcomes(t, ex.Apply(p), "replaced")
+		})
+	}
+}

@@ -290,6 +290,7 @@ func (o optBool) Set(s string) error {
 }
 
 type flags struct {
+	scopes                   *sharedFiles
 	opts                     root.Options
 	planPath                 string
 	homeOnly                 bool
@@ -463,8 +464,20 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	//     0 writes). Otherwise invoke root-apply once; root runs its own internal
 	//     dry-run check before writing anything, and if root refuses (without
 	//     --skip-refused) the user half is not written either.
-	if f.planPath == "" {
-		ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
+	// Every built-in user write depends on a usable recovery record.
+	// --skip-refused cannot make a missing prerequisite safe to ignore.
+	loadHistory := func() *report.Result {
+		if f.planPath != "" || len(p.Steps) == 0 {
+			return nil
+		}
+		var refusal *report.Result
+		f.scopes, refusal = loadUserFiles(r, ex, euid, pr, f)
+		return refusal
+	}
+	if refusal := loadHistory(); refusal != nil {
+		report.Print(stdout, []report.Result{*refusal})
+		printNotes(stdout, append(notes, outsideGroupNotes(r)...))
+		return 1
 	}
 	dry := ex.DryRun
 	ex.DryRun = true
@@ -473,13 +486,30 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	// MAC2-2: the per-user record is judged with the rest of the user half.
 	var recRefusal *report.Result
 	if f.planPath == "" {
-		if recRefusal = userRecordCheck(r, ex, euid, pr, f, p, userRs); recRefusal != nil {
+		if recRefusal = userRecordCheck(r, ex, euid, f, p, userRs); recRefusal != nil {
 			rr := *recRefusal
 			rr.Index = len(userRs) + 1
 			userRs = append(userRs, rr)
 		}
 	}
 	userRefused := report.AnyRefused(userRs)
+
+	writeUser := func() {
+		betweenCheckAndWrite()
+		if refusal := loadHistory(); refusal != nil {
+			userRs, userRefused = []report.Result{*refusal}, true
+			return
+		}
+		userRs = ex.Apply(p)
+		// Record every successful step even if another was refused.
+		if f.planPath == "" {
+			var note string
+			if userRs, note = recordUser(r, ex, euid, f, p, userRs, recRefusal); note != "" {
+				notes = append(notes, note)
+			}
+		}
+		userRefused = report.AnyRefused(userRs)
+	}
 
 	var rootRs []report.Result
 	var rootOut bytes.Buffer
@@ -534,18 +564,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		default:
-			betweenCheckAndWrite()
-			if f.planPath == "" {
-				ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
-			}
-			userRs = ex.Apply(p)
-			if f.planPath == "" {
-				var note string
-				if userRs, note = recordUser(r, ex, euid, pr, f, p, userRs, recRefusal); note != "" {
-					notes = append(notes, note)
-				}
-			}
-			userRefused = report.AnyRefused(userRs)
+			writeUser()
 			rootRs, rootOut = nil, bytes.Buffer{}
 			switch {
 			case f.homeOnly:
@@ -627,21 +646,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
-		betweenCheckAndWrite()
-		if f.planPath == "" {
-			ex.KnownSHA = loadUserKnownSHA(r, ex, euid, pr, f)
-		}
-		userRs = ex.Apply(p)
-		// P2C1-13: record every user file that actually succeeded even if a
-		// racing refusal hit another file, so `sch remove` can revert them.
-		// saveUserRecord ignores refused/skipped/kept/CreateOnly-kept steps.
-		if f.planPath == "" {
-			var note string
-			if userRs, note = recordUser(r, ex, euid, pr, f, p, userRs, recRefusal); note != "" {
-				notes = append(notes, note)
-			}
-		}
-		userRefused = report.AnyRefused(userRs)
+		writeUser()
 	}
 
 	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
@@ -780,11 +785,11 @@ const skipRefusedRecordWording = "not written; the files not refused were (--ski
 // file step was refused for an inherited entry, the record's refusal is the
 // first such refusal, and lists the directories the run made that pass the
 // entry on.
-func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, pr probe.Result, f flags, p *plan.Plan, rs []report.Result, refusal *report.Result) ([]report.Result, string) {
+func recordUser(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *plan.Plan, rs []report.Result, refusal *report.Result) ([]report.Result, string) {
 	note := ""
 	judged := refusal != nil
 	if refusal == nil {
-		note, refusal = saveUserRecord(r, ex, euid, pr, f, p, rs)
+		note, refusal = saveUserRecord(r, ex, euid, f, p, rs)
 	}
 	if refusal == nil {
 		return rs, note
@@ -961,6 +966,10 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 		var pr probe.Result
 		if uid != 0 {
 			pr = runProbe(r, ex.Policy, home)
+			local := filepath.Join(home, ".config")
+			if pr.XDGConfigHome != "" && !underHome(home, pr.XDGConfigHome) && sameUserDirectory(r, ex.Policy, pr.XDGConfigHome, local) {
+				pr.XDGConfigHome = local
+			}
 		}
 		p, notes, err := buildUserPlan(r, ex.Policy, uid, gid, home, hs.jvm, f, pr)
 		return p, ex, pr, append(homeNotes, notes...), err
@@ -1392,7 +1401,9 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	default:
 		ch = dotDir
 	}
-	if ch != base && (!inHome || underHome(home, ch)) {
+	// The base and extra names can reach the same config.json. A
+	// duplicate write would give a single record conflicting histories.
+	if ch != "" && ch != base && (!inHome || underHome(home, ch)) && !sameUserDirectory(r, pol, base, ch) {
 		extra = ch
 	}
 	return base, extra
