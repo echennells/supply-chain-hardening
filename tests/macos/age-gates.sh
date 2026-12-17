@@ -49,8 +49,8 @@ expect_value 11.21.3 npm --version
 expect_value 4.19.0 yarn --version
 expect_value 3650 npm config get min-release-age
 expect_value true npm config get ignore-scripts
-expect_value 5256000 yarn config get npmMinimalAgeGate
-expect_value false yarn config get enableScripts
+expect_value 5256000 env YARN_ENABLE_COLORS=0 yarn config get npmMinimalAgeGate
+expect_value false env YARN_ENABLE_COLORS=0 yarn config get enableScripts
 [[ ! -e Cargo.lock ]]
 if cargo build > "$work/build.log" 2>&1; then
   echo "::error::Cargo accepted the control dependency inside the age window"

@@ -667,7 +667,9 @@ $yfiles}"
           "yarn $yv is classic and ignores .yarnrc.yml entirely: no age gate, and none of the yarn settings this project writes apply. Only Yarn 4.10 or later honours them$(scv_where_cmd yarn)"
       fi ;;
     *)
-      yout=$(scv_at_root yarn config get npmMinimalAgeGate 2>/dev/null); yrc=$?
+      # Yarn 4 can color numbers and booleans even through a pipe in CI.
+      # Ask for plain values on these two reads only.
+      yout=$(YARN_ENABLE_COLORS=0 scv_at_root yarn config get npmMinimalAgeGate 2>/dev/null); yrc=$?
       v=$(printf '%s\n' "$yout" | head -1 | tr -d '\r' | tr -d ' ')
       ywant=$(scv_want_hours)
       ysaid=$(printf '%s\n' "$yout" | head -1 | tr -d '\r' | cut -c1-90)
@@ -695,8 +697,11 @@ $yfiles}"
             fi ;;
         esac
       fi
-      v=$(scv_at_root yarn config get enableScripts 2>/dev/null | head -1 | tr -d '\r' | tr -d ' ')
-      if [ "$v" = "false" ]; then
+      yout=$(YARN_ENABLE_COLORS=0 scv_at_root yarn config get enableScripts 2>/dev/null); yrc=$?
+      v=$(printf '%s\n' "$yout" | head -1 | tr -d '\r' | tr -d ' ')
+      if [ "$yrc" -ne 0 ]; then
+        row GAP PARSED "yarn lifecycle scripts blocked" "yarn config get enableScripts exited $yrc, so the setting could not be confirmed$ywhere"
+      elif [ "$v" = "false" ]; then
         row OK PARSED "yarn lifecycle scripts blocked" "yarn reports enableScripts=false$ywhere"
       else
         row GAP PARSED "yarn lifecycle scripts blocked" "yarn reports enableScripts=${v:-<unset>}$ywhere"
