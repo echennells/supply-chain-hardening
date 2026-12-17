@@ -94,6 +94,20 @@ func TestMergeNewFileIsOurs(t *testing.T) {
 	}
 }
 
+// hostTree pre-creates pip's parent. On macOS a separate ensure_dir
+// step must leave it unchanged. Check that result before comparing the
+// remaining steps against the same sequence on both platforms.
+func checkPipParent(t *testing.T, rs []report.Result) []report.Result {
+	t.Helper()
+	if PipConfigDir == "/etc" {
+		return rs
+	}
+	if len(rs) < 3 || rs[1].Op != string(OpEnsureDir) || rs[1].Dest != PipConfigDir || rs[1].Outcome != string(safefs.Unchanged) || rs[2].Dest != PipConfigDir+"/pip.conf" {
+		t.Fatalf("expected unchanged pip directory before pip.conf: %+v", rs)
+	}
+	return append(rs[:1:1], rs[2:]...)
+}
+
 // S3C2-2 (check before write, v2 parity; the review's TestZZRevPartialApply): one
 // refused step means nothing is written at all, not the record directory or
 // its lock either, and every step that would have changed something is
@@ -106,7 +120,7 @@ func TestRefusalWritesNothing(t *testing.T) {
 	tr.File(PipConfigDir+"/pip.conf", foreign, 0, 0, 0o644)
 	o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
 	before := tr.Snapshot()
-	rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+	rs := checkPipParent(t, ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}))
 	tr.SameSnapshot(before)
 	if tr.Exists(RecordDir) {
 		t.Fatal("the record directory was made by a run that refused")
@@ -132,7 +146,7 @@ func TestRefusalWritesNothing(t *testing.T) {
 	}
 	// CONTROL: accepted, the same run writes every file.
 	o.AcceptOverwrite = []string{PipConfigDir + "/pip.conf"}
-	for _, r := range ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}) {
+	for _, r := range checkPipParent(t, ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})) {
 		if !report.Changes(r.Outcome) {
 			t.Fatalf("CONTROL: %+v", r)
 		}
@@ -156,7 +170,7 @@ func TestRaceBetweenCheckAndWrite(t *testing.T) {
 	t.Cleanup(func() { afterCheck = saved })
 	afterCheck = func() { tr.File(PipConfigDir+"/pip.conf", racer, 0, 0, 0o644) }
 	o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
-	rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+	rs := checkPipParent(t, ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}))
 	want(t, rs, "created", "refused:not in root's record", "skipped", "skipped", "skipped", "skipped", "updated")
 	if c, _ := tr.Read(PipConfigDir + "/pip.conf"); c != racer {
 		t.Fatalf("the racing file was written over: %q", c)
@@ -175,7 +189,7 @@ func TestRaceBetweenCheckAndWrite(t *testing.T) {
 	ex.DryRun = true
 	tr.Dirs("/etc/uv")
 	tr.File("/etc/uv/uv.toml", "foreign\n", 0, 0, 0o644)
-	rs = ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
+	rs = checkPipParent(t, ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}))
 	want(t, rs, "unchanged", "refused:", "unchanged", "refused:", "would create", "would create", "would update")
 }
 

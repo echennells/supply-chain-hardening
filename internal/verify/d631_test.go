@@ -298,11 +298,25 @@ func TestD631_VouchedSessionStaysOK(t *testing.T) {
 	s.prep = d631Prep
 	s.files["/home/u/.config/.bunfig.toml"] = s.files["/home/u/.bunfig.toml"]
 	base := d631Base(t, s, d631Need...)
+	// Explicit XDG_CONFIG_HOME also moves Poetry off Application Support
+	// on macOS. Give the session the same policy at only its active path.
+	const xdgPoetry = "/home/u/.config/pypoetry/config.toml"
+	original := testPoetryDir() + "/config.toml"
+	if goosDarwin {
+		s.files[xdgPoetry] = s.files[original]
+		delete(s.files, original)
+	}
 	rep, _ := d631Run(t, d631With(s, d631Session))
 	for _, r := range base.Rows {
 		got := zfu3Row(rep, r.Protection)
 		if strings.HasPrefix(r.Protection, "bun ") {
 			got.Detail = strings.ReplaceAll(got.Detail, "/home/u/.config/.bunfig.toml", "/home/u/.bunfig.toml")
+		}
+		if goosDarwin && r.Protection == "poetry publish-age gate" {
+			if !strings.Contains(r.Detail, trust.Quote(original)) {
+				t.Fatalf("missing default Poetry location: %+v", r)
+			}
+			r.Detail = strings.Replace(r.Detail, trust.Quote(original), xdgPoetry, 1)
 		}
 		// On macOS the propagation row says the session's $SHELL is not
 		// zsh (decision 33, zshShells), never which.
