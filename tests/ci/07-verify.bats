@@ -1639,7 +1639,7 @@ esac'
     else printf "\033[33m%s\033[39m\n" "$value"; fi
   fi'
   harden ECOSYSTEMS=yarn -- --emit=plain >/dev/null
-  export YARN_ENABLE_COLORS=1
+  echo "YARN_ENABLE_COLORS=1" >> "$ENV_FILE"
   run verify_sourced --emit=plain
   [[ "$output" == *"OK     PARSED      yarn age gate"* ]]
   [[ "$output" == *"OK     PARSED      yarn lifecycle scripts blocked"* ]]
