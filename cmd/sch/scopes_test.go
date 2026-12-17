@@ -18,22 +18,22 @@ import (
 )
 
 const (
-	userPip        = "/home/u/.config/pip/pip.conf"
+	sharedConfig   = "/home/u/.bundle/config"
 	personalRecord = "/home/u/.config/supply-chain-hardening/record.json"
 	fullRecord     = "/extxdg/supply-chain-hardening/record.json"
-	pipBefore      = "[global]\nprogress-bar = off\n"
+	sharedBefore   = "BUNDLE_RETRY: \"3\"\n"
 )
 
 func mixedUser(t *testing.T) (*testfs.Tree, func(int, ...string) string) {
 	t.Helper()
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
-	for _, name := range []string{"/extxdg", "/home/u/.config", "/home/u/.config/pip"} {
+	for _, name := range []string{"/extxdg", "/home/u/.config", "/home/u/.bundle"} {
 		tr.Dir(name, testfs.UID, testfs.UserGID, 0700)
 	}
 	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0644)
 	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0644)
-	tr.File(userPip, pipBefore, testfs.UID, testfs.UserGID, 0600)
+	tr.File(sharedConfig, sharedBefore, testfs.UID, testfs.UserGID, 0600)
 	return tr, func(code int, args ...string) string {
 		t.Helper()
 		out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperWithXDG", append([]string{tr.Root, "/extxdg"}, args...)...)
@@ -50,16 +50,16 @@ func TestSharedRemoval(t *testing.T) {
 			tr, run := mixedUser(t)
 			before := tr.Snapshot()
 			run(0, "apply", "--accept-user-overwrite")
-			first, _ := tr.Read(userPip)
+			first, _ := tr.Read(sharedConfig)
 			hours := "72"
 			if order == "same policy" {
 				hours = "48"
 			}
 			run(0, "apply", "--home-only", "--release-age-hours="+hours)
-			second, _ := tr.Read(userPip)
+			second, _ := tr.Read(sharedConfig)
 			if strings.HasPrefix(order, "older") {
 				run(0, "remove")
-				if got, _ := tr.Read(userPip); got != second {
+				if got, _ := tr.Read(sharedConfig); got != second {
 					t.Fatal("lost home settings")
 				}
 				if order == "older then reapply" {
@@ -71,7 +71,7 @@ func TestSharedRemoval(t *testing.T) {
 				run(0, "remove", "--home-only")
 			} else {
 				run(0, "remove", "--home-only")
-				if got, _ := tr.Read(userPip); got != first {
+				if got, _ := tr.Read(sharedConfig); got != first {
 					t.Fatal("lost full settings")
 				}
 				if order == "reapply remaining" {
@@ -95,16 +95,16 @@ func TestSharedEdit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := rec.Files[userPip]
+			entry := rec.Files[sharedConfig]
 			if entry.OtherScope == nil || entry.OtherScope.Backup == "" || entry.Backup == "" || entry.Backup == entry.OtherScope.Backup {
 				t.Fatal("missing distinct original and full-installation copies")
 			}
-			name := userPip
+			name := sharedConfig
 			if target == "copy" {
-				name = filepath.Join(filepath.Dir(userPip), entry.OtherScope.Backup)
+				name = filepath.Join(filepath.Dir(sharedConfig), entry.OtherScope.Backup)
 			}
 			if target == "original" {
-				name = filepath.Join(filepath.Dir(userPip), entry.Backup)
+				name = filepath.Join(filepath.Dir(sharedConfig), entry.Backup)
 			}
 			original, _ := tr.Read(name)
 			tr.File(name, "personal edit\n", testfs.UID, testfs.UserGID, 0600)
@@ -113,7 +113,7 @@ func TestSharedEdit(t *testing.T) {
 				run(1, "apply", "--home-only", "--accept-user-overwrite", "--release-age-hours=96")
 				tr.SameSnapshot(before)
 				out := run(1, "remove", "--home-only", "--dry-run")
-				if !strings.Contains(out, "--forget="+userPip+" --home-only") {
+				if !strings.Contains(out, "--forget="+sharedConfig+" --home-only") {
 					t.Fatal("home-only advice points to wrong record")
 				}
 				if target == "live" {
@@ -141,7 +141,7 @@ func TestSharedEdit(t *testing.T) {
 				run(0, "remove", "--home-only")
 			}
 			run(0, "remove")
-			if got, _ := tr.Read(userPip); got != pipBefore {
+			if got, _ := tr.Read(sharedConfig); got != sharedBefore {
 				t.Fatal("original lost")
 			}
 		})
@@ -218,7 +218,7 @@ func TestSharedExternalLosesTrust(t *testing.T) {
 	tr.Dir("/extxdg", testfs.UID, testfs.UserGID, 0707)
 	run(1, "remove", "--home-only", "--dry-run")
 	run(1, "remove", "--home-only")
-	for _, path := range []string{userPip, "/home/u/.yarnrc.yml", personalRecord} {
+	for _, path := range []string{sharedConfig, "/home/u/.yarnrc.yml", personalRecord} {
 		if _, ok := tr.Read(path); !ok {
 			t.Fatal("shared state lost", path)
 		}
@@ -229,8 +229,8 @@ func TestSharedExternalLosesTrust(t *testing.T) {
 		t.Fatal("remaining installation lost")
 	}
 	run(0, "remove")
-	if got, _ := tr.Read(userPip); got != pipBefore {
-		t.Fatal("original pip settings lost")
+	if got, _ := tr.Read(sharedConfig); got != sharedBefore {
+		t.Fatal("original Bundler settings lost")
 	}
 }
 
@@ -266,7 +266,7 @@ func TestHistoryRequired(t *testing.T) {
 				} else if problem == "missing prior" {
 					changeHistory(t, tr, personalRecord, "/home/u/.yarnrc.yml", func(e *root.RecordEntry) { e.Prior = "" })
 				} else {
-					changeHistory(t, tr, personalRecord, userPip, func(e *root.RecordEntry) { e.SHA256 = "" })
+					changeHistory(t, tr, personalRecord, sharedConfig, func(e *root.RecordEntry) { e.SHA256 = "" })
 				}
 			}
 			before := tr.Snapshot()

@@ -484,6 +484,7 @@ def cmd_login(a):
 
 
 ZSHENV = "/private/etc/zshenv"
+MAC_PIP_DIR = "/Library/Application Support/pip"
 # env, then "VALUE|HOST" on the last line (env_seen).
 ENV_PROBE = 'env; printf "%s|%s\\n" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}" "${ES_HOST_ZSHENV-unset}"'
 # Decision 33: (invocation, flags, the environment: the account's, an empty
@@ -511,7 +512,7 @@ ENV_WANT = {
     "post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,"
     "pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,"
     "post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,"
-    "post-file-download,pre-command-run,pre-pool-create",
+    "post-file-download,pre-command-run,pre-pool-create,pre-operations-exec",
     "COMPOSER_POLICY_COOLDOWN_PERIOD": "172800", "COMPOSER_POLICY_COOLDOWN_BLOCK": "1",
     "POETRY_SOLVER_MIN_RELEASE_AGE": "2", "BUNDLE_COOLDOWN": "2", "DOTNET_NUGET_SIGNATURE_VERIFICATION": "true",
 }
@@ -577,6 +578,9 @@ def cmd_plant(a):
     import grp
     sgid = grp.getgrnam(cfg["group"]).gr_gid
     etc = "/private/etc" if DARWIN else "/etc"
+    pip_file = (MAC_PIP_DIR if DARWIN else etc) + "/pip.conf"
+    if DARWIN and a.scenario in ("main", "links") and not os.path.isdir(MAC_PIP_DIR):
+        mkdirs(MAC_PIP_DIR, 0, 0, 0o755)
     tmp = "/private/tmp" if DARWIN else "/tmp"
     traps = [etc + "/master.passwd" if DARWIN else etc + "/shadow"]
     files = []
@@ -607,13 +611,13 @@ def cmd_plant(a):
         # A host as v3-08 prepares it: files sch merges or replaces, each with a
         # token, none readable by another account before the run.
         write(etc + "/npmrc", "//registry.example/:_authToken=%s\n" % t["etc_npmrc"], 0, sgid, 0o640)
-        write(etc + "/pip.conf", "[global]\nindex-url = https://u:%s@pypi.example/simple\n" % t["etc_pip"], 0, 0, 0o640)
+        write(pip_file, "[global]\nindex-url = https://u:%s@pypi.example/simple\n" % t["etc_pip"], 0, 0, 0o640)
         write(home + "/.npmrc", "//registry.npmjs.org/:_authToken=%s\nfund=false\n" % t["npmrc"], puid, pgid, 0o600)
         write(home + "/.yarnrc.yml", "npmAuthToken: %s\n" % t["yarn"], puid, pgid, 0o600)
         mkdirs(home + "/.config", puid, pgid, 0o755)
         mkdirs(home + "/.config/pip", puid, pgid, 0o755)
         write(home + "/.config/pip/pip.conf", "[global]\nindex-url = https://u:%s@pypi.example/simple\n" % t["pip"], puid, pgid, 0o600)
-        files += [etc + "/npmrc", etc + "/pip.conf", home + "/.npmrc", home + "/.yarnrc.yml", home + "/.config/pip/pip.conf"]
+        files += [etc + "/npmrc", pip_file, home + "/.npmrc", home + "/.yarnrc.yml", home + "/.config/pip/pip.conf"]
     elif a.scenario == "links":
         # Links where sch writes, to files sch must never write through: a
         # symbolic link (the person's) and a hard link in the home, and root's
@@ -625,22 +629,22 @@ def cmd_plant(a):
             write(os.path.join(trapdir, n), "endstate trap " + n + "\n", ouid, ogid, 0o666)
             traps.append(os.path.join(trapdir, n))
         roothome = "/private/var/root" if DARWIN else "/root"
-        for p in (home + "/.config/uv/uv.toml", home + "/.bunfig.toml", etc + "/pip.conf", roothome + "/.yarnrc.yml"):
+        for p in (home + "/.config/uv/uv.toml", home + "/.bunfig.toml", pip_file, roothome + "/.yarnrc.yml"):
             if os.path.lexists(p):
                 os.unlink(p)
         os.symlink(trapdir + "/uv-target", home + "/.config/uv/uv.toml")
         os.lchown(home + "/.config/uv/uv.toml", puid, pgid)
         os.link(trapdir + "/hl-user", home + "/.bunfig.toml")
-        os.symlink(trapdir + "/pip-target", etc + "/pip.conf")
+        os.symlink(trapdir + "/pip-target", pip_file)
         os.link(trapdir + "/hl-root", roothome + "/.yarnrc.yml")
         files += [home + "/.npmrc"]
     elif a.scenario == "inherit":
-        # macOS: a home whose new files and directories inherit a read entry
-        # for another account (MAC2-1): ~/.npmrc is planted first, so it has
-        # no entry of its own.
+        # MAC2-1 needs a partial apply. An ACL on HOME itself stops even
+        # the private pending marker, before any directory can be made.
+        mkdirs(home + "/.config", puid, pgid, 0o755)
         write(home + "/.npmrc", "//registry.npmjs.org/:_authToken=%s\n" % t["npmrc"], puid, pgid, 0o600)
         files += [home + "/.npmrc"]
-        subprocess.run(["/bin/chmod", "+a", "user:%s allow read,file_inherit,directory_inherit" % cfg["other"], home], check=True)
+        subprocess.run(["/bin/chmod", "+a", "user:%s allow read,file_inherit,directory_inherit" % cfg["other"], home + "/.config"], check=True)
     json.dump({"traps": traps, "files": files, "trapdir": trapdir}, sys.stdout)
 
 
@@ -844,6 +848,8 @@ def collect(tg, out, scn, ctx):
             # the home after the first apply, before any printed command.
             st["SA"] = snapshot(tg, [home], excl)
             follow_way_outs(tg, out, p.stdout.decode("utf-8", "replace"), person, home, st)
+        if scn == "inherit" and i == 1:
+            st["pending_refusal"] = ("unfinished apply at " + home + "/.sch-apply-pending").encode() in p.stdout
     st["runs"] = runs
     st["S1"] = snapshot(tg, roots, excl, only)
     st["A1"] = {p: entry_local(tg, p) for p in ancestors(roots)}
@@ -1046,11 +1052,11 @@ def expect_readers(p, st, allow):
         return "owner"
     if lp in (rd + "/" + allow["private_name"], rd + "/" + allow["lock_name"]):
         return "owner"
-    if p == home + "/.npmrc" or p.endswith("/supply-chain-hardening/record.json") and under(p, home):
+    if p in (home + "/.npmrc", home + "/.sch-apply-pending") or p.endswith("/supply-chain-hardening/record.json") and under(p, home):
         return "owner"
     if lp in ctx["merge_targets_lexical"] and st["S0"].get(p):
         return "same"
-    if under(lp, "/etc"):
+    if under(lp, "/etc") or (DARWIN and under(lp, MAC_PIP_DIR)):
         return "all"
     return "owner-reads"
 
@@ -1439,7 +1445,7 @@ def mac21_made_passing_on(st):
 def judge_runs(st):
     """The product's own exit codes where the scenario fixes them: a clean
     apply and every remove exit 0; inherit's way-out commands all work, its
-    second apply is clean, and the first listed the directories it made
+    retry refuses the unfinished apply, and the first listed the directories it made
     (MAC2-1)."""
     bad = []
     scn = st["scenario"]
@@ -1447,9 +1453,14 @@ def judge_runs(st):
         if label == "remove" and rc != 0:
             bad.append([label, "rc %d" % rc])
     last = [rc for label, rc in st["runs"] if label.startswith("apply")][-1]
-    if scn in ("main", "inherit") and last != 0:
+    if scn == "main" and last != 0:
         bad.append(["apply", "the last apply exited %d" % last])
     if scn == "inherit":
+        marker = st["ctx"]["home"] + "/.sch-apply-pending"
+        if st["runs"] != [["apply-0", 1], ["apply-1", 1]] or not st.get("pending_refusal"):
+            bad.append(["apply", "expected partial apply followed by an unfinished-apply refusal"])
+        if marker not in st["SA"] or changed(st["SA"][marker], st["S1"].get(marker)):
+            bad.append([marker, "missing or changed pending marker on retry"])
         if not st.get("madedirs"):
             bad.append(["MAC2-1", "the refusal listed no directory the run made"])
         for c, rc, err in st.get("wayouts", []):
@@ -1580,7 +1591,7 @@ def macos_ctx(a, person, home, scn):
         "accounts": [person, "esmember", "daemon", "nobody"], "others": ["esmember", "daemon", "nobody"],
         "sch": "/opt/sch-endstate/sch",
         "path": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "roots": ["/private/etc", "/usr/local/etc", "/usr/local/bin", "/private/var/db/supply-chain-hardening",
+        "roots": ["/private/etc", MAC_PIP_DIR, "/usr/local/etc", "/usr/local/bin", "/private/var/db/supply-chain-hardening",
                   "/private/var/root", "/Users/esdev", "/Users/esinh", "/Users/esmember", "/private/tmp", "/private/var/tmp"],
         "only_uid": ["/private/tmp=%d,%d,1" % (a.uid_base + 1, a.uid_base + 3), "/private/var/tmp=%d,%d,1" % (a.uid_base + 1, a.uid_base + 3)],
         # root's Library (the system's preferences and caches) and CUPS's
@@ -1596,7 +1607,7 @@ def macos_ctx(a, person, home, scn):
         "merge_targets": ["/private/etc/npmrc", "/private/etc/environment", ZSHENV, "/usr/local/etc/npmrc"],
         "merge_targets_lexical": ["/etc/npmrc", "/etc/environment", "/etc/zshenv", "/usr/local/etc/npmrc"],
         "apply": {
-            "main": [["apply", "--accept-user-overwrite", "--accept-overwrite", "/etc/pip.conf", "--accept-overwrite", "/etc/npmrc"]],
+            "main": [["apply", "--accept-user-overwrite", "--accept-overwrite", MAC_PIP_DIR + "/pip.conf", "--accept-overwrite", "/etc/npmrc"]],
             "links": [["apply", "--skip-refused", "--accept-user-overwrite"]],
             "inherit": [["apply", "--home-only", "--skip-refused"], ["apply", "--home-only"]],
         },
@@ -1702,8 +1713,8 @@ MUTANTS = {
         ("internal/root/allowlist.go", '\t{Path: "/etc/pip.conf", Ops: write},\n',
          '\t{Path: "/etc/pip.conf", Ops: write},\n\t{Path: "/etc/sch-mutant", Ops: write},\n'),
         ("internal/root/apply.go",
-         '\t\t\tstep{op: OpWriteFile, dest: "/etc/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},\n',
-         '\t\t\tstep{op: OpWriteFile, dest: "/etc/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},\n'
+         '\t\t\tstep{op: OpWriteFile, dest: PipConfigDir + "/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},\n',
+         '\t\t\tstep{op: OpWriteFile, dest: PipConfigDir + "/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},\n'
          '\t\t\tstep{op: OpWriteFile, dest: "/etc/sch-mutant", mode: configFileMode, content: files[render.EtcPipConf], reason: "mutant"},\n'),
     ]),
     "follow-link": (("linux", "darwin"), "traps", [

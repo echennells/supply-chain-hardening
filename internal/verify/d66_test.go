@@ -4,6 +4,7 @@ package verify
 
 import (
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -413,5 +414,83 @@ func TestD66_SkippedUVCounts(t *testing.T) {
 	control, _ := d631Run(t, s)
 	if slices.Contains(control.Result.ToolsSeen, "uv") || rep.Result.Gaps != control.Result.Gaps+1 {
 		t.Errorf("skipped %+v, absent %+v", rep.Result, control.Result)
+	}
+}
+
+func TestProjectAliases(t *testing.T) {
+	const dir = "/work/ws/node_modules/.bin"
+	for _, tc := range []struct {
+		name, wd, path string
+		links          map[string]string
+	}{
+		{"working directory", "/work/alias", dir, map[string]string{"/work/alias": "/work/ws"}},
+		{"search directory", "/work/ws", "/work/tools", map[string]string{"/work/tools": dir}},
+		{"both aliases", "/work/alias", "/work/tools", map[string]string{"/work/alias": "/work/ws", "/work/tools": dir}},
+		{"executable", "/work/ws", "/opt/bin", map[string]string{"/opt/bin/npm": dir + "/npm", "/opt/bin/git": dir + "/git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.workDir = tc.wd
+			s.files[dir+"/npm"] = "#!/bin/sh\n"
+			s.files[dir+"/git"] = "#!/bin/sh\n"
+			s.links = tc.links
+			var ran []string
+			s.ran = &ran
+			rep, env := d631Run(t, d631With(s, map[string]string{"PATH": tc.path + ":/usr/bin"}))
+			d66Check(t, rep, "npm", d66Project, false)
+			if len(d66RanUnder(ran, dir)) != 0 || slices.Contains(ran, "/usr/bin/npm") {
+				t.Errorf("unexpected launch %v", ran)
+			}
+			if len(env) == 0 {
+				t.Fatal("unrelated tools skipped")
+			}
+			for tool, vars := range env {
+				for _, v := range vars {
+					if strings.HasPrefix(v, "PATH=") && (strings.Contains(v, dir) || strings.Contains(v, tc.path+":")) {
+						t.Fatalf("%s inherited project path %s", tool, v)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLinkedHomeIsNotAProject(t *testing.T) {
+	s := d631All(t)
+	s.workDir = "/home/u"
+	s.prep = func(tr *testfs.Tree) {
+		if err := os.Rename(tr.Path("/home/u"), tr.Path("/data")); err != nil {
+			t.Fatal(err)
+		}
+		tr.Link("/home/u", "/data", 0, 0)
+		tr.Dir("/data/.local", testfs.UID, testfs.UserGID, 0755)
+		tr.Dir("/data/.local/bin", testfs.UID, testfs.UserGID, 0755)
+		tr.File("/data/.local/bin/npm", "#!/bin/sh\n", testfs.UID, testfs.UserGID, 0755)
+		tr.File("/data/.npmrc", "registry=https://example.invalid/\n", testfs.UID, testfs.UserGID, 0600)
+	}
+	p := trust.User(testfs.UID)
+	s.policy = &p
+	rep, env := d631Run(t, d631With(s, map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"}))
+	if _, ok := env["npm"]; !ok {
+		t.Errorf("home tool was skipped")
+	}
+	if row := findRow(t, rep, "npm repo config override"); row.Status != StatusNA {
+		t.Errorf("home file treated as project: %+v", row)
+	}
+}
+
+func TestFilteredInterpreterDirectory(t *testing.T) {
+	s := d631All(t)
+	for _, p := range []string{"/early/git", "/work/ws/node_modules/.bin/git", "/runtime/node", "/usr/bin/node"} {
+		s.files[p] = "#!/bin/sh\n"
+	}
+	s.files["/usr/bin/npm"] = "#!/usr/bin/env node\n"
+	s.links = map[string]string{"/runtime/git": "/work/ws/node_modules/.bin/git"}
+	rep, seen := d631Run(t, d631With(s, map[string]string{"PATH": "/early:/runtime:/usr/bin"}))
+	if _, ok := seen["npm"]; ok {
+		t.Fatal("ran with another interpreter")
+	}
+	if row := findRow(t, rep, "npm age gate"); row.Status != StatusGAP || !strings.Contains(row.Detail, "excluded") {
+		t.Errorf("%+v", row)
 	}
 }

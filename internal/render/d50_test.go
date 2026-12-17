@@ -44,6 +44,8 @@ func withV3Additions(t *testing.T, key string, want []byte) []byte {
 	var b strings.Builder
 	n := 0
 	for _, l := range strings.SplitAfter(string(want), "\n") {
+		// Also check the new Composer lockfile event in both exports.
+		l = strings.Replace(l, "pre-command-run,pre-pool-create", "pre-command-run,pre-pool-create,pre-operations-exec", 1)
 		b.WriteString(l)
 		if strings.HasPrefix(l, a.after) {
 			if !strings.HasSuffix(l, "\n") {

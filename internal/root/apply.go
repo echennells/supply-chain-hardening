@@ -65,8 +65,11 @@ func compute(o Options, f Facts) ([]step, error) {
 				step{op: OpMergeNpmrc, dest: o.NpmGlobalPath, mode: configFileMode, content: files[render.NpmrcSettings], reason: "npm resolved global config (merged)"},
 			)
 		}
+		if PipConfigDir != "/etc" {
+			steps = append(steps, step{op: OpEnsureDir, dest: PipConfigDir, mode: configDirMode, reason: "system-wide pip config directory"})
+		}
 		steps = append(steps,
-			step{op: OpWriteFile, dest: "/etc/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},
+			step{op: OpWriteFile, dest: PipConfigDir + "/pip.conf", mode: configFileMode, content: files[render.EtcPipConf], reason: "system-wide pip hardening"},
 			step{op: OpEnsureDir, dest: "/etc/uv", mode: configDirMode, reason: "system-wide uv config directory"},
 			step{op: OpWriteFile, dest: "/etc/uv/uv.toml", mode: configFileMode, content: files[render.EtcUVToml], reason: "system-wide uv hardening"},
 		)
@@ -188,7 +191,7 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 	}
 	// A run with no step changes nothing, so it takes no lock and makes
 	// neither the record directory nor the lock file (I3-b); a damaged record
-	// is left for the next run that writes.
+	// cannot be replaced by a subsequent apply.
 	if !e.DryRun && len(steps) > 0 {
 		// One root run at a time (I-g): another run's sweep must not remove
 		// this run's temporary files. The lock is the record directory's.
@@ -252,10 +255,24 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 	results := make([]report.Result, 0, len(steps)+1)
 	swept := map[string]bool{}
 	pending := map[string]bool{}
-	// A record that could not be used is written again (whole) by any run
-	// with steps; a preview that only could not read root's private record
-	// (XF1-3) has nothing to rewrite.
-	changed := recProblem != nil && !errors.Is(recProblem, errPrivateNotRoot) && len(steps) > 0
+	// A missing history is normal on first install. Never replace an
+	// unreadable history or discard recovery hashes on a retry.
+	if len(steps) > 0 && recProblem != nil && !errors.Is(recProblem, errPrivateNotRoot) {
+		return allRefused(steps, recProblem.Error()+"; preserve and check root's records and copies before retrying")
+	}
+	var complete func() error
+	if !e.DryRun && len(steps) > 0 {
+		d, err := e.openAllowedDir(OpWriteFile, RecordDir+"/"+safefs.ApplyPending)
+		if err != nil {
+			return allRefused(steps, err.Error())
+		}
+		defer d.Close()
+		complete, err = safefs.BeginApply(d, rootUID)
+		if err != nil {
+			return allRefused(steps, err.Error())
+		}
+	}
+	changed := false
 	// P2D1-6: every step of a real run judges its file's privacy again
 	// (hashPrivate), so a directory closed since the last apply moves the
 	// hash out of the 0644 record even when no file changes: any entry that
@@ -304,6 +321,11 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 			rr.Outcome, rr.Detail = report.Refused, err.Error()
 		} else {
 			rr.Outcome = "updated"
+		}
+	}
+	if complete != nil && rr.Outcome != report.Refused {
+		if err := complete(); err != nil {
+			rr.Outcome, rr.Detail = report.Refused, err.Error()
 		}
 	}
 	if recProblem != nil && rr.Detail == "" {
@@ -601,6 +623,11 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	cpName := ""
 	v2Ours := false
 	prevEnt, tracked := rec.Files[s.dest]
+	// An edit can happen to match the next policy exactly. Advancing the
+	// digest would let a later remove delete that administrator's edit.
+	if tracked && ent.Kind == safefs.Regular && ent.SHA256 == sum && !rec.ours(s.dest, ent.SHA256) {
+		return refused(s, "changed since the last apply; preserve the edit or restore the recorded version before retrying")
+	}
 	if ent.Kind == safefs.Regular && ent.SHA256 != sum && tracked && prevEnt.Prior == PriorPreexisting && rec.ours(s.dest, ent.SHA256) {
 		// P2C1-8: file existed identically before sch first ran; save a 0600
 		// copy before overwriting for a new policy window so sch remove can
@@ -624,6 +651,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		}
 	} else if ent.Kind == safefs.Regular && ent.SHA256 != sum && !rec.ours(s.dest, ent.SHA256) {
 		if s.selfCheck != "" && selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours {
+			if tracked {
+				return refused(s, "changed since the last apply; preserve the edit or restore the recorded version before retrying")
+			}
 			opts.Prev = &ent.SHA256
 			v2Ours = true
 		} else if s.selfCheck != "" {

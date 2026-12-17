@@ -20,6 +20,13 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
+func poetryTestDir(home string) string {
+	if runtime.GOOS == "darwin" {
+		return home + "/Library/Application Support/pypoetry"
+	}
+	return home + "/.config/pypoetry"
+}
+
 func runSch(stdin string, args ...string) (int, string, string) {
 	code, out, errs, _ := runSchWD(stdin, args...)
 	return code, out, errs
@@ -99,7 +106,7 @@ func TestArgv0Dispatch(t *testing.T) {
 // a fake root.
 func fakeHost(t *testing.T) *testfs.Tree {
 	tr := testfs.New(t)
-	tr.Dirs("/etc/profile.d", "/usr/local/bin", filepath.Dir(root.RecordDir), "/var/roothome")
+	tr.Dirs(root.PipConfigDir, "/etc/profile.d", "/usr/local/bin", filepath.Dir(root.RecordDir), "/var/roothome")
 	tr.Link("/root", "var/roothome", 0, 0)
 	tr.Dir("/home", 0, 0, 0o755)
 	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
@@ -266,7 +273,7 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	if c, _ := tr.Read("/var/roothome/.npmrc"); !strings.Contains(c, "ignore-scripts=true\n") {
 		t.Fatalf("root's own ~/.npmrc missing:\n%s", out)
 	}
-	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") == root.ZshenvLayer() || tr.Exists("/etc/zshenv") != root.ZshenvLayer() || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
+	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") == root.ZshenvLayer() || tr.Exists("/etc/zshenv") != root.ZshenvLayer() || !tr.Exists("/etc/npmrc") || !tr.Exists(root.PipConfigDir+"/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
 		t.Fatalf("root half not applied:\n%s", out)
 	}
 	// Second identical apply as root reports quiet-run confirmation line.

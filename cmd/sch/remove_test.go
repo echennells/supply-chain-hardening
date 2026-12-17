@@ -73,9 +73,9 @@ func TestBareRootApplyThenRemoveRoundTrip(t *testing.T) {
 	clearPrivEnv(t)
 	tr.File("/etc/environment", "PATH=/usr/bin:/bin", 0, 0, 0o644)
 	tr.File("/var/roothome/.npmrc", "registry=https://corp.invalid/\n", 0, 0, 0o600)
-	tr.Dirs("/var/roothome/.config/pypoetry")
+	tr.Dirs(poetryTestDir("/var/roothome"))
 	prePoetry := "[solver]\nmin-release-age = 5\n"
-	tr.File("/var/roothome/.config/pypoetry/config.toml", prePoetry, 0, 0, 0o644)
+	tr.File(poetryTestDir("/var/roothome")+"/config.toml", prePoetry, 0, 0, 0o644)
 	before := tr.Snapshot()
 
 	if code, out, errs := runSch("", withEnvLayer("sch", "apply", "--podman")...); code != 0 {

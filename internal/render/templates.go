@@ -774,7 +774,7 @@ export PYTHONSAFEPATH=1
 # future — but a NEW event added by composer that we don't list here
 # slips through. The /usr/local/bin/composer wrapper is the primary
 # protection; this env var is the backup for shells that bypass it.
-export COMPOSER_SKIP_SCRIPTS='pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create'
+export COMPOSER_SKIP_SCRIPTS='` + ComposerSkipScripts + `'
 # COMPOSER_ALLOW_SUPERUSER is deliberately NOT exported here: only the composer
 # wrapper sets it, for its own invocation. Exported host-wide it switched off
 # composer's root guard for every caller that bypasses the wrapper (composer-real,

@@ -97,7 +97,7 @@ func TestZSH1_2HostZshenvNotTaken(t *testing.T) {
 			if ast, _ := tr.Stat(ZshenvPath); (zst == nil) != (ast == nil) || zst != nil && (zst.Ino != ast.Ino || zst.Mode != ast.Mode || zst.Uid != ast.Uid) {
 				t.Fatal("default: /etc/zshenv was replaced")
 			}
-			if !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
+			if !tr.Exists("/etc/npmrc") || !tr.Exists(PipConfigDir+"/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
 				t.Fatalf("default: the rest was not applied: %q", outcomes(rs))
 			}
 			rec := readRecord(t, tr)

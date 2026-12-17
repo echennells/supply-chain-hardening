@@ -73,8 +73,9 @@ type Executor struct {
 	// run Records holds only the CreateOnly files the run would keep
 	// (KeptCreate), so the dry run's record check counts the steps the real
 	// run's record holds (END1-8).
-	Records     map[string]StepRecord
-	CreatedDirs []string
+	Records         map[string]StepRecord
+	CreatedDirs     []string
+	IncompleteWrite bool // leave the pending marker for manual recovery
 
 	pending  map[string]bool
 	homePath string
@@ -123,6 +124,7 @@ func uint32Ptr(v uint32) *uint32 { return &v }
 // the rest: each later step is checked again on its own. A done Stop stops it
 // between steps.
 func (e *Executor) Apply(p *Plan) []report.Result {
+	e.IncompleteWrite = false
 	e.pending, e.homePath, e.aclRefused = nil, "", nil
 	e.Records, e.CreatedDirs = map[string]StepRecord{}, nil
 	if e.Home != "" {
@@ -367,6 +369,9 @@ func (e *Executor) step(s Step) report.Result {
 		return refused(s, "unknown op")
 	}
 	if err != nil {
+		if errors.Is(err, safefs.ErrIncompleteWrite) {
+			e.IncompleteWrite = true
+		}
 		if !e.DryRun && errors.Is(err, safefs.ErrInheritedACL) {
 			e.aclRefused = append(e.aclRefused, s.Dest)
 			if below := e.inheritedFrom(s.Op, dir, uint32(opts.Mode)); below != nil {
@@ -429,16 +434,27 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	wantSum := sha256.Sum256(want)
 	wantHex := hex.EncodeToString(wantSum[:])
 	if s.CreateOnly {
-		ent, err := safefs.Inspect(h, name)
-		if err == nil && e.CheckShared != nil {
-			err = e.CheckShared(h, s, ent)
-		}
+		ent, _, err := e.readConfig(h, name, s)
 		if err != nil {
 			return "", "", StepRecord{}, err
 		}
 		if ent.Kind == safefs.Regular {
-			if known := e.KnownSHA[s.Dest]; known != "" && known == hex.EncodeToString(ent.SHA256[:]) {
-				return safefs.Unchanged, "exists; kept (create-only)", StepRecord{SHA256: known, ExistingSHA256: known}, nil
+			// Personal files remain create-only. A file we created and
+			// can still identify follows policy changes on reapply.
+			if known := e.KnownSHA[s.Dest]; known != "" {
+				if known != hex.EncodeToString(ent.SHA256[:]) {
+					return "", "", StepRecord{}, errors.New("managed file changed since apply; left alone")
+				}
+				sr := StepRecord{SHA256: wantHex, ExistingSHA256: known}
+				if known == wantHex {
+					return safefs.Unchanged, "", sr, nil
+				}
+				if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+					return "", "", StepRecord{}, err
+				}
+				opts.Prev = &ent.SHA256
+				out, err := safefs.CreateOrReplace(h, name, want, opts)
+				return out, "", sr, err
 			}
 			return safefs.Unchanged, "exists; kept (create-only)", StepRecord{KeptCreate: true}, nil
 		}
@@ -826,6 +842,11 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		known, inKnown := e.KnownSHA[s.Dest]
 		preexisting := inKnown && known == ""
 		tracked := inKnown && known != ""
+		if tracked && known != existHex {
+			if !bytes.Contains(existing, []byte(npmrc.BeginPrefix)) || !bytes.Contains(existing, []byte(npmrc.End)) {
+				return "", "", StepRecord{}, errors.New("npm rewrote or removed the tracked block; preserve personal settings and review the record before retrying")
+			}
+		}
 		preserves := npmrc.AddedOnlyBlock(existing, res.Content, res.BlockLen)
 		if !preserves && tracked {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)

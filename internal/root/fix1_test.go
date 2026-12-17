@@ -103,7 +103,7 @@ func TestMergeNewFileIsOurs(t *testing.T) {
 func TestRefusalWritesNothing(t *testing.T) {
 	tr, ex := hostTree(t)
 	foreign := "[global]\nindex-url = https://corp.example/simple\n"
-	tr.File("/etc/pip.conf", foreign, 0, 0, 0o644)
+	tr.File(PipConfigDir+"/pip.conf", foreign, 0, 0, 0o644)
 	o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
 	before := tr.Snapshot()
 	rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
@@ -114,7 +114,7 @@ func TestRefusalWritesNothing(t *testing.T) {
 	n := 0
 	for _, r := range rs {
 		switch {
-		case r.Dest == "/etc/pip.conf":
+		case r.Dest == PipConfigDir+"/pip.conf":
 			if r.Outcome != report.Refused {
 				t.Fatalf("foreign pip.conf: %+v", r)
 			}
@@ -131,7 +131,7 @@ func TestRefusalWritesNothing(t *testing.T) {
 		t.Fatalf("%d skipped of %d", n, len(rs))
 	}
 	// CONTROL: accepted, the same run writes every file.
-	o.AcceptOverwrite = []string{"/etc/pip.conf"}
+	o.AcceptOverwrite = []string{PipConfigDir + "/pip.conf"}
 	for _, r := range ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}) {
 		if !report.Changes(r.Outcome) {
 			t.Fatalf("CONTROL: %+v", r)
@@ -154,11 +154,11 @@ func TestRaceBetweenCheckAndWrite(t *testing.T) {
 	racer := "[global]\nindex-url = https://racer.example/simple\n"
 	saved := afterCheck
 	t.Cleanup(func() { afterCheck = saved })
-	afterCheck = func() { tr.File("/etc/pip.conf", racer, 0, 0, 0o644) }
+	afterCheck = func() { tr.File(PipConfigDir+"/pip.conf", racer, 0, 0, 0o644) }
 	o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true}
 	rs := ex.Apply(context.Background(), o, Facts{Now: fixedTestNow})
 	want(t, rs, "created", "refused:not in root's record", "skipped", "skipped", "skipped", "skipped", "updated")
-	if c, _ := tr.Read("/etc/pip.conf"); c != racer {
+	if c, _ := tr.Read(PipConfigDir + "/pip.conf"); c != racer {
 		t.Fatalf("the racing file was written over: %q", c)
 	}
 	for _, p := range []string{"/etc/uv", envLayerPath, "/etc/environment"} {

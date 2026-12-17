@@ -163,7 +163,9 @@ if [ "$mode" = traps ] && [ -n "${ENVTRAP_FOR:-}" ]; then
   env_rc=$(sed -n 's/^\[privsep\] env-trap pass rc=\([0-9]*\)$/\1/p' "$OUT/entry.log" | tail -1)
   if [ -z "$env_rc" ]; then
     herr "the env-trap pass did not run to its end"
-  elif in_set "$env_rc" "$RC_OK"; then
+  elif [ "${ENV_REQUIRE_REFUSAL:-0}" = 1 ] && [ "$env_rc" != 1 ]; then
+    herr "the env-trap pass exited $env_rc instead of refusing with exit 1"
+  elif [ "${ENV_REQUIRE_REFUSAL:-0}" != 1 ] && in_set "$env_rc" "$RC_OK"; then
     say "env-trap pass rc=$env_rc (allowed)"
   else
     # A refusal is accepted only with the scenario's declared evidence of it.

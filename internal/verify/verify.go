@@ -59,39 +59,41 @@ type Options struct {
 
 // context bundles resolved, immutable state for one verify pass.
 type runCtx struct {
-	opts         Options
-	isRoot       bool
-	rootHost     string
-	env          map[string]string
-	runTool      func(bin string, childEnv []string, args ...string) (string, bool)
-	searchPath   []string
-	hostPath     []string
-	childEnv     []string
-	xdg          string
-	wantHours    int
-	sysRec       root.Record
-	hasSysRec    bool
-	sysRecErr    error
-	sysPrivErr   error // root's private record (XR1-2), read only as root
-	userRec      root.Record
-	hasUserRec   bool
-	userRecNotes []string
-	extraHome    *root.Intent // separate home-only record alongside the active XDG record
-	intent       *root.Intent
-	homeOnly     bool
-	wantPodman   bool
-	wantWrappers bool
-	wantEnvLayer bool
-	wantPnpmRC   bool
-	checkedTools map[string]string // tool -> virtual path graded
-	yarnModern   bool              // Yarn reported version 2 or later
-	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
-	pipVer       policy.Version    // the pip found, when it reported a version (pipConfigDirs)
-	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
-	pnpmGot      map[string]string // pnpm config get answers, asked once (pnpmOwn)
-	npmCfg       map[string]any    // npm config list --json in a clean environment (npmOwn)
-	goRoot       string            // GOROOT the go found reports in a clean environment (decision 60)
-	judgedEnv    map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
+	opts             Options
+	isRoot           bool
+	rootHost         string
+	physicalHome     string // boundary for physical checkout walks only
+	env              map[string]string
+	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
+	searchPath       []string
+	hostPath         []string
+	childEnv         []string
+	xdg              string
+	wantHours        int
+	sysRec           root.Record
+	hasSysRec        bool
+	sysRecErr        error
+	sysPrivErr       error // root's private record (XR1-2), read only as root
+	userRec          root.Record
+	hasUserRec       bool
+	userRecNotes     []string
+	extraHome        *root.Intent // separate home-only record alongside the active XDG record
+	intent           *root.Intent
+	homeOnly         bool
+	wantPodman       bool
+	wantWrappers     bool
+	wantEnvLayer     bool
+	wantPnpmRC       bool
+	checkedTools     map[string]string // tool -> virtual path graded
+	yarnModern       bool              // Yarn reported version 2 or later
+	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
+	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
+	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
+	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)
+	npmCfg           map[string]any    // npm config list --json in a clean environment (npmOwn)
+	goRoot           string            // GOROOT the go found reports in a clean environment (decision 60)
+	judgedEnv        map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
+	omittedChildDirs map[string]bool
 	// layerCompared: envKey of each env layer variable whose value the
 	// propagation row compared with this session's (ZFU2f-10).
 	layerCompared map[string]bool
@@ -220,6 +222,14 @@ func Run(opts Options) Report {
 		// directories, in its order, whoever else could write them; the
 		// fixed search directories after them, and the copy verify picks
 		// where the shell would run none, stay ones it trusts.
+		// Getwd can preserve a symlink from PWD. Use the physical working
+		// directory for project ancestry and repository configuration walks.
+		if wd, ok := c.shellFile(c.opts.WorkDir, 0); ok && wd.Info.IsDir() {
+			c.opts.WorkDir = wd.Path
+		}
+		if home, ok := c.shellFile(c.opts.Home, 0); ok && home.Info.IsDir() {
+			c.physicalHome = home.Path
+		}
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
@@ -1601,7 +1611,7 @@ func (c *runCtx) checkRootConfigFiles() {
 		v, ok := npmrc.EffectiveIgnoreScripts(b)
 		return ok && v
 	})
-	checkFile("/etc", "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
+	checkFile(root.PipConfigDir, "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
 		s := string(b)
 		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
 	})

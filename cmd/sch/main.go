@@ -500,12 +500,46 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			userRs, userRefused = []report.Result{*refusal}, true
 			return
 		}
+		var complete func() error
+		refuse := func(err error) {
+			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
+			userRefused = true
+		}
+		if f.planPath == "" && len(p.Steps) > 0 {
+			h, err := r.OpenDir(f.scopes.home, ex.Policy)
+			if err != nil {
+				refuse(err)
+				return
+			}
+			defer h.Close()
+			complete, err = safefs.BeginApply(h, euid)
+			if err != nil {
+				refuse(err)
+				return
+			}
+		}
 		userRs = ex.Apply(p)
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
 			if userRs, note = recordUser(r, ex, euid, f, p, userRs, recRefusal); note != "" {
 				notes = append(notes, note)
+			}
+		}
+		if complete != nil {
+			if ex.IncompleteWrite {
+				refuse(errors.New("incomplete in-place write; preserve the backup and review changed files before clearing the pending marker"))
+				return
+			}
+			// A failed save appends a refusal. Leave the pending marker for
+			// manual review even if every individual file write succeeded.
+			if len(userRs) > 0 && userRs[len(userRs)-1].Op == "record" && userRs[len(userRs)-1].Outcome == report.Refused {
+				userRefused = true
+				return
+			}
+			if err := complete(); err != nil {
+				refuse(err)
+				return
 			}
 		}
 		userRefused = report.AnyRefused(userRs)
@@ -1133,11 +1167,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// 3. Yarn (~/.yarnrc.yml).
 	addWrite(filepath.Join(home, ".yarnrc.yml"), render.UserPrefix+string(selfcheck.Yarn), "0644", string(selfcheck.Yarn), "", "yarn hardening", false)
 
-	// 4. pip (~/.config/pip/pip.conf — fixed path matching v2 ucf_path).
-	addWrite(filepath.Join(home, ".config", "pip", "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening", false)
-
-	// 5. Poetry (~/.config/pypoetry/config.toml — create-only).
-	addWrite(filepath.Join(home, ".config", "pypoetry", "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate", true)
+	// 4–5. Skip an out-of-scope reader instead of writing a shadow file.
+	pipDir, poetryDir := probe.PythonConfigDirs(r, pol, home, pr.XDGConfigHome)
+	var pythonNotes []string
+	if allowDir(pipDir) {
+		addWrite(filepath.Join(pipDir, "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening", false)
+	} else {
+		pythonNotes = append(pythonNotes, "pip configuration skipped because its directory is outside HOME")
+	}
+	if allowDir(poetryDir) {
+		addWrite(filepath.Join(poetryDir, "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate", true)
+	} else {
+		pythonNotes = append(pythonNotes, "Poetry configuration skipped because its directory is outside HOME")
+	}
 
 	// 6. uv (<xdg>/uv/uv.toml).
 	addWrite(filepath.Join(xdg, "uv", "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening", false)
@@ -1233,6 +1275,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
+	notes = append(notes, pythonNotes...)
 	if uid == 0 {
 		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
 		// as root (tasks/npm_versions.yml) and leaves out a key the npm it

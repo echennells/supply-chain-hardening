@@ -238,11 +238,13 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		if out, ok := runTool(bin, childEnv, "--version"); ok {
 			res.PythonVersion = parseMajorMinorPtr(out)
 		}
-		if out, ok := runTool(bin, childEnv, "-m", "pip", "--version"); ok {
+		// Capability checks do not need any package index or user configuration.
+		pipEnv := append(PipChildEnv(childEnv), "PIP_CONFIG_FILE=/dev/null")
+		if out, ok := runTool(bin, pipEnv, "-m", "pip", "--version"); ok {
 			if v := parseMajorMinorPtr(out); v != nil {
 				res.PipChecked = true
 				res.PipVersion = v
-				if help, hok := runTool(bin, childEnv, "-m", "pip", "install", "--help"); hok {
+				if help, hok := runTool(bin, pipEnv, "-m", "pip", "install", "--help"); hok {
 					res.PipHasUploadedPriorTo = strings.Contains(help, "--uploaded-prior-to")
 				}
 			}

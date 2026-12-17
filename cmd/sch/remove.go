@@ -158,6 +158,16 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	userPol := removeUserPolicy(r, euid, os.Getegid(), dryRun)
+	var requested string
+	if euid != 0 {
+		requested = probe.CleanAbsEnv(probe.UserEnv()["XDG_CONFIG_HOME"])
+	}
+	if hs.dir != "" {
+		if err := checkHistoryLocation(r, userPol, hs.dir, requested, euid, homeOnly); err != nil {
+			fmt.Fprintln(stderr, "sch remove: refused:", err)
+			return 1
+		}
+	}
 
 	// Run root remove before user empty-dir cleanup so on bare-root apply
 	// overlapping directories (/root/.config, /root/.cargo) are empty when
@@ -568,6 +578,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	results = append(results, report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Outcome: outLabel(out), Reason: "user's record of what sch wrote"})
 
 	if !dryRun {
+		if err := updateLocation(r, pol, euid, home, xdg, true); err != nil {
+			return append(results, report.Result{Index: nextIdx(), Op: "record", Dest: locationFile, Outcome: report.Refused, Detail: err.Error()}), true
+		}
 		closeRecDir()
 		if xdgH, xerr := r.OpenDir(xdg, pol); xerr == nil {
 			if !confineHome || xdgH.Path() == homePath || underHome(homePath, xdgH.Path()) {

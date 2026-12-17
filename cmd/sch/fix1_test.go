@@ -24,7 +24,7 @@ import (
 // refusal. CONTROL: with the foreign file gone, the same apply writes both.
 func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 	for _, c := range []struct{ name, path, content string }{
-		{"root half", "/etc/pip.conf", "[global]\nindex-url = https://corp.example/simple\n"},
+		{"root half", root.PipConfigDir + "/pip.conf", "[global]\nindex-url = https://corp.example/simple\n"},
 		// User-half file not overlapped with root's allowlisted sudo-coverage files
 		// (/root/.yarnrc.yml is owned by rootHalf under D3 Kept semantics, P2C1-4).
 		{"user half", "/var/roothome/.bunfig.toml", "token = \"SECRET-1\"\n"},
@@ -46,7 +46,7 @@ func TestApplyRefusalInEitherHalfWritesNothing(t *testing.T) {
 		// CONTROL: nothing to refuse, both halves written.
 		os.Remove(tr.Path(c.path))
 		code, out, errs = runSch("", withEnvLayer("sch", "apply")...)
-		if code != 0 || !tr.Exists("/var/roothome/.npmrc") || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") {
+		if code != 0 || !tr.Exists("/var/roothome/.npmrc") || !tr.Exists("/etc/npmrc") || !tr.Exists(root.PipConfigDir+"/pip.conf") {
 			t.Fatalf("%s: CONTROL: %d\n%s%s", c.name, code, out, errs)
 		}
 	}
@@ -219,7 +219,7 @@ func TestApplyUserRefusedOnWriteSkipsRoot(t *testing.T) {
 	t.Cleanup(func() { betweenCheckAndWrite = origHook })
 	codeR, outR, _ := runSch("", "sch", "apply")
 	if codeR != 1 || !strings.Contains(outR, "== root's files: skipped (a step of yours was refused while it was applied)") ||
-		trRoot.Exists("/etc/pip.conf") || strings.Contains(outR, "SECRET") {
+		trRoot.Exists(root.PipConfigDir+"/pip.conf") || strings.Contains(outR, "SECRET") {
 		t.Fatalf("bare-root race should skip root half: code=%d\n%s", codeR, outR)
 	}
 	betweenCheckAndWrite = origHook

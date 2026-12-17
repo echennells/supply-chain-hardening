@@ -17,13 +17,13 @@ func TestApplySkipRefusedBareRootAndUserRecord(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)
-	tr.Dirs("/etc/containers", "/var/roothome/.config/pypoetry")
+	tr.Dirs("/etc/containers", poetryTestDir("/var/roothome"))
 	stockPolicy := `{"default":[{"type":"insecureAcceptAnything"}]}` + "\n"
 	tr.File("/etc/containers/policy.json", stockPolicy, 0, 0, 0o644)
 	foreignYarn := "npmRegistryServer: https://corp.invalid\n"
 	tr.File("/var/roothome/.yarnrc.yml", foreignYarn, 0, 0, 0o600)
 	prePoetry := "[solver]\nmin-release-age = 7\n"
-	tr.File("/var/roothome/.config/pypoetry/config.toml", prePoetry, 0, 0, 0o644)
+	tr.File(poetryTestDir("/var/roothome")+"/config.toml", prePoetry, 0, 0, 0o644)
 
 	// Default (all-or-nothing) writes nothing.
 	snap := tr.Snapshot()
@@ -45,10 +45,10 @@ func TestApplySkipRefusedBareRootAndUserRecord(t *testing.T) {
 	if got, _ := tr.Read("/var/roothome/.yarnrc.yml"); got != foreignYarn {
 		t.Fatalf("refused .yarnrc.yml modified: %q", got)
 	}
-	if got, _ := tr.Read("/var/roothome/.config/pypoetry/config.toml"); got != prePoetry {
+	if got, _ := tr.Read(poetryTestDir("/var/roothome") + "/config.toml"); got != prePoetry {
 		t.Fatalf("create-only poetry config modified: %q", got)
 	}
-	if !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/containers/registries.conf") || !tr.Exists("/var/roothome/.npmrc") {
+	if !tr.Exists(root.PipConfigDir+"/pip.conf") || !tr.Exists("/etc/containers/registries.conf") || !tr.Exists("/var/roothome/.npmrc") {
 		t.Fatalf("clean sibling files not applied:\n%s", out)
 	}
 
@@ -79,7 +79,7 @@ func TestApplySkipRefusedBareRootAndUserRecord(t *testing.T) {
 	if _, claimed := uRec.Files["/root/.yarnrc.yml"]; claimed {
 		t.Fatalf("user record must not claim refused .yarnrc.yml")
 	}
-	if _, claimed := uRec.Files["/root/.config/pypoetry/config.toml"]; claimed {
+	if _, claimed := uRec.Files[poetryTestDir("/root")+"/config.toml"]; claimed {
 		t.Fatalf("user record must not claim untouched CreateOnly pypoetry/config.toml")
 	}
 	if _, ok := uRec.Files["/root/.npmrc"]; !ok {

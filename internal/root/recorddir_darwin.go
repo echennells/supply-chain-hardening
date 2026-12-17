@@ -20,3 +20,6 @@ const RootHome = "/var/root"
 // harden.sh keeps the macOS env layer in an env file the caller sources (and
 // in $GITHUB_ENV), and writes no shell file.
 const zshenvLayerDefault = true
+
+// PipConfigDir is the platform default for system pip.conf.
+const PipConfigDir = "/Library/Application Support/pip"

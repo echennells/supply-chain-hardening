@@ -376,6 +376,9 @@ func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err
 		return newRecord(), false, err
 	}
 	defer d.Close()
+	if err := safefs.CheckPending(d); err != nil {
+		return newRecord(), true, err
+	}
 	meta, err := safefs.Stat(d, RecordName)
 	if err != nil {
 		return newRecord(), false, err
@@ -658,6 +661,9 @@ func loadRecord(e *Executor) (rec Record, prev recordPrev, problem error) {
 	defer d.Close()
 	if !e.Allow.Resolves(RecordDir, d.Path()) {
 		return rec, prev, fmt.Errorf("%s resolves to %s, not to the allowlisted directory", trust.Quote(RecordDir), trust.Quote(d.Path()))
+	}
+	if err := safefs.CheckPending(d); err != nil {
+		return rec, prev, err
 	}
 	// XF1-3: a preview as another account does not try to read it. A run
 	// that may write still does, and fails, so it never writes a record

@@ -1130,6 +1130,7 @@ V3_ROOT_WRITE_FILES = frozenset({
     "/root/.composer/config.json",
     "/var/lib/supply-chain-hardening/record.json",
     "/var/lib/supply-chain-hardening/record-private.json",
+    "/var/lib/supply-chain-hardening/.sch-apply-pending",
     "/var/lib/supply-chain-hardening/.lock",
 })
 V3_ROOT_CREATE_DIRS = frozenset({
@@ -1311,7 +1312,8 @@ class V3Policy:
             return (path in V3_ROOT_CREATE_DIRS or path in V3_ROOT_WRITE_FILES or
                     self._is_aux_in_write_dir(path))
         if kind == "unlink":
-            return (path == "/var/lib/supply-chain-hardening/.lock" or
+            return (path in ("/var/lib/supply-chain-hardening/.lock",
+                             "/var/lib/supply-chain-hardening/.sch-apply-pending") or
                     path in V3_ROOT_CREATE_DIRS or
                     self._is_aux_in_write_dir(path) or
                     (self.allow_remove and path in V3_ROOT_WRITE_FILES))

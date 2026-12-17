@@ -69,7 +69,23 @@ record cannot be read or parsed, or its directory is blocked, `sch` stops
 before applying user settings, even with `--skip-refused`. Check the named
 path and its permissions. Preserve the record and any backups. If saving a
 record fails after files have changed, the command reports a failure.
-Review the changed files before retrying or removing that installation.
+An interrupted apply can leave `.sch-apply-pending` in the home or system
+record directory. Stop if you find this marker. Check that no apply is
+running, keep the records and private backups, and compare the changed
+files with those records. Only clear the marker after reconciling the files
+with a known good record or manually restoring the earlier state. A retry
+cannot reconstruct a missing original.
+
+Use the same `XDG_CONFIG_HOME` for apply and remove. For nondefault
+record locations, `~/.sch-config-location` stores a digest of the location.
+If the location changes, restore the earlier environment and preview
+again. Older installations without this marker may need a manual check
+of the original location.
+
+When npm rewrites `.npmrc` and removes the managed block, stop and
+compare it privately with the saved copy. Preserve any newer credentials.
+Repeated apply cannot safely decide which settings to restore. Automatic
+recovery requires the expected block or a verified original.
 
 Keep the original backups while either installation is active. They may
 contain credentials. If a required copy is missing or has changed, restore
@@ -81,6 +97,34 @@ A byte copy cannot preserve an access control list (ACL). If replacing
 a file would lose those restrictions or inherit a default ACL that prevents
 safe restoration, `sch` refuses the replacement. Keep the access controls
 in place and manage the affected settings manually.
+
+## Python settings
+
+On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
+`~/.config`. Home-only apply skips a configuration directory outside HOME
+and reports which settings were skipped. On macOS the system pip file is
+`/Library/Application Support/pip/pip.conf`. User pip prefers an existing
+`~/Library/Application Support/pip` directory and otherwise uses
+`~/.config/pip`. Separate tool-specific redirects can still change what a
+session reads. An unchanged Poetry file created by sch follows a new
+release window on reapply. Personal files stay under your control.
+
+## What a verification result covers
+
+Run verification from the project and account you intend to use. A tool
+found inside the working tree, including through a directory alias, can
+prevent a safe query. Verification does not inspect every workspace or
+predict what a future shell, wrapper or command line will run.
+
+- A Yarn workspace can have its own scripts and build exceptions. Check
+  the project version pin as well as the installed version.
+- A project registry can supply different release metadata to npm or
+  pnpm. A configured waiting period alone cannot establish package age.
+- pip can choose a different interpreter or apply command-specific
+  cutoffs. Verification checks known startup files and the settings
+  reported for install, download, wheel and index. Shims can conceal the
+  active prefix. Direct source archives also fall outside the index
+  binary restriction.
 
 ## Repeating apply at different scopes
 

@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 func TestReferenceMixedRecords(t *testing.T) {
@@ -145,5 +149,29 @@ func TestReferenceExternalXDGPnpm(t *testing.T) {
 				t.Errorf("pnpm: %+v, want %s", r, tc.want)
 			}
 		})
+	}
+}
+
+func TestPendingUserIntent(t *testing.T) {
+	const rec = `{"schema":"sch.record/v1","intent":{"applied_at":"2026-12-06T00:00:00Z","release_age_hours":168,"home_only":true},"files":{}}`
+	const marker = "/home/u/" + safefs.ApplyPending
+	path := UserRecordPath("/home/u/.config")
+	s := d631Setup{files: map[string]string{path: rec, marker: "pending"}}
+	rep, _ := d631Run(t, s)
+	if row := findRow(t, rep, "hardening user record"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "unfinished apply") || rep.MinAgeHours != nil && *rep.MinAgeHours == 168 {
+		t.Errorf("pending record was trusted: %+v", row)
+	}
+	tr := testfs.New(t)
+	tr.Dirs("/home/u/.config/supply-chain-hardening")
+	tr.File(path, rec, 0, 0, 0600)
+	tr.File(marker, "pending", 0, 0, 0600)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, err := RunRootHome(r, "/home/u", &plan.Plan{}, fixedNow)
+	if err != nil || got.MinAgeHours != nil || findRow(t, got, "hardening user record").Status != StatusGAP {
+		t.Errorf("pending root home record: %+v %v", got, err)
 	}
 }

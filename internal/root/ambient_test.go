@@ -295,7 +295,7 @@ var ambientAllow = map[string]allow{
 		in: []string{"cmd/sch.accountHome"}},
 
 	// Build facts.
-	"runtime.GOOS":             {why: whyVer + " and Darwin Library paths (pnpm, go/env) in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath"}},
+	"runtime.GOOS":             {why: whyVer + " and Darwin Library paths (pnpm, go/env, pip, Poetry) in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs"}},
 	"runtime.GOARCH":           {why: whyVer, in: inVer},
 	"runtime.Version":          {why: whyVer, in: inVer},
 	"debug.ReadBuildInfo":      {why: whyVer, in: inVer},

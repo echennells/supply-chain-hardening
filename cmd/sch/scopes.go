@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -120,6 +121,9 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 	refuse := func(reason string) (*sharedFiles, *report.Result) {
 		return nil, &report.Result{Index: 1, Op: "record", Dest: filepath.Join(dir, root.RecordName), Outcome: report.Refused,
 			Detail: reason + "; user files left alone. Check the record and its directory before retrying"}
+	}
+	if err := checkHistoryLocation(r, ex.Policy, hs.dir, pr.XDGConfigHome, uid, f.homeOnly); err != nil {
+		return refuse(err.Error())
 	}
 	own, meta, err := userHistory(r, ex, dir)
 	if err != nil {
@@ -352,6 +356,9 @@ func (a *sharedFiles) prepare(ex *plan.Executor, h *trust.Handle, s plan.Step, e
 	if s.CreateOnly {
 		// An existing personal file remains unclaimed. A file the other
 		// installation actually created stays until both are removed.
+		if s.Content != nil && sha256.Sum256([]byte(*s.Content)) != ent.SHA256 {
+			return errors.New("shared create-only file has a different policy; left alone")
+		}
 		ex.KnownSHA[dest] = live
 	} else if live == other.SHA256 {
 		// An empty known digest requests an independent 0600 backup

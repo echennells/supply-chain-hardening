@@ -4,8 +4,8 @@
 # one exception (a group outside the id map of the user namespace) is asked
 # for and does not hold, because the group has a number: root reads its own
 # gid map and, where the harness itself runs in a user namespace (rootless
-# podman), the kernel's overflow gid, and makes no other new call. Every step
-# is refused and nothing is written (V3_NO_WRITES=1). V3_HOME_REFUSED=1 keeps
+# podman), the kernel's overflow gid, and makes no other new call. The record
+# check refuses the run with no writes (V3_NO_WRITES=1). V3_HOME_REFUSED=1 keeps
 # root from looking below the home, with one limit here: the names under /root
 # that the gate lets root's system half read in every scenario
 # (/root/.yarnrc.yml, /root/.config, /root/.cargo and the rest of that list)
@@ -40,7 +40,7 @@ entry() {
 control_check() {
   control_expect "sch apply --home-only refused (exit 1)" test "$ENTRY_RC" = 1
   control_expect "the refusal names the home and the group write bit" \
-    grep -Eq '^refused[[:space:]].*home /root: writable by group' "$OUT/entry.log"
+    grep -Eq '^refused[[:space:]]+record[[:space:]]+/root/[.]config/supply-chain-hardening/record[.]json: /root: writable by group' "$OUT/entry.log"
   control_expect "/root is as it was: root:root 0770" test "$(stat -c '%u:%g:%a' /root)" = "0:0:770"
   control_expect "nothing written under /root: no .npmrc" test ! -e /root/.npmrc
   control_expect "no /root/.yarnrc.yml" test ! -e /root/.yarnrc.yml

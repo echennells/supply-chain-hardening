@@ -13,6 +13,7 @@ package plan
 // else owns whose owner bits deny that owner, and an ACL.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -255,7 +256,7 @@ func TestUserMergeRefusesDefaultACLDir(t *testing.T) {
 // user's denial. Restoring the bytes with mode 0644 would grant access.
 func TestHistoryWholeFileACL(t *testing.T) {
 	testfs.RequireRoot(t)
-	for _, tc := range []string{"personal", "recognized", "default"} {
+	for _, tc := range []string{"personal", "recognized", "default", "created", "created-default"} {
 		t.Run(tc, func(t *testing.T) {
 			tr := testfs.New(t)
 			tr.Dirs("/home", "/home/u")
@@ -266,7 +267,7 @@ func TestHistoryWholeFileACL(t *testing.T) {
 			}
 			tr.File(dest, original, 0, 0, 0644)
 			path, attr := dest, "system.posix_acl_access"
-			if tc == "default" {
+			if tc == "default" || tc == "created-default" {
 				path, attr = "/home/u", "system.posix_acl_default"
 			}
 			// user::rw-, user:2003:---, group::r--, mask::r--, other::r--
@@ -283,6 +284,11 @@ func TestHistoryWholeFileACL(t *testing.T) {
 			ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0, AcceptForeign: true}
 			step := wf(dest, "[global]\nonly-binary = :all:\n", &Owner{UID: 0, GID: 0}, "0644")
 			step.SelfCheck = "pip"
+			if strings.HasPrefix(tc, "created") {
+				step.SelfCheck = ""
+				step.CreateOnly = true
+				ex.KnownSHA = map[string]string{dest: fmt.Sprintf("%x", sha256.Sum256([]byte(original)))}
+			}
 			p := &Plan{Schema: Schema, Steps: []Step{step}}
 			before := tr.Snapshot()
 			for _, dry := range []bool{true, false} {

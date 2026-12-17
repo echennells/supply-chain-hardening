@@ -11,7 +11,7 @@ package main
 // other files are written, the record is not, and the run exits 1. MAC2-1 for
 // the case where the record is the only such refusal: it lists the
 // directories the run made that pass the entry on, each with chmod -N; after
-// every printed command, the next apply writes the record and a 0600 file
+// every printed command, an unrecorded write still blocks retry and a 0600 file
 // another tool makes in those directories carries no entry past its mode.
 //
 // It uses only what cbc61de had, so it runs there as the CONTROL, where it
@@ -144,11 +144,20 @@ func TestMAC2_2RecordRefusedWritesNothingDarwin(t *testing.T) {
 		t.Errorf("MAC2-2: the record's refusal gives no way out on ~/.config: %q", m[1])
 	}
 	tr.SameSnapshot(before)
+
+	// With no partial installation, fixing the inherited ACL is sufficient.
+	if o, err := osexec.Command("/bin/chmod", "-a#", "0", tr.Path("/home/u/.config")).CombinedOutput(); err != nil {
+		t.Fatalf("repair ACL: %v %s", err, o)
+	}
+	out = mac2RunUser(t, tr, "apply", "--home-only")
+	if !strings.Contains(out, "EXIT 0") || !tr.Exists(mac2Rec) {
+		t.Errorf("apply after ACL repair did not write the record:\n%s", out)
+	}
 }
 
 // With --skip-refused: the other files are written, the record is not, the
 // run exits 1, and the record's refusal lists the directories the run made
-// (MAC2-1). After every printed command the next apply writes the record.
+// (MAC2-1). Repairing the ACL cannot restore the missing history.
 func TestMAC2_2RecordRefusedSkipRefusedDarwin(t *testing.T) {
 	tr := mac2Host(t)
 
@@ -169,13 +178,16 @@ func TestMAC2_2RecordRefusedSkipRefusedDarwin(t *testing.T) {
 		t.Fatalf("MAC2-2: no refusal line for the record:\n%s", out)
 	}
 	detail := m[1]
+	if !strings.Contains(detail, "chmod -a# 0 /home/u/.config") {
+		t.Errorf("missing parent ACL repair instruction: %q", detail)
+	}
 	// END1-7: the files not refused were written, so the record's refusal
 	// does not say it came before anything was written.
 	if strings.Contains(detail, "before anything is written") || !strings.Contains(detail, "not written; the files not refused were (--skip-refused)") {
 		t.Errorf("END1-7: the record's refusal in a --skip-refused run that wrote files: %q", detail)
 	}
 	end17Counts(t, out)
-	made := []string{"/home/u/.config/pip", "/home/u/.config/pypoetry", "/home/u/.config/uv"}
+	made := []string{"/home/u/.config/pip", "/home/u/.config/uv"}
 	var listed []string
 	for _, l := range mac2DirWayOut.FindAllStringSubmatch(detail, -1) {
 		listed = append(listed, l[1])
@@ -191,10 +203,12 @@ func TestMAC2_2RecordRefusedSkipRefusedDarwin(t *testing.T) {
 			t.Fatalf("chmod %v: %v %s", args, err, o)
 		}
 	}
+	before := tr.Snapshot()
 	out = mac2RunUser(t, tr, "apply", "--home-only")
-	if !strings.Contains(out, "EXIT 0") || !tr.Exists(mac2Rec) {
-		t.Errorf("after every printed command, the next apply does not write the record:\n%s", out)
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, "unfinished apply at /home/u/.sch-apply-pending") || tr.Exists(mac2Rec) {
+		t.Errorf("retry after ACL repair must refuse the unrecorded installation:\n%s", out)
 	}
+	tr.SameSnapshot(before)
 
 	var hosts []string
 	for _, d := range made {
@@ -215,5 +229,29 @@ func TestMAC2_2RecordRefusedSkipRefusedDarwin(t *testing.T) {
 			ls, _ := osexec.Command("/bin/ls", "-le", s).CombinedOutput()
 			t.Errorf("MAC2-1: %s carries an entry past its 0600 mode after every printed command:\n%s", s, ls)
 		}
+	}
+}
+
+// An inherited read grant at HOME would also expose the pending marker.
+// Even --skip-refused must stop before writing any managed file here.
+func TestHomeACLBlocksPendingMarkerDarwin(t *testing.T) {
+	testfs.RequireRoot(t)
+	tr := fakeHost(t)
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0644)
+	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0644)
+	if o, err := osexec.Command("/bin/chmod", "+a", "user:daemon allow read,file_inherit,directory_inherit", tr.Path("/home/u")).CombinedOutput(); err != nil {
+		t.Fatalf("chmod +a: %v %s", err, o)
+	}
+	before := tr.Snapshot()
+	out := mac2RunUser(t, tr, "apply", "--home-only", "--skip-refused")
+	if !strings.Contains(out, "EXIT 1") || !strings.Contains(out, ".sch-apply-pending") || !strings.Contains(out, "chmod -a# 0 /home/u") {
+		t.Fatalf("missing marker refusal or ACL repair instruction:\n%s", out)
+	}
+	tr.SameSnapshot(before)
+	if o, err := osexec.Command("/bin/chmod", "-a#", "0", tr.Path("/home/u")).CombinedOutput(); err != nil {
+		t.Fatalf("repair ACL: %v %s", err, o)
+	}
+	if out := mac2RunUser(t, tr, "apply", "--home-only"); !strings.Contains(out, "EXIT 0") || !tr.Exists(mac2Rec) {
+		t.Fatalf("apply after ACL repair failed:\n%s", out)
 	}
 }

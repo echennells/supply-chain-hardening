@@ -345,12 +345,12 @@ func TestD58_PipConfigFile(t *testing.T) {
 // keeps its status.
 func TestD58_PoetryConfigDir(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}},
-		files: map[string]string{"/home/u/.config/pypoetry/config.toml": "[solver]\nmin-release-age = 2\n"},
+		files: map[string]string{testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 2\n"},
 		rows:  []string{"poetry publish-age gate"}}
 	d58Check(t, s, []d58Case{
 		{"POETRY_CONFIG_DIR", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p"}, s.rows, []string{"POETRY_CONFIG_DIR"}},
 		{"age set", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p", "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}, s.rows, []string{"POETRY_CONFIG_DIR"}},
-		{"its own directory", map[string]string{"POETRY_CONFIG_DIR": "/home/u/.config/pypoetry"}, nil, nil},
+		{"its own directory", map[string]string{"POETRY_CONFIG_DIR": testPoetryDir()}, nil, nil},
 		{"poetry_config_dir", map[string]string{"poetry_config_dir": "/zzv/p", "POETRY_HOME": "/zzv/h"}, nil, nil},
 	})
 }

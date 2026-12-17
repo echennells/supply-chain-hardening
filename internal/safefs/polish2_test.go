@@ -3,6 +3,7 @@
 package safefs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,6 +36,9 @@ func TestHelperInPlaceWriteFails(t *testing.T) {
 		return unix.EBUSY
 	}
 	_, err := CreateOrReplace(h, ".npmrc", []byte(strings.Repeat("n", 8192)), Options{UID: -1, GID: -1, Mode: 0o600, Prev: sum("old\n"), InPlace: true})
+	if !errors.Is(err, ErrIncompleteWrite) {
+		t.Fatalf("lost partial-write signal: %v", err)
+	}
 	fmt.Printf("ERR %v\n", err)
 	for _, n := range tr.Entries("/home/u") {
 		b, _ := tr.Read("/home/u/" + n)

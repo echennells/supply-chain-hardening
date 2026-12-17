@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
@@ -75,6 +76,7 @@ var rootRules = []Rule{
 	{Path: RootHome + "/.composer/config.json", Ops: write},
 	{Path: RecordDir + "/" + RecordName, Ops: write},
 	{Path: RecordDir + "/" + PrivateName, Ops: write},
+	{Path: RecordDir + "/" + safefs.ApplyPending, Ops: write},
 
 	{Path: "/etc/uv", Ops: mkdir},
 	{Path: "/etc/containers", Ops: mkdir},

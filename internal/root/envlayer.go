@@ -220,8 +220,14 @@ func envFormat(dest string) envfile.Format {
 
 // platformRules is the allowlist's part that depends on the env layer.
 func platformRules() []Rule {
-	if zshenvLayer {
-		return append(slices.Clip(rootRules), zshenvRule)
+	rules := slices.Clip(rootRules)
+	if PipConfigDir != "/etc" {
+		// Keep the legacy path for removing installations made before
+		// the macOS system directory was corrected.
+		rules = append(rules, Rule{Path: PipConfigDir, Ops: mkdir}, Rule{Path: PipConfigDir + "/pip.conf", Ops: write})
 	}
-	return rootRules
+	if zshenvLayer {
+		return append(rules, zshenvRule)
+	}
+	return rules
 }

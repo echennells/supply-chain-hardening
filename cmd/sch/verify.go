@@ -586,6 +586,12 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		}
 		return notWritten(err, "")
 	}
+	if err := unix.Fsync(dirH.Fd()); err != nil {
+		return notWritten(err, "")
+	}
+	if err := updateLocation(r, ex.Policy, euid, f.scopes.home, xdg, false); err != nil {
+		return "", &report.Result{Op: "record", Dest: locationFile, Outcome: report.Refused, Detail: "record saved, location could not be saved: " + err.Error()}
+	}
 	if err := f.scopes.cleanup(ex, rec); err != nil {
 		return "obsolete scope copy retained: " + err.Error(), nil
 	}

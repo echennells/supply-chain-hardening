@@ -427,7 +427,7 @@ func TestD60_Caches(t *testing.T) {
 		{"uv, its default", own, nil, nil},
 	})
 	d58Check(t, d58Setup{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}, rows: poetryRows,
-		files: map[string]string{"/home/u/.config/pypoetry/config.toml": "[solver]\nmin-release-age = 2\n"}}, []d58Case{
+		files: map[string]string{testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 2\n"}}, []d58Case{
 		{"poetry, XDG_CACHE_HOME", xdg, nil, []string{"XDG_CACHE_HOME"}},
 		{"poetry, its default", own, nil, nil},
 	})

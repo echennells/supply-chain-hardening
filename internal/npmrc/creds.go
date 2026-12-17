@@ -471,6 +471,12 @@ func ScanPnpmProjectNpmrc(data []byte) (keys []string, uncertain bool) {
 }
 
 func matchSensitiveKey(k string, extra map[string]string) (string, bool) {
+	if k == "registry" {
+		return "registry", true
+	}
+	if strings.HasPrefix(k, "@") && strings.HasSuffix(k, ":registry") {
+		return "@<scope>:registry", true
+	}
 	if canon, ok := projectSensitiveKeys[k]; ok {
 		return canon, true
 	}

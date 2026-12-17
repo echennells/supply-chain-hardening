@@ -19,7 +19,7 @@ the readers' accounts (`Dockerfile`), with `--network none`. On macOS it runs
 on a macos-15 runner with sudo, on accounts made for the run
 (`setup-macos`). Three scenarios: `main` (files sch merges or replaces, each
 holding a token), `links` (symbolic and hard links where sch writes), and on
-macOS `inherit` (a home whose new files inherit a read entry for another
+macOS `inherit` (new files in `~/.config` inherit a read entry for another
 account, MAC2-1). On macOS `main` also plants a host's own `/etc/zshenv`
 (0644 root:wheel) whose second half only interactive shells read (an early
 `return`), so sch's block must go first to reach `zsh -c`; `links` and
@@ -188,9 +188,9 @@ remove, less their noise.
 ### runs and MAC2-1
 
 A clean apply and every remove exit 0. In macOS `inherit`, every command the
-refusals print is run as printed, the second apply must exit 0, and the
-directories the run made are judged from the snapshots, not from what sch
-lists:
+refusals print is run as printed. The first apply leaves an unfinished
+installation. The retry must refuse it and preserve the pending marker.
+Snapshots determine which directories the run made.
 
 - every directory under the home that the first apply made (before it and
   after it, before any printed command ran) and whose ACL passes an

@@ -309,9 +309,9 @@ func containersPolicy(w *writer, s Settings, _ derived, _ Facts) {
 	w.text("    }\n  }\n}\n")
 }
 
-// composerSkipScripts is COMPOSER_SKIP_SCRIPTS (templates/supply-chain-env.sh.j2
-// and tasks/shell_env.yml): every Composer script event.
-const composerSkipScripts = "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create"
+// ComposerSkipScripts is COMPOSER_SKIP_SCRIPTS (templates/supply-chain-env.sh.j2
+// and tasks/shell_env.yml) plus the operations event for lockfile installs.
+const ComposerSkipScripts = "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create,pre-operations-exec"
 
 // envBlock is tasks/shell_env.yml's block for /etc/environment:
 // sch_environment_pairs without the pairs that end in "=" (reject('match',
@@ -350,7 +350,7 @@ func envBlock(w *writer, s Settings, d derived, _ Facts) {
 		"GONOPROXY=" + s.GoNoProxy,
 		"GOINSECURE=" + s.GoInsecure,
 		"GOTOOLCHAIN=local",
-		"COMPOSER_SKIP_SCRIPTS=" + composerSkipScripts,
+		"COMPOSER_SKIP_SCRIPTS=" + ComposerSkipScripts,
 		"COMPOSER_POLICY_COOLDOWN_PERIOD=" + itoa(policy.ComposerCooldownSeconds(d.h)),
 		"COMPOSER_POLICY_COOLDOWN_BLOCK=1",
 		"BUNDLE_COOLDOWN=" + itoa(policy.BundlerCooldownDays(d.h)),

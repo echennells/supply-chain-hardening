@@ -52,7 +52,10 @@ var pathPrograms = []string{"bash", "cat", "git", "mktemp", "node", "php", "pyth
 // ~/.linuxbrew and /home/linuxbrew/.linuxbrew).
 func (c *runCtx) toolRoots() []string {
 	roots := []string{"/opt/homebrew", "/home/linuxbrew/.linuxbrew"}
-	if h := c.opts.Home; absPath(h) {
+	for i, h := range []string{c.opts.Home, c.physicalHome} {
+		if !absPath(h) || i == 1 && h == c.opts.Home {
+			continue
+		}
 		for _, d := range []string{".pyenv", ".nodenv", ".rbenv", ".goenv", ".asdf", ".nvm", ".config/nvm", ".jenv", ".plenv", ".linuxbrew"} {
 			roots = append(roots, filepath.Join(h, d))
 		}
@@ -107,11 +110,20 @@ func (c *runCtx) projectDir(d string) bool {
 		return v
 	}
 	v := c.inWorkTree(d) || c.belowMarker(d)
+	// A PATH entry can be an alias for a directory in the checkout.
+	if f, ok := c.shellFile(d, 0); !v && ok && f.Path != d {
+		v = c.inWorkTree(f.Path) || c.belowMarker(f.Path)
+	}
 	if c.projectSeen == nil {
 		c.projectSeen = map[string]bool{}
 	}
 	c.projectSeen[d] = v
 	return v
+}
+
+// Apply the same HOME exception to the physical path as to the login name.
+func (c *runCtx) homeAncestor(d string) bool {
+	return d == c.opts.Home || within(c.opts.Home, d) || d == c.physicalHome || within(c.physicalHome, d)
 }
 
 // inWorkTree reports whether d is the working directory or below it. A
@@ -121,7 +133,7 @@ func (c *runCtx) projectDir(d string) bool {
 // under node_modules (what a checkout's install put there, as root or not).
 func (c *runCtx) inWorkTree(d string) bool {
 	wd := filepath.Clean(c.opts.WorkDir)
-	if c.opts.WorkDir == "" || !strings.HasPrefix(wd, "/") || wd == "/" || wd == c.opts.Home || within(c.opts.Home, wd) {
+	if c.opts.WorkDir == "" || !strings.HasPrefix(wd, "/") || wd == "/" || c.homeAncestor(wd) {
 		return false
 	}
 	if d != wd && !within(d, wd) {
@@ -152,7 +164,7 @@ func (c *runCtx) belowMarker(d string) bool {
 		if !c.hasMarker(a) {
 			continue
 		}
-		return !(a == c.opts.Home || within(c.opts.Home, a) || slices.Contains(roots, a))
+		return !(c.homeAncestor(a) || slices.Contains(roots, a))
 	}
 	return false
 }
@@ -193,7 +205,7 @@ func (c *runCtx) shellHit(name string, skip map[string]bool) (int, string, trust
 // paths. Decision 67: only a project directory stops it, not who else could
 // write the directory or the file.
 func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string) {
-	if c.pathEntries[i].project {
+	if c.pathEntries[i].project || c.projectDir(filepath.Dir(f.Path)) {
 		return "from a project directory", "", ""
 	}
 	return "", p, c.runPath(p, f)
@@ -243,6 +255,11 @@ func (c *runCtx) sessionCopy(name string) (virt, bin, where string) {
 		return virt, bin, where
 	}
 	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	if bin != "" {
+		if f, ok := c.shellFile(virt, 0); !ok || c.projectDir(filepath.Dir(f.Path)) {
+			return "", "", "from a project directory"
+		}
+	}
 	return virt, bin, ""
 }
 
@@ -275,6 +292,9 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		}
 		if why, _, _ := c.copyGap(i, path, file); why != "" {
 			return d66Detail(what, why)
+		}
+		if c.omittedChildDirs[c.pathEntries[i].clean] {
+			return d66Detail(what, "from a directory excluded from the child PATH because it contains a project helper")
 		}
 		if !seen[path] {
 			seen[path] = true
@@ -459,11 +479,11 @@ func (c *runCtx) pathVouched() bool {
 		return false
 	}
 	for _, prog := range pathPrograms {
-		i, p, _ := c.shellHit(prog, nil)
+		i, p, f := c.shellHit(prog, nil)
 		if i < 0 {
 			continue
 		}
-		if p == "" || c.pathEntries[i].project {
+		if p == "" || c.pathEntries[i].project || c.omittedChildDirs[c.pathEntries[i].clean] || c.projectDir(filepath.Dir(f.Path)) {
 			return false
 		}
 	}
@@ -510,18 +530,35 @@ func (c *runCtx) gradeShellCopies() {
 // out) that is there, whoever else could write it, then the trusted fixed
 // search directories (rel, host aligned) not among them.
 func (c *runCtx) childPath(session, rel, host []string) []string {
+	// A helper in an otherwise ordinary bin directory can itself be a
+	// symlink into the project. Keep that directory out of child PATH.
+	c.omittedChildDirs = map[string]bool{}
+	unsafe := func(d string) bool {
+		for _, name := range pathPrograms {
+			if f, ok := c.shellFile(filepath.Join(d, name), 0); ok && f.Exec && c.projectDir(filepath.Dir(f.Path)) {
+				c.omittedChildDirs[d] = true
+				return true
+			}
+		}
+		return false
+	}
 	var out []string
 	seen := map[string]bool{}
 	for _, d := range session {
-		if f, ok := c.shellFile(d, 0); ok && f.Info.IsDir() && !strings.Contains(f.HostPath, ":") {
+		if f, ok := c.shellFile(d, 0); ok && f.Info.IsDir() && !strings.Contains(f.HostPath, ":") && !unsafe(d) {
 			out = append(out, f.HostPath)
 			seen[d] = true
 		}
 	}
 	for i, d := range rel {
-		if !seen[d] {
+		if !seen[d] && !unsafe(d) {
 			out = append(out, host[i])
 		}
+	}
+	if len(out) == 0 {
+		// Do not let the generic environment builder restore its default
+		// directories after we have deliberately excluded them.
+		return []string{"/dev/null"}
 	}
 	return out
 }

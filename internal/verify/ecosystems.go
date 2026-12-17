@@ -17,6 +17,8 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/render"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -71,7 +73,7 @@ func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string)
 	homeClean := probe.CleanAbsEnv(c.opts.Home)
 	seenSkip := map[string]bool{}
 	for depth := 0; depth < 64 && dir != "" && dir != "/"; depth++ {
-		if homeClean != "" && dir == homeClean {
+		if dir == homeClean || dir == c.physicalHome {
 			// Skip user's own home dir so ~/.npmrc or ~/.yarnrc.yml is not mistaken for a repo override.
 			break
 		}
@@ -269,6 +271,7 @@ func (c *runCtx) checkNpm() {
 	var reasons []string
 	for _, f := range repoHits {
 		keys, uncertain := npmrc.ScanProjectOverrides(f.data)
+		c.projectRegistry("npm", keys, uncertain)
 		if len(keys) > 0 && uncertain {
 			reasons = append(reasons, fmt.Sprintf("%s sets %s (plus unparsed/dynamic lines)", trust.Quote(f.path), strings.Join(keys, ", ")))
 		} else if len(keys) > 0 {
@@ -278,6 +281,7 @@ func (c *runCtx) checkNpm() {
 		}
 	}
 	if len(repoSkipped) > 0 {
+		c.projectRegistry("npm", nil, true)
 		reasons = append(reasons, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(repoSkipped, 4)))
 	}
 	if len(reasons) > 0 {
@@ -422,7 +426,7 @@ func (c *runCtx) checkYarn() {
 			rowMeta{class: ClassToolchain})
 	} else if ver.Less(policy.MustVersion("2.0.0")) {
 		c.report.add(StatusGAP, EvidenceFunctional, "yarn hardening",
-			fmt.Sprintf("yarn %s is Yarn Classic and ignores .yarnrc.yml entirely (needs Yarn 4.10+ for age gate)", verStr),
+			fmt.Sprintf("yarn %s is Yarn Classic and lacks modern Yarn protections (needs Yarn 4.10+ for age gate)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
 		c.yarnModern = true
@@ -435,7 +439,7 @@ func (c *runCtx) checkYarn() {
 				rowMeta{class: ClassConfig})
 		} else if esOK && strings.EqualFold(strings.TrimSpace(firstLine(esOut)), "false") {
 			c.report.add(StatusOK, EvidenceParsed, "yarn lifecycle scripts blocked",
-				fmt.Sprintf("yarn %s reports enableScripts=false", verStr), rowMeta{})
+				fmt.Sprintf("yarn %s reports enableScripts=false for dependencies by default; workspace scripts and explicit build approvals are exceptions", verStr), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "yarn lifecycle scripts blocked",
 				fmt.Sprintf("yarn %s did not report enableScripts=false", verStr), rowMeta{class: ClassConfig})
@@ -465,14 +469,29 @@ func (c *runCtx) checkYarn() {
 	}
 
 	hits, skipped := c.walkUpFiles(".yarnrc.yml", ".yarnrc")
-	if len(hits) == 0 && len(skipped) == 0 {
+	var flagged []string
+	if c.yarnModern {
+		flagged = c.yarnProject(verStr)
+	}
+	if len(hits) == 0 && len(skipped) == 0 && len(flagged) == 0 {
 		c.absRow("yarn repo config override", "no .yarnrc.yml at or above working directory")
 		return
 	}
-	var flagged []string
-	yarnKeys := []string{"enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins"}
+	yarnKeys := []string{"npmRegistryServer", "npmScopes", "enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins"}
 	for _, f := range hits {
 		keys, uncertain := scanYAMLOrRCKeys(f.data, yarnKeys)
+		c.projectRegistry("yarn", keys, uncertain)
+		for _, k := range keys {
+			switch k {
+			case "npmMinimalAgeGate", "npmPreapprovedPackages":
+				c.limitGate("yarn age gate", StatusWEAK, "project age settings need review")
+			case "enableScripts":
+				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project script settings need review")
+			case "yarnPath", "yarn-path", "plugins":
+				c.limitGate("yarn age gate", StatusWEAK, "project selects code")
+				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project selects code")
+			}
+		}
 		if len(keys) > 0 && uncertain {
 			flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
 		} else if len(keys) > 0 {
@@ -482,6 +501,7 @@ func (c *runCtx) checkYarn() {
 		}
 	}
 	if len(skipped) > 0 {
+		c.projectRegistry("yarn", nil, true)
 		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {
@@ -681,7 +701,7 @@ func (c *runCtx) checkPnpm() {
 		return
 	}
 	var flagged []string
-	pnpmKeys := []string{
+	pnpmKeys := []string{"registry", "registries", "namedRegistries", "registriesByScope", "minimumReleaseAgeIgnoreMissingTime", "dangerouslyAllowAllBuilds",
 		"minimumReleaseAge", "minimum-release-age",
 		"minimumReleaseAgeExclude", "minimum-release-age-exclude",
 		"minimumReleaseAgeStrict", "minimum-release-age-strict",
@@ -710,6 +730,7 @@ func (c *runCtx) checkPnpm() {
 			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
 		case ".npmrc":
 			keys, uncertain := npmrc.ScanPnpmProjectNpmrc(f.data)
+			c.projectRegistry("pnpm", keys, uncertain)
 			if len(keys) > 0 || uncertain {
 				if len(keys) > 0 {
 					flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
@@ -719,6 +740,7 @@ func (c *runCtx) checkPnpm() {
 			}
 		default:
 			keys, uncertain := scanYAMLOrRCKeys(f.data, pnpmKeys)
+			c.projectRegistry("pnpm", keys, uncertain)
 			if len(keys) > 0 && uncertain {
 				flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
 			} else if len(keys) > 0 {
@@ -729,6 +751,7 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 	if len(skipped) > 0 {
+		c.projectRegistry("pnpm", nil, true)
 		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {
@@ -1045,6 +1068,10 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 
 // ---- 6. pip & poetry ----
 
+func (c *runCtx) pythonDirs() (string, string) {
+	return probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
+}
+
 // pipCutoffEnv is the session's spelling of PIP_UPLOADED_PRIOR_TO (decision
 // 52: pip reads PIP_ and then any case) that the age gate row grades, and
 // its value: the first that does not cover the window, since which of
@@ -1071,11 +1098,21 @@ func (c *runCtx) pipCutoffEnv() (string, string) {
 }
 
 func (c *runCtx) checkPipAndPoetry() {
-	_, pyBin, hasPy := c.findTool("python3")
+	c.checkPip()
+	c.checkPoetry()
+}
+
+func (c *runCtx) checkPip() {
+	py, pyBin, hasPy := c.findTool("python3")
+	if hasPy && c.pipStartupBlocked(py) {
+		c.pipWithheld()
+		return
+	}
+	pipEnv := probe.PipChildEnv(c.childEnv)
 	var pipVer *policy.Version
 	pipOK := false
 	if hasPy {
-		if out, ok := c.runTool(pyBin, c.childEnv, "-m", "pip", "--version"); ok {
+		if out, ok := c.runTool(pyBin, pipEnv, "-m", "pip", "--version"); ok {
 			pipVer = probe.ParseMajorMinor(out)
 			pipOK = pipVer != nil
 			if pipOK {
@@ -1084,16 +1121,30 @@ func (c *runCtx) checkPipAndPoetry() {
 		}
 	}
 	if !pipOK {
+		// Leave a deliberately withheld Python query for gradeShellCopies.
+		// An unrelated pip on PATH must not mask a project-code refusal.
+		if c.d66["python3"] == "" {
+			for _, cmd := range []string{"pip", "pip3"} {
+				if i, path, _ := c.shellHit(cmd, nil); i >= 0 && path != "" {
+					for _, gate := range []string{"pip source-build blocking", "pip native age gate"} {
+						c.report.add(StatusWEAK, EvidencePresent, gate, cmd+" is on PATH, but python3 -m pip could not be confirmed", rowMeta{})
+					}
+					return
+				}
+			}
+		}
 		c.absRow("pip source-build blocking", "pip not installed")
 		c.absRow("pip native age gate", "pip not installed")
 	} else {
-		cfgOut, cfgOK := c.runTool(pyBin, c.childEnv, "-m", "pip", "config", "list")
+		cfgOut, cfgOK := c.runTool(pyBin, pipEnv, "-m", "pip", "config", "list")
 		// Decision 52: pip reads PIP_ and then the name in any case
 		// (envcase.go), PIP_No_Binary too (ZFU2-7).
 		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
 		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", func(v string) bool { return strings.TrimSpace(v) != "" })
-		obGlobal := parsePipConfigSectionVal(cfgOut, "global", "only-binary")
-		obInstall := parsePipConfigSectionVal(cfgOut, "install", "only-binary")
+		if v, conflict := pipOption(cfgOut, "global", "python"); cfgOK && (v != "" || conflict) {
+			c.pipWithheld()
+			return
+		}
 		switch {
 		case len(onlyBinEnvBad) > 0:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
@@ -1101,13 +1152,13 @@ func (c *runCtx) checkPipAndPoetry() {
 		case len(noBinEnvBad) > 0:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
 				"caller environment forces source builds via "+envNameList(noBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
-		case cfgOK && (obGlobal == ":all:" || obInstall == ":all:"):
+		case cfgOK && pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
 				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"pip did not report global/install only-binary=:all:; re-run sch apply", rowMeta{class: ClassConfig})
+				"pip install lacks confirmed only-binary=:all: or has a source exception; check global and install settings", rowMeta{class: ClassConfig})
 		}
 
 		if pipVer.Less(policy.MustVersion("26.0")) {
@@ -1123,13 +1174,16 @@ func (c *runCtx) checkPipAndPoetry() {
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
 			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
-			if gCut := parsePipConfigSectionVal(cfgOut, "global", "uploaded-prior-to"); gCut != "" {
+			if gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to"); conflict {
+				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate", "pip reports conflicting global cutoffs; precedence unconfirmed", rowMeta{})
+			} else if gCut != "" {
 				if strings.HasPrefix(gCut, "P") {
 					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
 				} else {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false)
 				}
-			} else if iCut := parsePipConfigSectionVal(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
+				c.checkPipOverrides(*pipVer, cfgOut)
+			} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s reports install.uploaded-prior-to only (move under [global] so pip download/wheel are also gated)", pipVer),
 					rowMeta{})
@@ -1142,16 +1196,17 @@ func (c *runCtx) checkPipAndPoetry() {
 			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
 			cutoff, src := "", ""
 			if c.xdg != "" {
-				pipPath := filepath.Join(c.xdg, "pip", "pip.conf")
+				pipDir, _ := c.pythonDirs()
+				pipPath := filepath.Join(pipDir, "pip.conf")
 				if data, ok := c.readUserFile(pipPath); ok {
 					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
 					src = pipPath
 				}
 			}
 			if cutoff == "" {
-				if data, ok := c.readTrustedRootFile("/etc", "pip.conf"); ok {
+				if data, ok := c.readTrustedRootFile(root.PipConfigDir, "pip.conf"); ok {
 					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
-					src = "/etc/pip.conf"
+					src = root.PipConfigDir + "/pip.conf"
 				}
 			}
 			if strings.HasPrefix(cutoff, "P") {
@@ -1162,6 +1217,19 @@ func (c *runCtx) checkPipAndPoetry() {
 		}
 	}
 
+	if pipOK {
+		for _, cmd := range []string{"pip", "pip3"} {
+			if i, path, _ := c.shellHit(cmd, nil); i >= 0 && (path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(py)) {
+				for _, name := range []string{"pip native age gate", "pip source-build blocking"} {
+					c.limitGate(name, StatusWEAK, "checked python3 -m pip; "+cmd+" on PATH may select a different installation")
+				}
+				break
+			}
+		}
+	}
+}
+
+func (c *runCtx) checkPoetry() {
 	_, poetryBin, hasPoetry := c.findTool("poetry")
 	if !hasPoetry {
 		c.absRow("poetry publish-age gate", "poetry not installed")
@@ -1186,7 +1254,8 @@ func (c *runCtx) checkPipAndPoetry() {
 				return
 			}
 		}
-		pPath := filepath.Join(c.xdg, "pypoetry", "config.toml")
+		_, poetryDir := c.pythonDirs()
+		pPath := filepath.Join(poetryDir, "config.toml")
 		data, ok := c.readUserFile(pPath)
 		pDays, hasPDays := findTOMLSectionInt(string(data), "solver", "min-release-age")
 		if ok && hasPDays && pDays >= wantDays {
@@ -1275,20 +1344,6 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 	c.report.add(StatusOK, EvidenceParsed, "pip native age gate",
 		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %s from %s)", pipVer, durDesc, trust.Quote(src)),
 		rowMeta{})
-}
-
-func parsePipConfigSectionVal(out, section, key string) string {
-	want := section + "." + key
-	for _, line := range strings.Split(out, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(k) == want {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return ""
 }
 
 // ---- 7. go ----
@@ -1634,9 +1689,9 @@ func (c *runCtx) checkComposer() {
 		c.report.add(StatusOK, EvidenceParsed, "composer lifecycle scripts blocked",
 			fmt.Sprintf("COMPOSER_SKIP_SCRIPTS covers core lifecycle events in this shell (composer %s)", verStr), rowMeta{})
 	} else {
-		c.report.add(StatusWEAK, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidenceParsed, "composer lifecycle scripts blocked",
 			fmt.Sprintf("COMPOSER_SKIP_SCRIPTS is set in this shell but omits core event(s): %s (raw value omitted)", summarizeList(missing, 5)),
-			rowMeta{})
+			rowMeta{class: ClassConfig})
 	}
 
 	hits, skipped := c.walkUpFiles("composer.json")
@@ -1974,19 +2029,6 @@ func parseComposerPeriodSeconds(v string) (int, bool) {
 	return n * mult, true
 }
 
-var coreComposerSkipEvents = []string{
-	"pre-install-cmd",
-	"post-install-cmd",
-	"pre-update-cmd",
-	"post-update-cmd",
-	"pre-autoload-dump",
-	"post-autoload-dump",
-	"pre-package-install",
-	"post-package-install",
-	"pre-package-update",
-	"post-package-update",
-}
-
 func missingComposerSkipEvents(raw string) []string {
 	have := map[string]bool{}
 	for _, part := range strings.Split(raw, ",") {
@@ -1995,7 +2037,7 @@ func missingComposerSkipEvents(raw string) []string {
 		}
 	}
 	var missing []string
-	for _, req := range coreComposerSkipEvents {
+	for _, req := range strings.Split(render.ComposerSkipScripts, ",") {
 		if !have[req] {
 			missing = append(missing, req)
 		}

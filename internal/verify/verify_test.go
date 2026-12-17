@@ -18,6 +18,13 @@ import (
 
 var fixedNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
+func testPoetryDir() string {
+	if goosDarwin {
+		return "/home/u/Library/Application Support/pypoetry"
+	}
+	return "/home/u/.config/pypoetry"
+}
+
 func findRow(t *testing.T, r Report, protection string) Row {
 	t.Helper()
 	for _, row := range r.Rows {
@@ -115,7 +122,8 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/etc/profile.d", "/etc/uv", "/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/work/ws")
 	tr.File("/etc/npmrc", "ignore-scripts=true\n", 0, 0, 0o644)
-	tr.File("/etc/pip.conf", "[global]\nonly-binary = :all:\n", 0, 0, 0o644)
+	tr.Dirs(root.PipConfigDir)
+	tr.File(root.PipConfigDir+"/pip.conf", "[global]\nonly-binary = :all:\n", 0, 0, 0o644)
 	tr.File("/etc/uv/uv.toml", "no-build = true\n", 0, 0, 0o644)
 	tr.File("/etc/profile.d/supply-chain-hardening.sh", "export NPM_CONFIG_IGNORE_SCRIPTS=true\n", 0, 0, 0o644)
 	// Hostile non-root checkout .npmrc must NEVER cause any tool exec or gap in root mode.
@@ -214,7 +222,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			"PATH":                      "/usr/bin", // deliberately omits /usr/local/go/bin
 			"NPM_CONFIG_IGNORE_SCRIPTS": "true",     // safe value must NOT be flagged
 			"PIP_CONFIG_FILE":           envSecret,  // must flag NAME ONLY, never value!
-			"COMPOSER_SKIP_SCRIPTS":     "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-autoload-dump,post-autoload-dump,pre-package-install,post-package-install,pre-package-update,post-package-update",
+			"COMPOSER_SKIP_SCRIPTS":     "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create,pre-operations-exec",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 			joined := strings.Join(args, " ")
@@ -584,7 +592,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	if row := findRow(t, rep, "composer publish-age gate"); row.Status != StatusWEAK {
 		t.Fatalf("scoped cooldown ignore = %+v; want WEAK", row)
 	}
-	if row := findRow(t, rep, "composer lifecycle scripts blocked"); row.Status != StatusWEAK {
+	if row := findRow(t, rep, "composer lifecycle scripts blocked"); row.Status != StatusGAP {
 		t.Fatalf("partial COMPOSER_SKIP_SCRIPTS = %+v; want WEAK", row)
 	}
 	if row := findRow(t, rep, "pip native age gate"); row.Status != StatusOK {
@@ -1044,14 +1052,14 @@ func TestRound2RegressionFixes(t *testing.T) {
 	// P2B2-1, P2B2-2, P2B2-3, P2B2-6, P2B2-7, P2B2-8: end-to-end user-mode assertions.
 	t.Run("env overrides composer maps no-write and pip overflow", func(t *testing.T) {
 		tr := testfs.New(t)
-		tr.Dirs("/etc", "/usr/bin", "/home/u/.composer", "/home/u/.nuget/NuGet", "/home/u/.config/pypoetry", "/home/u/.bundle", "/home/u/.cargo")
+		tr.Dirs("/etc", "/usr/bin", "/home/u/.composer", "/home/u/.nuget/NuGet", testPoetryDir(), "/home/u/.bundle", "/home/u/.cargo")
 		for _, p := range []string{"/usr/bin/npm", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/python3", "/usr/bin/poetry", "/usr/bin/bundle", "/usr/bin/dotnet", "/usr/bin/cargo"} {
 			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
 		}
 		// Composer global config.json with empty-object wildcard `{"*": {}}` (flattens to no --list line!).
 		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"*":{}}}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.nuget/NuGet/NuGet.Config", `<configuration><packageSources><clear /></packageSources><config><add key="signatureValidationMode" value="require" /></config><trustedSigners></trustedSigners></configuration>`, 0, 0, 0o644)
-		tr.File("/home/u/.config/pypoetry/config.toml", "[solver]\nmin-release-age = 2\n", 0, 0, 0o644)
+		tr.File(testPoetryDir()+"/config.toml", "[solver]\nmin-release-age = 2\n", 0, 0, 0o644)
 		tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"true\"\nBUNDLE_COOLDOWN: \"2\"\n", 0, 0, 0o644)
 		// Cargo key under wrong [other] section must fail closed GAP (P2B2-9).
 		tr.File("/home/u/.cargo/cooldown.toml", "[other]\nglobal-min-publish-age = \"48 hours\"\n", 0, 0, 0o644)
