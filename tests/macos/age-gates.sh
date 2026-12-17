@@ -38,11 +38,19 @@ fi
 
 [[ $1 == after ]]
 cd "$work/candidate"
-[[ $(npm --version) == 11.21.3 && $(yarn --version) == 4.19.0 ]]
-[[ $(npm config get min-release-age) == 3650 ]]
-[[ $(npm config get ignore-scripts) == true ]]
-[[ $(yarn config get npmMinimalAgeGate) == 5256000 ]]
-[[ $(yarn config get enableScripts) == false ]]
+expect_value() {
+  local expected=$1 actual
+  shift
+  actual=$("$@")
+  printf '%s reported %s (expected %s)\n' "$*" "$actual" "$expected"
+  [[ $actual == "$expected" ]]
+}
+expect_value 11.21.3 npm --version
+expect_value 4.19.0 yarn --version
+expect_value 3650 npm config get min-release-age
+expect_value true npm config get ignore-scripts
+expect_value 5256000 yarn config get npmMinimalAgeGate
+expect_value false yarn config get enableScripts
 [[ ! -e Cargo.lock ]]
 if cargo build > "$work/build.log" 2>&1; then
   echo "::error::Cargo accepted the control dependency inside the age window"
