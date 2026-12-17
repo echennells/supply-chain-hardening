@@ -25,6 +25,12 @@ AGENT_PATH=/home/hatch/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/
 # The agent's runner: a fresh shell per command, no startup files, umask 0007.
 agent() { env -i HOME="${AGENT_HOME:-/home/hatch}" PATH="$AGENT_PATH" /bin/bash --norc --noprofile -c "umask 0007; $1"; }
 
+# The home trust check now refuses access to the record before any step.
+group_writable_refusal() {
+  local home=/home/$1
+  has_line "^refused[[:space:]]+record[[:space:]]+$home/[.]config/supply-chain-hardening/record[.]json: $home: writable by group " "$2"
+}
+
 case ${1:-} in
 "")
   chown "$NS_ROOT:$NS_ROOT" / /home /root &&
@@ -58,7 +64,7 @@ shortmap)
   for cmd in "preflight --home-only" "apply --dry-run --home-only"; do
     out=$(agent "cd / && sch $cmd" 2>&1); rc=$?
     expect_eq "sch $cmd refuses the home" 1 "$rc"
-    expect "explains the home refusal" has_line "home /home/hatch: writable by group" "$out"
+    expect "explains the home refusal" group_writable_refusal hatch "$out"
   done
   out=$(agent 'cd / && sch verify --home-only' 2>&1); rc=$?
   expect_eq "verify refuses this home" 2 "$rc"
@@ -72,7 +78,7 @@ kept)
   out=$(AGENT_HOME=/home/kept agent 'cd / && /home/hatch/.local/bin/sch apply --home-only' 2>&1); rc=$?
   say "$out" | cut -c1-200
   expect_eq "sch apply --home-only exit status" 1 "$rc"
-  expect "the reason" has_line "home /home/kept: writable by group" "$out"
+  expect "the reason" group_writable_refusal kept "$out"
   expect "nothing was written there" sh -c '[ -z "$(ls -A /home/kept)" ]'
   exit "$FAILS" ;;
 inside) ;;
@@ -143,7 +149,7 @@ expect "nothing was written under /etc" sh -c '[ ! -e /etc/npmrc ] && [ ! -e /et
 say "== CONTROL: a home whose group is inside the map is refused"
 out=$(AGENT_HOME=/home/shared agent 'cd / && sch apply --home-only' 2>&1); rc=$?
 expect_eq "exit status" 1 "$rc"
-expect "the reason" has_line "home /home/shared: writable by group" "$out"
+expect "the reason" group_writable_refusal shared "$out"
 expect "nothing was written there" sh -c '[ -z "$(ls -A /home/shared)" ]'
 
 say "== CONTROL: a process that is in the namespace's own group 65534 is refused"
@@ -151,6 +157,6 @@ out=$(setpriv --groups 65534 env -i HOME=/home/member PATH="$AGENT_PATH" /bin/ba
 say "$out" | cut -c1-200
 expect "its groups" has_line "^0 65534$" "$out"
 expect_eq "exit status" 1 "$rc"
-expect "the reason" has_line "home /home/member: writable by group" "$out"
+expect "the reason" group_writable_refusal member "$out"
 expect "nothing was written there" sh -c '[ -z "$(ls -A /home/member)" ]'
 exit "$FAILS"
