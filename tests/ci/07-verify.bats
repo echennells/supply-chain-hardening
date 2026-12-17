@@ -1627,6 +1627,38 @@ yarn_stub() {
 esac'
 }
 
+@test "yarn: ask for plain text even when the runner forces color" {
+  stub_bin yarn 'case "$*" in
+    --version) echo 4.19.0 ;;
+    "config get npmMinimalAgeGate") value=2880 ;;
+    "config get enableScripts") value=false ;;
+    *) exit 1 ;;
+  esac
+  if [ -n "$value" ]; then
+    if [ "${YARN_ENABLE_COLORS:-1}" = 0 ]; then echo "$value"
+    else printf "\033[33m%s\033[39m\n" "$value"; fi
+  fi'
+  harden ECOSYSTEMS=yarn -- --emit=plain >/dev/null
+  export YARN_ENABLE_COLORS=1
+  run verify_sourced --emit=plain
+  [[ "$output" == *"OK     PARSED      yarn age gate"* ]]
+  [[ "$output" == *"OK     PARSED      yarn lifecycle scripts blocked"* ]]
+}
+
+@test "yarn: disabled gates and failed script queries remain gaps" {
+  stub_bin yarn 'case "$*" in
+    --version) echo 4.19.0 ;;
+    "config get npmMinimalAgeGate") echo 0 ;;
+    "config get enableScripts") echo false; exit 1 ;;
+    *) exit 1 ;;
+  esac'
+  harden ECOSYSTEMS=yarn -- --emit=plain >/dev/null
+  run verify_sourced --emit=plain
+  [[ "$(grep 'yarn age gate' <<<"$output")" == GAP*"npmMinimalAgeGate=0"* ]]
+  [[ "$(grep 'yarn lifecycle scripts blocked' <<<"$output")" == GAP* ]]
+  [ "$status" -eq 1 ]
+}
+
 @test "yarn: below 4.10 the age gate is a toolchain GAP naming 4.10, not 'the NaN failure'" {
   # MEASURED (apt yarnpkg 4.1.0): `yarn config get npmMinimalAgeGate` prints a
   # usage error on stdout and exits 1. Old main: the CI row was a WEAK PRESENT
