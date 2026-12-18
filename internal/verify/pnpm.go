@@ -92,6 +92,15 @@ func (c *runCtx) pnpmSessionKey(name string) (key string, conflict bool) {
 		return name, false
 	}
 	if lo, ok := c.env[name]; ok && lo != hi && !pnpmFrom12(c) {
+		// Order cannot change the outcome if both lists exempt
+		// every package, whichever spelling wins.
+		if name == pnpmExcludeEnv {
+			_, allLo := pnpmExclusions(lo)
+			_, allHi := pnpmExclusions(hi)
+			if allLo && allHi {
+				return name, false
+			}
+		}
 		return "", true
 	}
 	// Even an empty uppercase value hides the lowercase name on 12.

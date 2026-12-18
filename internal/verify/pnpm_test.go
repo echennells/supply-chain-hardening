@@ -115,6 +115,8 @@ func TestPnpmSessionPrecedence(t *testing.T) {
 		{"empty upper shadows lower", "12.29.0", "", "", "[\"*\"]", map[string]string{pnpmExcludeEnv: "[]", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": ""}, StatusGAP, StatusOK, StatusOK},
 		{"upper wins", "12.29.0", "", "", "[\"*\"]", map[string]string{pnpmExcludeEnv: "[\"*\"]", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": "[]"}, StatusWEAK, StatusWEAK, StatusWEAK},
 		{"order unknown", "11.29.1", "", "", "[\"*\"]", map[string]string{pnpmExcludeEnv: "[\"*\"]", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": "[]"}, StatusWEAK, StatusWEAK, StatusWEAK},
+		{"both wildcard", "11.29.1", "", "", "[]", map[string]string{pnpmExcludeEnv: "[\"*\"]", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": "[ \"*\" ]"}, StatusGAP, StatusWEAK, StatusWEAK},
+		{"both wildcard plus name", "11.29.1", "", "", "[\"*\"]", map[string]string{pnpmExcludeEnv: "[\"*\"]", "PNPM_CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE": "[\"demo\",\"*\"]"}, StatusGAP, StatusWEAK, StatusWEAK},
 		{"single name", "11.29.1", "", "", "[\"*\"]", map[string]string{pnpmExcludeEnv: "demo"}, StatusWEAK, StatusWEAK, StatusWEAK},
 		{"partial session", "11.29.1", workspace, "minimumReleaseAgeStrict: false\n", "", map[string]string{"pnpm_config_minimum_release_age": "2880"}, StatusWEAK, StatusOK, StatusOK},
 		{"strict ignored on ten", "10.34.10", workspace, "minimumReleaseAgeStrict: false\n", "", nil, StatusOK, StatusOK, StatusNA},
