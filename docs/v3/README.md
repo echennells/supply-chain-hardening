@@ -132,6 +132,23 @@ predict what a future shell, wrapper or command line will run.
   re-enable a Yarn path ignored at home. An age or script setting that
   depends on environment expansion can also differ in the actual shell.
   In either case, check the affected WEAK rows in that session.
+- npm can exempt individual packages from the waiting period. An
+  exception gives WEAK even if the global wait looks long enough.
+  Verification checks project overrides separately from the settings
+  npm reports outside the project. A shorter project wait or enabled
+  scripts can weaken the corresponding result unless a protective
+  setting in the current session takes precedence.
+- The pnpm queries disable installation hooks, including for the version
+  check. A configured hook can change installation settings, so a clean
+  query alone cannot confirm them. A package exception gives WEAK for
+  the waiting period. A wildcard exempting every package in the effective
+  user configuration gives GAP. A project exception gives WEAK because
+  the query runs outside the project.
+  On pnpm 11 and later the profile can override the project waiting
+  period, the exclusion list and strict mode independently. Verification
+  checks which of these settings are present in the caller's session.
+  Unresolved project settings or session-dependent values can limit a
+  positive result. Global installs can use a separate workspace.
 - A project registry can supply different release metadata to npm or
   pnpm. A configured waiting period alone cannot establish package age.
 - pip can choose a different interpreter or apply command-specific

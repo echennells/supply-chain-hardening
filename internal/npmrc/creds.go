@@ -3,6 +3,7 @@ package npmrc
 import (
 	"bytes"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -260,6 +261,61 @@ func isPortDigits(s string) bool {
 	return n <= 65535
 }
 
+// projectScalar accepts one canonical top-level assignment. npm can
+// keep differently spelled keys separate. Treat aliases, competing
+// assignments and structured values as inconclusive, in either order.
+func projectScalar(data []byte, key string) (string, bool) {
+	var result string
+	found, section := false, false
+	for _, line := range splitNpmLines(strings.TrimPrefix(string(data), bom)) {
+		seg := decodeUTF8(line)
+		t := jsTrim(seg)
+		if t == "" || t[0] == '#' || t[0] == ';' {
+			continue
+		}
+		name, value, assigned := strings.Cut(seg, "=")
+		header := isIniSectionHeader(seg)
+		if header {
+			section = true
+			name = seg[1:strings.IndexByte(seg, ']')]
+		} else if section {
+			continue
+		}
+		k := decodeKeyForScan(name)
+		top, _, _ := strings.Cut(strings.TrimSuffix(strings.ToLower(k), "[]"), ".")
+		if projectSensitiveKeys[top] != key {
+			continue
+		}
+		if header || found || k != key {
+			return "", false
+		}
+		if !assigned {
+			value = "true"
+		}
+		v := iniUnsafe(value)
+		if v.deep || v.kind == jsObj || v.kind == jsArr {
+			return "", false
+		}
+		result, found = jsString(v), true
+	}
+	return result, found
+}
+
+// ProjectAgeCovers accepts a whole number of days, including 3.0.
+func ProjectAgeCovers(data []byte, days int) bool {
+	v, ok := projectScalar(data, "min-release-age")
+	whole, fraction, _ := strings.Cut(v, ".")
+	n, err := strconv.Atoi(whole)
+	return ok && err == nil && n >= days && strings.Trim(fraction, "0") == ""
+}
+
+// ProjectScriptsBlocked checks a project declaration independently of
+// user defaults. npm reads a bare or empty ignore-scripts as true.
+func ProjectScriptsBlocked(data []byte) bool {
+	v, ok := projectScalar(data, "ignore-scripts")
+	return ok && (v == "true" || v == "")
+}
+
 // EffectiveIgnoreScripts returns the effective top-level boolean value of
 // ignore-scripts in an npmrc file using npm's ini 6.0.0 line splitting (CRLF,
 // LF, lone CR), UTF-8 BOM stripping, JSON-escaped key decoding, [section]
@@ -439,6 +495,9 @@ var pnpmProjectSensitiveKeys = map[string]string{
 	"manage_package_manager_versions": "manage-package-manager-versions",
 	"managepackagemanagerversions":    "manage-package-manager-versions",
 	"pnpmfile":                        "pnpmfile",
+	"global-pnpmfile":                 "global-pnpmfile",
+	"global_pnpmfile":                 "global-pnpmfile",
+	"globalpnpmfile":                  "global-pnpmfile",
 	"ignore-pnpmfile":                 "ignore-pnpmfile",
 	"ignore_pnpmfile":                 "ignore-pnpmfile",
 	"ignorepnpmfile":                  "ignore-pnpmfile",

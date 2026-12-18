@@ -255,6 +255,8 @@ func (c *runCtx) checkNpm() {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but wildcard min-release-age-exclude(*) exists in %s", verStr, days, strings.Join(wildFiles, ", ")),
 				rowMeta{})
+		} else if npmHasExemptions(cfg, parsedJSON, cfgText) {
+			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate", "npm reports package exceptions to the waiting period (values omitted)", rowMeta{})
 		} else {
 			c.report.add(StatusOK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s implements min-release-age and reports %g day(s) (want >= %d)", verStr, days, wantDays),
@@ -272,6 +274,7 @@ func (c *runCtx) checkNpm() {
 	for _, f := range repoHits {
 		keys, uncertain := npmrc.ScanProjectOverrides(f.data)
 		c.projectRegistry("npm", keys, uncertain)
+		c.npmProjectSettings(f.data, keys, uncertain, wantDays)
 		if len(keys) > 0 && uncertain {
 			reasons = append(reasons, fmt.Sprintf("%s sets %s (plus unparsed/dynamic lines)", trust.Quote(f.path), strings.Join(keys, ", ")))
 		} else if len(keys) > 0 {
@@ -282,6 +285,7 @@ func (c *runCtx) checkNpm() {
 	}
 	if len(repoSkipped) > 0 {
 		c.projectRegistry("npm", nil, true)
+		c.limitGate("npm lifecycle scripts blocked", StatusWEAK, "project npm settings could not be checked")
 		reasons = append(reasons, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(repoSkipped, 4)))
 	}
 	if len(reasons) > 0 {
@@ -368,6 +372,51 @@ func npmBeforeState(cfg map[string]any, isJSON bool, plainText string, hasPlain 
 		return exists, true
 	}
 	return false, false
+}
+
+// An exception can name a single package. Never put names or patterns
+// in a report. The wildcard check supplies its own diagnostics.
+func npmHasExemptions(cfg map[string]any, parsed bool, plain string) bool {
+	const key = "min-release-age-exclude"
+	if !parsed {
+		v, ok := parseNpmConfigListLine(plain, key)
+		return ok && v != "" && v != "[]"
+	}
+	switch v := cfg[key].(type) {
+	case nil:
+		return false
+	case []any:
+		return len(v) > 0
+	case string:
+		return v != ""
+	default:
+		return true
+	}
+}
+
+func (c *runCtx) npmProjectSettings(data []byte, keys []string, uncertain bool, wantDays int) {
+	const age = "npm age gate"
+	const reason = "project npm settings can override the default"
+	checkScripts := len(envSpellings(c.env, "npm_config_ignore_scripts")) == 0
+	if uncertain && checkScripts {
+		c.limitGate("npm lifecycle scripts blocked", StatusWEAK, "project npm settings could not be checked")
+	}
+	for _, k := range keys {
+		switch k {
+		case "min-release-age":
+			// The earlier environment check already rejects short or invalid
+			// session settings. Check this particular key independently.
+			if len(envSpellings(c.env, "npm_config_min_release_age")) == 0 && !npmrc.ProjectAgeCovers(data, wantDays) {
+				c.limitGate(age, StatusWEAK, reason)
+			}
+		case "before", "min-release-age-exclude", "min-release-age-exclude(*)":
+			c.limitGate(age, StatusWEAK, reason)
+		case "ignore-scripts", "no-ignore-scripts":
+			if checkScripts && (k == "no-ignore-scripts" || !npmrc.ProjectScriptsBlocked(data)) {
+				c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
+			}
+		}
+	}
 }
 
 func npmJSONHasStarExclude(cfg map[string]any) bool {
@@ -584,7 +633,7 @@ func (c *runCtx) checkPnpm() {
 		c.absRow("pnpm repo config override", "pnpm not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
+	verOut, verOK := c.runPnpm(bin, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
 		c.report.add(StatusGAP, EvidenceFunctional, "pnpm lifecycle scripts blocked",
@@ -608,7 +657,7 @@ func (c *runCtx) checkPnpm() {
 			}
 		}
 	}
-	isOut, isOK := c.runTool(bin, c.childEnv, "config", "get", "ignore-scripts")
+	isOut, isOK := c.runPnpm(bin, "config", "get", "ignore-scripts")
 	if len(badPnpmIgnoreEnv) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "pnpm lifecycle scripts blocked",
 			fmt.Sprintf("pnpm %s: caller environment overrides ignore-scripts via %s (value omitted)", verStr, envNameList(badPnpmIgnoreEnv)),
@@ -649,9 +698,9 @@ func (c *runCtx) checkPnpm() {
 				}
 			}
 		}
-		agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "minimum-release-age")
+		agOut, agOK := c.runPnpm(bin, "config", "get", "minimum-release-age")
 		if !agOK || strings.TrimSpace(agOut) == "" || strings.TrimSpace(agOut) == "undefined" {
-			agOut, agOK = c.runTool(bin, c.childEnv, "config", "get", "minimumReleaseAge")
+			agOut, agOK = c.runPnpm(bin, "config", "get", "minimumReleaseAge")
 		}
 		if len(badPnpmAgeEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
@@ -705,9 +754,9 @@ func (c *runCtx) checkPnpm() {
 				}
 			}
 		}
-		exOut, exOK := c.runTool(bin, c.childEnv, "config", "get", "block-exotic-subdeps")
+		exOut, exOK := c.runPnpm(bin, "config", "get", "block-exotic-subdeps")
 		if !exOK || strings.TrimSpace(exOut) == "" || strings.TrimSpace(exOut) == "undefined" {
-			exOut, exOK = c.runTool(bin, c.childEnv, "config", "get", "blockExoticSubdeps")
+			exOut, exOK = c.runPnpm(bin, "config", "get", "blockExoticSubdeps")
 		}
 		if len(badExEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
@@ -722,6 +771,7 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 
+	c.checkPnpmSettings(bin)
 	hits, skipped := c.walkUpFiles("pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
 	if len(hits) == 0 && len(skipped) == 0 {
 		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml, .npmrc, .pnpmfile.cjs or .pnpmfile.mjs at or above working directory")
@@ -743,7 +793,7 @@ func (c *runCtx) checkPnpm() {
 		"blockExoticSubdeps", "block-exotic-subdeps",
 		"configDependencies", "config-dependencies",
 		"managePackageManagerVersions", "manage-package-manager-versions",
-		"pnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
+		"pnpmfile", "globalPnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
 		"trustPolicy", "trust-policy",
 		"trustPolicyExclude", "trust-policy-exclude",
 		"sideEffectsCache", "side-effects-cache",
@@ -754,10 +804,17 @@ func (c *runCtx) checkPnpm() {
 		case ".pnpmfile.cjs", ".pnpmfile.mjs":
 			// pnpm 11.29.1 tries .pnpmfile.mjs, then .pnpmfile.cjs
 			// (buildPnpmfileEntries; ZFU2e-7).
+			c.limitPnpmHooks()
 			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
 		case ".npmrc":
 			keys, uncertain := npmrc.ScanPnpmProjectNpmrc(f.data)
 			c.projectRegistry("pnpm", keys, uncertain)
+			if pnpmBelow11(c) {
+				if uncertain {
+					c.pnpmUncertainProject(f.data)
+				}
+				c.pnpmProjectSettings(f.data, true, keys)
+			}
 			if len(keys) > 0 || uncertain {
 				if len(keys) > 0 {
 					flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
@@ -768,6 +825,10 @@ func (c *runCtx) checkPnpm() {
 		default:
 			keys, uncertain := scanYAMLOrRCKeys(f.data, pnpmKeys)
 			c.projectRegistry("pnpm", keys, uncertain)
+			if uncertain {
+				c.pnpmUncertainProject(f.data)
+			}
+			c.pnpmProjectSettings(f.data, false, keys)
 			if len(keys) > 0 && uncertain {
 				flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
 			} else if len(keys) > 0 {
@@ -779,6 +840,12 @@ func (c *runCtx) checkPnpm() {
 	}
 	if len(skipped) > 0 {
 		c.projectRegistry("pnpm", nil, true)
+		for _, path := range skipped {
+			if pnpmBelow11(c) || !strings.HasSuffix(strings.TrimSuffix(path, "\""), "/.npmrc") {
+				c.pnpmUnconfirmed("project pnpm configuration or hooks could not be checked")
+				break
+			}
+		}
 		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {

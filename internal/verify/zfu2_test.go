@@ -85,6 +85,8 @@ func zfu2Pnpm(t *testing.T, ver string, strict *string, env map[string]string) (
 			switch strings.Join(args, " ") {
 			case "--version":
 				return ver + "\n", true
+			case "config get global-pnpmfile --json", "config get pnpmfile --json", "config get minimumReleaseAgeExclude --json":
+				return "null", true
 			case "config get ignore-scripts":
 				return "true\n", true
 			case "config get minimum-release-age":

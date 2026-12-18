@@ -863,7 +863,7 @@ func (c *runCtx) pnpmOwn(key string) string {
 	}
 	v := ""
 	if bin := c.pnpmBin; bin != "" {
-		if out, ok := c.runTool(bin, c.childEnv, "config", "get", key); ok {
+		if out, ok := c.runPnpm(bin, "config", "get", key); ok {
 			if l := strings.TrimSpace(firstLine(out)); l != "undefined" {
 				v = l
 			}

@@ -189,7 +189,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		pnpmCandidates = append(pnpmCandidates, filepath.Join(home, ".local", "share", "pnpm", "pnpm"))
 	}
 	if bin := firstExec(r, pol, rootHost, pnpmCandidates, "pnpm", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version"); ok {
+		if out, ok := runTool(bin, PnpmProbeEnv(childEnv), "--version"); ok {
 			res.PnpmVersion = parseSemverPtr(out)
 		}
 	}

@@ -58,6 +58,9 @@ func d55Run(t *testing.T, tools map[string]map[string]string, env, files map[str
 }
 
 var d55Pnpm = map[string]map[string]string{"pnpm": {
+	"config get global-pnpmfile --json":          "null",
+	"config get pnpmfile --json":                 "null",
+	"config get minimumReleaseAgeExclude --json": "null",
 	"--version":                          "11.29.1\n",
 	"config get ignore-scripts":          "true\n",
 	"config get minimum-release-age":     "2880\n",

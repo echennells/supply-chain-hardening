@@ -5,6 +5,7 @@ package probe
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -105,6 +106,13 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 	}
 	env = append(env, extra...)
 	return env
+}
+
+// PnpmProbeEnv disables pnpmfile hooks in the child, including during
+// --version. pnpm 10 uses the npm prefix and newer releases use pnpm.
+// Setting these on the command line is too late for some startup paths.
+func PnpmProbeEnv(child []string) []string {
+	return append(slices.Clone(child), "npm_config_ignore_pnpmfile=true", "pnpm_config_ignore_pnpmfile=true")
 }
 
 // ToolOutputLimit is the stdout cap. A result this long may be truncated.
