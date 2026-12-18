@@ -55,6 +55,7 @@ type Result struct {
 	NpmVersion      *policy.Version // primary npm version, if detected
 	PnpmVersion     *policy.Version
 	YarnVersion     *policy.Version
+	YarnWithheld    bool
 	BunVersion      *policy.Version
 	ComposerVersion *policy.Version
 	PoetryVersion   *policy.Version
@@ -195,7 +196,9 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 
 	// 3. yarn (tasks/yarn.yml).
 	if bin := lookPath(r, pol, rootHost, "yarn", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version"); ok {
+		if env, startup := YarnProbeEnv(r, pol, home, "", childEnv, nil); startup == nil {
+			res.YarnWithheld = true
+		} else if out, ok := runTool(bin, env, "--version"); ok {
 			res.YarnVersion = parseSemverPtr(firstLine(out))
 		}
 	}
@@ -865,9 +868,12 @@ func SkippedProtections(s render.Settings, r Result) []string {
 	if r.PnpmVersion != nil && r.PnpmVersion.Less(policy.MustVersion("11.0.0")) && !s.Decisions.PnpmRCBlockExoticSubdeps {
 		out = append(out, fmt.Sprintf("pnpm exotic-dependency blocking: pnpm %s does not read config.yaml (blockExoticSubdeps requires pnpm >= 11, or pass --pnpm-block-exotic-subdeps for pnpm 10.26+)", r.PnpmVersion))
 	}
+	if r.YarnWithheld {
+		out = append(out, "Yarn version not checked: review startup files for path selection, plugins or injected settings")
+	}
 	if r.YarnVersion != nil {
 		if r.YarnVersion.Less(policy.MustVersion("2.0.0")) {
-			out = append(out, fmt.Sprintf("Yarn hardening: yarn %s is Yarn Classic and does not read .yarnrc.yml (no script blocking or age gate)", r.YarnVersion))
+			out = append(out, fmt.Sprintf("Yarn hardening: yarn %s is Yarn Classic and does not enforce the modern script or age settings", r.YarnVersion))
 		} else if r.YarnVersion.Less(policy.MustVersion("4.10.0")) {
 			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s does not implement npmMinimalAgeGate (needs 4.10.0+; key is written and activates on upgrade)", r.YarnVersion))
 		}

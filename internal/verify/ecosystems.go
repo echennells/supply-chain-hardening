@@ -415,9 +415,23 @@ func (c *runCtx) checkYarn() {
 		c.absRow("yarn repo config override", "yarn not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
+	var ignore *bool
+	if len(envSpellings(c.env, "YARN_IGNORE_PATH")) != 0 {
+		v := yarnIgnorePath(c.env)
+		ignore = &v
+	}
+	env, startup := probe.YarnProbeEnv(c.opts.Resolver, c.opts.Policy, c.opts.Home, c.xdg, c.childEnv, ignore)
+	var verOut string
+	var verOK bool
+	if startup != nil {
+		verOut, verOK = c.runTool(bin, env, "--version")
+	}
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
-	if !verOK || !hasVer {
+	if startup == nil {
+		for _, name := range yarnBerryRows {
+			c.report.add(StatusGAP, EvidencePresent, name, "Yarn not run: could not rule out startup path selection, plugins or injected settings. Review Yarn startup files", rowMeta{class: ClassConfig})
+		}
+	} else if !verOK || !hasVer {
 		c.report.add(StatusGAP, EvidenceFunctional, "yarn age gate",
 			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
 			rowMeta{class: ClassToolchain})
@@ -430,7 +444,7 @@ func (c *runCtx) checkYarn() {
 			rowMeta{class: ClassToolchain})
 	} else {
 		c.yarnModern = true
-		esOut, esOK := c.runTool(bin, c.childEnv, "config", "get", "enableScripts")
+		esOut, esOK := c.runTool(bin, env, "config", "get", "enableScripts")
 		// ZFU2-2, decision 52: Yarn reads its YARN_ names in any case
 		// (envcase.go), and verify asks it with a clean environment.
 		if bad := envSpellingsWhere(c.env, "YARN_ENABLE_SCRIPTS", yarnScriptsOn); len(bad) > 0 {
@@ -455,11 +469,12 @@ func (c *runCtx) checkYarn() {
 				fmt.Sprintf("yarn %s: caller environment lowers npmMinimalAgeGate via %s (value omitted; want >= %dh)", verStr, envNameList(bad), c.wantHours),
 				rowMeta{class: ClassConfig})
 		} else {
-			agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "npmMinimalAgeGate")
+			agOut, agOK := c.runTool(bin, env, "config", "get", "npmMinimalAgeGate")
 			agVal := strings.Trim(strings.TrimSpace(firstLine(agOut)), `"'`)
 			if agOK && yarnAgeCoversHours(ver, agVal, c.wantHours) {
 				c.report.add(StatusOK, EvidenceParsed, "yarn age gate",
-					fmt.Sprintf("yarn %s reports npmMinimalAgeGate covering >= %dh", verStr, c.wantHours), rowMeta{})
+					fmt.Sprintf("yarn %s reports global npmMinimalAgeGate covering >= %dh", verStr, c.wantHours), rowMeta{})
+				c.checkYarnExceptions(bin, env, ver)
 			} else {
 				c.report.add(StatusGAP, EvidenceParsed, "yarn age gate",
 					fmt.Sprintf("yarn %s npmMinimalAgeGate missing or shorter than %dh", verStr, c.wantHours),
@@ -471,15 +486,26 @@ func (c *runCtx) checkYarn() {
 	hits, skipped := c.walkUpFiles(".yarnrc.yml", ".yarnrc")
 	var flagged []string
 	if c.yarnModern {
+		if startup.DynamicAge {
+			c.limitGate("yarn age gate", StatusWEAK, "Yarn age settings may expand differently in this session")
+		}
+		if startup.DynamicScripts {
+			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "Yarn script settings may expand differently in this session")
+		}
 		flagged = c.yarnProject(verStr)
 	}
 	if len(hits) == 0 && len(skipped) == 0 && len(flagged) == 0 {
 		c.absRow("yarn repo config override", "no .yarnrc.yml at or above working directory")
 		return
 	}
-	yarnKeys := []string{"npmRegistryServer", "npmScopes", "enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins"}
+	yarnKeys := []string{"npmRegistryServer", "npmScopes", "enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins", "injectEnvironmentFiles"}
 	for _, f := range hits {
 		keys, uncertain := scanYAMLOrRCKeys(f.data, yarnKeys)
+		if c.yarnModern && filepath.Base(f.path) == ".yarnrc.yml" && startup.ProjectMayDelegate(f.data) {
+			c.limitGate("yarn age gate", StatusWEAK, "project may reactivate a Yarn path")
+			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project may reactivate a Yarn path")
+			flagged = append(flagged, "project path selection needs review")
+		}
 		c.projectRegistry("yarn", keys, uncertain)
 		for _, k := range keys {
 			switch k {
@@ -487,9 +513,9 @@ func (c *runCtx) checkYarn() {
 				c.limitGate("yarn age gate", StatusWEAK, "project age settings need review")
 			case "enableScripts":
 				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project script settings need review")
-			case "yarnPath", "yarn-path", "plugins":
-				c.limitGate("yarn age gate", StatusWEAK, "project selects code")
-				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project selects code")
+			case "yarnPath", "yarn-path", "plugins", "injectEnvironmentFiles":
+				c.limitGate("yarn age gate", StatusWEAK, "project changes Yarn startup settings")
+				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project changes Yarn startup settings")
 			}
 		}
 		if len(keys) > 0 && uncertain {
@@ -502,6 +528,7 @@ func (c *runCtx) checkYarn() {
 	}
 	if len(skipped) > 0 {
 		c.projectRegistry("yarn", nil, true)
+		c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project startup settings could not be checked")
 		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {

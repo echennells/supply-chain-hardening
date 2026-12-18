@@ -117,7 +117,21 @@ prevent a safe query. Verification does not inspect every workspace or
 predict what a future shell, wrapper or command line will run.
 
 - A Yarn workspace can have its own scripts and build exceptions. Check
-  the project version pin as well as the installed version.
+  the project version pin as well as the installed version. Before asking
+  for a version, `sch` checks Yarn startup files for redirection, external
+  plugins and injected environment files. Unreadable files or unfamiliar
+  syntax can prevent a safe query. A message that Yarn did not run means
+  that its protections could not be confirmed.
+- Yarn's global waiting period can have exceptions. Verification asks
+  about package preapprovals and, from Yarn 4.17, the effective waiting
+  period for each scope. A shorter scope is a GAP, even if the scope
+  only contains authentication settings and Yarn supplied a default.
+  Package preapprovals or an inconclusive answer give WEAK. Equal or
+  longer waits satisfy the age check. Project overrides are assessed
+  separately because the queries run outside the project. A project can
+  re-enable a Yarn path ignored at home. An age or script setting that
+  depends on environment expansion can also differ in the actual shell.
+  In either case, check the affected WEAK rows in that session.
 - A project registry can supply different release metadata to npm or
   pnpm. A configured waiting period alone cannot establish package age.
 - pip can choose a different interpreter or apply command-specific

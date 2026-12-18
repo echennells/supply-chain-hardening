@@ -116,9 +116,11 @@ func TestZFU2_1RedirectRowReadsEachToolsSpellings(t *testing.T) {
 // zfu3Yarn is a yarn 4.19.0 whose own config (asked with a clean
 // environment) has the gate and scripts off.
 var zfu3Yarn = map[string]map[string]string{"yarn": {
-	"--version":                    "4.19.0\n",
-	"config get enableScripts":     "false\n",
-	"config get npmMinimalAgeGate": "2880\n",
+	"--version":                                "4.19.0\n",
+	"config get enableScripts":                 "false\n",
+	"config get npmMinimalAgeGate":             "2880\n",
+	"config get npmScopes --json":              "undefined\n",
+	"config get npmPreapprovedPackages --json": "[]\n",
 }}
 
 // ZFU2-2: with yarn_enable_scripts=true in the session a dependency's

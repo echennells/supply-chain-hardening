@@ -107,6 +107,9 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 	return env
 }
 
+// ToolOutputLimit is the stdout cap. A result this long may be truncated.
+const ToolOutputLimit = maxOutput
+
 // RunTool runs a trusted executable at an explicit absolute path in "/" with
 // childEnv, bounded time, WaitDelay, and 64 KiB stdout cap. Refuses immediately
 // when euid == 0 (decision 1, rule 1.4).

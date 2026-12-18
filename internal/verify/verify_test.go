@@ -571,6 +571,8 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 			case strings.HasSuffix(bin, "/yarn") && j == "config get npmMinimalAgeGate":
 				// Yarn 4.10.3 parses "2d" as 2 minutes, NOT 2 days!
 				return "2d\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "config get npmPreapprovedPackages --json":
+				return "[]\n", true
 			case strings.HasSuffix(bin, "/bun") && j == "--version":
 				return "1.3.0\n", true
 			case strings.HasSuffix(bin, "/bundle") && j == "--version":
@@ -667,6 +669,8 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 				return "false\n", true
 			case strings.HasSuffix(bin, "/yarn") && j == "config get npmMinimalAgeGate":
 				return "2d\n", true
+			case strings.HasSuffix(bin, "/yarn") && j == "config get npmPreapprovedPackages --json":
+				return "[]\n", true
 			}
 			return "", false
 		},
