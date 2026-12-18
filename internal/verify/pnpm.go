@@ -56,6 +56,8 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 		switch {
 		case !ok || (raw != "" && json.Unmarshal([]byte(raw), &pkgs) != nil):
 			c.limitGate(pnpmRows[0], StatusWEAK, "could not confirm pnpm age exclusions")
+		case slices.Contains(pkgs, "*") && c.pnpmExclusionsUncertain():
+			c.limitGate(pnpmRows[0], StatusWEAK, "a session setting may replace the pnpm age exclusions")
 		case slices.Contains(pkgs, "*"):
 			c.limitGate(pnpmRows[0], StatusGAP, "pnpm exempts every package from the waiting period")
 		case len(pkgs) > 0:
@@ -80,20 +82,68 @@ func pnpmKey(k string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(k), "-", ""), "_", "")
 }
 
-// The profile overrides individual file settings on 11 and later. Do not
-// assume it is loaded, or that one override also covers another setting.
+// pnpm 11.0.6 added the uppercase spelling. When both are set, 12
+// prefers uppercase. On 11 conflicts can depend on environment order,
+// which we do not retain, so do not rely on either to protect a file.
+func (c *runCtx) pnpmSessionKey(name string) (key string, conflict bool) {
+	upper := strings.ToUpper(name)
+	hi, set := c.env[upper]
+	if !set || c.pnpmVer.Less(policy.MustVersion("11.0.6")) {
+		return name, false
+	}
+	if lo, ok := c.env[name]; ok && lo != hi && !pnpmFrom12(c) {
+		return "", true
+	}
+	// Even an empty uppercase value hides the lowercase name on 12.
+	return upper, false
+}
+
+const pnpmExcludeEnv = "pnpm_config_minimum_release_age_exclude"
+
+// A valid array replaces the file list. It can itself contain exceptions.
+// Reject null elements, which JSON would silently decode as empty strings.
+func pnpmExclusions(raw string) (valid, wildcard bool) {
+	var names []*string
+	if json.Unmarshal([]byte(raw), &names) != nil || names == nil {
+		return false, false
+	}
+	for _, name := range names {
+		if name == nil {
+			return false, false
+		}
+		wildcard = wildcard || *name == "*"
+	}
+	return true, wildcard
+}
+
+// pnpm 11 can also interpret a single string as a list. Without an
+// unambiguous replacement we cannot tell whether a file wildcard wins.
+func (c *runCtx) pnpmExclusionsUncertain() bool {
+	if pnpmBelow11(c) || pnpmFrom12(c) {
+		return false
+	}
+	name, conflict := c.pnpmSessionKey(pnpmExcludeEnv)
+	return conflict || c.env[name] != ""
+}
+
+// The session overrides individual file settings on 11 and later. A
+// replacement list is graded separately by the session exclusion check.
 func (c *runCtx) pnpmSessionCovers(k string) bool {
 	if pnpmBelow11(c) {
 		return k == "minimumreleaseagestrict" // always strict
 	}
 	switch k {
 	case "minimumreleaseage":
-		n, err := strconv.Atoi(c.env["pnpm_config_minimum_release_age"])
+		name, _ := c.pnpmSessionKey("pnpm_config_minimum_release_age")
+		n, err := strconv.Atoi(c.env[name])
 		return err == nil && n >= policy.PnpmMinReleaseAgeMinutes(c.wantHours)
 	case "minimumreleaseageexclude":
-		return c.env["pnpm_config_minimum_release_age_exclude"] == "[]"
+		name, _ := c.pnpmSessionKey(pnpmExcludeEnv)
+		valid, _ := pnpmExclusions(c.env[name])
+		return valid
 	case "minimumreleaseagestrict":
-		return c.env[pnpmStrictEnv] == "true"
+		name, _ := c.pnpmSessionKey(pnpmStrictEnv)
+		return c.env[name] == "true"
 	}
 	return false
 }

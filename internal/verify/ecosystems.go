@@ -133,7 +133,7 @@ func (c *runCtx) checkNpm() {
 	// (e.g. `before=null` or `before=`). For npm >= 11.10.0 we run both.
 	cfg := map[string]any{}
 	parsedJSON := false
-	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
+	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok && len(out) < probe.ToolOutputLimit {
 		if err := json.Unmarshal([]byte(out), &cfg); err == nil {
 			parsedJSON = true
 			c.npmCfg = cfg
@@ -261,6 +261,16 @@ func (c *runCtx) checkNpm() {
 			c.report.add(StatusOK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s implements min-release-age and reports %g day(s) (want >= %d)", verStr, days, wantDays),
 				rowMeta{})
+		}
+	}
+
+	// A partial listing can establish an explicit override, but the unseen
+	// part may include a later setting or an exception.
+	if len(cfgText) >= probe.ToolOutputLimit {
+		const reason = "npm configuration listing reached the output limit"
+		c.limitGate("npm age gate", StatusWEAK, reason)
+		if !parsedJSON {
+			c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
 		}
 	}
 
@@ -685,13 +695,24 @@ func (c *runCtx) checkPnpm() {
 				}
 			}
 		}
-		for _, target := range []string{"pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude"} {
+		for _, target := range []string{pnpmExcludeEnv, "npm_config_minimum_release_age_exclude"} {
 			for _, k := range envSpellings(c.env, target) {
+				if target == pnpmExcludeEnv && !pnpmBelow11(c) {
+					name, conflict := c.pnpmSessionKey(target)
+					if conflict {
+						pnpmExclScoped = append(pnpmExclScoped, k)
+						continue
+					}
+					if k != name {
+						continue
+					}
+				}
 				tv := strings.TrimSpace(c.env[k])
 				if tv == "" || tv == "[]" {
 					continue
 				}
-				if strings.ContainsRune(tv, '*') {
+				valid, wildcard := pnpmExclusions(tv)
+				if wildcard || (!valid && strings.ContainsRune(tv, '*')) {
 					pnpmExclWild = append(pnpmExclWild, k)
 				} else {
 					pnpmExclScoped = append(pnpmExclScoped, k)

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
 func TestNpmSettingsBySource(t *testing.T) {
@@ -22,6 +24,8 @@ func TestNpmSettingsBySource(t *testing.T) {
 	}{
 		{"ordinary", "[]", "", nil, StatusOK, StatusOK},
 		{"named", "[\"PrivateSentinel\"]", "", nil, StatusWEAK, StatusOK},
+		{"capped fallback", "capped", "", nil, StatusWEAK, StatusWEAK},
+		{"capped plain", "capped plain", "", nil, StatusWEAK, StatusOK},
 		{"fallback", "plain", "", nil, StatusWEAK, StatusOK},
 		{"project list", "", named, nil, StatusWEAK, StatusOK},
 		{"before", "", "before=\n", nil, StatusWEAK, StatusOK},
@@ -51,7 +55,13 @@ func TestNpmSettingsBySource(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := maps.Clone(d58Npm["npm"])
-			if tc.json == "plain" {
+			if strings.HasPrefix(tc.json, "capped") {
+				if tc.json == "capped" {
+					m[config] = strings.Repeat(" ", probe.ToolOutputLimit)
+				}
+				m[plain] += "other = PrivateSentinel" + strings.Repeat("x", probe.ToolOutputLimit)
+				m[plain] = m[plain][:probe.ToolOutputLimit]
+			} else if tc.json == "plain" {
 				delete(m, config)
 				m[plain] += "min-release-age-exclude = [\"PrivateSentinel\"]\n"
 			} else if tc.json != "" {
