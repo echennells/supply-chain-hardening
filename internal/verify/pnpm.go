@@ -73,7 +73,10 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 		c.pnpmExpansions(filepath.Join(dir, "rc"), true)
 		c.pnpmExpansions(filepath.Join(c.opts.Home, ".npmrc"), true)
 	} else {
-		c.pnpmExpansions(filepath.Join(dir, "config.yaml"), false)
+		config, dynamic := c.pnpmExpansions(filepath.Join(dir, "config.yaml"), false)
+		if why, evidence := c.pnpmGlobalAge(config, dynamic, query); why != "" {
+			c.report.add(StatusWEAK, evidence, "pnpm global age override", why, rowMeta{})
+		}
 	}
 }
 
@@ -193,21 +196,38 @@ func pnpmYAMLLine(s string) string {
 
 // The child receives a filtered environment. A literal fallback in its
 // answer can differ from the session's value for the same field.
-func (c *runCtx) pnpmExpansions(path string, ini bool) {
+func (c *runCtx) pnpmExpansions(path string, ini bool) ([]byte, bool) {
 	data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return data, false
 	}
 	if err != nil {
 		c.pnpmUnconfirmed("pnpm configuration could not be checked for session-dependent settings")
-		return
+		// An unreadable file can also redirect global installs.
+		return nil, true
 	}
 	const reason = "pnpm settings may expand differently in this session"
 	body := strings.ReplaceAll(strings.TrimPrefix(string(data), "\ufeff"), "\r", "\n")
 	if !strings.Contains(body, "${") {
-		return
+		return data, false
 	}
 	var field string
+	var globalSection, dynamic bool
+	mark := func() {
+		if field == "globaldir" && !pnpmFrom12(c) {
+			dynamic = true
+			return
+		}
+		if strings.HasPrefix(field, "minimumreleaseage") {
+			if pnpmFrom12(c) && !c.pnpmSessionCovers(field) {
+				dynamic = true
+			}
+			if globalSection {
+				return
+			}
+		}
+		c.pnpmDynamic(field, reason)
+	}
 	for line := range strings.Lines(body) {
 		t := strings.TrimSpace(line)
 		if t == "" || t[0] == '#' || (ini && t[0] == ';') {
@@ -225,6 +245,12 @@ func (c *runCtx) pnpmExpansions(path string, ini bool) {
 			continue
 		}
 		t = strings.TrimSpace(strings.TrimPrefix(t, "--- "))
+		// Only an unambiguous top-level global section can be
+		// excluded from the local age check.
+		if line[0] != ' ' && line[0] != '\t' {
+			key, _, _ := strings.Cut(t, ":")
+			globalSection = strings.Trim(strings.TrimSpace(key), "'\"") == "globalPackagesConfig"
+		}
 		// Look for keys on this line. A directive, tag or anchor can
 		// precede a flow mapping, even on a separate line.
 		start := 0
@@ -234,15 +260,16 @@ func (c *runCtx) pnpmExpansions(path string, ini bool) {
 				continue
 			}
 			if strings.Contains(t[start:m[0]], "${") {
-				c.pnpmDynamic(field, reason)
+				mark()
 			}
 			field = pnpmKey(t[m[2]:m[3]])
 			start = m[1]
 		}
 		if strings.Contains(t[start:], "${") {
-			c.pnpmDynamic(field, reason)
+			mark()
 		}
 	}
+	return data, dynamic
 }
 
 // Registry expansion and brace globs alone give no reason to distrust
@@ -281,33 +308,51 @@ func (c *runCtx) pnpmDynamic(key, reason string) {
 	}
 }
 
-// Preserve simple equal or stronger settings. Leave unfamiliar or competing
-// declarations to the existing project warning and limit the affected row.
-func (c *runCtx) pnpmProjectSettings(data []byte, ini bool, keys []string) {
-	const reason = "project pnpm settings can override the default"
+// Only one simple declaration can confirm that an override preserves policy.
+func pnpmFileSatisfies(data []byte, ini bool, k string, good func(string) bool) bool {
 	sep := ":"
 	if ini {
 		sep = "="
 	}
-	satisfies := func(k string, good func(string) bool) bool {
-		count := 0
-		for line := range strings.Lines(string(data)) {
-			name, v, ok := strings.Cut(line, sep)
-			if !ok || pnpmKey(name) != k {
-				continue
-			}
-			if !ini {
-				if i := strings.IndexByte(v, '#'); i > 0 && (v[i-1] == ' ' || v[i-1] == '\t') {
-					v = v[:i]
-				}
-			}
-			if !good(strings.TrimSpace(v)) {
-				return false
-			}
-			count++
+
+	count := 0
+	for line := range strings.Lines(string(data)) {
+		name, v, ok := strings.Cut(line, sep)
+		if !ok || pnpmKey(name) != k {
+			continue
 		}
-		return count == 1
+		if !ini {
+			if i := strings.IndexByte(v, '#'); i > 0 && (v[i-1] == ' ' || v[i-1] == '\t') {
+				v = v[:i]
+			}
+		}
+		if !good(strings.TrimSpace(v)) {
+			return false
+		}
+		count++
 	}
+	return count == 1
+}
+
+func (c *runCtx) pnpmAgeOK(k, v string) bool {
+	switch k {
+	case "minimumreleaseage":
+		n, err := strconv.Atoi(v)
+		return err == nil && n >= policy.PnpmMinReleaseAgeMinutes(c.wantHours)
+	case "minimumreleaseageexclude":
+		return v == "[]"
+	case "minimumreleaseageignoremissingtime":
+		return v == "false"
+	case "minimumreleaseagestrict":
+		return v == "true"
+	}
+	return false
+}
+
+// Preserve simple equal or stronger settings. Leave unfamiliar or competing
+// declarations to the existing project warning and limit the affected row.
+func (c *runCtx) pnpmProjectSettings(data []byte, ini bool, keys []string) {
+	const reason = "project pnpm settings can override the default"
 	yes := func(v string) bool { return v == "true" }
 	for _, raw := range keys {
 		k := pnpmKey(raw)
@@ -315,31 +360,16 @@ func (c *runCtx) pnpmProjectSettings(data []byte, ini bool, keys []string) {
 			continue
 		}
 		switch k {
-		case "minimumreleaseage":
-			if !satisfies(k, func(v string) bool {
-				n, err := strconv.Atoi(v)
-				return err == nil && n >= policy.PnpmMinReleaseAgeMinutes(c.wantHours)
-			}) {
-				c.limitGate(pnpmRows[0], StatusWEAK, reason)
-			}
-		case "minimumreleaseageexclude":
-			if !satisfies(k, func(v string) bool { return v == "[]" }) {
-				c.limitGate(pnpmRows[0], StatusWEAK, reason)
-			}
-		case "minimumreleaseageignoremissingtime":
-			if !satisfies(k, func(v string) bool { return v == "false" }) {
-				c.limitGate(pnpmRows[0], StatusWEAK, reason)
-			}
-		case "minimumreleaseagestrict":
-			if !satisfies(k, yes) {
+		case "minimumreleaseage", "minimumreleaseageexclude", "minimumreleaseageignoremissingtime", "minimumreleaseagestrict":
+			if !pnpmFileSatisfies(data, ini, k, func(v string) bool { return c.pnpmAgeOK(k, v) }) {
 				c.limitGate(pnpmRows[0], StatusWEAK, reason)
 			}
 		case "ignorescripts":
-			if !satisfies(k, yes) {
+			if !pnpmFileSatisfies(data, ini, k, yes) {
 				c.limitGate(pnpmRows[1], StatusWEAK, reason)
 			}
 		case "blockexoticsubdeps":
-			if !satisfies(k, yes) {
+			if !pnpmFileSatisfies(data, ini, k, yes) {
 				c.limitGate(pnpmRows[2], StatusWEAK, reason)
 			}
 		case "pnpmfile", "globalpnpmfile":

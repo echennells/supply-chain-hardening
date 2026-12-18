@@ -746,7 +746,7 @@ func (c *runCtx) checkPnpm() {
 					rowMeta{})
 			} else {
 				c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",
-					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes (want >= %d)", verStr, n, wantMin), rowMeta{})
+					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes for local installs (want >= %d)", verStr, n, wantMin), rowMeta{})
 			}
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
@@ -1267,6 +1267,9 @@ func (c *runCtx) checkPip() {
 		case len(noBinEnvBad) > 0:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
 				"caller environment forces source builds via "+envNameList(noBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
+		case cfgOK && len(cfgOut) >= probe.ToolOutputLimit:
+			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
+				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
 		case cfgOK && pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
 				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
@@ -1298,6 +1301,13 @@ func (c *runCtx) checkPip() {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false)
 				}
 				c.checkPipOverrides(*pipVer, cfgOut)
+				// A later command section can shorten the global wait.
+				if len(cfgOut) >= probe.ToolOutputLimit {
+					c.limitGate("pip native age gate", StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
+				}
+			} else if len(cfgOut) >= probe.ToolOutputLimit {
+				c.report.add(StatusGAP, EvidencePresent, "pip native age gate",
+					"pip configuration reached the output limit before the global cutoff could be confirmed", rowMeta{class: ClassConfig})
 			} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s reports install.uploaded-prior-to only (move under [global] so pip download/wheel are also gated)", pipVer),

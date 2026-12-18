@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 )
 
@@ -49,7 +50,10 @@ func TestPipBeforeFirstQuery(t *testing.T) {
 		{"legacy", map[string]string{legacy: setting}, true},
 		{"current", map[string]string{current: setting}, true},
 		{"prefix", map[string]string{"/usr/pip.conf": setting}, true},
-		{"later empty", map[string]string{legacy: setting, current: "[global]\npython=\n"}, false},
+		{"later empty", map[string]string{legacy: setting, current: "[global]\npython=\n"}, true},
+		{"site empty", map[string]string{current: setting, "/usr/pip.conf": "[global]\npython=\n"}, true},
+		{"system then empty", map[string]string{root.PipConfigDir + "/pip.conf": setting, current: "[global]\npython=\n"}, true},
+		{"all empty", map[string]string{legacy: "[global]\npython=\n", current: "[global]\npython=\n"}, false},
 		{"unrelated", map[string]string{current: "[install]\npython=other\n"}, false},
 		{"unreadable", map[string]string{current: strings.Repeat("x", maxConfigBytes+1)}, true},
 		{"inline", map[string]string{current: "[global]\n--PYTHON: other\n"}, true},
@@ -81,5 +85,40 @@ func TestPipBeforeFirstQuery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPipOutputLimit(t *testing.T) {
+	const key = "-m pip config list"
+	for _, tc := range []struct {
+		name, line, age, source string
+		size                    int
+	}{
+		{"complete", "", StatusOK, StatusWEAK, probe.ToolOutputLimit - 1},
+		{"at limit", "", StatusWEAK, StatusGAP, probe.ToolOutputLimit},
+		{"known short wait", "install.uploaded-prior-to='P1D'\n", StatusGAP, StatusGAP, probe.ToolOutputLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			head := s.tools["python3"][key] + tc.line + "global.z-other='private-marker-928"
+			s.tools["python3"][key] = head + strings.Repeat("x", tc.size-len(head)-2) + "'\n"
+			r, _ := d631Run(t, s)
+			assertCountInvariant(t, r)
+			for k, want := range map[string]string{"pip native age gate": tc.age, "pip source-build blocking": tc.source} {
+				if row := findRow(t, r, k); row.Status != want || strings.Contains(row.Detail, "private-marker-928") {
+					t.Errorf("%+v want %s", row, want)
+				}
+			}
+		})
+	}
+}
+
+func TestPipCutoffBeyondLimit(t *testing.T) {
+	s := d631All(t)
+	s.tools["python3"]["-m pip config list"] = strings.Repeat(" ", probe.ToolOutputLimit)
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "pip native age gate")
+	if row.Status != StatusGAP || !strings.Contains(row.Detail, "output limit") || strings.Contains(row.Detail, "sch apply") {
+		t.Errorf("incomplete readback described as absent: %+v", row)
 	}
 }

@@ -148,14 +148,25 @@ predict what a future shell, wrapper or command line will run.
   period, the exclusion list and strict mode independently. Verification
   checks which of these settings are present in the caller's session.
   Unresolved project settings or session-dependent values can limit a
-  positive result. Global installs can use a separate workspace.
+  positive result.
+- The pnpm age grade describes local installs. For global installs,
+  `pnpm global age override` warns separately if a global setting
+  can weaken the wait or the global workspace could not be checked.
+  On pnpm 11, check `v11/pnpm-workspace.yaml` under the global directory.
+  On pnpm 12, check `pnpm-workspace.yaml` under the pnpm home and
+  `globalPackagesConfig` in `config.yaml`. This check covers known
+  age settings. Silence gives no guarantee for a global command.
 - A project registry can supply different release metadata to npm or
   pnpm. A configured waiting period alone cannot establish package age.
 - pip can choose a different interpreter or apply command-specific
   cutoffs. Verification checks known startup files and the settings
-  reported for install, download, wheel and index. Shims can conceal the
-  active prefix. Direct source archives also fall outside the index
-  binary restriction.
+  reported for install, download, wheel and index. A partial listing can
+  hide a command override. If a startup file selects an interpreter with
+  the `python` setting, an empty value in another file may leave it active
+  on some versions. Check whether that choice is intentional before
+  changing shared settings. Verify the intended interpreter separately
+  if you keep the selector. Shims can conceal the active prefix. Direct
+  source archives also fall outside the index binary restriction.
 
 ## Repeating apply at different scopes
 

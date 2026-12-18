@@ -14,9 +14,9 @@ import (
 )
 
 // The main parser runs before command dispatch. Look only for its Python
-// selector. Empty values can cancel a lower-priority file. Section names
-// are case-sensitive, option names are normalized. Reject ambiguous input.
-func pipSelector(body string) (set, active, valid bool) {
+// selector, treating malformed input as a possible selection. Section names
+// are case-sensitive and option names are normalized.
+func pipMaySelectPython(body string) bool {
 	type value struct{ set, active bool }
 	var global, defaults, env value
 	var section string
@@ -48,7 +48,7 @@ func pipSelector(body string) (set, active, valid bool) {
 		indent = n
 		sep := strings.IndexAny(s, "=:")
 		if sep <= 0 || section == "" {
-			return false, false, false
+			return true
 		}
 		key := pipEnvKey(pipEnvKey(strings.TrimSpace(s[:sep])))
 		if key != "python" {
@@ -65,17 +65,17 @@ func pipSelector(body string) (set, active, valid bool) {
 			continue
 		}
 		if selected.set {
-			return false, false, false
+			return true
 		}
 		*selected = value{true, strings.TrimSpace(s[sep+1:]) != ""}
 	}
 	if env.active {
-		return true, true, true
+		return true
 	}
 	if !global.set && hasGlobal {
 		global = defaults
 	}
-	return global.set, global.active, true
+	return global.active
 }
 
 // The filtered child receives HOME and possibly XDG_CONFIG_HOME. It never
@@ -92,46 +92,26 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 		dir, _ := c.pythonDirs()
 		paths = append(paths, filepath.Join(c.opts.Home, ".pip", "pip.conf"), filepath.Join(dir, "pip.conf"))
 	}
-	var prefixes []string
 	if filepath.Base(filepath.Dir(py)) == "bin" {
-		prefixes = append(prefixes, filepath.Dir(filepath.Dir(py)))
+		paths = append(paths, filepath.Join(filepath.Dir(filepath.Dir(py)), "pip.conf"))
 	}
-	if f, ok := c.shellFile(py, 0); ok && f.Path != py && filepath.Base(filepath.Dir(f.Path)) == "bin" {
-		prefix := filepath.Dir(filepath.Dir(f.Path))
-		if len(prefixes) == 0 || prefix != prefixes[0] {
-			prefixes = append(prefixes, prefix)
-		}
+	if f, ok := c.shellFile(py, 0); ok && f.Path != py && filepath.Base(filepath.Dir(f.Path)) == "bin" && filepath.Dir(f.Path) != filepath.Dir(py) {
+		paths = append(paths, filepath.Join(filepath.Dir(filepath.Dir(f.Path)), "pip.conf"))
 	}
-	read := func(path string) (set, active, ok bool) {
+
+	// With a selector in one file and an empty value in a later file,
+	// pip 25.3 kept the selector while 24.3.1 and 26.3.1 cleared it.
+	// We cannot ask pip for its version before this check.
+	for _, path := range paths {
 		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
 		if errors.Is(err, unix.ENOENT) {
-			return false, false, true
+			continue
 		}
-		if err != nil {
-			return false, false, false
-		}
-		return pipSelector(string(b))
-	}
-	selected := false
-	for _, p := range paths {
-		set, on, ok := read(p)
-		if !ok {
+		if err != nil || pipMaySelectPython(string(b)) {
 			return true
 		}
-		if set {
-			selected = on
-		}
 	}
-	for _, prefix := range prefixes {
-		set, on, ok := read(filepath.Join(prefix, "pip.conf"))
-		if !ok || on {
-			return true
-		}
-		if set && len(prefixes) == 1 {
-			selected = false
-		}
-	}
-	return selected
+	return false
 }
 
 func (c *runCtx) pipWithheld() {
