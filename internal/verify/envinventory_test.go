@@ -77,8 +77,8 @@ func invSetups(t *testing.T) map[string][]invSetup {
 		"poetry": {{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}},
 			files: map[string]string{testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 2\n"}}},
 		"composer": {{tools: map[string]map[string]string{"composer": {
-			"--no-ansi --no-plugins --version":              "Composer version 2.11.4 2026-12-01\n",
-			"--no-ansi --no-plugins config --global --list": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
+			"--no-ansi --no-plugins --version":                                          "Composer version 2.11.4 2026-12-01\n",
+			"--no-ansi --no-plugins config --list --file /home/u/.composer/config.json": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
 		}}, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`}}},
 		"bundler":  {bundle},
 		"rubygems": {bundle},

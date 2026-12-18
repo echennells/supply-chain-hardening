@@ -1620,7 +1620,11 @@ func (c *runCtx) checkComposer() {
 		c.absRow("composer repo config override", "composer not installed")
 		return
 	}
-	compEnv := append(append([]string{}, c.childEnv...), "COMPOSER=/dev/null/nonexistent-composer.json")
+	// Isolate startup even before the version check. Composer 2.11.3 and
+	// 2.11.4 can initialize .htaccess under home, cache and data directories
+	// before processing a file query. A home below /dev/null cannot exist.
+	compEnv := append(append([]string{}, c.childEnv...),
+		"COMPOSER=/dev/null/nonexistent-composer.json", "COMPOSER_HOME=/dev/null/sch-no-composer-home")
 	verOut, verOK := c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "--version")
 	ver := probe.ParseComposerVersion(verOut)
 	if !verOK || ver == nil {
@@ -1628,37 +1632,36 @@ func (c *runCtx) checkComposer() {
 			"composer --version failed or returned no version", rowMeta{class: ClassToolchain})
 		return
 	}
+	c.composerVer = *ver
 	verStr := ver.String()
-	// Check for global config.json BEFORE invoking `composer config --global --list`,
-	// because real composer auto-creates ~/.composer/config.json on first --global
-	// read, breaking read-only verification and masking missing configs (P2B2-6).
-	compCfgData, hasCompCfg := c.readComposerGlobalConfig()
+	// The global listing initializes a missing auth.json even when
+	// config.json already exists. Ask about the selected file explicitly.
+	compCfgData, cfgPath := c.readComposerGlobalConfig()
+	hasCompCfg := cfgPath != ""
 	cfgOut := ""
 	if !hasCompCfg {
 		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s ran, but no trusted global config.json exists (skipped `composer config --global --list` to stay read-only); run sch apply", verStr),
+			fmt.Sprintf("composer %s ran, but no trusted global config.json exists (skipped the settings query); run sch apply", verStr),
 			rowMeta{class: ClassConfig})
+	} else if !c.composerAuthCompatible(filepath.Dir(cfgPath)) {
+		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
+			"cannot confirm global settings because the adjacent auth.json is unreadable, untrusted or contains additional policy settings (query skipped)", rowMeta{class: ClassConfig})
+		return
 	} else {
-		// P2B4-1: if caller had another XDG_* env var (e.g. XDG_CACHE_HOME)
-		// without XDG_CONFIG_HOME, forward default XDG_CONFIG_HOME so Composer's
-		// Factory::useXdg() inside stripped c.childEnv matches the caller's env.
-		listEnv := compEnv
-		if probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]) == "" && hasAnyXDGEnv(c.env) && c.opts.Home != "" {
-			listEnv = append(append([]string{}, compEnv...), "XDG_CONFIG_HOME="+hostJoin(c.rootHost, filepath.Join(c.opts.Home, ".config")))
-		}
 		var cfgOK bool
-		cfgOut, cfgOK = c.runTool(bin, listEnv, "--no-ansi", "--no-plugins", "config", "--global", "--list")
-		if !cfgOK {
+		cfgOut, cfgOK = c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "config", "--list", "--file", hostJoin(c.rootHost, cfgPath))
+		// Missing plugin entries are meaningful only on a complete listing.
+		if !cfgOK || len(cfgOut) >= probe.ToolOutputLimit || strings.TrimSpace(cfgOut) == "" {
 			c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-				fmt.Sprintf("composer %s config --global --list failed", verStr), rowMeta{class: ClassConfig})
+				fmt.Sprintf("composer %s could not return a complete listing for the global config.json", verStr), rowMeta{class: ClassConfig})
 			return
 		}
 		c.report.add(StatusOK, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s reported global configuration cleanly", verStr), rowMeta{})
+			fmt.Sprintf("composer %s read the selected global config.json", verStr), rowMeta{})
 	}
 
 	// Composer flattens an empty `"allow-plugins": {}` map to NO [allow-plugins]
-	// line in `config --global --list` (MEASURED on composer 2.2/2.7/2.11.3).
+	// line in `config --list` (MEASURED on composer 2.2/2.7/2.11.3).
 	if ver.Less(policy.MustVersion("2.2.0")) {
 		c.report.add(StatusGAP, EvidenceFunctional, "composer plugin execution blocked",
 			fmt.Sprintf("composer %s does not implement allow-plugins (added in 2.2.0)", verStr),
@@ -1692,32 +1695,46 @@ func (c *runCtx) checkComposer() {
 		}
 	}
 
+	invalid := composerInvalidSettingName(c.env, *ver)
+	fileSettings := parseComposerFile(compCfgData)
+	if invalid == "" {
+		invalid = fileSettings.invalidSetting(*ver, c.env)
+	}
 	policyOff, policyOffWhy := composerPolicyDisabled(cfgOut, c.env)
-	auditEnvOff := composerAuditDisabledEnv(c.env)
+	auditConflicts := composerAuditConflicts(c.env, *ver)
 	if ver.Less(policy.MustVersion("2.9.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
 			fmt.Sprintf("composer %s lacks audit.block-insecure/block-abandoned (needs >= 2.9.0)", verStr),
 			rowMeta{class: ClassToolchain})
-	} else if policyOff {
+	} else if invalid != "" {
+		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+			"cannot confirm Composer policy with invalid "+invalid+" (value omitted)", rowMeta{class: ClassConfig})
+	} else if !ver.Less(policy.MustVersion("2.10.0")) && policyOff {
 		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
 			fmt.Sprintf("composer %s: %s — advisory blocking disabled", verStr, policyOffWhy),
 			rowMeta{class: ClassConfig})
-	} else if len(auditEnvOff) > 0 {
+	} else if len(auditConflicts) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
-			fmt.Sprintf("composer %s: caller environment disables audit blocking via %s (value omitted)", verStr, strings.Join(auditEnvOff, ", ")),
+			fmt.Sprintf("composer %s: caller environment conflicts with the required audit settings via %s (values omitted)", verStr, strings.Join(auditConflicts, ", ")),
 			rowMeta{class: ClassConfig})
-	} else if parseComposerVal(cfgOut, "audit.block-insecure") == "true" && parseComposerVal(cfgOut, "audit.block-abandoned") == "true" {
-		c.report.add(StatusOK, EvidenceParsed, "composer audit blocking",
-			fmt.Sprintf("composer %s reports audit.block-insecure=true and audit.block-abandoned=true", verStr), rowMeta{})
 	} else {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
-			fmt.Sprintf("composer %s global config missing audit.block-insecure/block-abandoned", verStr),
-			rowMeta{class: ClassConfig})
+		status := fileSettings.auditStatus(cfgOut, c.env, *ver)
+		detail := "blocking for security advisories and abandoned packages is not confirmed in this session"
+		meta := rowMeta{class: ClassConfig}
+		if status == StatusOK {
+			detail = "blocking for security advisories and abandoned packages is enabled"
+			meta = rowMeta{}
+		} else if status == StatusWEAK {
+			detail = "audit blocking has exceptions or rules that need review (names omitted)"
+			meta = rowMeta{}
+		}
+		c.report.add(status, EvidenceParsed, "composer audit blocking",
+			fmt.Sprintf("composer %s: %s", verStr, detail), meta)
 	}
 
 	// Composer cooldown is stored under policy.cooldown.period / policy.cooldown.block.
 	// COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank every file and are NOT
-	// reflected in `composer config --global --list`. COMPOSER_NO_BLOCKING and
+	// reflected in `composer config --list`. COMPOSER_NO_BLOCKING and
 	// COMPOSER_NO_SECURITY_BLOCKING also disable cooldown blocking (P2B2-3).
 	wantSec := policy.ComposerCooldownSeconds(c.wantHours)
 	cdEnvOff := composerCooldownDisabledEnv(c.env)
@@ -1725,6 +1742,9 @@ func (c *runCtx) checkComposer() {
 		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 			fmt.Sprintf("composer %s ignores policy.cooldown (needs >= 2.11.0)", verStr),
 			rowMeta{class: ClassToolchain})
+	} else if invalid != "" {
+		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			"cannot confirm Composer policy with invalid "+invalid+" (value omitted)", rowMeta{class: ClassConfig})
 	} else if policyOff {
 		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 			fmt.Sprintf("composer %s: %s — cooldown gate disabled", verStr, policyOffWhy),
@@ -1740,17 +1760,19 @@ func (c *runCtx) checkComposer() {
 			cper = ev
 			cpsrc, cpEnv = "COMPOSER_POLICY_COOLDOWN_PERIOD", true
 		}
+		cooldown, _ := fileSettings.policy["cooldown"].(map[string]any)
 		cblk := parseComposerVal(cfgOut, "policy.cooldown.block")
-		if ev := strings.TrimSpace(c.env["COMPOSER_POLICY_COOLDOWN_BLOCK"]); ev != "" {
-			if isComposerFalsy(ev) {
-				cblk = "false"
-			} else {
-				cblk = "true"
-			}
+		flag, explicit := cooldown["block"]
+		// File values are cast by PHP. In particular, 0 and "0" turn
+		// blocking off. Accept only the documented boolean or the default.
+		block := (!explicit || flag == true) && (cblk == "" || cblk == "true")
+		if c.env["COMPOSER_POLICY_COOLDOWN_BLOCK"] != "" {
+			// Invalid and disabling values were handled before this branch.
+			block = true
 		}
 		ignCount, ignWild := parseComposerCooldownIgnores(cfgOut)
 		if hasCompCfg {
-			jCount, jWild := parseComposerJSONCooldownIgnores(compCfgData)
+			jCount, jWild := parseComposerJSONCooldownIgnores(cooldown)
 			if jWild {
 				ignWild = true
 			}
@@ -1777,9 +1799,9 @@ func (c *runCtx) checkComposer() {
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
 				fmt.Sprintf("composer %s cooldown period is 0 from %s (gate disabled)", verStr, cpsrc),
 				rowMeta{class: ClassConfig})
-		case cblk == "false":
+		case !block:
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s sets policy.cooldown.block=false — packages inside the window install anyway", verStr),
+				fmt.Sprintf("composer %s cannot confirm policy.cooldown.block is enabled", verStr),
 				rowMeta{class: ClassConfig})
 		case ignWild:
 			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
@@ -1845,14 +1867,43 @@ func (c *runCtx) checkComposer() {
 	}
 }
 
+// Composer merges auth.json as configuration, even for an explicit
+// file query. Accept normal authentication. A second policy source can
+// override entire groups without contributing any lines to the listing.
+func (c *runCtx) composerAuthCompatible(dir string) bool {
+	if c.isRoot {
+		return false
+	}
+	data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(dir, "auth.json"), maxConfigBytes)
+	if err != nil {
+		return isNotExist(err)
+	}
+	var doc any
+	if json.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	switch auth := doc.(type) {
+	case map[string]any:
+		for _, key := range []string{"audit", "policy", "allow-plugins"} {
+			if _, ok := auth[key]; ok {
+				return false
+			}
+		}
+		return true
+	case []any:
+		return len(auth) == 0
+	}
+	return false
+}
+
 // readComposerGlobalConfig mirrors Composer's Factory::getHomeDir() under
 // c.env (XDG directory first when XDG_CONFIG_HOME or any other XDG_* var is
 // present in env or /etc/xdg exists, then ~/.composer; stops at the FIRST
 // existing directory without falling through past an empty/untrusted XDG
 // composer/ dir; P2B2-6, P2B3-2, P2B4-1).
-func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
+func (c *runCtx) readComposerGlobalConfig() ([]byte, string) {
 	if c.opts.Home == "" {
-		return nil, false
+		return nil, ""
 	}
 	var dirs []string
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
@@ -1874,13 +1925,18 @@ func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
 		dh, err := c.opts.Resolver.OpenDir(d, c.opts.Policy)
 		if err == nil {
 			dh.Close()
-			return c.readUserFile(filepath.Join(d, "config.json"))
+			path := filepath.Join(d, "config.json")
+			data, ok := c.readUserFile(path)
+			if !ok {
+				return nil, ""
+			}
+			return data, path
 		}
 		if !isNotExist(err) {
-			return nil, false
+			return nil, ""
 		}
 	}
-	return nil, false
+	return nil, ""
 }
 
 func hasAnyXDGEnv(env map[string]string) bool {
@@ -1895,23 +1951,26 @@ func hasAnyXDGEnv(env map[string]string) bool {
 func composerCooldownDisabledEnv(env map[string]string) []string {
 	var bad []string
 	for _, k := range []string{"COMPOSER_NO_BLOCKING", "COMPOSER_NO_SECURITY_BLOCKING"} {
-		if v, ok := env[k]; ok && isTruthyEnv(v) {
+		if v, ok := env[k]; ok && composerCommandSwitch(v) {
 			bad = append(bad, k)
 		}
+	}
+	if isComposerFalsy(env["COMPOSER_POLICY_COOLDOWN_BLOCK"]) {
+		bad = append(bad, "COMPOSER_POLICY_COOLDOWN_BLOCK")
 	}
 	return bad
 }
 
-func composerAuditDisabledEnv(env map[string]string) []string {
+func composerAuditConflicts(env map[string]string, ver policy.Version) []string {
 	var bad []string
-	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
-		if v, ok := env[k]; ok && isTruthyEnv(v) {
-			bad = append(bad, k)
+	for _, key := range []string{"COMPOSER_NO_BLOCKING", "COMPOSER_NO_SECURITY_BLOCKING"} {
+		if composerOptionApplies(key, ver, env) && composerCommandSwitch(env[key]) {
+			bad = append(bad, key)
 		}
 	}
-	for _, k := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
-		if v, ok := env[k]; ok && v != "" && isComposerFalsy(v) {
-			bad = append(bad, k)
+	for _, key := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
+		if composerOptionApplies(key, ver, env) && isComposerFalsy(env[key]) {
+			bad = append(bad, key)
 		}
 	}
 	if v, ok := env["COMPOSER_AUDIT_ABANDONED"]; ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail") {
@@ -1929,17 +1988,8 @@ func isComposerAllWildcard(pat string) bool {
 	return composerAllWildcardRe.MatchString(strings.TrimSpace(pat))
 }
 
-// parseComposerJSONCooldownIgnores inspects config.policy.cooldown.ignore
-// directly in global config.json so empty nested maps like `{"*": {}}` (which
-// Composer flattens to zero `--list` lines) cannot bypass verification (P2B2-2).
-func parseComposerJSONCooldownIgnores(data []byte) (count int, wildcard bool) {
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
-		return 0, false
-	}
-	cfg, _ := doc["config"].(map[string]any)
-	pol, _ := cfg["policy"].(map[string]any)
-	cd, _ := pol["cooldown"].(map[string]any)
+// Empty maps such as {"*": {}} disappear from the listing.
+func parseComposerJSONCooldownIgnores(cd map[string]any) (count int, wildcard bool) {
 	ign, exists := cd["ignore"]
 	if !exists || ign == nil {
 		return 0, false

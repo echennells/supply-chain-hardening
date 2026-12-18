@@ -65,7 +65,7 @@ func d58RunWith(t *testing.T, tools map[string]map[string]string, env, files, li
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
+			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][testQueryArgs(tr.Root, args)]
 			return out, ok
 		},
 	}
@@ -362,8 +362,8 @@ func TestD58_PoetryConfigDir(t *testing.T) {
 // directory. CONTROL: on 8465114 every composer row keeps its status.
 func TestD58_ComposerHome(t *testing.T) {
 	comp := map[string]map[string]string{"composer": {
-		"--no-ansi --no-plugins --version":              "Composer version 2.11.4 2026-12-01\n",
-		"--no-ansi --no-plugins config --global --list": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
+		"--no-ansi --no-plugins --version":                                          "Composer version 2.11.4 2026-12-01\n",
+		"--no-ansi --no-plugins config --list --file /home/u/.composer/config.json": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
 	}}
 	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`},
 		rows: []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}}

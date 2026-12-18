@@ -51,7 +51,7 @@ func d55Run(t *testing.T, tools map[string]map[string]string, env, files map[str
 			if !ok {
 				return "", false
 			}
-			out, ok := answers[strings.Join(args, " ")]
+			out, ok := answers[testQueryArgs(tr.Root, args)]
 			return out, ok
 		},
 	})
@@ -324,9 +324,9 @@ func TestD55_LeadingUnderscoreNotNonCanonical(t *testing.T) {
 func TestD55_SessionNumbersNeverPrinted(t *testing.T) {
 	compFiles := map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`}
 	comp := map[string]map[string]string{"composer": {
-		"--no-ansi --no-plugins --version":                     "Composer version 2.11.4 2026-12-01\n",
-		"--no-ansi --no-plugins config --global --list":        "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
-		"--no-ansi --no-plugins config --global --list --json": "",
+		"--no-ansi --no-plugins --version":                                                 "Composer version 2.11.4 2026-12-01\n",
+		"--no-ansi --no-plugins config --list --file /home/u/.composer/config.json":        "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
+		"--no-ansi --no-plugins config --list --file /home/u/.composer/config.json --json": "",
 	}}
 	for _, tc := range []struct {
 		tools      map[string]map[string]string

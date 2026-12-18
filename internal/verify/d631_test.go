@@ -115,7 +115,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 				*s.ran = append(*s.ran, strings.TrimPrefix(bin, tr.Root))
 			}
 			mu.Unlock()
-			a := strings.Join(args, " ")
+			a := testQueryArgs(tr.Root, args)
 			if s.answer != nil {
 				if out, ok, done := s.answer(tool, env, a); done {
 					return out, ok

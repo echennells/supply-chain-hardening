@@ -440,8 +440,8 @@ func TestD60_Caches(t *testing.T) {
 		{"bun, its default", map[string]string{"XDG_CACHE_HOME": "/home/u/.cache", "BUN_INSTALL": "/home/u/.bun"}, nil, nil},
 	})
 	comp := map[string]map[string]string{"composer": {
-		"--no-ansi --no-plugins --version":              "Composer version 2.11.4 2026-12-01\n",
-		"--no-ansi --no-plugins config --global --list": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
+		"--no-ansi --no-plugins --version":                                          "Composer version 2.11.4 2026-12-01\n",
+		"--no-ansi --no-plugins config --list --file /home/u/.composer/config.json": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
 	}}
 	crow := []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	// Composer on macOS keeps ~/Library/Caches/composer: nothing named there.

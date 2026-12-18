@@ -397,6 +397,68 @@ against the tool in the current session.
   that tool's rows are `GAP`, and elsewhere it asks that copy whoever else
   could write it (decisions 66 and 67, review EVV1-1 and EVV1-2;
   [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
+  For Composer, verify selects the first active global configuration
+  directory and asks the installed tool to list that trusted `config.json`
+  with `--file`. It gives the query a separate, unwritable Composer home.
+  On Composer 2.11.3 and 2.11.4 this avoids initializing an empty
+  `auth.json` or creating `.htaccess` files in the user's directories.
+  Composer also loads an existing adjacent `auth.json` as configuration.
+  Ordinary credentials leave the check unchanged. If verify cannot safely
+  read and parse that file, or it supplies `audit`, `policy` or
+  `allow-plugins` settings, verify skips the query and reports a GAP.
+  The query reads settings. It does not validate the entire schema or
+  reproduce every warning from a global command. An empty reply or a reply at
+  the 64 KiB capture limit cannot establish the plugin allowlist.
+  Composer 2.10 and later can use `policy.advisories` and
+  `policy.abandoned` independently. Each section replaces the corresponding
+  legacy `audit` setting. Use JSON booleans for legacy blocking flags.
+  Quoting `true` turns it into a string. Composer 2.10.3 and 2.11.4
+  reject that string when constructing a policy from the legacy flag.
+  With no explicit `block` flag in that section,
+  advisory blocking defaults to on and abandoned-package blocking defaults
+  to off. An empty `policy.abandoned` section can therefore turn off
+  blocking even if `audit.block-abandoned` is true. The audit row requires
+  both protections. Composer 2.9 uses the legacy flags with the same
+  defaults. An exemption for all abandoned packages gives a GAP even
+  when the rule lists a version constraint. Composer drops the constraint
+  when it filters abandoned packages. Advisory identifiers use exact
+  matching, so the same wildcard in that list gives a WEAK warning.
+  A named exemption can also leave coverage WEAK. A JSON object with
+  integer keys can encode a list of package patterns, just like an array.
+  A package pattern can have multiple rules. An advisory ID or severity
+  uses a single rule, so a nested list cannot establish that an exemption
+  applies only to reporting. Putting a rule object where Composer expects
+  a list of names can also prevent the entire policy from loading.
+  Use text for the optional reason and booleans for `on-block` and
+  `on-audit`. Composer reads these before selecting which rules apply.
+
+  Check the environment of the process that runs Composer. Starting with
+  2.9.2, `COMPOSER_NO_SECURITY_BLOCKING=false` enables the command switch
+  that turns off blocking. From 2.10 this also applies to
+  `COMPOSER_NO_BLOCKING`. Only an unset switch, an empty string or the
+  literal `0` leaves it off. Skipping the report via `COMPOSER_NO_AUDIT`
+  raises a session warning. It does not by itself disable blocking.
+  Policy flags use a separate boolean parser. On 2.10 and later a
+  nonempty `COMPOSER_POLICY_ABANDONED_BLOCK` takes priority over
+  `COMPOSER_SECURITY_BLOCKING_ABANDONED`. Leaving that older name
+  exported with an empty value can reset the legacy setting to off.
+  Composer still parses the older flag. Its policy reader accepts
+  `1`, `0`, `true`, `false`, `on` and `off` in lowercase. The 2.9.2–2.9.5
+  releases accept only `1` or `0` for the older flag. A malformed
+  policy setting can prevent Composer from constructing the policy.
+  In that case verify cannot confirm audit or age blocking. Use whole
+  seconds or full units such as `2 days` for the cooldown period on
+  2.11. In the file and in the environment, `2w`, `2 DAYS` and padded
+  numbers can fail even when the listing looks right. Earlier releases
+  ignore the cooldown environment settings. Use a nonnegative integer
+  for a numeric JSON period. Composer rejects negative counts, decimal
+  numbers and exponent notation even with a valid session override.
+  Use a JSON boolean for `policy.cooldown.block`. Both the
+  number `0` and the string `"0"` can turn blocking off.
+  An explicit `COMPOSER_AUDIT_ABANDONED` of `ignore` or `report` still
+  conflicts with the required audit mode. The resulting GAP alone does
+  not establish whether the solver blocks abandoned packages.
+
   Its "env layer
   propagation" row compares each variable's value in this shell with the
   env layer's, not only its presence: one set to another value (the

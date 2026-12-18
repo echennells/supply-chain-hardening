@@ -87,6 +87,7 @@ type runCtx struct {
 	checkedTools     map[string]string // tool -> virtual path graded
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
+	composerVer      policy.Version    // reported Composer version, nil when unknown
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
 	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)
@@ -1246,22 +1247,27 @@ func (c *runCtx) checkRedirectEnvVars() {
 		}
 		return false
 	})
-	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
-		flag(k, func(v string) bool { return v != "" && isComposerFalsy(v) })
+	for _, k := range composerPolicyKeys {
+		flag(k, func(v string) bool {
+			if invalidComposerSetting(k, v, c.composerVer) {
+				return true
+			}
+			if !composerOptionApplies(k, c.composerVer, c.env) {
+				return false
+			}
+			switch k {
+			case "COMPOSER_AUDIT_ABANDONED":
+				return v != "fail"
+			case "COMPOSER_POLICY_COOLDOWN_PERIOD":
+				sec, ok := parseComposerPeriodSeconds(v)
+				return v != "" && (!ok || sec < policy.ComposerCooldownSeconds(c.wantHours))
+			}
+			return isComposerFalsy(v)
+		})
 	}
-	flag("COMPOSER_AUDIT_ABANDONED", func(v string) bool {
-		return strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail")
-	})
 	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
-		flag(k, isTruthyEnv)
+		flag(k, func(v string) bool { return composerOptionApplies(k, c.composerVer, c.env) && composerCommandSwitch(v) })
 	}
-	flag("COMPOSER_POLICY_COOLDOWN_PERIOD", func(v string) bool {
-		if strings.TrimSpace(v) == "" {
-			return false
-		}
-		sec, sok := parseComposerPeriodSeconds(v)
-		return !sok || sec < policy.ComposerCooldownSeconds(c.wantHours)
-	})
 	flag("DOTNET_NUGET_SIGNATURE_VERIFICATION", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
 	shorterDays := func(want int) func(string) bool {
 		return func(v string) bool {
@@ -1378,11 +1384,6 @@ func (c *runCtx) checkNonCanonicalEnvNames() {
 	c.report.add(StatusWEAK, EvidenceFunctional, "env non-canonical names",
 		"caller environment sets variable(s) in a tool's name family whose names are not in canonical form (a doubled, leading or trailing separator, a dot, a space, --, ${ or a non-ASCII character); the tool may read one as one of its settings by a spelling verify does not judge (names only, values omitted; decision 54): "+strings.Join(parts, "; "),
 		rowMeta{skipTools: true})
-}
-
-func isTruthyEnv(v string) bool {
-	s := strings.TrimSpace(v)
-	return s != "" && !isComposerFalsy(s)
 }
 
 func (c *runCtx) checkSystemNpmrcCredentials() {

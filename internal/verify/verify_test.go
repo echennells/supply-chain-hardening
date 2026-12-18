@@ -251,7 +251,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "--version"):
 				return "Composer version 2.11.3 2026-12-01\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "config --global --list"):
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "config --list --file"):
 				// Matches real composer 2.11.3: empty allow-plugins {} emits NO line.
 				return "[audit.abandoned] fail\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[secure-http] true\n", true
 			case strings.HasSuffix(bin, "/bundle") && joined == "--version":
@@ -558,7 +558,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 			switch {
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
 				return "Composer version 2.11.3 2026-12-01\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
 				return "[allow-plugins.acme/priv-plugin] true\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[policy.cooldown.ignore.acme/priv-pkg] 1\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
@@ -657,7 +657,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			switch {
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
 				return "Composer version 2.11.3\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
 				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.0.1 from /usr/lib/python3/dist-packages/pip\n", true
@@ -707,7 +707,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			switch {
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
 				return "Composer version 2.11.3\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
 				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.block] false\n", true
 			}
 			return "", false
@@ -868,7 +868,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 					return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":""}`, true
 				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
 					return "Composer version 2.11.3\n", true
-				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
 					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[policy.cooldown.ignore] [*]\n", true
 				case strings.HasSuffix(bin, "/npm") && j == "--version":
 					return "11.21.3\n", true
@@ -929,7 +929,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 				}
 				return "11.21.3\n", true
 			}
-			if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list") {
+			if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file") {
 				return "[secure-http] true\n", true
 			}
 			return "", false
@@ -1034,7 +1034,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 		`{"config":{"policy":{"cooldown":{"ignore":{"*":null}}}}}`,
 		`{"config":{"policy":{"cooldown":{"ignore":{"*":{"reason":"x"}}}}}}`,
 	} {
-		if _, wild := parseComposerJSONCooldownIgnores([]byte(raw)); !wild {
+		if _, wild := parseComposerJSONCooldownIgnores(composerTestCooldown([]byte(raw))); !wild {
 			t.Errorf("parseComposerJSONCooldownIgnores missed wildcard in %s", raw)
 		}
 	}
@@ -1107,7 +1107,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 					return "true\n", true
 				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
 					return "Composer version 2.11.3\n", true
-				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
 					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /x/pip\n", true
@@ -1155,7 +1155,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version") {
 					return "Composer version 2.11.3\n", true
 				}
-				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list") {
+				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file") {
 					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
 				}
 				return "", false
@@ -1175,7 +1175,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version") {
 					return "Composer version 2.11.3\n", true
 				}
-				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list") {
+				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file") {
 					return "[policy.cooldown.period] 60\n[policy.cooldown.block] true\n[policy.cooldown.ignore] [acme/a]\n", true
 				}
 				return "", false
@@ -1186,8 +1186,8 @@ func TestRound2RegressionFixes(t *testing.T) {
 		}
 	})
 
-	// P2B2-6: missing global composer config.json must NOT invoke `config --global --list`.
-	t.Run("composer missing global config skips --global --list", func(t *testing.T) {
+	// P2B2-6: missing global composer config.json must NOT invoke `config --list --file`.
+	t.Run("composer missing global config skips --list --file", func(t *testing.T) {
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/bin", "/home/u")
 		tr.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
@@ -1205,7 +1205,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 				if strings.Contains(j, "--version") {
 					return "Composer version 2.11.3\n", true
 				}
-				if strings.Contains(j, "config --global --list") {
+				if slices.Contains(args, "config") {
 					calledList = true
 					return "", true
 				}
@@ -1213,7 +1213,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 			},
 		})
 		if calledList {
-			t.Fatal("composer config --global --list ran despite missing global config.json")
+			t.Fatal("composer config --list --file ran despite missing global config.json")
 		}
 		if row := findRow(t, rep, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("composer config in effect = %+v; want GAP", row)
@@ -1295,7 +1295,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		if !isComposerAllWildcard(allPat) {
 			t.Errorf("isComposerAllWildcard(%q) = false; want true", allPat)
 		}
-		if _, w := parseComposerJSONCooldownIgnores([]byte(`{"config":{"policy":{"cooldown":{"ignore":{"` + allPat + `":{}}}}}}`)); !w {
+		if _, w := parseComposerJSONCooldownIgnores(composerTestCooldown([]byte(`{"config":{"policy":{"cooldown":{"ignore":{"` + allPat + `":{}}}}}}`))); !w {
 			t.Errorf("JSON wildcard missed %q", allPat)
 		}
 		if _, w := parseComposerCooldownIgnores("[policy.cooldown.ignore] [" + allPat + "]\n"); !w {
@@ -1355,7 +1355,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 			t.Fatalf("case (b) valid XDG config with empty ~/.composer = %+v; want OK", row)
 		}
 
-		// (c) Empty XDG composer/ dir + populated ~/.composer/config.json -> GAP and NO --global --list call!
+		// (c) Empty XDG composer/ dir + populated ~/.composer/config.json -> GAP and NO --list --file call!
 		tr3 := testfs.New(t)
 		tr3.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
 		tr3.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
@@ -1367,14 +1367,14 @@ func TestRound3RegressionFixes(t *testing.T) {
 			Resolver: r3, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				if strings.Contains(strings.Join(args, " "), "config --global --list") {
+				if slices.Contains(args, "config") {
 					calledList = true
 				}
 				return compStub(bin, nil, args...)
 			},
 		})
 		if calledList {
-			t.Fatal("case (c) called composer config --global --list despite empty active XDG composer dir")
+			t.Fatal("case (c) called composer config --list --file despite empty active XDG composer dir")
 		}
 		if row := findRow(t, repC, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("case (c) empty active XDG dir = %+v; want GAP", row)
@@ -1393,21 +1393,21 @@ func TestRound3RegressionFixes(t *testing.T) {
 			Resolver: r4, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				if strings.Contains(strings.Join(args, " "), "config --global --list") {
+				if slices.Contains(args, "config") {
 					calledList4 = true
 				}
 				return compStub(bin, nil, args...)
 			},
 		})
 		if calledList4 {
-			t.Fatal("case (d) called composer config --global --list despite untrusted XDG composer dir")
+			t.Fatal("case (d) called composer config --list --file despite untrusted XDG composer dir")
 		}
 		if row := findRow(t, repD, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("case (d) untrusted XDG dir = %+v; want GAP", row)
 		}
 
 		// (e) P2B4-1: /etc/xdg absent and XDG_CONFIG_HOME unset, but XDG_CACHE_HOME present
-		// triggers Composer Factory::useXdg() -> reads ~/.config/composer and forwards XDG_CONFIG_HOME.
+		// triggers Composer Factory::useXdg() -> reads ~/.config/composer and asks about that file.
 		tr5 := testfs.New(t)
 		tr5.Dirs("/etc", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
 		tr5.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
@@ -1420,18 +1420,14 @@ func TestRound3RegressionFixes(t *testing.T) {
 			Resolver: r5, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin", "XDG_CACHE_HOME": ""},
 			RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
-				if strings.Contains(strings.Join(args, " "), "config --global --list") {
-					for _, kv := range env {
-						if strings.HasPrefix(kv, "XDG_CONFIG_HOME=") && strings.HasSuffix(kv, "/home/u/.config") {
-							sawXDG = true
-						}
-					}
+				if slices.Contains(args, "config") && slices.Contains(args, tr5.Root+"/home/u/.config/composer/config.json") {
+					sawXDG = true
 				}
 				return compStub(bin, env, args...)
 			},
 		})
 		if !sawXDG {
-			t.Fatal("case (e) P2B4-1 did not forward XDG_CONFIG_HOME to composer config --global --list")
+			t.Fatal("case (e) P2B4-1 did not select the XDG file for the Composer query")
 		}
 		if row := findRow(t, repE, "composer publish-age gate"); row.Status != StatusGAP {
 			t.Fatalf("case (e) P2B4-1 XDG_CACHE_HOME active XDG wildcard = %+v; want GAP", row)
@@ -1458,7 +1454,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 			switch {
 			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
 				return "Composer version 2.11.3\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --global --list"):
+			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
 				return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
 			case strings.HasSuffix(bin, "/pnpm") && j == "--version":
 				return "10.30.0\n", true
@@ -1518,4 +1514,9 @@ func TestRound3RegressionFixes(t *testing.T) {
 			}
 		}
 	})
+}
+
+func composerTestCooldown(data []byte) map[string]any {
+	cd, _ := parseComposerFile(data).policy["cooldown"].(map[string]any)
+	return cd
 }
