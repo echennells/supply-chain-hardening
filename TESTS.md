@@ -12,6 +12,19 @@ the additional checks that need root, platform-specific behavior and race
 detection. Historical configuration samples under `testdata/v2` are static
 inputs for the Go code. Their presence does not require a second installer.
 
+## Composer compatibility
+
+Run the [offline Composer checks](tests/composer/README.md) in an
+unprivileged disposable Linux container when changing the supported
+release table or interpretation of Composer settings. This development
+test is independent of the normal Go suite.
+
+## pip compatibility
+
+Run the [offline pip checks](tests/pip/README.md) to measure package
+selection, source filtering, missing timestamps and overrides alongside
+the installed Python module's configuration readback.
+
 ## GitHub Actions
 
 | Workflow | Coverage |
