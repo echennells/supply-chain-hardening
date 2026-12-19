@@ -1242,3 +1242,19 @@ var unlinkBackupAt = defaultUnlinkBackupAt
 func defaultUnlinkBackupAt(dirfd int, path string, flags int) error {
 	return unix.Unlinkat(dirfd, path, flags)
 }
+
+// CheckNoDefaultACL refuses a parent that would make the next rewrite unsafe. During
+// preview check the nearest existing parent, before creating directories.
+func CheckNoDefaultACL(h *trust.Handle) error {
+	if NewFilesInherit() {
+		return nil
+	} // macOS judges the proposed mode in CheckNewBelow.
+	acl, err := trust.HasDefaultACL(h.Fd())
+	if err != nil {
+		return err
+	}
+	if acl {
+		return errors.New("default ACL would be inherited by the new configuration file")
+	}
+	return nil
+}

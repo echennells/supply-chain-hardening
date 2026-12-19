@@ -296,7 +296,7 @@ var ambientAllow = map[string]allow{
 		in: []string{"cmd/sch.accountHome"}},
 
 	// Build facts.
-	"runtime.GOOS":             {why: whyVer + " and fixed platform paths for the user planner and packaged Composer on Linux", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs", "internal/composer.System"}},
+	"runtime.GOOS":             {why: whyVer + " and fixed platform paths for the user planner and packaged Composer on Linux", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs", "internal/composer.System", "internal/root.platformRules"}},
 	"runtime.GOARCH":           {why: whyVer, in: inVer},
 	"runtime.Version":          {why: whyVer, in: inVer},
 	"debug.ReadBuildInfo":      {why: whyVer, in: inVer},
@@ -358,16 +358,23 @@ var ambientAllow = map[string]allow{
 	"unix.Stat": {why: "/proc/self/exe, the running inode", in: []string{"internal/root.runningExe"}, cwdPath: 1, constVals: []string{"/proc/self/exe"}},
 
 	// Descriptor-relative calls.
-	"unix.Openat":      {why: whyAt},
-	"unix.Fstatat":     {why: whyAt},
-	"unix.Readlinkat":  {why: whyAt},
-	"unix.Unlinkat":    {why: whyAt},
-	"unix.Mkdirat":     {why: whyAt},
-	"unix.Renameat":    {why: whyAt},
-	"unix.Renameat2":   {why: whyAt},
-	"unix.RenameatxNp": {why: whyAt},
-	"unix.Linkat":      {why: whyAt},
-	"unix.Faccessat":   {why: whyAt},
+	"unix.Openat":  {why: whyAt},
+	"unix.Fstatat": {why: whyAt},
+	// The mount ID check can only veto a copy in a previously opened
+	// destination directory. Keep the no-follow flag and trusted dirfd.
+	"unix.Statx":          {why: whyAt, in: []string{"internal/root.checkIndependentCopy"}, constArg: 3, constVals: []string{"256"}},
+	"unix.STATX_MNT_ID":   {why: whyFlag, in: []string{"internal/root.checkIndependentCopy"}},
+	"unix.Statx_t":        {why: whyStat, in: []string{"internal/root.checkIndependentCopy"}},
+	"unix.Statx_t.Mask":   {why: whyStat, in: []string{"internal/root.checkIndependentCopy"}},
+	"unix.Statx_t.Mnt_id": {why: whyStat, in: []string{"internal/root.checkIndependentCopy"}},
+	"unix.Readlinkat":     {why: whyAt},
+	"unix.Unlinkat":       {why: whyAt},
+	"unix.Mkdirat":        {why: whyAt},
+	"unix.Renameat":       {why: whyAt},
+	"unix.Renameat2":      {why: whyAt},
+	"unix.RenameatxNp":    {why: whyAt},
+	"unix.Linkat":         {why: whyAt},
+	"unix.Faccessat":      {why: whyAt},
 	"unix.Fchownat": {why: "decision 17: asks the kernel whether the group, and as the control the owner, a directory already has can be set on it, on the trust walk's descriptor with an empty name (AT_EMPTY_PATH); owner and group stay as they are",
 		in: []string{"internal/trust.fchownSameGroup", "internal/trust.fchownSameOwner"}},
 
@@ -1362,6 +1369,9 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"B02-generic", m + "internal/safefs", "package safefs\nimport \"os\"\nfunc g[T interface{ Chdir() error }](x T) error { return x.Chdir() }\nfunc poc5(f *os.File) error { return g(f) }\n", "called through interface"},
 		{"B05-leak-val", m + "cmd/sch", "package main\nimport \"os\"\nvar leak func(string) string\nfunc cmdApply() { leak = os.Getenv }\n", "used as a value"},
 		{"B06-leak-lit", m + "cmd/sch", "package main\nimport \"os\"\nvar leak func(string) string\nfunc cmdApply() { leak = func(k string) string { return os.Getenv(k) } }\n", "called inside a closure"},
+		{"statx-scope", m + "internal/root", "package root\nimport \"golang.org/x/sys/unix\"\nfunc other() { unix.Statx(-100, \"file\", unix.AT_SYMLINK_NOFOLLOW, 0, nil) }\n", "unix.Statx is allowed only in"},
+		{"statx-follow", m + "internal/root", "package root\nimport \"golang.org/x/sys/unix\"\nfunc checkIndependentCopy() { unix.Statx(-100, \"file\", 0, 0, nil) }\n", "argument 3 value"},
+		{"statx-dirfd", m + "internal/root", "package root\nimport \"golang.org/x/sys/unix\"\nfunc checkIndependentCopy() { unix.Statx(-100, \"file\", unix.AT_SYMLINK_NOFOLLOW, 0, nil) }\n", "constant directory descriptor"},
 		{"B14-var-atfdcwd", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc poc5() { d := -100; unix.Openat(d, \"record.json\", unix.O_RDONLY, 0) }\n", "not a trusted handle or openat descriptor"},
 		{"B15-fn-atfdcwd", m + "internal/trust", "package trust\nimport \"golang.org/x/sys/unix\"\nfunc here() int { return -100 }\nfunc poc5() { unix.Mkdirat(here(), \"made\", 0o755) }\n", "not a trusted handle or openat descriptor"},
 		{"B15b-helper-constfd", m + "internal/root", "package root\nfunc openLock(dirfd int) {}\nfunc poc5() { openLock(-100) }\n", "constant descriptor argument"},

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 )
 
 // d50Strict is the variable decision 50 adds to the env layer, and its value.
@@ -37,6 +38,33 @@ var v3Additions = map[string]struct{ after, add string }{
 // withV3Additions is want, v2's bytes for the file key, with v3's lines in.
 func withV3Additions(t *testing.T, key string, want []byte) []byte {
 	t.Helper()
+	// MEASURED by tests/pip/offline.py on Linux amd64, 2026-12-19.
+	// Missing index timestamps made pip 26.0.1, 26.1.2 and 26.3.1 refuse.
+	// Keep the historical fixtures intact and compare all other bytes.
+	if key == EtcPipConf || key == UserPrefix+"pip" {
+		const old = `Silently OPEN for --find-links,
+; direct path/URL installs, and any simple index without PEP 700 upload-time
+; metadata -- which is why supply-chain-verify never reports a parsed value as
+; proof of enforcement on its own.`
+		const current = `Index filtering depends on trustworthy
+; upload times. Tested pip 26 releases refused an index without timestamps.
+; A fixed date needs refreshing. Check direct URL and local installs separately.`
+		updated := strings.Replace(string(want), old, current, 1)
+		if key == EtcPipConf || updated == string(want) {
+			return []byte(updated)
+		}
+		// The user copy includes a content checksum in its first line.
+		first, body, _ := strings.Cut(updated, "\n")
+		header, _, ok := strings.Cut(first, "; self-check ")
+		if !ok {
+			t.Fatal("missing historical pip signature")
+		}
+		signed, err := selfcheck.Sign([]byte(header + "\n" + body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
+	}
 	a, ok := v3Additions[key]
 	if !ok {
 		return want

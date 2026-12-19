@@ -28,6 +28,10 @@ import (
 // maxConfigFile caps existing config files root reads for merging/self-check.
 const maxConfigFile = 16 << 20
 
+// Recovery records accept only ordinary permissions. Refuse the write
+// before saving a copy or producing a record that remove cannot read.
+const unrecordableMode = "special permission bits on this configuration cannot be recorded for removal"
+
 // step is one change root computed. It has no JSON form: nothing outside
 // this package can make one, and nothing decodes one.
 type step struct {
@@ -92,7 +96,13 @@ func compute(o Options, f Facts) ([]step, error) {
 					content: files[render.CargoCooldown], reason: "root's cargo cooldown config (sudo coverage)",
 				},
 			)
-			if f.RootHasDotComposer && !f.RootHasConfigComposer {
+			if f.ComposerLayoutError != nil {
+				return nil, fmt.Errorf("cannot select root's Composer home: %w", f.ComposerLayoutError)
+			}
+			if f.SystemUsesDotComposer || (f.SystemComposer.Version == nil && f.RootHasDotComposer && !f.RootHasConfigComposer) {
+				if !f.RootHasDotComposer {
+					steps = append(steps, step{op: OpEnsureDir, dest: RootHome + "/.composer", mode: configDirMode, reason: "system Composer uses the legacy home directory"})
+				}
 				steps = append(steps, step{
 					op: OpWriteFile, dest: RootHome + "/.composer/config.json", mode: configFileMode,
 					content: files[render.UserPrefix+string(selfcheck.Composer)], selfCheck: selfcheck.Composer,
@@ -135,6 +145,9 @@ type Executor struct {
 	Resolver *trust.Resolver
 	Allow    Allowlist
 	DryRun   bool
+	// RecheckPersonal can veto a system write if root's personal
+	// installation started or completed since the initial check.
+	RecheckPersonal func() error
 	// Forget (remove only): paths whose entries remove drops from the record
 	// without touching the file or any copy (sch remove --forget), the way
 	// out of every refusal. Only an entry remove refuses is dropped (P2D2-2);
@@ -260,6 +273,18 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 	if len(steps) > 0 && recProblem != nil && !errors.Is(recProblem, errPrivateNotRoot) {
 		return allRefused(steps, recProblem.Error()+"; preserve and check root's records and copies before retrying")
 	}
+	// A directory change can select the other Composer home. Do not
+	// bypass recovery by treating the new destination as a first install.
+	for _, s := range steps {
+		if s.selfCheck != selfcheck.Composer {
+			continue
+		}
+		for path, old := range rec.Files {
+			if path != s.dest && composerNeedsOriginal(path, old) {
+				return allRefused(steps, "a pre-existing Composer configuration is still tracked in the other directory; resolve that installation before switching directories")
+			}
+		}
+	}
 	var complete func() error
 	if !e.DryRun && len(steps) > 0 {
 		d, err := e.openAllowedDir(OpWriteFile, RecordDir+"/"+safefs.ApplyPending)
@@ -270,6 +295,11 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 		complete, err = safefs.BeginApply(d, rootUID)
 		if err != nil {
 			return allRefused(steps, err.Error())
+		}
+		if e.RecheckPersonal != nil {
+			if err := e.RecheckPersonal(); err != nil {
+				return allRefused(steps, errors.Join(err, complete()).Error())
+			}
 		}
 	}
 	changed := false
@@ -536,7 +566,7 @@ func (e *Executor) openAllowedDir(op Op, dest string) (*trust.Handle, error) {
 // exists; it is judged there as the real run's new file will be (decision
 // 31), so the check before write sees what the write would refuse.
 func (e *Executor) belowPending(s step, pending map[string]bool) error {
-	if !safefs.NewFilesInherit() {
+	if !safefs.NewFilesInherit() && s.selfCheck != selfcheck.Composer {
 		return nil
 	}
 	top, levels := filepath.Dir(s.dest), 1
@@ -548,6 +578,11 @@ func (e *Executor) belowPending(s step, pending map[string]bool) error {
 		return nil // the real run meets it
 	}
 	defer h.Close()
+	if s.selfCheck == selfcheck.Composer {
+		if err := safefs.CheckNoDefaultACL(h); err != nil {
+			return err
+		}
+	}
 	if s.op == OpEnsureDir {
 		return safefs.CheckNewDirBelow(h, levels)
 	}
@@ -557,6 +592,9 @@ func (e *Executor) belowPending(s step, pending map[string]bool) error {
 func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending map[string]bool) report.Result {
 	dir := filepath.Dir(s.dest)
 	if e.DryRun && pending[dir] {
+		if needsWholeOriginal(s.dest, rec.Files[s.dest]) {
+			return refused(s, whatMissing)
+		}
 		if _, ok := e.Allow.Match(s.op, s.dest); !ok {
 			return refused(s, fmt.Sprintf("%s on %s is not on the root allowlist", s.op, trust.Quote(s.dest)))
 		}
@@ -607,12 +645,38 @@ func (e *Executor) step(s step, o Options, f Facts, rec *Record, swept, pending 
 	return refused(s, "unknown op")
 }
 
+// A previously recorded original is not a new installation when its
+// directory, live file or required copy has gone missing.
+func needsWholeOriginal(dest string, entry RecordEntry) bool {
+	return composerNeedsOriginal(dest, entry) || dest == PipConfigDir+"/pip.conf" && (entry.Prior == PriorBackup || entry.Prior == PriorPreexisting)
+}
+
+func composerNeedsOriginal(dest string, entry RecordEntry) bool {
+	return (dest == RootHome+"/.composer/config.json" || dest == RootHome+"/.config/composer/config.json") &&
+		(entry.Prior == PriorBackup || entry.Prior == PriorPreexisting)
+}
+
 // writeFile replaces an existing file only when the record says root wrote
 // it, it already holds the new content, selfcheck classifies it as ours (for
 // root home sudo-coverage files), or the person passed --accept-overwrite for
 // it (then a 0600 copy is made first). Root's own yarn or composer config that
 // is not ours is kept, whatever is passed (D3).
 func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, rec *Record) report.Result {
+	if s.selfCheck == selfcheck.Composer {
+		meta, err := safefs.Stat(h, name)
+		if err != nil {
+			return refused(s, err.Error())
+		}
+		if meta.Kind == safefs.Regular {
+			if err := trust.Root().Judge(s.dest, meta.Info); err != nil {
+				return refused(s, err.Error())
+			}
+		} else if meta.Kind == safefs.Missing {
+			if err := safefs.CheckNoDefaultACL(h); err != nil {
+				return refused(s, err.Error())
+			}
+		}
+	}
 	ent, existing, err := safefs.ReadFile(h, name, maxConfigFile)
 	if err != nil {
 		return refused(s, err.Error())
@@ -623,20 +687,97 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	cpName := ""
 	v2Ours := false
 	prevEnt, tracked := rec.Files[s.dest]
+	pip := s.dest == PipConfigDir+"/pip.conf"
+	if ent.Kind != safefs.Regular && needsWholeOriginal(s.dest, prevEnt) {
+		return refused(s, whatMissing)
+	}
 	// An edit can happen to match the next policy exactly. Advancing the
 	// digest would let a later remove delete that administrator's edit.
 	if tracked && ent.Kind == safefs.Regular && ent.SHA256 == sum && !rec.ours(s.dest, ent.SHA256) {
 		return refused(s, "changed since the last apply; preserve the edit or restore the recorded version before retrying")
 	}
-	if ent.Kind == safefs.Regular && ent.SHA256 != sum && tracked && prevEnt.Prior == PriorPreexisting && rec.ours(s.dest, ent.SHA256) {
-		// P2C1-8: file existed identically before sch first ran; save a 0600
-		// copy before overwriting for a new policy window so sch remove can
-		// still restore the original pre-existing bytes verbatim.
-		if e.DryRun {
-			if err := safefs.CheckCopy(h, name); err != nil {
+	if selfcheck.DropsComposerAudit(s.selfCheck, existing, s.content) && (rec.ours(s.dest, ent.SHA256) || selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours) {
+		return refused(s, "would remove managed Composer audit settings without a confirmed compatible version")
+	}
+	changed := ent.Kind == safefs.Regular && ent.SHA256 != sum
+	if ent.Kind == safefs.Regular && ent.Info.Perm() > 0o777 &&
+		(s.selfCheck == "" || !changed || rec.ours(s.dest, ent.SHA256)) {
+		return refused(s, unrecordableMode)
+	}
+	// Composer itself creates files that pass the content check. Without
+	// a record the shape permits replacement, but cannot prove ownership.
+	unrecordedComposer := changed && !tracked && s.selfCheck == selfcheck.Composer &&
+		selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours
+	acceptedPip := pip && changed && !rec.ours(s.dest, ent.SHA256) && o.accepts(s.dest)
+	guardComposer := s.selfCheck == selfcheck.Composer && (tracked || unrecordedComposer || !changed)
+	if ent.Kind == safefs.Regular && (guardComposer || pip && (tracked || acceptedPip || !changed)) {
+		// Only adopt a root-trusted original that the record and restore
+		// path can represent. Apply this to metadata-only changes too.
+		// An already identical pip file can have another owner. No
+		// original contents are copied in this metadata-only case.
+		if !pip || changed || tracked {
+			if err := trust.Root().Judge(s.dest, ent.Info); err != nil {
 				return refused(s, err.Error())
 			}
+		}
+		if ent.Info.Perm() == 0 || ent.Info.Perm()&^0644 != 0 || trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+			return refused(s, "cannot safely restore the original mode or group")
+		}
+		mode, group, reason := keptModeAndGroup(s.mode, ent)
+		if reason != "" {
+			return refused(s, reason)
+		}
+		// System pip replaces the entire file with public policy. The
+		// private original stays in its own copy until removal.
+		if !pip {
+			opts.Mode, opts.GID = mode, group
+		}
+		// Public previews receive a redacted record and report that
+		// private hashes could not be checked. Root still verifies them.
+		if prevEnt.Prior == PriorBackup && !(e.DryRun && os.Geteuid() != 0) {
+			// Validate with the very same checks that removal will use.
+			digest, ok := ParseSHA256(prevEnt.BackupSHA256)
+			if !ok {
+				return refused(s, "missing digest for the original settings")
+			}
+			check := opts
+			check.DryRun = true
+			if acceptedPip {
+				// Explicit consent covers the edit just read. Verify the
+				// original copy against that same live file before saving
+				// the edit separately.
+				check.Prev = &ent.SHA256
+			}
+			if _, err := safefs.RestoreBackup(h, name, prevEnt.Backup, digest, maxConfigFile, check); err != nil {
+				return refused(s, err.Error())
+			}
+		}
+	}
+	if acceptedPip || unrecordedComposer || (changed && tracked && prevEnt.Prior == PriorPreexisting && rec.ours(s.dest, ent.SHA256)) {
+		// Preserve the original before the first content change, including
+		// when its bytes initially matched the requested settings.
+		opts.Prev = &ent.SHA256
+		independent := pip || s.selfCheck == selfcheck.Composer
+		if independent {
+			if err := checkIndependentCopy(h, name); err != nil {
+				return refused(s, err.Error())
+			}
+		}
+		if e.DryRun {
+			if !independent {
+				if err := safefs.CheckCopy(h, name); err != nil {
+					return refused(s, err.Error())
+				}
+			}
 			detail = "after a 0600 copy (pre-existing file)"
+		} else if independent {
+			// Removal consumes our copy. Never adopt a bystander's copy.
+			cp, err := safefs.CopyBeside(h, name)
+			if err != nil {
+				return refused(s, err.Error())
+			}
+			cpName = filepath.Base(cp)
+			detail = "the old file was copied to " + cp + " (0600)"
 		} else {
 			cp, reused, err := safefs.CopyBesideDedup(h, name)
 			if err != nil {
@@ -775,6 +916,8 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 	perm := ent.Info.Perm()
 	mode := want & fs.FileMode(perm)
 	switch {
+	case perm > 0o777:
+		return 0, 0, unrecordableMode
 	case ent.ACLRefusal != "":
 		return 0, 0, ent.ACLRefusal + "; left as it is"
 	case ent.ACL:

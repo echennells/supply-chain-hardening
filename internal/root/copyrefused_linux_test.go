@@ -47,10 +47,11 @@ func TestZSH1_3RootRefusedWriteNamesItsCopy(t *testing.T) {
 		// of the apply whose write is to fail.
 		setup func(*testing.T, *testfs.Tree, *Executor) Options
 	}{
-		{"writeFile", "/etc/pip.conf", false, func(t *testing.T, tr *testfs.Tree, _ *Executor) Options {
-			tr.File("/etc/pip.conf", "[global]\nindex-url = https://u:"+secret+"@idx.example.invalid/simple\n", 0, 0, 0o644)
+		{"writeFile", "/etc/uv/uv.toml", false, func(t *testing.T, tr *testfs.Tree, _ *Executor) Options {
+			tr.Dirs("/etc/uv")
+			tr.File("/etc/uv/uv.toml", "[global]\nindex-url = https://u:"+secret+"@idx.example.invalid/simple\n", 0, 0, 0o644)
 			o := o48
-			o.AcceptOverwrite = []string{"/etc/pip.conf"}
+			o.AcceptOverwrite = []string{"/etc/uv/uv.toml"}
 			return o
 		}},
 		{"mergeNpmrc", "/etc/npmrc", false, func(t *testing.T, tr *testfs.Tree, _ *Executor) Options {
@@ -159,4 +160,45 @@ func rootCanBindMount() bool {
 	}
 	unix.Unmount(f, unix.MNT_DETACH)
 	return true
+}
+
+func TestSystemPipMountedRetry(t *testing.T) {
+	testfs.RequireRoot(t)
+	if !rootCanBindMount() {
+		if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
+			t.Fatal("root mount tests unavailable")
+		}
+		t.Skip("no mount namespace")
+	}
+	tr, ex := hostTree(t)
+	const path = "/etc/pip.conf"
+	tr.File(path, p2d2Orig, 0, 0, 0600)
+	original := tr.Path(path)
+	if err := unix.Mount(original, original, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Unmount(original, unix.MNT_DETACH)
+	// Bind mounts and statx mount IDs are separate capabilities.
+	var st unix.Statx_t
+	if unix.Statx(unix.AT_FDCWD, original, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &st) != nil || st.Mask&unix.STATX_MNT_ID == 0 {
+		rs := ex.Apply(context.Background(), p2d2Opts(48), Facts{Now: fixedTestNow})
+		r := xf1Result(rs, path)
+		if r.Outcome != report.Refused || !strings.Contains(r.Detail, "mount point") || !strings.Contains(r.Detail, "0600 copy") {
+			t.Fatalf("guarded rename did not report its backup: %v", r)
+		}
+		if value, _ := tr.Read(path); value != p2d2Orig {
+			t.Fatal("changed a mounted file")
+		}
+		return
+	}
+	before := tr.Snapshot()
+	for _, dry := range []bool{true, false, false} {
+		ex.DryRun = dry
+		rs := ex.Apply(context.Background(), p2d2Opts(48), Facts{Now: fixedTestNow})
+		r := xf1Result(rs, path)
+		if r.Outcome != report.Refused || !strings.Contains(r.Detail, "mount point") {
+			t.Fatalf("expected a refusal before copying: %v", r)
+		}
+		tr.SameSnapshot(before)
+	}
 }

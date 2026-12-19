@@ -278,10 +278,9 @@ func pipConf(w *writer, s Settings, d derived, f Facts) {
 	if s.PipAgeGate {
 		w.text(`; pip's native age gate (pip 26.0+; accepted and inert below that -- MEASURED on
 ; ten pre-26 pips). MUST live under [global]: under [install] it does not cover
-; ` + "`" + `pip download` + "`" + `, ` + "`" + `pip wheel` + "`" + ` or ` + "`" + `pip index` + "`" + `. Silently OPEN for --find-links,
-; direct path/URL installs, and any simple index without PEP 700 upload-time
-; metadata -- which is why supply-chain-verify never reports a parsed value as
-; proof of enforcement on its own.
+; ` + "`" + `pip download` + "`" + `, ` + "`" + `pip wheel` + "`" + ` or ` + "`" + `pip index` + "`" + `. Index filtering depends on trustworthy
+; upload times. Tested pip 26 releases refused an index without timestamps.
+; A fixed date needs refreshing. Check direct URL and local installs separately.
 `)
 		w.line("uploaded-prior-to = ", d.cut.Pip)
 	}

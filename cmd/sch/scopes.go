@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
 	"golang.org/x/sys/unix"
@@ -105,7 +107,82 @@ func otherFiles(r *trust.Resolver, pol trust.Policy, uid int, home, xdg string, 
 	return a
 }
 
-func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Result, f flags) (*sharedFiles, *report.Result) {
+// A bind of the same home can have a different mount below it. Only
+// suppress a second write when both names expose the same directories.
+func sameRootConfigDirs(r *trust.Resolver, home string) bool {
+	for _, rel := range []string{".config", ".config/composer", ".composer", ".cargo", filepath.Join(".config", verify.UserRecordSubdir)} {
+		a, err := r.OpenDir(filepath.Join(home, rel), trust.Root())
+		b, other := r.OpenDir(filepath.Join(root.RootHome, rel), trust.Root())
+		if errors.Is(err, fs.ErrNotExist) && errors.Is(other, fs.ErrNotExist) {
+			continue
+		}
+		same := err == nil && other == nil && a.Info().SameFile(b.Info())
+		if err == nil {
+			a.Close()
+		}
+		if other == nil {
+			b.Close()
+		}
+		if !same {
+			return false
+		}
+	}
+	return true
+}
+
+// Root's personal and system records cannot transfer ownership to each
+// other. Refuse a second installation before either overwrites an original
+// or records another installation's output as pre-existing.
+func rootComposerOverlap(r *trust.Resolver, homeOnly bool) error {
+	allow := root.DefaultAllowlist()
+	if homeOnly {
+		rec, found, err := root.ReadRecord(r, allow)
+		if err != nil {
+			return errors.New("cannot check the system record for root's Composer configuration")
+		}
+		if found {
+			if err := root.ReadPrivate(r, allow, &rec); err != nil {
+				return errors.New("cannot confirm the system record for root's Composer configuration")
+			}
+		}
+		for _, path := range []string{root.RootHome + "/.composer/config.json", root.RootHome + "/.config/composer/config.json"} {
+			if _, ok := rec.Files[path]; ok {
+				return fmt.Errorf("system installation tracks Composer at %s. Review sch remove --dry-run before switching to --home-only", path)
+			}
+		}
+		return nil
+	}
+	h0, err := root.OpenAllowedDirReadOnly(r, allow, root.RootHome)
+	if err != nil {
+		return err
+	}
+	defer h0.Close()
+	if err := safefs.CheckPending(h0); err != nil {
+		return err
+	}
+	dir := filepath.Join(root.RootHome, ".config", verify.UserRecordSubdir)
+	h, err := root.OpenAllowedDirReadOnly(r, allow, dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errors.New("cannot check root's personal record for Composer")
+	}
+	defer h.Close()
+
+	rec, _, err := readUserRecord(h, 0, true)
+	if err != nil {
+		return errors.New("cannot read root's personal record for Composer")
+	}
+	for path := range rec.Files {
+		if strings.HasSuffix(path, "/.composer/config.json") || strings.HasSuffix(path, "/.config/composer/config.json") {
+			return errors.New("root's personal installation tracks Composer. Review sch remove --home-only --dry-run as root before switching to a system installation")
+		}
+	}
+	return nil
+}
+
+func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Result, f flags, marked *trust.Handle) (*sharedFiles, *report.Result) {
 	ex.CheckShared = nil
 	ex.NpmrcOriginal = nil
 	ex.IndependentCopy = nil
@@ -122,7 +199,7 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 		return nil, &report.Result{Index: 1, Op: "record", Dest: filepath.Join(dir, root.RecordName), Outcome: report.Refused,
 			Detail: reason + "; user files left alone. Check the record and its directory before retrying"}
 	}
-	if err := checkHistoryLocation(r, ex.Policy, hs.dir, pr.XDGConfigHome, uid, f.homeOnly); err != nil {
+	if err := checkHistoryLocation(r, ex.Policy, hs.dir, pr.XDGConfigHome, uid, f.homeOnly, marked); err != nil {
 		return refuse(err.Error())
 	}
 	own, meta, err := userHistory(r, ex, dir)
@@ -147,7 +224,85 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 	}
 	a := otherFiles(r, ex.Policy, uid, hs.dir, pr.XDGConfigHome, f.homeOnly, own)
 	a.recordDir, a.record = dir, meta
+	// A missing Composer directory can select the other location.
+	// Check both fixed paths before allowing that switch. Only root
+	// is restricted to one original. A user can also have COMPOSER_HOME.
+	var originalPath string
+	checkComposer := func() error {
+		for _, rel := range []string{".composer/config.json", ".config/composer/config.json"} {
+			path := filepath.Join(hs.dir, rel)
+			entry := own.Files[path]
+			if !needsRecovery(entry) {
+				entry = a.other.Files[path]
+				if !needsRecovery(entry) {
+					continue
+				}
+			}
+			if uid == 0 && originalPath != "" {
+				return errors.New("multiple original Composer directories need review")
+			}
+			originalPath = path
+			h, err := r.OpenDir(filepath.Dir(path), ex.Policy)
+			if err != nil {
+				return errors.New("cannot verify the prior Composer directory for " + trust.Quote(path) + ". Restore the directory before retrying")
+			}
+			if ex.Home != "" {
+				home, err := r.OpenDir(ex.Home, ex.Policy)
+				if err != nil {
+					h.Close()
+					return err
+				}
+				inside := underHome(home.Path(), h.Path())
+				home.Close()
+				if !inside {
+					h.Close()
+					return errors.New("prior Composer directory resolves outside home for " + trust.Quote(path))
+				}
+			}
+			meta, readErr := safefs.Stat(h, "config.json")
+			backupErr := checkOriginal(h, entry, uid)
+			h.Close()
+			if backupErr != nil {
+				return errors.New(trust.Quote(path) + ": " + backupErr.Error())
+			}
+			if readErr != nil || meta.Kind != safefs.Regular {
+				return errors.New("cannot verify the prior Composer configuration at " + trust.Quote(path))
+			}
+		}
+		return nil
+	}
 	if uid == 0 {
+		if err := checkComposer(); err != nil {
+			return refuse(err.Error())
+		}
+		if rootHalfHandlesRootHome(r, root.DefaultAllowlist(), hs.dir) {
+			if hs.dir != root.RootHome && !sameRootConfigDirs(r, hs.dir) {
+				return refuse("root home aliases expose different configuration directories")
+			}
+			if f.homeOnly {
+				if err := rootComposerOverlap(r, true); err != nil {
+					return refuse(err.Error())
+				}
+			}
+		}
+		ex.CheckShared = func(h *trust.Handle, s plan.Step, ent safefs.Entry) error {
+			kind := selfcheck.Kind(s.SelfCheck)
+			if kind != selfcheck.Composer && kind != selfcheck.ComposerHome {
+				return checkPersonalOriginal(h, s.Dest, ent, own.Files[s.Dest], uid)
+			}
+			if originalPath != "" && originalPath != s.Dest {
+				return errors.New("resolve the existing Composer installation before switching directories")
+			}
+			if ent.Kind == safefs.Regular {
+				if err := trust.Root().Judge(s.Dest, ent.Info); err != nil {
+					return err
+				}
+				if ent.Info.Perm() == 0 {
+					return errors.New("cannot restore an unreadable original Composer configuration")
+				}
+			}
+			return nil
+		}
 		return a, nil
 	}
 	ex.IndependentCopy = map[string]bool{}
@@ -159,6 +314,11 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 		return true, checkOriginal(h, prev, uid)
 	}
 	ex.CheckShared = func(h *trust.Handle, s plan.Step, ent safefs.Entry) error {
+		if kind := selfcheck.Kind(s.SelfCheck); kind == selfcheck.Composer || kind == selfcheck.ComposerHome {
+			if err := checkComposer(); err != nil {
+				return err
+			}
+		}
 		return a.prepare(ex, h, s, ent)
 	}
 	return a, nil
@@ -169,6 +329,14 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 func checkOriginal(h *trust.Handle, entry root.RecordEntry, uid int) error {
 	if entry.Prior != root.PriorBackup {
 		return nil
+	}
+	// Reject a substituted leaf before reading it. The descriptor
+	// checks below still verify the copy at the point of use.
+	if uid == 0 {
+		meta, err := safefs.Stat(h, entry.Backup)
+		if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Perm() != 0600 || meta.Info.Nlink != 1 {
+			return errors.New("cannot verify a private root-owned backup")
+		}
 	}
 	m, _, err := safefs.ReadFile(h, entry.Backup, plan.MaxPlanBytes)
 	if err != nil {
@@ -196,6 +364,7 @@ func (a *sharedFiles) match(h *trust.Handle, dest string, history root.Record, a
 		return other, nil
 	}
 	var match root.RecordEntry
+	var missing string
 	// A pending directory in a dry run cannot already alias another one.
 	if h == nil || a.external == "" {
 		return match, nil
@@ -206,6 +375,12 @@ func (a *sharedFiles) match(h *trust.Handle, dest string, history root.Record, a
 		}
 		parent, err := a.resolver.OpenDir(filepath.Dir(path), a.policy)
 		if err != nil {
+			// A missing peer alias cannot establish that this is the
+			// last installation. Its displaced settings may still be here.
+			if peer && errors.Is(err, unix.ENOENT) && (other.OtherScope != nil || a.own.Files[dest].OtherScope != nil) {
+				missing = filepath.Dir(path)
+				continue
+			}
 			if errors.Is(err, unix.ENOENT) || (!peer && a.resolver.DistinctDirectory(filepath.Dir(path), h.Info(), a.policy)) {
 				continue
 			}
@@ -223,6 +398,11 @@ func (a *sharedFiles) match(h *trust.Handle, dest string, history root.Record, a
 			match = other
 			aliases[dest] = path
 		}
+	}
+	// An intact peer match resolves the ambiguity. Another tool may
+	// have the same basename in a different, now missing directory.
+	if missing != "" && match.SHA256 == "" {
+		return root.RecordEntry{}, fmt.Errorf("restore the recorded directory %s before retrying", trust.Quote(missing))
 	}
 	return match, nil
 }
@@ -320,6 +500,27 @@ func (a *sharedFiles) transfer(ex *plan.Executor, h *trust.Handle, dest string) 
 	return nil
 }
 
+func needsRecovery(entry root.RecordEntry) bool {
+	return entry.Prior == root.PriorBackup || entry.Prior == root.PriorPreexisting ||
+		entry.Prior == root.PriorMergedNpmrc || len(entry.EditedBackups) > 0 ||
+		entry.OtherScope != nil && entry.OtherScope.Backup != ""
+}
+
+func checkPersonalOriginal(h *trust.Handle, dest string, ent safefs.Entry, own root.RecordEntry, uid int) error {
+	// A remaining installation may still need its original or a
+	// saved policy. Never recreate a missing file over that history.
+	if !needsRecovery(own) {
+		return nil
+	}
+	if h == nil || ent.Kind != safefs.Regular {
+		return errors.New("recorded file is missing or not regular. Restore the file and its saved copies before retrying")
+	}
+	if err := checkOriginal(h, own, uid); err != nil {
+		return err
+	}
+	return checkSnapshot(h, dest, own, uid, true)
+}
+
 func (a *sharedFiles) prepare(ex *plan.Executor, h *trust.Handle, s plan.Step, ent safefs.Entry) error {
 	dest := s.Dest
 	// No previous file to match in a pending or freshly created directory.
@@ -332,8 +533,11 @@ func (a *sharedFiles) prepare(ex *plan.Executor, h *trust.Handle, s plan.Step, e
 	if own.OtherScope != nil && own.OtherScope.Backup != "" {
 		ex.IndependentCopy[dest] = true
 	}
-	if err != nil || other.SHA256 == "" {
+	if err != nil {
 		return err
+	}
+	if other.SHA256 == "" {
+		return checkPersonalOriginal(h, dest, ent, own, ex.UID)
 	}
 	live, err := liveDigest(ent, ex.UID)
 	if err != nil {

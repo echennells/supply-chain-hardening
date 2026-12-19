@@ -1597,6 +1597,25 @@ class V3DefaultDenyGate(unittest.TestCase):
     def _v3_rules(self, ck):
         return [r for r in ck.records() if r["counted"] and r["rule"] == "V3D"]
 
+    def test_root_personal_history_read_only(self):
+        directory = "/root/.config/supply-chain-hardening"
+        pending = "/root/.sch-apply-pending"
+        record = directory + "/record.json"
+        extra = {"/root/.config": ("dir", ROOT, ROOT, 0o755),
+                 directory: ("dir", ROOT, ROOT, 0o700),
+                 record: ("file", ROOT, ROOT, 0o600),
+                 pending: ("file", ROOT, ROOT, 0o600)}
+
+        def denied(path, flags):
+            trace = f'10 openat(AT_FDCWD</>, "{path}", {flags}) = 3<{path}>\n10 +++ exited with 0 +++\n'
+            return bool(self._v3_rules(self._run(trace, extra=extra)))
+
+        for path in (directory, pending, record):
+            self.assertFalse(denied(path, "O_RDONLY"), path)
+            self.assertTrue(denied(path, "O_WRONLY"), path)
+        for path in (directory + "/other.json", record + ".saved", pending + ".tmp"):
+            self.assertTrue(denied(path, "O_RDONLY"), path)
+
     def test_root_home_other_than_root(self):
         """Decision 16: the root product's home is the directory its $HOME
         names. --v3-root-home moves what allow_root_home and home_only mean

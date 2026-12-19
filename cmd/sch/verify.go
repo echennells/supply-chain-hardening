@@ -169,7 +169,7 @@ func rootHalfHandlesRootHome(r *trust.Resolver, allow root.Allowlist, home strin
 	if err != nil {
 		return false
 	}
-	rhPath := rh.Path()
+	rhPath, rhInfo := rh.Path(), rh.Info()
 	rh.Close()
 	if !allow.Resolves(root.RootHome, rhPath) {
 		return false
@@ -181,9 +181,9 @@ func rootHalfHandlesRootHome(r *trust.Resolver, allow root.Allowlist, home strin
 	if err != nil {
 		return false
 	}
-	hhPath := hh.Path()
-	hh.Close()
-	return hhPath == rhPath
+	// A bind mount can give the same home two different names.
+	defer hh.Close()
+	return hh.Info().SameFile(rhInfo)
 }
 
 const userRecordLimit = 1 << 20

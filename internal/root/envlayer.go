@@ -2,6 +2,7 @@ package root
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -221,6 +222,9 @@ func envFormat(dest string) envfile.Format {
 // platformRules is the allowlist's part that depends on the env layer.
 func platformRules() []Rule {
 	rules := slices.Clip(rootRules)
+	if runtime.GOOS == "linux" {
+		rules = append(rules, Rule{Path: RootHome + "/.composer", Ops: mkdir})
+	}
 	if PipConfigDir != "/etc" {
 		// Keep the legacy path for removing installations made before
 		// the macOS system directory was corrected.

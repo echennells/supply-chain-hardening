@@ -341,8 +341,20 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	if rc, _ := tr.Read(pnpmRC); !strings.Contains(rc, "block-exotic-subdeps=true\n") {
 		t.Fatalf("--pnpm-block-exotic-subdeps not reflected in pnpm rc:\n%s", rc)
 	}
+	if runtime.GOOS == "linux" {
+		before := tr.Snapshot()
+		if c, stdout, stderr := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false"); c == 0 || !strings.Contains(stdout+stderr, "Composer") || strings.Contains(stdout+stderr, secret) {
+			t.Fatal("full apply should refuse overlapping personal settings without disclosing them")
+		}
+		tr.SameSnapshot(before)
+	}
+}
+
+func TestPodmanAgentHostFlags(t *testing.T) {
+	tr := fakeHost(t)
+	clearPrivEnv(t)
 	// --podman and --agent-host with tri-state --python-safe-path=false.
-	code, out, errs = runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false")
+	code, out, errs := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false")
 	if code != 0 {
 		t.Fatalf("podman+agent-host: %d\n%s\n%s", code, out, errs)
 	}

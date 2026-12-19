@@ -50,18 +50,21 @@ type Result struct {
 	Probed bool // false when skipped (euid == 0)
 
 	// Tool versions (nil when not found or unreadable).
-	NpmVersionLines []string
-	NpmVersions     []policy.Version
-	NpmVersion      *policy.Version // primary npm version, if detected
-	PnpmVersion     *policy.Version
-	YarnVersion     *policy.Version
-	YarnWithheld    bool
-	BunVersion      *policy.Version
-	ComposerVersion *policy.Version
-	PoetryVersion   *policy.Version
-	BundlerVersion  *policy.Version
-	PythonVersion   *policy.Version
-	PipVersion      *policy.Version
+	NpmVersionLines    []string
+	NpmVersions        []policy.Version
+	NpmVersion         *policy.Version // primary npm version, if detected
+	PnpmVersion        *policy.Version
+	YarnVersion        *policy.Version
+	YarnWithheld       bool
+	DiscoveryWithheld  bool
+	BunVersion         *policy.Version
+	ComposerVersion    *policy.Version
+	ComposerLegacyHome bool
+	ComposerUnknown    bool // found, but not a tested build
+	PoetryVersion      *policy.Version
+	BundlerVersion     *policy.Version
+	PythonVersion      *policy.Version
+	PipVersion         *policy.Version
 
 	PipChecked            bool // true when python3 -m pip responded
 	PipHasUploadedPriorTo bool // true when pip install --help lists --uploaded-prior-to

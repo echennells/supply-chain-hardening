@@ -906,7 +906,9 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 			// that setting from a file whose recorded hash still matches.
 			firstNpmCopy := entry.BackupHasBlock && (prev.Prior == PriorAbsent || prev.Prior == PriorMergedNpmrc)
 			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting || firstNpmCopy)
-			if postApplyBackup && prev.Prior == PriorPreexisting && prev.HasPriorMeta() {
+			// An edit belongs to its own copy. Applying older permissions
+			// to those bytes could disclose previously private settings.
+			if postApplyBackup && !editedAfterApply && prev.Prior == PriorPreexisting && prev.HasPriorMeta() {
 				// XR1-3: the copy is of the file as the first apply left it;
 				// the owner, group and mode it had before sch are the ones
 				// recorded then.

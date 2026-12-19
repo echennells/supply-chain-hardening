@@ -34,7 +34,11 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 			rf.Yarn = &v
 		}
 	}
-	if o.ComposerVersion != "" {
+	// A per-account archive cannot establish which Composer root uses.
+	// Preserve the existing macOS selection until its package checks exist.
+	if f.SystemComposer.Version != nil {
+		rf.Composer = f.SystemComposer.Version
+	} else if useCallerComposerVersion && o.ComposerVersion != "" {
 		if v, err := policy.ParseVersion(o.ComposerVersion); err == nil {
 			rf.Composer = &v
 		}

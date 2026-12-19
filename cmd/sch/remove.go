@@ -163,7 +163,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		requested = probe.CleanAbsEnv(probe.UserEnv()["XDG_CONFIG_HOME"])
 	}
 	if hs.dir != "" {
-		if err := checkHistoryLocation(r, userPol, hs.dir, requested, euid, homeOnly); err != nil {
+		if err := checkHistoryLocation(r, userPol, hs.dir, requested, euid, homeOnly, nil); err != nil {
 			fmt.Fprintln(stderr, "sch remove: refused:", err)
 			return 1
 		}
@@ -352,7 +352,7 @@ func sudoRootRemove(sch string, dryRun bool, forget []string, stdout, stderr io.
 	return cmd.Run()
 }
 
-func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.Policy, home string, homeOnly, dryRun bool, forget []string) ([]report.Result, bool) {
+func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.Policy, home string, homeOnly, dryRun bool, forget []string) (rows []report.Result, found bool) {
 	if home == "" {
 		return nil, false
 	}
@@ -364,7 +364,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return []report.Result{{Index: 1, Op: "record", Dest: home, Outcome: report.Refused, Detail: "home " + err.Error()}}, true
 	}
 	homePath := homeH.Path()
-	homeH.Close()
+	defer homeH.Close()
 
 	confineHome := euid == 0 || homeOnly
 	xdg := filepath.Join(home, ".config")
@@ -410,11 +410,53 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	if meta.Kind == safefs.Missing {
 		return checkExtXDGRecord(r, pol, extXDG)
 	}
+	// A restore can consume the only saved original. Check that we can
+	// record its removal before touching it, including in preview.
+	if err := unix.Faccessat(recDirH.Fd(), ".", unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "cannot write the record directory: " + err.Error()}}, true
+	}
 	prev := meta.SHA256
 
 	active := xdg
 	if extXDG != "" {
 		active = extXDG
+	}
+	// Two removals must not both defer restoration to the other
+	// installation. Use the same home marker as apply. Recheck the
+	// location and snapshot under the marker before reading the peer.
+	if !dryRun {
+		refused := func(err error) ([]report.Result, bool) {
+			return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
+		}
+		complete, err := safefs.BeginApply(homeH, euid)
+		if err != nil {
+			return refused(err)
+		}
+		defer func() {
+			if err := complete(); err != nil {
+				rows = append(rows, report.Result{Index: len(rows) + 1, Op: "record", Dest: filepath.Join(home, safefs.ApplyPending), Outcome: report.Refused, Detail: err.Error()})
+				found = true
+			}
+		}()
+		if err := checkHistoryLocation(r, pol, home, active, euid, homeOnly, homeH); err != nil {
+			return refused(err)
+		}
+		current, err := r.OpenDir(recDir, pol)
+		if err != nil {
+			return refused(err)
+		}
+		same := current.Info().SameFile(recDirH.Info())
+		current.Close()
+		if !same {
+			return refused(errors.New("record directory changed during removal. Review the installation before retrying"))
+		}
+		now, err := safefs.Inspect(recDirH, root.RecordName)
+		if err != nil {
+			return refused(err)
+		}
+		if now.Kind != safefs.Regular || !now.Info.SameFile(meta.Info) || now.SHA256 != prev {
+			return refused(errors.New("record changed during removal. Review the installation before retrying"))
+		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
 	labelFor := func(dry bool) func(safefs.Outcome) string {
@@ -449,9 +491,16 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			return refuse("is outside your home directory")
 		}
 		dir, base := filepath.Dir(dest), filepath.Base(dest)
+		// A missing original is not successful removal, including when
+		// its entire directory has disappeared under a root personal record.
+		originalComposer := euid == 0 && (entry.Prior == root.PriorBackup || entry.Prior == root.PriorPreexisting) &&
+			(dest == filepath.Join(home, ".composer/config.json") || dest == filepath.Join(home, ".config/composer/config.json"))
 		h, err := r.OpenDir(dir, pol)
 		if err != nil {
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
+				if needsRecovery(entry) || needsRecovery(scopes.other.Files[dest]) {
+					return refuse("the recorded directory is missing. Put the directory and saved copies back before retrying")
+				}
 				return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
 			}
 			return refuse("is in a directory sch does not trust: " + err.Error())
@@ -459,6 +508,15 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		defer h.Close()
 		if confineHome && h.Path() != homePath && !underHome(homePath, h.Path()) {
 			return refuse("is in a directory that resolves outside your home directory")
+		}
+		if originalComposer || entry.Prior == root.PriorPreexisting || entry.Prior == root.PriorMergedNpmrc {
+			m, err := safefs.Stat(h, base)
+			if err != nil || m.Kind != safefs.Regular {
+				return refuse("the original file is missing or no longer regular. Put the recorded file back before retrying")
+			}
+			if originalComposer && trust.Root().Judge(dest, m.Info) != nil {
+				return refuse("recorded Composer file is untrusted")
+			}
 		}
 		return scopes.remove(h, base, dest, euid, inPlace, dry, labelFor(dry))
 	}
@@ -763,8 +821,7 @@ func removeUserPreexisting(h *trust.Handle, base, dest string, entry root.Record
 	}
 	switch {
 	case ent.Kind == safefs.Missing:
-		left.Detail = "already absent"
-		return left, true
+		return refuse("the original file is missing")
 	case ent.Kind != safefs.Regular || uint64(ent.Info.UID) != uint64(euid) || ent.SHA256 != curSHA:
 		left.Detail += "; it changed since sch wrote it, so its group and mode were not put back"
 		return left, true
@@ -814,6 +871,9 @@ func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.Record
 		return refuse(err.Error())
 	}
 	if meta.Kind == safefs.Missing {
+		if !unlinkIfEmpty {
+			return refuse("the original file is missing")
+		}
 		return report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
 	}
 	if meta.Kind != safefs.Regular || uint64(meta.Info.UID) != uint64(euid) {

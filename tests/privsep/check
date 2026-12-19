@@ -1141,6 +1141,7 @@ V3_ROOT_CREATE_DIRS = frozenset({
     "/root/.cargo",
     "/root/.config",
     "/root/.config/composer",
+    "/root/.composer",
     "/var/lib/supply-chain-hardening",
 })
 V3_WRAPPER_NAMES = frozenset({
@@ -1227,6 +1228,9 @@ class V3Policy:
             self.write_files_by_dir.setdefault(os.path.dirname(p), set()).add(os.path.basename(p))
 
         self.read_exact = set(V3_ROOT_WRITE_FILES) | set(V3_ROOT_CREATE_DIRS)
+        # Root checks for a pending personal apply and a separate Composer
+        # owner before system writes. No permission to update either record.
+        self.read_exact |= {"/root/.sch-apply-pending", "/root/.config/supply-chain-hardening/record.json"}
         self.read_exact |= set(V3_HARMLESS_PSEUDO_READ) | set(V3_ACCOUNT_AND_OS_READ)
         self.read_exact |= set(V3_GO_RUNTIME_READ) | {V3_SCH_BIN} | set(self.allow_exec_paths)
         self.read_exact |= set(V3_WRAPPER_DIRS.keys())

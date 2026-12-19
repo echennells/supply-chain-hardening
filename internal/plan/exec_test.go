@@ -479,3 +479,32 @@ func TestSelfCheckAndCreateOnly(t *testing.T) {
 		t.Fatalf("user MergeNpmrc content wrong:\n%s", got)
 	}
 }
+
+func TestComposerReapplyKeepsAudit(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/home/u")
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0}
+	for _, kind := range []string{"composer", "composer-home"} {
+		path := "/home/u/" + kind
+		old := "{\n  \"config\": {\n    \"allow-plugins\": {},\n    \"audit\": {\n      \"abandoned\": \"fail\",\n      \"block-insecure\": true,\n      \"block-abandoned\": true    },\n    \"policy\": {\n      \"cooldown\": {\n        \"period\": 172800,\n        \"block\": true\n      }\n    }\n  }\n}\n"
+		if selfcheck.Classify(selfcheck.Kind(kind), []byte(old)) != selfcheck.Ours {
+			t.Fatal("invalid control")
+		}
+		tr.File(path, old, 0, 0, 0644)
+		step := wf(path, old[:strings.Index(old, "\"audit\"")]+old[strings.Index(old, "\"policy\""):], &Owner{UID: 0, GID: 0}, "0644")
+		step.SelfCheck = kind
+		for _, dry := range []bool{true, false} {
+			ex.DryRun = dry
+			rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+			current, _ := tr.Read(path)
+			if current != old || !report.AnyRefused(rs) {
+				t.Errorf("%s lost audit on repeat, dry=%v", kind, dry)
+			}
+		}
+	}
+}

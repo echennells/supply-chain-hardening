@@ -458,3 +458,19 @@ func Cksum(data []byte) uint32 {
 	}
 	return ^c
 }
+
+// DropsComposerAudit protects an existing managed config on a repeat
+// apply when discovery loses the version evidence needed to render an
+// audit setting. Match only the fixed keys in sch's own template.
+// Never reuse bytes from the previous file to construct a replacement.
+func DropsComposerAudit(kind Kind, old, next []byte) bool {
+	if !isComposer(kind) {
+		return false
+	}
+	for _, key := range []string{`"audit"`, `"block-abandoned"`, `"block-insecure"`} {
+		if bytes.Contains(old, []byte(key)) && !bytes.Contains(next, []byte(key)) {
+			return true
+		}
+	}
+	return false
+}

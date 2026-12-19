@@ -76,8 +76,11 @@ func TestZshenvPlanAndAllowlist(t *testing.T) {
 			t.Fatal("write_file on /etc/zshenv is allowed: only the block may be merged in")
 		}
 
-		// Toggling the shell layer does not change the platform's pip paths.
+		// Toggling the shell layer does not change the platform's package paths.
 		want := append([]Rule(nil), rootRules...)
+		if runtime.GOOS == "linux" {
+			want = append(want, Rule{Path: "/root/.composer", Ops: []Op{OpEnsureDir}})
+		}
 		if runtime.GOOS == "darwin" {
 			const pip = "/Library/Application Support/pip"
 			want = append(want, Rule{Path: pip, Ops: []Op{OpEnsureDir}},

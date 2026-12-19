@@ -326,6 +326,9 @@ func (e *Executor) removeEntry(dest string, entry RecordEntry, recProblem error)
 	h, err := OpenAllowedDirReadOnly(e.Resolver, e.Allow, dir)
 	if err != nil {
 		if errors.Is(err, errNotExist) {
+			if needsWholeOriginal(dest, entry) {
+				return refuse(whatMissing)
+			}
 			return report.Result{Op: opRemoveFile, Dest: dest, Outcome: string(safefs.Unchanged), Detail: "already absent"}, true
 		}
 		return refuse("is in a directory root does not trust: " + err.Error())
@@ -354,6 +357,15 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 
 	switch entry.Prior {
 	case PriorPreexisting:
+		if needsWholeOriginal(dest, entry) {
+			meta, err := safefs.Stat(h, base)
+			if err != nil {
+				return refuse(err.Error())
+			}
+			if meta.Kind != safefs.Regular {
+				return refuse(whatMissing)
+			}
+		}
 		// P2C1-8: file already existed identically before sch first ran; it
 		// stays. XR1-3: where apply changed its owner, group or mode, what can
 		// safely be put back is.
@@ -380,6 +392,11 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		}
 		if meta.Kind != safefs.Regular || meta.Info.UID != rootUID {
 			return refuse(fmt.Sprintf("is %s owned by uid %d, not root's regular file", meta.Kind, meta.Info.UID))
+		}
+		if composerNeedsOriginal(dest, entry) {
+			if err := trust.Root().Judge(dest, meta.Info); err != nil {
+				return refuse(err.Error())
+			}
 		}
 		ent, _, rerr := safefs.ReadFile(h, base, maxConfigFile)
 		if rerr != nil {

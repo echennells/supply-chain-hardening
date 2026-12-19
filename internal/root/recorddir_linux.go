@@ -23,3 +23,6 @@ const zshenvLayerDefault = false
 
 // PipConfigDir is the platform default for system pip.conf.
 const PipConfigDir = "/etc"
+
+// Only macOS still uses the caller version when no system version is known.
+const useCallerComposerVersion = false

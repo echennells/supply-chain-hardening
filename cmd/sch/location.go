@@ -24,14 +24,20 @@ func locationData(xdg string) []byte {
 	return []byte(fmt.Sprintf("sch/v1 %x\n", sha256.Sum256([]byte(filepath.Clean(xdg)))))
 }
 
-func checkHistoryLocation(r *trust.Resolver, pol trust.Policy, home, requested string, uid int, homeOnly bool) error {
+func checkHistoryLocation(r *trust.Resolver, pol trust.Policy, home, requested string, uid int, homeOnly bool, marked *trust.Handle) error {
 	h, err := r.OpenDir(home, pol)
 	if err != nil {
 		return err
 	}
 	defer h.Close()
-	if err := safefs.CheckPending(h); err != nil {
-		return err
+	// Preview and removal reject any outstanding apply. During a
+	// write, only the home we just marked can carry our own marker.
+	if marked == nil {
+		if err := safefs.CheckPending(h); err != nil {
+			return err
+		}
+	} else if !marked.Info().SameFile(h.Info()) {
+		return errors.New("home changed after preview")
 	}
 	if uid == 0 {
 		return nil
