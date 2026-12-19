@@ -55,11 +55,8 @@ func TestReferenceXDGSettings(t *testing.T) {
 	d631Base(t, s, d631Need...)
 	// Even an empty desktop variable selects Composer's XDG layout.
 	s.files["/home/u/.config/composer/config.json"] = s.files["/home/u/.composer/config.json"]
-	// Only the XDG file query can return a successful answer.
-	const fileQuery = "--no-ansi --no-plugins config --list --file "
-	comp := s.tools["composer"]
-	comp[fileQuery+"/home/u/.config/composer/config.json"] = comp[fileQuery+"/home/u/.composer/config.json"]
-	delete(comp, fileQuery+"/home/u/.composer/config.json")
+	// Make a fallback to the legacy file observable.
+	s.files["/home/u/.composer/config.json"] = "{"
 	for _, name := range []string{"XDG_BIN_HOME", "XDG_DESKTOP_DIR"} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{name: ""}))
 		if zfu3Row(rep, "composer config in effect").Status != StatusOK {

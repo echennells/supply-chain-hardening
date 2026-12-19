@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/echennells/supply-chain-hardening/internal/composer"
 	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -1647,8 +1649,10 @@ func (c *runCtx) checkGo() {
 
 // ---- 8. composer ----
 
+var composerBuilds = probe.ComposerBuilds()
+
 func (c *runCtx) checkComposer() {
-	_, bin, ok := c.findTool("composer")
+	virt, _, ok := c.findTool("composer")
 	if !ok {
 		c.absRow("composer config in effect", "composer not installed")
 		c.absRow("composer plugin execution blocked", "composer not installed")
@@ -1658,166 +1662,176 @@ func (c *runCtx) checkComposer() {
 		c.absRow("composer repo config override", "composer not installed")
 		return
 	}
-	// Isolate startup even before the version check. Composer 2.11.3 and
-	// 2.11.4 can initialize .htaccess under home, cache and data directories
-	// before processing a file query. A home below /dev/null cannot exist.
-	compEnv := append(append([]string{}, c.childEnv...),
-		"COMPOSER=/dev/null/nonexistent-composer.json", "COMPOSER_HOME=/dev/null/sch-no-composer-home")
-	verOut, verOK := c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "--version")
-	ver := probe.ParseComposerVersion(verOut)
-	if !verOK || ver == nil {
-		c.report.add(StatusGAP, EvidenceFunctional, "composer config in effect",
-			"composer --version failed or returned no version", rowMeta{class: ClassToolchain})
-		return
-	}
-	c.composerVer = *ver
-	verStr := ver.String()
-	// The global listing initializes a missing auth.json even when
-	// config.json already exists. Ask about the selected file explicitly.
-	compCfgData, cfgPath := c.readComposerGlobalConfig()
-	hasCompCfg := cfgPath != ""
-	cfgOut := ""
-	if !hasCompCfg {
-		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s ran, but no trusted global config.json exists (skipped the settings query); run sch apply", verStr),
-			rowMeta{class: ClassConfig})
-	} else if !c.composerAuthCompatible(filepath.Dir(cfgPath)) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-			"cannot confirm global settings because the adjacent auth.json is unreadable, untrusted or contains additional policy settings (query skipped)", rowMeta{class: ClassConfig})
-		return
-	} else {
-		var cfgOK bool
-		cfgOut, cfgOK = c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "config", "--list", "--file", hostJoin(c.rootHost, cfgPath))
-		// Missing plugin entries are meaningful only on a complete listing.
-		if !cfgOK || len(cfgOut) >= probe.ToolOutputLimit || strings.TrimSpace(cfgOut) == "" {
-			c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-				fmt.Sprintf("composer %s could not return a complete listing for the global config.json", verStr), rowMeta{class: ClassConfig})
-			return
-		}
-		c.report.add(StatusOK, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s read the selected global config.json", verStr), rowMeta{})
-	}
-
-	// Composer flattens an empty `"allow-plugins": {}` map to NO [allow-plugins]
-	// line in `config --list` (MEASURED on composer 2.2/2.7/2.11.3).
-	if ver.Less(policy.MustVersion("2.2.0")) {
-		c.report.add(StatusGAP, EvidenceFunctional, "composer plugin execution blocked",
-			fmt.Sprintf("composer %s does not implement allow-plugins (added in 2.2.0)", verStr),
-			rowMeta{class: ClassToolchain})
-	} else if !hasCompCfg {
-		c.report.add(StatusWEAK, EvidencePresent, "composer plugin execution blocked",
-			"no global composer config.json present; relying on Composer's built-in empty allow-plugins {} default", rowMeta{})
-	} else {
-		apVal, allowedCount := parseComposerAllowPlugins(cfgOut)
-		switch {
-		case apVal == "false":
-			c.report.add(StatusOK, EvidenceParsed, "composer plugin execution blocked",
-				"composer global config sets allow-plugins=false, blocking all plugins", rowMeta{})
-		case apVal == "true":
-			c.report.add(StatusGAP, EvidenceParsed, "composer plugin execution blocked",
-				"composer global config sets allow-plugins=true — every plugin declared by a checkout runs",
-				rowMeta{class: ClassConfig})
-		case apVal == "" || apVal == "{}" || apVal == "[]":
-			if allowedCount > 0 {
-				c.report.add(StatusGAP, EvidenceParsed, "composer plugin execution blocked",
-					fmt.Sprintf("composer global allow-plugins permits %d plugin(s) (names omitted)", allowedCount),
-					rowMeta{class: ClassConfig})
-			} else {
-				c.report.add(StatusOK, EvidenceParsed, "composer plugin execution blocked",
-					"composer global config uses empty allow-plugins {} allowlist (unlisted plugins refused non-interactively)",
-					rowMeta{})
+	// Match only a tested build and inspect local data. A successful
+	// match does not say whether a future PHP invocation will succeed.
+	build, _ := composerBuilds.Identify(c.opts.Resolver, c.opts.Policy, virt)
+	ver := build.Version
+	identity := "Composer (unrecognized build or wrapper)"
+	missingPHP := false
+	if ver != nil {
+		identity = "Composer " + ver.String()
+		c.composerVer = *ver
+		if build.Interpreter != "" {
+			php, err := c.opts.Resolver.OpenFile(build.Interpreter, trust.Root())
+			missingPHP = err != nil
+			if err == nil {
+				selected, found := c.shellFile(build.Interpreter, 0)
+				missingPHP = !found || !selected.Exec || !php.Info().SameFile(selected.Info)
+				php.Close()
 			}
-		default:
-			c.report.add(StatusGAP, EvidenceParsed, "composer plugin execution blocked",
-				"composer global allow-plugins is set to an unexpected value", rowMeta{class: ClassConfig})
+		} else if _, php, _ := c.shellHit("php", nil); php == "" {
+			missingPHP = true
 		}
 	}
-
-	invalid := composerInvalidSettingName(c.env, *ver)
-	fileSettings := parseComposerFile(compCfgData)
-	if invalid == "" {
-		invalid = fileSettings.invalidSetting(*ver, c.env)
+	if missingPHP {
+		identity += " (this shell could not find PHP)"
 	}
-	policyOff, policyOffWhy := composerPolicyDisabled(cfgOut, c.env)
-	auditConflicts := composerAuditConflicts(c.env, *ver)
-	if ver.Less(policy.MustVersion("2.9.0")) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+	data, path := c.readComposerGlobalConfig(build.LegacyHome)
+	fileSettings := parseComposerFile(data)
+	var configProblem string
+	switch {
+	case path == "":
+		configProblem = "no readable trusted global config.json found"
+	case !fileSettings.valid:
+		configProblem = "cannot confirm settings from an invalid global config.json"
+	case !c.composerAuthCompatible(filepath.Dir(path)):
+		configProblem = "cannot confirm global settings because the adjacent auth.json is unreadable, untrusted or contains additional policy settings"
+	}
+	switch {
+	case configProblem != "":
+		c.report.add(StatusGAP, EvidencePresent, "composer config in effect", identity+": "+configProblem, rowMeta{class: ClassConfig})
+		fileSettings = composerFileSettings{}
+	case missingPHP:
+		c.report.add(StatusGAP, EvidenceStatic, "composer config in effect", identity+": checked config.json without execution", rowMeta{class: ClassToolchain})
+	case ver == nil:
+		c.report.add(StatusWEAK, EvidenceStatic, "composer config in effect", identity+": checked local config.json", rowMeta{})
+	default:
+		c.report.add(StatusOK, EvidenceStatic, "composer config in effect", identity+": checked config.json without execution", rowMeta{})
+	}
+	// Keep observable failures for wrappers and distro packages too.
+	// A complete setting cannot establish support in an unknown build.
+	first := len(c.report.Rows)
+	c.gradeComposerSettings(c.composerVer, fileSettings)
+	if missingPHP || ver == nil {
+		for i := first; i < len(c.report.Rows); i++ {
+			row := &c.report.Rows[i]
+			if row.Status == StatusOK {
+				row.Status = StatusWEAK
+				row.Detail = identity + ": local setting present, enforcement unconfirmed"
+			}
+		}
+	}
+	c.checkComposerProject()
+}
+
+func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composerFileSettings) {
+	hasCompCfg := fileSettings.valid
+	verStr := ver.String()
+	if ver == nil {
+		verStr = "(unknown build)"
+	}
+	switch {
+	case !hasCompCfg:
+		c.report.add(StatusWEAK, EvidencePresent, "composer plugin execution blocked", "no confirmed global Composer config.json", rowMeta{})
+	case !fileSettings.pluginsDenied:
+		c.report.add(StatusGAP, EvidenceStatic, "composer plugin execution blocked", "global allow-plugins does not deny all plugins (names omitted)", rowMeta{class: ClassConfig})
+	default:
+		c.report.add(StatusOK, EvidenceStatic, "composer plugin execution blocked", "global config allows no plugins non-interactively", rowMeta{})
+	}
+
+	invalid := ""
+	if ver != nil {
+		invalid = fileSettings.invalidInput(ver, c.env)
+	}
+	policyOff, policyOffWhy := composerPolicyDisabled(fileSettings.off, c.env)
+	auditConflicts := composerAuditConflicts(c.env, ver)
+	if ver != nil && ver.Less(policy.MustVersion("2.9.0")) {
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
 			fmt.Sprintf("composer %s lacks audit.block-insecure/block-abandoned (needs >= 2.9.0)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else if invalid != "" {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
 			"cannot confirm Composer policy with invalid "+invalid+" (value omitted)", rowMeta{class: ClassConfig})
-	} else if !ver.Less(policy.MustVersion("2.10.0")) && policyOff {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+	} else if (ver == nil || !ver.Less(policy.MustVersion("2.10.0"))) && policyOff {
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
 			fmt.Sprintf("composer %s: %s — advisory blocking disabled", verStr, policyOffWhy),
 			rowMeta{class: ClassConfig})
 	} else if len(auditConflicts) > 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
 			fmt.Sprintf("composer %s: caller environment conflicts with the required audit settings via %s (values omitted)", verStr, strings.Join(auditConflicts, ", ")),
 			rowMeta{class: ClassConfig})
+	} else if ver == nil {
+		if fileSettings.auditGapAcrossReaders(c.env) {
+			c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking", "unrecognized build and no tested audit policy would confirm both blocking settings", rowMeta{class: ClassConfig})
+		} else {
+			c.report.add(StatusWEAK, EvidenceStatic, "composer audit blocking", "cannot determine audit policy support for an unrecognized Composer build or wrapper", rowMeta{})
+		}
 	} else {
-		status := fileSettings.auditStatus(cfgOut, c.env, *ver)
+		status := fileSettings.auditStatus(c.env, ver)
 		detail := "blocking for security advisories and abandoned packages is not confirmed in this session"
 		meta := rowMeta{class: ClassConfig}
 		if status == StatusOK {
-			detail = "blocking for security advisories and abandoned packages is enabled"
+			detail = "blocking for security advisories and abandoned packages is configured"
 			meta = rowMeta{}
 		} else if status == StatusWEAK {
 			detail = "audit blocking has exceptions or rules that need review (names omitted)"
 			meta = rowMeta{}
 		}
-		c.report.add(status, EvidenceParsed, "composer audit blocking",
+		c.report.add(status, EvidenceStatic, "composer audit blocking",
 			fmt.Sprintf("composer %s: %s", verStr, detail), meta)
 	}
 
 	// Composer cooldown is stored under policy.cooldown.period / policy.cooldown.block.
-	// COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank every file and are NOT
-	// reflected in `composer config --list`. COMPOSER_NO_BLOCKING and
+	// COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank every file.
+	// COMPOSER_NO_BLOCKING and
 	// COMPOSER_NO_SECURITY_BLOCKING also disable cooldown blocking (P2B2-3).
+	// Only the 2.11 reader supports cooldown in the tested releases.
+	// Use its validation for unknown builds without claiming support.
+	if ver == nil {
+		invalid = fileSettings.invalidInput(policy.MustVersion("2.11.0"), c.env)
+	}
 	wantSec := policy.ComposerCooldownSeconds(c.wantHours)
 	cdEnvOff := composerCooldownDisabledEnv(c.env)
-	if ver.Less(policy.MustVersion("2.11.0")) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+	if !hasCompCfg {
+		c.report.add(StatusGAP, EvidencePresent, "composer publish-age gate", "cannot confirm the global cooldown or its exceptions without a readable config.json", rowMeta{class: ClassConfig})
+	} else if ver != nil && ver.Less(policy.MustVersion("2.11.0")) {
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			fmt.Sprintf("composer %s ignores policy.cooldown (needs >= 2.11.0)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else if invalid != "" {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			"cannot confirm Composer policy with invalid "+invalid+" (value omitted)", rowMeta{class: ClassConfig})
 	} else if policyOff {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			fmt.Sprintf("composer %s: %s — cooldown gate disabled", verStr, policyOffWhy),
 			rowMeta{class: ClassConfig})
 	} else if len(cdEnvOff) > 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			fmt.Sprintf("composer %s: caller environment disables cooldown blocking via %s (value omitted)", verStr, strings.Join(cdEnvOff, ", ")),
 			rowMeta{class: ClassConfig})
 	} else {
-		cper := parseComposerVal(cfgOut, "policy.cooldown.period")
+		cooldown, _ := fileSettings.policy["cooldown"].(map[string]any)
+		cper := ""
+		switch value := cooldown["period"].(type) {
+		case json.Number:
+			cper = value.String()
+		case string:
+			cper = value
+		}
 		cpsrc, cpEnv := "global config", false
 		if ev := strings.TrimSpace(c.env["COMPOSER_POLICY_COOLDOWN_PERIOD"]); ev != "" {
 			cper = ev
 			cpsrc, cpEnv = "COMPOSER_POLICY_COOLDOWN_PERIOD", true
 		}
-		cooldown, _ := fileSettings.policy["cooldown"].(map[string]any)
-		cblk := parseComposerVal(cfgOut, "policy.cooldown.block")
 		flag, explicit := cooldown["block"]
 		// File values are cast by PHP. In particular, 0 and "0" turn
 		// blocking off. Accept only the documented boolean or the default.
-		block := (!explicit || flag == true) && (cblk == "" || cblk == "true")
+		block := !explicit || flag == true
 		if c.env["COMPOSER_POLICY_COOLDOWN_BLOCK"] != "" {
 			// Invalid and disabling values were handled before this branch.
 			block = true
 		}
-		ignCount, ignWild := parseComposerCooldownIgnores(cfgOut)
-		if hasCompCfg {
-			jCount, jWild := parseComposerJSONCooldownIgnores(cooldown)
-			if jWild {
-				ignWild = true
-			}
-			if jCount > ignCount {
-				ignCount = jCount
-			}
-		}
+		ignCount, ignWild := parseComposerJSONCooldownIgnores(cooldown)
 		sec, secOK := parseComposerPeriodSeconds(cper)
 		// A period from the session is never printed (decision 54, ZFU2c-3).
 		secShown := strconv.Itoa(sec) + "s"
@@ -1826,59 +1840,61 @@ func (c *runCtx) checkComposer() {
 		}
 		switch {
 		case cper == "" || cper == "null":
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 				fmt.Sprintf("composer %s missing policy.cooldown.period >= %ds", verStr, wantSec),
 				rowMeta{class: ClassConfig})
-		case !secOK:
-			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports unparsed cooldown period from %s", verStr, cpsrc),
-				rowMeta{})
-		case sec == 0:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s cooldown period is 0 from %s (gate disabled)", verStr, cpsrc),
-				rowMeta{class: ClassConfig})
 		case !block:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 				fmt.Sprintf("composer %s cannot confirm policy.cooldown.block is enabled", verStr),
 				rowMeta{class: ClassConfig})
 		case ignWild:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 				fmt.Sprintf("composer %s global policy.cooldown.ignore contains a wildcard matching all packages", verStr),
 				rowMeta{class: ClassConfig})
+		case !secOK:
+			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has unparsed cooldown period from %s", verStr, cpsrc),
+				rowMeta{})
+		case sec == 0:
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s cooldown period is 0 from %s (gate disabled)", verStr, cpsrc),
+				rowMeta{class: ClassConfig})
 		case sec < wantSec:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
 				rowMeta{class: ClassConfig})
 		case ignCount > 0:
-			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports cooldown %s from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, secShown, cpsrc, ignCount),
+			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has cooldown %s from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, secShown, cpsrc, ignCount),
 				rowMeta{})
 		default:
-			c.report.add(StatusOK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%s from %s (want >= %ds)", verStr, secShown, cpsrc, wantSec),
+			c.report.add(StatusOK, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s (want >= %ds)", verStr, secShown, cpsrc, wantSec),
 				rowMeta{})
 		}
 	}
 
 	// Composer 2.8.6+ honors COMPOSER_SKIP_SCRIPTS=<comma-separated event names>.
 	skipRaw := strings.TrimSpace(c.env["COMPOSER_SKIP_SCRIPTS"])
-	if ver.Less(policy.MustVersion("2.8.6")) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer lifecycle scripts blocked",
+	if ver != nil && ver.Less(policy.MustVersion("2.8.6")) {
+		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
 			fmt.Sprintf("composer %s ignores COMPOSER_SKIP_SCRIPTS (needs >= 2.8.6 or Phase 3 wrapper)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else if skipRaw == "" {
-		c.report.add(StatusGAP, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
 			"COMPOSER_SKIP_SCRIPTS is not active in this shell (needs login shell env layer or Phase 3 wrapper)",
 			rowMeta{class: ClassToolchain})
 	} else if missing := missingComposerSkipEvents(skipRaw); len(missing) == 0 {
-		c.report.add(StatusOK, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusOK, EvidenceStatic, "composer lifecycle scripts blocked",
 			fmt.Sprintf("COMPOSER_SKIP_SCRIPTS covers core lifecycle events in this shell (composer %s)", verStr), rowMeta{})
 	} else {
-		c.report.add(StatusGAP, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
 			fmt.Sprintf("COMPOSER_SKIP_SCRIPTS is set in this shell but omits core event(s): %s (raw value omitted)", summarizeList(missing, 5)),
 			rowMeta{class: ClassConfig})
 	}
+}
 
+func (c *runCtx) checkComposerProject() {
 	hits, skipped := c.walkUpFiles("composer.json")
 	if len(hits) == 0 && len(skipped) == 0 {
 		c.absRow("composer repo config override", "no composer.json at or above working directory")
@@ -1905,9 +1921,8 @@ func (c *runCtx) checkComposer() {
 	}
 }
 
-// Composer merges auth.json as configuration, even for an explicit
-// file query. Accept normal authentication. A second policy source can
-// override entire groups without contributing any lines to the listing.
+// Composer merges auth.json as configuration. Accept normal authentication. A second policy source can
+// override entire groups.
 func (c *runCtx) composerAuthCompatible(dir string) bool {
 	if c.isRoot {
 		return false
@@ -1917,13 +1932,15 @@ func (c *runCtx) composerAuthCompatible(dir string) bool {
 		return isNotExist(err)
 	}
 	var doc any
-	if json.Unmarshal(data, &doc) != nil {
+	if !utf8.Valid(data) || json.Unmarshal(data, &doc) != nil {
 		return false
 	}
 	switch auth := doc.(type) {
 	case map[string]any:
-		for _, key := range []string{"audit", "policy", "allow-plugins"} {
-			if _, ok := auth[key]; ok {
+		for key := range auth {
+			group, _, _ := strings.Cut(key, ".")
+			switch group {
+			case "audit", "policy", "allow-plugins":
 				return false
 			}
 		}
@@ -1939,23 +1956,24 @@ func (c *runCtx) composerAuthCompatible(dir string) bool {
 // present in env or /etc/xdg exists, then ~/.composer; stops at the FIRST
 // existing directory without falling through past an empty/untrusted XDG
 // composer/ dir; P2B2-6, P2B3-2, P2B4-1).
-func (c *runCtx) readComposerGlobalConfig() ([]byte, string) {
+func (c *runCtx) readComposerGlobalConfig(legacy bool) ([]byte, string) {
 	if c.opts.Home == "" {
 		return nil, ""
 	}
 	var dirs []string
-	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
-		dirs = append(dirs, filepath.Join(x, "composer"))
-	} else if hasAnyXDGEnv(c.env) {
-		dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
-	} else {
-		dh, err := c.opts.Resolver.OpenDir("/etc/xdg", c.opts.Policy)
-		if err == nil {
-			dh.Close()
+	if !legacy {
+		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
+			dirs = append(dirs, filepath.Join(x, "composer"))
+		} else if hasAnyXDGEnv(c.env) {
 			dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
-		} else if !isNotExist(err) {
-			// /etc/xdg exists even if untrusted; PHP is_dir('/etc/xdg') still returns true.
-			dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
+		} else {
+			xdg, err := composer.HasXDG(c.opts.Resolver)
+			if err != nil {
+				return nil, ""
+			}
+			if xdg {
+				dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
+			}
 		}
 	}
 	dirs = append(dirs, filepath.Join(c.opts.Home, ".composer"))
@@ -2050,7 +2068,14 @@ func parseComposerJSONCooldownIgnores(cd map[string]any) (count int, wildcard bo
 		}
 	case map[string]any:
 		for k, v := range x {
+			// PHP treats canonical integer keys as list indexes. Composer
+			// 2.11.0/3/4 accepted a one-day release under a seven-day cutoff
+			// with {"0":"*"} but not {"02":"*"} (Linux, 2026-12-19).
 			pat := strings.TrimSpace(k)
+			if composerIndex(k) {
+				item, _ := v.(string)
+				pat = strings.TrimSpace(item)
+			}
 			if pat == "" {
 				continue
 			}
@@ -2095,99 +2120,6 @@ func scanComposerJSONOverrides(data []byte) (keys []string, uncertain bool) {
 	return keys, uncertain
 }
 
-func parseComposerVal(out, key string) string {
-	prefix := "[" + key + "]"
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, prefix) {
-			continue
-		}
-		rest := strings.TrimSpace(strings.TrimPrefix(t, prefix))
-		// Strip trailing " (source)" annotation if present (composer --source).
-		if idx := strings.LastIndex(rest, " ("); idx >= 0 && strings.HasSuffix(rest, ")") {
-			rest = strings.TrimSpace(rest[:idx])
-		}
-		return rest
-	}
-	return ""
-}
-
-func parseComposerAllowPlugins(out string) (top string, allowedCount int) {
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "[allow-plugins") {
-			continue
-		}
-		closeIdx := strings.IndexByte(t, ']')
-		if closeIdx < 0 {
-			continue
-		}
-		k := t[1:closeIdx]
-		val := strings.TrimSpace(t[closeIdx+1:])
-		if idx := strings.LastIndex(val, " ("); idx >= 0 && strings.HasSuffix(val, ")") {
-			val = strings.TrimSpace(val[:idx])
-		}
-		if k == "allow-plugins" {
-			top = val
-		} else if strings.HasPrefix(k, "allow-plugins.") && val != "false" {
-			allowedCount++
-		}
-	}
-	return top, allowedCount
-}
-
-func parseComposerCooldownIgnores(out string) (count int, wildcard bool) {
-	seen := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "[policy.cooldown.ignore") {
-			continue
-		}
-		closeIdx := strings.IndexByte(t, ']')
-		if closeIdx < 0 {
-			continue
-		}
-		k := t[1:closeIdx]
-		val := strings.TrimSpace(t[closeIdx+1:])
-		if idx := strings.LastIndex(val, " ("); idx >= 0 && strings.HasSuffix(val, ")") {
-			val = strings.TrimSpace(val[:idx])
-		}
-		if k == "policy.cooldown.ignore" {
-			if val == "" || val == "[]" || val == "{}" || val == "false" {
-				continue
-			}
-			// Real composer 2.11.3 formats JSON arrays as `[*]`, `[*/*]`, `[a/b, *]` (P2B1-8).
-			inner := val
-			if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
-				inner = strings.TrimSpace(inner[1 : len(inner)-1])
-			}
-			if inner == "" {
-				continue
-			}
-			for _, part := range strings.Split(inner, ",") {
-				elem := strings.Trim(strings.TrimSpace(part), `"'`)
-				if elem == "" {
-					continue
-				}
-				if isComposerAllWildcard(elem) {
-					wildcard = true
-				}
-				seen[elem] = true
-			}
-			continue
-		}
-		if strings.HasPrefix(k, "policy.cooldown.ignore.") {
-			pat := strings.TrimPrefix(k, "policy.cooldown.ignore.")
-			rootPat, _, _ := strings.Cut(pat, ".")
-			if isComposerAllWildcard(pat) || isComposerAllWildcard(rootPat) || isComposerAllWildcard(val) {
-				wildcard = true
-			}
-			seen[rootPat] = true
-		}
-	}
-	return len(seen), wildcard
-}
-
 func isComposerFalsy(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "0", "false", "no", "off":
@@ -2196,14 +2128,14 @@ func isComposerFalsy(v string) bool {
 	return false
 }
 
-func composerPolicyDisabled(cfgOut string, env map[string]string) (bool, string) {
+func composerPolicyDisabled(disabled bool, env map[string]string) (bool, string) {
 	if ev := strings.TrimSpace(env["COMPOSER_POLICY"]); ev != "" {
 		if isComposerFalsy(ev) {
 			return true, "COMPOSER_POLICY disables policy checks"
 		}
 		return false, ""
 	}
-	if parseComposerVal(cfgOut, "policy") == "false" {
+	if disabled {
 		return true, "global config sets policy=false"
 	}
 	return false, ""

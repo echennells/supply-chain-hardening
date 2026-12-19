@@ -120,6 +120,7 @@ var purePkgs = map[string]string{
 	"context":         "cancellation values",
 	"crypto/rand":     "the kernel's random source (getrandom); no path, no environment",
 	"crypto/sha256":   "hashing",
+	"embed":           "compiler-supplied bytes only, no host filesystem or environment access",
 	"encoding/binary": "byte-order decoding",
 	"encoding/hex":    "hex encoding",
 	"encoding/json":   "JSON over values it is given",
@@ -295,7 +296,7 @@ var ambientAllow = map[string]allow{
 		in: []string{"cmd/sch.accountHome"}},
 
 	// Build facts.
-	"runtime.GOOS":             {why: whyVer + " and Darwin Library paths (pnpm, go/env, pip, Poetry) in user planner", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs"}},
+	"runtime.GOOS":             {why: whyVer + " and fixed platform paths for the user planner and packaged Composer on Linux", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs", "internal/composer.System"}},
 	"runtime.GOARCH":           {why: whyVer, in: inVer},
 	"runtime.Version":          {why: whyVer, in: inVer},
 	"debug.ReadBuildInfo":      {why: whyVer, in: inVer},

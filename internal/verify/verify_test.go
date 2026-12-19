@@ -5,6 +5,7 @@ package verify
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -183,10 +184,10 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/etc/profile.d", "/usr", "/usr/bin", "/usr/local/go/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle", "/home/u/proj")
-	tr.File("/home/u/.composer/config.json", `{"config":{"allow-plugins":{}}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"allow-plugins":{},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 	// Fake trusted executables.
-	for _, p := range []string{"/usr/bin/npm", "/usr/bin/uv", "/usr/bin/python3", "/usr/local/go/bin/go", "/usr/bin/composer", "/usr/bin/bundle"} {
-		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+	for _, p := range []string{"/usr/bin/npm", "/usr/bin/uv", "/usr/bin/python3", "/usr/local/go/bin/go", "/usr/bin/composer", "/usr/bin/php", "/usr/bin/bundle"} {
+		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
 	// User record with home_only=false, but /etc/npmrc and root record are MISSING -> rebuild drift GAP!
 	tr.File("/home/u/.config/supply-chain-hardening/record.json",
@@ -249,11 +250,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 				return "local", true
 			case strings.HasSuffix(bin, "/go") && strings.HasPrefix(joined, "env -json"):
 				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "--version"):
-				return "Composer version 2.11.3 2026-12-01\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(joined, "config --list --file"):
-				// Matches real composer 2.11.3: empty allow-plugins {} emits NO line.
-				return "[audit.abandoned] fail\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[secure-http] true\n", true
+
 			case strings.HasSuffix(bin, "/bundle") && joined == "--version":
 				return "Bundler version 2.4.20\n", true
 			}
@@ -523,9 +520,9 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle")
-	tr.File("/home/u/.composer/config.json", `{"config":{}}`, 0, 0, 0o644)
-	for _, p := range []string{"/usr/bin/composer", "/usr/bin/python3", "/usr/bin/yarn", "/usr/bin/bun", "/usr/bin/bundle", "/usr/bin/uv"} {
-		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"allow-plugins":{"acme/priv-plugin":true},"policy":{"cooldown":{"period":172800,"block":true,"ignore":["acme/priv-pkg"]}}}}`, 0, 0, 0o644)
+	for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/yarn", "/usr/bin/bun", "/usr/bin/bundle", "/usr/bin/uv"} {
+		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
 	// Corrupt user record must emit WEAK PRESENT rather than silently vanish.
 	tr.File("/home/u/.config/supply-chain-hardening/record.json", "{not-json", 0, 0, 0o644)
@@ -556,10 +553,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 			j := strings.Join(args, " ")
 			switch {
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
-				return "Composer version 2.11.3 2026-12-01\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
-				return "[allow-plugins.acme/priv-plugin] true\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[policy.cooldown.ignore.acme/priv-pkg] 1\n", true
+
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -633,9 +627,9 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.composer")
-	tr.File("/home/u/.composer/config.json", `{"config":{}}`, 0, 0, 0o644)
-	for _, p := range []string{"/usr/bin/composer", "/usr/bin/python3", "/usr/bin/yarn"} {
-		tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":false}}`, 0, 0, 0o644)
+	for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/yarn"} {
+		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
 	r, err := trust.Open(tr.Root)
 	if err != nil {
@@ -651,14 +645,15 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 		EUID:     1000,
 		Home:     "/home/u",
 		Now:      fixedNow,
-		Env:      map[string]string{"PATH": "/usr/bin"},
+		Env: map[string]string{
+			"PATH":                            "/usr/bin",
+			"COMPOSER_POLICY_COOLDOWN_PERIOD": "172800",
+			"COMPOSER_POLICY_COOLDOWN_BLOCK":  "1",
+		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 			j := strings.Join(args, " ")
 			switch {
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
-				return "Composer version 2.11.3\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
-				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n", true
+
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.0.1 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -675,10 +670,10 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			return "", false
 		},
 	})
-	if row := findRow(t, rep, "composer audit blocking"); row.Status != StatusGAP {
+	if row := findRow(t, rep, "composer audit blocking"); row.Status != StatusGAP || !strings.Contains(row.Detail, "policy=false") {
 		t.Fatalf("composer policy=false audit = %+v; want GAP", row)
 	}
-	if row := findRow(t, rep, "composer publish-age gate"); row.Status != StatusGAP {
+	if row := findRow(t, rep, "composer publish-age gate"); row.Status != StatusGAP || !strings.Contains(row.Detail, "policy=false") {
 		t.Fatalf("composer policy=false cooldown = %+v; want GAP", row)
 	}
 	if row := findRow(t, rep, "pip native age gate"); row.Status != StatusGAP {
@@ -703,13 +698,6 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			"COMPOSER_POLICY_COOLDOWN_BLOCK":  "1",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
-			switch {
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
-				return "Composer version 2.11.3\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
-				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.block] false\n", true
-			}
 			return "", false
 		},
 	})
@@ -734,9 +722,9 @@ func TestSanitizeTextAndPureParsers(t *testing.T) {
 		[]envVar{{"A", "1", true}, {"B", "", false}, {"Q", "[]", true}, {"pnpm_config_minimum_release_age", "2880", true}}) {
 		t.Fatalf("parseExportedEnv = %v", vars)
 	}
-	for _, line := range []string{"[policy.cooldown.ignore] [*]", "[policy.cooldown.ignore] [*/*]", "[policy.cooldown.ignore] [acme/a, *]"} {
-		if cnt, wild := parseComposerCooldownIgnores(line); !wild || cnt == 0 {
-			t.Fatalf("parseComposerCooldownIgnores(%q) = (%d, %v); want wildcard=true", line, cnt, wild)
+	for _, items := range [][]any{{"*"}, {"*/*"}, {"acme/a", "*"}} {
+		if cnt, wild := parseComposerJSONCooldownIgnores(map[string]any{"ignore": items}); !wild || cnt == 0 {
+			t.Errorf("wildcard missed: %v", items)
 		}
 	}
 	for _, tc := range []struct {
@@ -816,8 +804,8 @@ func TestRound1RegressionFixes(t *testing.T) {
 	t.Run("pnpm tier pip fallback nuget env overrides composer no-file", func(t *testing.T) {
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/bin", "/usr/local/bin", "/home/u/.config/pip", "/home/u/.config/supply-chain-hardening", "/home/u/.nuget/NuGet", "/home/u/.m2", "/home/u/.cargo")
-		for _, p := range []string{"/usr/bin/pnpm", "/usr/bin/python3", "/usr/bin/go", "/usr/bin/composer", "/usr/bin/npm", "/usr/bin/dotnet", "/usr/bin/mvn", "/usr/bin/cargo"} {
-			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+		for _, p := range []string{"/usr/bin/pnpm", "/usr/bin/python3", "/usr/bin/go", "/usr/bin/composer", "/usr/bin/php", "/usr/bin/npm", "/usr/bin/dotnet", "/usr/bin/mvn", "/usr/bin/cargo"} {
+			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 		}
 		tr.File("/home/u/.config/supply-chain-hardening/record.json",
 			`{"schema":"sch.record/v1","intent":{"applied_at":"2026-12-08T00:00:00Z","release_age_hours":48,"pnpm_block_exotic_subdeps":true,"home_only":true},"files":{}}`,
@@ -866,10 +854,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 					return "local", true
 				case strings.HasSuffix(bin, "/go") && strings.HasPrefix(j, "env -json"):
 					return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":""}`, true
-				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
-					return "Composer version 2.11.3\n", true
-				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
-					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[policy.cooldown.ignore] [*]\n", true
+
 				case strings.HasSuffix(bin, "/npm") && j == "--version":
 					return "11.21.3\n", true
 				case strings.HasSuffix(bin, "/npm") && strings.HasPrefix(j, "config list --json"):
@@ -908,8 +893,8 @@ func TestRound1RegressionFixes(t *testing.T) {
 		tr.Dir("/tmp", 0, 0, 0o1777)
 		tr.Dir("/tmp/hostile", testfs.UID, testfs.UserGID, 0o755)
 		tr.File("/tmp/hostile/.npmrc", "ignore-scripts=false\n", testfs.UID, testfs.UserGID, 0o644)
-		for _, p := range []string{"/usr/bin/npm", "/usr/bin/yarn", "/usr/bin/pnpm", "/usr/bin/composer"} {
-			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+		for _, p := range []string{"/usr/bin/npm", "/usr/bin/yarn", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/php"} {
+			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 		}
 		tr.File("/home/u/p1/.npmrc", "\xef\xbb\xbf; c\r\"ignore\\u002dscripts\"=false\nbefore\n", 0, 0, 0o644)
 		tr.File("/home/u/p1/.yarnrc.yml", "--- {enableScripts: true}\n", 0, 0, 0o644)
@@ -924,14 +909,10 @@ func TestRound1RegressionFixes(t *testing.T) {
 		stub := func(bin string, _ []string, args ...string) (string, bool) {
 			j := strings.Join(args, " ")
 			if j == "--version" || strings.Contains(j, "--version") {
-				if strings.HasSuffix(bin, "/composer") {
-					return "Composer version 2.11.3\n", true
-				}
+
 				return "11.21.3\n", true
 			}
-			if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file") {
-				return "[secure-http] true\n", true
-			}
+
 			return "", false
 		}
 		rep1 := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/p1", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
@@ -1021,13 +1002,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 		t.Fatalf("harmless YAML flagged: keys=%v unc=%v", keys, unc)
 	}
 
-	// P2B2-2: Composer object-map wildcard ignores (list + JSON).
-	if _, wild := parseComposerCooldownIgnores("[policy.cooldown.ignore.*.reason] bypass\n"); !wild {
-		t.Fatal("ignore.*.reason not flagged wildcard")
-	}
-	if _, wild := parseComposerCooldownIgnores("[policy.cooldown.ignore.*/*.reason] bypass\n"); !wild {
-		t.Fatal("ignore.*/*.reason not flagged wildcard")
-	}
+	// P2B2-2: Composer object-map wildcard ignores.
 	for _, raw := range []string{
 		`{"config":{"policy":{"cooldown":{"ignore":{"*":{}}}}}}`,
 		`{"config":{"policy":{"cooldown":{"ignore":{"*/*":{}}}}}}`,
@@ -1057,8 +1032,8 @@ func TestRound2RegressionFixes(t *testing.T) {
 	t.Run("env overrides composer maps no-write and pip overflow", func(t *testing.T) {
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/bin", "/home/u/.composer", "/home/u/.nuget/NuGet", testPoetryDir(), "/home/u/.bundle", "/home/u/.cargo")
-		for _, p := range []string{"/usr/bin/npm", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/python3", "/usr/bin/poetry", "/usr/bin/bundle", "/usr/bin/dotnet", "/usr/bin/cargo"} {
-			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+		for _, p := range []string{"/usr/bin/npm", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/poetry", "/usr/bin/bundle", "/usr/bin/dotnet", "/usr/bin/cargo"} {
+			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 		}
 		// Composer global config.json with empty-object wildcard `{"*": {}}` (flattens to no --list line!).
 		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"*":{}}}}}}`, 0, 0, 0o644)
@@ -1105,10 +1080,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 					return "2880\n", true
 				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "exotic"):
 					return "true\n", true
-				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
-					return "Composer version 2.11.3\n", true
-				case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
-					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /x/pip\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -1151,13 +1123,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
-				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version") {
-					return "Composer version 2.11.3\n", true
-				}
-				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file") {
-					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
-				}
+
 				return "", false
 			},
 		})
@@ -1171,13 +1137,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
-				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version") {
-					return "Composer version 2.11.3\n", true
-				}
-				if strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file") {
-					return "[policy.cooldown.period] 60\n[policy.cooldown.block] true\n[policy.cooldown.ignore] [acme/a]\n", true
-				}
+
 				return "", false
 			},
 		})
@@ -1186,35 +1146,22 @@ func TestRound2RegressionFixes(t *testing.T) {
 		}
 	})
 
-	// P2B2-6: missing global composer config.json must NOT invoke `config --list --file`.
-	t.Run("composer missing global config skips --list --file", func(t *testing.T) {
+	// P2B2-6: missing global composer config.json must not start any program.
+	t.Run("composer missing global config", func(t *testing.T) {
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/bin", "/home/u")
-		tr.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		tr.File("/usr/bin/composer", composerFixture("2.11.3"), 0, 0, 0o755)
 		r, err := trust.Open(tr.Root)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		calledList := false
 		rep := Run(Options{
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
-			Env: map[string]string{"PATH": "/usr/bin"},
-			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
-				if strings.Contains(j, "--version") {
-					return "Composer version 2.11.3\n", true
-				}
-				if slices.Contains(args, "config") {
-					calledList = true
-					return "", true
-				}
-				return "", false
-			},
+			Env:       map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: func(string, []string, ...string) (string, bool) { t.Fatal("unexpected program"); return "", false },
 		})
-		if calledList {
-			t.Fatal("composer config --list --file ran despite missing global config.json")
-		}
 		if row := findRow(t, rep, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("composer config in effect = %+v; want GAP", row)
 		}
@@ -1298,11 +1245,8 @@ func TestRound3RegressionFixes(t *testing.T) {
 		if _, w := parseComposerJSONCooldownIgnores(composerTestCooldown([]byte(`{"config":{"policy":{"cooldown":{"ignore":{"` + allPat + `":{}}}}}}`))); !w {
 			t.Errorf("JSON wildcard missed %q", allPat)
 		}
-		if _, w := parseComposerCooldownIgnores("[policy.cooldown.ignore] [" + allPat + "]\n"); !w {
+		if _, w := parseComposerJSONCooldownIgnores(map[string]any{"ignore": []any{allPat}}); !w {
 			t.Errorf("array wildcard missed %q", allPat)
-		}
-		if _, w := parseComposerCooldownIgnores("[policy.cooldown.ignore." + allPat + ".reason] bypass\n"); !w {
-			t.Errorf("subkey wildcard missed %q", allPat)
 		}
 	}
 	for _, scoped := range []string{"vendor/*", "*/pkg", "acme/a", "vendor/**"} {
@@ -1322,7 +1266,8 @@ func TestRound3RegressionFixes(t *testing.T) {
 	t.Run("composer xdg precedence and no empty-dir fallthrough", func(t *testing.T) {
 		tr := testfs.New(t)
 		tr.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
-		tr.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		tr.File("/usr/bin/composer", composerFixture("2.11.3"), 0, 0, 0o755)
 		// (a) Active ~/.config/composer/config.json has {"**": {}}, inactive ~/.composer/config.json is clean -> GAP!
 		tr.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"**":{}}}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
@@ -1331,12 +1276,9 @@ func TestRound3RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		compStub := func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
-			if strings.Contains(j, "--version") {
-				return "Composer version 2.11.3\n", true
-			}
-			return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+		compStub := func(string, []string, ...string) (string, bool) {
+			t.Fatal("unexpected Composer subprocess")
+			return "", false
 		}
 		repA := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
 		if row := findRow(t, repA, "composer publish-age gate"); row.Status != StatusGAP {
@@ -1346,7 +1288,8 @@ func TestRound3RegressionFixes(t *testing.T) {
 		// (b) Empty ~/.composer dir + valid ~/.config/composer/config.json -> OK!
 		tr2 := testfs.New(t)
 		tr2.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
-		tr2.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr2.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		tr2.File("/usr/bin/composer", composerFixture("2.11.3"), 0, 0, 0o755)
 		tr2.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r2, _ := trust.Open(tr2.Root)
 		defer r2.Close()
@@ -1355,27 +1298,19 @@ func TestRound3RegressionFixes(t *testing.T) {
 			t.Fatalf("case (b) valid XDG config with empty ~/.composer = %+v; want OK", row)
 		}
 
-		// (c) Empty XDG composer/ dir + populated ~/.composer/config.json -> GAP and NO --list --file call!
+		// (c) Empty XDG composer/ dir + populated ~/.composer/config.json -> GAP.
 		tr3 := testfs.New(t)
 		tr3.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
-		tr3.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr3.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		tr3.File("/usr/bin/composer", composerFixture("2.11.3"), 0, 0, 0o755)
 		tr3.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r3, _ := trust.Open(tr3.Root)
 		defer r3.Close()
-		calledList := false
 		repC := Run(Options{
 			Resolver: r3, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
-			Env: map[string]string{"PATH": "/usr/bin"},
-			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				if slices.Contains(args, "config") {
-					calledList = true
-				}
-				return compStub(bin, nil, args...)
-			},
+			Env:       map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: compStub,
 		})
-		if calledList {
-			t.Fatal("case (c) called composer config --list --file despite empty active XDG composer dir")
-		}
 		if row := findRow(t, repC, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("case (c) empty active XDG dir = %+v; want GAP", row)
 		}
@@ -1384,24 +1319,16 @@ func TestRound3RegressionFixes(t *testing.T) {
 		tr4 := testfs.New(t)
 		tr4.Dirs("/etc/xdg", "/usr/bin", "/home/u/.config", "/home/u/.composer")
 		tr4.Dir("/home/u/.config/composer", 0, 0, 0o777)
-		tr4.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr4.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		tr4.File("/usr/bin/composer", composerFixture("2.11.3"), 0, 0, 0o755)
 		tr4.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r4, _ := trust.Open(tr4.Root)
 		defer r4.Close()
-		calledList4 := false
 		repD := Run(Options{
 			Resolver: r4, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
-			Env: map[string]string{"PATH": "/usr/bin"},
-			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				if slices.Contains(args, "config") {
-					calledList4 = true
-				}
-				return compStub(bin, nil, args...)
-			},
+			Env:       map[string]string{"PATH": "/usr/bin"},
+			RunToolFn: compStub,
 		})
-		if calledList4 {
-			t.Fatal("case (d) called composer config --list --file despite untrusted XDG composer dir")
-		}
 		if row := findRow(t, repD, "composer config in effect"); row.Status != StatusGAP {
 			t.Fatalf("case (d) untrusted XDG dir = %+v; want GAP", row)
 		}
@@ -1410,25 +1337,17 @@ func TestRound3RegressionFixes(t *testing.T) {
 		// triggers Composer Factory::useXdg() -> reads ~/.config/composer and asks about that file.
 		tr5 := testfs.New(t)
 		tr5.Dirs("/etc", "/usr/bin", "/home/u/.config/composer", "/home/u/.composer")
-		tr5.File("/usr/bin/composer", "#!/bin/sh\n", 0, 0, 0o755)
+		tr5.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		tr5.File("/usr/bin/composer", composerFixture("2.11.3"), 0, 0, 0o755)
 		tr5.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"**":{}}}}}}`, 0, 0, 0o644)
 		tr5.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r5, _ := trust.Open(tr5.Root)
 		defer r5.Close()
-		sawXDG := false
 		repE := Run(Options{
 			Resolver: r5, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
-			Env: map[string]string{"PATH": "/usr/bin", "XDG_CACHE_HOME": ""},
-			RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
-				if slices.Contains(args, "config") && slices.Contains(args, tr5.Root+"/home/u/.config/composer/config.json") {
-					sawXDG = true
-				}
-				return compStub(bin, env, args...)
-			},
+			Env:       map[string]string{"PATH": "/usr/bin", "XDG_CACHE_HOME": ""},
+			RunToolFn: compStub,
 		})
-		if !sawXDG {
-			t.Fatal("case (e) P2B4-1 did not select the XDG file for the Composer query")
-		}
 		if row := findRow(t, repE, "composer publish-age gate"); row.Status != StatusGAP {
 			t.Fatalf("case (e) P2B4-1 XDG_CACHE_HOME active XDG wildcard = %+v; want GAP", row)
 		}
@@ -1438,10 +1357,10 @@ func TestRound3RegressionFixes(t *testing.T) {
 	t.Run("isolated composer env pnpm exclude and uv pyproject", func(t *testing.T) {
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/bin", "/home/u/.composer", "/home/u/.config/uv", "/home/u/proj")
-		for _, p := range []string{"/usr/bin/composer", "/usr/bin/pnpm", "/usr/bin/uv"} {
-			tr.File(p, "#!/bin/sh\n", 0, 0, 0o755)
+		for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/pnpm", "/usr/bin/uv"} {
+			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 		}
-		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"48 hours\"\n", 0, 0, 0o644)
 		tr.File("/home/u/proj/pyproject.toml", "[tool.uv.pip]\nno-build = false\n", 0, 0, 0o644)
 		r, err := trust.Open(tr.Root)
@@ -1452,10 +1371,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		stub := func(bin string, _ []string, args ...string) (string, bool) {
 			j := strings.Join(args, " ")
 			switch {
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "--version"):
-				return "Composer version 2.11.3\n", true
-			case strings.HasSuffix(bin, "/composer") && strings.Contains(j, "config --list --file"):
-				return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
+
 			case strings.HasSuffix(bin, "/pnpm") && j == "--version":
 				return "10.30.0\n", true
 			case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "ignore-scripts"):

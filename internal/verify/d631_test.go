@@ -67,8 +67,11 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
 	tr.Dirs(dirs...)
 	for name := range s.tools {
+		if name == "composer" {
+			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		}
 		if _, ok := s.links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, "#!/bin/sh\n", 0, 0, 0o755)
+			tr.File("/usr/bin/"+name, testProgram(name, s.tools[name]), 0, 0, 0o755)
 		}
 	}
 	for p, body := range s.files {
@@ -115,7 +118,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 				*s.ran = append(*s.ran, strings.TrimPrefix(bin, tr.Root))
 			}
 			mu.Unlock()
-			a := testQueryArgs(tr.Root, args)
+			a := strings.Join(args, " ")
 			if s.answer != nil {
 				if out, ok, done := s.answer(tool, env, a); done {
 					return out, ok

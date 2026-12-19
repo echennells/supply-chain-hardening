@@ -1,0 +1,54 @@
+//go:build linux || darwin
+
+package probe
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+
+	"github.com/echennells/supply-chain-hardening/internal/composer"
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
+)
+
+// ComposerCatalog maps a tested PHAR's SHA-256 digest to its release.
+type ComposerCatalog map[string]string
+
+// ComposerBuilds returns the offline compatibility table.
+func ComposerBuilds() ComposerCatalog {
+	return composer.Archives()
+}
+
+// Identify reads the selected executable through a trusted descriptor.
+// For a system launcher, also check the root-trusted implementation.
+// The boolean distinguishes an unknown build from an unsafe lookup.
+func (builds ComposerCatalog) Identify(r *trust.Resolver, pol trust.Policy, path string) (composer.Build, bool) {
+	const limit = 8 << 20
+	f, err := r.OpenFile(path, pol)
+	if err != nil {
+		return composer.Build{}, false
+	}
+	defer f.Close()
+	info := f.Info()
+	if !info.IsRegular() || info.Mode&0111 == 0 || info.Size <= 0 || info.Size > limit {
+		return composer.Build{}, false
+	}
+	sum := sha256.New()
+	n, err := io.Copy(sum, io.LimitReader(f.File(), limit+1))
+	if err != nil || n != info.Size {
+		return composer.Build{}, false
+	}
+	version, ok := builds[hex.EncodeToString(sum.Sum(nil))]
+	if !ok {
+		if f.Path() == composer.Launcher {
+			return composer.System(r), true
+		}
+		return composer.Build{}, true
+	}
+	v, err := policy.ParseVersion(version)
+	if err != nil {
+		return composer.Build{}, false
+	}
+	return composer.Build{Version: &v}, true
+}

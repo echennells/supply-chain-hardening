@@ -87,7 +87,7 @@ type runCtx struct {
 	checkedTools     map[string]string // tool -> virtual path graded
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
-	composerVer      policy.Version    // reported Composer version, nil when unknown
+	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
 	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 )
@@ -59,6 +60,26 @@ func composerInvalidSettingName(env map[string]string, ver policy.Version) strin
 		}
 	}
 	return ""
+}
+
+func (file composerFileSettings) invalidInput(ver policy.Version, env map[string]string) string {
+	if name := composerInvalidSettingName(env, ver); name != "" {
+		return name
+	}
+	return file.invalidSetting(ver, env)
+}
+
+// For an unknown build, check each distinct audit reader. Legacy flags,
+// the session alias, modern sections and cooldown validation entered at
+// different releases. An invalid input prevents constructing the policy.
+func (file composerFileSettings) auditGapAcrossReaders(env map[string]string) bool {
+	for _, release := range []string{"2.9.0", "2.9.2", "2.10.0", "2.11.0"} {
+		ver := policy.MustVersion(release)
+		if file.invalidInput(ver, env) == "" && file.auditStatus(env, ver) != StatusGAP {
+			return false
+		}
+	}
+	return true
 }
 
 func composerIndex(key string) bool {
@@ -135,7 +156,8 @@ func invalidComposerRules(rules any, packages bool) bool {
 }
 
 type composerFileSettings struct {
-	valid         bool
+	valid, off    bool
+	pluginsDenied bool
 	policy, audit map[string]any
 }
 
@@ -145,13 +167,41 @@ func parseComposerFile(data []byte) composerFileSettings {
 	var doc map[string]any
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if !json.Valid(data) || dec.Decode(&doc) != nil {
+	if !utf8.Valid(data) || !json.Valid(data) || dec.Decode(&doc) != nil {
 		return composerFileSettings{}
 	}
 	cfg, _ := doc["config"].(map[string]any)
 	pol, _ := cfg["policy"].(map[string]any)
 	audit, _ := cfg["audit"].(map[string]any)
-	return composerFileSettings{valid: doc != nil, policy: pol, audit: audit}
+	plugins, set := cfg["allow-plugins"]
+	_, hasConfig := doc["config"]
+	_, hasAudit := cfg["audit"]
+	if doc == nil || (hasConfig && cfg == nil) || (hasAudit && audit == nil) {
+		return composerFileSettings{}
+	}
+	if value, ok := cfg["policy"]; ok && pol == nil && value != true && value != false {
+		return composerFileSettings{}
+	}
+	return composerFileSettings{valid: true, off: cfg["policy"] == false, policy: pol, audit: audit, pluginsDenied: !set || composerPluginsDenied(plugins)}
+}
+
+// A second flattened listing entry can obscure the real permission.
+// Accept only a blanket denial, an empty list or a map of denials.
+func composerPluginsDenied(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return !v
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		for _, permission := range v {
+			if permission != false {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // The policy is constructed once. A rejected input prevents both
@@ -233,7 +283,7 @@ func composerOptionApplies(key string, ver policy.Version, env map[string]string
 	return !ver.Less(policy.MustVersion("2.10.0"))
 }
 
-func (file composerFileSettings) auditStatus(out string, env map[string]string, ver policy.Version) string {
+func (file composerFileSettings) auditStatus(env map[string]string, ver policy.Version) string {
 	if !file.valid {
 		return StatusGAP
 	}
@@ -258,29 +308,21 @@ func (file composerFileSettings) auditStatus(out string, env map[string]string, 
 		enabled := advisory
 		switch {
 		case !selected:
-			if v := parseComposerVal(out, "audit."+legacyKey); v != "" {
-				enabled = v == "true"
-			} else if _, explicit := audit[legacyKey]; explicit {
-				return StatusGAP
+			if flag, explicit := audit[legacyKey]; explicit {
+				enabled = flag == true || (!modern && flag == "true")
 			}
 		case raw == false:
 			enabled = false
 		case section != nil:
 			if flag, explicit := section["block"]; explicit {
 				value, ok := flag.(bool)
-				if !ok || value && parseComposerVal(out, "policy."+group+".block") != "true" {
+				if !ok {
 					return StatusGAP
 				}
 				enabled = value
 			}
 		case raw != true:
 			return StatusGAP
-		}
-		if modern {
-			key := "policy." + group
-			if parseComposerVal(out, key) == "false" || parseComposerVal(out, key+".block") == "false" {
-				enabled = false
-			}
 		}
 		if !composerGroupEnabled(group, enabled, selected, ver, env) {
 			return StatusGAP
