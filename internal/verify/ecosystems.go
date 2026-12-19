@@ -1530,8 +1530,12 @@ func (c *runCtx) checkGo() {
 	// tried to download go1.99.0, `go env GOTOOLCHAIN` printed it). So the
 	// verifier asks that alone, and pins GOTOOLCHAIN=local for the rest: it
 	// downloads nothing and runs no go but the one it judged.
-	tcOut, tcOK := c.runTool(bin, c.childEnv, "env", "GOTOOLCHAIN")
-	goEnv := append(append([]string{}, c.childEnv...), "GOTOOLCHAIN=local")
+	// MEASURED on Linux, Go 1.25.14: GOTELEMETRY=off alone still
+	// initializes counters and starts a telemetry helper. Redirect only
+	// the counter directory, keeping the real HOME, XDG and go/env.
+	queryEnv := append(c.childEnv[:len(c.childEnv):len(c.childEnv)], "TEST_TELEMETRY_DIR=/dev/null")
+	tcOut, tcOK := c.runTool(bin, queryEnv, "env", "GOTOOLCHAIN")
+	goEnv := append(queryEnv, "GOTOOLCHAIN=local")
 	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
 	vals := map[string]string{}
 	// The two commands are independent. A failed or truncated JSON

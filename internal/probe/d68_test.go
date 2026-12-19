@@ -108,7 +108,7 @@ func TestD68_ToolGatesFindAnyCopy(t *testing.T) {
 			if tc.javaHome != "" {
 				env["JAVA_HOME"] = tc.javaHome
 			}
-			got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+			got := runWith(res, trust.User(testfs.UID), "/home/u", "/", testfs.UID, env, sys)
 			if g := (want{got.HasMaven, got.HasGradle, got.HasDotnet}); g != tc.want {
 				t.Errorf("gates (maven, gradle, dotnet) = %+v, want %+v", g, tc.want)
 			}
@@ -122,7 +122,7 @@ func TestD68_ToolGatesFindAnyCopy(t *testing.T) {
 	// kept, as decision 68 keeps what v3 writes beyond v2.
 	fixed := *sys
 	fixed.binDirs = []string{"/opt/homebrew/bin", "/usr/bin"}
-	got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, map[string]string{"PATH": "/usr/bin"}, &fixed)
+	got := runWith(res, trust.User(testfs.UID), "/home/u", "/", testfs.UID, map[string]string{"PATH": "/usr/bin"}, &fixed)
 	if !got.HasMaven || got.HasGradle || got.HasDotnet {
 		t.Errorf("mvn in a fixed search directory: gates (maven, gradle, dotnet) = (%v, %v, %v), want (true, false, false)", got.HasMaven, got.HasGradle, got.HasDotnet)
 	}

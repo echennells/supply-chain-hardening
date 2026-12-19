@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"path/filepath"
+	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/composer"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -51,4 +53,29 @@ func (builds ComposerCatalog) Identify(r *trust.Resolver, pol trust.Policy, path
 		return composer.Build{}, false
 	}
 	return composer.Build{Version: &v}, true
+}
+
+var composerBuilds = ComposerBuilds()
+
+// Follow the user's absolute PATH first. A launcher with unknown contents
+// cannot borrow the version of a different archive later in the search.
+func (s *toolSearch) composer(dirs []string) (composer.Build, bool) {
+	for _, dir := range dirs {
+		path := strings.TrimSuffix(dir, "/") + "/composer"
+		f, err := s.projects.location(path)
+		if err != nil || !f.Exec {
+			continue
+		}
+		if !isCleanAbsPath(path) || s.projects.WorkDir == "" || s.projects.Contains(filepath.Clean(dir)) || s.projects.Contains(filepath.Dir(f.Path)) {
+			s.withheld = true
+			return composer.Build{}, false
+		}
+		v, ok := composerBuilds.Identify(s.r, s.pol, path)
+		if !ok {
+			s.withheld = true
+			return composer.Build{}, false
+		}
+		return v, v.Version == nil
+	}
+	return composer.Build{}, false
 }

@@ -118,7 +118,7 @@ type runCtx struct {
 	// directories seen, and why verify did not ask each tool it did not ask.
 	pathEntries []pathEntry
 	cwdPath     bool
-	projectSeen map[string]bool
+	projects    *probe.ProjectPaths
 	d66         map[string]string
 	report      *Report
 	skipWorkdir bool
@@ -223,14 +223,9 @@ func Run(opts Options) Report {
 		// directories, in its order, whoever else could write them; the
 		// fixed search directories after them, and the copy verify picks
 		// where the shell would run none, stay ones it trusts.
-		// Getwd can preserve a symlink from PWD. Use the physical working
-		// directory for project ancestry and repository configuration walks.
-		if wd, ok := c.shellFile(c.opts.WorkDir, 0); ok && wd.Info.IsDir() {
-			c.opts.WorkDir = wd.Path
-		}
-		if home, ok := c.shellFile(c.opts.Home, 0); ok && home.Info.IsDir() {
-			c.physicalHome = home.Path
-		}
+		c.projects = probe.NewProjectPaths(opts.Resolver, opts.Home, opts.WorkDir)
+		c.opts.WorkDir = c.projects.WorkDir
+		c.physicalHome = c.projects.PhysicalHome
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))

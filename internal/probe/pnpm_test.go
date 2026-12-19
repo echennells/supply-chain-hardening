@@ -18,7 +18,7 @@ func TestPnpmPreflightDisablesHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	got := runWith(r, trust.Root(), "/home/u", 1000, nil, &sysDirs{pnpmDirs: []string{"/usr/bin"}})
+	got := runWith(r, trust.Root(), "/home/u", "/", 1000, nil, &sysDirs{pnpmDirs: []string{"/usr/bin"}})
 	if got.PnpmVersion == nil || got.PnpmVersion.String() != "11.29.1" {
 		t.Fatal("version probe did not disable both hook readers")
 	}

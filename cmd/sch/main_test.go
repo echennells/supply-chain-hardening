@@ -369,7 +369,7 @@ func TestPodmanAgentHostFlags(t *testing.T) {
 	}
 }
 
-// End-to-end user-half probing as uid 1000: old npm/yarn/composer/pnpm + tool
+// End-to-end user-half probing as uid 1000: old npm/yarn/pnpm, an unknown Composer launcher + tool
 // gates (mvn/gradle/dotnet) drive version-tier suppression, gated files, notes,
 // and typed root Options hand-off.
 func TestApplyAsUserWithProbedTools(t *testing.T) {
@@ -404,12 +404,15 @@ func TestApplyAsUserWithProbedTools(t *testing.T) {
 			t.Fatalf("tool-gated file %s missing:\n%s", p, out)
 		}
 	}
+	if strings.Contains(out, `"composer_version"`) {
+		t.Fatal("launcher stdout used as an installed version")
+	}
 	// Typed probed versions and allowlisted /usr/local/etc/npmrc passed to root helper.
 	for _, want := range []string{
 		`"npm_versions":["11.4.0"]`,
 		`"npm_global_path":"/usr/local/etc/npmrc"`,
 		`"yarn_version":"4.9.4"`,
-		`"composer_version":"2.7.1"`,
+		"Composer version unconfirmed",
 		"== notes",
 		"npm publish-age gate: npm 11.4.0",
 		"pnpm exotic-dependency blocking",

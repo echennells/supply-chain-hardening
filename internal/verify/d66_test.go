@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -204,11 +205,11 @@ func TestD66_EnvInterpreter(t *testing.T) {
 	rep, _ = d66Run(t, d66Case{name: "node trusted", path: "/usr/bin:/work/ws/node_modules/.bin",
 		files: map[string]string{"/usr/bin/npm": "#!/usr/bin/env node\n", "/usr/bin/node": "#!/bin/sh\n", "/work/ws/node_modules/.bin/node": "#!/bin/sh\n"}})
 	d66Check(t, rep, "npm", "", true)
-	if got := envInterpreter("#!/usr/bin/env -S node --no-warnings\n"); got != "node" {
+	if got, _ := probe.EnvInterpreter("#!/usr/bin/env -S node --no-warnings\n"); got != "node" {
 		t.Errorf("env -S: %q", got)
 	}
 	for _, h := range []string{"#!/bin/sh\n", "#!/usr/bin/node\n", "\x7fELF", "#!/usr/bin/env\n", "#!/usr/bin/env ./x\n"} {
-		if got := envInterpreter(h); got != "" {
+		if got, _ := probe.EnvInterpreter(h); got != "" {
 			t.Errorf("%q: %q", h, got)
 		}
 	}
@@ -492,5 +493,162 @@ func TestFilteredInterpreterDirectory(t *testing.T) {
 	}
 	if row := findRow(t, rep, "npm age gate"); row.Status != StatusGAP || !strings.Contains(row.Detail, "excluded") {
 		t.Errorf("%+v", row)
+	}
+}
+
+func TestD66FallbackInterpreter(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, project := range []bool{false, true} {
+		files := map[string]string{
+			"/home/u/tool/python3.12": "#!/bin/sh\n",
+		}
+		if project {
+			files["/home/u/tool/.git"] = "fixture"
+		}
+		links := map[string]string{"/home/u/.local/bin/python3.12": "/home/u/tool/python3.12"}
+		seen := false
+		files["/usr/bin/poetry"] = "#!/usr/bin/env python3.12\n"
+		d58RunWith(t, nil, nil, files, links, func(o *Options) {
+			o.RunToolFn = func(bin string, _ []string, _ ...string) (string, bool) {
+				if strings.HasSuffix(bin, "/poetry") {
+					seen = true
+				}
+				return "Poetry (version 2.5.3)", true
+			}
+		})
+		if seen == project {
+			t.Errorf("project=%t queried Poetry=%t", project, seen)
+		}
+	}
+}
+
+func TestD66OmittedInterpreterDirectory(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, unsafe := range []bool{false, true} {
+		target := "/home/u/installed"
+		if unsafe {
+			target += ":extra"
+		}
+		files := map[string]string{
+			"/usr/bin/poetry":            "#!/usr/bin/env python3.12\n",
+			target + "/python3.12":       "#!/bin/sh\n",
+			"/home/u/project/python3.12": "#!/bin/sh\n",
+			"/home/u/project/.git":       "fixture",
+		}
+		links := map[string]string{
+			"/home/u/alias":                 target,
+			"/home/u/.local/bin/python3.12": "/home/u/project/python3.12",
+		}
+		seen := false
+		d58RunWith(t, nil, map[string]string{"PATH": "/home/u/alias:/usr/bin"}, files, links, func(o *Options) {
+			o.RunToolFn = func(bin string, _ []string, _ ...string) (string, bool) {
+				if strings.HasSuffix(bin, "/poetry") {
+					seen = true
+				}
+				return "Poetry (version 2.5.3)", true
+			}
+		})
+		if seen == unsafe {
+			t.Errorf("unsafe=%t queried Poetry=%t", unsafe, seen)
+		}
+	}
+}
+
+func TestD66ChildPathInterpreterChain(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, project := range []bool{false, true} {
+		files := map[string]string{
+			"/home/u/helper/python":     "#!/usr/bin/env python3.12\n",
+			"/home/u/helper/python3.12": "#!/missing/interpreter\n",
+			"/home/u/later/python3.12":  "#!/bin/sh\n",
+			"/usr/bin/poetry":           "#!/bin/sh\npython --version\n",
+		}
+		if project {
+			files["/home/u/later/.git"] = "fixture"
+		}
+		links := map[string]string{"/home/u/bin/python3.12": "/home/u/later/python3.12"}
+		seen := false
+		env := map[string]string{"PATH": "/usr/bin:/home/u/helper:/home/u/bin"}
+		d58RunWith(t, nil, env, files, links, func(o *Options) {
+			o.RunToolFn = func(bin string, child []string, _ ...string) (string, bool) {
+				if strings.HasSuffix(bin, "/poetry") {
+					for _, v := range child {
+						if path, ok := strings.CutPrefix(v, "PATH="); ok {
+							seen = true
+							if strings.Contains(path, "/home/u/bin") == project {
+								t.Errorf("project=%t wrong interpreter directory selection", project)
+							}
+						}
+					}
+				}
+				return "Poetry (version 2.5.3)", true
+			}
+		})
+		if !seen {
+			t.Fatal("expected installed Poetry")
+		}
+	}
+}
+
+func TestD66DirectToolInOmittedDirectory(t *testing.T) {
+	testfs.RequireRoot(t)
+	files := map[string]string{
+		"/home/u/first/python3.12":    "#!/missing/interpreter\n",
+		"/home/u/bin/poetry":          "#!/usr/bin/env python3.12\n",
+		"/home/u/bin/python3.12":      "#!/bin/sh\n",
+		"/home/u/checkout/npm":        "#!/bin/sh\n",
+		"/home/u/checkout/python3.12": "#!/bin/sh\n",
+		"/home/u/checkout/.git":       "fixture",
+	}
+	links := map[string]string{
+		"/home/u/bin/npm":          "/home/u/checkout/npm",
+		"/home/u/later/python3.12": "/home/u/checkout/python3.12",
+	}
+	env := map[string]string{"PATH": "/home/u/first:/home/u/bin:/home/u/later"}
+	seen := false
+	d58RunWith(t, nil, env, files, links, func(o *Options) {
+		o.RunToolFn = func(bin string, child []string, _ ...string) (string, bool) {
+			if strings.HasSuffix(bin, "/poetry") {
+				for _, v := range child {
+					if path, ok := strings.CutPrefix(v, "PATH="); ok {
+						seen = true
+						if strings.Contains(path, "/home/u/later") {
+							t.Error("project interpreter left on child PATH")
+						}
+					}
+				}
+			}
+			return "Poetry (version 2.5.3)", true
+		}
+	})
+	if !seen {
+		t.Fatal("expected installed Poetry")
+	}
+}
+
+func TestD66_DirectInterpreter(t *testing.T) {
+	for _, tc := range []struct {
+		name, interpreter string
+		allow             bool
+	}{
+		{"outside", "/opt/bin/installed", true},
+		{"checkout", "/work/ws/bin/runner", false},
+		{"link", "/opt/bin/alias", false},
+		{"nested", "/opt/bin/launcher", false},
+		{"relative", "./runner", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, ran := d66Run(t, d66Case{path: "/usr/bin", user: true, files: map[string]string{
+				"/usr/bin/npm":        "#!" + tc.interpreter + "\n",
+				"/opt/bin/installed":  "fixture",
+				"/opt/bin/launcher":   "#!/opt/bin/alias\n",
+				"/work/ws/.git/HEAD":  "fixture",
+				"/work/ws/bin/runner": "fixture",
+			}, prep: func(tr *testfs.Tree) { tr.Link("/opt/bin/alias", "/work/ws/bin/runner", 0, 0) }})
+			row := findRow(t, r, "npm age gate")
+			if slices.Contains(ran, "/usr/bin/npm") != tc.allow || (row.Status == StatusGAP) == tc.allow || strings.Contains(row.Detail, "/work/ws") {
+				t.Errorf("unexpected interpreter selection: %+v", row)
+			}
+		})
 	}
 }

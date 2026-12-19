@@ -36,9 +36,10 @@ type Peeked struct {
 // from the start of the regular file it found there, read through a
 // descriptor opened (O_NOFOLLOW, O_NONBLOCK) from the walk's own directory
 // descriptor; no bytes when this process may not read it or it changed under
-// the walk. Like Look it judges no owner or mode: it is for user-side verify
-// only, which asks the copy of a tool the shell would run whoever could write
-// its directory (decision 67). Root's rules never call it.
+// the walk. Like Look it judges no owner or mode. User-side verification
+// uses it to identify the shell's copy (decision 67). User-side discovery
+// uses it to exclude project paths and still requires a separate trust
+// check on executable paths. Root's rules never call it.
 func (r *Resolver) Peek(path string, n int) (Peeked, error) {
 	return r.look(path, n)
 }

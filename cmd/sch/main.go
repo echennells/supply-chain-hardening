@@ -13,8 +13,8 @@
 //     sch, and applies the allowlisted ones (H1).
 //   - sch preflight runs both halves as a dry run, and sch writes nothing. The
 //     package managers the user half asks their version run as the user, in
-//     "/", with a fixed environment (internal/probe); Composer creates and
-//     removes a temporary file in /tmp.
+//     "/", with a fixed environment (internal/probe). Composer is identified
+//     from the installed archive without starting PHP.
 package main
 
 import (

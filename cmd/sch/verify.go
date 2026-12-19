@@ -18,6 +18,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -131,9 +132,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			}
 			opts.Home = hs.dir
 			opts.JVMHome = hs.jvm
-			if wd, werr := os.Getwd(); werr == nil {
-				opts.WorkDir = wd
-			}
+			opts.WorkDir = probe.UserWorkDir()
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}

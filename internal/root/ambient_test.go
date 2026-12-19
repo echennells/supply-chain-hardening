@@ -213,7 +213,7 @@ var ambientAllow = map[string]allow{
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
-	"os.Getwd":    {why: "finds the invoking non-root user's working directory for sch verify plain-file repo-override checks (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
+	"os.Getwd":    {why: "finds the non-root user's working directory for project exclusion and repository checks, guarded by effective UID", in: []string{"internal/probe.UserWorkDir"}},
 	"os.Hostname": {why: "labels sch verify's scope banner for non-root callers (guarded by os.Geteuid() == 0; never reachable from root-apply)", in: []string{"cmd/sch.cmdVerify"}},
 	"os.Chdir":    {why: `root changes to "/" first (I-b); enforced constant "/"`, in: []string{"cmd/sch.both", "cmd/sch.cmdRootApply", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}, cwdPath: 1, constVals: []string{"/"}},
 	"os.Executable": {why: "the kernel's record of the running binary (Linux /proc/self/exe; macOS the exec path); the trust walk then judges that path for root, and on Linux it must be the running inode",

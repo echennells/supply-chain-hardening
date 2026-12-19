@@ -30,39 +30,6 @@ type pathEntry struct {
 	project bool // decision 66's project directory
 }
 
-// vcsMarkers are the names a version-control checkout keeps at its top (CVS
-// in every directory of one).
-var vcsMarkers = []string{".git", ".hg", ".svn", ".bzr", "_darcs", ".jj", ".pijul", ".fslckout", "_FOSSIL_", "CVS"}
-
-// pathPrograms are programs the covered tools, and the helpers the vouched
-// list takes, start by name, so the shell finds them on PATH too: git (git
-// dependencies, for every tool), ssh (git's default transport), sh and bash
-// (scripts, and the version managers' shims), node (npm, pnpm and Yarn, and
-// the scripts they run), php (Composer), ruby (Bundler), python (Poetry,
-// uv), and mktemp, cat and rm (VS Code's askpass.sh). PATH is vouched only
-// when, for each, the copy the shell would run is not in a project
-// directory.
-var pathPrograms = []string{"bash", "cat", "git", "mktemp", "node", "php", "python", "rm", "ruby", "sh", "ssh"}
-
-// toolRoots are directories that are git clones by design and hold tools on
-// PATH, so a ".git" there marks no project: the version managers installed
-// by cloning (pyenv, nodenv, rbenv, goenv, asdf before 0.16, nvm, jenv,
-// plenv) at their default homes, and Homebrew's repository where it is also
-// the prefix (/opt/homebrew on Apple silicon; old Linuxbrew at
-// ~/.linuxbrew and /home/linuxbrew/.linuxbrew).
-func (c *runCtx) toolRoots() []string {
-	roots := []string{"/opt/homebrew", "/home/linuxbrew/.linuxbrew"}
-	for i, h := range []string{c.opts.Home, c.physicalHome} {
-		if !absPath(h) || i == 1 && h == c.opts.Home {
-			continue
-		}
-		for _, d := range []string{".pyenv", ".nodenv", ".rbenv", ".goenv", ".asdf", ".nvm", ".config/nvm", ".jenv", ".plenv", ".linuxbrew"} {
-			roots = append(roots, filepath.Join(h, d))
-		}
-	}
-	return roots
-}
-
 // readSessionPath splits the session's PATH into the entries the shell
 // searches, and marks each project directory (decision 66).
 func (c *runCtx) readSessionPath() {
@@ -101,81 +68,13 @@ func hasDotDotEntry(p string) bool {
 	return slices.Contains(strings.Split(p, "/"), "..")
 }
 
-// projectDir reports whether d, a clean absolute directory, is a project
-// directory (decisions 66 and 67): inside the working directory's tree, or
-// below a version-control marker. A node_modules in neither (a tool's own,
-// as pnpm/action-setup's ~/setup-pnpm) is none.
-func (c *runCtx) projectDir(d string) bool {
-	if v, ok := c.projectSeen[d]; ok {
-		return v
-	}
-	v := c.inWorkTree(d) || c.belowMarker(d)
-	// A PATH entry can be an alias for a directory in the checkout.
-	if f, ok := c.shellFile(d, 0); !v && ok && f.Path != d {
-		v = c.inWorkTree(f.Path) || c.belowMarker(f.Path)
-	}
-	if c.projectSeen == nil {
-		c.projectSeen = map[string]bool{}
-	}
-	c.projectSeen[d] = v
-	return v
-}
-
-// Apply the same HOME exception to the physical path as to the login name.
-func (c *runCtx) homeAncestor(d string) bool {
-	return d == c.opts.Home || within(c.opts.Home, d) || d == c.physicalHome || within(c.physicalHome, d)
-}
-
-// inWorkTree reports whether d is the working directory or below it. A
-// working directory that is "/", HOME or one of HOME's parents makes no
-// tree (it would hold every directory, or every per-user one), and a
-// directory only root can change is no checkout the user made, unless it is
-// under node_modules (what a checkout's install put there, as root or not).
-func (c *runCtx) inWorkTree(d string) bool {
-	wd := filepath.Clean(c.opts.WorkDir)
-	if c.opts.WorkDir == "" || !strings.HasPrefix(wd, "/") || wd == "/" || c.homeAncestor(wd) {
-		return false
-	}
-	if d != wd && !within(d, wd) {
-		return false
-	}
-	if slices.Contains(strings.Split(d, "/"), "node_modules") {
-		return true
-	}
-	h, err := c.opts.Resolver.OpenDir(d, trust.Root())
-	if err == nil {
-		h.Close()
-		return false
-	}
-	return true
-}
-
 // within reports whether p is strictly below dir (both clean).
 func within(p, dir string) bool {
 	return dir != "" && strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }
 
-// belowMarker reports whether d, or a directory above it, holds a
-// version-control marker, other than HOME or a directory above it (a
-// versioned home) and the tool roots.
-func (c *runCtx) belowMarker(d string) bool {
-	roots := c.toolRoots()
-	for a := d; a != "/" && a != "."; a = filepath.Dir(a) {
-		if !c.hasMarker(a) {
-			continue
-		}
-		return !(c.homeAncestor(a) || slices.Contains(roots, a))
-	}
-	return false
-}
-
-func (c *runCtx) hasMarker(dir string) bool {
-	for _, m := range vcsMarkers {
-		if _, _, err := c.opts.Resolver.Look(dir + "/" + m); err == nil {
-			return true
-		}
-	}
-	return false
+func (c *runCtx) projectDir(dir string) bool {
+	return c.projects.Contains(dir)
 }
 
 // shellHit returns the index of the first PATH entry where the shell would
@@ -285,16 +184,39 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 	next := func(name, what string, forward bool) string {
 		i, path, file := c.shellHit(name, skip)
 		if i < 0 {
-			return ""
-		}
-		if path == "" {
-			return d66Detail(what, whereUnknown)
-		}
-		if why, _, _ := c.copyGap(i, path, file); why != "" {
-			return d66Detail(what, why)
-		}
-		if c.omittedChildDirs[c.pathEntries[i].clean] {
-			return d66Detail(what, "from a directory excluded from the child PATH because it contains a project helper")
+			// An interpreter or the next copy behind a shim can also
+			// come from the fixed directories appended to child PATH.
+			for _, dir := range c.searchPath {
+				if skip[dir] {
+					continue
+				}
+				candidate := filepath.Join(dir, name)
+				f, ok := c.shellFile(candidate, 0)
+				if !ok || !f.Exec {
+					continue
+				}
+				if c.projectDir(filepath.Dir(f.Path)) {
+					return d66Detail(what, "from a project directory")
+				}
+				if c.omittedChildDirs[dir] {
+					return d66Detail(what, "from a directory excluded from the child PATH")
+				}
+				path = candidate
+				break
+			}
+			if path == "" {
+				return ""
+			}
+		} else {
+			if path == "" {
+				return d66Detail(what, whereUnknown)
+			}
+			if why, _, _ := c.copyGap(i, path, file); why != "" {
+				return d66Detail(what, why)
+			}
+			if c.omittedChildDirs[c.pathEntries[i].clean] {
+				return d66Detail(what, "from a directory excluded from the child PATH")
+			}
 		}
 		if !seen[path] {
 			seen[path] = true
@@ -309,7 +231,11 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		// and bounded script body for all managers. Release directories
 		// still have to pass the separate checks in installed.
 		file, _ := c.shellFile(cur.path, 4096)
-		if prog := envInterpreter(string(file.Head[:min(len(file.Head), 256)])); prog != "" {
+		prog, parsed := c.projects.Interpreter(string(file.Head[:min(len(file.Head), 256)]), c.interpreterHead)
+		if !parsed {
+			return nil, d66Detail(cur.name, "with an unconfirmed interpreter")
+		}
+		if prog != "" {
 			if why := next(prog, cur.name+" with "+prog, cur.forward); why != "" {
 				return nil, why
 			}
@@ -333,31 +259,6 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		}
 	}
 	return sites, ""
-}
-
-// envInterpreter returns the program a "#!" line runs through env, found on
-// PATH ("#!/usr/bin/env node", "#!/usr/bin/env -S node --flag"); "" for
-// none.
-func envInterpreter(head string) string {
-	line, ok := strings.CutPrefix(head, "#!")
-	if !ok {
-		return ""
-	}
-	line, _, _ = strings.Cut(line, "\n")
-	f := strings.Fields(line)
-	if len(f) < 2 || filepath.Base(f[0]) != "env" {
-		return ""
-	}
-	for _, a := range f[1:] {
-		if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
-			continue
-		}
-		if strings.Contains(a, "/") {
-			return ""
-		}
-		return a
-	}
-	return ""
 }
 
 // handOver reports whether to check the next copy and whether to follow
@@ -478,7 +379,7 @@ func (c *runCtx) pathVouched() bool {
 	if c.cwdPath || len(c.d66) > 0 {
 		return false
 	}
-	for _, prog := range pathPrograms {
+	for _, prog := range probe.PathPrograms() {
 		i, p, f := c.shellHit(prog, nil)
 		if i < 0 {
 			continue
@@ -525,6 +426,11 @@ func (c *runCtx) gradeShellCopies() {
 	}
 }
 
+func (c *runCtx) interpreterHead(path string) (string, bool) {
+	f, ok := c.shellFile(path, 256)
+	return string(f.Head), ok
+}
+
 // childPath is the PATH the tools verify asks are given (decision 67): each
 // of the session's own directories (session, project ones already taken
 // out) that is there, whoever else could write it, then the trusted fixed
@@ -532,26 +438,21 @@ func (c *runCtx) gradeShellCopies() {
 func (c *runCtx) childPath(session, rel, host []string) []string {
 	// A helper in an otherwise ordinary bin directory can itself be a
 	// symlink into the project. Keep that directory out of child PATH.
-	c.omittedChildDirs = map[string]bool{}
-	unsafe := func(d string) bool {
-		for _, name := range pathPrograms {
-			if f, ok := c.shellFile(filepath.Join(d, name), 0); ok && f.Exec && c.projectDir(filepath.Dir(f.Path)) {
-				c.omittedChildDirs[d] = true
-				return true
-			}
-		}
-		return false
-	}
+	c.omittedChildDirs = c.projects.UnsafeChildDirs(probe.MergeUniqueDirs(session, rel), c.interpreterHead)
 	var out []string
 	seen := map[string]bool{}
 	for _, d := range session {
-		if f, ok := c.shellFile(d, 0); ok && f.Info.IsDir() && !strings.Contains(f.HostPath, ":") && !unsafe(d) {
+		f, ok := c.shellFile(d, 0)
+		if !ok || !f.Info.IsDir() || strings.Contains(f.HostPath, ":") {
+			c.omittedChildDirs[d] = true
+		}
+		if !c.omittedChildDirs[d] {
 			out = append(out, f.HostPath)
 			seen[d] = true
 		}
 	}
 	for i, d := range rel {
-		if !seen[d] && !unsafe(d) {
+		if !seen[d] && !c.omittedChildDirs[d] {
 			out = append(out, host[i])
 		}
 	}

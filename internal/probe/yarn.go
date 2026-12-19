@@ -62,7 +62,8 @@ func YarnProbeEnv(r *trust.Resolver, pol trust.Policy, home, xdg string, child [
 	}
 	// Also disable delegation in the child, including Classic, which doesn't
 	// honor the modern file's ignorePath setting. Never alter another tool's env.
-	return append(slices.Clone(child), "YARN_IGNORE_PATH=1"), &settings
+	// Classic bundles its own cache, independent of Node's cache.
+	return append(slices.Clone(child), "YARN_IGNORE_PATH=1", "DISABLE_V8_COMPILE_CACHE=1"), &settings
 }
 
 // Accept a block mapping with ordinary unescaped top-level keys. Nested

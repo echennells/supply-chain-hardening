@@ -113,7 +113,17 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if env == nil {
 		return Result{}
 	}
-	return runWith(r, pol, home, os.Geteuid(), env, nil)
+	return runWith(r, pol, home, UserWorkDir(), os.Geteuid(), env, nil)
+}
+
+// UserWorkDir is shared by verification and discovery. Neither root
+// path may consult the caller's working directory.
+func UserWorkDir() string {
+	if os.Geteuid() == 0 {
+		return ""
+	}
+	wd, _ := os.Getwd()
+	return wd
 }
 
 // readUserEnv is the single place allowed to read the invoking user's
@@ -134,7 +144,7 @@ func readUserEnv() map[string]string {
 // runWith performs probing against an explicit resolver, policy, home, uid,
 // env map, and optional override for system search directories (nil uses
 // standard Linux/macOS system locations).
-func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[string]string, sysOverride *sysDirs) Result {
+func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env map[string]string, sysOverride *sysDirs) Result {
 	if r == nil {
 		return Result{}
 	}
@@ -176,32 +186,47 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		defaultSearch = append(defaultSearch, filepath.Join(home, ".local", "bin"))
 	}
 	rawSearch := mergeUniqueDirs(defaultSearch, pathDirs)
+	search := toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd)}
 	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
+	// Keep discovery's stricter ownership checks. A trusted directory
+	// can still be part of a checkout or contain a link to its helper.
+	search.untrusted = make(map[string]map[string]bool)
+	unsafe := search.projects.UnsafeChildDirs(searchPath, search.trustedHead)
+	var childPath []string
+	for i, dir := range searchPath {
+		if !unsafe[dir] {
+			search.childDirs = append(search.childDirs, dir)
+			childPath = append(childPath, hostPath[i])
+		}
+	}
+	if len(childPath) == 0 {
+		childPath = []string{"/dev/null"} // never restore the default PATH
+	}
 	childHome := ""
 	if home != "" {
 		childHome = hostJoin(rootHost, home)
 	}
-	childEnv := buildChildEnv(childHome, hostPath)
+	childEnv := buildChildEnv(childHome, childPath)
 
 	// 1. npm (tasks/npm_versions.yml + ucf_npm_global).
-	probeNpm(&res, r, pol, rootHost, home, uid, env, sysOverride, searchPath, childEnv)
+	search.probeNpm(&res, home, uid, env, sysOverride, searchPath, childEnv)
 
 	// 2. pnpm (tasks/pnpm.yml).
 	pnpmCandidates := append([]string{}, joinEach(sysOverride.pnpmDirs, "pnpm")...)
 	if home != "" {
 		pnpmCandidates = append(pnpmCandidates, filepath.Join(home, ".local", "share", "pnpm", "pnpm"))
 	}
-	if bin := firstExec(r, pol, rootHost, pnpmCandidates, "pnpm", searchPath); bin != "" {
-		if out, ok := runTool(bin, PnpmProbeEnv(childEnv), "--version"); ok {
+	if bin := search.firstExec(pnpmCandidates, "pnpm", searchPath); bin != "" {
+		if out, ok := search.query("pnpm", bin, PnpmProbeEnv(childEnv), "--version"); ok {
 			res.PnpmVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 3. yarn (tasks/yarn.yml).
-	if bin := lookPath(r, pol, rootHost, "yarn", searchPath); bin != "" {
+	if bin := search.lookPath("yarn", searchPath); bin != "" {
 		if env, startup := YarnProbeEnv(r, pol, home, "", childEnv, nil); startup == nil {
 			res.YarnWithheld = true
-		} else if out, ok := runTool(bin, env, "--version"); ok {
+		} else if out, ok := search.query("yarn", bin, env, "--version"); ok {
 			res.YarnVersion = parseSemverPtr(firstLine(out))
 		}
 	}
@@ -212,45 +237,43 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 		bunCandidates = append(bunCandidates, filepath.Join(home, ".bun", "bin", "bun"))
 	}
 	bunCandidates = append(bunCandidates, joinEach(sysOverride.pnpmDirs, "bun")...)
-	if bin := firstExec(r, pol, rootHost, bunCandidates, "bun", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version"); ok {
+	if bin := search.firstExec(bunCandidates, "bun", searchPath); bin != "" {
+		if out, ok := search.query("bun", bin, childEnv, "--version"); ok {
 			res.BunVersion = parseSemverPtr(firstLine(out))
 		}
 	}
 
-	// 5. composer (tasks/composer.yml: --no-ansi --no-plugins in "/").
-	if bin := lookPath(r, pol, rootHost, "composer", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version", "--no-ansi", "--no-plugins"); ok {
-			res.ComposerVersion = parseComposerVersion(out)
-		}
-	}
+	// 5. Identify the installed build without starting Composer or PHP.
+	build, unknown := search.composer(mergeUniqueDirs(absPathEntries(env["PATH"]), searchPath))
+	res.ComposerVersion, res.ComposerUnknown = build.Version, unknown
+	res.ComposerLegacyHome = build.LegacyHome
 
 	// 6. poetry (tasks/pip.yml).
-	if bin := lookPath(r, pol, rootHost, "poetry", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version"); ok {
+	if bin := search.lookPath("poetry", searchPath); bin != "" {
+		if out, ok := search.query("poetry", bin, childEnv, "--no-plugins", "--version"); ok {
 			res.PoetryVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 7. bundler (tasks/bundler.yml).
-	if bin := lookPath(r, pol, rootHost, "bundle", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version"); ok {
+	if bin := search.lookPath("bundle", searchPath); bin != "" {
+		if out, ok := search.query("bundle", bin, childEnv, "--version"); ok {
 			res.BundlerVersion = parseSemverPtr(out)
 		}
 	}
 
 	// 8. python3 + pip (tasks/pip.yml).
-	if bin := lookPath(r, pol, rootHost, "python3", searchPath); bin != "" {
-		if out, ok := runTool(bin, childEnv, "--version"); ok {
+	if bin := search.lookPath("python3", searchPath); bin != "" {
+		if out, ok := search.query("python3", bin, childEnv, "--version"); ok {
 			res.PythonVersion = parseMajorMinorPtr(out)
 		}
 		// Capability checks do not need any package index or user configuration.
 		pipEnv := append(PipChildEnv(childEnv), "PIP_CONFIG_FILE=/dev/null")
-		if out, ok := runTool(bin, pipEnv, "-m", "pip", "--version"); ok {
+		if out, ok := search.query("python3", bin, pipEnv, "-m", "pip", "--version"); ok {
 			if v := parseMajorMinorPtr(out); v != nil {
 				res.PipChecked = true
 				res.PipVersion = v
-				if help, hok := runTool(bin, pipEnv, "-m", "pip", "install", "--help"); hok {
+				if help, hok := search.query("python3", bin, pipEnv, "-m", "pip", "install", "--help"); hok {
 					res.PipHasUploadedPriorTo = strings.Contains(help, "--uploaded-prior-to")
 				}
 			}
@@ -262,7 +285,9 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 	if home != "" {
 		uvCandidates = append(uvCandidates, filepath.Join(home, ".local", "bin", "uv"))
 	}
-	res.HasUV = firstExec(r, pol, rootHost, uvCandidates, "uv", searchPath) != ""
+	// Presence alone gates the uv file. No uv code runs here.
+	presence := toolSearch{r: r, pol: pol, rootHost: rootHost}
+	res.HasUV = presence.firstExec(uvCandidates, "uv", searchPath) != ""
 
 	// 10. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
 	// tasks/gradle.yml: the tool or java found by `command -v`, or an
@@ -277,6 +302,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home string, uid int, env map[
 	res.HasGradle = onPath(r, "gradle", gateDirs) || java
 	res.HasDotnet = onPath(r, "dotnet", gateDirs)
 
+	res.DiscoveryWithheld = search.withheld
 	return res
 }
 
@@ -298,7 +324,8 @@ func defaultSysDirs() *sysDirs {
 	}
 }
 
-func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string) {
+func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string) {
+	r, pol, rootHost := search.r, search.pol, search.rootHost
 	// Canonical order matching tasks/npm_versions.yml:19-25.
 	var candidates []string
 	candidates = append(candidates, sys.npmBins...)
@@ -317,7 +344,7 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin", "npm"))...)
 		candidates = append(candidates, globSorted(rootHost, filepath.Join(home, ".fnm", "node-versions", "*", "installation", "bin", "npm"))...)
 	}
-	first := firstExec(r, pol, rootHost, candidates, "npm", searchPath)
+	first := search.firstExec(candidates, "npm", searchPath)
 	if first == "" {
 		return
 	}
@@ -330,7 +357,7 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 	// first. The npm named in the skipped-protection note is the one whose
 	// whole answer is X.Y.Z (tasks/npm.yml).
 	var lines []string
-	out, ok := runTool(first, childEnv, "--version")
+	out, ok := search.query("npm", first, childEnv, "--version")
 	l := headLine(out)
 	if !ok || !npmVersionGlobRe.MatchString(l) {
 		res.NpmVersionLines = []string{"-"}
@@ -346,8 +373,8 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 
 	// Check remaining system npms.
 	for _, p := range sys.npmBins {
-		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" && bin != first {
-			if o, ok := runTool(bin, childEnv, "--version"); ok {
+		if bin := search.resolveUserExec(p); bin != "" && bin != first {
+			if o, ok := search.query("npm", bin, childEnv, "--version"); ok {
 				lines = append(lines, headLine(o))
 			}
 		}
@@ -368,7 +395,7 @@ func probeNpm(res *Result, r *trust.Resolver, pol trust.Policy, rootHost, home s
 	res.NpmVersions = policy.NpmVersionsFromProbe(lines)
 
 	// Resolve npm's globalconfig path (files/user-config.sh ucf_npm_global).
-	if gout, ok := runTool(first, childEnv, "config", "get", "globalconfig"); ok {
+	if gout, ok := search.query("npm", first, childEnv, "config", "get", "globalconfig"); ok {
 		gpath := cleanAbsEnv(lastNonEmptyLine(gout))
 		if gpath != "" && gpath != "/etc/npmrc" {
 			res.NpmGlobalConfig = gpath
@@ -456,13 +483,8 @@ func isUserOwnedPath(r *trust.Resolver, pol trust.Policy, p, home string, uid in
 	}
 }
 
-// buildChildEnv is a probed tool's whole environment. PYTHONDONTWRITEBYTECODE
-// keeps python3 (`python3 -m pip --version`) from writing bytecode next to a
-// pip the user installed under HOME (S3C2-4: 344 .pyc files after one
-// preflight, MEASURED in the step 3C-2 review). TMPDIR is not set: a tool
-// keeps its own temporary files where it always does, and Composer creates a
-// /tmp/temp-* file for `--version` and removes it (MEASURED there). sch itself
-// writes nothing in a preflight.
+// buildChildEnv supplies the common environment. PYTHONDONTWRITEBYTECODE
+// keeps Python from writing bytecode next to a pip installed under HOME.
 func buildChildEnv(home string, pathDirs []string) []string {
 	p := strings.Join(pathDirs, ":")
 	if p == "" {
@@ -577,6 +599,12 @@ func filterTrustedDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relD
 		if err != nil {
 			continue
 		}
+		// A link can resolve to one directory whose name would split
+		// into multiple, unchecked entries in a serialized child PATH.
+		if strings.Contains(h.HostPath(), ":") {
+			h.Close()
+			continue
+		}
 		relDirs = append(relDirs, d)
 		hostDirs = append(hostDirs, h.HostPath())
 		h.Close()
@@ -631,34 +659,91 @@ func isTrustedDir(r *trust.Resolver, pol trust.Policy, p string) bool {
 	return true
 }
 
+// The verifier applies its own session selection. Discovery also
+// checks fixed paths outside PATH, such as version-manager installations.
+type toolSearch struct {
+	r         *trust.Resolver
+	pol       trust.Policy
+	rootHost  string
+	projects  *ProjectPaths
+	childDirs []string
+	untrusted map[string]map[string]bool
+	withheld  bool
+}
+
+// queryDirs applies the same exclusions to the virtual directories
+// used for interpreter checks and the host paths passed to the child.
+// A shim may hand off to another copy of its own command.
+func (search *toolSearch) queryDirs(name string, dirs []string) []string {
+	skip := search.untrusted[name]
+	if len(skip) == 0 {
+		return dirs
+	}
+	if len(dirs) != len(search.childDirs) {
+		return nil
+	}
+	var kept []string
+	for i, dir := range search.childDirs {
+		if !skip[dir] {
+			kept = append(kept, dirs[i])
+		}
+	}
+	return kept
+}
+
+func (search *toolSearch) query(name, bin string, env []string, args ...string) (string, bool) {
+	if len(search.untrusted[name]) != 0 {
+		env = slices.Clone(env)
+		for i, entry := range env {
+			path, ok := strings.CutPrefix(entry, "PATH=")
+			if !ok {
+				continue
+			}
+			kept := search.queryDirs(name, strings.Split(path, ":"))
+			if len(kept) == 0 {
+				kept = []string{"/dev/null"}
+			}
+			env[i] = "PATH=" + strings.Join(kept, ":")
+		}
+	}
+	return runTool(bin, env, args...)
+}
+
 // resolveUserExec validates p through the fd-based trust walk under pol and
 // returns the executable host path when p is a trusted regular executable.
-func resolveUserExec(r *trust.Resolver, pol trust.Policy, rootHost, p string) string {
+func (search *toolSearch) resolveUserExec(p string) string {
 	if !isCleanAbsPath(p) {
 		return ""
 	}
-	h, err := r.OpenFile(p, pol)
+	h, err := search.r.OpenFile(p, search.pol)
 	if err != nil {
 		return ""
 	}
 	info := h.Info()
-	host := h.HostPath()
-	h.Close()
+	defer h.Close()
+	host, target := h.HostPath(), h.Path()
 	if !info.IsRegular() || info.Mode&0o111 == 0 {
 		return ""
+	}
+	if projects := search.projects; projects != nil {
+		if projects.WorkDir == "" || projects.Contains(filepath.Dir(p)) || projects.Contains(filepath.Dir(target)) ||
+			!search.interpreterOK(h, search.queryDirs(filepath.Base(p), search.childDirs), 0, make(map[string]bool)) {
+			search.withheld = true
+			return ""
+		}
 	}
 	// On the real root preserve the symlink path (e.g. volta/venv shims rely on
 	// argv[0]); inside a fake-root test use h.HostPath() so an absolute symlink
 	// cannot leave the fake root.
-	if rootHost == "/" {
+	if search.rootHost == "/" {
 		return p
 	}
 	return host
 }
 
-func lookPath(r *trust.Resolver, pol trust.Policy, rootHost, name string, dirs []string) string {
+func (search *toolSearch) lookPath(name string, dirs []string) string {
 	for _, d := range dirs {
-		if bin := resolveUserExec(r, pol, rootHost, filepath.Join(d, name)); bin != "" {
+		if bin := search.resolveUserExec(filepath.Join(d, name)); bin != "" {
 			return bin
 		}
 	}
@@ -701,14 +786,14 @@ func javaHomeJava(r *trust.Resolver, env map[string]string) bool {
 	return strings.HasPrefix(jh, "/") && onPath(r, "java", []string{strings.TrimSuffix(jh, "/") + "/bin"})
 }
 
-func firstExec(r *trust.Resolver, pol trust.Policy, rootHost string, candidates []string, fallbackName string, pathDirs []string) string {
+func (search *toolSearch) firstExec(candidates []string, fallbackName string, pathDirs []string) string {
 	for _, p := range candidates {
-		if bin := resolveUserExec(r, pol, rootHost, p); bin != "" {
+		if bin := search.resolveUserExec(p); bin != "" {
 			return bin
 		}
 	}
 	if fallbackName != "" {
-		return lookPath(r, pol, rootHost, fallbackName, pathDirs)
+		return search.lookPath(fallbackName, pathDirs)
 	}
 	return ""
 }
@@ -765,7 +850,7 @@ var (
 	npmExactRe       = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+$`)
 	semverRe         = regexp.MustCompile(`([0-9]+\.[0-9]+\.[0-9]+)`)
 	majorMinorRe     = regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
-	composerVerRe    = regexp.MustCompile(`^Composer (?:version )?([0-9]+\.[0-9]+\.[0-9]+)`)
+
 	// pkgJSONVerRe is npm_versions.yml's sed, line by line:
 	// `s/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\).*/\1/p`
 	// (11.4.0-next.1 gives 11.4.0; 11.4 gives 11.4, which is then dropped).
@@ -831,17 +916,6 @@ func parseMajorMinorPtr(s string) *policy.Version {
 	return &v
 }
 
-func parseComposerVersion(s string) *policy.Version {
-	for _, line := range strings.Split(s, "\n") {
-		if m := composerVerRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			if v, err := policy.ParseVersion(m[1]); err == nil {
-				return &v
-			}
-		}
-	}
-	return nil
-}
-
 func extractPackageJSONVersion(data []byte) string {
 	m := pkgJSONVerRe.FindSubmatch(data)
 	if m == nil {
@@ -860,6 +934,9 @@ func SkippedProtections(s render.Settings, r Result) []string {
 	}
 	if !r.Probed {
 		return out
+	}
+	if r.DiscoveryWithheld {
+		out = append(out, "Tool discovery skipped a program because its path, ownership or interpreter could not be confirmed")
 	}
 	if r.NpmVersion != nil && r.NpmVersion.Less(policy.MustVersion("11.10.0")) {
 		if policy.NpmWritesMinReleaseAge(r.NpmVersions) {
@@ -888,6 +965,9 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		if r.BunVersion.Less(policy.MustVersion("1.3.0")) {
 			out = append(out, fmt.Sprintf("bun minimumReleaseAge: bun %s has no [install] minimumReleaseAge (needs 1.3.0+; omitted from bunfig)", r.BunVersion))
 		}
+	}
+	if r.ComposerUnknown {
+		out = append(out, "Composer version unconfirmed (unrecognized build or wrapper). Version-specific audit settings cannot be selected. Composer was not run.")
 	}
 	if r.ComposerVersion != nil {
 		if r.ComposerVersion.Less(policy.MustVersion("2.7.0")) {
