@@ -1037,7 +1037,7 @@ func (c *runCtx) checkUV() {
 		cutoff = ev
 		cutSrc, cutEnv = "UV_EXCLUDE_NEWER", true
 	}
-	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv)
+	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
 
 	if strings.EqualFold(findTOMLString(body, "index-strategy"), "first-index") {
 		c.report.add(StatusWEAK, EvidencePresent, "uv dependency-confusion gate",
@@ -1069,13 +1069,13 @@ func (c *runCtx) checkUV() {
 // says val came from the session's environment (srcPath is then the
 // variable's name): it is graded by name, and its value is never printed,
 // whatever the name looks like (rule 1.9, ZFU2b-4).
-func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, srcPath, val string, isUV, fromEnv bool) {
+func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, srcPath, val string, isUV, fromEnv bool, evidence string) {
 	quoted := fmt.Sprintf("%q", val)
 	if fromEnv {
 		quoted = "(value omitted)"
 	}
 	if val == "" {
-		c.report.add(StatusGAP, EvidencePresent, protection,
+		c.report.add(StatusGAP, evidence, protection,
 			fmt.Sprintf("%s has no cutoff configured; run sch apply", trust.Quote(srcPath)),
 			rowMeta{class: ClassConfig})
 		return
@@ -1085,18 +1085,18 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		hStr := strings.TrimSpace(strings.TrimSuffix(val, " hours"))
 		if h, err := strconv.Atoi(hStr); err == nil {
 			if ver != nil && ver.Less(policy.MustVersion("0.9.17")) {
-				c.report.add(StatusGAP, EvidencePresent, protection,
+				c.report.add(StatusGAP, evidence, protection,
 					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17)", verStr, quoted),
 					rowMeta{class: ClassToolchain})
 				return
 			}
 			if h >= c.wantHours {
-				c.report.add(StatusWEAK, EvidencePresent, protection,
+				c.report.add(StatusWEAK, evidence, protection,
 					fmt.Sprintf("%s sets relative cutoff %s (want >= %dh; file presence check)", trust.Quote(srcPath), quoted, c.wantHours),
 					rowMeta{})
 				return
 			}
-			c.report.add(StatusGAP, EvidencePresent, protection,
+			c.report.add(StatusGAP, evidence, protection,
 				fmt.Sprintf("%s sets relative cutoff %s, shorter than %dh window; re-run sch apply", trust.Quote(srcPath), quoted, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
@@ -1104,7 +1104,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 	}
 	ts, ok := parseCutoffTime(val)
 	if !ok {
-		c.report.add(StatusWEAK, EvidencePresent, protection,
+		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
 		return
 	}
@@ -1117,22 +1117,29 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		minAge := time.Duration(c.wantHours) * time.Hour
 		maxAge := time.Duration(c.wantHours+staleGraceHours) * time.Hour
 		if age+time.Minute < minAge {
-			c.report.add(StatusGAP, EvidencePresent, protection,
+			c.report.add(StatusGAP, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), shown, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
 		}
 		if age > maxAge {
 			staleHrs := int(age / time.Hour)
-			c.report.add(StatusWEAK, EvidencePresent, protection,
+			c.report.add(StatusWEAK, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run sch apply to advance it",
 					trust.Quote(srcPath), shown, staleHrs, c.wantHours, staleGraceHours),
 				rowMeta{})
 			return
 		}
 	}
-	c.report.add(StatusWEAK, EvidencePresent, protection,
-		fmt.Sprintf("%s sets fresh cutoff %s (%dh window; file presence check)", trust.Quote(srcPath), shown, c.wantHours),
+	// A fixed date can go stale even when pip confirms it today.
+	source := "file presence check"
+	if fromEnv {
+		source = "session setting"
+	} else if evidence == EvidenceParsed {
+		source = "reported by pip, fixed date needs refreshing"
+	}
+	c.report.add(StatusWEAK, evidence, protection,
+		fmt.Sprintf("%s sets fresh cutoff %s (%dh window; %s)", trust.Quote(srcPath), shown, c.wantHours, source),
 		rowMeta{})
 }
 
@@ -1217,6 +1224,17 @@ func (c *runCtx) checkPipAndPoetry() {
 	c.checkPoetry()
 }
 
+// pip ignores an empty value. A nonempty setting can relax the file restriction.
+func pipOnlyBinaryOverride(v string) bool {
+	return v != "" && strings.TrimSpace(v) != ":all:"
+}
+
+// :none: resets no-binary without removing an existing only-binary rule.
+// Still require pip's configuration listing to confirm the restriction.
+func pipNoBinaryOverride(v string) bool {
+	return strings.TrimSpace(v) != "" && v != ":none:"
+}
+
 func (c *runCtx) checkPip() {
 	py, pyBin, hasPy := c.findTool("python3")
 	if hasPy && c.pipStartupBlocked(py) {
@@ -1251,32 +1269,40 @@ func (c *runCtx) checkPip() {
 		c.absRow("pip source-build blocking", "pip not installed")
 		c.absRow("pip native age gate", "pip not installed")
 	} else {
-		cfgOut, cfgOK := c.runTool(pyBin, pipEnv, "-m", "pip", "config", "list")
+		// [config] can narrow the listing or isolate it from user files.
+		// Clear those selectors for the listing alone. Its output may
+		// contain credentials, so override pip's own file log as well.
+		listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
+			"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
+		cfgOut, cfgOK := c.runTool(pyBin, listEnv, "-m", "pip", "config", "list", "--log", "/dev/null")
 		// Decision 52: pip reads PIP_ and then the name in any case
 		// (envcase.go), PIP_No_Binary too (ZFU2-7).
-		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
-		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", func(v string) bool { return strings.TrimSpace(v) != "" })
+		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", pipOnlyBinaryOverride)
+		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", pipNoBinaryOverride)
 		if v, conflict := pipOption(cfgOut, "global", "python"); cfgOK && (v != "" || conflict) {
 			c.pipWithheld()
 			return
 		}
 		switch {
 		case len(onlyBinEnvBad) > 0:
-			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+			c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
 				"caller environment overrides only-binary via "+envNameList(onlyBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
 		case len(noBinEnvBad) > 0:
-			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+			c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
 				"caller environment forces source builds via "+envNameList(noBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
-		case cfgOK && len(cfgOut) >= probe.ToolOutputLimit:
+		case !cfgOK:
+			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
+				"pip configuration listing failed, so index source restrictions could not be confirmed", rowMeta{class: ClassConfig})
+		case len(cfgOut) >= probe.ToolOutputLimit:
 			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
 				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
-		case cfgOK && pipBlocksIndexSources(cfgOut):
+		case pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
 				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"pip install lacks confirmed only-binary=:all: or has a source exception; check global and install settings", rowMeta{class: ClassConfig})
+				"pip install lacks confirmed only-binary=:all: or has a source exception. Check [global], [install] and [:env:] settings", rowMeta{class: ClassConfig})
 		}
 
 		if pipVer.Less(policy.MustVersion("26.0")) {
@@ -1285,9 +1311,9 @@ func (c *runCtx) checkPip() {
 				rowMeta{class: ClassToolchain})
 		} else if k, ev := c.pipCutoffEnv(); ev != "" {
 			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, k, ev, true, true)
+				c.gradePipDuration(*pipVer, k, ev, cfgOK && len(cfgOut) < probe.ToolOutputLimit, true)
 			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true)
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true, EvidencePresent)
 			}
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
@@ -1298,7 +1324,7 @@ func (c *runCtx) checkPip() {
 				if strings.HasPrefix(gCut, "P") {
 					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
 				} else {
-					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false)
+					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
 				}
 				c.checkPipOverrides(*pipVer, cfgOut)
 				// A later command section can shorten the global wait.
@@ -1337,7 +1363,7 @@ func (c *runCtx) checkPip() {
 			if strings.HasPrefix(cutoff, "P") {
 				c.gradePipDuration(*pipVer, src, cutoff, false, false)
 			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false)
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false, EvidencePresent)
 			}
 		}
 	}
@@ -1417,10 +1443,15 @@ func parsePipDurationDays(val string) (days int, overflow, ok bool) {
 // gradePipDuration grades a relative uploaded-prior-to (P<n>D) from src.
 // fromEnv: src is a session variable, whose value (the number of days) is
 // never printed (decision 54, ZFU2c-3).
-func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed, fromEnv bool) {
+func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, complete, fromEnv bool) {
 	ev := EvidencePresent
-	if parsed {
+	// The child has a filtered environment. The session value was
+	// inspected here, even when the separate file query succeeded.
+	if complete {
 		ev = EvidenceParsed
+		if fromEnv {
+			ev = EvidenceStatic
+		}
 	}
 	// Never echo raw unparsed val strings into output (rule 1.9, P2B1-15).
 	if pipVer.Less(policy.MustVersion("26.1")) {
@@ -1438,7 +1469,7 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 	}
 	if !overflow && days <= 0 {
 		c.report.add(StatusGAP, ev, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
+			fmt.Sprintf("pip %s has an uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
@@ -1449,18 +1480,25 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 			shown = "(value omitted) from " + trust.Quote(src)
 		}
 		c.report.add(StatusWEAK, ev, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
+			fmt.Sprintf("pip %s has uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
 			rowMeta{})
 		return
 	}
 	durDesc := fmt.Sprintf("%d day(s) (%dh >= %dh", days, days*24, c.wantHours)
-	switch {
-	case fromEnv:
-		durDesc = fmt.Sprintf("(value omitted; >= %dh", c.wantHours)
-	case overflow:
+	if overflow {
 		durDesc = fmt.Sprintf(">= %d day(s) (exceeds clamp, >= %dh", wantDays, c.wantHours)
 	}
-	if !parsed {
+	if fromEnv {
+		status := StatusOK
+		detail := fmt.Sprintf("session %s sets a relative uploaded-prior-to for pip %s (value omitted, covers %dh)", trust.Quote(src), pipVer, c.wantHours)
+		if !complete {
+			status = StatusWEAK
+			detail += ". The pip configuration listing failed or reached its output limit"
+		}
+		c.report.add(status, ev, "pip native age gate", detail, rowMeta{})
+		return
+	}
+	if !complete {
 		c.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
 			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %s; pip config list failed, file presence only)", pipVer, trust.Quote(src), durDesc),
 			rowMeta{})

@@ -168,8 +168,8 @@ func zfu3Pip(t *testing.T) map[string]map[string]string {
 	t.Helper()
 	cut := fixedNow.Add(-55 * 3600e9).UTC().Format("2006-01-02T15:04:05Z")
 	return map[string]map[string]string{"python3": {
-		"-m pip --version":   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
-		"-m pip config list": "global.only-binary=':all:'\nglobal.uploaded-prior-to='" + cut + "'\n",
+		"-m pip --version":                   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
+		"-m pip config list --log /dev/null": "global.only-binary=':all:'\nglobal.uploaded-prior-to='" + cut + "'\n",
 	}}
 }
 

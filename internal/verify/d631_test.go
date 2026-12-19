@@ -156,8 +156,8 @@ func d631All(t *testing.T) d631Setup {
 		}
 	}
 	s.tools["python3"] = map[string]string{ // pip 26 with a relative cutoff
-		"-m pip --version":   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
-		"-m pip config list": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n",
+		"-m pip --version":                   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
+		"-m pip config list --log /dev/null": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n",
 	}
 	return s
 }
@@ -771,7 +771,7 @@ func TestD631_FollowsEachManager(t *testing.T) {
 		body                                  string
 	}{
 		{"pyenv", "/home/u/.pyenv/shims", "python3", "PYENV_VERSION", "3.12.1:system", "/home/u/.pyenv/versions/3.12.1", "pip native age gate",
-			map[string]string{"-m pip --version": "pip 24.3.1 from /x (python 3.12)\n", "-m pip config list": ""}, d631Shim("pyenv", "/home/u/.pyenv")},
+			map[string]string{"-m pip --version": "pip 24.3.1 from /x (python 3.12)\n", "-m pip config list --log /dev/null": ""}, d631Shim("pyenv", "/home/u/.pyenv")},
 		{"goenv", "/home/u/.goenv/shims", "go", "GOENV_VERSION", "1.24.0", "/home/u/.goenv/versions/1.24.0", "go toolchain switching", goAlt, d631Shim("goenv", "/home/u/.goenv")},
 		{"asdf", "/home/u/.asdf/shims", "npm", "ASDF_NODEJS_VERSION", "22.1.0", "/home/u/.asdf/installs/nodejs/22.1.0", "npm lifecycle scripts blocked", d631OldNpm,
 			"#!/usr/bin/env bash\n# asdf-plugin: nodejs 22.1.0\nexec /usr/local/bin/asdf exec \"npm\" \"$@\" # asdf_allow: ' asdf '\n"},

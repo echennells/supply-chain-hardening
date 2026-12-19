@@ -1297,8 +1297,8 @@ func (c *runCtx) checkRedirectEnvVars() {
 	flag("UV_EXCLUDE_NEWER", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false)
 	})
-	flag("PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
-	flag("PIP_NO_BINARY", setTrim)
+	flag("PIP_ONLY_BINARY", pipOnlyBinaryOverride)
+	flag("PIP_NO_BINARY", pipNoBinaryOverride)
 	flag("PIP_UPLOADED_PRIOR_TO", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true)
 	})

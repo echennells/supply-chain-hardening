@@ -243,7 +243,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 				return "uv 0.11.16\n", true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip --version":
 				return "pip 24.0 from /usr/lib/python3/dist-packages/pip\n", true
-			case strings.HasSuffix(bin, "/python3") && joined == "-m pip config list":
+			case strings.HasSuffix(bin, "/python3") && joined == "-m pip config list --log /dev/null":
 				return "global.only-binary=':all:'\n", true
 			case strings.HasSuffix(bin, "/go") && joined == "env GOTOOLCHAIN":
 				return "local", true
@@ -562,7 +562,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 				return "[allow-plugins.acme/priv-plugin] true\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n[policy.cooldown.ignore.acme/priv-pkg] 1\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
-			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
 				return "global.only-binary=':all:'\nglobal.uploaded-prior-to='P08D'\n", true
 			case strings.HasSuffix(bin, "/yarn") && j == "--version":
 				return "4.10.3\n", true
@@ -661,7 +661,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 				return "[policy] false\n[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.0.1 from /usr/lib/python3/dist-packages/pip\n", true
-			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
 				return "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n", true
 			case strings.HasSuffix(bin, "/yarn") && j == "--version":
 				return "4.11.0\n", true
@@ -859,7 +859,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 					return "true\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
-				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
 					// Only wheel.only-binary (wrong section) and no uploaded-prior-to!
 					return "wheel.only-binary=':all:'\n", true
 				case strings.HasSuffix(bin, "/go") && j == "env GOTOOLCHAIN":
@@ -1111,7 +1111,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 					return "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /x/pip\n", true
-				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list":
+				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
 					return "global.only-binary=':all:'\n", true
 				case strings.HasSuffix(bin, "/poetry") && strings.Contains(j, "--version"):
 					return "Poetry (version 2.4.0)\n", true

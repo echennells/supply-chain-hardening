@@ -5,6 +5,7 @@ package verify
 import (
 	"errors"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -124,7 +125,7 @@ func (c *runCtx) pipWithheld() {
 // printed for multiple files in filename order, not precedence order.
 func (c *runCtx) checkPipOverrides(v policy.Version, cfg string) {
 	const gate = "pip native age gate"
-	for _, section := range []string{"global", "install", "download", "wheel", "index"} {
+	for _, section := range []string{"global", "install", "download", "wheel", "index", ":env:"} {
 		cut, ambiguous := pipOption(cfg, section, "uploaded-prior-to")
 		if ambiguous {
 			c.limitGate(gate, StatusWEAK, "pip reports conflicting "+section+" cutoffs; precedence unconfirmed")
@@ -166,14 +167,27 @@ func pipOption(out, section, key string) (string, bool) {
 	return value, false
 }
 
+// Accept only plain additions to an existing wheel requirement. A reset
+// anywhere in the list, or a value we cannot read, needs a fresh check.
+var pipWheelAddition = regexp.MustCompile(`^(:all:|[A-Za-z0-9][A-Za-z0-9_.-]*)$`)
+
 func pipBlocksIndexSources(out string) bool {
 	only := ""
-	for _, section := range []string{"global", "install"} {
+	// pip can report a literal [:env:] file section even in a clean
+	// child. It follows command settings. Check it for exceptions but
+	// still require the underlying global or install restriction.
+	for _, section := range []string{"global", "install", ":env:"} {
 		v, ambiguous := pipOption(out, section, "only-binary")
 		if ambiguous {
 			return false
 		}
-		if v != "" {
+		if section == ":env:" && v != "" {
+			for part := range strings.SplitSeq(v, ",") {
+				if !pipWheelAddition.MatchString(part) {
+					return false
+				}
+			}
+		} else if v != "" {
 			only = v
 		}
 		ex, ambiguous := pipOption(out, section, "no-binary")
