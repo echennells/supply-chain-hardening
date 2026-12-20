@@ -85,7 +85,8 @@ type runCtx struct {
 	wantEnvLayer     bool
 	wantPnpmRC       bool
 	checkedTools     map[string]string // tool -> virtual path graded
-	yarnCorepack     bool              // the selected Yarn or a followed Yarn handoff uses Corepack
+	yarnCorepack     bool              // a followed Yarn path reaches Corepack
+	yarnShimActive   bool              // direct or explicitly delegated, not merely a possible fallback
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed

@@ -158,7 +158,7 @@ func (c *runCtx) yarnProject(ver string) []string {
 		if v != ver {
 			msg := "project declares a different Yarn version; the queried version may not apply"
 			grade := StatusWEAK
-			if pv, err := policy.ParseVersion(v); shim && err == nil && len(pv) == 3 && pv.Less(policy.MustVersion("4.10.0")) {
+			if pv, err := policy.ParseVersion(v); c.yarnShimActive && err == nil && len(pv) == 3 && pv.Less(policy.MustVersion("4.10.0")) {
 				msg = "Corepack selects Yarn without native age support"
 				grade = StatusGAP
 			}

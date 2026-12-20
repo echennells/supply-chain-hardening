@@ -174,14 +174,14 @@ type shimSite struct {
 // before handing over. Visit each executable path at most once.
 func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 	type program struct {
-		name, path string
-		forward    bool
+		name, path        string
+		forward, selected bool
 	}
-	queue := []program{{tool, virt, true}}
+	queue := []program{{tool, virt, true, true}}
 	seen := map[string]bool{virt: true}
 	skip := map[string]bool{}
 	var sites []shimSite
-	next := func(name, what string, forward bool) string {
+	next := func(name, what string, forward, selected bool) string {
 		i, path, file := c.shellHit(name, skip)
 		if i < 0 {
 			// An interpreter or the next copy behind a shim can also
@@ -220,7 +220,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		}
 		if !seen[path] {
 			seen[path] = true
-			queue = append(queue, program{name, path, forward})
+			queue = append(queue, program{name, path, forward, selected})
 		}
 		return ""
 	}
@@ -239,7 +239,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 			return nil, d66Detail(cur.name, "with an unconfirmed interpreter")
 		}
 		if prog != "" {
-			if why := next(prog, cur.name+" with "+prog, cur.forward); why != "" {
+			if why := next(prog, cur.name+" with "+prog, cur.forward, false); why != "" {
 				return nil, why
 			}
 		}
@@ -247,6 +247,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		// path. The first executable may instead be a version manager.
 		if tool == "yarn" && cur.name == tool && cur.forward && corepackShim(file.Path) {
 			c.yarnCorepack = true
+			c.yarnShimActive = cur.selected
 		}
 		for _, m := range versionManagers {
 			root, ok := c.shimRoot(m, cur.path, file)
@@ -259,7 +260,10 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 			if check, forward := c.handOver(m, root, cur.name); check {
 				skip[filepath.Dir(cur.path)] = true
 				what := "the " + cur.name + " that the " + m.name + " shim hands over to (the next one on PATH)"
-				if why := next(cur.name, what, cur.forward && forward); why != "" {
+				// handOver also follows plausible copies for inspection.
+				// A global "system" setting could belong to a different tool.
+				explicit := m.release != "" && c.env[m.release] == "system"
+				if why := next(cur.name, what, cur.forward && forward, cur.selected && explicit); why != "" {
 					return nil, why
 				}
 			}

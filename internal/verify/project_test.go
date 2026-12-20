@@ -314,3 +314,21 @@ func TestYarnCorepackAfterSystemHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestYarnPossibleHandoffDoesNotProvePin(t *testing.T) {
+	const mise = "/home/u/.local/share/mise/shims"
+	s := d631All(t)
+	s.env = map[string]string{"PATH": mise + ":/usr/bin"}
+	s.files[mise+"/yarn"] = "#!/bin/sh\n"
+	s.files["/home/u/.config/mise/config.toml"] = "[tools]\nyarn = \"4.19.0\"\npython = \"system\"\n"
+	s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/dist/yarn.js"}
+	s.files["/opt/corepack/dist/yarn.js"] = "#!/usr/bin/env node\n"
+	s.files["/work/ws/yarn.lock"] = ""
+	s.files["/work/ws/package.json"] = "{}"
+	s.files["/work/package.json"] = `{"packageManager":"yarn@4.9.4"}`
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "yarn age gate")
+	if row.Status != StatusWEAK || !strings.Contains(row.Detail, "4.19.0") {
+		t.Errorf("possible handoff should leave version unconfirmed, got %+v", row)
+	}
+}
