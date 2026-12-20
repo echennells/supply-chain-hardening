@@ -345,6 +345,7 @@ func TestYarnCorepackSelectionEvidence(t *testing.T) {
 		{"mixed global", nodenv, "version", "11.9.0:system", StatusWEAK},
 		{"direct then possible", mise, "direct", "", StatusGAP},
 		{"tool-specific selection", mise, ".tool-versions", "yarn system\n", StatusGAP},
+		{"unconfirmed override", mise, "MISE_YARN_VERSION", "unknown", StatusWEAK},
 		{"unrelated selection", mise, ".tool-versions", "python system\n", StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,6 +357,9 @@ func TestYarnCorepackSelectionEvidence(t *testing.T) {
 			switch tc.selector {
 			case "version":
 				s.files["/home/u/.nodenv/version"] = tc.version
+			case "MISE_YARN_VERSION":
+				s.files["/home/u/.tool-versions"] = "yarn system\n"
+				s.env[tc.selector] = tc.version
 			case "VOLTA_BYPASS":
 				s.env[tc.selector] = tc.version
 			case ".tool-versions":

@@ -366,7 +366,7 @@ func (c *runCtx) systemSelection(m versionManager, root, command, body string, g
 		line, _, _ = strings.Cut(line, "#")
 		fields := strings.Fields(line)
 		if len(fields) > 1 && fields[0] == plugin {
-			return slices.Contains(fields[1:], "system"), len(fields) == 2 && fields[1] == "system"
+			return slices.Contains(fields[1:], "system"), c.env[selector] == "" && len(fields) == 2 && fields[1] == "system"
 		}
 	}
 	return true, false
