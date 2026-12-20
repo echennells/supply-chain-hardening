@@ -343,7 +343,7 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	}
 	if runtime.GOOS == "linux" {
 		before := tr.Snapshot()
-		if c, stdout, stderr := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false"); c == 0 || !strings.Contains(stdout+stderr, "Composer") || strings.Contains(stdout+stderr, secret) {
+		if c, stdout, stderr := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false"); c == 0 || !strings.Contains(stdout+stderr, "personal installation tracks /root/.yarnrc.yml") || strings.Contains(stdout+stderr, secret) {
 			t.Fatal("full apply should refuse overlapping personal settings without disclosing them")
 		}
 		tr.SameSnapshot(before)

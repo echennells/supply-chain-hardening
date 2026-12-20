@@ -946,3 +946,36 @@ func TestRootPartialPersonalRecord(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedRootConfigUsesWriteRules(t *testing.T) {
+	allow := root.DefaultAllowlist()
+	checked := 0
+	for _, rule := range allow.Rules {
+		if !strings.HasPrefix(rule.Path, root.RootHome+"/") {
+			continue
+		}
+		if _, ok := allow.Match(root.OpWriteFile, rule.Path); !ok {
+			continue
+		}
+		checked++
+		for _, personal := range []bool{false, true} {
+			path := rule.Path
+			if personal {
+				path = "/alias" + strings.TrimPrefix(path, root.RootHome)
+			}
+			rec := root.Record{Files: map[string]root.RecordEntry{path: {}}}
+			if got := sharedRootConfig(allow, rec, personal); got != rule.Path {
+				t.Errorf("missed %s in an otherwise empty record", path)
+			}
+		}
+	}
+	if checked < 4 {
+		t.Fatal("expected Yarn, Cargo and both Composer layouts")
+	}
+	for _, path := range []string{"/etc/pip.conf", root.RootHome + "/.cargo", root.RootHome + "/.npmrc"} {
+		rec := root.Record{Files: map[string]root.RecordEntry{path: {}}}
+		if sharedRootConfig(allow, rec, false) != "" || sharedRootConfig(allow, rec, true) != "" {
+			t.Errorf("unexpected shared root file %s", path)
+		}
+	}
+}
