@@ -222,6 +222,57 @@ func TestPipMixedSessionCutoffs(t *testing.T) {
 	}
 }
 
+func TestPipSessionWeakTie(t *testing.T) {
+	const upper, lower = "PIP_UPLOADED_PRIOR_TO", "PIP_uploaded_prior_to"
+	const fresh = "2026-12-06T12:00:00Z"
+	for _, tc := range []struct{ other, reason, evidence string }{
+		{"P1D", "shorter", EvidenceStatic},
+		{"2026-12-06T1:00:00Z", "unparsed", EvidencePresent},
+	} {
+		for _, keys := range [][2]string{{upper, lower}, {lower, upper}} {
+			rep, _ := d631Run(t, d631With(d631All(t), map[string]string{keys[0]: fresh, keys[1]: tc.other}))
+			row := findRow(t, rep, "pip native age gate")
+			if row.Status != StatusWEAK || row.Evidence != tc.evidence || !strings.Contains(row.Detail, keys[1]) ||
+				!strings.Contains(row.Detail, tc.reason) || strings.Contains(row.Detail, tc.other) || strings.Contains(row.Detail, fresh) {
+				t.Errorf("expected %s diagnosis for %s, got %+v", tc.reason, keys[1], row)
+			}
+		}
+	}
+}
+
+func TestPipSessionOffsetLimit(t *testing.T) {
+	const key = "PIP_UPLOADED_PRIOR_TO"
+	for _, zone := range []string{"+23:59", "+24:00", "-24:00", "+23:60"} {
+		date := "2026-12-05T12:00:00" + zone
+		for _, session := range []bool{false, true} {
+			s := d631All(t)
+			if session {
+				s = d631With(s, map[string]string{key: date})
+			} else {
+				s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='" + date + "'\n"
+			}
+			rep, _ := d631Run(t, s)
+			row := findRow(t, rep, "pip native age gate")
+			unconfirmed := zone != "+23:59"
+			if row.Status != StatusWEAK || strings.Contains(row.Detail, "unparsed") != unconfirmed {
+				t.Errorf("session=%t offset=%s: %+v", session, zone, row)
+			}
+			warned := false
+			for _, r := range rep.Rows {
+				if r.Protection == "env config-redirect vars" && strings.Contains(r.Detail, key) {
+					warned = true
+				}
+				if session && strings.Contains(r.Detail, date) {
+					t.Fatal("session cutoff disclosed")
+				}
+			}
+			if warned != (session && unconfirmed) {
+				t.Errorf("session=%t offset=%s: redirect warning=%t", session, zone, warned)
+			}
+		}
+	}
+}
+
 func TestPipTimestampSessionWarning(t *testing.T) {
 	const key = "PIP_UPLOADED_PRIOR_TO"
 	for _, hour := range []string{"01", "1"} {

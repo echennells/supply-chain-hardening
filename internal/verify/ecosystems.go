@@ -1147,7 +1147,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		c.report.add(StatusGAP, evidence, protection, trust.Quote(srcPath)+" has an invalid pip cutoff year", rowMeta{class: ClassConfig})
 		return
 	}
-	if !ok || (!isUV && !pipHourWidthOK(val)) {
+	if !ok || (!isUV && !pipClockOK(val)) {
 		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
 		return
@@ -1220,7 +1220,7 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 		return ok && val == s && days > 0 && days >= (wantHours+23)/24
 	}
 	ts, ok := parseCutoffTime(s)
-	if !ok || (isPip && (!pipHourWidthOK(s) || strings.HasPrefix(s, "0000-"))) {
+	if !ok || (isPip && (!pipClockOK(s) || strings.HasPrefix(s, "0000-"))) {
 		return false
 	}
 	if now.IsZero() {
@@ -1241,6 +1241,7 @@ func (c *runCtx) pythonDirs() (string, string) {
 func (c *runCtx) gradePipSession(v policy.Version, complete bool) bool {
 	var worst Row
 	var meta rowMeta
+	var uncovered bool
 	for _, k := range envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO") {
 		ev := strings.TrimSpace(c.env[k])
 		if ev == "" {
@@ -1254,11 +1255,19 @@ func (c *runCtx) gradePipSession(v policy.Version, complete bool) bool {
 			one.gradeCutoffRow("pip native age gate", v, v.String(), k, ev, false, true, EvidencePresent)
 		}
 		row := one.report.Rows[0]
-		if worst.Status == "" || worst.Status == StatusOK || row.Status == StatusGAP {
+		if row.Status == StatusGAP {
 			worst, meta = row, one.report.meta[0]
-		}
-		if worst.Status == StatusGAP {
 			break
+		}
+		// A short wait and a fresh fixed date can both be WEAK.
+		// Prefer the first value that fails to cover the window.
+		// If all cover it, report a date that needs refreshing.
+		if uncovered {
+			continue
+		}
+		uncovered = !cutoffCoversWindow(c.env[k], c.opts.Now, c.wantHours, false, true)
+		if uncovered || worst.Status == "" || !strings.HasPrefix(ev, "P") {
+			worst, meta = row, one.report.meta[0]
 		}
 	}
 	if worst.Status == "" {

@@ -143,12 +143,16 @@ func (c *runCtx) limitPipAge(status, detail string) {
 	c.limitGate(gate, status, detail)
 }
 
-// Go's RFC3339 parser also accepts H:MM:SS. pip rejects that spelling
-// before it can apply an override. Leave calendar and offset parsing to
-// parseCutoffTime and make this extra check only for pip.
-func pipHourWidthOK(s string) bool {
+// After parseCutoffTime, reject the single-digit hours Go accepts but
+// pip rejects. Do not credit an offset with hour 24 or minute 60 either.
+// Keep these checks local to pip so uv retains its own parsing rules.
+func pipClockOK(s string) bool {
 	_, clock, timed := strings.Cut(s, "T")
-	return !timed || len(clock) >= 3 && clock[2] == ':'
+	if !timed {
+		return true
+	}
+	return len(clock) >= 3 && clock[2] == ':' &&
+		!strings.Contains(clock, "+24:") && !strings.Contains(clock, "-24:") && !strings.HasSuffix(clock, ":60")
 }
 
 // pip accepts a compact numeric offset. Zone-free dates and times use
@@ -179,16 +183,16 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 	case n >= len("2006-01-02T15:04:05+0000") && (cut[n-5] == '+' || cut[n-5] == '-'):
 		cut = cut[:n-2] + ":" + cut[n-2:]
 	}
-	// Go permits year zero and hour 24 in offsets. Python rejects
-	// them. Local conversion at the calendar boundaries is uncertain.
-	if _, ok := parseCutoffTime(cut); !ok || !pipHourWidthOK(cut) {
+	// Go permits year zero. Python rejects it. Local conversion at
+	// the calendar boundaries is uncertain.
+	if _, ok := parseCutoffTime(cut); !ok || !pipClockOK(cut) {
 		return StatusWEAK, " format is unconfirmed"
 	}
 	if strings.HasPrefix(cut, "0000-") {
 		return StatusGAP, " has an invalid year"
 	}
 	localBoundary := hours != c.wantHours && (strings.HasPrefix(cut, "0001-01-01") || strings.HasPrefix(cut, "9999-12-31"))
-	if localBoundary || strings.Contains(cut, "+24:") || strings.Contains(cut, "-24:") || strings.HasSuffix(cut, ":60") {
+	if localBoundary {
 		return StatusWEAK, " calendar or offset is unconfirmed"
 	}
 	if overridden {
