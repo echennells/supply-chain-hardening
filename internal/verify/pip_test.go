@@ -189,6 +189,26 @@ func TestPipSingleDigitHourUnconfirmed(t *testing.T) {
 	}
 }
 
+func TestPipTimestampSessionWarning(t *testing.T) {
+	const key = "PIP_UPLOADED_PRIOR_TO"
+	for _, hour := range []string{"01", "1"} {
+		date := "2026-12-06T" + hour + ":00:00+00:00"
+		rep, _ := d631Run(t, d631With(d631All(t), map[string]string{key: date}))
+		warned := false
+		for _, row := range rep.Rows {
+			if row.Protection == "env config-redirect vars" {
+				warned = row.Status == StatusWEAK && strings.Contains(row.Detail, key)
+			}
+			if strings.Contains(row.Detail, date) {
+				t.Fatal("session cutoff disclosed")
+			}
+		}
+		if warned != (hour == "1") {
+			t.Errorf("hour %q: session warning = %t", hour, warned)
+		}
+	}
+}
+
 func TestPipCondensedGapReason(t *testing.T) {
 	s := d631All(t)
 	s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='P0D'\nlock.uploaded-prior-to='2020-01-01'\n"
