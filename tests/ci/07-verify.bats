@@ -1117,8 +1117,10 @@ esac"
   # Keep the two-day files and wrapper from an earlier policy.
   sed 's/^release_age_hours=48$/release_age_hours=71/' "$OUT_FILE" >"$OUT_FILE.new"
   cat "$OUT_FILE.new" > "$OUT_FILE"
+  # An inherited display value cannot relax the recorded policy.
+  echo 'export SCV_MIN_AGE_HOURS=48' >> "$ENV_FILE"
   run verify_sourced --emit=plain
-  grep -q '^WEAK .*npm age gate .*below the 3 day(s)' <<< "$output"
+  grep -q '^WEAK .* npm age gate .*below the 3 day(s)' <<< "$output"
   for tool in poetry bundler deno; do
     grep -q "^WEAK .* $tool publish-age gate .*below the 3d" <<< "$output"
   done

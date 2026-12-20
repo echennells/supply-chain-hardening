@@ -3445,9 +3445,19 @@ harden_pip() {
       sch_mkdir "$(dirname "$poetry_cfg")"
       printf '[solver]\nmin-release-age = %s\n' "$AGE_DAYS" | put_if_changed "$poetry_cfg" \
         || { [[ "$HOME_ONLY" == true ]] || exit 1; warn "poetry: could not write $poetry_cfg, so it has no age gate"; }
-    elif [[ "$HOME_ONLY" == true ]] && ! grep -q '^min-release-age' "$poetry_cfg" 2>/dev/null; then
-      # The user's own file, never edited: without the env layer it is the only gate.
-      env_skipped POETRY_SOLVER_MIN_RELEASE_AGE
+    elif [[ "$HOME_ONLY" == true ]]; then
+      # Keep existing files. Recognize the exact two-line form written
+      # above without guessing which settings win in a personal TOML file.
+      if [[ ! -f "$poetry_cfg" ]] || ! grep -q '^min-release-age' "$poetry_cfg" 2>/dev/null; then
+        env_skipped POETRY_SOLVER_MIN_RELEASE_AGE
+      elif awk -v days="$AGE_DAYS" '
+        NR == 1 { solver = ($0 == "[solver]") }
+        NR == 2 { shortwait = ($0 ~ /^min-release-age = [0-9]+$/ && $3 + 0 < days) }
+        NR > 2 { exit }
+        END { exit !(NR == 2 && solver && shortwait) }
+      ' "$poetry_cfg" 2>/dev/null; then
+        warn "poetry: kept the existing file. Its wait is shorter than the requested minimum (${AGE_DAYS}d). Check solver.min-release-age."
+      fi
     fi
     local poetry_version
     poetry_version=$(detect_version poetry "poetry --version")

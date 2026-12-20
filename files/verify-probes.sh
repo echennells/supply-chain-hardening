@@ -89,6 +89,15 @@ scv_ver_ge() {
 scv_where() { if type scv_where_clause >/dev/null 2>&1; then scv_where_clause "$@"; fi; return 0; }
 scv_where_cmd() { if type scv_tool_file >/dev/null 2>&1; then scv_where "$1" "$(scv_tool_file "$1")"; fi; return 0; }
 
+# Use the smallest whole number of days that covers the recorded hours.
+# This body can also run independently of the Action's npm check.
+scv_window_days() {
+  local scv__h
+  scv__h=$(scv_want_hours)
+  case "$scv__h" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s' "$((1 + (10#$scv__h - 1) / 24))"
+}
+
 # scv_window_secs: the window this surface promised, in seconds; nothing when
 # none was recorded.
 scv_window_secs() {
@@ -2286,7 +2295,7 @@ else
       dfmt=$(deno_field "$dprobe" FMT)
       dtask=$(deno_field "$dprobe" TASK)
       dage=$(printf '%s\n' "$dbare" | sed -n 's/.*--minimum-dependency-age=\([^ ]*\).*/\1/p')
-      dwant=$(scv_min_days "$(scv_want_hours)")
+      dwant=$(scv_window_days)
       ddays=$(printf '%s\n' "$dage" | sed -n 's/^P\([0-9][0-9]*\)D$/\1/p')
       dvalstat=inconclusive
       [ "$dlive" = 1 ] && [ -n "$dage" ] && dvalstat=$(deno_value_status "$drb" run "$dage")
@@ -3333,7 +3342,7 @@ fi
 # asking from the working directory.
 if have poetry && { ! command -v requested >/dev/null 2>&1 || requested pip; }; then
   pov=$(poetry --no-plugins --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-  powant=$(scv_min_days "$(scv_want_hours)")
+  powant=$(scv_window_days)
   if [ -z "$pov" ]; then
     row WEAK PRESENT "poetry publish-age gate" "could not read a version from poetry; the gate was not checked"
   elif [ "$(printf '2.4.0\n%s\n' "$pov" | sort -V | head -1)" != "2.4.0" ]; then
@@ -5284,7 +5293,7 @@ else
   # on 4.0.13, 4.0.24 and 4.1.0 (ruby 3.3.13): with BUNDLE_COOLDOWN=2 (or 7)
   # exported and ~/.bundle/config at 2, a repo's "0" let `bundle lock` take a
   # release 22 hours old, and its "1" one 46 hours old.
-  bwant=$(scv_min_days "$(scv_want_hours)")
+  bwant=$(scv_window_days)
   # bcd_who is bundler's own account of the layer that window comes from (see
   # bundler_layer); bcd_whok=1 when bundler gave one.
   bcd_has=0; bcd=""; bcd_src="reports"; bcd_who=""; bcd_whok=0

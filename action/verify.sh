@@ -283,13 +283,6 @@ _rec() { # field name -> last value in the outputs file
   grep "^$1=" "$OUTPUT_FILE" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
-# The minimum number of whole days covering a recorded window. Accept
-# decimal digits only, including records with leading zeroes.
-scv_min_days() {
-  case "$1" in ''|*[!0-9]*) return 0 ;; esac
-  printf '%s' "$((1 + (10#$1 - 1) / 24))"
-}
-
 # This job's identity, in the same shape harden.sh records it.
 _this_job_id() {
   if   [ -n "${GITHUB_RUN_ID:-}" ]; then
@@ -353,6 +346,9 @@ elif [ -n "$OUTPUT_FILE" ] && [ -r "$OUTPUT_FILE" ]; then
     _record_note_detail="the hardening outputs file at $OUTPUT_FILE was written by job '$_recjob', not this one ('$_thisjob') — it is a leftover from an earlier run on this machine. Ignoring it and checking every installed tool"
   else
     SCV_EXPECT_KNOWN=1
+    # Give the shared probes and JSON the same hours as npm. A value
+    # inherited from another run must not override this job's record.
+    SCV_MIN_AGE_HOURS=$(_rec release_age_hours)
     # shellcheck disable=SC2034  # read by the shared probe body (scv_reapply)
     [ "$(_rec home_only)" = true ] && SCV_HOME_ONLY=1
     SCV_ENV_LAYER=$(_rec env_layer)
@@ -1398,7 +1394,11 @@ else
       *)
         # The env var outranks both npmrc files, so a healthy-looking number can
         # still be shorter than the window this job declared.
-        nwant=$(scv_min_days "$(_rec release_age_hours)")
+        nwanth=$(_rec release_age_hours); nwant=""
+        case "$nwanth" in
+          ''|*[!0-9]*) ;;
+          *) nwant=$((1 + (10#$nwanth - 1) / 24)) ;;
+        esac
         # Read from the working directory on purpose: a repo .npmrc can EXEMPT
         # packages from the gate (min-release-age-exclude, npm 11.17) or pin a
         # cutoff date (before, npm 11.15). MEASURED on npm 11.19.1 and 12.2.2:
