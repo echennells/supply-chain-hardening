@@ -230,7 +230,10 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		// One user-side lookup supplies the resolved path, interpreter
 		// and bounded script body for all managers. Release directories
 		// still have to pass the separate checks in installed.
-		file, _ := c.shellFile(cur.path, 4096)
+		file, ok := c.shellFile(cur.path, 4096)
+		if !ok || !file.Exec || file.Head == nil {
+			return nil, d66Detail(cur.name, "with an unconfirmed program header")
+		}
 		prog, parsed := c.projects.Interpreter(string(file.Head[:min(len(file.Head), 256)]), c.interpreterHead)
 		if !parsed {
 			return nil, d66Detail(cur.name, "with an unconfirmed interpreter")
@@ -428,7 +431,7 @@ func (c *runCtx) gradeShellCopies() {
 
 func (c *runCtx) interpreterHead(path string) (string, bool) {
 	f, ok := c.shellFile(path, 256)
-	return string(f.Head), ok
+	return string(f.Head), ok && f.Head != nil
 }
 
 // childPath is the PATH the tools verify asks are given (decision 67): each

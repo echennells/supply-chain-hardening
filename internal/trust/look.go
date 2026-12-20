@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"io"
 	"os"
 	"strings"
 
@@ -29,7 +30,7 @@ type Peeked struct {
 	HostPath string // Path on the host
 	Info     Info
 	Exec     bool   // as Look's exec
-	Head     []byte // up to n bytes from the start of the regular file found
+	Head     []byte // nil if not requested or unreadable, non-nil on a successful read
 }
 
 // Peek is Look, and also reports where the lookup ended and up to n bytes
@@ -151,6 +152,9 @@ func readHead(dirfd int, name, where string, info Info, n int) []byte {
 		return nil
 	}
 	buf := make([]byte, n)
-	m, _ := f.ReadAt(buf, 0)
+	m, err := f.ReadAt(buf, 0)
+	if (err != nil && err != io.EOF) || int64(m) < min(info.Size, int64(n)) {
+		return nil
+	}
 	return buf[:m]
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -650,5 +651,63 @@ func TestD66_DirectInterpreter(t *testing.T) {
 				t.Errorf("unexpected interpreter selection: %+v", row)
 			}
 		})
+	}
+}
+
+// Use the kernel's read permissions. The verifier's tool runner is a spy,
+// so the fixture never starts an executable from the fake filesystem.
+func TestD66HeaderAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		launcher, helper uint32
+		wantQuery        bool
+	}{
+		{"readable", 0755, 0755, true},
+		{"launcher", 0111, 0755, false},
+		{"helper", 0755, 0111, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc", "/home", "/home/u", "/work", "/usr", "/usr/bin", "/opt", "/opt/bin")
+			tr.File("/usr/bin/npm", "#!/usr/bin/env node\n", 0, 0, tc.launcher)
+			tr.File("/opt/bin/node", "fixture", 0, 0, tc.helper)
+			want := "blocked"
+			if tc.wantQuery {
+				want = "asked"
+			}
+			if out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHeaderAccessChild", tr.Root, want); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestHeaderAccessChild(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	r, err := trust.Open(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, p := range []string{"/usr/bin/npm", "/opt/bin/node"} {
+		if _, exec, err := r.Look(p); err != nil || !exec {
+			t.Fatalf("expected executable %s, got %v", p, err)
+		}
+	}
+	asked := false
+	rep := Run(Options{
+		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(testfs.UID), EUID: testfs.UID,
+		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work", Hostname: "h", Now: fixedNow,
+		Env: map[string]string{"PATH": "/usr/bin:/opt/bin"},
+		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
+			if strings.HasSuffix(bin, "/usr/bin/npm") {
+				asked = true
+			}
+			return "", false
+		},
+	})
+	row := findRow(t, rep, "npm age gate")
+	if asked != (args[1] == "asked") || !asked && (row.Status != StatusGAP || !strings.Contains(row.Detail, "decision 66")) {
+		t.Fatalf("asked=%v, got %+v", asked, row)
 	}
 }
