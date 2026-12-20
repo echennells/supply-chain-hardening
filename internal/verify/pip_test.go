@@ -189,6 +189,39 @@ func TestPipSingleDigitHourUnconfirmed(t *testing.T) {
 	}
 }
 
+func TestPipMixedSessionCutoffs(t *testing.T) {
+	const upper, lower = "PIP_UPLOADED_PRIOR_TO", "PIP_uploaded_prior_to"
+	const malformed = "2026-12-06T1:00:00+00:00"
+	for _, tc := range []struct{ other, want string }{
+		{"P0D", StatusGAP},
+		{"2026-12-08T11:00:00Z", StatusGAP},
+		{"P7D", StatusWEAK},
+		{"", StatusWEAK},
+	} {
+		for _, keys := range [][2]string{{upper, lower}, {lower, upper}} {
+			s := d631With(d631All(t), map[string]string{keys[0]: malformed, keys[1]: tc.other})
+			rep, _ := d631Run(t, s)
+			assertCountInvariant(t, rep)
+			count := 0
+			for i, row := range rep.Rows {
+				if strings.Contains(row.Detail, malformed) || (tc.other != "" && strings.Contains(row.Detail, tc.other)) {
+					t.Fatal("session value disclosed")
+				}
+				if row.Protection != "pip native age gate" {
+					continue
+				}
+				count++
+				if row.Status != tc.want || (tc.want == StatusGAP && rep.meta[i].class != ClassConfig) {
+					t.Errorf("%s malformed, %s=%q: want %s, got %+v", keys[0], keys[1], tc.other, tc.want, row)
+				}
+			}
+			if count != 1 {
+				t.Fatalf("got %d pip age rows", count)
+			}
+		}
+	}
+}
+
 func TestPipTimestampSessionWarning(t *testing.T) {
 	const key = "PIP_UPLOADED_PRIOR_TO"
 	for _, hour := range []string{"01", "1"} {

@@ -45,7 +45,10 @@ despite the `[install]` restriction. The server returns no source code.
 On pip 26.1 and later, the test pairs an invalid one-digit hour with
 a valid two-digit hour under file and session overrides. It checks that
 the invalid command stops before any index request and the valid command
-selects the older wheel for both install and lock.
+selects the older wheel for both install and lock. It also reverses the
+order and case of two session variables. pip can select the newer wheel
+or reject the malformed date. Verification must retain the zero-wait
+gap either way.
 
 The test also checks a literal `[:env:]` file section against the
 selected wheel and the request for a source archive. In a virtual

@@ -245,6 +245,18 @@ def experiment(label, mode, expected):
                 path.write_bytes(config.replace(b"T01:", b"T1:"))
                 assert select(server, session, lock=lock, invalid_cutoff=True) == "invalid cutoff"
                 assert verify(session)[0] == "WEAK"
+            # pip normalizes the part after PIP_ in environment order.
+            # Either spelling can win. A malformed alias must never hide
+            # the other spelling's zero wait, even when pip rejects it.
+            path.write_bytes(relative)
+            bad_hour = "2020-01-01T1:00:00+00:00"
+            upper, lower = "PIP_UPLOADED_PRIOR_TO", "PIP_uploaded_prior_to"
+            for first, last in [(upper, lower), (lower, upper)]:
+                relaxed = dict(env, **{first: bad_hour, last: "P0D"})
+                rejected = dict(env, **{first: "P0D", last: bad_hour})
+                assert select(server, relaxed) == "2.0"
+                assert select(server, rejected, invalid_cutoff=True) == "invalid cutoff"
+                assert verify(relaxed)[0] == verify(rejected)[0] == "GAP"
             # Make the underlying file disagree with the session. Otherwise
             # either setting selects the old wheel and this proves nothing.
             contrary, count = re.subn(rb"(?m)^uploaded-prior-to = [^\n]+", b"uploaded-prior-to = " + cutoff.encode(), installed)

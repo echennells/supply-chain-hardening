@@ -1235,29 +1235,37 @@ func (c *runCtx) pythonDirs() (string, string) {
 	return probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
 }
 
-// pipCutoffEnv is the session's spelling of PIP_UPLOADED_PRIOR_TO (decision
-// 52: pip reads PIP_ and then any case) that the age gate row grades, and
-// its value: the first that does not cover the window, since which of
-// several pip uses depends on their order in the environment. When all
-// cover the window, prefer a fixed date because it needs refreshing.
-func (c *runCtx) pipCutoffEnv() (string, string) {
-	var first string
+// pip normalizes the part after PIP_ in environment order. We have a
+// map, so grade each possible winner and keep the worst result. A date
+// we cannot parse must not mask a spelling that disables the wait.
+func (c *runCtx) gradePipSession(v policy.Version, complete bool) bool {
+	var worst Row
+	var meta rowMeta
 	for _, k := range envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO") {
 		ev := strings.TrimSpace(c.env[k])
 		if ev == "" {
 			continue
 		}
-		if !cutoffCoversWindow(c.env[k], c.opts.Now, c.wantHours, false, true) {
-			return k, ev
+		// Use the same grading rules and evidence as for a single value.
+		one := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
+		if strings.HasPrefix(ev, "P") {
+			one.gradePipDuration(v, k, c.env[k], complete, true)
+		} else {
+			one.gradeCutoffRow("pip native age gate", v, v.String(), k, ev, false, true, EvidencePresent)
 		}
-		if first == "" || !strings.HasPrefix(ev, "P") {
-			first = k
+		row := one.report.Rows[0]
+		if worst.Status == "" || worst.Status == StatusOK || row.Status == StatusGAP {
+			worst, meta = row, one.report.meta[0]
+		}
+		if worst.Status == StatusGAP {
+			break
 		}
 	}
-	if first == "" {
-		return "", ""
+	if worst.Status == "" {
+		return false
 	}
-	return first, strings.TrimSpace(c.env[first])
+	c.report.add(worst.Status, worst.Evidence, worst.Protection, worst.Detail, meta)
+	return true
 }
 
 func (c *runCtx) checkPipAndPoetry() {
@@ -1350,13 +1358,7 @@ func (c *runCtx) checkPip() {
 			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 				fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
 				rowMeta{class: ClassToolchain})
-		} else if k, ev := c.pipCutoffEnv(); ev != "" {
-			complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit
-			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, k, c.env[k], complete, true)
-			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true, EvidencePresent)
-			}
+		} else if complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit; c.gradePipSession(*pipVer, complete) {
 			// A partial list can omit a higher-priority value that replaces
 			// an invalid entry. Keep the incomplete session result unconfirmed.
 			if complete {
