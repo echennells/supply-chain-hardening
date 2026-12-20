@@ -32,6 +32,16 @@ an install section and session overrides, repeats application, and
 checks removal in the same home. It also distinguishes resetting
 no-binary alone from resetting both options or forcing a source package.
 The first case must leave the configured wheel restriction in force.
+
+For pip 26 and later the test also reads the version in a generated
+lockfile and checks the corresponding wheel request. A shorter wait
+under `[lock]` must change the locked version and the age grade while
+leaving the installed version alone. The test then checks a literal
+`[:env:]` cutoff with the session variable unset and explicitly empty.
+A space inside the section name must leave the command cutoff in force.
+The source-only control checks that `pip lock` can request a source archive
+despite the `[install]` restriction. The server returns no source code.
+
 The test also checks a literal `[:env:]` file section against the
 selected wheel and the request for a source archive. In a virtual
 environment the test limits the normal config listing to user settings,

@@ -68,13 +68,15 @@ class Index(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
 
-def select(server, env, project="sch-example", timestamps=True):
+def select(server, env, project="sch-example", timestamps=True, *, lock=False):
     server.requests.clear()
     server.timestamps = timestamps
     url = f"http://127.0.0.1:{server.server_port}/simple/"
     with tempfile.TemporaryDirectory() as target:
-        result = pip(env, "install", "--no-deps", "--no-cache-dir", "--disable-pip-version-check",
-                     "--no-compile", "--index-url", url, "--retries", "0", "--target", target, project)
+        output = Path(target) / "pylock.toml"
+        args = ("lock", "--output", str(output)) if lock else ("install", "--no-compile", "--target", target)
+        result = pip(env, *args, "--no-deps", "--no-cache-dir", "--disable-pip-version-check",
+                     "--index-url", url, "--retries", "0", project)
         assert "/simple/" + project + "/" in server.requests, (result.returncode, result.stderr[-360:])
         if project == "sch-source":
             assert result.returncode != 0
@@ -82,6 +84,10 @@ def select(server, env, project="sch-example", timestamps=True):
         if result.returncode:
             assert not timestamps and "upload-time" in result.stderr, result.stderr[-360:]
             return "refused"
+        if lock:
+            version, = re.findall(r'^version = "([^"]+)"$', output.read_text(), re.M)
+            assert f"/sch_example-{version}-py3-none-any.whl" in server.requests
+            return version
         metadata, = Path(target).glob("*.dist-info")
         return metadata.name.removeprefix("sch_example-").removesuffix(".dist-info")
 
@@ -170,6 +176,27 @@ def experiment(label, mode, expected):
         # Change only the command's setting and confirm sch sees it.
         recent = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)
         cutoff = recent.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if supports:
+            # The install-only binary restriction does not apply to lock.
+            assert select(server, env, lock=True) == "1.0"
+            assert select(server, env, "sch-source", lock=True)
+            relaxed_lock = installed + f"\n[lock]\nuploaded-prior-to = {cutoff}\n".encode()
+            path.write_bytes(relaxed_lock)
+            assert select(server, env, lock=True) == "2.0"
+            assert select(server, env) == "1.0"
+            assert verify(env) == ["GAP", "WEAK"]
+            wait, = re.findall(rb"(?m)^uploaded-prior-to = (.+)$", installed)
+            literal = b"\n[:env:]\nuploaded-prior-to = " + wait + b"\n"
+            path.write_bytes(relaxed_lock + literal.replace(b"[:env:]", b"[ :env:]"))
+            assert select(server, env, lock=True) == "2.0"
+            assert verify(env) == ["GAP", "WEAK"]
+            path.write_bytes(relaxed_lock + literal)
+            assert select(server, env, lock=True) == "1.0"
+            assert verify(env) == result["grades"]
+            cleared = dict(env, PIP_UPLOADED_PRIOR_TO="")
+            assert select(server, cleared, lock=True) == "2.0"
+            assert verify(cleared) == ["GAP", "WEAK"]
+            path.write_bytes(installed)
         section = f"\nuploaded-prior-to = {cutoff}\nonly-binary = :none:".encode()
         assert installed.count(b"\nonly-binary = :all:") == 1
         path.write_bytes(installed.replace(b"\nonly-binary = :all:", section))

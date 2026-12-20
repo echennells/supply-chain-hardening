@@ -17,6 +17,13 @@ func TestPipCommandPolicy(t *testing.T) {
 		{"download.uploaded-prior-to='P1D'", "pip native age gate", StatusGAP},
 		{"wheel.uploaded-prior-to='P1D'", "pip native age gate", StatusGAP},
 		{"index.uploaded-prior-to='P1D'", "pip native age gate", StatusGAP},
+		{"lock.uploaded-prior-to='P1D'", "pip native age gate", StatusGAP},
+		{"lock.uploaded-prior-to='P2D'", "pip native age gate", StatusOK},
+		{"lock.uploaded-prior-to='P14D'", "pip native age gate", StatusOK},
+		{"lock.uploaded-prior-to='P1D'\nlock.uploaded-prior-to='P2D'", "pip native age gate", StatusWEAK},
+		{"lock.uploaded-prior-to='private-marker-928'", "pip native age gate", StatusWEAK},
+		{"list.uploaded-prior-to='P1D'", "pip native age gate", StatusOK},
+		{"lock.only-binary=':none:'", "pip source-build blocking", StatusWEAK},
 		{"install.uploaded-prior-to='P2D'", "pip native age gate", StatusOK},
 		{"install.uploaded-prior-to='P14D'", "pip native age gate", StatusOK},
 		{"global.uploaded-prior-to='P1D'", "pip native age gate", StatusWEAK},
@@ -31,10 +38,107 @@ func TestPipCommandPolicy(t *testing.T) {
 			s.tools["python3"]["-m pip config list --log /dev/null"] += tc.line + "\n"
 			rep, _ := d631Run(t, s)
 			assertCountInvariant(t, rep)
-			if row := findRow(t, rep, tc.gate); row.Status != tc.want || strings.Contains(row.Detail, "private-marker-928") {
+			row := findRow(t, rep, tc.gate)
+			if row.Status != tc.want || strings.Contains(row.Detail, "private-marker-928") {
 				t.Fatalf("%+v", row)
 			}
+			if tc.gate == "pip source-build blocking" && tc.want == StatusWEAK && !strings.HasPrefix(row.Detail, "pip install ") {
+				t.Errorf("missing install scope: %+v", row)
+			}
 		})
+	}
+}
+
+func TestPipCutoffLayers(t *testing.T) {
+	const global = "global.uploaded-prior-to='P2D'\n"
+	const conflict = global + "global.uploaded-prior-to='P7D'\n"
+	const install = "install.uploaded-prior-to='P2D'\n"
+	const lock = "lock.uploaded-prior-to='P1D'\n"
+	const literal = ":env:.uploaded-prior-to='P7D'\n"
+	for _, tc := range []struct {
+		name, config, want string
+		env                map[string]string
+	}{
+		{"global conflict", conflict, StatusWEAK, nil},
+		{"global conflict with short lock", conflict + lock, StatusGAP, nil},
+		{"no global", install, StatusWEAK, nil},
+		{"no global with short lock", install + lock, StatusGAP, nil},
+		{"literal wins", global + lock + literal, StatusOK, nil},
+		{"space inside section", global + lock + " " + literal, StatusGAP, nil},
+		{"ignored lock", global + " " + lock, StatusOK, nil},
+		{"invalid earlier duration", global + "lock.uploaded-prior-to='PT48H'\n" + literal, StatusGAP, nil},
+		{"unknown earlier format", global + "lock.uploaded-prior-to='private-marker-928'\n" + literal, StatusWEAK, nil},
+		{"empty session clears literal", global + lock + literal, StatusGAP, map[string]string{"PIP_UPLOADED_PRIOR_TO": ""}},
+		{"empty alias clears literal", global + lock + literal, StatusGAP, map[string]string{"PIP_uploaded_prior_to": ""}},
+		{"empty session clears short literal", global + ":env:.uploaded-prior-to='P1D'\n", StatusOK, map[string]string{"PIP_UPLOADED_PRIOR_TO": ""}},
+		{"ambiguous final layer", global + lock + literal + ":env:.uploaded-prior-to='P8D'\n", StatusWEAK, nil},
+		{"empty clears ambiguous layer", global + lock + literal + ":env:.uploaded-prior-to='P8D'\n", StatusGAP, map[string]string{"PIP_UPLOADED_PRIOR_TO": ""}},
+		{"session order unknown", global + lock, StatusWEAK, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P2D", "PIP_uploaded_prior_to": ""}},
+		{"both session names empty", global + lock, StatusGAP, map[string]string{"PIP_UPLOADED_PRIOR_TO": "", "PIP_uploaded_prior_to": ""}},
+		{"ambiguous final layer all short", global + lock + ":env:.uploaded-prior-to='P1D'\n:env:.uploaded-prior-to='P0D'\n", StatusGAP, nil},
+		{"mixed final layer", global + lock + literal + ":env:.uploaded-prior-to='P0D'\n", StatusWEAK, nil},
+		{"blank differs from empty", global + ":env:.uploaded-prior-to='P1D'\n", StatusWEAK, map[string]string{"PIP_UPLOADED_PRIOR_TO": " "}},
+		{"fixed mixed session", global + lock, StatusWEAK, map[string]string{"PIP_UPLOADED_PRIOR_TO": "2026-12-06T12:00:00Z", "PIP_uploaded_prior_to": ""}},
+		{"short or empty", global + lock + ":env:.uploaded-prior-to='P1D'\n:env:.uploaded-prior-to=''\n", StatusGAP, nil},
+		{"strong or empty", global + lock + literal + ":env:.uploaded-prior-to=''\n", StatusWEAK, nil},
+		{"no default", lock, StatusGAP, nil},
+		{"recent mixed session", global + lock, StatusGAP, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P0D", "PIP_uploaded_prior_to": ""}},
+		{"session wins", global + lock, StatusOK, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P2D"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.tools["python3"]["-m pip config list --log /dev/null"] = tc.config
+			rep, _ := d631Run(t, d631With(s, tc.env))
+			assertCountInvariant(t, rep)
+			row := findRow(t, rep, "pip native age gate")
+			if row.Status != tc.want || strings.Contains(row.Detail, "private-marker-928") {
+				t.Fatalf("wanted %s, got %+v", tc.want, row)
+			}
+			if tc.name == "short or empty" && (!strings.Contains(row.Detail, "conflicting") || !strings.Contains(condenseDetail(row.Detail), "pip lock")) {
+				t.Errorf("missing conflict or primary lock reason: %+v", row)
+			}
+			if strings.HasSuffix(tc.name, "mixed session") {
+				if !strings.Contains(row.Detail, "empty") {
+					t.Errorf("missing session ambiguity: %+v", row)
+				}
+			} else if tc.want == StatusGAP && !strings.Contains(row.Detail, "pip lock cutoff") && !strings.Contains(row.Detail, "pip :env: cutoff") {
+				t.Errorf("missing command reason: %+v", row)
+			}
+		})
+	}
+}
+
+func TestPipCommandDates(t *testing.T) {
+	// The clock is 2026-12-08 12:00 UTC and the requested wait is 48 hours.
+	for _, tc := range []struct{ cutoff, want string }{
+		{"2026-12-06T14:00:00+0300", StatusWEAK},
+		{"2026-12-06T14:00:00+0000", StatusGAP},
+		{"2026-12-06T14:00:00Z", StatusGAP},
+		{"2026-12-06", StatusWEAK},
+		{"2026-12-06T14:00:00", StatusWEAK},
+		{"2026-12-08", StatusGAP},
+		{"private-marker-928", StatusWEAK},
+	} {
+		t.Run(tc.cutoff, func(t *testing.T) {
+			s := d631All(t)
+			s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='2026-12-06T12:00:00Z'\nlock.uploaded-prior-to='" + tc.cutoff + "'\n"
+			rep, _ := d631Run(t, s)
+			assertCountInvariant(t, rep)
+			row := findRow(t, rep, "pip native age gate")
+			if row.Status != tc.want || !strings.Contains(row.Detail, "pip lock") || strings.Contains(row.Detail, "private-marker-928") {
+				t.Fatalf("wanted %s with a lock explanation, got %+v", tc.want, row)
+			}
+		})
+	}
+}
+
+func TestPipCondensedGapReason(t *testing.T) {
+	s := d631All(t)
+	s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='P0D'\nlock.uploaded-prior-to='2020-01-01'\n"
+	rep, _ := d631Run(t, s)
+	row := findRow(t, rep, "pip native age gate")
+	if row.Status != StatusGAP || !strings.Contains(condenseDetail(row.Detail), "0 days") || !strings.Contains(row.Detail, "pip lock") {
+		t.Fatalf("keep the gap first and the warning in the full detail: %+v", row)
 	}
 }
 

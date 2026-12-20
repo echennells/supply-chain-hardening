@@ -225,14 +225,27 @@ predict what a future shell, wrapper or command line will run.
   PARSED means pip reported the date. PRESENT can mean only a file
   could be checked. The [offline pip tests](../../tests/pip/README.md)
   compare these settings with actual index resolution.
-  Verification checks known startup files and the settings
-  reported for install, download, wheel and index. A partial listing can
-  hide a command override. If a startup file selects an interpreter with
-  the `python` setting, an empty value in another file may leave it active
-  on some versions. Check whether that choice is intentional before
-  changing shared settings. Verify the intended interpreter separately
-  if you keep the selector. Shims can conceal the active prefix. Direct
-  source archives also fall outside the index binary restriction.
+  Verification checks known startup files and the age cutoffs reported
+  for install, download, wheel, index and lock. A shorter wait in
+  `[lock]` can put a newer package in a lockfile even when `pip install`
+  still observes the global wait. The age grade excludes update listings
+  from `pip list --outdated`.
+  A literal `[:env:]` cutoff in a file takes precedence over command
+  cutoffs. An empty `PIP_UPLOADED_PRIOR_TO` in the session clears that
+  file override and can expose a shorter command wait. When spellings of
+  the variable disagree about whether it is empty, the effective cutoff
+  is unconfirmed. A command date without an offset uses local time.
+  Verification reports a definite short wait only if even the earliest
+  possible interpretation is too recent.
+  A partial listing can hide a command override. If a startup file
+  selects an interpreter with the `python` setting, an empty value in
+  another file may leave it active on some versions. Check whether
+  that choice is intentional before changing shared settings.
+  Verify the intended interpreter separately if you keep the selector.
+  Shims can conceal the active prefix.
+  The source-build grade covers index packages selected by `pip install`.
+  The generated `[install]` restriction leaves `pip lock` free to request
+  source archives. Direct source paths and URLs also fall outside it.
 
 ## Repeating apply at different scopes
 

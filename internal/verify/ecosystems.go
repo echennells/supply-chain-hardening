@@ -1300,7 +1300,7 @@ func (c *runCtx) checkPip() {
 				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
 		case pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
-				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
+				"pip install has only-binary=:all: for index packages. Direct source paths and URLs can still run build code. Other commands such as pip lock have separate settings",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
@@ -1317,6 +1317,11 @@ func (c *runCtx) checkPip() {
 			} else {
 				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true, EvidencePresent)
 			}
+			// pip normalizes aliases in environment order. The map does
+			// not tell us if an empty spelling cleared the selected value.
+			if len(envSpellingsWhere(c.env, "PIP_UPLOADED_PRIOR_TO", func(s string) bool { return strings.TrimSpace(s) == "" })) != 0 {
+				c.limitPipAge(StatusWEAK, "pip has empty and nonempty cutoff variables. Check which one takes precedence")
+			}
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
 			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
@@ -1328,8 +1333,6 @@ func (c *runCtx) checkPip() {
 				} else {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
 				}
-				c.checkPipOverrides(*pipVer, cfgOut)
-				// A later command section can shorten the global wait.
 				if len(cfgOut) >= probe.ToolOutputLimit {
 					c.limitGate("pip native age gate", StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
 				}
@@ -1338,13 +1341,16 @@ func (c *runCtx) checkPip() {
 					"pip configuration reached the output limit before the global cutoff could be confirmed", rowMeta{class: ClassConfig})
 			} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
-					fmt.Sprintf("pip %s reports install.uploaded-prior-to only (move under [global] so pip download/wheel are also gated)", pipVer),
+					fmt.Sprintf("pip %s reports install.uploaded-prior-to without a global cutoff. Set the default under [global] and check command overrides", pipVer),
 					rowMeta{})
 			} else {
 				c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
 					rowMeta{class: ClassConfig})
 			}
+			// A command cutoff can be decisive even when the global
+			// default is missing or conflicts across files.
+			c.checkPipOverrides(*pipVer, cfgOut)
 		} else {
 			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
 			cutoff, src := "", ""
