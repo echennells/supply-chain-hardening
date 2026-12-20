@@ -133,21 +133,35 @@ func (c *runCtx) checkNpm() {
 	// always prints `"before": null` even when `before` is unset, whereas plain
 	// `npm config list` prints `before = null` ONLY when explicitly configured
 	// (e.g. `before=null` or `before=`). For npm >= 11.10.0 we run both.
+	// Older releases turn a wait into a date. Bound each UTC timestamp
+	// separately so that a date from the other query cannot corroborate it.
+	legacyWait := len(ver) == 3 && !ver.Less(policy.MustVersion("11.10.0")) && ver.Less(policy.MustVersion("11.15.0"))
+	var jsonQuery, plainQuery npmQueryWindow
+	if legacyWait {
+		jsonQuery.start = time.Now().UTC()
+	}
+	raw, jsonOK := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0")
+	if legacyWait {
+		jsonQuery.end = time.Now().UTC()
+	}
 	cfg := map[string]any{}
-	parsedJSON := false
-	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok && len(out) < probe.ToolOutputLimit {
-		if err := json.Unmarshal([]byte(out), &cfg); err == nil {
-			parsedJSON = true
-			c.npmCfg = cfg
-		}
+	parsedJSON := jsonOK && len(raw) < probe.ToolOutputLimit && json.Unmarshal([]byte(raw), &cfg) == nil
+	if parsedJSON {
+		c.npmCfg = cfg
 	}
 	var cfgText string
 	hasPlain := false
 	needPlain := !parsedJSON || (ver != nil && !ver.Less(policy.MustVersion("11.10.0")))
 	if needPlain {
+		if legacyWait {
+			plainQuery.start = time.Now().UTC()
+		}
 		if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
 			cfgText = out
 			hasPlain = true
+		}
+		if legacyWait {
+			plainQuery.end = time.Now().UTC()
 		}
 	}
 
@@ -179,8 +193,10 @@ func (c *runCtx) checkNpm() {
 
 	// Wildcard min-release-age-exclude check on user/system npmrcs (labels/line numbers only).
 	var wildFiles []string
+	var userFile []byte
 	if c.opts.Home != "" {
 		if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+			userFile = data
 			if lns := npmrc.WildcardExcludeLines(data); len(lns) > 0 {
 				wildFiles = append(wildFiles, fmt.Sprintf("%s (line(s) %s)", trust.Quote(filepath.Join(c.opts.Home, ".npmrc")), joinInts(lns)))
 			}
@@ -211,6 +227,24 @@ func (c *runCtx) checkNpm() {
 			rowMeta{class: ClassToolchain})
 	default:
 		beforeSet, beforeChecked := npmBeforeState(cfg, parsedJSON, cfgText, hasPlain, c.env)
+		days, hasDays := npmFloatSetting(cfg, parsedJSON, cfgText, "min-release-age")
+		var userDays int
+		var userExemptions bool
+		if beforeSet && parsedJSON && hasPlain && len(envSpellings(c.env, "npm_config_before")) == 0 &&
+			len(verOut) < probe.ToolOutputLimit && strings.TrimSpace(verOut) == ver.String() && uniqueNpmFields(raw, cfg) {
+			userPath := hostJoin(c.rootHost, filepath.Join(c.opts.Home, ".npmrc"))
+			userDays, userExemptions = npmUserWait(ver, cfg, cfgText, userPath, userFile, jsonQuery, plainQuery)
+			if userDays > 0 {
+				days, hasDays, beforeSet = float64(userDays), true, false
+			}
+		}
+		waitDetail := fmt.Sprintf("npm %s reports min-release-age=%g day(s)", verStr, days)
+		if userDays > 0 {
+			waitDetail = fmt.Sprintf("npm %s query shows a %d-day user wait over global before", verStr, userDays)
+			if ver.Less(policy.MustVersion("11.15.0")) {
+				waitDetail = fmt.Sprintf("npm %s generated cutoffs matching the %d-day user wait", verStr, userDays)
+			}
+		}
 		var badAgeEnv []string
 		for _, k := range envSpellings(c.env, "npm_config_min_release_age") {
 			if d, err := parsePosFloat(c.env[k]); err != nil || d < float64(wantDays) {
@@ -231,7 +265,7 @@ func (c *runCtx) checkNpm() {
 		}
 		if beforeSet {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports an active `before` setting (including before=null or npm_config_before), which overrides min-release-age; re-run sch apply or unset it", verStr),
+				fmt.Sprintf("npm %s cannot confirm a rolling wait with `before` present. Check the source of the cutoff and npm_config_before", verStr),
 				rowMeta{class: ClassConfig})
 		} else if len(badAgeEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
@@ -241,7 +275,10 @@ func (c *runCtx) checkNpm() {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s: caller environment sets wildcard min-release-age exclusion via %s (value omitted)", verStr, envNameList(exclEnvWild)),
 				rowMeta{class: ClassConfig})
-		} else if days, ok := npmFloatSetting(cfg, parsedJSON, cfgText, "min-release-age"); !ok || days < float64(wantDays) {
+		} else if userDays > 0 && userDays < wantDays {
+			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
+				fmt.Sprintf("npm %s user wait of %d day(s) is below the required %d", verStr, userDays, wantDays), rowMeta{class: ClassConfig})
+		} else if !hasDays || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); re-run sch apply", verStr, wantDays, c.wantHours),
 				rowMeta{class: ClassConfig})
@@ -251,14 +288,16 @@ func (c *runCtx) checkNpm() {
 				rowMeta{})
 		} else if len(exclEnvScoped) > 0 {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but caller environment exempts package(s) via %s (value omitted)", verStr, days, envNameList(exclEnvScoped)),
+				fmt.Sprintf("%s, but caller environment exempts package(s) via %s (value omitted)", waitDetail, envNameList(exclEnvScoped)),
 				rowMeta{})
 		} else if len(wildFiles) > 0 {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but wildcard min-release-age-exclude(*) exists in %s", verStr, days, strings.Join(wildFiles, ", ")),
+				fmt.Sprintf("%s, but wildcard min-release-age-exclude(*) exists in %s", waitDetail, strings.Join(wildFiles, ", ")),
 				rowMeta{})
-		} else if npmHasExemptions(cfg, parsedJSON, cfgText) {
-			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate", "npm reports package exceptions to the waiting period (values omitted)", rowMeta{})
+		} else if userExemptions || npmHasExemptions(cfg, parsedJSON, cfgText) {
+			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate", "npm configuration contains a waiting-period exception setting (values omitted)", rowMeta{})
+		} else if userDays > 0 {
+			c.report.add(StatusOK, EvidenceParsed, "npm age gate", waitDetail, rowMeta{})
 		} else {
 			c.report.add(StatusOK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s implements min-release-age and reports %g day(s) (want >= %d)", verStr, days, wantDays),

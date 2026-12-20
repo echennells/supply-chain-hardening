@@ -192,6 +192,18 @@ predict what a future shell, wrapper or command line will run.
   re-enable a Yarn path ignored at home. An age or script setting that
   depends on environment expansion can also differ in the actual shell.
   In either case, check the affected WEAK rows in that session.
+- npm 11.10 through 11.14 can display a calculated `before` date for a
+  rolling wait. Verification checks that both reported cutoffs advance
+  consistently with the wait in the user's `.npmrc`. It also checks the
+  day count that 11.14 retains. A fixed date alone cannot establish a
+  rolling wait.
+- With npm 11.15 through 12.x, a user `min-release-age` can override a
+  global `before`. Verification requires both npm listings and the
+  user file to agree on the wait and where it comes from. A user
+  `before`, including `before=null`, still takes priority over a wait in
+  the same or a lower layer. If the source or cutoff cannot be confirmed,
+  inspect both settings in the active files and `npm_config_before` in
+  the session. Repeating apply may leave the same result.
 - npm can exempt individual packages from the waiting period. An
   exception gives WEAK even if the global wait looks long enough.
   Verification checks project overrides separately from the settings
