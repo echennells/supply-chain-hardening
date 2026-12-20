@@ -288,3 +288,29 @@ func TestYarnIndependentManifestFields(t *testing.T) {
 		})
 	}
 }
+
+func TestYarnCorepackAfterSystemHandoff(t *testing.T) {
+	const shims = "/home/u/.nodenv/shims"
+	for _, tc := range []struct{ name, version, dir, want string }{
+		{"system", "system", "/work/ws", StatusGAP},
+		{"system ancestor", "system", "/work", StatusGAP},
+		{"installed", "11.9.0", "/work", StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.env = map[string]string{"NODENV_VERSION": tc.version, "PATH": shims + ":/usr/bin"}
+			s.files[shims+"/yarn"] = d631Shim("nodenv", "/home/u/.nodenv")
+			s.files["/home/u/.nodenv/versions/11.9.0/bin/yarn"] = "#!/bin/sh\n"
+			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/dist/yarn.js"}
+			s.files["/opt/corepack/dist/yarn.js"] = "#!/usr/bin/env node\n"
+			s.files["/work/ws/yarn.lock"] = ""
+			s.files["/work/ws/package.json"] = "{}"
+			s.files[tc.dir+"/package.json"] = `{"packageManager":"yarn@4.9.4"}`
+			r, _ := d631Run(t, s)
+			row := findRow(t, r, "yarn age gate")
+			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+		})
+	}
+}

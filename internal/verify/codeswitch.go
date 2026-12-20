@@ -736,6 +736,9 @@ func corepackFound(c *runCtx, row string) bool {
 	tool := "pnpm"
 	switch {
 	case strings.HasPrefix(row, "yarn "):
+		if c.yarnCorepack && c.checkedTools["yarn"] != "" {
+			return true
+		}
 		tool = "yarn"
 	case strings.HasPrefix(row, "npm "):
 		tool = "npm"

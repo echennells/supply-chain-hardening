@@ -169,7 +169,9 @@ predict what a future shell, wrapper or command line will run.
   including that directory. An intermediate directory may be outside the
   workspace. Uncertain membership limits the script grade to WEAK.
   Yarn startup files and Corepack's version selection can still apply
-  above the lockfile. Corepack uses the closest `packageManager` field,
+  above the lockfile. This includes a recognized version manager that
+  hands Yarn to a Corepack shim through its `system` selection.
+  Corepack uses the closest `packageManager` field,
   falling back to `devEngines.packageManager` in the last manifest it
   reads. A different version in a manifest
   alone leaves the queried version unconfirmed. An active Corepack pin

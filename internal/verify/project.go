@@ -150,8 +150,7 @@ func (root yarnManifest) declares(dir string) bool {
 func (c *runCtx) yarnProject(ver string) []string {
 	const age = "yarn age gate"
 	const scripts = "yarn lifecycle scripts blocked"
-	tool, ok := c.shellFile(c.checkedTools["yarn"], 0)
-	shim := ok && corepackShim(tool.Path)
+	shim := c.yarnCorepack
 	files, pin, uncertain := c.yarnManifests(shim, shim && c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0")
 	var reasons []string
 	if val, yarn := strings.CutPrefix(pin, "yarn@"); yarn {

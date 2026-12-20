@@ -243,6 +243,11 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 				return nil, why
 			}
 		}
+		// Record the same-command handoff while we have its resolved
+		// path. The first executable may instead be a version manager.
+		if tool == "yarn" && cur.name == tool && cur.forward && corepackShim(file.Path) {
+			c.yarnCorepack = true
+		}
 		for _, m := range versionManagers {
 			root, ok := c.shimRoot(m, cur.path, file)
 			if !ok {
