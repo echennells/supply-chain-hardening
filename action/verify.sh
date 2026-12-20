@@ -283,6 +283,13 @@ _rec() { # field name -> last value in the outputs file
   grep "^$1=" "$OUTPUT_FILE" 2>/dev/null | tail -1 | cut -d= -f2-
 }
 
+# The minimum number of whole days covering a recorded window. Accept
+# decimal digits only, including records with leading zeroes.
+scv_min_days() {
+  case "$1" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s' "$((1 + (10#$1 - 1) / 24))"
+}
+
 # This job's identity, in the same shape harden.sh records it.
 _this_job_id() {
   if   [ -n "${GITHUB_RUN_ID:-}" ]; then
@@ -1391,11 +1398,7 @@ else
       *)
         # The env var outranks both npmrc files, so a healthy-looking number can
         # still be shorter than the window this job declared.
-        nwanth=$(_rec release_age_hours); nwant=""
-        case "$nwanth" in
-          ''|*[!0-9]*) ;;
-          *) nwant=$((nwanth / 24)); [ "$nwant" -lt 1 ] && nwant=1 ;;
-        esac
+        nwant=$(scv_min_days "$(_rec release_age_hours)")
         # Read from the working directory on purpose: a repo .npmrc can EXEMPT
         # packages from the gate (min-release-age-exclude, npm 11.17) or pin a
         # cutoff date (before, npm 11.15). MEASURED on npm 11.19.1 and 12.2.2:

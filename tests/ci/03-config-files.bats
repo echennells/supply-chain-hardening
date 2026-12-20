@@ -403,7 +403,7 @@ npm_keys() {
 
 @test "bundler: a sub-day window rounds UP, never to zero" {
   # bundler documents 0 as "disable". Rounding 6h down would silently turn the
-  # gate off for anyone asking for a short window — the npm NPM_AGE_DAYS trap.
+  # gate off for anyone asking for a short window.
   run harden ECOSYSTEMS=bundler RELEASE_AGE_HOURS=6 -- --emit=plain
   [ "$status" -eq 0 ]
   assert_file_contains "$TEST_HOME/.bundle/config" 'BUNDLE_COOLDOWN: "1"'
