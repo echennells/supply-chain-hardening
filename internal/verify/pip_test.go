@@ -560,6 +560,8 @@ func TestPipSessionValidatesEarlierCutoffs(t *testing.T) {
 			{"P999999D", StatusGAP},
 			{"9999-06-01T00:00:00Z", StatusOK},
 			{"0000-01-01", StatusGAP},
+			{"0000-01-01T01:00:00+24:00", StatusGAP},
+			{"0000-01-01T1:00:00Z", StatusGAP},
 			{"0001-01-01", StatusWEAK},
 			{"2020-01-01T12:00:00+24:00", StatusWEAK},
 			{"2020-01-01T12:00:00-2400", StatusWEAK},

@@ -177,7 +177,7 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 	switch {
 	case n == len("2006-01-02"):
 		hours -= 24
-	case n == len("2006-01-02T15:04:05"):
+	case n == len("2006-01-02T15:04:05") && !strings.HasSuffix(cut, "Z"):
 		hours -= 24
 		cut += "Z"
 	case n >= len("2006-01-02T15:04:05+0000") && (cut[n-5] == '+' || cut[n-5] == '-'):
@@ -185,15 +185,15 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 	}
 	// Go permits year zero. Python rejects it. Local conversion at
 	// the calendar boundaries is uncertain.
-	if _, ok := parseCutoffTime(cut); !ok || !pipClockOK(cut) {
+	if _, ok := parseCutoffTime(cut); !ok {
 		return StatusWEAK, " format is unconfirmed"
 	}
 	if strings.HasPrefix(cut, "0000-") {
 		return StatusGAP, " has an invalid year"
 	}
 	localBoundary := hours != c.wantHours && (strings.HasPrefix(cut, "0001-01-01") || strings.HasPrefix(cut, "9999-12-31"))
-	if localBoundary {
-		return StatusWEAK, " calendar or offset is unconfirmed"
+	if localBoundary || !pipClockOK(cut) {
+		return StatusWEAK, " calendar, time or offset is unconfirmed"
 	}
 	if overridden {
 		return "", ""
