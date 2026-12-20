@@ -51,7 +51,8 @@ jobs:
   test:
     name: "vet and test (${{ matrix.runner }})"
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # The two Ubuntu race runs can take the full 20 minutes before cleanup.
+    timeout-minutes: ${{ matrix.runner == 'ubuntu-24.04' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
