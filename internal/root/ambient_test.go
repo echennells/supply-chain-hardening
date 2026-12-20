@@ -315,7 +315,7 @@ var ambientAllow = map[string]allow{
 	"time.Parse":          {why: "parses explicit RFC3339/YYYY-MM-DD timestamps from records and configs without reading $TZ", in: []string{"internal/root.validAppliedAt", "internal/verify.formatAppliedDay", "internal/verify.parseCutoffTime"}},
 	"time.Time":           {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
 	"time.Time.UnixMilli": {why: "pure UTC milliseconds to bound npm-generated cutoffs by the two user queries", in: []string{"internal/verify.npmUserWait"}},
-	"time.Time.Unix":      {why: "pure UTC Unix seconds for rolling cutoff arithmetic (never reads $TZ)", in: []string{"internal/policy"}},
+	"time.Time.Unix":      {why: "UTC seconds for rolling cutoffs and pip calendar bounds without reading $TZ", in: []string{"internal/policy", "internal/verify.parsePipDurationDays"}},
 	"time.Time.Sub":       {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
 	"time.Time.After":     {why: "compares two parsed record instants without reading the clock or zone", in: []string{"internal/verify.appliedLater"}},
 	"time.Time.IsZero":    {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.reportTimestamp", "internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
@@ -1403,6 +1403,7 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"B31-flag-parse", m + "cmd/sch", "package main\nimport \"flag\"\nfunc poc5() { flag.Parse() }\n", "flag.Parse"},
 		{"X11-blank-watched", m + "internal/root", "package root\nimport _ \"os/exec\"\n", "blank import of watched package"},
 		{"clock-outside-npm", m + "internal/verify", "package verify\nimport \"time\"\nfunc other() { _ = time.Now() }\n", "time.Now is allowed only in"},
+		{"seconds-outside-pip", m + "internal/verify", "package verify\nimport \"time\"\nfunc other(t time.Time) { _ = t.Unix() }\n", "time.Time.Unix is allowed only in"},
 		{"millis-outside-npm", m + "internal/verify", "package verify\nimport \"time\"\nfunc other(t time.Time) { _ = t.UnixMilli() }\n", "time.Time.UnixMilli is allowed only in"},
 		{"I5a-format-local", m + "internal/safefs", "package safefs\nimport \"time\"\nfunc CopyBeside() string { return time.Now().Format(\"2006\") }\n", "must be called on .UTC()"},
 		// Review 6 R6-1 controls: 2-type-param method receiver masquerading as

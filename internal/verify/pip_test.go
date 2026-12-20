@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -84,6 +85,9 @@ func TestPipCutoffLayers(t *testing.T) {
 		{"no default", lock, StatusGAP, nil},
 		{"recent mixed session", global + lock, StatusGAP, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P0D", "PIP_uploaded_prior_to": ""}},
 		{"session wins", global + lock, StatusOK, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P2D"}},
+		{"valid earlier alternatives", conflict + lock + "lock.uploaded-prior-to='P4D'\n", StatusOK, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P2D"}},
+		{"invalid earlier alternative", global + lock + "lock.uploaded-prior-to='PT48H'\n", StatusWEAK, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P2D"}},
+		{"valid alternatives before literal", global + lock + "lock.uploaded-prior-to='P4D'\n" + literal, StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d631All(t)
@@ -117,6 +121,8 @@ func TestPipCommandDates(t *testing.T) {
 		{"2026-12-06", StatusWEAK},
 		{"2026-12-06T14:00:00", StatusWEAK},
 		{"2026-12-08", StatusGAP},
+		{"9999-06-01T00:00:00Z", StatusGAP},
+		{"1600-01-01T00:00:00Z", StatusWEAK},
 		{"private-marker-928", StatusWEAK},
 	} {
 		t.Run(tc.cutoff, func(t *testing.T) {
@@ -250,6 +256,7 @@ func TestPipSessionEvidence(t *testing.T) {
 		{"complete", StatusOK, EvidenceStatic},
 		{"failed", StatusWEAK, EvidencePresent},
 		{"capped", StatusWEAK, EvidencePresent},
+		{"capped invalid first", StatusWEAK, EvidencePresent},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			tools := zfu3Pip(t)
@@ -259,6 +266,9 @@ func TestPipSessionEvidence(t *testing.T) {
 				delete(tools["python3"], key)
 			case "capped":
 				tools["python3"][key] = strings.Repeat(" ", probe.ToolOutputLimit)
+			case "capped invalid first":
+				const head = "lock.uploaded-prior-to='PT48H'\n"
+				tools["python3"][key] = head + strings.Repeat(" ", probe.ToolOutputLimit-len(head))
 			}
 			row := findRow(t, zfu3Run(t, tools, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P77D"}), "pip native age gate")
 			if row.Status != tc.want || row.Evidence != tc.evidence || strings.Contains(row.Detail, "77") || strings.Contains(row.Detail, "reports") || !strings.Contains(row.Detail, "PIP_UPLOADED_PRIOR_TO") {
@@ -384,5 +394,102 @@ func TestPipListingScope(t *testing.T) {
 		if row := findRow(t, rep, gate); row.Status != StatusGAP || row.Evidence != EvidenceParsed {
 			t.Errorf("expected conflicting installation policy, got %+v", row)
 		}
+	}
+}
+
+func TestPipSessionValidatesEarlierCutoffs(t *testing.T) {
+	for _, section := range []string{"global", "install", "download", "wheel", "index", "lock"} {
+		for _, tc := range []struct{ cutoff, want string }{
+			{"PT48H", StatusGAP},
+			{"unknown-marker", StatusWEAK},
+			{"P999999D", StatusGAP},
+			{"9999-06-01T00:00:00Z", StatusOK},
+			{"0000-01-01", StatusGAP},
+			{"0001-01-01", StatusWEAK},
+			{"2020-01-01T12:00:00+24:00", StatusWEAK},
+			{"2020-01-01T12:00:00-2400", StatusWEAK},
+			{"P1D", StatusOK},
+			{"2026-12-08T00:00:00Z", StatusOK},
+		} {
+			t.Run(section+"/"+tc.cutoff, func(t *testing.T) {
+				s := d631All(t)
+				s.tools["python3"]["-m pip config list --log /dev/null"] = section + ".uploaded-prior-to='" + tc.cutoff + "'\n:env:.uploaded-prior-to='P0D'\n"
+				rep, _ := d631Run(t, d631With(s, map[string]string{"PIP_Uploaded_Prior_To": "P77D"}))
+				assertCountInvariant(t, rep)
+				row := findRow(t, rep, "pip native age gate")
+				if row.Status != tc.want || row.Evidence != EvidenceStatic || strings.Contains(row.Detail, "77") || strings.Contains(row.Detail, "unknown-marker") {
+					t.Errorf("expected %s without setting values, got %+v", tc.want, row)
+				}
+				if tc.want != StatusOK && !strings.Contains(condenseDetail(row.Detail), section+" cutoff") {
+					t.Errorf("missing earlier setting in compact output: %+v", row)
+				}
+			})
+		}
+	}
+}
+
+func TestPipDurationReadback(t *testing.T) {
+	const global = "global.uploaded-prior-to='P14D'\n"
+	const lock = "lock.uploaded-prior-to='P7D'\n"
+	const literal = ":env:.uploaded-prior-to='P3D'\n"
+	for _, tc := range []struct{ name, cfg, want, compact, full, absent string }{
+		{"default only", global, StatusOK, "global default", "14 days", "override"},
+		{"lock shorter", global + lock, StatusOK, "lock cutoff 7 days", "14 days", "refuses nothing"},
+		{"two operations", global + lock + "wheel.uploaded-prior-to='P5D'\n", StatusOK, "wheel cutoff 5 days", "lock cutoff 7 days", "refuses nothing"},
+		{"file wins", global + lock + literal, StatusOK, ":env: cutoff 3 days", "14 days", "lock cutoff 7 days"},
+		{"default insufficient", "global.uploaded-prior-to='P0D'\n" + literal, StatusGAP, "global default", ":env: cutoff 3 days", "refuses nothing"},
+		{"too short", global + "lock.uploaded-prior-to='P1D'\n", StatusGAP, "lock cutoff 1 day", "global default", "refuses nothing"},
+		{"year zero", "global.uploaded-prior-to='0000-01-01'\n", StatusGAP, "invalid pip cutoff year", "invalid pip cutoff year", "stale"},
+		{"unrepresentable", "global.uploaded-prior-to='P999999D'\n", StatusGAP, "global", "duration", "999999"},
+		{"overlong", "global.uploaded-prior-to='P" + strings.Repeat("0", 5000) + "7D'\n", StatusGAP, "global", "duration", "000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.tools["python3"]["-m pip config list --log /dev/null"] = tc.cfg
+			rep, _ := d631Run(t, s)
+			assertCountInvariant(t, rep)
+			r := findRow(t, rep, "pip native age gate")
+			if r.Status != tc.want || !strings.Contains(condenseDetail(r.Detail), tc.compact) || !strings.Contains(r.Detail, tc.full) || strings.Contains(r.Detail, tc.absent) {
+				t.Errorf("want %s with %q and %q, got %+v", tc.want, tc.compact, tc.full, r)
+			}
+		})
+	}
+}
+
+func TestPipSessionDurationBounds(t *testing.T) {
+	for _, val := range []string{"0000-01-01", " P77D ", "P999999D", "P0D", "P9999999999999999999999D"} {
+		rep := zfu3Run(t, zfu3Pip(t), map[string]string{"PIP_UPLOADED_PRIOR_TO": val})
+		row := findRow(t, rep, "pip native age gate")
+		if row.Status != StatusGAP || strings.Contains(row.Detail, "77") || strings.Contains(row.Detail, "999") || strings.Contains(row.Detail, "0 days") {
+			t.Errorf("unusable or zero session wait: %+v", row)
+		}
+	}
+}
+
+func TestPipFallbackAndSessionPrivacy(t *testing.T) {
+	tools := zfu3Pip(t)
+	delete(tools["python3"], "-m pip config list --log /dev/null")
+	rep := d54RunFiles(t, tools, nil, map[string]string{"/home/u/.config/pip/pip.conf": "[global]\nuploaded-prior-to = P7D\n"})
+	if r := findRow(t, rep, "pip native age gate"); r.Status != StatusWEAK || !strings.HasPrefix(condenseDetail(r.Detail), "File only") {
+		t.Errorf("missing file qualification: %+v", r)
+	}
+	const path = "/home/u/.config/pip/pip.conf"
+	rep = d54RunFiles(t, tools, nil, map[string]string{path: "[global]\nuploaded-prior-to = PT48H\n"})
+	if r := findRow(t, rep, "pip native age gate"); r.Status != StatusGAP || !strings.Contains(condenseDetail(r.Detail), "listing failed") || !strings.Contains(r.Detail, path) {
+		t.Errorf("missing evidence for invalid file setting: %+v", r)
+	}
+	const cutoff = "2026-08-01T00:00:00Z"
+	rep = zfu3Run(t, zfu3Pip(t), map[string]string{"PIP_UPLOADED_PRIOR_TO": "P7D", "PIP_uploaded_prior_to": cutoff})
+	r := findRow(t, rep, "pip native age gate")
+	if r.Status != StatusWEAK || !strings.Contains(r.Detail, "stale") {
+		t.Fatalf("missing stale cutoff diagnosis: %+v", r)
+	}
+	var out bytes.Buffer
+	FormatTable(&out, rep, FormatOptions{Verbose: true})
+	if err := FormatJSON(&out, rep); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), cutoff) || strings.Contains(out.String(), "h old vs") {
+		t.Error("session cutoff or its age was disclosed")
 	}
 }

@@ -4,7 +4,6 @@ package verify
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -1144,6 +1143,10 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		}
 	}
 	ts, ok := parseCutoffTime(val)
+	if ok && !isUV && strings.HasPrefix(val, "0000-") {
+		c.report.add(StatusGAP, evidence, protection, trust.Quote(srcPath)+" has an invalid pip cutoff year", rowMeta{class: ClassConfig})
+		return
+	}
 	if !ok {
 		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
@@ -1157,13 +1160,17 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		age := c.opts.Now.Sub(ts)
 		minAge := time.Duration(c.wantHours) * time.Hour
 		maxAge := time.Duration(c.wantHours+staleGraceHours) * time.Hour
-		if age+time.Minute < minAge {
+		if age < minAge-time.Minute {
 			c.report.add(StatusGAP, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), shown, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
 		}
 		if age > maxAge {
+			if fromEnv {
+				c.report.add(StatusWEAK, evidence, protection, trust.Quote(srcPath)+" session cutoff is stale (value omitted). Check the session setting", rowMeta{})
+				return
+			}
 			staleHrs := int(age / time.Hour)
 			c.report.add(StatusWEAK, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run sch apply to advance it",
@@ -1209,24 +1216,17 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 		return false
 	}
 	if isPip && strings.HasPrefix(s, "P") {
-		days, overflow, ok := parsePipDurationDays(s)
-		if !ok {
-			return false
-		}
-		if overflow {
-			return true
-		}
-		wantDays := (wantHours + 23) / 24
-		return days > 0 && days >= wantDays
+		days, ok := parsePipDurationDays(s, now)
+		return ok && val == s && days > 0 && days >= (wantHours+23)/24
 	}
 	ts, ok := parseCutoffTime(s)
-	if !ok {
+	if !ok || (isPip && strings.HasPrefix(s, "0000-")) {
 		return false
 	}
 	if now.IsZero() {
 		return true
 	}
-	return now.Sub(ts)+time.Minute >= time.Duration(wantHours)*time.Hour
+	return now.Sub(ts) >= time.Duration(wantHours)*time.Hour-time.Minute
 }
 
 // ---- 6. pip & poetry ----
@@ -1238,8 +1238,8 @@ func (c *runCtx) pythonDirs() (string, string) {
 // pipCutoffEnv is the session's spelling of PIP_UPLOADED_PRIOR_TO (decision
 // 52: pip reads PIP_ and then any case) that the age gate row grades, and
 // its value: the first that does not cover the window, since which of
-// several pip uses depends on their order in the environment; else the
-// first set. "" where none is set.
+// several pip uses depends on their order in the environment. When all
+// cover the window, prefer a fixed date because it needs refreshing.
 func (c *runCtx) pipCutoffEnv() (string, string) {
 	var first string
 	for _, k := range envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO") {
@@ -1247,10 +1247,10 @@ func (c *runCtx) pipCutoffEnv() (string, string) {
 		if ev == "" {
 			continue
 		}
-		if !cutoffCoversWindow(ev, c.opts.Now, c.wantHours, false, true) {
+		if !cutoffCoversWindow(c.env[k], c.opts.Now, c.wantHours, false, true) {
 			return k, ev
 		}
-		if first == "" {
+		if first == "" || !strings.HasPrefix(ev, "P") {
 			first = k
 		}
 	}
@@ -1351,10 +1351,16 @@ func (c *runCtx) checkPip() {
 				fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
 				rowMeta{class: ClassToolchain})
 		} else if k, ev := c.pipCutoffEnv(); ev != "" {
+			complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit
 			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, k, ev, cfgOK && len(cfgOut) < probe.ToolOutputLimit, true)
+				c.gradePipDuration(*pipVer, k, c.env[k], complete, true)
 			} else {
 				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true, EvidencePresent)
+			}
+			// A partial list can omit a higher-priority value that replaces
+			// an invalid entry. Keep the incomplete session result unconfirmed.
+			if complete {
+				c.checkPipOverrides(*pipVer, cfgOut, true)
 			}
 			// pip normalizes aliases in environment order. The map does
 			// not tell us if an empty spelling cleared the selected value.
@@ -1389,7 +1395,7 @@ func (c *runCtx) checkPip() {
 			}
 			// A command cutoff can be decisive even when the global
 			// default is missing or conflicts across files.
-			c.checkPipOverrides(*pipVer, cfgOut)
+			c.checkPipOverrides(*pipVer, cfgOut, false)
 		} else {
 			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
 			cutoff, src := "", ""
@@ -1468,92 +1474,78 @@ func (c *runCtx) checkPoetry() {
 	}
 }
 
-func parsePipDurationDays(val string) (days int, overflow, ok bool) {
+// pip converts a whole-day wait to a Python datetime. A duration that
+// overflows or predates year one cannot establish a working cutoff.
+func parsePipDurationDays(val string, now time.Time) (int, bool) {
 	m := pipDurDaysRe.FindStringSubmatch(val)
-	if m == nil {
-		return 0, false, false
+	if m == nil || len(m[1]) > 4300 { // Python's default decimal conversion limit
+		return 0, false
 	}
-	u, err := strconv.ParseUint(m[1], 10, 64)
-	if err != nil {
-		if errors.Is(err, strconv.ErrRange) {
-			return 0, true, true
-		}
-		return 0, false, false
+	n, err := strconv.ParseUint(m[1], 10, 32)
+	if err != nil || n > 3652058 { // days between 0001-01-01 and 9999-12-31
+		return 0, false
 	}
-	const maxSafeDays = 1 << 30
-	if u > maxSafeDays {
-		return maxSafeDays, true, true
-	}
-	return int(u), false, true
+	// Use seconds from the supplied instant, without time zone lookup.
+	first := (time.Time{}).Unix()
+	return int(n), now.Unix()-int64(n)*86400 >= first
 }
 
-// gradePipDuration grades a relative uploaded-prior-to (P<n>D) from src.
-// fromEnv: src is a session variable, whose value (the number of days) is
-// never printed (decision 54, ZFU2c-3).
+func pipDays(n int) string {
+	if n == 1 {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", n)
+}
+
+// A duration reported by the filtered child is the file default. The
+// session value is inspected separately and must never be displayed.
 func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, complete, fromEnv bool) {
+	const gate = "pip native age gate"
 	ev := EvidencePresent
-	// The child has a filtered environment. The session value was
-	// inspected here, even when the separate file query succeeded.
+	label := "global default"
 	if complete {
 		ev = EvidenceParsed
-		if fromEnv {
+	}
+	if fromEnv {
+		label = "session " + trust.Quote(src) + " (value omitted)"
+		if complete {
 			ev = EvidenceStatic
 		}
 	}
-	// Never echo raw unparsed val strings into output (rule 1.9, P2B1-15).
+	if !complete && !fromEnv {
+		label = "File only, pip listing failed. " + trust.Quote(src) + " global default"
+	}
 	if pipVer.Less(policy.MustVersion("26.1")) {
-		c.report.add(StatusGAP, ev, "pip native age gate",
+		c.report.add(StatusGAP, ev, gate,
 			fmt.Sprintf("pip %s rejects relative uploaded-prior-to durations (P<n>D requires pip >= 26.1)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
-	days, overflow, ok := parsePipDurationDays(val)
+	days, ok := parsePipDurationDays(val, c.opts.Now)
 	if !ok {
-		c.report.add(StatusGAP, ev, "pip native age gate",
-			fmt.Sprintf("pip %s rejects uploaded-prior-to from %s (only whole-day P<n>D durations are accepted)", pipVer, trust.Quote(src)),
-			rowMeta{class: ClassConfig})
+		c.report.add(StatusGAP, ev, gate, label+" has an invalid or unsupported pip duration. Check the whole-day P<n>D format and range", rowMeta{class: ClassConfig})
 		return
 	}
-	if !overflow && days <= 0 {
-		c.report.add(StatusGAP, ev, "pip native age gate",
-			fmt.Sprintf("pip %s has an uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
-			rowMeta{class: ClassConfig})
+	if !fromEnv {
+		label += " " + pipDays(days)
+	}
+	if days == 0 {
+		c.report.add(StatusGAP, ev, gate, label+" does not require a wait", rowMeta{class: ClassConfig})
 		return
 	}
-	wantDays := (c.wantHours + 23) / 24
-	if !overflow && days < wantDays {
-		shown := fmt.Sprintf("%d day(s) (%dh from %s)", days, days*24, trust.Quote(src))
-		if fromEnv {
-			shown = "(value omitted) from " + trust.Quote(src)
-		}
-		c.report.add(StatusWEAK, ev, "pip native age gate",
-			fmt.Sprintf("pip %s has uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
-			rowMeta{})
-		return
-	}
-	durDesc := fmt.Sprintf("%d day(s) (%dh >= %dh", days, days*24, c.wantHours)
-	if overflow {
-		durDesc = fmt.Sprintf(">= %d day(s) (exceeds clamp, >= %dh", wantDays, c.wantHours)
-	}
-	if fromEnv {
-		status := StatusOK
-		detail := fmt.Sprintf("session %s sets a relative uploaded-prior-to for pip %s (value omitted, covers %dh)", trust.Quote(src), pipVer, c.wantHours)
-		if !complete {
-			status = StatusWEAK
-			detail += ". The pip configuration listing failed or reached its output limit"
-		}
-		c.report.add(status, ev, "pip native age gate", detail, rowMeta{})
-		return
+	status := StatusOK
+	detail := fmt.Sprintf("%s meets the %dh policy", label, c.wantHours)
+	if days < (c.wantHours+23)/24 {
+		status = StatusWEAK
+		detail = fmt.Sprintf("%s is shorter than the %dh policy", label, c.wantHours)
 	}
 	if !complete {
-		c.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
-			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %s; pip config list failed, file presence only)", pipVer, trust.Quote(src), durDesc),
-			rowMeta{})
-		return
+		status = StatusWEAK
+		if fromEnv {
+			detail = "Incomplete pip listing, " + detail + ". The pip configuration listing failed or reached its output limit"
+		}
 	}
-	c.report.add(StatusOK, EvidenceParsed, "pip native age gate",
-		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %s from %s)", pipVer, durDesc, trust.Quote(src)),
-		rowMeta{})
+	c.report.add(status, ev, gate, fmt.Sprintf("%s (pip %s)", detail, pipVer), rowMeta{})
 }
 
 // ---- 7. go ----

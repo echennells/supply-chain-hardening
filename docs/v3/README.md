@@ -242,6 +242,14 @@ predict what a future shell, wrapper or command line will run.
   `[lock]` can put a newer package in a lockfile even when `pip install`
   still observes the global wait. The age grade excludes update listings
   from `pip list --outdated`.
+  The global default can differ from the wait for a particular
+  command. For example, with a 14-day default and a seven-day lock
+  cutoff, `pip lock` can select a ten-day-old release. Both waits meet
+  a seven-day policy. A 14-day policy flags the lock cutoff.
+  pip parses global and command values before applying a session
+  override. A valid session wait can replace a shorter wait, but an
+  invalid earlier cutoff can still stop the command. An unrecognized
+  format leaves the check unconfirmed. Session values stay private.
   A literal `[:env:]` cutoff in a file takes precedence over command
   cutoffs. An empty `PIP_UPLOADED_PRIOR_TO` in the session clears that
   file override and can expose a shorter command wait. When spellings of

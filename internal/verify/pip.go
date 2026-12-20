@@ -4,6 +4,7 @@ package verify
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -149,9 +150,12 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 		return "", ""
 	}
 	if strings.HasPrefix(cut, "P") {
-		days, overflow, ok := parsePipDurationDays(cut)
-		if !ok || v.Less(policy.MustVersion("26.1")) || (!overridden && !overflow && days < (c.wantHours+23)/24) {
-			return StatusGAP, " does not meet the requested age"
+		days, ok := parsePipDurationDays(cut, c.opts.Now)
+		if !ok || v.Less(policy.MustVersion("26.1")) {
+			return StatusGAP, " has an invalid or unsupported duration"
+		}
+		if !overridden && days < (c.wantHours+23)/24 {
+			return StatusGAP, " " + pipDays(days) + " is shorter than requested"
 		}
 		return "", ""
 	}
@@ -167,8 +171,17 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 	case n >= len("2006-01-02T15:04:05+0000") && (cut[n-5] == '+' || cut[n-5] == '-'):
 		cut = cut[:n-2] + ":" + cut[n-2:]
 	}
+	// Go permits year zero and hour 24 in offsets. Python rejects
+	// them. Local conversion at the calendar boundaries is uncertain.
 	if _, ok := parseCutoffTime(cut); !ok {
 		return StatusWEAK, " format is unconfirmed"
+	}
+	if strings.HasPrefix(cut, "0000-") {
+		return StatusGAP, " has an invalid year"
+	}
+	localBoundary := hours != c.wantHours && (strings.HasPrefix(cut, "0001-01-01") || strings.HasPrefix(cut, "9999-12-31"))
+	if localBoundary || strings.Contains(cut, "+24:") || strings.Contains(cut, "-24:") || strings.HasSuffix(cut, ":60") {
+		return StatusWEAK, " calendar or offset is unconfirmed"
 	}
 	if overridden {
 		return "", ""
@@ -184,14 +197,23 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 
 // pip lists files in filename order, which cannot establish precedence.
 // A short wait is certain only if every possible value falls short.
-func (c *runCtx) checkPipOverrides(v policy.Version, cfg string) {
+func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 	var warning string
-	overridden := false
-	for _, section := range []string{":env:", "install", "download", "wheel", "index", "lock"} {
+	var waits []string
+	// pip parses global and command settings before the final override.
+	// A valid shorter wait can be replaced, but a parse error still stops pip.
+	overridden := session
+	for _, section := range []string{"global", ":env:", "install", "download", "wheel", "index", "lock"} {
+		if section == "global" && !session {
+			continue // the caller already graded the default
+		}
 		// pip 26 applies a literal [:env:] scalar last. An empty
 		// session setting clears it. Nonempty cutoffs are graded by
 		// the caller. Whitespace alone is not an empty setting.
 		if section == ":env:" {
+			if session {
+				continue
+			}
 			keys := envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO")
 			for _, key := range keys {
 				if c.env[key] != "" {
@@ -206,22 +228,30 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string) {
 		if len(values) == 0 {
 			continue
 		}
-		allShort, conflict, mayProtect := true, false, false
+		allShort, conflict, mayProtect, allValid := true, false, false, true
 		var why string
 		for _, cut := range values {
 			status, reason := c.pipCommandCutoff(v, cut, overridden)
 			allShort = allShort && status == StatusGAP
+			allValid = allValid && status == ""
 			conflict = conflict || cut != values[0]
 			mayProtect = mayProtect || (cut != "" && status != StatusGAP)
 			why = reason
 		}
 		prefix := "pip " + section + " cutoff"
 		if allShort {
+			if conflict {
+				why = " has no reported value meeting the requested age"
+			}
 			c.limitPipAge(StatusGAP, prefix+why)
 			break
 		}
-		if conflict {
+		if conflict && !(overridden && allValid) {
 			why = " has conflicting values. Check file precedence"
+		} else if !overridden && why == "" && len(cfg) < probe.ToolOutputLimit {
+			if days, ok := parsePipDurationDays(values[0], c.opts.Now); ok {
+				waits = append(waits, fmt.Sprintf("%s %s meets %dh", prefix, pipDays(days), c.wantHours))
+			}
 		}
 		if warning == "" && why != "" {
 			warning = prefix + why
@@ -234,6 +264,20 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string) {
 	}
 	if warning != "" {
 		c.limitPipAge(StatusWEAK, warning)
+	}
+	if len(waits) != 0 {
+		for i := range c.report.Rows {
+			row := &c.report.Rows[i]
+			if row.Protection == "pip native age gate" {
+				detail := strings.Join(waits, "; ")
+				if row.Status == StatusOK {
+					row.Detail = detail + "; " + row.Detail
+				} else {
+					row.Detail += "; " + detail
+				}
+				break
+			}
+		}
 	}
 }
 
