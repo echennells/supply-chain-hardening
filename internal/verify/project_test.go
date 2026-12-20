@@ -185,3 +185,84 @@ func TestYarnVersionSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestCorepackYarnManifestPriority(t *testing.T) {
+	const devOld = `{"devEngines":{"packageManager":{"name":"yarn","version":"4.9.4"}}}`
+	const modern = `{"packageManager":"yarn@4.19.0"}`
+	const old = `{"packageManager":"yarn@4.9.4"}`
+	large := strings.Repeat(" ", maxConfigBytes) + "{}"
+	for _, tc := range []struct{ name, child, outer, want string }{
+		{"closest", old, large, StatusGAP},
+		{"modern", modern, large, StatusOK},
+		{"closer unknown", large, old, StatusWEAK},
+		{"fallback", devOld, "", StatusGAP},
+		{"outer fallback", "{}", devOld, StatusGAP},
+		{"explicit wins", modern, devOld, StatusOK},
+		{"ancestor explicit wins", devOld, modern, StatusOK},
+		{"unknown range", `{"devEngines":{"packageManager":{"name":"yarn","version":"*"}}}`, "", StatusWEAK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
+			s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
+			s.files["/work/ws/yarn.lock"] = ""
+			s.files["/work/ws/package.json"] = tc.child
+			if tc.outer != "" {
+				s.files["/work/package.json"] = tc.outer
+			}
+			r, _ := d631Run(t, s)
+			row := findRow(t, r, "yarn age gate")
+			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+		})
+	}
+}
+
+func TestYarnWorkspaceMembership(t *testing.T) {
+	for _, tc := range []struct{ name, workspaces, want string }{
+		{"unrelated", `["packages/app"]`, StatusWEAK},
+		{"declared", `["packages", "packages/app"]`, StatusGAP},
+		{"pattern", `["packages/*"]`, StatusWEAK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.workDir = "/work/packages/app"
+			s.files["/work/yarn.lock"] = ""
+			s.files["/work/package.json"] = `{"workspaces":` + tc.workspaces + `}`
+			s.files["/work/packages/package.json"] = `{"scripts":{"install":"TestMarker928"}}`
+			s.files["/work/packages/app/package.json"] = "{}"
+			r, _ := d631Run(t, s)
+			if row := findRow(t, r, "yarn age gate"); row.Status != StatusOK {
+				t.Errorf("workspace membership changed age grade: %+v", row)
+			}
+			if row := findRow(t, r, "yarn lifecycle scripts blocked"); row.Status != tc.want {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+		})
+	}
+}
+
+func TestYarnHomeProject(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		s := d631All(t)
+		s.workDir = "/home/u/app"
+		s.files["/home/u/yarn.lock"] = ""
+		s.files["/home/u/package.json"] = `{"scripts":{"install":"TestMarker928"},"packageManager":"yarn@4.9.4"}`
+		s.files["/home/u/app/package.json"] = "{}"
+		s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
+		s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
+		want := StatusGAP
+		if own {
+			s.files["/home/u/app/yarn.lock"] = ""
+			s.files["/home/u/app/package.json"] = `{"packageManager":"yarn@4.19.0"}`
+			want = StatusOK
+		}
+		r, _ := d631Run(t, s)
+		for _, key := range []string{"yarn lifecycle scripts blocked", "yarn age gate"} {
+			if row := findRow(t, r, key); row.Status != want {
+				t.Errorf("want %s, got %+v", want, row)
+			}
+		}
+	}
+}

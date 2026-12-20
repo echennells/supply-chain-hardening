@@ -4,9 +4,11 @@ package verify
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
 // A neutral-directory probe establishes a default, not what a particular
@@ -39,6 +41,11 @@ func (c *runCtx) projectRegistry(tool string, keys []string, unknown bool) {
 }
 
 type yarnManifest struct {
+	dir            string
+	PackageManager string `json:"packageManager"`
+	DevEngines     struct {
+		PackageManager *struct{ Name, Version string } `json:"packageManager"`
+	} `json:"devEngines"`
 	Scripts          map[string]string `json:"scripts"`
 	DependenciesMeta map[string]struct {
 		Built bool `json:"built"`
@@ -46,62 +53,111 @@ type yarnManifest struct {
 	Workspaces json.RawMessage `json:"workspaces"`
 }
 
-// Corepack can select a version above Yarn's project boundary. Only a
-// recognized shim with project selection enabled establishes an active pin.
-// A standalone executable or unknown wrapper may ignore a declaration.
-func (c *runCtx) yarnPin(ver string, files []walkHit) string {
-	tool, ok := c.shellFile(c.checkedTools["yarn"], 0)
-	shim := ok && corepackShim(tool.Path)
-	if shim {
-		if c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0" {
-			return ""
-		}
-		var skipped []string
-		files, skipped = c.walkUpFiles("package.json")
-		if len(skipped) > 0 {
-			return "Corepack project selection could not be checked"
-		}
+// Yarn stops at yarn.lock. Corepack searches independently for the closest
+// packageManager. Without one, it considers devEngines in the last manifest
+// it read. HOME may itself be a project. Never read the contents of a lock.
+func (c *runCtx) yarnManifests(shim, disabled bool) (projects []yarnManifest, pin string, uncertain bool) {
+	dir := probe.CleanAbsEnv(c.opts.WorkDir)
+	if c.skipWorkdir || c.isRoot || dir == "" {
+		return
 	}
-	for _, f := range files {
-		var m *struct {
-			PackageManager string `json:"packageManager"`
+	workspace, selecting := true, !disabled
+	for depth := 0; depth < 64; depth++ {
+		data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(dir, "package.json"), maxConfigBytes)
+		var m *yarnManifest
+		switch {
+		case isNotExist(err):
+		case err != nil || json.Unmarshal(data, &m) != nil || m == nil:
+			uncertain = true
+			if selecting {
+				// A more distant pin cannot resolve an unreadable nearer one.
+				pin, selecting = "", false
+			}
+		default:
+			if workspace {
+				m.dir = dir
+				projects = append(projects, *m)
+			}
+			if selecting {
+				pin = m.PackageManager
+				if pin != "" {
+					selecting = false
+				} else if dev := m.DevEngines.PackageManager; shim && dev != nil {
+					pin = dev.Name + "@" + dev.Version
+				}
+			}
 		}
-		if json.Unmarshal(f.data, &m) != nil || m == nil {
-			return "project version selection could not be checked"
+		if workspace {
+			h, err := c.opts.Resolver.OpenFile(filepath.Join(dir, "yarn.lock"), c.opts.Policy)
+			if err == nil {
+				h.Close()
+				workspace = false
+			} else if !isNotExist(err) {
+				workspace, uncertain = false, true
+			}
 		}
-		if m.PackageManager == "" {
-			continue
+		if dir == "/" || !workspace && !(shim && selecting) {
+			return
 		}
-		val, yarn := strings.CutPrefix(m.PackageManager, "yarn@")
-		v, _, _ := strings.Cut(val, "+")
-		if !yarn || v == ver {
-			return ""
-		}
-		msg := "project declares a different Yarn version; the queried version may not apply"
-		if pin, err := policy.ParseVersion(v); shim && err == nil && pin.Less(policy.MustVersion("4.10.0")) {
-			c.limitGate("yarn age gate", StatusGAP, "Corepack selects Yarn without native age support")
-		}
-		return msg
+		dir = filepath.Dir(dir)
 	}
-	return ""
+	if selecting {
+		pin = ""
+	}
+	return projects, pin, true
 }
 
-// Yarn reads workspace declarations up to its nearest yarn.lock. Keep
-// version selection and .yarnrc.yml inheritance separate from that search.
+// A directory between the active package and its root might just be a
+// container. Only claim membership for explicit entries. Other workspace
+// declarations already leave the script check unconfirmed.
+func (root yarnManifest) declares(dir string) bool {
+	var names []string
+	if json.Unmarshal(root.Workspaces, &names) != nil {
+		var obj struct {
+			Packages []string `json:"packages"`
+		}
+		if json.Unmarshal(root.Workspaces, &obj) != nil {
+			return false
+		}
+		names = obj.Packages
+	}
+	declared := false
+	for _, name := range names {
+		if strings.HasPrefix(name, "!") {
+			return false
+		}
+		if filepath.Join(root.dir, name) == dir {
+			declared = true
+		}
+	}
+	return declared
+}
+
 func (c *runCtx) yarnProject(ver string) []string {
 	const age = "yarn age gate"
 	const scripts = "yarn lifecycle scripts blocked"
-	files, skipped := c.walkUpTo("yarn.lock", "package.json")
+	tool, ok := c.shellFile(c.checkedTools["yarn"], 0)
+	shim := ok && corepackShim(tool.Path)
+	files, pin, uncertain := c.yarnManifests(shim, shim && c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0")
 	var reasons []string
-	if why := c.yarnPin(ver, files); why != "" {
-		c.limitGate(age, StatusWEAK, why)
-		c.limitGate(scripts, StatusWEAK, why)
-		reasons = append(reasons, "packageManager")
+	if val, yarn := strings.CutPrefix(pin, "yarn@"); yarn {
+		v, _, _ := strings.Cut(val, "+")
+		if v != ver {
+			msg := "project declares a different Yarn version; the queried version may not apply"
+			grade := StatusWEAK
+			if pv, err := policy.ParseVersion(v); shim && err == nil && len(pv) == 3 && pv.Less(policy.MustVersion("4.10.0")) {
+				msg = "Corepack selects Yarn without native age support"
+				grade = StatusGAP
+			}
+			c.limitGate(age, grade, msg)
+			c.limitGate(scripts, StatusWEAK, "project declares a different Yarn version")
+			reasons = append(reasons, "packageManager")
+		}
 	}
-	for _, f := range files {
-		var m *yarnManifest
-		if json.Unmarshal(f.data, &m) != nil || m == nil {
-			skipped = append(skipped, f.path)
+	for i, m := range files {
+		if i > 0 && i < len(files)-1 && !files[len(files)-1].declares(m.dir) {
+			c.limitGate(scripts, StatusWEAK, "workspace membership could not be confirmed")
+			reasons = append(reasons, "unconfirmed workspace")
 			continue
 		}
 		for _, event := range []string{"preinstall", "install", "postinstall"} {
@@ -123,7 +179,7 @@ func (c *runCtx) yarnProject(ver string) []string {
 			reasons = append(reasons, "workspaces")
 		}
 	}
-	if len(skipped) > 0 {
+	if uncertain {
 		for _, name := range []string{age, scripts} {
 			c.limitGate(name, StatusWEAK, "project manifest could not be checked")
 		}

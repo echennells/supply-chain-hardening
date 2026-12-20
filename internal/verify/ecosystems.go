@@ -65,12 +65,6 @@ type walkHit struct {
 // callers fail closed with WEAK instead of reporting N/A or OK (P2B1-5).
 // Always returns nil, nil when running as root or when WorkDir is unset.
 func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string) {
-	return c.walkUpTo("", names...)
-}
-
-// Include the directory containing the nearest trusted boundary. Open the
-// marker without reading it (a lockfile can be much larger than a config).
-func (c *runCtx) walkUpTo(boundary string, names ...string) (hits []walkHit, skipped []string) {
 	if c.skipWorkdir || c.isRoot {
 		return nil, nil
 	}
@@ -101,16 +95,6 @@ func (c *runCtx) walkUpTo(boundary string, names ...string) (hits []walkHit, ski
 					seenSkip[p] = true
 					skipped = append(skipped, trust.Quote(p))
 				}
-			}
-		}
-		if boundary != "" {
-			p := filepath.Join(dir, boundary)
-			if h, err := c.opts.Resolver.OpenFile(p, c.opts.Policy); err == nil {
-				h.Close()
-				break
-			} else if !isNotExist(err) {
-				skipped = append(skipped, trust.Quote(p))
-				break
 			}
 		}
 		parent := filepath.Dir(dir)

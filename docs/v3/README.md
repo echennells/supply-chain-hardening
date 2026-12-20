@@ -164,11 +164,16 @@ predict what a future shell, wrapper or command line will run.
 - A Yarn workspace can have its own scripts and build exceptions. Check
   the project version pin as well as the installed version. For scripts
   and build approvals, verification stops at the nearest `yarn.lock`,
-  including that directory. Yarn startup files and Corepack's version
-  selection can still apply above it. A different version in a manifest
+  including that directory. An intermediate directory may be outside the
+  workspace. Uncertain membership limits the script grade to WEAK.
+  Yarn startup files and Corepack's version selection can still apply
+  above the lockfile. Corepack uses the closest `packageManager` field,
+  falling back to `devEngines.packageManager` in the last manifest it
+  reads. A different version in a manifest
   alone leaves the queried version unconfirmed. An active Corepack pin
   below Yarn 4.10 gives an age GAP. A disabled Corepack project selector
-  can still trigger a session warning. Before asking for a version, `sch` checks Yarn startup files for redirection, external
+  can still trigger a session warning. Before asking for a version,
+  `sch` checks Yarn startup files for redirection, external
   plugins and injected environment files. Unreadable files or unfamiliar
   syntax can prevent a safe query. A message that Yarn did not run means
   that its protections could not be confirmed.
