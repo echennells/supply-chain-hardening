@@ -14,7 +14,7 @@ func TestProjectLimits(t *testing.T) {
 		{"package.json", `{"scripts":{"postinstall":"TestMarker928"}}`, "yarn lifecycle scripts blocked", StatusGAP},
 		{"package.json", `{"dependenciesMeta":{"TestMarker928":{"built":true}}}`, "yarn lifecycle scripts blocked", StatusGAP},
 		{"package.json", `{"dependenciesMeta":{"TestMarker928":{"built":false}},"scripts":{"test":"TestMarker928"}}`, "yarn lifecycle scripts blocked", StatusOK},
-		{"package.json", `{"packageManager":"yarn@4.9.4"}`, "yarn age gate", StatusGAP},
+		{"package.json", `{"packageManager":"yarn@4.9.4"}`, "yarn age gate", StatusWEAK},
 		{"package.json", `{"packageManager":"yarn@4.19.0+sha512.TestMarker928"}`, "yarn age gate", StatusOK},
 		{"package.json", `{TestMarker928`, "yarn age gate", StatusWEAK},
 		{".npmrc", "@TestMarker928:registry=https://TestMarker928/", "npm age gate", StatusWEAK},
@@ -93,5 +93,95 @@ func TestProjectPythonTakesPrecedenceOverSeparatePip(t *testing.T) {
 		if _, ok := ran[tool]; ok {
 			t.Errorf("launched %s", tool)
 		}
+	}
+}
+
+func TestYarnProjectBoundary(t *testing.T) {
+	const script = `{"scripts":{"postinstall":"TestMarker928"}}`
+	const approval = `{"dependenciesMeta":{"sample":{"built":true}}}`
+	const workspace = `{"workspaces":["ws"],"scripts":{"install":"TestMarker928"}}`
+	for _, tc := range []struct {
+		name, parent, child, lock, grade string
+	}{
+		{"clean", "{}", "{}", "/work/ws", StatusOK},
+		{"outer script", script, "{}", "/work/ws", StatusOK},
+		{"outer approval", approval, "{}", "/work/ws", StatusOK},
+		{"outer workspaces", workspace, "{}", "/work/ws", StatusOK},
+		{"outer invalid", "{", "{}", "/work/ws", StatusOK},
+		{"active script", "{}", script, "/work/ws", StatusGAP},
+		{"active approval", "{}", approval, "/work/ws", StatusGAP},
+		{"workspace root", workspace, "{}", "/work", StatusGAP},
+		{"workspace child", `{"workspaces":["ws"]}`, script, "/work", StatusGAP},
+		{"uninspected workspaces", `{"workspaces":["ws"]}`, "{}", "/work", StatusWEAK},
+		{"before first install", "{}", script, "", StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			for k := range s.tools {
+				if k != "yarn" && k != "node" {
+					delete(s.tools, k)
+				}
+			}
+			s.files["/work/package.json"] = tc.parent
+			s.files["/work/ws/package.json"] = tc.child
+			if tc.lock != "" {
+				s.files[tc.lock+"/yarn.lock"] = ""
+			}
+			r, _ := d631Run(t, s)
+			assertCountInvariant(t, r)
+			want := 0
+			if tc.grade == StatusGAP {
+				want = 1
+			}
+			cfg, _ := r.GapCounts()
+			row := findRow(t, r, "yarn lifecycle scripts blocked")
+			if row.Status != tc.grade || cfg != want || r.ExitCode(false, "config") != want || r.ExitCode(false, "any") != want {
+				t.Errorf("want %s and %d configuration gaps, got %d and %+v", tc.grade, want, cfg, row)
+			}
+		})
+	}
+}
+
+func TestYarnVersionSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		shim, disabled, outer bool
+		want                  string
+	}{
+		{"standalone", false, false, false, StatusWEAK},
+		{"enabled", true, false, false, StatusGAP},
+		{"disabled", true, true, false, StatusOK},
+		{"standalone nested", false, false, true, StatusOK},
+		{"corepack ancestor", true, false, true, StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.files["/work/ws/yarn.lock"] = ""
+			d := "/work/ws"
+			if tc.outer {
+				s.files["/work/ws/package.json"] = "{}"
+				d = "/work"
+			}
+			s.files[d+"/package.json"] = `{"packageManager":"yarn@4.9.4"}`
+			if tc.shim {
+				s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
+				s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
+			}
+			if tc.disabled {
+				s.env = map[string]string{"COREPACK_ENABLE_PROJECT_SPEC": "0"}
+			}
+			r, _ := d631Run(t, s)
+			row := findRow(t, r, "yarn age gate")
+			if tc.disabled {
+				// The independent session warning stays in effect.
+				if row.Status != StatusWEAK || !strings.Contains(row.Detail, "COREPACK_ENABLE_PROJECT_SPEC") {
+					t.Errorf("missing session warning: %+v", row)
+				}
+				row = pre631(row)
+			}
+			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+		})
 	}
 }
