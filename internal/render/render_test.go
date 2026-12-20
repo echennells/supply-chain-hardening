@@ -212,9 +212,41 @@ func caseInputs(t *testing.T, c goldenCase) (Settings, Facts) {
 	return s, f
 }
 
+// withDayMinimum changes only the historical day settings and their
+// checksums. Hours, timestamps, minutes and seconds must stay byte-identical.
+func withDayMinimum(key string, data []byte, h int) []byte {
+	if h < 24 || h%24 == 0 {
+		return data
+	}
+	old, next := itoa(h/24), itoa(h/24+1)
+	text := string(data)
+	for _, format := range []string{
+		"min-release-age=%s\n", "min-release-age = %s\n", "BUNDLE_COOLDOWN: \"%s\"\n",
+		"NPM_CONFIG_MIN_RELEASE_AGE=%s\n", "BUNDLE_COOLDOWN=%s\n", "POETRY_SOLVER_MIN_RELEASE_AGE=%s\n",
+		"--minimum-dependency-age=P%sD'",
+	} {
+		text = strings.ReplaceAll(text, fmt.Sprintf(format, old), fmt.Sprintf(format, next))
+	}
+	if key == "user-npmrc-new" || key == UserPrefix+"bundler" || key == UserPrefix+"npm-global" {
+		sum := func(s string) string {
+			_, body, _ := strings.Cut(s, "\n")
+			if key == "user-npmrc-new" {
+				body = strings.TrimSuffix(body, npmrc.End+"\n")
+			} else if key == UserPrefix+"bundler" {
+				// Bundler's marker is on line two after the YAML document start.
+				_, body, _ = strings.Cut(body, "\n")
+				body = "---\n" + body
+			}
+			return selfcheck.Sum("sha256", []byte(body))
+		}
+		text = strings.Replace(text, sum(string(data)), sum(text), 1)
+	}
+	return []byte(text)
+}
+
 // Every file of every case, byte for byte as v2 rendered it with ansible-core
 // (testdata/v2/manifest.json and blobs/, from tests/v2golden/generate.py),
-// with the lines v3 adds in (v3Additions: decision 50), and
+// with v3 additions and the whole-day minimum, and
 // no file Render makes that v2 did not, or the other way round. ~/.npmrc's
 // merge into an empty file is package npmrc's, checked here on these settings.
 func TestRenderMatchesV2(t *testing.T) {
@@ -256,7 +288,7 @@ func TestRenderMatchesV2(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want = withV3Additions(t, key, want)
+			want = withDayMinimum(key, withV3Additions(t, key, want), s.ReleaseAgeHours)
 			if key == "user-npmrc-new" {
 				r, err := npmrc.Merge(nil, false, got[NpmrcSettings])
 				if err != nil || !bytes.Equal(r.Content, want) {
@@ -326,8 +358,14 @@ func TestDerivedValuesMatchV2(t *testing.T) {
 			"deno_minimum_dependency_age":      policy.DenoMinimumDependencyAge(d.h),
 		}
 		for k, want := range c.Values {
+			switch k {
+			case "npm_minimum_release_age_days", "bundler_cooldown_days", "poetry_min_release_age_days":
+				want = itoa((d.h + 23) / 24)
+			case "deno_minimum_dependency_age":
+				want = "P" + itoa((d.h+23)/24) + "D"
+			}
 			if got[k] != want {
-				t.Errorf("%s %s: got %q, v2 %q", c.Name, k, got[k], want)
+				t.Errorf("%s %s: got %q, want %q", c.Name, k, got[k], want)
 			}
 		}
 		if len(c.Values) != len(got) {

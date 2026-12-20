@@ -12,6 +12,14 @@ and limits for individual package managers.
 | Inspect settings in effect | Run `sch verify` from the target shell |
 | Inspect the recorded home configuration as root | Run `sch verify --home-only` and review [unconfirmed checks](v3/not-confirmed.md) |
 
+## Minimum package age
+
+The default is 48 hours. For settings expressed in whole days, `sch`
+rounds the minimum up. For example, `--release-age-hours=71` requires
+three days for npm, Poetry and Bundler. An existing two-day setting
+falls short. A longer wait still meets the minimum. A tool that takes
+minutes, such as pnpm, gets 4,260 minutes for the same request.
+
 ## Dedicated agent machines
 
 `--agent-host` is opt-in. Its system profile can change the behavior of

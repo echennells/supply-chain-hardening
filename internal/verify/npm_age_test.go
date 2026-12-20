@@ -14,6 +14,47 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
+// Use the original hours in verify, independent of the writer. A two-day
+// installation that worked for 48 hours falls short even at 49.
+func TestWholeDaysInVerify(t *testing.T) {
+	for _, tc := range []struct {
+		hours             int
+		days, session     string
+		npm, fileEvidence string
+	}{
+		{48, "2", "", StatusOK, StatusWEAK},
+		{49, "2", "", StatusGAP, StatusGAP},
+		{71, "2", "", StatusGAP, StatusGAP},
+		{71, "3", "2", StatusGAP, StatusGAP},
+		{71, "3", "", StatusOK, StatusWEAK},
+		{71, "4", "", StatusOK, StatusWEAK},
+		{72, "3", "", StatusOK, StatusWEAK},
+	} {
+		d := tc.days
+		s := d631Setup{hours: tc.hours, tools: map[string]map[string]string{
+			"npm": {
+				"--version": "11.21.3\n",
+				"config list --json --logs-dir=/dev/null/x --logs-max=0": fmt.Sprintf(`{"ignore-scripts":true,"min-release-age":%s,"before":null}`, d),
+				"config list --logs-dir=/dev/null/x --logs-max=0":        "ignore-scripts = true\nmin-release-age = " + d + "\n",
+			},
+			"bundle": d55Bundle["bundle"],
+			"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"},
+		}, files: map[string]string{
+			"/home/u/.bundle/config":         "---\nBUNDLE_COOLDOWN: \"" + d + "\"\n",
+			testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = " + d + "\n",
+		}}
+		if tc.session != "" {
+			s.env = map[string]string{"NPM_CONFIG_MIN_RELEASE_AGE": tc.session, "BUNDLE_COOLDOWN": tc.session, "POETRY_SOLVER_MIN_RELEASE_AGE": tc.session}
+		}
+		r, _ := d631Run(t, s)
+		for key, want := range map[string]string{"npm age gate": tc.npm, "bundler publish-age gate": tc.fileEvidence, "poetry publish-age gate": tc.fileEvidence} {
+			if row := findRow(t, r, key); row.Status != want {
+				t.Errorf("%dh, %s days, session %q: %s = %s, want %s (%s)", tc.hours, d, tc.session, key, row.Status, want, row.Detail)
+			}
+		}
+	}
+}
+
 func TestNpmUserWaitAndBefore(t *testing.T) {
 	const (
 		// BuildVerifyEnv supplies npm cache and logging settings even in a

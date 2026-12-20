@@ -25,9 +25,8 @@ func readJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// Every derived value, for every window 1..8760, equals what v2's own
-// defaults/main.yml expressions give under ansible-core
-// (testdata/v2/derived.json, from tests/v2golden/generate.py).
+// Keep v2's measurements for every window. For a partial day, use the
+// next whole day's reference for just the four day-based settings.
 func TestDerivedValuesMatchV2ForEveryWindow(t *testing.T) {
 	var g struct {
 		Meta  goldenMeta          `json:"meta"`
@@ -61,17 +60,23 @@ func TestDerivedValuesMatchV2ForEveryWindow(t *testing.T) {
 			strconv.Itoa(BundlerCooldownDays(h)), strconv.Itoa(PoetryMinReleaseAgeDays(h)),
 			strconv.Itoa(YarnMinimalAgeGate(h)), DenoMinimumDependencyAge(h),
 		}
-		for i := range got {
-			if got[i] != row[i] {
+		dayRow := g.Hours[strconv.Itoa((h+23)/24*24)]
+		for i, name := range want {
+			expected := row[i]
+			switch name {
+			case "npm_minimum_release_age_days", "bundler_cooldown_days", "poetry_min_release_age_days", "deno_minimum_dependency_age":
+				expected = dayRow[i]
+			}
+			if got[i] != expected {
 				bad++
 				if bad < 20 {
-					t.Errorf("h=%d %s: got %q, v2 %q", h, want[i], got[i], row[i])
+					t.Errorf("h=%d %s: got %q, want %q", h, name, got[i], expected)
 				}
 			}
 		}
 	}
 	if bad > 0 {
-		t.Fatalf("%d derived values differ from v2", bad)
+		t.Fatalf("%d derived values differ from the expected policy", bad)
 	}
 }
 
