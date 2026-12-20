@@ -266,3 +266,25 @@ func TestYarnHomeProject(t *testing.T) {
 		}
 	}
 }
+
+func TestYarnIndependentManifestFields(t *testing.T) {
+	for _, tc := range []struct{ name, outer, middle, child, want string }{
+		{"array selector", "{}", "{}", `{"devEngines":{"packageManager":[{"name":"npm"}]},"scripts":{"install":"sample"}}`, StatusGAP},
+		{"unreadable root", strings.Repeat(" ", maxConfigBytes) + "{}", `{"scripts":{"install":"sample"}}`, "{}", StatusWEAK},
+		{"invalid root", "{", `{"scripts":{"install":"sample"}}`, "{}", StatusWEAK},
+		{"known script", "{}", "{}", `{"scripts":{"install":"sample"}}`, StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.workDir = "/work/ws/child"
+			s.files["/work/yarn.lock"] = ""
+			s.files["/work/package.json"] = tc.outer
+			s.files["/work/ws/package.json"] = tc.middle
+			s.files["/work/ws/child/package.json"] = tc.child
+			r, _ := d631Run(t, s)
+			if row := findRow(t, r, "yarn lifecycle scripts blocked"); row.Status != tc.want {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+		})
+	}
+}

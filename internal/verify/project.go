@@ -41,11 +41,9 @@ func (c *runCtx) projectRegistry(tool string, keys []string, unknown bool) {
 }
 
 type yarnManifest struct {
-	dir            string
-	PackageManager string `json:"packageManager"`
-	DevEngines     struct {
-		PackageManager *struct{ Name, Version string } `json:"packageManager"`
-	} `json:"devEngines"`
+	dir              string
+	PackageManager   json.RawMessage   `json:"packageManager"`
+	DevEngines       json.RawMessage   `json:"devEngines"`
 	Scripts          map[string]string `json:"scripts"`
 	DependenciesMeta map[string]struct {
 		Built bool `json:"built"`
@@ -62,6 +60,7 @@ func (c *runCtx) yarnManifests(shim, disabled bool) (projects []yarnManifest, pi
 		return
 	}
 	workspace, selecting := true, !disabled
+	var fallback json.RawMessage
 	for depth := 0; depth < 64; depth++ {
 		data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(dir, "package.json"), maxConfigBytes)
 		var m *yarnManifest
@@ -69,6 +68,11 @@ func (c *runCtx) yarnManifests(shim, disabled bool) (projects []yarnManifest, pi
 		case isNotExist(err):
 		case err != nil || json.Unmarshal(data, &m) != nil || m == nil:
 			uncertain = true
+			if workspace {
+				// Preserve its position. A readable intermediate manifest
+				// must not become either the root or the active package.
+				projects = append(projects, yarnManifest{dir: dir})
+			}
 			if selecting {
 				// A more distant pin cannot resolve an unreadable nearer one.
 				pin, selecting = "", false
@@ -79,11 +83,11 @@ func (c *runCtx) yarnManifests(shim, disabled bool) (projects []yarnManifest, pi
 				projects = append(projects, *m)
 			}
 			if selecting {
-				pin = m.PackageManager
-				if pin != "" {
+				pin, fallback = "", m.DevEngines
+				if len(m.PackageManager) > 0 && json.Unmarshal(m.PackageManager, &pin) != nil {
+					selecting, uncertain = false, true
+				} else if pin != "" {
 					selecting = false
-				} else if dev := m.DevEngines.PackageManager; shim && dev != nil {
-					pin = dev.Name + "@" + dev.Version
 				}
 			}
 		}
@@ -97,6 +101,16 @@ func (c *runCtx) yarnManifests(shim, disabled bool) (projects []yarnManifest, pi
 			}
 		}
 		if dir == "/" || !workspace && !(shim && selecting) {
+			if shim && selecting && len(fallback) > 0 {
+				var dev struct {
+					PackageManager *struct{ Name, Version string } `json:"packageManager"`
+				}
+				if json.Unmarshal(fallback, &dev) != nil {
+					uncertain = true
+				} else if v := dev.PackageManager; v != nil {
+					pin = v.Name + "@" + v.Version
+				}
+			}
 			return
 		}
 		dir = filepath.Dir(dir)
