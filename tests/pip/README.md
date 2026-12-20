@@ -42,6 +42,11 @@ A space inside the section name must leave the command cutoff in force.
 The source-only control checks that `pip lock` can request a source archive
 despite the `[install]` restriction. The server returns no source code.
 
+On pip 26.1 and later, the test pairs an invalid one-digit hour with
+a valid two-digit hour under file and session overrides. It checks that
+the invalid command stops before any index request and the valid command
+selects the older wheel for both install and lock.
+
 The test also checks a literal `[:env:]` file section against the
 selected wheel and the request for a source archive. In a virtual
 environment the test limits the normal config listing to user settings,

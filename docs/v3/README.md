@@ -248,8 +248,10 @@ predict what a future shell, wrapper or command line will run.
   a seven-day policy. A 14-day policy flags the lock cutoff.
   pip parses global and command values before applying a session
   override. A valid session wait can replace a shorter wait, but an
-  invalid earlier cutoff can still stop the command. An unrecognized
-  format leaves the check unconfirmed. Session values stay private.
+  invalid earlier cutoff can still stop the command. Use two digits for
+  the hour in a timestamp, for example `T01:00:00+00:00`. A one-digit
+  hour leaves the check unconfirmed even with a later file or session
+  override. Session values stay private.
   A literal `[:env:]` cutoff in a file takes precedence over command
   cutoffs. An empty `PIP_UPLOADED_PRIOR_TO` in the session clears that
   file override and can expose a shorter command wait. When spellings of

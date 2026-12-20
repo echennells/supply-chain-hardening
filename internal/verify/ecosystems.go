@@ -1147,7 +1147,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		c.report.add(StatusGAP, evidence, protection, trust.Quote(srcPath)+" has an invalid pip cutoff year", rowMeta{class: ClassConfig})
 		return
 	}
-	if !ok {
+	if !ok || (!isUV && !pipHourWidthOK(val)) {
 		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
 		return
@@ -1220,7 +1220,7 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 		return ok && val == s && days > 0 && days >= (wantHours+23)/24
 	}
 	ts, ok := parseCutoffTime(s)
-	if !ok || (isPip && strings.HasPrefix(s, "0000-")) {
+	if !ok || (isPip && (!pipHourWidthOK(s) || strings.HasPrefix(s, "0000-"))) {
 		return false
 	}
 	if now.IsZero() {

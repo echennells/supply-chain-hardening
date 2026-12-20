@@ -138,6 +138,57 @@ func TestPipCommandDates(t *testing.T) {
 	}
 }
 
+// pip parses the command's cutoff even when a later setting wins.
+// Keep the hour width as the only difference between each pair.
+func TestPipOverriddenTimestampHour(t *testing.T) {
+	for _, command := range []string{"install", "lock"} {
+		for _, source := range []string{"file", "session"} {
+			for _, suffix := range []string{"Z", "+00:00", "+05:00", "+0000", ".000Z"} {
+				t.Run(command+"/"+source+"/"+suffix, func(t *testing.T) {
+					for _, hour := range []string{"01", "1"} {
+						date := "2026-12-06T" + hour + ":00:00" + suffix
+						cfg := "global.uploaded-prior-to='P7D'\n" + command + ".uploaded-prior-to='" + date + "'\n"
+						s := d631All(t)
+						if source == "file" {
+							cfg += ":env:.uploaded-prior-to='P7D'\n"
+						} else {
+							s = d631With(s, map[string]string{"PIP_UPLOADED_PRIOR_TO": "P7D"})
+						}
+						s.tools["python3"]["-m pip config list --log /dev/null"] = cfg
+						rep, _ := d631Run(t, s)
+						assertCountInvariant(t, rep)
+						row := findRow(t, rep, "pip native age gate")
+						if hour == "01" {
+							if row.Status != StatusOK {
+								t.Errorf("valid %s under override: %+v", date, row)
+							}
+						} else if row.Status != StatusWEAK || !strings.Contains(row.Detail, "pip "+command+" cutoff") || strings.Contains(row.Detail, date) {
+							t.Errorf("unconfirmed %s under override: %+v", date, row)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestPipSingleDigitHourUnconfirmed(t *testing.T) {
+	const malformed = "2026-12-06T1:00:00+00:00"
+	for _, source := range []string{"global", "session"} {
+		s := d631All(t)
+		if source == "session" {
+			s = d631With(s, map[string]string{"PIP_UPLOADED_PRIOR_TO": malformed})
+		} else {
+			s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='" + malformed + "'\n"
+		}
+		rep, _ := d631Run(t, s)
+		row := findRow(t, rep, "pip native age gate")
+		if row.Status != StatusWEAK || !strings.Contains(row.Detail, "unparsed") || strings.Contains(row.Detail, malformed) {
+			t.Errorf("%s: expected an unparsed cutoff without its value, got %+v", source, row)
+		}
+	}
+}
+
 func TestPipCondensedGapReason(t *testing.T) {
 	s := d631All(t)
 	s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='P0D'\nlock.uploaded-prior-to='2020-01-01'\n"

@@ -143,6 +143,14 @@ func (c *runCtx) limitPipAge(status, detail string) {
 	c.limitGate(gate, status, detail)
 }
 
+// Go's RFC3339 parser also accepts H:MM:SS. pip rejects that spelling
+// before it can apply an override. Leave calendar and offset parsing to
+// parseCutoffTime and make this extra check only for pip.
+func pipHourWidthOK(s string) bool {
+	_, clock, timed := strings.Cut(s, "T")
+	return !timed || len(clock) >= 3 && clock[2] == ':'
+}
+
 // pip accepts a compact numeric offset. Zone-free dates and times use
 // local time. Allow a full day for an unknown offset without opening TZ.
 func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool) (string, string) {
@@ -173,7 +181,7 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 	}
 	// Go permits year zero and hour 24 in offsets. Python rejects
 	// them. Local conversion at the calendar boundaries is uncertain.
-	if _, ok := parseCutoffTime(cut); !ok {
+	if _, ok := parseCutoffTime(cut); !ok || !pipHourWidthOK(cut) {
 		return StatusWEAK, " format is unconfirmed"
 	}
 	if strings.HasPrefix(cut, "0000-") {

@@ -68,7 +68,7 @@ class Index(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
 
-def select(server, env, project="sch-example", timestamps=True, *, lock=False):
+def select(server, env, project="sch-example", timestamps=True, *, lock=False, invalid_cutoff=False):
     server.requests.clear()
     server.timestamps = timestamps
     url = f"http://127.0.0.1:{server.server_port}/simple/"
@@ -77,6 +77,10 @@ def select(server, env, project="sch-example", timestamps=True, *, lock=False):
         args = ("lock", "--output", str(output)) if lock else ("install", "--no-compile", "--target", target)
         result = pip(env, *args, "--no-deps", "--no-cache-dir", "--disable-pip-version-check",
                      "--index-url", url, "--retries", "0", project)
+        if invalid_cutoff:
+            assert result.returncode == 2 and "uploaded-prior-to" in result.stderr
+            assert not server.requests
+            return "invalid cutoff"
         assert "/simple/" + project + "/" in server.requests, (result.returncode, result.stderr[-360:])
         if project == "sch-source":
             assert result.returncode != 0
@@ -228,6 +232,19 @@ def experiment(label, mode, expected):
             path.write_bytes(relative + f"\n[:env:]\nuploaded-prior-to = {cutoff}\n".encode())
             assert select(server, reset) == "2.0"
             assert verify(reset)[0] == "GAP"
+            # Command cutoffs are parsed before a later override. Only the
+            # two-digit hour is usable. Test both the file and the session.
+            for lock, session in [(False, env), (True, dict(env, PIP_UPLOADED_PRIOR_TO="P7D"))]:
+                config = relative + b"\n[lock]\n" if lock else relative
+                config += b"\nuploaded-prior-to = 2020-01-01T01:00:00+00:00\n"
+                if not lock:
+                    config += b"\n[:env:]\nuploaded-prior-to = P7D\n"
+                path.write_bytes(config)
+                assert select(server, session, lock=lock) == "1.0"
+                assert verify(session)[0] == base[0]
+                path.write_bytes(config.replace(b"T01:", b"T1:"))
+                assert select(server, session, lock=lock, invalid_cutoff=True) == "invalid cutoff"
+                assert verify(session)[0] == "WEAK"
             # Make the underlying file disagree with the session. Otherwise
             # either setting selects the old wheel and this proves nothing.
             contrary, count = re.subn(rb"(?m)^uploaded-prior-to = [^\n]+", b"uploaded-prior-to = " + cutoff.encode(), installed)
