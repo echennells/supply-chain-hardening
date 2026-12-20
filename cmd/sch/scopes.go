@@ -130,25 +130,49 @@ func sameRootConfigDirs(r *trust.Resolver, home string) bool {
 	return true
 }
 
+// Use the same root-home destinations as the full apply. A personal
+// record may use an alias for the root home. Compare its suffix only to
+// refuse a conflict, never to authorize an operation or name a new path.
+func sharedRootConfig(allow root.Allowlist, record root.Record, personal bool) string {
+	for _, rule := range allow.Rules {
+		if !strings.HasPrefix(rule.Path, root.RootHome+"/") {
+			continue
+		}
+		if _, ok := allow.Match(root.OpWriteFile, rule.Path); !ok {
+			continue
+		}
+		if _, ok := record.Files[rule.Path]; ok {
+			return rule.Path
+		}
+		if personal {
+			suffix := strings.TrimPrefix(rule.Path, root.RootHome)
+			for path := range record.Files {
+				if strings.HasSuffix(path, suffix) {
+					return rule.Path
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // Root's personal and system records cannot transfer ownership to each
 // other. Refuse a second installation before either overwrites an original
 // or records another installation's output as pre-existing.
-func rootComposerOverlap(r *trust.Resolver, homeOnly bool) error {
+func rootConfigOverlap(r *trust.Resolver, homeOnly bool) error {
 	allow := root.DefaultAllowlist()
 	if homeOnly {
 		rec, found, err := root.ReadRecord(r, allow)
 		if err != nil {
-			return errors.New("cannot check the system record for root's Composer configuration")
+			return errors.New("cannot check the system record for root's tool settings")
 		}
 		if found {
 			if err := root.ReadPrivate(r, allow, &rec); err != nil {
-				return errors.New("cannot confirm the system record for root's Composer configuration")
+				return errors.New("cannot confirm the system record for root's tool settings")
 			}
 		}
-		for _, path := range []string{root.RootHome + "/.composer/config.json", root.RootHome + "/.config/composer/config.json"} {
-			if _, ok := rec.Files[path]; ok {
-				return fmt.Errorf("system installation tracks Composer at %s. Review sch remove --dry-run before switching to --home-only", path)
-			}
+		if path := sharedRootConfig(allow, rec, false); path != "" {
+			return fmt.Errorf("system installation tracks %s. Review sch remove --dry-run before switching to --home-only", path)
 		}
 		return nil
 	}
@@ -166,18 +190,16 @@ func rootComposerOverlap(r *trust.Resolver, homeOnly bool) error {
 		return nil
 	}
 	if err != nil {
-		return errors.New("cannot check root's personal record for Composer")
+		return errors.New("cannot check root's personal record")
 	}
 	defer h.Close()
 
 	rec, _, err := readUserRecord(h, 0, true)
 	if err != nil {
-		return errors.New("cannot read root's personal record for Composer")
+		return errors.New("cannot read root's personal record")
 	}
-	for path := range rec.Files {
-		if strings.HasSuffix(path, "/.composer/config.json") || strings.HasSuffix(path, "/.config/composer/config.json") {
-			return errors.New("root's personal installation tracks Composer. Review sch remove --home-only --dry-run as root before switching to a system installation")
-		}
+	if path := sharedRootConfig(allow, rec, true); path != "" {
+		return fmt.Errorf("root's personal installation tracks %s. Review sch remove --home-only --dry-run as root before switching to a system installation", path)
 	}
 	return nil
 }
@@ -280,7 +302,7 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 				return refuse("root home aliases expose different configuration directories")
 			}
 			if f.homeOnly {
-				if err := rootComposerOverlap(r, true); err != nil {
+				if err := rootConfigOverlap(r, true); err != nil {
 					return refuse(err.Error())
 				}
 			}

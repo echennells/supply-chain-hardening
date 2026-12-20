@@ -75,7 +75,9 @@ installation before applying in the new directory. This keeps a
 single recovery history for that original.
 
 When root's personal installation and a system installation would both
-manage root's Composer configuration, sch refuses the second installation.
+manage the same Yarn, Cargo or Composer file in root's home, sch refuses
+the second installation. Accepting a personal overwrite cannot transfer
+ownership between the two records.
 For a personal install, preview removal with `sch remove --home-only --dry-run`
 as root. For a system install, review `sch remove --dry-run` first.
 Each apply marks its own installation as in progress and checks both
@@ -439,9 +441,10 @@ against the tool in the current session.
   `use_pty`). What is not a resource limit or a signal can still stop a run
   part way, as a crash or a power loss can: a control group the caller set
   up (`memory.max`, `pids.max`, `cgroup.kill`, `cgroup.freeze`). A run
-  stopped between writing a file and writing its record leaves that file
-  out of the record: the next apply records it as already holding `sch`'s
-  content, and remove leaves it, with any 0600 copy beside it. A step whose
+  stopped between writing a file and writing its record can leave that
+  file out of the record. An unfinished apply marker blocks automatic
+  retry. Review the settings, record and any private copies before
+  resolving the interruption. A step whose
   write is refused after it copied the file names that copy in its
   refusal, in the person's half and in root's (PL2-5, ZSH1-3: the copy,
   which may hold a token, is in no record).

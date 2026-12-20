@@ -1588,7 +1588,7 @@ func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
 	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
 	if o.Configs && facts.HasRootHome && os.Geteuid() == 0 {
-		ex.RecheckPersonal = func() error { return rootComposerOverlap(r, false) }
+		ex.RecheckPersonal = func() error { return rootConfigOverlap(r, false) }
 		if err := ex.RecheckPersonal(); err != nil {
 			return []report.Result{{Index: 1, Op: "record", Dest: filepath.Join(root.RootHome, ".config", verify.UserRecordSubdir, root.RecordName), Outcome: report.Refused, Detail: err.Error()}}
 		}

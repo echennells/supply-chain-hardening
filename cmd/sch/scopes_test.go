@@ -534,7 +534,7 @@ func TestRootComposerScopeOverlap(t *testing.T) {
 						args = append(args, "--release-age-hours="+hours)
 					}
 					code, out, err := runSch("", args...)
-					if (code == 0) != wantOK || (!wantOK && !strings.Contains(out+err, "Composer")) {
+					if (code == 0) != wantOK || (!wantOK && !strings.Contains(out+err, "installation tracks")) {
 						t.Fatalf("%v exit %d %s %s", args, code, out, err)
 					}
 				}
@@ -867,4 +867,82 @@ func TestIntactPeerAliasWithMissingUnrelatedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(0, "remove")
+}
+
+func TestRootSharedScopeWithoutManagedComposer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux root home")
+	}
+	tr := fakeHost(t)
+	clearPrivEnv(t)
+	if err := os.Remove(tr.Path("/root")); err != nil {
+		t.Fatal(err)
+	}
+	tr.Dirs("/root/.config/composer")
+	const path = "/root/.config/composer/config.json"
+	const original = `{"config":{"sort-packages":true}}`
+	tr.File(path, original, 0, 0, 0600)
+	if code, out, err := runSch(`{"configs":true,"release_age_hours":48}`, "sch", "root-apply"); code != 0 {
+		t.Fatalf("system apply: %s %s", out, err)
+	}
+	if data, ok := tr.Read(path); !ok || data != original {
+		t.Fatal("expected untouched Composer settings")
+	}
+	for _, p := range []string{"/root/.yarnrc.yml", "/root/.cargo/cooldown.toml"} {
+		if _, ok := tr.Read(p); !ok {
+			t.Fatalf("missing system setting %s", p)
+		}
+	}
+	before := tr.Snapshot()
+	for _, op := range []string{"preflight", "apply"} {
+		code, out, err := runSch("", "sch", op, "--home-only", "--accept-user-overwrite", "--release-age-hours=48")
+		if code == 0 || !strings.Contains(out+err, "system installation tracks") {
+			t.Fatalf("expected overlap refusal on %s, exit %d: %s %s", op, code, out, err)
+		}
+		tr.SameSnapshot(before)
+	}
+}
+
+func TestRootPartialPersonalRecord(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux root home")
+	}
+	for _, path := range []string{"/root/.yarnrc.yml", "/root/.cargo/cooldown.toml", "/root/.config/composer/config.json"} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			tr := fakeHost(t)
+			clearPrivEnv(t)
+			if err := os.Remove(tr.Path("/root")); err != nil {
+				t.Fatal(err)
+			}
+			tr.Dirs("/root")
+			if code, out, err := runSch("", "sch", "apply", "--home-only"); code != 0 {
+				t.Fatalf("personal apply: %s %s", out, err)
+			}
+			// A partial removal can leave only one tracked file.
+			const record = "/root/.config/supply-chain-hardening/record.json"
+			data, _ := tr.Read(record)
+			rec, err := root.ParseRecord([]byte(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := rec.Files[path]; !ok {
+				t.Fatalf("missing history %s", path)
+			}
+			rec.Files = map[string]root.RecordEntry{path: rec.Files[path]}
+			rec.Order = []string{path}
+			raw, err := encodeUserRecord(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.File(record, string(raw), 0, 0, 0600)
+			before := tr.Snapshot()
+			for _, args := range [][]string{{"sch", "root-apply", "--dry-run"}, {"sch", "root-apply"}} {
+				code, out, msg := runSch(`{"configs":true,"release_age_hours":48}`, args...)
+				if code == 0 || !strings.Contains(out+msg, "personal installation tracks") {
+					t.Fatalf("expected personal overlap refusal, exit %d: %s %s", code, out, msg)
+				}
+				tr.SameSnapshot(before)
+			}
+		})
+	}
 }
