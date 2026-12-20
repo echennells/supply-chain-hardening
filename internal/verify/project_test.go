@@ -332,3 +332,45 @@ func TestYarnPossibleHandoffDoesNotProvePin(t *testing.T) {
 		t.Errorf("possible handoff should leave version unconfirmed, got %+v", row)
 	}
 }
+
+func TestYarnCorepackSelectionEvidence(t *testing.T) {
+	const nodenv = "/home/u/.nodenv/shims"
+	const volta = "/home/u/.volta/bin"
+	const mise = "/home/u/.local/share/mise/shims"
+	for _, tc := range []struct{ name, dir, selector, version, want string }{
+		{"Volta flag by presence", volta, "VOLTA_BYPASS", "", StatusGAP},
+		{"Volta flag", volta, "VOLTA_BYPASS", "1", StatusGAP},
+		{"Volta fallback", volta, "", "", StatusWEAK},
+		{"global system selection", nodenv, "version", "system\n", StatusGAP},
+		{"mixed global", nodenv, "version", "11.9.0:system", StatusWEAK},
+		{"direct then possible", mise, "direct", "", StatusGAP},
+		{"tool-specific selection", mise, ".tool-versions", "yarn system\n", StatusGAP},
+		{"unrelated selection", mise, ".tool-versions", "python system\n", StatusWEAK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.env = map[string]string{"PATH": tc.dir + ":/usr/bin"}
+			s.files[tc.dir+"/yarn"] = "#!/bin/sh\n"
+			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
+			s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
+			switch tc.selector {
+			case "version":
+				s.files["/home/u/.nodenv/version"] = tc.version
+			case "VOLTA_BYPASS":
+				s.env[tc.selector] = tc.version
+			case ".tool-versions":
+				s.files["/home/u/.tool-versions"] = tc.version
+			case "direct":
+				delete(s.files, tc.dir+"/yarn")
+				s.links[tc.dir+"/yarn"] = "/opt/corepack/shims/yarn"
+				s.files["/home/u/.tool-versions"] = "python system\n"
+			}
+			s.files["/work/ws/package.json"] = `{"packageManager":"yarn@4.9.4"}`
+			r, _ := d631Run(t, s)
+			row := findRow(t, r, "yarn age gate")
+			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+		})
+	}
+}

@@ -247,7 +247,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		// path. The first executable may instead be a version manager.
 		if tool == "yarn" && cur.name == tool && cur.forward && corepackShim(file.Path) {
 			c.yarnCorepack = true
-			c.yarnShimActive = cur.selected
+			c.yarnShimActive = c.yarnShimActive || cur.selected
 		}
 		for _, m := range versionManagers {
 			root, ok := c.shimRoot(m, cur.path, file)
@@ -257,12 +257,9 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 			if cur.forward {
 				sites = append(sites, shimSite{m, root})
 			}
-			if check, forward := c.handOver(m, root, cur.name); check {
+			if check, forward, explicit := c.handOver(m, root, cur.name); check {
 				skip[filepath.Dir(cur.path)] = true
 				what := "the " + cur.name + " that the " + m.name + " shim hands over to (the next one on PATH)"
-				// handOver also follows plausible copies for inspection.
-				// A global "system" setting could belong to a different tool.
-				explicit := m.release != "" && c.env[m.release] == "system"
 				if why := next(cur.name, what, cur.forward && forward, cur.selected && explicit); why != "" {
 					return nil, why
 				}
@@ -273,8 +270,9 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 	return sites, ""
 }
 
-// handOver reports whether to check the next copy and whether to follow
-// its selectors. The copy check includes any plausible handoff on
+// handOver separates inspection, selector forwarding and explicit selection.
+// Only the last can establish which version a project pin selects. The
+// copy check includes any plausible handoff on
 // PATH: volta with VOLTA_BYPASS set at any value (run/mod.rs get_executor:
 // var_os().is_some()) or without a default platform
 // (tools/user/platform.json; run/node.rs and npm.rs take the system PATH
@@ -282,18 +280,18 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 // the global version file (<root>/version, "system" when there is none),
 // names "system"; asdf and mise where the home's .tool-versions, or mise's
 // global config.toml, names "system" anywhere.
-func (c *runCtx) handOver(m versionManager, root, command string) (check, forward bool) {
+func (c *runCtx) handOver(m versionManager, root, command string) (check, forward, explicit bool) {
 	// read: the file's text; absent when it is not there; a file verify
 	// cannot read counts as naming "system".
-	read := func(p string) (body string, absent bool) {
+	read := func(p string) (body string, absent, readable bool) {
 		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, p, 64<<10)
 		if err != nil {
 			if isNotExist(err) {
-				return "", true
+				return "", true, false
 			}
-			return "system", false
+			return "system", false, false
 		}
-		return string(b), false
+		return string(b), false, true
 	}
 	hasSystem := func(s string) bool {
 		return slices.Contains(strings.FieldsFunc(s, func(r rune) bool {
@@ -303,41 +301,42 @@ func (c *runCtx) handOver(m versionManager, root, command string) (check, forwar
 	switch m.name {
 	case "volta":
 		if _, set := c.env["VOLTA_BYPASS"]; set {
-			return true, true
+			return true, true, true
 		}
-		body, absent := read(filepath.Join(root, "tools", "user", "platform.json"))
+		body, absent, _ := read(filepath.Join(root, "tools", "user", "platform.json"))
 		check = absent || hasSystem(body)
-		return check, check
+		return check, check, false
 	case "pyenv", "nodenv", "rbenv", "goenv":
 		if v := c.env[m.release]; v != "" {
 			check = hasSystem(v)
-			return check, check
+			return check, check, v == "system"
 		}
 		// No global version file reads as "", which is "system" too.
-		body, _ := read(filepath.Join(root, "version"))
+		body, _, readable := read(filepath.Join(root, "version"))
 		check = strings.TrimSpace(body) == "" || hasSystem(body)
-		return check, check
+		return check, check, readable && strings.TrimSpace(body) == "system"
 	case "asdf", "mise":
-		body, _ := read(filepath.Join(c.opts.Home, ".tool-versions"))
+		body, _, _ := read(filepath.Join(c.opts.Home, ".tool-versions"))
 		check = hasSystem(body)
 		global := false
 		if m.name == "mise" {
-			config, _ := read(filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
+			config, _, _ := read(filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
 			global = hasSystem(config)
 		}
 		if check || global {
 			// Still check the next copy for any possible handoff. A
 			// selector from it applies only if this tool can hand off.
-			return true, c.systemSelection(m, root, command, body, global)
+			forward, explicit = c.systemSelection(m, root, command, body, global)
+			return true, forward, explicit
 		}
 	}
-	return false, false
+	return false, false, false
 }
 
 // systemSelection separates a selection for this command from unrelated
 // .tool-versions entries. An installed release selector takes precedence.
 // Retain the conservative fallback for unknown plugins and global config.
-func (c *runCtx) systemSelection(m versionManager, root, command, body string, global bool) bool {
+func (c *runCtx) systemSelection(m versionManager, root, command, body string, global bool) (forward, explicit bool) {
 	plugin := command
 	switch command {
 	case "go":
@@ -358,19 +357,19 @@ func (c *runCtx) systemSelection(m versionManager, root, command, body string, g
 	}
 	selector := asciiUpper(m.name + "_" + plugin + "_VERSION")
 	if slices.Contains(c.followFor(m, root), selector) {
-		return false
+		return false, false
 	}
 	if global {
-		return true
+		return true, false
 	}
 	for _, line := range strings.Split(body, "\n") {
 		line, _, _ = strings.Cut(line, "#")
 		fields := strings.Fields(line)
 		if len(fields) > 1 && fields[0] == plugin {
-			return slices.Contains(fields[1:], "system")
+			return slices.Contains(fields[1:], "system"), len(fields) == 2 && fields[1] == "system"
 		}
 	}
-	return true
+	return true, false
 }
 
 // xdgConfigDir is the session's XDG config directory: XDG_CONFIG_HOME where
