@@ -159,8 +159,8 @@ release window on reapply. Personal files stay under your control.
 Run verification from the project and account you intend to use. A tool
 found inside the working tree, including through a directory alias, can
 prevent a safe query. Verification also withholds a query when the
-launcher or a required interpreter cannot be inspected, even if the
-account has execute permission. Verification does not inspect every workspace or
+launcher or an interpreter it locates cannot be inspected, even if
+the account has execute permission. Verification does not inspect every workspace or
 predict what a future shell, wrapper or command line will run.
 
 - A Yarn workspace can have its own scripts and build exceptions. Check

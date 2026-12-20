@@ -669,13 +669,14 @@ func TestD66HeaderAccess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := testfs.New(t)
 			tr.Dirs("/etc", "/home", "/home/u", "/work", "/usr", "/usr/bin", "/opt", "/opt/bin")
+			tr.File("/usr/bin/env", "fixture", 0, 0, 0755)
 			tr.File("/usr/bin/npm", "#!/usr/bin/env node\n", 0, 0, tc.launcher)
 			tr.File("/opt/bin/node", "fixture", 0, 0, tc.helper)
 			want := "blocked"
 			if tc.wantQuery {
 				want = "asked"
 			}
-			if out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHeaderAccessChild", tr.Root, want); err != nil {
+			if out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHeaderAccessChild", tr.Root, want, tc.name); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
 		})
@@ -693,6 +694,11 @@ func TestHeaderAccessChild(t *testing.T) {
 		if _, exec, err := r.Look(p); err != nil || !exec {
 			t.Fatalf("expected executable %s, got %v", p, err)
 		}
+	}
+	c := runCtx{opts: Options{Resolver: r}, projects: probe.NewProjectPaths(r, "/home/u", "/work")}
+	bad := c.projects.UnsafeChildDirs([]string{"/opt/bin"}, c.interpreterHead)
+	if bad["/opt/bin"] != (args[2] == "helper") {
+		t.Fatal("unexpected helper directory decision")
 	}
 	asked := false
 	rep := Run(Options{
