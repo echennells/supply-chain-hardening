@@ -13,8 +13,8 @@
 //     sch, and applies the allowlisted ones (H1).
 //   - sch preflight runs both halves as a dry run, and sch writes nothing. The
 //     package managers the user half asks their version run as the user, in
-//     "/", with a fixed environment (internal/probe); Composer creates and
-//     removes a temporary file in /tmp.
+//     "/", with a fixed environment (internal/probe). Composer is identified
+//     from the installed archive without starting PHP.
 package main
 
 import (
@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/composer"
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -46,6 +47,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/verify"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 	"golang.org/x/sys/unix"
 )
@@ -466,15 +468,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	//     --skip-refused) the user half is not written either.
 	// Every built-in user write depends on a usable recovery record.
 	// --skip-refused cannot make a missing prerequisite safe to ignore.
-	loadHistory := func() *report.Result {
+	loadHistory := func(marked *trust.Handle) *report.Result {
 		if f.planPath != "" || len(p.Steps) == 0 {
 			return nil
 		}
 		var refusal *report.Result
-		f.scopes, refusal = loadUserFiles(r, ex, euid, pr, f)
+		f.scopes, refusal = loadUserFiles(r, ex, euid, pr, f, marked)
 		return refusal
 	}
-	if refusal := loadHistory(); refusal != nil {
+	if refusal := loadHistory(nil); refusal != nil {
 		report.Print(stdout, []report.Result{*refusal})
 		printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 		return 1
@@ -496,9 +498,33 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 
 	writeUser := func() {
 		betweenCheckAndWrite()
-		if refusal := loadHistory(); refusal != nil {
-			userRs, userRefused = []report.Result{*refusal}, true
-			return
+		userRs = nil // Preview outcomes cannot count as changes if marking fails.
+		var complete func() error
+		refuse := func(err error) {
+			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
+			userRefused = true
+		}
+		if f.planPath == "" && len(p.Steps) > 0 {
+			h, err := r.OpenDir(f.scopes.home, ex.Policy)
+			if err != nil {
+				refuse(err)
+				return
+			}
+			defer h.Close()
+			complete, err = safefs.BeginApply(h, euid)
+			if err != nil {
+				refuse(err)
+				return
+			}
+			// Reload both histories after publishing intent. Another
+			// writer may have finished and cleared its marker since preview.
+			if refusal := loadHistory(h); refusal != nil {
+				userRs, userRefused = []report.Result{*refusal}, true
+				if err := complete(); err != nil {
+					refuse(err)
+				}
+				return
+			}
 		}
 		userRs = ex.Apply(p)
 		// Record every successful step even if another was refused.
@@ -506,6 +532,22 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			var note string
 			if userRs, note = recordUser(r, ex, euid, f, p, userRs, recRefusal); note != "" {
 				notes = append(notes, note)
+			}
+		}
+		if complete != nil {
+			if ex.IncompleteWrite {
+				refuse(errors.New("incomplete in-place write; preserve the backup and review changed files before clearing the pending marker"))
+				return
+			}
+			// A failed save appends a refusal. Leave the pending marker for
+			// manual review even if every individual file write succeeded.
+			if len(userRs) > 0 && userRs[len(userRs)-1].Op == "record" && userRs[len(userRs)-1].Outcome == report.Refused {
+				userRefused = true
+				return
+			}
+			if err := complete(); err != nil {
+				refuse(err)
+				return
 			}
 		}
 		userRefused = report.AnyRefused(userRs)
@@ -1010,6 +1052,19 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	settings.UVExcludeNewerEnv = f.opts.UVExcludeNewerEnv
 	settings.Decisions.PnpmRCBlockExoticSubdeps = f.pnpmRCBlockExoticSubdeps
 
+	// UID 0 never probes the session. For its own home the same fixed
+	// package facts apply as in the system pass, even with --home-only.
+	if uid == 0 && f.homeOnly {
+		if build := composer.System(r); build.Version != nil {
+			dot, err := build.RootDotHome(r, home)
+			if err != nil {
+				return nil, nil, fmt.Errorf("cannot select root's Composer home: %w", err)
+			}
+			pr.ComposerVersion = build.Version
+			pr.ComposerLegacyHome = dot
+			pr.HasEtcXDG = !dot
+		}
+	}
 	rendered, err := render.Render(settings, pr.Facts(nowUTC()))
 	if err != nil {
 		return nil, nil, err
@@ -1121,7 +1176,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	if allowDir(pr.XDGConfigHome) {
 		bunDir = pr.XDGConfigHome
 	}
-	compBase, compExtra := composerConfigDirs(r, pol, home, pr, inHome)
+	compBase, compExtra, compOutside := composerConfigDirs(r, pol, home, pr, inHome)
 
 	// 1. npm (~/.npmrc, merged preserving user tokens, tightened to 0600).
 	addNpmrc(filepath.Join(home, ".npmrc"), "0600", "npm user hardening")
@@ -1133,11 +1188,22 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// 3. Yarn (~/.yarnrc.yml).
 	addWrite(filepath.Join(home, ".yarnrc.yml"), render.UserPrefix+string(selfcheck.Yarn), "0644", string(selfcheck.Yarn), "", "yarn hardening", false)
 
-	// 4. pip (~/.config/pip/pip.conf — fixed path matching v2 ucf_path).
-	addWrite(filepath.Join(home, ".config", "pip", "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening", false)
-
-	// 5. Poetry (~/.config/pypoetry/config.toml — create-only).
-	addWrite(filepath.Join(home, ".config", "pypoetry", "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate", true)
+	// 4–5. Skip an out-of-scope reader instead of writing a shadow file.
+	pipDir, poetryDir := probe.PythonConfigDirs(r, pol, home, pr.XDGConfigHome)
+	var configNotes []string
+	if compOutside {
+		configNotes = append(configNotes, "active Composer configuration skipped because its directory is outside HOME. Only the base file is in scope")
+	}
+	if allowDir(pipDir) {
+		addWrite(filepath.Join(pipDir, "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening", false)
+	} else {
+		configNotes = append(configNotes, "pip configuration skipped because its directory is outside HOME")
+	}
+	if allowDir(poetryDir) {
+		addWrite(filepath.Join(poetryDir, "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate", true)
+	} else {
+		configNotes = append(configNotes, "Poetry configuration skipped because its directory is outside HOME")
+	}
 
 	// 6. uv (<xdg>/uv/uv.toml).
 	addWrite(filepath.Join(xdg, "uv", "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening", false)
@@ -1233,6 +1299,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
+	notes = append(notes, configNotes...)
 	if uid == 0 {
 		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
 		// as root (tasks/npm_versions.yml) and leaves out a key the npm it
@@ -1369,24 +1436,26 @@ func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
 // composerConfigDirs implements files/user-config.sh's ucf_composer_base and
 // ucf_composer_home rules so creating ~/.config/composer never hides an
 // existing ~/.composer/auth.json.
-func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr probe.Result, inHome bool) (base, extra string) {
+func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr probe.Result, inHome bool) (base, extra string, outside bool) {
 	cfgDir := filepath.Join(home, ".config", "composer")
 	dotDir := filepath.Join(home, ".composer")
 	hasConfig := pr.HasConfigComposer || trustedDirExists(r, pol, cfgDir)
 	hasDot := pr.HasDotComposer || trustedDirExists(r, pol, dotDir)
 	base = cfgDir
-	if !hasConfig && (hasDot || (pr.Probed && !pr.HasXDGEnv && !pr.HasEtcXDG)) {
+	if pr.ComposerLegacyHome || (!hasConfig && (hasDot || (pr.Probed && !pr.HasXDGEnv && !pr.HasEtcXDG))) {
 		// On minimal images without /etc/xdg or XDG_* vars, Composer reads
 		// ~/.composer/config.json rather than ~/.config/composer/config.json.
 		base = dotDir
 	}
-	if pr.ComposerVersion == nil {
-		return base, ""
+	if pr.ComposerVersion == nil && !pr.ComposerUnknown {
+		return base, "", false
 	}
 	var ch string
 	switch {
 	case pr.ComposerHome != "":
 		ch = pr.ComposerHome
+	case pr.ComposerLegacyHome:
+		ch = dotDir
 	case pr.HasEtcXDG || pr.HasXDGEnv:
 		xdg := pr.XDGConfigHome
 		if xdg == "" {
@@ -1403,10 +1472,13 @@ func composerConfigDirs(r *trust.Resolver, pol trust.Policy, home string, pr pro
 	}
 	// The base and extra names can reach the same config.json. A
 	// duplicate write would give a single record conflicting histories.
-	if ch != "" && ch != base && (!inHome || underHome(home, ch)) && !sameUserDirectory(r, pol, base, ch) {
+	if ch != "" && ch != base && inHome && !underHome(home, ch) {
+		return base, "", true
+	}
+	if ch != "" && ch != base && !sameUserDirectory(r, pol, base, ch) {
 		extra = ch
 	}
-	return base, extra
+	return base, extra, false
 }
 
 // homes is where a caller's own files go.
@@ -1515,6 +1587,12 @@ func rootHalf(r *trust.Resolver, o root.Options, dryRun bool) []report.Result {
 	allow := root.DefaultAllowlist()
 	facts := root.Gather(r, allow, selfExe)
 	ex := &root.Executor{Resolver: r, Allow: allow, DryRun: dryRun}
+	if o.Configs && facts.HasRootHome && os.Geteuid() == 0 {
+		ex.RecheckPersonal = func() error { return rootConfigOverlap(r, false) }
+		if err := ex.RecheckPersonal(); err != nil {
+			return []report.Result{{Index: 1, Op: "record", Dest: filepath.Join(root.RootHome, ".config", verify.UserRecordSubdir, root.RecordName), Outcome: report.Refused, Detail: err.Error()}}
+		}
+	}
 	return ex.Apply(stopCtx(), o, facts)
 }
 

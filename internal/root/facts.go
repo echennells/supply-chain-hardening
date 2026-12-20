@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/composer"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -36,6 +37,9 @@ type Facts struct {
 	Self                  []byte    // the running sch binary (OpenExec-trusted); nil if not trusted
 	SelfErr               error
 	Tools                 []Tool
+	SystemComposer        composer.Build
+	SystemUsesDotComposer bool
+	ComposerLayoutError   error
 	HasRootHome           bool // RootHome exists and is root-trusted
 	RootHasDotComposer    bool // RootHome/.composer exists as a directory
 	RootHasConfigComposer bool // RootHome/.config/composer exists as a directory
@@ -89,6 +93,12 @@ func Gather(r *trust.Resolver, allow Allowlist, self func() (*trust.Handle, erro
 	if rh, err := r.OpenDir(RootHome, trust.Root()); err == nil {
 		if allow.Resolves(RootHome, rh.Path()) {
 			f.HasRootHome = true
+			// The system launcher can be different from the one on a user's
+			// search path. Never use a caller-supplied location for root.
+			f.SystemComposer = composer.System(r)
+			if f.SystemComposer.Version != nil {
+				f.SystemUsesDotComposer, f.ComposerLayoutError = f.SystemComposer.RootDotHome(r, RootHome)
+			}
 			if e, err := safefs.Stat(rh, ".composer"); err == nil && e.Kind == safefs.Directory {
 				f.RootHasDotComposer = true
 			}

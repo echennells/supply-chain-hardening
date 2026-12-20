@@ -16,14 +16,14 @@ import (
 )
 
 // S3C2-3(a) (rule 1.1): a probed tool that is itself trusted but starts
-// through `#!/usr/bin/env <interpreter>` (composer's `env php`, an nvm or
+// through `#!/usr/bin/env <interpreter>` (bundle's `env ruby`, an nvm or
 // NodeSource npm's `env node`) finds that interpreter on the PATH it is run
 // with. The interpreter here is only in a directory of the user's own that
 // the user's PATH lists after a directory another account owns, or one
 // everyone can write; neither may be on the probed tools' PATH, or that
-// account's php or node runs as the user. The tools still run, with the
+// account's ruby or node runs as the user. The tools still run, with the
 // user's own interpreter (the CONTROL that the test reaches the shebang):
-// composer and npm say their versions. On a tree without filterTrustedDirs
+// bundle and npm say their versions. On a tree without filterTrustedDirs
 // the hostile interpreter runs and the marker appears.
 func TestProbeChildPathKeepsHostileInterpreterOut(t *testing.T) {
 	for _, c := range []struct{ name, hostile string }{
@@ -43,15 +43,15 @@ func TestProbeChildPathKeepsHostileInterpreterOut(t *testing.T) {
 
 			marker := filepath.Join(t.TempDir(), "hostile-interpreter-ran")
 			hostile := "#!/bin/sh\necho \"$0 $*\" >> " + marker + "\necho 99.0.0\n"
-			for _, name := range []string{"php", "node"} {
+			for _, name := range []string{"ruby", "node"} {
 				tr.File("/home/mallory/bin/"+name, hostile, testfs.Nobody, testfs.OtherGID, 0o755)
 				tr.File("/usr/local/world/"+name, hostile, 0, 0, 0o755)
 			}
 			// The user's own interpreters: $1 is the script, then its arguments.
-			tr.File("/home/u/interp/php", "#!/bin/sh\necho 'Composer version 2.8.1 2025-01-01 00:00:00'\n", testfs.UID, testfs.UserGID, 0o755)
+			tr.File("/home/u/interp/ruby", "#!/bin/sh\necho 'Bundler version 2.8.1 2025-01-01 00:00:00'\n", testfs.UID, testfs.UserGID, 0o755)
 			tr.File("/home/u/interp/node", "#!/bin/sh\nif [ \"$2\" = --version ]; then echo 11.12.0; else echo /etc/npmrc; fi\n", testfs.UID, testfs.UserGID, 0o755)
-			// The trusted tools: the user's composer and root's npm.
-			tr.File("/home/u/.local/bin/composer", "#!/usr/bin/env php\n<?php\n", testfs.UID, testfs.UserGID, 0o755)
+			// The trusted tools: the user's bundle and root's npm.
+			tr.File("/home/u/.local/bin/bundle", "#!/usr/bin/env ruby\n", testfs.UID, testfs.UserGID, 0o755)
 			tr.File("/usr/bin/npm", "#!/usr/bin/env node\n", 0, 0, 0o755)
 
 			res, err := trust.Open(tr.Root)
@@ -67,12 +67,12 @@ func TestProbeChildPathKeepsHostileInterpreterOut(t *testing.T) {
 				pnpmDirs:    []string{"/usr/bin"},
 				nPrefixRoot: "/usr/local",
 			}
-			got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+			got := runWith(res, trust.User(testfs.UID), "/home/u", "/", testfs.UID, env, sys)
 			if b, err := os.ReadFile(marker); err == nil {
 				t.Fatalf("an interpreter in %s ran as the user:\n%s", c.hostile, b)
 			}
-			if got.ComposerVersion == nil || got.ComposerVersion.String() != "2.8.1" {
-				t.Errorf("CONTROL: composer through the user's own php = %v; want 2.8.1", got.ComposerVersion)
+			if got.BundlerVersion == nil || got.BundlerVersion.String() != "2.8.1" {
+				t.Errorf("CONTROL: bundle through the user's own ruby = %v; want 2.8.1", got.BundlerVersion)
 			}
 			if got.NpmVersion == nil || got.NpmVersion.String() != "11.12.0" {
 				t.Errorf("CONTROL: npm through the user's own node = %v; want 11.12.0", got.NpmVersion)
@@ -166,7 +166,7 @@ func TestProbeCleansNpmGlobalConfig(t *testing.T) {
 	}
 	defer r.Close()
 	sys := &sysDirs{binDirs: []string{"/usr/bin"}, etcXDG: "/etc/xdg"}
-	got := runWith(r, trust.Root(), "/home/u", 0, map[string]string{"PATH": "/usr/bin"}, sys)
+	got := runWith(r, trust.Root(), "/home/u", "/", 0, map[string]string{"PATH": "/usr/bin"}, sys)
 	if got.NpmGlobalConfig != "/usr/local/etc/npmrc" {
 		t.Fatalf("NpmGlobalConfig = %q; want /usr/local/etc/npmrc", got.NpmGlobalConfig)
 	}
@@ -237,7 +237,7 @@ func TestNpmVersionLinesAreV2s(t *testing.T) {
 			if uid == 0 {
 				pol = trust.Root()
 			}
-			r := runWith(resolver, pol, "/home/u", uid, map[string]string{"PATH": "/bin"}, sys)
+			r := runWith(resolver, pol, "/home/u", "/", uid, map[string]string{"PATH": "/bin"}, sys)
 			var vs []string
 			for _, v := range r.NpmVersions {
 				vs = append(vs, v.String())

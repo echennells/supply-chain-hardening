@@ -48,7 +48,7 @@ func TestRootRemoveFullRoundTrip(t *testing.T) {
 	origPip := "[global]\ntimeout = 10\n"
 	origEnv := "PATH=/usr/bin:/bin" // no trailing newline: tests PriorTrimNL round-trip!
 	origNpmClean := "registry=https://registry.corp.invalid/\n//registry.corp.invalid/:_authToken=tok\n"
-	tr.File("/etc/pip.conf", origPip, 0, 0, 0o640)
+	tr.File(PipConfigDir+"/pip.conf", origPip, 0, 0, 0o640)
 	tr.File("/etc/environment", origEnv, 0, 0, 0o644)
 	tr.File("/etc/npmrc", origNpmClean, 0, testfs.UserGID, 0o640)
 	tr.Dirs("/usr/etc")
@@ -66,7 +66,7 @@ func TestRootRemoveFullRoundTrip(t *testing.T) {
 	f := Facts{Now: fixedTestNow, HasRootHome: true}
 	o1 := Options{
 		ReleaseAgeHours: 48, Configs: true, EnvLayer: true, Podman: true,
-		NpmGlobalPath: "/usr/etc/npmrc", AcceptOverwrite: []string{"/etc/pip.conf"},
+		NpmGlobalPath: "/usr/etc/npmrc", AcceptOverwrite: []string{PipConfigDir + "/pip.conf"},
 	}
 	if rs := ex.Apply(context.Background(), o1, f); report.AnyRefused(rs) {
 		t.Fatalf("apply 1: %+v", rs)
@@ -104,7 +104,7 @@ func TestRootRemoveLeavesModifiedFilesAndPrunesRecord(t *testing.T) {
 	}
 	// User edits /etc/pip.conf after apply.
 	edited := "[global]\nonly-binary = :all:\n# local customization\n"
-	tr.File("/etc/pip.conf", edited, 0, 0, 0o644)
+	tr.File(PipConfigDir+"/pip.conf", edited, 0, 0, 0o644)
 	// User drops an extra file into /etc/uv so /etc/uv is non-empty.
 	tr.File("/etc/uv/local.toml", "# keep me\n", 0, 0, 0o644)
 
@@ -113,7 +113,7 @@ func TestRootRemoveLeavesModifiedFilesAndPrunesRecord(t *testing.T) {
 		t.Fatalf("expected refusal for edited /etc/pip.conf: %+v", rs)
 	}
 	// Edited file and non-empty dir preserved; untouched managed files removed.
-	if got, _ := tr.Read("/etc/pip.conf"); got != edited {
+	if got, _ := tr.Read(PipConfigDir + "/pip.conf"); got != edited {
 		t.Fatalf("edited /etc/pip.conf was altered or deleted: %q", got)
 	}
 	if tr.Exists("/etc/uv/uv.toml") || tr.Exists("/etc/profile.d/supply-chain-hardening.sh") || tr.Exists("/etc/npmrc") {
@@ -127,33 +127,33 @@ func TestRootRemoveLeavesModifiedFilesAndPrunesRecord(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("partial record missing: found=%v err=%v", found, err)
 	}
-	if len(rec.Files) != 1 || rec.Files["/etc/pip.conf"].SHA256 == "" || rec.Intent != nil {
+	if len(rec.Files) != 1 || rec.Files[PipConfigDir+"/pip.conf"].SHA256 == "" || rec.Intent != nil {
 		t.Fatalf("partial record unexpected: %+v", rec)
 	}
 }
 
 func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 	tr, ex := hostTree(t)
-	tr.File("/etc/pip.conf", "[global]\n# orig\n", 0, 0, 0o644)
+	tr.File(PipConfigDir+"/pip.conf", "[global]\n# orig\n", 0, 0, 0o644)
 	f := Facts{Now: fixedTestNow}
-	if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{"/etc/pip.conf"}}, f); report.AnyRefused(rs) {
+	if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{PipConfigDir + "/pip.conf"}}, f); report.AnyRefused(rs) {
 		t.Fatalf("apply: %+v", rs)
 	}
 	rec, found, err := ReadRecord(ex.Resolver, ex.Allow)
 	if err != nil || !found {
 		t.Fatalf("ReadRecord: %v %v", found, err)
 	}
-	bak := rec.Files["/etc/pip.conf"].Backup
-	pipAfterApply, _ := tr.Read("/etc/pip.conf")
+	bak := rec.Files[PipConfigDir+"/pip.conf"].Backup
+	pipAfterApply, _ := tr.Read(PipConfigDir + "/pip.conf")
 	// Tamper backup bytes on disk.
-	if err := os.WriteFile(filepath.Join(tr.Root, "etc", bak), []byte("TAMPERED\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tr.Root, PipConfigDir, bak), []byte("TAMPERED\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rs := ex.Remove(context.Background())
 	if !report.AnyRefused(rs) {
 		t.Fatalf("expected refusal for tampered backup: %+v", rs)
 	}
-	if got, _ := tr.Read("/etc/pip.conf"); got != pipAfterApply {
+	if got, _ := tr.Read(PipConfigDir + "/pip.conf"); got != pipAfterApply {
 		t.Fatalf("tampered backup overwrote /etc/pip.conf: %q", got)
 	}
 
@@ -187,18 +187,18 @@ func TestRootRemoveRefusesTamperedBackupAndNonAllowlistedPath(t *testing.T) {
 
 	// P2C1-10 (MC17): PriorMode > 0644 clamped to 0644 even when live file is 0666.
 	tr4, ex4 := hostTree(t)
-	tr4.File("/etc/pip.conf", "[global]\norig=1\n", 0, 0, 0o644)
-	if rs := ex4.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{"/etc/pip.conf"}}, f); report.AnyRefused(rs) {
+	tr4.File(PipConfigDir+"/pip.conf", "[global]\norig=1\n", 0, 0, 0o644)
+	if rs := ex4.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{PipConfigDir + "/pip.conf"}}, f); report.AnyRefused(rs) {
 		t.Fatalf("apply tr4: %+v", rs)
 	}
 	editRecords(t, tr4, `"prior_mode": 420`, `"prior_mode": 438`) // 0666 = 438
-	if err := os.Chmod(filepath.Join(tr4.Root, "etc/pip.conf"), 0o666); err != nil {
+	if err := os.Chmod(filepath.Join(tr4.Root, PipConfigDir+"/pip.conf"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	if rs := ex4.Remove(context.Background()); report.AnyRefused(rs) {
 		t.Fatalf("MC17 remove: %+v", rs)
 	}
-	fi4, err := os.Stat(filepath.Join(tr4.Root, "etc/pip.conf"))
+	fi4, err := os.Stat(filepath.Join(tr4.Root, PipConfigDir+"/pip.conf"))
 	if err != nil || fi4.Mode().Perm() != 0o644 {
 		t.Fatalf("MC17: restored mode = %04o err=%v; want 0644", fi4.Mode().Perm(), err)
 	}
@@ -251,9 +251,9 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 	// AND never widen a tightened live merged /etc/npmrc (0640 -> chmod 0600 -> stays 0600).
 	t.Run("P2C1-6_prior_gid_and_no_mode_widening", func(t *testing.T) {
 		tr, ex := hostTree(t)
-		tr.File("/etc/pip.conf", "[global]\nsecret=1\n", 0, testfs.UserGID, 0o640)
+		tr.File(PipConfigDir+"/pip.conf", "[global]\nsecret=1\n", 0, testfs.UserGID, 0o640)
 		tr.File("/etc/npmrc", "ignore-scripts=false\nregistry=https://corp/\n", 0, testfs.UserGID, 0o640)
-		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{"/etc/pip.conf"}}, f); report.AnyRefused(rs) {
+		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true, AcceptOverwrite: []string{PipConfigDir + "/pip.conf"}}, f); report.AnyRefused(rs) {
 			t.Fatalf("apply: %+v", rs)
 		}
 		if err := os.Chmod(filepath.Join(tr.Root, "etc/npmrc"), 0o600); err != nil {
@@ -263,7 +263,7 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 		if report.AnyRefused(rs) {
 			t.Fatalf("remove: %+v", rs)
 		}
-		fiPip, _ := os.Stat(filepath.Join(tr.Root, "etc/pip.conf"))
+		fiPip, _ := os.Stat(filepath.Join(tr.Root, PipConfigDir+"/pip.conf"))
 		if fiPip.Mode().Perm() != 0o600 {
 			t.Fatalf("pip.conf mode = %04o; want 0600 (narrowed when original gid could not stay)", fiPip.Mode().Perm())
 		}
@@ -278,17 +278,17 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 	t.Run("P2C1-8_preexisting_identical_preserved", func(t *testing.T) {
 		src, srcEx := hostTree(t)
 		srcEx.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f)
-		identPip, _ := src.Read("/etc/pip.conf")
+		identPip, _ := src.Read(PipConfigDir + "/pip.conf")
 
 		tr, ex := hostTree(t)
-		tr.File("/etc/pip.conf", identPip, 0, 0, 0o644)
+		tr.File(PipConfigDir+"/pip.conf", identPip, 0, 0, 0o644)
 		before := tr.Snapshot()
 		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
 			t.Fatalf("apply 48h: %+v", rs)
 		}
 		rec, _, _ := ReadRecord(ex.Resolver, ex.Allow)
-		if rec.Files["/etc/pip.conf"].Prior != PriorPreexisting {
-			t.Fatalf("expected PriorPreexisting, got %+v", rec.Files["/etc/pip.conf"])
+		if rec.Files[PipConfigDir+"/pip.conf"].Prior != PriorPreexisting {
+			t.Fatalf("expected PriorPreexisting, got %+v", rec.Files[PipConfigDir+"/pip.conf"])
 		}
 		if rs := ex.Remove(context.Background()); report.AnyRefused(rs) {
 			t.Fatalf("remove after identical apply: %+v", rs)

@@ -39,7 +39,7 @@ func TestSkipRefusedAppliesCleanStepsAndStampsIntent(t *testing.T) {
 	if got, _ := tr.Read("/etc/containers/policy.json"); got != stockPolicy {
 		t.Fatalf("foreign policy.json was modified: %q", got)
 	}
-	if !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") || !tr.Exists("/etc/containers/registries.conf") || !tr.Exists("/etc/profile.d/supply-chain-hardening.sh") {
+	if !tr.Exists(PipConfigDir+"/pip.conf") || !tr.Exists("/etc/uv/uv.toml") || !tr.Exists("/etc/containers/registries.conf") || !tr.Exists("/etc/profile.d/supply-chain-hardening.sh") {
 		t.Fatalf("clean sibling steps were not applied: %+v", rsSkip)
 	}
 	rec, found, err := ReadRecord(ex.Resolver, ex.Allow)
@@ -49,7 +49,7 @@ func TestSkipRefusedAppliesCleanStepsAndStampsIntent(t *testing.T) {
 	if _, claimed := rec.Files["/etc/containers/policy.json"]; claimed {
 		t.Fatalf("refused policy.json must NOT be recorded in record.json: %+v", rec.Files)
 	}
-	if _, ok := rec.Files["/etc/pip.conf"]; !ok {
+	if _, ok := rec.Files[PipConfigDir+"/pip.conf"]; !ok {
 		t.Fatalf("applied /etc/pip.conf missing from record.json")
 	}
 	if rec.Intent == nil || rec.Intent.ReleaseAgeHours != 72 || !rec.Intent.Podman {
@@ -77,12 +77,12 @@ func TestSkipRefusedAppliesCleanStepsAndStampsIntent(t *testing.T) {
 
 func TestRecordPreservesOriginalPriorAcrossRepeatApplies(t *testing.T) {
 	tr, ex := hostTree(t)
-	tr.File("/etc/pip.conf", "[global]\n# foreign\n", 0, 0, 0o640)
+	tr.File(PipConfigDir+"/pip.conf", "[global]\n# foreign\n", 0, 0, 0o640)
 	tr.File("/etc/environment", "PATH=/usr/bin:/bin", 0, 0, 0o644) // no trailing newline!
 	tr.File("/etc/npmrc", "registry=https://corp.invalid/\n", 0, 0, 0o640)
 
 	f := Facts{Now: fixedTestNow}
-	o1 := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true, AcceptOverwrite: []string{"/etc/pip.conf"}}
+	o1 := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true, AcceptOverwrite: []string{PipConfigDir + "/pip.conf"}}
 	if rs := ex.Apply(context.Background(), o1, f); report.AnyRefused(rs) {
 		t.Fatalf("apply 1 refused: %+v", rs)
 	}
@@ -94,7 +94,7 @@ func TestRecordPreservesOriginalPriorAcrossRepeatApplies(t *testing.T) {
 	if err := ReadPrivate(ex.Resolver, ex.Allow, &rec1); err != nil {
 		t.Fatalf("ReadPrivate 1: %v", err)
 	}
-	pip1 := rec1.Files["/etc/pip.conf"]
+	pip1 := rec1.Files[PipConfigDir+"/pip.conf"]
 	if pip1.Prior != PriorBackup || pip1.Backup == "" || pip1.BackupSHA256 == "" || pip1.PriorMode != 0o640 {
 		t.Fatalf("pip1 = %+v; want PriorBackup with backup & 0640", pip1)
 	}
@@ -124,8 +124,8 @@ func TestRecordPreservesOriginalPriorAcrossRepeatApplies(t *testing.T) {
 	if err := ReadPrivate(ex.Resolver, ex.Allow, &rec2); err != nil {
 		t.Fatalf("ReadPrivate 2: %v", err)
 	}
-	if rec2.Files["/etc/pip.conf"].Backup != pip1.Backup || rec2.Files["/etc/pip.conf"].BackupSHA256 != pip1.BackupSHA256 || rec2.Files["/etc/pip.conf"].SHA256 == pip1.SHA256 {
-		t.Fatalf("repeat apply lost pip prior or failed to update sha256: %+v vs %+v", rec2.Files["/etc/pip.conf"], pip1)
+	if rec2.Files[PipConfigDir+"/pip.conf"].Backup != pip1.Backup || rec2.Files[PipConfigDir+"/pip.conf"].BackupSHA256 != pip1.BackupSHA256 || rec2.Files[PipConfigDir+"/pip.conf"].SHA256 == pip1.SHA256 {
+		t.Fatalf("repeat apply lost pip prior or failed to update sha256: %+v vs %+v", rec2.Files[PipConfigDir+"/pip.conf"], pip1)
 	}
 	if !rec2.Files["/etc/environment"].PriorTrimNL || rec2.Files["/etc/environment"].Prior != PriorMergedEnv {
 		t.Fatalf("repeat apply lost env PriorTrimNL: %+v", rec2.Files["/etc/environment"])

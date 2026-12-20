@@ -40,8 +40,11 @@ func d58RunWith(t *testing.T, tools map[string]map[string]string, env, files, li
 	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
 	tr.Dirs(dirs...)
 	for name := range tools {
+		if name == "composer" {
+			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		}
 		if _, ok := links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, "#!/bin/sh\n", 0, 0, 0o755)
+			tr.File("/usr/bin/"+name, testProgram(name, tools[name]), 0, 0, 0o755)
 		}
 	}
 	for p, body := range files {
@@ -345,12 +348,12 @@ func TestD58_PipConfigFile(t *testing.T) {
 // keeps its status.
 func TestD58_PoetryConfigDir(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}},
-		files: map[string]string{"/home/u/.config/pypoetry/config.toml": "[solver]\nmin-release-age = 2\n"},
+		files: map[string]string{testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 2\n"},
 		rows:  []string{"poetry publish-age gate"}}
 	d58Check(t, s, []d58Case{
 		{"POETRY_CONFIG_DIR", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p"}, s.rows, []string{"POETRY_CONFIG_DIR"}},
 		{"age set", map[string]string{"POETRY_CONFIG_DIR": "/zzv/p", "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}, s.rows, []string{"POETRY_CONFIG_DIR"}},
-		{"its own directory", map[string]string{"POETRY_CONFIG_DIR": "/home/u/.config/pypoetry"}, nil, nil},
+		{"its own directory", map[string]string{"POETRY_CONFIG_DIR": testPoetryDir()}, nil, nil},
 		{"poetry_config_dir", map[string]string{"poetry_config_dir": "/zzv/p", "POETRY_HOME": "/zzv/h"}, nil, nil},
 	})
 }
@@ -361,11 +364,8 @@ func TestD58_PoetryConfigDir(t *testing.T) {
 // project composer.json, whose config read back the same from outside its
 // directory. CONTROL: on 8465114 every composer row keeps its status.
 func TestD58_ComposerHome(t *testing.T) {
-	comp := map[string]map[string]string{"composer": {
-		"--no-ansi --no-plugins --version":              "Composer version 2.11.4 2026-12-01\n",
-		"--no-ansi --no-plugins config --global --list": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
-	}}
-	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`},
+	comp := map[string]map[string]string{"composer": nil}
+	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`},
 		rows: []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}}
 	d58Check(t, s, []d58Case{
 		{"COMPOSER_HOME", map[string]string{"COMPOSER_HOME": "/zzv/c"}, s.rows, []string{"COMPOSER_HOME"}},

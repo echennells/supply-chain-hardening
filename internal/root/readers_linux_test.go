@@ -144,6 +144,8 @@ func TestRootMergeNeverWidensReaders(t *testing.T) {
 	// refusedWhy: the cases root must refuse, and what the reason names.
 	refusedWhy := func(c mcase, want fs.FileMode) string {
 		switch {
+		case c.mode > 0o777:
+			return "special permission bits"
 		case acl[c.name]:
 			return "has an ACL"
 		case c.uid != 0 && c.mode&0o400 == 0 && uint32(want)&c.mode&0o044 != 0:
@@ -182,6 +184,15 @@ func TestRootMergeNeverWidensReaders(t *testing.T) {
 	widened := 0
 	for i, c := range cases {
 		b, _ := tr.Read("/etc/m/" + c.name)
+		if c.mode > 0o777 {
+			st, ok := tr.Stat("/etc/m/" + c.name)
+			if !ok || uint32(st.Mode)&0o7777 != c.mode {
+				t.Errorf("%s: special mode changed on refusal", c.name)
+			}
+			if _, ok := rec.Files["/etc/m/"+c.name]; ok {
+				t.Errorf("%s: refused file entered the record", c.name)
+			}
+		}
 		if !strings.Contains(b, fmt.Sprintf("%s%d\n", tok, i)) {
 			t.Errorf("%s: token not kept", c.name)
 		}

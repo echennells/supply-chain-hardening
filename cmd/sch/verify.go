@@ -18,6 +18,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -131,9 +132,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			}
 			opts.Home = hs.dir
 			opts.JVMHome = hs.jvm
-			if wd, werr := os.Getwd(); werr == nil {
-				opts.WorkDir = wd
-			}
+			opts.WorkDir = probe.UserWorkDir()
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}
@@ -169,7 +168,7 @@ func rootHalfHandlesRootHome(r *trust.Resolver, allow root.Allowlist, home strin
 	if err != nil {
 		return false
 	}
-	rhPath := rh.Path()
+	rhPath, rhInfo := rh.Path(), rh.Info()
 	rh.Close()
 	if !allow.Resolves(root.RootHome, rhPath) {
 		return false
@@ -181,9 +180,9 @@ func rootHalfHandlesRootHome(r *trust.Resolver, allow root.Allowlist, home strin
 	if err != nil {
 		return false
 	}
-	hhPath := hh.Path()
-	hh.Close()
-	return hhPath == rhPath
+	// A bind mount can give the same home two different names.
+	defer hh.Close()
+	return hh.Info().SameFile(rhInfo)
 }
 
 const userRecordLimit = 1 << 20
@@ -585,6 +584,12 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 			}
 		}
 		return notWritten(err, "")
+	}
+	if err := unix.Fsync(dirH.Fd()); err != nil {
+		return notWritten(err, "")
+	}
+	if err := updateLocation(r, ex.Policy, euid, f.scopes.home, xdg, false); err != nil {
+		return "", &report.Result{Op: "record", Dest: locationFile, Outcome: report.Refused, Detail: "record saved, location could not be saved: " + err.Error()}
 	}
 	if err := f.scopes.cleanup(ex, rec); err != nil {
 		return "obsolete scope copy retained: " + err.Error(), nil

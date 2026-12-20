@@ -44,7 +44,7 @@ var recordParent = filepath.Dir(RecordDir)
 // hostTree is a fake root laid out like a host.
 func hostTree(t testing.TB) (*testfs.Tree, *Executor) {
 	tr := testfs.New(t)
-	tr.Dirs("/etc/profile.d", "/etc/cron.daily", "/usr/local/bin", "/usr/bin", recordParent)
+	tr.Dirs(PipConfigDir, "/etc/profile.d", "/etc/cron.daily", "/usr/local/bin", "/usr/bin", recordParent)
 	tr.File("/etc/shadow", "root:secret", 0, 42, 0o640)
 	r, err := trust.Open(tr.Root)
 	if err != nil {
@@ -236,7 +236,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		envLayerPath:                      {0o644, 0, 0},
 		"/etc/environment":                {0o644, 0, 0},
 		"/etc/npmrc":                      {0o644, 0, 0},
-		"/etc/pip.conf":                   {0o644, 0, 0},
+		PipConfigDir + "/pip.conf":        {0o644, 0, 0},
 		"/etc/uv":                         {0o755, 0, 0},
 		"/etc/uv/uv.toml":                 {0o644, 0, 0},
 		"/etc/containers":                 {0o755, 0, 0},
@@ -251,7 +251,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 		envLayerPath:                      string(files[render.ProfileEnv]),
 		"/etc/environment":                string(envMerged),
 		"/etc/npmrc":                      string(npmMerged.Content),
-		"/etc/pip.conf":                   string(files[render.EtcPipConf]),
+		PipConfigDir + "/pip.conf":        string(files[render.EtcPipConf]),
 		"/etc/uv/uv.toml":                 string(files[render.EtcUVToml]),
 		"/etc/containers/policy.json":     string(files[render.ContainersPolicy]),
 		"/etc/containers/registries.conf": string(files[render.ContainersRegistries]),
@@ -295,7 +295,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 			if !o.EnvLayer || content != expect[p] || got != fixed[p] {
 				t.Fatalf("%s: /etc/environment %+v %q", label, got, content)
 			}
-		case p == "/etc/npmrc" || p == "/etc/pip.conf" || p == "/etc/uv/uv.toml":
+		case p == "/etc/npmrc" || p == PipConfigDir+"/pip.conf" || p == "/etc/uv/uv.toml":
 			if !o.Configs || content != expect[p] || got != fixed[p] {
 				t.Fatalf("%s: %s %+v", label, p, got)
 			}
@@ -355,7 +355,7 @@ func checkRootWrites(t *testing.T, o Options, mask uint8, label string) bool {
 	if o.EnvLayer && !changed["/etc/environment"] {
 		t.Fatalf("%s: /etc/environment was not written", label)
 	}
-	if o.Configs && (!changed["/etc/npmrc"] || !changed["/etc/pip.conf"] || !changed["/etc/uv/uv.toml"]) {
+	if o.Configs && (!changed["/etc/npmrc"] || !changed[PipConfigDir+"/pip.conf"] || !changed["/etc/uv/uv.toml"]) {
 		t.Fatalf("%s: core /etc configs were not written", label)
 	}
 	if o.Podman && (!changed["/etc/containers/policy.json"] || !changed["/etc/containers/registries.conf"]) {
@@ -477,7 +477,7 @@ func TestRecordTrust(t *testing.T) {
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		// The user's record makes nothing ours, so the check refuses the env
 		// layer and nothing is written (check before write, S3C2-2).
-		want(t, ex.Apply(context.Background(), o, f), "refused:not in root's record", "skipped", "skipped")
+		want(t, ex.Apply(context.Background(), o, f), "refused:not owned by root", "refused:not owned by root", "refused:not owned by root")
 		if c, _ := tr.Read(envLayerPath); c != string(other) {
 			t.Fatal("replaced on a user's record's word")
 		}
@@ -485,9 +485,9 @@ func TestRecordTrust(t *testing.T) {
 		// cannot even lock the record directory.
 		os.Remove(tr.Path(envLayerPath))
 		want(t, ex.Apply(context.Background(), o, f),
-			"refused:the record directory: "+RecordDir+": not owned by root",
-			"refused:the record directory: "+RecordDir+": not owned by root",
-			"refused:the record directory: "+RecordDir+": not owned by root")
+			"refused:not owned by root",
+			"refused:not owned by root",
+			"refused:not owned by root")
 		if tr.Exists(envLayerPath) {
 			t.Fatal("written with a user's record directory")
 		}
@@ -498,7 +498,7 @@ func TestRecordTrust(t *testing.T) {
 		tr.File(recordAbs, "{not json", 0, 0, 0o644)
 		tr.File(envLayerPath, string(other), 0, 0, 0o644)
 		rs := ex.Apply(context.Background(), o, f)
-		want(t, rs, "refused:not in root's record", "skipped", "skipped")
+		want(t, rs, "refused:cannot be parsed", "refused:cannot be parsed", "refused:cannot be parsed")
 		if !strings.Contains(rs[2].Detail, "cannot be parsed") {
 			t.Fatalf("detail %q", rs[2].Detail)
 		}
@@ -909,7 +909,7 @@ func TestLockDirectoryAdversarial(t *testing.T) {
 		tr.Link(RecordDir, "/srv/fake", 0, 0)
 		before := tr.Snapshot()
 		rs := ex.Apply(context.Background(), o, Facts{})
-		want(t, rs, "refused:exists and is a symbolic link", "refused:exists and is a symbolic link", "refused:exists and is a symbolic link")
+		want(t, rs, "refused:not to the allowlisted directory", "refused:not to the allowlisted directory", "refused:not to the allowlisted directory")
 		tr.SameSnapshot(before)
 	})
 	t.Run("lock file is a symlink or group-readable", func(t *testing.T) {
@@ -1011,7 +1011,7 @@ func TestRootConfigsAndMerges(t *testing.T) {
 	// Verify /usr/etc/npmrc, /etc/pip.conf, /etc/uv/uv.toml, podman, root cargo cooldown, root composer.
 	for _, p := range []string{
 		"/usr/etc/npmrc",
-		"/etc/pip.conf",
+		PipConfigDir + "/pip.conf",
 		"/etc/uv/uv.toml",
 		"/etc/profile.d/supply-chain-hardening.sh",
 		"/etc/containers/policy.json",

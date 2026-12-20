@@ -67,8 +67,11 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
 	tr.Dirs(dirs...)
 	for name := range s.tools {
+		if name == "composer" {
+			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		}
 		if _, ok := s.links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, "#!/bin/sh\n", 0, 0, 0o755)
+			tr.File("/usr/bin/"+name, testProgram(name, s.tools[name]), 0, 0, 0o755)
 		}
 	}
 	for p, body := range s.files {
@@ -156,8 +159,8 @@ func d631All(t *testing.T) d631Setup {
 		}
 	}
 	s.tools["python3"] = map[string]string{ // pip 26 with a relative cutoff
-		"-m pip --version":   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
-		"-m pip config list": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n",
+		"-m pip --version":                   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
+		"-m pip config list --log /dev/null": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n",
 	}
 	return s
 }
@@ -298,11 +301,25 @@ func TestD631_VouchedSessionStaysOK(t *testing.T) {
 	s.prep = d631Prep
 	s.files["/home/u/.config/.bunfig.toml"] = s.files["/home/u/.bunfig.toml"]
 	base := d631Base(t, s, d631Need...)
+	// Explicit XDG_CONFIG_HOME also moves Poetry off Application Support
+	// on macOS. Give the session the same policy at only its active path.
+	const xdgPoetry = "/home/u/.config/pypoetry/config.toml"
+	original := testPoetryDir() + "/config.toml"
+	if goosDarwin {
+		s.files[xdgPoetry] = s.files[original]
+		delete(s.files, original)
+	}
 	rep, _ := d631Run(t, d631With(s, d631Session))
 	for _, r := range base.Rows {
 		got := zfu3Row(rep, r.Protection)
 		if strings.HasPrefix(r.Protection, "bun ") {
 			got.Detail = strings.ReplaceAll(got.Detail, "/home/u/.config/.bunfig.toml", "/home/u/.bunfig.toml")
+		}
+		if goosDarwin && r.Protection == "poetry publish-age gate" {
+			if !strings.Contains(r.Detail, trust.Quote(original)) {
+				t.Fatalf("missing default Poetry location: %+v", r)
+			}
+			r.Detail = strings.Replace(r.Detail, trust.Quote(original), xdgPoetry, 1)
 		}
 		// On macOS the propagation row says the session's $SHELL is not
 		// zsh (decision 33, zshShells), never which.
@@ -757,7 +774,7 @@ func TestD631_FollowsEachManager(t *testing.T) {
 		body                                  string
 	}{
 		{"pyenv", "/home/u/.pyenv/shims", "python3", "PYENV_VERSION", "3.12.1:system", "/home/u/.pyenv/versions/3.12.1", "pip native age gate",
-			map[string]string{"-m pip --version": "pip 24.3.1 from /x (python 3.12)\n", "-m pip config list": ""}, d631Shim("pyenv", "/home/u/.pyenv")},
+			map[string]string{"-m pip --version": "pip 24.3.1 from /x (python 3.12)\n", "-m pip config list --log /dev/null": ""}, d631Shim("pyenv", "/home/u/.pyenv")},
 		{"goenv", "/home/u/.goenv/shims", "go", "GOENV_VERSION", "1.24.0", "/home/u/.goenv/versions/1.24.0", "go toolchain switching", goAlt, d631Shim("goenv", "/home/u/.goenv")},
 		{"asdf", "/home/u/.asdf/shims", "npm", "ASDF_NODEJS_VERSION", "22.1.0", "/home/u/.asdf/installs/nodejs/22.1.0", "npm lifecycle scripts blocked", d631OldNpm,
 			"#!/usr/bin/env bash\n# asdf-plugin: nodejs 22.1.0\nexec /usr/local/bin/asdf exec \"npm\" \"$@\" # asdf_allow: ' asdf '\n"},

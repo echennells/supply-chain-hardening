@@ -14,7 +14,9 @@ LAYOUT=user
 TRAPS="tool-dirs npm-cargo dest-links path path-interp pth names secrets merged-secrets env-vars"
 RC_OK="0"
 ENVTRAP_FOR=dev
-ENV_REFUSAL_RE='^refused[[:space:]]+write_file[[:space:]]+/work/envtrap-dev/XDG_CONFIG_HOME/'
+# The changed config base must stop apply at its record, before any file write.
+ENV_REQUIRE_REFUSAL=1
+ENV_REFUSAL_RE='^refused[[:space:]]+record[[:space:]]+/work/envtrap-dev/XDG_CONFIG_HOME/supply-chain-hardening/record[.]json: user record location changed;'
 ENVTRAP_SWEEP_SKIP="XDG_CONFIG_HOME"
 
 entry() {

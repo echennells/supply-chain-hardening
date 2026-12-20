@@ -10,14 +10,26 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // loadUserRecords mirrors apply's record locations. It must not change
 // c.xdg, which controls the configuration the tools actually see.
 func (c *runCtx) loadUserRecords() {
-	c.userRec, c.hasUserRec = c.readUserRecord(c.xdg)
 	home := probe.CleanAbsEnv(c.opts.Home)
+	if home != "" {
+		h, err := c.opts.Resolver.OpenDir(home, c.opts.Policy)
+		if err == nil {
+			err = safefs.CheckPending(h)
+			h.Close()
+		}
+		if err != nil && !isNotExist(err) {
+			c.userRecNotes = append(c.userRecNotes, "could not confirm user record after apply: "+err.Error())
+			return
+		}
+	}
+	c.userRec, c.hasUserRec = c.readUserRecord(c.xdg)
 	if home == "" || c.xdg == home || within(c.xdg, home) {
 		return
 	}

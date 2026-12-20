@@ -59,39 +59,44 @@ type Options struct {
 
 // context bundles resolved, immutable state for one verify pass.
 type runCtx struct {
-	opts         Options
-	isRoot       bool
-	rootHost     string
-	env          map[string]string
-	runTool      func(bin string, childEnv []string, args ...string) (string, bool)
-	searchPath   []string
-	hostPath     []string
-	childEnv     []string
-	xdg          string
-	wantHours    int
-	sysRec       root.Record
-	hasSysRec    bool
-	sysRecErr    error
-	sysPrivErr   error // root's private record (XR1-2), read only as root
-	userRec      root.Record
-	hasUserRec   bool
-	userRecNotes []string
-	extraHome    *root.Intent // separate home-only record alongside the active XDG record
-	intent       *root.Intent
-	homeOnly     bool
-	wantPodman   bool
-	wantWrappers bool
-	wantEnvLayer bool
-	wantPnpmRC   bool
-	checkedTools map[string]string // tool -> virtual path graded
-	yarnModern   bool              // Yarn reported version 2 or later
-	pnpmVer      policy.Version    // the pnpm found, when it reported a version (decision 58)
-	pipVer       policy.Version    // the pip found, when it reported a version (pipConfigDirs)
-	pnpmBin      string            // the pnpm found, asked for its own values (decision 59)
-	pnpmGot      map[string]string // pnpm config get answers, asked once (pnpmOwn)
-	npmCfg       map[string]any    // npm config list --json in a clean environment (npmOwn)
-	goRoot       string            // GOROOT the go found reports in a clean environment (decision 60)
-	judgedEnv    map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
+	opts             Options
+	isRoot           bool
+	rootHost         string
+	physicalHome     string // boundary for physical checkout walks only
+	env              map[string]string
+	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
+	searchPath       []string
+	hostPath         []string
+	childEnv         []string
+	xdg              string
+	wantHours        int
+	sysRec           root.Record
+	hasSysRec        bool
+	sysRecErr        error
+	sysPrivErr       error // root's private record (XR1-2), read only as root
+	userRec          root.Record
+	hasUserRec       bool
+	userRecNotes     []string
+	extraHome        *root.Intent // separate home-only record alongside the active XDG record
+	intent           *root.Intent
+	homeOnly         bool
+	wantPodman       bool
+	wantWrappers     bool
+	wantEnvLayer     bool
+	wantPnpmRC       bool
+	checkedTools     map[string]string // tool -> virtual path graded
+	yarnCorepack     bool              // a followed Yarn path reaches Corepack
+	yarnShimActive   bool              // direct or explicitly delegated, not merely a possible fallback
+	yarnModern       bool              // Yarn reported version 2 or later
+	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
+	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
+	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
+	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
+	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)
+	npmCfg           map[string]any    // npm config list --json in a clean environment (npmOwn)
+	goRoot           string            // GOROOT the go found reports in a clean environment (decision 60)
+	judgedEnv        map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
+	omittedChildDirs map[string]bool
 	// layerCompared: envKey of each env layer variable whose value the
 	// propagation row compared with this session's (ZFU2f-10).
 	layerCompared map[string]bool
@@ -115,7 +120,7 @@ type runCtx struct {
 	// directories seen, and why verify did not ask each tool it did not ask.
 	pathEntries []pathEntry
 	cwdPath     bool
-	projectSeen map[string]bool
+	projects    *probe.ProjectPaths
 	d66         map[string]string
 	report      *Report
 	skipWorkdir bool
@@ -220,6 +225,9 @@ func Run(opts Options) Report {
 		// directories, in its order, whoever else could write them; the
 		// fixed search directories after them, and the copy verify picks
 		// where the shell would run none, stay ones it trusts.
+		c.projects = probe.NewProjectPaths(opts.Resolver, opts.Home, opts.WorkDir)
+		c.opts.WorkDir = c.projects.WorkDir
+		c.physicalHome = c.projects.PhysicalHome
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
@@ -1236,22 +1244,27 @@ func (c *runCtx) checkRedirectEnvVars() {
 		}
 		return false
 	})
-	for _, k := range []string{"COMPOSER_POLICY", "COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_POLICY_COOLDOWN_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
-		flag(k, func(v string) bool { return v != "" && isComposerFalsy(v) })
+	for _, k := range composerPolicyKeys {
+		flag(k, func(v string) bool {
+			if invalidComposerSetting(k, v, c.composerVer) {
+				return true
+			}
+			if !composerOptionApplies(k, c.composerVer, c.env) {
+				return false
+			}
+			switch k {
+			case "COMPOSER_AUDIT_ABANDONED":
+				return v != "fail"
+			case "COMPOSER_POLICY_COOLDOWN_PERIOD":
+				sec, ok := parseComposerPeriodSeconds(v)
+				return v != "" && (!ok || sec < policy.ComposerCooldownSeconds(c.wantHours))
+			}
+			return isComposerFalsy(v)
+		})
 	}
-	flag("COMPOSER_AUDIT_ABANDONED", func(v string) bool {
-		return strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail")
-	})
 	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
-		flag(k, isTruthyEnv)
+		flag(k, func(v string) bool { return composerOptionApplies(k, c.composerVer, c.env) && composerCommandSwitch(v) })
 	}
-	flag("COMPOSER_POLICY_COOLDOWN_PERIOD", func(v string) bool {
-		if strings.TrimSpace(v) == "" {
-			return false
-		}
-		sec, sok := parseComposerPeriodSeconds(v)
-		return !sok || sec < policy.ComposerCooldownSeconds(c.wantHours)
-	})
 	flag("DOTNET_NUGET_SIGNATURE_VERIFICATION", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
 	shorterDays := func(want int) func(string) bool {
 		return func(v string) bool {
@@ -1281,8 +1294,8 @@ func (c *runCtx) checkRedirectEnvVars() {
 	flag("UV_EXCLUDE_NEWER", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false)
 	})
-	flag("PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
-	flag("PIP_NO_BINARY", setTrim)
+	flag("PIP_ONLY_BINARY", pipOnlyBinaryOverride)
+	flag("PIP_NO_BINARY", pipNoBinaryOverride)
 	flag("PIP_UPLOADED_PRIOR_TO", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, false, true)
 	})
@@ -1368,11 +1381,6 @@ func (c *runCtx) checkNonCanonicalEnvNames() {
 	c.report.add(StatusWEAK, EvidenceFunctional, "env non-canonical names",
 		"caller environment sets variable(s) in a tool's name family whose names are not in canonical form (a doubled, leading or trailing separator, a dot, a space, --, ${ or a non-ASCII character); the tool may read one as one of its settings by a spelling verify does not judge (names only, values omitted; decision 54): "+strings.Join(parts, "; "),
 		rowMeta{skipTools: true})
-}
-
-func isTruthyEnv(v string) bool {
-	s := strings.TrimSpace(v)
-	return s != "" && !isComposerFalsy(s)
 }
 
 func (c *runCtx) checkSystemNpmrcCredentials() {
@@ -1601,7 +1609,7 @@ func (c *runCtx) checkRootConfigFiles() {
 		v, ok := npmrc.EffectiveIgnoreScripts(b)
 		return ok && v
 	})
-	checkFile("/etc", "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
+	checkFile(root.PipConfigDir, "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
 		s := string(b)
 		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
 	})

@@ -12,11 +12,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/echennells/supply-chain-hardening/internal/composer"
 	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/render"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -71,7 +75,7 @@ func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string)
 	homeClean := probe.CleanAbsEnv(c.opts.Home)
 	seenSkip := map[string]bool{}
 	for depth := 0; depth < 64 && dir != "" && dir != "/"; depth++ {
-		if homeClean != "" && dir == homeClean {
+		if dir == homeClean || dir == c.physicalHome {
 			// Skip user's own home dir so ~/.npmrc or ~/.yarnrc.yml is not mistaken for a repo override.
 			break
 		}
@@ -131,7 +135,7 @@ func (c *runCtx) checkNpm() {
 	// (e.g. `before=null` or `before=`). For npm >= 11.10.0 we run both.
 	cfg := map[string]any{}
 	parsedJSON := false
-	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
+	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok && len(out) < probe.ToolOutputLimit {
 		if err := json.Unmarshal([]byte(out), &cfg); err == nil {
 			parsedJSON = true
 			c.npmCfg = cfg
@@ -253,10 +257,22 @@ func (c *runCtx) checkNpm() {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but wildcard min-release-age-exclude(*) exists in %s", verStr, days, strings.Join(wildFiles, ", ")),
 				rowMeta{})
+		} else if npmHasExemptions(cfg, parsedJSON, cfgText) {
+			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate", "npm reports package exceptions to the waiting period (values omitted)", rowMeta{})
 		} else {
 			c.report.add(StatusOK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s implements min-release-age and reports %g day(s) (want >= %d)", verStr, days, wantDays),
 				rowMeta{})
+		}
+	}
+
+	// A partial listing can establish an explicit override, but the unseen
+	// part may include a later setting or an exception.
+	if len(cfgText) >= probe.ToolOutputLimit {
+		const reason = "npm configuration listing reached the output limit"
+		c.limitGate("npm age gate", StatusWEAK, reason)
+		if !parsedJSON {
+			c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
 		}
 	}
 
@@ -269,6 +285,8 @@ func (c *runCtx) checkNpm() {
 	var reasons []string
 	for _, f := range repoHits {
 		keys, uncertain := npmrc.ScanProjectOverrides(f.data)
+		c.projectRegistry("npm", keys, uncertain)
+		c.npmProjectSettings(f.data, keys, uncertain, wantDays)
 		if len(keys) > 0 && uncertain {
 			reasons = append(reasons, fmt.Sprintf("%s sets %s (plus unparsed/dynamic lines)", trust.Quote(f.path), strings.Join(keys, ", ")))
 		} else if len(keys) > 0 {
@@ -278,6 +296,8 @@ func (c *runCtx) checkNpm() {
 		}
 	}
 	if len(repoSkipped) > 0 {
+		c.projectRegistry("npm", nil, true)
+		c.limitGate("npm lifecycle scripts blocked", StatusWEAK, "project npm settings could not be checked")
 		reasons = append(reasons, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(repoSkipped, 4)))
 	}
 	if len(reasons) > 0 {
@@ -366,6 +386,51 @@ func npmBeforeState(cfg map[string]any, isJSON bool, plainText string, hasPlain 
 	return false, false
 }
 
+// An exception can name a single package. Never put names or patterns
+// in a report. The wildcard check supplies its own diagnostics.
+func npmHasExemptions(cfg map[string]any, parsed bool, plain string) bool {
+	const key = "min-release-age-exclude"
+	if !parsed {
+		v, ok := parseNpmConfigListLine(plain, key)
+		return ok && v != "" && v != "[]"
+	}
+	switch v := cfg[key].(type) {
+	case nil:
+		return false
+	case []any:
+		return len(v) > 0
+	case string:
+		return v != ""
+	default:
+		return true
+	}
+}
+
+func (c *runCtx) npmProjectSettings(data []byte, keys []string, uncertain bool, wantDays int) {
+	const age = "npm age gate"
+	const reason = "project npm settings can override the default"
+	checkScripts := len(envSpellings(c.env, "npm_config_ignore_scripts")) == 0
+	if uncertain && checkScripts {
+		c.limitGate("npm lifecycle scripts blocked", StatusWEAK, "project npm settings could not be checked")
+	}
+	for _, k := range keys {
+		switch k {
+		case "min-release-age":
+			// The earlier environment check already rejects short or invalid
+			// session settings. Check this particular key independently.
+			if len(envSpellings(c.env, "npm_config_min_release_age")) == 0 && !npmrc.ProjectAgeCovers(data, wantDays) {
+				c.limitGate(age, StatusWEAK, reason)
+			}
+		case "before", "min-release-age-exclude", "min-release-age-exclude(*)":
+			c.limitGate(age, StatusWEAK, reason)
+		case "ignore-scripts", "no-ignore-scripts":
+			if checkScripts && (k == "no-ignore-scripts" || !npmrc.ProjectScriptsBlocked(data)) {
+				c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
+			}
+		}
+	}
+}
+
 func npmJSONHasStarExclude(cfg map[string]any) bool {
 	raw, ok := cfg["min-release-age-exclude"]
 	if !ok || raw == nil {
@@ -411,9 +476,23 @@ func (c *runCtx) checkYarn() {
 		c.absRow("yarn repo config override", "yarn not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
+	var ignore *bool
+	if len(envSpellings(c.env, "YARN_IGNORE_PATH")) != 0 {
+		v := yarnIgnorePath(c.env)
+		ignore = &v
+	}
+	env, startup := probe.YarnProbeEnv(c.opts.Resolver, c.opts.Policy, c.opts.Home, c.xdg, c.childEnv, ignore)
+	var verOut string
+	var verOK bool
+	if startup != nil {
+		verOut, verOK = c.runTool(bin, env, "--version")
+	}
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
-	if !verOK || !hasVer {
+	if startup == nil {
+		for _, name := range yarnBerryRows {
+			c.report.add(StatusGAP, EvidencePresent, name, "Yarn not run: could not rule out startup path selection, plugins or injected settings. Review Yarn startup files", rowMeta{class: ClassConfig})
+		}
+	} else if !verOK || !hasVer {
 		c.report.add(StatusGAP, EvidenceFunctional, "yarn age gate",
 			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
 			rowMeta{class: ClassToolchain})
@@ -422,11 +501,11 @@ func (c *runCtx) checkYarn() {
 			rowMeta{class: ClassToolchain})
 	} else if ver.Less(policy.MustVersion("2.0.0")) {
 		c.report.add(StatusGAP, EvidenceFunctional, "yarn hardening",
-			fmt.Sprintf("yarn %s is Yarn Classic and ignores .yarnrc.yml entirely (needs Yarn 4.10+ for age gate)", verStr),
+			fmt.Sprintf("yarn %s is Yarn Classic and lacks modern Yarn protections (needs Yarn 4.10+ for age gate)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
 		c.yarnModern = true
-		esOut, esOK := c.runTool(bin, c.childEnv, "config", "get", "enableScripts")
+		esOut, esOK := c.runTool(bin, env, "config", "get", "enableScripts")
 		// ZFU2-2, decision 52: Yarn reads its YARN_ names in any case
 		// (envcase.go), and verify asks it with a clean environment.
 		if bad := envSpellingsWhere(c.env, "YARN_ENABLE_SCRIPTS", yarnScriptsOn); len(bad) > 0 {
@@ -435,7 +514,7 @@ func (c *runCtx) checkYarn() {
 				rowMeta{class: ClassConfig})
 		} else if esOK && strings.EqualFold(strings.TrimSpace(firstLine(esOut)), "false") {
 			c.report.add(StatusOK, EvidenceParsed, "yarn lifecycle scripts blocked",
-				fmt.Sprintf("yarn %s reports enableScripts=false", verStr), rowMeta{})
+				fmt.Sprintf("yarn %s reports enableScripts=false for dependencies by default; workspace scripts and explicit build approvals are exceptions", verStr), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "yarn lifecycle scripts blocked",
 				fmt.Sprintf("yarn %s did not report enableScripts=false", verStr), rowMeta{class: ClassConfig})
@@ -451,11 +530,12 @@ func (c *runCtx) checkYarn() {
 				fmt.Sprintf("yarn %s: caller environment lowers npmMinimalAgeGate via %s (value omitted; want >= %dh)", verStr, envNameList(bad), c.wantHours),
 				rowMeta{class: ClassConfig})
 		} else {
-			agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "npmMinimalAgeGate")
+			agOut, agOK := c.runTool(bin, env, "config", "get", "npmMinimalAgeGate")
 			agVal := strings.Trim(strings.TrimSpace(firstLine(agOut)), `"'`)
 			if agOK && yarnAgeCoversHours(ver, agVal, c.wantHours) {
 				c.report.add(StatusOK, EvidenceParsed, "yarn age gate",
-					fmt.Sprintf("yarn %s reports npmMinimalAgeGate covering >= %dh", verStr, c.wantHours), rowMeta{})
+					fmt.Sprintf("yarn %s reports global npmMinimalAgeGate covering >= %dh", verStr, c.wantHours), rowMeta{})
+				c.checkYarnExceptions(bin, env, ver)
 			} else {
 				c.report.add(StatusGAP, EvidenceParsed, "yarn age gate",
 					fmt.Sprintf("yarn %s npmMinimalAgeGate missing or shorter than %dh", verStr, c.wantHours),
@@ -465,14 +545,40 @@ func (c *runCtx) checkYarn() {
 	}
 
 	hits, skipped := c.walkUpFiles(".yarnrc.yml", ".yarnrc")
-	if len(hits) == 0 && len(skipped) == 0 {
+	var flagged []string
+	if c.yarnModern {
+		if startup.DynamicAge {
+			c.limitGate("yarn age gate", StatusWEAK, "Yarn age settings may expand differently in this session")
+		}
+		if startup.DynamicScripts {
+			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "Yarn script settings may expand differently in this session")
+		}
+		flagged = c.yarnProject(verStr)
+	}
+	if len(hits) == 0 && len(skipped) == 0 && len(flagged) == 0 {
 		c.absRow("yarn repo config override", "no .yarnrc.yml at or above working directory")
 		return
 	}
-	var flagged []string
-	yarnKeys := []string{"enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins"}
+	yarnKeys := []string{"npmRegistryServer", "npmScopes", "enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins", "injectEnvironmentFiles"}
 	for _, f := range hits {
 		keys, uncertain := scanYAMLOrRCKeys(f.data, yarnKeys)
+		if c.yarnModern && filepath.Base(f.path) == ".yarnrc.yml" && startup.ProjectMayDelegate(f.data) {
+			c.limitGate("yarn age gate", StatusWEAK, "project may reactivate a Yarn path")
+			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project may reactivate a Yarn path")
+			flagged = append(flagged, "project path selection needs review")
+		}
+		c.projectRegistry("yarn", keys, uncertain)
+		for _, k := range keys {
+			switch k {
+			case "npmMinimalAgeGate", "npmPreapprovedPackages":
+				c.limitGate("yarn age gate", StatusWEAK, "project age settings need review")
+			case "enableScripts":
+				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project script settings need review")
+			case "yarnPath", "yarn-path", "plugins", "injectEnvironmentFiles":
+				c.limitGate("yarn age gate", StatusWEAK, "project changes Yarn startup settings")
+				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project changes Yarn startup settings")
+			}
+		}
 		if len(keys) > 0 && uncertain {
 			flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
 		} else if len(keys) > 0 {
@@ -482,6 +588,8 @@ func (c *runCtx) checkYarn() {
 		}
 	}
 	if len(skipped) > 0 {
+		c.projectRegistry("yarn", nil, true)
+		c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project startup settings could not be checked")
 		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {
@@ -537,7 +645,7 @@ func (c *runCtx) checkPnpm() {
 		c.absRow("pnpm repo config override", "pnpm not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
+	verOut, verOK := c.runPnpm(bin, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
 		c.report.add(StatusGAP, EvidenceFunctional, "pnpm lifecycle scripts blocked",
@@ -561,7 +669,7 @@ func (c *runCtx) checkPnpm() {
 			}
 		}
 	}
-	isOut, isOK := c.runTool(bin, c.childEnv, "config", "get", "ignore-scripts")
+	isOut, isOK := c.runPnpm(bin, "config", "get", "ignore-scripts")
 	if len(badPnpmIgnoreEnv) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "pnpm lifecycle scripts blocked",
 			fmt.Sprintf("pnpm %s: caller environment overrides ignore-scripts via %s (value omitted)", verStr, envNameList(badPnpmIgnoreEnv)),
@@ -589,22 +697,33 @@ func (c *runCtx) checkPnpm() {
 				}
 			}
 		}
-		for _, target := range []string{"pnpm_config_minimum_release_age_exclude", "npm_config_minimum_release_age_exclude"} {
+		for _, target := range []string{pnpmExcludeEnv, "npm_config_minimum_release_age_exclude"} {
 			for _, k := range envSpellings(c.env, target) {
+				if target == pnpmExcludeEnv && !pnpmBelow11(c) {
+					name, conflict := c.pnpmSessionKey(target)
+					if conflict {
+						pnpmExclScoped = append(pnpmExclScoped, k)
+						continue
+					}
+					if k != name {
+						continue
+					}
+				}
 				tv := strings.TrimSpace(c.env[k])
 				if tv == "" || tv == "[]" {
 					continue
 				}
-				if strings.ContainsRune(tv, '*') {
+				valid, wildcard := pnpmExclusions(tv)
+				if wildcard || (!valid && strings.ContainsRune(tv, '*')) {
 					pnpmExclWild = append(pnpmExclWild, k)
 				} else {
 					pnpmExclScoped = append(pnpmExclScoped, k)
 				}
 			}
 		}
-		agOut, agOK := c.runTool(bin, c.childEnv, "config", "get", "minimum-release-age")
+		agOut, agOK := c.runPnpm(bin, "config", "get", "minimum-release-age")
 		if !agOK || strings.TrimSpace(agOut) == "" || strings.TrimSpace(agOut) == "undefined" {
-			agOut, agOK = c.runTool(bin, c.childEnv, "config", "get", "minimumReleaseAge")
+			agOut, agOK = c.runPnpm(bin, "config", "get", "minimumReleaseAge")
 		}
 		if len(badPnpmAgeEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
@@ -629,7 +748,7 @@ func (c *runCtx) checkPnpm() {
 					rowMeta{})
 			} else {
 				c.report.add(StatusOK, EvidenceParsed, "pnpm age gate",
-					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes (want >= %d)", verStr, n, wantMin), rowMeta{})
+					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes for local installs (want >= %d)", verStr, n, wantMin), rowMeta{})
 			}
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm age gate",
@@ -658,9 +777,9 @@ func (c *runCtx) checkPnpm() {
 				}
 			}
 		}
-		exOut, exOK := c.runTool(bin, c.childEnv, "config", "get", "block-exotic-subdeps")
+		exOut, exOK := c.runPnpm(bin, "config", "get", "block-exotic-subdeps")
 		if !exOK || strings.TrimSpace(exOut) == "" || strings.TrimSpace(exOut) == "undefined" {
-			exOut, exOK = c.runTool(bin, c.childEnv, "config", "get", "blockExoticSubdeps")
+			exOut, exOK = c.runPnpm(bin, "config", "get", "blockExoticSubdeps")
 		}
 		if len(badExEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
@@ -675,13 +794,14 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 
+	c.checkPnpmSettings(bin)
 	hits, skipped := c.walkUpFiles("pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
 	if len(hits) == 0 && len(skipped) == 0 {
 		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml, .npmrc, .pnpmfile.cjs or .pnpmfile.mjs at or above working directory")
 		return
 	}
 	var flagged []string
-	pnpmKeys := []string{
+	pnpmKeys := []string{"registry", "registries", "namedRegistries", "registriesByScope", "minimumReleaseAgeIgnoreMissingTime", "dangerouslyAllowAllBuilds",
 		"minimumReleaseAge", "minimum-release-age",
 		"minimumReleaseAgeExclude", "minimum-release-age-exclude",
 		"minimumReleaseAgeStrict", "minimum-release-age-strict",
@@ -696,7 +816,7 @@ func (c *runCtx) checkPnpm() {
 		"blockExoticSubdeps", "block-exotic-subdeps",
 		"configDependencies", "config-dependencies",
 		"managePackageManagerVersions", "manage-package-manager-versions",
-		"pnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
+		"pnpmfile", "globalPnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
 		"trustPolicy", "trust-policy",
 		"trustPolicyExclude", "trust-policy-exclude",
 		"sideEffectsCache", "side-effects-cache",
@@ -707,9 +827,17 @@ func (c *runCtx) checkPnpm() {
 		case ".pnpmfile.cjs", ".pnpmfile.mjs":
 			// pnpm 11.29.1 tries .pnpmfile.mjs, then .pnpmfile.cjs
 			// (buildPnpmfileEntries; ZFU2e-7).
+			c.limitPnpmHooks()
 			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
 		case ".npmrc":
 			keys, uncertain := npmrc.ScanPnpmProjectNpmrc(f.data)
+			c.projectRegistry("pnpm", keys, uncertain)
+			if pnpmBelow11(c) {
+				if uncertain {
+					c.pnpmUncertainProject(f.data)
+				}
+				c.pnpmProjectSettings(f.data, true, keys)
+			}
 			if len(keys) > 0 || uncertain {
 				if len(keys) > 0 {
 					flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
@@ -719,6 +847,11 @@ func (c *runCtx) checkPnpm() {
 			}
 		default:
 			keys, uncertain := scanYAMLOrRCKeys(f.data, pnpmKeys)
+			c.projectRegistry("pnpm", keys, uncertain)
+			if uncertain {
+				c.pnpmUncertainProject(f.data)
+			}
+			c.pnpmProjectSettings(f.data, false, keys)
 			if len(keys) > 0 && uncertain {
 				flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
 			} else if len(keys) > 0 {
@@ -729,6 +862,13 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 	if len(skipped) > 0 {
+		c.projectRegistry("pnpm", nil, true)
+		for _, path := range skipped {
+			if pnpmBelow11(c) || !strings.HasSuffix(strings.TrimSuffix(path, "\""), "/.npmrc") {
+				c.pnpmUnconfirmed("project pnpm configuration or hooks could not be checked")
+				break
+			}
+		}
 		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
 	}
 	if len(flagged) > 0 {
@@ -899,7 +1039,7 @@ func (c *runCtx) checkUV() {
 		cutoff = ev
 		cutSrc, cutEnv = "UV_EXCLUDE_NEWER", true
 	}
-	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv)
+	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
 
 	if strings.EqualFold(findTOMLString(body, "index-strategy"), "first-index") {
 		c.report.add(StatusWEAK, EvidencePresent, "uv dependency-confusion gate",
@@ -931,13 +1071,13 @@ func (c *runCtx) checkUV() {
 // says val came from the session's environment (srcPath is then the
 // variable's name): it is graded by name, and its value is never printed,
 // whatever the name looks like (rule 1.9, ZFU2b-4).
-func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, srcPath, val string, isUV, fromEnv bool) {
+func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, srcPath, val string, isUV, fromEnv bool, evidence string) {
 	quoted := fmt.Sprintf("%q", val)
 	if fromEnv {
 		quoted = "(value omitted)"
 	}
 	if val == "" {
-		c.report.add(StatusGAP, EvidencePresent, protection,
+		c.report.add(StatusGAP, evidence, protection,
 			fmt.Sprintf("%s has no cutoff configured; run sch apply", trust.Quote(srcPath)),
 			rowMeta{class: ClassConfig})
 		return
@@ -947,18 +1087,18 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		hStr := strings.TrimSpace(strings.TrimSuffix(val, " hours"))
 		if h, err := strconv.Atoi(hStr); err == nil {
 			if ver != nil && ver.Less(policy.MustVersion("0.9.17")) {
-				c.report.add(StatusGAP, EvidencePresent, protection,
+				c.report.add(StatusGAP, evidence, protection,
 					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17)", verStr, quoted),
 					rowMeta{class: ClassToolchain})
 				return
 			}
 			if h >= c.wantHours {
-				c.report.add(StatusWEAK, EvidencePresent, protection,
+				c.report.add(StatusWEAK, evidence, protection,
 					fmt.Sprintf("%s sets relative cutoff %s (want >= %dh; file presence check)", trust.Quote(srcPath), quoted, c.wantHours),
 					rowMeta{})
 				return
 			}
-			c.report.add(StatusGAP, EvidencePresent, protection,
+			c.report.add(StatusGAP, evidence, protection,
 				fmt.Sprintf("%s sets relative cutoff %s, shorter than %dh window; re-run sch apply", trust.Quote(srcPath), quoted, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
@@ -966,7 +1106,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 	}
 	ts, ok := parseCutoffTime(val)
 	if !ok {
-		c.report.add(StatusWEAK, EvidencePresent, protection,
+		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
 		return
 	}
@@ -979,22 +1119,29 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		minAge := time.Duration(c.wantHours) * time.Hour
 		maxAge := time.Duration(c.wantHours+staleGraceHours) * time.Hour
 		if age+time.Minute < minAge {
-			c.report.add(StatusGAP, EvidencePresent, protection,
+			c.report.add(StatusGAP, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), shown, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
 		}
 		if age > maxAge {
 			staleHrs := int(age / time.Hour)
-			c.report.add(StatusWEAK, EvidencePresent, protection,
+			c.report.add(StatusWEAK, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run sch apply to advance it",
 					trust.Quote(srcPath), shown, staleHrs, c.wantHours, staleGraceHours),
 				rowMeta{})
 			return
 		}
 	}
-	c.report.add(StatusWEAK, EvidencePresent, protection,
-		fmt.Sprintf("%s sets fresh cutoff %s (%dh window; file presence check)", trust.Quote(srcPath), shown, c.wantHours),
+	// A fixed date can go stale even when pip confirms it today.
+	source := "file presence check"
+	if fromEnv {
+		source = "session setting"
+	} else if evidence == EvidenceParsed {
+		source = "reported by pip, fixed date needs refreshing"
+	}
+	c.report.add(StatusWEAK, evidence, protection,
+		fmt.Sprintf("%s sets fresh cutoff %s (%dh window; %s)", trust.Quote(srcPath), shown, c.wantHours, source),
 		rowMeta{})
 }
 
@@ -1045,6 +1192,10 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 
 // ---- 6. pip & poetry ----
 
+func (c *runCtx) pythonDirs() (string, string) {
+	return probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
+}
+
 // pipCutoffEnv is the session's spelling of PIP_UPLOADED_PRIOR_TO (decision
 // 52: pip reads PIP_ and then any case) that the age gate row grades, and
 // its value: the first that does not cover the window, since which of
@@ -1071,11 +1222,32 @@ func (c *runCtx) pipCutoffEnv() (string, string) {
 }
 
 func (c *runCtx) checkPipAndPoetry() {
-	_, pyBin, hasPy := c.findTool("python3")
+	c.checkPip()
+	c.checkPoetry()
+}
+
+// pip ignores an empty value. A nonempty setting can relax the file restriction.
+func pipOnlyBinaryOverride(v string) bool {
+	return v != "" && strings.TrimSpace(v) != ":all:"
+}
+
+// :none: resets no-binary without removing an existing only-binary rule.
+// Still require pip's configuration listing to confirm the restriction.
+func pipNoBinaryOverride(v string) bool {
+	return strings.TrimSpace(v) != "" && v != ":none:"
+}
+
+func (c *runCtx) checkPip() {
+	py, pyBin, hasPy := c.findTool("python3")
+	if hasPy && c.pipStartupBlocked(py) {
+		c.pipWithheld()
+		return
+	}
+	pipEnv := probe.PipChildEnv(c.childEnv)
 	var pipVer *policy.Version
 	pipOK := false
 	if hasPy {
-		if out, ok := c.runTool(pyBin, c.childEnv, "-m", "pip", "--version"); ok {
+		if out, ok := c.runTool(pyBin, pipEnv, "-m", "pip", "--version"); ok {
 			pipVer = probe.ParseMajorMinor(out)
 			pipOK = pipVer != nil
 			if pipOK {
@@ -1084,30 +1256,55 @@ func (c *runCtx) checkPipAndPoetry() {
 		}
 	}
 	if !pipOK {
+		// Leave a deliberately withheld Python query for gradeShellCopies.
+		// An unrelated pip on PATH must not mask a project-code refusal.
+		if c.d66["python3"] == "" {
+			for _, cmd := range []string{"pip", "pip3"} {
+				if i, path, _ := c.shellHit(cmd, nil); i >= 0 && path != "" {
+					for _, gate := range []string{"pip source-build blocking", "pip native age gate"} {
+						c.report.add(StatusWEAK, EvidencePresent, gate, cmd+" is on PATH, but python3 -m pip could not be confirmed", rowMeta{})
+					}
+					return
+				}
+			}
+		}
 		c.absRow("pip source-build blocking", "pip not installed")
 		c.absRow("pip native age gate", "pip not installed")
 	} else {
-		cfgOut, cfgOK := c.runTool(pyBin, c.childEnv, "-m", "pip", "config", "list")
+		// [config] can narrow the listing or isolate it from user files.
+		// Clear those selectors for the listing alone. Its output may
+		// contain credentials, so override pip's own file log as well.
+		listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
+			"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
+		cfgOut, cfgOK := c.runTool(pyBin, listEnv, "-m", "pip", "config", "list", "--log", "/dev/null")
 		// Decision 52: pip reads PIP_ and then the name in any case
 		// (envcase.go), PIP_No_Binary too (ZFU2-7).
-		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", func(v string) bool { return strings.TrimSpace(v) != ":all:" })
-		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", func(v string) bool { return strings.TrimSpace(v) != "" })
-		obGlobal := parsePipConfigSectionVal(cfgOut, "global", "only-binary")
-		obInstall := parsePipConfigSectionVal(cfgOut, "install", "only-binary")
+		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", pipOnlyBinaryOverride)
+		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", pipNoBinaryOverride)
+		if v, conflict := pipOption(cfgOut, "global", "python"); cfgOK && (v != "" || conflict) {
+			c.pipWithheld()
+			return
+		}
 		switch {
 		case len(onlyBinEnvBad) > 0:
-			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+			c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
 				"caller environment overrides only-binary via "+envNameList(onlyBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
 		case len(noBinEnvBad) > 0:
-			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+			c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
 				"caller environment forces source builds via "+envNameList(noBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
-		case cfgOK && (obGlobal == ":all:" || obInstall == ":all:"):
+		case !cfgOK:
+			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
+				"pip configuration listing failed, so index source restrictions could not be confirmed", rowMeta{class: ClassConfig})
+		case len(cfgOut) >= probe.ToolOutputLimit:
+			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
+				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
+		case pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
 				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"pip did not report global/install only-binary=:all:; re-run sch apply", rowMeta{class: ClassConfig})
+				"pip install lacks confirmed only-binary=:all: or has a source exception. Check [global], [install] and [:env:] settings", rowMeta{class: ClassConfig})
 		}
 
 		if pipVer.Less(policy.MustVersion("26.0")) {
@@ -1116,20 +1313,30 @@ func (c *runCtx) checkPipAndPoetry() {
 				rowMeta{class: ClassToolchain})
 		} else if k, ev := c.pipCutoffEnv(); ev != "" {
 			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, k, ev, true, true)
+				c.gradePipDuration(*pipVer, k, ev, cfgOK && len(cfgOut) < probe.ToolOutputLimit, true)
 			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true)
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true, EvidencePresent)
 			}
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
 			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
-			if gCut := parsePipConfigSectionVal(cfgOut, "global", "uploaded-prior-to"); gCut != "" {
+			if gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to"); conflict {
+				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate", "pip reports conflicting global cutoffs; precedence unconfirmed", rowMeta{})
+			} else if gCut != "" {
 				if strings.HasPrefix(gCut, "P") {
 					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
 				} else {
-					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false)
+					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
 				}
-			} else if iCut := parsePipConfigSectionVal(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
+				c.checkPipOverrides(*pipVer, cfgOut)
+				// A later command section can shorten the global wait.
+				if len(cfgOut) >= probe.ToolOutputLimit {
+					c.limitGate("pip native age gate", StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
+				}
+			} else if len(cfgOut) >= probe.ToolOutputLimit {
+				c.report.add(StatusGAP, EvidencePresent, "pip native age gate",
+					"pip configuration reached the output limit before the global cutoff could be confirmed", rowMeta{class: ClassConfig})
+			} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s reports install.uploaded-prior-to only (move under [global] so pip download/wheel are also gated)", pipVer),
 					rowMeta{})
@@ -1142,26 +1349,40 @@ func (c *runCtx) checkPipAndPoetry() {
 			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
 			cutoff, src := "", ""
 			if c.xdg != "" {
-				pipPath := filepath.Join(c.xdg, "pip", "pip.conf")
+				pipDir, _ := c.pythonDirs()
+				pipPath := filepath.Join(pipDir, "pip.conf")
 				if data, ok := c.readUserFile(pipPath); ok {
 					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
 					src = pipPath
 				}
 			}
 			if cutoff == "" {
-				if data, ok := c.readTrustedRootFile("/etc", "pip.conf"); ok {
+				if data, ok := c.readTrustedRootFile(root.PipConfigDir, "pip.conf"); ok {
 					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
-					src = "/etc/pip.conf"
+					src = root.PipConfigDir + "/pip.conf"
 				}
 			}
 			if strings.HasPrefix(cutoff, "P") {
 				c.gradePipDuration(*pipVer, src, cutoff, false, false)
 			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false)
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false, EvidencePresent)
 			}
 		}
 	}
 
+	if pipOK {
+		for _, cmd := range []string{"pip", "pip3"} {
+			if i, path, _ := c.shellHit(cmd, nil); i >= 0 && (path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(py)) {
+				for _, name := range []string{"pip native age gate", "pip source-build blocking"} {
+					c.limitGate(name, StatusWEAK, "checked python3 -m pip; "+cmd+" on PATH may select a different installation")
+				}
+				break
+			}
+		}
+	}
+}
+
+func (c *runCtx) checkPoetry() {
 	_, poetryBin, hasPoetry := c.findTool("poetry")
 	if !hasPoetry {
 		c.absRow("poetry publish-age gate", "poetry not installed")
@@ -1186,7 +1407,8 @@ func (c *runCtx) checkPipAndPoetry() {
 				return
 			}
 		}
-		pPath := filepath.Join(c.xdg, "pypoetry", "config.toml")
+		_, poetryDir := c.pythonDirs()
+		pPath := filepath.Join(poetryDir, "config.toml")
 		data, ok := c.readUserFile(pPath)
 		pDays, hasPDays := findTOMLSectionInt(string(data), "solver", "min-release-age")
 		if ok && hasPDays && pDays >= wantDays {
@@ -1223,10 +1445,15 @@ func parsePipDurationDays(val string) (days int, overflow, ok bool) {
 // gradePipDuration grades a relative uploaded-prior-to (P<n>D) from src.
 // fromEnv: src is a session variable, whose value (the number of days) is
 // never printed (decision 54, ZFU2c-3).
-func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed, fromEnv bool) {
+func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, complete, fromEnv bool) {
 	ev := EvidencePresent
-	if parsed {
+	// The child has a filtered environment. The session value was
+	// inspected here, even when the separate file query succeeded.
+	if complete {
 		ev = EvidenceParsed
+		if fromEnv {
+			ev = EvidenceStatic
+		}
 	}
 	// Never echo raw unparsed val strings into output (rule 1.9, P2B1-15).
 	if pipVer.Less(policy.MustVersion("26.1")) {
@@ -1244,7 +1471,7 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 	}
 	if !overflow && days <= 0 {
 		c.report.add(StatusGAP, ev, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
+			fmt.Sprintf("pip %s has an uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
@@ -1255,18 +1482,25 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 			shown = "(value omitted) from " + trust.Quote(src)
 		}
 		c.report.add(StatusWEAK, ev, "pip native age gate",
-			fmt.Sprintf("pip %s reports uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
+			fmt.Sprintf("pip %s has uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
 			rowMeta{})
 		return
 	}
 	durDesc := fmt.Sprintf("%d day(s) (%dh >= %dh", days, days*24, c.wantHours)
-	switch {
-	case fromEnv:
-		durDesc = fmt.Sprintf("(value omitted; >= %dh", c.wantHours)
-	case overflow:
+	if overflow {
 		durDesc = fmt.Sprintf(">= %d day(s) (exceeds clamp, >= %dh", wantDays, c.wantHours)
 	}
-	if !parsed {
+	if fromEnv {
+		status := StatusOK
+		detail := fmt.Sprintf("session %s sets a relative uploaded-prior-to for pip %s (value omitted, covers %dh)", trust.Quote(src), pipVer, c.wantHours)
+		if !complete {
+			status = StatusWEAK
+			detail += ". The pip configuration listing failed or reached its output limit"
+		}
+		c.report.add(status, ev, "pip native age gate", detail, rowMeta{})
+		return
+	}
+	if !complete {
 		c.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
 			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %s; pip config list failed, file presence only)", pipVer, trust.Quote(src), durDesc),
 			rowMeta{})
@@ -1275,20 +1509,6 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, parsed
 	c.report.add(StatusOK, EvidenceParsed, "pip native age gate",
 		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %s from %s)", pipVer, durDesc, trust.Quote(src)),
 		rowMeta{})
-}
-
-func parsePipConfigSectionVal(out, section, key string) string {
-	want := section + "." + key
-	for _, line := range strings.Split(out, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(k) == want {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return ""
 }
 
 // ---- 7. go ----
@@ -1310,8 +1530,12 @@ func (c *runCtx) checkGo() {
 	// tried to download go1.99.0, `go env GOTOOLCHAIN` printed it). So the
 	// verifier asks that alone, and pins GOTOOLCHAIN=local for the rest: it
 	// downloads nothing and runs no go but the one it judged.
-	tcOut, tcOK := c.runTool(bin, c.childEnv, "env", "GOTOOLCHAIN")
-	goEnv := append(append([]string{}, c.childEnv...), "GOTOOLCHAIN=local")
+	// MEASURED on Linux, Go 1.25.14: GOTELEMETRY=off alone still
+	// initializes counters and starts a telemetry helper. Redirect only
+	// the counter directory, keeping the real HOME, XDG and go/env.
+	queryEnv := append(c.childEnv[:len(c.childEnv):len(c.childEnv)], "TEST_TELEMETRY_DIR=/dev/null")
+	tcOut, tcOK := c.runTool(bin, queryEnv, "env", "GOTOOLCHAIN")
+	goEnv := append(queryEnv, "GOTOOLCHAIN=local")
 	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
 	vals := map[string]string{}
 	// The two commands are independent. A failed or truncated JSON
@@ -1429,8 +1653,10 @@ func (c *runCtx) checkGo() {
 
 // ---- 8. composer ----
 
+var composerBuilds = probe.ComposerBuilds()
+
 func (c *runCtx) checkComposer() {
-	_, bin, ok := c.findTool("composer")
+	virt, _, ok := c.findTool("composer")
 	if !ok {
 		c.absRow("composer config in effect", "composer not installed")
 		c.absRow("composer plugin execution blocked", "composer not installed")
@@ -1440,144 +1666,176 @@ func (c *runCtx) checkComposer() {
 		c.absRow("composer repo config override", "composer not installed")
 		return
 	}
-	compEnv := append(append([]string{}, c.childEnv...), "COMPOSER=/dev/null/nonexistent-composer.json")
-	verOut, verOK := c.runTool(bin, compEnv, "--no-ansi", "--no-plugins", "--version")
-	ver := probe.ParseComposerVersion(verOut)
-	if !verOK || ver == nil {
-		c.report.add(StatusGAP, EvidenceFunctional, "composer config in effect",
-			"composer --version failed or returned no version", rowMeta{class: ClassToolchain})
-		return
-	}
-	verStr := ver.String()
-	// Check for global config.json BEFORE invoking `composer config --global --list`,
-	// because real composer auto-creates ~/.composer/config.json on first --global
-	// read, breaking read-only verification and masking missing configs (P2B2-6).
-	compCfgData, hasCompCfg := c.readComposerGlobalConfig()
-	cfgOut := ""
-	if !hasCompCfg {
-		c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s ran, but no trusted global config.json exists (skipped `composer config --global --list` to stay read-only); run sch apply", verStr),
-			rowMeta{class: ClassConfig})
-	} else {
-		// P2B4-1: if caller had another XDG_* env var (e.g. XDG_CACHE_HOME)
-		// without XDG_CONFIG_HOME, forward default XDG_CONFIG_HOME so Composer's
-		// Factory::useXdg() inside stripped c.childEnv matches the caller's env.
-		listEnv := compEnv
-		if probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]) == "" && hasAnyXDGEnv(c.env) && c.opts.Home != "" {
-			listEnv = append(append([]string{}, compEnv...), "XDG_CONFIG_HOME="+hostJoin(c.rootHost, filepath.Join(c.opts.Home, ".config")))
-		}
-		var cfgOK bool
-		cfgOut, cfgOK = c.runTool(bin, listEnv, "--no-ansi", "--no-plugins", "config", "--global", "--list")
-		if !cfgOK {
-			c.report.add(StatusGAP, EvidenceParsed, "composer config in effect",
-				fmt.Sprintf("composer %s config --global --list failed", verStr), rowMeta{class: ClassConfig})
-			return
-		}
-		c.report.add(StatusOK, EvidenceParsed, "composer config in effect",
-			fmt.Sprintf("composer %s reported global configuration cleanly", verStr), rowMeta{})
-	}
-
-	// Composer flattens an empty `"allow-plugins": {}` map to NO [allow-plugins]
-	// line in `config --global --list` (MEASURED on composer 2.2/2.7/2.11.3).
-	if ver.Less(policy.MustVersion("2.2.0")) {
-		c.report.add(StatusGAP, EvidenceFunctional, "composer plugin execution blocked",
-			fmt.Sprintf("composer %s does not implement allow-plugins (added in 2.2.0)", verStr),
-			rowMeta{class: ClassToolchain})
-	} else if !hasCompCfg {
-		c.report.add(StatusWEAK, EvidencePresent, "composer plugin execution blocked",
-			"no global composer config.json present; relying on Composer's built-in empty allow-plugins {} default", rowMeta{})
-	} else {
-		apVal, allowedCount := parseComposerAllowPlugins(cfgOut)
-		switch {
-		case apVal == "false":
-			c.report.add(StatusOK, EvidenceParsed, "composer plugin execution blocked",
-				"composer global config sets allow-plugins=false, blocking all plugins", rowMeta{})
-		case apVal == "true":
-			c.report.add(StatusGAP, EvidenceParsed, "composer plugin execution blocked",
-				"composer global config sets allow-plugins=true — every plugin declared by a checkout runs",
-				rowMeta{class: ClassConfig})
-		case apVal == "" || apVal == "{}" || apVal == "[]":
-			if allowedCount > 0 {
-				c.report.add(StatusGAP, EvidenceParsed, "composer plugin execution blocked",
-					fmt.Sprintf("composer global allow-plugins permits %d plugin(s) (names omitted)", allowedCount),
-					rowMeta{class: ClassConfig})
-			} else {
-				c.report.add(StatusOK, EvidenceParsed, "composer plugin execution blocked",
-					"composer global config uses empty allow-plugins {} allowlist (unlisted plugins refused non-interactively)",
-					rowMeta{})
+	// Match only a tested build and inspect local data. A successful
+	// match does not say whether a future PHP invocation will succeed.
+	build, _ := composerBuilds.Identify(c.opts.Resolver, c.opts.Policy, virt)
+	ver := build.Version
+	identity := "Composer (unrecognized build or wrapper)"
+	missingPHP := false
+	if ver != nil {
+		identity = "Composer " + ver.String()
+		c.composerVer = *ver
+		if build.Interpreter != "" {
+			php, err := c.opts.Resolver.OpenFile(build.Interpreter, trust.Root())
+			missingPHP = err != nil
+			if err == nil {
+				selected, found := c.shellFile(build.Interpreter, 0)
+				missingPHP = !found || !selected.Exec || !php.Info().SameFile(selected.Info)
+				php.Close()
 			}
-		default:
-			c.report.add(StatusGAP, EvidenceParsed, "composer plugin execution blocked",
-				"composer global allow-plugins is set to an unexpected value", rowMeta{class: ClassConfig})
+		} else if _, php, _ := c.shellHit("php", nil); php == "" {
+			missingPHP = true
 		}
 	}
+	if missingPHP {
+		identity += " (this shell could not find PHP)"
+	}
+	data, path := c.readComposerGlobalConfig(build.LegacyHome)
+	fileSettings := parseComposerFile(data)
+	var configProblem string
+	switch {
+	case path == "":
+		configProblem = "no readable trusted global config.json found"
+	case !fileSettings.valid:
+		configProblem = "cannot confirm settings from an invalid global config.json"
+	case !c.composerAuthCompatible(filepath.Dir(path)):
+		configProblem = "cannot confirm global settings because the adjacent auth.json is unreadable, untrusted or contains additional policy settings"
+	}
+	switch {
+	case configProblem != "":
+		c.report.add(StatusGAP, EvidencePresent, "composer config in effect", identity+": "+configProblem, rowMeta{class: ClassConfig})
+		fileSettings = composerFileSettings{}
+	case missingPHP:
+		c.report.add(StatusGAP, EvidenceStatic, "composer config in effect", identity+": checked config.json without execution", rowMeta{class: ClassToolchain})
+	case ver == nil:
+		c.report.add(StatusWEAK, EvidenceStatic, "composer config in effect", identity+": checked local config.json", rowMeta{})
+	default:
+		c.report.add(StatusOK, EvidenceStatic, "composer config in effect", identity+": checked config.json without execution", rowMeta{})
+	}
+	// Keep observable failures for wrappers and distro packages too.
+	// A complete setting cannot establish support in an unknown build.
+	first := len(c.report.Rows)
+	c.gradeComposerSettings(c.composerVer, fileSettings)
+	if missingPHP || ver == nil {
+		for i := first; i < len(c.report.Rows); i++ {
+			row := &c.report.Rows[i]
+			if row.Status == StatusOK {
+				row.Status = StatusWEAK
+				row.Detail = identity + ": local setting present, enforcement unconfirmed"
+			}
+		}
+	}
+	c.checkComposerProject()
+}
 
-	policyOff, policyOffWhy := composerPolicyDisabled(cfgOut, c.env)
-	auditEnvOff := composerAuditDisabledEnv(c.env)
-	if ver.Less(policy.MustVersion("2.9.0")) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composerFileSettings) {
+	hasCompCfg := fileSettings.valid
+	verStr := ver.String()
+	if ver == nil {
+		verStr = "(unknown build)"
+	}
+	switch {
+	case !hasCompCfg:
+		c.report.add(StatusWEAK, EvidencePresent, "composer plugin execution blocked", "no confirmed global Composer config.json", rowMeta{})
+	case !fileSettings.pluginsDenied:
+		c.report.add(StatusGAP, EvidenceStatic, "composer plugin execution blocked", "global allow-plugins does not deny all plugins (names omitted)", rowMeta{class: ClassConfig})
+	default:
+		c.report.add(StatusOK, EvidenceStatic, "composer plugin execution blocked", "global config allows no plugins non-interactively", rowMeta{})
+	}
+
+	invalid := ""
+	if ver != nil {
+		invalid = fileSettings.invalidInput(ver, c.env)
+	}
+	policyOff, policyOffWhy := composerPolicyDisabled(fileSettings.off, c.env)
+	auditConflicts := composerAuditConflicts(c.env, ver)
+	if ver != nil && ver.Less(policy.MustVersion("2.9.0")) {
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
 			fmt.Sprintf("composer %s lacks audit.block-insecure/block-abandoned (needs >= 2.9.0)", verStr),
 			rowMeta{class: ClassToolchain})
-	} else if policyOff {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
+	} else if invalid != "" {
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
+			"cannot confirm Composer policy with invalid "+invalid+" (value omitted)", rowMeta{class: ClassConfig})
+	} else if (ver == nil || !ver.Less(policy.MustVersion("2.10.0"))) && policyOff {
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
 			fmt.Sprintf("composer %s: %s — advisory blocking disabled", verStr, policyOffWhy),
 			rowMeta{class: ClassConfig})
-	} else if len(auditEnvOff) > 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
-			fmt.Sprintf("composer %s: caller environment disables audit blocking via %s (value omitted)", verStr, strings.Join(auditEnvOff, ", ")),
+	} else if len(auditConflicts) > 0 {
+		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
+			fmt.Sprintf("composer %s: caller environment conflicts with the required audit settings via %s (values omitted)", verStr, strings.Join(auditConflicts, ", ")),
 			rowMeta{class: ClassConfig})
-	} else if parseComposerVal(cfgOut, "audit.block-insecure") == "true" && parseComposerVal(cfgOut, "audit.block-abandoned") == "true" {
-		c.report.add(StatusOK, EvidenceParsed, "composer audit blocking",
-			fmt.Sprintf("composer %s reports audit.block-insecure=true and audit.block-abandoned=true", verStr), rowMeta{})
+	} else if ver == nil {
+		if fileSettings.auditGapAcrossReaders(c.env) {
+			c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking", "unrecognized build and no tested audit policy would confirm both blocking settings", rowMeta{class: ClassConfig})
+		} else {
+			c.report.add(StatusWEAK, EvidenceStatic, "composer audit blocking", "cannot determine audit policy support for an unrecognized Composer build or wrapper", rowMeta{})
+		}
 	} else {
-		c.report.add(StatusGAP, EvidenceParsed, "composer audit blocking",
-			fmt.Sprintf("composer %s global config missing audit.block-insecure/block-abandoned", verStr),
-			rowMeta{class: ClassConfig})
+		status := fileSettings.auditStatus(c.env, ver)
+		detail := "blocking for security advisories and abandoned packages is not confirmed in this session"
+		meta := rowMeta{class: ClassConfig}
+		if status == StatusOK {
+			detail = "blocking for security advisories and abandoned packages is configured"
+			meta = rowMeta{}
+		} else if status == StatusWEAK {
+			detail = "audit blocking has exceptions or rules that need review (names omitted)"
+			meta = rowMeta{}
+		}
+		c.report.add(status, EvidenceStatic, "composer audit blocking",
+			fmt.Sprintf("composer %s: %s", verStr, detail), meta)
 	}
 
 	// Composer cooldown is stored under policy.cooldown.period / policy.cooldown.block.
-	// COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank every file and are NOT
-	// reflected in `composer config --global --list`. COMPOSER_NO_BLOCKING and
+	// COMPOSER_POLICY_COOLDOWN_PERIOD and _BLOCK outrank every file.
+	// COMPOSER_NO_BLOCKING and
 	// COMPOSER_NO_SECURITY_BLOCKING also disable cooldown blocking (P2B2-3).
+	// Only the 2.11 reader supports cooldown in the tested releases.
+	// Use its validation for unknown builds without claiming support.
+	if ver == nil {
+		invalid = fileSettings.invalidInput(policy.MustVersion("2.11.0"), c.env)
+	}
 	wantSec := policy.ComposerCooldownSeconds(c.wantHours)
 	cdEnvOff := composerCooldownDisabledEnv(c.env)
-	if ver.Less(policy.MustVersion("2.11.0")) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+	if !hasCompCfg {
+		c.report.add(StatusGAP, EvidencePresent, "composer publish-age gate", "cannot confirm the global cooldown or its exceptions without a readable config.json", rowMeta{class: ClassConfig})
+	} else if ver != nil && ver.Less(policy.MustVersion("2.11.0")) {
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			fmt.Sprintf("composer %s ignores policy.cooldown (needs >= 2.11.0)", verStr),
 			rowMeta{class: ClassToolchain})
+	} else if invalid != "" {
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
+			"cannot confirm Composer policy with invalid "+invalid+" (value omitted)", rowMeta{class: ClassConfig})
 	} else if policyOff {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			fmt.Sprintf("composer %s: %s — cooldown gate disabled", verStr, policyOffWhy),
 			rowMeta{class: ClassConfig})
 	} else if len(cdEnvOff) > 0 {
-		c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+		c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 			fmt.Sprintf("composer %s: caller environment disables cooldown blocking via %s (value omitted)", verStr, strings.Join(cdEnvOff, ", ")),
 			rowMeta{class: ClassConfig})
 	} else {
-		cper := parseComposerVal(cfgOut, "policy.cooldown.period")
+		cooldown, _ := fileSettings.policy["cooldown"].(map[string]any)
+		cper := ""
+		switch value := cooldown["period"].(type) {
+		case json.Number:
+			cper = value.String()
+		case string:
+			cper = value
+		}
 		cpsrc, cpEnv := "global config", false
 		if ev := strings.TrimSpace(c.env["COMPOSER_POLICY_COOLDOWN_PERIOD"]); ev != "" {
 			cper = ev
 			cpsrc, cpEnv = "COMPOSER_POLICY_COOLDOWN_PERIOD", true
 		}
-		cblk := parseComposerVal(cfgOut, "policy.cooldown.block")
-		if ev := strings.TrimSpace(c.env["COMPOSER_POLICY_COOLDOWN_BLOCK"]); ev != "" {
-			if isComposerFalsy(ev) {
-				cblk = "false"
-			} else {
-				cblk = "true"
-			}
+		flag, explicit := cooldown["block"]
+		// File values are cast by PHP. In particular, 0 and "0" turn
+		// blocking off. Accept only the documented boolean or the default.
+		block := !explicit || flag == true
+		if c.env["COMPOSER_POLICY_COOLDOWN_BLOCK"] != "" {
+			// Invalid and disabling values were handled before this branch.
+			block = true
 		}
-		ignCount, ignWild := parseComposerCooldownIgnores(cfgOut)
-		if hasCompCfg {
-			jCount, jWild := parseComposerJSONCooldownIgnores(compCfgData)
-			if jWild {
-				ignWild = true
-			}
-			if jCount > ignCount {
-				ignCount = jCount
-			}
-		}
+		ignCount, ignWild := parseComposerJSONCooldownIgnores(cooldown)
 		sec, secOK := parseComposerPeriodSeconds(cper)
 		// A period from the session is never printed (decision 54, ZFU2c-3).
 		secShown := strconv.Itoa(sec) + "s"
@@ -1586,59 +1844,61 @@ func (c *runCtx) checkComposer() {
 		}
 		switch {
 		case cper == "" || cper == "null":
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 				fmt.Sprintf("composer %s missing policy.cooldown.period >= %ds", verStr, wantSec),
 				rowMeta{class: ClassConfig})
-		case !secOK:
-			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports unparsed cooldown period from %s", verStr, cpsrc),
-				rowMeta{})
-		case sec == 0:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s cooldown period is 0 from %s (gate disabled)", verStr, cpsrc),
-				rowMeta{class: ClassConfig})
-		case cblk == "false":
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s sets policy.cooldown.block=false — packages inside the window install anyway", verStr),
+		case !block:
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s cannot confirm policy.cooldown.block is enabled", verStr),
 				rowMeta{class: ClassConfig})
 		case ignWild:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
 				fmt.Sprintf("composer %s global policy.cooldown.ignore contains a wildcard matching all packages", verStr),
 				rowMeta{class: ClassConfig})
+		case !secOK:
+			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has unparsed cooldown period from %s", verStr, cpsrc),
+				rowMeta{})
+		case sec == 0:
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s cooldown period is 0 from %s (gate disabled)", verStr, cpsrc),
+				rowMeta{class: ClassConfig})
 		case sec < wantSec:
-			c.report.add(StatusGAP, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
+			c.report.add(StatusGAP, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s, below declared %ds (%dh); re-run sch apply", verStr, secShown, cpsrc, wantSec, c.wantHours),
 				rowMeta{class: ClassConfig})
 		case ignCount > 0:
-			c.report.add(StatusWEAK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports cooldown %s from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, secShown, cpsrc, ignCount),
+			c.report.add(StatusWEAK, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has cooldown %s from %s, with %d scoped ignore entry(ies) (names omitted)", verStr, secShown, cpsrc, ignCount),
 				rowMeta{})
 		default:
-			c.report.add(StatusOK, EvidenceParsed, "composer publish-age gate",
-				fmt.Sprintf("composer %s reports policy.cooldown.period=%s from %s (want >= %ds)", verStr, secShown, cpsrc, wantSec),
+			c.report.add(StatusOK, EvidenceStatic, "composer publish-age gate",
+				fmt.Sprintf("composer %s has policy.cooldown.period=%s from %s (want >= %ds)", verStr, secShown, cpsrc, wantSec),
 				rowMeta{})
 		}
 	}
 
 	// Composer 2.8.6+ honors COMPOSER_SKIP_SCRIPTS=<comma-separated event names>.
 	skipRaw := strings.TrimSpace(c.env["COMPOSER_SKIP_SCRIPTS"])
-	if ver.Less(policy.MustVersion("2.8.6")) {
-		c.report.add(StatusGAP, EvidenceParsed, "composer lifecycle scripts blocked",
+	if ver != nil && ver.Less(policy.MustVersion("2.8.6")) {
+		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
 			fmt.Sprintf("composer %s ignores COMPOSER_SKIP_SCRIPTS (needs >= 2.8.6 or Phase 3 wrapper)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else if skipRaw == "" {
-		c.report.add(StatusGAP, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
 			"COMPOSER_SKIP_SCRIPTS is not active in this shell (needs login shell env layer or Phase 3 wrapper)",
 			rowMeta{class: ClassToolchain})
 	} else if missing := missingComposerSkipEvents(skipRaw); len(missing) == 0 {
-		c.report.add(StatusOK, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusOK, EvidenceStatic, "composer lifecycle scripts blocked",
 			fmt.Sprintf("COMPOSER_SKIP_SCRIPTS covers core lifecycle events in this shell (composer %s)", verStr), rowMeta{})
 	} else {
-		c.report.add(StatusWEAK, EvidenceParsed, "composer lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
 			fmt.Sprintf("COMPOSER_SKIP_SCRIPTS is set in this shell but omits core event(s): %s (raw value omitted)", summarizeList(missing, 5)),
-			rowMeta{})
+			rowMeta{class: ClassConfig})
 	}
+}
 
+func (c *runCtx) checkComposerProject() {
 	hits, skipped := c.walkUpFiles("composer.json")
 	if len(hits) == 0 && len(skipped) == 0 {
 		c.absRow("composer repo config override", "no composer.json at or above working directory")
@@ -1665,28 +1925,59 @@ func (c *runCtx) checkComposer() {
 	}
 }
 
+// Composer merges auth.json as configuration. Accept normal authentication. A second policy source can
+// override entire groups.
+func (c *runCtx) composerAuthCompatible(dir string) bool {
+	if c.isRoot {
+		return false
+	}
+	data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(dir, "auth.json"), maxConfigBytes)
+	if err != nil {
+		return isNotExist(err)
+	}
+	var doc any
+	if !utf8.Valid(data) || json.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	switch auth := doc.(type) {
+	case map[string]any:
+		for key := range auth {
+			group, _, _ := strings.Cut(key, ".")
+			switch group {
+			case "audit", "policy", "allow-plugins":
+				return false
+			}
+		}
+		return true
+	case []any:
+		return len(auth) == 0
+	}
+	return false
+}
+
 // readComposerGlobalConfig mirrors Composer's Factory::getHomeDir() under
 // c.env (XDG directory first when XDG_CONFIG_HOME or any other XDG_* var is
 // present in env or /etc/xdg exists, then ~/.composer; stops at the FIRST
 // existing directory without falling through past an empty/untrusted XDG
 // composer/ dir; P2B2-6, P2B3-2, P2B4-1).
-func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
+func (c *runCtx) readComposerGlobalConfig(legacy bool) ([]byte, string) {
 	if c.opts.Home == "" {
-		return nil, false
+		return nil, ""
 	}
 	var dirs []string
-	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
-		dirs = append(dirs, filepath.Join(x, "composer"))
-	} else if hasAnyXDGEnv(c.env) {
-		dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
-	} else {
-		dh, err := c.opts.Resolver.OpenDir("/etc/xdg", c.opts.Policy)
-		if err == nil {
-			dh.Close()
+	if !legacy {
+		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
+			dirs = append(dirs, filepath.Join(x, "composer"))
+		} else if hasAnyXDGEnv(c.env) {
 			dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
-		} else if !isNotExist(err) {
-			// /etc/xdg exists even if untrusted; PHP is_dir('/etc/xdg') still returns true.
-			dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
+		} else {
+			xdg, err := composer.HasXDG(c.opts.Resolver)
+			if err != nil {
+				return nil, ""
+			}
+			if xdg {
+				dirs = append(dirs, filepath.Join(c.opts.Home, ".config", "composer"))
+			}
 		}
 	}
 	dirs = append(dirs, filepath.Join(c.opts.Home, ".composer"))
@@ -1694,13 +1985,18 @@ func (c *runCtx) readComposerGlobalConfig() ([]byte, bool) {
 		dh, err := c.opts.Resolver.OpenDir(d, c.opts.Policy)
 		if err == nil {
 			dh.Close()
-			return c.readUserFile(filepath.Join(d, "config.json"))
+			path := filepath.Join(d, "config.json")
+			data, ok := c.readUserFile(path)
+			if !ok {
+				return nil, ""
+			}
+			return data, path
 		}
 		if !isNotExist(err) {
-			return nil, false
+			return nil, ""
 		}
 	}
-	return nil, false
+	return nil, ""
 }
 
 func hasAnyXDGEnv(env map[string]string) bool {
@@ -1715,23 +2011,26 @@ func hasAnyXDGEnv(env map[string]string) bool {
 func composerCooldownDisabledEnv(env map[string]string) []string {
 	var bad []string
 	for _, k := range []string{"COMPOSER_NO_BLOCKING", "COMPOSER_NO_SECURITY_BLOCKING"} {
-		if v, ok := env[k]; ok && isTruthyEnv(v) {
+		if v, ok := env[k]; ok && composerCommandSwitch(v) {
 			bad = append(bad, k)
 		}
+	}
+	if isComposerFalsy(env["COMPOSER_POLICY_COOLDOWN_BLOCK"]) {
+		bad = append(bad, "COMPOSER_POLICY_COOLDOWN_BLOCK")
 	}
 	return bad
 }
 
-func composerAuditDisabledEnv(env map[string]string) []string {
+func composerAuditConflicts(env map[string]string, ver policy.Version) []string {
 	var bad []string
-	for _, k := range []string{"COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_BLOCKING", "COMPOSER_NO_AUDIT"} {
-		if v, ok := env[k]; ok && isTruthyEnv(v) {
-			bad = append(bad, k)
+	for _, key := range []string{"COMPOSER_NO_BLOCKING", "COMPOSER_NO_SECURITY_BLOCKING"} {
+		if composerOptionApplies(key, ver, env) && composerCommandSwitch(env[key]) {
+			bad = append(bad, key)
 		}
 	}
-	for _, k := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
-		if v, ok := env[k]; ok && v != "" && isComposerFalsy(v) {
-			bad = append(bad, k)
+	for _, key := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
+		if composerOptionApplies(key, ver, env) && isComposerFalsy(env[key]) {
+			bad = append(bad, key)
 		}
 	}
 	if v, ok := env["COMPOSER_AUDIT_ABANDONED"]; ok && strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "fail") {
@@ -1749,17 +2048,8 @@ func isComposerAllWildcard(pat string) bool {
 	return composerAllWildcardRe.MatchString(strings.TrimSpace(pat))
 }
 
-// parseComposerJSONCooldownIgnores inspects config.policy.cooldown.ignore
-// directly in global config.json so empty nested maps like `{"*": {}}` (which
-// Composer flattens to zero `--list` lines) cannot bypass verification (P2B2-2).
-func parseComposerJSONCooldownIgnores(data []byte) (count int, wildcard bool) {
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
-		return 0, false
-	}
-	cfg, _ := doc["config"].(map[string]any)
-	pol, _ := cfg["policy"].(map[string]any)
-	cd, _ := pol["cooldown"].(map[string]any)
+// Empty maps such as {"*": {}} disappear from the listing.
+func parseComposerJSONCooldownIgnores(cd map[string]any) (count int, wildcard bool) {
 	ign, exists := cd["ignore"]
 	if !exists || ign == nil {
 		return 0, false
@@ -1782,7 +2072,14 @@ func parseComposerJSONCooldownIgnores(data []byte) (count int, wildcard bool) {
 		}
 	case map[string]any:
 		for k, v := range x {
+			// PHP treats canonical integer keys as list indexes. Composer
+			// 2.11.0/3/4 accepted a one-day release under a seven-day cutoff
+			// with {"0":"*"} but not {"02":"*"} (Linux, 2026-12-19).
 			pat := strings.TrimSpace(k)
+			if composerIndex(k) {
+				item, _ := v.(string)
+				pat = strings.TrimSpace(item)
+			}
 			if pat == "" {
 				continue
 			}
@@ -1827,99 +2124,6 @@ func scanComposerJSONOverrides(data []byte) (keys []string, uncertain bool) {
 	return keys, uncertain
 }
 
-func parseComposerVal(out, key string) string {
-	prefix := "[" + key + "]"
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, prefix) {
-			continue
-		}
-		rest := strings.TrimSpace(strings.TrimPrefix(t, prefix))
-		// Strip trailing " (source)" annotation if present (composer --source).
-		if idx := strings.LastIndex(rest, " ("); idx >= 0 && strings.HasSuffix(rest, ")") {
-			rest = strings.TrimSpace(rest[:idx])
-		}
-		return rest
-	}
-	return ""
-}
-
-func parseComposerAllowPlugins(out string) (top string, allowedCount int) {
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "[allow-plugins") {
-			continue
-		}
-		closeIdx := strings.IndexByte(t, ']')
-		if closeIdx < 0 {
-			continue
-		}
-		k := t[1:closeIdx]
-		val := strings.TrimSpace(t[closeIdx+1:])
-		if idx := strings.LastIndex(val, " ("); idx >= 0 && strings.HasSuffix(val, ")") {
-			val = strings.TrimSpace(val[:idx])
-		}
-		if k == "allow-plugins" {
-			top = val
-		} else if strings.HasPrefix(k, "allow-plugins.") && val != "false" {
-			allowedCount++
-		}
-	}
-	return top, allowedCount
-}
-
-func parseComposerCooldownIgnores(out string) (count int, wildcard bool) {
-	seen := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "[policy.cooldown.ignore") {
-			continue
-		}
-		closeIdx := strings.IndexByte(t, ']')
-		if closeIdx < 0 {
-			continue
-		}
-		k := t[1:closeIdx]
-		val := strings.TrimSpace(t[closeIdx+1:])
-		if idx := strings.LastIndex(val, " ("); idx >= 0 && strings.HasSuffix(val, ")") {
-			val = strings.TrimSpace(val[:idx])
-		}
-		if k == "policy.cooldown.ignore" {
-			if val == "" || val == "[]" || val == "{}" || val == "false" {
-				continue
-			}
-			// Real composer 2.11.3 formats JSON arrays as `[*]`, `[*/*]`, `[a/b, *]` (P2B1-8).
-			inner := val
-			if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
-				inner = strings.TrimSpace(inner[1 : len(inner)-1])
-			}
-			if inner == "" {
-				continue
-			}
-			for _, part := range strings.Split(inner, ",") {
-				elem := strings.Trim(strings.TrimSpace(part), `"'`)
-				if elem == "" {
-					continue
-				}
-				if isComposerAllWildcard(elem) {
-					wildcard = true
-				}
-				seen[elem] = true
-			}
-			continue
-		}
-		if strings.HasPrefix(k, "policy.cooldown.ignore.") {
-			pat := strings.TrimPrefix(k, "policy.cooldown.ignore.")
-			rootPat, _, _ := strings.Cut(pat, ".")
-			if isComposerAllWildcard(pat) || isComposerAllWildcard(rootPat) || isComposerAllWildcard(val) {
-				wildcard = true
-			}
-			seen[rootPat] = true
-		}
-	}
-	return len(seen), wildcard
-}
-
 func isComposerFalsy(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "0", "false", "no", "off":
@@ -1928,14 +2132,14 @@ func isComposerFalsy(v string) bool {
 	return false
 }
 
-func composerPolicyDisabled(cfgOut string, env map[string]string) (bool, string) {
+func composerPolicyDisabled(disabled bool, env map[string]string) (bool, string) {
 	if ev := strings.TrimSpace(env["COMPOSER_POLICY"]); ev != "" {
 		if isComposerFalsy(ev) {
 			return true, "COMPOSER_POLICY disables policy checks"
 		}
 		return false, ""
 	}
-	if parseComposerVal(cfgOut, "policy") == "false" {
+	if disabled {
 		return true, "global config sets policy=false"
 	}
 	return false, ""
@@ -1974,19 +2178,6 @@ func parseComposerPeriodSeconds(v string) (int, bool) {
 	return n * mult, true
 }
 
-var coreComposerSkipEvents = []string{
-	"pre-install-cmd",
-	"post-install-cmd",
-	"pre-update-cmd",
-	"post-update-cmd",
-	"pre-autoload-dump",
-	"post-autoload-dump",
-	"pre-package-install",
-	"post-package-install",
-	"pre-package-update",
-	"post-package-update",
-}
-
 func missingComposerSkipEvents(raw string) []string {
 	have := map[string]bool{}
 	for _, part := range strings.Split(raw, ",") {
@@ -1995,7 +2186,7 @@ func missingComposerSkipEvents(raw string) []string {
 		}
 	}
 	var missing []string
-	for _, req := range coreComposerSkipEvents {
+	for _, req := range strings.Split(render.ComposerSkipScripts, ",") {
 		if !have[req] {
 			missing = append(missing, req)
 		}

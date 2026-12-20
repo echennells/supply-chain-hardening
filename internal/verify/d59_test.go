@@ -436,7 +436,7 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 		// uv, Poetry, Composer, Bundler, cargo, bun: exact names.
 		{"uv", map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}}, map[string]string{"UV_LINK_MODE": "copy", "UV_INDEX_URL": "https://zzv.example/", "uv_index_url": "zzv"}, []string{"UV_INDEX_URL"}},
 		{"poetry", map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}, map[string]string{"POETRY_HOME": "/zzv", "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}, []string{"POETRY_HOME"}},
-		{"composer", map[string]map[string]string{"composer": {"--no-ansi --no-plugins --version": "Composer version 2.11.4 2026-12-01\n"}},
+		{"composer", map[string]map[string]string{"composer": nil},
 			map[string]string{"COMPOSER_VERSION": "2.11.3", "COMPOSER_ALLOW_SUPERUSER": "1", "COMPOSER_MIRROR_PATH_REPOS": "1", "COMPOSER_SKIP_SCRIPTS": "zzv"}, []string{"COMPOSER_MIRROR_PATH_REPOS"}},
 		{"bundler", d55Bundle, map[string]string{"BUNDLE_SILENCE_ROOT_WARNING": "1", "BUNDLE_PATH": "/zzv", "BUNDLE_COOLDOWN": "2", "BUNDLE_FROZEN": "true"}, []string{"BUNDLE_PATH"}},
 		{"cargo", map[string]map[string]string{"cargo": {"--version": "cargo 1.95.0\n"}}, map[string]string{"CARGO_HOME": "/zzv", "CARGO_TARGET_DIR": "/zzv", "CARGO_REGISTRIES_X_INDEX": "zzv"},

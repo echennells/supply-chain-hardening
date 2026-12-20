@@ -30,36 +30,6 @@ type pathEntry struct {
 	project bool // decision 66's project directory
 }
 
-// vcsMarkers are the names a version-control checkout keeps at its top (CVS
-// in every directory of one).
-var vcsMarkers = []string{".git", ".hg", ".svn", ".bzr", "_darcs", ".jj", ".pijul", ".fslckout", "_FOSSIL_", "CVS"}
-
-// pathPrograms are programs the covered tools, and the helpers the vouched
-// list takes, start by name, so the shell finds them on PATH too: git (git
-// dependencies, for every tool), ssh (git's default transport), sh and bash
-// (scripts, and the version managers' shims), node (npm, pnpm and Yarn, and
-// the scripts they run), php (Composer), ruby (Bundler), python (Poetry,
-// uv), and mktemp, cat and rm (VS Code's askpass.sh). PATH is vouched only
-// when, for each, the copy the shell would run is not in a project
-// directory.
-var pathPrograms = []string{"bash", "cat", "git", "mktemp", "node", "php", "python", "rm", "ruby", "sh", "ssh"}
-
-// toolRoots are directories that are git clones by design and hold tools on
-// PATH, so a ".git" there marks no project: the version managers installed
-// by cloning (pyenv, nodenv, rbenv, goenv, asdf before 0.16, nvm, jenv,
-// plenv) at their default homes, and Homebrew's repository where it is also
-// the prefix (/opt/homebrew on Apple silicon; old Linuxbrew at
-// ~/.linuxbrew and /home/linuxbrew/.linuxbrew).
-func (c *runCtx) toolRoots() []string {
-	roots := []string{"/opt/homebrew", "/home/linuxbrew/.linuxbrew"}
-	if h := c.opts.Home; absPath(h) {
-		for _, d := range []string{".pyenv", ".nodenv", ".rbenv", ".goenv", ".asdf", ".nvm", ".config/nvm", ".jenv", ".plenv", ".linuxbrew"} {
-			roots = append(roots, filepath.Join(h, d))
-		}
-	}
-	return roots
-}
-
 // readSessionPath splits the session's PATH into the entries the shell
 // searches, and marks each project directory (decision 66).
 func (c *runCtx) readSessionPath() {
@@ -98,72 +68,13 @@ func hasDotDotEntry(p string) bool {
 	return slices.Contains(strings.Split(p, "/"), "..")
 }
 
-// projectDir reports whether d, a clean absolute directory, is a project
-// directory (decisions 66 and 67): inside the working directory's tree, or
-// below a version-control marker. A node_modules in neither (a tool's own,
-// as pnpm/action-setup's ~/setup-pnpm) is none.
-func (c *runCtx) projectDir(d string) bool {
-	if v, ok := c.projectSeen[d]; ok {
-		return v
-	}
-	v := c.inWorkTree(d) || c.belowMarker(d)
-	if c.projectSeen == nil {
-		c.projectSeen = map[string]bool{}
-	}
-	c.projectSeen[d] = v
-	return v
-}
-
-// inWorkTree reports whether d is the working directory or below it. A
-// working directory that is "/", HOME or one of HOME's parents makes no
-// tree (it would hold every directory, or every per-user one), and a
-// directory only root can change is no checkout the user made, unless it is
-// under node_modules (what a checkout's install put there, as root or not).
-func (c *runCtx) inWorkTree(d string) bool {
-	wd := filepath.Clean(c.opts.WorkDir)
-	if c.opts.WorkDir == "" || !strings.HasPrefix(wd, "/") || wd == "/" || wd == c.opts.Home || within(c.opts.Home, wd) {
-		return false
-	}
-	if d != wd && !within(d, wd) {
-		return false
-	}
-	if slices.Contains(strings.Split(d, "/"), "node_modules") {
-		return true
-	}
-	h, err := c.opts.Resolver.OpenDir(d, trust.Root())
-	if err == nil {
-		h.Close()
-		return false
-	}
-	return true
-}
-
 // within reports whether p is strictly below dir (both clean).
 func within(p, dir string) bool {
 	return dir != "" && strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }
 
-// belowMarker reports whether d, or a directory above it, holds a
-// version-control marker, other than HOME or a directory above it (a
-// versioned home) and the tool roots.
-func (c *runCtx) belowMarker(d string) bool {
-	roots := c.toolRoots()
-	for a := d; a != "/" && a != "."; a = filepath.Dir(a) {
-		if !c.hasMarker(a) {
-			continue
-		}
-		return !(a == c.opts.Home || within(c.opts.Home, a) || slices.Contains(roots, a))
-	}
-	return false
-}
-
-func (c *runCtx) hasMarker(dir string) bool {
-	for _, m := range vcsMarkers {
-		if _, _, err := c.opts.Resolver.Look(dir + "/" + m); err == nil {
-			return true
-		}
-	}
-	return false
+func (c *runCtx) projectDir(dir string) bool {
+	return c.projects.Contains(dir)
 }
 
 // shellHit returns the index of the first PATH entry where the shell would
@@ -193,7 +104,7 @@ func (c *runCtx) shellHit(name string, skip map[string]bool) (int, string, trust
 // paths. Decision 67: only a project directory stops it, not who else could
 // write the directory or the file.
 func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string) {
-	if c.pathEntries[i].project {
+	if c.pathEntries[i].project || c.projectDir(filepath.Dir(f.Path)) {
 		return "from a project directory", "", ""
 	}
 	return "", p, c.runPath(p, f)
@@ -243,6 +154,11 @@ func (c *runCtx) sessionCopy(name string) (virt, bin, where string) {
 		return virt, bin, where
 	}
 	virt, bin = probe.LookPath(c.opts.Resolver, c.opts.Policy, c.rootHost, name, c.searchPath)
+	if bin != "" {
+		if f, ok := c.shellFile(virt, 0); !ok || c.projectDir(filepath.Dir(f.Path)) {
+			return "", "", "from a project directory"
+		}
+	}
 	return virt, bin, ""
 }
 
@@ -258,27 +174,53 @@ type shimSite struct {
 // before handing over. Visit each executable path at most once.
 func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 	type program struct {
-		name, path string
-		forward    bool
+		name, path        string
+		forward, selected bool
 	}
-	queue := []program{{tool, virt, true}}
+	queue := []program{{tool, virt, true, true}}
 	seen := map[string]bool{virt: true}
 	skip := map[string]bool{}
 	var sites []shimSite
-	next := func(name, what string, forward bool) string {
+	next := func(name, what string, forward, selected bool) string {
 		i, path, file := c.shellHit(name, skip)
 		if i < 0 {
-			return ""
-		}
-		if path == "" {
-			return d66Detail(what, whereUnknown)
-		}
-		if why, _, _ := c.copyGap(i, path, file); why != "" {
-			return d66Detail(what, why)
+			// An interpreter or the next copy behind a shim can also
+			// come from the fixed directories appended to child PATH.
+			for _, dir := range c.searchPath {
+				if skip[dir] {
+					continue
+				}
+				candidate := filepath.Join(dir, name)
+				f, ok := c.shellFile(candidate, 0)
+				if !ok || !f.Exec {
+					continue
+				}
+				if c.projectDir(filepath.Dir(f.Path)) {
+					return d66Detail(what, "from a project directory")
+				}
+				if c.omittedChildDirs[dir] {
+					return d66Detail(what, "from a directory excluded from the child PATH")
+				}
+				path = candidate
+				break
+			}
+			if path == "" {
+				return ""
+			}
+		} else {
+			if path == "" {
+				return d66Detail(what, whereUnknown)
+			}
+			if why, _, _ := c.copyGap(i, path, file); why != "" {
+				return d66Detail(what, why)
+			}
+			if c.omittedChildDirs[c.pathEntries[i].clean] {
+				return d66Detail(what, "from a directory excluded from the child PATH")
+			}
 		}
 		if !seen[path] {
 			seen[path] = true
-			queue = append(queue, program{name, path, forward})
+			queue = append(queue, program{name, path, forward, selected})
 		}
 		return ""
 	}
@@ -288,11 +230,24 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		// One user-side lookup supplies the resolved path, interpreter
 		// and bounded script body for all managers. Release directories
 		// still have to pass the separate checks in installed.
-		file, _ := c.shellFile(cur.path, 4096)
-		if prog := envInterpreter(string(file.Head[:min(len(file.Head), 256)])); prog != "" {
-			if why := next(prog, cur.name+" with "+prog, cur.forward); why != "" {
+		file, ok := c.shellFile(cur.path, 4096)
+		if !ok || !file.Exec || file.Head == nil {
+			return nil, d66Detail(cur.name, "with an unconfirmed program header")
+		}
+		prog, parsed := c.projects.Interpreter(string(file.Head[:min(len(file.Head), 256)]), c.interpreterHead)
+		if !parsed {
+			return nil, d66Detail(cur.name, "with an unconfirmed interpreter")
+		}
+		if prog != "" {
+			if why := next(prog, cur.name+" with "+prog, cur.forward, false); why != "" {
 				return nil, why
 			}
+		}
+		// Record the same-command handoff while we have its resolved
+		// path. The first executable may instead be a version manager.
+		if tool == "yarn" && cur.name == tool && cur.forward && corepackShim(file.Path) {
+			c.yarnCorepack = true
+			c.yarnShimActive = c.yarnShimActive || cur.selected
 		}
 		for _, m := range versionManagers {
 			root, ok := c.shimRoot(m, cur.path, file)
@@ -302,10 +257,10 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 			if cur.forward {
 				sites = append(sites, shimSite{m, root})
 			}
-			if check, forward := c.handOver(m, root, cur.name); check {
+			if check, forward, explicit := c.handOver(m, root, cur.name); check {
 				skip[filepath.Dir(cur.path)] = true
 				what := "the " + cur.name + " that the " + m.name + " shim hands over to (the next one on PATH)"
-				if why := next(cur.name, what, cur.forward && forward); why != "" {
+				if why := next(cur.name, what, cur.forward && forward, cur.selected && explicit); why != "" {
 					return nil, why
 				}
 			}
@@ -315,33 +270,9 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 	return sites, ""
 }
 
-// envInterpreter returns the program a "#!" line runs through env, found on
-// PATH ("#!/usr/bin/env node", "#!/usr/bin/env -S node --flag"); "" for
-// none.
-func envInterpreter(head string) string {
-	line, ok := strings.CutPrefix(head, "#!")
-	if !ok {
-		return ""
-	}
-	line, _, _ = strings.Cut(line, "\n")
-	f := strings.Fields(line)
-	if len(f) < 2 || filepath.Base(f[0]) != "env" {
-		return ""
-	}
-	for _, a := range f[1:] {
-		if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
-			continue
-		}
-		if strings.Contains(a, "/") {
-			return ""
-		}
-		return a
-	}
-	return ""
-}
-
-// handOver reports whether to check the next copy and whether to follow
-// its selectors. The copy check includes any plausible handoff on
+// handOver separates inspection, selector forwarding and explicit selection.
+// Only the last can establish which version a project pin selects. The
+// copy check includes any plausible handoff on
 // PATH: volta with VOLTA_BYPASS set at any value (run/mod.rs get_executor:
 // var_os().is_some()) or without a default platform
 // (tools/user/platform.json; run/node.rs and npm.rs take the system PATH
@@ -349,18 +280,18 @@ func envInterpreter(head string) string {
 // the global version file (<root>/version, "system" when there is none),
 // names "system"; asdf and mise where the home's .tool-versions, or mise's
 // global config.toml, names "system" anywhere.
-func (c *runCtx) handOver(m versionManager, root, command string) (check, forward bool) {
+func (c *runCtx) handOver(m versionManager, root, command string) (check, forward, explicit bool) {
 	// read: the file's text; absent when it is not there; a file verify
 	// cannot read counts as naming "system".
-	read := func(p string) (body string, absent bool) {
+	read := func(p string) (body string, absent, readable bool) {
 		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, p, 64<<10)
 		if err != nil {
 			if isNotExist(err) {
-				return "", true
+				return "", true, false
 			}
-			return "system", false
+			return "system", false, false
 		}
-		return string(b), false
+		return string(b), false, true
 	}
 	hasSystem := func(s string) bool {
 		return slices.Contains(strings.FieldsFunc(s, func(r rune) bool {
@@ -370,41 +301,42 @@ func (c *runCtx) handOver(m versionManager, root, command string) (check, forwar
 	switch m.name {
 	case "volta":
 		if _, set := c.env["VOLTA_BYPASS"]; set {
-			return true, true
+			return true, true, true
 		}
-		body, absent := read(filepath.Join(root, "tools", "user", "platform.json"))
+		body, absent, _ := read(filepath.Join(root, "tools", "user", "platform.json"))
 		check = absent || hasSystem(body)
-		return check, check
+		return check, check, false
 	case "pyenv", "nodenv", "rbenv", "goenv":
 		if v := c.env[m.release]; v != "" {
 			check = hasSystem(v)
-			return check, check
+			return check, check, v == "system"
 		}
 		// No global version file reads as "", which is "system" too.
-		body, _ := read(filepath.Join(root, "version"))
+		body, _, readable := read(filepath.Join(root, "version"))
 		check = strings.TrimSpace(body) == "" || hasSystem(body)
-		return check, check
+		return check, check, readable && strings.TrimSpace(body) == "system"
 	case "asdf", "mise":
-		body, _ := read(filepath.Join(c.opts.Home, ".tool-versions"))
+		body, _, _ := read(filepath.Join(c.opts.Home, ".tool-versions"))
 		check = hasSystem(body)
 		global := false
 		if m.name == "mise" {
-			config, _ := read(filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
+			config, _, _ := read(filepath.Join(c.xdgConfigDir(), "mise", "config.toml"))
 			global = hasSystem(config)
 		}
 		if check || global {
 			// Still check the next copy for any possible handoff. A
 			// selector from it applies only if this tool can hand off.
-			return true, c.systemSelection(m, root, command, body, global)
+			forward, explicit = c.systemSelection(m, root, command, body, global)
+			return true, forward, explicit
 		}
 	}
-	return false, false
+	return false, false, false
 }
 
 // systemSelection separates a selection for this command from unrelated
 // .tool-versions entries. An installed release selector takes precedence.
 // Retain the conservative fallback for unknown plugins and global config.
-func (c *runCtx) systemSelection(m versionManager, root, command, body string, global bool) bool {
+func (c *runCtx) systemSelection(m versionManager, root, command, body string, global bool) (forward, explicit bool) {
 	plugin := command
 	switch command {
 	case "go":
@@ -425,19 +357,19 @@ func (c *runCtx) systemSelection(m versionManager, root, command, body string, g
 	}
 	selector := asciiUpper(m.name + "_" + plugin + "_VERSION")
 	if slices.Contains(c.followFor(m, root), selector) {
-		return false
+		return false, false
 	}
 	if global {
-		return true
+		return true, false
 	}
 	for _, line := range strings.Split(body, "\n") {
 		line, _, _ = strings.Cut(line, "#")
 		fields := strings.Fields(line)
 		if len(fields) > 1 && fields[0] == plugin {
-			return slices.Contains(fields[1:], "system")
+			return slices.Contains(fields[1:], "system"), c.env[selector] == "" && len(fields) == 2 && fields[1] == "system"
 		}
 	}
-	return true
+	return true, false
 }
 
 // xdgConfigDir is the session's XDG config directory: XDG_CONFIG_HOME where
@@ -458,12 +390,12 @@ func (c *runCtx) pathVouched() bool {
 	if c.cwdPath || len(c.d66) > 0 {
 		return false
 	}
-	for _, prog := range pathPrograms {
-		i, p, _ := c.shellHit(prog, nil)
+	for _, prog := range probe.PathPrograms() {
+		i, p, f := c.shellHit(prog, nil)
 		if i < 0 {
 			continue
 		}
-		if p == "" || c.pathEntries[i].project {
+		if p == "" || c.pathEntries[i].project || c.omittedChildDirs[c.pathEntries[i].clean] || c.projectDir(filepath.Dir(f.Path)) {
 			return false
 		}
 	}
@@ -505,23 +437,40 @@ func (c *runCtx) gradeShellCopies() {
 	}
 }
 
+func (c *runCtx) interpreterHead(path string) (string, bool) {
+	f, ok := c.shellFile(path, 256)
+	return string(f.Head), ok && f.Head != nil
+}
+
 // childPath is the PATH the tools verify asks are given (decision 67): each
 // of the session's own directories (session, project ones already taken
 // out) that is there, whoever else could write it, then the trusted fixed
 // search directories (rel, host aligned) not among them.
 func (c *runCtx) childPath(session, rel, host []string) []string {
+	// A helper in an otherwise ordinary bin directory can itself be a
+	// symlink into the project. Keep that directory out of child PATH.
+	c.omittedChildDirs = c.projects.UnsafeChildDirs(probe.MergeUniqueDirs(session, rel), c.interpreterHead)
 	var out []string
 	seen := map[string]bool{}
 	for _, d := range session {
-		if f, ok := c.shellFile(d, 0); ok && f.Info.IsDir() && !strings.Contains(f.HostPath, ":") {
+		f, ok := c.shellFile(d, 0)
+		if !ok || !f.Info.IsDir() || strings.Contains(f.HostPath, ":") {
+			c.omittedChildDirs[d] = true
+		}
+		if !c.omittedChildDirs[d] {
 			out = append(out, f.HostPath)
 			seen[d] = true
 		}
 	}
 	for i, d := range rel {
-		if !seen[d] {
+		if !seen[d] && !c.omittedChildDirs[d] {
 			out = append(out, host[i])
 		}
+	}
+	if len(out) == 0 {
+		// Do not let the generic environment builder restore its default
+		// directories after we have deliberately excluded them.
+		return []string{"/dev/null"}
 	}
 	return out
 }

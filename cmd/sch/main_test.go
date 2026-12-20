@@ -20,6 +20,13 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
+func poetryTestDir(home string) string {
+	if runtime.GOOS == "darwin" {
+		return home + "/Library/Application Support/pypoetry"
+	}
+	return home + "/.config/pypoetry"
+}
+
 func runSch(stdin string, args ...string) (int, string, string) {
 	code, out, errs, _ := runSchWD(stdin, args...)
 	return code, out, errs
@@ -99,7 +106,7 @@ func TestArgv0Dispatch(t *testing.T) {
 // a fake root.
 func fakeHost(t *testing.T) *testfs.Tree {
 	tr := testfs.New(t)
-	tr.Dirs("/etc/profile.d", "/usr/local/bin", filepath.Dir(root.RecordDir), "/var/roothome")
+	tr.Dirs(root.PipConfigDir, "/etc/profile.d", "/usr/local/bin", filepath.Dir(root.RecordDir), "/var/roothome")
 	tr.Link("/root", "var/roothome", 0, 0)
 	tr.Dir("/home", 0, 0, 0o755)
 	tr.Dir("/home/u", testfs.UID, testfs.UserGID, 0o755)
@@ -266,7 +273,7 @@ func TestApplyAsRootInvoker(t *testing.T) {
 	if c, _ := tr.Read("/var/roothome/.npmrc"); !strings.Contains(c, "ignore-scripts=true\n") {
 		t.Fatalf("root's own ~/.npmrc missing:\n%s", out)
 	}
-	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") == root.ZshenvLayer() || tr.Exists("/etc/zshenv") != root.ZshenvLayer() || !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
+	if tr.Exists("/etc/profile.d/supply-chain-hardening.sh") == root.ZshenvLayer() || tr.Exists("/etc/zshenv") != root.ZshenvLayer() || !tr.Exists("/etc/npmrc") || !tr.Exists(root.PipConfigDir+"/pip.conf") || !tr.Exists("/etc/uv/uv.toml") {
 		t.Fatalf("root half not applied:\n%s", out)
 	}
 	// Second identical apply as root reports quiet-run confirmation line.
@@ -334,8 +341,20 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	if rc, _ := tr.Read(pnpmRC); !strings.Contains(rc, "block-exotic-subdeps=true\n") {
 		t.Fatalf("--pnpm-block-exotic-subdeps not reflected in pnpm rc:\n%s", rc)
 	}
+	if runtime.GOOS == "linux" {
+		before := tr.Snapshot()
+		if c, stdout, stderr := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false"); c == 0 || !strings.Contains(stdout+stderr, "personal installation tracks /root/.yarnrc.yml") || strings.Contains(stdout+stderr, secret) {
+			t.Fatal("full apply should refuse overlapping personal settings without disclosing them")
+		}
+		tr.SameSnapshot(before)
+	}
+}
+
+func TestPodmanAgentHostFlags(t *testing.T) {
+	tr := fakeHost(t)
+	clearPrivEnv(t)
 	// --podman and --agent-host with tri-state --python-safe-path=false.
-	code, out, errs = runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false")
+	code, out, errs := runSch("", "sch", "apply", "--podman", "--agent-host", "--python-safe-path=false")
 	if code != 0 {
 		t.Fatalf("podman+agent-host: %d\n%s\n%s", code, out, errs)
 	}
@@ -350,7 +369,7 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 	}
 }
 
-// End-to-end user-half probing as uid 1000: old npm/yarn/composer/pnpm + tool
+// End-to-end user-half probing as uid 1000: old npm/yarn/pnpm, an unknown Composer launcher + tool
 // gates (mvn/gradle/dotnet) drive version-tier suppression, gated files, notes,
 // and typed root Options hand-off.
 func TestApplyAsUserWithProbedTools(t *testing.T) {
@@ -385,12 +404,15 @@ func TestApplyAsUserWithProbedTools(t *testing.T) {
 			t.Fatalf("tool-gated file %s missing:\n%s", p, out)
 		}
 	}
+	if strings.Contains(out, `"composer_version"`) {
+		t.Fatal("launcher stdout used as an installed version")
+	}
 	// Typed probed versions and allowlisted /usr/local/etc/npmrc passed to root helper.
 	for _, want := range []string{
 		`"npm_versions":["11.4.0"]`,
 		`"npm_global_path":"/usr/local/etc/npmrc"`,
 		`"yarn_version":"4.9.4"`,
-		`"composer_version":"2.7.1"`,
+		"Composer version unconfirmed",
 		"== notes",
 		"npm publish-age gate: npm 11.4.0",
 		"pnpm exotic-dependency blocking",

@@ -72,7 +72,8 @@ type Error struct {
 	Err    error
 	// inherited: refused for the ACL a new file would inherit (macOS,
 	// decision 31); errors.Is(err, ErrInheritedACL) finds it.
-	inherited bool
+	inherited  bool
+	incomplete bool
 }
 
 // ErrInheritedACL matches a refusal made because of the ACL entries a new
@@ -85,8 +86,13 @@ var ErrInheritedACL = errors.New("refused for the ACL a new file would inherit")
 // the other files says so instead (cmd/sch recordUser, END1-7).
 const RefusedBeforeWrite = "refused before anything is written"
 
-// Is reports whether target is ErrInheritedACL and e is such a refusal.
-func (e *Error) Is(target error) bool { return target == ErrInheritedACL && e.inherited }
+// ErrIncompleteWrite marks an in-place failure after the file was truncated.
+// The saved copy and the pending marker are needed for manual recovery.
+var ErrIncompleteWrite = errors.New("incomplete in-place write")
+
+func (e *Error) Is(target error) bool {
+	return target == ErrInheritedACL && e.inherited || target == ErrIncompleteWrite && e.incomplete
+}
 
 func (e *Error) Error() string {
 	s := trust.Quote(e.Path) + ": " + e.Reason
@@ -468,20 +474,20 @@ func writeInPlace(dir *trust.Handle, name string, content []byte, o Options, pre
 	// statement, so a truncate, write or sync that failed was taken for
 	// success, and the copy below, the only one of the file as it was, was
 	// deleted.
-	err = f.Truncate(0)
-	if err == nil {
-		_, err = f.WriteAt(content, 0)
+	if err = f.Truncate(0); err != nil {
+		return refusal(dir, name, "could not truncate; the original is at "+backup, err)
 	}
+	_, err = f.WriteAt(content, 0)
 	if err == nil {
 		err = f.Sync()
 	}
-	if err != nil {
-		return refusal(dir, name, "may be incomplete; as it was, it is at "+backup, err)
+	if err == nil && st.Nlink == 1 {
+		err = setOwnerMode(fd, o, false)
 	}
-	if st.Nlink == 1 {
-		if err := setOwnerMode(fd, o, false); err != nil {
-			return refusal(dir, name, err.Error(), nil)
-		}
+	if err != nil {
+		problem := refusal(dir, name, "may be incomplete; as it was, it is at "+backup, err)
+		problem.incomplete = true
+		return problem
 	}
 	unix.Unlinkat(dir.Fd(), backup, 0)
 	return nil
@@ -1235,4 +1241,20 @@ var unlinkBackupAt = defaultUnlinkBackupAt
 
 func defaultUnlinkBackupAt(dirfd int, path string, flags int) error {
 	return unix.Unlinkat(dirfd, path, flags)
+}
+
+// CheckNoDefaultACL refuses a parent that would make the next rewrite unsafe. During
+// preview check the nearest existing parent, before creating directories.
+func CheckNoDefaultACL(h *trust.Handle) error {
+	if NewFilesInherit() {
+		return nil
+	} // macOS judges the proposed mode in CheckNewBelow.
+	acl, err := trust.HasDefaultACL(h.Fd())
+	if err != nil {
+		return err
+	}
+	if acl {
+		return errors.New("default ACL would be inherited by the new configuration file")
+	}
+	return nil
 }

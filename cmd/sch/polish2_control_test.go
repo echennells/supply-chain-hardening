@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
@@ -715,27 +716,7 @@ func TestPOL1_4UserForgetKeepsAFileTheRefusedStepChanged(t *testing.T) {
 	if written == orig || len(written) >= 4096 {
 		t.Fatalf("setup: apply did not replace %s with a file of less than a page", cd)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestHelperPOL1_4InPlace$", "-test.count=1", "--",
-		tr.Root, cd, t.TempDir(), "remove", "--home-only", "--forget="+cd)
-	c.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
-	c.Dir = "/"
-	c.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
-	b, err := c.CombinedOutput()
-	out := string(b)
-	if err != nil && strings.Contains(err.Error(), "operation not permitted") {
-		// PL2-6: under SCH_REQUIRE_ROOT_TESTS (CI's root run) a missing
-		// mount namespace fails, as internal/plan's userns test does.
-		if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
-			t.Fatalf("no mount namespace here, and SCH_REQUIRE_ROOT_TESTS is set: %v", err)
-		}
-		t.Skipf("no mount namespace here: %v", err)
-	}
-	t.Logf("child:\n%s", out)
-	if err != nil || strings.Contains(out, "SETUP ") {
-		t.Fatalf("child: %v\n%s", err, out)
-	}
+	out := fullMountRun(t, tr, cd, "remove", "--home-only", "--forget="+cd)
 	if strings.Contains(out, fmt.Sprintf("MOUNTED FILE %d bytes before, %d after\n", len(written), len(orig))) {
 		t.Fatalf("CONTROL: the in-place write did not fail part way:\n%s", out)
 	}
@@ -778,4 +759,50 @@ func dirNames(dir string) []string {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+func fullMountRun(t *testing.T, tr *testfs.Tree, dest string, cli ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	args := []string{"-test.run=^TestHelperPOL1_4InPlace$", "-test.count=1", "--", tr.Root, dest, t.TempDir()}
+	c := exec.CommandContext(ctx, "/proc/self/exe", append(args, cli...)...)
+	c.Env = []string{"SCH_TEST_CHILD=1", "PATH=/usr/bin:/bin"}
+	c.Dir = "/"
+	c.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+	b, err := c.CombinedOutput()
+	out := string(b)
+	if err != nil && strings.Contains(err.Error(), "operation not permitted") {
+		// PL2-6: under SCH_REQUIRE_ROOT_TESTS (CI's root run) a missing
+		// mount namespace fails, as internal/plan's userns test does.
+		if os.Getenv("SCH_REQUIRE_ROOT_TESTS") != "" {
+			t.Fatalf("no mount namespace here, and SCH_REQUIRE_ROOT_TESTS is set: %v", err)
+		}
+		t.Skipf("no mount namespace here: %v", err)
+	}
+	t.Logf("child:\n%s", out)
+	if err != nil || strings.Contains(out, "SETUP ") {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	return out
+}
+
+func TestIncompleteInPlaceApply(t *testing.T) {
+	tr := xr1UserHost(t)
+	const dest = "/home/u/.npmrc"
+	original := "#" + strings.Repeat("x", unix.Getpagesize()-2) + "\n"
+	tr.File(dest, original, testfs.UID, testfs.UserGID, 0600)
+	out := fullMountRun(t, tr, dest, "apply", "--home-only")
+	if !strings.Contains(out, "may be incomplete") || !strings.Contains(out, "EXIT 1") || !tr.Exists("/home/u/"+safefs.ApplyPending) {
+		t.Fatalf("lost pending state after partial write: %s", out)
+	}
+	if retry := xr1RunUser(t, tr, "apply", "--home-only"); !strings.Contains(retry, "unfinished apply") || !strings.Contains(retry, "EXIT 1") {
+		t.Fatal(retry)
+	}
+	for _, cp := range p2d2Copies(tr, dest) {
+		if b, _ := tr.Read(cp); b == original {
+			return
+		}
+	}
+	t.Fatal("no original preserved")
 }

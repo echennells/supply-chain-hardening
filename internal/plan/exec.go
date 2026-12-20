@@ -73,8 +73,9 @@ type Executor struct {
 	// run Records holds only the CreateOnly files the run would keep
 	// (KeptCreate), so the dry run's record check counts the steps the real
 	// run's record holds (END1-8).
-	Records     map[string]StepRecord
-	CreatedDirs []string
+	Records         map[string]StepRecord
+	CreatedDirs     []string
+	IncompleteWrite bool // leave the pending marker for manual recovery
 
 	pending  map[string]bool
 	homePath string
@@ -123,6 +124,7 @@ func uint32Ptr(v uint32) *uint32 { return &v }
 // the rest: each later step is checked again on its own. A done Stop stops it
 // between steps.
 func (e *Executor) Apply(p *Plan) []report.Result {
+	e.IncompleteWrite = false
 	e.pending, e.homePath, e.aclRefused = nil, "", nil
 	e.Records, e.CreatedDirs = map[string]StepRecord{}, nil
 	if e.Home != "" {
@@ -228,12 +230,17 @@ func (e *Executor) inheritedFrom(op Op, dir string, perm uint32) error {
 	return safefs.CheckNewBelow(h, levels, perm)
 }
 
-// belowPending (macOS, a dry run): a file in a directory the run would make
+func (e *Executor) rootComposer(s Step) bool {
+	kind := selfcheck.Kind(s.SelfCheck)
+	return e.UID == 0 && (kind == selfcheck.Composer || kind == selfcheck.ComposerHome)
+}
+
+// belowPending (a dry run): a file in a directory the run would make
 // inherits, through the new directories, from the nearest directory that
 // exists. It is judged there as the real run's new file will be (decision
 // 31), so the check before write sees what the write would refuse.
 func (e *Executor) belowPending(s Step) error {
-	if !safefs.NewFilesInherit() {
+	if !safefs.NewFilesInherit() && !e.rootComposer(s) {
 		return nil
 	}
 	var mode fs.FileMode
@@ -250,6 +257,11 @@ func (e *Executor) belowPending(s Step) error {
 		return nil // the step itself meets it
 	}
 	defer h.Close()
+	if e.rootComposer(s) {
+		if err := safefs.CheckNoDefaultACL(h); err != nil {
+			return err
+		}
+	}
 	if s.Op == EnsureDir {
 		return safefs.CheckNewDirBelow(h, levels)
 	}
@@ -367,6 +379,9 @@ func (e *Executor) step(s Step) report.Result {
 		return refused(s, "unknown op")
 	}
 	if err != nil {
+		if errors.Is(err, safefs.ErrIncompleteWrite) {
+			e.IncompleteWrite = true
+		}
 		if !e.DryRun && errors.Is(err, safefs.ErrInheritedACL) {
 			e.aclRefused = append(e.aclRefused, s.Dest)
 			if below := e.inheritedFrom(s.Op, dir, uint32(opts.Mode)); below != nil {
@@ -396,6 +411,19 @@ func (e *Executor) step(s Step) report.Result {
 // Use the actual merge input for scope ownership, even on unchanged
 // steps. A separate earlier read could miss a concurrent user edit.
 func (e *Executor) readConfig(h *trust.Handle, name string, s Step) (safefs.Entry, []byte, error) {
+	// UID 0 still uses the personal planner in home-only mode. Do
+	// not read another account's Composer settings into a root-owned copy.
+	if e.UID == 0 && (s.SelfCheck == string(selfcheck.Composer) || s.SelfCheck == string(selfcheck.ComposerHome)) {
+		meta, err := safefs.Stat(h, name)
+		if err != nil {
+			return meta, nil, err
+		}
+		if meta.Kind == safefs.Regular {
+			if err := trust.Root().Judge(s.Dest, meta.Info); err != nil {
+				return meta, nil, err
+			}
+		}
+	}
 	ent, data, err := safefs.ReadFile(h, name, MaxPlanBytes)
 	// A user record can only represent ordinary permission bits.
 	if err == nil && ent.Kind == safefs.Regular && ent.Info.Perm()&07000 != 0 {
@@ -429,16 +457,27 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	wantSum := sha256.Sum256(want)
 	wantHex := hex.EncodeToString(wantSum[:])
 	if s.CreateOnly {
-		ent, err := safefs.Inspect(h, name)
-		if err == nil && e.CheckShared != nil {
-			err = e.CheckShared(h, s, ent)
-		}
+		ent, _, err := e.readConfig(h, name, s)
 		if err != nil {
 			return "", "", StepRecord{}, err
 		}
 		if ent.Kind == safefs.Regular {
-			if known := e.KnownSHA[s.Dest]; known != "" && known == hex.EncodeToString(ent.SHA256[:]) {
-				return safefs.Unchanged, "exists; kept (create-only)", StepRecord{SHA256: known, ExistingSHA256: known}, nil
+			// Personal files remain create-only. A file we created and
+			// can still identify follows policy changes on reapply.
+			if known := e.KnownSHA[s.Dest]; known != "" {
+				if known != hex.EncodeToString(ent.SHA256[:]) {
+					return "", "", StepRecord{}, errors.New("managed file changed since apply; left alone")
+				}
+				sr := StepRecord{SHA256: wantHex, ExistingSHA256: known}
+				if known == wantHex {
+					return safefs.Unchanged, "", sr, nil
+				}
+				if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+					return "", "", StepRecord{}, err
+				}
+				opts.Prev = &ent.SHA256
+				out, err := safefs.CreateOrReplace(h, name, want, opts)
+				return out, "", sr, err
 			}
 			return safefs.Unchanged, "exists; kept (create-only)", StepRecord{KeptCreate: true}, nil
 		}
@@ -477,11 +516,25 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return "", "", StepRecord{}, err
 	}
 	if ent.Kind == safefs.Missing {
+		if e.rootComposer(s) {
+			if err := safefs.CheckNoDefaultACL(h); err != nil {
+				return "", "", StepRecord{}, err
+			}
+		}
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
 	}
 	if ent.Kind != safefs.Regular {
 		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+	}
+	if e.rootComposer(s) {
+		if ent.Info.Perm() == 0 || ent.Info.Perm()&^0644 != 0 || trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
+			return "", "", StepRecord{}, errors.New("cannot safely restore the original mode or group")
+		}
+		opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent)
+		if err != nil {
+			return "", "", StepRecord{}, err
+		}
 	}
 	existHex := hex.EncodeToString(ent.SHA256[:])
 	cls := selfcheck.Classify(selfcheck.Kind(s.SelfCheck), existing)
@@ -489,6 +542,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	// is unedited. CheckShared already identified any verified peer copy.
 	if known := e.KnownSHA[s.Dest]; cls == selfcheck.Ours && known != "" && known != existHex {
 		return "", "", StepRecord{}, errors.New("changed since the last apply; keep the edit or restore the recorded version before retrying")
+	}
+	if cls == selfcheck.Ours && selfcheck.DropsComposerAudit(selfcheck.Kind(s.SelfCheck), existing, want) {
+		return "", "", StepRecord{}, errors.New("would remove managed Composer audit settings without a confirmed compatible version")
 	}
 	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
@@ -826,6 +882,11 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		known, inKnown := e.KnownSHA[s.Dest]
 		preexisting := inKnown && known == ""
 		tracked := inKnown && known != ""
+		if tracked && known != existHex {
+			if !bytes.Contains(existing, []byte(npmrc.BeginPrefix)) || !bytes.Contains(existing, []byte(npmrc.End)) {
+				return "", "", StepRecord{}, errors.New("npm rewrote or removed the tracked block; preserve personal settings and review the record before retrying")
+			}
+		}
 		preserves := npmrc.AddedOnlyBlock(existing, res.Content, res.BlockLen)
 		if !preserves && tracked {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)

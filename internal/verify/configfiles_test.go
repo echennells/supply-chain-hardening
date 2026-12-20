@@ -162,6 +162,9 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 				return "", false
 			}
 			calls = append(calls, j)
+			if !slices.Contains(env, "TEST_TELEMETRY_DIR=/dev/null") {
+				t.Errorf("go env can initialize telemetry: %s", j)
+			}
 			switch {
 			case j == "env GOTOOLCHAIN":
 				for _, e := range env {

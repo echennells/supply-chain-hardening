@@ -4,10 +4,13 @@ package verify
 
 import (
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -203,11 +206,11 @@ func TestD66_EnvInterpreter(t *testing.T) {
 	rep, _ = d66Run(t, d66Case{name: "node trusted", path: "/usr/bin:/work/ws/node_modules/.bin",
 		files: map[string]string{"/usr/bin/npm": "#!/usr/bin/env node\n", "/usr/bin/node": "#!/bin/sh\n", "/work/ws/node_modules/.bin/node": "#!/bin/sh\n"}})
 	d66Check(t, rep, "npm", "", true)
-	if got := envInterpreter("#!/usr/bin/env -S node --no-warnings\n"); got != "node" {
+	if got, _ := probe.EnvInterpreter("#!/usr/bin/env -S node --no-warnings\n"); got != "node" {
 		t.Errorf("env -S: %q", got)
 	}
 	for _, h := range []string{"#!/bin/sh\n", "#!/usr/bin/node\n", "\x7fELF", "#!/usr/bin/env\n", "#!/usr/bin/env ./x\n"} {
-		if got := envInterpreter(h); got != "" {
+		if got, _ := probe.EnvInterpreter(h); got != "" {
 			t.Errorf("%q: %q", h, got)
 		}
 	}
@@ -413,5 +416,304 @@ func TestD66_SkippedUVCounts(t *testing.T) {
 	control, _ := d631Run(t, s)
 	if slices.Contains(control.Result.ToolsSeen, "uv") || rep.Result.Gaps != control.Result.Gaps+1 {
 		t.Errorf("skipped %+v, absent %+v", rep.Result, control.Result)
+	}
+}
+
+func TestProjectAliases(t *testing.T) {
+	const dir = "/work/ws/node_modules/.bin"
+	for _, tc := range []struct {
+		name, wd, path string
+		links          map[string]string
+	}{
+		{"working directory", "/work/alias", dir, map[string]string{"/work/alias": "/work/ws"}},
+		{"search directory", "/work/ws", "/work/tools", map[string]string{"/work/tools": dir}},
+		{"both aliases", "/work/alias", "/work/tools", map[string]string{"/work/alias": "/work/ws", "/work/tools": dir}},
+		{"executable", "/work/ws", "/opt/bin", map[string]string{"/opt/bin/npm": dir + "/npm", "/opt/bin/git": dir + "/git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631All(t)
+			s.workDir = tc.wd
+			s.files[dir+"/npm"] = "#!/bin/sh\n"
+			s.files[dir+"/git"] = "#!/bin/sh\n"
+			s.links = tc.links
+			var ran []string
+			s.ran = &ran
+			rep, env := d631Run(t, d631With(s, map[string]string{"PATH": tc.path + ":/usr/bin"}))
+			d66Check(t, rep, "npm", d66Project, false)
+			if len(d66RanUnder(ran, dir)) != 0 || slices.Contains(ran, "/usr/bin/npm") {
+				t.Errorf("unexpected launch %v", ran)
+			}
+			if len(env) == 0 {
+				t.Fatal("unrelated tools skipped")
+			}
+			for tool, vars := range env {
+				for _, v := range vars {
+					if strings.HasPrefix(v, "PATH=") && (strings.Contains(v, dir) || strings.Contains(v, tc.path+":")) {
+						t.Fatalf("%s inherited project path %s", tool, v)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLinkedHomeIsNotAProject(t *testing.T) {
+	s := d631All(t)
+	s.workDir = "/home/u"
+	s.prep = func(tr *testfs.Tree) {
+		if err := os.Rename(tr.Path("/home/u"), tr.Path("/data")); err != nil {
+			t.Fatal(err)
+		}
+		tr.Link("/home/u", "/data", 0, 0)
+		tr.Dir("/data/.local", testfs.UID, testfs.UserGID, 0755)
+		tr.Dir("/data/.local/bin", testfs.UID, testfs.UserGID, 0755)
+		tr.File("/data/.local/bin/npm", "#!/bin/sh\n", testfs.UID, testfs.UserGID, 0755)
+		tr.File("/data/.npmrc", "registry=https://example.invalid/\n", testfs.UID, testfs.UserGID, 0600)
+	}
+	p := trust.User(testfs.UID)
+	s.policy = &p
+	rep, env := d631Run(t, d631With(s, map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"}))
+	if _, ok := env["npm"]; !ok {
+		t.Errorf("home tool was skipped")
+	}
+	if row := findRow(t, rep, "npm repo config override"); row.Status != StatusNA {
+		t.Errorf("home file treated as project: %+v", row)
+	}
+}
+
+func TestFilteredInterpreterDirectory(t *testing.T) {
+	s := d631All(t)
+	for _, p := range []string{"/early/git", "/work/ws/node_modules/.bin/git", "/runtime/node", "/usr/bin/node"} {
+		s.files[p] = "#!/bin/sh\n"
+	}
+	s.files["/usr/bin/npm"] = "#!/usr/bin/env node\n"
+	s.links = map[string]string{"/runtime/git": "/work/ws/node_modules/.bin/git"}
+	rep, seen := d631Run(t, d631With(s, map[string]string{"PATH": "/early:/runtime:/usr/bin"}))
+	if _, ok := seen["npm"]; ok {
+		t.Fatal("ran with another interpreter")
+	}
+	if row := findRow(t, rep, "npm age gate"); row.Status != StatusGAP || !strings.Contains(row.Detail, "excluded") {
+		t.Errorf("%+v", row)
+	}
+}
+
+func TestD66FallbackInterpreter(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, project := range []bool{false, true} {
+		files := map[string]string{
+			"/home/u/tool/python3.12": "#!/bin/sh\n",
+		}
+		if project {
+			files["/home/u/tool/.git"] = "fixture"
+		}
+		links := map[string]string{"/home/u/.local/bin/python3.12": "/home/u/tool/python3.12"}
+		seen := false
+		files["/usr/bin/poetry"] = "#!/usr/bin/env python3.12\n"
+		d58RunWith(t, nil, nil, files, links, func(o *Options) {
+			o.RunToolFn = func(bin string, _ []string, _ ...string) (string, bool) {
+				if strings.HasSuffix(bin, "/poetry") {
+					seen = true
+				}
+				return "Poetry (version 2.5.3)", true
+			}
+		})
+		if seen == project {
+			t.Errorf("project=%t queried Poetry=%t", project, seen)
+		}
+	}
+}
+
+func TestD66OmittedInterpreterDirectory(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, unsafe := range []bool{false, true} {
+		target := "/home/u/installed"
+		if unsafe {
+			target += ":extra"
+		}
+		files := map[string]string{
+			"/usr/bin/poetry":            "#!/usr/bin/env python3.12\n",
+			target + "/python3.12":       "#!/bin/sh\n",
+			"/home/u/project/python3.12": "#!/bin/sh\n",
+			"/home/u/project/.git":       "fixture",
+		}
+		links := map[string]string{
+			"/home/u/alias":                 target,
+			"/home/u/.local/bin/python3.12": "/home/u/project/python3.12",
+		}
+		seen := false
+		d58RunWith(t, nil, map[string]string{"PATH": "/home/u/alias:/usr/bin"}, files, links, func(o *Options) {
+			o.RunToolFn = func(bin string, _ []string, _ ...string) (string, bool) {
+				if strings.HasSuffix(bin, "/poetry") {
+					seen = true
+				}
+				return "Poetry (version 2.5.3)", true
+			}
+		})
+		if seen == unsafe {
+			t.Errorf("unsafe=%t queried Poetry=%t", unsafe, seen)
+		}
+	}
+}
+
+func TestD66ChildPathInterpreterChain(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, project := range []bool{false, true} {
+		files := map[string]string{
+			"/home/u/helper/python":     "#!/usr/bin/env python3.12\n",
+			"/home/u/helper/python3.12": "#!/missing/interpreter\n",
+			"/home/u/later/python3.12":  "#!/bin/sh\n",
+			"/usr/bin/poetry":           "#!/bin/sh\npython --version\n",
+		}
+		if project {
+			files["/home/u/later/.git"] = "fixture"
+		}
+		links := map[string]string{"/home/u/bin/python3.12": "/home/u/later/python3.12"}
+		seen := false
+		env := map[string]string{"PATH": "/usr/bin:/home/u/helper:/home/u/bin"}
+		d58RunWith(t, nil, env, files, links, func(o *Options) {
+			o.RunToolFn = func(bin string, child []string, _ ...string) (string, bool) {
+				if strings.HasSuffix(bin, "/poetry") {
+					for _, v := range child {
+						if path, ok := strings.CutPrefix(v, "PATH="); ok {
+							seen = true
+							if strings.Contains(path, "/home/u/bin") == project {
+								t.Errorf("project=%t wrong interpreter directory selection", project)
+							}
+						}
+					}
+				}
+				return "Poetry (version 2.5.3)", true
+			}
+		})
+		if !seen {
+			t.Fatal("expected installed Poetry")
+		}
+	}
+}
+
+func TestD66DirectToolInOmittedDirectory(t *testing.T) {
+	testfs.RequireRoot(t)
+	files := map[string]string{
+		"/home/u/first/python3.12":    "#!/missing/interpreter\n",
+		"/home/u/bin/poetry":          "#!/usr/bin/env python3.12\n",
+		"/home/u/bin/python3.12":      "#!/bin/sh\n",
+		"/home/u/checkout/npm":        "#!/bin/sh\n",
+		"/home/u/checkout/python3.12": "#!/bin/sh\n",
+		"/home/u/checkout/.git":       "fixture",
+	}
+	links := map[string]string{
+		"/home/u/bin/npm":          "/home/u/checkout/npm",
+		"/home/u/later/python3.12": "/home/u/checkout/python3.12",
+	}
+	env := map[string]string{"PATH": "/home/u/first:/home/u/bin:/home/u/later"}
+	seen := false
+	d58RunWith(t, nil, env, files, links, func(o *Options) {
+		o.RunToolFn = func(bin string, child []string, _ ...string) (string, bool) {
+			if strings.HasSuffix(bin, "/poetry") {
+				for _, v := range child {
+					if path, ok := strings.CutPrefix(v, "PATH="); ok {
+						seen = true
+						if strings.Contains(path, "/home/u/later") {
+							t.Error("project interpreter left on child PATH")
+						}
+					}
+				}
+			}
+			return "Poetry (version 2.5.3)", true
+		}
+	})
+	if !seen {
+		t.Fatal("expected installed Poetry")
+	}
+}
+
+func TestD66_DirectInterpreter(t *testing.T) {
+	for _, tc := range []struct {
+		name, interpreter string
+		allow             bool
+	}{
+		{"outside", "/opt/bin/installed", true},
+		{"checkout", "/work/ws/bin/runner", false},
+		{"link", "/opt/bin/alias", false},
+		{"nested", "/opt/bin/launcher", false},
+		{"relative", "./runner", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, ran := d66Run(t, d66Case{path: "/usr/bin", user: true, files: map[string]string{
+				"/usr/bin/npm":        "#!" + tc.interpreter + "\n",
+				"/opt/bin/installed":  "fixture",
+				"/opt/bin/launcher":   "#!/opt/bin/alias\n",
+				"/work/ws/.git/HEAD":  "fixture",
+				"/work/ws/bin/runner": "fixture",
+			}, prep: func(tr *testfs.Tree) { tr.Link("/opt/bin/alias", "/work/ws/bin/runner", 0, 0) }})
+			row := findRow(t, r, "npm age gate")
+			if slices.Contains(ran, "/usr/bin/npm") != tc.allow || (row.Status == StatusGAP) == tc.allow || strings.Contains(row.Detail, "/work/ws") {
+				t.Errorf("unexpected interpreter selection: %+v", row)
+			}
+		})
+	}
+}
+
+// Use the kernel's read permissions. The verifier's tool runner is a spy,
+// so the fixture never starts an executable from the fake filesystem.
+func TestD66HeaderAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		launcher, helper uint32
+		wantQuery        bool
+	}{
+		{"readable", 0755, 0755, true},
+		{"launcher", 0111, 0755, false},
+		{"helper", 0755, 0111, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc", "/home", "/home/u", "/work", "/usr", "/usr/bin", "/opt", "/opt/bin")
+			tr.File("/usr/bin/env", "fixture", 0, 0, 0755)
+			tr.File("/usr/bin/npm", "#!/usr/bin/env node\n", 0, 0, tc.launcher)
+			tr.File("/opt/bin/node", "fixture", 0, 0, tc.helper)
+			want := "blocked"
+			if tc.wantQuery {
+				want = "asked"
+			}
+			if out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHeaderAccessChild", tr.Root, want, tc.name); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestHeaderAccessChild(t *testing.T) {
+	args := testfs.ChildArgs(t)
+	r, err := trust.Open(args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, p := range []string{"/usr/bin/npm", "/opt/bin/node"} {
+		if _, exec, err := r.Look(p); err != nil || !exec {
+			t.Fatalf("expected executable %s, got %v", p, err)
+		}
+	}
+	c := runCtx{opts: Options{Resolver: r}, projects: probe.NewProjectPaths(r, "/home/u", "/work")}
+	bad := c.projects.UnsafeChildDirs([]string{"/opt/bin"}, c.interpreterHead)
+	if bad["/opt/bin"] != (args[2] == "helper") {
+		t.Fatal("unexpected helper directory decision")
+	}
+	asked := false
+	rep := Run(Options{
+		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(testfs.UID), EUID: testfs.UID,
+		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work", Hostname: "h", Now: fixedNow,
+		Env: map[string]string{"PATH": "/usr/bin:/opt/bin"},
+		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
+			if strings.HasSuffix(bin, "/usr/bin/npm") {
+				asked = true
+			}
+			return "", false
+		},
+	})
+	row := findRow(t, rep, "npm age gate")
+	if asked != (args[1] == "asked") || !asked && (row.Status != StatusGAP || !strings.Contains(row.Detail, "decision 66")) {
+		t.Fatalf("asked=%v, got %+v", asked, row)
 	}
 }

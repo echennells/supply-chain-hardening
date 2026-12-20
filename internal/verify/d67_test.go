@@ -168,15 +168,11 @@ func TestD67_SharedCopyInterpreter(t *testing.T) {
 // Decision 67: root's side keeps the strict trust policy. As root, verify
 // runs nothing and reads no session PATH, with every shared tool directory
 // there (CONTROL: as the user the same tree runs the Homebrew npm), and
-// Resolver.Peek, the unjudged read that finds the shell's copy, is called
-// from shellFile alone, which refuses on root's side
-// (TestD67_ShellFileNotForRoot). Apply's own tool discovery is probe's,
-// which keeps the strict policy for every tool it runs
-// (TestProbeRefusesSharedToolDirs); Resolver.Look is called from verify's
-// hasMarker and from probe's onPath, decision 68's Maven, Gradle and NuGet
-// gates, which run nothing and which probe.Run never reaches as root
-// (TestRunAsRootReturnsEmpty). CONTROL: on 367e5f6 the root and user runs
-// pass as here; Peek is new there.
+// only shellFile may use Peek to read bytes (TestD67_ShellFileNotForRoot).
+// User-side project exclusion uses metadata only. Discovery retains the
+// strict policy for every executable (TestProbeRefusesSharedToolDirs).
+// Neither the project checks nor decision 68's presence checks can run
+// through probe.Run as root (TestRunAsRootReturnsEmpty).
 func TestD67_RootSideStaysStrict(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
@@ -231,7 +227,14 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Peek" || sel.Sel.Name == "Look") {
-						callers[sel.Sel.Name] = append(callers[sel.Sel.Name], pkg+"."+fd.Name.Name)
+						caller := pkg + "." + fd.Name.Name
+						callers[sel.Sel.Name] = append(callers[sel.Sel.Name], caller)
+						if sel.Sel.Name == "Peek" && caller == "internal/probe.location" {
+							size, ok := call.Args[1].(*ast.BasicLit)
+							if !ok || size.Kind != token.INT || size.Value != "0" {
+								t.Error("project path checks must never read file contents")
+							}
+						}
 					}
 				}
 				return true
@@ -242,11 +245,11 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/verify.shellFile"}) {
-		t.Errorf("Peek is called from %v, want internal/verify.shellFile alone", got)
+	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/probe.location", "internal/verify.shellFile"}) {
+		t.Errorf("Peek is called from %v, want only probe.location and verify.shellFile", got)
 	}
-	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/verify.hasMarker"}) {
-		t.Errorf("Look is called from %v, want internal/probe.onPath and internal/verify.hasMarker alone", got)
+	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker"}) {
+		t.Errorf("Look is called from %v, want only probe.onPath and probe.hasMarker", got)
 	}
 }
 

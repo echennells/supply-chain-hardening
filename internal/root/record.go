@@ -376,6 +376,9 @@ func ReadRecord(r *trust.Resolver, allow Allowlist) (rec Record, found bool, err
 		return newRecord(), false, err
 	}
 	defer d.Close()
+	if err := safefs.CheckPending(d); err != nil {
+		return newRecord(), true, err
+	}
 	meta, err := safefs.Stat(d, RecordName)
 	if err != nil {
 		return newRecord(), false, err
@@ -659,6 +662,9 @@ func loadRecord(e *Executor) (rec Record, prev recordPrev, problem error) {
 	if !e.Allow.Resolves(RecordDir, d.Path()) {
 		return rec, prev, fmt.Errorf("%s resolves to %s, not to the allowlisted directory", trust.Quote(RecordDir), trust.Quote(d.Path()))
 	}
+	if err := safefs.CheckPending(d); err != nil {
+		return rec, prev, err
+	}
 	// XF1-3: a preview as another account does not try to read it. A run
 	// that may write still does, and fails, so it never writes a record
 	// without the private hashes.
@@ -900,7 +906,9 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 			// that setting from a file whose recorded hash still matches.
 			firstNpmCopy := entry.BackupHasBlock && (prev.Prior == PriorAbsent || prev.Prior == PriorMergedNpmrc)
 			postApplyBackup := entry.Prior == PriorBackup && (editedAfterApply || prev.Prior == PriorPreexisting || firstNpmCopy)
-			if postApplyBackup && prev.Prior == PriorPreexisting && prev.HasPriorMeta() {
+			// An edit belongs to its own copy. Applying older permissions
+			// to those bytes could disclose previously private settings.
+			if postApplyBackup && !editedAfterApply && prev.Prior == PriorPreexisting && prev.HasPriorMeta() {
 				// XR1-3: the copy is of the file as the first apply left it;
 				// the owner, group and mode it had before sch are the ones
 				// recorded then.

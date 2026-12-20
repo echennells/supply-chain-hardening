@@ -10,6 +10,9 @@ import (
 
 func TestAllowlist(t *testing.T) {
 	a := DefaultAllowlist()
+	if _, ok := a.Match(OpEnsureDir, RootHome+"/.composer"); ok != (runtime.GOOS == "linux") {
+		t.Error("legacy Composer directory must be Linux-only")
+	}
 	for _, r := range a.Rules {
 		if r.Dir && len(r.Names) == 0 {
 			t.Errorf("%s: a directory rule with no names (any name) is not allowed", r.Path)
@@ -50,7 +53,7 @@ func TestAllowlist(t *testing.T) {
 		{OpWriteFile, "/home/u/.npmrc"},
 		{OpWriteFile, RootHome + "/.ssh/authorized_keys"},
 		{OpWriteFile, RootHome + "/.bashrc"},
-		{OpEnsureDir, RootHome + "/.composer"},
+		{OpEnsureDir, RootHome + "/.composer/vendor"},
 		{OpMergeEnv, "/etc/profile.d/supply-chain-hardening.sh"},
 	}
 	// Decision 13: the record lives in /var/db on macOS and /var/lib on Linux;

@@ -285,7 +285,7 @@ func TestD54_CaseFoldsASCIIOnly(t *testing.T) {
 func TestD54_CutoffFromEnvNeverPrinted(t *testing.T) {
 	grade := func(src, val string, isUV, fromEnv bool) Row {
 		c := &runCtx{report: &Report{}, opts: Options{Now: fixedNow}, wantHours: 48}
-		c.gradeCutoffRow("pip native age gate", policy.MustVersion("26.3.1"), "26.3.1", src, val, isUV, fromEnv)
+		c.gradeCutoffRow("pip native age gate", policy.MustVersion("26.3.1"), "26.3.1", src, val, isUV, fromEnv, EvidencePresent)
 		return c.report.Rows[0]
 	}
 	for _, src := range []string{"PIP_UPLOADED_PR\u0131OR_TO", "PIP UPLOADED", "/not/a/name", "PIP_UPLOADED_PRIOR_TO"} {

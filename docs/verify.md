@@ -36,9 +36,13 @@ WEAK   PRESENT     npm PATH wrapper                 wrapper installed; callers b
 Every row states **how** it was established, because that is the whole point:
 
 - **FUNCTIONAL** — we ran the protection and observed its behavior. Strongest.
-- **PARSED** — the tool reported the setting back to us. Proves it read the file,
-  recognized the key, and accepted the value — which is what all six failures
-  above violated.
+- **PARSED** — the tool reported the setting. A listing can include keys
+  that the installed version ignores during an install.
+- **STATIC** — sch checked the setting directly. For Composer it uses the
+  tested build identity, local files and session evidence without running
+  Composer or PHP. For pip a rolling session cutoff or a source-build
+  override is evaluated separately from the filtered configuration query. The outcome of a future install
+  remains unobserved.
 - **PRESENT** — a file, tool or settings check. The detail says what the
   verifier found, including missing or unreadable items. This check alone
   cannot confirm enforcement. A file-only check can give `WEAK`. A skipped
@@ -75,12 +79,12 @@ report format from a Node 22 test container: [verify-json-example.json](verify-j
 | `declared_intent_recorded` | The date of the recorded installation, when available. |
 | `min_age_hours` | The age window the host or job promised, in hours. `null` when nothing recorded one. |
 | `result.gaps` | Rows whose status is `GAP`: a protection that was asked for and is not in effect. Non-zero means exit 1. |
-| `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. Either only `PRESENT` evidence, or in effect with a caveat the row states. `--strict` fails on these. |
+| `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. This includes unconfirmed `STATIC` checks for unknown builds, presence alone and protections with a stated caveat. `--strict` fails on these. |
 | `result.ok` | Rows whose status is `OK`: verified at the row's evidence level. |
 | `result.na_design` | `N/A` rows with evidence `BYDESIGN`: this host's configuration (or this job) never asked for it. |
 | `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
 | `result.tools_seen` | The tools that at least one `OK`, `WEAK` or `GAP` row judged, in row order: the first word of the row's protection, with `Socket Firewall` as `sfw`. Rows about the run or the host are not tools: `env layer propagation`, `env JVM user home`, `hardening run record`, `ci id-token exposure`, the `<token> coverage` rows, and `python startup hooks`, a scan that runs wherever a system Python is. `npq` and `sfw`, whose absence is itself a `GAP` row on `role`, count only when they are installed. |
-| `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
+| `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `STATIC`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
 
 The counts are tallied from `rows`, so they always add up:
 `gaps + weaks + ok + na_design + na_absent` is the number of rows.
@@ -116,11 +120,21 @@ every uv on this `PATH` is 0.9.17 or newer: older ones reject the whole file. A
 uv under the working directory, or in a directory other accounts can write, is
 not run to ask; it keeps the row from `OK`.
 
-A pip `uploaded-prior-to` duration is `OK` only as whole days (`P2D`) on pip
-26.1 or newer, and `WEAK` below 26.1, as before. Any other duration (`PT48H`,
-`P1W`) is a `GAP` on 26.1 and later: MEASURED on pip 26.1.2, 26.2.2 and 26.3,
-pip refuses it and every `pip install` exits 2. A pip that refuses its value
-gets that `GAP` too, not the one for a pip too old to have the setting.
+In `sch verify`, a whole-day `uploaded-prior-to` duration such as `P2D`
+can earn `OK` on pip 26.1 or newer if it covers the requested window.
+pip 26.0 accepts a date but rejects relative durations. Earlier versions
+lack the option. Both cases give a duration a `GAP`. The tested pip
+26.1.2, 26.2.2 and 26.3 releases rejected `PT48H` and `P1W` at install time.
+
+For the settings query alone, sch clears pip's user, site, global and
+isolated selectors so `[config]` preferences do not hide another scope.
+It directs pip's query log to `/dev/null` because the listing can contain
+credentials. It leaves the caller's environment untouched.
+The pip check also considers overrides reported under `[:env:]` in a
+configuration file. In the session, `PIP_NO_BINARY=:none:` alone clears
+the request for source packages. It leaves an existing wheel requirement
+in force. `PIP_ONLY_BINARY=:none:` clears the wheel requirement. If a
+file lists source exceptions, the verifier still reports the conflict.
 
 After `harden.sh --home-only`, the fixes
 the rows give say to re-run it in that mode. Two kinds of row change there,
@@ -229,7 +243,8 @@ Measured to read only settings in a project, so still asked there: npm 9.2.0,
 does not apply to npm itself), uv 0.13.9 (`pip list --show-settings` never
 starts the project's `.venv` interpreter, which a plain `uv pip list` does),
 Bundler 4.1.0 (`config get` and `--version` do not evaluate the `Gemfile`, which
-`bundle check` does), and composer with `--no-plugins` and no project file.
+`bundle check` does), and the shell verifier’s Composer query with `--no-plugins` and no project file.
+The Go CLI identifies Composer archives without running Composer or PHP.
 `gradle --version` (8.14.3, 9.2.1) reads neither `org.gradle.jvmargs` nor
 `org.gradle.java.home`, and deno 2.9.8's `--version` and argument checks read no
 `deno.json`; both are asked from `/` anyway.

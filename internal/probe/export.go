@@ -5,6 +5,7 @@ package probe
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -63,9 +64,10 @@ func LookPath(r *trust.Resolver, pol trust.Policy, rootHost, name string, dirs [
 	if r == nil || name == "" || strings.ContainsRune(name, '/') {
 		return "", ""
 	}
+	search := toolSearch{r: r, pol: pol, rootHost: rootHost}
 	for _, d := range dirs {
 		cand := filepath.Join(d, name)
-		if bin := resolveUserExec(r, pol, rootHost, cand); bin != "" {
+		if bin := search.resolveUserExec(cand); bin != "" {
 			return cand, bin
 		}
 	}
@@ -107,6 +109,16 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 	return env
 }
 
+// PnpmProbeEnv disables pnpmfile hooks in the child, including during
+// --version. pnpm 10 uses the npm prefix and newer releases use pnpm.
+// Setting these on the command line is too late for some startup paths.
+func PnpmProbeEnv(child []string) []string {
+	return append(slices.Clone(child), "npm_config_ignore_pnpmfile=true", "pnpm_config_ignore_pnpmfile=true")
+}
+
+// ToolOutputLimit is the stdout cap. A result this long may be truncated.
+const ToolOutputLimit = maxOutput
+
 // RunTool runs a trusted executable at an explicit absolute path in "/" with
 // childEnv, bounded time, WaitDelay, and 64 KiB stdout cap. Refuses immediately
 // when euid == 0 (decision 1, rule 1.4).
@@ -130,9 +142,4 @@ func ExtractSemver(s string) (policy.Version, string, bool) {
 // ParseMajorMinor parses the first X.Y or X.Y.Z version substring.
 func ParseMajorMinor(s string) *policy.Version {
 	return parseMajorMinorPtr(s)
-}
-
-// ParseComposerVersion parses Composer's version line.
-func ParseComposerVersion(s string) *policy.Version {
-	return parseComposerVersion(s)
 }

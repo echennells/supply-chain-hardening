@@ -262,7 +262,7 @@ var codeSwitches = []codeSwitch{
 			return v == "/dev/null" || c.mayExist(v) // pip's os.devnull
 		}},
 	{name: "POETRY_CONFIG_DIR", exact: true, file: true, does: "Poetry reads its config.toml there", rows: poetryRows,
-		when: func(c *runCtx, _ string) bool { return !c.sameDir("POETRY_CONFIG_DIR", c.xdg, "pypoetry") }},
+		when: func(c *runCtx, _ string) bool { _, dir := c.pythonDirs(); return !c.sameDir("POETRY_CONFIG_DIR", dir) }},
 	{name: "COMPOSER_HOME", exact: true, file: true, does: "Composer reads its global config.json there", rows: composerRows},
 	{name: "COMPOSER", exact: true, file: true, does: "Composer reads that composer.json's config", rows: composerRows[1:]},
 	{name: "BUNDLE_USER_CONFIG", exact: true, file: true, does: bundleUser, rows: bundlerRows,
@@ -736,6 +736,9 @@ func corepackFound(c *runCtx, row string) bool {
 	tool := "pnpm"
 	switch {
 	case strings.HasPrefix(row, "yarn "):
+		if c.yarnCorepack && c.checkedTools["yarn"] != "" {
+			return true
+		}
 		tool = "yarn"
 	case strings.HasPrefix(row, "npm "):
 		tool = "npm"
@@ -863,7 +866,7 @@ func (c *runCtx) pnpmOwn(key string) string {
 	}
 	v := ""
 	if bin := c.pnpmBin; bin != "" {
-		if out, ok := c.runTool(bin, c.childEnv, "config", "get", key); ok {
+		if out, ok := c.runPnpm(bin, "config", "get", key); ok {
 			if l := strings.TrimSpace(firstLine(out)); l != "undefined" {
 				v = l
 			}

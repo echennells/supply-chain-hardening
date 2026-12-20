@@ -55,11 +55,11 @@ func TestReferenceXDGSettings(t *testing.T) {
 	d631Base(t, s, d631Need...)
 	// Even an empty desktop variable selects Composer's XDG layout.
 	s.files["/home/u/.config/composer/config.json"] = s.files["/home/u/.composer/config.json"]
+	// Make a fallback to the legacy file observable.
+	s.files["/home/u/.composer/config.json"] = "{"
 	for _, name := range []string{"XDG_BIN_HOME", "XDG_DESKTOP_DIR"} {
-		rep, calls := d631Run(t, d631With(s, map[string]string{name: ""}))
-		if zfu3Row(rep, "composer config in effect").Status != StatusOK || !slices.ContainsFunc(calls["composer"], func(v string) bool {
-			return strings.HasPrefix(v, "XDG_CONFIG_HOME=") && strings.HasSuffix(v, "/home/u/.config")
-		}) {
+		rep, _ := d631Run(t, d631With(s, map[string]string{name: ""}))
+		if zfu3Row(rep, "composer config in effect").Status != StatusOK {
 			t.Errorf("%s: missing Composer XDG configuration", name)
 		}
 	}

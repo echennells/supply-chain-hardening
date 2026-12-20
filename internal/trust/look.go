@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"io"
 	"os"
 	"strings"
 
@@ -29,16 +30,17 @@ type Peeked struct {
 	HostPath string // Path on the host
 	Info     Info
 	Exec     bool   // as Look's exec
-	Head     []byte // up to n bytes from the start of the regular file found
+	Head     []byte // nil if not requested or unreadable, non-nil on a successful read
 }
 
 // Peek is Look, and also reports where the lookup ended and up to n bytes
 // from the start of the regular file it found there, read through a
 // descriptor opened (O_NOFOLLOW, O_NONBLOCK) from the walk's own directory
 // descriptor; no bytes when this process may not read it or it changed under
-// the walk. Like Look it judges no owner or mode: it is for user-side verify
-// only, which asks the copy of a tool the shell would run whoever could write
-// its directory (decision 67). Root's rules never call it.
+// the walk. Like Look it judges no owner or mode. User-side verification
+// uses it to identify the shell's copy (decision 67). User-side discovery
+// uses it to exclude project paths and still requires a separate trust
+// check on executable paths. Root's rules never call it.
 func (r *Resolver) Peek(path string, n int) (Peeked, error) {
 	return r.look(path, n)
 }
@@ -150,6 +152,9 @@ func readHead(dirfd int, name, where string, info Info, n int) []byte {
 		return nil
 	}
 	buf := make([]byte, n)
-	m, _ := f.ReadAt(buf, 0)
+	m, err := f.ReadAt(buf, 0)
+	if (err != nil && err != io.EOF) || int64(m) < min(info.Size, int64(n)) {
+		return nil
+	}
 	return buf[:m]
 }

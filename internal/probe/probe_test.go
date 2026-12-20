@@ -51,6 +51,9 @@ func TestRunAsRootReturnsEmpty(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/should-not-read")
 	t.Setenv("JAVA_HOME", "/opt/jdk")
 
+	if UserWorkDir() != "" {
+		t.Fatal("working directory available as root")
+	}
 	r := Run(res, trust.Root(), "/root")
 	if r.Probed || r.NpmVersion != nil || r.XDGConfigHome != "" || r.HasMaven || r.HasGradle || r.HasDotnet {
 		t.Fatalf("Run as root returned non-empty result: %+v", r)
@@ -103,9 +106,10 @@ exit 1
 	writeFakeTool(t, hostBin, "pnpm", `echo "10.34.6-beta.1"`)
 	writeFakeTool(t, hostBin, "yarn", `echo "4.9.4-canary.0"`)
 	writeFakeTool(t, hostBin, "bun", `echo "1.2.23-rc.1"`)
-	// Apt Composer format (omits "version") with a leading warning line.
-	writeFakeTool(t, hostBin, "composer", `echo "Do not run Composer as root!"; echo "Composer 2.7.1 2024-02-09 15:26:28"`)
-	writeFakeTool(t, hostBin, "poetry", `echo "Poetry (version 2.3.1-alpha.1)"`)
+	writeFakeTool(t, hostBin, "composer", `echo "Composer version 2.7.7"`)
+	writeFakeTool(t, hostBin, "poetry", `
+[ "$*" = "--no-plugins --version" ] && [ -z "$COMPOSER_ALLOW_SUPERUSER" ] || exit 1
+echo "Poetry (version 2.3.1-alpha.1)"`)
 	writeFakeTool(t, hostBin, "bundle", `echo "Bundler version 2.4.20"`)
 	writeFakeTool(t, hostBin, "python3", `
 if [ "$1" = "--version" ]; then echo "Python 3.10.12"; exit 0; fi
@@ -152,7 +156,7 @@ exit 1
 		nPrefixRoot: "/no-n",
 	}
 
-	r := runWith(resolver, pol, home, 1000, env, sys)
+	r := runWith(resolver, pol, home, "/", 1000, env, sys)
 	if !r.Probed {
 		t.Fatal("expected Probed=true")
 	}
@@ -168,7 +172,10 @@ exit 1
 	checkVer("pnpm", r.PnpmVersion, "10.34.6")
 	checkVer("yarn", r.YarnVersion, "4.9.4")
 	checkVer("bun", r.BunVersion, "1.2.23")
-	checkVer("composer", r.ComposerVersion, "2.7.1")
+	if !r.ComposerUnknown || r.ComposerVersion != nil {
+		t.Errorf("launcher treated as a tested Composer")
+	}
+
 	checkVer("poetry", r.PoetryVersion, "2.3.1")
 	checkVer("bundler", r.BundlerVersion, "2.4.20")
 	checkVer("python3", r.PythonVersion, "3.10.12")
@@ -229,9 +236,7 @@ exit 1
 		"pnpm exotic-dependency blocking",
 		"Yarn publish-age gate",
 		"bun minimumReleaseAge",
-		"Composer audit blocking",
-		"COMPOSER_SKIP_SCRIPTS",
-		"Composer publish-age gate",
+		"Composer version unconfirmed",
 		"Poetry publish-age gate",
 		"Bundler publish-age gate",
 		"pip native age gate",
@@ -283,7 +288,7 @@ func TestProbeRefusesSharedToolDirs(t *testing.T) {
 		nPrefixRoot: "/usr/local",
 	}
 	env := map[string]string{"PATH": "/opt/homebrew/bin:/opt/hostedtoolcache/bin:/usr/local/bin:/usr/bin"}
-	got := runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+	got := runWith(res, trust.User(testfs.UID), "/home/u", "/", testfs.UID, env, sys)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("a tool from a shared directory ran")
 	}
@@ -296,7 +301,7 @@ func TestProbeRefusesSharedToolDirs(t *testing.T) {
 	// CONTROL: ~/setup-pnpm's pnpm is probed.
 	tr.File("/home/u/setup-pnpm/node_modules/.bin/pnpm", "#!/bin/sh\necho 11.2.0\n", testfs.UID, testfs.UserGID, 0o755)
 	env["PATH"] = "/home/u/setup-pnpm/node_modules/.bin:" + env["PATH"]
-	got = runWith(res, trust.User(testfs.UID), "/home/u", testfs.UID, env, sys)
+	got = runWith(res, trust.User(testfs.UID), "/home/u", "/", testfs.UID, env, sys)
 	if got.PnpmVersion == nil || got.PnpmVersion.String() != "11.2.0" {
 		t.Fatalf("CONTROL: ~/setup-pnpm's pnpm = %v; want 11.2.0", got.PnpmVersion)
 	}
@@ -349,7 +354,7 @@ func TestProbeRefusesUntrustedTools(t *testing.T) {
 		nPrefixRoot: "/usr/local",
 	}
 
-	got := runWith(res, pol, "/home/u", testfs.UID, env, sys)
+	got := runWith(res, pol, "/home/u", "/", testfs.UID, env, sys)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("untrusted binary was executed during probe")
 	}

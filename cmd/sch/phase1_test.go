@@ -109,20 +109,20 @@ func TestHomeOnlyHonorsInsideHomeToolDirs(t *testing.T) {
 		XDGConfigHome:   "/home/u/.xdg",
 		ComposerVersion: &cv,
 	}
-	_, extra := composerConfigDirs(r, trust.Root(), "/home/u", prCompXDG, true)
+	_, extra, _ := composerConfigDirs(r, trust.Root(), "/home/u", prCompXDG, true)
 	if extra != "/home/u/.xdg/composer" {
 		t.Errorf("P1R1-1 --home-only Composer XDG extra = %q; want /home/u/.xdg/composer", extra)
 	}
 	prCompXDGOut := prCompXDG
 	prCompXDGOut.XDGConfigHome = "/home/u2/.xdg"
-	if _, extraOut := composerConfigDirs(r, trust.Root(), "/home/u", prCompXDGOut, true); extraOut != "" {
+	if _, extraOut, _ := composerConfigDirs(r, trust.Root(), "/home/u", prCompXDGOut, true); extraOut != "" {
 		t.Errorf("CONTROL --home-only Composer outside XDG extra = %q; want empty", extraOut)
 	}
 	// P1R2-2 (r2-p1-composer-out-fallthrough): COMPOSER_HOME outside $HOME must
 	// NOT fall through to XDG_CONFIG_HOME inside $HOME under --home-only.
 	prCompOutWithXDGIn := prCompXDG
 	prCompOutWithXDGIn.ComposerHome = "/opt/comp"
-	if _, extraFall := composerConfigDirs(r, trust.Root(), "/home/u", prCompOutWithXDGIn, true); extraFall != "" {
+	if _, extraFall, _ := composerConfigDirs(r, trust.Root(), "/home/u", prCompOutWithXDGIn, true); extraFall != "" {
 		t.Errorf("COMPOSER_HOME outside fell through to inside XDG: extra=%q; want empty", extraFall)
 	}
 }
@@ -135,12 +135,12 @@ func TestComposerFallbackWithoutEtcXDG(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	base, _ := composerConfigDirs(r, trust.Root(), "/home/u", probe.Result{Probed: true}, true)
+	base, _, _ := composerConfigDirs(r, trust.Root(), "/home/u", probe.Result{Probed: true}, true)
 	if base != "/home/u/.composer" {
 		t.Fatalf("without /etc/xdg or XDG_*: got %s; want /home/u/.composer", base)
 	}
 	// CONTROL: with /etc/xdg present, default stays ~/.config/composer.
-	baseXDG, _ := composerConfigDirs(r, trust.Root(), "/home/u", probe.Result{Probed: true, HasEtcXDG: true}, true)
+	baseXDG, _, _ := composerConfigDirs(r, trust.Root(), "/home/u", probe.Result{Probed: true, HasEtcXDG: true}, true)
 	if baseXDG != "/home/u/.config/composer" {
 		t.Fatalf("CONTROL with /etc/xdg: got %s; want /home/u/.config/composer", baseXDG)
 	}

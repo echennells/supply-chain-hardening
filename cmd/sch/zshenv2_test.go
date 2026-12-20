@@ -122,7 +122,7 @@ func TestZSH1_2DefaultApplyLeavesAHostZshenvAlone(t *testing.T) {
 	if !strings.Contains(line, "symbolic link") || !strings.Contains(line, "--env-layer=false") {
 		t.Fatalf("no kept line for /etc/zshenv naming --env-layer=false:\n%s", out)
 	}
-	if !tr.Exists("/etc/npmrc") || !tr.Exists("/etc/pip.conf") || !tr.Exists("/var/roothome/.npmrc") {
+	if !tr.Exists("/etc/npmrc") || !tr.Exists(root.PipConfigDir+"/pip.conf") || !tr.Exists("/var/roothome/.npmrc") {
 		t.Fatalf("the rest was not applied:\n%s", out)
 	}
 	if st, _ := tr.Stat(root.ZshenvPath); st == nil || st.Mode&0o170000 != 0o120000 {

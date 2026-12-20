@@ -68,7 +68,7 @@ func (c *runCtx) pnpmStrictOff(bin string, ver policy.Version, verStr string) st
 		// every file (MEASURED).
 		return ""
 	}
-	out, ok := c.runTool(bin, c.childEnv, "config", "get", "minimumReleaseAgeStrict")
+	out, ok := c.runPnpm(bin, "config", "get", "minimumReleaseAgeStrict")
 	switch v := strings.TrimSpace(firstLine(out)); {
 	case !ok:
 		return fmt.Sprintf("pnpm %s did not report minimumReleaseAgeStrict, so whether it installs a release younger than the gate where no older one fits is not known (decision 48)", verStr)

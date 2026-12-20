@@ -36,6 +36,7 @@ const (
 const (
 	EvidenceFunctional = "FUNCTIONAL"
 	EvidenceParsed     = "PARSED"
+	EvidenceStatic     = "STATIC"
 	EvidencePresent    = "PRESENT"
 	EvidenceByDesign   = "BYDESIGN"
 	EvidenceAbsentRole = "-"
@@ -329,7 +330,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	if !opts.Verbose {
 		fmt.Fprintln(w, "(one-line summaries — run with --verbose for the full rationale, or --json for machine output)")
 	}
-	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported the setting back · PRESENT = file, tool or settings check (enforcement unverified).")
+	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported the setting back · STATIC = setting checked directly by sch · PRESENT = file, tool or settings check (enforcement unverified).")
 	if r.Scope == rootHomeScope {
 		cfg, tools := r.GapCounts()
 		fmt.Fprintf(w, "RESULT: %d file gap(s), %d runtime check(s) unconfirmed. See %s\n", cfg, tools, r.ExplainedIn)
@@ -349,7 +350,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		if wp == r.Result.Weaks {
 			fmt.Fprintf(w, "        %d row(s) WEAK, all verified only as PRESENT — not evidence of enforcement.\n", r.Result.Weaks)
 		} else {
-			fmt.Fprintf(w, "        %d row(s) WEAK — not counted as coverage: %d verified only as PRESENT, the rest parsed or observed with a caveat the row states.\n", r.Result.Weaks, wp)
+			fmt.Fprintf(w, "        %d row(s) WEAK — not counted as coverage: %d verified only as PRESENT, the rest checked with a caveat the row states.\n", r.Result.Weaks, wp)
 		}
 	}
 	if r.Result.NADesign > 0 {

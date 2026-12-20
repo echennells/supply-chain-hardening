@@ -196,7 +196,13 @@ func TestZeroStepRunWritesNothing(t *testing.T) {
 		t.Fatalf("the damaged record went unreported: %+v", rs)
 	}
 	tr.SameSnapshot(before)
-	// CONTROL: a run with a step makes both, and rewrites the record.
+	// A nonempty apply must also preserve unreadable history.
+	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "refused:cannot be parsed", "refused:cannot be parsed", "refused:cannot be parsed")
+	tr.SameSnapshot(before)
+	// Control: the same steps on a fresh installation write both.
+	if err := os.Remove(tr.Path(recordAbs)); err != nil {
+		t.Fatal(err)
+	}
 	want(t, ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, EnvLayer: true}, Facts{}), "created", "created", "updated")
 	if !tr.Exists(lockAbs) || readRecord(t, tr).Schema != rootRecordSchema {
 		t.Fatal("CONTROL: a run with a step wrote no lock file or record")

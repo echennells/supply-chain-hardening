@@ -11,6 +11,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -27,6 +28,7 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time) (R
 		return Report{}, errors.New("cannot check HOME under the read-only home rules")
 	}
 	base := h.Path()
+	pendingErr := safefs.CheckPending(h)
 	h.Close()
 	if base == "/" {
 		return Report{}, errors.New("HOME resolves to the filesystem root")
@@ -45,7 +47,9 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time) (R
 	}
 	rep := Report{Surface: "role", Scope: rootHomeScope, ExplainedIn: "docs/v3/not-confirmed.md", Generated: reportTimestamp(now)}
 	var rec root.Record
-	if raw, ok := read(UserRecordPath(filepath.Join(home, ".config")), 1<<20); ok {
+	if pendingErr != nil {
+		rep.add(StatusGAP, EvidencePresent, "hardening user record", pendingErr.Error(), rowMeta{class: ClassConfig, skipTools: true})
+	} else if raw, ok := read(UserRecordPath(filepath.Join(home, ".config")), 1<<20); ok {
 		if parsed, err := root.ParseRecord(raw); err == nil {
 			rec = parsed
 		}

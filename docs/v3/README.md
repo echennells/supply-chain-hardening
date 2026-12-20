@@ -64,23 +64,175 @@ you intend to use. When a tracked whole file such as Composer's
 is unexplained, review the edit before retrying. Keep a private copy of any
 settings you need.
 
+For root's Composer configuration, an empty configuration object can
+come from Composer itself. Before replacing an unrecorded file that
+matches a managed format, sch saves a private copy for removal. It leaves
+unrecognized personal settings alone. It refuses unsafe ownership,
+unrepresentable permissions and missing recovery files. Review the
+reported path before retrying. If the active directory changes while sch
+still tracks a pre-existing root Composer file, resolve the earlier
+installation before applying in the new directory. This keeps a
+single recovery history for that original.
+
+When root's personal installation and a system installation would both
+manage the same Yarn, Cargo or Composer file in root's home, sch refuses
+the second installation. Accepting a personal overwrite cannot transfer
+ownership between the two records.
+For a personal install, preview removal with `sch remove --home-only --dry-run`
+as root. For a system install, review `sch remove --dry-run` first.
+Each apply marks its own installation as in progress and checks both
+records again before writing settings. If two applies start together,
+one or both can stop. Wait for the other apply to finish before retrying.
+If an unfinished apply left a marker, review the records and backups first.
+If two paths to root's home expose different configuration directories,
+use the canonical home after reviewing both locations.
+
+System removal can affect all accounts. Keep the current installation
+if other accounts still need it. Ordinary users can continue to apply
+their own home-only settings.
+
 A missing user record is normal on first installation. If an existing
 record cannot be read or parsed, or its directory is blocked, `sch` stops
 before applying user settings, even with `--skip-refused`. Check the named
 path and its permissions. Preserve the record and any backups. If saving a
 record fails after files have changed, the command reports a failure.
-Review the changed files before retrying or removing that installation.
+Personal removal uses the same home marker as apply so two removals
+cannot both leave restoration to the other installation. A preview
+does not write a marker. Finish one operation before starting another.
+
+An interrupted apply or personal removal can leave `.sch-apply-pending` in the home or system
+record directory. Stop if you find this marker. Check that no apply is
+running, keep the records and private backups, and compare the changed
+files with those records. Only clear the marker after reconciling the files
+with a known good record or manually restoring the earlier state. A retry
+cannot reconstruct a missing original.
+
+Use the same `XDG_CONFIG_HOME` for apply and remove. For nondefault
+record locations, `~/.sch-config-location` stores a digest of the location.
+If the location changes, restore the earlier environment and preview
+again. Older installations without this marker may need a manual check
+of the original location.
+
+When npm rewrites `.npmrc` and removes the managed block, stop and
+compare it privately with the saved copy. Preserve any newer credentials.
+Repeated apply cannot safely decide which settings to restore. Automatic
+recovery requires the expected block or a verified original.
 
 Keep the original backups while either installation is active. They may
 contain credentials. If a required copy is missing or has changed, restore
 the verified original copy before retrying or review the affected file by
-hand. The record directory itself must be a real directory. A trusted
+hand. If you moved a directory that contains an original file or a
+required copy, put the directory back in its recorded location before
+retrying removal. The affected entry stays in the record for that retry.
+The record directory itself must be a real directory. A trusted
 symlink to the configuration base can still work within the selected scope.
+
+System configuration files with special permission bits cannot be
+recorded for safe removal. Review those files manually.
 
 A byte copy cannot preserve an access control list (ACL). If replacing
 a file would lose those restrictions or inherit a default ACL that prevents
 safe restoration, `sch` refuses the replacement. Keep the access controls
 in place and manage the affected settings manually.
+
+An explicit overwrite of the system pip file requires an original that
+can be restored safely. The generated system policy uses mode 0644.
+Directory permissions can still limit access. The private original is kept
+in a separate 0600 copy. Keep it in place until removal, including when
+changing the waiting period. When Linux reports a separate file mount,
+sch refuses before making a new copy. If a replacement fails after copying,
+check the reported private copy before retrying.
+
+## Python settings
+
+On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
+`~/.config`. Home-only apply skips a configuration directory outside HOME
+and reports which settings were skipped. On macOS the system pip file is
+`/Library/Application Support/pip/pip.conf`. User pip prefers an existing
+`~/Library/Application Support/pip` directory and otherwise uses
+`~/.config/pip`. Separate tool-specific redirects can still change what a
+session reads. An unchanged Poetry file created by sch follows a new
+release window on reapply. Personal files stay under your control.
+
+## What a verification result covers
+
+Run verification from the project and account you intend to use. A tool
+found inside the working tree, including through a directory alias, can
+prevent a safe query. Verification also withholds a query when the
+launcher or an interpreter it locates cannot be inspected, even if
+the account has execute permission. Verification does not inspect every workspace or
+predict what a future shell, wrapper or command line will run.
+
+- A Yarn workspace can have its own scripts and build exceptions. Check
+  the project version pin as well as the installed version. For scripts
+  and build approvals, verification stops at the nearest `yarn.lock`,
+  including that directory. An intermediate directory may be outside the
+  workspace. Uncertain membership limits the script grade to WEAK.
+  Yarn startup files and Corepack's version selection can still apply
+  above the lockfile. This includes a recognized version manager that
+  explicitly hands Yarn to a Corepack shim through its `system` selector.
+  A possible handoff alone cannot establish an active version pin.
+  Corepack uses the closest `packageManager` field,
+  falling back to `devEngines.packageManager` in the last manifest it
+  reads. A different version in a manifest
+  alone leaves the queried version unconfirmed. An active Corepack pin
+  below Yarn 4.10 gives an age GAP. A disabled Corepack project selector
+  can still trigger a session warning. Before asking for a version,
+  `sch` checks Yarn startup files for redirection, external
+  plugins and injected environment files. Unreadable files or unfamiliar
+  syntax can prevent a safe query. A message that Yarn did not run means
+  that its protections could not be confirmed.
+- Yarn's global waiting period can have exceptions. Verification asks
+  about package preapprovals and, from Yarn 4.17, the effective waiting
+  period for each scope. A shorter scope is a GAP, even if the scope
+  only contains authentication settings and Yarn supplied a default.
+  Package preapprovals or an inconclusive answer give WEAK. Equal or
+  longer waits satisfy the age check. Project overrides are assessed
+  separately because the queries run outside the project. A project can
+  re-enable a Yarn path ignored at home. An age or script setting that
+  depends on environment expansion can also differ in the actual shell.
+  In either case, check the affected WEAK rows in that session.
+- npm can exempt individual packages from the waiting period. An
+  exception gives WEAK even if the global wait looks long enough.
+  Verification checks project overrides separately from the settings
+  npm reports outside the project. A shorter project wait or enabled
+  scripts can weaken the corresponding result unless a protective
+  setting in the current session takes precedence.
+- The pnpm queries disable installation hooks, including for the version
+  check. A configured hook can change installation settings, so a clean
+  query alone cannot confirm them. A package exception gives WEAK for
+  the waiting period. A wildcard exempting every package in the effective
+  user configuration gives GAP. A project exception gives WEAK because
+  the query runs outside the project.
+  On pnpm 11 and later the profile can override the project waiting
+  period, the exclusion list and strict mode independently. Verification
+  checks which of these settings are present in the caller's session.
+  Unresolved project settings or session-dependent values can limit a
+  positive result.
+- The pnpm age grade describes local installs. For global installs,
+  `pnpm global age override` warns separately if a global setting
+  can weaken the wait or the global workspace could not be checked.
+  On pnpm 11, check `v11/pnpm-workspace.yaml` under the global directory.
+  On pnpm 12, check `pnpm-workspace.yaml` under the pnpm home and
+  `globalPackagesConfig` in `config.yaml`. This check covers known
+  age settings. Silence gives no guarantee for a global command.
+- A project registry can supply different release metadata to npm or
+  pnpm. A configured waiting period alone cannot establish package age.
+- pip can choose a different interpreter or apply command-specific
+  cutoffs. A fixed date remains WEAK because it needs refreshing.
+  A relative cutoff taken from the session is STATIC. A failed or
+  truncated query leaves that session check unconfirmed.
+  PARSED means pip reported the date. PRESENT can mean only a file
+  could be checked. The [offline pip tests](../../tests/pip/README.md)
+  compare these settings with actual index resolution.
+  Verification checks known startup files and the settings
+  reported for install, download, wheel and index. A partial listing can
+  hide a command override. If a startup file selects an interpreter with
+  the `python` setting, an empty value in another file may leave it active
+  on some versions. Check whether that choice is intentional before
+  changing shared settings. Verify the intended interpreter separately
+  if you keep the selector. Shims can conceal the active prefix. Direct
+  source archives also fall outside the index binary restriction.
 
 ## Repeating apply at different scopes
 
@@ -292,9 +444,10 @@ against the tool in the current session.
   `use_pty`). What is not a resource limit or a signal can still stop a run
   part way, as a crash or a power loss can: a control group the caller set
   up (`memory.max`, `pids.max`, `cgroup.kill`, `cgroup.freeze`). A run
-  stopped between writing a file and writing its record leaves that file
-  out of the record: the next apply records it as already holding `sch`'s
-  content, and remove leaves it, with any 0600 copy beside it. A step whose
+  stopped between writing a file and writing its record can leave that
+  file out of the record. An unfinished apply marker blocks automatic
+  retry. Review the settings, record and any private copies before
+  resolving the interruption. A step whose
   write is refused after it copied the file names that copy in its
   refusal, in the person's half and in root's (PL2-5, ZSH1-3: the copy,
   which may hold a token, is in no record).
@@ -305,12 +458,106 @@ against the tool in the current session.
   with its recorded SHA-256, the private ones included; as a normal user it
   runs offline tool probes from `/`, reads optional policy intent from root
   and per-user `record.json`, and names the recorded files whose hashes only
-  root may read as checkable only with `sudo sch verify`. It asks the copy
-  of each tool the shell would run, searching the session's `PATH` as the
+  root may read as checkable only with `sudo sch verify`. For tools it queries, it asks the copy
+  the shell would run, searching the session's `PATH` as the
   shell does; where that copy is in a project directory it runs no copy and
   that tool's rows are `GAP`, and elsewhere it asks that copy whoever else
   could write it (decisions 66 and 67, review EVV1-1 and EVV1-2;
   [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
+  The [query checks](query-checks.md) describe the evidence for each
+  tool and what must be checked before adding another command.
+
+  **Composer.** The Go CLI checks Composer without starting it or PHP.
+  Preflight and apply check the selected executable against
+  [tested release archives](../../internal/composer/composer.sha256).
+  For a [tested Linux package](../../internal/composer/linux.sha256)
+  the launcher at `/usr/bin/composer` and its installed Composer code
+  must both match. Two versions can share the same launcher. The
+  matched Fedora packages use `~/.composer` even with XDG set. On Linux, root
+  inspects the fixed system path independently. With no matched system
+  build, a user's archive cannot select root's version-specific settings. On Linux it can create
+  `/root/.composer` for a matched build that uses that directory.
+  Root verification continues to report file checks only.
+
+  A different wrapper or changed package normally has no match. An
+  unknown build gets the base settings and a notice. Reapplying cannot
+  silently drop managed audit settings. Check the named executable
+  and the preflight notes before applying.
+
+  User verification checks for the PHP interpreter named by the
+  packaged launcher or on the session PATH for standalone archives.
+  It reads the selected
+  global `config.json`, and checks the adjacent `auth.json` for policy
+  overrides. Credentials are never printed. An unreadable or ambiguous
+  authentication file prevents confirmation. For a recognized build, an
+  OK with STATIC evidence describes configuration under the tested
+  behavior. It cannot confirm PHP compatibility or predict a future
+  install. An unmatched executable leaves protections unconfirmed.
+  A missing PHP interpreter is reported for matched releases.
+  Observable failures such as a zero cooldown or an incomplete script
+  skip list still get a GAP on unknown builds. Base settings omit audit
+  flags on those builds. If no tested reader would confirm both audit
+  protections, verification reports an audit GAP even after apply.
+  Keep project and environment warnings separate. See [how the offline checks work](../../tests/composer/README.md).
+  The shell Action has its own implementation.
+
+  Composer 2.10 and later can use `policy.advisories` and
+  `policy.abandoned` independently. Each section replaces the corresponding
+  legacy `audit` setting. Use JSON booleans for legacy blocking flags.
+  Quoting `true` turns it into a string. Composer 2.10.3 and 2.11.4
+  reject that string when constructing a policy from the legacy flag.
+  With no explicit `block` flag in that section,
+  advisory blocking defaults to on and abandoned-package blocking defaults
+  to off. An empty `policy.abandoned` section can therefore turn off
+  blocking even if `audit.block-abandoned` is true. The audit row requires
+  both protections. Composer 2.9 uses the legacy flags with the same
+  defaults. An exemption for all abandoned packages gives a GAP even
+  when the rule lists a version constraint. Composer drops the constraint
+  when it filters abandoned packages. Advisory identifiers use exact
+  matching, so the same wildcard in that list gives a WEAK warning.
+  A named exemption can also leave coverage WEAK. A JSON object with
+  integer keys can encode a list of package patterns, just like an array.
+  A package pattern can have multiple rules. An advisory ID or severity
+  uses a single rule, so a nested list cannot establish that an exemption
+  applies only to reporting. Putting a rule object where Composer expects
+  a list of names can also prevent the entire policy from loading.
+  Use text for the optional reason and booleans for `on-block` and
+  `on-audit`. Composer reads these before selecting which rules apply.
+
+  Use nested JSON objects for audit and cooldown settings. For example,
+  set `"period"` inside `"cooldown"` inside `"policy"` under `"config"`.
+  A literal key named `"policy.cooldown.period"` can look identical in
+  Composer's listing while leaving the waiting period unset. Verification
+  checks the nested JSON directly, including `allow-plugins`, and evaluates
+  active session overrides separately.
+
+  Check the environment of the process that runs Composer. Starting with
+  2.9.2, `COMPOSER_NO_SECURITY_BLOCKING=false` enables the command switch
+  that turns off blocking. From 2.10 this also applies to
+  `COMPOSER_NO_BLOCKING`. Only an unset switch, an empty string or the
+  literal `0` leaves it off. Skipping the report via `COMPOSER_NO_AUDIT`
+  raises a session warning. It does not by itself disable blocking.
+  Policy flags use a separate boolean parser. On 2.10 and later a
+  nonempty `COMPOSER_POLICY_ABANDONED_BLOCK` takes priority over
+  `COMPOSER_SECURITY_BLOCKING_ABANDONED`. Leaving that older name
+  exported with an empty value can reset the legacy setting to off.
+  Composer still parses the older flag. Its policy reader accepts
+  `1`, `0`, `true`, `false`, `on` and `off` in lowercase. The 2.9.2–2.9.5
+  releases accept only `1` or `0` for the older flag. A malformed
+  policy setting can prevent Composer from constructing the policy.
+  In that case verify cannot confirm audit or age blocking. Use whole
+  seconds or full units such as `2 days` for the cooldown period on
+  2.11. In the file and in the environment, `2w`, `2 DAYS` and padded
+  numbers can fail even when the listing looks right. Earlier releases
+  ignore the cooldown environment settings. Use a nonnegative integer
+  for a numeric JSON period. Composer rejects negative counts, decimal
+  numbers and exponent notation even with a valid session override.
+  Use a JSON boolean for `policy.cooldown.block`. Both the
+  number `0` and the string `"0"` can turn blocking off.
+  An explicit `COMPOSER_AUDIT_ABANDONED` of `ignore` or `report` still
+  conflicts with the required audit mode. The resulting GAP alone does
+  not establish whether the solver blocks abandoned packages.
+
   Its "env layer
   propagation" row compares each variable's value in this shell with the
   env layer's, not only its presence: one set to another value (the
@@ -1043,10 +1290,15 @@ against the tool in the current session.
   (`--env-layer`, or a variable only the env layer exports) it then exits 1,
   since `sch apply` refuses the whole run if root does not take that file,
   and says `sch apply --dry-run` asks root (ZFU1-1).
-  The package managers the user half asks their version (never as root) run
-  as you, in `/`, with a fixed environment: Python with
-  `PYTHONDONTWRITEBYTECODE=1`, so a pip under your HOME gets no bytecode;
-  Composer creates and removes a temporary file in `/tmp`.
+  Preflight queries installed tools as the ordinary user from `/` with a
+  filtered environment. Python receives `PYTHONDONTWRITEBYTECODE=1`.
+  Composer gets a [file identity check](query-checks.md) without
+  executing it. Other queried programs still run with the user's
+  permissions. During preflight and apply,
+  discovery skips executables inside a project directory, including
+  links into a checkout. It can use an installed copy elsewhere.
+  Verification checks the copy selected by the session and reports a
+  gap if that copy is in a project directory.
 - Under a wrapped tool's name (`npm`, `pip`, `cargo`, ...) `sch` is that tool's
   wrapper; for now every wrapper refuses and exits 126. Under any other name
   that is not `sch` (or `sch-*`, `sch_*`, `sch.*`) it refuses with 126.

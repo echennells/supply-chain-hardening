@@ -427,7 +427,7 @@ func TestD60_Caches(t *testing.T) {
 		{"uv, its default", own, nil, nil},
 	})
 	d58Check(t, d58Setup{tools: map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}, rows: poetryRows,
-		files: map[string]string{"/home/u/.config/pypoetry/config.toml": "[solver]\nmin-release-age = 2\n"}}, []d58Case{
+		files: map[string]string{testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 2\n"}}, []d58Case{
 		{"poetry, XDG_CACHE_HOME", xdg, nil, []string{"XDG_CACHE_HOME"}},
 		{"poetry, its default", own, nil, nil},
 	})
@@ -439,13 +439,10 @@ func TestD60_Caches(t *testing.T) {
 		{"bun, BUN_INSTALL its own", map[string]string{"BUN_INSTALL": "/home/u/.bun"}, nil, nil},
 		{"bun, its default", map[string]string{"XDG_CACHE_HOME": "/home/u/.cache", "BUN_INSTALL": "/home/u/.bun"}, nil, nil},
 	})
-	comp := map[string]map[string]string{"composer": {
-		"--no-ansi --no-plugins --version":              "Composer version 2.11.4 2026-12-01\n",
-		"--no-ansi --no-plugins config --global --list": "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
-	}}
+	comp := map[string]map[string]string{"composer": nil}
 	crow := []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	// Composer on macOS keeps ~/Library/Caches/composer: nothing named there.
-	d58Check(t, d58Setup{tools: comp, rows: crow, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`}}, []d58Case{
+	d58Check(t, d58Setup{tools: comp, rows: crow, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`}}, []d58Case{
 		{"composer, XDG_CACHE_HOME", xdg, nil, map[bool][]string{true: nil, false: {"XDG_CACHE_HOME"}}[goosDarwin]},
 		{"composer, its default", own, nil, nil},
 	})

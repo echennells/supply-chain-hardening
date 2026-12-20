@@ -20,3 +20,9 @@ const RootHome = "/root"
 // shells) and /etc/environment's block (pam_env), as v2's role writes them
 // (envlayer.go).
 const zshenvLayerDefault = false
+
+// PipConfigDir is the platform default for system pip.conf.
+const PipConfigDir = "/etc"
+
+// Only macOS still uses the caller version when no system version is known.
+const useCallerComposerVersion = false

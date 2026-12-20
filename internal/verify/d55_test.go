@@ -31,7 +31,10 @@ func d55Run(t *testing.T, tools map[string]map[string]string, env, files map[str
 	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
 	tr.Dirs(dirs...)
 	for name := range tools {
-		tr.File("/usr/bin/"+name, "#!/bin/sh\n", 0, 0, 0o755)
+		if name == "composer" {
+			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
+		}
+		tr.File("/usr/bin/"+name, testProgram(name, tools[name]), 0, 0, 0o755)
 	}
 	for p, body := range files {
 		tr.File(p, body, 0, 0, 0o644)
@@ -58,6 +61,9 @@ func d55Run(t *testing.T, tools map[string]map[string]string, env, files map[str
 }
 
 var d55Pnpm = map[string]map[string]string{"pnpm": {
+	"config get global-pnpmfile --json":          "null",
+	"config get pnpmfile --json":                 "null",
+	"config get minimumReleaseAgeExclude --json": "null",
 	"--version":                          "11.29.1\n",
 	"config get ignore-scripts":          "true\n",
 	"config get minimum-release-age":     "2880\n",
@@ -319,12 +325,8 @@ func TestD55_LeadingUnderscoreNotNonCanonical(t *testing.T) {
 // tool's own config is still shown. CONTROL: on 7c6ee9d the text and JSON
 // carry 987654, 98765, 77 day(s) and 1 day(s).
 func TestD55_SessionNumbersNeverPrinted(t *testing.T) {
-	compFiles := map[string]string{"/home/u/.composer/config.json": `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`}
-	comp := map[string]map[string]string{"composer": {
-		"--no-ansi --no-plugins --version":                     "Composer version 2.11.4 2026-12-01\n",
-		"--no-ansi --no-plugins config --global --list":        "[audit.block-insecure] true\n[audit.block-abandoned] true\n[policy.cooldown.period] 172800\n[policy.cooldown.block] true\n",
-		"--no-ansi --no-plugins config --global --list --json": "",
-	}}
+	compFiles := map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`}
+	comp := map[string]map[string]string{"composer": nil}
 	for _, tc := range []struct {
 		tools      map[string]map[string]string
 		env        map[string]string
