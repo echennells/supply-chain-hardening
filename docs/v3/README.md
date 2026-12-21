@@ -170,7 +170,9 @@ predict what a future shell, wrapper or command line will run.
 - In `uv.toml`, set `exclude-newer` and `no-build` at the top level.
   Check `[pip]` separately. For example, a shorter `exclude-newer` there
   can let `uv pip install` choose a younger wheel while `uv lock` observes
-  the top-level wait. A date without a time includes the named day
+  the top-level wait. With uv 0.13.15, setting `UV_EXCLUDE_NEWER=false`
+  disables the wait for both commands. Complex inline tables may require
+  a manual check of the command setting. A date without a time includes the named day
   through the following local midnight. Use a timestamp with an explicit
   offset when the exact boundary matters.
 - Poetry and Bundler use whole days. A 71-hour policy therefore writes a
