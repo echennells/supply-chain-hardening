@@ -148,3 +148,28 @@ func TestUVSessionWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestUVCommandSummary(t *testing.T) {
+	const main = "exclude-newer='48 hours'\n"
+	const pip = "[pip]\nexclude-newer='0 hours'\n"
+	for _, tc := range []struct{ env, want, summary string }{
+		{"", StatusGAP, "[pip]"},
+		{"false", StatusGAP, "UV_EXCLUDE_NEWER"},
+		{"FALSE", StatusWEAK, "unparsed"},
+		{"48 hours", StatusWEAK, "relative"},
+	} {
+		s := d631Setup{
+			tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+			files: map[string]string{"/home/u/.config/uv/uv.toml": main + pip},
+		}
+		if tc.env != "" {
+			s.env = map[string]string{"UV_EXCLUDE_NEWER": tc.env}
+		}
+		r, _ := d631Run(t, s)
+		assertCountInvariant(t, r)
+		row := findRow(t, r, "uv age gate")
+		if row.Status != tc.want || !strings.Contains(condenseDetail(row.Detail), tc.summary) || strings.Contains(strings.ToLower(row.Detail), "false") {
+			t.Errorf("session %q: %+v", tc.env, row)
+		}
+	}
+}

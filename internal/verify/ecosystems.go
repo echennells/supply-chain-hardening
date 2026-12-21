@@ -1072,7 +1072,14 @@ func (c *runCtx) checkUV() {
 		cutoff = ev
 		cutSrc, cutEnv = "UV_EXCLUDE_NEWER", true
 	}
-	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
+	// uv 0.13.15 accepts the lowercase session switch for both
+	// uv lock and uv pip. Other spellings may be rejected by uv.
+	if c.env["UV_EXCLUDE_NEWER"] == "false" {
+		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
+			"UV_EXCLUDE_NEWER disables the age cutoff (value omitted)", rowMeta{class: ClassConfig})
+	} else {
+		c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
+	}
 
 	// uv lock uses the top-level cutoff. uv pip can select a different
 	// cutoff from [pip]. A stronger command setting cannot fix the default.
@@ -1086,11 +1093,13 @@ func (c *runCtx) checkUV() {
 		}
 		i := len(c.report.Rows) - 1
 		row, command := &c.report.Rows[i], pip.report.Rows[0]
-		row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
 		// Count one gap. Prefer a usable configuration fix if both fail.
 		if command.Status == StatusGAP && (row.Status != StatusGAP || pip.report.meta[0].class == ClassConfig) {
 			row.Status = StatusGAP
 			c.report.meta[i].class = pip.report.meta[0].class
+			row.Detail = sanitizeText("[pip] " + command.Detail + "; default: " + row.Detail)
+		} else {
+			row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
 		}
 	}
 

@@ -235,6 +235,15 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 			if len(keys) > 0 {
 				continue
 			}
+			// A listing can end inside the key or just before the
+			// opening quote. A complete empty value includes its quotes.
+			if len(cfg) >= probe.ToolOutputLimit {
+				last := cfg[strings.LastIndexByte(cfg, '\n')+1:]
+				if strings.HasPrefix(last, ":env:") && strings.HasPrefix(":env:.uploaded-prior-to=", last) {
+					overridden = true
+					continue
+				}
+			}
 		}
 		values := pipValues(cfg, section, "uploaded-prior-to")
 		if len(values) == 0 {
@@ -271,12 +280,7 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 		// An empty value falls back to the command. A conflict
 		// between empty and short cannot protect a short command.
 		if section == ":env:" {
-			// Even a partial list can show a possible override.
-			// The caller already withholds OK for incomplete output.
-			// At the cap a trailing '=' can precede a value we
-			// didn't receive. An actual empty value is quoted.
-			overridden = mayProtect || (len(cfg) >= probe.ToolOutputLimit &&
-				strings.HasSuffix(cfg, "\n:env:.uploaded-prior-to="))
+			overridden = mayProtect
 		}
 	}
 	if warning != "" {
