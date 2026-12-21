@@ -189,9 +189,12 @@ the installation from a known-clean environment.
 
 Run verification inside the project whose settings you want checked.
 The v3 host verifier queries tools from `/` and reads project files
-separately. A tool may have an option that names the directory to inspect,
-such as `dotnet nuget config --working-directory`. The working directory
-alone cannot isolate a tool from installed code or startup hooks.
+separately. For example, v3 checks the user NuGet file directly. Its
+Poetry check uses the installed version and user configuration. These
+checks cannot establish which project overrides apply. See the
+[v3 query inventory](v3/query-checks.md) for each tool's scope. The
+working directory alone cannot isolate a tool from installed code or
+startup hooks.
 
 **Which copy `sch verify` asks (v3, decisions 66 and 67).** It asks the copy
 of each tool the shell would run. It searches the session's `PATH` as it is, entry by entry, as
@@ -235,12 +238,18 @@ as `N/A BYDESIGN`. It is informational and does not affect `--strict`.
 Both rows omit variable values. See the [v3 session rules](v3/README.md)
 for the scope and limits.
 
-This matters because tools read files from the working directory and every
-directory above it, and several of those files name code that runs on any
-command, `--version` included. MEASURED, each with a marker file the checkout
-writes:
+## Historical checkout tests
 
-| Tool | What in a checkout runs | Now |
+The examples below document earlier experiments and the shell verifier’s
+responses. Some tools load project code even for a version query. The
+experiments used marker files to detect when this happened.
+
+For the current Go verifier, use the [v3 query inventory](v3/query-checks.md).
+In particular, v3 checks Cargo, Deno, Maven, Gradle and NuGet without
+executing their package commands. The older project queries and scratch
+probes described below do not establish v3 coverage.
+
+| Tool | What ran from a checkout during testing | Historical mitigation |
 |---|---|---|
 | yarn 1.22.22, 4.1.0 to 4.19.0 | a `.yarnrc.yml` `yarnPath` or `plugins:` in any directory above (and classic's `.yarnrc` `yarn-path`), on `yarn --version` and `yarn config get` | asked from `/`; the `yarn repo config override` row reads the files |
 | corepack 0.36.0 (Node 24) | a project `.corepack.env` pointing `COREPACK_NPM_REGISTRY` at any server, or allowing a `packageManager` URL: the yarn it served ran on `yarn --version` | `COREPACK_ENV_FILE=0` for everything the verifier starts |
@@ -252,7 +261,7 @@ writes:
 | go1.24.10 | a `go.mod` `toolchain` line: go fetched and ran go1.25.4 for `go env` | asked from `/` |
 | Poetry 2.5.2 | the project's `.poetry/plugins` (what `poetry install` makes from `[tool.poetry.requires-plugins]`), on `poetry --version` and `poetry config` | `--no-plugins`; still reads the project's `poetry.toml` |
 
-Measured to read only settings in a project, so still asked there: npm 9.2.0,
+The earlier tests saw only settings reads in a project for npm 9.2.0,
 10.9.4, 11.19.1 and 12.2.3 (`config get`; `onload-script` is gone, `node-options`
 does not apply to npm itself), uv 0.13.9 (`pip list --show-settings` never
 starts the project's `.venv` interpreter, which a plain `uv pip list` does),

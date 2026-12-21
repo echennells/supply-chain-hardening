@@ -132,3 +132,13 @@ func TestSessionNamePropagation(t *testing.T) {
 		})
 	}
 }
+
+func TestCappedSessionNames(t *testing.T) {
+	names := []string{"PIP_SAFE", "YARN_PRIVATE.NAME", "ANOTHER", "UNSHOWN", "ONE_MORE"}
+	if got := summarizeEnvNames(names, 3); got != "PIP_SAFE, ANOTHER, 1 name omitted (+2 more)" {
+		t.Errorf("unexpected capped summary %q", got)
+	}
+	if got := summarizeEnvNames(names[:3], 3); got != "PIP_SAFE, ANOTHER, 1 name omitted" {
+		t.Errorf("unexpected summary at cap %q", got)
+	}
+}
