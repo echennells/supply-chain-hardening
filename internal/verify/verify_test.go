@@ -163,6 +163,12 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 	if rep.Scope != "on this host" {
 		t.Fatalf("root scope = %q; want 'on this host'", rep.Scope)
 	}
+	var table bytes.Buffer
+	FormatTable(&table, rep, FormatOptions{})
+	if strings.Contains(table.String(), "checking every installed tool") || !strings.Contains(table.String(), "No package tools were run.") ||
+		!strings.Contains(table.String(), "observed behavior or session state") {
+		t.Errorf("unclear scope of root verification: %s", table.String())
+	}
 	if row := findRow(t, rep, "root zero-exec mode"); row.Status != StatusWEAK {
 		t.Fatalf("root zero-exec mode = %+v", row)
 	}

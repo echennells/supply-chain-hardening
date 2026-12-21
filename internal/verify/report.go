@@ -309,7 +309,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		fmt.Fprintln(w, "supply-chain-hardening — root home files only")
 		fmt.Fprintln(w, "File matches show recorded content. No package tools were run.")
 	} else {
-		fmt.Fprintf(w, "supply-chain-hardening — verification %s\n", r.Scope)
+		fmt.Fprintln(w, strings.TrimSpace("supply-chain-hardening — verification "+r.Scope))
 	}
 	fmt.Fprintf(w, "%s\n", r.Generated)
 	if r.DeclaredIntentRecorded != nil {
@@ -329,7 +329,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		if r.MinAgeHours != nil {
 			age = fmt.Sprintf(" (checking %dh window)", *r.MinAgeHours)
 		}
-		fmt.Fprintf(w, "declared intent: not recorded%s — checking every installed tool\n", age)
+		fmt.Fprintf(w, "No dated installation record available%s.\n", age)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%-6s %-11s %-32s %s\n", "STATUS", "EVIDENCE", "PROTECTION", "DETAIL")
@@ -348,7 +348,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	if !opts.Verbose {
 		fmt.Fprintln(w, "(one-line summaries — run with --verbose for the full rationale, or --json for machine output)")
 	}
-	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported a version or setting · STATIC = setting checked directly by sch · PRESENT = file, tool or settings check (enforcement unverified).")
+	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior or session state · PARSED = the tool reported a version or setting · STATIC = setting checked directly by sch · PRESENT = file, tool or settings check (enforcement unverified).")
 	failOn := opts.FailOn
 	if failOn != "config" && failOn != "never" {
 		failOn = "any"

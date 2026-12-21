@@ -418,7 +418,7 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 			[]string{"NPM_CONFIG_REGISTRY", "npm_config_save_exact", "npm_config__jsr_registry", "npm_config_node_gyp", "npm_config_minimum_release_age_strict"}},
 		{"npm strict true", npm, map[string]string{"npm_config_minimum_release_age_strict": "true"}, nil},
 		{"npm unlisted", npm, map[string]string{"npm_config_yes": "true", "npm_config_call": "zzv", "Npm_Config_Script_Shell": "/zzv/sh", "npm_config_//r.example/:registry": "zzv"},
-			[]string{"npm_config_yes", "npm_config_call", "Npm_Config_Script_Shell", "npm_config_//r.example/:registry"}},
+			[]string{"npm_config_yes", "npm_config_call", "Npm_Config_Script_Shell", "1 name omitted"}},
 		{"npm judged elsewhere", npm, map[string]string{"npm_config_ignore_scripts": "true", "NPM_CONFIG_MIN_RELEASE_AGE": "2", "npm_config_before": "zzv", "npm_config_pnpmfile": "/zzv",
 			"npm_config_userconfig": "/zzv/u", "NPM_CONFIG_IGNORE__SCRIPTS": "zzv", "npm_config_allow_git": "none", "npm_config_ignore_extension": "true"}, nil},
 		{"npm, no node tool", map[string]map[string]string{"cargo": {"--version": "cargo 1.95.0\n"}}, map[string]string{"npm_config_yes": "true"}, nil},

@@ -200,8 +200,8 @@ func TestD54_SeparatorSpellingsCount(t *testing.T) {
 }
 
 // Decision 54's catch-all row (ZFU2b-3, and the separator and non-ASCII
-// forms): WEAK, every non-canonical name in a family named once, quoted
-// where it is not plain ASCII, with the tools whose settings it may change;
+// forms): WEAK, each non-canonical name in a family named once
+// or counted when unsafe to display, with the tools whose settings it may change;
 // names only. CONTROL: on c76ce60 there is no such row, and
 // npm_config_ignore-${x}scripts=false (with x= set) leaves every row OK
 // although npm 10 and 11 and pnpm 10 then run install scripts (MEASURED by
@@ -230,10 +230,10 @@ func TestD54_NonCanonicalNamesRow(t *testing.T) {
 		t.Fatalf("want WEAK: %+v", row)
 	}
 	for _, want := range []string{
-		"NPM_CONFIG_IGNORE__SCRIPTS, npm_config_ignore-${x}scripts, npm_config_min-release-age${x?} (may change npm's, pnpm 10's or Yarn Classic's settings)",
+		"NPM_CONFIG_IGNORE__SCRIPTS, 2 names omitted (may change npm's, pnpm 10's or Yarn Classic's settings)",
 		"pnpm_config_minimum__release_age (may change pnpm's settings)",
-		`"YARN_ENABLE SCRIPTS", YARN_ENABLE__SCRIPTS, "YARN_NPM_PREAPPROVED_PAC\u212aAGES" (may change Yarn's settings)`,
-		`"PIP_UPLOADED_PR\u0131OR_TO", PIP___NO_BINARY (may change pip's settings)`,
+		`YARN_ENABLE__SCRIPTS, 2 names omitted (may change Yarn's settings)`,
+		`PIP___NO_BINARY, 1 name omitted (may change pip's settings)`,
 	} {
 		if !strings.Contains(row.Detail, want) {
 			t.Errorf("row lacks %q: %s", want, row.Detail)

@@ -225,6 +225,15 @@ func invObserve(t *testing.T, s invSetup, base Report, name, val string) string 
 	if strings.Contains(d54Text(t, rep), "zzv") && !invShown[name] {
 		t.Errorf("%s: a value is printed", name)
 	}
+	// Each run adds a single variable. A URL-scoped name must be
+	// counted on the same rows that used to print it verbatim.
+	if strings.Contains(name, "_//") {
+		const omitted = "1 name omitted"
+		if strings.Contains(d54Text(t, base), "name omitted") || strings.Contains(d54Text(t, rep), name) {
+			t.Errorf("ambiguous control or disclosed registry name")
+		}
+		name = omitted
+	}
 	was := map[string]Row{}
 	for _, r := range base.Rows {
 		was[r.Protection] = r

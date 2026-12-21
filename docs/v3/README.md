@@ -718,7 +718,7 @@ against the tool in the current session.
   (`npm_config_`, `pnpm_config_`, `yarn_`, `pip_`, ASCII case-folded) that
   is not in canonical form, with a doubled, leading or trailing separator, a
   `.`, a space, `--`, `${` or any non-ASCII character, makes the "env
-  non-canonical names" row `WEAK` and is named there, with the tool whose
+  non-canonical names" row `WEAK` and is reported there, with the tool whose
   settings it may change (decision 54); npm's registry credentials
   (`npm_config_//host/:_authToken`) are not judged, nor are `npm_config_`
   and `pnpm_config_` names whose rest starts with `_` (`_auth`, the
@@ -727,10 +727,13 @@ against the tool in the current session.
   ignore them (MEASURED by review 2E-zshenv-followup2-3). So
   `yarn_npm_preapproved_packages`, `yarn_enable_scripts=true`,
   `YARN_ENABLE__SCRIPTS=true` and `npm_config_save_exact=false` count, each
-  named; `npm_config_ignore-${x}scripts=false` is named on the
-  non-canonical row; and `gosumdb=off` does not count. No value is printed
-  on any of these rows, whatever the name: a cutoff from a session variable
-  is shown as "(value omitted)". Where several spellings are set, which
+  named. The non-canonical row counts `npm_config_ignore-${x}scripts=false`
+  among omitted names. Lowercase `gosumdb=off` does not count. In lists of
+  session variables, sch prints names up to 128 ASCII characters starting
+  with a letter or underscore and containing only letters, digits,
+  underscores and hyphens. It counts other names because they can include
+  private data. This display limit leaves grading unchanged. A cutoff
+  from a session variable is shown as "(value omitted)". Where several spellings are set, which
   one the tool uses depends on their order, which sch does not see: each is
   judged. Its "pnpm age
   gate" row also judges `minimumReleaseAgeStrict` on pnpm 11 and later
@@ -855,7 +858,7 @@ against the tool in the current session.
   `CARGO_`, `COREPACK_` (only with a Corepack shim) and `BUN_`. A name in a
   family whose tool was found, that verify neither judges (the redirect row,
   the switches above, the env layer's own names, the non-canonical row) nor
-  has on its reviewed list, is named on its own `WEAK` row, "env unreviewed
+  has on its reviewed list, is reported on its own `WEAK` row, "env unreviewed
   tool variables", value omitted. A name goes on the list
   (`internal/verify/envfamily.go`, each with the tool version read) only
   where the tool's source shows it cannot change release age, install

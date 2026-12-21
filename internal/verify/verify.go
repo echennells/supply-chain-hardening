@@ -391,7 +391,7 @@ func (c *runCtx) checkOutsideIDMapNote() {
 // to V3_ROOT_WRITE_FILES and V3_WRAPPER_DIRS so root obeys decision 1 and v3-deny.
 func (c *runCtx) runRootChecks() {
 	c.report.add(StatusWEAK, EvidencePresent, "root zero-exec mode",
-		"running as root (decision 1): checked allowlisted system configs and tool-dir ownership only; run sch verify as a normal user for live tool readback, shell env propagation, repo overrides, and /usr/local/lib/node_modules scan",
+		"No package tools were run. Root checks system files and tool directory ownership only. Run sch verify as a normal user for tool readback, shell environment checks, project overrides and the /usr/local/lib/node_modules scan",
 		rowMeta{skipTools: true})
 
 	if c.sysRecErr != nil {

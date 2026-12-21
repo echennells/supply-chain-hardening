@@ -72,3 +72,39 @@ func TestShortReasonFirst(t *testing.T) {
 		t.Errorf("cut inside a word: %q", got)
 	}
 }
+
+func TestSessionNamesSafeToDisplay(t *testing.T) {
+	const unsafe = "npm_config_//user:PrivateMarker@r.example/:registry"
+	const safe = "npm_config_yes"
+	for _, version := range []string{"", "11.12.0"} {
+		s := d631Setup{tools: map[string]map[string]string{"npm": {"--version": version}}, env: map[string]string{
+			unsafe: "value-marker", safe: "value-marker",
+		}}
+		rep, _ := d631Run(t, s)
+		row := findRow(t, rep, d59Unrev)
+		if row.Status != StatusWEAK || !strings.Contains(row.Detail, safe) || !strings.Contains(row.Detail, "1 name omitted") {
+			t.Errorf("expected a warning with safe name and omission count")
+		}
+		for _, format := range []string{"short", "verbose", "json"} {
+			var buf bytes.Buffer
+			if format == "json" {
+				if err := FormatJSON(&buf, rep); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				FormatTable(&buf, rep, FormatOptions{Verbose: format == "verbose"})
+			}
+			text := buf.String()
+			if strings.Contains(text, "PrivateMarker") || strings.Contains(text, "value-marker") || strings.Contains(text, "r.example") || !strings.Contains(text, safe) {
+				t.Errorf("%s disclosed private data or suppressed ordinary names", format)
+			}
+		}
+	}
+}
+
+func TestSessionNameOmissionCount(t *testing.T) {
+	hidden := []string{"npm_config_@private:registry", "PIP_\nFIELD", "PIP_\u202eNAME", "NPM_CONFIG_FOO=other", strings.Repeat("a", 512)}
+	if got := envNameList(append(hidden, "Npm_Config_foo-bar")); got != "Npm_Config_foo-bar, 5 names omitted" {
+		t.Errorf("expected ordinary name and an omission count")
+	}
+}
