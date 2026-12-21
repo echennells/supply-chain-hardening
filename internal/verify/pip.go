@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -18,6 +19,9 @@ import (
 // scanPipFile walks the bounded INI input once. An empty key marks a
 // section header. Continuations belong to the preceding option.
 func scanPipFile(body string, visit func(section, key, value string, continuation bool)) bool {
+	if !utf8.ValidString(body) {
+		return false
+	}
 	var section string
 	var key string
 	indent := -1
@@ -26,6 +30,11 @@ func scanPipFile(body string, visit func(section, key, value string, continuatio
 		s := strings.TrimSpace(left)
 		if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, ";") {
 			continue
+		}
+		// ConfigParser counts Unicode whitespace too. Refuse unclear
+		// indentation rather than promoting a continuation to an option.
+		if !strings.HasPrefix(left, s) || (left[0] >= 0x1c && left[0] <= 0x1f) {
+			return false
 		}
 		n := len(line) - len(left)
 		if indent >= 0 && n > indent {
@@ -43,7 +52,7 @@ func scanPipFile(body string, visit func(section, key, value string, continuatio
 		if sep <= 0 || section == "" {
 			return false
 		}
-		key = pipEnvKey(pipEnvKey(strings.TrimSpace(s[:sep])))
+		key = pipEnvKey(strings.TrimSpace(s[:sep]))
 		visit(section, key, strings.TrimSpace(s[sep+1:]), false)
 	}
 	return true
@@ -60,7 +69,7 @@ func pipMaySelectPython(body string) bool {
 		if section == "global" {
 			hasGlobal = true
 		}
-		if key != "python" {
+		if pipEnvKey(key) != "python" {
 			return
 		}
 		var selected *value
@@ -99,14 +108,17 @@ func pipFileBlocksSources(body []byte) bool {
 	ambiguous := false
 	seen := map[[2]string]bool{}
 	valid := scanPipFile(string(body), func(section, key, value string, continuation bool) {
-		if key != "only-binary" && key != "no-binary" {
+		// Some parsers normalize a second option prefix. Root cannot
+		// establish the installed parser, so accept neither interpretation.
+		option := pipEnvKey(key)
+		if option != "only-binary" && option != "no-binary" {
 			return
 		}
 		if section != "global" && section != "install" && section != "DEFAULT" && section != ":env:" {
 			return
 		}
 		id := [2]string{section, key}
-		if seen[id] || continuation || value == "" {
+		if key != option || seen[id] || continuation || value == "" {
 			ambiguous = true
 		}
 		seen[id] = true

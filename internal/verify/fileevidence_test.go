@@ -44,7 +44,11 @@ func TestXMLFileEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, body := range [][]byte{nil, []byte(" \t\n"), inactive, []byte("<!-- Managed by supply-chain-harden -->\n")} {
+			for _, body := range [][]byte{
+				nil, []byte(" \t\n"), inactive,
+				[]byte("<!-- Managed by supply-chain-harden -->\n"),
+				[]byte(`<!-- <checksumPolicy>fail</checksumPolicy><add key="signatureValidationMode" value="require"/><trustedSigners><clear /></trustedSigners> -->`),
+			} {
 				if tc.check(body) {
 					t.Error("a replaceable file without settings counted as protection")
 				}
@@ -79,7 +83,19 @@ func pipFileCases(t *testing.T) []pipFileCase {
 		{"duplicate", base + "only-binary=:all:\n", StatusGAP},
 		{"malformed", base + "bad line\n", StatusGAP},
 		{"other command", base + "[download]\nonly-binary=:none:\n", StatusWEAK},
+		{"unicode indentation", "[global]\ntrusted-host=example.test\n\u00a0only_binary=:all:\n", StatusGAP},
+		{"ambiguous prefix", "[global]\n----only-binary=:all:\n", StatusGAP},
+		{"ambiguous override", base + "[install]\n----only-binary=:none:\n", StatusGAP},
+		{"invalid encoding", base + "#\xff\n", StatusGAP},
 		{"normalized", "[install]\nONLY_BINARY=:all:\n", StatusWEAK},
+	}
+}
+
+func TestPipAmbiguousSelector(t *testing.T) {
+	for _, text := range []string{"----python=other", "trusted-host=example.test\n\u00a0python=other", "#\xff"} {
+		if !pipMaySelectPython("[global]\n" + text + "\n") {
+			t.Fatal("did not withhold probe on ambiguous input")
+		}
 	}
 }
 
