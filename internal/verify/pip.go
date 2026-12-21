@@ -252,7 +252,6 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 // pip lists files in filename order, which cannot establish precedence.
 // A short wait is certain only if every possible value falls short.
 func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
-	var warning string
 	var waits []string
 	// pip parses global and command settings before the final override.
 	// A valid shorter wait can be replaced, but a parse error still stops pip.
@@ -271,7 +270,7 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 			keys := envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO")
 			for _, key := range keys {
 				if c.env[key] != "" {
-					warning = "pip session cutoff contains only whitespace"
+					c.limitPipAge(StatusWEAK, "pip session cutoff contains only whitespace")
 				}
 			}
 			if len(keys) > 0 {
@@ -307,7 +306,7 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 				why = " has no reported value meeting the requested age"
 			}
 			c.limitPipAge(StatusGAP, prefix+why)
-			break
+			continue
 		}
 		if conflict && !(overridden && allValid) {
 			why = " has conflicting values. Check file precedence"
@@ -316,17 +315,14 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 				waits = append(waits, fmt.Sprintf("%s %s meets %dh", prefix, pipDays(days), c.wantHours))
 			}
 		}
-		if warning == "" && why != "" {
-			warning = prefix + why
+		if why != "" {
+			c.limitPipAge(StatusWEAK, prefix+why)
 		}
 		// An empty value falls back to the command. A conflict
 		// between empty and short cannot protect a short command.
 		if section == ":env:" {
 			overridden = mayProtect
 		}
-	}
-	if warning != "" {
-		c.limitPipAge(StatusWEAK, warning)
 	}
 	if len(waits) != 0 {
 		for i := range c.report.Rows {

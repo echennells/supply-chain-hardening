@@ -4,6 +4,7 @@ package verify
 
 import (
 	"bytes"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -19,8 +20,8 @@ func TestGateReasons(t *testing.T) {
 				{StatusWEAK, "", StatusWEAK, StatusWEAK, caveat, ""},
 				{StatusGAP, ClassToolchain, StatusWEAK, StatusGAP, base, ClassToolchain},
 				{StatusGAP, ClassConfig, StatusWEAK, StatusGAP, base, ClassConfig},
-				{StatusGAP, ClassToolchain, StatusGAP, StatusGAP, gap, ClassConfig},
-				{StatusGAP, ClassConfig, StatusGAP, StatusGAP, gap, ClassConfig},
+				{StatusGAP, ClassToolchain, StatusGAP, StatusGAP, base, ClassToolchain},
+				{StatusGAP, ClassConfig, StatusGAP, StatusGAP, base, ClassConfig},
 				{StatusWEAK, "", StatusGAP, StatusGAP, gap, ClassConfig},
 				{StatusNA, "", StatusWEAK, StatusNA, base, ""},
 			} {
@@ -79,6 +80,39 @@ func TestYarnSimultaneousProjectLimits(t *testing.T) {
 	for _, reason := range []string{"different Yarn version", "project lifecycle scripts", "explicitly permits dependency builds", "workspace manifests"} {
 		if strings.Count(row.Detail, reason) != 1 {
 			t.Errorf("want one %q in %q", reason, row.Detail)
+		}
+	}
+}
+
+func TestYarnProjectToolchainGap(t *testing.T) {
+	s := d631All(t)
+	s.tools["yarn"] = maps.Clone(s.tools["yarn"])
+	s.tools["yarn"]["--version"] = "4.8.0\n"
+	s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
+	s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
+	s.files["/work/ws/package.json"] = `{"packageManager":"yarn@4.9.4"}`
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "yarn age gate")
+	class := gapClass(t, r, row.Protection)
+	var isolated Report
+	isolated.add(row.Status, row.Evidence, row.Protection, row.Detail, rowMeta{class: class})
+	if isolated.ExitCode(false, "any") != 1 || isolated.ExitCode(false, "config") != 0 ||
+		!strings.Contains(condenseDetail(row.Detail), "4.8.0") || !strings.Contains(row.Detail, "Corepack selects") {
+		t.Fatalf("unexpected %s result: %+v", class, row)
+	}
+}
+
+func TestPipMultipleCommandReasons(t *testing.T) {
+	s := d631All(t)
+	s.tools["python3"]["-m pip config list --log /dev/null"] += "install.uploaded-prior-to='P1D'\ndownload.uploaded-prior-to='private-value'\nwheel.uploaded-prior-to='invalid'\nlock.uploaded-prior-to='P0D'\n"
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "pip native age gate")
+	if row.Status != StatusGAP || !strings.Contains(condenseDetail(row.Detail), "install cutoff") || strings.Contains(row.Detail, "private-value") {
+		t.Fatalf("unexpected grade, leading reason or exposed value: %+v", row)
+	}
+	for _, cmd := range []string{"install", "download", "wheel", "lock"} {
+		if strings.Count(row.Detail, "pip "+cmd+" cutoff") != 1 {
+			t.Errorf("missing or repeated %s in %s", cmd, row.Detail)
 		}
 	}
 }

@@ -23,7 +23,8 @@ func (c *runCtx) limitGate(name, status, why string) {
 			continue
 		}
 		meta := &c.report.meta[i]
-		if status == StatusGAP {
+		hadGap := row.Status == StatusGAP
+		if status == StatusGAP && !hadGap {
 			row.Status = StatusGAP
 			meta.class = ClassConfig
 		} else if row.Status == StatusOK {
@@ -36,7 +37,7 @@ func (c *runCtx) limitGate(name, status, why string) {
 		switch {
 		case row.Detail == "":
 			row.Detail = why
-		case row.Status == StatusGAP && status == StatusWEAK:
+		case hadGap:
 			row.Detail += "; " + why
 		default:
 			row.Detail = why + "; " + row.Detail
