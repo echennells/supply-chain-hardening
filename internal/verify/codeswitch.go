@@ -229,20 +229,26 @@ var codeSwitches = []codeSwitch{
 			return v != "" && !isComposerFalsy(v)
 		}},
 	// Decision 60 (envinventory.go, CHECKED in uv 0.13.15): UV_NO_SYSTEM_CONFIG
-	// drops /etc/uv/uv.toml, which verify reads where no user uv.toml can
-	// exist; UV_INDEX_STRATEGY other than first-index undoes the
+	// drops system settings. Without a user file this leaves no file
+	// protection. Unsafe UV_INDEX_STRATEGY values undo the
 	// dependency-confusion gate; uv merges UV_FIND_LINKS distributions with no
 	// exclude-newer filter (REASONED from flat_index.rs); and
 	// UV_INTERNAL__TEST_CURRENT_TIMESTAMP, read in release builds, moves
 	// relative cutoffs.
-	{name: "UV_NO_SYSTEM_CONFIG", exact: true, file: true, does: "uv reads no /etc/uv/uv.toml", rows: uvRows,
-		when:    func(c *runCtx, _ string) bool { return !c.mayExist(c.xdg, "uv", "uv.toml") },
+	{name: "UV_NO_SYSTEM_CONFIG", exact: true, file: true, does: "uv skips system configuration", rows: uvRows,
+		when: func(c *runCtx, row string) bool {
+			// Judge independent session settings on their own merits.
+			if row == "uv age gate" && strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]) != "" {
+				return false
+			}
+			if row == "uv dependency-confusion gate" && c.env["UV_INDEX_STRATEGY"] == "first-index" {
+				return false
+			}
+			return !c.uvUserFile
+		},
 		present: func(c *runCtx, _ []string) bool { return c.uvNoSystemConfig() }},
 	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv may consider later indexes for the same package", rows: uvRows[2:],
-		present: func(c *runCtx, _ []string) bool {
-			v := strings.TrimSpace(c.env["UV_INDEX_STRATEGY"])
-			return v != "" && !strings.EqualFold(v, "first-index")
-		}},
+		present: func(c *runCtx, _ []string) bool { return unsafeUVIndex(c.env["UV_INDEX_STRATEGY"]) }},
 	{name: "UV_FIND_LINKS", exact: true, dir: true, does: "uv adds the distributions found there, which no exclude-newer filters", rows: uvRows[1:2]},
 	// Decision 64 (ZFU2g-7, MEASURED by review 7, pip 26.3.1): a young wheel
 	// in a find-links directory installed under uploaded-prior-to, as
@@ -607,7 +613,16 @@ func (c *runCtx) rowFound(row string) bool {
 	return false
 }
 
+// uv rejects padded or mixed-case spellings. Never normalize them into
+// a setting that overrides the file.
+func unsafeUVIndex(strategy string) bool {
+	return strategy == "unsafe-first-match" || strategy == "unsafe-best-match"
+}
+
 func (c *runCtx) uvNoSystemConfig() bool {
+	if c.uvVer == nil || c.uvVer.Less(policy.MustVersion("0.11.16")) {
+		return false
+	}
 	// Only drop inherited settings on an explicit true value. uv
 	// 0.13.15 also accepts n and f as false and rejects padded values.
 	switch strings.ToLower(c.env["UV_NO_SYSTEM_CONFIG"]) {

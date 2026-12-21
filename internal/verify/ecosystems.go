@@ -1028,47 +1028,71 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 
 var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
 
-// uvLayer separates a missing file (empty settings, false) from one
-// that may exist but cannot be safely read or parsed (nil, true).
-// Only the missing file permits unconditional inheritance.
-func (c *runCtx) uvLayer(dir string, data []byte, read bool) (toolTOML, bool) {
-	if read {
-		return readToolTOML(string(data)), true
-	}
-	if c.mayExist(dir, "uv.toml") {
-		return nil, true
-	}
-	return toolTOML{}, false
+// A missing file has empty settings. A file that may exist but could
+// not be read or parsed has nil settings and blocks inheritance.
+type uvFile struct {
+	path   string
+	values toolTOML
 }
 
-// uv 0.13.15 uses one system file, then inherits each missing index
-// setting independently. Do not open paths supplied by the session or
-// simplify ".." across missing directories or symlinks.
-func (c *runCtx) uvSystemIndex(system toolTOML) toolTOML {
-	if c.uvNoSystemConfig() && c.mayExist(c.xdg, "uv", "uv.toml") {
-		return toolTOML{}
+type uvLayers struct {
+	user, system uvFile
+}
+
+// Resolve the default and [pip] keys independently. A missing key
+// permits inheritance. An unreadable file never proves a key absent.
+func (u uvLayers) setting(key string) (uvFile, bool) {
+	for _, file := range []uvFile{u.user, u.system} {
+		_, present := file.values[key]
+		if present || file.values == nil {
+			return file, present
+		}
 	}
-	searchDefault := false
+	return uvFile{"uv.toml", toolTOML{}}, false
+}
+
+func (c *runCtx) uvFile(dir string, rootFile bool) uvFile {
+	path := filepath.Join(dir, "uv.toml")
+	var data []byte
+	var ok bool
+	if rootFile {
+		data, ok = c.readTrustedRootFile(dir, "uv.toml")
+	} else {
+		data, ok = c.readUserFile(path)
+	}
+	if ok {
+		return uvFile{path, readToolTOML(string(data))}
+	}
+	if c.mayExist(dir, "uv.toml") {
+		return uvFile{path, nil}
+	}
+	return uvFile{"", toolTOML{}}
+}
+
+// uv 0.13.15 chooses a single system file. Only open fixed system
+// paths. A custom location can trigger a separate session redirect.
+func (c *runCtx) uvSystemFile() uvFile {
+	if c.uvNoSystemConfig() {
+		return uvFile{"", toolTOML{}}
+	}
 	for _, dir := range uvConfigDirs(c.env["XDG_CONFIG_DIRS"]) {
 		if hasDotDotEntry(dir) {
-			return nil
+			return uvFile{"system uv.toml", nil}
 		}
-		searchDefault = searchDefault || sameLocDir(dir, "/etc/xdg")
-	}
-	if searchDefault {
-		data, ok := c.readUserFile("/etc/xdg/uv/uv.toml")
-		if xdg, present := c.uvLayer("/etc/xdg/uv", data, ok); present {
-			return xdg
+		if sameLocDir(dir, "/etc/xdg") {
+			if xdg := c.uvFile("/etc/xdg/uv", false); xdg.path != "" {
+				return xdg
+			}
 		}
 	}
-	return system
+	return c.uvFile("/etc/uv", true)
 }
 
 // A command-specific strategy does not protect uv lock. Record the gate
 // even when only the session sets it, so gradeCodeSwitches can apply the
 // session rule. Only an explicit first-index overrides unsafe file choices
 // in the safe direction (uv 0.13.15, lock and pip compile --show-settings).
-func (c *runCtx) checkUVIndex(user, system toolTOML) {
+func (c *runCtx) checkUVIndex(layers uvLayers) {
 	const gate = "uv dependency-confusion gate"
 	session, set := c.env["UV_INDEX_STRATEGY"]
 	if session == "first-index" {
@@ -1077,37 +1101,39 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 		return
 	}
 
-	if user == nil {
+	if layers.user.values == nil {
 		c.report.add(StatusGAP, EvidencePresent, gate,
 			"cannot check user uv.toml for index-strategy overrides", rowMeta{class: ClassConfig})
 		return
 	}
-	system = c.uvSystemIndex(system)
 	var problems, notes []string
+	if set && !unsafeUVIndex(session) {
+		notes = append(notes, "UV_INDEX_STRATEGY unconfirmed (value omitted)")
+	}
 	for _, scope := range []struct{ key, name string }{
 		{"index-strategy", "default"},
 		{"pip.index-strategy", "[pip]"},
 	} {
-		settings := user
-		if _, present := user[scope.key]; !present {
-			if system == nil {
-				problems = append(problems, "cannot check inherited "+scope.name+" index-strategy in system uv.toml")
-				continue
-			}
-			if _, inherited := system[scope.key]; !inherited {
-				continue
-			}
-			settings = system
+		file, present := layers.setting(scope.key)
+		if file.values == nil {
+			problems = append(problems, "cannot check inherited "+scope.name+" index-strategy in system uv.toml")
+			continue
+		}
+		if !present {
+			continue
+		}
+		if file.path == layers.system.path {
 			scope.name = "system " + scope.name
 		}
-		switch settings.text(scope.key) {
-		case "unsafe-first-match", "unsafe-best-match":
+		strategy := file.values.text(scope.key)
+		switch {
+		case unsafeUVIndex(strategy):
 			problems = append(problems, scope.name+" index-strategy allows later indexes for the same package")
-		case "":
+		case strategy == "":
 			// An unreadable command table can supply its own strategy
 			// or inherit one. Neither can be ruled out.
 			problems = append(problems, scope.name+" index-strategy unconfirmed in uv.toml")
-		case "first-index":
+		case strategy == "first-index":
 			notes = append(notes, scope.name+" sets index-strategy to first-index")
 		default:
 			notes = append(notes, scope.name+" index-strategy unconfirmed")
@@ -1117,7 +1143,7 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(append(problems, notes...), "; "), rowMeta{class: ClassConfig})
 		return
 	}
-	if set && len(notes) == 0 {
+	if len(notes) == 0 && (set || (c.uvNoSystemConfig() && !c.uvUserFile)) {
 		notes = append(notes, "no explicit index-strategy confirmed in uv.toml")
 	}
 	if len(notes) != 0 {
@@ -1134,75 +1160,9 @@ func (c *runCtx) checkUV() {
 	verOut, _ := c.runTool(bin, c.childEnv, "--version")
 	ver, verStr, _ := probe.ExtractSemver(firstLine(verOut))
 
-	userUVPath := filepath.Join(c.xdg, "uv", "uv.toml")
-	userData, hasUser := c.readUserFile(userUVPath)
-	sysData, hasSys := c.readTrustedRootFile("/etc/uv", "uv.toml")
-	srcPath := userUVPath
-	user, _ := c.uvLayer(filepath.Dir(userUVPath), userData, hasUser)
-	system, _ := c.uvLayer("/etc/uv", sysData, hasSys)
-	settings := user
-	if !hasUser && hasSys {
-		srcPath = "/etc/uv/uv.toml"
-		settings = system
-	}
-	if !hasUser && !hasSys {
-		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
-			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
-			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		c.checkUVIndex(user, system)
-		return
-	}
-	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
-		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
-			"caller environment disables no-build via UV_NO_BUILD (value omitted)", rowMeta{class: ClassConfig})
-	} else if settings["no-build"] == "true" {
-		c.report.add(StatusWEAK, EvidencePresent, "uv sdist builds blocked",
-			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(srcPath)), rowMeta{})
-	} else {
-		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
-			fmt.Sprintf("%s missing no-build = true", trust.Quote(srcPath)), rowMeta{class: ClassConfig})
-	}
-
-	// Cutoff parsing & staleness detection (honor UV_EXCLUDE_NEWER env override).
-	cutoff := settings.text("exclude-newer")
-	cutSrc, cutEnv := srcPath, false
-	if ev := strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]); ev != "" {
-		cutoff = ev
-		cutSrc, cutEnv = "UV_EXCLUDE_NEWER", true
-	}
-	// uv 0.13.15 accepts the lowercase session switch for both
-	// uv lock and uv pip. Other spellings may be rejected by uv.
-	if c.env["UV_EXCLUDE_NEWER"] == "false" {
-		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
-			"UV_EXCLUDE_NEWER disables the age cutoff (value omitted)", rowMeta{class: ClassConfig})
-	} else {
-		c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
-	}
-
-	// uv lock uses the top-level cutoff. uv pip can select a different
-	// cutoff from [pip]. A stronger command setting cannot fix the default.
-	if _, present := settings["pip.exclude-newer"]; present && !cutEnv {
-		pip := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
-		if cut := settings.text("pip.exclude-newer"); cut == "" {
-			pip.report.add(StatusGAP, EvidencePresent, "uv age gate",
-				"cannot confirm the separate exclude-newer setting for uv pip. Check the command table", rowMeta{class: ClassConfig})
-		} else {
-			pip.gradeCutoffRow("uv age gate", ver, verStr, srcPath, cut, true, false, EvidencePresent)
-		}
-		i := len(c.report.Rows) - 1
-		row, command := &c.report.Rows[i], pip.report.Rows[0]
-		// Count one gap. Prefer a usable configuration fix if both fail.
-		if command.Status == StatusGAP && (row.Status != StatusGAP || pip.report.meta[0].class == ClassConfig) {
-			row.Status = StatusGAP
-			c.report.meta[i].class = pip.report.meta[0].class
-			row.Detail = sanitizeText("[pip] " + command.Detail + "; default: " + row.Detail)
-		} else {
-			row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
-		}
-	}
-
-	c.checkUVIndex(user, system)
+	c.uvVer = ver
+	layers := uvLayers{c.uvFile(filepath.Join(c.xdg, "uv"), false), c.uvSystemFile()}
+	c.checkUVSettings(layers, verStr)
 
 	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
 	var flagged []string
@@ -1223,6 +1183,63 @@ func (c *runCtx) checkUV() {
 	} else {
 		c.absRow("uv repo config override", "no conflicting uv.toml or [tool.uv] at or above working directory")
 	}
+}
+
+func (c *runCtx) checkUVSettings(layers uvLayers, verStr string) {
+	c.uvUserFile = layers.user.path != ""
+	// UV_NO_BUILD=false cannot unset a file restriction. The flag alone
+	// cannot prove uv pip blocks builds either (uv 0.13.15).
+	build, _ := layers.setting("no-build")
+	if build.values["no-build"] == "true" {
+		c.report.add(StatusWEAK, EvidencePresent, "uv sdist builds blocked",
+			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(build.path)), rowMeta{})
+	} else {
+		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
+			fmt.Sprintf("cannot confirm no-build = true in %s", trust.Quote(build.path)), rowMeta{class: ClassConfig})
+	}
+
+	base, _ := layers.setting("exclude-newer")
+	cutoff := base.values.text("exclude-newer")
+	cutSrc, cutEnv := base.path, false
+	if ev := strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]); ev != "" {
+		cutoff = ev
+		cutSrc, cutEnv = "UV_EXCLUDE_NEWER", true
+	}
+	// uv 0.13.15 accepts the lowercase session switch for both
+	// uv lock and uv pip. Other spellings may be rejected by uv.
+	if c.env["UV_EXCLUDE_NEWER"] == "false" {
+		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
+			"UV_EXCLUDE_NEWER disables the age cutoff (value omitted)", rowMeta{class: ClassConfig})
+	} else if !cutEnv && base.values == nil {
+		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
+			"cannot check exclude-newer in "+trust.Quote(base.path), rowMeta{class: ClassConfig})
+	} else {
+		c.gradeCutoffRow("uv age gate", c.uvVer, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
+	}
+
+	// uv lock uses the top-level cutoff. uv pip can select a different
+	// cutoff from [pip]. A stronger command setting cannot fix the default.
+	if cmd, present := layers.setting("pip.exclude-newer"); (present || cmd.values == nil) && !cutEnv {
+		pip := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
+		if cut := cmd.values.text("pip.exclude-newer"); cut == "" {
+			pip.report.add(StatusGAP, EvidencePresent, "uv age gate",
+				"cannot confirm the separate exclude-newer setting for uv pip in "+trust.Quote(cmd.path), rowMeta{class: ClassConfig})
+		} else {
+			pip.gradeCutoffRow("uv age gate", c.uvVer, verStr, cmd.path, cut, true, false, EvidencePresent)
+		}
+		i := len(c.report.Rows) - 1
+		row, command := &c.report.Rows[i], pip.report.Rows[0]
+		// Count one gap. Prefer a usable configuration fix if both fail.
+		if command.Status == StatusGAP && (row.Status != StatusGAP || pip.report.meta[0].class == ClassConfig) {
+			row.Status = StatusGAP
+			c.report.meta[i].class = pip.report.meta[0].class
+			row.Detail = sanitizeText("[pip] " + command.Detail + "; default: " + row.Detail)
+		} else {
+			row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
+		}
+	}
+
+	c.checkUVIndex(layers)
 }
 
 // Only whole hours and days in simple uv spans are comparable here.

@@ -90,6 +90,8 @@ type runCtx struct {
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
+	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
+	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
 	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)
@@ -1290,7 +1292,6 @@ func (c *runCtx) checkRedirectEnvVars() {
 	flag("YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours)
 	})
-	flag("UV_NO_BUILD", isComposerFalsy)
 	flag("UV_EXCLUDE_NEWER", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false)
 	})

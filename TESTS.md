@@ -25,6 +25,12 @@ Run the [offline pip checks](tests/pip/README.md) to measure package
 selection, source filtering, missing timestamps and overrides alongside
 the installed Python module's configuration readback.
 
+## uv compatibility
+
+Run the [offline uv comparison](tests/uv/README.md) to check the
+generated home policy against inherited system settings, session
+overrides, actual wheel selection and both verifier exit modes.
+
 ## GitHub Actions
 
 | Workflow | Coverage |

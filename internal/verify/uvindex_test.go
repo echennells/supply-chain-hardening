@@ -35,6 +35,9 @@ func TestUVIndexStrategy(t *testing.T) {
 		{"session overrides command too", pip + first, "unsafe-first-match", StatusGAP, "UV_INDEX_STRATEGY"},
 		{"session overrides default", first, "unsafe-first-match", StatusGAP, "UV_INDEX_STRATEGY"},
 		{"session without key", "", "unsafe-best-match", StatusGAP, "UV_INDEX_STRATEGY"},
+		{"mixed case rejected", first, "First-Index", StatusWEAK, "unconfirmed"},
+		{"padded rejected", first, " first-index ", StatusWEAK, "unconfirmed"},
+		{"padded cannot mask", unsafe, " first-index ", StatusGAP, "default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d631Setup{tools: tools, files: map[string]string{file: config + tc.settings}}
@@ -173,7 +176,7 @@ func TestUVIndexUnresolvedSystem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d631Setup{
 				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
-				files: map[string]string{user: "no-build=true\nexclude-newer='48 hours'\n" + good},
+				files: map[string]string{user: "no-build=true\npip.exclude-newer='48 hours'\nexclude-newer='48 hours'\n" + good},
 				env:   map[string]string{},
 			}
 			if tc.link {

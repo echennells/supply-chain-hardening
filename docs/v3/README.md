@@ -179,8 +179,15 @@ predict what a future shell, wrapper or command line will run.
   `[pip]`. Either can let a later index supply a package that is already
   on the first index. Verification reports a single configuration GAP
   for a recognized unsafe strategy and names the affected scope.
-  The two index settings can be inherited separately from the system
-  file. A user default alone does not replace a system `[pip]` setting.
+  The verifier uses the same file order for index selection, age and
+  build restrictions. With the default Linux search path, uv 0.13.15
+  uses `/etc/xdg/uv/uv.toml` if present and otherwise `/etc/uv/uv.toml`.
+  User settings override individual keys in the chosen file. A system
+  `[pip]` cutoff can still shorten the wait after a home-only apply.
+  Check the file named in the age row. On uv 0.11.16 and later,
+  `UV_NO_SYSTEM_CONFIG=1` skips system settings, including protections
+  supplied only there. In uv 0.13.15, `UV_NO_BUILD=false` leaves a
+  file's build restriction in place.
   A file that cannot be read safely or parsed may still affect uv.
   Verification reports a GAP when the user file or a standard
   system file leaves index selection unresolved. This includes a

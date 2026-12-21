@@ -607,7 +607,8 @@ func TestD60_UvAndPnpmSwitches(t *testing.T) {
 	})
 	sys := d58Setup{tools: uvTool, rows: uvRows, files: map[string]string{"/etc/uv/uv.toml": toml}}
 	d58Check(t, sys, []d58Case{
-		{"UV_NO_SYSTEM_CONFIG, only /etc", map[string]string{"UV_NO_SYSTEM_CONFIG": "true"}, uvRows, []string{"UV_NO_SYSTEM_CONFIG"}},
+		// TestUVInheritedPolicy covers the true case. The skipped file's
+		// answer must disappear, so d58Check's same-answer rule cannot apply.
 		{"UV_NO_SYSTEM_CONFIG false", map[string]string{"UV_NO_SYSTEM_CONFIG": "false"}, nil, nil},
 	})
 	for _, tc := range []struct {
