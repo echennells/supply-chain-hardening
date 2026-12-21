@@ -189,9 +189,11 @@ predict what a future shell, wrapper or command line will run.
   supplied only there. If uv cannot report a version, verification
   cannot rely on those system settings while this switch is set.
   Files over 256 KiB and escaped TOML key names can also leave settings
-  unresolved. Check the effective settings for both commands in a trusted
-  directory. In uv 0.13.15, `UV_NO_BUILD=false` leaves a
-  file's build restriction in place.
+  unresolved. The reader does not validate all TOML syntax. A malformed
+  user file can leave a system setting visible in the report even when
+  uv rejects the file before resolution. Check the effective settings
+  for both commands in a trusted directory. In uv 0.13.15,
+  `UV_NO_BUILD=false` leaves a file's build restriction in place.
   A file that cannot be read safely or parsed may still affect uv.
   Verification reports a GAP when the user file or a standard
   system file leaves index selection unresolved. This includes a
@@ -1172,11 +1174,14 @@ against the tool in the current session.
       `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`, and the two test
       hooks cargo reads in release builds (the time it takes as now,
       another crates.io index).
-    - uv: `UV_NO_SYSTEM_CONFIG` where only `/etc/uv/uv.toml` holds the
-      gate, `UV_INDEX_STRATEGY` other than `first-index`, `UV_FIND_LINKS`
-      (no exclude-newer filter there, REASONED) and
-      `UV_INTERNAL__TEST_CURRENT_TIMESTAMP`. pip: `PIP_FIND_LINKS`, for the
-      same reason (ZFU2g-7).
+    - For uv, `UV_NO_SYSTEM_CONFIG` can remove a protection supplied
+      only by the system file. Either `unsafe-first-match` or
+      `unsafe-best-match` in `UV_INDEX_STRATEGY` gives a GAP. Only
+      `first-index` is recognized as protective. Other spellings remain
+      unconfirmed and cannot clear a file warning. Also check
+      `UV_FIND_LINKS` (no exclude-newer filter there, REASONED) and
+      `UV_INTERNAL__TEST_CURRENT_TIMESTAMP`. For pip, check
+      `PIP_FIND_LINKS` for the same reason (ZFU2g-7).
     - cargo: a `CARGO_SOURCE_<NAME>_` key (source replacement, crates.io
       included) and the local-registry overlay
       `__CARGO_TEST_DEPENDENCY_CONFUSION_VULNERABILITY_DO_NOT_USE_THIS`
