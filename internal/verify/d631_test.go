@@ -68,7 +68,7 @@ func (s d631Setup) needsRoot() bool {
 	}
 	for _, paths := range []map[string]string{s.files, s.links} {
 		for path := range paths {
-			if strings.HasPrefix(path, "/etc/") || strings.HasPrefix(path, root.RecordDir+"/") {
+			if strings.HasPrefix(path, "/etc/") || strings.HasPrefix(path, root.RecordDir+"/") || strings.HasPrefix(path, root.PipConfigDir+"/") {
 				return true
 			}
 		}
@@ -226,16 +226,19 @@ func d631All(t *testing.T) d631Setup {
 	return s
 }
 
-// projectSession exercises user and project
-// settings independently of system-file ownership and Composer discovery.
+// Keep the complete cross-tool checks in the root suite. For an ordinary
+// account omit only tools that also resolve trusted system defaults.
 func projectSession(t *testing.T) d631Setup {
 	t.Helper()
 	s := d631All(t)
-	tools := make(map[string]map[string]string)
-	for _, name := range []string{"npm", "pnpm", "yarn", "python3", "poetry", "go"} {
-		tools[name] = maps.Clone(s.tools[name])
+	if os.Geteuid() != 0 {
+		delete(s.tools, "composer")
+		delete(s.tools, "uv")
 	}
-	return d631Setup{tools: tools, files: s.files}
+	for name, answers := range s.tools {
+		s.tools[name] = maps.Clone(answers)
+	}
+	return s
 }
 
 // d631GateOK returns the gate rows (toolRows) that are OK in rep.

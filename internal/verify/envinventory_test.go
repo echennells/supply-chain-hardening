@@ -314,8 +314,7 @@ var invValues = []string{"/work/zzv-inv", "zzv-inv", "0", "1"}
 // can change what runs). A name rule is tried as invTry makes it, a file
 // reference as a name no file references. CONTROL: on 890fd24 the version-manager entries, the split names and
 // the reclassified ones fail (round 2E-zshenv-followup2-8 notes).
-func TestD60_InventoryAgrees(t *testing.T) {
-	testfs.RequireRoot(t) // includes system files and Composer XDG discovery
+func TestD60_InventoryDefinitions(t *testing.T) {
 	setups := invSetups(t)
 	invs := map[string]toolInventory{}
 	listed := map[string]bool{}
@@ -372,7 +371,12 @@ func TestD60_InventoryAgrees(t *testing.T) {
 			}
 		}
 	}
+}
 
+// This part also needs system files and root-owned XDG defaults.
+func TestD60_InventoryAgrees(t *testing.T) {
+	testfs.RequireRoot(t)
+	setups := invSetups(t)
 	// One job per entry and version: the setups of its tool at a version the
 	// entry names (uv has two at one version), at each value; the strongest
 	// outcome counts.

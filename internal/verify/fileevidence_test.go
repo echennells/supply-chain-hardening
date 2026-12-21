@@ -164,6 +164,7 @@ func TestRenderedUserPolicies(t *testing.T) {
 	const gradle = "gradle HTTPS-only repos"
 	const nuget = "nuget config read by dotnet"
 	const age = "uv age gate"
+	const index = "uv dependency-confusion gate"
 	const build = "uv sdist builds blocked"
 	s := d631Setup{
 		tools: map[string]map[string]string{
@@ -180,6 +181,7 @@ func TestRenderedUserPolicies(t *testing.T) {
 		{"", "", ""},
 		{"DOTNET_NUGET_SIGNATURE_VERIFICATION", "false", nuget},
 		{"UV_EXCLUDE_NEWER", "0 hours", age},
+		{"UV_INDEX_STRATEGY", "unsafe-best-match", index},
 	} {
 		t.Run("generated "+tc.key, func(t *testing.T) {
 			s.env = map[string]string{"UV_NO_SYSTEM_CONFIG": "1"}
@@ -188,13 +190,22 @@ func TestRenderedUserPolicies(t *testing.T) {
 			}
 			r, _ := d631Run(t, s)
 			assertCountInvariant(t, r)
-			for _, name := range []string{maven, gradle, nuget, age, build} {
+			for _, name := range []string{maven, gradle, nuget, age, build, index} {
 				want := StatusWEAK
 				if name == tc.gap {
 					want = StatusGAP
 				}
 				if row := findRow(t, r, name); row.Status != want || row.Evidence != EvidencePresent {
 					t.Errorf("want %s with file evidence, got %+v", want, row)
+				}
+			}
+			if tc.gap == "" {
+				row := findRow(t, r, age)
+				if !strings.Contains(row.Detail, "/home/u/.config/uv/uv.toml") || !strings.Contains(row.Detail, "sets fresh cutoff 2026-12-06T00:00:00Z") {
+					t.Errorf("did not recognize the rendered 48-hour policy: %+v", row)
+				}
+				if row := findRow(t, r, index); !strings.Contains(row.Detail, "sets index-strategy to first-index") {
+					t.Errorf("missing first-index protection: %+v", row)
 				}
 			}
 			if (r.ExitCode(false, "config") == 1) != (tc.gap != "") {
