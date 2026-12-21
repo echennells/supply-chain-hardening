@@ -74,3 +74,26 @@ func TestPythonRequirementNotes(t *testing.T) {
 		t.Errorf("discovery skipped, got %q", got)
 	}
 }
+
+func TestDiscoveryPipCandidates(t *testing.T) {
+	for _, name := range []string{"pip", "pip3", "python3", "unrelated"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0755); err != nil {
+				t.Fatal(err)
+			}
+			writeFakeTool(t, bin, name, "exit 1")
+			r, err := trust.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			uid := os.Geteuid()
+			result := runWith(r, trust.User(uid), "/home/u", "/", uid, nil, &sysDirs{binDirs: []string{"/bin"}})
+			if !result.Probed || result.PipCandidate != (name != "unrelated") || result.HasPoetry {
+				t.Errorf("unexpected requirements with only %s installed", name)
+			}
+		})
+	}
+}
