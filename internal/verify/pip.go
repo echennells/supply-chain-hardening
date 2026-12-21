@@ -273,7 +273,10 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 		if section == ":env:" {
 			// Even a partial list can show a possible override.
 			// The caller already withholds OK for incomplete output.
-			overridden = mayProtect
+			// At the cap a trailing '=' can precede a value we
+			// didn't receive. An actual empty value is quoted.
+			overridden = mayProtect || (len(cfg) >= probe.ToolOutputLimit &&
+				strings.HasSuffix(cfg, "\n:env:.uploaded-prior-to="))
 		}
 	}
 	if warning != "" {

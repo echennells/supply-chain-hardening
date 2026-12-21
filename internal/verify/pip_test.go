@@ -657,13 +657,21 @@ func TestPipFallbackAndSessionPrivacy(t *testing.T) {
 
 func TestPipLimitInsideOverride(t *testing.T) {
 	const key = "-m pip config list --log /dev/null"
-	s := d631All(t)
-	head := s.tools["python3"][key] + "lock.uploaded-prior-to='P1D'\nglobal.padding='"
-	tail := "'\n:env:.uploaded-prior-to='P7"
-	s.tools["python3"][key] = head + strings.Repeat("x", probe.ToolOutputLimit-len(head)-len(tail)) + tail
-	r, _ := d631Run(t, s)
-	assertCountInvariant(t, r)
-	if row := findRow(t, r, "pip native age gate"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "output limit") {
-		t.Errorf("truncated override: %+v", row)
+	for _, tc := range []struct{ global, end, want string }{
+		{"'P2D'", "", StatusWEAK},
+		{"'P2D'", "'P7", StatusWEAK},
+		{"'P2D'", "''", StatusGAP},
+		{"'2026-12-06T12:00:00Z'", "'P7D'", StatusWEAK},
+		{"'P2D'\nglobal.uploaded-prior-to='P7D'", "'P7D'", StatusWEAK},
+	} {
+		s := d631All(t)
+		head := "global.uploaded-prior-to=" + tc.global + "\nlock.uploaded-prior-to='P1D'\nglobal.padding='"
+		tail := "'\n:env:.uploaded-prior-to=" + tc.end
+		s.tools["python3"][key] = head + strings.Repeat("x", probe.ToolOutputLimit-len(head)-len(tail)) + tail
+		r, _ := d631Run(t, s)
+		assertCountInvariant(t, r)
+		if row := findRow(t, r, "pip native age gate"); row.Status != tc.want || !strings.Contains(row.Detail, "output limit") {
+			t.Errorf("global %q override %q: %+v", tc.global, tc.end, row)
+		}
 	}
 }

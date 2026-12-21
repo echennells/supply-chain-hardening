@@ -1415,16 +1415,14 @@ func (c *runCtx) checkPip() {
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
 			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
-			if gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to"); conflict {
+			gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to")
+			if conflict {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate", "pip reports conflicting global cutoffs; precedence unconfirmed", rowMeta{})
 			} else if gCut != "" {
 				if strings.HasPrefix(gCut, "P") {
 					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
 				} else {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
-				}
-				if len(cfgOut) >= probe.ToolOutputLimit {
-					c.limitGate("pip native age gate", StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
 				}
 			} else if len(cfgOut) >= probe.ToolOutputLimit {
 				c.report.add(StatusGAP, EvidencePresent, "pip native age gate",
@@ -1437,6 +1435,9 @@ func (c *runCtx) checkPip() {
 				c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
 					rowMeta{class: ClassConfig})
+			}
+			if len(cfgOut) >= probe.ToolOutputLimit && (gCut != "" || conflict) {
+				c.limitPipAge(StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
 			}
 			// A command cutoff can be decisive even when the global
 			// default is missing or conflicts across files.
