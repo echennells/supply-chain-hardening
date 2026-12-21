@@ -1083,7 +1083,7 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 		return
 	}
 	system = c.uvSystemIndex(system)
-	var problems, unresolved, notes []string
+	var problems, notes []string
 	for _, scope := range []struct{ key, name string }{
 		{"index-strategy", "default"},
 		{"pip.index-strategy", "[pip]"},
@@ -1091,7 +1091,7 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 		settings := user
 		if _, present := user[scope.key]; !present {
 			if system == nil {
-				unresolved = append(unresolved, scope.name)
+				problems = append(problems, "cannot check inherited "+scope.name+" index-strategy in system uv.toml")
 				continue
 			}
 			if _, inherited := system[scope.key]; !inherited {
@@ -1102,23 +1102,19 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 		}
 		switch settings.text(scope.key) {
 		case "unsafe-first-match", "unsafe-best-match":
-			problems = append(problems, scope.name)
+			problems = append(problems, scope.name+" index-strategy allows later indexes for the same package")
+		case "":
+			// An unreadable command table can supply its own strategy
+			// or inherit one. Neither can be ruled out.
+			problems = append(problems, scope.name+" index-strategy unconfirmed in uv.toml")
 		case "first-index":
 			notes = append(notes, scope.name+" sets index-strategy to first-index")
 		default:
 			notes = append(notes, scope.name+" index-strategy unconfirmed")
 		}
 	}
-	if len(unresolved) != 0 {
-		reason := "cannot check inherited " + strings.Join(unresolved, " and ") + " index-strategy in system uv.toml"
-		notes = append([]string{reason}, notes...)
-	}
 	if len(problems) != 0 {
-		reason := strings.Join(problems, " and ") + " index-strategy allows later indexes for the same package"
-		notes = append([]string{reason}, notes...)
-	}
-	if len(problems)+len(unresolved) > 0 {
-		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(notes, "; "), rowMeta{class: ClassConfig})
+		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(append(problems, notes...), "; "), rowMeta{class: ClassConfig})
 		return
 	}
 	if set && len(notes) == 0 {

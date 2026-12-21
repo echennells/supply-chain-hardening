@@ -608,8 +608,13 @@ func (c *runCtx) rowFound(row string) bool {
 }
 
 func (c *runCtx) uvNoSystemConfig() bool {
-	v := strings.TrimSpace(c.env["UV_NO_SYSTEM_CONFIG"])
-	return v != "" && !isComposerFalsy(v)
+	// Only drop inherited settings on an explicit true value. uv
+	// 0.13.15 also accepts n and f as false and rejects padded values.
+	switch strings.ToLower(c.env["UV_NO_SYSTEM_CONFIG"]) {
+	case "1", "true", "t", "yes", "y", "on":
+		return true
+	}
+	return false
 }
 
 // gradeCodeSwitches makes GAP each gate row that a switch set in the session

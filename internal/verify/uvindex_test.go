@@ -81,6 +81,7 @@ func TestUVIndexStrategy(t *testing.T) {
 }
 
 func TestUVIndexStrategyLayers(t *testing.T) {
+	const command = `pip={extra-index-url=["https://example.invalid/\u0061"]}`
 	const good = "index-strategy='first-index'\n"
 	const bad = "index-strategy='unsafe-first-match'\n"
 	const pip = "[pip]\n"
@@ -94,6 +95,12 @@ func TestUVIndexStrategyLayers(t *testing.T) {
 		{"replace command", pip + good, pip + bad, "", "", "", StatusWEAK},
 		{"system disabled", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "1", StatusWEAK},
 		{"system enabled", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "false", StatusGAP},
+		{"system enabled short no", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "n", StatusGAP},
+		{"system enabled short false", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "F", StatusGAP},
+		{"system disabled short yes", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "Y", StatusWEAK},
+		{"system disabled short true", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "t", StatusWEAK},
+		{"unparsed command", good + command, pip + bad, "", "", "", StatusGAP},
+		{"unparsed command override", good + command, pip + bad, "", "UV_INDEX_STRATEGY", "first-index", StatusWEAK},
 		{"session beats both", bad, pip + bad, "", "UV_INDEX_STRATEGY", "first-index", StatusWEAK},
 		{"xdg command", good, good, pip + bad, "", "", StatusGAP},
 		{"xdg replaces system file", "", pip + bad, good, "", "", StatusWEAK},
@@ -114,8 +121,13 @@ func TestUVIndexStrategyLayers(t *testing.T) {
 			if tc.xdg != "" {
 				s.files["/etc/xdg/uv/uv.toml"] = tc.xdg
 			}
+			s.env = map[string]string{}
 			if tc.key != "" {
-				s.env = map[string]string{tc.key: tc.value}
+				s.env[tc.key] = tc.value
+			}
+			// Isolate the index result from the separate age check.
+			if strings.Contains(tc.user, command) {
+				s.env["UV_EXCLUDE_NEWER"] = "48 hours"
 			}
 			r, _ := d631Run(t, s)
 			assertCountInvariant(t, r)
@@ -136,7 +148,7 @@ func TestUVUnparsedIndexTable(t *testing.T) {
 	}
 	r, _ := d631Run(t, s)
 	row := findRow(t, r, "uv dependency-confusion gate")
-	if row.Status != StatusWEAK || !strings.Contains(row.Detail, "[pip] index-strategy unconfirmed") || strings.Contains(row.Detail, "PrivateSentinel") {
+	if row.Status != StatusGAP || !strings.Contains(row.Detail, "[pip] index-strategy unconfirmed") || strings.Contains(row.Detail, "PrivateSentinel") {
 		t.Errorf("%+v", row)
 	}
 	if age := findRow(t, r, "uv age gate"); age.Status != StatusGAP {

@@ -183,7 +183,8 @@ predict what a future shell, wrapper or command line will run.
   file. A user default alone does not replace a system `[pip]` setting.
   A file that cannot be read safely or parsed may still affect uv.
   Verification reports a GAP when the user file or a standard
-  system file leaves index selection unresolved.
+  system file leaves index selection unresolved. This includes a
+  command table whose index setting cannot be read safely.
   Other configuration directories can trigger a separate warning
   about the session redirect.
   In uv 0.13.15, `UV_INDEX_STRATEGY` overrides both settings for the
@@ -264,8 +265,8 @@ predict what a future shell, wrapper or command line will run.
   age settings. Silence gives no guarantee for a global command.
 - A project registry can supply different release metadata to npm or
   pnpm. A configured waiting period alone cannot establish package age.
-- Verification asks `python3 -m pip` about its settings. After a
-  completed query, both pip rows warn when `pip` or `pip3` on PATH is in
+- Verification asks `python3 -m pip` about its settings. When the
+  result is usable, both pip rows warn when `pip` or `pip3` on PATH is in
   a different directory and may select another installation. This
   check does not run either launcher or establish which interpreter
   a same-directory launcher uses.
