@@ -239,7 +239,7 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 			// opening quote. A complete empty value includes its quotes.
 			if len(cfg) >= probe.ToolOutputLimit {
 				last := cfg[strings.LastIndexByte(cfg, '\n')+1:]
-				if strings.HasPrefix(last, ":env:") && strings.HasPrefix(":env:.uploaded-prior-to=", last) {
+				if last != "" && strings.HasPrefix(":env:.uploaded-prior-to=", last) {
 					overridden = true
 					continue
 				}

@@ -679,7 +679,7 @@ func TestPipLimitInsideOverride(t *testing.T) {
 func TestPipLimitInFinalKey(t *testing.T) {
 	const key = "-m pip config list --log /dev/null"
 	const override = ":env:.uploaded-prior-to="
-	for n := len(":env:"); n <= len(override); n++ {
+	for n := 1; n <= len(override); n++ {
 		s := d631All(t)
 		head := s.tools["python3"][key] + "lock.uploaded-prior-to='P1D'\nglobal.padding='"
 		tail := "'\n" + override[:n]

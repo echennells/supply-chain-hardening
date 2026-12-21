@@ -46,7 +46,11 @@ func (t toolTOML) put(key, value string) {
 
 // Consume one complete field at a time. A comma in a quoted value
 // or a nested table must never start another top-level assignment.
-var inlineField = regexp.MustCompile(`^\s*([a-zA-Z0-9_-]+|"[a-zA-Z0-9_-]+"|'[a-zA-Z0-9_-]+')\s*=\s*("[^"\\]*"|'[^']*'|[a-zA-Z0-9_-]+)\s*(?:,|$)`)
+const inlineString = `(?:"[^"\\]*"|'[^']*')`
+const inlineList = `\[\s*(?:` + inlineString + `\s*(?:,\s*` + inlineString + `\s*)*,?)?\s*\]`
+
+var inlineField = regexp.MustCompile(`^\s*([a-zA-Z0-9_-]+|"[a-zA-Z0-9_-]+"|'[a-zA-Z0-9_-]+')\s*=\s*(` +
+	inlineString + `|` + inlineList + `|[a-zA-Z0-9_-]+)\s*(?:,|$)`)
 
 func (t toolTOML) inline(table, value string) bool {
 	if !strings.HasSuffix(value, "}") {
@@ -70,7 +74,7 @@ func (t toolTOML) inline(table, value string) bool {
 
 // Ignore comments outside strings. Refuse multiline strings instead of
 // interpreting lines inside their values as settings or table headers.
-func tomlLine(line string) (string, bool) {
+func tomlLine(line string, depth int) (string, int, bool) {
 	var quote byte
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
@@ -81,27 +85,49 @@ func tomlLine(line string) (string, bool) {
 				i++
 			}
 		} else if ch == '#' {
-			return strings.TrimSpace(line[:i]), true
+			return strings.TrimSpace(line[:i]), depth, true
+		} else if ch == '{' || ch == '[' {
+			depth++
+		} else if ch == '}' || ch == ']' {
+			depth--
+			if depth < 0 {
+				return "", 0, false
+			}
 		} else if ch == '"' || ch == '\'' {
 			if i+2 < len(line) && line[i+1] == ch && line[i+2] == ch {
-				return "", false
+				return "", 0, false
 			}
 			quote = ch
 		}
 	}
-	return strings.TrimSpace(line), quote == 0
+	return strings.TrimSpace(line), depth, quote == 0
 }
 
 func readToolTOML(body string) toolTOML {
 	t := toolTOML{}
 	table := ""
+	// Keep a multiline array or inline table together. Its fields
+	// cannot be treated as settings in the surrounding table.
+	var pending strings.Builder
+	depth := 0
 	for line := range strings.Lines(body) {
-		line, ok := tomlLine(line)
+		line, next, ok := tomlLine(line, depth)
+		depth = next
 		if !ok {
 			return nil
 		}
 		if line == "" {
 			continue
+		}
+		if depth > 0 {
+			pending.WriteString(line)
+			pending.WriteByte(' ')
+			continue
+		}
+		if pending.Len() > 0 {
+			pending.WriteString(line)
+			line = pending.String()
+			pending.Reset()
 		}
 		if line[0] == '[' {
 			table = "?" // nested, array or unrecognized table
@@ -141,6 +167,9 @@ func readToolTOML(body string) toolTOML {
 			continue
 		}
 		t.put(name, v)
+	}
+	if depth != 0 {
+		return nil
 	}
 	return t
 }

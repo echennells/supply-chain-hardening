@@ -27,6 +27,8 @@ func TestBunAndUVSettingsScope(t *testing.T) {
 		{"inline", "install = { minimumReleaseAge = 172800, ignoreScripts = true }", uv, weak, weak, weak, weak},
 		{"later unrelated", "[install]\nignoreScripts = false\n[test]\n" + bun, "[other]\n" + uv, gap, gap, gap, gap},
 		{"earlier unrelated", "[test]\nminimumReleaseAge=0\n[install]\n" + bun, uv + "[other]\nno-build = false\n", weak, weak, weak, weak},
+		{"inline pip only", "[install]\n" + bun, "pip = {\nexclude-newer = '48 hours',\nno-build = true\n}", weak, weak, gap, gap},
+		{"nested inside multiline", "install = { nested = {\nignoreScripts=true,\nminimumReleaseAge=172800\n} }", "pip = {\nno-build=true\n}", gap, gap, gap, gap},
 		{"pip can shorten", "[install]\n" + bun, uv + "[pip]\nexclude-newer = '0 hours'\nno-build = false\n", weak, weak, gap, weak},
 		{"pip does not protect lock", "[install]\n" + bun, "exclude-newer = '0 hours'\n[pip]\n" + uv, weak, weak, gap, gap},
 		{"quoted dots are literal", "\"install.minimumReleaseAge\" = 172800\n'install.ignoreScripts' = true", "[other]\n" + uv, gap, gap, gap, gap},
@@ -74,6 +76,9 @@ func TestUVSeparateCutoffs(t *testing.T) {
 	const main = "exclude-newer='48 hours'\n"
 	const pip = main + "[pip]\nexclude-newer="
 	for _, tc := range []struct{ name, body, env, status, detail string }{
+		{"command only no-build", main + "pip = {\nno-build = true\n}", "", StatusWEAK, "48 hours"},
+		{"no command cutoff", main + "pip = { extra-index-url = [\n] }", "", StatusWEAK, "48 hours"},
+		{"quoted brackets", main + "pip = { extra-index-url = [\n'private-marker-928}#]', # }\n], exclude-newer = '1 day' }", "", StatusGAP, "shorter"},
 		{"multi-line inline", main + "pip = { exclude-newer = '0 hours', extra-index-url = [\n] }", "", StatusGAP, "[pip]"},
 		{"multi-line inline last", main + "pip = { extra-index-url = [\n], exclude-newer = '0 hours' }", "", StatusGAP, "[pip]"},
 		{"inline", main + "pip = { exclude-newer = '0 hours' }", "", StatusGAP, "[pip]"},
