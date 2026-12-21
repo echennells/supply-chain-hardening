@@ -1,15 +1,8 @@
 package verify
 
 import (
-	"maps"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Review 2E-zshenv-followup2-3: ZFU2c-1 (decision 55: a session switch that
@@ -17,47 +10,12 @@ import (
 // pnpm's leading-underscore names are not non-canonical), ZFU2c-3 (no number
 // from a session value is printed) and ZFU2c-4 (the D52 table's labels).
 
-// d55Run runs verify as uid 1000 with the session env, fake tools (as
-// zfu3Run) and root-owned files, their directories made as needed.
+// d55Run runs verify with the session env, fake tools (as
+// zfu3Run) and fixture files, their directories made as needed.
 func d55Run(t *testing.T, tools map[string]map[string]string, env, files map[string]string) Report {
 	t.Helper()
-	tr := testfs.New(t)
-	dirs := []string{"/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work", "/work/ws"}
-	for p := range files {
-		for d := filepath.Dir(p); d != "/" && !slices.Contains(dirs, d); d = filepath.Dir(d) {
-			dirs = append(dirs, d)
-		}
-	}
-	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
-	tr.Dirs(dirs...)
-	for name := range tools {
-		if name == "composer" {
-			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
-		}
-		tr.File("/usr/bin/"+name, testProgram(name, tools[name]), 0, 0, 0o755)
-	}
-	for p, body := range files {
-		tr.File(p, body, 0, 0, 0o644)
-	}
-	r, err := trust.Open(tr.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	e := map[string]string{"PATH": "/usr/bin"}
-	maps.Copy(e, env)
-	return Run(Options{
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
-		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
-		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			answers, ok := tools[bin[strings.LastIndex(bin, "/")+1:]]
-			if !ok {
-				return "", false
-			}
-			out, ok := answers[strings.Join(args, " ")]
-			return out, ok
-		},
-	})
+	rep, _ := d631Run(t, d631Setup{tools: tools, env: env, files: files})
+	return rep
 }
 
 var d55Pnpm = map[string]map[string]string{"pnpm": {

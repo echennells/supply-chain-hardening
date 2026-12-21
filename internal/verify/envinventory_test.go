@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // invSetup is a stub of one tool at one version, with the files that make
@@ -313,6 +315,7 @@ var invValues = []string{"/work/zzv-inv", "zzv-inv", "0", "1"}
 // reference as a name no file references. CONTROL: on 890fd24 the version-manager entries, the split names and
 // the reclassified ones fail (round 2E-zshenv-followup2-8 notes).
 func TestD60_InventoryAgrees(t *testing.T) {
+	testfs.RequireRoot(t) // includes system files and Composer XDG discovery
 	setups := invSetups(t)
 	invs := map[string]toolInventory{}
 	listed := map[string]bool{}

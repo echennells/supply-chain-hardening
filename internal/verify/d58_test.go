@@ -2,14 +2,9 @@ package verify
 
 import (
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Review 2E-zshenv-followup2-4: ZFU2d-1 (decision 58: a session variable
@@ -30,52 +25,8 @@ func d58Run(t *testing.T, tools map[string]map[string]string, env, files, links 
 // d58RunWith is d58Run with mod applied to the options first.
 func d58RunWith(t *testing.T, tools map[string]map[string]string, env, files, links map[string]string, mod func(*Options)) Report {
 	t.Helper()
-	tr := testfs.New(t)
-	dirs := []string{"/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work", "/work/ws"}
-	for _, p := range append(slices.Collect(maps.Keys(files)), slices.Collect(maps.Keys(links))...) {
-		for d := filepath.Dir(p); d != "/" && !slices.Contains(dirs, d); d = filepath.Dir(d) {
-			dirs = append(dirs, d)
-		}
-	}
-	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
-	tr.Dirs(dirs...)
-	for name := range tools {
-		if name == "composer" {
-			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
-		}
-		if _, ok := links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, testProgram(name, tools[name]), 0, 0, 0o755)
-		}
-	}
-	for p, body := range files {
-		mode := uint32(0o644)
-		if strings.HasPrefix(body, "#!") {
-			mode = 0o755
-		}
-		tr.File(p, body, 0, 0, mode)
-	}
-	for p, target := range links {
-		tr.Link(p, target, 0, 0)
-	}
-	r, err := trust.Open(tr.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	e := map[string]string{"PATH": "/usr/bin"}
-	maps.Copy(e, env)
-	opts := Options{
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
-		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
-		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
-			return out, ok
-		},
-	}
-	if mod != nil {
-		mod(&opts)
-	}
-	return Run(opts)
+	rep, _ := d631Run(t, d631Setup{tools: tools, env: env, files: files, links: links, modify: mod})
+	return rep
 }
 
 // has58 reports whether a row's detail gives a settings file as the reason:

@@ -143,7 +143,7 @@ func TestYarnSettingsBoundaries(t *testing.T) {
 		{"project injection", "", "", "injectEnvironmentFiles: [SamplePrivateValue]\n", nil, StatusWEAK, StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.env = tc.env
 			for file, body := range map[string]string{"/home/u/.yarnrc.yml": tc.home, "/.yarnrc.yml": tc.root, "/work/ws/.yarnrc.yml": tc.project} {
 				if body != "" {

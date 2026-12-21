@@ -24,7 +24,7 @@ func TestProjectLimits(t *testing.T) {
 		{"pnpm-workspace.yaml", "registries:\n  default: https://TestMarker928/", "pnpm age gate", StatusWEAK},
 	} {
 		t.Run(tc.gate+" "+tc.grade, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.files["/work/ws/"+tc.file] = tc.data
 			r, _ := d631Run(t, s)
 			assertCountInvariant(t, r)
@@ -53,7 +53,7 @@ func TestComposerOperationsEvent(t *testing.T) {
 }
 
 func TestPipShellMismatch(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.files["/opt/python/bin/pip"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, d631With(s, map[string]string{"PATH": "/opt/python/bin:/usr/bin"}))
 	if row := findRow(t, r, "pip native age gate"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "python3 -m pip") {
@@ -65,7 +65,7 @@ func TestPipShellMismatch(t *testing.T) {
 }
 
 func TestSeparatePipWithoutModule(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.tools["python3"] = map[string]string{}
 	s.files["/usr/bin/pip3"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, s)
@@ -80,7 +80,7 @@ func TestSeparatePipWithoutModule(t *testing.T) {
 }
 
 func TestProjectPythonTakesPrecedenceOverSeparatePip(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.files["/work/ws/node_modules/.bin/python3"] = "#!/bin/sh\n"
 	s.files["/usr/bin/pip3"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, d631With(s, map[string]string{"PATH": "/work/ws/node_modules/.bin:/usr/bin"}))
@@ -116,7 +116,7 @@ func TestYarnProjectBoundary(t *testing.T) {
 		{"before first install", "{}", script, "", StatusGAP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			for k := range s.tools {
 				if k != "yarn" && k != "node" {
 					delete(s.tools, k)
@@ -155,7 +155,7 @@ func TestYarnVersionSelection(t *testing.T) {
 		{"corepack ancestor", true, false, true, StatusGAP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.files["/work/ws/yarn.lock"] = ""
 			d := "/work/ws"
 			if tc.outer {
@@ -202,7 +202,7 @@ func TestCorepackYarnManifestPriority(t *testing.T) {
 		{"unknown range", `{"devEngines":{"packageManager":{"name":"yarn","version":"*"}}}`, "", StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
 			s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
 			s.files["/work/ws/yarn.lock"] = ""
@@ -226,7 +226,7 @@ func TestYarnWorkspaceMembership(t *testing.T) {
 		{"pattern", `["packages/*"]`, StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.workDir = "/work/packages/app"
 			s.files["/work/yarn.lock"] = ""
 			s.files["/work/package.json"] = `{"workspaces":` + tc.workspaces + `}`
@@ -245,7 +245,7 @@ func TestYarnWorkspaceMembership(t *testing.T) {
 
 func TestYarnHomeProject(t *testing.T) {
 	for _, own := range []bool{false, true} {
-		s := d631All(t)
+		s := projectSession(t)
 		s.workDir = "/home/u/app"
 		s.files["/home/u/yarn.lock"] = ""
 		s.files["/home/u/package.json"] = `{"scripts":{"install":"TestMarker928"},"packageManager":"yarn@4.9.4"}`
@@ -275,7 +275,7 @@ func TestYarnIndependentManifestFields(t *testing.T) {
 		{"known script", "{}", "{}", `{"scripts":{"install":"sample"}}`, StatusGAP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.workDir = "/work/ws/child"
 			s.files["/work/yarn.lock"] = ""
 			s.files["/work/package.json"] = tc.outer
@@ -297,7 +297,7 @@ func TestYarnCorepackAfterSystemHandoff(t *testing.T) {
 		{"installed", "11.9.0", "/work", StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.env = map[string]string{"NODENV_VERSION": tc.version, "PATH": shims + ":/usr/bin"}
 			s.files[shims+"/yarn"] = d631Shim("nodenv", "/home/u/.nodenv")
 			s.files["/home/u/.nodenv/versions/11.9.0/bin/yarn"] = "#!/bin/sh\n"
@@ -317,7 +317,7 @@ func TestYarnCorepackAfterSystemHandoff(t *testing.T) {
 
 func TestYarnPossibleHandoffDoesNotProvePin(t *testing.T) {
 	const mise = "/home/u/.local/share/mise/shims"
-	s := d631All(t)
+	s := projectSession(t)
 	s.env = map[string]string{"PATH": mise + ":/usr/bin"}
 	s.files[mise+"/yarn"] = "#!/bin/sh\n"
 	s.files["/home/u/.config/mise/config.toml"] = "[tools]\nyarn = \"4.19.0\"\npython = \"system\"\n"
@@ -349,7 +349,7 @@ func TestYarnCorepackSelectionEvidence(t *testing.T) {
 		{"unrelated selection", mise, ".tool-versions", "python system\n", StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.env = map[string]string{"PATH": tc.dir + ":/usr/bin"}
 			s.files[tc.dir+"/yarn"] = "#!/bin/sh\n"
 			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}

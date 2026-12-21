@@ -4,6 +4,7 @@ package verify
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,7 +36,7 @@ func pre631(r Row) Row {
 }
 
 // d631Setup is a session: tool stubs, the session's variables, files and
-// links (root-owned), and prep to make anything else in the tree. answer,
+// links, and prep to make anything else in the tree. answer,
 // where set, answers a tool's call before the stubs do and sees the
 // environment verify passes it.
 type d631Setup struct {
@@ -46,49 +47,108 @@ type d631Setup struct {
 	files, links map[string]string
 	prep         func(tr *testfs.Tree)
 	answer       func(tool string, env []string, args string) (string, bool, bool)
-	// policy is the trust policy (default root); workDir the working
+	// policy is the trust policy for ownership cases; workDir the working
 	// directory (default /work/ws); ran, where set, gets the path of each
 	// program verify runs (decision 66).
 	policy  *trust.Policy
+	modify  func(*Options)
 	workDir string
 	ran     *[]string
+}
+
+// These scenarios depend on real root ownership, including the absence
+// of a system setting beneath a trusted directory. Composer checks the
+// root-owned XDG defaults even when only its user config is populated.
+func (s d631Setup) needsRoot() bool {
+	if s.prep != nil || s.policy != nil || s.modify != nil || s.ran != nil || s.applyRun {
+		return true
+	}
+	if _, composer := s.tools["composer"]; composer {
+		return true
+	}
+	for _, paths := range []map[string]string{s.files, s.links} {
+		for path := range paths {
+			if strings.HasPrefix(path, "/etc/") || strings.HasPrefix(path, root.RecordDir+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sessionFiles uses the calling user's real ownership for ordinary
+// configuration tests. Explicit trust policies and custom setup still
+// require the exact root fixture. The root suite always takes that path.
+func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
+	t.Helper()
+	var tr *testfs.Tree
+	var dir string
+	uid := os.Geteuid()
+	pol := trust.User(uid)
+	if uid == 0 || s.needsRoot() {
+		tr = testfs.New(t)
+		dir, pol, uid = tr.Root, trust.Root(), testfs.UID
+		if s.policy != nil {
+			pol = *s.policy
+		}
+	} else {
+		dir = t.TempDir()
+	}
+	tree, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tree.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"etc", "usr/bin", "home/u", "work/ws"} {
+		check(tree.MkdirAll(path, 0o755))
+	}
+	for _, paths := range []map[string]string{s.files, s.links} {
+		for path := range paths {
+			check(tree.MkdirAll(filepath.Dir(strings.TrimPrefix(path, "/")), 0o755))
+		}
+	}
+	write := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		name := strings.TrimPrefix(path, "/")
+		check(tree.WriteFile(name, []byte(body), mode))
+		check(tree.Chmod(name, mode))
+	}
+	for name := range s.tools {
+		if name == "composer" {
+			write("/usr/bin/php", "#!/bin/sh\n", 0o755)
+		}
+		if _, ok := s.links["/usr/bin/"+name]; !ok {
+			write("/usr/bin/"+name, testProgram(name, s.tools[name]), 0o755)
+		}
+	}
+	for p, body := range s.files {
+		mode := os.FileMode(0o644)
+		if strings.HasPrefix(body, "#!") {
+			mode = 0o755
+		}
+		write(p, body, mode)
+	}
+	for p, target := range s.links {
+		check(tree.Symlink(target, strings.TrimPrefix(p, "/")))
+	}
+	if s.prep != nil {
+		s.prep(tr)
+	}
+	return dir, pol, uid
 }
 
 // d631Run runs verify on s and returns the report and, per tool, the
 // environment of the last call verify made to it.
 func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	t.Helper()
-	tr := testfs.New(t)
-	dirs := []string{"/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work", "/work/ws"}
-	for _, p := range append(slices.Collect(maps.Keys(s.files)), slices.Collect(maps.Keys(s.links))...) {
-		for d := parentDir(p); d != "/" && !slices.Contains(dirs, d); d = parentDir(d) {
-			dirs = append(dirs, d)
-		}
-	}
-	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
-	tr.Dirs(dirs...)
-	for name := range s.tools {
-		if name == "composer" {
-			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
-		}
-		if _, ok := s.links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, testProgram(name, s.tools[name]), 0, 0, 0o755)
-		}
-	}
-	for p, body := range s.files {
-		mode := uint32(0o644)
-		if strings.HasPrefix(body, "#!") {
-			mode = 0o755
-		}
-		tr.File(p, body, 0, 0, mode)
-	}
-	for p, target := range s.links {
-		tr.Link(p, target, 0, 0)
-	}
-	if s.prep != nil {
-		s.prep(tr)
-	}
-	r, err := trust.Open(tr.Root)
+	dir, pol, uid := sessionFiles(t, s)
+	r, err := trust.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,26 +157,23 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	maps.Copy(e, s.env)
 	var mu sync.Mutex
 	seen := map[string][]string{}
-	pol, wd := trust.Root(), "/work/ws"
-	if s.policy != nil {
-		pol = *s.policy
-	}
+	wd := "/work/ws"
 	if s.workDir != "" {
 		wd = s.workDir
 	}
 	if wd == "-" { // not known (os.Getwd failed)
 		wd = ""
 	}
-	rep := Run(Options{
+	opts := Options{
 		ApplyRun: s.applyRun, ReleaseAgeHours: s.hours,
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: testfs.UID,
+		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: uid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
 			tool := bin[strings.LastIndex(bin, "/")+1:]
 			mu.Lock()
 			seen[tool] = slices.Clone(env)
 			if s.ran != nil {
-				*s.ran = append(*s.ran, strings.TrimPrefix(bin, tr.Root))
+				*s.ran = append(*s.ran, strings.TrimPrefix(bin, dir))
 			}
 			mu.Unlock()
 			a := strings.Join(args, " ")
@@ -128,8 +185,11 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 			out, ok := s.tools[tool][a]
 			return out, ok
 		},
-	})
-	return rep, seen
+	}
+	if s.modify != nil {
+		s.modify(&opts)
+	}
+	return Run(opts), seen
 }
 
 func parentDir(p string) string {
@@ -164,6 +224,18 @@ func d631All(t *testing.T) d631Setup {
 		"-m pip config list --log /dev/null": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n",
 	}
 	return s
+}
+
+// projectSession exercises user and project
+// settings independently of system-file ownership and Composer discovery.
+func projectSession(t *testing.T) d631Setup {
+	t.Helper()
+	s := d631All(t)
+	tools := make(map[string]map[string]string)
+	for _, name := range []string{"npm", "pnpm", "yarn", "python3", "poetry", "go"} {
+		tools[name] = maps.Clone(s.tools[name])
+	}
+	return d631Setup{tools: tools, files: s.files}
 }
 
 // d631GateOK returns the gate rows (toolRows) that are OK in rep.

@@ -158,3 +158,48 @@ func TestGradleFileEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderedUserPolicies(t *testing.T) {
+	const maven = "maven settings honored"
+	const gradle = "gradle HTTPS-only repos"
+	const nuget = "nuget config read by dotnet"
+	const age = "uv age gate"
+	const build = "uv sdist builds blocked"
+	s := d631Setup{
+		tools: map[string]map[string]string{
+			"mvn": {}, "gradle": {}, "dotnet": {}, "uv": {"--version": "uv 0.13.15\n"},
+		},
+		files: map[string]string{
+			"/home/u/.m2/settings.xml":                            string(defaultFile(t, render.UserPrefix+string(selfcheck.Maven))),
+			"/home/u/.nuget/NuGet/NuGet.Config":                   string(defaultFile(t, render.UserPrefix+string(selfcheck.NuGet))),
+			"/home/u/.gradle/init.d/supply-chain-security.gradle": string(defaultFile(t, render.GradleInit)),
+			"/home/u/.config/uv/uv.toml":                          string(defaultFile(t, render.UserPrefix+string(selfcheck.UV))),
+		},
+	}
+	for _, tc := range []struct{ key, value, gap string }{
+		{"", "", ""},
+		{"DOTNET_NUGET_SIGNATURE_VERIFICATION", "false", nuget},
+		{"UV_EXCLUDE_NEWER", "0 hours", age},
+	} {
+		t.Run("generated "+tc.key, func(t *testing.T) {
+			s.env = map[string]string{"UV_NO_SYSTEM_CONFIG": "1"}
+			if tc.key != "" {
+				s.env[tc.key] = tc.value
+			}
+			r, _ := d631Run(t, s)
+			assertCountInvariant(t, r)
+			for _, name := range []string{maven, gradle, nuget, age, build} {
+				want := StatusWEAK
+				if name == tc.gap {
+					want = StatusGAP
+				}
+				if row := findRow(t, r, name); row.Status != want || row.Evidence != EvidencePresent {
+					t.Errorf("want %s with file evidence, got %+v", want, row)
+				}
+			}
+			if (r.ExitCode(false, "config") == 1) != (tc.gap != "") {
+				t.Errorf("unexpected configuration exit: %+v", r.Result)
+			}
+		})
+	}
+}

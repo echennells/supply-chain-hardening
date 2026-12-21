@@ -35,7 +35,7 @@ func TestPipCommandPolicy(t *testing.T) {
 		{"install.only-binary=':none:'\n:env:.only-binary=':all:'", "pip source-build blocking", StatusGAP},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.tools["python3"]["-m pip config list --log /dev/null"] += tc.line + "\n"
 			rep, _ := d631Run(t, s)
 			assertCountInvariant(t, rep)
@@ -90,7 +90,7 @@ func TestPipCutoffLayers(t *testing.T) {
 		{"valid alternatives before literal", global + lock + "lock.uploaded-prior-to='P4D'\n" + literal, StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.tools["python3"]["-m pip config list --log /dev/null"] = tc.config
 			rep, _ := d631Run(t, d631With(s, tc.env))
 			assertCountInvariant(t, rep)
@@ -126,7 +126,7 @@ func TestPipCommandDates(t *testing.T) {
 		{"private-marker-928", StatusWEAK},
 	} {
 		t.Run(tc.cutoff, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='2026-12-06T12:00:00Z'\nlock.uploaded-prior-to='" + tc.cutoff + "'\n"
 			rep, _ := d631Run(t, s)
 			assertCountInvariant(t, rep)
@@ -148,7 +148,7 @@ func TestPipOverriddenTimestampHour(t *testing.T) {
 					for _, hour := range []string{"01", "1"} {
 						date := "2026-12-06T" + hour + ":00:00" + suffix
 						cfg := "global.uploaded-prior-to='P7D'\n" + command + ".uploaded-prior-to='" + date + "'\n"
-						s := d631All(t)
+						s := projectSession(t)
 						if source == "file" {
 							cfg += ":env:.uploaded-prior-to='P7D'\n"
 						} else {
@@ -175,7 +175,7 @@ func TestPipOverriddenTimestampHour(t *testing.T) {
 func TestPipSingleDigitHourUnconfirmed(t *testing.T) {
 	const malformed = "2026-12-06T1:00:00+00:00"
 	for _, source := range []string{"global", "session"} {
-		s := d631All(t)
+		s := projectSession(t)
 		if source == "session" {
 			s = d631With(s, map[string]string{"PIP_UPLOADED_PRIOR_TO": malformed})
 		} else {
@@ -199,7 +199,7 @@ func TestPipMixedSessionCutoffs(t *testing.T) {
 		{"", StatusWEAK},
 	} {
 		for _, keys := range [][2]string{{upper, lower}, {lower, upper}} {
-			s := d631With(d631All(t), map[string]string{keys[0]: malformed, keys[1]: tc.other})
+			s := d631With(projectSession(t), map[string]string{keys[0]: malformed, keys[1]: tc.other})
 			rep, _ := d631Run(t, s)
 			assertCountInvariant(t, rep)
 			count := 0
@@ -230,7 +230,7 @@ func TestPipSessionWeakTie(t *testing.T) {
 		{"2026-12-06T1:00:00Z", "unparsed", EvidencePresent},
 	} {
 		for _, keys := range [][2]string{{upper, lower}, {lower, upper}} {
-			rep, _ := d631Run(t, d631With(d631All(t), map[string]string{keys[0]: fresh, keys[1]: tc.other}))
+			rep, _ := d631Run(t, d631With(projectSession(t), map[string]string{keys[0]: fresh, keys[1]: tc.other}))
 			row := findRow(t, rep, "pip native age gate")
 			if row.Status != StatusWEAK || row.Evidence != tc.evidence || !strings.Contains(row.Detail, keys[1]) ||
 				!strings.Contains(row.Detail, tc.reason) || strings.Contains(row.Detail, tc.other) || strings.Contains(row.Detail, fresh) {
@@ -245,7 +245,7 @@ func TestPipSessionOffsetLimit(t *testing.T) {
 	for _, zone := range []string{"+23:59", "+24:00", "-24:00", "+23:60"} {
 		date := "2026-12-05T12:00:00" + zone
 		for _, session := range []bool{false, true} {
-			s := d631All(t)
+			s := projectSession(t)
 			if session {
 				s = d631With(s, map[string]string{key: date})
 			} else {
@@ -277,7 +277,7 @@ func TestPipTimestampSessionWarning(t *testing.T) {
 	const key = "PIP_UPLOADED_PRIOR_TO"
 	for _, hour := range []string{"01", "1"} {
 		date := "2026-12-06T" + hour + ":00:00+00:00"
-		rep, _ := d631Run(t, d631With(d631All(t), map[string]string{key: date}))
+		rep, _ := d631Run(t, d631With(projectSession(t), map[string]string{key: date}))
 		warned := false
 		for _, row := range rep.Rows {
 			if row.Protection == "env config-redirect vars" {
@@ -294,7 +294,7 @@ func TestPipTimestampSessionWarning(t *testing.T) {
 }
 
 func TestPipCondensedGapReason(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='P0D'\nlock.uploaded-prior-to='2020-01-01'\n"
 	rep, _ := d631Run(t, s)
 	row := findRow(t, rep, "pip native age gate")
@@ -329,7 +329,7 @@ func TestPipBeforeFirstQuery(t *testing.T) {
 		{"duplicate", map[string]string{current: "[global]\npython=x\npython=\n"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			for p, b := range tc.files {
 				s.files[p] = b
 			}
@@ -369,7 +369,7 @@ func TestPipOutputLimit(t *testing.T) {
 		{"invalid command before override", "lock.uploaded-prior-to='Pbad'\n:env:.uploaded-prior-to='P7D'\n", StatusGAP, StatusGAP, probe.ToolOutputLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			head := s.tools["python3"][key] + tc.line + "global.z-other='private-marker-928"
 			s.tools["python3"][key] = head + strings.Repeat("x", tc.size-len(head)-2) + "'\n"
 			r, _ := d631Run(t, s)
@@ -384,7 +384,7 @@ func TestPipOutputLimit(t *testing.T) {
 }
 
 func TestPipCutoffBeyondLimit(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.tools["python3"]["-m pip config list --log /dev/null"] = strings.Repeat(" ", probe.ToolOutputLimit)
 	r, _ := d631Run(t, s)
 	row := findRow(t, r, "pip native age gate")
@@ -509,7 +509,7 @@ func TestPipReportedEnvSection(t *testing.T) {
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			for _, env := range []map[string]string{nil, {"PIP_NO_BINARY": ":none:"}} {
-				s := d631All(t)
+				s := projectSession(t)
 				s.tools["python3"]["-m pip config list --log /dev/null"] += tc.line + "\n"
 				rep, _ := d631Run(t, d631With(s, env))
 				age := findRow(t, rep, "pip native age gate")
@@ -523,7 +523,7 @@ func TestPipReportedEnvSection(t *testing.T) {
 }
 
 func TestPipListingScope(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	const list = "-m pip config list --log /dev/null"
 	s.answer = func(tool string, env []string, args string) (string, bool, bool) {
 		combined := tool == "python3" && args == list
@@ -573,7 +573,7 @@ func TestPipSessionValidatesEarlierCutoffs(t *testing.T) {
 			{"2026-12-08T00:00:00Z", StatusOK},
 		} {
 			t.Run(section+"/"+tc.cutoff, func(t *testing.T) {
-				s := d631All(t)
+				s := projectSession(t)
 				s.tools["python3"]["-m pip config list --log /dev/null"] = section + ".uploaded-prior-to='" + tc.cutoff + "'\n:env:.uploaded-prior-to='P0D'\n"
 				rep, _ := d631Run(t, d631With(s, map[string]string{"PIP_Uploaded_Prior_To": "P77D"}))
 				assertCountInvariant(t, rep)
@@ -605,7 +605,7 @@ func TestPipDurationReadback(t *testing.T) {
 		{"overlong", "global.uploaded-prior-to='P" + strings.Repeat("0", 5000) + "7D'\n", StatusGAP, "global", "duration", "000000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.tools["python3"]["-m pip config list --log /dev/null"] = tc.cfg
 			rep, _ := d631Run(t, s)
 			assertCountInvariant(t, rep)
@@ -664,7 +664,7 @@ func TestPipLimitInsideOverride(t *testing.T) {
 		{"'2026-12-06T12:00:00Z'", "'P7D'", StatusWEAK},
 		{"'P2D'\nglobal.uploaded-prior-to='P7D'", "'P7D'", StatusWEAK},
 	} {
-		s := d631All(t)
+		s := projectSession(t)
 		head := "global.uploaded-prior-to=" + tc.global + "\nlock.uploaded-prior-to='P1D'\nglobal.padding='"
 		tail := "'\n:env:.uploaded-prior-to=" + tc.end
 		s.tools["python3"][key] = head + strings.Repeat("x", probe.ToolOutputLimit-len(head)-len(tail)) + tail
@@ -680,7 +680,7 @@ func TestPipLimitInFinalKey(t *testing.T) {
 	const key = "-m pip config list --log /dev/null"
 	const override = ":env:.uploaded-prior-to="
 	for n := 1; n <= len(override); n++ {
-		s := d631All(t)
+		s := projectSession(t)
 		head := s.tools["python3"][key] + "lock.uploaded-prior-to='P1D'\nglobal.padding='"
 		tail := "'\n" + override[:n]
 		s.tools["python3"][key] = head + strings.Repeat("x", probe.ToolOutputLimit-len(head)-len(tail)) + tail

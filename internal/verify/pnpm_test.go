@@ -68,7 +68,7 @@ func TestPnpmQueryBoundaries(t *testing.T) {
 }
 
 func TestPnpmHookGuard(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	called := false
 	s.answer = func(tool string, env []string, args string) (string, bool, bool) {
 		for _, key := range []string{"npm_config_ignore_pnpmfile=true", "pnpm_config_ignore_pnpmfile=true"} {

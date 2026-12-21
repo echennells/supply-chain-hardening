@@ -4,7 +4,6 @@ package verify
 
 import (
 	"bytes"
-	"maps"
 	"strings"
 	"testing"
 )
@@ -69,7 +68,7 @@ func TestGateMultipleLimits(t *testing.T) {
 }
 
 func TestYarnSimultaneousProjectLimits(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.files["/work/ws/package.json"] = `{"packageManager":"yarn@4.9.4","workspaces":["pkg/*"],"scripts":{"install":"SecretMarker"},"dependenciesMeta":{"SecretMarker":{"built":true}}}`
 	r, _ := d631Run(t, s)
 	assertCountInvariant(t, r)
@@ -85,8 +84,7 @@ func TestYarnSimultaneousProjectLimits(t *testing.T) {
 }
 
 func TestYarnProjectToolchainGap(t *testing.T) {
-	s := d631All(t)
-	s.tools["yarn"] = maps.Clone(s.tools["yarn"])
+	s := projectSession(t)
 	s.tools["yarn"]["--version"] = "4.8.0\n"
 	s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
 	s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
@@ -103,7 +101,7 @@ func TestYarnProjectToolchainGap(t *testing.T) {
 }
 
 func TestPipMultipleCommandReasons(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.tools["python3"]["-m pip config list --log /dev/null"] += "install.uploaded-prior-to='P1D'\ndownload.uploaded-prior-to='private-value'\nwheel.uploaded-prior-to='invalid'\nlock.uploaded-prior-to='P0D'\n"
 	r, _ := d631Run(t, s)
 	row := findRow(t, r, "pip native age gate")
