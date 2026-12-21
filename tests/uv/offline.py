@@ -1,4 +1,4 @@
-"""Compare sch's age check with uv pip compile in a disposable Linux image."""
+"""Compare sch's age check with uv pip compile using two synthetic releases."""
 from http.server import HTTPServer
 import datetime
 import json
@@ -27,13 +27,13 @@ def settings(env, *command):
     return match[1]
 
 
-def observe(server, env, case, lock_cutoff, pip_cutoff):
+def observe(server, sch, env, case, lock_cutoff, pip_cutoff):
     assert settings(env, "lock") == lock_cutoff
     assert settings(env, "pip", "compile", "input.in") == pip_cutoff
     # Record both verifier exits before resolving, in the same shell environment.
     rows, exits = [], []
     for flags in ([], ["--fail-on=config"]):
-        p = run(env, "/opt/sch", "verify", "--json", *flags, exits=(0, 1))
+        p = run(env, sch, "verify", "--json", *flags, exits=(0, 1))
         report = json.loads(p.stdout)
         age, = [r for r in report["rows"] if r["protection"] == "uv age gate"]
         build, = [r for r in report["rows"] if r["protection"] == "uv sdist builds blocked"]
@@ -47,7 +47,7 @@ def observe(server, env, case, lock_cutoff, pip_cutoff):
     server.requests.clear()
     url = f"http://127.0.0.1:{server.server_port}/simple/"
     result = run(env, "uv", "--no-cache", "--no-python-downloads", "pip", "compile",
-                 "--index-url", url, "--no-deps", "input.in")
+                 "--python", sys.executable, "--index-url", url, "--no-deps", "input.in")
     assert "/simple/sch-example/" in server.requests, "resolution missed the index"
     version, = re.findall(r"^sch-example==([0-9.]+)$", result.stdout, re.M)
     print(json.dumps(dict(case=case, version=version, grade=age["status"],
@@ -55,7 +55,7 @@ def observe(server, env, case, lock_cutoff, pip_cutoff):
     return version, age, exits
 
 
-def experiment():
+def linux():
     assert os.geteuid() != 0, "requires an unprivileged account"
     home = Path("/home/lab")
     assert Path.home() == home and not any(home.iterdir())
@@ -64,9 +64,13 @@ def experiment():
     assert system.stat().st_uid == 0 and system.read_text() == '[pip]\nexclude-newer="0 hours"\n'
     env = dict(HOME=str(home), PATH="/opt/bin:" + str(Path(sys.executable).parent) + ":/usr/bin:/bin",
                LANG="C")
+    experiment("/opt/sch", home, env, system)
+
+
+def experiment(sch, home, env, system):
     version = run(env, "uv", "--version").stdout.split()[1]
     assert version == "0.13.15", version
-    print(f"uv {version} with {system}", flush=True)
+    print(f"uv {version} with {system or 'user file only'}", flush=True)
     fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "pip" / "offline.py"))
     with HTTPServer(("127.0.0.1", 0), fixture["Index"]) as server:
         server.requests, server.wheels, server.times, server.timestamps = [], {}, {}, True
@@ -83,19 +87,27 @@ def experiment():
                     '[project]\nname="example"\nversion="0"\nrequires-python=">=3.12"\n')
                 before = datetime.datetime.now(datetime.timezone.utc)
                 for _ in range(2):
-                    run(env, "/opt/sch", "apply", "--home-only")
+                    run(env, sch, "apply", "--home-only")
                 text = (home / ".config/uv/uv.toml").read_text()
                 cutoff, = re.findall(r'^exclude-newer = "([^"]+)"$', text, re.M)
                 start = datetime.datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
                 now = datetime.datetime.now(datetime.timezone.utc)
                 assert before - datetime.timedelta(hours=72) < start <= now - datetime.timedelta(hours=48)
-                inherited = observe(server, env, "inherited", cutoff, "0s")
-                disabled = observe(server, dict(env, UV_NO_SYSTEM_CONFIG="1"),
+                if system is None:
+                    protected = observe(server, sch, env, "user cutoff", cutoff, cutoff)
+                    relaxed = observe(server, sch, dict(env, UV_EXCLUDE_NEWER="0 hours"),
+                                      "session override", "0s", "0s")
+                    assert protected[0] == "1.0" and protected[1]["status"] == "WEAK" and protected[2] == [0, 0]
+                    assert relaxed[0] == "2.0" and relaxed[1]["status"] == "GAP" and relaxed[2] == [1, 1]
+                    os.chdir(home)
+                    return
+                inherited = observe(server, sch, env, "inherited", cutoff, "0s")
+                disabled = observe(server, sch, dict(env, UV_NO_SYSTEM_CONFIG="1"),
                                    "system disabled", cutoff, cutoff)
-                override = observe(server, dict(env, UV_EXCLUDE_NEWER="48 hours"),
+                override = observe(server, sch, dict(env, UV_EXCLUDE_NEWER="48 hours"),
                                    "session cutoff", "48h", "48h")
                 # This variable cannot cancel a file's no-build restriction.
-                false_build = observe(server, dict(env, UV_NO_SYSTEM_CONFIG="1", UV_NO_BUILD="false"),
+                false_build = observe(server, sch, dict(env, UV_NO_SYSTEM_CONFIG="1", UV_NO_BUILD="false"),
                                       "file still blocks builds", cutoff, cutoff)
                 os.chdir(home)
         finally:
@@ -112,4 +124,18 @@ def experiment():
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("requires Python assertions")
-    experiment()
+    if len(sys.argv) == 1:
+        linux()
+    else:
+        # Native runner, with no host tools on the verifier's search path.
+        _, sch_path, tool_dir = sys.argv
+        if os.geteuid() == 0:
+            raise SystemExit("requires an unprivileged account")
+        with tempfile.TemporaryDirectory(dir=Path.home().resolve()) as tmp:
+            home = Path(tmp).resolve()
+            old = Path.cwd()
+            try:
+                experiment(str(Path(sch_path).resolve()), home,
+                           dict(HOME=str(home), PATH=str(Path(tool_dir).resolve()), LANG="C"), None)
+            finally:
+                os.chdir(old)
