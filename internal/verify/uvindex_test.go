@@ -99,6 +99,9 @@ func TestUVIndexStrategyLayers(t *testing.T) {
 		{"xdg replaces system file", "", pip + bad, good, "", "", StatusWEAK},
 		{"xdg not searched", "", bad, good, "XDG_CONFIG_DIRS", "/missing", StatusGAP},
 		{"desktop search", good, good, pip + bad, "XDG_CONFIG_DIRS", "/missing:/etc/xdg", StatusGAP},
+		{"empty list entries skip xdg", good, pip + bad, good, "XDG_CONFIG_DIRS", ":", StatusGAP},
+		{"invalid encoding uses xdg", good, good, pip + bad, "XDG_CONFIG_DIRS", "/missing/\xff", StatusGAP},
+		{"invalid encoding skips fallback", good, pip + bad, good, "XDG_CONFIG_DIRS", "/missing/\xff", StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d631Setup{

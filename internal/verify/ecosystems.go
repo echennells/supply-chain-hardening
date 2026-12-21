@@ -1036,9 +1036,8 @@ func (c *runCtx) uvSystemIndex(system toolTOML, hasSys bool) toolTOML {
 	if c.uvNoSystemConfig() && c.mayExist(c.xdg, "uv", "uv.toml") {
 		return toolTOML{}
 	}
-	raw := c.env["XDG_CONFIG_DIRS"]
-	searchDefault := raw == ""
-	for _, dir := range uvConfigDirs(raw) {
+	searchDefault := false
+	for _, dir := range uvConfigDirs(c.env["XDG_CONFIG_DIRS"]) {
 		if hasDotDotEntry(dir) {
 			return nil
 		}
