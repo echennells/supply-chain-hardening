@@ -175,6 +175,14 @@ predict what a future shell, wrapper or command line will run.
   a manual check of the command setting. A date without a time includes the named day
   through the following local midnight. Use a timestamp with an explicit
   offset when the exact boundary matters.
+- For uv, check both the default `index-strategy` and the one under
+  `[pip]`. Either can let a later index supply a package that is already
+  on the first index. Verification reports a single configuration GAP
+  for a recognized unsafe strategy and names the affected scope.
+  In uv 0.13.15, `UV_INDEX_STRATEGY` overrides both settings for the
+  current session. An unsafe session setting counts even without an
+  explicit file setting. A protective setting is at most WEAK because
+  verification does not observe a package download.
 - Poetry and Bundler use whole days. A 71-hour policy therefore writes a
   three-day wait. Check the registry's timestamps and any existing lockfile.
   In offline tests, Poetry 2.5.3 and Bundler 4.1.2 both chose an older

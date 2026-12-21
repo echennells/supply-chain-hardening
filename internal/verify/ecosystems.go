@@ -1028,6 +1028,47 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 
 var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
 
+// A command-specific strategy does not protect uv lock. Record the gate
+// even when only the session sets it, so gradeCodeSwitches can apply the
+// session rule. Only an explicit first-index overrides unsafe file choices
+// in the safe direction (uv 0.13.15, lock and pip compile --show-settings).
+func (c *runCtx) checkUVIndex(settings toolTOML) {
+	const gate = "uv dependency-confusion gate"
+	session, set := c.env["UV_INDEX_STRATEGY"]
+	if session == "first-index" {
+		c.report.add(StatusWEAK, EvidencePresent, gate,
+			"UV_INDEX_STRATEGY selects the first index in this session", rowMeta{})
+		return
+	}
+
+	var problems, notes []string
+	for _, scope := range []struct{ key, name string }{
+		{"index-strategy", "default"},
+		{"pip.index-strategy", "[pip]"},
+	} {
+		if _, present := settings[scope.key]; !present {
+			continue
+		}
+		switch settings.text(scope.key) {
+		case "unsafe-first-match", "unsafe-best-match":
+			problems = append(problems, scope.name)
+		case "first-index":
+			notes = append(notes, scope.name+" sets index-strategy to first-index")
+		default:
+			notes = append(notes, scope.name+" index-strategy unconfirmed")
+		}
+	}
+	if set && len(problems) == 0 && len(notes) == 0 {
+		notes = append(notes, "no explicit index-strategy confirmed in uv.toml")
+	}
+	if len(problems) != 0 {
+		reason := strings.Join(problems, " and ") + " index-strategy allows later indexes for the same package"
+		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(append([]string{reason}, notes...), "; "), rowMeta{class: ClassConfig})
+	} else if len(notes) != 0 {
+		c.report.add(StatusWEAK, EvidencePresent, gate, strings.Join(notes, "; "), rowMeta{})
+	}
+}
+
 func (c *runCtx) checkUV() {
 	_, bin, ok := c.findTool("uv")
 	if !ok {
@@ -1051,6 +1092,7 @@ func (c *runCtx) checkUV() {
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
 		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
+		c.checkUVIndex(nil)
 		return
 	}
 	settings := readToolTOML(body)
@@ -1103,10 +1145,7 @@ func (c *runCtx) checkUV() {
 		}
 	}
 
-	if strings.EqualFold(settings.text("index-strategy"), "first-index") {
-		c.report.add(StatusWEAK, EvidencePresent, "uv dependency-confusion gate",
-			fmt.Sprintf("%s sets index-strategy = \"first-index\" (also uv's default)", trust.Quote(srcPath)), rowMeta{})
-	}
+	c.checkUVIndex(settings)
 
 	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
 	var flagged []string

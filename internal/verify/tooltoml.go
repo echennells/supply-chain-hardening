@@ -163,6 +163,7 @@ func readToolTOML(body string) toolTOML {
 			if !t.inline(name, v) && name == "pip" {
 				// An unreadable command table may replace the default.
 				t.put("pip.exclude-newer", "")
+				t.put("pip.index-strategy", "")
 			}
 			continue
 		}

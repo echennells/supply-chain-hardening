@@ -241,7 +241,7 @@ var codeSwitches = []codeSwitch{
 			v := strings.TrimSpace(c.env["UV_NO_SYSTEM_CONFIG"])
 			return v != "" && !isComposerFalsy(v)
 		}},
-	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv takes packages from every index, not the first that has the name", rows: uvRows[2:],
+	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv may consider later indexes for the same package", rows: uvRows[2:],
 		present: func(c *runCtx, _ []string) bool {
 			v := strings.TrimSpace(c.env["UV_INDEX_STRATEGY"])
 			return v != "" && !strings.EqualFold(v, "first-index")
