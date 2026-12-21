@@ -1028,11 +1028,23 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 
 var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
 
+// uvLayer separates a missing file (empty settings, false) from one
+// that may exist but cannot be safely read or parsed (nil, true).
+// Only the missing file permits unconditional inheritance.
+func (c *runCtx) uvLayer(dir string, data []byte, read bool) (toolTOML, bool) {
+	if read {
+		return readToolTOML(string(data)), true
+	}
+	if c.mayExist(dir, "uv.toml") {
+		return nil, true
+	}
+	return toolTOML{}, false
+}
+
 // uv 0.13.15 uses one system file, then inherits each missing index
-// setting independently. An empty map means no system settings. nil means
-// a layer could apply but could not be checked. Do not open paths supplied
-// by the session or simplify ".." across missing directories or symlinks.
-func (c *runCtx) uvSystemIndex(system toolTOML, hasSys bool) toolTOML {
+// setting independently. Do not open paths supplied by the session or
+// simplify ".." across missing directories or symlinks.
+func (c *runCtx) uvSystemIndex(system toolTOML) toolTOML {
 	if c.uvNoSystemConfig() && c.mayExist(c.xdg, "uv", "uv.toml") {
 		return toolTOML{}
 	}
@@ -1044,15 +1056,10 @@ func (c *runCtx) uvSystemIndex(system toolTOML, hasSys bool) toolTOML {
 		searchDefault = searchDefault || sameLocDir(dir, "/etc/xdg")
 	}
 	if searchDefault {
-		if data, ok := c.readUserFile("/etc/xdg/uv/uv.toml"); ok {
-			return readToolTOML(string(data))
+		data, ok := c.readUserFile("/etc/xdg/uv/uv.toml")
+		if xdg, present := c.uvLayer("/etc/xdg/uv", data, ok); present {
+			return xdg
 		}
-		if c.mayExist("/etc/xdg/uv", "uv.toml") {
-			return nil
-		}
-	}
-	if !hasSys && c.mayExist("/etc/uv", "uv.toml") {
-		return nil
 	}
 	return system
 }
@@ -1061,7 +1068,7 @@ func (c *runCtx) uvSystemIndex(system toolTOML, hasSys bool) toolTOML {
 // even when only the session sets it, so gradeCodeSwitches can apply the
 // session rule. Only an explicit first-index overrides unsafe file choices
 // in the safe direction (uv 0.13.15, lock and pip compile --show-settings).
-func (c *runCtx) checkUVIndex(user, system toolTOML, hasSys bool) {
+func (c *runCtx) checkUVIndex(user, system toolTOML) {
 	const gate = "uv dependency-confusion gate"
 	session, set := c.env["UV_INDEX_STRATEGY"]
 	if session == "first-index" {
@@ -1070,7 +1077,12 @@ func (c *runCtx) checkUVIndex(user, system toolTOML, hasSys bool) {
 		return
 	}
 
-	system = c.uvSystemIndex(system, hasSys)
+	if user == nil {
+		c.report.add(StatusGAP, EvidencePresent, gate,
+			"cannot check user uv.toml for index-strategy overrides", rowMeta{class: ClassConfig})
+		return
+	}
+	system = c.uvSystemIndex(system)
 	var problems, unresolved, notes []string
 	for _, scope := range []struct{ key, name string }{
 		{"index-strategy", "default"},
@@ -1130,7 +1142,8 @@ func (c *runCtx) checkUV() {
 	userData, hasUser := c.readUserFile(userUVPath)
 	sysData, hasSys := c.readTrustedRootFile("/etc/uv", "uv.toml")
 	srcPath := userUVPath
-	user, system := readToolTOML(string(userData)), readToolTOML(string(sysData))
+	user, _ := c.uvLayer(filepath.Dir(userUVPath), userData, hasUser)
+	system, _ := c.uvLayer("/etc/uv", sysData, hasSys)
 	settings := user
 	if !hasUser && hasSys {
 		srcPath = "/etc/uv/uv.toml"
@@ -1141,7 +1154,7 @@ func (c *runCtx) checkUV() {
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
 		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		c.checkUVIndex(user, system, hasSys)
+		c.checkUVIndex(user, system)
 		return
 	}
 	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
@@ -1193,7 +1206,7 @@ func (c *runCtx) checkUV() {
 		}
 	}
 
-	c.checkUVIndex(user, system, hasSys)
+	c.checkUVIndex(user, system)
 
 	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
 	var flagged []string

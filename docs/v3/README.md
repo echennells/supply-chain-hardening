@@ -181,8 +181,9 @@ predict what a future shell, wrapper or command line will run.
   for a recognized unsafe strategy and names the affected scope.
   The two index settings can be inherited separately from the system
   file. A user default alone does not replace a system `[pip]` setting.
-  If verification cannot inspect a standard system file that could
-  supply a missing setting, the GAP names the unresolved scope.
+  A file that cannot be read safely or parsed may still affect uv.
+  Verification reports a GAP when the user file or a standard
+  system file leaves index selection unresolved.
   Other configuration directories can trigger a separate warning
   about the session redirect.
   In uv 0.13.15, `UV_INDEX_STRATEGY` overrides both settings for the

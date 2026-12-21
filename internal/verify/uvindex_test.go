@@ -193,3 +193,37 @@ func TestUVIndexUnresolvedSystem(t *testing.T) {
 		})
 	}
 }
+
+func TestUVIndexUnresolvedUser(t *testing.T) {
+	const user = "/home/u/.config/uv/uv.toml"
+	const file = "no-build=true\nexclude-newer='48 hours'\nindex-strategy='first-index'\n"
+	const override = "[pip]\nindex-strategy='unsafe-best-match'\n"
+	for _, tc := range []struct {
+		name, body, session, want string
+	}{
+		{"absent", "", "", StatusWEAK},
+		{"empty", "# empty", "", StatusWEAK},
+		{"unreadable", override + "#" + strings.Repeat("x", maxConfigBytes), "", StatusGAP},
+		{"unparsed", "exclude-newer=\"\"\"48 hours\"\"\"\n" + override, "", StatusGAP},
+		{"overridden", override + "#" + strings.Repeat("x", maxConfigBytes), "first-index", StatusWEAK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+				files: map[string]string{"/etc/uv/uv.toml": file},
+			}
+			if tc.body != "" {
+				s.files[user] = tc.body
+			}
+			if tc.session != "" {
+				s.env = map[string]string{"UV_INDEX_STRATEGY": tc.session}
+			}
+			r, _ := d631Run(t, s)
+			assertCountInvariant(t, r)
+			row := findRow(t, r, "uv dependency-confusion gate")
+			if row.Status != tc.want || (tc.want == StatusGAP && (!strings.Contains(row.Detail, "cannot check user") || r.ExitCode(false, "config") != 1)) {
+				t.Errorf("%+v", row)
+			}
+		})
+	}
+}
