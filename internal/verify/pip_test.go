@@ -654,3 +654,16 @@ func TestPipFallbackAndSessionPrivacy(t *testing.T) {
 		t.Error("session cutoff or its age was disclosed")
 	}
 }
+
+func TestPipLimitInsideOverride(t *testing.T) {
+	const key = "-m pip config list --log /dev/null"
+	s := d631All(t)
+	head := s.tools["python3"][key] + "lock.uploaded-prior-to='P1D'\nglobal.padding='"
+	tail := "'\n:env:.uploaded-prior-to='P7"
+	s.tools["python3"][key] = head + strings.Repeat("x", probe.ToolOutputLimit-len(head)-len(tail)) + tail
+	r, _ := d631Run(t, s)
+	assertCountInvariant(t, r)
+	if row := findRow(t, r, "pip native age gate"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "output limit") {
+		t.Errorf("truncated override: %+v", row)
+	}
+}
