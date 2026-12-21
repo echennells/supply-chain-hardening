@@ -12,6 +12,18 @@ the additional checks that need root, platform-specific behavior and race
 detection. Historical configuration samples under `testdata/v2` are static
 inputs for the Go code. Their presence does not require a second installer.
 
+Run `go test -count=1 -v ./internal/verify` as a regular user to check
+personal and project settings, rendered policies and inventory definitions.
+The single-owner fixtures use the current account. Tests that need
+root-owned system directories, mixed ownership or custom trust policies
+still require the root suite. Check subtest results when counting skips.
+
+Run `bash tests/fuzz/smoke.sh` as a regular user for three 30-second
+checks of configuration readers, report text and Yarn startup handling.
+The Go workflow runs them on topic pushes and pull requests. Each target
+must execute inputs. The longer fuzz matrix on v3/main and manual runs
+also includes these targets and keeps its separate stall checks.
+
 ## Composer compatibility
 
 Run the [offline Composer checks](tests/composer/README.md) in an

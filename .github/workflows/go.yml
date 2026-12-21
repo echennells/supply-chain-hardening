@@ -251,6 +251,21 @@ jobs:
           cat "$RUNNER_TEMP/preflight.txt"
           [ "$rc" -le 1 ] && grep -q "^== your files" "$RUNNER_TEMP/preflight.txt" && grep -q "^== root's files" "$RUNNER_TEMP/preflight.txt"
 
+  verifier-smoke:
+    name: Verifier fuzz smoke
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/v3/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: bash tests/fuzz/smoke.sh
+
   fuzz:
     name: "fuzz ${{ matrix.target }}"
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/v3/main')
@@ -277,6 +292,9 @@ jobs:
           - { pkg: internal/envfile, target: FuzzApply, root: 'false' }
           - { pkg: internal/envfile, target: FuzzZshenv, root: 'false' }
           - { pkg: internal/selfcheck, target: FuzzSign, root: 'false' }
+          - { pkg: internal/verify, target: FuzzVerifierSettings, root: 'false' }
+          - { pkg: internal/verify, target: FuzzVerifierOutput, root: 'false' }
+          - { pkg: internal/probe, target: FuzzYarnStartup, root: 'false' }
     env:
       PKG: ${{ matrix.pkg }}
       TARGET: ${{ matrix.target }}
