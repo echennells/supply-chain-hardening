@@ -19,7 +19,9 @@ import (
 // scanPipFile walks the bounded INI input once. An empty key marks a
 // section header. Continuations belong to the preceding option.
 func scanPipFile(body string, visit func(section, key, value string, continuation bool)) bool {
-	if !utf8.ValidString(body) {
+	// Python also strips these separators next to an option delimiter.
+	// Treat them as ambiguous anywhere, including in a selector key.
+	if !utf8.ValidString(body) || strings.ContainsAny(body, "\x00\x1c\x1d\x1e\x1f") {
 		return false
 	}
 	var section string
@@ -33,7 +35,7 @@ func scanPipFile(body string, visit func(section, key, value string, continuatio
 		}
 		// ConfigParser counts Unicode whitespace too. Refuse unclear
 		// indentation rather than promoting a continuation to an option.
-		if !strings.HasPrefix(left, s) || (left[0] >= 0x1c && left[0] <= 0x1f) {
+		if !strings.HasPrefix(left, s) {
 			return false
 		}
 		n := len(line) - len(left)
@@ -306,6 +308,11 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 				why = " has no reported value meeting the requested age"
 			}
 			c.limitPipAge(StatusGAP, prefix+why)
+			// A short literal still wins over valid command cutoffs.
+			// Continue checking for independent parsing failures.
+			if section == ":env:" {
+				overridden = true
+			}
 			continue
 		}
 		if conflict && !(overridden && allValid) {

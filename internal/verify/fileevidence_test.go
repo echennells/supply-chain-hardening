@@ -87,12 +87,13 @@ func pipFileCases(t *testing.T) []pipFileCase {
 		{"ambiguous prefix", "[global]\n----only-binary=:all:\n", StatusGAP},
 		{"ambiguous override", base + "[install]\n----only-binary=:none:\n", StatusGAP},
 		{"invalid encoding", base + "#\xff\n", StatusGAP},
+		{"control before separator", base + "[install]\nno-binary\x1f=example\n", StatusGAP},
 		{"normalized", "[install]\nONLY_BINARY=:all:\n", StatusWEAK},
 	}
 }
 
 func TestPipAmbiguousSelector(t *testing.T) {
-	for _, text := range []string{"----python=other", "trusted-host=example.test\n\u00a0python=other", "#\xff"} {
+	for _, text := range []string{"python\x1c=other", "----python=other", "trusted-host=example.test\n\u00a0python=other", "#\xff"} {
 		if !pipMaySelectPython("[global]\n" + text + "\n") {
 			t.Fatal("did not withhold probe on ambiguous input")
 		}

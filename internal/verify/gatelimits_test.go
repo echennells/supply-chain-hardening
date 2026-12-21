@@ -116,3 +116,13 @@ func TestPipMultipleCommandReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestPipLiteralShortCutoffWins(t *testing.T) {
+	s := d631All(t)
+	s.tools["python3"]["-m pip config list --log /dev/null"] = "global.uploaded-prior-to='P2D'\n:env:.uploaded-prior-to='P1D'\ninstall.uploaded-prior-to='P7D'\n"
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "pip native age gate")
+	if row.Status != StatusGAP || !strings.Contains(row.Detail, "pip :env: cutoff") || strings.Contains(row.Detail, "7 days meets") {
+		t.Fatalf("credited a shadowed command setting: %+v", row)
+	}
+}
