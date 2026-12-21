@@ -140,3 +140,53 @@ func TestUVUnparsedIndexTable(t *testing.T) {
 		t.Errorf("%+v", age)
 	}
 }
+
+func TestUVIndexUnresolvedSystem(t *testing.T) {
+	const user = "/home/u/.config/uv/uv.toml"
+	const system = "/etc/uv/uv.toml"
+	const good = "index-strategy='first-index'\n"
+	const bad = "[pip]\nindex-strategy='unsafe-first-match'\n"
+	for _, tc := range []struct {
+		name, path, body, dirs string
+		link                   bool
+	}{
+		{"symlink", system, bad, "", true},
+		{"multiline string", system, "exclude-newer=\"\"\"48 hours\"\"\"\n" + bad, "", false},
+		{"xdg multiline", "/etc/xdg/uv/uv.toml", "exclude-newer=\"\"\"48 hours\"\"\"\n" + bad, "", false},
+		{"parent traversal", system, bad, "/missing/../etc/xdg", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+				files: map[string]string{user: "no-build=true\nexclude-newer='48 hours'\n" + good},
+				env:   map[string]string{},
+			}
+			if tc.link {
+				s.links = map[string]string{tc.path: "PrivateSentinel"}
+				s.files["/etc/uv/PrivateSentinel"] = tc.body
+			} else {
+				s.files[tc.path] = tc.body
+			}
+			if tc.dirs != "" {
+				s.env["XDG_CONFIG_DIRS"] = tc.dirs
+				s.files["/etc/xdg/uv/uv.toml"] = good
+			}
+			check := func(gap bool) {
+				t.Helper()
+				r, _ := d631Run(t, s)
+				assertCountInvariant(t, r)
+				row := findRow(t, r, "uv dependency-confusion gate")
+				if (row.Status == StatusGAP) != gap || (r.ExitCode(false, "config") == 1) != gap ||
+					strings.Contains(row.Detail, "PrivateSentinel") || (gap && !strings.Contains(row.Detail, "cannot check inherited [pip]")) {
+					t.Errorf("%+v", row)
+				}
+			}
+			check(true)
+			s.env["UV_INDEX_STRATEGY"] = "first-index"
+			check(false)
+			delete(s.env, "UV_INDEX_STRATEGY")
+			s.files[user] += "[pip]\n" + good
+			check(false)
+		})
+	}
+}

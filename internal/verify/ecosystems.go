@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1029,11 +1028,41 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 
 var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
 
+// uv 0.13.15 uses one system file, then inherits each missing index
+// setting independently. An empty map means no system settings. nil means
+// a layer could apply but could not be checked. Do not open paths supplied
+// by the session or simplify ".." across missing directories or symlinks.
+func (c *runCtx) uvSystemIndex(system toolTOML, hasSys bool) toolTOML {
+	if c.uvNoSystemConfig() && c.mayExist(c.xdg, "uv", "uv.toml") {
+		return toolTOML{}
+	}
+	raw := c.env["XDG_CONFIG_DIRS"]
+	searchDefault := raw == ""
+	for _, dir := range uvConfigDirs(raw) {
+		if hasDotDotEntry(dir) {
+			return nil
+		}
+		searchDefault = searchDefault || sameLocDir(dir, "/etc/xdg")
+	}
+	if searchDefault {
+		if data, ok := c.readUserFile("/etc/xdg/uv/uv.toml"); ok {
+			return readToolTOML(string(data))
+		}
+		if c.mayExist("/etc/xdg/uv", "uv.toml") {
+			return nil
+		}
+	}
+	if !hasSys && c.mayExist("/etc/uv", "uv.toml") {
+		return nil
+	}
+	return system
+}
+
 // A command-specific strategy does not protect uv lock. Record the gate
 // even when only the session sets it, so gradeCodeSwitches can apply the
 // session rule. Only an explicit first-index overrides unsafe file choices
 // in the safe direction (uv 0.13.15, lock and pip compile --show-settings).
-func (c *runCtx) checkUVIndex(user, system toolTOML) {
+func (c *runCtx) checkUVIndex(user, system toolTOML, hasSys bool) {
 	const gate = "uv dependency-confusion gate"
 	session, set := c.env["UV_INDEX_STRATEGY"]
 	if session == "first-index" {
@@ -1042,25 +1071,18 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 		return
 	}
 
-	// uv 0.13.15 selects one system file, then inherits each missing
-	// setting independently. Nonstandard XDG files are handled as
-	// redirects by gradeCodeSwitches, never opened from the session.
-	dirs := c.env["XDG_CONFIG_DIRS"]
-	isDefault := func(dir string) bool { return sameLocDir(dir, "/etc/xdg") }
-	if c.uvNoSystemConfig() && c.mayExist(c.xdg, "uv", "uv.toml") {
-		system = nil
-	} else if dirs == "" || slices.ContainsFunc(uvConfigDirs(dirs), isDefault) {
-		if data, ok := c.readUserFile("/etc/xdg/uv/uv.toml"); ok {
-			system = readToolTOML(string(data))
-		}
-	}
-	var problems, notes []string
+	system = c.uvSystemIndex(system, hasSys)
+	var problems, unresolved, notes []string
 	for _, scope := range []struct{ key, name string }{
 		{"index-strategy", "default"},
 		{"pip.index-strategy", "[pip]"},
 	} {
 		settings := user
 		if _, present := user[scope.key]; !present {
+			if system == nil {
+				unresolved = append(unresolved, scope.name)
+				continue
+			}
 			if _, inherited := system[scope.key]; !inherited {
 				continue
 			}
@@ -1076,13 +1098,22 @@ func (c *runCtx) checkUVIndex(user, system toolTOML) {
 			notes = append(notes, scope.name+" index-strategy unconfirmed")
 		}
 	}
-	if set && len(problems) == 0 && len(notes) == 0 {
-		notes = append(notes, "no explicit index-strategy confirmed in uv.toml")
+	if len(unresolved) != 0 {
+		reason := "cannot check inherited " + strings.Join(unresolved, " and ") + " index-strategy in system uv.toml"
+		notes = append([]string{reason}, notes...)
 	}
 	if len(problems) != 0 {
 		reason := strings.Join(problems, " and ") + " index-strategy allows later indexes for the same package"
-		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(append([]string{reason}, notes...), "; "), rowMeta{class: ClassConfig})
-	} else if len(notes) != 0 {
+		notes = append([]string{reason}, notes...)
+	}
+	if len(problems)+len(unresolved) > 0 {
+		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(notes, "; "), rowMeta{class: ClassConfig})
+		return
+	}
+	if set && len(notes) == 0 {
+		notes = append(notes, "no explicit index-strategy confirmed in uv.toml")
+	}
+	if len(notes) != 0 {
 		c.report.add(StatusWEAK, EvidencePresent, gate, strings.Join(notes, "; "), rowMeta{})
 	}
 }
@@ -1111,7 +1142,7 @@ func (c *runCtx) checkUV() {
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
 		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		c.checkUVIndex(user, system)
+		c.checkUVIndex(user, system, hasSys)
 		return
 	}
 	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
@@ -1163,7 +1194,7 @@ func (c *runCtx) checkUV() {
 		}
 	}
 
-	c.checkUVIndex(user, system)
+	c.checkUVIndex(user, system, hasSys)
 
 	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
 	var flagged []string
