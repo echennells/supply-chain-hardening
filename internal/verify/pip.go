@@ -271,7 +271,9 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 		// An empty value falls back to the command. A conflict
 		// between empty and short cannot protect a short command.
 		if section == ":env:" {
-			overridden = mayProtect && len(cfg) < probe.ToolOutputLimit
+			// Even a partial list can show a possible override.
+			// The caller already withholds OK for incomplete output.
+			overridden = mayProtect
 		}
 	}
 	if warning != "" {

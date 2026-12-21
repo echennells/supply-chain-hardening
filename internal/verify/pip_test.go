@@ -363,6 +363,10 @@ func TestPipOutputLimit(t *testing.T) {
 		{"complete", "", StatusOK, StatusWEAK, probe.ToolOutputLimit - 1},
 		{"at limit", "", StatusWEAK, StatusGAP, probe.ToolOutputLimit},
 		{"known short wait", "install.uploaded-prior-to='P1D'\n", StatusGAP, StatusGAP, probe.ToolOutputLimit},
+		{"protective final override", "lock.uploaded-prior-to='P1D'\n:env:.uploaded-prior-to='P7D'\n", StatusWEAK, StatusGAP, probe.ToolOutputLimit},
+		{"short final override", "lock.uploaded-prior-to='P1D'\n:env:.uploaded-prior-to='P1D'\n", StatusGAP, StatusGAP, probe.ToolOutputLimit},
+		{"empty final override", "lock.uploaded-prior-to='P1D'\n:env:.uploaded-prior-to=''\n", StatusGAP, StatusGAP, probe.ToolOutputLimit},
+		{"invalid command before override", "lock.uploaded-prior-to='Pbad'\n:env:.uploaded-prior-to='P7D'\n", StatusGAP, StatusGAP, probe.ToolOutputLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d631All(t)
