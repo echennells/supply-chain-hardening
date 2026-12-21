@@ -10,11 +10,11 @@ import (
 
 // All queried settings are strings. A missing value (including JSON null)
 // cannot establish that an exemption or an alternate input is absent.
-// A valid version independently establishes whether switching exists.
-func goSettings(raw string) (map[string]string, string) {
+// Keep independently reported values even in a partial answer.
+func goSettings(raw string) (map[string]string, bool) {
 	var fields map[string]*string
 	if json.Unmarshal([]byte(raw), &fields) != nil {
-		return nil, ""
+		return nil, false
 	}
 	values := make(map[string]string, len(fields))
 	for k, v := range fields {
@@ -24,10 +24,10 @@ func goSettings(raw string) (map[string]string, string) {
 	}
 	for _, name := range []string{"GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GO111MODULE", "GOFLAGS", "GOWORK"} {
 		if _, ok := values[name]; !ok {
-			return nil, values["GOVERSION"]
+			return values, false
 		}
 	}
-	return values, values["GOVERSION"]
+	return values, true
 }
 
 func goPredatesSwitching(v string) bool {
@@ -71,8 +71,7 @@ func goWorkspace(v string) bool { return v != "" && v != "off" && v != "auto" }
 // Go uses a nonempty caller value in preference to its saved default,
 // independently per key. gradeCodeSwitches handles active session GAPs.
 // Keep the saved choice visible even when the session masks it.
-func (c *runCtx) goSelections(values map[string]string) {
-	const gate = "go checksum verification"
+func (c *runCtx) goSelections(values map[string]string) (gaps []string, warning, note string) {
 	var masked []string
 	flags := goFlags(values["GOFLAGS"])
 	if v := c.env["GOFLAGS"]; v != "" {
@@ -81,19 +80,20 @@ func (c *runCtx) goSelections(values map[string]string) {
 		}
 		flags = goFlags(v)
 	} else if flags.module {
-		c.limitGate(gate, StatusGAP, "Go reports GOFLAGS selecting another module file or invalid flags. Check go/env")
+		gaps = append(gaps, "Go reports GOFLAGS selecting another module file or invalid flags. Check go/env")
 	}
 	if flags.build {
-		c.limitGate(gate, StatusWEAK, "GOFLAGS can replace build tools or sources outside checksum coverage")
+		warning = "GOFLAGS can replace build tools or sources outside checksum coverage"
 	}
 	if goWorkspace(values["GOWORK"]) {
 		if c.env["GOWORK"] == "" {
-			c.limitGate(gate, StatusGAP, "Go reports a GOWORK file. Check its modules and replacements")
+			gaps = append(gaps, "Go reports a GOWORK file. Check its modules and replacements")
 		} else {
 			masked = append(masked, "GOWORK")
 		}
 	}
 	if len(masked) != 0 {
-		c.limitGate(gate, StatusOK, "Session overrides the saved "+strings.Join(masked, " and ")+" selection")
+		note = "Session overrides the saved " + strings.Join(masked, " and ") + " selection"
 	}
+	return gaps, warning, note
 }

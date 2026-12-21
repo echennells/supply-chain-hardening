@@ -1767,9 +1767,9 @@ func (c *runCtx) checkGo() {
 	goEnv := append(queryEnv, "GOTOOLCHAIN=local")
 	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE", "GOWORK", "GOVERSION")
 	var vals map[string]string
-	var goVersion string
+	var complete bool
 	if ok {
-		vals, goVersion = goSettings(out)
+		vals, complete = goSettings(out)
 	}
 	c.goRoot = vals["GOROOT"]
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
@@ -1825,7 +1825,7 @@ func (c *runCtx) checkGo() {
 		badSumEnv = append(badSumEnv, "GO111MODULE")
 	}
 	var badSum []string
-	if vals["GOSUMDB"] != "sum.golang.org" {
+	if sum, known := vals["GOSUMDB"]; known && sum != "sum.golang.org" {
 		badSum = append(badSum, "GOSUMDB")
 	}
 	if vals["GONOSUMDB"] != "" && !inheritsPrivate {
@@ -1834,32 +1834,49 @@ func (c *runCtx) checkGo() {
 	if vals["GOPRIVATE"] != "" {
 		badSum = append(badSum, "GOPRIVATE")
 	}
+	// A partial answer cannot prove safety. A setting it did report
+	// can still establish a configuration gap in its own right.
+	redirects, warning, note := c.goSelections(vals)
+	var reasons []string
+	evidence := EvidenceParsed
 	if len(badSumEnv) > 0 {
-		c.report.add(StatusGAP, EvidencePresent, "go checksum verification",
-			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
-			rowMeta{class: ClassConfig})
-	} else if vals == nil {
-		c.report.add(StatusGAP, EvidencePresent, "go checksum verification", "go env -json failed or was incomplete", rowMeta{class: ClassToolchain})
-	} else if vals["GO111MODULE"] == "off" {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
-			rowMeta{class: ClassConfig})
-	} else if len(badSum) == 0 {
-		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
-			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
-	} else if !fileKnown {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"Go checksum settings differ, "+unknownSource, rowMeta{class: ClassConfig})
-	} else {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...),
-			rowMeta{class: ClassConfig})
+		evidence = EvidencePresent
+		reasons = append(reasons, fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")))
 	}
-	c.goSelections(vals)
+	if vals["GO111MODULE"] == "off" {
+		reasons = append(reasons, "go reports GO111MODULE=off. GOPATH mode reads no go.sum and asks no checksum database. Check go env and go/env")
+	}
+	if len(badSum) > 0 && !fileKnown && vals["GONOSUMDB"] != "" && vals["GONOSUMDB"] == vals["GOPRIVATE"] {
+		// GONOSUMDB may be inherited. Do not attribute a setting to
+		// an individual key without a readable source.
+		reasons = append(reasons, "Go checksum settings differ, "+unknownSource)
+	} else if len(badSum) > 0 {
+		reasons = append(reasons, "Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...))
+	}
+	reasons = append(reasons, redirects...)
+	const gate = "go checksum verification"
+	const incomplete = "go env -json failed or was incomplete"
+	switch {
+	case len(reasons) > 0:
+		if !complete {
+			reasons = append(reasons, incomplete)
+		}
+		c.report.add(StatusGAP, evidence, gate, strings.Join(reasons, "; "), rowMeta{class: ClassConfig})
+	case !complete:
+		c.report.add(StatusGAP, EvidencePresent, gate, incomplete, rowMeta{class: ClassToolchain})
+	default:
+		c.report.add(StatusOK, EvidenceParsed, gate, "go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
+	}
+	if warning != "" {
+		c.limitGate(gate, StatusWEAK, warning)
+	}
+	if note != "" {
+		c.limitGate(gate, StatusOK, note)
+	}
 	// Only the final linefeed belongs to the command. Go preserves
 	// whitespace in a file value, including the CR in a CRLF file.
 	tc := strings.TrimSuffix(tcOut, "\n")
-	if tcOK && tc == "" && goPredatesSwitching(goVersion) {
+	if tcOK && tc == "" && goPredatesSwitching(vals["GOVERSION"]) {
 		c.report.add(StatusNA, EvidenceByDesign, "go toolchain switching",
 			"This Go predates toolchain switching (introduced in Go 1.21)", rowMeta{})
 	} else if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {

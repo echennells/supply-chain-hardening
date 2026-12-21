@@ -109,3 +109,29 @@ func TestGoVersionIndependentOfChecksumEvidence(t *testing.T) {
 		t.Errorf("unexpected gap or exit: %+v %+v", row, rep.Result)
 	}
 }
+
+func TestGoPartialReadbackKeepsBadSettings(t *testing.T) {
+	tool := map[string]string{"env GOTOOLCHAIN": "local\n", d60GoEnvArgs: `{"GOSUMDB":"off","GONOSUMDB":"","GOPRIVATE":"","GO111MODULE":"","GOFLAGS":"","GOWORK":null}`}
+	rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+	if row := findRow(t, rep, "go checksum verification"); row.Status != StatusGAP || rep.ExitCode(false, "config") != 1 || !strings.Contains(row.Detail, "GOSUMDB") {
+		t.Errorf("missing key masked explicit checksum override: %+v", row)
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"GOSUMDB", "off"}, {"GOPRIVATE", "private.example"}, {"GONOSUMDB", "private.example"},
+		{"GO111MODULE", "off"}, {"GOFLAGS", "-modfile=/tmp/private.mod"}, {"GOWORK", "/tmp/private.work"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			data := `{"GOVERSION":"go1.20.14","` + tc.key + `":"` + tc.value + `"}`
+			tool := map[string]string{"env GOTOOLCHAIN": "\n", d60GoEnvArgs: data}
+			rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+			row := findRow(t, rep, "go checksum verification")
+			if row.Status != StatusGAP || rep.ExitCode(false, "config") != 1 || !strings.Contains(row.Detail, tc.key) ||
+				!strings.Contains(row.Detail, "incomplete") || strings.Contains(row.Detail, "private.") {
+				t.Errorf("lost known setting or incomplete readback: %+v %+v", row, rep.Result)
+			}
+			if got := findRow(t, rep, "go toolchain switching"); got.Status != StatusNA {
+				t.Errorf("version ignored: %+v", got)
+			}
+		})
+	}
+}
