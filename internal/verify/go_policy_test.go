@@ -98,3 +98,14 @@ func TestGoIncompleteRedirectReadback(t *testing.T) {
 		}
 	}
 }
+
+func TestGoVersionIndependentOfChecksumEvidence(t *testing.T) {
+	tool := map[string]string{"env GOTOOLCHAIN": "\n", d60GoEnvArgs: `{"GOVERSION":"go1.20.14","GOFLAGS":null}`}
+	rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+	if row := findRow(t, rep, "go toolchain switching"); row.Status != StatusNA {
+		t.Errorf("lost independent version evidence: %+v", row)
+	}
+	if row := findRow(t, rep, "go checksum verification"); row.Status != StatusGAP || rep.ExitCode(false, "any") != 1 || rep.ExitCode(false, "config") != 0 {
+		t.Errorf("unexpected gap or exit: %+v %+v", row, rep.Result)
+	}
+}

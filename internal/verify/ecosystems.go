@@ -1767,8 +1767,9 @@ func (c *runCtx) checkGo() {
 	goEnv := append(queryEnv, "GOTOOLCHAIN=local")
 	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE", "GOWORK", "GOVERSION")
 	var vals map[string]string
+	var goVersion string
 	if ok {
-		vals = goSettings(out)
+		vals, goVersion = goSettings(out)
 	}
 	c.goRoot = vals["GOROOT"]
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
@@ -1858,7 +1859,7 @@ func (c *runCtx) checkGo() {
 	// Only the final linefeed belongs to the command. Go preserves
 	// whitespace in a file value, including the CR in a CRLF file.
 	tc := strings.TrimSuffix(tcOut, "\n")
-	if tcOK && tc == "" && goPredatesSwitching(vals["GOVERSION"]) {
+	if tcOK && tc == "" && goPredatesSwitching(goVersion) {
 		c.report.add(StatusNA, EvidenceByDesign, "go toolchain switching",
 			"This Go predates toolchain switching (introduced in Go 1.21)", rowMeta{})
 	} else if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {

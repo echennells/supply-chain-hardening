@@ -10,10 +10,11 @@ import (
 
 // All queried settings are strings. A missing value (including JSON null)
 // cannot establish that an exemption or an alternate input is absent.
-func goSettings(raw string) map[string]string {
+// A valid version independently establishes whether switching exists.
+func goSettings(raw string) (map[string]string, string) {
 	var fields map[string]*string
 	if json.Unmarshal([]byte(raw), &fields) != nil {
-		return nil
+		return nil, ""
 	}
 	values := make(map[string]string, len(fields))
 	for k, v := range fields {
@@ -23,10 +24,10 @@ func goSettings(raw string) map[string]string {
 	}
 	for _, name := range []string{"GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GO111MODULE", "GOFLAGS", "GOWORK"} {
 		if _, ok := values[name]; !ok {
-			return nil
+			return nil, values["GOVERSION"]
 		}
 	}
-	return values
+	return values, values["GOVERSION"]
 }
 
 func goPredatesSwitching(v string) bool {

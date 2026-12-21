@@ -853,7 +853,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 				case strings.HasSuffix(bin, "/go") && j == "env GOTOOLCHAIN":
 					return "local", true
 				case strings.HasSuffix(bin, "/go") && strings.HasPrefix(j, "env -json"):
-					return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":""}`, true
+					return d60GoEnvOut, true
 
 				case strings.HasSuffix(bin, "/npm") && j == "--version":
 					return "11.21.3\n", true
@@ -865,6 +865,9 @@ func TestRound1RegressionFixes(t *testing.T) {
 				return "", false
 			},
 		})
+		if row := findRow(t, rep, "go checksum verification"); !strings.Contains(row.Detail, "caller environment weakens or exempts checksum verification via GOSUMDB") {
+			t.Errorf("missing Go session reason: %+v", row)
+		}
 		for _, want := range []struct{ prot, st string }{
 			{"pnpm age gate", StatusGAP},
 			{"pnpm exotic-dep blocking", StatusGAP},
