@@ -203,7 +203,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	if home != "" {
 		childHome = hostJoin(rootHost, home)
 	}
-	childEnv := buildChildEnv(childHome, childPath)
+	childEnv := WithPythonUserSite(buildChildEnv(childHome, childPath), env["PYTHONNOUSERSITE"])
 
 	// 1. npm (tasks/npm_versions.yml + ucf_npm_global).
 	search.probeNpm(&res, home, uid, env, sysOverride, searchPath, childEnv)

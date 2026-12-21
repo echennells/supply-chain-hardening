@@ -138,6 +138,7 @@ exit 1
 		"NPM_CONFIG_PREFIX": "/evil/prefix",
 		"PREFIX":            "/evil/prefix",
 		"NODE_OPTIONS":      "--require=/evil.js",
+		"PYTHONNOUSERSITE":  "PRIVATE_TEST",
 		"XDG_CONFIG_HOME":   filepath.Join(home, ".xdg"),
 		"CARGO_HOME":        "relative/bad", // must be rejected
 	}
@@ -207,13 +208,13 @@ exit 1
 		t.Fatal(err)
 	}
 	eds := string(ed)
-	for _, bad := range []string{"NPM_CONFIG_PREFIX=", "PREFIX=/evil", "NODE_OPTIONS="} {
+	for _, bad := range []string{"NPM_CONFIG_PREFIX=", "PREFIX=/evil", "NODE_OPTIONS=", "PRIVATE_TEST"} {
 		if strings.Contains(eds, bad) {
 			t.Errorf("hostile env %q leaked to child:\n%s", bad, eds)
 		}
 	}
 	if !strings.Contains(eds, "npm_config_userconfig=/dev/null") || !strings.Contains(eds, "PYTHONSAFEPATH=1") ||
-		!strings.Contains(eds, "PYTHONDONTWRITEBYTECODE=1") {
+		!strings.Contains(eds, "PYTHONDONTWRITEBYTECODE=1") || !strings.Contains(eds, "PYTHONNOUSERSITE=1") {
 		t.Errorf("clean child env missing expected pins:\n%s", eds)
 	}
 

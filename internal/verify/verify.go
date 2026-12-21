@@ -244,7 +244,8 @@ func Run(opts Options) Report {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
 		extraEnv = append(extraEnv, "COREPACK_HOME="+c.corepackChildHome())
-		c.childEnv = probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
+		childEnv := probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
+		c.childEnv = probe.WithPythonUserSite(childEnv, c.env["PYTHONNOUSERSITE"])
 	}
 
 	c.loadRecords()

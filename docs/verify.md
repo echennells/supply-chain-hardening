@@ -183,6 +183,13 @@ before these queries. A pip configuration check cannot establish the
 integrity of the interpreter or its installed modules. Root runs no
 package tools.
 
+When your session sets `PYTHONNOUSERSITE=1`, sch keeps the user site
+disabled for its tool queries. Otherwise it could check a user-installed
+pip that your Python ignores. On the tested Linux CPython versions
+(3.10 through 3.14), an empty value or `0` leaves the user site enabled.
+Disabling the user site still allows startup code from a virtual environment
+or the system installation.
+
 If you suspect a compromise, avoid starting that interpreter. Inspect
 the installation from a known-clean environment.
 

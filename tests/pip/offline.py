@@ -180,8 +180,13 @@ def experiment(label, mode, expected):
         installed = path.read_bytes()
         run_sch("/opt/sch", home, env, "apply", *opts)
         assert installed == path.read_bytes()
+        # Select the system interpreter even in the wheel layout. The
+        # caller opted out of the user site where the first hook lives.
+        system = dict(env, PATH="/usr/bin:/bin", PYTHONNOUSERSITE="1")
+        system.pop("VIRTUAL_ENV", None)
+        run_sch("/opt/sch", home, system, "verify", "--json")
         for hook, marker in controls:
-            assert hook.is_file() and not marker.exists(), "Python startup during planning"
+            assert hook.is_file() and not marker.exists(), "unexpected Python startup marker"
             hook.unlink()
         result["grades"] = verify(env)
         assert verify(env) == result["grades"]
