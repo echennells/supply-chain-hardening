@@ -5,24 +5,41 @@ package verify
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
-// A neutral-directory probe establishes a default, not what a particular
-// project will use. Narrow a positive answer without masking an existing GAP.
+// A neutral-directory probe establishes a default. Keep each additional
+// reason once, even if an earlier assessment already limits the grade.
+// A warning cannot displace a definite gap or change its class.
 func (c *runCtx) limitGate(name, status, why string) {
+	why = sanitizeText(why)
 	for i := range c.report.Rows {
 		row := &c.report.Rows[i]
-		if row.Protection != name || (row.Status != StatusOK && !(row.Status == StatusWEAK && status == StatusGAP)) {
+		if row.Protection != name || row.Status == StatusNA {
 			continue
 		}
-		row.Status = status
-		row.Detail = sanitizeText(why + "; " + row.Detail)
+		meta := &c.report.meta[i]
 		if status == StatusGAP {
-			c.report.meta[i].class = ClassConfig
+			row.Status = StatusGAP
+			meta.class = ClassConfig
+		} else if row.Status == StatusOK {
+			row.Status = StatusWEAK
+		}
+		if why == "" || why == row.Detail || slices.Contains(meta.limits, why) {
+			continue
+		}
+		meta.limits = append(meta.limits, why)
+		switch {
+		case row.Detail == "":
+			row.Detail = why
+		case row.Status == StatusGAP && status == StatusWEAK:
+			row.Detail += "; " + why
+		default:
+			row.Detail = why + "; " + row.Detail
 		}
 	}
 }

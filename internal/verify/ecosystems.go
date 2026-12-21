@@ -1619,7 +1619,7 @@ func (c *runCtx) checkPip() {
 		if len(other) != 0 {
 			detail := strings.Join(other, " and ") + " on PATH may select a different installation; checked python3 -m pip"
 			for _, name := range pipRows {
-				c.limitPipGate(name, StatusWEAK, detail)
+				c.limitGate(name, StatusWEAK, detail)
 			}
 		}
 	}

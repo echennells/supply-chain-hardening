@@ -169,28 +169,8 @@ func (c *runCtx) pipWithheld() {
 	}
 }
 
-// Keep the more specific reason even when the global or session
-// assessment already limits the grade.
 func (c *runCtx) limitPipAge(status, detail string) {
-	c.limitPipGate("pip native age gate", status, detail)
-}
-
-func (c *runCtx) limitPipGate(gate, status, detail string) {
-	for i := range c.report.Rows {
-		row := &c.report.Rows[i]
-		if row.Protection != gate {
-			continue
-		}
-		if row.Status == StatusGAP && status == StatusWEAK {
-			row.Detail = sanitizeText(row.Detail + "; " + detail)
-			return
-		}
-		if row.Status == status {
-			row.Detail = sanitizeText(detail + "; " + row.Detail)
-			return
-		}
-	}
-	c.limitGate(gate, status, detail)
+	c.limitGate("pip native age gate", status, detail)
 }
 
 // After parseCutoffTime, reject the single-digit hours Go accepts but

@@ -61,6 +61,7 @@ type Row struct {
 type rowMeta struct {
 	class     string
 	skipTools bool
+	limits    []string // Whole reasons can themselves contain punctuation.
 }
 
 // Result holds the tallied row counts and deduplicated tools_seen list.

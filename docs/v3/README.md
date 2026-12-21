@@ -163,6 +163,11 @@ launcher or an interpreter it locates cannot be inspected, even if
 the account has execute permission. Verification does not inspect every workspace or
 predict what a future shell, wrapper or command line will run.
 
+Use `sch verify --verbose` or `sch verify --json` to see the full reasons
+for a result. The short table shows the leading concern. A project or
+session warning can add context to an existing GAP without changing its
+grade or the evidence used for the original assessment.
+
 - Root checks the system pip file for an explicit `only-binary = :all:`
   restriction covering `pip install`. An install override, source
   exception or ambiguous restriction can leave a GAP. Root never runs pip.
