@@ -14,7 +14,7 @@ import threading
 
 def run(env, *args, exits=(0,)):
     p = subprocess.run(args, env=env, capture_output=True, text=True, timeout=20)
-    assert p.returncode in exits, (args[0], p.returncode, p.stderr[-400:])
+    assert p.returncode in exits, (Path(args[0]).name, p.returncode)
     return p
 
 
@@ -27,23 +27,44 @@ def settings(env, *command):
     return match[1]
 
 
-def observe(server, sch, env, case, lock_cutoff, pip_cutoff):
+def background_gaps(sch, env, gaps, age, exits):
+    # JSON omits gap classes. Cross-check both exits against the CLI footer.
+    out = run(env, sch, "verify", exits=(0, 1))
+    count = len(gaps) + int(age["status"] == "GAP")
+    if count:
+        match = re.search(r"(\d+) configuration gap\(s\), (\d+) toolchain gap\(s\)", out.stdout)
+        assert match, "missing gap counts"
+        config, tools = map(int, match.groups())
+        assert config + tools == count
+    else:
+        assert "RESULT: no gaps." in out.stdout
+        config, tools = 0, 0
+    assert exits == [int(count > 0), int(config > 0)] and out.returncode == exits[0]
+    return gaps, config - int(age["status"] == "GAP"), tools
+
+
+def observe(server, sch, env, case, lock_cutoff, pip_cutoff, *, native=False):
     assert settings(env, "lock") == lock_cutoff
     assert settings(env, "pip", "compile", "input.in") == pip_cutoff
     # Record both verifier exits before resolving, in the same shell environment.
-    rows, exits = [], []
+    rows, exits, background = [], [], []
     for flags in ([], ["--fail-on=config"]):
         p = run(env, sch, "verify", "--json", *flags, exits=(0, 1))
         report = json.loads(p.stdout)
         age, = [r for r in report["rows"] if r["protection"] == "uv age gate"]
         build, = [r for r in report["rows"] if r["protection"] == "uv sdist builds blocked"]
         assert build["status"] == "WEAK" and build["evidence"] == "PRESENT"
-        other = [r["protection"] for r in report["rows"] if r != age and r["status"] == "GAP"]
-        assert not other, ("unrelated GAP", other)
+        other = sorted((r["protection"], r["evidence"]) for r in report["rows"]
+                       if r != age and r["status"] == "GAP")
+        assert native or not other, "unrelated GAP in the isolated Linux fixture"
+        assert not any(name.startswith("uv ") for name, _ in other), "extra uv GAP"
+        background.append(other)
         rows.append(age)
         exits.append(p.returncode)
     assert rows[0] == rows[1] and rows[0]["evidence"] == "PRESENT"
 
+    assert background[0] == background[1]
+    baseline = background_gaps(sch, env, background[0], age, exits) if native else None
     server.requests.clear()
     url = f"http://127.0.0.1:{server.server_port}/simple/"
     result = run(env, "uv", "--no-cache", "--no-python-downloads", "pip", "compile",
@@ -52,7 +73,7 @@ def observe(server, sch, env, case, lock_cutoff, pip_cutoff):
     version, = re.findall(r"^sch-example==([0-9.]+)$", result.stdout, re.M)
     print(json.dumps(dict(case=case, version=version, grade=age["status"],
                           evidence=age["evidence"], exits=exits)), flush=True)
-    return version, age, exits
+    return (version, age, exits, baseline) if native else (version, age, exits)
 
 
 def linux():
@@ -94,11 +115,13 @@ def experiment(sch, home, env, system):
                 now = datetime.datetime.now(datetime.timezone.utc)
                 assert before - datetime.timedelta(hours=72) < start <= now - datetime.timedelta(hours=48)
                 if system is None:
-                    protected = observe(server, sch, env, "user cutoff", cutoff, cutoff)
+                    protected = observe(server, sch, env, "user cutoff", cutoff, cutoff, native=True)
                     relaxed = observe(server, sch, dict(env, UV_EXCLUDE_NEWER="0 hours"),
-                                      "session override", "0s", "0s")
-                    assert protected[0] == "1.0" and protected[1]["status"] == "WEAK" and protected[2] == [0, 0]
+                                      "session override", "0s", "0s", native=True)
+                    assert protected[0] == "1.0" and protected[1]["status"] == "WEAK"
                     assert relaxed[0] == "2.0" and relaxed[1]["status"] == "GAP" and relaxed[2] == [1, 1]
+                    assert protected[3] == relaxed[3], "background GAPs or classes changed"
+                    print("Stable background GAPs:", len(protected[3][0]), flush=True)
                     os.chdir(home)
                     return
                 inherited = observe(server, sch, env, "inherited", cutoff, "0s")
@@ -127,7 +150,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         linux()
     else:
-        # Native runner, with no host tools on the verifier's search path.
+        # The verifier also searches trusted system directories on native runners.
         _, sch_path, tool_dir = sys.argv
         if os.geteuid() == 0:
             raise SystemExit("requires an unprivileged account")
@@ -136,6 +159,7 @@ if __name__ == "__main__":
             old = Path.cwd()
             try:
                 experiment(str(Path(sch_path).resolve()), home,
-                           dict(HOME=str(home), PATH=str(Path(tool_dir).resolve()), LANG="C"), None)
+                           dict(HOME=str(home), PATH=str(Path(tool_dir).resolve()),
+                                UV_NO_SYSTEM_CONFIG="1", LANG="C"), None)
             finally:
                 os.chdir(old)

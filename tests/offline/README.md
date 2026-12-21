@@ -32,7 +32,11 @@ listens on loopback. The tests compare the real CLI with three tools.
 
 The Apple silicon job runs the same uv fixture with a fresh user home
 and no system changes. It compares the generated policy and a zero-hour
-session override. The resolver is given only the loopback index, an
+session override with system uv configuration disabled. The runner may
+also have older tools installed. The test requires stable unrelated gap
+names, evidence and counts by class. It checks both exits against the
+counts and requires exactly one new configuration gap for the uv override.
+The resolver is given only the loopback index, an
 explicit interpreter and no dependencies. The native runner has network
 access. Neither the Linux system-file scenario nor the macOS case changes
 the behavior of the deployed verifier.
