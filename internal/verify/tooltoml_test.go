@@ -74,6 +74,8 @@ func TestUVSeparateCutoffs(t *testing.T) {
 	const main = "exclude-newer='48 hours'\n"
 	const pip = main + "[pip]\nexclude-newer="
 	for _, tc := range []struct{ name, body, env, status, detail string }{
+		{"multi-line inline", main + "pip = { exclude-newer = '0 hours', extra-index-url = [\n] }", "", StatusGAP, "[pip]"},
+		{"multi-line inline last", main + "pip = { extra-index-url = [\n], exclude-newer = '0 hours' }", "", StatusGAP, "[pip]"},
 		{"inline", main + "pip = { exclude-newer = '0 hours' }", "", StatusGAP, "[pip]"},
 		{"day", pip + "'1 day'", "", StatusGAP, "[pip]"},
 		{"hour", pip + "'24h'", "", StatusGAP, "[pip]"},
@@ -100,5 +102,49 @@ func TestUVSeparateCutoffs(t *testing.T) {
 				t.Errorf("%+v want %s and %s", row, tc.status, tc.detail)
 			}
 		})
+	}
+}
+
+func TestUVCommandGapClass(t *testing.T) {
+	const pip = "[pip]\nexclude-newer = '48 hours'\n"
+	const full = "exclude-newer = '2026-12-06T12:00:00Z'\n"
+	check := func(body string) Report {
+		t.Helper()
+		s := d631Setup{
+			tools: map[string]map[string]string{"uv": {"--version": "uv 0.9.16\n"}},
+			files: map[string]string{"/home/u/.config/uv/uv.toml": "no-build=true\n" + body},
+		}
+		r, _ := d631Run(t, s)
+		assertCountInvariant(t, r)
+		return r
+	}
+	config, tools := check(full).GapCounts()
+	for _, tc := range []struct {
+		defaults     string
+		wantC, wantT int
+	}{
+		{full, config, tools + 1},
+		{"", config + 1, tools},
+	} {
+		r := check(tc.defaults + pip)
+		c, n := r.GapCounts()
+		row := findRow(t, r, "uv age gate")
+		if c != tc.wantC || n != tc.wantT || !strings.Contains(row.Detail, "[pip]") || !strings.Contains(row.Detail, "0.9.17") {
+			t.Errorf("%+v gaps %d/%d want %d/%d", row, c, n, tc.wantC, tc.wantT)
+		}
+	}
+}
+
+func TestUVSessionWindow(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"48h", true}, {"2 days", true}, {"P2D", true},
+		{"47 hours", false}, {"P1D", false}, {"2026-12-06", false},
+	} {
+		if got := cutoffCoversWindow(tc.value, fixedNow, 48, true, false); got != tc.want {
+			t.Errorf("%q got %v want %v", tc.value, got, tc.want)
+		}
 	}
 }

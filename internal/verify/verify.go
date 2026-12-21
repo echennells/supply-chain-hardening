@@ -1613,7 +1613,8 @@ func (c *runCtx) checkRootConfigFiles() {
 		s := string(b)
 		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
 	})
-	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build = true", func(b []byte) bool {
+	// File ownership cannot establish the scope of no-build.
+	checkFile("/etc/uv", "uv.toml", "uv system config", "", "no-build = true", func(b []byte) bool {
 		return readToolTOML(string(b))["no-build"] == "true"
 	})
 	if c.wantEnvLayer && zshenvLayer() {

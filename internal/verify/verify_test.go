@@ -1442,6 +1442,8 @@ func TestRootUVSettingScope(t *testing.T) {
 	}{
 		{"quoted", "'no-build' = true\n", StatusWEAK},
 		{"unrelated", "[other]\nno-build = true\n", StatusGAP},
+		{"legacy marker in wrong scope", "# Managed by supply-chain-harden\n[pip]\nno-build = true\n", StatusGAP},
+		{"blank", " \t\n", StatusGAP},
 		{"pip only", "[pip]\nno-build = true\n", StatusGAP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

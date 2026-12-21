@@ -48,20 +48,16 @@ func (t toolTOML) put(key, value string) {
 // or a nested table must never start another top-level assignment.
 var inlineField = regexp.MustCompile(`^\s*([a-zA-Z0-9_-]+|"[a-zA-Z0-9_-]+"|'[a-zA-Z0-9_-]+')\s*=\s*("[^"\\]*"|'[^']*'|[a-zA-Z0-9_-]+)\s*(?:,|$)`)
 
-func (t toolTOML) inline(table, value string) {
+func (t toolTOML) inline(table, value string) bool {
 	if !strings.HasSuffix(value, "}") {
-		return
+		return false
 	}
 	fields := toolTOML{}
 	rest := strings.TrimSpace(value[1 : len(value)-1])
 	for rest != "" {
 		m := inlineField.FindStringSubmatch(rest)
 		if m == nil {
-			// A complex pip table could replace a protective default.
-			if table == "pip" {
-				t.put("pip.exclude-newer", "")
-			}
-			return
+			return false
 		}
 		fields.put(table+"."+tomlName(m[1]), m[2])
 		rest = strings.TrimSpace(rest[len(m[0]):])
@@ -69,6 +65,7 @@ func (t toolTOML) inline(table, value string) {
 	for k, v := range fields {
 		t.put(k, v)
 	}
+	return true
 }
 
 // Ignore comments outside strings. Refuse multiline strings instead of
@@ -137,7 +134,10 @@ func readToolTOML(body string) toolTOML {
 		if scope != "" {
 			name = scope + "." + name
 		} else if (name == "install" || name == "pip") && strings.HasPrefix(v, "{") {
-			t.inline(name, v)
+			if !t.inline(name, v) && name == "pip" {
+				// An unreadable command table may replace the default.
+				t.put("pip.exclude-newer", "")
+			}
 			continue
 		}
 		t.put(name, v)

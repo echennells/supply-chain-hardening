@@ -1078,13 +1078,19 @@ func (c *runCtx) checkUV() {
 	// cutoff from [pip]. A stronger command setting cannot fix the default.
 	if _, present := settings["pip.exclude-newer"]; present && !cutEnv {
 		pip := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
-		pip.gradeCutoffRow("uv age gate", ver, verStr, srcPath, settings.text("pip.exclude-newer"), true, false, EvidencePresent)
-		command := pip.report.Rows[0]
-		if command.Status == StatusGAP {
-			c.limitGate("uv age gate", StatusGAP, "check the separate [pip] exclude-newer setting for uv pip")
+		if cut := settings.text("pip.exclude-newer"); cut == "" {
+			pip.report.add(StatusGAP, EvidencePresent, "uv age gate",
+				"cannot confirm the separate exclude-newer setting for uv pip. Check the command table", rowMeta{class: ClassConfig})
 		} else {
-			row := &c.report.Rows[len(c.report.Rows)-1]
-			row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
+			pip.gradeCutoffRow("uv age gate", ver, verStr, srcPath, cut, true, false, EvidencePresent)
+		}
+		i := len(c.report.Rows) - 1
+		row, command := &c.report.Rows[i], pip.report.Rows[0]
+		row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
+		// Count one gap. Prefer a usable configuration fix if both fail.
+		if command.Status == StatusGAP && (row.Status != StatusGAP || pip.report.meta[0].class == ClassConfig) {
+			row.Status = StatusGAP
+			c.report.meta[i].class = pip.report.meta[0].class
 		}
 	}
 
@@ -1181,7 +1187,12 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 	}
 	// uv includes the named day, ending at the next local midnight.
 	// UTC midnight at its start cannot establish a sufficient wait.
-	if isUV && len(val) == len("2006-01-02") && (c.opts.Now.IsZero() || c.opts.Now.Sub(ts) >= time.Duration(c.wantHours)*time.Hour) {
+	if isUV && len(val) == len("2006-01-02") {
+		if !c.opts.Now.IsZero() && c.opts.Now.Sub(ts) < time.Duration(c.wantHours)*time.Hour {
+			c.report.add(StatusGAP, evidence, protection,
+				trust.Quote(srcPath)+" includes a day newer than the requested age window", rowMeta{class: ClassConfig})
+			return
+		}
 		c.report.add(StatusWEAK, evidence, protection,
 			trust.Quote(srcPath)+" includes the named day through the next local midnight. Check the effective cutoff manually", rowMeta{})
 		return
@@ -1243,11 +1254,13 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 	if s == "" {
 		return false
 	}
-	if isUV && strings.HasSuffix(s, " hours") {
-		if h, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(s, " hours"))); err == nil {
+	if isUV {
+		if h, ok := uvSpanHours(s); ok {
 			return h >= wantHours
 		}
-		return false
+		if len(s) == len("2006-01-02") {
+			return false // local end of day is unknown
+		}
 	}
 	if isPip && strings.HasPrefix(s, "P") {
 		days, ok := parsePipDurationDays(s, now)
