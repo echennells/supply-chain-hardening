@@ -192,6 +192,18 @@ predict what a future shell, wrapper or command line will run.
   re-enable a Yarn path ignored at home. An age or script setting that
   depends on environment expansion can also differ in the actual shell.
   In either case, check the affected WEAK rows in that session.
+- npm 11.10 through 11.14 can display a calculated `before` date for a
+  rolling wait. Verification checks that both reported cutoffs advance
+  consistently with the wait in the user's `.npmrc`. It also checks the
+  day count that 11.14 retains. A fixed date alone cannot establish a
+  rolling wait.
+- With npm 11.15 through 12.x, a user `min-release-age` can override a
+  global `before`. Verification requires both npm listings and the
+  user file to agree on the wait and where it comes from. A user
+  `before`, including `before=null`, still takes priority over a wait in
+  the same or a lower layer. If the source or cutoff cannot be confirmed,
+  inspect both settings in the active files and `npm_config_before` in
+  the session. Repeating apply may leave the same result.
 - npm can exempt individual packages from the waiting period. An
   exception gives WEAK even if the global wait looks long enough.
   Verification checks project overrides separately from the settings
@@ -225,14 +237,37 @@ predict what a future shell, wrapper or command line will run.
   PARSED means pip reported the date. PRESENT can mean only a file
   could be checked. The [offline pip tests](../../tests/pip/README.md)
   compare these settings with actual index resolution.
-  Verification checks known startup files and the settings
-  reported for install, download, wheel and index. A partial listing can
-  hide a command override. If a startup file selects an interpreter with
-  the `python` setting, an empty value in another file may leave it active
-  on some versions. Check whether that choice is intentional before
-  changing shared settings. Verify the intended interpreter separately
-  if you keep the selector. Shims can conceal the active prefix. Direct
-  source archives also fall outside the index binary restriction.
+  Verification checks known startup files and the age cutoffs reported
+  for install, download, wheel, index and lock. A shorter wait in
+  `[lock]` can put a newer package in a lockfile even when `pip install`
+  still observes the global wait. The age grade excludes update listings
+  from `pip list --outdated`.
+  The global default can differ from the wait for a particular
+  command. For example, with a 14-day default and a seven-day lock
+  cutoff, `pip lock` can select a ten-day-old release. Both waits meet
+  a seven-day policy. A 14-day policy flags the lock cutoff.
+  pip parses global and command values before applying a session
+  override. A valid session wait can replace a shorter wait, but an
+  invalid earlier cutoff can still stop the command. Use two digits for
+  the hour in a timestamp, for example `T01:00:00+00:00`. A one-digit
+  hour leaves the check unconfirmed even with a later file or session
+  override. Session values stay private.
+  A literal `[:env:]` cutoff in a file takes precedence over command
+  cutoffs. An empty `PIP_UPLOADED_PRIOR_TO` in the session clears that
+  file override and can expose a shorter command wait. When spellings of
+  the variable disagree about whether it is empty, the effective cutoff
+  is unconfirmed. A command date without an offset uses local time.
+  Verification reports a definite short wait only if even the earliest
+  possible interpretation is too recent.
+  A partial listing can hide a command override. If a startup file
+  selects an interpreter with the `python` setting, an empty value in
+  another file may leave it active on some versions. Check whether
+  that choice is intentional before changing shared settings.
+  Verify the intended interpreter separately if you keep the selector.
+  Shims can conceal the active prefix.
+  The source-build grade covers index packages selected by `pip install`.
+  The generated `[install]` restriction leaves `pip lock` free to request
+  source archives. Direct source paths and URLs also fall outside it.
 
 ## Repeating apply at different scopes
 

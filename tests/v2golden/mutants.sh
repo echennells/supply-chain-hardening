@@ -50,8 +50,8 @@ while IFS= read -r line; do
     echo "$id caught ($tpkg)"
   fi
 done <<'LIST'
-P1|~|policy|~|policy.go|~|return max(1, h/24)|~|return h/24
-P2|~|policy|~|policy.go|~|		d = h / 24|~|		d = h / 25
+P1|~|policy|~|policy.go|~|return 1 + (h-1)/24|~|return max(1, h/24)
+P2|~|policy|~|policy.go|~|return 1 + (h-1)/24|~|return 1 + h/24
 P3|~|policy|~|policy.go|~|	if m <= 2 {|~|	if m <= 1 {
 P4|~|policy|~|policy.go|~|vs[0].Less(MustVersion("11.2.0"))|~|vs[0].Less(MustVersion("11.1.0"))
 P5|~|policy|~|policy.go|~|return v != nil && atLeast(v, "2.7.0")|~|return v == nil || atLeast(v, "2.7.0")

@@ -68,13 +68,19 @@ class Index(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
 
-def select(server, env, project="sch-example", timestamps=True):
+def select(server, env, project="sch-example", timestamps=True, *, lock=False, invalid_cutoff=False):
     server.requests.clear()
     server.timestamps = timestamps
     url = f"http://127.0.0.1:{server.server_port}/simple/"
     with tempfile.TemporaryDirectory() as target:
-        result = pip(env, "install", "--no-deps", "--no-cache-dir", "--disable-pip-version-check",
-                     "--no-compile", "--index-url", url, "--retries", "0", "--target", target, project)
+        output = Path(target) / "pylock.toml"
+        args = ("lock", "--output", str(output)) if lock else ("install", "--no-compile", "--target", target)
+        result = pip(env, *args, "--no-deps", "--no-cache-dir", "--disable-pip-version-check",
+                     "--index-url", url, "--retries", "0", project)
+        if invalid_cutoff:
+            assert result.returncode == 2 and "uploaded-prior-to" in result.stderr
+            assert not server.requests
+            return "invalid cutoff"
         assert "/simple/" + project + "/" in server.requests, (result.returncode, result.stderr[-360:])
         if project == "sch-source":
             assert result.returncode != 0
@@ -82,6 +88,10 @@ def select(server, env, project="sch-example", timestamps=True):
         if result.returncode:
             assert not timestamps and "upload-time" in result.stderr, result.stderr[-360:]
             return "refused"
+        if lock:
+            version, = re.findall(r'^version = "([^"]+)"$', output.read_text(), re.M)
+            assert f"/sch_example-{version}-py3-none-any.whl" in server.requests
+            return version
         metadata, = Path(target).glob("*.dist-info")
         return metadata.name.removeprefix("sch_example-").removesuffix(".dist-info")
 
@@ -170,6 +180,27 @@ def experiment(label, mode, expected):
         # Change only the command's setting and confirm sch sees it.
         recent = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)
         cutoff = recent.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if supports:
+            # The install-only binary restriction does not apply to lock.
+            assert select(server, env, lock=True) == "1.0"
+            assert select(server, env, "sch-source", lock=True)
+            relaxed_lock = installed + f"\n[lock]\nuploaded-prior-to = {cutoff}\n".encode()
+            path.write_bytes(relaxed_lock)
+            assert select(server, env, lock=True) == "2.0"
+            assert select(server, env) == "1.0"
+            assert verify(env) == ["GAP", "WEAK"]
+            wait, = re.findall(rb"(?m)^uploaded-prior-to = (.+)$", installed)
+            literal = b"\n[:env:]\nuploaded-prior-to = " + wait + b"\n"
+            path.write_bytes(relaxed_lock + literal.replace(b"[:env:]", b"[ :env:]"))
+            assert select(server, env, lock=True) == "2.0"
+            assert verify(env) == ["GAP", "WEAK"]
+            path.write_bytes(relaxed_lock + literal)
+            assert select(server, env, lock=True) == "1.0"
+            assert verify(env) == result["grades"]
+            cleared = dict(env, PIP_UPLOADED_PRIOR_TO="")
+            assert select(server, cleared, lock=True) == "2.0"
+            assert verify(cleared) == ["GAP", "WEAK"]
+            path.write_bytes(installed)
         section = f"\nuploaded-prior-to = {cutoff}\nonly-binary = :none:".encode()
         assert installed.count(b"\nonly-binary = :all:") == 1
         path.write_bytes(installed.replace(b"\nonly-binary = :all:", section))
@@ -201,6 +232,31 @@ def experiment(label, mode, expected):
             path.write_bytes(relative + f"\n[:env:]\nuploaded-prior-to = {cutoff}\n".encode())
             assert select(server, reset) == "2.0"
             assert verify(reset)[0] == "GAP"
+            # Command cutoffs are parsed before a later override. Only the
+            # two-digit hour is usable. Test both the file and the session.
+            for lock, session in [(False, env), (True, dict(env, PIP_UPLOADED_PRIOR_TO="P7D"))]:
+                config = relative + b"\n[lock]\n" if lock else relative
+                config += b"\nuploaded-prior-to = 2020-01-01T01:00:00+00:00\n"
+                if not lock:
+                    config += b"\n[:env:]\nuploaded-prior-to = P7D\n"
+                path.write_bytes(config)
+                assert select(server, session, lock=lock) == "1.0"
+                assert verify(session)[0] == base[0]
+                path.write_bytes(config.replace(b"T01:", b"T1:"))
+                assert select(server, session, lock=lock, invalid_cutoff=True) == "invalid cutoff"
+                assert verify(session)[0] == "WEAK"
+            # pip normalizes the part after PIP_ in environment order.
+            # Either spelling can win. A malformed alias must never hide
+            # the other spelling's zero wait, even when pip rejects it.
+            path.write_bytes(relative)
+            bad_hour = "2020-01-01T1:00:00+00:00"
+            upper, lower = "PIP_UPLOADED_PRIOR_TO", "PIP_uploaded_prior_to"
+            for first, last in [(upper, lower), (lower, upper)]:
+                relaxed = dict(env, **{first: bad_hour, last: "P0D"})
+                rejected = dict(env, **{first: "P0D", last: bad_hour})
+                assert select(server, relaxed) == "2.0"
+                assert select(server, rejected, invalid_cutoff=True) == "invalid cutoff"
+                assert verify(relaxed)[0] == verify(rejected)[0] == "GAP"
             # Make the underlying file disagree with the session. Otherwise
             # either setting selects the old wheel and this proves nothing.
             contrary, count = re.subn(rb"(?m)^uploaded-prior-to = [^\n]+", b"uploaded-prior-to = " + cutoff.encode(), installed)

@@ -1103,6 +1103,29 @@ poetry_age_stub() { # version value [exclude]
 esac"
 }
 
+@test "two-day settings fall short of a recorded 71-hour minimum" {
+  stub_bin npm 'case "$*" in
+    --version) echo 11.21.3 ;;
+    "config get min-release-age"|"config get min-release-age "*) echo 2 ;;
+    "config get ignore-scripts"*) echo true ;;
+    *) echo null ;;
+  esac'
+  poetry_age_stub 2.5.3 2
+  bundler_age_stub 4.0.24 2
+  stub_bin deno
+  harden RELEASE_AGE_HOURS=48 ECOSYSTEMS=npm,pip,bundler,deno -- --emit=plain >/dev/null
+  # Keep the two-day files and wrapper from an earlier policy.
+  sed 's/^release_age_hours=48$/release_age_hours=71/' "$OUT_FILE" >"$OUT_FILE.new"
+  cat "$OUT_FILE.new" > "$OUT_FILE"
+  # An inherited display value cannot relax the recorded policy.
+  echo 'export SCV_MIN_AGE_HOURS=48' >> "$ENV_FILE"
+  run verify_sourced --emit=plain
+  grep -q '^WEAK .* npm age gate .*below the 3 day(s)' <<< "$output"
+  for tool in poetry bundler deno; do
+    grep -q "^WEAK .* $tool publish-age gate .*below the 3d" <<< "$output"
+  done
+}
+
 @test "poetry below 2.4.0 is a toolchain GAP" {
   poetry_age_stub 2.3.4 0
   harden ECOSYSTEMS=pip -- --emit=plain >/dev/null

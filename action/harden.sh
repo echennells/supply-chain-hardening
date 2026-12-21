@@ -2537,14 +2537,13 @@ if [[ "${SUPPLY_CHAIN_HARDEN_SKIP:-false}" == "true" ]]; then
 fi
 
 # ---- Derived values ----
-NPM_AGE_DAYS=$(( RELEASE_AGE_HOURS / 24 ))
-[[ "$NPM_AGE_DAYS" -lt 1 ]] && NPM_AGE_DAYS=1     # npm wants integer days
+# A partial day still counts toward the minimum. Keep the recorded hours
+# and all finer units unchanged.
+AGE_DAYS=$(( 1 + (RELEASE_AGE_HOURS - 1) / 24 ))
 PNPM_AGE_MINUTES=$(( RELEASE_AGE_HOURS * 60 ))
 BUN_AGE_SECONDS=$(( RELEASE_AGE_HOURS * 3600 ))
 COMPOSER_COOLDOWN_SECONDS=$(( RELEASE_AGE_HOURS * 3600 ))
-POETRY_AGE_DAYS=$NPM_AGE_DAYS                     # integer days, floored at 1 like npm
-DENO_AGE_ISO="P$(( RELEASE_AGE_HOURS / 24 ))D"
-[[ "$DENO_AGE_ISO" == "P0D" ]] && DENO_AGE_ISO="P1D"
+DENO_AGE_ISO="P${AGE_DAYS}D"
 # INTEGER MINUTES, rendered unquoted. Yarn 4.10.x reads a duration string as
 # its leading integer, in minutes: "2d" is a 2-minute gate, quoted or not
 # (MEASURED 2026-11-19, yarn 4.10.3; "36500d" read as 36500). Yarn 4.11.0
@@ -3120,7 +3119,7 @@ harden_npm() {
   # /etc/npmrc. In that setup the env var is the only age gate npm sees.
   # Not where the npm here would warn about it: see npm_writes_key.
   if [[ "$npm_age" == true ]]; then
-    write_env NPM_CONFIG_MIN_RELEASE_AGE "$NPM_AGE_DAYS"
+    write_env NPM_CONFIG_MIN_RELEASE_AGE "$AGE_DAYS"
   fi
   # allow-git=none needs the env form for the same reason. Written only to the
   # files below, it was not applied under setup-node's redirect: npm 11.19.1
@@ -3135,7 +3134,7 @@ harden_npm() {
   fi
 
   local content
-  content=$(npm_settings "$NPM_AGE_DAYS" "$npm_age" "$npm_git")
+  content=$(npm_settings "$AGE_DAYS" "$npm_age" "$npm_git")
 
   # Merged, never replaced: it is where `npm login` keeps its token.
   put_user_cfg npmrc "$HOME/.npmrc" <<<"$content" || { end_section; return 0; }
@@ -3168,9 +3167,9 @@ harden_npm() {
     set_eco_status npm INERT "age gate written but npm $npm_v does not implement min-release-age; script blocking still applies"
     log "npm: ignore-scripts=true (age gate written but INERT on npm $npm_v)"
   elif version_unread npm "$npm_v" "the age gate needs npm 11.10.0"; then
-    log "npm: ignore-scripts=true, min-release-age=${NPM_AGE_DAYS}d written"
+    log "npm: ignore-scripts=true, min-release-age=${AGE_DAYS}d written"
   else
-    log "npm: ignore-scripts=true, min-release-age=${NPM_AGE_DAYS}d"
+    log "npm: ignore-scripts=true, min-release-age=${AGE_DAYS}d"
   fi
   end_section
 }
@@ -3435,7 +3434,7 @@ harden_pip() {
   # own gate. The env var outranks a repo's poetry.toml. The file is only created,
   # never edited: it is the user's whole Poetry config, and a second [solver] table
   # would be invalid TOML.
-  write_env POETRY_SOLVER_MIN_RELEASE_AGE "$POETRY_AGE_DAYS"
+  write_env POETRY_SOLVER_MIN_RELEASE_AGE "$AGE_DAYS"
   local poetry_cfg="${POETRY_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pypoetry}/config.toml"
   local poetry_var="${POETRY_CONFIG_DIR:+POETRY_CONFIG_DIR}"
   [[ -n "$poetry_var" || -z "${XDG_CONFIG_HOME:-}" ]] || poetry_var=XDG_CONFIG_HOME
@@ -3444,11 +3443,21 @@ harden_pip() {
   else
     if [[ ! -e "$poetry_cfg" ]]; then
       sch_mkdir "$(dirname "$poetry_cfg")"
-      printf '[solver]\nmin-release-age = %s\n' "$POETRY_AGE_DAYS" | put_if_changed "$poetry_cfg" \
+      printf '[solver]\nmin-release-age = %s\n' "$AGE_DAYS" | put_if_changed "$poetry_cfg" \
         || { [[ "$HOME_ONLY" == true ]] || exit 1; warn "poetry: could not write $poetry_cfg, so it has no age gate"; }
-    elif [[ "$HOME_ONLY" == true ]] && ! grep -q '^min-release-age' "$poetry_cfg" 2>/dev/null; then
-      # The user's own file, never edited: without the env layer it is the only gate.
-      env_skipped POETRY_SOLVER_MIN_RELEASE_AGE
+    elif [[ "$HOME_ONLY" == true ]]; then
+      # Keep existing files. Recognize the exact two-line form written
+      # above without guessing which settings win in a personal TOML file.
+      if [[ ! -f "$poetry_cfg" ]] || ! grep -q '^min-release-age' "$poetry_cfg" 2>/dev/null; then
+        env_skipped POETRY_SOLVER_MIN_RELEASE_AGE
+      elif awk -v days="$AGE_DAYS" '
+        NR == 1 { solver = ($0 == "[solver]") }
+        NR == 2 { shortwait = ($0 ~ /^min-release-age = [0-9]+$/ && $3 + 0 < days) }
+        NR > 2 { exit }
+        END { exit !(NR == 2 && solver && shortwait) }
+      ' "$poetry_cfg" 2>/dev/null; then
+        warn "poetry: kept the existing file. Its wait is shorter than the requested minimum (${AGE_DAYS}d). Check solver.min-release-age."
+      fi
     fi
     local poetry_version
     poetry_version=$(detect_version poetry "poetry --version")
@@ -5288,11 +5297,7 @@ harden_bundler() {
   #
   # Units are DAYS, integer, non-negative — from bundler's own CLI banner:
   # "Only consider gem versions published at least N days ago. Use 0 to
-  # disable", and dsl.rb raises InvalidOption on anything else. Same rounding
-  # rule as npm: never round a sub-day window down to 0, which would silently
-  # disable the gate for anyone asking for a short one.
-  local bundle_age_days=$(( RELEASE_AGE_HOURS / 24 ))
-  [ "$bundle_age_days" -lt 1 ] && bundle_age_days=1
+  # disable", and dsl.rb raises InvalidOption on anything else.
 
   # WHAT IS DELIBERATELY NOT HERE.
   #
@@ -5321,14 +5326,14 @@ harden_bundler() {
     echo "---"
     echo "# Managed by supply-chain-harden"
     echo "BUNDLE_FROZEN: \"true\""
-    echo "BUNDLE_COOLDOWN: \"$bundle_age_days\""
+    echo "BUNDLE_COOLDOWN: \"$AGE_DAYS\""
     # Pin the fail-safe side explicitly rather than relying on the default,
     # the same argument already made for DOTNET_NUGET_SIGNATURE_VERIFICATION:
     # a default we do not state is a default someone else can flip.
     echo "BUNDLE_DISABLE_CHECKSUM_VALIDATION: \"false\""
   }
   put_user_cfg bundler "$HOME/.bundle/config" <<<"$(_bundle_config)" || { end_section; return 0; }
-  write_env BUNDLE_COOLDOWN "$bundle_age_days"
+  write_env BUNDLE_COOLDOWN "$AGE_DAYS"
 
   HARDENED+=("bundler")
   local bundler_version
@@ -5338,10 +5343,10 @@ harden_bundler() {
   # Say it here when the gate cannot fire, rather than leaving it to a
   # verifier step nobody added — same rule as npm's min-release-age.
   if ! command -v bundle >/dev/null 2>&1 && ! command -v bundler >/dev/null 2>&1; then
-    log "bundler: config written (frozen + ${bundle_age_days}d cooldown); bundler not installed, so nothing was probed"
+    log "bundler: config written (frozen + ${AGE_DAYS}d cooldown); bundler not installed, so nothing was probed"
     set_eco_status bundler PARTIAL "config written but bundler is not installed, so the cooldown gate could not be confirmed"
   elif bundler_implements_cooldown; then
-    log "bundler: BUNDLE_FROZEN=true, BUNDLE_COOLDOWN=${bundle_age_days}d (implemented by this bundler)"
+    log "bundler: BUNDLE_FROZEN=true, BUNDLE_COOLDOWN=${AGE_DAYS}d (implemented by this bundler)"
   else
     warn "bundler ${bundler_version:-<unknown>} does NOT implement BUNDLE_COOLDOWN — the age gate is written and NOT enforced. Ruby install-time execution (extconf.rb) cannot be blocked, so the age gate is the only control here. Upgrade bundler to make it effective."
     set_eco_status bundler INERT "cooldown written but this bundler does not implement it; extconf.rb execution is unblockable, so nothing is gating gem resolution"

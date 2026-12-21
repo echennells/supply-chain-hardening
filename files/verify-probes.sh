@@ -89,6 +89,15 @@ scv_ver_ge() {
 scv_where() { if type scv_where_clause >/dev/null 2>&1; then scv_where_clause "$@"; fi; return 0; }
 scv_where_cmd() { if type scv_tool_file >/dev/null 2>&1; then scv_where "$1" "$(scv_tool_file "$1")"; fi; return 0; }
 
+# Use the smallest whole number of days that covers the recorded hours.
+# This body can also run independently of the Action's npm check.
+scv_window_days() {
+  local scv__h
+  scv__h=$(scv_want_hours)
+  case "$scv__h" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s' "$((1 + (10#$scv__h - 1) / 24))"
+}
+
 # scv_window_secs: the window this surface promised, in seconds; nothing when
 # none was recorded.
 scv_window_secs() {
@@ -2286,6 +2295,8 @@ else
       dfmt=$(deno_field "$dprobe" FMT)
       dtask=$(deno_field "$dprobe" TASK)
       dage=$(printf '%s\n' "$dbare" | sed -n 's/.*--minimum-dependency-age=\([^ ]*\).*/\1/p')
+      dwant=$(scv_window_days)
+      ddays=$(printf '%s\n' "$dage" | sed -n 's/^P\([0-9][0-9]*\)D$/\1/p')
       dvalstat=inconclusive
       [ "$dlive" = 1 ] && [ -n "$dage" ] && dvalstat=$(deno_value_status "$drb" run "$dage")
       case "$dbare" in
@@ -2326,7 +2337,7 @@ else
           "the wrapper injects into non-fetching subcommands (fmt -> '$dfmt', task -> '$dtask') — deno ERRORS on --minimum-dependency-age there, so this breaks \`deno task\`, the way most Deno projects invoke everything"
       elif [ "$dage" = "P0D" ] || [ "$dage" = "PT0S" ] || [ "$dage" = "P0Y" ]; then
         row GAP FUNCTIONAL "deno publish-age gate" \
-          "the flag is injected correctly but the window is $dage — a zero-length age gate admits a package published one second ago. neither writer produces P0D (both floor a sub-24h release_age_hours to P1D), so this came from a manual deno_minimum_dependency_age override"
+          "the flag is injected correctly but the window is $dage — a zero-length age gate admits a package published one second ago. the minimum supported window is one day"
       elif [ "$dlive" = 0 ]; then
         row GAP FUNCTIONAL "deno publish-age gate" \
           "the wrapper at $dp injects --minimum-dependency-age=$dage correctly, but the binary it execs does not run: \`$dtarget --version\` exited $dvrc (${dvout:-<no output>}). Present but not runnable — every deno call on this host fails, nothing is gated because nothing executes, and the dispatch probe looks perfect only because it substitutes a stub"
@@ -2339,6 +2350,12 @@ else
       elif [ -n "$dbadsubs" ]; then
         row GAP FUNCTIONAL "deno publish-age gate" \
           "the wrapper injects --minimum-dependency-age into subcommands whose own \`--help\` does not list it:$dbadsubs — deno errors on the flag there, so the wrapper BREAKS those commands while \`deno run\` is gated"
+      elif [ -n "$dwant" ] && [ -z "$ddays" ]; then
+        row WEAK FUNCTIONAL "deno publish-age gate" \
+          "could not compare the wrapper's age flag with the required ${dwant}d"
+      elif [ -n "$dwant" ] && [ "$ddays" -lt "$dwant" ]; then
+        row WEAK FUNCTIONAL "deno publish-age gate" \
+          "the wrapper injects $dage, below the ${dwant}d this job declared"
       elif [ "$dhelp" != 1 ] || [ "$dstat" != implements ]; then
         row WEAK FUNCTIONAL "deno publish-age gate" \
           "the wrapper injects --minimum-dependency-age=$dage after the subcommand on \`deno run\`, \`deno -A run\` and \`deno --log-level debug run\`, but this deno (${dver:-<unknown>}) could not be shown to IMPLEMENT the flag (help-listed=$dhelp, parser-discriminator=$dstat) — injection is not enforcement, so this is unverified, not covered"
@@ -3325,11 +3342,7 @@ fi
 # asking from the working directory.
 if have poetry && { ! command -v requested >/dev/null 2>&1 || requested pip; }; then
   pov=$(poetry --no-plugins --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-  powanth=$(scv_want_hours); powant=""
-  case "$powanth" in
-    ''|*[!0-9]*) ;;
-    *) powant=$((powanth / 24)); [ "$powant" -lt 1 ] && powant=1 ;;
-  esac
+  powant=$(scv_window_days)
   if [ -z "$pov" ]; then
     row WEAK PRESENT "poetry publish-age gate" "could not read a version from poetry; the gate was not checked"
   elif [ "$(printf '2.4.0\n%s\n' "$pov" | sort -V | head -1)" != "2.4.0" ]; then
@@ -5280,12 +5293,7 @@ else
   # on 4.0.13, 4.0.24 and 4.1.0 (ruby 3.3.13): with BUNDLE_COOLDOWN=2 (or 7)
   # exported and ~/.bundle/config at 2, a repo's "0" let `bundle lock` take a
   # release 22 hours old, and its "1" one 46 hours old.
-  # Compared in days the way both writers derive it, floored at 1.
-  bwanth=$(scv_want_hours); bwant=""
-  case "$bwanth" in
-    ''|*[!0-9]*) ;;
-    *) bwant=$((bwanth / 24)); [ "$bwant" -lt 1 ] && bwant=1 ;;
-  esac
+  bwant=$(scv_window_days)
   # bcd_who is bundler's own account of the layer that window comes from (see
   # bundler_layer); bcd_whok=1 when bundler gave one.
   bcd_has=0; bcd=""; bcd_src="reports"; bcd_who=""; bcd_whok=0

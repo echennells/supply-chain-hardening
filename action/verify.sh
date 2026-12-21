@@ -346,6 +346,9 @@ elif [ -n "$OUTPUT_FILE" ] && [ -r "$OUTPUT_FILE" ]; then
     _record_note_detail="the hardening outputs file at $OUTPUT_FILE was written by job '$_recjob', not this one ('$_thisjob') — it is a leftover from an earlier run on this machine. Ignoring it and checking every installed tool"
   else
     SCV_EXPECT_KNOWN=1
+    # Give the shared probes and JSON the same hours as npm. A value
+    # inherited from another run must not override this job's record.
+    SCV_MIN_AGE_HOURS=$(_rec release_age_hours)
     # shellcheck disable=SC2034  # read by the shared probe body (scv_reapply)
     [ "$(_rec home_only)" = true ] && SCV_HOME_ONLY=1
     SCV_ENV_LAYER=$(_rec env_layer)
@@ -1394,7 +1397,7 @@ else
         nwanth=$(_rec release_age_hours); nwant=""
         case "$nwanth" in
           ''|*[!0-9]*) ;;
-          *) nwant=$((nwanth / 24)); [ "$nwant" -lt 1 ] && nwant=1 ;;
+          *) nwant=$((1 + (10#$nwanth - 1) / 24)) ;;
         esac
         # Read from the working directory on purpose: a repo .npmrc can EXEMPT
         # packages from the gate (min-release-age-exclude, npm 11.17) or pin a

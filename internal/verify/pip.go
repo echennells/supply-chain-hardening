@@ -4,6 +4,7 @@ package verify
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -121,50 +122,207 @@ func (c *runCtx) pipWithheld() {
 	}
 }
 
-// Evaluate each operation against its own value. The same option can be
-// printed for multiple files in filename order, not precedence order.
-func (c *runCtx) checkPipOverrides(v policy.Version, cfg string) {
+// Keep the more specific reason even when the global or session
+// assessment already limits the grade.
+func (c *runCtx) limitPipAge(status, detail string) {
 	const gate = "pip native age gate"
-	for _, section := range []string{"global", "install", "download", "wheel", "index", ":env:"} {
-		cut, ambiguous := pipOption(cfg, section, "uploaded-prior-to")
-		if ambiguous {
-			c.limitGate(gate, StatusWEAK, "pip reports conflicting "+section+" cutoffs; precedence unconfirmed")
+	for i := range c.report.Rows {
+		row := &c.report.Rows[i]
+		if row.Protection != gate {
 			continue
 		}
-		if section == "global" || cut == "" {
-			continue
+		if row.Status == StatusGAP && status == StatusWEAK {
+			row.Detail = sanitizeText(row.Detail + "; " + detail)
+			return
 		}
-		if strings.HasPrefix(cut, "P") {
-			days, overflow, ok := parsePipDurationDays(cut)
-			if !ok || (!overflow && days < (c.wantHours+23)/24) || v.Less(policy.MustVersion("26.1")) {
-				c.limitGate(gate, StatusGAP, "pip "+section+" cutoff does not meet the requested age")
+		if row.Status == status {
+			row.Detail = sanitizeText(detail + "; " + row.Detail)
+			return
+		}
+	}
+	c.limitGate(gate, status, detail)
+}
+
+// After parseCutoffTime, reject the single-digit hours Go accepts but
+// pip rejects. Do not credit an offset with hour 24 or minute 60 either.
+// Keep these checks local to pip so uv retains its own parsing rules.
+func pipClockOK(s string) bool {
+	_, clock, timed := strings.Cut(s, "T")
+	if !timed {
+		return true
+	}
+	return len(clock) >= 3 && clock[2] == ':' &&
+		!strings.Contains(clock, "+24:") && !strings.Contains(clock, "-24:") && !strings.HasSuffix(clock, ":60")
+}
+
+// pip accepts a compact numeric offset. Zone-free dates and times use
+// local time. Allow a full day for an unknown offset without opening TZ.
+func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool) (string, string) {
+	if cut == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(cut, "P") {
+		days, ok := parsePipDurationDays(cut, c.opts.Now)
+		if !ok || v.Less(policy.MustVersion("26.1")) {
+			return StatusGAP, " has an invalid or unsupported duration"
+		}
+		if !overridden && days < (c.wantHours+23)/24 {
+			return StatusGAP, " " + pipDays(days) + " is shorter than requested"
+		}
+		return "", ""
+	}
+
+	hours := c.wantHours
+	n := len(cut)
+	switch {
+	case n == len("2006-01-02"):
+		hours -= 24
+	case n == len("2006-01-02T15:04:05") && !strings.HasSuffix(cut, "Z"):
+		hours -= 24
+		cut += "Z"
+	case n >= len("2006-01-02T15:04:05+0000") && (cut[n-5] == '+' || cut[n-5] == '-'):
+		cut = cut[:n-2] + ":" + cut[n-2:]
+	}
+	// Go permits year zero. Python rejects it. Local conversion at
+	// the calendar boundaries is uncertain.
+	if _, ok := parseCutoffTime(cut); !ok {
+		return StatusWEAK, " format is unconfirmed"
+	}
+	if strings.HasPrefix(cut, "0000-") {
+		return StatusGAP, " has an invalid year"
+	}
+	localBoundary := hours != c.wantHours && (strings.HasPrefix(cut, "0001-01-01") || strings.HasPrefix(cut, "9999-12-31"))
+	if localBoundary || !pipClockOK(cut) {
+		return StatusWEAK, " calendar, time or offset is unconfirmed"
+	}
+	if overridden {
+		return "", ""
+	}
+	if !cutoffCoversWindow(cut, c.opts.Now, hours, false, true) {
+		return StatusGAP, " does not meet the requested age"
+	}
+	if hours != c.wantHours {
+		return StatusWEAK, " uses local time. Check its offset and freshness"
+	}
+	return StatusWEAK, " needs a separate freshness check"
+}
+
+// pip lists files in filename order, which cannot establish precedence.
+// A short wait is certain only if every possible value falls short.
+func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
+	var warning string
+	var waits []string
+	// pip parses global and command settings before the final override.
+	// A valid shorter wait can be replaced, but a parse error still stops pip.
+	overridden := session
+	for _, section := range []string{"global", ":env:", "install", "download", "wheel", "index", "lock"} {
+		if section == "global" && !session {
+			continue // the caller already graded the default
+		}
+		// pip 26 applies a literal [:env:] scalar last. An empty
+		// session setting clears it. Nonempty cutoffs are graded by
+		// the caller. Whitespace alone is not an empty setting.
+		if section == ":env:" {
+			if session {
+				continue
 			}
-		} else if _, ok := parseCutoffTime(cut); ok && !cutoffCoversWindow(cut, c.opts.Now, c.wantHours, false, true) {
-			c.limitGate(gate, StatusGAP, "pip "+section+" cutoff does not meet the requested age")
-		} else {
-			c.limitGate(gate, StatusWEAK, "pip "+section+" uses a separate cutoff; check freshness")
+			keys := envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO")
+			for _, key := range keys {
+				if c.env[key] != "" {
+					warning = "pip session cutoff contains only whitespace"
+				}
+			}
+			if len(keys) > 0 {
+				continue
+			}
+		}
+		values := pipValues(cfg, section, "uploaded-prior-to")
+		if len(values) == 0 {
+			continue
+		}
+		allShort, conflict, mayProtect, allValid := true, false, false, true
+		var why string
+		for _, cut := range values {
+			status, reason := c.pipCommandCutoff(v, cut, overridden)
+			allShort = allShort && status == StatusGAP
+			allValid = allValid && status == ""
+			conflict = conflict || cut != values[0]
+			mayProtect = mayProtect || (cut != "" && status != StatusGAP)
+			why = reason
+		}
+		prefix := "pip " + section + " cutoff"
+		if allShort {
+			if conflict {
+				why = " has no reported value meeting the requested age"
+			}
+			c.limitPipAge(StatusGAP, prefix+why)
+			break
+		}
+		if conflict && !(overridden && allValid) {
+			why = " has conflicting values. Check file precedence"
+		} else if !overridden && why == "" && len(cfg) < probe.ToolOutputLimit {
+			if days, ok := parsePipDurationDays(values[0], c.opts.Now); ok {
+				waits = append(waits, fmt.Sprintf("%s %s meets %dh", prefix, pipDays(days), c.wantHours))
+			}
+		}
+		if warning == "" && why != "" {
+			warning = prefix + why
+		}
+		// An empty value falls back to the command. A conflict
+		// between empty and short cannot protect a short command.
+		if section == ":env:" {
+			overridden = mayProtect && len(cfg) < probe.ToolOutputLimit
+		}
+	}
+	if warning != "" {
+		c.limitPipAge(StatusWEAK, warning)
+	}
+	if len(waits) != 0 {
+		for i := range c.report.Rows {
+			row := &c.report.Rows[i]
+			if row.Protection == "pip native age gate" {
+				detail := strings.Join(waits, "; ")
+				if row.Status == StatusOK {
+					row.Detail = detail + "; " + row.Detail
+				} else {
+					row.Detail += "; " + detail
+				}
+				break
+			}
 		}
 	}
 }
 
-func pipOption(out, section, key string) (string, bool) {
-	var value string
-	found := false
+func pipValues(out, section, key string) []string {
+	var values []string
+	// Trimming a line would let an unrelated [ :env:] section mask
+	// a command cutoff. pip preserves spaces inside section names.
+	prefix := section + "." + key + "="
 	for line := range strings.Lines(out) {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok || strings.TrimSpace(k) != section+"."+key {
+		v, ok := strings.CutPrefix(line, prefix)
+		if !ok {
 			continue
 		}
 		v = strings.TrimSpace(v)
 		if len(v) >= 2 && (v[0] == '\'' || v[0] == '"') && v[len(v)-1] == v[0] {
 			v = v[1 : len(v)-1]
 		}
-		if found && v != value {
+		values = append(values, v)
+	}
+	return values
+}
+
+func pipOption(out, section, key string) (string, bool) {
+	values := pipValues(out, section, key)
+	if len(values) == 0 {
+		return "", false
+	}
+	for _, v := range values[1:] {
+		if v != values[0] {
 			return "", true
 		}
-		found, value = true, v
 	}
-	return value, false
+	return values[0], false
 }
 
 // Accept only plain additions to an existing wheel requirement. A reset

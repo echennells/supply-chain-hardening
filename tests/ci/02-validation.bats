@@ -45,6 +45,19 @@ setup() { common_setup; }
   assert_file_contains "$TEST_HOME/.npmrc" "min-release-age=1"
 }
 
+@test "a 71-hour minimum rounds up for each day-based setting" {
+  stub_npm 11.21.3
+  stub_bin deno
+  run harden RELEASE_AGE_HOURS=071 ECOSYSTEMS=npm,pip,bundler,deno -- --emit=plain
+  [ "$status" -eq 0 ]
+  assert_file_contains "$OUT_FILE" "release_age_hours=71"
+  assert_file_contains "$TEST_HOME/.npmrc" "min-release-age=3"
+  assert_file_contains "$TEST_HOME/.bundle/config" 'BUNDLE_COOLDOWN: "3"'
+  assert_file_contains "$TEST_HOME/.config/pypoetry/config.toml" "min-release-age = 3"
+  run "$TEST_BIN/deno" run app.ts
+  [[ "$output" == *"run --minimum-dependency-age=P3D app.ts"* ]]
+}
+
 @test "missing HOME is refused" {
   run env -i PATH="$PATH" TMPDIR="$TEST_TMP" WRITE_ETC=false ECOSYSTEMS=npm \
     bash "$HARDEN_SH" --emit=plain

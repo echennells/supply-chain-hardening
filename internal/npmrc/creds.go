@@ -303,10 +303,34 @@ func projectScalar(data []byte, key string) (string, bool) {
 
 // ProjectAgeCovers accepts a whole number of days, including 3.0.
 func ProjectAgeCovers(data []byte, days int) bool {
+	n, ok := singleAgeDays(data)
+	return ok && n >= days
+}
+
+// UserWaitDays reads a single top-level wait. A managed block at
+// the start can be followed by a stronger personal wait that Merge
+// preserved. Require a single assignment outside that intact block
+// and let the caller compare the result with npm's active settings.
+func UserWaitDays(data []byte) (int, bool) {
+	if n, ok := singleAgeDays(data); ok {
+		return n, n > 0
+	}
+	if !strings.HasPrefix(strings.TrimPrefix(string(data), bom), BeginPrefix) {
+		return 0, false
+	}
+	rest, removed, err := StripBlock(data)
+	if err != nil || !removed {
+		return 0, false
+	}
+	n, ok := singleAgeDays(rest)
+	return n, ok && n > 0
+}
+
+func singleAgeDays(data []byte) (int, bool) {
 	v, ok := projectScalar(data, "min-release-age")
 	whole, fraction, _ := strings.Cut(v, ".")
 	n, err := strconv.Atoi(whole)
-	return ok && err == nil && n >= days && strings.Trim(fraction, "0") == ""
+	return n, ok && err == nil && strings.Trim(fraction, "0") == ""
 }
 
 // ProjectScriptsBlocked checks a project declaration independently of

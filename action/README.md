@@ -572,7 +572,7 @@ short green table.
 | Input | Default | What it controls |
 |---|---|---|
 | `ecosystems` | `npm,pnpm,yarn,pip,uv,bun,composer,cargo,go,bundler,deno,maven,gradle,nuget` | Comma-separated subset. Unknown values emit a warning and are skipped. Specify a narrower list to opt out of specific ecosystems. |
-| `release_age_hours` | `48` | Minimum age (in hours) before a package version is allowed to install. Setting `0` is rejected — would silently disable the gate. |
+| `release_age_hours` | `48` | Minimum package age in hours. npm, Poetry, Bundler and the Deno wrapper round up to whole days, so 71 hours becomes 3 days. Zero is rejected. |
 | `strict` | `true` | When `true`, age-gate violations fail the install. When `false`, the package manager falls back to an older satisfying version if available. |
 | `intel` | `none` | `none` or `sfw`. With `sfw`, installs Socket Firewall and wraps `npm` and `npx` to route fetches through threat-intel blocking; `cargo` too via `cargo_socket_firewall`. Downloads a ~137 MB firewall binary from GitHub during hardening (measured 79 s), or a pinned, SHA-256-checked release of it when sfw's own download is refused; if neither works, npm is left unwrapped with a warning and the `sfw-installed` output is false. Requires Node ≥ 20. |
 | `install_sfw` | — | **Deprecated**, use `intel`. `true` is treated as `intel: sfw`. Setting both is an error rather than a silent precedence rule. |

@@ -175,6 +175,7 @@ N/A|-|npm|npm not installed'
 
 @test "verify.sh --json: one JSON document whose result agrees with its rows and with the exit code" {
   harden ECOSYSTEMS=npm,pip,uv -- --emit=plain >/dev/null
+  echo 'export SCV_MIN_AGE_HOURS=24' >> "$ENV_FILE"
   run --separate-stderr verify_sourced --emit=plain --json
   local rc=$status
   printf '%s\n' "$output" > "$BATS_TEST_TMPDIR/v.json"

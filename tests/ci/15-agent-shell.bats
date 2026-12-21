@@ -297,6 +297,21 @@ npm_fixture() {
 
 # ------------------------------------------------------------ cutoffs ----
 
+@test "home-only: a retained two-day Poetry file falls short of a 71-hour wait" {
+  local cfg="$TEST_HOME/.config/pypoetry/config.toml"
+  mkdir -p "$TEST_HOME/.config/pypoetry"
+  printf '[solver]\nmin-release-age = 2\n' > "$cfg"
+  run harden_agent RELEASE_AGE_HOURS=71 ECOSYSTEMS=pip -- --emit=plain
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"poetry:"*"shorter than the requested minimum (3d)"* ]]
+  assert_file_contains "$cfg" "min-release-age = 2"
+  printf '[solver]\nmin-release-age = 4\n' > "$cfg"
+  run harden_agent RELEASE_AGE_HOURS=71 ECOSYSTEMS=pip -- --emit=plain
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"shorter than the requested"* ]]
+  assert_file_contains "$cfg" "min-release-age = 4"
+}
+
 @test "home-only: uv gets a span when every uv reads one, and pip a cutoff at midnight" {
   have uv || skip "uv not installed"
   local v

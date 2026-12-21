@@ -4,7 +4,6 @@ package verify
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -133,21 +132,35 @@ func (c *runCtx) checkNpm() {
 	// always prints `"before": null` even when `before` is unset, whereas plain
 	// `npm config list` prints `before = null` ONLY when explicitly configured
 	// (e.g. `before=null` or `before=`). For npm >= 11.10.0 we run both.
+	// Older releases turn a wait into a date. Bound each UTC timestamp
+	// separately so that a date from the other query cannot corroborate it.
+	legacyWait := len(ver) == 3 && !ver.Less(policy.MustVersion("11.10.0")) && ver.Less(policy.MustVersion("11.15.0"))
+	var jsonQuery, plainQuery npmQueryWindow
+	if legacyWait {
+		jsonQuery.start = time.Now().UTC()
+	}
+	raw, jsonOK := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0")
+	if legacyWait {
+		jsonQuery.end = time.Now().UTC()
+	}
 	cfg := map[string]any{}
-	parsedJSON := false
-	if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"); ok && len(out) < probe.ToolOutputLimit {
-		if err := json.Unmarshal([]byte(out), &cfg); err == nil {
-			parsedJSON = true
-			c.npmCfg = cfg
-		}
+	parsedJSON := jsonOK && len(raw) < probe.ToolOutputLimit && json.Unmarshal([]byte(raw), &cfg) == nil
+	if parsedJSON {
+		c.npmCfg = cfg
 	}
 	var cfgText string
 	hasPlain := false
 	needPlain := !parsedJSON || (ver != nil && !ver.Less(policy.MustVersion("11.10.0")))
 	if needPlain {
+		if legacyWait {
+			plainQuery.start = time.Now().UTC()
+		}
 		if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
 			cfgText = out
 			hasPlain = true
+		}
+		if legacyWait {
+			plainQuery.end = time.Now().UTC()
 		}
 	}
 
@@ -179,8 +192,10 @@ func (c *runCtx) checkNpm() {
 
 	// Wildcard min-release-age-exclude check on user/system npmrcs (labels/line numbers only).
 	var wildFiles []string
+	var userFile []byte
 	if c.opts.Home != "" {
 		if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+			userFile = data
 			if lns := npmrc.WildcardExcludeLines(data); len(lns) > 0 {
 				wildFiles = append(wildFiles, fmt.Sprintf("%s (line(s) %s)", trust.Quote(filepath.Join(c.opts.Home, ".npmrc")), joinInts(lns)))
 			}
@@ -211,6 +226,24 @@ func (c *runCtx) checkNpm() {
 			rowMeta{class: ClassToolchain})
 	default:
 		beforeSet, beforeChecked := npmBeforeState(cfg, parsedJSON, cfgText, hasPlain, c.env)
+		days, hasDays := npmFloatSetting(cfg, parsedJSON, cfgText, "min-release-age")
+		var userDays int
+		var userExemptions bool
+		if beforeSet && parsedJSON && hasPlain && len(envSpellings(c.env, "npm_config_before")) == 0 &&
+			len(verOut) < probe.ToolOutputLimit && strings.TrimSpace(verOut) == ver.String() && uniqueNpmFields(raw, cfg) {
+			userPath := hostJoin(c.rootHost, filepath.Join(c.opts.Home, ".npmrc"))
+			userDays, userExemptions = npmUserWait(ver, cfg, cfgText, userPath, userFile, jsonQuery, plainQuery)
+			if userDays > 0 {
+				days, hasDays, beforeSet = float64(userDays), true, false
+			}
+		}
+		waitDetail := fmt.Sprintf("npm %s reports min-release-age=%g day(s)", verStr, days)
+		if userDays > 0 {
+			waitDetail = fmt.Sprintf("npm %s query shows a %d-day user wait over global before", verStr, userDays)
+			if ver.Less(policy.MustVersion("11.15.0")) {
+				waitDetail = fmt.Sprintf("npm %s generated cutoffs matching the %d-day user wait", verStr, userDays)
+			}
+		}
 		var badAgeEnv []string
 		for _, k := range envSpellings(c.env, "npm_config_min_release_age") {
 			if d, err := parsePosFloat(c.env[k]); err != nil || d < float64(wantDays) {
@@ -231,7 +264,7 @@ func (c *runCtx) checkNpm() {
 		}
 		if beforeSet {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports an active `before` setting (including before=null or npm_config_before), which overrides min-release-age; re-run sch apply or unset it", verStr),
+				fmt.Sprintf("npm %s cannot confirm a rolling wait with `before` present. Check the source of the cutoff and npm_config_before", verStr),
 				rowMeta{class: ClassConfig})
 		} else if len(badAgeEnv) > 0 {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
@@ -241,7 +274,10 @@ func (c *runCtx) checkNpm() {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s: caller environment sets wildcard min-release-age exclusion via %s (value omitted)", verStr, envNameList(exclEnvWild)),
 				rowMeta{class: ClassConfig})
-		} else if days, ok := npmFloatSetting(cfg, parsedJSON, cfgText, "min-release-age"); !ok || days < float64(wantDays) {
+		} else if userDays > 0 && userDays < wantDays {
+			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
+				fmt.Sprintf("npm %s user wait of %d day(s) is below the required %d", verStr, userDays, wantDays), rowMeta{class: ClassConfig})
+		} else if !hasDays || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); re-run sch apply", verStr, wantDays, c.wantHours),
 				rowMeta{class: ClassConfig})
@@ -251,14 +287,16 @@ func (c *runCtx) checkNpm() {
 				rowMeta{})
 		} else if len(exclEnvScoped) > 0 {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but caller environment exempts package(s) via %s (value omitted)", verStr, days, envNameList(exclEnvScoped)),
+				fmt.Sprintf("%s, but caller environment exempts package(s) via %s (value omitted)", waitDetail, envNameList(exclEnvScoped)),
 				rowMeta{})
 		} else if len(wildFiles) > 0 {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age=%g day(s), but wildcard min-release-age-exclude(*) exists in %s", verStr, days, strings.Join(wildFiles, ", ")),
+				fmt.Sprintf("%s, but wildcard min-release-age-exclude(*) exists in %s", waitDetail, strings.Join(wildFiles, ", ")),
 				rowMeta{})
-		} else if npmHasExemptions(cfg, parsedJSON, cfgText) {
-			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate", "npm reports package exceptions to the waiting period (values omitted)", rowMeta{})
+		} else if userExemptions || npmHasExemptions(cfg, parsedJSON, cfgText) {
+			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate", "npm configuration contains a waiting-period exception setting (values omitted)", rowMeta{})
+		} else if userDays > 0 {
+			c.report.add(StatusOK, EvidenceParsed, "npm age gate", waitDetail, rowMeta{})
 		} else {
 			c.report.add(StatusOK, EvidenceParsed, "npm age gate",
 				fmt.Sprintf("npm %s implements min-release-age and reports %g day(s) (want >= %d)", verStr, days, wantDays),
@@ -1105,7 +1143,11 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		}
 	}
 	ts, ok := parseCutoffTime(val)
-	if !ok {
+	if ok && !isUV && strings.HasPrefix(val, "0000-") {
+		c.report.add(StatusGAP, evidence, protection, trust.Quote(srcPath)+" has an invalid pip cutoff year", rowMeta{class: ClassConfig})
+		return
+	}
+	if !ok || (!isUV && !pipClockOK(val)) {
 		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
 		return
@@ -1118,13 +1160,17 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		age := c.opts.Now.Sub(ts)
 		minAge := time.Duration(c.wantHours) * time.Hour
 		maxAge := time.Duration(c.wantHours+staleGraceHours) * time.Hour
-		if age+time.Minute < minAge {
+		if age < minAge-time.Minute {
 			c.report.add(StatusGAP, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), shown, c.wantHours),
 				rowMeta{class: ClassConfig})
 			return
 		}
 		if age > maxAge {
+			if fromEnv {
+				c.report.add(StatusWEAK, evidence, protection, trust.Quote(srcPath)+" session cutoff is stale (value omitted). Check the session setting", rowMeta{})
+				return
+			}
 			staleHrs := int(age / time.Hour)
 			c.report.add(StatusWEAK, evidence, protection,
 				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run sch apply to advance it",
@@ -1170,24 +1216,17 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 		return false
 	}
 	if isPip && strings.HasPrefix(s, "P") {
-		days, overflow, ok := parsePipDurationDays(s)
-		if !ok {
-			return false
-		}
-		if overflow {
-			return true
-		}
-		wantDays := (wantHours + 23) / 24
-		return days > 0 && days >= wantDays
+		days, ok := parsePipDurationDays(s, now)
+		return ok && val == s && days > 0 && days >= (wantHours+23)/24
 	}
 	ts, ok := parseCutoffTime(s)
-	if !ok {
+	if !ok || (isPip && (!pipClockOK(s) || strings.HasPrefix(s, "0000-"))) {
 		return false
 	}
 	if now.IsZero() {
 		return true
 	}
-	return now.Sub(ts)+time.Minute >= time.Duration(wantHours)*time.Hour
+	return now.Sub(ts) >= time.Duration(wantHours)*time.Hour-time.Minute
 }
 
 // ---- 6. pip & poetry ----
@@ -1196,29 +1235,46 @@ func (c *runCtx) pythonDirs() (string, string) {
 	return probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
 }
 
-// pipCutoffEnv is the session's spelling of PIP_UPLOADED_PRIOR_TO (decision
-// 52: pip reads PIP_ and then any case) that the age gate row grades, and
-// its value: the first that does not cover the window, since which of
-// several pip uses depends on their order in the environment; else the
-// first set. "" where none is set.
-func (c *runCtx) pipCutoffEnv() (string, string) {
-	var first string
+// pip normalizes the part after PIP_ in environment order. We have a
+// map, so grade each possible winner and keep the worst result. A date
+// we cannot parse must not mask a spelling that disables the wait.
+func (c *runCtx) gradePipSession(v policy.Version, complete bool) bool {
+	var worst Row
+	var meta rowMeta
+	var uncovered bool
 	for _, k := range envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO") {
 		ev := strings.TrimSpace(c.env[k])
 		if ev == "" {
 			continue
 		}
-		if !cutoffCoversWindow(ev, c.opts.Now, c.wantHours, false, true) {
-			return k, ev
+		// Use the same grading rules and evidence as for a single value.
+		one := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
+		if strings.HasPrefix(ev, "P") {
+			one.gradePipDuration(v, k, c.env[k], complete, true)
+		} else {
+			one.gradeCutoffRow("pip native age gate", v, v.String(), k, ev, false, true, EvidencePresent)
 		}
-		if first == "" {
-			first = k
+		row := one.report.Rows[0]
+		if row.Status == StatusGAP {
+			worst, meta = row, one.report.meta[0]
+			break
+		}
+		// A short wait and a fresh fixed date can both be WEAK.
+		// Prefer the first value that fails to cover the window.
+		// If all cover it, report a date that needs refreshing.
+		if uncovered {
+			continue
+		}
+		uncovered = !cutoffCoversWindow(c.env[k], c.opts.Now, c.wantHours, false, true)
+		if uncovered || worst.Status == "" || !strings.HasPrefix(ev, "P") {
+			worst, meta = row, one.report.meta[0]
 		}
 	}
-	if first == "" {
-		return "", ""
+	if worst.Status == "" {
+		return false
 	}
-	return first, strings.TrimSpace(c.env[first])
+	c.report.add(worst.Status, worst.Evidence, worst.Protection, worst.Detail, meta)
+	return true
 }
 
 func (c *runCtx) checkPipAndPoetry() {
@@ -1300,7 +1356,7 @@ func (c *runCtx) checkPip() {
 				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
 		case pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
-				"pip reports only-binary=:all: — refuses index sdists, but NOT local path/URL sdists (pip install ./x.tar.gz still runs setup.py); prefer uv",
+				"pip install has only-binary=:all: for index packages. Direct source paths and URLs can still run build code. Other commands such as pip lock have separate settings",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
@@ -1311,11 +1367,16 @@ func (c *runCtx) checkPip() {
 			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 				fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
 				rowMeta{class: ClassToolchain})
-		} else if k, ev := c.pipCutoffEnv(); ev != "" {
-			if strings.HasPrefix(ev, "P") {
-				c.gradePipDuration(*pipVer, k, ev, cfgOK && len(cfgOut) < probe.ToolOutputLimit, true)
-			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), k, ev, false, true, EvidencePresent)
+		} else if complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit; c.gradePipSession(*pipVer, complete) {
+			// A partial list can omit a higher-priority value that replaces
+			// an invalid entry. Keep the incomplete session result unconfirmed.
+			if complete {
+				c.checkPipOverrides(*pipVer, cfgOut, true)
+			}
+			// pip normalizes aliases in environment order. The map does
+			// not tell us if an empty spelling cleared the selected value.
+			if len(envSpellingsWhere(c.env, "PIP_UPLOADED_PRIOR_TO", func(s string) bool { return strings.TrimSpace(s) == "" })) != 0 {
+				c.limitPipAge(StatusWEAK, "pip has empty and nonempty cutoff variables. Check which one takes precedence")
 			}
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
@@ -1328,8 +1389,6 @@ func (c *runCtx) checkPip() {
 				} else {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
 				}
-				c.checkPipOverrides(*pipVer, cfgOut)
-				// A later command section can shorten the global wait.
 				if len(cfgOut) >= probe.ToolOutputLimit {
 					c.limitGate("pip native age gate", StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
 				}
@@ -1338,13 +1397,16 @@ func (c *runCtx) checkPip() {
 					"pip configuration reached the output limit before the global cutoff could be confirmed", rowMeta{class: ClassConfig})
 			} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
-					fmt.Sprintf("pip %s reports install.uploaded-prior-to only (move under [global] so pip download/wheel are also gated)", pipVer),
+					fmt.Sprintf("pip %s reports install.uploaded-prior-to without a global cutoff. Set the default under [global] and check command overrides", pipVer),
 					rowMeta{})
 			} else {
 				c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
 					rowMeta{class: ClassConfig})
 			}
+			// A command cutoff can be decisive even when the global
+			// default is missing or conflicts across files.
+			c.checkPipOverrides(*pipVer, cfgOut, false)
 		} else {
 			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
 			cutoff, src := "", ""
@@ -1423,92 +1485,78 @@ func (c *runCtx) checkPoetry() {
 	}
 }
 
-func parsePipDurationDays(val string) (days int, overflow, ok bool) {
+// pip converts a whole-day wait to a Python datetime. A duration that
+// overflows or predates year one cannot establish a working cutoff.
+func parsePipDurationDays(val string, now time.Time) (int, bool) {
 	m := pipDurDaysRe.FindStringSubmatch(val)
-	if m == nil {
-		return 0, false, false
+	if m == nil || len(m[1]) > 4300 { // Python's default decimal conversion limit
+		return 0, false
 	}
-	u, err := strconv.ParseUint(m[1], 10, 64)
-	if err != nil {
-		if errors.Is(err, strconv.ErrRange) {
-			return 0, true, true
-		}
-		return 0, false, false
+	n, err := strconv.ParseUint(m[1], 10, 32)
+	if err != nil || n > 3652058 { // days between 0001-01-01 and 9999-12-31
+		return 0, false
 	}
-	const maxSafeDays = 1 << 30
-	if u > maxSafeDays {
-		return maxSafeDays, true, true
-	}
-	return int(u), false, true
+	// Use seconds from the supplied instant, without time zone lookup.
+	first := (time.Time{}).Unix()
+	return int(n), now.Unix()-int64(n)*86400 >= first
 }
 
-// gradePipDuration grades a relative uploaded-prior-to (P<n>D) from src.
-// fromEnv: src is a session variable, whose value (the number of days) is
-// never printed (decision 54, ZFU2c-3).
+func pipDays(n int) string {
+	if n == 1 {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", n)
+}
+
+// A duration reported by the filtered child is the file default. The
+// session value is inspected separately and must never be displayed.
 func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, complete, fromEnv bool) {
+	const gate = "pip native age gate"
 	ev := EvidencePresent
-	// The child has a filtered environment. The session value was
-	// inspected here, even when the separate file query succeeded.
+	label := "global default"
 	if complete {
 		ev = EvidenceParsed
-		if fromEnv {
+	}
+	if fromEnv {
+		label = "session " + trust.Quote(src) + " (value omitted)"
+		if complete {
 			ev = EvidenceStatic
 		}
 	}
-	// Never echo raw unparsed val strings into output (rule 1.9, P2B1-15).
+	if !complete && !fromEnv {
+		label = "File only, pip listing failed. " + trust.Quote(src) + " global default"
+	}
 	if pipVer.Less(policy.MustVersion("26.1")) {
-		c.report.add(StatusGAP, ev, "pip native age gate",
+		c.report.add(StatusGAP, ev, gate,
 			fmt.Sprintf("pip %s rejects relative uploaded-prior-to durations (P<n>D requires pip >= 26.1)", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}
-	days, overflow, ok := parsePipDurationDays(val)
+	days, ok := parsePipDurationDays(val, c.opts.Now)
 	if !ok {
-		c.report.add(StatusGAP, ev, "pip native age gate",
-			fmt.Sprintf("pip %s rejects uploaded-prior-to from %s (only whole-day P<n>D durations are accepted)", pipVer, trust.Quote(src)),
-			rowMeta{class: ClassConfig})
+		c.report.add(StatusGAP, ev, gate, label+" has an invalid or unsupported pip duration. Check the whole-day P<n>D format and range", rowMeta{class: ClassConfig})
 		return
 	}
-	if !overflow && days <= 0 {
-		c.report.add(StatusGAP, ev, "pip native age gate",
-			fmt.Sprintf("pip %s has an uploaded-prior-to duration of 0 days (refuses nothing)", pipVer),
-			rowMeta{class: ClassConfig})
+	if !fromEnv {
+		label += " " + pipDays(days)
+	}
+	if days == 0 {
+		c.report.add(StatusGAP, ev, gate, label+" does not require a wait", rowMeta{class: ClassConfig})
 		return
 	}
-	wantDays := (c.wantHours + 23) / 24
-	if !overflow && days < wantDays {
-		shown := fmt.Sprintf("%d day(s) (%dh from %s)", days, days*24, trust.Quote(src))
-		if fromEnv {
-			shown = "(value omitted) from " + trust.Quote(src)
-		}
-		c.report.add(StatusWEAK, ev, "pip native age gate",
-			fmt.Sprintf("pip %s has uploaded-prior-to of %s, shorter than %dh declared window", pipVer, shown, c.wantHours),
-			rowMeta{})
-		return
-	}
-	durDesc := fmt.Sprintf("%d day(s) (%dh >= %dh", days, days*24, c.wantHours)
-	if overflow {
-		durDesc = fmt.Sprintf(">= %d day(s) (exceeds clamp, >= %dh", wantDays, c.wantHours)
-	}
-	if fromEnv {
-		status := StatusOK
-		detail := fmt.Sprintf("session %s sets a relative uploaded-prior-to for pip %s (value omitted, covers %dh)", trust.Quote(src), pipVer, c.wantHours)
-		if !complete {
-			status = StatusWEAK
-			detail += ". The pip configuration listing failed or reached its output limit"
-		}
-		c.report.add(status, ev, "pip native age gate", detail, rowMeta{})
-		return
+	status := StatusOK
+	detail := fmt.Sprintf("%s meets the %dh policy", label, c.wantHours)
+	if days < (c.wantHours+23)/24 {
+		status = StatusWEAK
+		detail = fmt.Sprintf("%s is shorter than the %dh policy", label, c.wantHours)
 	}
 	if !complete {
-		c.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
-			fmt.Sprintf("pip %s: %s sets relative uploaded-prior-to of %s; pip config list failed, file presence only)", pipVer, trust.Quote(src), durDesc),
-			rowMeta{})
-		return
+		status = StatusWEAK
+		if fromEnv {
+			detail = "Incomplete pip listing, " + detail + ". The pip configuration listing failed or reached its output limit"
+		}
 	}
-	c.report.add(StatusOK, EvidenceParsed, "pip native age gate",
-		fmt.Sprintf("pip %s reports relative uploaded-prior-to of %s from %s)", pipVer, durDesc, trust.Quote(src)),
-		rowMeta{})
+	c.report.add(status, ev, gate, fmt.Sprintf("%s (pip %s)", detail, pipVer), rowMeta{})
 }
 
 // ---- 7. go ----

@@ -1,8 +1,6 @@
-// Package policy holds the hardening policy's numbers: every per-tool value v2
-// derives from the one window, release_age_hours, and the version tiers that
-// decide which keys a tool's file gets. Each function cites the v2 expression it
-// reproduces; testdata/v2 holds what v2 itself computed (tests/v2golden), for
-// every window from 1 to 8760.
+// Package policy derives per-tool settings from release_age_hours and the
+// version tiers that decide which keys a tool's file gets. The historical
+// reference in testdata/v2 covers every window from 1 to 8760 hours.
 //
 // Pure: no file, environment, clock or process. The time comes in as a value.
 package policy
@@ -68,9 +66,10 @@ func CheckHours(h int) error {
 	return nil
 }
 
-// days is v2's `[1, (release_age_hours | int / 24) | int] | max`: whole days,
-// rounded down, and never 0, which npm, Bundler and Poetry read as no gate.
-func days(h int) int { return max(1, h/24) }
+// days is the smallest whole number of days covering the requested minimum.
+// DECISION FOR ERIC (approved): v2 truncated partial days above 24 hours.
+// Subtract before dividing so an exact multiple keeps its original wait.
+func days(h int) int { return 1 + (h-1)/24 }
 
 // NpmMinReleaseAgeDays is min-release-age in the npmrc files and
 // NPM_CONFIG_MIN_RELEASE_AGE (defaults/main.yml:56 npm_minimum_release_age_days).
@@ -99,15 +98,9 @@ func PoetryMinReleaseAgeDays(h int) int { return days(h) }
 // (defaults/main.yml:164 yarn_minimal_age_gate: release_age_hours * 60).
 func YarnMinimalAgeGate(h int) int { return h * 60 }
 
-// DenoMinimumDependencyAge is deno's --minimum-dependency-age, an ISO 8601 day
-// count floored at P1D (defaults/main.yml:174 deno_minimum_dependency_age:
-// "P{{ (release_age_hours | int // 24) if (release_age_hours | int) >= 24 else 1 }}D").
+// DenoMinimumDependencyAge expresses the whole-day minimum as an ISO 8601 duration.
 func DenoMinimumDependencyAge(h int) string {
-	d := 1
-	if h >= 24 {
-		d = h / 24
-	}
-	return "P" + strconv.Itoa(d) + "D"
+	return "P" + strconv.Itoa(days(h)) + "D"
 }
 
 // CargoGlobalMinPublishAge is cargo-cooldown's global-min-publish-age

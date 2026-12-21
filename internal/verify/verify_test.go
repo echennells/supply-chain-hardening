@@ -1016,8 +1016,8 @@ func TestRound2RegressionFixes(t *testing.T) {
 
 	// P2B2-7: Overflow-safe pip P<n>D parsing (no signed int64 wrap).
 	for _, big := range []string{"P768614336404564651D", "P1000000000000000000D", "P99999999999999999999999D"} {
-		if !cutoffCoversWindow(big, fixedNow, 48, false, true) {
-			t.Errorf("cutoffCoversWindow(%q) = false; want true", big)
+		if cutoffCoversWindow(big, fixedNow, 48, false, true) {
+			t.Errorf("duration %q exceeds the calendar range", big)
 		}
 	}
 
@@ -1104,10 +1104,8 @@ func TestRound2RegressionFixes(t *testing.T) {
 			{"bundler lockfile pinning", StatusGAP},
 			{"bundler publish-age gate", StatusGAP},
 			{"cargo publish-age gate", StatusGAP},
-			{"pip native age gate", StatusOK},
+			{"pip native age gate", StatusGAP}, // Python cannot represent this cutoff.
 		} {
-			// Decision 63.1: DOTNET_NUGET_SIGNATURE_VERIFICATION is not
-			// vouched for, so pip's OK row is WEAK naming it.
 			if row := findRow(t, rep, want.prot); pre631(row).Status != want.st {
 				t.Errorf("%s = %+v; want %s", want.prot, row, want.st)
 			}
