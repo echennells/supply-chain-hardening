@@ -14,10 +14,18 @@ func FuzzYarnStartup(f *testing.F) {
 		}
 		var modern, classic YarnStartup
 		readable := modern.read(data, true)
-		_ = classic.read(data, false)
+		if classic.read(append(append([]byte{}, data...), []byte("\nyarn-path './local'\n")...), false) {
+			t.Fatal("Classic path was accepted")
+		}
 		selected := YarnStartup{selected: true, ignored: true}
 		if !readable && !selected.ProjectMayDelegate(data) {
 			t.Fatal("unreadable project was treated as safe")
+		}
+		if readable && modern.seenIgnore && !modern.ignored && !selected.ProjectMayDelegate(data) {
+			t.Fatal("project can reactivate a path")
+		}
+		if !selected.ProjectMayDelegate(append([]byte("ignorePath: false\n"), data...)) {
+			t.Fatal("lost an explicit ignorePath override")
 		}
 		selected.fixedIgnore = true
 		if selected.ProjectMayDelegate(data) {

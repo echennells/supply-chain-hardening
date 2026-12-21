@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Short unprivileged smoke run. Any Go failure fails this check.
 set -euo pipefail
-test "$(id -u)" != 0
+(( EUID != 0 ))
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 smoke() {
@@ -9,7 +9,8 @@ smoke() {
     go test -list "^${target}$" "./$package" > "$log"
     grep -Fxq "$target" "$log"
     echo "Testing $package/$target"
-    go test -run '^$' -parallel 2 -fuzz "^${target}$" -fuzztime 30s "./$package" | tee "$log"
+    # Bound work by execution count to avoid the timed coordinator race.
+    go test -run '^$' -parallel 2 -fuzz "^${target}$" -fuzztime 100000x -fuzzminimizetime 100x "./$package" | tee "$log"
     grep -Eq 'execs: [1-9][0-9]* ' "$log"
 }
 

@@ -18,10 +18,10 @@ The single-owner fixtures use the current account. Tests that need
 root-owned system directories, mixed ownership or custom trust policies
 still require the root suite. Check subtest results when counting skips.
 
-Run `bash tests/fuzz/smoke.sh` as a regular user for three 30-second
+Run `bash tests/fuzz/smoke.sh` as a regular user for three short
 checks of configuration readers, report text and Yarn startup handling.
 The Go workflow runs them on topic pushes and pull requests. Each target
-must execute inputs. The longer fuzz matrix on v3/main and manual runs
+runs with a budget of 100,000 executions to avoid a timed deadline. The longer fuzz matrix on v3/main and manual runs
 also includes these targets and keeps its separate stall checks.
 
 ## Composer compatibility
