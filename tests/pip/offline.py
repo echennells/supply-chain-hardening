@@ -184,7 +184,8 @@ def experiment(label, mode, expected):
         # caller opted out of the user site where the first hook lives.
         system = dict(env, PATH="/usr/bin:/bin", PYTHONNOUSERSITE="1")
         system.pop("VIRTUAL_ENV", None)
-        run_sch("/opt/sch", home, system, "verify", "--json")
+        run_sch("/opt/sch", home, system, "verify", "--json",
+                expect_exec=("/usr/bin/python3", "-m", "pip", "--version"))
         for hook, marker in controls:
             assert hook.is_file() and not marker.exists(), "unexpected Python startup marker"
             hook.unlink()

@@ -26,8 +26,9 @@ helper checks read-only operations for writes and snapshots the home.
 The test places a harmless startup marker in the disposable Python user
 site and, when present, the test virtual environment. A positive control
 must trigger each marker. The test checks that preflight and both
-applications leave them untouched. With `PYTHONNOUSERSITE=1`, verifying
-against the system interpreter must leave the user marker untouched too.
+applications leave them untouched. With `PYTHONNOUSERSITE=1`, the trace
+must show that sch started the system Python for the pip version query.
+The user marker must stay untouched even if system pip is unavailable.
 The test removes the hooks before checking package selection.
 
 The synthetic index offers two empty wheels. With a seven-day wait,
