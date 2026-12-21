@@ -68,6 +68,7 @@ func TestGoSwitchingApplicability(t *testing.T) {
 		{"go1.20.14", "\n", StatusNA}, {"go1.19", "\n", StatusNA}, {"go1.21.0", "\n", StatusGAP},
 		{"go1.21.0", "auto\n", StatusGAP}, {"go1.25.14", "local\n", StatusOK},
 		{"go1.20.14", "", StatusGAP}, {"", "\n", StatusGAP}, {"go1.20oops", "\n", StatusGAP},
+		{"go1.020", "\n", StatusGAP}, {"go1.20.0.0", "\n", StatusGAP}, {"go1.21", "\n", StatusGAP},
 	} {
 		t.Run(tc.version+"-"+tc.want, func(t *testing.T) {
 			tool := map[string]string{d60GoEnvArgs: strings.TrimSuffix(d60GoEnvOut, "}") + `,"GOVERSION":"` + tc.version + `"}`}
@@ -163,5 +164,29 @@ func TestGoReadbackAmbiguousInheritance(t *testing.T) {
 	row := findRow(t, rep, "go checksum verification")
 	if row.Status != StatusGAP || !strings.Contains(row.Detail, "GOSUMDB") || strings.Contains(row.Detail, "GONOSUMDB") || strings.Contains(row.Detail, "private.example") {
 		t.Errorf("wrong attribution or leaked setting: %+v", row)
+	}
+}
+
+func TestGoDuplicateOrUnattributedReadback(t *testing.T) {
+	for _, fields := range []string{
+		`"GOWORK":false,"GOWORK":""`, `"GOWORK":"","GOWORK":false`,
+		`"GOWORK":"/tmp/private.work","GO\u0057ORK":""`,
+	} {
+		data := `{"GOVERSION":"go1.20.14","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GO111MODULE":"","GOFLAGS":"",` + fields + `}`
+		values, complete := goSettings(data)
+		if _, exists := values["GOWORK"]; complete || exists || values["GOVERSION"] != "go1.20.14" {
+			t.Error("trusted repeated field or lost independent evidence")
+		}
+	}
+	const data = `{"GOENV":"/home/u/.config/go/env","GONOSUMDB":"private.example","GOPRIVATE":false}`
+	tool := map[string]string{"env GOTOOLCHAIN": "local\n", d60GoEnvArgs: data}
+	for _, suffix := range []string{"", "GONOSUMDB=\n"} {
+		files := map[string]string{"/home/u/.config/go/env": "GOPRIVATE=private.example\n" + suffix}
+		rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}, files: files})
+		row := findRow(t, rep, "go checksum verification")
+		if rep.ExitCode(false, "config") != 1 || !strings.Contains(row.Detail, "GONOSUMDB") ||
+			strings.Contains(row.Detail, "sch apply") || strings.Contains(row.Detail, "private.example") {
+			t.Errorf("unsupported repair advice: %+v", row)
+		}
 	}
 }

@@ -4,23 +4,41 @@ package verify
 
 import (
 	"encoding/json"
-	"go/version"
 	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 )
 
 // All queried settings are strings. A missing value (including JSON null)
 // cannot establish that an exemption or an alternate input is absent.
 // Keep independently reported values even in a partial answer.
 func goSettings(raw string) (map[string]string, bool) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(raw), &fields) != nil {
+	// Validate the entire document before using any part. Decode the
+	// top-level object in order so a duplicate cannot overwrite a field.
+	if !json.Valid([]byte(raw)) {
 		return nil, false
 	}
-	values := make(map[string]string, len(fields))
-	for k, rawValue := range fields {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	seen := make(map[string]bool)
+	values := make(map[string]string)
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		var rawValue json.RawMessage
+		if err != nil || !ok || dec.Decode(&rawValue) != nil {
+			return nil, false
+		}
+		if seen[name] {
+			delete(values, name)
+			continue
+		}
+		seen[name] = true
 		var v *string
 		if json.Unmarshal(rawValue, &v) == nil && v != nil {
-			values[k] = *v
+			values[name] = *v
 		}
 	}
 	for _, name := range []string{"GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GO111MODULE", "GOFLAGS", "GOWORK"} {
@@ -32,10 +50,11 @@ func goSettings(raw string) (map[string]string, bool) {
 }
 
 func goPredatesSwitching(v string) bool {
-	// The standard version grammar also accepts arbitrary prerelease
-	// suffixes. Only count a numeric release as positive evidence.
-	rest, ok := strings.CutPrefix(v, "go1.")
-	return ok && strings.Trim(rest, "0123456789.") == "" && version.IsValid(v) && version.Compare(v, "go1.21") < 0
+	// Require a canonical numeric Go 1 release, without suffixes.
+	raw, ok := strings.CutPrefix(v, "go")
+	ver, err := policy.ParseVersion(raw)
+	return ok && err == nil && (len(ver) == 2 || len(ver) == 3) &&
+		ver[0] == 1 && ver[1] < 21 && ver.String() == raw
 }
 
 type goFlagChoices struct {

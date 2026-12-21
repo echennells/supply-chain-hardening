@@ -1778,7 +1778,7 @@ func (c *runCtx) checkGo() {
 	var data []byte
 	var fileKnown bool
 	envFile := probe.CleanAbsEnv(vals["GOENV"])
-	if !c.isRoot && envFile != "" {
+	if complete && !c.isRoot && envFile != "" {
 		// Only a missing file establishes that apply can supply every
 		// key. A refused or oversized file can already set any of them.
 		var err error
