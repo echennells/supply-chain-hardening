@@ -1765,13 +1765,10 @@ func (c *runCtx) checkGo() {
 	queryEnv := append(c.childEnv[:len(c.childEnv):len(c.childEnv)], "TEST_TELEMETRY_DIR=/dev/null")
 	tcOut, tcOK := c.runTool(bin, queryEnv, "env", "GOTOOLCHAIN")
 	goEnv := append(queryEnv, "GOTOOLCHAIN=local")
-	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
-	vals := map[string]string{}
-	// The two commands are independent. A failed or truncated JSON
-	// answer tells us nothing about the file, even if some fields parsed.
-	jsonOK := ok && json.Unmarshal([]byte(out), &vals) == nil && vals != nil
-	if !jsonOK {
-		vals = nil
+	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE", "GOWORK", "GOVERSION")
+	var vals map[string]string
+	if ok {
+		vals = goSettings(out)
 	}
 	c.goRoot = vals["GOROOT"]
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
@@ -1840,8 +1837,8 @@ func (c *runCtx) checkGo() {
 		c.report.add(StatusGAP, EvidencePresent, "go checksum verification",
 			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
 			rowMeta{class: ClassConfig})
-	} else if !jsonOK {
-		c.report.add(StatusGAP, EvidencePresent, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
+	} else if vals == nil {
+		c.report.add(StatusGAP, EvidencePresent, "go checksum verification", "go env -json failed or was incomplete", rowMeta{class: ClassToolchain})
 	} else if vals["GO111MODULE"] == "off" {
 		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
 			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
@@ -1857,10 +1854,14 @@ func (c *runCtx) checkGo() {
 			"Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...),
 			rowMeta{class: ClassConfig})
 	}
+	c.goSelections(vals)
 	// Only the final linefeed belongs to the command. Go preserves
 	// whitespace in a file value, including the CR in a CRLF file.
 	tc := strings.TrimSuffix(tcOut, "\n")
-	if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
+	if tcOK && tc == "" && goPredatesSwitching(vals["GOVERSION"]) {
+		c.report.add(StatusNA, EvidenceByDesign, "go toolchain switching",
+			"This Go predates toolchain switching (introduced in Go 1.21)", rowMeta{})
+	} else if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
 		c.report.add(StatusGAP, EvidencePresent, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})

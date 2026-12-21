@@ -168,6 +168,17 @@ for a result. The short table shows the leading concern. A project or
 session warning can add context to an existing GAP without changing its
 grade or the evidence used for the original assessment.
 
+- Go reports its defaults in a clean session. A nonempty session
+  `GOFLAGS` or `GOWORK` takes precedence over the corresponding saved
+  choice. An alternate module file or an explicit workspace leaves a
+  checksum GAP because those inputs can change what the checksum covers.
+  A build-tool or source override leaves at least a warning. Review the
+  saved settings in `go/env` as well, since apply keeps existing keys.
+  A workspace that Go discovers from the working directory on a later
+  build is outside this check.
+- Go releases before 1.21 lack automatic toolchain switching. When Go
+  identifies such a release and returns an empty toolchain setting,
+  that row is N/A. The checksum row is checked independently.
 - Root checks the system pip file for an explicit `only-binary = :all:`
   restriction covering `pip install`. An install override, source
   exception or ambiguous restriction can leave a GAP. Root never runs pip.

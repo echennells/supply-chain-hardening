@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,14 +43,27 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	for _, db := range []string{"sum.golang.org", "off"} {
-		if err := os.WriteFile(filepath.Join(cfg, "env"), []byte("GOTOOLCHAIN=local\nGOSUMDB="+db+"\n"), 0600); err != nil {
+	for _, tc := range []struct {
+		setting string
+		session map[string]string
+		want    string
+	}{
+		{"", nil, StatusOK},
+		{"GOSUMDB=off", nil, StatusGAP},
+		{"GOFLAGS=-modfile=" + filepath.Join(home, "other.mod"), nil, StatusGAP},
+		{"GOWORK=" + filepath.Join(home, "other.work"), nil, StatusGAP},
+		{"GOFLAGS=-modfile=" + filepath.Join(home, "other.mod"), map[string]string{"GOFLAGS": "-mod=readonly"}, StatusOK},
+		{"GOWORK=" + filepath.Join(home, "other.work"), map[string]string{"GOWORK": "off"}, StatusOK},
+	} {
+		if err := os.WriteFile(filepath.Join(cfg, "env"), []byte("GOTOOLCHAIN=local\nGOSUMDB=sum.golang.org\n"+tc.setting+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		calls := 0
+		session := map[string]string{"PATH": "/usr/bin"}
+		maps.Copy(session, tc.session)
 		rep := Run(Options{
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(os.Geteuid()), EUID: os.Geteuid(),
-			Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"},
+			Home: "/home/u", Now: fixedNow, Env: session,
 			RunToolFn: func(tool string, env []string, args ...string) (string, bool) {
 				if tool != bin {
 					t.Fatalf("unexpected executable %s", tool)
@@ -58,12 +72,8 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 				return probe.RunTool(filepath.Join(runtime.GOROOT(), "bin", "go"), env, args...)
 			},
 		})
-		want := StatusOK
-		if db == "off" {
-			want = StatusGAP
-		}
-		if got := findRow(t, rep, "go checksum verification"); calls != 2 || got.Status != want || got.Evidence != EvidenceParsed {
-			t.Fatalf("GOSUMDB=%s, calls=%d, row=%+v", db, calls, got)
+		if got := findRow(t, rep, "go checksum verification"); calls != 2 || got.Status != tc.want || got.Evidence != EvidenceParsed {
+			t.Fatalf("setting=%s, calls=%d, row=%+v", tc.setting, calls, got)
 		}
 		if got := findRow(t, rep, "go toolchain switching"); got.Status != StatusOK {
 			t.Fatalf("toolchain setting lost: %+v", got)

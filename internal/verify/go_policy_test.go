@@ -1,0 +1,100 @@
+//go:build linux || darwin
+
+package verify
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestGoSettingSources(t *testing.T) {
+	const other = "/tmp/private-go-choice"
+	const alt = "-modfile=" + other + ".mod"
+	const clean = "-mod=readonly"
+	const hook = "-toolexec=" + other
+	for _, tc := range []struct {
+		name, flags, work string
+		env               map[string]string
+		want, contains    string
+	}{
+		{"defaults", "", "", nil, StatusOK, ""},
+		{"ordinary flags", clean + " -trimpath", "off", nil, StatusOK, ""},
+		{"saved module", alt, "", nil, StatusGAP, "GOFLAGS"},
+		{"quoted", `"--modfile=/tmp/private-go-choice a.mod"`, "", nil, StatusGAP, "GOFLAGS"},
+		{"broken flags", "'" + alt, "", nil, StatusGAP, "GOFLAGS"},
+		{"saved workspace", "", other, nil, StatusGAP, "GOWORK"},
+		{"module empty session", alt, "", map[string]string{"GOFLAGS": ""}, StatusGAP, "GOFLAGS"},
+		{"work empty session", "", other, map[string]string{"GOWORK": ""}, StatusGAP, "GOWORK"},
+		{"session overrides module", alt, "", map[string]string{"GOFLAGS": clean}, StatusOK, "GOFLAGS"},
+		{"session overrides workspace", "", other, map[string]string{"GOWORK": "off"}, StatusOK, "GOWORK"},
+		{"independent fields", alt, other, map[string]string{"GOFLAGS": clean}, StatusGAP, "GOWORK"},
+		{"tool selection", hook, "", nil, StatusWEAK, "GOFLAGS"},
+		{"file overlay", "-overlay=" + other, "", nil, StatusWEAK, "GOFLAGS"},
+		{"session module", clean, "", map[string]string{"GOFLAGS": alt}, StatusGAP, "GOFLAGS"},
+		{"session workspace", "", "off", map[string]string{"GOWORK": other}, StatusGAP, "GOWORK"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var values map[string]string
+			if err := json.Unmarshal([]byte(d60GoEnvOut), &values); err != nil {
+				t.Fatal(err)
+			}
+			values["GOFLAGS"], values["GOWORK"] = tc.flags, tc.work
+			data, err := json.Marshal(values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool := map[string]string{"env GOTOOLCHAIN": "local\n", d60GoEnvArgs: string(data)}
+			rep, _ := d631Run(t, d631Setup{env: tc.env, tools: map[string]map[string]string{"go": tool}})
+			row := findRow(t, rep, "go checksum verification")
+			if row.Status != tc.want || !strings.Contains(row.Detail, tc.contains) {
+				t.Errorf("want %s mentioning %q, got %+v", tc.want, tc.contains, row)
+			}
+			if strings.Contains(d54Text(t, rep), other) {
+				t.Fatal("reported a setting value")
+			}
+			assertCountInvariant(t, rep)
+			for _, mode := range []string{"any", "config"} {
+				if (rep.ExitCode(false, mode) == 1) != (tc.want == StatusGAP) {
+					t.Errorf("%s exit disagrees: %+v", mode, rep.Result)
+				}
+			}
+		})
+	}
+}
+
+func TestGoSwitchingApplicability(t *testing.T) {
+	for _, tc := range []struct{ version, answer, want string }{
+		{"go1.20.14", "\n", StatusNA}, {"go1.19", "\n", StatusNA}, {"go1.21.0", "\n", StatusGAP},
+		{"go1.21.0", "auto\n", StatusGAP}, {"go1.25.14", "local\n", StatusOK},
+		{"go1.20.14", "", StatusGAP}, {"", "\n", StatusGAP}, {"go1.20oops", "\n", StatusGAP},
+	} {
+		t.Run(tc.version+"-"+tc.want, func(t *testing.T) {
+			tool := map[string]string{d60GoEnvArgs: strings.TrimSuffix(d60GoEnvOut, "}") + `,"GOVERSION":"` + tc.version + `"}`}
+			if tc.answer != "" {
+				tool["env GOTOOLCHAIN"] = tc.answer
+			}
+			rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+			row := findRow(t, rep, "go toolchain switching")
+			if row.Status != tc.want || (tc.want == StatusNA && row.Evidence != EvidenceByDesign) {
+				t.Errorf("want %s, got %+v", tc.want, row)
+			}
+			if got := findRow(t, rep, "go checksum verification"); got.Status != StatusOK {
+				t.Errorf("lost checksum: %+v", got)
+			}
+			if (rep.ExitCode(false, "any") == 1) != (tc.want == StatusGAP) {
+				t.Errorf("unexpected exit: %+v", rep.Result)
+			}
+		})
+	}
+}
+
+func TestGoIncompleteRedirectReadback(t *testing.T) {
+	for _, bad := range []string{`"GOFLAGS":null,"GOWORK":""`, `"GOFLAGS":""`, `"GOWORK":""`} {
+		tool := map[string]string{"env GOTOOLCHAIN": "local\n", d60GoEnvArgs: `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GO111MODULE":"",` + bad + `}`}
+		rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+		if r := findRow(t, rep, "go checksum verification"); r.Status != StatusGAP || rep.ExitCode(false, "config") != 0 || rep.ExitCode(false, "any") != 1 {
+			t.Errorf("incomplete readback: %+v", r)
+		}
+	}
+}

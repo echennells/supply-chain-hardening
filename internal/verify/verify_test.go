@@ -249,7 +249,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			case strings.HasSuffix(bin, "/go") && joined == "env GOTOOLCHAIN":
 				return "local", true
 			case strings.HasSuffix(bin, "/go") && strings.HasPrefix(joined, "env -json"):
-				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOWORK":"","GO111MODULE":""}`, true
 
 			case strings.HasSuffix(bin, "/bundle") && joined == "--version":
 				return "Bundler version 2.4.20\n", true

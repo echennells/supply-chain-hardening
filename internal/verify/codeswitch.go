@@ -312,12 +312,12 @@ var codeSwitches = []codeSwitch{
 			return c.rowFound(goRows[0]) && (c.goRoot == "" || !sameLocDir(c.env["GOROOT"], c.goRoot))
 		}},
 	{name: "GOFLAGS", exact: true, file: true, does: "-modfile makes go take module hashes from the go.sum beside that go.mod", rows: goRows[:1],
-		present: func(c *runCtx, _ []string) bool { return goflagsModfile(c.env["GOFLAGS"]) }},
+		present: func(c *runCtx, _ []string) bool { return goFlags(c.env["GOFLAGS"]).module }},
 	// CHECKED (go 1.25.14, cmd/go/internal/modload): a go.work names the
 	// modules go builds and replaces others with local directories, which
 	// no checksum covers; "auto" (the default) and "off" name none.
 	{name: "GOWORK", exact: true, file: true, does: "go builds the modules and replacements that go.work names", rows: goRows[:1],
-		present: func(c *runCtx, _ []string) bool { v := c.env["GOWORK"]; return v != "auto" && v != "off" }},
+		present: func(c *runCtx, _ []string) bool { return goWorkspace(c.env["GOWORK"]) }},
 	{name: "BUN_OPTIONS", exact: true, file: true, does: "bun takes another bunfig or release age from it", rows: bunRows, when: bunOptionsOff},
 	// cargo 1.100.1 (CHECKED, workspace.rs:1829 local_overlays, read in
 	// release builds; review 7): <url>=<path> lays a local registry
@@ -478,23 +478,6 @@ var codeSwitches = []codeSwitch{
 		present: func(c *runCtx, _ []string) bool {
 			return !c.uvNoSystemConfig() && c.configDirsHold(uvConfigDirs(c.env["XDG_CONFIG_DIRS"]), "uv", "uv.toml")
 		}},
-}
-
-// goflagsModfile reports whether a GOFLAGS value sets -modfile. go reads
-// GOFLAGS as -flag=value words, one or two dashes, split as goFlagsWords
-// does; a value go cannot split counts (the safe side).
-func goflagsModfile(v string) bool {
-	words, ok := goFlagsWords(v)
-	if !ok {
-		return true
-	}
-	for _, f := range words {
-		f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
-		if f == "modfile" || strings.HasPrefix(f, "modfile=") {
-			return true
-		}
-	}
-	return false
 }
 
 // goFlagsWords splits GOFLAGS as go 1.25.14 does (cmd/internal/quoted.Split,

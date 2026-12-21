@@ -294,8 +294,8 @@ func TestD60_LayerNamesOnlyWhereCompared(t *testing.T) {
 
 // The go env query and a stub answer for it: go's own GOROOT, module mode.
 const (
-	d60GoEnvArgs = "env -json GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS GOROOT GO111MODULE"
-	d60GoEnvOut  = `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOROOT":"/usr/local/go","GO111MODULE":""}`
+	d60GoEnvArgs = "env -json GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS GOROOT GO111MODULE GOWORK GOVERSION"
+	d60GoEnvOut  = `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOROOT":"/usr/local/go","GO111MODULE":"","GOWORK":""}`
 )
 
 // Decision 60, go 1.25.14 (MEASURED, x7-go.sh): GOROOT naming another tree

@@ -1233,18 +1233,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 	// run another program for every build tool (-toolexec), swap source
 	// files (-overlay), or take module hashes from another go.sum (-modfile,
 	// also a switch: codeswitch.go). Split as go splits it (goFlagsWords).
-	flag("GOFLAGS", func(v string) bool {
-		words, ok := goFlagsWords(v)
-		if !ok {
-			return true
-		}
-		for _, f := range words {
-			if !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "mod=") {
-				return true
-			}
-		}
-		return false
-	})
+	flag("GOFLAGS", func(v string) bool { return goFlags(v).redirect })
 	for _, k := range composerPolicyKeys {
 		flag(k, func(v string) bool {
 			if invalidComposerSetting(k, v, c.composerVer) {

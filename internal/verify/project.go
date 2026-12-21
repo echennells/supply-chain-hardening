@@ -15,6 +15,7 @@ import (
 // A neutral-directory probe establishes a default. Keep each additional
 // reason once, even if an earlier assessment already limits the grade.
 // A warning cannot displace a definite gap or change its class.
+// StatusOK adds context about an inactive setting without changing a grade.
 func (c *runCtx) limitGate(name, status, why string) {
 	why = sanitizeText(why)
 	for i := range c.report.Rows {
@@ -27,7 +28,7 @@ func (c *runCtx) limitGate(name, status, why string) {
 		if status == StatusGAP && !hadGap {
 			row.Status = StatusGAP
 			meta.class = ClassConfig
-		} else if row.Status == StatusOK {
+		} else if row.Status == StatusOK && status != StatusOK {
 			row.Status = StatusWEAK
 		}
 		if why == "" || why == row.Detail || slices.Contains(meta.limits, why) {
@@ -37,7 +38,7 @@ func (c *runCtx) limitGate(name, status, why string) {
 		switch {
 		case row.Detail == "":
 			row.Detail = why
-		case hadGap:
+		case hadGap || status == StatusOK:
 			row.Detail += "; " + why
 		default:
 			row.Detail = why + "; " + row.Detail
