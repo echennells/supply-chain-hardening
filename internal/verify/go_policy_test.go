@@ -135,3 +135,33 @@ func TestGoPartialReadbackKeepsBadSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestGoReadbackFieldTypes(t *testing.T) {
+	for _, tc := range []struct {
+		reply, answer, switching string
+		configExit               int
+	}{
+		{`{"GOSUMDB":"off","GOWORK":false}`, "local\n", StatusOK, 1},
+		{`{"GOVERSION":"go1.20.14","GOFLAGS":[]}`, "\n", StatusNA, 0},
+		{`{"GOSUMDB":"off","GOWORK":`, "local\n", StatusOK, 0},
+		{`{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GO111MODULE":"","GOFLAGS":"","GOWORK":{}}`, "local\n", StatusOK, 0},
+	} {
+		tool := map[string]string{"env GOTOOLCHAIN": tc.answer, d60GoEnvArgs: tc.reply}
+		rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+		row := findRow(t, rep, "go checksum verification")
+		if row.Status != StatusGAP || rep.ExitCode(false, "config") != tc.configExit ||
+			findRow(t, rep, "go toolchain switching").Status != tc.switching {
+			t.Errorf("incorrect handling of %s: %+v %+v", tc.reply, row, rep.Result)
+		}
+	}
+}
+
+func TestGoReadbackAmbiguousInheritance(t *testing.T) {
+	const reply = `{"GOSUMDB":"off","GONOSUMDB":"private.example","GOPRIVATE":"private.example","GO111MODULE":"","GOFLAGS":"","GOWORK":""}`
+	tool := map[string]string{"env GOTOOLCHAIN": "local\n", d60GoEnvArgs: reply}
+	rep, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"go": tool}})
+	row := findRow(t, rep, "go checksum verification")
+	if row.Status != StatusGAP || !strings.Contains(row.Detail, "GOSUMDB") || strings.Contains(row.Detail, "GONOSUMDB") || strings.Contains(row.Detail, "private.example") {
+		t.Errorf("wrong attribution or leaked setting: %+v", row)
+	}
+}

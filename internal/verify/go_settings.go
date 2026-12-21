@@ -12,13 +12,14 @@ import (
 // cannot establish that an exemption or an alternate input is absent.
 // Keep independently reported values even in a partial answer.
 func goSettings(raw string) (map[string]string, bool) {
-	var fields map[string]*string
+	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(raw), &fields) != nil {
 		return nil, false
 	}
 	values := make(map[string]string, len(fields))
-	for k, v := range fields {
-		if v != nil {
+	for k, rawValue := range fields {
+		var v *string
+		if json.Unmarshal(rawValue, &v) == nil && v != nil {
 			values[k] = *v
 		}
 	}

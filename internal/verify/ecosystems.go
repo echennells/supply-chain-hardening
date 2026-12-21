@@ -1776,7 +1776,7 @@ func (c *runCtx) checkGo() {
 	// value comes from there, the row says so: a re-run does not change it.
 	fileSets := map[string]bool{}
 	var data []byte
-	var inheritsPrivate, fileKnown bool
+	var fileKnown bool
 	envFile := probe.CleanAbsEnv(vals["GOENV"])
 	if !c.isRoot && envFile != "" {
 		// Only a missing file establishes that apply can supply every
@@ -1785,10 +1785,11 @@ func (c *runCtx) checkGo() {
 		data, err = probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, envFile, maxConfigBytes)
 		fileKnown = err == nil || isNotExist(err)
 	}
+	// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. When
+	// both values match, name GONOSUMDB separately only if the file
+	// confirms a separate setting. The exemption still counts.
+	mayInherit := vals["GONOSUMDB"] == vals["GOPRIVATE"] && (!fileKnown || !goenv.HasValue(data, "GONOSUMDB"))
 	if fileKnown {
-		// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. Explicit
-		// equal values still require changing both keys in the file.
-		inheritsPrivate = vals["GONOSUMDB"] == vals["GOPRIVATE"] && !goenv.HasValue(data, "GONOSUMDB")
 		for _, k := range goenv.Keys(data) {
 			fileSets[k] = true
 		}
@@ -1828,7 +1829,7 @@ func (c *runCtx) checkGo() {
 	if sum, known := vals["GOSUMDB"]; known && sum != "sum.golang.org" {
 		badSum = append(badSum, "GOSUMDB")
 	}
-	if vals["GONOSUMDB"] != "" && !inheritsPrivate {
+	if vals["GONOSUMDB"] != "" && !mayInherit {
 		badSum = append(badSum, "GONOSUMDB")
 	}
 	if vals["GOPRIVATE"] != "" {
@@ -1846,11 +1847,7 @@ func (c *runCtx) checkGo() {
 	if vals["GO111MODULE"] == "off" {
 		reasons = append(reasons, "go reports GO111MODULE=off. GOPATH mode reads no go.sum and asks no checksum database. Check go env and go/env")
 	}
-	if len(badSum) > 0 && !fileKnown && vals["GONOSUMDB"] != "" && vals["GONOSUMDB"] == vals["GOPRIVATE"] {
-		// GONOSUMDB may be inherited. Do not attribute a setting to
-		// an individual key without a readable source.
-		reasons = append(reasons, "Go checksum settings differ, "+unknownSource)
-	} else if len(badSum) > 0 {
+	if len(badSum) > 0 {
 		reasons = append(reasons, "Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...))
 	}
 	reasons = append(reasons, redirects...)
