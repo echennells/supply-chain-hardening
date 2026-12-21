@@ -121,6 +121,9 @@ func (w *writer) line(parts ...string) {
 
 func (w *writer) bytes() []byte { return []byte(w.b.String()) }
 
+// MatchesGradleInit compares the entire script without evaluating build code.
+func MatchesGradleInit(data []byte) bool { return string(data) == gradleInit }
+
 func text(s string) func(*writer, Settings, derived, Facts) {
 	return func(w *writer, _ Settings, _ derived, _ Facts) { w.text(s) }
 }

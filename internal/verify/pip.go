@@ -15,16 +15,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The main parser runs before command dispatch. Look only for its Python
-// selector, treating malformed input as a possible selection. Section names
-// are case-sensitive and option names are normalized.
-func pipMaySelectPython(body string) bool {
-	type value struct{ set, active bool }
-	var global, defaults, env value
+// scanPipFile walks the bounded INI input once. An empty key marks a
+// section header. Continuations belong to the preceding option.
+func scanPipFile(body string, visit func(section, key, value string, continuation bool)) bool {
 	var section string
-	var selected *value
+	var key string
 	indent := -1
-	hasGlobal := false
 	for line := range strings.Lines(strings.ReplaceAll(body, "\r", "\n")) {
 		left := strings.TrimLeft(line, " \t")
 		s := strings.TrimSpace(left)
@@ -33,29 +29,41 @@ func pipMaySelectPython(body string) bool {
 		}
 		n := len(line) - len(left)
 		if indent >= 0 && n > indent {
-			if selected != nil {
-				selected.active = true
-			}
+			visit(section, key, s, true)
 			continue
 		}
-		selected = nil
 		if strings.HasPrefix(s, "[") && strings.LastIndexByte(s, ']') > 1 {
 			section = s[1:strings.LastIndexByte(s, ']')]
-			if section == "global" {
-				hasGlobal = true
-			}
+			visit(section, "", "", false)
 			indent = -1
 			continue
 		}
 		indent = n
 		sep := strings.IndexAny(s, "=:")
 		if sep <= 0 || section == "" {
-			return true
+			return false
 		}
-		key := pipEnvKey(pipEnvKey(strings.TrimSpace(s[:sep])))
+		key = pipEnvKey(pipEnvKey(strings.TrimSpace(s[:sep])))
+		visit(section, key, strings.TrimSpace(s[sep+1:]), false)
+	}
+	return true
+}
+
+// The main parser runs before command dispatch. Look only for its Python
+// selector, treating malformed input as a possible selection. Section names
+// are case-sensitive and option names are normalized.
+func pipMaySelectPython(body string) bool {
+	type value struct{ set, active bool }
+	var global, defaults, env value
+	hasGlobal, duplicate := false, false
+	valid := scanPipFile(body, func(section, key, text string, continuation bool) {
+		if section == "global" {
+			hasGlobal = true
+		}
 		if key != "python" {
-			continue
+			return
 		}
+		var selected *value
 		switch section {
 		case "global":
 			selected = &global
@@ -64,20 +72,59 @@ func pipMaySelectPython(body string) bool {
 		case ":env:":
 			selected = &env
 		default:
-			continue
+			return
+		}
+		if continuation {
+			selected.active = true
+			return
 		}
 		if selected.set {
-			return true
+			duplicate = true
 		}
-		*selected = value{true, strings.TrimSpace(s[sep+1:]) != ""}
-	}
-	if env.active {
+		*selected = value{true, text != ""}
+	})
+	if !valid || duplicate || env.active {
 		return true
 	}
 	if !global.set && hasGlobal {
 		global = defaults
 	}
 	return global.active
+}
+
+// Root can inspect the system file only. Require a direct restriction
+// and decline to credit ambiguous continuations or source exceptions.
+func pipFileBlocksSources(body []byte) bool {
+	var global, install string
+	ambiguous := false
+	seen := map[[2]string]bool{}
+	valid := scanPipFile(string(body), func(section, key, value string, continuation bool) {
+		if key != "only-binary" && key != "no-binary" {
+			return
+		}
+		if section != "global" && section != "install" && section != "DEFAULT" && section != ":env:" {
+			return
+		}
+		id := [2]string{section, key}
+		if seen[id] || continuation || value == "" {
+			ambiguous = true
+		}
+		seen[id] = true
+		switch {
+		case key == "no-binary":
+			ambiguous = ambiguous || value != ":none:"
+		case section == "global":
+			global = value
+		case section == "install":
+			install = value
+		default:
+			ambiguous = ambiguous || value != ":all:"
+		}
+	})
+	if install != "" {
+		global = install
+	}
+	return valid && !ambiguous && global == ":all:"
 }
 
 // The filtered child receives HOME and possibly XDG_CONFIG_HOME. It never

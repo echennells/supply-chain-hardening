@@ -22,7 +22,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
-	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 	"golang.org/x/sys/unix"
@@ -1579,7 +1578,7 @@ func (c *runCtx) scanRootTree(rootPath string, limit int) ([]string, bool) {
 }
 
 func (c *runCtx) checkRootConfigFiles() {
-	checkFile := func(dir, name, protection string, kind selfcheck.Kind, label string, matchFn func([]byte) bool) {
+	checkFile := func(dir, name, protection, label string, matchFn func([]byte) bool) {
 		data, ok := c.readTrustedRootFile(dir, name)
 		full := dir + "/" + name
 		if !ok {
@@ -1588,15 +1587,7 @@ func (c *runCtx) checkRootConfigFiles() {
 				rowMeta{class: ClassConfig, skipTools: true})
 			return
 		}
-		if kind != "" {
-			if st := selfcheck.Classify(kind, data); st == selfcheck.Ours {
-				c.report.add(StatusWEAK, EvidencePresent, protection,
-					fmt.Sprintf("%s carries a valid sch self-check signature (file presence only; run sch verify as a normal user for tool readback)", full),
-					rowMeta{skipTools: true})
-				return
-			}
-		}
-		if matchFn != nil && matchFn(data) {
+		if matchFn(data) {
 			c.report.add(StatusWEAK, EvidencePresent, protection,
 				fmt.Sprintf("%s actively sets %s (file presence only; run sch verify as a normal user for tool readback)", full, label),
 				rowMeta{skipTools: true})
@@ -1606,22 +1597,19 @@ func (c *runCtx) checkRootConfigFiles() {
 			fmt.Sprintf("%s exists but is missing expected active hardening (%s)", full, label),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
-	checkFile("/etc", "npmrc", "npm system config", "", "ignore-scripts=true", func(b []byte) bool {
+	checkFile("/etc", "npmrc", "npm system config", "ignore-scripts=true", func(b []byte) bool {
 		v, ok := npmrc.EffectiveIgnoreScripts(b)
 		return ok && v
 	})
-	checkFile(root.PipConfigDir, "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
-		s := string(b)
-		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
-	})
+	checkFile(root.PipConfigDir, "pip.conf", "pip system config", "only-binary = :all:", pipFileBlocksSources)
 	// File ownership cannot establish the scope of no-build.
-	checkFile("/etc/uv", "uv.toml", "uv system config", "", "no-build = true", func(b []byte) bool {
+	checkFile("/etc/uv", "uv.toml", "uv system config", "no-build = true", func(b []byte) bool {
 		return readToolTOML(string(b))["no-build"] == "true"
 	})
 	if c.wantEnvLayer && zshenvLayer() {
 		c.checkZshenvBlockRow()
 	} else if c.wantEnvLayer {
-		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
+		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		})
 	} else if left := c.earlierEnvLayer(); left != "" {

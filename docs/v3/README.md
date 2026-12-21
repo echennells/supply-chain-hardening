@@ -163,6 +163,14 @@ launcher or an interpreter it locates cannot be inspected, even if
 the account has execute permission. Verification does not inspect every workspace or
 predict what a future shell, wrapper or command line will run.
 
+- Root checks the system pip file for an explicit `only-binary = :all:`
+  restriction covering `pip install`. An install override, source
+  exception or ambiguous restriction can leave a GAP. Root never runs pip.
+- The Maven and NuGet file checks look for policy settings outside XML
+  comments. Gradle requires an exact match to the generated init script.
+  Review custom scripts manually. Empty files and management markers
+  alone leave a GAP. A matching file earns at most WEAK because the
+  check cannot establish what the build actually used.
 - Bun reads install settings under `[install]` in the user bunfig. A key
   with the same name under `[test]` does not protect installations. The
   verifier recognizes simple quoted keys, dotted assignments and flat

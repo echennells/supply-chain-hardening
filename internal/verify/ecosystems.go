@@ -20,7 +20,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -2601,12 +2600,13 @@ func (c *runCtx) checkMavenGradleNuget() {
 			gHome = gh
 		}
 		p := filepath.Join(gHome, "init.d", "supply-chain-security.gradle")
-		if _, ok := c.readUserFile(p); ok {
+		data, ok := c.readUserFile(p)
+		if ok && render.MatchesGradleInit(data) {
 			c.report.add(StatusWEAK, EvidencePresent, "gradle HTTPS-only repos",
-				fmt.Sprintf("%s present (file presence check)", trust.Quote(p)), rowMeta{})
+				fmt.Sprintf("%s matches the sch init script. Gradle execution and coverage unconfirmed", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "gradle HTTPS-only repos",
-				fmt.Sprintf("%s missing; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("cannot confirm the sch init script at %s. Check missing, unreadable or custom content", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
 	}
 
@@ -2642,17 +2642,11 @@ var (
 )
 
 func mavenHasFailChecksumPolicy(data []byte) bool {
-	if selfcheck.Classify(selfcheck.Maven, data) == selfcheck.Ours {
-		return true
-	}
 	clean := xmlCommentRe.ReplaceAllString(string(data), "")
 	return mvnFailRe.MatchString(clean) && !mvnWeakRe.MatchString(clean)
 }
 
 func nugetConfigHardened(data []byte) bool {
-	if selfcheck.Classify(selfcheck.NuGet, data) == selfcheck.Ours {
-		return true
-	}
 	clean := xmlCommentRe.ReplaceAllString(string(data), "")
 	return (nugetSigRe.MatchString(clean) || nugetSigRevRe.MatchString(clean)) && strings.Contains(clean, "<trustedSigners>") && nugetClearRe.MatchString(clean)
 }
