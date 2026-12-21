@@ -346,7 +346,7 @@ func (c *runCtx) checkUnreviewedEnvNames() {
 		return
 	}
 	c.report.add(StatusWEAK, EvidenceFunctional, "env unreviewed tool variables",
-		"caller environment sets variable(s) in a tool's own name family that verify has not reviewed, so it cannot say they leave that tool's gates alone (names only, values omitted; decision 59): "+strings.Join(parts, "; "),
+		strings.Join(parts, "; ")+". The effect of these session variables is unknown (values omitted, decision 59)",
 		rowMeta{skipTools: true})
 }
 

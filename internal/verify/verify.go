@@ -1336,7 +1336,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 	}
 	sort.Strings(names)
 	c.report.add(StatusWEAK, EvidenceFunctional, "env config-redirect vars",
-		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", envNameList(names)),
+		fmt.Sprintf("%s can redirect or relax tool config in this session (values omitted)", envNameList(names)),
 		rowMeta{skipTools: true})
 }
 

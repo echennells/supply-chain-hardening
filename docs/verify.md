@@ -19,24 +19,26 @@ exactly what we intended, the tool ignored it, and the run reported success:
 Run the verifier from the session where you use the tools.
 
 ```bash
-sch verify           # what is actually enforcing right now (scannable, one line per row)
+sch verify           # one line per check, with the leading reason and GAP class
 sch verify --verbose # the full rationale behind each row
-sch verify --strict  # also fail on any WEAK row (PRESENT-only, or in effect with a stated caveat)
-sch verify --json    # machine-readable; exit is non-zero on any GAP, so it doubles as a CI pre-install gate
+sch verify --strict  # also fail on any WEAK row
+sch verify --json    # machine-readable output with the same exit policy
 ```
 
 ```
 STATUS EVIDENCE    PROTECTION                       DETAIL
-OK     PARSED      npm lifecycle scripts blocked    npm reports ignore-scripts=true
-GAP    PARSED      yarn age gate                    yarn 4.1.0 has no npmMinimalAgeGate (needs Yarn 4.10.0), so the...
-GAP    FUNCTIONAL  npq reputation checks            installed but SUPPRESSED on Node v18.19.1
-WEAK   PRESENT     npm PATH wrapper                 wrapper installed; callers bypassing PATH unaffected
+OK     PARSED      go toolchain switching           go reports GOTOOLCHAIN=local...
+GAP    PARSED      npm age gate                     [toolchain] npm 10.9.0 lacks min-release-age. Use npm 11.10.0 or newer...
+GAP    PARSED      npm lifecycle scripts blocked    [config] npm reports ignore-scripts=false...
+WEAK   PARSED      pip source-build blocking        pip install can run build code from direct paths and URLs...
 ```
 
 Every row states **how** it was established, because that is the whole point:
 
-- **FUNCTIONAL** — we ran the protection and observed its behavior. Strongest.
-- **PARSED** — the tool reported the setting. A listing can include keys
+- **FUNCTIONAL** — an observed behavior or a check of the current session.
+  A session check establishes which variables are present in the verifier’s
+  environment. It cannot establish what a future install will do.
+- **PARSED** — the tool reported a setting or version. A listing can include keys
   that the installed version ignores during an install.
 - **STATIC** — sch checked the setting directly. For Composer it uses the
   tested build identity, local files and session evidence without running
@@ -59,10 +61,22 @@ Run `sch verify` separately after `sch apply`. Use the shell where the
 tools run, opening a new login session first if you changed the system
 profile. Repeat the check after tool upgrades or changes to your environment.
 
-By default a gap makes verification exit 1. Use `--strict` to fail on
-weak results too. Root checks files without starting package managers.
-See [what root can confirm](v3/not-confirmed.md) before interpreting a
-root report.
+In the host table, read the marker on each GAP alongside the exit policy.
+A `[config]` gap points to configuration, including the current session and
+project. A `[toolchain]` gap can mean a tool lacks support or verification
+could not establish what it does. The marker gives the class used for the
+exit decision. A row may have additional reasons in `--verbose`.
+
+| Host option | When a completed check exits 1 |
+|---|---|
+| `--fail-on=any` (default) | Any GAP |
+| `--fail-on=config` | At least one configuration GAP |
+| Either option with `--strict` | The same gaps or any WEAK row |
+| `--fail-on=never` | Never, even with `--strict` |
+
+An invalid invocation or refused check can still exit 2. Root checks files
+without starting package managers. A matching root home file establishes
+only that it matches the record. See [what root can confirm](v3/not-confirmed.md).
 
 ## `--json`
 
@@ -78,13 +92,20 @@ report format from a Node 22 test container: [verify-json-example.json](verify-j
 | `generated` | When this run happened, UTC. |
 | `declared_intent_recorded` | The date of the recorded installation, when available. |
 | `min_age_hours` | The age window the host or job promised, in hours. `null` when nothing recorded one. |
-| `result.gaps` | Rows whose status is `GAP`: a protection that was asked for and is not in effect. Non-zero means exit 1. |
-| `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. This includes unconfirmed `STATIC` checks for unknown builds, presence alone and protections with a stated caveat. `--strict` fails on these. |
+| `result.gaps` | Count of missing or unconfirmed protections graded `GAP`. The exit depends on the policy above. |
+| `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. This includes unconfirmed `STATIC` checks for unknown builds, presence alone and protections with a stated caveat. The host policy above covers `--strict`. |
 | `result.ok` | Rows whose status is `OK`: verified at the row's evidence level. |
 | `result.na_design` | `N/A` rows with evidence `BYDESIGN`: this host's configuration (or this job) never asked for it. |
 | `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
 | `result.tools_seen` | The tools that at least one `OK`, `WEAK` or `GAP` row judged, in row order: the first word of the row's protection, with `Socket Firewall` as `sfw`. Rows about the run or the host are not tools: `env layer propagation`, `env JVM user home`, `hardening run record`, `ci id-token exposure`, the `<token> coverage` rows, and `python startup hooks`, a scan that runs wherever a system Python is. `npq` and `sfw`, whose absence is itself a `GAP` row on `role`, count only when they are installed. |
 | `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `STATIC`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
+
+When saving a host report, also save the command options and process exit
+code. The four fields in each JSON row omit the gap class. A saved report
+alone cannot reliably reproduce a configuration-only exit. The scope and
+details can identify hosts, home directories and projects. Review them
+before sharing. The short table and JSON detail text can change between
+versions.
 
 The counts are tallied from `rows`, so they always add up:
 `gaps + weaks + ok + na_design + na_absent` is the number of rows.

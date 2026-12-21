@@ -65,6 +65,9 @@ func TestCargoCooldownNothingReadsItIsAGap(t *testing.T) {
 			tr.File("/home/u/.cargo/cooldown.toml", c.file, 0, 0, 0o644)
 		}
 		rep := userRun(t, tr, nil, none)
+		if c.class == ClassToolchain && !strings.Contains(condenseDetail(findRow(t, rep, "cargo publish-age gate").Detail), c.detail) {
+			t.Error("short cargo description omits the missing reader")
+		}
 		if got := gapClass(t, rep, "cargo publish-age gate"); got != c.class {
 			t.Errorf("%s: class %q; want %q", c.name, got, c.class)
 		}

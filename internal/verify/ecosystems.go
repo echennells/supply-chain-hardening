@@ -216,12 +216,12 @@ func (c *runCtx) checkNpm() {
 	wantDays := policy.NpmMinReleaseAgeDays(c.wantHours)
 	switch {
 	case ver == nil:
-		c.report.add(StatusGAP, EvidenceFunctional, "npm age gate",
+		c.report.add(StatusGAP, EvidencePresent, "npm age gate",
 			fmt.Sprintf("npm (%s) did not report a valid semver version; age gate could not be judged", trust.Quote(virt)),
 			rowMeta{class: ClassToolchain})
 	case ver.Less(policy.MustVersion("11.10.0")):
-		c.report.add(StatusGAP, EvidenceFunctional, "npm age gate",
-			fmt.Sprintf("npm %s does NOT implement min-release-age (added in npm 11.10.0); key is written where safe and activates once npm >= 11.10.0", verStr),
+		c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
+			fmt.Sprintf("npm %s lacks min-release-age. Use npm 11.10.0 or newer. Check the setting again after upgrading.", verStr),
 			rowMeta{class: ClassToolchain})
 	default:
 		beforeSet, beforeChecked := npmBeforeState(cfg, parsedJSON, cfgText, hasPlain, c.env)
@@ -530,14 +530,14 @@ func (c *runCtx) checkYarn() {
 			c.report.add(StatusGAP, EvidencePresent, name, "Yarn not run: could not rule out startup path selection, plugins or injected settings. Review Yarn startup files", rowMeta{class: ClassConfig})
 		}
 	} else if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn age gate",
+		c.report.add(StatusGAP, EvidencePresent, "yarn age gate",
 			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
 			rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidencePresent, "yarn lifecycle scripts blocked",
 			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
 			rowMeta{class: ClassToolchain})
 	} else if ver.Less(policy.MustVersion("2.0.0")) {
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn hardening",
+		c.report.add(StatusGAP, EvidenceParsed, "yarn hardening",
 			fmt.Sprintf("yarn %s is Yarn Classic and lacks modern Yarn protections (needs Yarn 4.10+ for age gate)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
@@ -685,10 +685,10 @@ func (c *runCtx) checkPnpm() {
 	verOut, verOK := c.runPnpm(bin, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidenceFunctional, "pnpm lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidencePresent, "pnpm lifecycle scripts blocked",
 			"pnpm --version returned no version (offline Corepack shim or uninitialized pnpm)",
 			rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceFunctional, "pnpm age gate",
+		c.report.add(StatusGAP, EvidencePresent, "pnpm age gate",
 			"pnpm --version returned no version (offline Corepack shim or uninitialized pnpm)",
 			rowMeta{class: ClassToolchain})
 		c.report.add(StatusWEAK, EvidencePresent, "pnpm repo config override",
@@ -939,10 +939,10 @@ func (c *runCtx) checkBun() {
 
 	switch {
 	case !verOK || !hasVer:
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
+		c.report.add(StatusGAP, EvidencePresent, "bun install scripts blocked",
 			"bun --version returned no version", rowMeta{class: ClassToolchain})
 	case ver.Less(policy.MustVersion("1.2.0")):
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
+		c.report.add(StatusGAP, EvidenceParsed, "bun install scripts blocked",
 			fmt.Sprintf("bun %s ignores ignoreScripts (added in bun 1.2.0)", verStr), rowMeta{class: ClassToolchain})
 	case hasCfg && settings["install.ignoreScripts"] == "true":
 		c.report.add(StatusWEAK, EvidencePresent, "bun install scripts blocked",
@@ -957,10 +957,10 @@ func (c *runCtx) checkBun() {
 	bunAge, ageErr := strconv.Atoi(settings["install.minimumReleaseAge"])
 	switch {
 	case !verOK || !hasVer:
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
+		c.report.add(StatusGAP, EvidencePresent, "bun install age gate",
 			"bun --version returned no version", rowMeta{class: ClassToolchain})
 	case ver.Less(policy.MustVersion("1.3.0")):
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
+		c.report.add(StatusGAP, EvidenceParsed, "bun install age gate",
 			fmt.Sprintf("bun %s has no minimumReleaseAge (added in bun 1.3.0)", verStr), rowMeta{class: ClassToolchain})
 	case hasCfg && ageErr == nil && bunAge >= wantSec:
 		c.report.add(StatusWEAK, EvidencePresent, "bun install age gate",
@@ -1532,7 +1532,7 @@ func (c *runCtx) checkPip() {
 				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
 		case pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
-				"pip install has only-binary=:all: for index packages. Direct source paths and URLs can still run build code. Other commands such as pip lock have separate settings",
+				"pip install can run build code from direct paths and URLs. Index packages have only-binary=:all: set. Other commands such as pip lock have separate settings",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
@@ -1966,7 +1966,7 @@ func (c *runCtx) checkComposer() {
 			row := &c.report.Rows[i]
 			if row.Status == StatusOK {
 				row.Status = StatusWEAK
-				row.Detail = identity + ": local setting present, enforcement unconfirmed"
+				row.Detail = "Local setting found, enforcement unconfirmed. " + identity + ". " + row.Detail
 			}
 		}
 	}
@@ -2529,7 +2529,7 @@ func (c *runCtx) checkCargo() {
 			// Cargo reads its own age setting from config.toml. Only the
 			// separate cargo-cooldown command consumes this file.
 			c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-				fmt.Sprintf("%s sets a %dh window, but nothing in force reads it. Only cargo-cooldown uses this file. Its wrapper is planned for Phase 3.", trust.Quote(cp), sec/3600),
+				fmt.Sprintf("cooldown.toml sets %dh, but nothing in force reads it. The cargo-cooldown command alone uses %s. Its wrapper is planned for Phase 3.", sec/3600, trust.Quote(cp)),
 				rowMeta{class: ClassToolchain})
 			return
 		}

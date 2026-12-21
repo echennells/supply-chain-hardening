@@ -146,7 +146,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	} else if !quiet {
-		verify.FormatTable(stdout, rep, verify.FormatOptions{Verbose: verbose})
+		verify.FormatTable(stdout, rep, verify.FormatOptions{Verbose: verbose, Strict: strict, FailOn: failOn})
 	}
 	return rep.ExitCode(strict, failOn)
 }

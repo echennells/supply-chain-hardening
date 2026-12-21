@@ -201,6 +201,10 @@ func TestComposerUnknownBuild(t *testing.T) {
 	if row := findRow(t, rep, "composer lifecycle scripts blocked"); row.Status != StatusGAP {
 		t.Errorf("inactive session protection: %+v", row)
 	}
+	if age := findRow(t, rep, "composer publish-age gate"); age.Status != StatusWEAK ||
+		!strings.Contains(age.Detail, "policy.cooldown.period=172800s") || !strings.Contains(condenseDetail(age.Detail), "enforcement unconfirmed") {
+		t.Errorf("lost the checked setting or its limitation: %+v", age)
+	}
 	for _, name := range composerRows {
 		if r := findRow(t, rep, name); r.Status == StatusOK || r.Status == StatusNA {
 			t.Errorf("unknown Composer: %+v", r)

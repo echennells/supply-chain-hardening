@@ -374,10 +374,10 @@ func d59FamilyCheck(t *testing.T, cases []d59Family) {
 	}
 }
 
-// d59Named returns the names the row lists: "...decision 59): a, b (npm);
+// d59Named returns the names the row lists: "a, b (npm);
 // c (pip)".
 func d59Named(detail string) []string {
-	_, list, _ := strings.Cut(detail, "decision 59): ")
+	list, _, _ := strings.Cut(detail, ". The effect of these session variables")
 	var names []string
 	for _, part := range strings.Split(list, "; ") {
 		if i := strings.LastIndex(part, " ("); i >= 0 {

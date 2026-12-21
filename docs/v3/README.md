@@ -164,9 +164,14 @@ the account has execute permission. Verification does not inspect every workspac
 predict what a future shell, wrapper or command line will run.
 
 Use `sch verify --verbose` or `sch verify --json` to see the full reasons
-for a result. The short table shows the leading concern. A project or
-session warning can add context to an existing GAP without changing its
-grade or the evidence used for the original assessment.
+for a result. The short table shows the leading concern, marks
+each GAP as `[config]` or `[toolchain]` and gives the exit code with the
+selected policy. See [how to interpret a saved report](../verify.md#--json).
+For npm, Yarn, pnpm and Bun, an unsupported version can give a PARSED
+gap. If the tool is present but reports no usable version, that check
+gives a PRESENT gap. A project or session warning can add context to an
+existing GAP without changing its grade or the evidence used for the
+original assessment.
 
 - Go reports its defaults in a clean session. A nonempty session
   `GOFLAGS` or `GOWORK` takes precedence over the corresponding saved

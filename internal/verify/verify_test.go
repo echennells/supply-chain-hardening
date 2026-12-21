@@ -109,7 +109,7 @@ func TestJSONContractAndTableFormatting(t *testing.T) {
 	if !strings.Contains(tb.String(), "STATUS EVIDENCE") || !strings.Contains(tb.String(), "--verbose") || !strings.Contains(tb.String(), "RESULT:") {
 		t.Fatalf("table missing header/footer:\n%s", tb.String())
 	}
-	if got := condenseDetail("First sentence here. Second sentence omitted."); got != "First sentence here" {
+	if got := condenseDetail("File matches. Enforcement is unconfirmed."); got != "File matches. Enforcement is unconfirmed." {
 		t.Fatalf("condenseDetail = %q", got)
 	}
 	long := strings.Repeat("a", 80)
@@ -316,7 +316,7 @@ func TestExitCodesStrictAndFailOn(t *testing.T) {
 	rep := Report{
 		Rows: []Row{
 			{Status: StatusOK, Evidence: EvidenceParsed, Protection: "npm lifecycle scripts blocked", Detail: "ok"},
-			{Status: StatusGAP, Evidence: EvidenceFunctional, Protection: "npm age gate", Detail: "old npm"},
+			{Status: StatusGAP, Evidence: EvidenceParsed, Protection: "npm age gate", Detail: "old npm"},
 			{Status: StatusWEAK, Evidence: EvidencePresent, Protection: "uv age gate", Detail: "file only"},
 		},
 		meta: []rowMeta{
