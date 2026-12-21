@@ -23,6 +23,12 @@ argument with the exact release. The test extracts it into a temporary
 environment and requires the version to match. The shared tracing
 helper checks read-only operations for writes and snapshots the home.
 
+The test places a harmless startup marker in the disposable Python user
+site and, when present, the test virtual environment. A positive control
+must trigger each marker. The test checks that preflight and both
+applications leave them untouched, then removes the hooks before checking
+pip verification and selection.
+
 The synthetic index offers two empty wheels. With a seven-day wait,
 a supporting pip should choose the ten-day-old wheel. A relaxed
 configuration should choose the one-day-old wheel. A separate link

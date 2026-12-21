@@ -61,18 +61,15 @@ type Result struct {
 	ComposerVersion    *policy.Version
 	ComposerLegacyHome bool
 	ComposerUnknown    bool // found, but not a tested build
-	PoetryVersion      *policy.Version
 	BundlerVersion     *policy.Version
-	PythonVersion      *policy.Version
-	PipVersion         *policy.Version
 
-	PipChecked            bool // true when python3 -m pip responded
-	PipHasUploadedPriorTo bool // true when pip install --help lists --uploaded-prior-to
-
-	HasUV     bool
-	HasMaven  bool
-	HasGradle bool
-	HasDotnet bool
+	// Executable names only. Python may have pip without a pip launcher.
+	PipCandidate bool
+	HasPoetry    bool
+	HasUV        bool
+	HasMaven     bool
+	HasGradle    bool
+	HasDotnet    bool
 
 	// npm's resolved globalconfig path (when npm is found and globalconfig is
 	// a clean absolute path other than /etc/npmrc).
@@ -248,39 +245,14 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	res.ComposerVersion, res.ComposerUnknown = build.Version, unknown
 	res.ComposerLegacyHome = build.LegacyHome
 
-	// 6. poetry (tasks/pip.yml).
-	if bin := search.lookPath("poetry", searchPath); bin != "" {
-		if out, ok := search.query("poetry", bin, childEnv, "--no-plugins", "--version"); ok {
-			res.PoetryVersion = parseSemverPtr(out)
-		}
-	}
-
-	// 7. bundler (tasks/bundler.yml).
+	// 6. bundler (tasks/bundler.yml).
 	if bin := search.lookPath("bundle", searchPath); bin != "" {
 		if out, ok := search.query("bundle", bin, childEnv, "--version"); ok {
 			res.BundlerVersion = parseSemverPtr(out)
 		}
 	}
 
-	// 8. python3 + pip (tasks/pip.yml).
-	if bin := search.lookPath("python3", searchPath); bin != "" {
-		if out, ok := search.query("python3", bin, childEnv, "--version"); ok {
-			res.PythonVersion = parseMajorMinorPtr(out)
-		}
-		// Capability checks do not need any package index or user configuration.
-		pipEnv := append(PipChildEnv(childEnv), "PIP_CONFIG_FILE=/dev/null")
-		if out, ok := search.query("python3", bin, pipEnv, "-m", "pip", "--version"); ok {
-			if v := parseMajorMinorPtr(out); v != nil {
-				res.PipChecked = true
-				res.PipVersion = v
-				if help, hok := search.query("python3", bin, pipEnv, "-m", "pip", "install", "--help"); hok {
-					res.PipHasUploadedPriorTo = strings.Contains(help, "--uploaded-prior-to")
-				}
-			}
-		}
-	}
-
-	// 9. uv (tasks/uv.yml).
+	// 7. uv (tasks/uv.yml).
 	uvCandidates := append([]string{}, joinEach(sysOverride.pnpmDirs, "uv")...)
 	if home != "" {
 		uvCandidates = append(uvCandidates, filepath.Join(home, ".local", "bin", "uv"))
@@ -289,7 +261,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	presence := toolSearch{r: r, pol: pol, rootHost: rootHost}
 	res.HasUV = presence.firstExec(uvCandidates, "uv", searchPath) != ""
 
-	// 10. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
+	// 8. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
 	// tasks/gradle.yml: the tool or java found by `command -v`, or an
 	// executable $JAVA_HOME/bin/java; tasks/nuget.yml: `which dotnet`). They
 	// decide only whether a per-user file is written, so the tool is looked
@@ -301,6 +273,12 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	res.HasMaven = onPath(r, "mvn", gateDirs) || java
 	res.HasGradle = onPath(r, "gradle", gateDirs) || java
 	res.HasDotnet = onPath(r, "dotnet", gateDirs)
+
+	// Even a version query can start Python with installed startup hooks.
+	// No Python version or capability affects rendering. Use presence only
+	// to scope the requirements shown in the notes, never to infer support.
+	res.PipCandidate = onPath(r, "python3", gateDirs) || onPath(r, "pip", gateDirs) || onPath(r, "pip3", gateDirs)
+	res.HasPoetry = onPath(r, "poetry", gateDirs)
 
 	res.DiscoveryWithheld = search.withheld
 	return res
@@ -924,9 +902,8 @@ func extractPackageJSONVersion(data []byte) string {
 	return string(m[1])
 }
 
-// SkippedProtections returns secret-safe notes for version-tier protections
-// that the detected host toolchains do not enforce, matching v2's
-// skipped_protections records.
+// SkippedProtections returns secret-safe notes on known limitations and
+// version requirements that discovery deliberately leaves unchecked.
 func SkippedProtections(s render.Settings, r Result) []string {
 	var out []string
 	if d := render.DoublyExempt(s); len(d) > 0 && s.PnpmAllowlistConflictAction == "warn" {
@@ -982,25 +959,21 @@ func SkippedProtections(s render.Settings, r Result) []string {
 			out = append(out, fmt.Sprintf("Composer publish-age gate: Composer %s ignores config.policy.cooldown (added in 2.11.0; key written and activates on upgrade)", r.ComposerVersion))
 		}
 	}
-	if r.PoetryVersion != nil && r.PoetryVersion.Less(policy.MustVersion("2.4.0")) {
-		out = append(out, fmt.Sprintf("Poetry publish-age gate: Poetry %s has no solver.min-release-age (added in 2.4.0)", r.PoetryVersion))
+	if r.HasPoetry {
+		out = append(out, "Poetry publish-age gate requires Poetry 2.4.0+ (version not checked)")
 	}
 	if r.BundlerVersion != nil && r.BundlerVersion.Less(policy.MustVersion("4.0.13")) {
 		out = append(out, fmt.Sprintf("Bundler publish-age gate: Bundler %s ignores BUNDLE_COOLDOWN (added in 4.0.13)", r.BundlerVersion))
 	}
-	if s.PipAgeGate && r.PipChecked && !r.PipHasUploadedPriorTo {
-		out = append(out, fmt.Sprintf("pip native age gate: python3 -m pip %s does not implement --uploaded-prior-to (added in pip 26.0)", r.PipVersion))
+	if s.PipAgeGate && r.PipCandidate {
+		out = append(out, "The pip native age gate for a fixed date requires pip 26.0+ (support not checked)")
 	}
 	pySafe := s.AgentHost
 	if s.PythonSafePath != nil {
 		pySafe = *s.PythonSafePath
 	}
 	if pySafe {
-		if r.PythonVersion == nil {
-			out = append(out, "PYTHONSAFEPATH: python3 is not installed, so python_safe_path could not be verified")
-		} else if r.PythonVersion.Less(policy.MustVersion("3.11")) {
-			out = append(out, fmt.Sprintf("PYTHONSAFEPATH: python %s ignores it (needs 3.11+)", r.PythonVersion))
-		}
+		out = append(out, "PYTHONSAFEPATH requires Python 3.11+ (version not checked)")
 	}
 	return out
 }

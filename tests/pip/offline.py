@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+from site import getusersitepackages
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,22 @@ def pip(env, *args):
                           text=True, timeout=35, stdin=subprocess.DEVNULL)
 
 
+def startup_control(home, env, directory, python):
+    # Only the disposable user site or the test venv. A Python process
+    # running site initialization records one local marker and nothing else.
+    assert directory.is_relative_to(home)
+    directory.mkdir(parents=True, exist_ok=True)
+    hook = directory / "sch_plan_test.pth"
+    marker = directory / "sch_plan_test.started"
+    assert not marker.exists()
+    with hook.open("x") as f:
+        print(f"import pathlib; pathlib.Path({str(marker)!r}).touch()", file=f)
+    subprocess.run([python, "-B", "-c", "pass"], env=env, check=True, timeout=10)
+    assert marker.exists(), "startup marker control failed"
+    marker.unlink()
+    return hook, marker
+
+
 def experiment(label, mode, expected):
     if not __debug__ or os.getuid() != 1001 or set(os.listdir("/sys/class/net")) != {"lo"}:
         raise SystemExit("use the unprivileged disposable offline container")
@@ -154,11 +171,18 @@ def experiment(label, mode, expected):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         assert select(server, env) == "2.0"
         assert select(server, env, "sch-source")
+        # Discovery can find the system interpreter before the active venv.
+        controls = [startup_control(home, env, Path(getusersitepackages()), sys.executable)]
+        if expected != "native":
+            controls.append(startup_control(home, env, site, venv / "bin/python3"))
         run_sch("/opt/sch", home, env, "preflight", *opts)
         run_sch("/opt/sch", home, env, "apply", *opts)
         installed = path.read_bytes()
         run_sch("/opt/sch", home, env, "apply", *opts)
         assert installed == path.read_bytes()
+        for hook, marker in controls:
+            assert hook.is_file() and not marker.exists(), "Python startup during planning"
+            hook.unlink()
         result["grades"] = verify(env)
         assert verify(env) == result["grades"]
         result["chosen"] = select(server, env)

@@ -173,8 +173,10 @@ nothing is a `GAP` of that class too: no configuration makes it run.
 
 ## Don't run it on a host you suspect is compromised
 
-As a regular user, `sch preflight`, `sch apply` and `sch verify` can
-start Python while querying pip or Poetry. Python startup can execute
+As a regular user, `sch preflight` and `sch apply` skip Python, pip
+and Poetry version and capability queries. Other tools they run can
+still start Python. `sch verify` can start Python directly to check pip
+or through the Poetry launcher. Python startup can execute
 code from an installed package, including through a `.pth` file or
 `sitecustomize.py`. The v3 host verifier does not scan Python startup hooks
 before these queries. A pip configuration check cannot establish the

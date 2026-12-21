@@ -145,6 +145,17 @@ check the reported private copy before retrying.
 
 ## Python settings
 
+Preflight and apply can plan the Python settings without asking Python,
+pip or Poetry for a version or help text. An executable name only determines
+which requirements appear in the notes. A fixed pip cutoff needs pip 26.0+
+and the Poetry age gate needs Poetry 2.4.0+. When enabled,
+`PYTHONSAFEPATH` needs Python 3.11+. These notes leave support unconfirmed.
+
+Other commands that sch queries can still use Python internally. As an
+ordinary user, [verification can start Python](../verify.md#dont-run-it-on-a-host-you-suspect-is-compromised)
+to check pip and Poetry. Only use it with an interpreter and installed
+modules you trust.
+
 On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 `~/.config`. Home-only apply skips a configuration directory outside HOME
 and reports which settings were skipped. On macOS the system pip file is
@@ -1414,7 +1425,7 @@ against the tool in the current session.
   since `sch apply` refuses the whole run if root does not take that file,
   and says `sch apply --dry-run` asks root (ZFU1-1).
   Preflight queries installed tools as the ordinary user from `/` with a
-  filtered environment. Python receives `PYTHONDONTWRITEBYTECODE=1`.
+  filtered environment that includes `PYTHONDONTWRITEBYTECODE=1`.
   Composer gets a [file identity check](query-checks.md) without
   executing it. Other queried programs still run with the user's
   permissions. During preflight and apply,
