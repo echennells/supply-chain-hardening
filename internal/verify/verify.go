@@ -885,7 +885,7 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	}
 	other := ""
 	if len(differ) > 0 {
-		other = fmt.Sprintf("%d set to a value other than the env layer's (%s), weaker than it or not one sch can compare (decision 45): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
+		other = fmt.Sprintf("%d set to a value other than the env layer's (%s), weaker than it or not one sch can compare (decision 45): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeEnvNames(differ, 5))
 	}
 	// what counts: "variable(s)", or "protective variable(s)" where the
 	// layer also holds preferences.
@@ -917,7 +917,7 @@ func (c *runCtx) checkEnvLayerPropagation() {
 		}
 		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
 			fmt.Sprintf("%d of %d env-layer %s set in this shell (missing: %s) — %s%s; config files still apply%s%s",
-				present, protective, what, summarizeList(missing, 5), stale, other, note, shells),
+				present, protective, what, summarizeEnvNames(missing, 5), stale, other, note, shells),
 			rowMeta{skipTools: true})
 	default:
 		c.report.add(StatusGAP, EvidenceFunctional, "env layer propagation",
@@ -960,7 +960,7 @@ func stricterNote(names []string) string {
 	if len(names) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("; note: %d protective variable(s) set to a value at least as strict as the env layer's (%s): that does not count against the host (decision 45)", len(names), summarizeList(names, 7))
+	return fmt.Sprintf("; note: %d protective variable(s) set to a value at least as strict as the env layer's (%s): that does not count against the host (decision 45)", len(names), summarizeEnvNames(names, 7))
 }
 
 // preferenceNote is the propagation row's note on the env layer's
@@ -970,11 +970,11 @@ func preferenceNote(own, unset []string) string {
 	var parts []string
 	if len(own) > 0 {
 		sort.Strings(own)
-		parts = append(parts, fmt.Sprintf("%d with this session's own value (%s)", len(own), summarizeList(own, 7)))
+		parts = append(parts, fmt.Sprintf("%d with this session's own value (%s)", len(own), summarizeEnvNames(own, 7)))
 	}
 	if len(unset) > 0 {
 		sort.Strings(unset)
-		parts = append(parts, fmt.Sprintf("%d not set (%s)", len(unset), summarizeList(unset, 7)))
+		parts = append(parts, fmt.Sprintf("%d not set (%s)", len(unset), summarizeEnvNames(unset, 7)))
 	}
 	if len(parts) == 0 {
 		return ""

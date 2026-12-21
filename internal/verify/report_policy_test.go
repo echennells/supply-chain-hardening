@@ -108,3 +108,27 @@ func TestSessionNameOmissionCount(t *testing.T) {
 		t.Errorf("expected ordinary name and an omission count")
 	}
 }
+
+func TestSessionNamePropagation(t *testing.T) {
+	withZshenvLayer(t, false)
+	const profile = "#!/bin/sh\n# Managed by ansible-supply-chain-security\nexport YARN_ENABLE_SCRIPTS=false\n"
+	for _, tc := range []struct{ name, alias, want string }{
+		{"safe", "yarn_enable_scripts", "yarn_enable_scripts"},
+		{"dotted", "YARN_ENABLE.SCRIPTS", "1 name omitted"},
+		{"long", "YARN_ENABLE" + strings.Repeat("_", 111) + "SCRIPTS", "1 name omitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"/etc/profile.d/supply-chain-hardening.sh": profile}
+			rep := d58Run(t, nil, map[string]string{tc.alias: "true"}, files, nil)
+			row := findRow(t, rep, "env layer propagation")
+			if row.Status != StatusWEAK || !strings.Contains(row.Detail, tc.want) {
+				t.Errorf("unexpected propagation: %+v", row)
+			}
+			var table bytes.Buffer
+			FormatTable(&table, rep, FormatOptions{})
+			if tc.name != "safe" && strings.Contains(table.String()+d54Text(t, rep), tc.alias) {
+				t.Error("unsafe alias reached a report")
+			}
+		})
+	}
+}

@@ -279,3 +279,10 @@ func envNameList(names []string) string {
 	}
 	return strings.Join(shown, ", ")
 }
+
+func summarizeEnvNames(names []string, limit int) string {
+	if len(names) <= limit {
+		return envNameList(names)
+	}
+	return fmt.Sprintf("%s (+%d more)", envNameList(names[:limit]), len(names)-limit)
+}
