@@ -236,11 +236,8 @@ var codeSwitches = []codeSwitch{
 	// UV_INTERNAL__TEST_CURRENT_TIMESTAMP, read in release builds, moves
 	// relative cutoffs.
 	{name: "UV_NO_SYSTEM_CONFIG", exact: true, file: true, does: "uv reads no /etc/uv/uv.toml", rows: uvRows,
-		when: func(c *runCtx, _ string) bool { return !c.mayExist(c.xdg, "uv", "uv.toml") },
-		present: func(c *runCtx, _ []string) bool {
-			v := strings.TrimSpace(c.env["UV_NO_SYSTEM_CONFIG"])
-			return v != "" && !isComposerFalsy(v)
-		}},
+		when:    func(c *runCtx, _ string) bool { return !c.mayExist(c.xdg, "uv", "uv.toml") },
+		present: func(c *runCtx, _ []string) bool { return c.uvNoSystemConfig() }},
 	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv may consider later indexes for the same package", rows: uvRows[2:],
 		present: func(c *runCtx, _ []string) bool {
 			v := strings.TrimSpace(c.env["UV_INDEX_STRATEGY"])
@@ -608,6 +605,11 @@ func (c *runCtx) rowFound(row string) bool {
 		}
 	}
 	return false
+}
+
+func (c *runCtx) uvNoSystemConfig() bool {
+	v := strings.TrimSpace(c.env["UV_NO_SYSTEM_CONFIG"])
+	return v != "" && !isComposerFalsy(v)
 }
 
 // gradeCodeSwitches makes GAP each gate row that a switch set in the session

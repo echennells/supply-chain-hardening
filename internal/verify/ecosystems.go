@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1032,7 +1033,7 @@ var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
 // even when only the session sets it, so gradeCodeSwitches can apply the
 // session rule. Only an explicit first-index overrides unsafe file choices
 // in the safe direction (uv 0.13.15, lock and pip compile --show-settings).
-func (c *runCtx) checkUVIndex(settings toolTOML) {
+func (c *runCtx) checkUVIndex(user, system toolTOML) {
 	const gate = "uv dependency-confusion gate"
 	session, set := c.env["UV_INDEX_STRATEGY"]
 	if session == "first-index" {
@@ -1041,13 +1042,30 @@ func (c *runCtx) checkUVIndex(settings toolTOML) {
 		return
 	}
 
+	// uv 0.13.15 selects one system file, then inherits each missing
+	// setting independently. Nonstandard XDG files are handled as
+	// redirects by gradeCodeSwitches, never opened from the session.
+	dirs := c.env["XDG_CONFIG_DIRS"]
+	isDefault := func(dir string) bool { return sameLocDir(dir, "/etc/xdg") }
+	if c.uvNoSystemConfig() && c.mayExist(c.xdg, "uv", "uv.toml") {
+		system = nil
+	} else if dirs == "" || slices.ContainsFunc(uvConfigDirs(dirs), isDefault) {
+		if data, ok := c.readUserFile("/etc/xdg/uv/uv.toml"); ok {
+			system = readToolTOML(string(data))
+		}
+	}
 	var problems, notes []string
 	for _, scope := range []struct{ key, name string }{
 		{"index-strategy", "default"},
 		{"pip.index-strategy", "[pip]"},
 	} {
-		if _, present := settings[scope.key]; !present {
-			continue
+		settings := user
+		if _, present := user[scope.key]; !present {
+			if _, inherited := system[scope.key]; !inherited {
+				continue
+			}
+			settings = system
+			scope.name = "system " + scope.name
 		}
 		switch settings.text(scope.key) {
 		case "unsafe-first-match", "unsafe-best-match":
@@ -1082,20 +1100,20 @@ func (c *runCtx) checkUV() {
 	userData, hasUser := c.readUserFile(userUVPath)
 	sysData, hasSys := c.readTrustedRootFile("/etc/uv", "uv.toml")
 	srcPath := userUVPath
-	body := string(userData)
+	user, system := readToolTOML(string(userData)), readToolTOML(string(sysData))
+	settings := user
 	if !hasUser && hasSys {
 		srcPath = "/etc/uv/uv.toml"
-		body = string(sysData)
+		settings = system
 	}
 	if !hasUser && !hasSys {
 		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
 		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		c.checkUVIndex(nil)
+		c.checkUVIndex(user, system)
 		return
 	}
-	settings := readToolTOML(body)
 	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
 		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
 			"caller environment disables no-build via UV_NO_BUILD (value omitted)", rowMeta{class: ClassConfig})
@@ -1145,7 +1163,7 @@ func (c *runCtx) checkUV() {
 		}
 	}
 
-	c.checkUVIndex(settings)
+	c.checkUVIndex(user, system)
 
 	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
 	var flagged []string

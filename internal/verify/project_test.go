@@ -388,7 +388,8 @@ func TestPipPathKeepsReasons(t *testing.T) {
 		{"pip elsewhere", fixed, "pip3", "pip"},
 		{"pip3 elsewhere", fixed, "pip", "pip3"},
 		{"both elsewhere", fixed, "", "pip pip3"},
-		{"already gaps", "global.uploaded-prior-to='P1D'\n", "", "pip"},
+		{"short wait", "global.uploaded-prior-to='P1D'\n", "", "pip"},
+		{"disabled wait", "global.uploaded-prior-to='P0D'\n", "", "pip"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := d631Setup{
@@ -403,6 +404,13 @@ func TestPipPathKeepsReasons(t *testing.T) {
 				s.files["/usr/bin/"+cmd] = "#!/bin/sh\n"
 			}
 			control, _ := d631Run(t, s)
+			if tc.name == "disabled wait" {
+				for _, gate := range pipRows {
+					if gapClass(t, control, gate) != ClassConfig {
+						t.Fatalf("expected configuration gap for %s", gate)
+					}
+				}
+			}
 			for _, cmd := range strings.Fields(tc.mismatch) {
 				s.files["/opt/PrivateSentinel/bin/"+cmd] = "#!/bin/sh\n"
 			}

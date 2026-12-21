@@ -179,6 +179,8 @@ predict what a future shell, wrapper or command line will run.
   `[pip]`. Either can let a later index supply a package that is already
   on the first index. Verification reports a single configuration GAP
   for a recognized unsafe strategy and names the affected scope.
+  The two index settings can be inherited separately from the system
+  file. A user default alone does not replace a system `[pip]` setting.
   In uv 0.13.15, `UV_INDEX_STRATEGY` overrides both settings for the
   current session. An unsafe session setting counts even without an
   explicit file setting. A protective setting is at most WEAK because
@@ -257,9 +259,10 @@ predict what a future shell, wrapper or command line will run.
   age settings. Silence gives no guarantee for a global command.
 - A project registry can supply different release metadata to npm or
   pnpm. A configured waiting period alone cannot establish package age.
-- Verification asks `python3 -m pip` about its settings. If `pip` or
-  `pip3` on PATH could select a different installation, both pip rows
-  explain that risk. Verification does not run those other commands.
+- Verification asks `python3 -m pip` about its settings. When `pip` or
+  `pip3` on PATH is in a different directory, both pip rows warn that
+  it may select another installation. This check does not run either
+  launcher or establish which interpreter a same-directory launcher uses.
   Use `--verbose` to see all reasons, including any existing GAP.
   A fixed date remains WEAK because it needs refreshing.
   A relative cutoff taken from the session is STATIC. A failed or

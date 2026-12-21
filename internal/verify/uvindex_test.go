@@ -30,7 +30,6 @@ func TestUVIndexStrategy(t *testing.T) {
 		{"dotted", "pip.index-strategy='unsafe-first-match'", "", StatusGAP, "[pip]"},
 		{"inline", "pip={index-strategy='unsafe-best-match'}", "", StatusGAP, "[pip]"},
 		{"unknown", first + pip + "index-strategy='PrivateSentinel'", "", StatusWEAK, "unconfirmed"},
-		{"complex command table", first + "pip={other={a=1},index-strategy='PrivateSentinel'}", "", StatusWEAK, "unconfirmed"},
 		{"session protects both", unsafe + pip + unsafe, "first-index", StatusWEAK, "UV_INDEX_STRATEGY"},
 		{"session overrides command", pip + first, "unsafe-best-match", StatusGAP, "UV_INDEX_STRATEGY"},
 		{"session overrides command too", pip + first, "unsafe-first-match", StatusGAP, "UV_INDEX_STRATEGY"},
@@ -78,5 +77,66 @@ func TestUVIndexStrategy(t *testing.T) {
 		if (row.Status == StatusGAP) != installed {
 			t.Errorf("uv installed %v, no file: %+v", installed, row)
 		}
+	}
+}
+
+func TestUVIndexStrategyLayers(t *testing.T) {
+	const good = "index-strategy='first-index'\n"
+	const bad = "index-strategy='unsafe-first-match'\n"
+	const pip = "[pip]\n"
+	for _, tc := range []struct {
+		name, user, system, xdg, key, value, want string
+	}{
+		{"inherit default", "", bad, "", "", "", StatusGAP},
+		{"inherit command", good, pip + bad, "", "", "", StatusGAP},
+		{"protect command only", pip + good, bad, "", "", "", StatusGAP},
+		{"replace default", good, bad, "", "", "", StatusWEAK},
+		{"replace command", pip + good, pip + bad, "", "", "", StatusWEAK},
+		{"system disabled", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "1", StatusWEAK},
+		{"system enabled", good, pip + bad, "", "UV_NO_SYSTEM_CONFIG", "false", StatusGAP},
+		{"session beats both", bad, pip + bad, "", "UV_INDEX_STRATEGY", "first-index", StatusWEAK},
+		{"xdg command", good, good, pip + bad, "", "", StatusGAP},
+		{"xdg replaces system file", "", pip + bad, good, "", "", StatusWEAK},
+		{"xdg not searched", "", bad, good, "XDG_CONFIG_DIRS", "/missing", StatusGAP},
+		{"desktop search", good, good, pip + bad, "XDG_CONFIG_DIRS", "/missing:/etc/xdg", StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+				files: map[string]string{
+					"/home/u/.config/uv/uv.toml": "no-build=true\nexclude-newer='48 hours'\n" + tc.user,
+					"/etc/uv/uv.toml":            tc.system,
+				},
+			}
+			if tc.xdg != "" {
+				s.files["/etc/xdg/uv/uv.toml"] = tc.xdg
+			}
+			if tc.key != "" {
+				s.env = map[string]string{tc.key: tc.value}
+			}
+			r, _ := d631Run(t, s)
+			assertCountInvariant(t, r)
+			row := zfu3Row(r, "uv dependency-confusion gate")
+			if row.Status != tc.want || (r.ExitCode(false, "config") == 1) != (tc.want == StatusGAP) {
+				t.Errorf("got %+v want %s", row, tc.want)
+			}
+		})
+	}
+}
+
+func TestUVUnparsedIndexTable(t *testing.T) {
+	// A complex command table leaves the index unconfirmed. The age
+	// check independently reports a GAP for the unreadable cutoff.
+	s := d631Setup{
+		tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+		files: map[string]string{"/home/u/.config/uv/uv.toml": "no-build=true\nexclude-newer='48 hours'\nindex-strategy='first-index'\npip={other={a=1},index-strategy='PrivateSentinel'}"},
+	}
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "uv dependency-confusion gate")
+	if row.Status != StatusWEAK || !strings.Contains(row.Detail, "[pip] index-strategy unconfirmed") || strings.Contains(row.Detail, "PrivateSentinel") {
+		t.Errorf("%+v", row)
+	}
+	if age := findRow(t, r, "uv age gate"); age.Status != StatusGAP {
+		t.Errorf("%+v", age)
 	}
 }
