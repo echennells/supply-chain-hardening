@@ -1529,12 +1529,16 @@ func (c *runCtx) checkPip() {
 	}
 
 	if pipOK {
+		var other []string
 		for _, cmd := range []string{"pip", "pip3"} {
 			if i, path, _ := c.shellHit(cmd, nil); i >= 0 && (path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(py)) {
-				for _, name := range []string{"pip native age gate", "pip source-build blocking"} {
-					c.limitGate(name, StatusWEAK, "checked python3 -m pip; "+cmd+" on PATH may select a different installation")
-				}
-				break
+				other = append(other, cmd)
+			}
+		}
+		if len(other) != 0 {
+			detail := strings.Join(other, " and ") + " on PATH may select a different installation; checked python3 -m pip"
+			for _, name := range pipRows {
+				c.limitPipGate(name, StatusWEAK, detail)
 			}
 		}
 	}

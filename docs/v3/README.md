@@ -257,8 +257,11 @@ predict what a future shell, wrapper or command line will run.
   age settings. Silence gives no guarantee for a global command.
 - A project registry can supply different release metadata to npm or
   pnpm. A configured waiting period alone cannot establish package age.
-- pip can choose a different interpreter or apply command-specific
-  cutoffs. A fixed date remains WEAK because it needs refreshing.
+- Verification asks `python3 -m pip` about its settings. If `pip` or
+  `pip3` on PATH could select a different installation, both pip rows
+  explain that risk. Verification does not run those other commands.
+  Use `--verbose` to see all reasons, including any existing GAP.
+  A fixed date remains WEAK because it needs refreshing.
   A relative cutoff taken from the session is STATIC. A failed or
   truncated query leaves that session check unconfirmed.
   PARSED means pip reported the date. PRESENT can mean only a file

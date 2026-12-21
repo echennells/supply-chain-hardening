@@ -378,3 +378,54 @@ func TestYarnCorepackSelectionEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestPipPathKeepsReasons(t *testing.T) {
+	const fixed = "global.uploaded-prior-to='2026-12-06T00:00:00Z'\ninstall.only-binary=':all:'\n"
+	for _, tc := range []struct {
+		name, config, installed, mismatch string
+	}{
+		{"same directory", fixed, "pip pip3", ""},
+		{"pip elsewhere", fixed, "pip3", "pip"},
+		{"pip3 elsewhere", fixed, "pip", "pip3"},
+		{"both elsewhere", fixed, "", "pip pip3"},
+		{"already gaps", "global.uploaded-prior-to='P1D'\n", "", "pip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"python3": {
+					"-m pip --version":                   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
+					"-m pip config list --log /dev/null": tc.config,
+				}},
+				env:   map[string]string{"PATH": "/opt/PrivateSentinel/bin:/usr/bin"},
+				files: map[string]string{},
+			}
+			for _, cmd := range strings.Fields(tc.installed) {
+				s.files["/usr/bin/"+cmd] = "#!/bin/sh\n"
+			}
+			control, _ := d631Run(t, s)
+			for _, cmd := range strings.Fields(tc.mismatch) {
+				s.files["/opt/PrivateSentinel/bin/"+cmd] = "#!/bin/sh\n"
+			}
+			r, ran := d631Run(t, s)
+			assertCountInvariant(t, r)
+			for _, cmd := range []string{"pip", "pip3"} {
+				if _, ok := ran[cmd]; ok {
+					t.Fatal("ran " + cmd)
+				}
+			}
+			for _, gate := range pipRows {
+				before, after := findRow(t, control, gate), findRow(t, r, gate)
+				if after.Status != before.Status || after.Evidence != before.Evidence || !strings.Contains(after.Detail, before.Detail) || strings.Contains(after.Detail, "PrivateSentinel") {
+					t.Errorf("original %+v, new %+v", before, after)
+				}
+				if tc.mismatch == "" {
+					if strings.Contains(after.Detail, "on PATH") {
+						t.Errorf("unexpected warning: %+v", after)
+					}
+				} else if !strings.Contains(after.Detail, strings.ReplaceAll(tc.mismatch, " ", " and ")+" on PATH") || strings.Count(after.Detail, "python3 -m pip") != 1 {
+					t.Errorf("missing or duplicate interpreter warning: %+v", after)
+				}
+			}
+		})
+	}
+}
