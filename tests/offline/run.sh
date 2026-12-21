@@ -4,6 +4,7 @@ set -eu
 : "${IMAGE:?supply the local image}" "${TOOLS:?supply the staged tools directory}" "${SCH_BIN:?supply the sch build}"
 test "$(id -u)" != 0
 test -x "$SCH_BIN"
+python3 -I -B tests/offline/prepare.py --check-pip "$TOOLS/pip.whl"
 export UV_BIN="$TOOLS/uv"
 sh tests/uv/run.sh
 

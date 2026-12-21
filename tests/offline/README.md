@@ -11,12 +11,15 @@ From the project root on Linux amd64, choose a new directory on a
 filesystem where the test binaries can run. Use rootless Podman.
 
 ```sh
+(
+set -eu
 scratch=$(mktemp -d)
 export TOOLS="$scratch/tools" SCH_BIN="$scratch/sch" IMAGE=localhost/sch-selection:check
 CGO_ENABLED=0 go build -trimpath -o "$SCH_BIN" ./cmd/sch
 python3 -I -B tests/offline/prepare.py "$TOOLS"
 podman build -t "$IMAGE" tests/offline
 sh tests/offline/run.sh
+)
 ```
 
 Each Linux check runs unprivileged with a private home, a read-only

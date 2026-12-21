@@ -54,6 +54,7 @@ jobs:
         run: |
           echo "Revision $GITHUB_SHA"
           go build -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
+          python3 -I -B tests/offline/test_prepare.py
           python3 -I -B tests/offline/prepare.py "$RUNNER_TEMP/selection-tools"
       - name: Build disposable Linux image
         if: runner.os == 'Linux'

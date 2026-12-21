@@ -5,16 +5,27 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
+
+
+PIP_SHA256 = "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"
+
+
+def check_digest(path, digest):
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise SystemExit(f"Wrong SHA-256 for {path.name}")
 
 
 def download(path, url, digest):
     path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
-                    "--max-time", "90", "--output", path, url], check=True)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-        raise SystemExit(f"Wrong SHA-256 for {path.name}")
-    path.chmod(0o644)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
+                        "--max-time", "90", "--output", staged, url], check=True)
+        check_digest(staged, digest)
+        staged.chmod(0o644)
+        staged.replace(path)
 
 
 def prepare(target):
@@ -41,15 +52,24 @@ def prepare(target):
         return
     download(target / "pip.whl", base +
              "81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl",
-             "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb")
+             PIP_SHA256)
     manifest = Path("internal/composer/composer.sha256").read_text()
+    (target / "composer").mkdir()
+    (target / "composer").chmod(0o755)
     for line in manifest.splitlines():
         version, digest = line.split()
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
             raise SystemExit("Invalid Composer version")
+        (target / "composer" / version).mkdir()
+        (target / "composer" / version).chmod(0o755)
         download(target / "composer" / version / "composer.phar",
                  f"https://getcomposer.org/download/{version}/composer.phar", digest)
 
 
 if __name__ == "__main__":
-    prepare(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-pip":
+        check_digest(Path(sys.argv[2]), PIP_SHA256)
+    elif len(sys.argv) == 2 and sys.argv[1] != "--check-pip":
+        prepare(Path(sys.argv[1]))
+    else:
+        raise SystemExit("usage: prepare.py DIRECTORY | --check-pip WHEEL")
