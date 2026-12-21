@@ -163,6 +163,23 @@ launcher or an interpreter it locates cannot be inspected, even if
 the account has execute permission. Verification does not inspect every workspace or
 predict what a future shell, wrapper or command line will run.
 
+- Bun reads install settings under `[install]` in the user bunfig. A key
+  with the same name under `[test]` does not protect installations. The
+  verifier recognizes simple quoted keys, dotted assignments and flat
+  inline tables. Complex TOML can leave a setting unconfirmed.
+- In `uv.toml`, set `exclude-newer` and `no-build` at the top level.
+  Check `[pip]` separately. For example, a shorter `exclude-newer` there
+  can let `uv pip install` choose a younger wheel while `uv lock` observes
+  the top-level wait. A date without a time includes the named day
+  through the following local midnight. Use a timestamp with an explicit
+  offset when the exact boundary matters.
+- Poetry and Bundler use whole days. A 71-hour policy therefore writes a
+  three-day wait. Check the registry's timestamps and any existing lockfile.
+  In offline tests, Poetry 2.5.3 and Bundler 4.1.2 both chose an older
+  release for a fresh lock with timestamps. Both allowed a newer release
+  when timestamps were missing and both kept a previously locked newer
+  version. A matching configuration alone cannot confirm the age of the
+  packages already in a lockfile.
 - A Yarn workspace can have its own scripts and build exceptions. Check
   the project version pin as well as the installed version. For scripts
   and build approvals, verification stops at the nearest `yarn.lock`,
