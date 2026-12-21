@@ -104,6 +104,12 @@ func tomlLine(line string, depth int) (string, int, bool) {
 }
 
 func readToolTOML(body string) toolTOML {
+	return readTOMLSettings(body, false)
+}
+
+// When missing keys inherit, an unrecognized escaped name cannot be
+// skipped. The tool can decode it into a key or table we check.
+func readTOMLSettings(body string, inherit bool) toolTOML {
 	t := toolTOML{}
 	table := ""
 	// Keep a multiline array or inline table together. Its fields
@@ -130,6 +136,9 @@ func readToolTOML(body string) toolTOML {
 			pending.Reset()
 		}
 		if line[0] == '[' {
+			if inherit && strings.ContainsRune(line, '\\') {
+				return nil
+			}
 			table = "?" // nested, array or unrecognized table
 			if strings.HasSuffix(line, "]") {
 				if name := tomlName(line[1 : len(line)-1]); name != "" {
@@ -144,6 +153,9 @@ func readToolTOML(body string) toolTOML {
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
+		}
+		if inherit && strings.ContainsRune(k, '\\') {
+			return nil
 		}
 		scope := table
 		if prefix, rest, dotted := strings.Cut(k, "."); dotted {

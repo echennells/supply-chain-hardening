@@ -186,7 +186,11 @@ predict what a future shell, wrapper or command line will run.
   `[pip]` cutoff can still shorten the wait after a home-only apply.
   Check the file named in the age row. On uv 0.11.16 and later,
   `UV_NO_SYSTEM_CONFIG=1` skips system settings, including protections
-  supplied only there. In uv 0.13.15, `UV_NO_BUILD=false` leaves a
+  supplied only there. If uv cannot report a version, verification
+  cannot rely on those system settings while this switch is set.
+  Files over 256 KiB and escaped TOML key names can also leave settings
+  unresolved. Check the effective settings for both commands in a trusted
+  directory. In uv 0.13.15, `UV_NO_BUILD=false` leaves a
   file's build restriction in place.
   A file that cannot be read safely or parsed may still affect uv.
   Verification reports a GAP when the user file or a standard

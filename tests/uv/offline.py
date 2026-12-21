@@ -36,6 +36,8 @@ def observe(server, env, case, lock_cutoff, pip_cutoff):
         p = run(env, "/opt/sch", "verify", "--json", *flags, exits=(0, 1))
         report = json.loads(p.stdout)
         age, = [r for r in report["rows"] if r["protection"] == "uv age gate"]
+        build, = [r for r in report["rows"] if r["protection"] == "uv sdist builds blocked"]
+        assert build["status"] == "WEAK" and build["evidence"] == "PRESENT"
         other = [r["protection"] for r in report["rows"] if r != age and r["status"] == "GAP"]
         assert not other, ("unrelated GAP", other)
         rows.append(age)
@@ -54,8 +56,7 @@ def observe(server, env, case, lock_cutoff, pip_cutoff):
 
 
 def experiment():
-    if not __debug__ or os.geteuid() == 0:
-        raise SystemExit("requires assertions and an unprivileged account")
+    assert os.geteuid() != 0, "requires an unprivileged account"
     home = Path("/home/lab")
     assert Path.home() == home and not any(home.iterdir())
     files = [p for p in (Path("/etc/uv/uv.toml"), Path("/etc/xdg/uv/uv.toml")) if p.exists()]
@@ -93,11 +94,14 @@ def experiment():
                                    "system disabled", cutoff, cutoff)
                 override = observe(server, dict(env, UV_EXCLUDE_NEWER="48 hours"),
                                    "session cutoff", "48h", "48h")
+                # This variable cannot cancel a file's no-build restriction.
+                false_build = observe(server, dict(env, UV_NO_SYSTEM_CONFIG="1", UV_NO_BUILD="false"),
+                                      "file still blocks builds", cutoff, cutoff)
                 os.chdir(home)
         finally:
             server.shutdown()
 
-    for choice, row, exits in (disabled, override):
+    for choice, row, exits in (disabled, override, false_build):
         assert choice == "1.0" and row["status"] == "WEAK" and exits == [0, 0]
     choice, row, exits = inherited
     assert choice == "2.0", "the command override did not select the young release"

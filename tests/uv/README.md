@@ -35,6 +35,10 @@ ten days and one day ago. Each resolution must contact this index.
 | System file disabled | 1.0 (ten days) | WEAK | 0 and 0 |
 | Session cutoff of 48 hours | 1.0 (ten days) | WEAK | 0 and 0 |
 
+A fourth control adds `UV_NO_BUILD=false` to the system-disabled
+case. Both commands must still show the file's build restriction and
+the verifier must keep the source-build row at WEAK with PRESENT evidence.
+
 The test fails on unrelated gaps. WEAK with PRESENT evidence reflects
 what the verifier can establish from the settings. Only the test actually
 resolves a package. It covers this command, version and source combination.

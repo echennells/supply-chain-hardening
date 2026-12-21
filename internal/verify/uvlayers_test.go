@@ -102,7 +102,7 @@ func TestUVRenderedPolicy(t *testing.T) {
 	var user uvFile
 	for _, f := range files {
 		if f.Name == render.UserPrefix+string(selfcheck.UV) {
-			user = uvFile{"user uv.toml", readToolTOML(string(f.Data))}
+			user = uvFile{"user uv.toml", readTOMLSettings(string(f.Data), true)}
 		}
 	}
 	if user.values == nil {
@@ -123,7 +123,7 @@ func TestUVRenderedPolicy(t *testing.T) {
 			if tc.session != "" {
 				c.env = map[string]string{"UV_EXCLUDE_NEWER": tc.session}
 			}
-			c.checkUVSettings(uvLayers{user, uvFile{"system uv.toml", readToolTOML(tc.system)}}, "0.13.15")
+			c.checkUVSettings(uvLayers{user: user, system: uvFile{"system uv.toml", readTOMLSettings(tc.system, true)}}, "0.13.15")
 			for _, name := range uvRows {
 				row := findRow(t, *c.report, name)
 				want := StatusWEAK
@@ -149,6 +149,108 @@ func TestUVSessionReplacesSkippedSettings(t *testing.T) {
 		row := findRow(t, r, uvRows[i])
 		if row.Status != want || strings.Contains(row.Detail, "/etc/uv/uv.toml") {
 			t.Errorf("want %s from session, got %+v", want, row)
+		}
+	}
+}
+
+// An unknown version may read the system file or skip it. Only the
+// checks that rely on its keys should change.
+func TestUVUncertainSystemOptOut(t *testing.T) {
+	const age = "exclude-newer='48 hours'\n"
+	const build = "no-build=true\n"
+	const safe = age + build + "index-strategy='first-index'\n"
+	for _, tc := range []struct {
+		name, output, system, user string
+		success, session           bool
+		gaps                       string
+	}{
+		{"failed", "uv 0.11.15", safe, "", false, false, "build age index"},
+		{"empty", "", safe, "", true, false, "build age index"},
+		{"unparsed", "unknown", safe, age, true, false, "build index"},
+		{"protected user", "", safe, safe, true, false, ""},
+		{"user with command override", "", safe + "[pip]\nexclude-newer='0 hours'\n", safe, true, false, "age"},
+		{"session and user cover all", "", safe, build, true, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"uv": {}},
+				env:   map[string]string{"UV_NO_SYSTEM_CONFIG": "1"},
+				files: map[string]string{"/etc/uv/uv.toml": tc.system},
+				answer: func(tool string, env []string, args string) (string, bool, bool) {
+					return tc.output, tc.success, tool == "uv" && args == "--version"
+				},
+			}
+			if tc.user != "" {
+				s.files["/home/u/.config/uv/uv.toml"] = tc.user
+			}
+			if tc.session {
+				s.env["UV_EXCLUDE_NEWER"], s.env["UV_INDEX_STRATEGY"] = "48 hours", "first-index"
+			}
+			r, _ := d631Run(t, s)
+			for i, key := range []string{"build", "age", "index"} {
+				row := findRow(t, r, uvRows[i])
+				gap := strings.Contains(tc.gaps, key)
+				if (row.Status == StatusGAP) != gap || strings.Contains(row.Detail, "UV_NO_SYSTEM_CONFIG") != gap {
+					t.Errorf("%s gap expected %v, got %+v", key, gap, row)
+				}
+			}
+			for _, mode := range []string{"any", "config"} {
+				if (r.ExitCode(false, mode) == 1) != (tc.gaps != "") {
+					t.Errorf("%s exit disagrees with expected gaps %q", mode, tc.gaps)
+				}
+			}
+		})
+	}
+}
+
+func TestUVUnresolvedKeyInheritance(t *testing.T) {
+	const safe = "no-build=true\nexclude-newer='48 hours'\nindex-strategy='first-index'\n"
+	for _, tc := range []struct {
+		name, user, gate string
+	}{
+		{"age", `"exclude\u002dnewer"='0 hours'`, "uv age gate"},
+		{"build", `"no\u002dbuild"=false`, "uv sdist builds blocked"},
+		{"index", `"index\u002dstrategy"='unsafe-first-match'`, "uv dependency-confusion gate"},
+		{"command", `["p\u0069p"]` + "\nexclude-newer='0 hours'", "uv age gate"},
+		{"dotted", `"p\u0069p".exclude-newer='0 hours'`, "uv age gate"},
+		{"byte order mark", "\ufeffexclude-newer='0 hours'", "uv age gate"},
+		{"value", `cache-dir="dir\u002dname"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+				files: map[string]string{"/etc/uv/uv.toml": safe, "/home/u/.config/uv/uv.toml": tc.user},
+			}
+			r, _ := d631Run(t, s)
+			if tc.gate != "" && findRow(t, r, tc.gate).Status != StatusGAP {
+				t.Errorf("missed override for %s", tc.gate)
+			}
+			if (r.ExitCode(false, "config") == 1) != (tc.gate != "") {
+				t.Errorf("wrong configuration exit for %q", tc.gate)
+			}
+		})
+	}
+}
+
+func TestUVSkippedConfigDirectory(t *testing.T) {
+	s := d631Setup{
+		tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+		files: map[string]string{
+			"/home/u/.config/uv/uv.toml": "no-build=true\nexclude-newer='48 hours'\nindex-strategy='first-index'\n",
+			"/work/config/uv/uv.toml":    "[pip]\nexclude-newer='0 hours'\n",
+		},
+		env: map[string]string{"XDG_CONFIG_DIRS": "/work/config"},
+	}
+	for _, off := range []bool{false, true} {
+		if off {
+			s.env["UV_NO_SYSTEM_CONFIG"] = "true"
+		}
+		r, _ := d631Run(t, s)
+		for _, gate := range uvRows {
+			row := findRow(t, r, gate)
+			if (row.Status == StatusGAP) == off || strings.Contains(row.Detail, "XDG_CONFIG_DIRS") == off {
+				t.Errorf("system disabled %t, got %+v", off, row)
+			}
 		}
 	}
 }

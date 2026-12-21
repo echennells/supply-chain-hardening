@@ -476,7 +476,7 @@ var codeSwitches = []codeSwitch{
 		}},
 	{name: "XDG_CONFIG_DIRS", exact: true, file: true, does: "uv reads the uv.toml in a directory that lists", rows: uvRows,
 		present: func(c *runCtx, _ []string) bool {
-			return c.configDirsHold(uvConfigDirs(c.env["XDG_CONFIG_DIRS"]), "uv", "uv.toml")
+			return !c.uvNoSystemConfig() && c.configDirsHold(uvConfigDirs(c.env["XDG_CONFIG_DIRS"]), "uv", "uv.toml")
 		}},
 }
 
@@ -620,9 +620,10 @@ func unsafeUVIndex(strategy string) bool {
 }
 
 func (c *runCtx) uvNoSystemConfig() bool {
-	if c.uvVer == nil || c.uvVer.Less(policy.MustVersion("0.11.16")) {
-		return false
-	}
+	return c.uvVer != nil && !c.uvVer.Less(policy.MustVersion("0.11.16")) && c.uvSystemOptOut()
+}
+
+func (c *runCtx) uvSystemOptOut() bool {
 	// Only drop inherited settings on an explicit true value. uv
 	// 0.13.15 also accepts n and f as false and rejects padded values.
 	switch strings.ToLower(c.env["UV_NO_SYSTEM_CONFIG"]) {

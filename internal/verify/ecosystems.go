@@ -1036,17 +1036,21 @@ type uvFile struct {
 }
 
 type uvLayers struct {
-	user, system uvFile
+	user, system    uvFile
+	systemUncertain bool
 }
 
 // Resolve the default and [pip] keys independently. A missing key
 // permits inheritance. An unreadable file never proves a key absent.
 func (u uvLayers) setting(key string) (uvFile, bool) {
-	for _, file := range []uvFile{u.user, u.system} {
-		_, present := file.values[key]
-		if present || file.values == nil {
-			return file, present
+	if _, present := u.user.values[key]; present || u.user.values == nil {
+		return u.user, present
+	}
+	if _, present := u.system.values[key]; present || u.system.values == nil {
+		if u.systemUncertain {
+			return uvFile{"system uv.toml (UV_NO_SYSTEM_CONFIG support unknown)", nil}, false
 		}
+		return u.system, present
 	}
 	return uvFile{"uv.toml", toolTOML{}}, false
 }
@@ -1061,7 +1065,7 @@ func (c *runCtx) uvFile(dir string, rootFile bool) uvFile {
 		data, ok = c.readUserFile(path)
 	}
 	if ok {
-		return uvFile{path, readToolTOML(string(data))}
+		return uvFile{path, readTOMLSettings(strings.TrimPrefix(string(data), "\ufeff"), true)}
 	}
 	if c.mayExist(dir, "uv.toml") {
 		return uvFile{path, nil}
@@ -1116,7 +1120,7 @@ func (c *runCtx) checkUVIndex(layers uvLayers) {
 	} {
 		file, present := layers.setting(scope.key)
 		if file.values == nil {
-			problems = append(problems, "cannot check inherited "+scope.name+" index-strategy in system uv.toml")
+			problems = append(problems, "cannot check inherited "+scope.name+" index-strategy in "+trust.Quote(file.path))
 			continue
 		}
 		if !present {
@@ -1157,11 +1161,15 @@ func (c *runCtx) checkUV() {
 		c.absRow("uv", "uv not installed")
 		return
 	}
-	verOut, _ := c.runTool(bin, c.childEnv, "--version")
-	ver, verStr, _ := probe.ExtractSemver(firstLine(verOut))
-
-	c.uvVer = ver
-	layers := uvLayers{c.uvFile(filepath.Join(c.xdg, "uv"), false), c.uvSystemFile()}
+	var verStr string
+	if out, ok := c.runTool(bin, c.childEnv, "--version"); ok {
+		c.uvVer, verStr, _ = probe.ExtractSemver(firstLine(out))
+	}
+	layers := uvLayers{
+		user:            c.uvFile(filepath.Join(c.xdg, "uv"), false),
+		system:          c.uvSystemFile(),
+		systemUncertain: c.uvVer == nil && c.uvSystemOptOut(),
+	}
 	c.checkUVSettings(layers, verStr)
 
 	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
