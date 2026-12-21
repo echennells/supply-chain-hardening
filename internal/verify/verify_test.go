@@ -1434,3 +1434,40 @@ func composerTestCooldown(data []byte) map[string]any {
 	cd, _ := parseComposerFile(data).policy["cooldown"].(map[string]any)
 	return cd
 }
+
+func TestRootUVSettingScope(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"quoted", "'no-build' = true\n", StatusWEAK},
+		{"unrelated", "[other]\nno-build = true\n", StatusGAP},
+		{"pip only", "[pip]\nno-build = true\n", StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc", "/etc/uv")
+			tr.File("/etc/uv/uv.toml", tc.body, 0, 0, 0o644)
+			r, err := trust.Open(tr.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			rep := Run(Options{
+				Resolver: r,
+				Allow:    root.DefaultAllowlist(),
+				Policy:   trust.Root(),
+				EUID:     0,
+				Now:      fixedNow,
+				RunToolFn: func(string, []string, ...string) (string, bool) {
+					t.Fatal("root mode invoked a tool")
+					return "", false
+				},
+			})
+			assertCountInvariant(t, rep)
+			if row := findRow(t, rep, "uv system config"); row.Status != tc.want {
+				t.Errorf("%+v want %s", row, tc.want)
+			}
+		})
+	}
+}

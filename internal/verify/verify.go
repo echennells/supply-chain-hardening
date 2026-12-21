@@ -1614,7 +1614,7 @@ func (c *runCtx) checkRootConfigFiles() {
 		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
 	})
 	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build = true", func(b []byte) bool {
-		return uvNoBuildRe.Match(b)
+		return readToolTOML(string(b))["no-build"] == "true"
 	})
 	if c.wantEnvLayer && zshenvLayer() {
 		c.checkZshenvBlockRow()

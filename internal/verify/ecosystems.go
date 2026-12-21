@@ -936,7 +936,7 @@ func (c *runCtx) checkBun() {
 		bunPath = filepath.Join(x, ".bunfig.toml")
 	}
 	data, hasCfg := c.readUserFile(bunPath)
-	body := string(data)
+	settings := readToolTOML(string(data))
 
 	switch {
 	case !verOK || !hasVer:
@@ -945,7 +945,7 @@ func (c *runCtx) checkBun() {
 	case ver.Less(policy.MustVersion("1.2.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
 			fmt.Sprintf("bun %s ignores ignoreScripts (added in bun 1.2.0)", verStr), rowMeta{class: ClassToolchain})
-	case hasCfg && bunIgnoreScriptsRe.MatchString(body):
+	case hasCfg && settings["install.ignoreScripts"] == "true":
 		c.report.add(StatusWEAK, EvidencePresent, "bun install scripts blocked",
 			fmt.Sprintf("bun %s and %s sets ignoreScripts = true (bun has no config readback; file presence only)", verStr, trust.Quote(bunPath)),
 			rowMeta{})
@@ -955,7 +955,7 @@ func (c *runCtx) checkBun() {
 	}
 
 	wantSec := policy.BunMinReleaseAgeSeconds(c.wantHours)
-	bunAge, hasBunAge := findTOMLInt(body, "minimumReleaseAge")
+	bunAge, ageErr := strconv.Atoi(settings["install.minimumReleaseAge"])
 	switch {
 	case !verOK || !hasVer:
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
@@ -963,7 +963,7 @@ func (c *runCtx) checkBun() {
 	case ver.Less(policy.MustVersion("1.3.0")):
 		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
 			fmt.Sprintf("bun %s has no minimumReleaseAge (added in bun 1.3.0)", verStr), rowMeta{class: ClassToolchain})
-	case hasCfg && hasBunAge && bunAge >= wantSec:
+	case hasCfg && ageErr == nil && bunAge >= wantSec:
 		c.report.add(StatusWEAK, EvidencePresent, "bun install age gate",
 			fmt.Sprintf("bun %s and %s sets minimumReleaseAge = %d (want >= %d; bun has no config readback; file presence only)", verStr, trust.Quote(bunPath), bunAge, wantSec),
 			rowMeta{})
@@ -1026,13 +1026,7 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 
 // ---- 5. uv ----
 
-var (
-	tomlStrRe          = regexp.MustCompile(`(?m)^\s*([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"`)
-	tomlIntRe          = regexp.MustCompile(`(?m)^\s*([A-Za-z0-9_-]+)\s*=\s*([0-9]+)\s*(?:#.*)?$`)
-	uvNoBuildRe        = regexp.MustCompile(`(?m)^\s*no-build\s*=\s*true\b`)
-	bunIgnoreScriptsRe = regexp.MustCompile(`(?m)^\s*ignoreScripts\s*=\s*true\b`)
-	pipDurDaysRe       = regexp.MustCompile(`^P([0-9]+)D$`)
-)
+var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
 
 func (c *runCtx) checkUV() {
 	_, bin, ok := c.findTool("uv")
@@ -1059,10 +1053,11 @@ func (c *runCtx) checkUV() {
 			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
 		return
 	}
+	settings := readToolTOML(body)
 	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
 		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
 			"caller environment disables no-build via UV_NO_BUILD (value omitted)", rowMeta{class: ClassConfig})
-	} else if uvNoBuildRe.MatchString(body) {
+	} else if settings["no-build"] == "true" {
 		c.report.add(StatusWEAK, EvidencePresent, "uv sdist builds blocked",
 			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(srcPath)), rowMeta{})
 	} else {
@@ -1071,7 +1066,7 @@ func (c *runCtx) checkUV() {
 	}
 
 	// Cutoff parsing & staleness detection (honor UV_EXCLUDE_NEWER env override).
-	cutoff := findTOMLString(body, "exclude-newer")
+	cutoff := settings.text("exclude-newer")
 	cutSrc, cutEnv := srcPath, false
 	if ev := strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]); ev != "" {
 		cutoff = ev
@@ -1079,7 +1074,17 @@ func (c *runCtx) checkUV() {
 	}
 	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
 
-	if strings.EqualFold(findTOMLString(body, "index-strategy"), "first-index") {
+	// uv lock uses the top-level cutoff. uv pip can select a different
+	// cutoff from [pip]. A stronger command setting cannot fix the default.
+	if _, present := settings["pip.exclude-newer"]; present && !cutEnv {
+		pip := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
+		pip.gradeCutoffRow("uv age gate", ver, verStr, srcPath, settings.text("pip.exclude-newer"), true, false, EvidencePresent)
+		if pip.report.Rows[0].Status == StatusGAP {
+			c.limitGate("uv age gate", StatusGAP, "check the separate [pip] exclude-newer setting for uv pip")
+		}
+	}
+
+	if strings.EqualFold(settings.text("index-strategy"), "first-index") {
 		c.report.add(StatusWEAK, EvidencePresent, "uv dependency-confusion gate",
 			fmt.Sprintf("%s sets index-strategy = \"first-index\" (also uv's default)", trust.Quote(srcPath)), rowMeta{})
 	}
@@ -2498,26 +2503,6 @@ func parsePosFloat(s string) (float64, error) {
 		return 0, fmt.Errorf("invalid number")
 	}
 	return f, nil
-}
-
-func findTOMLString(body, key string) string {
-	for _, m := range tomlStrRe.FindAllStringSubmatch(body, -1) {
-		if m[1] == key {
-			return m[2]
-		}
-	}
-	return ""
-}
-
-func findTOMLInt(body, key string) (int, bool) {
-	for _, m := range tomlIntRe.FindAllStringSubmatch(body, -1) {
-		if m[1] == key {
-			if n, err := strconv.Atoi(m[2]); err == nil {
-				return n, true
-			}
-		}
-	}
-	return 0, false
 }
 
 func parseYAMLKeyVal(body, key string) string {
