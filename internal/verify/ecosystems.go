@@ -1079,8 +1079,12 @@ func (c *runCtx) checkUV() {
 	if _, present := settings["pip.exclude-newer"]; present && !cutEnv {
 		pip := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
 		pip.gradeCutoffRow("uv age gate", ver, verStr, srcPath, settings.text("pip.exclude-newer"), true, false, EvidencePresent)
-		if pip.report.Rows[0].Status == StatusGAP {
+		command := pip.report.Rows[0]
+		if command.Status == StatusGAP {
 			c.limitGate("uv age gate", StatusGAP, "check the separate [pip] exclude-newer setting for uv pip")
+		} else {
+			row := &c.report.Rows[len(c.report.Rows)-1]
+			row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
 		}
 	}
 
@@ -1110,6 +1114,25 @@ func (c *runCtx) checkUV() {
 	}
 }
 
+// Only whole hours and days in simple uv spans are comparable here.
+// Keep other units and compound durations unconfirmed.
+var uvSpan = regexp.MustCompile(`^(?:([0-9]+) *(h|hours?|days?)|P([0-9]+)D)$`)
+
+func uvSpanHours(s string) (int, bool) {
+	m := uvSpan.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(m[1]+m[3], 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	if m[3] != "" || strings.HasPrefix(m[2], "day") {
+		n *= 24
+	}
+	return int(n), uint64(int(n)) == n
+}
+
 // gradeCutoffRow grades the age-gate cutoff val, read from srcPath. fromEnv
 // says val came from the session's environment (srcPath is then the
 // variable's name): it is graded by name, and its value is never printed,
@@ -1126,9 +1149,8 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		return
 	}
 	// Relative span (e.g. "48 hours") for uv >= 0.9.17.
-	if isUV && strings.HasSuffix(val, " hours") {
-		hStr := strings.TrimSpace(strings.TrimSuffix(val, " hours"))
-		if h, err := strconv.Atoi(hStr); err == nil {
+	if isUV {
+		if h, parsed := uvSpanHours(val); parsed {
 			if ver != nil && ver.Less(policy.MustVersion("0.9.17")) {
 				c.report.add(StatusGAP, evidence, protection,
 					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17)", verStr, quoted),
@@ -1155,6 +1177,13 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 	if !ok || (!isUV && !pipClockOK(val)) {
 		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
+		return
+	}
+	// uv includes the named day, ending at the next local midnight.
+	// UTC midnight at its start cannot establish a sufficient wait.
+	if isUV && len(val) == len("2006-01-02") && (c.opts.Now.IsZero() || c.opts.Now.Sub(ts) >= time.Duration(c.wantHours)*time.Hour) {
+		c.report.add(StatusWEAK, evidence, protection,
+			trust.Quote(srcPath)+" includes the named day through the next local midnight. Check the effective cutoff manually", rowMeta{})
 		return
 	}
 	shown := ts.UTC().Format(time.RFC3339)

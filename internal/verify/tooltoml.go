@@ -44,35 +44,68 @@ func (t toolTOML) put(key, value string) {
 	t[key] = value
 }
 
-// Support flat inline tables of bare booleans and numbers. Splitting
-// arbitrary strings on commas would treat their contents as settings.
+// Consume one complete field at a time. A comma in a quoted value
+// or a nested table must never start another top-level assignment.
+var inlineField = regexp.MustCompile(`^\s*([a-zA-Z0-9_-]+|"[a-zA-Z0-9_-]+"|'[a-zA-Z0-9_-]+')\s*=\s*("[^"\\]*"|'[^']*'|[a-zA-Z0-9_-]+)\s*(?:,|$)`)
+
 func (t toolTOML) inline(table, value string) {
-	if !strings.HasSuffix(value, "}") || strings.ContainsAny(value, "\"'[]") {
+	if !strings.HasSuffix(value, "}") {
 		return
 	}
-	for field := range strings.SplitSeq(value[1:len(value)-1], ",") {
-		k, v, ok := strings.Cut(field, "=")
-		if ok && tomlName(k) != "" {
-			t.put(table+"."+tomlName(k), strings.TrimSpace(v))
+	fields := toolTOML{}
+	rest := strings.TrimSpace(value[1 : len(value)-1])
+	for rest != "" {
+		m := inlineField.FindStringSubmatch(rest)
+		if m == nil {
+			// A complex pip table could replace a protective default.
+			if table == "pip" {
+				t.put("pip.exclude-newer", "")
+			}
+			return
+		}
+		fields.put(table+"."+tomlName(m[1]), m[2])
+		rest = strings.TrimSpace(rest[len(m[0]):])
+	}
+	for k, v := range fields {
+		t.put(k, v)
+	}
+}
+
+// Ignore comments outside strings. Refuse multiline strings instead of
+// interpreting lines inside their values as settings or table headers.
+func tomlLine(line string) (string, bool) {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			} else if ch == '\\' && quote == '"' {
+				i++
+			}
+		} else if ch == '#' {
+			return strings.TrimSpace(line[:i]), true
+		} else if ch == '"' || ch == '\'' {
+			if i+2 < len(line) && line[i+1] == ch && line[i+2] == ch {
+				return "", false
+			}
+			quote = ch
 		}
 	}
+	return strings.TrimSpace(line), quote == 0
 }
 
 func readToolTOML(body string) toolTOML {
 	t := toolTOML{}
 	table := ""
 	for line := range strings.Lines(body) {
-		line = strings.TrimSpace(line)
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		// Don't mistake content in multiline strings for a new table
-		// or a setting. Unsupported files cannot establish protection.
-		if strings.Contains(line, `"""`) || strings.Contains(line, "'''") {
+		line, ok := tomlLine(line)
+		if !ok {
 			return nil
 		}
-		line, _, _ = strings.Cut(line, "#")
-		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
 		if line[0] == '[' {
 			table = "?" // nested, array or unrecognized table
 			if strings.HasSuffix(line, "]") {
@@ -103,7 +136,7 @@ func readToolTOML(body string) toolTOML {
 		v = strings.TrimSpace(v)
 		if scope != "" {
 			name = scope + "." + name
-		} else if name == "install" && strings.HasPrefix(v, "{") {
+		} else if (name == "install" || name == "pip") && strings.HasPrefix(v, "{") {
 			t.inline(name, v)
 			continue
 		}

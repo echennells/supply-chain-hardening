@@ -48,3 +48,57 @@ func TestBunAndUVSettingsScope(t *testing.T) {
 		})
 	}
 }
+
+func TestToolTOMLScopes(t *testing.T) {
+	for _, tc := range []struct{ name, body, key, want string }{
+		{"inline nested", "install = { cache = { disable = false, ignoreScripts = true, minimumReleaseAge = 172800, disableManifest = false } }", "install.ignoreScripts", ""},
+		{"inline quoted", "install = { 'ignoreScripts' = true, auto = \"disable\" }", "install.ignoreScripts", "true"},
+		{"inline quoted value", "install = { registry = 'x, ignoreScripts = true, y' }", "install.ignoreScripts", ""},
+		{"inline cutoff", "pip = { exclude-newer = '0 hours' }", "pip.exclude-newer", "'0 hours'"},
+		{"inline dot", "pip = { 'exclude.newer' = '0 hours' }", "pip.exclude-newer", ""},
+		{"trailing comment", "no-build = true # \"\"\"\n", "no-build", "true"},
+		{"trailing table comment", "[install] # '''\nignoreScripts=true", "install.ignoreScripts", "true"},
+		{"conflict", "[install]\nignoreScripts=false\n'ignoreScripts'=true", "install.ignoreScripts", ""},
+		{"index", "'index-strategy'='first-index'\n[other]\nindex-strategy='different'", "index-strategy", "'first-index'"},
+		{"index in other table", "[other]\nindex-strategy='first-index'", "index-strategy", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readToolTOML(tc.body)[tc.key]; got != tc.want {
+				t.Errorf("%s = %q, want %q", tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUVSeparateCutoffs(t *testing.T) {
+	const main = "exclude-newer='48 hours'\n"
+	const pip = main + "[pip]\nexclude-newer="
+	for _, tc := range []struct{ name, body, env, status, detail string }{
+		{"inline", main + "pip = { exclude-newer = '0 hours' }", "", StatusGAP, "[pip]"},
+		{"day", pip + "'1 day'", "", StatusGAP, "[pip]"},
+		{"hour", pip + "'24h'", "", StatusGAP, "[pip]"},
+		{"duration", pip + "'P1D'", "", StatusGAP, "[pip]"},
+		{"unknown", pip + "'private-marker-928'", "", StatusWEAK, "manually"},
+		{"date", pip + "'2026-12-06'", "", StatusWEAK, "local"},
+		{"date for both", "exclude-newer='2026-12-06'", "", StatusWEAK, "local"},
+		{"session wins", pip + "'0 hours'", "48 hours", StatusWEAK, "UV_EXCLUDE_NEWER"},
+		{"session short", pip + "'48 hours'", "1 day", StatusGAP, "UV_EXCLUDE_NEWER"},
+		{"short default", "exclude-newer='1 day'\n[pip]\nexclude-newer='48 hours'", "", StatusGAP, "shorter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{
+				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
+				files: map[string]string{"/home/u/.config/uv/uv.toml": tc.body},
+			}
+			if tc.env != "" {
+				s.env = map[string]string{"UV_EXCLUDE_NEWER": tc.env}
+			}
+			r, _ := d631Run(t, s)
+			assertCountInvariant(t, r)
+			row := findRow(t, r, "uv age gate")
+			if row.Status != tc.status || !strings.Contains(row.Detail, tc.detail) || strings.Contains(row.Detail, "private-marker-928") {
+				t.Errorf("%+v want %s and %s", row, tc.status, tc.detail)
+			}
+		})
+	}
+}
