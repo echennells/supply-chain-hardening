@@ -97,7 +97,7 @@ report format from a Node 22 test container: [verify-json-example.json](verify-j
 | `result.ok` | Rows whose status is `OK`: verified at the row's evidence level. |
 | `result.na_design` | `N/A` rows with evidence `BYDESIGN`: this host's configuration (or this job) never asked for it. |
 | `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
-| `result.tools_seen` | The tools that at least one `OK`, `WEAK` or `GAP` row judged, in row order: the first word of the row's protection, with `Socket Firewall` as `sfw`. Rows about the run or the host are not tools: `env layer propagation`, `env JVM user home`, `hardening run record`, `ci id-token exposure`, the `<token> coverage` rows, and `python startup hooks`, a scan that runs wherever a system Python is. `npq` and `sfw`, whose absence is itself a `GAP` row on `role`, count only when they are installed. |
+| `result.tools_seen` | Tool names in row order for graded checks. Host and session checks are excluded. A listing can include a tool whose query was withheld. Read each row’s evidence and detail to see what was established. |
 | `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `STATIC`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
 
 When saving a host report, also save the command options and process exit
@@ -110,11 +110,10 @@ versions.
 The counts are tallied from `rows`, so they always add up:
 `gaps + weaks + ok + na_design + na_absent` is the number of rows.
 
-**Read `tools_seen` before `gaps`.** An empty `tools_seen` means no package
-manager was checked, whatever `gaps` says: a host with nothing installed has
-`"gaps": 0` too. `ok` can be 1 there, from the `python startup hooks` scan. Then
-compare `tools_seen` with the package managers the host or job is supposed to
-have.
+**Read `tools_seen` before `gaps`.** Compare the list with the package
+managers you expected. An empty tool list can coexist with zero gaps.
+An OK host or file check alone cannot confirm tool behavior. Root home
+verification deliberately leaves `tools_seen` empty.
 
 ## Run it from the shell you want checked
 
@@ -174,31 +173,25 @@ nothing is a `GAP` of that class too: no configuration makes it run.
 
 ## Don't run it on a host you suspect is compromised
 
-The verifier starts `python3` and `pip`, and a malicious wheel's `.pth` or
-`sitecustomize.py` hook runs on every interpreter start. Microsoft and JFrog both warn
-against starting Python in an environment suspected of the LiteLLM compromise. If you
-think a host is already affected, inspect it with tools that don't start that
-interpreter, from a known-clean machine where possible, and rebuild rather than verify.
+As a regular user, `sch preflight`, `sch apply` and `sch verify` can
+start Python while querying pip or Poetry. Python startup can execute
+code from an installed package, including through a `.pth` file or
+`sitecustomize.py`. The v3 host verifier does not scan Python startup hooks
+before these queries. A pip configuration check cannot establish the
+integrity of the interpreter or its installed modules. Root runs no
+package tools.
 
-Before its first normal Python start, the verifier reads the site-packages directories
-of the interpreters it is about to run, as plain files, and warns on stderr about any
-startup hook that nothing vouches for. The same finding is a WEAK `python startup hooks`
-row. Hooks it recognises are listed in an OK row instead: files unchanged from a Debian
-package, and `.pth` lines that match what setuptools, virtualenv/uv or an editable
-install generate. Matching a line says nothing about the module it imports, so read
-that list too. To find an interpreter's directories it asks the interpreter with
-`-I -S`, which skips `site` and so runs no hook. None of this shows the host is clean,
-and the checks after it still start Python.
+If you suspect a compromise, avoid starting that interpreter. Inspect
+the installation from a known-clean environment.
 
-## It never runs code a checkout supplies
+<a id="it-never-runs-code-a-checkout-supplies"></a>
+## How the verifier handles a checkout
 
-Run it from inside a project and it reports what that project's own config
-changes. It does that without running the project's code, so it is safe to run
-in a repo you have not reviewed. The rule: **each tool is asked about itself
-from `/`, and what a project changes is read from its files** (or through an
-option that names the directory, such as `dotnet nuget config
---working-directory`). A tool still runs in the project only where it was
-measured to read nothing there but settings.
+Run verification inside the project whose settings you want checked.
+The v3 host verifier queries tools from `/` and reads project files
+separately. A tool may have an option that names the directory to inspect,
+such as `dotnet nuget config --working-directory`. The working directory
+alone cannot isolate a tool from installed code or startup hooks.
 
 **Which copy `sch verify` asks (v3, decisions 66 and 67).** It asks the copy
 of each tool the shell would run. It searches the session's `PATH` as it is, entry by entry, as
