@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
-	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 )
 
 // Recognize a direct venv launcher or pip's long-path shell trampoline.
@@ -24,13 +24,13 @@ func poetryInterpreter(head string) string {
 	}
 	path := line[2:]
 	if path == "/bin/sh" {
-		cmd, _, ended := strings.Cut(rest, "\n")
+		cmd, tail, ended := strings.Cut(rest, "\n")
 		const prefix, suffix = "'''exec' ", " \"$0\" \"$@\""
-		if !ended || !strings.HasPrefix(cmd, prefix) || !strings.HasSuffix(cmd, suffix) {
+		if !ended || !strings.HasPrefix(tail, "' '''\n") || !strings.HasPrefix(cmd, prefix) || !strings.HasSuffix(cmd, suffix) {
 			return ""
 		}
 		path = strings.TrimSuffix(strings.TrimPrefix(cmd, prefix), suffix)
-		if len(path) > 1 && path[0] == '\'' && path[len(path)-1] == '\'' {
+		if len(path) > 1 && (path[0] == '\'' || path[0] == '"') && path[len(path)-1] == path[0] {
 			path = path[1 : len(path)-1]
 		} else if strings.ContainsAny(path, " \t") {
 			return ""
@@ -93,17 +93,45 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	if py == "" || filepath.Base(bin) != "bin" || filepath.Dir(py) != bin || c.projectDir(bin) {
 		return nil
 	}
-	if _, err := r.ResolveExec(py, pol); err != nil {
+	interp, err := r.OpenExec(py, pol)
+	if err != nil {
+		return nil
+	}
+	defer interp.Close()
+	if c.projectDir(filepath.Dir(interp.Path())) {
+		return nil
+	}
+
+	// Python can prefer a second pyvenv.cfg beside the executable.
+	d, err := r.OpenDir(bin, pol)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	if m, err := safefs.Stat(d, "pyvenv.cfg"); err != nil || m.Kind != safefs.Missing {
 		return nil
 	}
 	base := filepath.Dir(bin)
-	cfg, err := probe.ReadSmallFile(r, pol, filepath.Join(base, "pyvenv.cfg"), 16384)
+	parent, err := r.OpenDir(base, pol)
 	if err != nil {
+		return nil
+	}
+	defer parent.Close()
+	m, cfg, err := safefs.ReadFile(parent, "pyvenv.cfg", 16384)
+	if err != nil || m.Kind != safefs.Regular {
 		return nil
 	}
 	sub := poetrySite(cfg)
 	if sub == "" {
 		return nil
+	}
+	// Reject stale config when either the launcher or the resolved
+	// executable explicitly names a different Python minor version.
+	for _, path := range []string{py, interp.Path()} {
+		name := filepath.Base(path)
+		if name != "python" && name != "python3" && sub != "lib/"+name+"/site-packages" {
+			return nil
+		}
 	}
 	site := filepath.Join(base, sub)
 	dir, err := r.OpenDir(site, pol)
@@ -124,6 +152,9 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	record := ""
 	for _, name := range names {
 		n := strings.ToLower(name)
+		if n == "poetry.egg-info" || n == "poetry.dist-info" {
+			return nil
+		}
 		if strings.HasPrefix(n, "poetry-") && (strings.HasSuffix(n, ".dist-info") || strings.HasSuffix(n, ".egg-info")) {
 			if record != "" || !strings.HasSuffix(name, ".dist-info") {
 				return nil

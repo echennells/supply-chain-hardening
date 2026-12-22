@@ -13,6 +13,16 @@ func TestPoetryFileOnly(t *testing.T) {
 	const site = v + "/lib/python3.12/site-packages/"
 	const meta = "Metadata-Version: 2.1\nName: poetry\nVersion: "
 	for _, tc := range []struct{ name, version, status, reason string }{
+		{"direct mismatch", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"resolved mismatch", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"versionless egg", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"versionless wheel", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"shared site", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"duplicate version", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"project target", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"ambiguous policy", "2.3.0", StatusGAP, "min-release-age"},
+		{"competing cfg", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"linked cfg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"ordinary", "2.5.3", StatusWEAK, "2.5.3"},
 		{"threshold", "2.4.0", StatusWEAK, "2.4.0"},
 		{"old", "2.3.0", StatusGAP, "2.3.0"},
@@ -35,6 +45,27 @@ func TestPoetryFileOnly(t *testing.T) {
 				conf:              "[solver]\nmin-release-age = 2\n",
 			}}
 			switch tc.name {
+			case "competing cfg":
+				s.files[v+"/bin/pyvenv.cfg"] = "include-system-site-packages = true\n"
+			case "linked cfg":
+				s.files["/work/ws/pyvenv.cfg"] = s.files[v+"/pyvenv.cfg"]
+				delete(s.files, v+"/pyvenv.cfg")
+				s.links[v+"/pyvenv.cfg"] = "/work/ws/pyvenv.cfg"
+			case "direct mismatch":
+				s.files[v+"/bin/poetry"] = "#!" + py + ".13\n"
+				s.files[py+".13"] = "#!/bin/sh\n"
+			case "resolved mismatch":
+				delete(s.files, py)
+				s.links[py] = "/usr/bin/python3.13"
+				s.files["/usr/bin/python3.13"] = "#!/bin/sh\n"
+			case "versionless egg":
+				s.files[site+"Poetry.egg-info/PKG-INFO"] = meta + "2.5.3\n"
+			case "versionless wheel":
+				s.files[site+"poetry.dist-info/METADATA"] = meta + "2.5.3\n"
+			case "shared site":
+				s.files[v+"/pyvenv.cfg"] = "version = 3.12.3\ninclude-system-site-packages = true\n"
+			case "duplicate version":
+				s.files[md] = meta + "2.3.0\nVersion: 2.5.3\n"
 			case "duplicate":
 				s.files[site+"poetry-2.3.0.dist-info/METADATA"] = meta + "2.3.0\n"
 			case "missing":
@@ -43,8 +74,17 @@ func TestPoetryFileOnly(t *testing.T) {
 				s.files[v+"/bin/poetry"] = "#!/bin/sh\nexit 0\n"
 			case "malformed":
 				s.files[md] = meta + "PRIVATE_MARKER\n"
+			case "ambiguous policy":
+				s.files[site+"poetry.egg-info/PKG-INFO"] = meta + "2.5.3\n"
+				delete(s.files, conf)
+			case "project target":
+				delete(s.files, py)
+				s.links[py] = "/work/ws/python3"
+				s.files["/work/ws/python3"] = "#!/bin/sh\n"
+				s.files["/work/ws/.git"] = "fixture"
+				fallthrough
 			case "long launcher":
-				s.files[v+"/bin/poetry"] = "#!/bin/sh\n'''exec' '" + py + "' \"$0\" \"$@\"\n"
+				s.files[v+"/bin/poetry"] = "#!/bin/sh\n'''exec' '" + py + "' \"$0\" \"$@\"\n' '''\n"
 			case "short policy":
 				delete(s.files, md)
 				s.files[conf] = "[solver]\nmin-release-age = 1\n"
@@ -54,9 +94,34 @@ func TestPoetryFileOnly(t *testing.T) {
 			}
 			r, seen := d631Run(t, s)
 			row := findRow(t, r, "poetry publish-age gate")
-			if len(seen) != 0 || row.Status != tc.status || row.Evidence != EvidencePresent || !strings.Contains(row.Detail, tc.reason) || strings.Contains(row.Detail, "PRIVATE_MARKER") {
+			if row.Status == StatusGAP {
+				want := ClassConfig
+				if tc.name == "old" {
+					want = ClassToolchain
+				}
+				for i, got := range r.Rows {
+					if got.Protection == row.Protection && r.gapClass(i) != want {
+						t.Errorf("wrong GAP class: %s", r.gapClass(i))
+					}
+				}
+			}
+			if len(seen) != 0 || row.Status != tc.status || row.Evidence != EvidencePresent || !strings.Contains(row.Detail, tc.reason) || strings.Contains(d54Text(t, r), "PRIVATE_MARKER") {
 				t.Errorf("queries %d, row %+v", len(seen), row)
 			}
 		})
+	}
+}
+
+// pip 24.0 distlib form for an environment under Application Support.
+func TestPoetryTrampoline(t *testing.T) {
+	const py = "/home/u/Library/Application Support/pypoetry/venv/bin/python3"
+	const prefix, suffix = "#!/bin/sh\n'''exec' \"", "\" \"$0\" \"$@\"\n' '''\n"
+	if got := poetryInterpreter(prefix + py + suffix); got != py {
+		t.Errorf("literal path = %q", got)
+	}
+	for _, head := range []string{prefix + py + strings.TrimSuffix(suffix, "' '''\n"), prefix + "/$HOME/bin/python3" + suffix, "#!/bin/sh\nexec python3\n"} {
+		if poetryInterpreter(head) != "" {
+			t.Error("accepted opaque command")
+		}
 	}
 }
