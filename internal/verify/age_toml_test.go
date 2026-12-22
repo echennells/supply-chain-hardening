@@ -5,6 +5,8 @@ package verify
 import (
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 func TestAgeTOMLExits(t *testing.T) {
@@ -138,5 +140,37 @@ func TestCooldownDuration(t *testing.T) {
 		if got := cargoPeriodSeconds(tc.text); got != tc.seconds {
 			t.Errorf("%q: %d, want %d", tc.text, got, tc.seconds)
 		}
+	}
+}
+
+func TestPoetryInTemporaryDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		marker, policy bool
+		exit           int
+	}{
+		{"no project", false, false, 0},
+		{"no project policy", true, false, 0},
+		{"untrusted policy", true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{hours: 48, workDir: "/tmp/work", files: map[string]string{
+				"/usr/bin/poetry":                "#!/bin/sh\n",
+				testPoetryDir() + "/config.toml": "solver.min-release-age=7\n",
+			}, prep: func(tr *testfs.Tree) {
+				tr.Dir("/tmp", 0, 0, 01777)
+				tr.Dir("/tmp/work", testfs.UID, testfs.UserGID, 0700)
+				if tc.marker {
+					tr.File("/tmp/work/pyproject.toml", "[project]\n", testfs.UID, testfs.UserGID, 0600)
+				}
+				if tc.policy {
+					tr.File("/tmp/work/poetry.toml", "solver.min-release-age=7\n", testfs.UID, testfs.UserGID, 0600)
+				}
+			}}
+			rep, _ := d631Run(t, s)
+			if rep.ExitCode(false, "config") != tc.exit {
+				t.Error(findRow(t, rep, "poetry publish-age gate"))
+			}
+		})
 	}
 }

@@ -311,11 +311,18 @@ func (c *runCtx) poetryProjectGap(want int) bool {
 		return false
 	}
 	for depth := 0; depth < 64; depth++ {
-		if c.mayExist(dir, "pyproject.toml") {
-			if !c.mayExist(dir, "poetry.toml") {
+		// A writable ancestor such as /tmp prevents a trusted read.
+		// Metadata alone can still establish absence. Never use it to
+		// authorize reading a policy that does exist.
+		_, markerErr := c.opts.Resolver.LookForChild(filepath.Join(dir, "pyproject.toml"))
+		if !isNotExist(markerErr) {
+			path := filepath.Join(dir, "poetry.toml")
+			if _, err := c.opts.Resolver.LookForChild(path); isNotExist(err) {
 				return false
+			} else if err != nil || markerErr != nil {
+				return true
 			}
-			data, ok := c.readUserFile(filepath.Join(dir, "poetry.toml"))
+			data, ok := c.readUserFile(path)
 			days, valid := poetryAge(data, want)
 			return !ok || !valid || days < want
 		}
