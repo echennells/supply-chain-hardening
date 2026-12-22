@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -98,6 +99,21 @@ func pythonVenvConfig(cfg []byte) (shared bool, version string, ok bool) {
 	return shared, version, ok
 }
 
+// A dangling link is an entry. The child's working directory can make
+// its target resolve differently. Only a missing entry proves absence.
+func (c *runCtx) pythonEntry(dir, name string) safefs.Kind {
+	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy.WithoutProcessPaths())
+	if err != nil {
+		return safefs.Other
+	}
+	defer h.Close()
+	m, err := safefs.Stat(h, name)
+	if err != nil {
+		return safefs.Other
+	}
+	return m.Kind
+}
+
 // An executable-adjacent ._pth file can re-enable automatic site
 // processing before the isolated query begins (MEASURED, Linux CPython
 // 3.11–3.14, 2026-12-22). Check the selected and resolved paths first.
@@ -106,8 +122,8 @@ func (c *runCtx) pythonPathOverride(exe string) bool {
 	if !ok || !pythonPath(exe) || !pythonPath(f.Path) {
 		return true
 	}
-	return c.mayExist(filepath.Dir(exe), filepath.Base(exe)+"._pth") ||
-		f.Path != exe && c.mayExist(filepath.Dir(f.Path), filepath.Base(f.Path)+"._pth")
+	return c.pythonEntry(filepath.Dir(exe), filepath.Base(exe)+"._pth") != safefs.Missing ||
+		f.Path != exe && c.pythonEntry(filepath.Dir(f.Path), filepath.Base(f.Path)+"._pth") != safefs.Missing
 }
 
 func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
@@ -126,16 +142,15 @@ func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 		return false
 	}
 	// Do not guess when an interpreter-local config takes precedence.
-	if _, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(binDir, "pyvenv.cfg"), 16384); !errors.Is(err, fs.ErrNotExist) {
+	if c.pythonEntry(binDir, "pyvenv.cfg") != safefs.Missing {
 		return false
 	}
-	cfg, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, filepath.Join(base, "pyvenv.cfg"), 16384)
-	shared := errors.Is(err, fs.ErrNotExist)
+	shared := true
 	var sites []string
-	if !shared {
-		if err != nil {
-			return false
-		}
+	switch c.pythonEntry(base, "pyvenv.cfg") {
+	case safefs.Missing:
+	case safefs.Regular:
+		cfg := c.readPythonRecord(filepath.Join(base, "pyvenv.cfg"), 16384)
 		shared, _, ok = pythonVenvConfig(cfg)
 		if !ok {
 			return false
@@ -145,6 +160,8 @@ func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 			return false
 		}
 		l.Sites = l.Shared
+	default:
+		return false
 	}
 	user := shared && !slices.Contains(env, "PYTHONNOUSERSITE=1")
 	if user {
@@ -198,7 +215,7 @@ func (s *pythonStartup) stock(path string) bool {
 	default:
 		return false
 	}
-	b, err := probe.ReadSmallFile(s.c.opts.Resolver, trust.Root(), path, 4096)
+	b, err := probe.ReadSmallFile(s.c.opts.Resolver, trust.Root().WithoutProcessPaths(), path, 4096)
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != digest {
 		return false
 	}
@@ -223,7 +240,7 @@ func (s *pythonStartup) dir(p string, kind pythonDirKind) bool {
 		return false
 	}
 	s.dirs--
-	h, err := s.c.opts.Resolver.OpenDir(p, s.c.opts.Policy)
+	h, err := s.c.opts.Resolver.OpenDir(p, s.c.opts.Policy.WithoutProcessPaths())
 	if errors.Is(err, fs.ErrNotExist) {
 		return kind != pythonAddedDir
 	}
@@ -271,7 +288,7 @@ func (s *pythonStartup) systemModule(path string) bool {
 	if !strings.Contains(filepath.Base(path), ".") {
 		path = filepath.Join(path, "__init__.py")
 	}
-	h, err := s.c.opts.Resolver.OpenFile(path, trust.Root())
+	h, err := s.c.opts.Resolver.OpenFile(path, trust.Root().WithoutProcessPaths())
 	if err != nil {
 		return false
 	}

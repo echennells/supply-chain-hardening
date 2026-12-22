@@ -60,7 +60,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	if c.isRoot {
 		return nil
 	}
-	r, pol := c.opts.Resolver, c.opts.Policy
+	r, pol := c.opts.Resolver, c.opts.Policy.WithoutProcessPaths()
 	f, err := r.OpenFile(launcher, pol)
 	if err != nil {
 		return nil
@@ -85,12 +85,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	}
 
 	// Python can prefer a second pyvenv.cfg beside the executable.
-	d, err := r.OpenDir(bin, pol)
-	if err != nil {
-		return nil
-	}
-	defer d.Close()
-	if m, err := safefs.Stat(d, "pyvenv.cfg"); err != nil || m.Kind != safefs.Missing {
+	if c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
 		return nil
 	}
 	base := filepath.Dir(bin)
@@ -167,7 +162,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 // Check ownership and mode through the same descriptor as the read.
 // Redirected records cannot identify an installation at this path.
 func (c *runCtx) readPythonRecord(path string, limit int64) []byte {
-	f, err := c.opts.Resolver.OpenFile(path, c.opts.Policy)
+	f, err := c.opts.Resolver.OpenFile(path, c.opts.Policy.WithoutProcessPaths())
 	if err != nil {
 		return nil
 	}

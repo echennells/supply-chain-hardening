@@ -33,8 +33,17 @@ func TestPipStartupSafety(t *testing.T) {
 		{"linked-addition", map[string]string{"/home/u/site/extra.pth": "/home/u/extra\n", "/home/u/other/module.py": hook}, false, true},
 		{"linked-record", map[string]string{"/home/u/other.pth": "# inert\n"}, false, true},
 		{"adjacent", map[string]string{"/usr/bin/python3._pth": "import site\n"}, false, true},
-		{"path-depth", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 80) + "b\n"}, false, true},
-		{"path-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("missing\n", 256)}, false, true},
+		{"adjacent-link", nil, false, true},
+		{"resolved-override", map[string]string{"/usr/bin/python3.12": "#!/bin/sh\n", "/usr/bin/python3.12._pth": "import site\n"}, false, true},
+		{"cfg-link", nil, false, true},
+		{"bin-cfg-link", nil, false, true},
+		{"cfg-redirect", map[string]string{"/home/u/alternate": "include-system-site-packages = false\n"}, false, true},
+		{"proc-site", nil, false, true},
+		{"static-site", map[string]string{"/home/u/real/module.py": "# ordinary\n"}, false, false},
+		{"path-depth", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 60) + "b\n", "/home/u/site/" + strings.Repeat("a/", 60) + "b/m.py": "# inert"}, false, true},
+		{"path-shallow", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 10) + "b\n", "/home/u/site/" + strings.Repeat("a/", 10) + "b/m.py": "# inert"}, false, false},
+		{"path-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("extra\n", 130), "/home/u/site/extra/m.py": "# inert"}, false, true},
+		{"path-within-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("extra\n", 8), "/home/u/site/extra/m.py": "# inert"}, false, false},
 		{"helper-pth", map[string]string{"/home/u/site/_distutils_hack.pth": hook}, false, true},
 		{"line-separators", map[string]string{"/home/u/site/extra.pth": "# comment\u2028import private_marker\n"}, false, true},
 		{"carriage-return", map[string]string{cfg: "include-system-site-packages = true\rinclude-system-site-packages = false\n"}, false, true},
@@ -58,6 +67,20 @@ func TestPipStartupSafety(t *testing.T) {
 			normal, discovery := 0, 0
 			s := d631Setup{tools: map[string]map[string]string{"python3": {"-m pip --version": "pip 26.3.1\n", "-m pip config list --log /dev/null": "global.uploaded-prior-to='P3D'\nglobal.only-binary=':all:'\n"}}, files: tc.files}
 			switch tc.name {
+			case "adjacent-link":
+				s.links = map[string]string{"/usr/bin/python3._pth": "/missing"}
+			case "resolved-override":
+				s.links = map[string]string{"/usr/bin/python3": "python3.12"}
+			case "cfg-link":
+				s.links = map[string]string{cfg: "/missing"}
+			case "bin-cfg-link":
+				s.links = map[string]string{"/usr/bin/pyvenv.cfg": "/missing"}
+			case "cfg-redirect":
+				s.links = map[string]string{cfg: "/home/u/alternate"}
+			case "proc-site":
+				s.links = map[string]string{"/home/u/site": "/proc/self/cwd/site"}
+			case "static-site":
+				s.links = map[string]string{"/home/u/site": "real"}
 			case "linked-addition":
 				s.links = map[string]string{"/home/u/extra": "/home/u/other"}
 			case "linked-record":
@@ -81,7 +104,7 @@ func TestPipStartupSafety(t *testing.T) {
 			}
 			r, _ := d631Run(t, s)
 			wantDiscovery := 1
-			if tc.name == "adjacent" {
+			if tc.name == "adjacent" || tc.name == "adjacent-link" || tc.name == "resolved-override" {
 				wantDiscovery = 0
 			}
 			if discovery != wantDiscovery || (tc.block && normal != 0) || (!tc.block && normal != 2) {

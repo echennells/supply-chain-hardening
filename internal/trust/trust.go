@@ -43,6 +43,16 @@ type Policy struct {
 	// noChown: decision 21 read-only preview (preflight / --dry-run): checks
 	// every non-mutating precondition and skips fchownat so ctime is untouched.
 	noChown bool
+	// noProcessPaths also applies as links are expanded during the walk.
+	noProcessPaths bool
+}
+
+// WithoutProcessPaths refuses the conventional process and descriptor
+// namespaces. Use this when inspecting a path that a child in another
+// working directory will reopen. Normal installation links remain valid.
+func (p Policy) WithoutProcessPaths() Policy {
+	p.noProcessPaths = true
+	return p
 }
 
 // Root is the policy for root: every component must be root's.
@@ -538,6 +548,9 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			continue
 		}
 		path := join(cur.path, c)
+		if p.noProcessPaths && (path == "/proc" || path == "/dev/fd" || path == "/dev/stdin" || path == "/dev/stdout" || path == "/dev/stderr") {
+			return nil, "", failed(path, "process-dependent path", nil)
+		}
 		var st unix.Stat_t
 		if err := unix.Fstatat(cur.fd, c, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return nil, "", lookupError(path, err)

@@ -66,7 +66,11 @@ the search path and enable automatic site processing even with `-S`.
 If the paths pass this check, sch uses `-I -S -B` to ask the interpreter
 for the system and virtual environment layouts. It checks `pyvenv.cfg`
 relative to the interpreter path and includes the user and system sites
-when enabled. The site policy is independent of version metadata.
+when enabled. A link at either startup configuration file leaves the
+layout unconfirmed, even if its target appears to be missing. Checks on
+these paths and the site directories reject lookups through `/proc` or
+process file descriptors. The site policy is independent of version
+metadata.
 A normal pip query on the selected interpreter can therefore see a
 user-installed pip and a virtual environment's own `pip.conf`.
 

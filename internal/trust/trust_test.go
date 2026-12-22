@@ -79,6 +79,32 @@ func sameInode(t *testing.T, tr *testfs.Tree, h *trust.Handle, p string) {
 	}
 }
 
+func TestWithoutProcessPaths(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/usr/lib", "/proc/self/cwd", "/dev/fd")
+	tr.Link("/usr/lib/site", "../../proc/self/cwd", 0, 0)
+	tr.Link("/usr/lib/fd", "/dev/fd", 0, 0)
+	tr.Link("/usr/lib/static", "/usr/lib", 0, 0)
+	r := resolver(t, tr)
+	pol := trust.User(u)
+	strict := pol.WithoutProcessPaths()
+	for _, p := range []string{"/proc/self/cwd", "/usr/lib/site", "/usr/lib/fd"} {
+		h, err := r.OpenDir(p, pol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+		if h, err := r.OpenDir(p, strict); err == nil || errors.Is(err, fs.ErrNotExist) {
+			if h != nil {
+				h.Close()
+			}
+			t.Fatalf("ambiguous path %q accepted or reported absent", p)
+		}
+	}
+	h, err := r.OpenDir("/usr/lib/static", strict)
+	accepted(t, h, err, "/usr/lib")
+}
+
 func TestTrustedChainControl(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/etc/profile.d")
