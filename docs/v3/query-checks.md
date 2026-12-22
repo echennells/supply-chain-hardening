@@ -63,10 +63,11 @@ the command selected by the user's session.
 Before launching Python, sch checks both the selected executable and its
 resolved location for an adjacent `._pth` file. Such a file can change
 the search path and enable automatic site processing even with `-S`.
-If the paths pass this check, sch uses `-I -S -B` to ask the interpreter
-for the system and virtual environment layouts. It checks `pyvenv.cfg`
-relative to the interpreter path and includes the user and system sites
-when enabled. A link at either startup configuration file leaves the
+It also checks the environment record `pyvenv.cfg` before the first
+query because Python can consult it during path initialization. If
+these checks pass, sch uses `-I -S -B` to ask the interpreter for the
+system and virtual environment layouts. It includes the user and
+system sites when enabled. A link at either startup configuration file leaves the
 layout unconfirmed, even if its target appears to be missing. Checks on
 these paths and the site directories reject lookups through `/proc` or
 process file descriptors. The site policy is independent of version

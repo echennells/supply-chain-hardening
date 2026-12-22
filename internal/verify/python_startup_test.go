@@ -34,6 +34,7 @@ func TestPipStartupSafety(t *testing.T) {
 		{"linked-record", map[string]string{"/home/u/other.pth": "# inert\n"}, false, true},
 		{"adjacent", map[string]string{"/usr/bin/python3._pth": "import site\n"}, false, true},
 		{"adjacent-link", nil, false, true},
+		{"resolved-cfg-link", map[string]string{"/opt/env/bin/python3": "#!/bin/sh\n"}, false, true},
 		{"normal-exe-link", map[string]string{"/usr/bin/python3.12": "#!/bin/sh\n"}, false, false},
 		{"process-exe-link", map[string]string{"/opt/python3": "#!/bin/sh\n"}, false, true},
 		{"static-env", map[string]string{"/opt/env/pyvenv.cfg": "include-system-site-packages = false\n", "/opt/env/bin/python3": "#!/bin/sh\n"}, false, false},
@@ -73,6 +74,8 @@ func TestPipStartupSafety(t *testing.T) {
 			switch tc.name {
 			case "adjacent-link":
 				s.links = map[string]string{"/usr/bin/python3._pth": "/missing"}
+			case "resolved-cfg-link":
+				s.links = map[string]string{"/usr/bin/python3": "/opt/env/bin/python3", "/opt/env/pyvenv.cfg": "/missing"}
 			case "process-exe-link":
 				s.links = map[string]string{"/usr/bin/python3": "alias", "/usr/bin/alias": "/proc/self/cwd/python3", "/proc/self/cwd": "/opt"}
 			case "static-env":
@@ -119,7 +122,9 @@ func TestPipStartupSafety(t *testing.T) {
 			}
 			r, _ := d631Run(t, s)
 			wantDiscovery := 1
-			if tc.name == "adjacent" || tc.name == "adjacent-link" || tc.name == "resolved-override" || tc.name == "process-exe-link" {
+			switch tc.name {
+			case "adjacent", "adjacent-link", "resolved-override", "process-exe-link",
+				"cfg-link", "bin-cfg-link", "resolved-cfg-link", "cfg-redirect", "separator", "lookalike", "ambiguous-config", "carriage-return":
 				wantDiscovery = 0
 			}
 			if discovery != wantDiscovery || (tc.block && normal != 0) || (!tc.block && normal != 2) {

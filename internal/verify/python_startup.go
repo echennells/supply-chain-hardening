@@ -163,12 +163,39 @@ func (c *runCtx) pythonPathOverride(exe string) bool {
 	if err != nil || !f.Exec || !pythonPath(exe) || !pythonPath(f.Path) {
 		return true
 	}
+	if filepath.Dir(f.Path) != filepath.Dir(exe) {
+		// An alternate prefix cannot establish the active policy, but
+		// its initialization files must also be safe to consult.
+		if _, _, ok := c.pythonSitePolicy(f.Path); !ok {
+			return true
+		}
+	}
 	return c.pythonEntry(filepath.Dir(exe), filepath.Base(exe)+"._pth") != safefs.Missing ||
 		f.Path != exe && c.pythonEntry(filepath.Dir(f.Path), filepath.Base(f.Path)+"._pth") != safefs.Missing
 }
 
+// CPython can read the environment's home setting while initializing
+// its search path even with -S. Check the selected installation before
+// discovery and any different interpreter reported by a trusted launcher.
+func (c *runCtx) pythonSitePolicy(exe string) (venv, shared, ok bool) {
+	bin := filepath.Dir(exe)
+	if c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
+		return false, false, false
+	}
+	cfg, missing := c.pythonSiteFile(filepath.Join(filepath.Dir(bin), "pyvenv.cfg"), 16384)
+	if missing {
+		return false, true, true
+	}
+	shared, _, ok = pythonVenvConfig(cfg)
+	return true, shared, ok
+}
+
 func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 	if c.isRoot || c.pythonPathOverride(py) {
+		return false
+	}
+	venv, shared, ok := c.pythonSitePolicy(py)
+	if !ok {
 		return false
 	}
 	out, ok := c.runTool(bin, env, "-I", "-S", "-B", "-c", pythonLayoutQuery)
@@ -177,22 +204,20 @@ func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 		len(l.Stdlib) == 0 || len(l.Sites) == 0 || len(l.Venv) == 0 || !pythonPath(l.Exe) {
 		return false
 	}
-	binDir := filepath.Dir(l.Exe)
-	base := filepath.Dir(binDir)
-	if c.projectDir(binDir) || l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
+	if c.projectDir(filepath.Dir(l.Exe)) {
 		return false
 	}
-	// Do not guess when an interpreter-local config takes precedence.
-	if c.pythonEntry(binDir, "pyvenv.cfg") != safefs.Missing {
-		return false
-	}
-	cfg, shared := c.pythonSiteFile(filepath.Join(base, "pyvenv.cfg"), 16384)
-	var sites []string
-	if !shared {
-		shared, _, ok = pythonVenvConfig(cfg)
+	if l.Exe != py {
+		if c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe) {
+			return false
+		}
+		venv, shared, ok = c.pythonSitePolicy(l.Exe)
 		if !ok {
 			return false
 		}
+	}
+	var sites []string
+	if venv {
 		sites = append(sites, l.Venv...)
 		if len(l.Shared) == 0 {
 			return false
