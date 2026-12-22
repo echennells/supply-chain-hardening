@@ -63,7 +63,47 @@ def run_sch(binary, home, env, *args, refuse=False, expect_exec=None):
     return result.stdout + result.stderr
 
 
-def resolve(archive, data, abandoned, skip):
+def plugin(archive, data, allowed):
+    """Load a harmless path plugin under explicit approval or the applied policy."""
+    with tempfile.TemporaryDirectory() as root:
+        work = Path(root)
+        marker = work / "activated"
+        env = dict(HOME=root, COMPOSER_HOME=str(work / "global"), PATH="/usr/bin:/bin",
+                   COMPOSER_DISABLE_NETWORK="1", FIXTURE_MARKER=str(marker))
+        (work / "global").mkdir()
+        config = json.loads(data)
+        assert config["config"]["allow-plugins"] == {}
+        if allowed:
+            config["config"]["allow-plugins"] = {"fixture/plugin": True}
+        (work / "global/config.json").write_text(json.dumps(config))
+        (work / "plugin").mkdir()
+        package = {"name": "fixture/plugin", "version": "1.0.0", "time": "2020-01-01",
+                   "type": "composer-plugin", "require": {"composer-plugin-api": "^2.0"},
+                   "autoload": {"classmap": ["Marker.php"]}, "extra": {"class": "FixtureMarker"}}
+        (work / "plugin/composer.json").write_text(json.dumps(package))
+        (work / "plugin/Marker.php").write_text(r"""<?php
+use Composer\Composer;
+use Composer\IO\IOInterface;
+use Composer\Plugin\PluginInterface;
+class FixtureMarker implements PluginInterface {
+    public function activate(Composer $composer, IOInterface $io) { touch(getenv("FIXTURE_MARKER")); }
+    public function deactivate(Composer $composer, IOInterface $io) {}
+    public function uninstall(Composer $composer, IOInterface $io) {}
+}
+""")
+        project = {"require": {"fixture/plugin": "1.0.0"},
+                   "repositories": [{"type": "path", "url": "plugin"}, {"packagist.org": False}]}
+        (work / "composer.json").write_text(json.dumps(project))
+        p = subprocess.run(["/usr/bin/php", archive, "--no-interaction", "--no-scripts", "update"],
+                           env=env, cwd=work, capture_output=True, timeout=25)
+        if allowed:
+            assert p.returncode == 0 and marker.exists(), p.stderr[-700:]
+        else:
+            assert not marker.exists() and p.returncode != 0, p.stderr[-700:]
+            assert b"fixture/plugin" in p.stderr and b"allow-plugins" in p.stderr, p.stderr[-700:]
+
+
+def resolve(archive, data, abandoned, skip, boundary=False):
     # Separate reference home. No credentials, repositories, executable
     # dependencies or installers. Only the synthetic pre-update marker runs.
     with tempfile.TemporaryDirectory() as root:
@@ -74,10 +114,12 @@ def resolve(archive, data, abandoned, skip):
         (work / "global/config.json").write_bytes(data)
         now = datetime.datetime.now(datetime.timezone.utc)
         packages = []
-        for version, days in [("1.2.0", 1), ("1.1.0", 4), ("1.0.0", 10)]:
+        ages = ([("1.2.0", 24), ("1.1.0", 60), ("1.0.9", 71.5), ("1.0.5", 80), ("1.0.0", 120)]
+                if boundary else [("1.2.0", 24), ("1.1.0", 96), ("1.0.0", 240)])
+        for version, hours in ages:
             packages.append(dict(name="fixture/library", version=version, type="metapackage",
-                                 abandoned=abandoned and days == 1,
-                                 time=(now - datetime.timedelta(days=days)).isoformat()))
+                                 abandoned=abandoned and hours == 24,
+                                 time=(now - datetime.timedelta(hours=hours)).isoformat()))
         project = {"require": {"fixture/library": "*"},
                    "repositories": [{"type": "package", "package": packages}, {"packagist.org": False}],
                    "scripts": {"pre-update-cmd": "@php -r \"touch('event');\""}}
@@ -158,6 +200,20 @@ def check(binary, archive, version, home):
         assert resolve(archive, exception, False, "")[0] == "1.2.0"
         assert invoke("verify", "--json", "--release-age-hours=168")["composer publish-age gate"]["status"] == "GAP"
     cfg.write_bytes(applied)
+    plugin(archive, applied, True)
+    plugin(archive, applied, False)
+    print("PLUGIN", version, "approved marker ran, unapproved blocked", flush=True)
+    if supports_age:
+        wait = []
+        for hours in (48, 71, 72, 73):
+            invoke("apply", "--home-only", f"--release-age-hours={hours}")
+            measured = cfg.read_bytes()
+            assert json.loads(measured)["config"]["policy"]["cooldown"]["period"] == hours * 3600
+            wait.append(resolve(archive, measured, False, "pre-update-cmd", boundary=True)[0])
+        assert wait == ["1.1.0", "1.0.9", "1.0.5", "1.0.5"], wait
+        print("WAIT composer", version, *wait, flush=True)
+        invoke("apply", *options)
+        assert cfg.read_bytes() == applied
     tool.write_bytes(tool.read_bytes() + b"\n")
     unknown = invoke("verify", "--json")
     assert unknown["composer config in effect"]["status"] == "WEAK"
