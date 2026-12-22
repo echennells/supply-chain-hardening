@@ -49,6 +49,6 @@ only these versions and operations.
 ## Linux behaviour matrix
 
 The [additional jobs](matrix/README.md) test multiple releases of the JavaScript,
-Python and Ruby tools and run separate Go, Cargo, Maven, Gradle and NuGet controls.
+Python and Ruby tools and run separate Go, Cargo, cargo-cooldown, Maven, Gradle and NuGet controls.
 The existing Composer, pip and uv checks above remain separate. The Linux jobs
 share versions of pip and uv with the matrix, so count those versions once.

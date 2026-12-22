@@ -8,7 +8,7 @@ requests to the installed verifier.
 
 Use rootless Podman, Python 3, Bash and Go on a disposable Linux amd64 runner.
 The [selection workflow](../../../.github/workflows/selection.yml) runs
-`js`, `python`, `ruby`, `go`, `cargo`, `maven`, `gradle` and `nuget`
+`js`, `python`, `ruby`, `go`, `cargo`, `cooldown`, `maven`, `gradle` and `nuget`
 independently. From the repository root, for example, run
 
 ```sh
@@ -38,15 +38,16 @@ for each supported test case. The fixture offers synthetic releases
 `1.0.0` (120 hours old), `1.1.0` (60 hours) and `2.0.0` (24 hours).
 A clean control must select `2.0.0`. The policy asks for a 71-hour minimum.
 The only eligible release is `1.0.0`, including for a rounded three-day
-wait. This tests the choice between eligible and recent releases. It cannot
-distinguish the precision of a 71-hour cutoff from a 72-hour cutoff.
+wait. Separate boundary cases test the precision of the wait.
 
 | Column | Observation |
 |---|---|
 | dated | Fresh resolution with timestamps after applying the home policy |
 | undated | Fresh resolution with the publication dates omitted |
-| locked | Reuse of the control's known young version |
+| partial | Publication date absent only for the newest release |
+| locked | Reuse of a young lock, or a hashed requirements pin for pip |
 | ordinary-pre/post/allowed-pre/post | Four dependency postinstall outcomes in order |
+| project | Project postinstall before and after policy, independent of dependency approvals |
 | age-row | The CLI's age assessment in the clean home after apply |
 
 A dash means that operation is outside the case. A passing test means
@@ -55,43 +56,81 @@ a demonstrated limitation. For instance, an older tool may install the young
 package and the verifier must report a gap. Never treat a passing matrix as a
 claim that every version enforces every protection.
 
-- **npm, pnpm and Yarn** use the installed package and registry requests.
-  Lock tests run npm ci, pnpm install --frozen-lockfile or modern Yarn install
-  --immutable. They redirect the registry endpoint in the lock to the new
-  loopback port and check that the command leaves the lock unchanged.
-  A refused locked install can still fetch the archive. The fixture checks
-  the policy error and absence of an installed package separately.
-- **Bun** uses the same fresh install and marker controls. **Deno** tests
-  its explicit `--minimum-dependency-age=P3D` option only, marked `flag`.
-  This makes no claim about a wrapper or automatic activation by sch.
-- **Dependency scripts** use one old package that touches a disposable
-  marker. The first pair has no approval. The second pair uses the same
-  explicit approval or override before and after policy, where needed.
-  npm 12 uses allowScripts, pnpm uses version-specific build approvals,
-  Bun uses trustedDependencies and modern Yarn sets YARN_ENABLE_SCRIPTS.
-  The approved pre-policy run must create the marker. `blocked` means the
-  install succeeded without the marker. `denied` records pnpm's explicit
-  ignored-build error. A tool that already blocked scripts may show no
-  change in its default state. These observations cover dependency scripts,
-  not arbitrary scripts in a checked-out project.
-- **pip and uv** install local wheels and check the fetched artifact and
-  installed metadata. **Poetry and Bundler** use lock commands. Both test
-  a local override and reuse of a prior lock. Poetry also regenerates the
-  lock. The age row describes the clean home, independently of the local
-  override, reused lock or registry missing dates. A refusal needs an
-  expected policy diagnostic. An unrelated failure cannot establish a gate.
+## Wait boundaries
+
+The `WAIT` rows give actual selections for 48, 71, 72 and 73 hours in that
+order. Two extra releases at 80 and 71.5 hours distinguish rounding to the
+next day from a wait measured in minutes or seconds.
+
+| Minimum | Whole-day tools | Finer-grained tools |
+|---|---|---|
+| 48 hours | 60 h old | 60 h old |
+| 71 hours | 80 h old | 71.5 h old |
+| 72 hours | 80 h old | 80 h old |
+| 73 hours | 120 h old | 80 h old |
+
+On releases without an effective age setting, the newest version stays
+eligible. For pip and uv, `CUTOFF` checks the timestamp in the file against
+the expected midnight UTC at apply time. It then offers wheels one hour
+before, two minutes before and two minutes after that instant. This keeps
+the expected selection independent of the hour the job starts.
+
+## Packages, scripts and locks
+
+- **JavaScript** uses the actual installed package and registry requests.
+  A single loopback endpoint serves the clean install and the frozen run.
+  The test copies the original manifest and lock byte for byte, checks that
+  the lock stays unchanged and uses separate work directories and caches.
+  npm runs `ci`, modern Yarn uses `--immutable`, Deno uses `--frozen` and
+  pnpm, Bun and Yarn Classic use `--frozen-lockfile`. If pnpm refuses the
+  lock, a second run measures the effect of project `trustLockfile: true`.
+  An archive request can precede refusal. Check the policy error and the
+  absence of installation separately.
+- **Dependency scripts** use a package old enough to install and a
+  disposable marker. The first pair of tests uses the default permissions.
+  The second uses matched approvals or overrides where needed. npm 12 uses
+  `allowScripts`, pnpm uses version-specific approvals, Bun uses
+  `trustedDependencies` and modern Yarn sets `YARN_ENABLE_SCRIPTS`.
+  The approved control must create the marker. The result `blocked` means
+  installation succeeded without the marker. The result `denied` requires
+  pnpm's ignored-build error. A separate **project script** runs from the
+  top-level manifest in the ordinary install. Its marker must appear in
+  the clean control, even when dependency scripts are blocked by default.
+- **Bun** also runs a standalone import and `bun x` against a local package
+  with a known output. Verify the fetch, output and corresponding CLI gaps.
+  **Deno** tests an explicit `--minimum-dependency-age` argument only.
+  A `flag` result makes no claim about activation by sch.
+- **pip and uv** install local wheels and exercise a dependency-free
+  source build with a harmless marker. The backend must run for each
+  command before apply. Each `SOURCE` result then identifies the command
+  and whether it still runs the backend. Both guarded installs must decline
+  the archive before download. For the tested releases the same restriction
+  applies to uv lock, while pip download, wheel and lock can still run
+  the backend. The separate `WHEEL` lines record the chosen wheel for each
+  operation with binary packages available. pip 24.0 lacks a lock command.
+  The locked column covers a hashed requirements file for pip and frozen
+  sync into a fresh environment for uv. The uv fixture also compares two
+  indexes with the default and a session override. Those indexes both
+  supply packages old enough to clear the wait.
+- **Poetry and Bundler** test a local override, reuse of a prior lock,
+  and `poetry lock --regenerate` or `bundle lock --update`. A refused
+  update requires an explicit cooldown error and unchanged lock.
+- The age grade describes the clean home. A local override, reused lock,
+  missing registry date or other command can give different results.
+  A failed command by itself cannot prove a protection worked.
 
 ## Other policy controls
 
 [Image versions](images.txt) identify the tools or SDKs for these tests.
 
-| Tool | Positive and negative controls |
+| Tool | Controls |
 |---|---|
-| Go | A test module downloads with checksum verification disabled. Fresh policy must write an active GOSUMDB setting and require the missing checksum record. Go 1.21+ also requests another toolchain with auto enabled and stays local after apply. |
-| Cargo | A local Git dependency resolves before and after apply. Only the second fetch must use the Git CLI. From a sparse registry plain Cargo fetches a pinned old crate and a recent unpinned crate despite the cooldown file. The verifier must keep the age GAP visible. No cargo-cooldown helper runs. |
-| Maven | Redirect the generated mirror to a local repository. A mismatched parent POM checksum warns under relaxed settings and fails with the generated policy. A correct checksum succeeds. |
-| Gradle | A local build configures an HTTP repository before apply's init script is loaded. With the script loaded it rejects HTTP and accepts HTTPS. Local artifacts also test dynamic versus pinned resolution. |
-| NuGet | Build an unsigned package locally. A relaxed copy of the config accepts it. The generated file must cause NU3004 with signature verification enabled. Report the NuGet version as well as the SDK version. This does not test signed feeds. |
+| Go | Observe checksum service requests with verification off, after apply, and with matching and unrelated module exceptions. On Go 1.21+ compare automatic toolchain requests with local selection. |
+| Cargo | Observe Git CLI delegation and plain Cargo selection. Separately add a native age setting to a fixture and check fresh resolution, a young pin and reuse of a young lock. The native setting is only in the test project. |
+| cargo-cooldown | The `cooldown` group builds the [pinned helper releases](cooldown.txt) from checksum-verified source using locked dependencies. With Cargo 1.100.0 compare plain Cargo, an old exact pin, fresh selection, a young exact pin and a pre-existing young lock. Every successful check must produce fresh compiler metadata. The helper is never installed on the host. |
+| Maven | Redirect the mirror to a local repository. Test a parent POM and an extension JAR independently. Each wrong checksum must warn or resolve under relaxed settings and fail under the generated settings. Correct checksums must succeed. |
+| Gradle | Compare HTTP with HTTPS repository configuration, dynamic with pinned resolution and acceptance of a changing module with rejection after loading the generated script. |
+| NuGet | Restore a local unsigned package with relaxed and required settings. Check normal home discovery with the signature variable unset, then add a project override. The refusal requires NU3004. This fixture does not test signed feeds. |
 
 ## Add a version
 

@@ -46,8 +46,8 @@ overrides, actual wheel selection and both verifier exit modes.
 ## Package manager behaviour
 
 The [Linux behaviour matrix](tests/offline/matrix/README.md) compares
-actual resolutions, lock reuse, missing timestamps, script markers and
-other tool-specific controls in disposable environments. Its expectations
+actual resolutions at four minimum waits, lock reuse, missing timestamps,
+project and dependency scripts, source builds and tool-specific controls in disposable environments. Its expectations
 include documented limitations and unsupported versions.
 
 ## GitHub Actions
