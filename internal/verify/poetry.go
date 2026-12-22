@@ -47,28 +47,9 @@ func poetryInterpreter(head string) string {
 // Only a dedicated venv has a single site directory we can associate
 // with this launcher without asking Python about its search path.
 func poetrySite(cfg []byte) string {
-	var ver string
-	isolated := false
-	for _, line := range strings.Split(string(cfg), "\n") {
-		k, v, _ := strings.Cut(line, "=")
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "include-system-site-packages":
-			if isolated || !strings.EqualFold(strings.TrimSpace(v), "false") {
-				return ""
-			}
-			isolated = true
-		case "version", "version_info":
-			if ver != "" {
-				return ""
-			}
-			ver = strings.TrimSpace(v)
-			if ver == "" || len(ver) > 32 {
-				return ""
-			}
-		}
-	}
+	shared, ver, ok := pythonVenvConfig(cfg)
 	v, err := policy.ParseVersion(ver)
-	if !isolated || err != nil || len(v) != 3 || v[0] != 3 || v[1] > 99 {
+	if !ok || shared || err != nil || len(v) != 3 || v[0] != 3 || v[1] > 99 {
 		return ""
 	}
 	return "lib/python" + v[:2].String() + "/site-packages"

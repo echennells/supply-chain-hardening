@@ -25,6 +25,7 @@ func TestPoetryFileOnly(t *testing.T) {
 		{"ambiguous policy", "2.3.0", StatusGAP, "min-release-age"},
 		{"competing cfg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"linked cfg", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"ambiguous CR", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"writable cfg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"ordinary", "2.5.3", StatusWEAK, "2.5.3"},
 		{"threshold", "2.4.0", StatusWEAK, "2.4.0"},
@@ -48,6 +49,8 @@ func TestPoetryFileOnly(t *testing.T) {
 				conf:              "[solver]\nmin-release-age = 2\n",
 			}}
 			switch tc.name {
+			case "ambiguous CR":
+				s.files[v+"/pyvenv.cfg"] += "home = /usr/bin\rinclude-system-site-packages = true\n"
 			case "writable cfg":
 				s.prep = func(tr *testfs.Tree) {
 					tr.File(v+"/pyvenv.cfg", s.files[v+"/pyvenv.cfg"], 0, 0, 0o666)

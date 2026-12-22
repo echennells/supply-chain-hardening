@@ -23,11 +23,18 @@ import (
 // Python 3.10-3.13 with -S, sys.prefix can be the base prefix in a venv.
 // Debian builds can also omit venv site-packages from getsitepackages.
 // Use sys.executable for the environment, including when it is a symlink.
+// Keep the prefix lookup too. On Ubuntu 22.04–26.04 and Debian 12–13
+// Python also processes three venv-local dist-packages directories when
+// present (MEASURED with separate startup markers, 2026-12-22).
 const pythonLayoutQuery = `import json, os, site, sys
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
 base = os.path.dirname(os.path.dirname(sys.executable))
 lib = "python%d.%d" % sys.version_info[:2] + ("t" if "t" in getattr(sys, "abiflags", "") else "")
-venv = [os.path.join(base, d, lib, "site-packages") for d in {getattr(sys, "platlibdir", "lib"), "lib"}]
+venv = site.getsitepackages([base])
+for d in (getattr(sys, "platlibdir", "lib"), "lib"):
+    path = os.path.join(base, d, lib, "site-packages")
+    if path not in venv:
+        venv.append(path)
 print(json.dumps(dict(exe=sys.executable, stdlib=sys.path, venv=venv,
     sites=site.getsitepackages([sys.base_prefix, sys.base_exec_prefix]),
     user=site.getusersitepackages())))`
@@ -35,6 +42,49 @@ print(json.dumps(dict(exe=sys.executable, stdlib=sys.path, venv=venv,
 type pythonLayout struct {
 	Exe, User           string
 	Stdlib, Sites, Venv []string
+}
+
+// Both pip and Poetry need an unambiguous site policy. CPython reads
+// universal newlines and strips additional separators next to '='.
+// Treat unusual selectors as unknown. Values such as paths can be Unicode.
+func pythonVenvConfig(cfg []byte) (shared bool, version string, ok bool) {
+	if !utf8.Valid(cfg) || strings.ContainsAny(string(cfg), "\x00\x1c\x1d\x1e\x1f") {
+		return false, "", false
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(cfg), "\r", "\n"), "\n") {
+		key, val, has := strings.Cut(line, "=")
+		if !has {
+			continue
+		}
+		for _, r := range key {
+			if r >= utf8.RuneSelf {
+				return false, "", false
+			}
+		}
+		switch asciiLower(pyStrip(key)) {
+		case "include-system-site-packages":
+			if ok {
+				return false, "", false
+			}
+			switch asciiLower(pyStrip(val)) {
+			case "true":
+				shared = true
+			case "false":
+			default:
+				return false, "", false
+			}
+			ok = true
+		case "version", "version_info":
+			if version != "" {
+				return false, "", false
+			}
+			version = pyStrip(val)
+			if version == "" || len(version) > 32 {
+				return false, "", false
+			}
+		}
+	}
+	return shared, version, ok
 }
 
 func (c *runCtx) pipStartupAllowed(bin string, env []string) bool {
@@ -60,33 +110,14 @@ func (c *runCtx) pipStartupAllowed(bin string, env []string) bool {
 	shared := errors.Is(err, fs.ErrNotExist)
 	var sites []string
 	if !shared {
-		if err != nil || !utf8.Valid(cfg) {
+		if err != nil {
+			return false
+		}
+		shared, _, ok = pythonVenvConfig(cfg)
+		if !ok {
 			return false
 		}
 		sites = append(sites, l.Venv...)
-		// Older CPython and current venv creation tools may use either
-		// case for this boolean. Unknown and duplicate values fail closed.
-		found := false
-		for _, line := range strings.Split(strings.ReplaceAll(string(cfg), "\r", "\n"), "\n") {
-			key, v, _ := strings.Cut(line, "=")
-			if !strings.EqualFold(strings.TrimSpace(key), "include-system-site-packages") {
-				continue
-			}
-			if found {
-				return false
-			}
-			found = true
-			switch strings.ToLower(strings.TrimSpace(v)) {
-			case "true":
-				shared = true
-			case "false":
-			default:
-				return false
-			}
-		}
-		if !found {
-			return false
-		}
 	}
 	user := shared && !slices.Contains(env, "PYTHONNOUSERSITE=1")
 	if user {
@@ -123,7 +154,8 @@ type pythonStartup struct {
 }
 
 func pythonPath(p string) bool {
-	return strings.HasPrefix(p, "/") && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\r\n\uFFFD")
+	// Project checks walk ancestors, so limit both logical and resolved paths.
+	return strings.HasPrefix(p, "/") && strings.Count(p, "/") <= 48 && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\r\n\uFFFD")
 }
 
 // Stock files measured on Ubuntu 22.04/24.04/26.04 and Debian 12/13
@@ -164,7 +196,7 @@ func (s *pythonStartup) dir(p string, site bool) bool {
 		return false
 	}
 	defer h.Close()
-	if s.c.projectDir(p) || s.c.projectDir(h.Path()) {
+	if !pythonPath(h.Path()) || s.c.projectDir(p) || s.c.projectDir(h.Path()) {
 		return false
 	}
 	names, err := h.File().Readdirnames(s.remaining + 1)
@@ -220,10 +252,7 @@ func (s *pythonStartup) pth(path string) bool {
 		return false
 	}
 	for line := range strings.Lines(text) {
-		line = strings.TrimRight(line, " \t\n")
-		if strings.TrimSpace(line) != strings.TrimLeft(line, " \t") {
-			return false
-		}
+		line = strings.TrimRightFunc(line, pySpace)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

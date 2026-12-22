@@ -31,7 +31,10 @@ must leave them untouched and report both pip rows as `GAP PRESENT` with
 a startup warning. With `PYTHONNOUSERSITE=1`, the trace
 must show that sch started the system Python for the pip version query.
 The user marker must stay untouched even if system pip is unavailable.
-The test removes the hooks before checking package selection.
+The test also puts a marker in each additional site directory reported
+for the virtual environment, one at a time. It checks that Python would
+run each marker before testing sch. The test removes the hooks before
+checking package selection.
 
 The synthetic index offers two empty wheels. With a seven-day wait,
 a supporting pip should choose the ten-day-old wheel. A relaxed

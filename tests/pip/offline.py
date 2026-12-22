@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
-from site import getusersitepackages
+from site import getsitepackages, getusersitepackages
 import subprocess
 import sys
 import tempfile
@@ -187,14 +187,27 @@ def experiment(label, mode, expected):
         run_sch("/opt/sch", home, system, "verify", "--json",
                 expect_exec=("/usr/bin/python3", "-m", "pip", "--version"))
         # With the marker active, even a version query would run it.
-        blocked = run_sch("/opt/sch", home, env, "verify", "--json")
-        for gate in ("pip native age gate", "pip source-build blocking"):
-            row = blocked[gate]
-            assert row["status"] == "GAP" and row["evidence"] == "PRESENT"
-            assert "startup" in row["detail"]
+        def check_withheld():
+            blocked = run_sch("/opt/sch", home, env, "verify", "--json")
+            for gate in ("pip native age gate", "pip source-build blocking"):
+                row = blocked[gate]
+                assert row["status"] == "GAP" and row["evidence"] == "PRESENT"
+                assert "startup" in row["detail"]
+        check_withheld()
         for hook, marker in controls:
             assert hook.is_file() and not marker.exists(), "unexpected Python startup marker"
             hook.unlink()
+        if expected != "native":
+            # A distribution may process additional venv-local sites.
+            # Test each independently so one hook cannot mask a missed site.
+            for extra in dict.fromkeys(map(Path, getsitepackages([str(venv)]))):
+                if extra == site:
+                    continue
+                assert venv in extra.parents
+                hook, marker = startup_control(home, env, extra, venv / "bin/python3")
+                check_withheld()
+                assert not marker.exists(), "unexpected venv startup marker"
+                hook.unlink()
         result["grades"] = verify(env)
         assert verify(env) == result["grades"]
         result["chosen"] = select(server, env)
