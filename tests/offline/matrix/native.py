@@ -128,20 +128,29 @@ def selection(work):
     return match
 
 
-def native_age(env, url, version):
+def native_age(env, url, version, requests):
     # The extra Cargo setting is only in this fixture. sch currently writes
     # cooldown.toml, consumed by a separate command.
     for label, spec in (("any", "*"), ("pinned", "=2.0.0"), ("reuse", "*")):
         work = crate_project(label, spec, url, native=True)
         if label == "reuse":
             (work / "Cargo.lock").write_bytes((HOME / "latest/Cargo.lock").read_bytes())
-        p = run(["cargo", "fetch"], env, work, exits=(0, 101))
+        # A pre-existing lock must cause a real fetch. Give every case an
+        # empty cache while preserving both of the user's generated files.
+        cache = work / "cache"
+        cache.mkdir()
+        for name in ("config.toml", "cooldown.toml"):
+            (cache / name).write_bytes((HOME / ".cargo" / name).read_bytes())
+        requests.clear()
+        fresh = dict(env, CARGO_HOME=str(cache))
+        p = run(["cargo", "fetch"], fresh, work, exits=(0, 101))
         if version == "1.100.0" and label == "pinned":
             assert p.returncode == 101 and selection(work) == "absent"
             assert "version 2.0.0 is too new" in p.stderr and "minimum age 71 hours" in p.stderr
         else:
             expected = "1.0.0" if version == "1.100.0" and label == "any" else "2.0.0"
             assert p.returncode == 0 and selection(work) == expected, p.stderr
+            assert f"/sch-example/{expected}/download" in requests, (label, requests)
         print("NATIVE", version, label, selection(work))
 
 
@@ -192,7 +201,7 @@ def crates(env, version):
             wanted = "1.0.0" if case == "baseline" else "2.0.0"
             assert f"/sch-example/{wanted}/download" in requests, requests
             assert selection(work) == wanted
-        native_age(env, url, version)
+        native_age(env, url, version, requests)
     assert 'global-min-publish-age = "71 hours"' in (HOME / ".cargo/cooldown.toml").read_text()
     assert grade(env, "cargo publish-age gate") == "GAP"
 

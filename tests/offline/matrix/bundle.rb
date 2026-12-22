@@ -24,6 +24,7 @@ boundary.each_key do |v|
   file = Gem::Package.build(spec, true)
   repo["/gems/#{file}"] = File.binread(file)
 end
+requests = []
 server = TCPServer.new("127.0.0.1", 0)
 Thread.new do
   loop do
@@ -31,6 +32,7 @@ Thread.new do
     begin
       verb, path = socket.gets.split
       while (line = socket.gets) && line != "\r\n"; end
+      requests << path if verb == "GET"
       data = repo[path]
       body = data || "not found"
       socket.write "HTTP/1.1 #{data ? '200 OK' : '404 Not Found'}\r\nConnection: close\r\n" \
@@ -83,7 +85,11 @@ results = {}
   env = {"BUNDLE_USER_CACHE"=>File.expand_path("#{label}/cache"), "BUNDLE_RETRY"=>"0"}
   command = ["bundle", "lock"]
   command << "--update" if label.start_with?("update")
+  requests.clear
   out, err, rc = Open3.capture3(env, *command, chdir: label)
+  if label.start_with?("update")
+    raise "no index request during #{label}" unless requests.include?("/info/sch-example")
+  end
   if version == "4.0.13" && label == "update"
     raise (out + err) unless !rc.success? && (out + err).include?("2 versions excluded by the cooldown setting")
     raise unless File.read(lock) == File.read("control/Gemfile.lock")
@@ -91,6 +97,17 @@ results = {}
     next
   end
   raise (out + err).chars.last(500).join unless rc.success?
+  if label == "reuse"
+    # Prove that a fresh install can consume the seeded lock.
+    original = File.binread(lock)
+    env.merge!("BUNDLE_FROZEN"=>"true", "BUNDLE_PATH"=>File.expand_path("reuse/pkgs"))
+    requests.clear
+    out, err, rc = Open3.capture3(env, "bundle", "install", chdir: label)
+    raise (out + err).chars.last(500).join unless rc.success?
+    raise requests.inspect unless requests.include?("/gems/sch-example-2.0.0.gem")
+    raise unless Dir.glob("reuse/pkgs/**/specifications/sch-example-2.0.0.gemspec").size == 1
+    raise unless File.binread(lock) == original
+  end
   results[label] = File.read(lock)[/sch-example \(([\d.]+)\)/, 1]
 end
 raise unless results["control"] == "2.0.0" && results["local"] == "2.0.0"
