@@ -99,7 +99,8 @@ results = {}
   raise (out + err).chars.last(500).join unless rc.success?
   if label == "reuse"
     # Prove that a fresh install can consume the seeded lock.
-    original = File.binread(lock)
+    original = File.binread("control/Gemfile.lock")
+    raise "lock changed before installation" unless File.binread(lock) == original
     env.merge!("BUNDLE_FROZEN"=>"true", "BUNDLE_PATH"=>File.expand_path("reuse/pkgs"))
     requests.clear
     out, err, rc = Open3.capture3(env, "bundle", "install", chdir: label)
