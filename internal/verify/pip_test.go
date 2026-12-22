@@ -338,7 +338,7 @@ func TestPipBeforeFirstQuery(t *testing.T) {
 			if _, ok := env["python3"]; ok == tc.blocked {
 				t.Fatalf("launched python3 = %t", ok)
 			}
-			if _, ok := env["poetry"]; !ok {
+			if _, ok := env["poetry"]; ok || findRow(t, r, "poetry publish-age gate").Status == StatusNA {
 				t.Fatal("lost independent Poetry check")
 			}
 			if !tc.blocked && !slices.Contains(env["python3"], "_PIP_RUNNING_IN_SUBPROCESS=1") {

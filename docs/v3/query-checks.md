@@ -13,7 +13,8 @@ installation. Check the result for the operation you plan to use.
 | pip | Python module version and pip configuration listing | Support for the cutoff and the applicable command settings. A source restriction in a file alone cannot establish enforcement. |
 | Go | Separate toolchain query, then environment JSON with the local toolchain pinned | The selected toolchain setting and checksum policy, including alternate module files and explicit workspaces. The local pin on the second command cannot establish the first. |
 | Composer | Tested archive or Linux launcher and implementation, plus trusted files | Compare nested policy, permissions, exceptions and session overrides against rules tested offline. Execution and PHP compatibility remain unobserved. |
-| Bun, uv, Poetry, Bundler | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
+| Poetry | No package command | User configuration and, for recognized dedicated virtual environments, the installed version recorded in metadata. Enforcement stays unconfirmed. |
+| Bun, uv, Bundler | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
 | Cargo, Deno, Maven, Gradle, NuGet | No package command | File and path evidence, with additional session checks for Cargo and NuGet. |
 
 ## Choosing evidence for a tool

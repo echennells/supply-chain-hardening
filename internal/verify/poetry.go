@@ -1,0 +1,180 @@
+//go:build linux || darwin
+
+package verify
+
+import (
+	"bytes"
+	"io"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
+)
+
+// Recognize a direct venv launcher or pip's long-path shell trampoline.
+// The interpreter is only a location hint. Never execute it or the launcher.
+var poetryPython = regexp.MustCompile(`^python(3(\.[0-9]{1,2})?)?$`)
+
+func poetryInterpreter(head string) string {
+	line, rest, ok := strings.Cut(head, "\n")
+	if !ok || !strings.HasPrefix(line, "#!") {
+		return ""
+	}
+	path := line[2:]
+	if path == "/bin/sh" {
+		cmd, _, ended := strings.Cut(rest, "\n")
+		const prefix, suffix = "'''exec' ", " \"$0\" \"$@\""
+		if !ended || !strings.HasPrefix(cmd, prefix) || !strings.HasSuffix(cmd, suffix) {
+			return ""
+		}
+		path = strings.TrimSuffix(strings.TrimPrefix(cmd, prefix), suffix)
+		if len(path) > 1 && path[0] == '\'' && path[len(path)-1] == '\'' {
+			path = path[1 : len(path)-1]
+		} else if strings.ContainsAny(path, " \t") {
+			return ""
+		}
+	} else if strings.ContainsAny(path, " \t") {
+		return ""
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "'\"\r\n\x00$\\`") || !poetryPython.MatchString(filepath.Base(path)) {
+		return ""
+	}
+	return path
+}
+
+// Only a dedicated venv has a single site directory we can associate
+// with this launcher without asking Python about its search path.
+func poetrySite(cfg []byte) string {
+	var ver string
+	isolated := false
+	for _, line := range strings.Split(string(cfg), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "include-system-site-packages":
+			if isolated || !strings.EqualFold(strings.TrimSpace(v), "false") {
+				return ""
+			}
+			isolated = true
+		case "version", "version_info":
+			if ver != "" {
+				return ""
+			}
+			ver = strings.TrimSpace(v)
+			if ver == "" || len(ver) > 32 {
+				return ""
+			}
+		}
+	}
+	v, err := policy.ParseVersion(ver)
+	if !isolated || err != nil || len(v) != 3 || v[0] != 3 || v[1] > 99 {
+		return ""
+	}
+	return "lib/python" + v[:2].String() + "/site-packages"
+}
+
+func (c *runCtx) poetryVersion(launcher string) policy.Version {
+	if c.isRoot {
+		return nil
+	}
+	r, pol := c.opts.Resolver, c.opts.Policy
+	f, err := r.OpenFile(launcher, pol)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	head, err := io.ReadAll(io.LimitReader(f.File(), 4096))
+	if err != nil {
+		return nil
+	}
+	py := poetryInterpreter(string(head))
+	bin := filepath.Dir(f.Path())
+	if py == "" || filepath.Base(bin) != "bin" || filepath.Dir(py) != bin || c.projectDir(bin) {
+		return nil
+	}
+	if _, err := r.ResolveExec(py, pol); err != nil {
+		return nil
+	}
+	base := filepath.Dir(bin)
+	cfg, err := probe.ReadSmallFile(r, pol, filepath.Join(base, "pyvenv.cfg"), 16384)
+	if err != nil {
+		return nil
+	}
+	sub := poetrySite(cfg)
+	if sub == "" {
+		return nil
+	}
+	site := filepath.Join(base, sub)
+	dir, err := r.OpenDir(site, pol)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	if dir.Path() != site {
+		return nil
+	}
+	const limit = 4096
+	names, err := dir.File().Readdirnames(limit + 1)
+	if err != nil || len(names) > limit {
+		return nil
+	}
+	// MEASURED on Linux with Poetry 2.5.3: a stale second record
+	// made the first sorted match disagree with Poetry's own version.
+	record := ""
+	for _, name := range names {
+		n := strings.ToLower(name)
+		if strings.HasPrefix(n, "poetry-") && (strings.HasSuffix(n, ".dist-info") || strings.HasSuffix(n, ".egg-info")) {
+			if record != "" || !strings.HasSuffix(name, ".dist-info") {
+				return nil
+			}
+			record = name
+		}
+	}
+	if record == "" {
+		return nil
+	}
+	path := filepath.Join(site, record, "METADATA")
+	md, err := r.OpenFile(path, pol)
+	if err != nil {
+		return nil
+	}
+	defer md.Close()
+	if md.Path() != path {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(md.File(), 65537))
+	if err != nil || len(data) > 65536 {
+		return nil
+	}
+	return poetryMetadata(record, data)
+}
+
+func poetryMetadata(record string, data []byte) policy.Version {
+	var name, ver string
+	for _, b := range bytes.Split(data, []byte{'\n'}) {
+		line := strings.TrimSuffix(string(b), "\r")
+		if line == "" {
+			break
+		}
+		key, val, _ := strings.Cut(line, ":")
+		switch strings.ToLower(key) {
+		case "name":
+			if name != "" || !strings.EqualFold(strings.TrimSpace(val), "poetry") {
+				return nil
+			}
+			name = "poetry"
+		case "version":
+			verstr := strings.TrimSpace(val)
+			if ver != "" || verstr == "" || len(verstr) > 32 {
+				return nil
+			}
+			ver = verstr
+		}
+	}
+	v, err := policy.ParseVersion(ver)
+	if name == "" || err != nil || len(v) != 3 || record != "poetry-"+ver+".dist-info" {
+		return nil
+	}
+	return v
+}

@@ -1626,18 +1626,18 @@ func (c *runCtx) checkPip() {
 }
 
 func (c *runCtx) checkPoetry() {
-	_, poetryBin, hasPoetry := c.findTool("poetry")
+	launcher, _, hasPoetry := c.findTool("poetry")
 	if !hasPoetry {
 		c.absRow("poetry publish-age gate", "poetry not installed")
 		return
 	}
-	pvOut, pvOK := c.runTool(poetryBin, c.childEnv, "--no-plugins", "--version")
-	pv, pvStr, hasPV := probe.ExtractSemver(firstLine(pvOut))
-	if !pvOK || !hasPV {
+	pv := c.poetryVersion(launcher)
+	pvStr := "version unconfirmed"
+	if pv != nil {
+		pvStr = pv.String() + " in installation metadata"
+	}
+	if pv != nil && pv.Less(policy.MustVersion("2.4.0")) {
 		c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-			"poetry --version returned no version", rowMeta{class: ClassToolchain})
-	} else if pv.Less(policy.MustVersion("2.4.0")) {
-		c.report.add(StatusGAP, EvidenceParsed, "poetry publish-age gate",
 			fmt.Sprintf("poetry %s has no solver.min-release-age (added in poetry 2.4.0)", pvStr),
 			rowMeta{class: ClassToolchain})
 	} else {

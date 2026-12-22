@@ -153,8 +153,15 @@ and the Poetry age gate needs Poetry 2.4.0+. When enabled,
 
 Other commands that sch queries can still use Python internally. As an
 ordinary user, [verification can start Python](../verify.md#dont-run-it-on-a-host-you-suspect-is-compromised)
-to check pip and Poetry. Only use it with an interpreter and installed
-modules you trust.
+to check pip. Only use it with an interpreter and installed modules you trust.
+
+For Poetry, verification reads the selected launcher and user config
+without starting Poetry or its interpreter. In a dedicated virtual
+environment, one matching package metadata record can identify a version
+too old for the age gate. Shared installations, opaque launchers and
+conflicting or missing records leave the version unconfirmed. A matching
+setting earns at most `WEAK PRESENT`. A short or missing setting still
+gets a `GAP`. Check the version separately in a trusted environment.
 
 On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 `~/.config`. Home-only apply skips a configuration directory outside HOME

@@ -175,8 +175,8 @@ nothing is a `GAP` of that class too: no configuration makes it run.
 
 As a regular user, `sch preflight` and `sch apply` skip Python, pip
 and Poetry version and capability queries. Other tools they run can
-still start Python. `sch verify` can start Python directly to check pip
-or through the Poetry launcher. Python startup can execute
+still start Python. `sch verify` checks Poetry without launching it.
+It can start Python directly to check pip. Python startup can execute
 code from an installed package, including through a `.pth` file or
 `sitecustomize.py`. The v3 host verifier does not scan Python startup hooks
 before these queries. A pip configuration check cannot establish the
@@ -199,7 +199,7 @@ the installation from a known-clean environment.
 Run verification inside the project whose settings you want checked.
 The v3 host verifier queries tools from `/` and reads project files
 separately. For example, v3 checks the user NuGet file directly. Its
-Poetry check uses the installed version and user configuration. These
+Poetry check uses the user configuration and available installation metadata. These
 checks cannot establish which project overrides apply. See the
 [v3 query inventory](v3/query-checks.md) for each tool's scope. The
 working directory alone cannot isolate a tool from installed code or

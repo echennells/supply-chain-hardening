@@ -25,7 +25,7 @@ func TestPythonUserSiteSelection(t *testing.T) {
 					"-m pip --version":                   "pip 26.3.1\n",
 					"-m pip config list --log /dev/null": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P3D'\n",
 				},
-				"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"},
+				"bundle": d55Bundle["bundle"],
 			}}
 			if tc.name != "unset" {
 				s.env = map[string]string{"PYTHONNOUSERSITE": tc.flag}
@@ -49,7 +49,7 @@ func TestPythonUserSiteSelection(t *testing.T) {
 				return "", false, false
 			}
 			report, seen := d631Run(t, s)
-			if seen["python3"] == nil || seen["poetry"] == nil {
+			if seen["python3"] == nil || seen["bundle"] == nil {
 				t.Fatal("missing control query")
 			}
 			row := zfu3Row(report, "pip native age gate")
