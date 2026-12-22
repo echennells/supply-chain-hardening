@@ -157,9 +157,14 @@ def cooldown(version, env):
             work = crate_project(label, spec, url)
             if label == "reuse":
                 (work / "Cargo.lock").write_bytes((HOME / "plain/Cargo.lock").read_bytes())
+            # A copied lock alone can survive a no-op. Require fresh compiler
+            # output from this project for every successful check.
+            assert not (work / "target").exists()
             args = ["cargo", "check"] if label == "plain" else ["cargo", "cooldown", "check"]
             p = run(args, env, work, exits=(0, 1, 2, 101))
+            artifacts = list(work.glob("target/**/libsample-*.rmeta"))
             if label == "new":
+                assert not artifacts
                 assert selection(work) == "absent"
                 if version == "0.3.5":
                     assert p.returncode == 1 and "inside the configured cooldown window" in p.stderr
@@ -170,6 +175,7 @@ def cooldown(version, env):
             else:
                 expected = "2.0.0" if label in ("plain", "reuse") else "1.0.0"
                 assert p.returncode == 0 and selection(work) == expected, p.stderr
+                assert len(artifacts) == 1 and artifacts[0].stat().st_size > 0, (label, artifacts)
                 if label == "plain":
                     assert "/sch-example/2.0.0/download" in requests
                 if label == "old":
