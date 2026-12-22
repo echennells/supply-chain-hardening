@@ -34,6 +34,9 @@ func TestPipStartupSafety(t *testing.T) {
 		{"linked-record", map[string]string{"/home/u/other.pth": "# inert\n"}, false, true},
 		{"adjacent", map[string]string{"/usr/bin/python3._pth": "import site\n"}, false, true},
 		{"adjacent-link", nil, false, true},
+		{"normal-exe-link", map[string]string{"/usr/bin/python3.12": "#!/bin/sh\n"}, false, false},
+		{"process-exe-link", map[string]string{"/opt/python3": "#!/bin/sh\n"}, false, true},
+		{"static-env", map[string]string{"/opt/env/pyvenv.cfg": "include-system-site-packages = false\n", "/opt/env/bin/python3": "#!/bin/sh\n"}, false, false},
 		{"resolved-override", map[string]string{"/usr/bin/python3.12": "#!/bin/sh\n", "/usr/bin/python3.12._pth": "import site\n"}, false, true},
 		{"cfg-link", nil, false, true},
 		{"bin-cfg-link", nil, false, true},
@@ -69,7 +72,11 @@ func TestPipStartupSafety(t *testing.T) {
 			switch tc.name {
 			case "adjacent-link":
 				s.links = map[string]string{"/usr/bin/python3._pth": "/missing"}
-			case "resolved-override":
+			case "process-exe-link":
+				s.links = map[string]string{"/usr/bin/python3": "alias", "/usr/bin/alias": "/proc/self/cwd/python3", "/proc/self/cwd": "/opt"}
+			case "static-env":
+				s.links = map[string]string{"/opt/current": "env"}
+			case "resolved-override", "normal-exe-link":
 				s.links = map[string]string{"/usr/bin/python3": "python3.12"}
 			case "cfg-link":
 				s.links = map[string]string{cfg: "/missing"}
@@ -90,21 +97,28 @@ func TestPipStartupSafety(t *testing.T) {
 				s.env = map[string]string{"PYTHONNOUSERSITE": "1"}
 			}
 			s.answer = func(tool string, env []string, args string) (string, bool, bool) {
-				if tool == "python3" {
+				if tool == "python3" || tool == "python3.12" {
 					if strings.HasPrefix(args, "-I -S -B -c ") {
 						discovery++
+						if tc.name == "static-env" {
+							return strings.Replace(cleanPythonLayout, "/usr/bin/python3", "/opt/current/bin/python3", 1), true, true
+						}
 						if tc.name == "bad layout" {
 							return "private_marker", true, true
 						}
 						return cleanPythonLayout, true, true
 					}
 					normal++
+					if tool == "python3.12" {
+						out, ok := s.tools["python3"][args]
+						return out, ok, true
+					}
 				}
 				return "", false, false
 			}
 			r, _ := d631Run(t, s)
 			wantDiscovery := 1
-			if tc.name == "adjacent" || tc.name == "adjacent-link" || tc.name == "resolved-override" {
+			if tc.name == "adjacent" || tc.name == "adjacent-link" || tc.name == "resolved-override" || tc.name == "process-exe-link" {
 				wantDiscovery = 0
 			}
 			if discovery != wantDiscovery || (tc.block && normal != 0) || (!tc.block && normal != 2) {
@@ -123,5 +137,19 @@ func TestPipStartupSafety(t *testing.T) {
 				t.Fatal("private value printed")
 			}
 		})
+	}
+}
+
+func TestPipSelectorProcessPath(t *testing.T) {
+	var ran []string
+	s := d631Setup{
+		tools: map[string]map[string]string{"python3": {}},
+		links: map[string]string{"/home/u/.config/pip/pip.conf": "/proc/self/cwd/pip.conf"},
+		ran:   &ran,
+	}
+	r, _ := d631Run(t, s)
+	row := findRow(t, r, "pip native age gate")
+	if len(ran) != 0 || row.Status != StatusGAP || !strings.Contains(row.Detail, "interpreter selection") {
+		t.Fatalf("unexpected selector result, %d queries and row %+v", len(ran), row)
 	}
 }

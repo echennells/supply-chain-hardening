@@ -20,7 +20,7 @@ import (
 // half's Maven, Gradle and NuGet gates (decision 68). It opens directories
 // only to walk them, opens no file, and runs nothing.
 func (r *Resolver) Look(path string) (info Info, exec bool, err error) {
-	p, err := r.look(path, 0)
+	p, err := r.look(path, 0, false)
 	return p.Info, p.Exec, err
 }
 
@@ -42,10 +42,17 @@ type Peeked struct {
 // uses it to exclude project paths and still requires a separate trust
 // check on executable paths. Root's rules never call it.
 func (r *Resolver) Peek(path string, n int) (Peeked, error) {
-	return r.look(path, n)
+	return r.look(path, n, false)
 }
 
-func (r *Resolver) look(path string, n int) (Peeked, error) {
+// LookForChild resolves a shell-selected program, rejecting process
+// paths anywhere in the link chain. Like Look it judges no ownership
+// or permissions beyond reporting whether the program is executable.
+func (r *Resolver) LookForChild(path string) (Peeked, error) {
+	return r.look(path, 0, true)
+}
+
+func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error) {
 	switch {
 	case path == "" || path[0] != '/':
 		return Peeked{}, failed(path, "not an absolute path", nil)
@@ -85,6 +92,9 @@ func (r *Resolver) look(path string, n int) (Peeked, error) {
 			continue
 		}
 		where := join(cur.path, c)
+		if noProcessPaths && processPath(where) {
+			return Peeked{}, failed(where, "process-dependent path", nil)
+		}
 		if len(c) > 255 {
 			return Peeked{}, failed(where, "an entry name longer than 255 bytes", nil)
 		}

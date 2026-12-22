@@ -55,6 +55,14 @@ func (p Policy) WithoutProcessPaths() Policy {
 	return p
 }
 
+func processPath(path string) bool {
+	switch path {
+	case "/proc", "/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr":
+		return true
+	}
+	return false
+}
+
 // Root is the policy for root: every component must be root's.
 func Root() Policy { return Policy{uid: -1, upgGID: -1} }
 
@@ -548,7 +556,7 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			continue
 		}
 		path := join(cur.path, c)
-		if p.noProcessPaths && (path == "/proc" || path == "/dev/fd" || path == "/dev/stdin" || path == "/dev/stdout" || path == "/dev/stderr") {
+		if p.noProcessPaths && processPath(path) {
 			return nil, "", failed(path, "process-dependent path", nil)
 		}
 		var st unix.Stat_t

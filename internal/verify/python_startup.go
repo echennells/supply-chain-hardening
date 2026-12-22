@@ -114,12 +114,35 @@ func (c *runCtx) pythonEntry(dir, name string) safefs.Kind {
 	return m.Kind
 }
 
+// Static links in the parent are common for installed virtual
+// environments. Read only a regular leaf, without following a final link.
+// A nil result with missing=false means the layout is unconfirmed.
+func (c *runCtx) pythonSiteFile(path string, limit int64) (data []byte, missing bool) {
+	pol := c.opts.Policy.WithoutProcessPaths()
+	h, err := c.opts.Resolver.OpenDir(filepath.Dir(path), pol)
+	if err != nil {
+		return nil, false
+	}
+	defer h.Close()
+	entry, b, err := safefs.ReadFile(h, filepath.Base(path), limit)
+	if err != nil {
+		return nil, false
+	}
+	if entry.Kind == safefs.Missing {
+		return nil, true
+	}
+	if entry.Kind != safefs.Regular || pol.Judge(path, entry.Info) != nil {
+		return nil, false
+	}
+	return b, false
+}
+
 // An executable-adjacent ._pth file can re-enable automatic site
 // processing before the isolated query begins (MEASURED, Linux CPython
 // 3.11–3.14, 2026-12-22). Check the selected and resolved paths first.
 func (c *runCtx) pythonPathOverride(exe string) bool {
-	f, ok := c.shellFile(exe, 0)
-	if !ok || !pythonPath(exe) || !pythonPath(f.Path) {
+	f, err := c.opts.Resolver.LookForChild(exe)
+	if err != nil || !f.Exec || !pythonPath(exe) || !pythonPath(f.Path) {
 		return true
 	}
 	return c.pythonEntry(filepath.Dir(exe), filepath.Base(exe)+"._pth") != safefs.Missing ||
@@ -145,12 +168,9 @@ func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 	if c.pythonEntry(binDir, "pyvenv.cfg") != safefs.Missing {
 		return false
 	}
-	shared := true
+	cfg, shared := c.pythonSiteFile(filepath.Join(base, "pyvenv.cfg"), 16384)
 	var sites []string
-	switch c.pythonEntry(base, "pyvenv.cfg") {
-	case safefs.Missing:
-	case safefs.Regular:
-		cfg := c.readPythonRecord(filepath.Join(base, "pyvenv.cfg"), 16384)
+	if !shared {
 		shared, _, ok = pythonVenvConfig(cfg)
 		if !ok {
 			return false
@@ -160,8 +180,6 @@ func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 			return false
 		}
 		l.Sites = l.Shared
-	default:
-		return false
 	}
 	user := shared && !slices.Contains(env, "PYTHONNOUSERSITE=1")
 	if user {
@@ -297,7 +315,7 @@ func (s *pythonStartup) systemModule(path string) bool {
 }
 
 func (s *pythonStartup) pth(path string) bool {
-	b := s.c.readPythonRecord(path, 65536)
+	b, _ := s.c.pythonSiteFile(path, 65536)
 	if b == nil || !utf8.Valid(b) || len(b) > s.bytes {
 		return false
 	}

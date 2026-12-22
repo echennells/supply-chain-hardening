@@ -94,12 +94,18 @@ func TestWithoutProcessPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.Close()
+		if _, err := r.LookForChild(p); err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("child lookup did not refuse %q", p)
+		}
 		if h, err := r.OpenDir(p, strict); err == nil || errors.Is(err, fs.ErrNotExist) {
 			if h != nil {
 				h.Close()
 			}
 			t.Fatalf("ambiguous path %q accepted or reported absent", p)
 		}
+	}
+	if f, err := r.LookForChild("/usr/lib/static"); err != nil || f.Path != "/usr/lib" {
+		t.Fatalf("ordinary child lookup failed: %v", err)
 	}
 	h, err := r.OpenDir("/usr/lib/static", strict)
 	accepted(t, h, err, "/usr/lib")

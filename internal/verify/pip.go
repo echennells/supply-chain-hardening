@@ -166,7 +166,7 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 	// pip 25.3 kept the selector while 24.3.1 and 26.3.1 cleared it.
 	// We cannot ask pip for its version before this check.
 	for _, path := range paths {
-		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
+		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy.WithoutProcessPaths(), path, maxConfigBytes)
 		if errors.Is(err, unix.ENOENT) {
 			continue
 		}
