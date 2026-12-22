@@ -11,9 +11,10 @@ from lab import HOME, apply, grade, registry, run, stamp
 
 def go(version, env):
     assert run(["go", "version"], env).stdout.split()[2] == "go" + version
-    apply(env)
-    values = json.loads(run(["go", "env", "-json", "GOSUMDB", "GOTOOLCHAIN"], env).stdout)
-    assert values["GOSUMDB"] == "sum.golang.org"
+    path = HOME / ".config/go/env"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("GOSUMDB=off\n")
+    assert run(["go", "env", "GOSUMDB"], env).stdout.strip() == "off"
     mod = b"module example.org/schlab\n\ngo 1.18\n"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
@@ -31,8 +32,16 @@ def go(version, env):
     with registry(respond) as (url, requests):
         for control in (True, False):
             args = dict(env, GOPROXY=url, GOMODCACHE=str(HOME / ("control" if control else "guarded")))
-            if control:
-                args["GOSUMDB"] = "off"
+            if not control:
+                # Existing values are deliberately preserved. Start with a clean file.
+                path.unlink()
+                apply(env)
+                values = json.loads(run(["go", "env", "-json", "GOENV", "GOSUMDB", "GOTOOLCHAIN"],
+                                        env).stdout)
+                assert values["GOENV"] == str(path)
+                assert values["GOSUMDB"] == "sum.golang.org"
+                settings = [line for line in path.read_text().splitlines() if line.startswith("GOSUMDB=")]
+                assert settings == ["GOSUMDB=sum.golang.org"], settings
             requests.clear()
             run(["go", "mod", "download", "example.org/schlab@v1.0.0"], args,
                 exits=(0,) if control else (1,))

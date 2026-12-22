@@ -3,6 +3,7 @@ go 1.21.13 docker.io/library/golang@sha256:c6a5b9308b3f3095e8fde83c8bf4d68bd101f
 go 1.25.14 docker.io/library/golang@sha256:54b6b88db6fe375c6676625d87d668273f85c6d09153635d0cbba89cba7a207a
 cargo 1.85.0 docker.io/library/rust@sha256:0ff31c9ffa641a62e48d543fb00b4960955ea375f40776f40f585b89e654cc5e
 cargo 1.100.0 docker.io/library/rust@sha256:30a9c647e188457aac6e0bd3f9d73ae725dc3f36e57a2808ba3dde653c7c6db8
+maven 3.9.11 docker.io/library/maven@sha256:463a1849665463254b2dd56e3a5b316f1596bc93d0571065c06ea05bb48ab8f4
 maven 3.10.0 docker.io/library/maven@sha256:3463c283f9d91e60b2418af2b345d96485b835a0fda875bcc34d34342ff09860
 maven 3.10.2 docker.io/library/maven@sha256:af3a049b2808ffaeccd31e2c2eba0d47776468d1e4f2fd6c1f9fd2f89aabf602
 gradle 8.14.8 docker.io/library/gradle@sha256:b0a904d655e8565ec1c2792b94ac3cb33f4cfb742e703e9a3d0d3b684e765103

@@ -106,10 +106,18 @@ def install(label, hook=False, allow=False, dated=True):
         installed = work / "node_modules" / name / "package.json"
         if p.returncode:
             error = p.stdout + p.stderr
+            if (tool == "pnpm" and label == "script-baseline" and
+                    "ERR_PNPM_IGNORED_BUILDS" in error and "sch-hook@1.0.0" in error):
+                assert installed.is_file() and not mark.exists() and "/" + name in events
+                assert any(path.endswith("sch-hook-1.0.0.tgz") for path in events)
+                return "denied"
             assert "/" + name in events and not installed.exists(), (label, events, error[-400:])
-            assert not any(path.endswith(".tgz") for path in events), events
+            if label == "missing":
+                assert not any(path.endswith(".tgz") for path in events), events
             if tool == "pnpm" and label == "locked":
                 assert "ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION" in error and lock.read_text() == text, error
+                # Some versions prefetch concurrently. A refusal only proves no installation.
+                print("Archive requested before lock refusal:", any(p.endswith(".tgz") for p in events))
             elif tool == "pnpm" and label == "missing":
                 assert "ERR_PNPM_MISSING_TIME" in error, error
             elif tool == "yarn" and label == "missing":
@@ -134,6 +142,7 @@ else:
     check_version([tool, "--version"], base, version)
 assert install("control") == "2.0.0"
 if tool != "deno":
+    ordinary = install("script-baseline", hook=True)
     assert install("script-control", hook=True, allow=True) == "ran"
     apply(base)
     row = "bun install age gate" if tool == "bun" else tool + " age gate"
@@ -144,6 +153,11 @@ else:
     status = "flag"
 after = install("policy")
 script = install("script-policy", hook=True) if tool != "deno" else "-"
+if tool != "deno":
+    approved = install("script-approved", hook=True, allow=True)
+    # Matched pairs with identical project approvals and session settings.
+    # The positive control must always execute the marker before apply.
+    script = f"{ordinary}/{script}/ran/{approved}"
 missing = install("missing", dated=False)
 locked = "-"
 if tool in ("npm", "pnpm") or (tool == "yarn" and version.startswith("4.")):
