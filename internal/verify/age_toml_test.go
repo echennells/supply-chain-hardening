@@ -93,3 +93,50 @@ func TestPoetryProjectAge(t *testing.T) {
 		})
 	}
 }
+
+func TestPoetryMarkerLocation(t *testing.T) {
+	for _, tc := range []struct {
+		name, root string
+		child      bool
+		want       int
+	}{
+		{"large marker", "/work/ws", false, 1},
+		{"project at home", "/home/u", false, 1},
+		{"nested large marker", "/work/ws", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := tc.root + "/src"
+			files := map[string]string{
+				"/usr/bin/poetry":                "#!/bin/sh\nexit 1\n",
+				testPoetryDir() + "/config.toml": "solver.min-release-age = +7\n",
+				tc.root + "/pyproject.toml":      "[project]\nname='example'\n",
+				tc.root + "/poetry.toml":         "solver.min-release-age = 0\n",
+				child + "/file":                  "",
+			}
+			marker := tc.root
+			if tc.child {
+				marker = child
+			}
+			files[marker+"/pyproject.toml"] = "#" + strings.Repeat("x", maxConfigBytes) + "\n[project]\nname='large'\n"
+			rep, _ := d631Run(t, d631Setup{hours: 48, workDir: child, files: files})
+			if rep.ExitCode(false, "config") != tc.want {
+				t.Error(findRow(t, rep, "poetry publish-age gate"))
+			}
+		})
+	}
+}
+
+func TestCooldownDuration(t *testing.T) {
+	for _, tc := range []struct {
+		text    string
+		seconds uint64
+	}{
+		{"7 days", 604800}, {"7d", 0}, {"7 d", 0}, {"48 HOURS", 0},
+		{"864000", 0}, {"1 month", 2592000}, {"2 weeks", 1209600},
+		{"18446744073709551615 days", 0}, {"7 days extra", 0},
+	} {
+		if got := cargoPeriodSeconds(tc.text); got != tc.seconds {
+			t.Errorf("%q: %d, want %d", tc.text, got, tc.seconds)
+		}
+	}
+}

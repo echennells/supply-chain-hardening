@@ -3,7 +3,6 @@
 package verify
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 
@@ -204,7 +203,7 @@ func TestPoetryTrampoline(t *testing.T) {
 }
 
 func TestPoetryDistribution(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if goosDarwin {
 		t.Skip("Linux distribution site layouts")
 	}
 	const userSite = "/home/u/.local/lib/python3.12/site-packages/"

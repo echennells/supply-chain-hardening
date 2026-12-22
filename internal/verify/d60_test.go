@@ -542,6 +542,7 @@ func TestD60_CargoAgeEnv(t *testing.T) {
 		{map[string]string{"__CARGO_TEST_INVOCATION_TIME": "1"}, "__CARGO_TEST_INVOCATION_TIME"},
 		{map[string]string{"__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS": "file:///zzv"}, "__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS"},
 		{map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "3 days"}, ""},
+		{map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "7d"}, "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"},
 		{map[string]string{"CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE": "deny"}, ""},
 		{map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": ""}, ""},
 	} {

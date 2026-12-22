@@ -2519,6 +2519,41 @@ func (c *runCtx) checkBundler() {
 
 // ---- 10. cargo, deno, maven, gradle, nuget ----
 
+// cargo-cooldown takes an integer and a full unit name. Abbreviations
+// accepted by Composer (for example 7d) are rejected by cargo-cooldown.
+// Return zero for a disabled or unconfirmed duration.
+func cargoPeriodSeconds(value string) uint64 {
+	parts := strings.Fields(value)
+	if len(parts) != 2 {
+		return 0
+	}
+	n, err := strconv.ParseUint(strings.TrimPrefix(parts[0], "+"), 10, 64)
+	if err != nil {
+		return 0
+	}
+	var unit uint64
+	switch parts[1] {
+	case "second", "seconds":
+		unit = 1
+	case "minute", "minutes":
+		unit = 60
+	case "hour", "hours":
+		unit = 3600
+	case "day", "days":
+		unit = 86400
+	case "week", "weeks":
+		unit = 7 * 86400
+	case "month", "months":
+		unit = 30 * 86400
+	default:
+		return 0
+	}
+	if n > ^uint64(0)/unit {
+		return 0
+	}
+	return n * unit
+}
+
 func (c *runCtx) checkCargo() {
 	if _, _, ok := c.findTool("cargo"); !ok {
 		c.absRow("cargo publish-age gate", "cargo not installed")
@@ -2537,7 +2572,7 @@ func (c *runCtx) checkCargo() {
 	}
 	if data, ok := c.readUserFile(cp); ok {
 		rawAge := readTableSettings(string(data), true, "registry").text("registry.global-min-publish-age")
-		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
+		if sec := cargoPeriodSeconds(rawAge); sec >= uint64(c.wantHours)*3600 {
 			// Cargo reads its own age setting from config.toml. Only the
 			// separate cargo-cooldown command consumes this file.
 			c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
@@ -2562,16 +2597,12 @@ func (c *runCtx) checkCargo() {
 // allow, and two test hooks cargo reads in release builds: the time it takes
 // as now, and another crates.io index.
 func (c *runCtx) cargoAgeEnvOff() []string {
-	short := func(v string) bool {
-		sec, ok := parseComposerPeriodSeconds(v)
-		return !ok || sec < c.wantHours*3600
-	}
 	var bad []string
 	for k, v := range c.env {
 		switch {
 		case v == "":
 		case k == "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", strings.HasPrefix(k, "CARGO_REGISTRIES_") && strings.HasSuffix(k, "_MIN_PUBLISH_AGE"):
-			if short(v) {
+			if cargoPeriodSeconds(v) < uint64(c.wantHours)*3600 {
 				bad = append(bad, k)
 			}
 		case k == "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE":

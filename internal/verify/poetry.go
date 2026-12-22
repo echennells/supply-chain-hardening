@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -189,7 +188,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		}
 	}
 	if shared {
-		if runtime.GOOS != "linux" || filepath.Dir(interp.Path()) != "/usr/bin" || !strings.HasPrefix(minor, "python3.") || !poetryPython.MatchString(minor) {
+		if goosDarwin || filepath.Dir(interp.Path()) != "/usr/bin" || !strings.HasPrefix(minor, "python3.") || !poetryPython.MatchString(minor) {
 			return nil
 		}
 		check.user = !noUser && len(probe.WithPythonUserSite(nil, c.env["PYTHONNOUSERSITE"])) == 0
@@ -297,22 +296,33 @@ func poetryAge(data []byte, inherited int) (days int, valid bool) {
 	if !present {
 		return inherited, true
 	}
-	n, err := strconv.Atoi(raw)
-	return n, err == nil && strconv.Itoa(n) == raw
+	digits := strings.TrimPrefix(raw, "+")
+	n, err := strconv.Atoi(digits)
+	return n, err == nil && n >= 0 && strconv.Itoa(n) == digits
 }
 
 // Poetry loads poetry.toml beside the nearest pyproject.toml. Ignore
 // unrelated ancestors, and let the session override the project setting.
 func (c *runCtx) poetryProjectGap(want int) bool {
-	hits, _ := c.walkUpFiles("pyproject.toml")
-	if len(hits) == 0 {
+	// Only the location of the project marker matters. It can exceed
+	// the config read limit, and HOME itself can contain the project.
+	dir := probe.CleanAbsEnv(c.opts.WorkDir)
+	if dir == "" || c.isRoot || c.skipWorkdir {
 		return false
 	}
-	path := filepath.Join(filepath.Dir(hits[0].path), "poetry.toml")
-	data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
-	if err != nil {
-		return !isNotExist(err)
+	for depth := 0; depth < 64; depth++ {
+		if c.mayExist(dir, "pyproject.toml") {
+			if !c.mayExist(dir, "poetry.toml") {
+				return false
+			}
+			data, ok := c.readUserFile(filepath.Join(dir, "poetry.toml"))
+			days, valid := poetryAge(data, want)
+			return !ok || !valid || days < want
+		}
+		if dir == "/" {
+			return false
+		}
+		dir = filepath.Dir(dir)
 	}
-	days, valid := poetryAge(data, want)
-	return !valid || days < want
+	return true
 }

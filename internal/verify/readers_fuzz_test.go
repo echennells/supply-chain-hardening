@@ -32,6 +32,13 @@ func FuzzVerifierSettings(f *testing.F) {
 			t.Fatal("duplicate setting established file protection")
 		}
 		_ = readTOMLSettings(body, true).text("pip.exclude-newer")
+		if days, ok := poetryAge([]byte("solver.min-release-age=0\n"+body), 0); ok && days > 0 {
+			t.Fatal("duplicate setting established a Poetry age gate")
+		}
+		cargo := readTableSettings("registry.global-min-publish-age='0'\n"+body, true, "registry")
+		if cargoPeriodSeconds(cargo.text("registry.global-min-publish-age")) != 0 {
+			t.Fatal("duplicate setting established a Cargo age gate")
+		}
 		if !pipMaySelectPython("[global]\npython=other\n" + body) {
 			t.Fatal("lost a Python selector")
 		}
