@@ -3,11 +3,14 @@
 package verify
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
+
+const testPoetryBody = "import sys\nfrom poetry.console.application import main\nif __name__ == '__main__':\n    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n    sys.exit(main())\n"
 
 func TestPoetryFileOnly(t *testing.T) {
 	const v = "/home/u/venv"
@@ -39,6 +42,14 @@ func TestPoetryFileOnly(t *testing.T) {
 		{"linked cfg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"ambiguous CR", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"writable cfg", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"hook", "2.5.3", StatusWEAK, "unconfirmed"},
+		{"path conflict", "2.5.3", StatusWEAK, "unconfirmed"},
+		{"script conflict", "2.5.3", StatusWEAK, "unconfirmed"},
+		{"launcher body", "2.5.3", StatusWEAK, "unconfirmed"},
+		{"no package", "2.5.3", StatusWEAK, "unconfirmed"},
+		{"path override", "2.5.3", StatusWEAK, "unconfirmed"},
+		{"hyphenated plugin", "2.3.0", StatusGAP, "2.3.0"},
+		{"linked parent", "2.3.0", StatusGAP, "2.3.0"},
 		{"ordinary", "2.5.3", StatusWEAK, "2.5.3"},
 		{"threshold", "2.4.0", StatusWEAK, "2.4.0"},
 		{"old", "2.3.0", StatusGAP, "2.3.0"},
@@ -54,13 +65,32 @@ func TestPoetryFileOnly(t *testing.T) {
 			md := site + "poetry-" + tc.version + ".dist-info/METADATA"
 			conf := testPoetryDir() + "/config.toml"
 			s := d631Setup{links: map[string]string{"/usr/bin/poetry": v + "/bin/poetry"}, files: map[string]string{
-				v + "/bin/poetry": "#!" + py + "\n",
-				py:                "#!/bin/sh\n",
-				v + "/pyvenv.cfg": "include-system-site-packages = false\nversion = 3.12.3\n",
-				md:                meta + tc.version + "\n\n",
-				conf:              "[solver]\nmin-release-age = 2\n",
+				v + "/bin/poetry":                      "#!" + py + "\n" + testPoetryBody,
+				site + "poetry/console/application.py": "# installed",
+				py:                                     "#!/bin/sh\n",
+				v + "/pyvenv.cfg":                      "include-system-site-packages = false\nversion = 3.12.3\n",
+				md:                                     meta + tc.version + "\n\n",
+				conf:                                   "[solver]\nmin-release-age = 2\n",
 			}}
 			switch tc.name {
+			case "hook":
+				s.files[site+"switch.pth"] = "import example\n"
+			case "path conflict":
+				s.files[site+"pipx_shared.pth"] = "/home/u/shared\n"
+				s.files["/home/u/shared/poetry-2.3.0.dist-info/METADATA"] = meta + "2.3.0\n"
+			case "script conflict":
+				s.files[v+"/bin/poetry-2.3.0.dist-info/METADATA"] = meta + "2.3.0\n"
+			case "launcher body":
+				s.files[v+"/bin/poetry"] += "import example\n"
+			case "no package":
+				delete(s.files, site+"poetry/console/application.py")
+			case "path override":
+				s.env = map[string]string{"PYTHONPATH": "/home/u/shadow"}
+			case "hyphenated plugin":
+				s.files[site+"poetry-plugin-export-1.6.0.dist-info/METADATA"] = "Name: poetry-plugin-export\n"
+			case "linked parent":
+				s.links["/home/u/link"] = v
+				s.files[v+"/bin/poetry"] = "#!/home/u/link/bin/python3\n" + testPoetryBody
 			case "ambiguous CR":
 				s.files[v+"/pyvenv.cfg"] += "home = /usr/bin\rinclude-system-site-packages = true\n"
 			case "writable cfg":
@@ -74,7 +104,7 @@ func TestPoetryFileOnly(t *testing.T) {
 				delete(s.files, v+"/pyvenv.cfg")
 				s.links[v+"/pyvenv.cfg"] = "/work/ws/pyvenv.cfg"
 			case "direct mismatch":
-				s.files[v+"/bin/poetry"] = "#!" + py + ".13\n"
+				s.files[v+"/bin/poetry"] = "#!" + py + ".13\n" + testPoetryBody
 				s.files[py+".13"] = "#!/bin/sh\n"
 			case "resolved mismatch":
 				delete(s.files, py)
@@ -131,7 +161,7 @@ func TestPoetryFileOnly(t *testing.T) {
 				s.files["/work/ws/.git"] = "fixture"
 				fallthrough
 			case "long launcher":
-				s.files[v+"/bin/poetry"] = "#!/bin/sh\n'''exec' '" + py + "' \"$0\" \"$@\"\n' '''\n"
+				s.files[v+"/bin/poetry"] = "#!/bin/sh\n'''exec' '" + py + "' \"$0\" \"$@\"\n' '''\n" + testPoetryBody
 			case "short policy":
 				delete(s.files, md)
 				s.files[conf] = "[solver]\nmin-release-age = 1\n"
@@ -143,7 +173,7 @@ func TestPoetryFileOnly(t *testing.T) {
 			row := findRow(t, r, "poetry publish-age gate")
 			if row.Status == StatusGAP {
 				want := ClassConfig
-				if tc.name == "old" || tc.name == "lib64 alias" {
+				if tc.reason == "2.3.0" {
 					want = ClassToolchain
 				}
 				for i, got := range r.Rows {
@@ -170,5 +200,49 @@ func TestPoetryTrampoline(t *testing.T) {
 		if poetryInterpreter(head) != "" {
 			t.Error("accepted opaque command")
 		}
+	}
+}
+
+func TestPoetryDistribution(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux distribution site layouts")
+	}
+	const userSite = "/home/u/.local/lib/python3.12/site-packages/"
+	const distro = "/usr/lib/python3/dist-packages/"
+	for _, tc := range []struct {
+		name, launcher, second string
+		suppress, confirmed    bool
+	}{
+		{"direct", "#!/usr/bin/python3", "", false, true},
+		{"space", "#! /usr/bin/python3", "", false, true},
+		{"conflict", "#! /usr/bin/python3", userSite, false, false},
+		{"disabled user", "#! /usr/bin/python3", userSite, true, true},
+		{"isolated user", "#! /usr/bin/python3 -sP", userSite, false, true},
+		{"local conflict", "#! /usr/bin/python3 -sP", "/usr/local/lib/python3.12/dist-packages/", false, false},
+		{"unknown arguments", "#!/usr/bin/python3 -c", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{links: map[string]string{"/usr/bin/python3": "python3.12"}, files: map[string]string{
+				"/usr/bin/poetry":                          tc.launcher + "\n" + testPoetryBody,
+				"/usr/bin/python3.12":                      "#!/bin/sh\n",
+				distro + "poetry-2.3.1.dist-info/METADATA": "Name: poetry\nVersion: 2.3.1\n",
+				distro + "poetry/console/application.py":   "# installed",
+				testPoetryDir() + "/config.toml":           "[solver]\nmin-release-age=7\n",
+			}}
+			if tc.second != "" {
+				s.files[tc.second+"poetry-2.5.3.dist-info/METADATA"] = "Name: poetry\nVersion: 2.5.3\n"
+			}
+			if tc.suppress {
+				s.env = map[string]string{"PYTHONNOUSERSITE": "1"}
+			}
+			rep, seen := d631Run(t, s)
+			row := findRow(t, rep, "poetry publish-age gate")
+			if _, ok := seen["poetry"]; ok {
+				t.Fatal("queried Poetry")
+			}
+			if row.Evidence != EvidencePresent || (row.Status == StatusGAP) != tc.confirmed || strings.Contains(row.Detail, "2.3.1") != tc.confirmed || tc.confirmed && gapClass(t, rep, row.Protection) != ClassToolchain {
+				t.Errorf("unexpected row %+v", row)
+			}
+		})
 	}
 }

@@ -4,9 +4,9 @@ package verify
 
 import (
 	"bytes"
-	"io"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -16,7 +16,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 )
 
-// Recognize a direct venv launcher or pip's long-path shell trampoline.
+// Recognize a direct Python launcher or pip's long-path shell trampoline.
 // The interpreter is only a location hint. Never execute it or the launcher.
 var poetryPython = regexp.MustCompile(`^python(3(\.[0-9]{1,2})?)?$`)
 
@@ -47,19 +47,66 @@ func poetryInterpreter(head string) string {
 	return path
 }
 
-// Only consider the conventional dedicated venv layout. The caller
-// checks for competing site directories before using its metadata.
-func poetrySite(cfg []byte) string {
-	shared, ver, ok := pythonVenvConfig(cfg)
-	v, err := policy.ParseVersion(ver)
-	if !ok || shared || err != nil || len(v) != 3 || v[0] != 3 || v[1] > 99 {
-		return ""
+// Recognize the complete console scripts used by pip, pipx, uv and the
+// tested Linux packages. A shebang alone also matches a forwarding script.
+func poetryLauncher(head string) (string, bool) {
+	line, body, ok := strings.Cut(head, "\n")
+	if !ok || !strings.HasPrefix(line, "#!") {
+		return "", false
 	}
-	return "lib/python" + v[:2].String() + "/site-packages"
+	noUser := false
+	if line == "#!/bin/sh" {
+		_, body, _ = strings.Cut(body, "\n' '''\n")
+	} else {
+		line = "#!" + strings.TrimLeft(line[2:], " \t")
+		line, noUser = strings.CutSuffix(line, " -sP")
+		head = line + "\n"
+	}
+	body = strings.TrimPrefix(body, "# -*- coding: utf-8 -*-\n")
+	const main = "import sys\nfrom poetry.console.application import main\nif __name__ == '__main__':\n"
+	const exit = "    sys.exit(main())\n"
+	const pip = "import re\n" + main + "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n" + exit
+	const short = main + "    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n" + exit
+	const trim = "sys.argv[0].endswith('.exe'):\n        sys.argv[0] = sys.argv[0][:-4]\n"
+	const rpm = main + "    if " + trim + exit
+	const uv = main + "    if sys.argv[0].endswith('-script.pyw'):\n        sys.argv[0] = sys.argv[0][:-11]\n    elif " + trim + exit
+	switch body {
+	case pip, strings.ReplaceAll(pip, "'", "\""), short, rpm, strings.ReplaceAll(uv, "'", "\""):
+		return poetryInterpreter(head), noUser
+	}
+	return "", false
+}
+
+// A launcher, the package and a unique version record must agree. A
+// script directory or plain path added by a .pth file can shadow a site.
+type poetryRecords struct {
+	site, record string
+}
+
+func (r *poetryRecords) inspect(path string, names []string) bool {
+	for _, name := range names {
+		n := asciiLower(name)
+		switch {
+		case n == "poetry" && filepath.Base(path) != "bin":
+			if r.site != "" {
+				return false
+			}
+			r.site = path
+		case n == "poetry.py" || n == "poetry.pyc" || n == "poetry.egg-info" || n == "poetry.dist-info":
+			return false
+		case strings.HasPrefix(n, "poetry-") && !strings.HasPrefix(n, "poetry-plugin-") &&
+			(strings.HasSuffix(n, ".dist-info") || strings.HasSuffix(n, ".egg-info")):
+			if r.record != "" || !strings.HasSuffix(name, ".dist-info") {
+				return false
+			}
+			r.record = filepath.Join(path, name)
+		}
+	}
+	return true
 }
 
 func (c *runCtx) poetryVersion(launcher string) policy.Version {
-	if c.isRoot {
+	if c.isRoot || c.env["PYTHONPATH"] != "" || c.env["PYTHONHOME"] != "" || c.env["PYTHONPLATLIBDIR"] != "" {
 		return nil
 	}
 	r, pol := c.opts.Resolver, c.opts.Policy.WithoutProcessPaths()
@@ -68,13 +115,10 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	defer f.Close()
-	head, err := io.ReadAll(io.LimitReader(f.File(), 4096))
-	if err != nil {
-		return nil
-	}
-	py := poetryInterpreter(string(head))
+	head := pythonRecordBytes(f, f.Path(), 4096)
+	py, noUser := poetryLauncher(string(head))
 	bin := filepath.Dir(f.Path())
-	if py == "" || filepath.Base(bin) != "bin" || filepath.Dir(py) != bin || c.projectDir(bin) {
+	if py == "" || filepath.Base(bin) != "bin" || c.projectDir(bin) || c.pythonPathOverride(py) {
 		return nil
 	}
 	interp, err := r.OpenExec(py, pol)
@@ -82,83 +126,108 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	defer interp.Close()
-	if c.pythonPathOverride(py) || c.projectDir(filepath.Dir(interp.Path())) {
+	if c.projectDir(filepath.Dir(interp.Path())) {
 		return nil
 	}
-
-	// Python can prefer a second pyvenv.cfg beside the executable.
-	if c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
-		return nil
-	}
-	base := filepath.Dir(bin)
-	cfg := c.readPythonRecord(filepath.Join(base, "pyvenv.cfg"), 16384)
-	sub := poetrySite(cfg)
-	if sub == "" {
-		return nil
-	}
-	// Reject stale config when either the launcher or the resolved
-	// executable explicitly names a different Python minor version.
-	for _, path := range []string{py, interp.Path()} {
-		name := filepath.Base(path)
-		if name != "python" && name != "python3" && sub != "lib/"+name+"/site-packages" {
-			return nil
-		}
-	}
-	site := filepath.Join(base, sub)
-	dir, err := r.OpenDir(site, pol)
+	var rec poetryRecords
+	check := pythonStartup{c: c, dirs: 64, remaining: 16384, bytes: 1 << 20, inspect: rec.inspect}
+	pyBin, err := r.OpenDir(filepath.Dir(py), pol)
 	if err != nil {
 		return nil
 	}
-	defer dir.Close()
-	if dir.Path() != site {
+	defer pyBin.Close()
+	if c.pythonEntry(pyBin.Path(), "pyvenv.cfg") != safefs.Missing {
 		return nil
 	}
-	// A second site can have higher priority. Without running Python
-	// we cannot decide between them. A lib64 alias is the same site.
-	lib := filepath.Base(filepath.Dir(sub))
-	for _, extra := range []string{
-		filepath.Join(base, "lib64", lib, "site-packages"),
-		filepath.Join(base, "lib", "python3", "dist-packages"),
-		filepath.Join(base, "lib", lib, "dist-packages"),
-		filepath.Join(base, "local", "lib", lib, "dist-packages"),
-	} {
-		h, err := r.OpenDir(extra, pol)
-		if isNotExist(err) {
-			continue
-		}
-		if err != nil {
+	base := filepath.Dir(pyBin.Path())
+	shared := pyBin.Path() == "/usr/bin"
+	minor := filepath.Base(interp.Path())
+	if shared {
+		if c.pythonEntry(base, "pyvenv.cfg") != safefs.Missing {
 			return nil
 		}
-		h.Close()
-		if h.Path() != site {
+	} else {
+		if pyBin.Path() != bin {
 			return nil
 		}
-	}
-	const limit = 4096
-	names, err := dir.File().Readdirnames(limit + 1)
-	if err != nil || len(names) > limit {
-		return nil
-	}
-	// MEASURED on Linux with Poetry 2.5.3: a stale second record
-	// made the first sorted match disagree with Poetry's own version.
-	record := ""
-	for _, name := range names {
-		n := strings.ToLower(name)
-		if n == "poetry.egg-info" || n == "poetry.dist-info" {
+		cfg := c.readPythonRecord(filepath.Join(base, "pyvenv.cfg"), 16384)
+		share, version, ok := pythonVenvConfig(cfg)
+		v, err := policy.ParseVersion(version)
+		if !ok || err != nil || len(v) != 3 || v[0] != 3 || v[1] > 99 {
 			return nil
 		}
-		if strings.HasPrefix(n, "poetry-") && (strings.HasSuffix(n, ".dist-info") || strings.HasSuffix(n, ".egg-info")) {
-			if record != "" || !strings.HasSuffix(name, ".dist-info") {
+		shared = share
+		minor = "python" + v[:2].String()
+		for _, path := range []string{py, interp.Path()} {
+			name := filepath.Base(path)
+			if name != "python" && name != "python3" && name != minor {
 				return nil
 			}
-			record = name
+		}
+		site := filepath.Join(base, "lib", minor, "site-packages")
+		if !check.dir(site, pythonSiteDir) {
+			return nil
+		}
+		// Only accept an additional site when it aliases the same one.
+		for _, extra := range []string{
+			filepath.Join(base, "lib64", minor, "site-packages"),
+			filepath.Join(base, "lib", "python3", "dist-packages"),
+			filepath.Join(base, "lib", minor, "dist-packages"),
+			filepath.Join(base, "local", "lib", minor, "dist-packages"),
+		} {
+			h, err := r.OpenDir(extra, pol)
+			if isNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil
+			}
+			h.Close()
+			if h.Path() != site {
+				return nil
+			}
 		}
 	}
-	if record == "" {
+	if shared {
+		if runtime.GOOS != "linux" || filepath.Dir(interp.Path()) != "/usr/bin" || !strings.HasPrefix(minor, "python3.") || !poetryPython.MatchString(minor) {
+			return nil
+		}
+		check.user = !noUser && len(probe.WithPythonUserSite(nil, c.env["PYTHONNOUSERSITE"])) == 0
+		if check.user && (c.env["PYTHONUSERBASE"] != "" || !check.dir(filepath.Join(c.opts.Home, ".local/lib", minor, "site-packages"), pythonSiteDir)) {
+			return nil
+		}
+		// Debian-family dist-packages and Fedora's split pure/arch sites.
+		for _, path := range []string{
+			"/usr/local/lib/" + minor + "/dist-packages", "/usr/lib/python3/dist-packages",
+			"/usr/local/lib/" + minor + "/site-packages", "/usr/local/lib64/" + minor + "/site-packages",
+			"/usr/lib/" + minor + "/site-packages", "/usr/lib64/" + minor + "/site-packages",
+		} {
+			if !check.dir(path, pythonSiteDir) {
+				return nil
+			}
+		}
+	}
+	if !check.dir(bin, pythonLibraryDir) {
 		return nil
 	}
-	path := filepath.Join(site, record, "METADATA")
-	return poetryMetadata(record, c.readPythonRecord(path, 65536))
+	for _, dir := range []string{"/usr/lib/" + minor, "/usr/lib64/" + minor} {
+		if !check.dir(dir, pythonLibraryDir) || !check.dir(filepath.Join(dir, "lib-dynload"), pythonLibraryDir) {
+			return nil
+		}
+	}
+	if check.apport && check.shadowApport || check.distutils && check.shadowDistutils || rec.site == "" || filepath.Dir(rec.record) != rec.site {
+		return nil
+	}
+	path := filepath.Join(rec.site, "poetry", "console", "application.py")
+	app, err := r.OpenFile(path, pol)
+	if err != nil {
+		return nil
+	}
+	defer app.Close()
+	if app.Path() != path || app.Info().Size == 0 {
+		return nil
+	}
+	return poetryMetadata(filepath.Base(rec.record), c.readPythonRecord(filepath.Join(rec.record, "METADATA"), 65536))
 }
 
 // Check ownership and mode through the same descriptor as the read.

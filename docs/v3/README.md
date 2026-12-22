@@ -160,12 +160,13 @@ leaves both pip checks at `GAP PRESENT` and skips normal pip queries.
 with an interpreter and installed modules you trust.
 
 For Poetry, verification reads the selected launcher and user config
-without starting Poetry or its interpreter. In a dedicated virtual
-environment, one matching package metadata record can identify a version
-too old for the age gate. Shared installations, competing site directories,
-opaque launchers and conflicting or missing records leave the version
-unconfirmed. A matching
-setting earns at most `WEAK PRESENT`. A short or missing setting still
+without starting Poetry or its interpreter. It recognizes common
+virtual environment launchers and Linux distribution packages. A
+matching package and a unique metadata record can identify a version
+too old for the age gate. The file check includes system and user
+sites when the installation uses them. Opaque launchers, unresolved
+startup hooks or conflicting records leave the version unconfirmed.
+A matching setting earns at most `WEAK PRESENT`. A short or missing setting still
 gets a `GAP`. Check the version separately in a trusted environment.
 
 The Poetry and Cargo file checks recognize simple tables, dotted keys

@@ -251,6 +251,8 @@ func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
 }
 
 type pythonStartup struct {
+	// Optional file-only evidence collection, including path-only .pth entries.
+	inspect                       func(string, []string) bool
 	c                             *runCtx
 	user                          bool
 	dirs, remaining, bytes        int
@@ -269,7 +271,10 @@ func pythonPath(p string) bool {
 func (s *pythonStartup) stock(path string) bool {
 	var digest string
 	switch {
-	case path == "/usr/lib/python3/dist-packages/distutils-precedence.pth":
+	// The Fedora path is evidence for file-only inspection. Do not
+	// authorize Python execution on the strength of this extra match.
+	case path == "/usr/lib/python3/dist-packages/distutils-precedence.pth",
+		s.inspect != nil && path == "/usr/lib/python3.14/site-packages/distutils-precedence.pth":
 		digest = "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
 	case strings.HasPrefix(path, "/usr/lib/python3.") && filepath.Base(path) == "sitecustomize.py" && filepath.Dir(filepath.Dir(path)) == "/usr/lib":
 		digest = "43d81125d92376b1a69d53a71126a041cc9a18d8080e92dea0a2ae23be138b1e"
@@ -322,6 +327,9 @@ func (s *pythonStartup) dir(p string, kind pythonDirKind) bool {
 		return false
 	}
 	s.remaining -= len(names)
+	if s.inspect != nil && (h.Path() != p || !s.inspect(p, names)) {
+		return false
+	}
 	for _, name := range names {
 		path := filepath.Join(p, name)
 		mod, _, _ := strings.Cut(name, ".")
