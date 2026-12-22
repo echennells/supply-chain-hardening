@@ -62,6 +62,10 @@ with open(sys.argv[1], errors="replace") as trace:
         path, args = ev.args[:2]
         if path in (("str", "/home/dev/.local/bin/poetry"), ("str", "/home/mallory/ibin/bun")):
             sys.exit("unexpected Poetry or competing Bun execution")
+        if ev.ret != 0:
+            if ev.pid in pending or path == ("str", bundle):
+                sys.exit("unconfirmed bundle interpreter execution")
+            continue
         if ev.pid in pending:
             if path != ("str", bun) or args != ("list", [("str", "bun"), ("str", bundle), ("str", "--version")]):
                 sys.exit("bundle did not start through dev's Bun")
