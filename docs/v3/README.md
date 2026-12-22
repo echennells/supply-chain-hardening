@@ -208,7 +208,9 @@ original assessment.
   `GOFLAGS` or `GOWORK` takes precedence over the corresponding saved
   choice. An alternate module file or an explicit workspace leaves a
   checksum GAP because those inputs can change what the checksum covers.
-  A build-tool or source override leaves at least a warning. Review the
+  The final assignment to each of `-modfile`, `-overlay` and `-toolexec`
+  wins. An empty assignment clears that flag. A build-tool or source
+  override leaves at least a warning. Review the
   saved settings in `go/env` as well, since apply keeps existing keys.
   A workspace that Go discovers from the working directory on a later
   build is outside this check.

@@ -61,28 +61,39 @@ type goFlagChoices struct {
 	module, build, redirect bool
 }
 
-// Both sources use Go's flag words. Keep the wider session notice for
-// flags other than -mod, even when they do not select another input.
+// Go sets these string flags in order. The last assignment to each
+// flag wins, and an explicit empty value clears that choice. A malformed
+// word cannot be cleared by a later assignment.
 func goFlags(v string) goFlagChoices {
 	words, ok := goFlagsWords(v)
 	if !ok {
 		return goFlagChoices{module: true, redirect: true}
 	}
-	var choices goFlagChoices
+	var module, overlay, exec, other bool
 	for _, word := range words {
-		flag := strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-")
-		if !strings.HasPrefix(flag, "mod=") {
-			choices.redirect = true
-		}
-		key, _, _ := strings.Cut(flag, "=")
+		flag, dash := strings.CutPrefix(word, "-")
+		key, value, assigned := strings.Cut(strings.TrimPrefix(flag, "-"), "=")
 		switch key {
-		case "modfile":
-			choices.module = true
-		case "toolexec", "overlay":
-			choices.build = true
+		case "modfile", "overlay", "toolexec":
+			if !dash || !assigned {
+				return goFlagChoices{module: true, redirect: true}
+			}
+			switch key {
+			case "modfile":
+				module = value != ""
+			case "overlay":
+				overlay = value != ""
+			case "toolexec":
+				exec = value != ""
+			}
+		case "mod":
+			other = other || !dash || !assigned
+		default:
+			// Retain the wider session notice for unrelated flags.
+			other = true
 		}
 	}
-	return choices
+	return goFlagChoices{module: module, build: overlay || exec, redirect: module || overlay || exec || other}
 }
 
 func goWorkspace(v string) bool { return v != "" && v != "off" && v != "auto" }

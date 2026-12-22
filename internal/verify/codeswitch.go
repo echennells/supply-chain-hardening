@@ -303,7 +303,7 @@ var codeSwitches = []codeSwitch{
 	// Decision 60, MEASURED (round 2E-zshenv-followup2-7, x7-go.sh, go
 	// 1.25.14): GOROOT naming another tree made go read that tree's go.env
 	// (GONOSUMDB=* there, under a user env file that set GOSUMDB); and
-	// GOFLAGS=-modfile= made go take module hashes from that go.mod's go.sum,
+	// a nonempty -modfile in GOFLAGS made go take module hashes from that go.mod's go.sum,
 	// where a module the checksum database refused (from the same proxy,
 	// without it) was built and ran. GOROOT counts unless it is the one the
 	// go found reports in a clean environment.

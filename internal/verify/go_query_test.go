@@ -51,6 +51,8 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 		{"", nil, StatusOK},
 		{"GOSUMDB=off", nil, StatusGAP},
 		{"GOFLAGS=-modfile=" + filepath.Join(home, "other.mod"), nil, StatusGAP},
+		{"GOFLAGS=-modfile=other.mod -modfile=", nil, StatusOK},
+		{"GOFLAGS=-modfile=other.mod", map[string]string{"GOFLAGS": "-modfile="}, StatusOK},
 		{"GOWORK=" + filepath.Join(home, "other.work"), nil, StatusGAP},
 		{"GOFLAGS=-modfile=" + filepath.Join(home, "other.mod"), map[string]string{"GOFLAGS": "-mod=readonly"}, StatusOK},
 		{"GOWORK=" + filepath.Join(home, "other.work"), map[string]string{"GOWORK": "off"}, StatusOK},
