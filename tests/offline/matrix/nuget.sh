@@ -17,3 +17,18 @@ test -f relaxed/labfixture/1.0.0/labfixture.1.0.0.nupkg
 if restore required "$config"; then echo 'unexpected unsigned restore'; exit 1; fi
 grep -q 'NU3004' required.log || { tail -12 required.log; exit 1; }
 echo "SDK $2, $(dotnet nuget --version | tail -1), unsigned package refused"
+
+# Use conventional config discovery in a separate project with a fresh package
+# directory. Test a regular login without a signature environment override.
+unset DOTNET_NUGET_SIGNATURE_VERIFICATION
+ordinary() {
+    dotnet restore Consumer --no-cache --force --source "$HOME/feed" --packages "$HOME/$1" \
+        -p:NuGetAudit=false >"$1.log" 2>&1
+}
+if ordinary discovered; then echo 'unsigned restore with default discovery'; exit 1; fi
+grep -q 'NU3004' discovered.log || { tail -12 discovered.log; exit 1; }
+test ! -f discovered/labfixture/1.0.0/labfixture.1.0.0.nupkg
+cp relaxed.config Consumer/NuGet.Config
+ordinary project || { tail -12 project.log; exit 1; }
+cmp feed/LabFixture.1.0.0.nupkg project/labfixture/1.0.0/labfixture.1.0.0.nupkg
+echo "SDK $2 rejected by home settings and accepted with a local project override"

@@ -50,3 +50,14 @@ sed -i 's/fixture:1\.+/fixture:1.0/' build.gradle
 build pinned || { tail -16 pinned.log; exit 1; }
 grep -q 'RESOLVED fixture-1.0.jar' pinned.log
 echo "Gradle $2 resolved the pin and refused the dynamic selector"
+
+# A changing module can have a fixed version string.
+sed -i "s/labFiles 'org.example:fixture:1.0'/labFiles('org.example:fixture:1.0') { changing = true }/" build.gradle
+grep -q 'changing = true' build.gradle
+mv "$init" saved
+build mutable_control || { tail -16 mutable_control.log; exit 1; }
+grep -q 'RESOLVED fixture-1.0.jar' mutable_control.log
+mv saved "$init"
+if build mutable; then echo 'unexpected changing module resolution'; exit 1; fi
+grep -qi 'disallows usage of changing versions' mutable.log || { tail -18 mutable.log; exit 1; }
+echo "Gradle $2 refused a changing module with a pinned version"
