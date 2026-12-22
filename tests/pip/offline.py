@@ -148,6 +148,18 @@ def shared_site_control(home, env, run_sch):
                 expect_exec=(str(exe), "-m", "pip", "--version"))
         assert hook.exists() and not marker.exists()
 
+        # A ._pth override beside the executable can restore site processing
+        # even for the initial isolated query. Test the real interpreter first.
+        hook.unlink()
+        python.with_name("python3._pth").write_text(f"{stdlib}\n{hook.parent}\nimport site\n")
+        (hook.parent / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'ab').close()\n")
+        subprocess.run([python, "-I", "-S", "-B", "-c", "pass"], env=env, check=True, timeout=10)
+        assert marker.exists(), "adjacent search path control failed"
+        marker.unlink()
+        child = dict(env, PATH=str(python.parent) + ":/usr/bin:/bin")
+        rows = run_sch("/opt/sch", home, child, "verify", "--json")
+        assert not marker.exists() and "startup" in rows["pip native age gate"]["detail"]
+
 
 def experiment(label, mode, expected):
     if not __debug__ or os.getuid() != 1001 or set(os.listdir("/sys/class/net")) != {"lo"}:

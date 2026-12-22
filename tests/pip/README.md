@@ -34,7 +34,8 @@ The user marker must stay untouched even if system pip is unavailable.
 The test also puts a marker in each additional site directory reported
 for the virtual environment, one at a time. On Debian 13 a disposable
 copy of the interpreter also checks a system site that becomes active
-only in a shared virtual environment. The test checks that Python would
+only in a shared virtual environment and a `._pth` file that can override
+isolated startup. The test checks that Python would
 run each marker before testing sch. The test removes the hooks before
 checking package selection.
 

@@ -29,6 +29,10 @@ func TestPipStartupSafety(t *testing.T) {
 		{"path-only", map[string]string{"/home/u/site/extra.pth": "# inert\nextra\n", "/home/u/site/extra/module.py": hook}, false, false},
 		{"path-customize", map[string]string{"/home/u/site/extra.pth": "extra\n", "/home/u/site/extra/sitecustomize.py": hook}, false, true},
 		{"path-whitespace", map[string]string{"/home/u/site/extra.pth": "extra\u00a0\n", "/home/u/site/extra/sitecustomize.py": hook}, false, true},
+		{"missing-addition", map[string]string{"/home/u/site/extra.pth": "/home/u/missing\n"}, false, true},
+		{"linked-addition", map[string]string{"/home/u/site/extra.pth": "/home/u/extra\n", "/home/u/other/module.py": hook}, false, true},
+		{"linked-record", map[string]string{"/home/u/other.pth": "# inert\n"}, false, true},
+		{"adjacent", map[string]string{"/usr/bin/python3._pth": "import site\n"}, false, true},
 		{"path-depth", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 80) + "b\n"}, false, true},
 		{"path-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("missing\n", 256)}, false, true},
 		{"helper-pth", map[string]string{"/home/u/site/_distutils_hack.pth": hook}, false, true},
@@ -37,6 +41,9 @@ func TestPipStartupSafety(t *testing.T) {
 		{"unrelated-helper", map[string]string{"/home/u/site/_distutils_hack/__init__.py": hook}, false, false},
 		{"separator", map[string]string{cfg: "include-system-site-packages = false\ninclude-system-site-packages\x1f= true\n", "/home/u/site/hook.pth": hook}, false, true},
 		{"lookalike", map[string]string{cfg: "include-\u017fystem-site-packages = false\n", "/home/u/site/hook.pth": hook}, false, true},
+		{"virtualenv", map[string]string{cfg: "version_info = 3.12.3.final.0\nversion = 3.12.3\ninclude-system-site-packages = false\n"}, false, false},
+		{"version-independent", map[string]string{cfg: "version_info = 3.11.1.final.0\nversion = 3.12.3\ninclude-system-site-packages = true\n"}, false, false},
+		{"version-independent-hook", map[string]string{cfg: "version_info = 3.11.1.final.0\nversion = 3.12.3\ninclude-system-site-packages = true\n", "/home/u/site/hook.pth": hook}, false, true},
 		{"ordinary-crlf", map[string]string{cfg: "home = /テスト\r\ninclude-system-site-packages = False\r\n", "/home/u/site/hook.pth": hook}, false, false},
 		{"ambiguous-config", map[string]string{cfg: "include-system-site-packages = false\ninclude-system-site-packages = true\n"}, false, true},
 		{"venv", map[string]string{cfg: "include-system-site-packages = false\n", vdir + "test.pth": hook}, true, true},
@@ -50,6 +57,12 @@ func TestPipStartupSafety(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			normal, discovery := 0, 0
 			s := d631Setup{tools: map[string]map[string]string{"python3": {"-m pip --version": "pip 26.3.1\n", "-m pip config list --log /dev/null": "global.uploaded-prior-to='P3D'\nglobal.only-binary=':all:'\n"}}, files: tc.files}
+			switch tc.name {
+			case "linked-addition":
+				s.links = map[string]string{"/home/u/extra": "/home/u/other"}
+			case "linked-record":
+				s.links = map[string]string{"/home/u/site/link.pth": "/home/u/other.pth"}
+			}
 			if tc.skipUser {
 				s.env = map[string]string{"PYTHONNOUSERSITE": "1"}
 			}
@@ -67,7 +80,11 @@ func TestPipStartupSafety(t *testing.T) {
 				return "", false, false
 			}
 			r, _ := d631Run(t, s)
-			if discovery != 1 || (tc.block && normal != 0) || (!tc.block && normal != 2) {
+			wantDiscovery := 1
+			if tc.name == "adjacent" {
+				wantDiscovery = 0
+			}
+			if discovery != wantDiscovery || (tc.block && normal != 0) || (!tc.block && normal != 2) {
 				t.Errorf("layout %d, normal %d", discovery, normal)
 			}
 			for _, name := range []string{"pip source-build blocking", "pip native age gate"} {

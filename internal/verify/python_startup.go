@@ -47,6 +47,9 @@ func pythonVenvConfig(cfg []byte) (shared bool, version string, ok bool) {
 	if !utf8.Valid(cfg) || strings.ContainsAny(string(cfg), "\x00\x1c\x1d\x1e\x1f") {
 		return false, "", false
 	}
+	// Version evidence is only for Poetry. An ambiguous version must
+	// not hide a site or prevent querying pip on an otherwise clear layout.
+	var seenVersion, seenInfo, conflict bool
 	for _, line := range strings.Split(strings.ReplaceAll(string(cfg), "\r", "\n"), "\n") {
 		key, val, has := strings.Cut(line, "=")
 		if !has {
@@ -57,7 +60,8 @@ func pythonVenvConfig(cfg []byte) (shared bool, version string, ok bool) {
 				return false, "", false
 			}
 		}
-		switch asciiLower(pyStrip(key)) {
+		key = asciiLower(pyStrip(key))
+		switch key {
 		case "include-system-site-packages":
 			if ok {
 				return false, "", false
@@ -71,20 +75,43 @@ func pythonVenvConfig(cfg []byte) (shared bool, version string, ok bool) {
 			}
 			ok = true
 		case "version", "version_info":
-			if version != "" {
-				return false, "", false
+			// virtualenv 21.17.5 emits both 3.12.3 and 3.12.3.final.0
+			// (MEASURED on Ubuntu 24.04, 2026-12-22).
+			v := pyStrip(val)
+			if key == "version_info" {
+				conflict = conflict || seenInfo
+				seenInfo = true
+				v = strings.TrimSuffix(v, ".final.0")
+			} else {
+				conflict = conflict || seenVersion
+				seenVersion = true
 			}
-			version = pyStrip(val)
-			if version == "" || len(version) > 32 {
-				return false, "", false
+			if v == "" || len(v) > 32 || version != "" && version != v {
+				conflict = true
 			}
+			version = v
 		}
+	}
+	if conflict {
+		version = ""
 	}
 	return shared, version, ok
 }
 
-func (c *runCtx) pipStartupAllowed(bin string, env []string) bool {
-	if c.isRoot {
+// An executable-adjacent ._pth file can re-enable automatic site
+// processing before the isolated query begins (MEASURED, Linux CPython
+// 3.11–3.14, 2026-12-22). Check the selected and resolved paths first.
+func (c *runCtx) pythonPathOverride(exe string) bool {
+	f, ok := c.shellFile(exe, 0)
+	if !ok || !pythonPath(exe) || !pythonPath(f.Path) {
+		return true
+	}
+	return c.mayExist(filepath.Dir(exe), filepath.Base(exe)+"._pth") ||
+		f.Path != exe && c.mayExist(filepath.Dir(f.Path), filepath.Base(f.Path)+"._pth")
+}
+
+func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
+	if c.isRoot || c.pythonPathOverride(py) {
 		return false
 	}
 	out, ok := c.runTool(bin, env, "-I", "-S", "-B", "-c", pythonLayoutQuery)
@@ -95,7 +122,7 @@ func (c *runCtx) pipStartupAllowed(bin string, env []string) bool {
 	}
 	binDir := filepath.Dir(l.Exe)
 	base := filepath.Dir(binDir)
-	if c.projectDir(binDir) || c.pipStartupBlocked(l.Exe) {
+	if c.projectDir(binDir) || l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
 		return false
 	}
 	// Do not guess when an interpreter-local config takes precedence.
@@ -133,12 +160,12 @@ func (c *runCtx) pipStartupAllowed(bin string, env []string) bool {
 		}
 	}
 	for _, path := range sites {
-		if !check.dir(path, true) {
+		if !check.dir(path, pythonSiteDir) {
 			return false
 		}
 	}
 	for _, path := range l.Stdlib {
-		if !check.dir(path, false) {
+		if !check.dir(path, pythonLibraryDir) {
 			return false
 		}
 	}
@@ -183,19 +210,32 @@ func (s *pythonStartup) stock(path string) bool {
 	return true
 }
 
-func (s *pythonStartup) dir(p string, site bool) bool {
+type pythonDirKind int
+
+const (
+	pythonSiteDir pythonDirKind = iota
+	pythonLibraryDir
+	pythonAddedDir
+)
+
+func (s *pythonStartup) dir(p string, kind pythonDirKind) bool {
 	if !pythonPath(p) || s.remaining <= 0 || s.dirs <= 0 {
 		return false
 	}
 	s.dirs--
 	h, err := s.c.opts.Resolver.OpenDir(p, s.c.opts.Policy)
 	if errors.Is(err, fs.ErrNotExist) {
-		return true
+		return kind != pythonAddedDir
 	}
 	if err != nil || h == nil {
 		return false
 	}
 	defer h.Close()
+	// sch and Python can have different working directories. An
+	// added path must exist and resolve without indirection here.
+	if kind == pythonAddedDir && h.Path() != p {
+		return false
+	}
 	if !pythonPath(h.Path()) || s.c.projectDir(p) || s.c.projectDir(h.Path()) {
 		return false
 	}
@@ -208,7 +248,7 @@ func (s *pythonStartup) dir(p string, site bool) bool {
 		path := filepath.Join(p, name)
 		mod, _, _ := strings.Cut(name, ".")
 		switch {
-		case site && strings.HasSuffix(name, ".pth") && !strings.HasPrefix(name, "."):
+		case kind == pythonSiteDir && strings.HasSuffix(name, ".pth") && !strings.HasPrefix(name, "."):
 			if !s.pth(path) {
 				return false
 			}
@@ -240,8 +280,8 @@ func (s *pythonStartup) systemModule(path string) bool {
 }
 
 func (s *pythonStartup) pth(path string) bool {
-	b, err := probe.ReadSmallFile(s.c.opts.Resolver, s.c.opts.Policy, path, 65536)
-	if err != nil || !utf8.Valid(b) || len(b) > s.bytes {
+	b := s.c.readPythonRecord(path, 65536)
+	if b == nil || !utf8.Valid(b) || len(b) > s.bytes {
 		return false
 	}
 	s.bytes -= len(b)
@@ -264,7 +304,7 @@ func (s *pythonStartup) pth(path string) bool {
 		}
 		// A plain path can supply a customization module. Python does
 		// not recursively process .pth files in the added directory.
-		if !s.dir(line, false) {
+		if !s.dir(line, pythonAddedDir) {
 			return false
 		}
 	}

@@ -20,6 +20,12 @@ func TestPoetryFileOnly(t *testing.T) {
 		{"versionless egg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"versionless wheel", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"shared site", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"invalid UTF8 policy", "2.3.0", StatusGAP, "min-release-age"},
+		{"adjacent", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"invalid UTF8", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"virtualenv", "2.5.3", StatusWEAK, "2.5.3"},
+		{"version discrepancy", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"version repeated", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"lib64 alias", "2.3.0", StatusGAP, "2.3.0"},
 		{"lib64 conflict", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"dist conflict", "2.3.0", StatusWEAK, "unconfirmed"},
@@ -80,6 +86,19 @@ func TestPoetryFileOnly(t *testing.T) {
 				s.files[site+"poetry.dist-info/METADATA"] = meta + "2.5.3\n"
 			case "shared site":
 				s.files[v+"/pyvenv.cfg"] = "version = 3.12.3\ninclude-system-site-packages = true\n"
+			case "adjacent":
+				s.files[py+"._pth"] = "import site\n"
+			case "invalid UTF8 policy":
+				delete(s.files, conf)
+				fallthrough
+			case "invalid UTF8":
+				s.files[md] += "\xff"
+			case "virtualenv":
+				s.files[v+"/pyvenv.cfg"] = "version_info = 3.12.3.final.0\n" + s.files[v+"/pyvenv.cfg"]
+			case "version discrepancy":
+				s.files[v+"/pyvenv.cfg"] += "version_info = 3.11.3.final.0\n"
+			case "version repeated":
+				s.files[v+"/pyvenv.cfg"] += "version = 3.12.3\n"
 			case "lib64 alias":
 				s.links[v+"/lib64"] = "lib"
 			case "lib64 conflict":

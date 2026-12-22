@@ -60,14 +60,20 @@ the command selected by the user's session.
 
 ## Python startup
 
-The first Python query uses `-I -S -B` to ask for installation paths.
-For virtual environments sch checks `pyvenv.cfg` relative to the
-interpreter path. It includes the user and system sites when enabled.
+Before launching Python, sch checks both the selected executable and its
+resolved location for an adjacent `._pth` file. Such a file can change
+the search path and enable automatic site processing even with `-S`.
+If the paths pass this check, sch uses `-I -S -B` to ask the interpreter
+for the system and virtual environment layouts. It checks `pyvenv.cfg`
+relative to the interpreter path and includes the user and system sites
+when enabled. The site policy is independent of version metadata.
 A normal pip query on the selected interpreter can therefore see a
 user-installed pip and a virtual environment's own `pip.conf`.
 
 The check bounds directory listings and reads of `.pth` files. It
-checks added paths for customization modules. Two distribution hooks
+checks added paths for customization modules. A redirected record or
+a missing or redirected directory in a path entry leaves the result
+unconfirmed. Two distribution hooks
 have exceptions for specific file contents on root-trusted paths,
 Debian and Ubuntu's `sitecustomize.py` and `distutils-precedence.pth`.
 A local change, another package build or a tool such as an editable

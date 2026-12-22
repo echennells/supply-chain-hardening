@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -79,7 +80,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	defer interp.Close()
-	if !pythonPath(interp.Path()) || c.projectDir(filepath.Dir(interp.Path())) {
+	if c.pythonPathOverride(py) || c.projectDir(filepath.Dir(interp.Path())) {
 		return nil
 	}
 
@@ -182,6 +183,9 @@ func (c *runCtx) readPythonRecord(path string, limit int64) []byte {
 }
 
 func poetryMetadata(record string, data []byte) policy.Version {
+	if !utf8.Valid(data) {
+		return nil
+	}
 	var name, ver, last string
 	for _, b := range bytes.Split(data, []byte{'\n'}) {
 		line := strings.TrimSuffix(string(b), "\r")
