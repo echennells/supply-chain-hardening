@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
 HOME = Path("/home/lab")
@@ -22,8 +23,23 @@ def run(args, env, cwd=HOME, exits=(0,)):
     return p
 
 
-def apply(env):
-    run(["/opt/sch", "apply", "--home-only", "--release-age-hours=71"], env)
+def apply(env, hours=71):
+    run(["/opt/sch", "apply", "--home-only", f"--release-age-hours={hours}"], env)
+
+
+# Distinguish a 71 hour cutoff from three whole days. No exact timestamp ties.
+BOUNDARY = {"1.0.0": 120, "1.0.5": 80, "1.0.9": 71.5, "1.1.0": 60, "2.0.0": 24}
+HOURS = (48, 71, 72, 73)
+
+
+def check_wait(tool, version, results, enabled, whole_days):
+    expected = ["1.1.0", "1.0.5" if whole_days else "1.0.9", "1.0.5",
+                "1.0.0" if whole_days else "1.0.5"]
+    if not enabled:
+        expected = ["2.0.0"] * len(HOURS)
+    assert results == expected, (tool, version, results, expected)
+    print("WAIT", tool, version, *results)
+
 
 
 def grade(env, name):
@@ -44,6 +60,13 @@ def stamp(hours):
 @contextmanager
 def registry(lookup):
     requests = []
+    errors = []
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = False
+
+        def handle_error(self, request, client_address):
+            errors.append(sys.exc_info()[1])
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -60,14 +83,19 @@ def registry(lookup):
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Type", kind)
-            self.end_headers()
-            if not head:
-                self.wfile.write(data)
+            try:
+                self.end_headers()
+                if not head:
+                    self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # A resolver can abandon a speculative archive request after
+                # rejecting a lock. The caller checks the actual install.
+                print("Client cancelled response", path)
 
         def do_HEAD(self):
             self.do_GET(True)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with Server(("127.0.0.1", 0), Handler) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
@@ -76,10 +104,12 @@ def registry(lookup):
         finally:
             server.shutdown()
             thread.join()
+    if errors:
+        raise RuntimeError("fixture server failed") from errors[0]
 
 
-def compare(tool, version, dated, undated, frozen, hook, status):
-    observed = [tool, version, dated, undated, frozen, hook, status]
+def compare(tool, version, dated, undated, frozen, hook, status, partial, project="-"):
+    observed = [tool, version, dated, undated, frozen, hook, status, partial, project]
     outcomes = Path("/suite/outcomes.txt").read_text().splitlines()
     expected, = [line.split() for line in outcomes if line.split()[:2] == [tool, version]]
     assert observed == expected, (observed, expected)

@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [js, python, ruby, go, cargo, maven, gradle, nuget]
+        group: [js, python, ruby, go, cargo, cooldown, maven, gradle, nuget]
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly

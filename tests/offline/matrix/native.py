@@ -49,6 +49,19 @@ def go(version, env):
             if control:
                 assert any(p.endswith(".zip") for p in requests), requests
             assert any("/lookup/example.org/schlab@v1.0.0" in p for p in requests) != control, requests
+        # Separate caches distinguish a scoped checksum exception from reuse
+        # of an already downloaded module. Both go through the same proxy.
+        for label, scope in (("unrelated", "other.invalid"), ("matched", "example.org/schlab")):
+            args = dict(env, GOPROXY=url, GONOSUMDB=scope, GOMODCACHE=str(HOME / label))
+            requests.clear()
+            run(["go", "mod", "download", "example.org/schlab@v1.0.0"], args,
+                exits=(0,) if label == "matched" else (1,))
+            assert any(p.endswith(".mod") for p in requests), requests
+            lookup = any("/lookup/example.org/schlab@v1.0.0" in p for p in requests)
+            assert lookup == (label == "unrelated"), requests
+            if label == "matched":
+                assert any(p.endswith(".zip") for p in requests), requests
+        print(version, "checksum exception applied only to the matching module")
     if version.startswith("1.20."):
         print(version, "checksum lookup required, no automatic toolchain in this version")
         return
@@ -66,9 +79,7 @@ def go(version, env):
     print(version, "checksum lookup required, toolchain stayed local")
 
 
-def crates(env):
-    # Plain Cargo does not run cargo-cooldown. Record both releases selected
-    # by a real resolver and demand that the absent enforcement stays visible.
+def crate_index():
     entries = []
     files = {}
     for version, hours in (("1.0.0", 120), ("2.0.0", 24)):
@@ -91,21 +102,91 @@ def crates(env):
         if path in files:
             return "application/octet-stream", files[path]
 
-    with registry(lookup) as (url, requests):
+    return lookup
+
+
+def crate_project(case, spec, url, native=False):
+    work = HOME / case
+    (work / ".cargo").mkdir(parents=True)
+    cfg = f'[registries.lab]\nindex="sparse+{url}/"\n'
+    if native:
+        cfg += '[registry]\nglobal-min-publish-age="71 hours"\n'
+    (work / ".cargo/config.toml").write_text(cfg)
+    (work / "lib.rs").touch()
+    (work / "Cargo.toml").write_text(
+        '[package]\nname="sample"\nversion="1.0.0"\n[lib]\npath="lib.rs"\n'
+        f'[dependencies]\nsch-example={{version="{spec}",registry="lab"}}\n')
+    return work
+
+
+def selection(work):
+    lock = work / "Cargo.lock"
+    if not lock.exists():
+        return "absent"
+    match, = [v for v in ("1.0.0", "2.0.0")
+              if f'name = "sch-example"\nversion = "{v}"' in lock.read_text()]
+    return match
+
+
+def native_age(env, url, version):
+    # The extra Cargo setting is only in this fixture. sch currently writes
+    # cooldown.toml, consumed by a separate command.
+    for label, spec in (("any", "*"), ("pinned", "=2.0.0"), ("reuse", "*")):
+        work = crate_project(label, spec, url, native=True)
+        if label == "reuse":
+            (work / "Cargo.lock").write_bytes((HOME / "latest/Cargo.lock").read_bytes())
+        p = run(["cargo", "fetch"], env, work, exits=(0, 101))
+        if version == "1.100.0" and label == "pinned":
+            assert p.returncode == 101 and selection(work) == "absent"
+            assert "version 2.0.0 is too new" in p.stderr and "minimum age 71 hours" in p.stderr
+        else:
+            expected = "1.0.0" if version == "1.100.0" and label == "any" else "2.0.0"
+            assert p.returncode == 0 and selection(work) == expected, p.stderr
+        print("NATIVE", version, label, selection(work))
+
+
+def cooldown(version, env):
+    assert run(["cargo", "-V"], env).stdout.split()[1] == "1.100.0"
+    env["PATH"] = "/opt/cooldown/" + version + ":" + env["PATH"]
+    assert run(["cargo", "cooldown", "--version"], env).stdout.strip() == "cargo-cooldown " + version
+    apply(env)
+    assert 'global-min-publish-age = "71 hours"' in (HOME / ".cargo/cooldown.toml").read_text()
+    with registry(crate_index()) as (url, requests):
+        for label, spec in (("plain", "*"), ("old", "=1.0.0"), ("any", "*"),
+                            ("new", "=2.0.0"), ("reuse", "*")):
+            work = crate_project(label, spec, url)
+            if label == "reuse":
+                (work / "Cargo.lock").write_bytes((HOME / "plain/Cargo.lock").read_bytes())
+            args = ["cargo", "check"] if label == "plain" else ["cargo", "cooldown", "check"]
+            p = run(args, env, work, exits=(0, 1, 2, 101))
+            if label == "new":
+                assert selection(work) == "absent"
+                if version == "0.3.5":
+                    assert p.returncode == 1 and "inside the configured cooldown window" in p.stderr
+                    assert "sch-example" in p.stderr and "2.0.0" in p.stderr
+                else:
+                    assert p.returncode == 101 and "version 2.0.0 is too new" in p.stderr
+                    assert "minimum age 255600 seconds" in p.stderr
+            else:
+                expected = "2.0.0" if label in ("plain", "reuse") else "1.0.0"
+                assert p.returncode == 0 and selection(work) == expected, p.stderr
+                if label == "plain":
+                    assert "/sch-example/2.0.0/download" in requests
+                if label == "old":
+                    assert "/sch-example/1.0.0/download" in requests
+            print("HELPER", version, label, selection(work))
+
+
+def crates(env, version):
+    with registry(crate_index()) as (url, requests):
         for case, spec in (("baseline", "=1.0.0"), ("latest", "*")):
-            work = HOME / case
-            (work / ".cargo").mkdir(parents=True)
-            (work / ".cargo/config.toml").write_text(
-                f'[registries.lab]\nindex="sparse+{url}/"\n')
-            (work / "lib.rs").touch()
-            (work / "Cargo.toml").write_text(
-                '[package]\nname="sample"\nversion="1.0.0"\n[lib]\npath="lib.rs"\n'
-                f'[dependencies]\nsch-example={{version="{spec}",registry="lab"}}\n')
+            work = crate_project(case, spec, url)
             requests.clear()
             run(["cargo", "fetch"], env, work)
             wanted = "1.0.0" if case == "baseline" else "2.0.0"
             assert f"/sch-example/{wanted}/download" in requests, requests
-            assert f'name = "sch-example"\nversion = "{wanted}"' in (work / "Cargo.lock").read_text()
+            assert selection(work) == wanted
+        native_age(env, url, version)
     assert 'global-min-publish-age = "71 hours"' in (HOME / ".cargo/cooldown.toml").read_text()
     assert grade(env, "cargo publish-age gate") == "GAP"
 
@@ -136,8 +217,8 @@ def cargo(version, env):
         run(["cargo", "generate-lockfile"], dict(env, PATH=str(HOME)+":"+env["PATH"]), project)
         assert 'name = "fixture"' in (project / "Cargo.lock").read_text()
         assert (HOME / "fetched").exists() == (label == "after"), (label, list((HOME / ".cargo").glob("*")))
-    crates(env)
+    crates(env, version)
     print(version, "Git CLI selected after apply, plain Cargo fetched a 24h release, verified GAP")
 
 
-{"go": go, "cargo": cargo}[sys.argv[1]](sys.argv[2], dict(os.environ))
+{"go": go, "cargo": cargo, "cooldown": cooldown}[sys.argv[1]](sys.argv[2], dict(os.environ))

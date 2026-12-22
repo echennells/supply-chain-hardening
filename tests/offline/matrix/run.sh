@@ -23,7 +23,7 @@ while read -r tool version source; do
         js) lab python3 -B -E -s /suite/js.py "$tool" "$version" </dev/null ;;
         python) lab python3 -B -E -s /suite/python_tools.py "$tool" "$version" </dev/null ;;
         ruby) lab /bin/sh /suite/bundle.sh "$version" </dev/null ;;
-        *) image=$source
+        *) if [[ $family != cooldown ]]; then image=$source; fi
            lab /bin/sh /suite/system.sh "$tool" "$version" </dev/null
            echo "PASS $tool $version" ;;
     esac

@@ -38,7 +38,7 @@ def stage(tool, version, expected, url):
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         archive.extractall(root, filter="data")
     entry = "pnpm" if tool == "pnpm" and version.startswith("12.") else ENTRY[tool]
-    if tool == "pnpm" and version.startswith("10."):
+    if tool == "pnpm" and version.startswith(("9.", "10.")):
         entry = "bin/pnpm.cjs"
     target = root / "package" / entry
     target.chmod(0o755)

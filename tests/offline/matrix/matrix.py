@@ -28,7 +28,7 @@ def read(path, width):
 
 def collect(group):
     pins = read("pins.txt", 4)
-    expected = read("outcomes.txt", 7)
+    expected = read("outcomes.txt", 9)
     images = read("images.txt", 3)
     versions = set(pins) | {("deno", "2.9.8")}
     for path in Path(".").glob("poetry-*.txt"):
@@ -48,6 +48,15 @@ def collect(group):
             raise ValueError(f"unpinned image for {tool} {version}")
         if tool == group:
             yield tool, version, image
+    if group == "cooldown":
+        seen = set()
+        for line in Path("cooldown.txt").read_text().splitlines():
+            version, digest = line.split()
+            if (version in seen or not re.fullmatch(r"\d+\.\d+\.\d+", version) or
+                    not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ValueError("invalid helper pin")
+            seen.add(version)
+            yield "cooldown", version, images["cargo", "1.100.0"][0]
     for tool, version in expected:
         if tool in GROUPS.get(group, ()):
             yield tool, version, "-"

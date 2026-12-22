@@ -11,8 +11,9 @@ raise unless Dir.home == Dir.pwd && Dir.home == "/home/lab"
 version = ARGV.fetch(0)
 raise unless `bundle --version`.strip.delete_prefix("Bundler version ") == version
 ages = {"1.0.0"=>120, "1.1.0"=>60, "2.0.0"=>24}
+boundary = {"1.0.0"=>120, "1.0.5"=>80, "1.0.9"=>71.5, "1.1.0"=>60, "2.0.0"=>24}
 repo = {}
-ages.each_key do |v|
+boundary.each_key do |v|
   spec = Gem::Specification.new do |s|
     s.name = "sch-example"
     s.version = v
@@ -42,16 +43,31 @@ Thread.new do
   end
 end
 results = {}
-%w[control policy undated reuse local].each do |label|
+(%w[control update-control policy undated partial reuse update local] + [48, 71, 72, 73]).each do |label|
+  if label.is_a?(Integer)
+    hours = label
+    system("/opt/sch", "apply", "--home-only", "--release-age-hours=#{hours}", out: File::NULL, exception: true)
+    raise unless File.read(".bundle/config").include?("BUNDLE_COOLDOWN: \"#{(hours + 23) / 24}\"")
+    ages = boundary
+    label = hours.to_s
+  end
   if label == "policy"
     system("/opt/sch", "apply", "--home-only", "--release-age-hours=71", out: File::NULL, exception: true)
     raise unless File.read(".bundle/config").include?('BUNDLE_COOLDOWN: "3"')
+  end
+  if label == "undated"
+    out, status = Open3.capture2("/opt/sch", "verify", "--json")
+    raise unless [0, 1].include?(status.exitstatus)
+    rows = JSON.parse(out).fetch("rows").select { |row| row["protection"] == "bundler publish-age gate" }
+    raise unless rows.size == 1
+    results["grade"] = rows.first["status"]
   end
   info = "---\n"
   ages.each do |v, hours|
     time = (Time.now.utc - hours*3600).iso8601
     checksum = Digest::SHA256.hexdigest(repo["/gems/sch-example-#{v}.gem"])
-    info << "#{v} |checksum:#{checksum}" + (label == "undated" ? "" : ",created_at:#{time}") + "\n"
+    missing = label == "undated" || (label == "partial" && v == "2.0.0")
+    info << "#{v} |checksum:#{checksum}" + (missing ? "" : ",created_at:#{time}") + "\n"
   end
   repo["/info/sch-example"] = info
   repo["/versions"] = "---\nsch-example #{ages.keys.join(',')} #{Digest::MD5.hexdigest(info)}\n"
@@ -59,21 +75,34 @@ results = {}
   Dir.mkdir label
   File.write("#{label}/Gemfile", "source 'http://127.0.0.1:#{server.addr[1]}'\ngem 'sch-example'\n")
   lock = "#{label}/Gemfile.lock"
-  File.write(lock, File.read("control/Gemfile.lock")) if label == "reuse"
+  File.write(lock, File.read("control/Gemfile.lock")) if %w[reuse update-control update].include?(label)
   if label == "local"
     Dir.mkdir("#{label}/.bundle")
     File.write("#{label}/.bundle/config", "---\nBUNDLE_COOLDOWN: '0'\n")
   end
   env = {"BUNDLE_USER_CACHE"=>File.expand_path("#{label}/cache"), "BUNDLE_RETRY"=>"0"}
-  out, err, rc = Open3.capture3(env, "bundle", "lock", chdir: label)
+  command = ["bundle", "lock"]
+  command << "--update" if label.start_with?("update")
+  out, err, rc = Open3.capture3(env, *command, chdir: label)
+  if version == "4.0.13" && label == "update"
+    raise (out + err) unless !rc.success? && (out + err).include?("2 versions excluded by the cooldown setting")
+    raise unless File.read(lock) == File.read("control/Gemfile.lock")
+    results[label] = "refused"
+    next
+  end
   raise (out + err).chars.last(500).join unless rc.success?
   results[label] = File.read(lock)[/sch-example \(([\d.]+)\)/, 1]
 end
-out, status = Open3.capture2("/opt/sch", "verify", "--json")
-raise unless [0, 1].include?(status.exitstatus)
-rows = JSON.parse(out).fetch("rows").select { |row| row["protection"] == "bundler publish-age gate" }
-raise unless rows.size == 1 && results["control"] == "2.0.0" && results["local"] == "2.0.0"
-observed = ["bundler", version, results["policy"], results["undated"], results["reuse"], "-", rows.first["status"]]
+raise unless results["control"] == "2.0.0" && results["local"] == "2.0.0"
+raise results.inspect unless results["update-control"] == "2.0.0"
+raise results.inspect unless results["update"] == (version == "4.0.13" ? "refused" : "2.0.0")
+puts "UPDATE bundler #{version} #{results['update']}"
+wait = results.values_at("48", "71", "72", "73")
+expected_wait = results["policy"] == "1.0.0" ? %w[1.1.0 1.0.5 1.0.5 1.0.0] : ["2.0.0"] * 4
+raise results.inspect unless wait == expected_wait
+puts "WAIT bundler #{version} #{wait.join(' ')}"
+observed = ["bundler", version, results["policy"], results["undated"], results["reuse"], "-",
+            results["grade"], results["partial"], "-"]
 expected = File.readlines("/suite/outcomes.txt").map(&:split).select { |row| row.first(2) == observed.first(2) }
 raise observed.inspect unless expected == [observed]
 puts "PASS #{observed.join(' ')}"
