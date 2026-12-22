@@ -705,7 +705,7 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
 		return info, err
 	}
-	return info, platformJudge(f.fd, f.path, info)
+	return info, p.platformJudge(f.fd, f.path, info)
 }
 
 func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) bool {
@@ -1001,7 +1001,7 @@ func (r *Resolver) PrivateDir(dir string, uid int, p Policy) bool {
 			return false
 		}
 		info := StatInfo(&st)
-		if !info.IsDir() || platformJudge(fd, path, info) != nil {
+		if !info.IsDir() || p.platformJudge(fd, path, info) != nil {
 			return false
 		}
 		switch i {

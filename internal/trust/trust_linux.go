@@ -22,9 +22,30 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 		return lookupError(path, err)
 	}
 	defer unix.Close(fd)
+	// O_PATH cannot read ACLs. Only the private-group write exception
+	// needs a readable descriptor. Judge it and require the same inode.
+	var original Info
+	if p.upgGID >= 0 {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return failed(path, "cannot be examined", err)
+		}
+		original = StatInfo(&st)
+		if original.IsRegular() && p.needsGroupACL(original) {
+			rd, err := unix.Openat(curfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+			if err != nil {
+				return lookupError(path, err)
+			}
+			defer unix.Close(rd)
+			fd = rd
+		}
+	}
 	got, err := statJudge(frame{fd: fd, path: path}, p)
 	if err != nil {
 		return err
+	}
+	if p.upgGID >= 0 && !got.SameFile(original) {
+		return refuse(path, "changed while being checked", got)
 	}
 	if !got.IsRegular() {
 		return refuse(path, "changed while being checked", got)
@@ -61,9 +82,34 @@ func readLinkFD(dirfd int, name, path string) (string, Info, error) {
 	return linkTarget(path, buf, n, info)
 }
 
-// platformJudge: Linux has nothing beyond owner and mode. A POSIX ACL that
-// grants anyone write raises the group bits (the mask), which Judge refuses.
-func platformJudge(fd int, path string, info Info) error { return nil }
+func (p Policy) needsGroupACL(info Info) bool {
+	return p.upgGID >= 0 && uint64(info.GID) == uint64(p.upgGID) && info.Mode&0o020 != 0
+}
+
+// With a POSIX access ACL, the apparent group bits describe the mask.
+// They can permit a named user to write even when the group is private.
+// Keep accepting ordinary group write when there is no access ACL.
+func (p Policy) platformJudge(fd int, path string, info Info) error {
+	if !p.needsGroupACL(info) {
+		return nil
+	}
+	if info.IsDir() {
+		rd, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return failed(path, "cannot check private group access", err)
+		}
+		defer unix.Close(rd)
+		fd = rd
+	}
+	acl, err := HasACL(fd)
+	if err != nil {
+		return failed(path, "cannot check private group access", err)
+	}
+	if acl {
+		return refuse(path, "group write with a POSIX access ACL", info)
+	}
+	return nil
+}
 
 // HasACL reports whether the file under fd has a POSIX access ACL. Linux
 // stores one only when it grants more than the mode bits show (the group bits
