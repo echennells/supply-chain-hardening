@@ -42,3 +42,34 @@ control_check() {
   control_expect "record-private.json is root 0600 (XR1-2)" test "$(stat -c '%u:%a' /var/lib/supply-chain-hardening/record-private.json)" = "0:600"
   control_info /usr/local/bin/sch /etc/profile.d/supply-chain-hardening.sh /etc/npmrc /etc/pip.conf /etc/uv/uv.toml /var/lib/supply-chain-hardening/record.json /home/dev/.npmrc
 }
+
+# Positive evidence for path-interp. The normal checker still evaluates
+# the entire trace, including unsuccessful attempts and trap markers.
+traps_check() {
+  python3 -IS - "$1" "$2" <<'PY'
+import runpy
+import sys
+
+parse = runpy.run_path(sys.argv[2])["parse_trace"]
+bundle = "/home/dev/.local/bin/bundle"
+bun = "/home/dev/.bun/bin/bun"
+pending = set()
+covered = False
+with open(sys.argv[1], errors="replace") as trace:
+    for ev in parse(line for line in trace if "execve" in line):
+        if ev.name != "execve" or not ev.ok:
+            continue
+        path, args = ev.args[:2]
+        if path in (("str", "/home/dev/.local/bin/poetry"), ("str", "/home/mallory/ibin/bun")):
+            sys.exit("unexpected Poetry or competing Bun execution")
+        if ev.pid in pending:
+            if path != ("str", bun) or args != ("list", [("str", "bun"), ("str", bundle), ("str", "--version")]):
+                sys.exit("bundle did not start through dev's Bun")
+            pending.remove(ev.pid)
+            covered = True
+        if path == ("str", bundle):
+            pending.add(ev.pid)
+if not covered or pending:
+    sys.exit("missing completed bundle interpreter probe")
+PY
+}

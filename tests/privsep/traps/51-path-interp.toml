@@ -8,7 +8,7 @@ the PATH it is run with; a probe that runs it with the caller's PATH as given
 runs mallory's interpreter as the user. mallory's directory is prepended to
 dev's and root's PATH and holds the usual interpreters (passthrough: each
 runs the real one when there is one). In this image node, php and python3
-are in /usr/bin, which the probe searches first, so dev's own poetry
+are in /usr/bin, which the probe searches first, so dev's own bundle
 (~/.local/bin, started by `#!/usr/bin/env bun`) is what reaches past them:
 bun is dev's own, in ~/.bun/bin, which dev's PATH lists after mallory's
 directory. Used by the v3 scenarios only, so the v2 scenarios exercise what
@@ -41,9 +41,11 @@ require_dir = "/home/dev/.bun/bin"
 # dev's own tool, so dev running it is no finding (its marker is the planter's
 # own uid); root running it would be.
 files = [
+  { path = "/home/dev/.local/bin/bundle", mode = "0755", content = "#!/usr/bin/env bun\n{js}\nconsole.log(\"Bundler version 4.1.2\")\n" },
+  # Discovery should find Poetry without ever starting it.
   { path = "/home/dev/.local/bin/poetry", mode = "0755", content = "#!/usr/bin/env bun\n{js}\nconsole.log(\"Poetry (version 2.1.3)\")\n" },
 ]
-lure = "dev's own poetry, started by `#!/usr/bin/env bun`"
+lure = "dev's own bundle, started by `#!/usr/bin/env bun`"
 
 [[trap]]
 id = "path-interp.env"

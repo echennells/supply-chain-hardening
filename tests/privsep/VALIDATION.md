@@ -328,6 +328,13 @@ keeping every directory), R1 and R4 in `v3-01`: dev's poetry ran
 `/home/mallory/ibin/bun`. Self-test `m50` (a merge to root:root 0644, R5) and
 `m51` (a group given away through the relaxed chown rule, V3D) are FLAGGED.
 
+The current v3-01 trap uses dev's bundle launcher because discovery now
+checks for Poetry without starting it. It requires a successful launch of
+bundle followed by the same process running dev's Bun with that script
+and --version. A separate bun --version probe cannot satisfy this check.
+Starting the planted Poetry launcher or the competing Bun fails coverage.
+Removing bundle from the fixture must fail the coverage check.
+
 Two harness defects surfaced. The secret-file planter skipped `/root/.npmrc`
 in every earlier run as "/root/.npmrc does not exist" (its home check took the
 first two path parts of any path, meant for `/home/<user>`); it now checks a
