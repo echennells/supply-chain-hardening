@@ -1,4 +1,5 @@
 """Fresh and undated resolutions with real Python tools and locally generated wheels."""
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -36,13 +37,15 @@ def index(label, times):
     return lookup
 
 
-def resolve(label, times=None, operation="install"):
+def resolve(label, times=None, operation="install", feed=None):
     wd = HOME / label
     wd.mkdir()
     env = dict(base, POETRY_CACHE_DIR=str(wd / "cache"), POETRY_VIRTUALENVS_CREATE="false",
                UV_CACHE_DIR=str(wd / "cache"), UV_PYTHON_DOWNLOADS="never")
     times = times or {v: stamp(age) for v, age in AGES.items()}
-    with registry(index(label, times)) as (url, requests):
+    context = nullcontext(feed) if feed is not None else registry(index(label, times))
+    with context as (url, requests):
+        requests.clear()
         source = url + "/simple/"
         if tool == "poetry":
             (wd / "pyproject.toml").write_text(
@@ -53,13 +56,25 @@ def resolve(label, times=None, operation="install"):
                 (wd / "poetry.lock").write_bytes((HOME / "control/poetry.lock").read_bytes())
             if label == "local":
                 (wd / "poetry.toml").write_text("[solver]\nmin-release-age=0\n")
-            args = [tool, "--no-plugins", "--no-interaction", "--no-cache", "lock"]
-            if label == "update":
-                args.append("--regenerate")
+            args = [tool, "--no-plugins", "--no-interaction", "--no-cache"]
+            if label == "reuse":
+                venv = wd / ".venv"
+                run([sys.executable, "-m", "venv", "--without-pip", str(venv)], env, wd)
+                env["VIRTUAL_ENV"] = str(venv)
+                args.extend(["install", "--no-root"])
+            else:
+                args.append("lock")
+                if label == "update":
+                    args.append("--regenerate")
             run(args, env, wd)
             item, = tomllib.loads((wd / "poetry.lock").read_text())["package"]
             assert item["name"] == "sch-example"
             chosen = item["version"]
+            if label == "reuse":
+                assert (wd / "poetry.lock").read_bytes() == (HOME / "control/poetry.lock").read_bytes()
+                assert "/sch_example-2.0.0-py3-none-any.whl" in requests, requests
+                installed, = venv.rglob("sch_example-*.dist-info")
+                assert installed.name == "sch_example-2.0.0.dist-info"
         elif tool == "uv" and operation == "lock":
             (wd / "pyproject.toml").write_text(
                 '[project]\nname="lab"\nversion="1.0"\nrequires-python=">=3.13"\n'
@@ -192,11 +207,18 @@ if tool != "poetry":
         assert build(tool, base, archive, "control", cmd) == "backend-ran"
     for cmd in commands:
         assert resolve(f"control-{cmd}", operation=cmd) == "2.0.0"
-assert resolve("control") == "2.0.0"
 if tool == "poetry":
-    apply(base)
-    locked = resolve("reuse")
+    # Keep the registry address and all source metadata unchanged across the
+    # initial lock, the install into a fresh venv and lock regeneration.
+    times = {v: stamp(age) for v, age in AGES.items()}
+    with registry(index("control", times)) as feed:
+        assert resolve("control", feed=feed) == "2.0.0"
+        apply(base)
+        locked = resolve("reuse", feed=feed)
+        regenerated = resolve("update", feed=feed)
+        print("POETRY", version, "installed", locked, "regenerated", regenerated)
 else:
+    assert resolve("control") == "2.0.0"
     locked = pin_and_apply()
     print("PIN", tool, version, locked, flush=True)
 row = {"pip": "pip native age gate", "uv": "uv age gate", "poetry": "poetry publish-age gate"}[tool]
@@ -205,7 +227,7 @@ after = resolve("policy")
 missing = resolve("undated")
 if tool == "poetry":
     assert resolve("local") == "2.0.0"
-    assert resolve("update") == after
+    assert regenerated == after
 else:
     for cmd in ["install", *commands]:
         outcome = build(tool, base, archive, "policy", cmd)

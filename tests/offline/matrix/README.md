@@ -112,8 +112,11 @@ the expected selection independent of the hour the job starts.
   sync into a fresh environment for uv. The uv fixture also compares two
   indexes with the default and a session override. Those indexes both
   supply packages old enough to clear the wait.
-- **Poetry and Bundler** test a local override, reuse of a prior lock,
-  and `poetry lock --regenerate` or `bundle lock --update`. A refused
+- **Poetry and Bundler** each test a local override and install from
+  a pre-policy lock. The fixture checks for the downloaded artifact and
+  installed metadata in a fresh virtual environment or bundle path. It
+  also compares `poetry lock --regenerate` or `bundle lock --update`
+  against reuse. A Bundler update must request index metadata. A refused
   update requires an explicit cooldown error and unchanged lock.
 - The age grade describes the clean home. A local override, reused lock,
   missing registry date or other command can give different results.
@@ -126,7 +129,7 @@ the expected selection independent of the hour the job starts.
 | Tool | Controls |
 |---|---|
 | Go | Observe checksum service requests with verification off, after apply, and with matching and unrelated module exceptions. On Go 1.21+ compare automatic toolchain requests with local selection. |
-| Cargo | Observe Git CLI delegation and plain Cargo selection. Separately add a native age setting to a fixture and check fresh resolution, a young pin and reuse of a young lock. The native setting is only in the test project. |
+| Cargo | Observe Git CLI delegation and plain Cargo selection. Separately add a native age setting to a fixture and check fresh resolution, a young pin and reuse of a young lock. Successful fetches must request the expected crate with an empty cache. The native setting is only in the test project. |
 | cargo-cooldown | The `cooldown` group builds the [pinned helper releases](cooldown.txt) from checksum-verified source using locked dependencies. With Cargo 1.100.0 compare plain Cargo, an old exact pin, fresh selection, a young exact pin and a pre-existing young lock. Every successful check must produce fresh compiler metadata. The helper is never installed on the host. |
 | Maven | Redirect the mirror to a local repository. Test a parent POM and an extension JAR independently. Each wrong checksum must warn or resolve under relaxed settings and fail under the generated settings. Correct checksums must succeed. |
 | Gradle | Compare HTTP with HTTPS repository configuration, dynamic with pinned resolution and acceptance of a changing module with rejection after loading the generated script. |
