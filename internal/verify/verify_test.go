@@ -1276,8 +1276,8 @@ func TestRound3RegressionFixes(t *testing.T) {
 	}
 
 	// P2B3-6: TOML section header with inline comment.
-	if got := findTOMLSectionString("[registry] # comment\nglobal-min-publish-age = \"48 hours\"\n", "registry", "global-min-publish-age"); got != "48 hours" {
-		t.Fatalf("findTOMLSectionString with inline comment = %q", got)
+	if got := readTableSettings("[registry] # comment\nglobal-min-publish-age = \"48 hours\"\n", true, "registry").text("registry.global-min-publish-age"); got != "48 hours" {
+		t.Fatalf("registry table with inline comment = %q", got)
 	}
 
 	testfs.RequireRoot(t)

@@ -168,6 +168,14 @@ unconfirmed. A matching
 setting earns at most `WEAK PRESENT`. A short or missing setting still
 gets a `GAP`. Check the version separately in a trusted environment.
 
+The Poetry and Cargo file checks recognize simple tables, dotted keys
+and simple inline tables. A duplicate setting or a multiline string
+prevents confirmation. Review the file before changing it. For Poetry,
+a short value in the nearest project's `poetry.toml` also causes a
+configuration gap unless the session sets a sufficient minimum. For
+Cargo, an adequate setting in `cooldown.toml` still leaves a toolchain
+gap when nothing enforces it.
+
 On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 `~/.config`. Home-only apply skips a configuration directory outside HOME
 and reports which settings were skipped. On macOS the system pip file is

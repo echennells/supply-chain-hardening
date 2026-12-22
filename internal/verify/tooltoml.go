@@ -5,6 +5,7 @@ package verify
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Look only for simple scalar settings in the table the tool reads.
@@ -110,6 +111,17 @@ func readToolTOML(body string) toolTOML {
 // When missing keys inherit, an unrecognized escaped name cannot be
 // skipped. The tool can decode it into a key or table we check.
 func readTOMLSettings(body string, inherit bool) toolTOML {
+	return readTableSettings(body, inherit, "")
+}
+
+// For an age policy, require a single source for the requested table.
+// Mixed dotted keys, inline definitions and explicit tables are ambiguous.
+// Keep the existing install/pip readers independent of these extra checks.
+func readTableSettings(body string, inherit bool, focus string) toolTOML {
+	var dotted, defined bool
+	if focus != "" && (!utf8.ValidString(body) || strings.ContainsRune(body, 0)) {
+		return nil
+	}
 	t := toolTOML{}
 	table := ""
 	// Keep a multiline array or inline table together. Its fields
@@ -139,30 +151,50 @@ func readTOMLSettings(body string, inherit bool) toolTOML {
 			if inherit && strings.ContainsRune(line, '\\') {
 				return nil
 			}
+			if focus != "" && !strings.HasSuffix(line, "]") {
+				return nil
+			}
 			table = "?" // nested, array or unrecognized table
 			if strings.HasSuffix(line, "]") {
 				if name := tomlName(line[1 : len(line)-1]); name != "" {
+					if name == focus {
+						if defined || dotted {
+							return nil
+						}
+						defined = true
+					}
 					table = name
 				}
 			}
 			continue
 		}
-		if table != "" && table != "install" && table != "pip" {
+		if table != "" && table != focus && table != "install" && table != "pip" {
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
+		if !ok || strings.TrimSpace(v) == "" {
+			if focus != "" {
+				return nil
+			}
+			if !ok {
+				continue
+			}
 		}
 		if inherit && strings.ContainsRune(k, '\\') {
 			return nil
 		}
 		scope := table
-		if prefix, rest, dotted := strings.Cut(k, "."); dotted {
+		if prefix, rest, dot := strings.Cut(k, "."); dot {
 			if table != "" || tomlName(prefix) == "" {
 				continue
 			}
 			scope, k = tomlName(prefix), rest
+			if scope == focus {
+				if defined {
+					return nil
+				}
+				dotted = true
+			}
 		}
 		name := tomlName(k)
 		if name == "" {
@@ -171,6 +203,12 @@ func readTOMLSettings(body string, inherit bool) toolTOML {
 		v = strings.TrimSpace(v)
 		if scope != "" {
 			name = scope + "." + name
+		} else if name == focus {
+			if defined || dotted || !strings.HasPrefix(v, "{") || !t.inline(name, v) {
+				return nil
+			}
+			defined = true
+			continue
 		} else if (name == "install" || name == "pip") && strings.HasPrefix(v, "{") {
 			if !t.inline(name, v) && name == "pip" {
 				// An unreadable command table may replace the default.

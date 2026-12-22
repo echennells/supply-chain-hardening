@@ -7,10 +7,12 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 )
 
@@ -213,4 +215,35 @@ func poetryMetadata(record string, data []byte) policy.Version {
 		return nil
 	}
 	return v
+}
+
+// Only credit an unambiguous positive decimal integer. A missing key in a
+// project file inherits the user value, so distinguish absence from error.
+func poetryAge(data []byte, inherited int) (days int, valid bool) {
+	t := readTableSettings(string(data), true, "solver")
+	if t == nil {
+		return 0, false
+	}
+	raw, present := t["solver.min-release-age"]
+	if !present {
+		return inherited, true
+	}
+	n, err := strconv.Atoi(raw)
+	return n, err == nil && strconv.Itoa(n) == raw
+}
+
+// Poetry loads poetry.toml beside the nearest pyproject.toml. Ignore
+// unrelated ancestors, and let the session override the project setting.
+func (c *runCtx) poetryProjectGap(want int) bool {
+	hits, _ := c.walkUpFiles("pyproject.toml")
+	if len(hits) == 0 {
+		return false
+	}
+	path := filepath.Join(filepath.Dir(hits[0].path), "poetry.toml")
+	data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
+	if err != nil {
+		return !isNotExist(err)
+	}
+	days, valid := poetryAge(data, want)
+	return !valid || days < want
 }

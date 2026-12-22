@@ -1,0 +1,95 @@
+//go:build linux || darwin
+
+package verify
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAgeTOMLExits(t *testing.T) {
+	for _, tool := range []struct {
+		name, path, table, key, age, short string
+	}{
+		{"poetry", testPoetryDir() + "/config.toml", "solver", "min-release-age", "7", "1"},
+		{"cargo", "/home/u/.cargo/cooldown.toml", "registry", "global-min-publish-age", `"7 days"`, "'1 hour'"},
+	} {
+		header := "[" + tool.table + "] # policy\n"
+		line := tool.key + " = " + tool.age + "\n"
+		active := header + line
+		for _, tc := range []struct {
+			name, body string
+			active     bool
+		}{
+			{"empty", "# only comments\n", false},
+			{"table", active, true},
+			{"dotted", tool.table + "." + line, true},
+			{"inline", tool.table + " = { " + strings.TrimSpace(line) + " }\n", true},
+			{"quoted keys", "'" + tool.table + "'.\"" + tool.key + "\" = " + tool.age, true},
+			{"short", header + tool.key + " = " + tool.short, false},
+			{"wrong table", "[other]\n" + tool.table + "." + line, false},
+			{"multiline literal", "prompt = '''\n" + active + "'''\n", false},
+			{"multiline basic", "prompt = \"\"\"\n" + active + "\"\"\"\n", false},
+			{"duplicate", active + line, false},
+			{"bad second value", active + tool.key + " = \"bad\"\n", false},
+			{"broken end", active + "[broken\n", false},
+			{"duplicate table", active + header, false},
+			{"ambiguous", active + "note = \"\"\"\n", false},
+		} {
+			t.Run(tool.name+"/"+tc.name, func(t *testing.T) {
+				rep, queries := d631Run(t, d631Setup{hours: 48, files: map[string]string{
+					"/usr/bin/" + tool.name: "#!/bin/sh\nexit 1\n",
+					tool.path:               tc.body,
+				}})
+				row := findRow(t, rep, tool.name+" publish-age gate")
+				want, anyExit, cfgExit := StatusGAP, 1, 1
+				if tc.active {
+					cfgExit = 0
+					if tool.name == "poetry" {
+						want, anyExit = StatusWEAK, 0
+					}
+				}
+				if len(queries) != 0 || row.Status != want || row.Evidence != EvidencePresent ||
+					rep.ExitCode(false, "any") != anyExit || rep.ExitCode(false, "config") != cfgExit {
+					t.Errorf("row %+v, exits %d/%d, queries %d", row, rep.ExitCode(false, "any"), rep.ExitCode(false, "config"), len(queries))
+				}
+			})
+		}
+	}
+}
+
+func TestPoetryProjectAge(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, session string
+		nested               bool
+		gap                  int
+	}{
+		{"local override", "[solver]\nmin-release-age=0", "", false, 1},
+		{"session overrides project", "solver.min-release-age=0", "2", false, 0},
+		{"inherits", "[other]\nnote='demo'", "", false, 0},
+		{"nearer project", "solver.min-release-age=0", "", true, 0},
+		{"short session", "solver.min-release-age=7", "1", false, 1},
+		{"ambiguous", "solver.min-release-age='bad'", "", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := d631Setup{hours: 48, workDir: "/work/ws/src", files: map[string]string{
+				"/usr/bin/poetry":                "#!/bin/sh\nexit 1\n",
+				testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 7\n",
+				"/work/ws/pyproject.toml":        "[project]\nname='demo'\n",
+				"/work/ws/poetry.toml":           tc.value,
+				"/work/ws/src/file":              "demo",
+			}}
+			if tc.nested {
+				s.files["/work/ws/src/pyproject.toml"] = "[project]\nname='child'\n"
+			}
+			if tc.session != "" {
+				s.env = map[string]string{"POETRY_SOLVER_MIN_RELEASE_AGE": tc.session}
+			}
+			rep, seen := d631Run(t, s)
+			row := findRow(t, rep, "poetry publish-age gate")
+			if len(seen) != 0 || row.Evidence != EvidencePresent || rep.ExitCode(false, "config") != tc.gap || rep.ExitCode(false, "any") != tc.gap {
+				t.Errorf("row %+v, exits %d/%d, queries %d", row, rep.ExitCode(false, "any"), rep.ExitCode(false, "config"), len(seen))
+			}
+		})
+	}
+}

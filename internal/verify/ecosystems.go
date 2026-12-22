@@ -1659,14 +1659,20 @@ func (c *runCtx) checkPoetry() {
 		_, poetryDir := c.pythonDirs()
 		pPath := filepath.Join(poetryDir, "config.toml")
 		data, ok := c.readUserFile(pPath)
-		pDays, hasPDays := findTOMLSectionInt(string(data), "solver", "min-release-age")
-		if ok && hasPDays && pDays >= wantDays {
+		pDays, valid := poetryAge(data, 0)
+		if ok && valid && pDays >= wantDays {
+			if strings.TrimSpace(c.env["POETRY_SOLVER_MIN_RELEASE_AGE"]) == "" && c.poetryProjectGap(wantDays) {
+				c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
+					fmt.Sprintf("poetry %s: cannot confirm a minimum of %d day(s) in project poetry.toml", pvStr, wantDays),
+					rowMeta{class: ClassConfig})
+				return
+			}
 			c.report.add(StatusWEAK, EvidencePresent, "poetry publish-age gate",
 				fmt.Sprintf("poetry %s and %s sets solver.min-release-age = %d day(s) (want >= %d; file presence check)", pvStr, trust.Quote(pPath), pDays, wantDays),
 				rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-				fmt.Sprintf("poetry %s: %s missing active [solver] min-release-age >= %d", pvStr, trust.Quote(pPath), wantDays),
+				fmt.Sprintf("poetry %s: %s has no confirmed active [solver] min-release-age >= %d", pvStr, trust.Quote(pPath), wantDays),
 				rowMeta{class: ClassConfig})
 		}
 	}
@@ -2530,7 +2536,7 @@ func (c *runCtx) checkCargo() {
 		return
 	}
 	if data, ok := c.readUserFile(cp); ok {
-		rawAge := findTOMLSectionString(string(data), "registry", "global-min-publish-age")
+		rawAge := readTableSettings(string(data), true, "registry").text("registry.global-min-publish-age")
 		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
 			// Cargo reads its own age setting from config.toml. Only the
 			// separate cargo-cooldown command consumes this file.
@@ -2540,7 +2546,7 @@ func (c *runCtx) checkCargo() {
 			return
 		}
 		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-			fmt.Sprintf("%s missing active [registry] global-min-publish-age >= %dh; run sch apply", trust.Quote(cp), c.wantHours),
+			fmt.Sprintf("%s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run sch apply", trust.Quote(cp), c.wantHours),
 			rowMeta{class: ClassConfig})
 		return
 	}
@@ -2734,78 +2740,6 @@ func parseIniSectionVal(body, section, key string) string {
 		}
 	}
 	return val
-}
-
-func findTOMLSectionInt(body, section, key string) (int, bool) {
-	cur := ""
-	var out int
-	found := false
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || t[0] == '#' {
-			continue
-		}
-		if t[0] == '[' {
-			hdr := t
-			if ci := strings.IndexByte(hdr, '#'); ci >= 0 {
-				hdr = strings.TrimSpace(hdr[:ci])
-			}
-			if strings.HasSuffix(hdr, "]") {
-				cur = strings.TrimSpace(hdr[1 : len(hdr)-1])
-				continue
-			}
-		}
-		if cur != section {
-			continue
-		}
-		k, v, ok := strings.Cut(t, "=")
-		if !ok || strings.TrimSpace(k) != key {
-			continue
-		}
-		if ci := strings.IndexByte(v, '#'); ci >= 0 {
-			v = v[:ci]
-		}
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			out = n
-			found = true
-		}
-	}
-	return out, found
-}
-
-func findTOMLSectionString(body, section, key string) string {
-	cur := ""
-	out := ""
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || t[0] == '#' {
-			continue
-		}
-		if t[0] == '[' {
-			hdr := t
-			if ci := strings.IndexByte(hdr, '#'); ci >= 0 {
-				hdr = strings.TrimSpace(hdr[:ci])
-			}
-			if strings.HasSuffix(hdr, "]") {
-				cur = strings.TrimSpace(hdr[1 : len(hdr)-1])
-				continue
-			}
-		}
-		if cur != section {
-			continue
-		}
-		k, v, ok := strings.Cut(t, "=")
-		if !ok || strings.TrimSpace(k) != key {
-			continue
-		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && v[0] == '"' {
-			if end := strings.IndexByte(v[1:], '"'); end >= 0 {
-				out = v[1 : 1+end]
-			}
-		}
-	}
-	return out
 }
 
 var (
