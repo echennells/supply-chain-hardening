@@ -234,6 +234,17 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		if !ok || !file.Exec || file.Head == nil {
 			return nil, d66Detail(cur.name, "with an unconfirmed program header")
 		}
+		// A long Poetry launcher names /bin/sh on its first line. Check
+		// the actual interpreter for the same project boundary as a
+		// direct shebang, even though Poetry is never executed.
+		if cur.name == "poetry" {
+			if py := poetryInterpreter(string(file.Head)); py != "" {
+				f, ok := c.shellFile(py, 0)
+				if c.projectDir(filepath.Dir(py)) || (ok && c.projectDir(filepath.Dir(f.Path))) {
+					return nil, d66Detail("Poetry with a Python interpreter", "from a project directory")
+				}
+			}
+		}
 		prog, parsed := c.projects.Interpreter(string(file.Head[:min(len(file.Head), 256)]), c.interpreterHead)
 		if !parsed {
 			return nil, d66Detail(cur.name, "with an unconfirmed interpreter")

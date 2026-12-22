@@ -21,7 +21,7 @@ func TestPoetryFileOnly(t *testing.T) {
 		{"versionless wheel", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"shared site", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"duplicate version", "2.3.0", StatusWEAK, "unconfirmed"},
-		{"project target", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"project target", "2.3.0", StatusGAP, "project"},
 		{"ambiguous policy", "2.3.0", StatusGAP, "min-release-age"},
 		{"competing cfg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"linked cfg", "2.3.0", StatusWEAK, "unconfirmed"},
