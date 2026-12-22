@@ -20,6 +20,10 @@ import (
 // POSIX ACL mask synchronization keeps st_mode == 0600 while system.posix_acl_access
 // is still present).
 func encodePOSIXACL(uid uint32, mask uint16) []byte {
+	return encodeAccessACL(uid, 6, 4, mask)
+}
+
+func encodeAccessACL(uid uint32, owner, named, mask uint16) []byte {
 	type entry struct {
 		tag  uint16
 		perm uint16
@@ -34,8 +38,8 @@ func encodePOSIXACL(uid uint32, mask uint16) []byte {
 		undefID  = 0xffffffff
 	)
 	ents := []entry{
-		{userObj, 6, undefID},
-		{userTag, 4, uid},
+		{userObj, owner, undefID},
+		{userTag, named, uid},
 		{groupObj, mask, undefID},
 		{maskTag, mask, undefID},
 		{otherTag, 0, undefID},
@@ -204,5 +208,62 @@ func TestRestoreBackupTrailingUnlinkErrorReturnsRestored(t *testing.T) {
 	}
 	if got, _ := tr.Read("/etc/pip.conf"); got != string(orig) {
 		t.Fatalf("pip.conf should hold restored bytes, got %q", got)
+	}
+}
+
+func TestRemoveEmptyDirPrivateGroupACL(t *testing.T) {
+	const uid = 1000
+	tr := testfs.New(t)
+	tr.Dirs("/etc", "/home")
+	tr.File("/etc/passwd", "u:x:1000:1000::/home/u:/bin/sh\n", 0, 0, 0o644)
+	tr.File("/etc/group", "u:x:1000:\n", 0, 0, 0o644)
+	tr.Dir("/home/u", uid, uid, 0o755)
+	tr.Dir("/home/u/pip", uid, uid, 0o770)
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	pol, err := trust.PrivateGroup(r, uid, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := r.OpenDir("/home/u", pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	path := tr.Path("/home/u/pip")
+	before, err := Stat(parent, "pip")
+	if err != nil || before.Kind != Directory {
+		t.Fatalf("initial directory: %v %v", before, err)
+	}
+	// The mode stays 0770 but a second account can now write.
+	if err := unix.Setxattr(path, "system.posix_acl_access", encodeAccessACL(2003, 7, 7, 7), 0); err != nil {
+		if errors.Is(err, unix.EOPNOTSUPP) {
+			t.Skip("filesystem lacks POSIX ACLs")
+		}
+		t.Fatal(err)
+	}
+	for _, acl := range []bool{true, false} {
+		if !acl {
+			if err := unix.Removexattr(path, "system.posix_acl_access"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, preview := range []bool{true, false} {
+			out, err := RemoveEmptyDir(parent, "pip", Options{UID: uid, DryRun: preview})
+			if acl && err == nil || !acl && (err != nil || out != Removed) {
+				t.Errorf("ACL=%t preview=%t: %v %v", acl, preview, out, err)
+			}
+			after, err := Stat(parent, "pip")
+			if acl || preview {
+				if err != nil || after.Kind != Directory || !after.Info.SameFile(before.Info) || after.Info.Mode != before.Info.Mode {
+					t.Fatalf("directory changed: ACL=%t preview=%t: %v %v", acl, preview, after, err)
+				}
+			} else if err != nil || after.Kind != Missing {
+				t.Fatalf("ordinary directory still present: %v %v", after, err)
+			}
+		}
 	}
 }
