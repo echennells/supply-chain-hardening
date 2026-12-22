@@ -7,4 +7,6 @@ maven 3.9.11 docker.io/library/maven@sha256:463a1849665463254b2dd56e3a5b316f1596
 maven 3.10.0 docker.io/library/maven@sha256:3463c283f9d91e60b2418af2b345d96485b835a0fda875bcc34d34342ff09860
 maven 3.10.2 docker.io/library/maven@sha256:af3a049b2808ffaeccd31e2c2eba0d47776468d1e4f2fd6c1f9fd2f89aabf602
 gradle 8.14.8 docker.io/library/gradle@sha256:b0a904d655e8565ec1c2792b94ac3cb33f4cfb742e703e9a3d0d3b684e765103
+gradle 9.1.0 docker.io/library/gradle@sha256:77d554d837f6584871b098822afb99ffdd5e6826ea3d558da6e19e904f0d01f7
+nuget 8.0.428 mcr.microsoft.com/dotnet/sdk@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5
 nuget 9.0.321 mcr.microsoft.com/dotnet/sdk@sha256:1dfdb27e9c2c345cb598925ccf6b13719ecfebea8467bd4745c23a3c108cdf84

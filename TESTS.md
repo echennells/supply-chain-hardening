@@ -43,11 +43,18 @@ Run the [offline uv comparison](tests/uv/README.md) to check the
 generated home policy against inherited system settings, session
 overrides, actual wheel selection and both verifier exit modes.
 
+## Package manager behaviour
+
+The [Linux behaviour matrix](tests/offline/matrix/README.md) compares
+actual resolutions, lock reuse, missing timestamps, script markers and
+other tool-specific controls in disposable environments. Its expectations
+include documented limitations and unsupported versions.
+
 ## GitHub Actions
 
 | Workflow | Coverage |
 |---|---|
-| [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer on Linux and native uv on macOS |
+| [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer, the [Linux version matrix](tests/offline/matrix/README.md) and native uv on macOS |
 | [Go](.github/workflows/go.yml) | Dependencies, formatting, vet, race tests, native macOS and reproducible builds |
 | [Installation and removal](.github/workflows/endstate.yml) | State after application and removal on Linux and macOS |
 | [Privilege separation](.github/workflows/privsep.yml) | Privileged operations, harness checks and the [environment scenarios](tests/env/README.md) |

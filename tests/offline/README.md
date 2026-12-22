@@ -45,3 +45,10 @@ A missing tool, an unexpected grade, a skipped fixture or a failed
 control must fail the job. For a new tool build, review its digest,
 command semantics and test expectations together. A passing job covers
 only these versions and operations.
+
+## Linux behaviour matrix
+
+The [additional jobs](matrix/README.md) test multiple releases of the JavaScript,
+Python and Ruby tools and run separate Go, Cargo, Maven, Gradle and NuGet controls.
+The existing Composer, pip and uv checks above remain separate. The Linux jobs
+share versions of pip and uv with the matrix, so count those versions once.
