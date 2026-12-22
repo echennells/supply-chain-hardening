@@ -38,7 +38,7 @@ func poetryInterpreter(head string) string {
 	} else if strings.ContainsAny(path, " \t") {
 		return ""
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "'\"\r\n\x00$\\`") || !poetryPython.MatchString(filepath.Base(path)) {
+	if !strings.HasPrefix(path, "/") || filepath.Clean(path) != path || strings.ContainsAny(path, "'\"\r\n\x00$\\`") || !poetryPython.MatchString(filepath.Base(path)) {
 		return ""
 	}
 	return path
@@ -112,15 +112,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	base := filepath.Dir(bin)
-	parent, err := r.OpenDir(base, pol)
-	if err != nil {
-		return nil
-	}
-	defer parent.Close()
-	m, cfg, err := safefs.ReadFile(parent, "pyvenv.cfg", 16384)
-	if err != nil || m.Kind != safefs.Regular {
-		return nil
-	}
+	cfg := c.readPythonRecord(filepath.Join(base, "pyvenv.cfg"), 16384)
 	sub := poetrySite(cfg)
 	if sub == "" {
 		return nil
@@ -166,19 +158,25 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	path := filepath.Join(site, record, "METADATA")
-	md, err := r.OpenFile(path, pol)
+	return poetryMetadata(record, c.readPythonRecord(path, 65536))
+}
+
+// Check ownership and mode through the same descriptor as the read.
+// Redirected records cannot identify an installation at this path.
+func (c *runCtx) readPythonRecord(path string, limit int64) []byte {
+	f, err := c.opts.Resolver.OpenFile(path, c.opts.Policy)
 	if err != nil {
 		return nil
 	}
-	defer md.Close()
-	if md.Path() != path {
+	defer f.Close()
+	if f.Path() != path || f.Info().Size > limit {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(md.File(), 65537))
-	if err != nil || len(data) > 65536 {
+	data, err := io.ReadAll(io.LimitReader(f.File(), limit+1))
+	if err != nil || int64(len(data)) > limit {
 		return nil
 	}
-	return poetryMetadata(record, data)
+	return data
 }
 
 func poetryMetadata(record string, data []byte) policy.Version {
