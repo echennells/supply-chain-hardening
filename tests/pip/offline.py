@@ -118,6 +118,37 @@ def startup_control(home, env, directory, python):
     return hook, marker
 
 
+def shared_site_control(home, env, run_sch):
+    # Copy the fixture interpreter so the extra system site lives entirely
+    # under the disposable home. Debian adds it only for a shared venv.
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        base = Path(tmp) / "base"
+        python = base / "bin/python3"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(Path(sys.executable).read_bytes())
+        python.chmod(0o755)
+        lib = "python%d.%d" % sys.version_info[:2]
+        stdlib = base / "lib" / lib
+        stdlib.mkdir(parents=True)
+        for item in (Path(sys.base_prefix) / "lib" / lib).iterdir():
+            if item.name not in ("site-packages", "dist-packages", "__pycache__", "sitecustomize.py"):
+                (stdlib / item.name).symlink_to(item)
+        venv = Path(tmp) / "shared"
+        exe = venv / "bin/python3"
+        exe.parent.mkdir(parents=True)
+        exe.symlink_to(python)
+        cfg = venv / "pyvenv.cfg"
+        child = dict(env, PATH=str(exe.parent) + ":/usr/bin:/bin", VIRTUAL_ENV=str(venv))
+        cfg.write_text(f"home = {python.parent}\ninclude-system-site-packages = true\n")
+        hook, marker = startup_control(home, child, stdlib / "site-packages", exe)
+        rows = run_sch("/opt/sch", home, child, "verify", "--json")
+        assert not marker.exists() and "startup" in rows["pip native age gate"]["detail"]
+        cfg.write_text(f"home = {python.parent}\ninclude-system-site-packages = false\n")
+        run_sch("/opt/sch", home, child, "verify", "--json",
+                expect_exec=(str(exe), "-m", "pip", "--version"))
+        assert hook.exists() and not marker.exists()
+
+
 def experiment(label, mode, expected):
     if not __debug__ or os.getuid() != 1001 or set(os.listdir("/sys/class/net")) != {"lo"}:
         raise SystemExit("use the unprivileged disposable offline container")
@@ -126,6 +157,8 @@ def experiment(label, mode, expected):
     assert home == Path.cwd() == Path.home()
     run_sch = runpy.run_path("/tracing.py")["run_sch"]
     env = dict(HOME=str(home), PATH="/usr/local/bin:/usr/bin:/bin", USER="lab", LANG="C", SHELL="/bin/sh")
+    if label == "debian13" and mode == "native":
+        shared_site_control(home, env, run_sch)
     if expected != "native":
         # The caller supplies a previously checked wheel. No package download.
         venv = home / "test-python"

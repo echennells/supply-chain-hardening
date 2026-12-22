@@ -162,8 +162,9 @@ with an interpreter and installed modules you trust.
 For Poetry, verification reads the selected launcher and user config
 without starting Poetry or its interpreter. In a dedicated virtual
 environment, one matching package metadata record can identify a version
-too old for the age gate. Shared installations, opaque launchers and
-conflicting or missing records leave the version unconfirmed. A matching
+too old for the age gate. Shared installations, competing site directories,
+opaque launchers and conflicting or missing records leave the version
+unconfirmed. A matching
 setting earns at most `WEAK PRESENT`. A short or missing setting still
 gets a `GAP`. Check the version separately in a trusted environment.
 

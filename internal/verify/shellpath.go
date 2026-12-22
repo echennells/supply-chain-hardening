@@ -240,7 +240,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		if cur.name == "poetry" {
 			if py := poetryInterpreter(string(file.Head)); py != "" {
 				f, ok := c.shellFile(py, 0)
-				if c.projectDir(filepath.Dir(py)) || (ok && c.projectDir(filepath.Dir(f.Path))) {
+				if c.projectDir(filepath.Dir(py)) || (ok && (!pythonPath(f.Path) || c.projectDir(filepath.Dir(f.Path)))) {
 					return nil, d66Detail("Poetry with a Python interpreter", "from a project directory")
 				}
 			}

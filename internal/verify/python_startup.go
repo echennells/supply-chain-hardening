@@ -21,27 +21,23 @@ import (
 // Ask the already selected interpreter only about its layout. No pip
 // imports, user-supplied code strings or site initialization. On Linux
 // Python 3.10-3.13 with -S, sys.prefix can be the base prefix in a venv.
-// Debian builds can also omit venv site-packages from getsitepackages.
-// Use sys.executable for the environment, including when it is a symlink.
-// Keep the prefix lookup too. On Ubuntu 22.04–26.04 and Debian 12–13
-// Python also processes three venv-local dist-packages directories when
-// present (MEASURED with separate startup markers, 2026-12-22).
+// Ask the installed site module for the two layouts before and after
+// setting the venv prefix, as CPython does during site initialization.
+// This changes only two fields in the isolated process. It never adds a
+// search path. On Ubuntu 22.04–26.04 and Debian 12–13 the venv can add
+// sites under both prefixes (MEASURED with startup markers, 2026-12-22).
 const pythonLayoutQuery = `import json, os, site, sys
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-base = os.path.dirname(os.path.dirname(sys.executable))
-lib = "python%d.%d" % sys.version_info[:2] + ("t" if "t" in getattr(sys, "abiflags", "") else "")
-venv = site.getsitepackages([base])
-for d in (getattr(sys, "platlibdir", "lib"), "lib"):
-    path = os.path.join(base, d, lib, "site-packages")
-    if path not in venv:
-        venv.append(path)
-print(json.dumps(dict(exe=sys.executable, stdlib=sys.path, venv=venv,
-    sites=site.getsitepackages([sys.base_prefix, sys.base_exec_prefix]),
-    user=site.getusersitepackages())))`
+prefixes = [sys.base_prefix, sys.base_exec_prefix]
+layout = dict(exe=sys.executable, stdlib=sys.path,
+              sites=site.getsitepackages(prefixes), user=site.getusersitepackages())
+sys.prefix = sys.exec_prefix = os.path.dirname(os.path.dirname(sys.executable))
+layout.update(venv=site.getsitepackages([sys.prefix]), shared=site.getsitepackages(prefixes))
+print(json.dumps(layout))`
 
 type pythonLayout struct {
-	Exe, User           string
-	Stdlib, Sites, Venv []string
+	Exe, User                   string
+	Stdlib, Sites, Venv, Shared []string
 }
 
 // Both pip and Poetry need an unambiguous site policy. CPython reads
@@ -118,6 +114,10 @@ func (c *runCtx) pipStartupAllowed(bin string, env []string) bool {
 			return false
 		}
 		sites = append(sites, l.Venv...)
+		if len(l.Shared) == 0 {
+			return false
+		}
+		l.Sites = l.Shared
 	}
 	user := shared && !slices.Contains(env, "PYTHONNOUSERSITE=1")
 	if user {

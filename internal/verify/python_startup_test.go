@@ -9,7 +9,7 @@ import (
 
 // The clean control answers the same version and config queries as a
 // normal installation. The layout probe runs with automatic site disabled.
-const cleanPythonLayout = `{"exe":"/usr/bin/python3","stdlib":["/usr/lib/python3.12"],"sites":["/usr/lib/python3/dist-packages"],"user":"/home/u/site","venv":["/usr/lib/python3.12/site-packages"]}`
+const cleanPythonLayout = `{"exe":"/usr/bin/python3","stdlib":["/usr/lib/python3.12"],"sites":["/usr/lib/python3/dist-packages"],"user":"/home/u/site","shared":["/usr/lib/python3/dist-packages","/usr/lib/shared-site"],"venv":["/usr/lib/python3.12/site-packages"]}`
 
 func TestPipStartupSafety(t *testing.T) {
 	const hook = "import private_marker\n"
@@ -41,6 +41,9 @@ func TestPipStartupSafety(t *testing.T) {
 		{"ambiguous-config", map[string]string{cfg: "include-system-site-packages = false\ninclude-system-site-packages = true\n"}, false, true},
 		{"venv", map[string]string{cfg: "include-system-site-packages = false\n", vdir + "test.pth": hook}, true, true},
 		{"unrelated", map[string]string{cfg: "include-system-site-packages = false\n", "/home/u/site/extra.pth": hook}, false, false},
+		{"shared-base", map[string]string{cfg: "include-system-site-packages = true\n", "/usr/lib/shared-site/hook.pth": hook}, true, true},
+		{"private-base", map[string]string{cfg: "include-system-site-packages = false\n", "/usr/lib/shared-site/hook.pth": hook}, true, false},
+		{"ordinary-base", map[string]string{"/usr/lib/shared-site/hook.pth": hook}, false, false},
 		{"shared", map[string]string{cfg: "include-system-site-packages = true\n", "/home/u/site/extra.pth": hook}, false, true},
 		{"bad layout", nil, false, true},
 	} {

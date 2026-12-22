@@ -20,6 +20,12 @@ func TestPoetryFileOnly(t *testing.T) {
 		{"versionless egg", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"versionless wheel", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"shared site", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"lib64 alias", "2.3.0", StatusGAP, "2.3.0"},
+		{"lib64 conflict", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"dist conflict", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"bare CR metadata", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"folded version", "2.3.0", StatusWEAK, "unconfirmed"},
+		{"malformed header", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"duplicate version", "2.3.0", StatusWEAK, "unconfirmed"},
 		{"project target", "2.3.0", StatusGAP, "project"},
 		{"ambiguous policy", "2.3.0", StatusGAP, "min-release-age"},
@@ -74,6 +80,18 @@ func TestPoetryFileOnly(t *testing.T) {
 				s.files[site+"poetry.dist-info/METADATA"] = meta + "2.5.3\n"
 			case "shared site":
 				s.files[v+"/pyvenv.cfg"] = "version = 3.12.3\ninclude-system-site-packages = true\n"
+			case "lib64 alias":
+				s.links[v+"/lib64"] = "lib"
+			case "lib64 conflict":
+				s.files[v+"/lib64/python3.12/site-packages/poetry-2.5.3.dist-info/METADATA"] = meta + "2.5.3\n"
+			case "dist conflict":
+				s.files[v+"/local/lib/python3.12/dist-packages/poetry-2.5.3.dist-info/METADATA"] = meta + "2.5.3\n"
+			case "bare CR metadata":
+				s.files[md] = "Name: poetry\nSummary: x\rVersion: 2.5.3\nVersion: 2.3.0\n"
+			case "folded version":
+				s.files[md] = meta + "2.3.0\n extra\n"
+			case "malformed header":
+				s.files[md] = "broken\n" + meta + "2.3.0\n"
 			case "duplicate version":
 				s.files[md] = meta + "2.3.0\nVersion: 2.5.3\n"
 			case "duplicate":
@@ -106,7 +124,7 @@ func TestPoetryFileOnly(t *testing.T) {
 			row := findRow(t, r, "poetry publish-age gate")
 			if row.Status == StatusGAP {
 				want := ClassConfig
-				if tc.name == "old" {
+				if tc.name == "old" || tc.name == "lib64 alias" {
 					want = ClassToolchain
 				}
 				for i, got := range r.Rows {
@@ -129,7 +147,7 @@ func TestPoetryTrampoline(t *testing.T) {
 	if got := poetryInterpreter(prefix + py + suffix); got != py {
 		t.Errorf("literal path = %q", got)
 	}
-	for _, head := range []string{prefix + py + strings.TrimSuffix(suffix, "' '''\n"), prefix + "/$HOME/bin/python3" + suffix, "#!/bin/sh\nexec python3\n"} {
+	for _, head := range []string{prefix + "/" + strings.Repeat("a/", 60) + "python3" + suffix, prefix + py + strings.TrimSuffix(suffix, "' '''\n"), prefix + "/$HOME/bin/python3" + suffix, "#!/bin/sh\nexec python3\n"} {
 		if poetryInterpreter(head) != "" {
 			t.Error("accepted opaque command")
 		}

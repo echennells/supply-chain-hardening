@@ -38,14 +38,14 @@ func poetryInterpreter(head string) string {
 	} else if strings.ContainsAny(path, " \t") {
 		return ""
 	}
-	if !strings.HasPrefix(path, "/") || filepath.Clean(path) != path || strings.ContainsAny(path, "'\"\r\n\x00$\\`") || !poetryPython.MatchString(filepath.Base(path)) {
+	if !pythonPath(path) || strings.ContainsAny(path, "'\"\r\n\x00$\\`") || !poetryPython.MatchString(filepath.Base(path)) {
 		return ""
 	}
 	return path
 }
 
-// Only a dedicated venv has a single site directory we can associate
-// with this launcher without asking Python about its search path.
+// Only consider the conventional dedicated venv layout. The caller
+// checks for competing site directories before using its metadata.
 func poetrySite(cfg []byte) string {
 	shared, ver, ok := pythonVenvConfig(cfg)
 	v, err := policy.ParseVersion(ver)
@@ -79,7 +79,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	defer interp.Close()
-	if c.projectDir(filepath.Dir(interp.Path())) {
+	if !pythonPath(interp.Path()) || c.projectDir(filepath.Dir(interp.Path())) {
 		return nil
 	}
 
@@ -114,6 +114,27 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	defer dir.Close()
 	if dir.Path() != site {
 		return nil
+	}
+	// A second site can have higher priority. Without running Python
+	// we cannot decide between them. A lib64 alias is the same site.
+	lib := filepath.Base(filepath.Dir(sub))
+	for _, extra := range []string{
+		filepath.Join(base, "lib64", lib, "site-packages"),
+		filepath.Join(base, "lib", "python3", "dist-packages"),
+		filepath.Join(base, "lib", lib, "dist-packages"),
+		filepath.Join(base, "local", "lib", lib, "dist-packages"),
+	} {
+		h, err := r.OpenDir(extra, pol)
+		if isNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil
+		}
+		h.Close()
+		if h.Path() != site {
+			return nil
+		}
 	}
 	const limit = 4096
 	names, err := dir.File().Readdirnames(limit + 1)
@@ -161,21 +182,34 @@ func (c *runCtx) readPythonRecord(path string, limit int64) []byte {
 }
 
 func poetryMetadata(record string, data []byte) policy.Version {
-	var name, ver string
+	var name, ver, last string
 	for _, b := range bytes.Split(data, []byte{'\n'}) {
 		line := strings.TrimSuffix(string(b), "\r")
 		if line == "" {
 			break
 		}
-		key, val, _ := strings.Cut(line, ":")
-		switch strings.ToLower(key) {
+		if strings.ContainsAny(line, "\r\x00") {
+			return nil
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if last == "" || last == "name" || last == "version" {
+				return nil
+			}
+			continue
+		}
+		key, val, has := strings.Cut(line, ":")
+		if !has || key == "" || strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+			return nil
+		}
+		last = asciiLower(key)
+		switch last {
 		case "name":
-			if name != "" || !strings.EqualFold(strings.TrimSpace(val), "poetry") {
+			if name != "" || asciiLower(strings.Trim(val, " \t")) != "poetry" {
 				return nil
 			}
 			name = "poetry"
 		case "version":
-			verstr := strings.TrimSpace(val)
+			verstr := strings.Trim(val, " \t")
 			if ver != "" || verstr == "" || len(verstr) > 32 {
 				return nil
 			}
