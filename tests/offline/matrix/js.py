@@ -56,7 +56,7 @@ def index(name, dated, hours):
     return lookup
 
 
-def install(label, hook=False, allow=False, dated=True, hours=None):
+def install(label, hook=False, allow=False, dated=True, hours=None, *, exception=None, require_time=False):
     work = HOME / label
     work.mkdir()
     locked = label in ("locked", "trusted")
@@ -77,6 +77,10 @@ def install(label, hook=False, allow=False, dated=True, hours=None):
     (work / "package.json").write_text(json.dumps(project))
     if locked:
         (work / "package.json").write_bytes((HOME / "control/package.json").read_bytes())
+    if exception and tool == "npm":
+        (work / ".npmrc").write_text(f"min-release-age-exclude[]={exception}\n")
+    if exception and tool == "yarn":
+        (work / ".yarnrc.yml").write_text(f"npmPreapprovedPackages: [{exception}]\n")
     # Preserve lock bytes, including any embedded registry endpoint.
     same_feed = locked or label == "control"
     context = nullcontext(control_feed) if same_feed else registry(index(name, dated, hours))
@@ -88,6 +92,10 @@ def install(label, hook=False, allow=False, dated=True, hours=None):
         if tool == "pnpm":
             args += ["--registry", url, "--store-dir", str(work / "store"), "--no-frozen-lockfile"]
             text = "packages: []\n"
+            if exception:
+                text += f"minimumReleaseAgeExclude: [{exception}]\n"
+            if require_time:
+                text += "minimumReleaseAgeIgnoreMissingTime: false\n"
             if label == "trusted":
                 text += "trustLockfile: true\n"
             if allow and not version.startswith(("9.", "10.")):
@@ -138,15 +146,15 @@ def install(label, hook=False, allow=False, dated=True, hours=None):
                 assert any(path.endswith("sch-hook-1.0.0.tgz") for path in events)
                 return "denied"
             assert "/" + name in events and not installed.exists(), (label, events, error[-400:])
-            if label in ("missing", "partial"):
+            if dated is not True:
                 assert not any(path.endswith(".tgz") for path in events), events
             if tool == "pnpm" and locked:
                 assert "ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION" in error and lock.read_bytes() == original, error
                 # Some versions prefetch concurrently. A refusal only proves no installation.
                 print("Archive requested before lock refusal:", any(p.endswith(".tgz") for p in events))
-            elif tool == "pnpm" and label in ("missing", "partial"):
+            elif tool == "pnpm" and dated is not True:
                 assert "ERR_PNPM_MISSING_TIME" in error, error
-            elif tool == "yarn" and label in ("missing", "partial"):
+            elif tool == "yarn" and dated is not True:
                 assert "No candidates found" in error or "are quarantined" in error, error
             else:
                 raise RuntimeError(f"{label} failed unexpectedly: {error[-400:]}")
@@ -160,6 +168,29 @@ def install(label, hook=False, allow=False, dated=True, hours=None):
         if check_project:
             project_markers.append("ran" if (work / "root-marker").is_file() else "blocked")
         return ("ran" if mark.exists() else "blocked") if hook else result
+
+
+def project_checks():
+    # Match the project settings except for which package they name.
+    other = install("unrelated", exception="another-example")
+    named = install("named", exception="sch-example")
+    expected = "2.0.0"
+    if tool == "npm" and version in ("11.10.0", "11.14.0", "11.15.0"):
+        expected = "1.0.0"
+    assert (other, named) == ("1.0.0", expected), (other, named)
+    report = run(["/opt/sch", "verify", "--json"], base, HOME / "named", exits=(0, 1))
+    age, = [r["status"] for r in json.loads(report.stdout)["rows"] if r["protection"] == tool + " age gate"]
+    assert age in ("WEAK", "GAP"), age
+    print("EXCEPTION", tool, version, other, named, age, flush=True)
+
+    if tool == "pnpm":
+        # A strict option is useful only if a dated install still works.
+        dated = install("require-time", require_time=True)
+        absent = install("require-time-missing", dated=False, require_time=True)
+        partial = install("require-time-partial", dated="partial", require_time=True)
+        expected = "refused" if version in ("11.29.1", "12.21.0", "12.29.0") else "1.0.0"
+        assert (dated, absent, partial) == ("1.0.0", "refused", expected), (dated, absent, partial)
+        print("REQUIRE_TIME", tool, version, dated, absent, partial, flush=True)
 
 
 def bun_runtime(command):
@@ -220,6 +251,8 @@ with registry(index("sch-example", True, None)) as control_feed:
         assert trusted == expected, (version, trusted)
         print("TRUST", tool, version, trusted)
 partial = install("partial", dated="partial")
+if tool in ("npm", "pnpm", "yarn") and after == "1.0.0":
+    project_checks()
 if tool != "deno":
     assert len(project_markers) == 2 and project_markers[0] == "ran", project_markers
 wait = []

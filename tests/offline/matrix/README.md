@@ -86,6 +86,19 @@ the expected selection independent of the hour the job starts.
   lock, a second run measures the effect of project `trustLockfile: true`.
   An archive request can precede refusal. Check the policy error and the
   absence of installation separately.
+- **Named exceptions** run on the npm, pnpm and Yarn releases that chose
+  the older package in a fresh install. `EXCEPTION` gives the selected
+  versions with an unrelated exception and with a matching exception,
+  then the age grade from inside the matching project. The package name
+  is the only difference in the project setting. The fixture uses a
+  project `.npmrc`, `pnpm-workspace.yaml` or `.yarnrc.yml` as appropriate.
+  Compare the grade with the actual install. Recognition of an exception
+  in a file cannot establish whether the tool implements it.
+- **Publication dates in pnpm** get an additional run in a project with
+  `minimumReleaseAgeIgnoreMissingTime: false`. The `REQUIRE_TIME` values
+  show selection with all dates present, all dates absent and the newest
+  date absent, in that order. Compare with the default `dated`, `undated`
+  and `partial` columns. This setting applies only inside the fixture.
 - **Dependency scripts** use a package old enough to install and a
   disposable marker. The first pair of tests uses the default permissions.
   The second uses matched approvals or overrides where needed. npm 12 uses
