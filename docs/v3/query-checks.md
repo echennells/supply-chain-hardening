@@ -10,7 +10,7 @@ installation. Check the result for the operation you plan to use.
 | npm | Version and plain or JSON configuration listings | Script and age settings, subject to version support, complete output, exemptions and overrides. |
 | Yarn | Version and selected configuration keys | Modern script and age settings, including scope and exception checks where supported. Classic cannot establish the same guarantees. |
 | pnpm | Version and selected configuration keys | Script, age and dependency settings on supported versions. A different policy for global installs can require a separate warning. |
-| pip | Python module version and pip configuration listing | Support for the cutoff and the applicable command settings. A source restriction in a file alone cannot establish enforcement. |
+| pip | [Python layout](#python-startup), then Python module version and pip configuration listing | Support for the cutoff and the applicable command settings. A source restriction in a file alone cannot establish enforcement. |
 | Go | Separate toolchain query, then environment JSON with the local toolchain pinned | The selected toolchain setting and checksum policy, including alternate module files and explicit workspaces. The local pin on the second command cannot establish the first. |
 | Composer | Tested archive or Linux launcher and implementation, plus trusted files | Compare nested policy, permissions, exceptions and session overrides against rules tested offline. Execution and PHP compatibility remain unobserved. |
 | Poetry | No package command | User configuration and, for recognized dedicated virtual environments, the installed version recorded in metadata. Enforcement stays unconfirmed. |
@@ -57,6 +57,27 @@ the command selected by the user's session.
   `TEST_TELEMETRY_DIR`. With Go 1.25.14 on Linux, setting
   `GOTELEMETRY=off` alone still created local counters. The directory
   override is internal to Go. Test it again when changing Go versions.
+
+## Python startup
+
+The first Python query uses `-I -S -B` to ask for installation paths.
+For virtual environments sch checks `pyvenv.cfg` relative to the
+interpreter path. It includes the user and system sites when enabled.
+A normal pip query on the selected interpreter can therefore see a
+user-installed pip and a virtual environment's own `pip.conf`.
+
+The check bounds directory listings and reads of `.pth` files. It
+checks added paths for customization modules. Two distribution hooks
+have exceptions for specific file contents on root-trusted paths,
+Debian and Ubuntu's `sitecustomize.py` and `distutils-precedence.pth`.
+A local change, another package build or a tool such as an editable
+installer can leave the result unconfirmed. Check the installation
+independently before trusting its reported settings.
+
+This check covers ordinary CPython layouts. It assumes a trusted
+interpreter, standard library and installed packages. It cannot
+authenticate wrappers or imported code, prevent files changing during
+verification or cover Python started by another tool.
 
 ## Composer without execution
 

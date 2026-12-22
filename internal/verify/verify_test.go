@@ -248,6 +248,8 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 				return "ignore-scripts = true\nmin-release-age = 2\nbefore = null\n", true
 			case strings.HasSuffix(bin, "/uv") && joined == "--version":
 				return "uv 0.11.16\n", true
+			case strings.HasSuffix(bin, "/python3") && joined == "-I -S -B -c "+pythonLayoutQuery:
+				return cleanPythonLayout, true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip --version":
 				return "pip 24.0 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip config list --log /dev/null":
@@ -560,6 +562,8 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 			j := strings.Join(args, " ")
 			switch {
 
+			case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+				return cleanPythonLayout, true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -660,6 +664,8 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			j := strings.Join(args, " ")
 			switch {
 
+			case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+				return cleanPythonLayout, true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.0.1 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -851,6 +857,8 @@ func TestRound1RegressionFixes(t *testing.T) {
 					return "2880\n", true
 				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "exotic"):
 					return "true\n", true
+				case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+					return cleanPythonLayout, true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -955,6 +963,9 @@ func TestRound1RegressionFixes(t *testing.T) {
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 				j := strings.Join(args, " ")
+				if j == "-I -S -B -c "+pythonLayoutQuery {
+					return cleanPythonLayout, true
+				}
 				if j == "-m pip --version" {
 					return "pip 26.1.2 from /x/pip\n", true
 				}
@@ -1090,6 +1101,8 @@ func TestRound2RegressionFixes(t *testing.T) {
 				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "exotic"):
 					return "true\n", true
 
+				case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+					return cleanPythonLayout, true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /x/pip\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":

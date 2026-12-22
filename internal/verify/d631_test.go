@@ -182,6 +182,9 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 					return out, ok
 				}
 			}
+			if tool == "python3" && a == "-I -S -B -c "+pythonLayoutQuery {
+				return cleanPythonLayout, true
+			}
 			out, ok := s.tools[tool][a]
 			return out, ok
 		},

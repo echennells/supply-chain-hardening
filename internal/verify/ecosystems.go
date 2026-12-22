@@ -1476,6 +1476,12 @@ func (c *runCtx) checkPip() {
 		return
 	}
 	pipEnv := probe.PipChildEnv(c.childEnv)
+	if hasPy && !c.pipStartupAllowed(pyBin, pipEnv) {
+		for _, gate := range []string{"pip source-build blocking", "pip native age gate"} {
+			c.report.add(StatusGAP, EvidencePresent, gate, "Python startup code or search paths could not be confirmed. Skipped pip queries", rowMeta{class: ClassConfig})
+		}
+		return
+	}
 	var pipVer *policy.Version
 	pipOK := false
 	if hasPy {

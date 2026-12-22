@@ -176,12 +176,18 @@ nothing is a `GAP` of that class too: no configuration makes it run.
 As a regular user, `sch preflight` and `sch apply` skip Python, pip
 and Poetry version and capability queries. Other tools they run can
 still start Python. `sch verify` checks Poetry without launching it.
-It can start Python directly to check pip. Python startup can execute
-code from an installed package, including through a `.pth` file or
-`sitecustomize.py`. The v3 host verifier does not scan Python startup hooks
-before these queries. A pip configuration check cannot establish the
-integrity of the interpreter or its installed modules. Root runs no
-package tools.
+For pip, verification first starts the selected Python with `-I -S -B`
+to locate its library and site directories with automatic site processing
+and bytecode writes disabled. It checks for startup hooks, including
+`.pth` files, `sitecustomize` and `usercustomize`. If it cannot confirm
+the layout or encounters an unrecognized hook, it skips both pip queries
+and reports `GAP PRESENT` for both protections. This means sch could
+not confirm them. It does not establish that the settings are wrong.
+
+The normal pip queries still run installed code with your permissions.
+Use this check only with an interpreter, launchers and installed modules
+you trust. The [scan has limits](v3/query-checks.md#python-startup).
+Root runs no package tools.
 
 When your session sets `PYTHONNOUSERSITE=1`, sch keeps the user site
 disabled for its tool queries. Otherwise it could check a user-installed
