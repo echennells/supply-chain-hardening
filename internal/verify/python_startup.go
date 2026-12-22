@@ -124,17 +124,35 @@ func (c *runCtx) pythonSiteFile(path string, limit int64) (data []byte, missing 
 		return nil, false
 	}
 	defer h.Close()
-	entry, b, err := safefs.ReadFile(h, filepath.Base(path), limit)
+	name := filepath.Base(path)
+	entry, err := safefs.Stat(h, name)
+	if err != nil || entry.Kind != safefs.Regular {
+		return nil, err == nil && entry.Kind == safefs.Missing
+	}
+	// Use the trust walk on the leaf too. In particular, macOS write
+	// grants cannot be inferred from the file mode alone.
+	f, err := h.OpenFileAt(name)
 	if err != nil {
 		return nil, false
 	}
-	if entry.Kind == safefs.Missing {
-		return nil, true
-	}
-	if entry.Kind != safefs.Regular || pol.Judge(path, entry.Info) != nil {
+	defer f.Close()
+	if !entry.Info.SameFile(f.Info()) {
 		return nil, false
 	}
-	return b, false
+	return pythonRecordBytes(f, filepath.Join(h.Path(), name), limit), false
+}
+
+// The expected physical path is only a comparison. Read from the same
+// descriptor on which the trust checks were performed.
+func pythonRecordBytes(f *trust.Handle, expected string, limit int64) []byte {
+	if f.Path() != expected || f.Info().Size > limit {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f.File(), limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil
+	}
+	return data
 }
 
 // An executable-adjacent ._pth file can re-enable automatic site

@@ -42,7 +42,8 @@ func TestPipStartupSafety(t *testing.T) {
 		{"bin-cfg-link", nil, false, true},
 		{"cfg-redirect", map[string]string{"/home/u/alternate": "include-system-site-packages = false\n"}, false, true},
 		{"proc-site", nil, false, true},
-		{"static-site", map[string]string{"/home/u/real/module.py": "# ordinary\n"}, false, false},
+		{"static-site", map[string]string{"/home/u/real/inert.pth": "# ordinary\n"}, false, false},
+		{"static-site-hook", map[string]string{"/home/u/real/hook.pth": hook}, false, true},
 		{"path-depth", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 60) + "b\n", "/home/u/site/" + strings.Repeat("a/", 60) + "b/m.py": "# inert"}, false, true},
 		{"path-shallow", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 10) + "b\n", "/home/u/site/" + strings.Repeat("a/", 10) + "b/m.py": "# inert"}, false, false},
 		{"path-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("extra\n", 130), "/home/u/site/extra/m.py": "# inert"}, false, true},
@@ -86,7 +87,7 @@ func TestPipStartupSafety(t *testing.T) {
 				s.links = map[string]string{cfg: "/home/u/alternate"}
 			case "proc-site":
 				s.links = map[string]string{"/home/u/site": "/proc/self/cwd/site"}
-			case "static-site":
+			case "static-site", "static-site-hook":
 				s.links = map[string]string{"/home/u/site": "real"}
 			case "linked-addition":
 				s.links = map[string]string{"/home/u/extra": "/home/u/other"}
@@ -141,13 +142,11 @@ func TestPipStartupSafety(t *testing.T) {
 }
 
 func TestPipSelectorProcessPath(t *testing.T) {
-	var ran []string
 	s := d631Setup{
 		tools: map[string]map[string]string{"python3": {}},
 		links: map[string]string{"/home/u/.config/pip/pip.conf": "/proc/self/cwd/pip.conf"},
-		ran:   &ran,
 	}
-	r, _ := d631Run(t, s)
+	r, ran := d631Run(t, s)
 	row := findRow(t, r, "pip native age gate")
 	if len(ran) != 0 || row.Status != StatusGAP || !strings.Contains(row.Detail, "interpreter selection") {
 		t.Fatalf("unexpected selector result, %d queries and row %+v", len(ran), row)

@@ -167,14 +167,7 @@ func (c *runCtx) readPythonRecord(path string, limit int64) []byte {
 		return nil
 	}
 	defer f.Close()
-	if f.Path() != path || f.Info().Size > limit {
-		return nil
-	}
-	data, err := io.ReadAll(io.LimitReader(f.File(), limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil
-	}
-	return data
+	return pythonRecordBytes(f, path, limit)
 }
 
 func poetryMetadata(record string, data []byte) policy.Version {
