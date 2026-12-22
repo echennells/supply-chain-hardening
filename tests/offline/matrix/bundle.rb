@@ -1,0 +1,79 @@
+# Minimal compact gem index. This checks the lock result independently of sch.
+require "digest"
+require "open3"
+require "json"
+require "rubygems/package"
+require "socket"
+require "time"
+
+raise unless Process.euid == 1001 && Dir.children("/sys/class/net") == ["lo"]
+raise unless Dir.home == Dir.pwd && Dir.home == "/home/lab"
+version = ARGV.fetch(0)
+raise unless `bundle --version`.strip.delete_prefix("Bundler version ") == version
+ages = {"1.0.0"=>120, "1.1.0"=>60, "2.0.0"=>24}
+repo = {}
+ages.each_key do |v|
+  spec = Gem::Specification.new do |s|
+    s.name = "sch-example"
+    s.version = v
+    s.authors = ["Offline"]
+    s.summary = "Local fixture"
+    s.files = []
+  end
+  file = Gem::Package.build(spec, true)
+  repo["/gems/#{file}"] = File.binread(file)
+end
+server = TCPServer.new("127.0.0.1", 0)
+Thread.new do
+  loop do
+    socket = server.accept
+    begin
+      verb, path = socket.gets.split
+      while (line = socket.gets) && line != "\r\n"; end
+      data = repo[path]
+      body = data || "not found"
+      socket.write "HTTP/1.1 #{data ? '200 OK' : '404 Not Found'}\r\nConnection: close\r\n" \
+                   "Content-Type: application/octet-stream\r\nContent-Length: #{body.bytesize}\r\n\r\n"
+      socket.write body unless verb == "HEAD"
+    rescue Errno::EPIPE, Errno::ECONNRESET
+    ensure
+      socket.close
+    end
+  end
+end
+results = {}
+%w[control policy undated reuse local].each do |label|
+  if label == "policy"
+    system("/opt/sch", "apply", "--home-only", "--release-age-hours=71", out: File::NULL, exception: true)
+    raise unless File.read(".bundle/config").include?('BUNDLE_COOLDOWN: "3"')
+  end
+  info = "---\n"
+  ages.each do |v, hours|
+    time = (Time.now.utc - hours*3600).iso8601
+    checksum = Digest::SHA256.hexdigest(repo["/gems/sch-example-#{v}.gem"])
+    info << "#{v} |checksum:#{checksum}" + (label == "undated" ? "" : ",created_at:#{time}") + "\n"
+  end
+  repo["/info/sch-example"] = info
+  repo["/versions"] = "---\nsch-example #{ages.keys.join(',')} #{Digest::MD5.hexdigest(info)}\n"
+  repo["/names"] = "---\nsch-example\n"
+  Dir.mkdir label
+  File.write("#{label}/Gemfile", "source 'http://127.0.0.1:#{server.addr[1]}'\ngem 'sch-example'\n")
+  lock = "#{label}/Gemfile.lock"
+  File.write(lock, File.read("control/Gemfile.lock")) if label == "reuse"
+  if label == "local"
+    Dir.mkdir("#{label}/.bundle")
+    File.write("#{label}/.bundle/config", "---\nBUNDLE_COOLDOWN: '0'\n")
+  end
+  env = {"BUNDLE_USER_CACHE"=>File.expand_path("#{label}/cache"), "BUNDLE_RETRY"=>"0"}
+  out, err, rc = Open3.capture3(env, "bundle", "lock", chdir: label)
+  raise (out + err).chars.last(500).join unless rc.success?
+  results[label] = File.read(lock)[/sch-example \(([\d.]+)\)/, 1]
+end
+out, status = Open3.capture2("/opt/sch", "verify", "--json")
+raise unless [0, 1].include?(status.exitstatus)
+rows = JSON.parse(out).fetch("rows").select { |row| row["protection"] == "bundler publish-age gate" }
+raise unless rows.size == 1 && results["control"] == "2.0.0" && results["local"] == "2.0.0"
+observed = ["bundler", version, results["policy"], results["undated"], results["reuse"], "-", rows.first["status"]]
+expected = File.readlines("/suite/outcomes.txt").map(&:split).select { |row| row.first(2) == observed.first(2) }
+raise observed.inspect unless expected == [observed]
+puts "PASS #{observed.join(' ')}"
