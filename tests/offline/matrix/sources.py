@@ -35,8 +35,8 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     return result.getvalue()
 
 
-def build(tool, env, archive, case):
-    wd = HOME / ("build-" + case)
+def build(tool, env, archive, case, operation):
+    wd = HOME / (f"build-{operation}-{case}")
     wd.mkdir()
     marker = wd / "built"
     env = dict(env, SCH_BUILD_MARKER=str(marker), UV_NO_CACHE="true", UV_PYTHON_DOWNLOADS="never")
@@ -52,15 +52,34 @@ def build(tool, env, archive, case):
             return "application/vnd.pypi.simple.v1+json", json.dumps(body).encode()
 
     with registry(lookup) as (url, requests):
-        args = pip if tool == "pip" else ["uv", "pip"]
-        args += ["install", "--no-deps", "--target", "out", "--index-url", url + "/simple/"]
-        p = run(args + ["sch-example"], env, wd, (0, 1))
-        assert "/simple/sch-example/" in requests
-        installed = (wd / "out/sch_example-1.0.0.dist-info/METADATA").is_file()
-        if case == "control":
-            assert not p.returncode and LINK in requests and marker.exists() and installed, p.stderr
+        index = url + "/simple/"
+        if operation == "install":
+            args = pip if tool == "pip" else ["uv", "pip"]
+            args += ["install", "--no-deps", "--target", "out", "--index-url", index, "sch-example"]
+            artifact = wd / "out/sch_example-1.0.0.dist-info/METADATA"
+        elif tool == "pip":
+            args = pip + [operation, "--no-deps", "--index-url", index, "sch-example"]
+            artifact = wd / {"lock": "pylock.toml", "wheel": "sch_example-1.0.0-py3-none-any.whl",
+                             "download": NAME}[operation]
         else:
-            assert p.returncode and not installed and not marker.exists(), (p.stderr, requests)
-            assert LINK not in requests, requests
-            assert ("No matching distribution found for sch-example" if tool == "pip"
-                    else "disabled") in p.stderr, p.stderr
+            assert operation == "lock"
+            (wd / "pyproject.toml").write_text(
+                '[project]\nname="lab"\nversion="1.0"\nrequires-python=">=3.13"\n'
+                'dependencies=["sch-example>=1.0"]\n')
+            args = ["uv", "lock", "--index-url", index]
+            artifact = wd / "uv.lock"
+        p = run(args, env, wd, (0, 1, 2))
+        assert "/simple/sch-example/" in requests
+        if case == "control" or (tool == "pip" and operation != "install"):
+            assert not p.returncode and LINK in requests and marker.exists() and artifact.is_file(), (
+                operation, p.stderr, requests, marker.exists(), artifact.is_file())
+            if operation == "lock":
+                assert "sch-example" in artifact.read_text()
+            if operation == "download":
+                assert artifact.read_bytes() == archive
+            return "backend-ran"
+        assert p.returncode and not artifact.exists() and not marker.exists(), (operation, p.stderr, requests)
+        assert LINK not in requests, requests
+        assert ("No matching distribution found for sch-example" if tool == "pip"
+                else "disabled") in p.stderr, p.stderr
+        return "source-refused"

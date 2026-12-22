@@ -188,7 +188,8 @@ if tool != "poetry":
     if tool != "pip" or not version.startswith("24."):
         commands.append("lock")
     archive = sdist(make_wheel("1.0.0"))
-    build(tool, base, archive, "control")
+    for cmd in ["install", *commands]:
+        assert build(tool, base, archive, "control", cmd) == "backend-ran"
     for cmd in commands:
         assert resolve(f"control-{cmd}", operation=cmd) == "2.0.0"
 assert resolve("control") == "2.0.0"
@@ -206,11 +207,14 @@ if tool == "poetry":
     assert resolve("local") == "2.0.0"
     assert resolve("update") == after
 else:
-    build(tool, base, archive, "policy")
+    for cmd in ["install", *commands]:
+        outcome = build(tool, base, archive, "policy", cmd)
+        print("SOURCE", tool, version, cmd, outcome, flush=True)
+    print("WHEEL", tool, version, "install", after)
     for cmd in commands:
         actual = resolve(f"policy-{cmd}", operation=cmd)
         assert actual == after, (cmd, actual, after)
-    print("OPERATIONS", tool, version, "source-blocked", *commands, flush=True)
+        print("WHEEL", tool, version, cmd, actual)
 if tool == "uv":
     check_indexes(base)
 partial = resolve("partial")
