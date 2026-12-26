@@ -207,6 +207,10 @@ func TestRootShellVariables(t *testing.T) {
 	for _, option := range []string{"", "--home-only"} {
 		clearPrivEnv(t)
 		tr := fakeHost(t)
+		if runtime.GOOS == "darwin" { // fakeHost has root's home of Linux
+			tr.Dirs(root.RootHome)
+			homeOf = func(int) (homes, error) { return homes{dir: root.RootHome, jvm: root.RootHome}, nil }
+		}
 		command := func(name string) string {
 			args := []string{"sch", name}
 			if option != "" {
@@ -227,7 +231,11 @@ func TestRootShellVariables(t *testing.T) {
 			t.Errorf("verify %s:\n%s", option, out)
 		}
 		t.Setenv("COMPOSER_HOME", "")
-		t.Setenv("XDG_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config"))
+		rootHome, err := homeOf(0) // the HOME of this test can be another one
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(rootHome.dir, ".config"))
 		if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun will not read") {
 			t.Errorf("verify %s, Bun:\n%s", option, out)
 		}

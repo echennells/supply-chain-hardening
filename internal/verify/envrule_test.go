@@ -23,7 +23,11 @@ func ruleOther(t *testing.T, s d631Setup, base Report, env map[string]string) st
 	t.Helper()
 	rep, calls := d631Run(t, d631With(s, env))
 	for _, r := range base.Rows {
-		if got := zfu3Row(rep, r.Protection); got != r && r.Protection != "env other variables" {
+		got := zfu3Row(rep, r.Protection)
+		if goosDarwin { // said in addition where SHELL is another shell
+			got.Detail = strings.TrimSuffix(got.Detail, ", and this session's $SHELL is not zsh")
+		}
+		if got != r && r.Protection != "env other variables" {
 			t.Errorf("%v: %q is %+v, want %+v", slices.Sorted(maps.Keys(env)), r.Protection, got, r)
 		}
 	}
