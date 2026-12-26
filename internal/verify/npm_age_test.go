@@ -130,7 +130,6 @@ func TestNpmUserWaitAndBefore(t *testing.T) {
 		{"exception", "11.21.3", fields + `,"min-release-age-exclude":["PrivateSentinel"]`, modern, normal, StatusWEAK},
 		{"session before", "12.2.3", fields, modern, normal, StatusGAP},
 		{"session shorter", "12.2.3", fields, modern, normal, StatusGAP},
-		{"project before", "12.2.3", fields, modern, normal, StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{}
@@ -145,8 +144,6 @@ func TestNpmUserWaitAndBefore(t *testing.T) {
 				env = map[string]string{"Npm_Config_Before": "PrivateSentinel"}
 			case "session shorter":
 				env = map[string]string{"NPM_CONFIG_MIN_RELEASE_AGE": "1"}
-			case "project before":
-				files["/work/ws/.npmrc"] = "before=null\n"
 			}
 			calls := 0
 			var firstStamp string

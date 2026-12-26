@@ -616,3 +616,23 @@ func TestDecisions(t *testing.T) {
 		t.Errorf("pnpm rc layout:\n%s", rc)
 	}
 }
+
+// Yarn 2 refuses a key that it does not know, so it gets a file without the wait.
+func TestYarn2(t *testing.T) {
+	for v, want := range map[string]bool{"2.4.3": false, "3.0.0": true, "4.19.0": true, "": true} {
+		f := Facts{Now: time.Unix(1796301296, 0)}
+		if v != "" {
+			f.Yarn = version(t, v)
+		}
+		w, s := &writer{}, Defaults()
+		d, err := s.derive(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		yarnrc(w, s, d, f)
+		text := string(w.bytes())
+		if got := strings.Contains(text, "\nnpmMinimalAgeGate: "); got != want || !strings.Contains(text, "\nenableScripts: false\n") {
+			t.Errorf("yarn %q: %v\n%s", v, got, text)
+		}
+	}
+}

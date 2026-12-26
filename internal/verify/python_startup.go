@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -19,27 +20,35 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-// Ask the already selected interpreter only about its layout. No pip
-// imports, user-supplied code strings or site initialization. On Linux
-// Python 3.10-3.13 with -S, sys.prefix can be the base prefix in a venv.
-// Ask the installed site module for the two layouts before and after
-// setting the venv prefix, as CPython does during site initialization.
-// This changes only two fields in the isolated process. It never adds a
-// search path. On Ubuntu 22.04–26.04 and Debian 12–13 the venv can add
-// sites under both prefixes (MEASURED with startup markers, 2026-12-22).
+// Ask the selected interpreter which folders it searches. Its own site module
+// names them, as when Python starts, because Debian, Fedora and SUSE have
+// changed it. It finds no start file (.pth, or .start since Python 3.15), as
+// every folder looks empty to it, and nothing here runs a sitecustomize.
 const pythonLayoutQuery = `import json, os, site, sys
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-prefixes = [sys.base_prefix, sys.base_exec_prefix]
-layout = dict(exe=sys.executable, stdlib=sys.path,
-              sites=site.getsitepackages(prefixes), user=site.getusersitepackages())
-sys.prefix = sys.exec_prefix = os.path.dirname(os.path.dirname(sys.executable))
-layout.update(venv=site.getsitepackages([sys.prefix]), shared=site.getsitepackages(prefixes))
-print(json.dumps(layout))`
+lib = sys.path[:]
+os.listdir = os.scandir = lambda *_: []
+site.ENABLE_USER_SITE = "PYTHONNOUSERSITE" not in os.environ
+site.addsitepackages(site.addusersitepackages(site.venv(set(lib))))
+print(json.dumps(dict(exe=sys.executable, prefix=sys.prefix, lib=lib, sites=sys.path[len(lib):], user=site.ENABLE_USER_SITE)))`
 
 type pythonLayout struct {
-	Exe, User                   string
-	Stdlib, Sites, Venv, Shared []string
+	Exe, Prefix string
+	Lib, Sites  []string // in the order of Python's search path
+	User        bool     // Python also looks for a usercustomize
 }
+
+// Start pip as python3 -m pip does, with the folders that sch has looked at
+// and without Python's start files. Its arguments: the prefix, where pip looks
+// for the pip.conf of an environment, the folders, "pip" and those for pip.
+const pipQuery = `import runpy, site, sys
+pip = sys.argv.index("pip")
+if sys.prefix != sys.argv[1]:
+    sys.prefix = sys.exec_prefix = sys.argv[1]
+sys.path += sys.argv[2:pip]
+sys.argv = sys.argv[pip:]
+site.getusersitepackages() # sets USER_SITE, which pip 9 of AlmaLinux 8 needs
+runpy.run_module("pip", run_name="__main__", alter_sys=True)`
 
 // Both pip and Poetry need an unambiguous site policy. CPython reads
 // universal newlines and strips additional separators next to '='.
@@ -157,101 +166,215 @@ func pythonRecordBytes(f *trust.Handle, expected string, limit int64) []byte {
 
 // An executable-adjacent ._pth file can re-enable automatic site
 // processing before the isolated query begins (MEASURED, Linux CPython
-// 3.11–3.14, 2026-12-22). Check the selected and resolved paths first.
+// 3.11–3.14, 2026-12-22). CPython also reads the environment's home setting
+// while initializing its search path, even with -S. Check the selected and
+// resolved paths first, and any other interpreter that a launcher reports.
 func (c *runCtx) pythonPathOverride(exe string) bool {
 	f, err := c.opts.Resolver.LookForChild(exe)
 	if err != nil || !f.Exec || !pythonPath(exe) || !pythonPath(f.Path) {
 		return true
 	}
-	if filepath.Dir(f.Path) != filepath.Dir(exe) {
-		// An alternate prefix cannot establish the active policy, but
-		// its initialization files must also be safe to consult.
-		if _, _, ok := c.pythonSitePolicy(f.Path); !ok {
+	for _, at := range []string{exe, f.Path} {
+		bin := filepath.Dir(at)
+		if c.pythonEntry(bin, filepath.Base(at)+"._pth") != safefs.Missing || c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
+			return true
+		}
+		cfg, missing := c.pythonSiteFile(filepath.Join(filepath.Dir(bin), "pyvenv.cfg"), 16384)
+		if _, _, ok := pythonVenvConfig(cfg); !ok && !missing {
 			return true
 		}
 	}
-	return c.pythonEntry(filepath.Dir(exe), filepath.Base(exe)+"._pth") != safefs.Missing ||
-		f.Path != exe && c.pythonEntry(filepath.Dir(f.Path), filepath.Base(f.Path)+"._pth") != safefs.Missing
+	return false
 }
 
-// CPython can read the environment's home setting while initializing
-// its search path even with -S. Check the selected installation before
-// discovery and any different interpreter reported by a trusted launcher.
-func (c *runCtx) pythonSitePolicy(exe string) (venv, shared, ok bool) {
-	bin := filepath.Dir(exe)
-	if c.pythonEntry(bin, "pyvenv.cfg") != safefs.Missing {
-		return false, false, false
+// projectPython: the record of the environment names a Python in a project. That
+// one's library runs even with -S, so this is known before the first question.
+func (c *runCtx) projectPython(py string) bool {
+	cfg, _ := c.pythonSiteFile(filepath.Join(filepath.Dir(filepath.Dir(py)), "pyvenv.cfg"), 16384)
+	for _, line := range strings.Split(strings.ReplaceAll(string(cfg), "\r", "\n"), "\n") {
+		key, home, _ := strings.Cut(line, "=")
+		home = filepath.Clean(pyStrip(home))
+		if asciiLower(pyStrip(key)) == "home" && pythonPath(home) && c.projectDir(home) {
+			return true
+		}
 	}
-	cfg, missing := c.pythonSiteFile(filepath.Join(filepath.Dir(bin), "pyvenv.cfg"), 16384)
-	if missing {
-		return false, true, true
-	}
-	shared, _, ok = pythonVenvConfig(cfg)
-	return true, shared, ok
+	return false
 }
 
-func (c *runCtx) pipStartupAllowed(py, bin string, env []string) bool {
-	if c.isRoot || c.pythonPathOverride(py) {
-		return false
+// Start files that change neither pip nor its settings, by their content: the
+// apport hook of Debian and Ubuntu, the abrt hook of Fedora, and the lines that
+// setuptools and virtualenv write into a .pth file.
+const aptSitecustomize = `# install the apport exception handler if available
+try:
+    import apport_python_hook
+except ImportError:
+    pass
+else:
+    apport_python_hook.install()`
+
+// Homebrew's file begins like this. Its text differs between versions.
+const brewSitecustomize = "# This file is created by Homebrew and is executed on each python startup.\n"
+
+var harmlessImport = regexp.MustCompile(`^(?:` +
+	`import (?:_virtualenv|abrt_exception_handler3(?:_container)?)` +
+	`|import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os\.environ\.get\(var, '(?:local|stdlib)'\) == 'local'; enabled and __import__\('_distutils_hack'\)\.add_shim\(\);` +
+	// setuptools left has_mfs out some time after 68.1.
+	`|import sys, types, os;(?:has_mfs = sys\.version_info > \(3, 5\);)?p = os\.path\.join\(sys\._getframe\(1\)\.f_locals\['sitedir'\], \*\((?:'\w+',? ?)+\)\);` +
+	`importlib = (?:has_mfs and )?__import__\('importlib\.util'\);(?:has_mfs and )?__import__\('importlib\.machinery'\);` +
+	`m = (?:has_mfs and )?sys\.modules\.setdefault\('[\w.]+', importlib\.util\.module_from_spec\(importlib\.machinery\.PathFinder\.find_spec\('[\w.]+', \[os\.path\.dirname\(p\)\]\)\)\);` +
+	`m = m or sys\.modules\.setdefault\('[\w.]+', types\.ModuleType\('[\w.]+'\)\);mp = \(m or \[\]\) and m\.__dict__\.setdefault\('__path__',\[\]\);\(p not in mp\) and mp\.append\(p\)` +
+	`(?:;m and setattr\(sys\.modules\['[\w.]+'\], '\w+', m\))?` +
+	`)$`)
+
+// setuptools' line for an editable install, and the modules in the file that it
+// loads which can change pip.
+var (
+	editableFinder  = regexp.MustCompile(`^import (__editable___\w+_finder); (__editable___\w+_finder)\.install\(\)$`)
+	editableChanges = regexp.MustCompile(`['"](?:pip|sitecustomize|usercustomize)['".]`)
+)
+
+// smallText is the text of a file that is small enough to look at whole.
+func (c *runCtx) smallText(path string) (string, bool) {
+	const limit = 1 << 16
+	f, ok := c.shellFile(path, limit)
+	if !ok || !f.Info.IsRegular() || f.Info.Size > limit || int64(len(f.Head)) != f.Info.Size || !utf8.Valid(f.Head) {
+		return "", false
 	}
-	venv, shared, ok := c.pythonSitePolicy(py)
+	return strings.ReplaceAll(string(f.Head), "\r", "\n"), true
+}
+
+// harmlessStart says whether a start file in dir is one of those, or adds only
+// folders that bring no other pip and no customization module. pip says that
+// Python finds one before the folders which the file adds.
+func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
+	text, ok := c.smallText(filepath.Join(dir, name))
 	if !ok {
 		return false
 	}
-	out, ok := c.runTool(bin, env, "-I", "-S", "-B", "-c", pythonLayoutQuery)
-	var l pythonLayout
-	if !ok || len(out) >= probe.ToolOutputLimit || json.Unmarshal([]byte(out), &l) != nil ||
-		len(l.Stdlib) == 0 || len(l.Sites) == 0 || len(l.Venv) == 0 || !pythonPath(l.Exe) {
+	namesPip := strings.Contains(strings.ToLower(text), "pip")
+	if name == "sitecustomize.py" {
+		return strings.TrimSpace(text) == aptSitecustomize || strings.HasPrefix(text, brewSitecustomize) && !namesPip
+	}
+	// Releases of Python differ on what ends a line, so leave odd ones alone.
+	if !strings.HasSuffix(name, ".pth") || strings.ContainsAny(text, "\ufeff\v\f\x1c\x1d\x1e\x1f\u0085\u2028\u2029") {
 		return false
 	}
-	if c.projectDir(filepath.Dir(l.Exe)) {
-		return false
-	}
-	if l.Exe != py {
-		if c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe) {
+	for line := range strings.Lines(text) {
+		line = strings.TrimRightFunc(line, pySpace)
+		if line == "" || line[0] == '#' || harmlessImport.MatchString(line) {
+			continue
+		}
+		if m := editableFinder.FindStringSubmatch(line); m != nil && m[1] == m[2] {
+			if finder, ok := c.smallText(filepath.Join(dir, m[1]+".py")); !ok || editableChanges.MatchString(finder) {
+				return false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "import ") || strings.HasPrefix(line, "import\t") {
+			// coverage does nothing here unless a variable asks for it.
+			if name == "a1_coverage.pth" && strings.Contains(line, "coverage.process_startup(") && !namesPip {
+				continue
+			}
 			return false
 		}
-		venv, shared, ok = c.pythonSitePolicy(l.Exe)
-		if !ok {
-			return false
+		if line[0] != '/' {
+			line = dir + "/" + line
 		}
-	}
-	var sites []string
-	if venv {
-		sites = append(sites, l.Venv...)
-		if len(l.Shared) == 0 {
-			return false
+		added, there := c.shellFile(filepath.Clean(line), 1<<20)
+		if !there {
+			if _, _, err := c.opts.Resolver.Look(filepath.Clean(line)); !isNotExist(err) {
+				return false
+			}
+			continue // Python passes over a folder that is not there
 		}
-		l.Sites = l.Shared
-	}
-	user := shared && !slices.Contains(env, "PYTHONNOUSERSITE=1")
-	if user {
-		sites = append(sites, l.User)
-	}
-	if shared {
-		sites = append(sites, l.Sites...)
-	}
-	check := pythonStartup{c: c, user: user, dirs: 128, remaining: 16384, bytes: 1 << 20}
-	for _, set := range [][]string{l.Stdlib, sites} {
-		if len(set) > 32 {
-			return false
-		}
-	}
-	for _, path := range sites {
-		if !check.dir(path, pythonSiteDir) {
+		if !added.Info.IsDir() || added.Names == nil || slices.ContainsFunc(added.Names, func(n string) bool {
+			module := pythonModule(n)
+			return module == "pip" && !pip || module == "sitecustomize" || module == "usercustomize"
+		}) {
 			return false
 		}
 	}
-	for _, path := range l.Stdlib {
-		if !check.dir(path, pythonLibraryDir) {
-			return false
-		}
-	}
-	return !(check.apport && check.shadowApport || check.distutils && check.shadowDistutils)
+	return true
 }
 
+// pythonModule is the module that Python can import from an entry of that name
+// in one of its folders.
+func pythonModule(name string) string {
+	module, ext, file := strings.Cut(name, ".")
+	if file && !strings.HasSuffix(ext, "py") && !strings.HasSuffix(ext, "pyc") && !strings.HasSuffix(ext, "so") {
+		return ""
+	}
+	return module
+}
+
+// pipCommand starts the pip that python3 -m pip would start, but without
+// Python's start files. note names those that can change it: a start file that
+// sch does not know can set a variable or bring another pip. why is why verify
+// may not ask that pip.
+func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, why string) {
+	if c.isRoot || c.pythonPathOverride(py) {
+		return nil, "", pipUnclear
+	}
+	if c.projectPython(py) {
+		return nil, "", d66Detail("python3", "from a project directory")
+	}
+	out, ok := c.runTool(bin, env, "-I", "-S", "-B", "-c", pythonLayoutQuery)
+	var l pythonLayout
+	if !ok || len(out) >= probe.ToolOutputLimit || json.Unmarshal([]byte(out), &l) != nil || len(l.Lib) == 0 {
+		return nil, "", pipUnclear
+	}
+	folders := slices.Concat(l.Lib, l.Sites)
+	if slices.ContainsFunc(append(folders, l.Exe, l.Prefix), func(p string) bool { return !pythonPath(p) }) ||
+		l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
+		return nil, "", pipUnclear
+	}
+	if slices.ContainsFunc(append(l.Lib, filepath.Dir(l.Exe)), c.projectDir) {
+		return nil, "", d66Detail("python3", "from a project directory")
+	}
+	cmd = []string{"-I", "-S", "-B", "-c", pipQuery, l.Prefix}
+	var start []string
+	found := false
+	for i, dir := range folders {
+		site, project := i >= len(l.Lib), c.projectDir(dir)
+		f, _ := c.shellFile(dir, 1<<20)
+		slices.Sort(f.Names)
+		pipFirst := found || slices.Contains(f.Names, "pip") || slices.Contains(f.Names, "pip.py")
+		for _, name := range f.Names {
+			module, _, _ := strings.Cut(name, ".")
+			switch {
+			case site && (strings.HasSuffix(name, ".pth") || strings.HasSuffix(name, ".start")),
+				module == "sitecustomize", l.User && module == "usercustomize":
+				if c.harmlessStart(dir, name, pipFirst) {
+					continue
+				}
+				if name = trust.Quote(name); !slices.Contains(start, name) { // lib64 is often lib
+					start = append(start, name)
+				}
+			case !found && (name == "pip" || name == "pip.py"):
+				var pip trust.Peeked
+				pip, found = c.shellFile(filepath.Join(dir, name), 0)
+				if found && (project || c.projectDir(pip.Path)) {
+					return nil, "", d66Detail("pip", "from a project directory")
+				}
+			}
+		}
+		if site && !project {
+			cmd = append(cmd, dir)
+		}
+	}
+	if n := len(start); n > 3 {
+		start = append(start[:3], fmt.Sprintf("%d more", n-3))
+	}
+	if len(start) > 0 {
+		note = "Python's start files can change this: " + strings.Join(start, ", ")
+	}
+	return cmd, note, ""
+}
+
+// pythonStartup reads the start files that belong to a Poetry, which sch does
+// not start.
 type pythonStartup struct {
-	// Optional file-only evidence collection, including path-only .pth entries.
+	// Evidence of files only, including path-only .pth entries.
 	inspect                       func(string, []string) bool
 	c                             *runCtx
 	user                          bool
@@ -271,10 +394,8 @@ func pythonPath(p string) bool {
 func (s *pythonStartup) stock(path string) bool {
 	var digest string
 	switch {
-	// The Fedora path is evidence for file-only inspection. Do not
-	// authorize Python execution on the strength of this extra match.
 	case path == "/usr/lib/python3/dist-packages/distutils-precedence.pth",
-		s.inspect != nil && path == "/usr/lib/python3.14/site-packages/distutils-precedence.pth":
+		path == "/usr/lib/python3.14/site-packages/distutils-precedence.pth":
 		digest = "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
 	case strings.HasPrefix(path, "/usr/lib/python3.") && filepath.Base(path) == "sitecustomize.py" && filepath.Dir(filepath.Dir(path)) == "/usr/lib":
 		digest = "43d81125d92376b1a69d53a71126a041cc9a18d8080e92dea0a2ae23be138b1e"
@@ -327,7 +448,7 @@ func (s *pythonStartup) dir(p string, kind pythonDirKind) bool {
 		return false
 	}
 	s.remaining -= len(names)
-	if s.inspect != nil && (h.Path() != p || !s.inspect(p, names)) {
+	if h.Path() != p || !s.inspect(p, names) {
 		return false
 	}
 	for _, name := range names {

@@ -49,12 +49,25 @@ type Tree struct {
 	Root string
 }
 
-// New makes a fake root under /tmp whose own ancestors other accounts can
+// Scratch is /tmp. Where that is mounted nosuid, as on Debian 13 and Fedora, no
+// program in it counts, so there it is /var/tmp.
+var Scratch = func() string {
+	var st syscall.Statfs_t
+	if runtime.GOOS != "linux" || syscall.Statfs("/tmp", &st) != nil || int64(st.Flags)&2 == 0 {
+		return "/tmp"
+	}
+	return "/var/tmp"
+}()
+
+// New makes a fake root under Scratch whose own ancestors other accounts can
 // traverse (so a child running as UID can reach it).
 func New(t testing.TB) *Tree {
 	t.Helper()
 	RequireRoot(t)
-	base, err := os.MkdirTemp("/tmp", "sch-test-")
+	if Scratch != "/tmp" {
+		os.Setenv("TMPDIR", Scratch) // for t.TempDir. Not in a child, whose environment some tests compare
+	}
+	base, err := os.MkdirTemp(Scratch, "sch-test-")
 	if err != nil {
 		t.Fatal(err)
 	}

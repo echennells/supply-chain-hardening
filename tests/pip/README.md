@@ -23,21 +23,21 @@ argument with the exact release. The test extracts it into a temporary
 environment and requires the version to match. The shared tracing
 helper checks read-only operations for writes and snapshots the home.
 
-The test places a harmless startup marker in the disposable Python user
+The test places a harmless start file in the disposable Python user
 site and, when present, the test virtual environment. A positive control
-must trigger each marker. The test checks that preflight and both
-applications leave them untouched. With the markers active, verification
-must leave them untouched and report both pip rows as `GAP PRESENT` with
-a startup warning. With `PYTHONNOUSERSITE=1`, the trace
-must show that sch started the system Python for the pip version query.
-The user marker must stay untouched even if system pip is unavailable.
-The test also puts a marker in each additional site directory reported
+must run each of them, which leaves a marker. After preflight, both
+applications and every verification there is no marker, and verification
+leaves the home as it was. The trace must show that sch started each Python
+with `-I -S -B`. Both pip rows must name the start files and otherwise show the
+same evidence and answer as without them. A grade of `OK` becomes `WEAK`. With `PYTHONNOUSERSITE=1`,
+the trace must show that sch asked the pip of the system Python.
+The test also puts a start file in each additional site directory reported
 for the virtual environment, one at a time. On Debian 13 a disposable
 copy of the interpreter also checks a system site that becomes active
-only in a shared virtual environment and a `._pth` file that can override
-isolated startup. The test checks that Python would
-run each marker before testing sch. The test removes the hooks before
-checking package selection.
+only in a shared virtual environment, a `sitecustomize.py` there and one in
+a project that a `.pth` file adds, and a `._pth` file that can override
+isolated startup. For the last one verification must start no Python. The test
+removes the start files before checking package selection.
 
 The synthetic index offers two empty wheels. With a seven-day wait,
 a supporting pip should choose the ten-day-old wheel. A relaxed
@@ -77,6 +77,5 @@ query must leave that log absent and keep the marker out of its output.
 Measured on Linux amd64 on 2026-12-19. Tested pip 26.0.1, 26.1.2 and
 26.3.1 refused the test index when upload times were absent. Older
 tested pip releases ignored the age setting. A dishonest timestamp, direct URL or local
-file is outside this test. The installed verifier continues to query the
-selected Python module under its existing startup safeguards. A fixed
+file is outside this test. So is what a start file changes in pip. A fixed
 date has to be refreshed even when pip reports it correctly.

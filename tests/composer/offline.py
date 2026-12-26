@@ -44,11 +44,13 @@ def run_sch(binary, home, env, *args, refuse=False, expect_exec=None):
         launches = [line for line in lines if line.startswith(("execve(", "execveat("))]
         assert any(line.startswith(f'execve("{binary}",') for line in launches)
         if expect_exec:
-            # Fixed ASCII test arguments, well below strace's string limit.
-            call = f'execve("{expect_exec[0]}", {json.dumps(expect_exec)},'
-            assert any(line.startswith(call) and line.endswith("= 0") for line in launches), \
+            # The program and its last arguments. All are fixed ASCII.
+            call, end = f'execve("{expect_exec[0]}", ', json.dumps(expect_exec[1:])[1:] + ","
+            assert any(line.startswith(call) and end in line and line.endswith("= 0") for line in launches), \
                 "expected command was never launched"
         for line in launches:
+            # sch starts no Python with its start files.
+            assert not re.match(r'execve\("[^"]*/python[.0-9]*"', line) or '"-I", "-S", "-B", "-c"' in line, args
             assert not re.search(r'"/[^"]*/(?:composer(?:\.phar)?|php[.0-9]*|sudo)"', line), args
         assert b"PRIVATE_TEST" not in result.stdout + result.stderr
         if read_only:

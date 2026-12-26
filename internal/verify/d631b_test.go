@@ -196,22 +196,24 @@ func TestD631_AskpassOnlyTheHelpers(t *testing.T) {
 }
 
 // Review EVV1-4, EVV1-6 and EVV1-7: values each entry takes and those it
-// does not. CONTROL: on c132e1c every value here is vouched.
+// does not: these are named, and lower a grade where the name can change an
+// install (weak). CONTROL: on c132e1c every value here is vouched.
 func TestD631_EntryConditions(t *testing.T) {
 	for _, tc := range []struct {
 		name, val string
 		vouched   bool
+		weak      bool
 		prep      func(tr *testfs.Tree)
 	}{
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:path=/run/user/1000/bus", vouched: true},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:abstract=/tmp/dbus-AbC,guid=0123abcd", vouched: true},
-		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unixexec:path=/bin/sh,argv1=-c,argv2=zzv"},
+		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unixexec:path=/bin/sh,argv1=-c,argv2=zzv", weak: true},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "autolaunch:"},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:path=/run/user/1000/bus;tcp:host=zzv,port=1"},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:path=/run/user/1000/bus,zzv=1"},
 		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unix:tmpdir=/tmp"},
-		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unixexec:path=/bin/zzv"},
-		{name: "TMP", val: "/work/zzv-tmp"},
+		{name: "DBUS_SESSION_BUS_ADDRESS", val: "unixexec:path=/bin/zzv", weak: true},
+		{name: "TMP", val: "/work/zzv-tmp", weak: true},
 		{name: "LESS", val: "+Gg"}, {name: "LESS", val: "-kzzv"}, {name: "LESS", val: "-ozzv"}, {name: "LESS", val: "-Tzzv"},
 		{name: "LESS", val: "--RAW-CONTROL-CHARS"}, {name: "LESS", val: "-R --RAW"}, {name: "LESS", val: "-FRX", vouched: true}, {name: "LESS", val: "FRSX -x4", vouched: true},
 		{name: "LESSOPEN", val: "| /usr/bin/lesspipe %s", vouched: true}, {name: "LESSOPEN", val: "||/usr/bin/lesspipe %s", vouched: true},
@@ -223,7 +225,7 @@ func TestD631_EntryConditions(t *testing.T) {
 		{name: "PKG_CONFIG_PATH", val: "/usr/lib/pkgconfig:/work/ws/node_modules/zzv/lib/pkgconfig"},
 		{name: "PKG_CONFIG_PATH", val: "/usr/lib/pkgconfig:/usr/../work/zzv"},
 		{name: "PKG_CONFIG_PATH", val: "/srv/p/lib/pkgconfig", prep: func(tr *testfs.Tree) { tr.Dirs("/srv/p/.git") }},
-		{name: "GIT_EDITOR", val: "true", vouched: true}, {name: "BASH_ENV", val: "/work/zzv-env"},
+		{name: "GIT_EDITOR", val: "true", vouched: true}, {name: "BASH_ENV", val: "/work/zzv-env", weak: true},
 	} {
 		t.Run(tc.name+"="+tc.val, func(t *testing.T) {
 			s := d631All(t)
@@ -237,8 +239,11 @@ func TestD631_EntryConditions(t *testing.T) {
 				}
 			}
 			rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
-			if got := d631bNamed(rep, tc.name); got == tc.vouched {
-				t.Errorf("named %v, want %v", got, !tc.vouched)
+			if got := d631bNamed(rep, tc.name); got != tc.weak {
+				t.Errorf("a WEAK row names it: %v, want %v", got, tc.weak)
+			}
+			if got := invNames(zfu3Row(rep, "env other variables").Detail, tc.name); got != (!tc.vouched && !tc.weak) {
+				t.Errorf("only named: %v, want %v", got, !tc.vouched && !tc.weak)
 			}
 		})
 	}
@@ -311,18 +316,21 @@ func TestD631_HonestSessionNames(t *testing.T) {
 }
 
 // Review EVV1-6 (M22): TMP outside a private directory, with TMPDIR unset,
-// is named even where no tool reads it as its temporary directory (go
-// alone). CONTROL: with TMP vouched at any value, go's row stays OK.
+// is a move of node's compile cache; go alone has none (the rule of 25
+// December 2026; before it, go's row was WEAK too).
 func TestD631_TmpNamedAlone(t *testing.T) {
-	gs := d631Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
-	d631Base(t, gs, "go toolchain switching")
-	rep, _ := d631Run(t, d631With(gs, map[string]string{"TMP": "/work/zzv-tmp"}))
-	if r := zfu3Row(rep, "go toolchain switching"); r.Status != StatusWEAK || !strings.Contains(r.Detail, "TMP") {
-		t.Errorf("go toolchain switching: %+v", r)
-	}
-	rep, _ = d631Run(t, d631With(gs, map[string]string{"TMP": "/tmp/user/1000"}))
-	if r := zfu3Row(rep, "go toolchain switching"); r.Status != StatusOK {
-		t.Errorf("go toolchain switching, TMP private: %+v", r)
+	all := d631All(t)
+	for tool, row := range map[string]string{"go": "go toolchain switching", "npm": "npm age gate"} {
+		s := d631Setup{applyRun: true, tools: map[string]map[string]string{tool: all.tools[tool]}, prep: d631Prep}
+		base := d631Base(t, s, row)
+		rep, _ := d631Run(t, d631With(s, map[string]string{"TMP": "/work/zzv-tmp"}))
+		if r := zfu3Row(rep, row); tool == "go" && r != zfu3Row(base, row) || tool == "npm" && (r.Status != StatusWEAK || !strings.Contains(r.Detail, "TMP")) {
+			t.Errorf("%s: %+v", row, r)
+		}
+		rep, _ = d631Run(t, d631With(s, map[string]string{"TMP": "/tmp/user/1000"}))
+		if r := zfu3Row(rep, row); r.Status != StatusOK {
+			t.Errorf("%s, TMP private: %+v", row, r)
+		}
 	}
 }
 

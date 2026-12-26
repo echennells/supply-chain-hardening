@@ -301,12 +301,6 @@ func projectScalar(data []byte, key string) (string, bool) {
 	return result, found
 }
 
-// ProjectAgeCovers accepts a whole number of days, including 3.0.
-func ProjectAgeCovers(data []byte, days int) bool {
-	n, ok := singleAgeDays(data)
-	return ok && n >= days
-}
-
 // UserWaitDays reads a single top-level wait. A managed block at
 // the start can be followed by a stronger personal wait that Merge
 // preserved. Require a single assignment outside that intact block
@@ -331,13 +325,6 @@ func singleAgeDays(data []byte) (int, bool) {
 	whole, fraction, _ := strings.Cut(v, ".")
 	n, err := strconv.Atoi(whole)
 	return n, ok && err == nil && strings.Trim(fraction, "0") == ""
-}
-
-// ProjectScriptsBlocked checks a project declaration independently of
-// user defaults. npm reads a bare or empty ignore-scripts as true.
-func ProjectScriptsBlocked(data []byte) bool {
-	v, ok := projectScalar(data, "ignore-scripts")
-	return ok && (v == "true" || v == "")
 }
 
 // EffectiveIgnoreScripts returns the effective top-level boolean value of
@@ -479,99 +466,11 @@ var projectSensitiveKeys = map[string]string{
 	"cafile":                  "cafile",
 }
 
-// pnpmProjectSensitiveKeys lists pnpm 10 .npmrc hardening override keys in
-// kebab, snake, and camel forms (P2B2-4).
-var pnpmProjectSensitiveKeys = map[string]string{
-	"minimum-release-age":             "minimum-release-age",
-	"minimum_release_age":             "minimum-release-age",
-	"minimumreleaseage":               "minimum-release-age",
-	"minimum-release-age-exclude":     "minimum-release-age-exclude",
-	"minimum_release_age_exclude":     "minimum-release-age-exclude",
-	"minimumreleaseageexclude":        "minimum-release-age-exclude",
-	"minimum-release-age-strict":      "minimum-release-age-strict",
-	"minimum_release_age_strict":      "minimum-release-age-strict",
-	"minimumreleaseagestrict":         "minimum-release-age-strict",
-	"block-exotic-subdeps":            "block-exotic-subdeps",
-	"block_exotic_subdeps":            "block-exotic-subdeps",
-	"blockexoticsubdeps":              "block-exotic-subdeps",
-	"only-built-dependencies":         "only-built-dependencies",
-	"only_built_dependencies":         "only-built-dependencies",
-	"onlybuiltdependencies":           "only-built-dependencies",
-	"never-built-dependencies":        "never-built-dependencies",
-	"never_built_dependencies":        "never-built-dependencies",
-	"neverbuiltdependencies":          "never-built-dependencies",
-	"ignored-built-dependencies":      "ignored-built-dependencies",
-	"ignored_built_dependencies":      "ignored-built-dependencies",
-	"ignoredbuiltdependencies":        "ignored-built-dependencies",
-	"allow-builds":                    "allow-builds",
-	"allow_builds":                    "allow-builds",
-	"allowbuilds":                     "allow-builds",
-	"strict-dep-builds":               "strict-dep-builds",
-	"strict_dep_builds":               "strict-dep-builds",
-	"strictdepbuilds":                 "strict-dep-builds",
-	"ignore-dep-scripts":              "ignore-dep-scripts",
-	"ignore_dep_scripts":              "ignore-dep-scripts",
-	"ignoredepscripts":                "ignore-dep-scripts",
-	"enable-pre-post-scripts":         "enable-pre-post-scripts",
-	"enable_pre_post_scripts":         "enable-pre-post-scripts",
-	"enableprepostscripts":            "enable-pre-post-scripts",
-	"manage-package-manager-versions": "manage-package-manager-versions",
-	"manage_package_manager_versions": "manage-package-manager-versions",
-	"managepackagemanagerversions":    "manage-package-manager-versions",
-	"pnpmfile":                        "pnpmfile",
-	"global-pnpmfile":                 "global-pnpmfile",
-	"global_pnpmfile":                 "global-pnpmfile",
-	"globalpnpmfile":                  "global-pnpmfile",
-	"ignore-pnpmfile":                 "ignore-pnpmfile",
-	"ignore_pnpmfile":                 "ignore-pnpmfile",
-	"ignorepnpmfile":                  "ignore-pnpmfile",
-	"config-dependencies":             "config-dependencies",
-	"config_dependencies":             "config-dependencies",
-	"configdependencies":              "config-dependencies",
-	"trust-policy":                    "trust-policy",
-	"trust_policy":                    "trust-policy",
-	"trustpolicy":                     "trust-policy",
-	"trust-policy-exclude":            "trust-policy-exclude",
-	"trust_policy_exclude":            "trust-policy-exclude",
-	"trustpolicyexclude":              "trust-policy-exclude",
-	"side-effects-cache":              "side-effects-cache",
-	"side_effects_cache":              "side-effects-cache",
-	"sideeffectscache":                "side-effects-cache",
-}
-
-// ScanProjectOverrides inspects a repository-local .npmrc using ini 6.0.0
+// ScanProjectOverrides inspects an .npmrc using ini 6.0.0
 // decoding and MergeWithOptions (P2B1-5, P2B2-4). Returns sorted canonical key
 // names (never values; rule 1.9) and uncertain=true whenever a line cannot be
 // judged safely (NUL bytes, ${VAR} dynamic key, deep nesting, or unparsed section).
 func ScanProjectOverrides(data []byte) (keys []string, uncertain bool) {
-	return scanProjectNpmrc(data, nil)
-}
-
-// ScanPnpmProjectNpmrc inspects a repository-local .npmrc for both standard
-// npm keys and pnpm 10 .npmrc hardening keys (P2B2-4).
-func ScanPnpmProjectNpmrc(data []byte) (keys []string, uncertain bool) {
-	return scanProjectNpmrc(data, pnpmProjectSensitiveKeys)
-}
-
-func matchSensitiveKey(k string, extra map[string]string) (string, bool) {
-	if k == "registry" {
-		return "registry", true
-	}
-	if strings.HasPrefix(k, "@") && strings.HasSuffix(k, ":registry") {
-		return "@<scope>:registry", true
-	}
-	if canon, ok := projectSensitiveKeys[k]; ok {
-		return canon, true
-	}
-	if extra != nil {
-		if canon, ok := extra[k]; ok {
-			return canon, true
-		}
-	}
-	return "", false
-}
-
-func scanProjectNpmrc(data []byte, extra map[string]string) (keys []string, uncertain bool) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil, true
 	}
@@ -584,7 +483,7 @@ func scanProjectNpmrc(data []byte, extra map[string]string) (keys []string, unce
 		uncertain = true
 	} else {
 		for _, rk := range res.Removed {
-			if canon, ok := matchSensitiveKey(strings.ToLower(rk), extra); ok {
+			if canon, ok := matchSensitiveKey(strings.ToLower(rk)); ok {
 				found[canon] = true
 			} else {
 				found[rk] = true
@@ -598,7 +497,7 @@ func scanProjectNpmrc(data []byte, extra map[string]string) (keys []string, unce
 				found["min-release-age"] = true
 			case strings.HasPrefix(note, "removed "):
 				rk := strings.TrimPrefix(note, "removed ")
-				if canon, ok := matchSensitiveKey(strings.ToLower(rk), extra); ok {
+				if canon, ok := matchSensitiveKey(strings.ToLower(rk)); ok {
 					found[canon] = true
 				} else {
 					found[rk] = true
@@ -630,7 +529,7 @@ func scanProjectNpmrc(data []byte, extra map[string]string) (keys []string, unce
 				continue
 			}
 			head, _, _ := strings.Cut(sec, ".")
-			if canon, ok := matchSensitiveKey(head, extra); ok {
+			if canon, ok := matchSensitiveKey(head); ok {
 				found[canon] = true
 			}
 			continue
@@ -651,13 +550,13 @@ func scanProjectNpmrc(data []byte, extra map[string]string) (keys []string, unce
 			continue
 		}
 		lk := strings.ToLower(strings.TrimSuffix(k, "[]"))
-		if canon, ok := matchSensitiveKey(lk, extra); ok {
+		if canon, ok := matchSensitiveKey(lk); ok {
 			found[canon] = true
 			continue
 		}
 		head, _, hasDot := strings.Cut(lk, ".")
 		if hasDot {
-			if canon, ok := matchSensitiveKey(head, extra); ok {
+			if canon, ok := matchSensitiveKey(head); ok {
 				found[canon] = true
 			}
 		}
@@ -671,4 +570,17 @@ func scanProjectNpmrc(data []byte, extra map[string]string) (keys []string, unce
 	}
 	sort.Strings(keys)
 	return keys, uncertain
+}
+
+func matchSensitiveKey(k string) (string, bool) {
+	if k == "registry" {
+		return "registry", true
+	}
+	if strings.HasPrefix(k, "@") && strings.HasSuffix(k, ":registry") {
+		return "@<scope>:registry", true
+	}
+	if canon, ok := projectSensitiveKeys[k]; ok {
+		return canon, true
+	}
+	return "", false
 }

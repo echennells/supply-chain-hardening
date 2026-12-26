@@ -61,7 +61,7 @@ func d66Check(t *testing.T, rep Report, tool, want string, ok bool) {
 			}
 		case r.Status == StatusGAP:
 			t.Errorf("%s: GAP: %+v", p, r)
-		case ok && p != "npm repo config override" && r.Status != StatusOK:
+		case ok && r.Status != StatusOK:
 			t.Errorf("%s: want OK, got %+v", p, r)
 		}
 	}
@@ -384,7 +384,7 @@ func TestD66_AbsentAndSkippedTools(t *testing.T) {
 	if len(seen) != 0 {
 		t.Fatalf("unexpected tool calls: %v", slices.Sorted(maps.Keys(seen)))
 	}
-	for _, label := range []string{"uv", "bundler local config override"} {
+	for _, label := range []string{"uv", "bundler lockfile pinning"} {
 		if r := zfu3Row(absent, label); r.Status != StatusNA || !strings.HasSuffix(r.Detail, " not installed") {
 			t.Fatalf("absent control for %s: %+v", label, r)
 		}
@@ -472,12 +472,9 @@ func TestLinkedHomeIsNotAProject(t *testing.T) {
 	}
 	p := trust.User(testfs.UID)
 	s.policy = &p
-	rep, env := d631Run(t, d631With(s, map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"}))
+	_, env := d631Run(t, d631With(s, map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"}))
 	if _, ok := env["npm"]; !ok {
 		t.Errorf("home tool was skipped")
-	}
-	if row := findRow(t, rep, "npm repo config override"); row.Status != StatusNA {
-		t.Errorf("home file treated as project: %+v", row)
 	}
 }
 

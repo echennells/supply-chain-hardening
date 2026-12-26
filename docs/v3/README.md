@@ -153,9 +153,12 @@ and the Poetry age gate needs Poetry 2.4.0+. When enabled,
 
 Other commands that sch queries can still use Python internally. As an
 ordinary user, [verification can start Python](../verify.md#dont-run-it-on-a-host-you-suspect-is-compromised)
-to check pip. It first locates Python's search paths with automatic site
-processing disabled. An unconfirmed layout or unrecognized startup hook
-leaves both pip checks at `GAP PRESENT` and skips normal pip queries.
+to check pip. It first asks Python for its search paths, and then starts pip
+with them. Neither runs a `.pth` file, a `sitecustomize` or a `usercustomize`,
+and the pip checks are at most `WEAK` and name the file if there is one that sch
+[does not know](query-checks.md#python-startup). Unconfirmed search paths, or a
+pip in a project directory, leave both pip checks at `GAP PRESENT` without an
+answer from pip.
 [See the scope and limits](query-checks.md#python-startup). Only use it
 with an interpreter and installed modules you trust.
 
@@ -172,8 +175,8 @@ gets a `GAP`. Check the version separately in a trusted environment.
 The Poetry and Cargo file checks recognize simple tables, dotted keys
 and simple inline tables. A duplicate setting or a multiline string
 prevents confirmation. Review the file before changing it. For Poetry,
-a short value in the nearest project's `poetry.toml` also causes a
-configuration gap unless the session sets a sufficient minimum. For
+the nearest project's `poetry.toml` can set a shorter wait. `sch verify`
+does not read that file. For
 Cargo, an adequate setting in `cooldown.toml` still leaves a toolchain
 gap when nothing enforces it.
 
@@ -188,7 +191,9 @@ release window on reapply. Personal files stay under your control.
 
 ## What a verification result covers
 
-Run verification from the project and account you intend to use. A tool
+Run verification in the account and the shell session you intend to use.
+The project in the current folder changes no result, also where its files
+switch a protection off. A tool
 found inside the working tree, including through a directory alias, can
 prevent a safe query. Verification also withholds a query when the
 launcher or an interpreter it locates cannot be inspected, even if
@@ -201,7 +206,7 @@ each GAP as `[config]` or `[toolchain]` and gives the exit code with the
 selected policy. See [how to interpret a saved report](../verify.md#--json).
 For npm, Yarn, pnpm and Bun, an unsupported version can give a PARSED
 gap. If the tool is present but reports no usable version, that check
-gives a PRESENT gap. A project or session warning can add context to an
+gives a PRESENT gap. A session warning can add context to an
 existing GAP without changing its grade or the evidence used for the
 original assessment.
 
@@ -230,6 +235,10 @@ original assessment.
   with the same name under `[test]` does not protect installations. The
   verifier recognizes simple quoted keys, dotted assignments and flat
   inline tables. Complex TOML can leave a setting unconfirmed.
+- `sch apply` writes the settings for the version of Bun that it finds. Bun
+  before 1.3 has no wait, so `sch apply` leaves `minimumReleaseAge` out there
+  and says so. If Bun becomes 1.3 or newer afterwards, it has no wait until
+  `sch apply` runs again. `sch verify` shows a GAP until then.
 - In `uv.toml`, set `exclude-newer` and `no-build` at the top level.
   Check `[pip]` separately. For example, a shorter `exclude-newer` there
   can let `uv pip install` choose a younger wheel while `uv lock` observes
@@ -274,20 +283,14 @@ original assessment.
   when timestamps were missing and both kept a previously locked newer
   version. A matching configuration alone cannot confirm the age of the
   packages already in a lockfile.
-- A Yarn workspace can have its own scripts and build exceptions. Check
-  the project version pin as well as the installed version. For scripts
-  and build approvals, verification stops at the nearest `yarn.lock`,
-  including that directory. An intermediate directory may be outside the
-  workspace. Uncertain membership limits the script grade to WEAK.
-  Yarn startup files and Corepack's version selection can still apply
-  above the lockfile. This includes a recognized version manager that
-  explicitly hands Yarn to a Corepack shim through its `system` selector.
-  A possible handoff alone cannot establish an active version pin.
-  Corepack uses the closest `packageManager` field,
+- A Yarn project can have its own scripts and build exceptions, and with
+  Corepack its own version of Yarn. Verification looks at none of these: its
+  rows are about the Yarn that it asked. A project that pins a Yarn below
+  4.10 has no waiting period, whatever the age row says. Look at
+  `packageManager`, `devEngines`, `scripts` and `dependenciesMeta` in its
+  `package.json`. Corepack uses the closest `packageManager` field,
   falling back to `devEngines.packageManager` in the last manifest it
-  reads. A different version in a manifest
-  alone leaves the queried version unconfirmed. An active Corepack pin
-  below Yarn 4.10 gives an age GAP. A disabled Corepack project selector
+  reads. A disabled Corepack project selector
   can still trigger a session warning. Before asking for a version,
   `sch` checks Yarn startup files for redirection, external
   plugins and injected environment files. Unreadable files or unfamiliar
@@ -298,11 +301,11 @@ original assessment.
   period for each scope. A shorter scope is a GAP, even if the scope
   only contains authentication settings and Yarn supplied a default.
   Package preapprovals or an inconclusive answer give WEAK. Equal or
-  longer waits satisfy the age check. Project overrides are assessed
-  separately because the queries run outside the project. A project can
-  re-enable a Yarn path ignored at home. An age or script setting that
-  depends on environment expansion can also differ in the actual shell.
-  In either case, check the affected WEAK rows in that session.
+  longer waits satisfy the age check. The queries run outside the project,
+  so they do not show what a project changes. It can also re-enable a Yarn
+  path ignored at home. An age or script setting that
+  depends on environment expansion can differ in the actual shell.
+  Check the affected WEAK rows in that session.
 - npm 11.10 through 11.14 can display a calculated `before` date for a
   rolling wait. Verification checks that both reported cutoffs advance
   consistently with the wait in the user's `.npmrc`. It also checks the
@@ -317,21 +320,19 @@ original assessment.
   the session. Repeating apply may leave the same result.
 - npm can exempt individual packages from the waiting period. An
   exception gives WEAK even if the global wait looks long enough.
-  Verification checks project overrides separately from the settings
-  npm reports outside the project. A shorter project wait or enabled
-  scripts can weaken the corresponding result unless a protective
-  setting in the current session takes precedence.
 - The pnpm queries disable installation hooks, including for the version
   check. A configured hook can change installation settings, so a clean
   query alone cannot confirm them. A package exception gives WEAK for
   the waiting period. A wildcard exempting every package in the effective
-  user configuration gives GAP. A project exception gives WEAK because
-  the query runs outside the project.
-  On pnpm 11 and later the profile can override the project waiting
-  period, the exclusion list and strict mode independently. Verification
-  checks which of these settings are present in the caller's session.
-  Unresolved project settings or session-dependent values can limit a
-  positive result.
+  user configuration gives GAP.
+  Session-dependent values can limit a positive result.
+- A registry of your own that gives no release dates has no waiting
+  period in npm 11 and 12 and in pnpm 11 and 12. So another registry in
+  your settings gives WEAK for the wait, also when it is only for one
+  scope or comes from a variable (`${REGISTRY}`). The same goes for a Bundler
+  mirror, and for packages or sources that your uv or Poetry settings exempt.
+  pnpm with `minimumReleaseAgeIgnoreMissingTime: false` is the exception: it
+  installs no release without a date.
 - The pnpm age grade describes local installs. For global installs,
   `pnpm global age override` warns separately if a global setting
   can weaken the wait or the global workspace could not be checked.
@@ -353,8 +354,10 @@ original assessment.
   PARSED means pip reported the date. PRESENT can mean only a file
   could be checked. The [offline pip tests](../../tests/pip/README.md)
   compare these settings with actual index resolution.
-  Verification checks known startup files and the age cutoffs reported
-  for install, download, wheel, index and lock. A shorter wait in
+  Verification checks the age cutoffs reported
+  for install, download, wheel, index and lock. They do not include what a
+  [start file of Python](query-checks.md#python-startup) sets, so one that sch
+  does not know makes the row WEAK. A shorter wait in
   `[lock]` can put a newer package in a lockfile even when `pip install`
   still observes the global wait. The age grade excludes update listings
   from `pip list --outdated`.
@@ -606,7 +609,10 @@ against the tool in the current session.
   output or `--json`, plus `--strict`, `--fail-on`, `--quiet`, `--verbose`,
   `--apply-run`, `--release-age-hours`). As root without `--home-only` it is strictly
   read-only and zero-exec, and compares each config file root's record lists
-  with its recorded SHA-256, the private ones included; as a normal user it
+  with its recorded SHA-256, the private ones included. It also says if
+  `COMPOSER_HOME`, `CARGO_HOME` or `XDG_CONFIG_HOME` in root's shell makes a tool
+  read its settings from another folder than root's home, where `sch apply` writes
+  them: a `GAP`. As a normal user it
   runs offline tool probes from `/`, reads optional policy intent from root
   and per-user `record.json`, and names the recorded files whose hashes only
   root may read as checkable only with `sudo sch verify`. For tools it queries, it asks the copy
@@ -615,6 +621,12 @@ against the tool in the current session.
   that tool's rows are `GAP`, and elsewhere it asks that copy whoever else
   could write it (decisions 66 and 67, review EVV1-1 and EVV1-2;
   [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
+  It reports on the account's own defaults only. The files of a project
+  change no row and no exit code, also where they switch a protection off.
+  So an `OK` says what an install does by default, not that a project is safe.
+  [limitations.md](../limitations.md) says what the files of a project can
+  change; the rows for projects that it names are version 2's. Install a
+  project that you do not trust in a container.
   The [query checks](query-checks.md) describe the evidence for each
   tool and what must be checked before adding another command.
 
@@ -765,8 +777,9 @@ against the tool in the current session.
   among omitted names. Lowercase `gosumdb=off` does not count. In lists of
   session variables, sch prints names up to 128 ASCII characters starting
   with a letter or underscore and containing only letters, digits,
-  underscores and hyphens. It counts other names because they can include
-  private data. This display limit leaves grading unchanged. A cutoff
+  underscores and hyphens, and an exported shell function
+  (`BASH_FUNC_which%%`) as `function which`. It counts other names because
+  they can include private data. This display limit leaves grading unchanged. A cutoff
   from a session variable is shown as "(value omitted)". Where several spellings are set, which
   one the tool uses depends on their order, which sch does not see: each is
   judged. Its "pnpm age
@@ -787,8 +800,18 @@ against the tool in the current session.
   12.2.1 and 12.29.0 on Linux, and 11.0.2 and 12.29.0 on macos-15). `sch
   apply` also writes `minimumReleaseAgeStrict: true` in pnpm's `config.yaml`,
   as v2 does, for a process without the layer; the workspace file outranks
-  that file, and the `pnpm repo config override` row reports it from inside
-  the repository. Four
+  that file. `sch verify` does not read it.
+  The row is `WEAK` too on two groups of versions that have the setting and do
+  not always keep to it (MEASURED): 10.16.0 and 10.16.1 refuse a young release
+  that is asked for by its exact version one to three times and then install it,
+  and 11.0.0 to 11.1.1 do not wait for a package that is in their cache without
+  dates, where an install before `sch apply` puts it. In 11 that ends with
+  `minimumReleaseAgeIgnoreMissingTime: false`. `sch apply`
+  does not set it: with it, pnpm 11 and 12 install nothing from a registry that gives no
+  dates. pnpm 12.0.0 to 12.21.0 answer `undefined` for `blockExoticSubdeps`,
+  because they do not read it in `config.yaml`. They block by themselves, so the
+  row is `OK` there.
+  Four
   session variables of other tools let a release younger than the gate
   install the same way, while the tool's own config query still reports the
   gate (MEASURED: uv 0.13.15, Poetry 2.5.3, yarn 4.19.0): `UV_NO_CONFIG`,
@@ -833,8 +856,8 @@ against the tool in the current session.
   `RUSTUP_HOME`, which ran another cargo, but the cargo row reads a file and
   never asks cargo. npm's `node-options` is not among them: npm passes it
   to the scripts it runs, not to itself (decision 57). A switch set in a
-  file (a project `.yarnrc.yml`'s `yarnPath`, a `.pnpmfile.cjs`) is
-  reported by the repo config override rows, not here.
+  project's file (a `.yarnrc.yml`'s `yarnPath`, a `.pnpmfile.cjs`) is not
+  reported here.
 
   Decision 58 does the same for a session variable that makes a tool read a
   settings file verify does not read, and decision 59 makes it a bounded
@@ -945,40 +968,104 @@ against the tool in the current session.
   means anything against it. The root side is unchanged: root acts on
   nothing a user could have rigged.
 
-  Decisions 63.1 and 69, session variables (`internal/verify/envvouch.go`
-  and `internal/verify/envscope.go`). The verifier judges known names and
-  values first. A known switch that disables a gate still produces a
-  `GAP`. If a variable can affect the result and the verifier cannot vouch
-  for it, the affected tool's `OK` rows become `WEAK`. Their details
-  preserve the tool's answer. The `env unvouched variables` row lists
-  names that no other warning has reported. Use `--verbose` or `--json`
-  to see the full list. Values are omitted.
-  - The inventory identifies readers of known variables. Shared settings
-    such as Git, the shell, the dynamic loader and temporary directories
-    can affect every tool. Runtime settings apply to their tools, for
-    example `NODE_` to npm, pnpm, Yarn and bun, and `PYTHON` to pip, uv
-    and Poetry. Python alone does not count as pip for family warnings
-    or unvouched names. Metadata in a tool inventory does not make
-    a setting shared. For example, `PNPM_WORKERS` can affect pnpm's
-    grade while Go's grade stays the same.
-  - For unknown names, the verifier checks the tool's setting prefixes,
-    version manager prefixes and a fixed set of general settings. These
-    include `PNPM_`, `RUSTUP_`, `XDG_`, proxy and certificate
-    settings, `PREFIX`, `DESTDIR`, `CC` and `CXX`. Shared names such as
-    `HOME` and `PATH` require the exact spelling. npm and Yarn accept
-    case variants of `http_proxy`, `https_proxy` and `proxy`.
-    Volta pass-through settings preserve an empty value when set,
+  Session variables: the rule of 25 December 2026, on top of decisions
+  63.1 and 69 (`internal/verify/envscope.go` and `envvouch.go`). When sch
+  does not know a variable, it says so and lowers no grade. Only what can
+  really change an install lowers one. The verifier judges known names and
+  values first, and a known switch that turns a protection off is a `GAP`,
+  as before. After that, a variable makes `OK` rows `WEAK` only if
+  - a tool that was found here, or the runtime or version manager that it
+    runs on, reads settings under that name or prefix: the `OK` rows of
+    those tools. The inventory lists the readers of the known names. For
+    the others the prefix decides: `PNPM_`, `RUSTUP_`, or `NODE_` for npm,
+    pnpm, Yarn and bun, and `PYTHON` for pip, uv and Poetry. Python alone
+    does not count as pip here. A name of one tool does not count for the
+    others: `PNPM_WORKERS` leaves Go's rows as they are; or
+  - it can make any program load other code, read other settings files or
+    ask another server: every `OK` row. `wideEnv` in `envscope.go` lists
+    these names, each with the way it works: `PATH`, `HOME` and
+    `XDG_CONFIG_HOME`; the libraries that the dynamic loader is told to
+    take (`LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, `DYLD_*`,
+    `GCONV_PATH`); the start files of shells (`BASH_ENV`, `ZDOTDIR`,
+    `ENV` where it names a file, also one in the current folder), what an
+    interactive shell runs or loads (`PROMPT_COMMAND`; `PS0`, `PS2` and
+    `MAILPATH` with a command in them; `INPUTRC` and `FPATH` where not only
+    root can write what they name), and `SHELLOPTS` where it makes `PS4`
+    run; git's settings, repositories and programs
+    (`GIT_CONFIG*`, `GIT_DIR`, `GIT_SSH_COMMAND`, `GIT_TEMPLATE_DIR`, ...),
+    `GIT_SSL_NO_VERIFY`, and its test switches (`GIT_TEST_*`: one
+    starts a program in every release of git); the programs and libraries
+    that ssh starts and loads, among them `SHELL`, with which ssh runs a
+    `ProxyCommand`, and Kerberos' settings (`KRB5_CONFIG`,
+    `GSS_MECH_CONFIG`); a session bus address that starts a program
+    (`unixexec:`); OpenSSL's settings;
+    and `RES_OPTIONS` with `ndots`. A `SHELL` that is root's file or stands
+    in `/etc/shells` lowers nothing. The proxies belong to the tools that
+    read them; or
+  - it does so in a program that only some tools start: the `OK` rows of
+    those. `go build` and `go install` always run the C compiler for cgo, so
+    `CC`, `CXX`, `COMPILER_PATH` and the like count for Go where they name a
+    program that others than root can write, and `CGO_CFLAGS` and its
+    kin where an option starts a program or loads a library (`-B`,
+    `-fplugin`). `CC=clang` and `-I` do not count. Composer asks Mercurial
+    about each folder where it is installed, and pip and Go can start it:
+    `HGRCPATH`, and Python's names for Composer.
+
+  Which certificate authorities a tool trusts lowers nothing, whatever name
+  says it: `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, git's `GIT_SSL_CAINFO` and
+  `GIT_SSL_CAPATH`, and the tools' own, such as `npm_config_cafile` and
+  `PIP_CERT`. Companies set these for everybody, and they help only somebody
+  who also stands between this machine and the registry (decision 61).
+  Another env row names them. What switches the check of certificates off
+  (`GIT_SSL_NO_VERIFY`, `NODE_TLS_REJECT_UNAUTHORIZED`) does lower rows.
+
+  The details of those rows keep the tool's answer. The `env unvouched
+  variables` row lists the names that no other warning has reported.
+  Every other name stands in `env other variables`, `N/A BYDESIGN`, which
+  changes neither coverage nor the exit status. Use `--verbose` or
+  `--json` to see the full lists. Values are omitted.
+  - Only named, because no way is known in which they change an install
+    (MEASURED with the real tools: none started a program that these name,
+    and the wait and the script block held): pagers, editors and `less`
+    (`GIT_PAGER`, `LESSOPEN`), `perl`'s and Java's settings, memory
+    allocators (`MALLOC_ARENA_MAX`), locales, terminals and time zones, the
+    usual session bus, what `git` and the loader only log, and `CDPATH`, `IFS` and
+    `HOSTALIASES`. For the tools other than Go, a compiler matters only
+    where the settings let a package build itself; Cargo and Bundler always
+    build, and their rows are never `OK`. `LOCALDOMAIN` alone is asked only
+    for names that do not exist, unless `/etc/resolv.conf` has `ndots`, as in
+    a Kubernetes pod: then a registry's name is looked for there first, and
+    the registry's certificate is what still protects.
+  - A name that nobody has looked at (`GIT_FUTURE`, `XDG_FUTURE`) stands
+    there too: a new variable that does change an install goes unrecognised
+    until it is on the list. `PS1` lowers nothing at any value, though bash
+    runs a command in it: very many people export a prompt that shows git's
+    branch.
+  - An exported shell function is a variable that bash scripts take up.
+    One lowers every tool's rows if a script calls its name: the shims of
+    pyenv, rbenv, nodenv, goenv and asdf 0.15 are bash programs, the starters of
+    pnpm 12 and of Yarn 1 and git-submodule are shell programs, and Composer and Bundler start
+    small commands with `sh`, which is bash on some systems (MEASURED: they
+    ran functions called `cd`, `exec`, `[`, `sed`, `grep`, `uname`). One
+    called `npm` or `python3` lowers that tool's rows, since it is what the
+    person's shell runs. One with the name of a version manager's own
+    command, such as `nodenv-which`, says to its shims which program to run:
+    it lowers the tools that come from those shims. goenv and asdf also call
+    themselves by name. The function that a manager gives the person's shell
+    (`nvm`, `pyenv`, `rbenv`, `nodenv`) is called by none of them and is only
+    named; so are `which`, `module` and `pathappend`, which some systems give
+    each login.
+  - Shared names such as `HOME` and `PATH` require the exact spelling. npm
+    and Yarn accept case variants of `http_proxy`, `https_proxy` and
+    `proxy`. Volta pass-through settings preserve an empty value when set,
     since even an empty `VOLTA_BYPASS` selects by presence.
-    Names outside those rules appear in `env other variables` as
-    `N/A BYDESIGN`. This row changes neither coverage nor the exit
-    status. A new setting outside all those rules can go unrecognised.
   - Go retains compact `GO` names, `GO_` names and extensions of known
     Go settings. Other namespaces such as `GOOGLE_CLOUD_PROJECT` and
     `GOLDEN_BUILD_ID` are informational unless another rule applies.
     Reviewed metadata includes `GOMAXPROCS`, `GOARCH`, `GOOS`, Git author
     and committer names and email, `GIT_PAGER`, `BASH_VERSION`,
-    `PYTHONUNBUFFERED` and `XDG_SEAT_PATH`. An unknown shared setting
-    still affects every relevant tool. Reports omit values.
+    `PYTHONUNBUFFERED` and `XDG_SEAT_PATH`.
   - `NODE_DISABLE_COMPILE_CACHE` can only disable caching. For Git, a
     canonical decimal `GIT_CONFIG_COUNT` must match the complete set of
     zero-based `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs. Each
@@ -993,19 +1080,17 @@ against the tool in the current session.
     lower grades solely because the session sets `XDG_BIN_HOME` or one
     of the eight [desktop folder names](https://manpages.debian.org/trixie/xdg-user-dirs/user-dirs.dirs.5.en.html)
     such as `XDG_DESKTOP_DIR`. It still follows Composer's choice of
-    configuration directory and checks configuration, cache, data and
-    runtime locations. An unknown `XDG_` setting can still make a grade
-    `WEAK`.
+    configuration directory and checks configuration, cache and data
+    locations.
   - On Linux the usual `XDG_RUNTIME_DIR` is a private directory under
     `/run/user`. The verifier checks the path without following symlinks.
     The user must own the directory, group and other permission bits must
     be clear, and the immediate parent must be owned by root with no group
-    or other write access. An empty, missing or noncanonical path can
-    also leave the setting unconfirmed. A `WEAK` grade for this variable
-    means the session check was inconclusive. It does not establish that
-    npm or Go read configuration from that directory.
+    or other write access. Otherwise the name is listed; no grade is lower,
+    since npm and Go read no configuration from that directory.
   - The vouched list has 320 entries covering 299 names, 12 prefixes and
-    9 name rules. Of these, 29 are conditional. The list covers
+    9 name rules. Of these, 30 are conditional. Nothing names a variable on
+    it at a value that it takes. The list covers
     the login's and the shell's own names, the terminal's, the desktop session's, systemd's,
     macOS's and ssh's; tmux's, screen's, and those of the kitty, Alacritty,
     Ghostty, Konsole, WezTerm, JetBrains and Windows terminals, of the
@@ -1068,8 +1153,7 @@ against the tool in the current session.
     verify passed them into its run of the shim. Not on it, whatever the value:
     `LD_LIBRARY_PATH` (setup-python sets it on Linux), `PROMPT_COMMAND`,
     `BASH_ENV` (CircleCI sets it; every non-interactive bash sources the
-    file it names, the version managers' shims included), `GIT_*` but
-    `GIT_ASKPASS`, `GIT_EDITOR` and the metadata and display settings above, and every
+    file it names, the version managers' shims included), and every
     name a tool's inventory classes as a switch, redirect, hook or selector.
   - Adding a name. Show, in the source of each covered tool that reads it
     (its inventory entry) and of node, python, ruby, git and sh, that it
@@ -1082,8 +1166,8 @@ against the tool in the current session.
     own rules judges (an `npm_config_` key on the reviewed list, a location
     at the tool's own value) needs no entry.
   - What "unvouched" means for the person reading it: verify cannot say
-    the gate holds in this session, because the session sets something sch
-    has not checked. The tool's own answer is still shown. If the variable
+    the gate holds in this session, because the session sets something that
+    can change what the tool does. The tool's own answer is still shown. If the variable
     is yours and you know what it does, the row is as good as `OK`; if it
     came with a repository (a direnv `.envrc`, a `devcontainer.json`, a
     `mise.toml`), find out what sets it before you install anything there.
@@ -1159,7 +1243,7 @@ against the tool in the current session.
   (`NODE_COMPILE_CACHE` and the temporary directory for npm,
   `PYTHONWARNINGS`, a cargo test hook), added in round 8, and round 63.1
   added yarn's `NODE_COMPILE_CACHE`. Decision 69 checks unknown names
-  against the setting prefixes and general names above. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
+  against the setting prefixes above. `TestD60_InventoryAgrees` sets each entry, none skipped (a name rule
   as an example name), against a stub of its tool at each version it
   names, and checks that verify does what its class says (a harmless
   entry not on the vouched list may be named as unvouched, nothing else).
@@ -1264,7 +1348,8 @@ against the tool in the current session.
   - Named on the redirect row, as hooks (decision 57): the trust-store
     variables (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`,
     `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
-    `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `OPENSSL_CONF`,
+    `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`,
+    `GIT_SSL_CAPATH`, `GIT_PROXY_SSL_CAINFO`, `OPENSSL_CONF`,
     `_PIP_STANDALONE_CERT`); `GOCACHEPROG`, `GOAUTH`; `BUNDLER_SETUP`,
     `BUNDLER_ORIG_*`, `RUBYGEMS_GEMDEPS`, `GEMRC`, `DEBIAN_RUBY_STANDALONE`;
     `PHP_BINARY`, `COMPOSER_ORIGINAL_INIS`; `PYTHONPYCACHEPREFIX`,
@@ -1291,7 +1376,10 @@ against the tool in the current session.
       `python3` found is in its `bin` (an activated environment), and
       `PYENV_ROOT`, `ASDF_DATA_DIR` and `RYE_PY_ROOT` other than their
       default for Poetry; `GEM_HOME` and `GEM_PATH` (the ruby images set
-      `GEM_HOME`) and `DEBIAN_DISABLE_RUBYGEMS_INTEGRATION`;
+      `GEM_HOME`) and `DEBIAN_DISABLE_RUBYGEMS_INTEGRATION`. RubyGems starts
+      the newest Bundler that it finds in these folders, so verify asks
+      `bundle` with both, without a project's folders; where such a folder
+      holds a Bundler, the rows are `GAP` (decision 66);
     - `PYTHONWARNINGS` (a filter imports the module its category names),
       macOS's `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__`, every
       `VIRTUALENV_` option where Poetry is found, a `GEM_REQUIREMENT_`
@@ -2016,12 +2104,21 @@ below.
   in files). A checkout whose `package.json` has `"packageManager":
   "pnpm@10.15.0"` makes pnpm 10.34.10, 11 and 12 hand over to 10.15.0, which
   has no age gate, and a release younger than the gate installs; `sch
-  verify` in that checkout still says the env layer, the pnpm age gate and
-  the repo override row are fine, since it asks the host's pnpm (MEASURED
+  verify` in that checkout still says the env layer and the pnpm age gate are
+  fine, since it asks the host's pnpm (MEASURED
   by review 2E-zshenv-followup2-1). Whether sch should turn off pnpm's
   version switching on the host (`manage-package-manager-versions`), which
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.
+- Some settings of `sch apply` have an effect that is easy to take for a fault
+  (MEASURED). With `frozenLockfile = true`, plain `bun add` and `bun remove` end with
+  "lockfile had changes, but lockfile is frozen"; [day-one.md](../day-one.md) says what to do.
+  With `audit=true`, every `npm install -g` warns that "config includes both
+  --global and --audit"; it installs all the same. Yarn 2 refuses every command
+  with a setting that it does not know, so sch leaves `npmMinimalAgeGate` out if
+  the Yarn it finds is version 2. If the Yarn in `PATH` is another one and a project
+  brings Yarn 2 along (`yarnPath`), sch cannot know that, and Yarn 2 then fails there
+  with "Unrecognized or legacy configuration settings found".
 - A `.corepack.env` in the working directory or any directory above it,
   `~/.corepack.env` included, is read by a Corepack shim (0.36.0) for its
   `COREPACK_` settings, `COREPACK_HOME` among them, without any session
@@ -2031,7 +2128,7 @@ below.
   found `pnpm_config_dir` on pnpm 11 works like a `cd`: pnpm installs into
   that directory and runs the pnpmfile there. verify names it on the
   unreviewed-variables row only (decision 59), as it reads no project's
-  pnpm files but the working directory's.
+  pnpm files.
 - The off-switches set in files that round 2E-zshenv-followup2's survey
   found verify does not judge wait for the same follow-up (decision 51), and
   a switch given on a tool's command line (`pnpm add

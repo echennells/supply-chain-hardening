@@ -92,8 +92,8 @@ derives it from `release_age_hours`. See the units note in the README.
 ## Or sidestep npm entirely: pnpm
 
 **pnpm** has had the equivalent cooldown (`minimumReleaseAge`) since **10.16
-(Sep 2025)** — five months ahead of npm — installs as a self-contained binary on
-any distro, and this role already writes its config. `tests/acceptance/
-pnpm-signoff.sh` proves it enforces (blocked ✅ on a current pnpm). If your
+(Sep 2025; it holds reliably from 10.17)** — five months ahead of npm — installs as a self-contained binary on
+any distro, and this role already writes its config. The [offline
+tests](../tests/offline/matrix/README.md) show which versions keep to it. If your
 workflow can route installs through pnpm, it is the most portable path to a
 working cooldown, and it does not depend on your distro's Node packaging at all.

@@ -347,10 +347,10 @@ func d54RunFiles(t *testing.T, tools map[string]map[string]string, env, files ma
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			if strings.HasSuffix(bin, "/python3") && strings.Join(args, " ") == "-I -S -B -c "+pythonLayoutQuery {
+			if strings.HasSuffix(bin, "/python3") && asked(args) == "-I -S -B -c "+pythonLayoutQuery {
 				return cleanPythonLayout, true
 			}
-			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
+			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][asked(args)]
 			return out, ok
 		},
 	})

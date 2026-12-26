@@ -62,8 +62,8 @@ tools run, opening a new login session first if you changed the system
 profile. Repeat the check after tool upgrades or changes to your environment.
 
 In the host table, read the marker on each GAP alongside the exit policy.
-A `[config]` gap points to configuration, including the current session and
-project. A `[toolchain]` gap can mean a tool lacks support or verification
+A `[config]` gap points to configuration, including the current session.
+A `[toolchain]` gap can mean a tool lacks support or verification
 could not establish what it does. The marker gives the class used for the
 exit decision. A row may have additional reasons in `--verbose`.
 
@@ -96,7 +96,7 @@ report format from a Node 22 test container: [verify-json-example.json](verify-j
 | `result.weaks` | Rows whose status is `WEAK`: not counted as coverage. This includes unconfirmed `STATIC` checks for unknown builds, presence alone and protections with a stated caveat. The host policy above covers `--strict`. |
 | `result.ok` | Rows whose status is `OK`: verified at the row's evidence level. |
 | `result.na_design` | `N/A` rows with evidence `BYDESIGN`: this host's configuration (or this job) never asked for it. |
-| `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
+| `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or, in the shell verifier, the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
 | `result.tools_seen` | Tool names in row order for graded checks. Host and session checks are excluded. A listing can include a tool whose query was withheld. Read each row’s evidence and detail to see what was established. |
 | `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `STATIC`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
 
@@ -176,25 +176,25 @@ nothing is a `GAP` of that class too: no configuration makes it run.
 As a regular user, `sch preflight` and `sch apply` skip Python, pip
 and Poetry version and capability queries. Other tools they run can
 still start Python. `sch verify` checks Poetry without launching it.
-For pip, verification first starts the selected Python with `-I -S -B`
-to locate its library and site directories with automatic site processing
-and bytecode writes disabled. It checks for startup hooks, including
-`.pth` files, `sitecustomize` and `usercustomize`. If it cannot confirm
-the layout or encounters an unrecognized hook, it skips both pip queries
-and reports `GAP PRESENT` for both protections. This means sch could
+For pip, verification starts the selected Python with `-I -S -B`: first to
+find its library and site directories, then to start pip with those. This
+switches off the files that Python runs when it starts (`.pth` files,
+`sitecustomize` and `usercustomize`) and bytecode writes. Pip's answer does not
+have what they change, so the pip rows name those that sch does not know and are
+then [at most `WEAK`](v3/query-checks.md#python-startup). If sch cannot
+confirm the directories, or if pip lies in a project directory, it does not ask
+pip and reports `GAP PRESENT` for both protections. This means sch could
 not confirm them. It does not establish that the settings are wrong.
 
-The normal pip queries still run installed code with your permissions.
+The pip queries still run the installed Python and pip with your permissions.
 Use this check only with an interpreter, launchers and installed modules
-you trust. The [scan has limits](v3/query-checks.md#python-startup).
+you trust. The [check has limits](v3/query-checks.md#python-startup).
 Root runs no package tools.
 
 When your session sets `PYTHONNOUSERSITE=1`, sch keeps the user site
 disabled for its tool queries. Otherwise it could check a user-installed
 pip that your Python ignores. On the tested Linux CPython versions
 (3.10 through 3.14), an empty value or `0` leaves the user site enabled.
-Disabling the user site still allows startup code from a virtual environment
-or the system installation.
 
 If you suspect a compromise, avoid starting that interpreter. Inspect
 the installation from a known-clean environment.
@@ -202,14 +202,18 @@ the installation from a known-clean environment.
 <a id="it-never-runs-code-a-checkout-supplies"></a>
 ## How the verifier handles a checkout
 
-Run verification inside the project whose settings you want checked.
-The v3 host verifier queries tools from `/` and reads project files
-separately. For example, v3 checks the user NuGet file directly. Its
-Poetry check uses the user configuration and available installation metadata. These
-checks cannot establish which project overrides apply. See the
+`sch verify` reports on the account's own defaults. **It does not look at the
+project in the current folder.** The files of a project change no row and no exit
+code, also where they switch a protection off. The table says so in its last line;
+`--json` and `--quiet` do not. So a result without gaps does not mean that a
+project is safe to install. Version 2's verifier, and `action/verify.sh` in CI, do
+read project files.
+
+`sch verify` queries tools from `/`. For example, it checks the user NuGet file
+directly, and its Poetry check uses the user configuration and available
+installation metadata. See the
 [v3 query inventory](v3/query-checks.md) for each tool's scope. The
-working directory alone cannot isolate a tool from installed code or
-startup hooks.
+working directory alone cannot isolate a tool from installed code.
 
 **Which copy `sch verify` asks (v3, decisions 66 and 67).** It asks the copy
 of each tool the shell would run. It searches the session's `PATH` as it is, entry by entry, as
@@ -246,10 +250,12 @@ itself is vouched for only when it leads the shell to the copies the verifier
 asks, and, for git, ssh, sh, bash, node, python, php, ruby, mktemp, cat and rm,
 to copies outside project directories.
 
-In v3, `env unvouched variables` identifies session settings whose effects
-the verifier could not confirm. Affected `OK` rows become `WEAK`. The
-`env other variables` row lists names outside the checked setting patterns
-as `N/A BYDESIGN`. It is informational and does not affect `--strict`.
+In v3, `env unvouched variables` names session settings that can make a
+package manager run other code, read other settings or ask another server.
+The `OK` rows of the tools concerned become `WEAK`. The `env other variables`
+row names the variables that the verifier does not know, or knows to change
+no install, as `N/A BYDESIGN`. It lowers no grade and does not affect
+`--strict`.
 Both rows omit variable values. See the [v3 session rules](v3/README.md)
 for the scope and limits.
 
@@ -262,7 +268,8 @@ experiments used marker files to detect when this happened.
 For the current Go verifier, use the [v3 query inventory](v3/query-checks.md).
 In particular, v3 checks Cargo, Deno, Maven, Gradle and NuGet without
 executing their package commands. The older project queries and scratch
-probes described below do not establish v3 coverage.
+probes described below do not establish v3 coverage. `sch verify` has none of the
+`repo config override` rows.
 
 | Tool | What ran from a checkout during testing | Historical mitigation |
 |---|---|---|

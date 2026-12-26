@@ -5,8 +5,6 @@ package verify
 import (
 	"strings"
 	"testing"
-
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 func TestAgeTOMLExits(t *testing.T) {
@@ -60,74 +58,6 @@ func TestAgeTOMLExits(t *testing.T) {
 	}
 }
 
-func TestPoetryProjectAge(t *testing.T) {
-	for _, tc := range []struct {
-		name, value, session string
-		nested               bool
-		gap                  int
-	}{
-		{"local override", "[solver]\nmin-release-age=0", "", false, 1},
-		{"session overrides project", "solver.min-release-age=0", "2", false, 0},
-		{"inherits", "[other]\nnote='demo'", "", false, 0},
-		{"nearer project", "solver.min-release-age=0", "", true, 0},
-		{"short session", "solver.min-release-age=7", "1", false, 1},
-		{"ambiguous", "solver.min-release-age='bad'", "", false, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631Setup{hours: 48, workDir: "/work/ws/src", files: map[string]string{
-				"/usr/bin/poetry":                "#!/bin/sh\nexit 1\n",
-				testPoetryDir() + "/config.toml": "[solver]\nmin-release-age = 7\n",
-				"/work/ws/pyproject.toml":        "[project]\nname='demo'\n",
-				"/work/ws/poetry.toml":           tc.value,
-				"/work/ws/src/file":              "demo",
-			}}
-			if tc.nested {
-				s.files["/work/ws/src/pyproject.toml"] = "[project]\nname='child'\n"
-			}
-			if tc.session != "" {
-				s.env = map[string]string{"POETRY_SOLVER_MIN_RELEASE_AGE": tc.session}
-			}
-			rep, seen := d631Run(t, s)
-			row := findRow(t, rep, "poetry publish-age gate")
-			if len(seen) != 0 || row.Evidence != EvidencePresent || rep.ExitCode(false, "config") != tc.gap || rep.ExitCode(false, "any") != tc.gap {
-				t.Errorf("row %+v, exits %d/%d, queries %d", row, rep.ExitCode(false, "any"), rep.ExitCode(false, "config"), len(seen))
-			}
-		})
-	}
-}
-
-func TestPoetryMarkerLocation(t *testing.T) {
-	for _, tc := range []struct {
-		name, root string
-		child      bool
-		want       int
-	}{
-		{"large marker", "/work/ws", false, 1},
-		{"project at home", "/home/u", false, 1},
-		{"nested large marker", "/work/ws", true, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			child := tc.root + "/src"
-			files := map[string]string{
-				"/usr/bin/poetry":                "#!/bin/sh\nexit 1\n",
-				testPoetryDir() + "/config.toml": "solver.min-release-age = +7\n",
-				tc.root + "/pyproject.toml":      "[project]\nname='example'\n",
-				tc.root + "/poetry.toml":         "solver.min-release-age = 0\n",
-				child + "/file":                  "",
-			}
-			marker := tc.root
-			if tc.child {
-				marker = child
-			}
-			files[marker+"/pyproject.toml"] = "#" + strings.Repeat("x", maxConfigBytes) + "\n[project]\nname='large'\n"
-			rep, _ := d631Run(t, d631Setup{hours: 48, workDir: child, files: files})
-			if rep.ExitCode(false, "config") != tc.want {
-				t.Error(findRow(t, rep, "poetry publish-age gate"))
-			}
-		})
-	}
-}
-
 func TestCooldownDuration(t *testing.T) {
 	for _, tc := range []struct {
 		text    string
@@ -140,37 +70,5 @@ func TestCooldownDuration(t *testing.T) {
 		if got := cargoPeriodSeconds(tc.text); got != tc.seconds {
 			t.Errorf("%q: %d, want %d", tc.text, got, tc.seconds)
 		}
-	}
-}
-
-func TestPoetryInTemporaryDirectory(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		marker, policy bool
-		exit           int
-	}{
-		{"no project", false, false, 0},
-		{"no project policy", true, false, 0},
-		{"untrusted policy", true, true, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631Setup{hours: 48, workDir: "/tmp/work", files: map[string]string{
-				"/usr/bin/poetry":                "#!/bin/sh\n",
-				testPoetryDir() + "/config.toml": "solver.min-release-age=7\n",
-			}, prep: func(tr *testfs.Tree) {
-				tr.Dir("/tmp", 0, 0, 01777)
-				tr.Dir("/tmp/work", testfs.UID, testfs.UserGID, 0700)
-				if tc.marker {
-					tr.File("/tmp/work/pyproject.toml", "[project]\n", testfs.UID, testfs.UserGID, 0600)
-				}
-				if tc.policy {
-					tr.File("/tmp/work/poetry.toml", "solver.min-release-age=7\n", testfs.UID, testfs.UserGID, 0600)
-				}
-			}}
-			rep, _ := d631Run(t, s)
-			if rep.ExitCode(false, "config") != tc.exit {
-				t.Error(findRow(t, rep, "poetry publish-age gate"))
-			}
-		})
 	}
 }

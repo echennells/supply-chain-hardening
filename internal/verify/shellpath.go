@@ -258,7 +258,6 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		// path. The first executable may instead be a version manager.
 		if tool == "yarn" && cur.name == tool && cur.forward && corepackShim(file.Path) {
 			c.yarnCorepack = true
-			c.yarnShimActive = c.yarnShimActive || cur.selected
 		}
 		for _, m := range versionManagers {
 			root, ok := c.shimRoot(m, cur.path, file)
@@ -420,7 +419,7 @@ func d66Rows(tool string) []string {
 	case "uv":
 		return []string{"uv"}
 	case "bundle":
-		return append(slices.Clone(bundlerRows), "bundler local config override")
+		return bundlerRows
 	case "python3":
 		return []string{"pip source-build blocking", "pip native age gate"}
 	case "deno":

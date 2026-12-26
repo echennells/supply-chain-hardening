@@ -112,3 +112,25 @@ func TestPeekReadsWhatTheShellFinds(t *testing.T) {
 		t.Error("Peek of a missing path: no error")
 	}
 }
+
+// Peek names what is in a folder, and no more than it was asked for.
+func TestPeekNames(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/opt/empty")
+	tr.Dir("/opt/w", testfs.Nobody, testfs.OtherGID, 0o777)
+	tr.File("/opt/w/a", "x", testfs.Nobody, testfs.OtherGID, 0o644)
+	tr.Link("/opt/w/b", "/nowhere", 0, 0)
+	r := resolver(t, tr)
+	for path, want := range map[string]int{"/opt/w": 2, "/opt/empty": 0} {
+		p, err := r.Peek(path, 10)
+		if err != nil || p.Names == nil || len(p.Names) != want {
+			t.Errorf("%s: %q, %v", path, p.Names, err)
+		}
+	}
+	if p, err := r.Peek("/opt/w", 1); err != nil || len(p.Names) != 1 {
+		t.Errorf("asked for one name: %q, %v", p.Names, err)
+	}
+	if p, err := r.Peek("/opt/w", 0); err != nil || p.Names != nil {
+		t.Errorf("asked for none: %q, %v", p.Names, err)
+	}
+}

@@ -67,39 +67,6 @@ func TestGateMultipleLimits(t *testing.T) {
 	}
 }
 
-func TestYarnSimultaneousProjectLimits(t *testing.T) {
-	s := projectSession(t)
-	s.files["/work/ws/package.json"] = `{"packageManager":"yarn@4.9.4","workspaces":["pkg/*"],"scripts":{"install":"SecretMarker"},"dependenciesMeta":{"SecretMarker":{"built":true}}}`
-	r, _ := d631Run(t, s)
-	assertCountInvariant(t, r)
-	row := findRow(t, r, "yarn lifecycle scripts blocked")
-	if row.Status != StatusGAP || gapClass(t, r, row.Protection) != ClassConfig || strings.Contains(row.Detail, "SecretMarker") {
-		t.Fatalf("unexpected grade or leaked a value: %+v", row)
-	}
-	for _, reason := range []string{"different Yarn version", "project lifecycle scripts", "explicitly permits dependency builds", "workspace manifests"} {
-		if strings.Count(row.Detail, reason) != 1 {
-			t.Errorf("want one %q in %q", reason, row.Detail)
-		}
-	}
-}
-
-func TestYarnProjectToolchainGap(t *testing.T) {
-	s := projectSession(t)
-	s.tools["yarn"]["--version"] = "4.8.0\n"
-	s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
-	s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
-	s.files["/work/ws/package.json"] = `{"packageManager":"yarn@4.9.4"}`
-	r, _ := d631Run(t, s)
-	row := findRow(t, r, "yarn age gate")
-	class := gapClass(t, r, row.Protection)
-	var isolated Report
-	isolated.add(row.Status, row.Evidence, row.Protection, row.Detail, rowMeta{class: class})
-	if isolated.ExitCode(false, "any") != 1 || isolated.ExitCode(false, "config") != 0 ||
-		!strings.Contains(condenseDetail(row.Detail), "4.8.0") || !strings.Contains(row.Detail, "Corepack selects") {
-		t.Fatalf("unexpected %s result: %+v", class, row)
-	}
-}
-
 func TestPipMultipleCommandReasons(t *testing.T) {
 	s := projectSession(t)
 	s.tools["python3"]["-m pip config list --log /dev/null"] += "install.uploaded-prior-to='P1D'\ndownload.uploaded-prior-to='private-value'\nwheel.uploaded-prior-to='invalid'\nlock.uploaded-prior-to='P0D'\n"

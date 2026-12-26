@@ -312,7 +312,7 @@ func TestComposerIndependentDiagnostics(t *testing.T) {
 		if r := findRow(t, rep, "composer config in effect"); r.Status != StatusGAP || !strings.Contains(r.Detail, "PHP") {
 			t.Errorf("missing PHP diagnosis: %+v", r)
 		}
-		for name, want := range map[string]string{"composer repo config override": StatusWEAK, "composer lifecycle scripts blocked": StatusGAP, "composer publish-age gate": StatusGAP} {
+		for name, want := range map[string]string{"composer lifecycle scripts blocked": StatusGAP, "composer publish-age gate": StatusGAP} {
 			if r := findRow(t, rep, name); r.Status != want {
 				t.Errorf("want %s, got %+v", want, r)
 			}

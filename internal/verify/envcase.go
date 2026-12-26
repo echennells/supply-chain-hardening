@@ -268,7 +268,9 @@ var displayEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`)
 func envNameList(names []string) string {
 	shown := make([]string, 0, len(names))
 	for _, name := range names {
-		if displayEnvName.MatchString(name) {
+		if f, ok := shellFunction(name); ok && (displayEnvName.MatchString(f) || commandName(f)) {
+			shown = append(shown, "function "+f)
+		} else if displayEnvName.MatchString(name) {
 			shown = append(shown, name)
 		}
 	}

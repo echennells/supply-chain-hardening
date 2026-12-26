@@ -256,19 +256,6 @@ func TestD59_XdgNotClean(t *testing.T) {
 	d59NoGap(t, "clean CARGO_HOME", d58Run(t, cargo, map[string]string{"CARGO_HOME": "/work/zzv-c"}, nil, nil), []string{"cargo publish-age gate"})
 }
 
-// ZFU2e-7: pnpm 11.29.1 loads a project .pnpmfile.mjs (before
-// .pnpmfile.cjs); the repo row named neither.
-func TestD59_ProjectPnpmfileMjs(t *testing.T) {
-	rep := d58Run(t, d59Pnpm("11.29.1"), nil, map[string]string{"/work/.pnpmfile.mjs": "export default {}\n"}, nil)
-	if r := zfu3Row(rep, "pnpm repo config override"); r.Status != StatusWEAK || !strings.Contains(r.Detail, ".pnpmfile.mjs") {
-		t.Errorf("repo row: %+v", r)
-	}
-	rep = d58Run(t, d59Pnpm("11.29.1"), nil, nil, nil)
-	if r := zfu3Row(rep, "pnpm repo config override"); !strings.Contains(r.Detail, ".pnpmfile.mjs") {
-		t.Errorf("repo row, nothing there: %+v", r)
-	}
-}
-
 // ZFU2e-10: the official ruby images export BUNDLE_APP_CONFIG=/usr/local/bundle,
 // a root-owned directory of mode 1777 with no config in it (MEASURED,
 // x6-ruby.sh, ruby:3.4). The walk refuses that directory, so the switch

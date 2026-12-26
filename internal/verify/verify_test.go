@@ -232,7 +232,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			"COMPOSER_SKIP_SCRIPTS":     "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create,pre-operations-exec",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			joined := strings.Join(args, " ")
+			joined := asked(args)
 			switch {
 			case strings.HasSuffix(bin, "/npm") && joined == "--version":
 				return "11.12.0\n", true
@@ -274,9 +274,6 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 	}
 	if row := findRow(t, rep, "npm age gate"); row.Status != StatusGAP || !strings.Contains(row.Detail, "before") {
 		t.Fatalf("npm before=null not caught: %+v", row)
-	}
-	if row := findRow(t, rep, "npm repo config override"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "ignore-scripts") {
-		t.Fatalf("npm repo override = %+v", row)
 	}
 	if row := findRow(t, rep, "uv age gate"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "stale") {
 		t.Fatalf("stale uv cutoff not flagged: %+v", row)
@@ -559,7 +556,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 			"COMPOSER_SKIP_SCRIPTS": "pre-install-cmd,SECRET_CUSTOM_EVENT",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
+			j := asked(args)
 			switch {
 
 			case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
@@ -661,7 +658,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			"COMPOSER_POLICY_COOLDOWN_BLOCK":  "1",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
+			j := asked(args)
 			switch {
 
 			case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
@@ -847,7 +844,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 				"COMPOSER_NO_SECURITY_BLOCKING": "1",
 			},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
+				j := asked(args)
 				switch {
 				case strings.HasSuffix(bin, "/pnpm") && j == "--version":
 					return "10.15.1\n", true
@@ -903,51 +900,6 @@ func TestRound1RegressionFixes(t *testing.T) {
 		}
 	})
 
-	// P2B1-5: repo-override scanners fail closed on BOM, lone CR, JSON-escaped key, bare before, flow YAML, yarn-path, untrusted /tmp checkout.
-	t.Run("repo overrides fail closed", func(t *testing.T) {
-		tr := testfs.New(t)
-		tr.Dirs("/usr/bin", "/home/u/p1", "/home/u/p2")
-		tr.Dir("/tmp", 0, 0, 0o1777)
-		tr.Dir("/tmp/hostile", testfs.UID, testfs.UserGID, 0o755)
-		tr.File("/tmp/hostile/.npmrc", "ignore-scripts=false\n", testfs.UID, testfs.UserGID, 0o644)
-		for _, p := range []string{"/usr/bin/npm", "/usr/bin/yarn", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/php"} {
-			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
-		}
-		tr.File("/home/u/p1/.npmrc", "\xef\xbb\xbf; c\r\"ignore\\u002dscripts\"=false\nbefore\n", 0, 0, 0o644)
-		tr.File("/home/u/p1/.yarnrc.yml", "--- {enableScripts: true}\n", 0, 0, 0o644)
-		tr.File("/home/u/p1/pnpm-workspace.yaml", "--- {minimumReleaseAge: 0}\n", 0, 0, 0o644)
-		tr.File("/home/u/p1/composer.json", `{"config":{"al\u006cow-plugins":true}}`, 0, 0, 0o644)
-		tr.File("/home/u/p2/.yarnrc", "yarn-path \"./evil.js\"\n", 0, 0, 0o644)
-		r, err := trust.Open(tr.Root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer r.Close()
-		stub := func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
-			if j == "--version" || strings.Contains(j, "--version") {
-
-				return "11.21.3\n", true
-			}
-
-			return "", false
-		}
-		rep1 := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/p1", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
-		for _, prot := range []string{"npm repo config override", "yarn repo config override", "pnpm repo config override", "composer repo config override"} {
-			if row := findRow(t, rep1, prot); row.Status != StatusWEAK {
-				t.Errorf("p1 %s = %+v; want WEAK", prot, row)
-			}
-		}
-		rep2 := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/p2", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
-		if row := findRow(t, rep2, "yarn repo config override"); row.Status != StatusWEAK {
-			t.Errorf("p2 yarn-path = %+v; want WEAK", row)
-		}
-		repTmp := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/tmp/hostile", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
-		if row := findRow(t, repTmp, "npm repo config override"); row.Status != StatusWEAK {
-			t.Errorf("/tmp/hostile npm override = %+v; want WEAK", row)
-		}
-	})
-
 	// P2B1-15: unparsed pip P* value is never echoed verbatim; P2B1-16: single hook stays root mode.
 	t.Run("pip unparsed P-duration not echoed and single hook stays root", func(t *testing.T) {
 		tr := testfs.New(t)
@@ -962,7 +914,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
+				j := asked(args)
 				if j == "-I -S -B -c "+pythonLayoutQuery {
 					return cleanPythonLayout, true
 				}
@@ -1084,7 +1036,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 				"PIP_UPLOADED_PRIOR_TO":                   "P768614336404564651D",
 			},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
+				j := asked(args)
 				switch {
 				case strings.HasSuffix(bin, "/npm") && j == "--version":
 					return "12.2.3\n", true
@@ -1427,26 +1379,6 @@ func TestRound3RegressionFixes(t *testing.T) {
 				if row := findRow(t, rep, "env config-redirect vars"); row.Status != StatusWEAK || !strings.Contains(row.Detail, tc.key) {
 					t.Errorf("%s=%s -> env config-redirect vars = %+v; want WEAK naming key", tc.key, tc.val, row)
 				}
-			}
-			if row := findRow(t, rep, "uv repo config override"); row.Status != StatusWEAK {
-				t.Errorf("[tool.uv.pip] override = %+v; want WEAK", row)
-			}
-		}
-
-		// P2B4-2 (M60): sideEffectsCache / side-effects-cache in pnpm-workspace.yaml -> WEAK.
-		for _, body := range []string{"sideEffectsCache: false\n", "side-effects-cache: false\n"} {
-			trP := testfs.New(t)
-			trP.Dirs("/etc", "/usr/bin", "/home/u/proj")
-			trP.File("/usr/bin/pnpm", "#!/bin/sh\n", 0, 0, 0o755)
-			trP.File("/home/u/proj/pnpm-workspace.yaml", body, 0, 0, 0o644)
-			rP, _ := trust.Open(trP.Root)
-			repP := Run(Options{
-				Resolver: rP, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/proj", Now: fixedNow,
-				Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub,
-			})
-			rP.Close()
-			if row := findRow(t, repP, "pnpm repo config override"); row.Status != StatusWEAK {
-				t.Errorf("pnpm-workspace.yaml %q -> %+v; want WEAK", body, row)
 			}
 		}
 	})

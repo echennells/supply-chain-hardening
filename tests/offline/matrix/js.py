@@ -145,7 +145,12 @@ def install(label, hook=False, allow=False, dated=True, hours=None, *, exception
                 assert installed.is_file() and not mark.exists() and "/" + name in events
                 assert any(path.endswith("sch-hook-1.0.0.tgz") for path in events)
                 return "denied"
-            assert "/" + name in events and not installed.exists(), (label, events, error[-400:])
+            assert "/" + name in events, (label, events, error[-400:])
+            if installed.exists():
+                # pnpm 11.29.1 checks the lock file while it installs, so a refused
+                # install can leave files behind.
+                assert tool == "pnpm" and locked, (label, events, error[-400:])
+                print("The refused package was left in node_modules", flush=True)
             if dated is not True:
                 assert not any(path.endswith(".tgz") for path in events), events
             if tool == "pnpm" and locked:
@@ -178,9 +183,11 @@ def project_checks():
     if tool == "npm" and version in ("11.10.0", "11.14.0", "11.15.0"):
         expected = "1.0.0"
     assert (other, named) == ("1.0.0", expected), (other, named)
+    # sch verify is about the account's own settings, so it says the same as elsewhere.
+    # It does not look at what the project changes.
     report = run(["/opt/sch", "verify", "--json"], base, HOME / "named", exits=(0, 1))
     age, = [r["status"] for r in json.loads(report.stdout)["rows"] if r["protection"] == tool + " age gate"]
-    assert age in ("WEAK", "GAP"), age
+    assert age == status, (age, status)
     print("EXCEPTION", tool, version, other, named, age, flush=True)
 
     if tool == "pnpm":

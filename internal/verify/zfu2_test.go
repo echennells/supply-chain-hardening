@@ -91,6 +91,8 @@ func zfu2Pnpm(t *testing.T, ver string, strict *string, env map[string]string) (
 				return "true\n", true
 			case "config get minimum-release-age":
 				return "2880\n", true
+			case "config get minimumReleaseAgeIgnoreMissingTime": // TestPnpmVersionsThatDiffer has the others
+				return "false\n", true
 			case "config get minimumReleaseAgeStrict":
 				asked = true
 				if strict == nil {

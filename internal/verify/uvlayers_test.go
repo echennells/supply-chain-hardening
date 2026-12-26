@@ -102,7 +102,7 @@ func TestUVRenderedPolicy(t *testing.T) {
 	var user uvFile
 	for _, f := range files {
 		if f.Name == render.UserPrefix+string(selfcheck.UV) {
-			user = uvFile{"user uv.toml", readTOMLSettings(string(f.Data), true)}
+			user = uvFile{"user uv.toml", readTOMLSettings(string(f.Data), true), false}
 		}
 	}
 	if user.values == nil {
@@ -123,7 +123,7 @@ func TestUVRenderedPolicy(t *testing.T) {
 			if tc.session != "" {
 				c.env = map[string]string{"UV_EXCLUDE_NEWER": tc.session}
 			}
-			c.checkUVSettings(uvLayers{user: user, system: uvFile{"system uv.toml", readTOMLSettings(tc.system, true)}}, "0.13.15")
+			c.checkUVSettings(uvLayers{user: user, system: uvFile{"system uv.toml", readTOMLSettings(tc.system, true), false}}, "0.13.15")
 			for _, name := range uvRows {
 				row := findRow(t, *c.report, name)
 				want := StatusWEAK

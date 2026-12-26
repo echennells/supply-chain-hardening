@@ -102,12 +102,12 @@ def pip(env, *args):
                           text=True, timeout=35, stdin=subprocess.DEVNULL)
 
 
-def startup_control(home, env, directory, python):
+def startup_control(home, env, directory, python, name="sch_plan_test.pth"):
     # Only the disposable user site or the test venv. A Python process
     # running site initialization records one local marker and nothing else.
     assert directory.is_relative_to(home)
     directory.mkdir(parents=True, exist_ok=True)
-    hook = directory / "sch_plan_test.pth"
+    hook = directory / name
     marker = directory / "sch_plan_test.started"
     assert not marker.exists()
     with hook.open("x") as f:
@@ -116,6 +116,24 @@ def startup_control(home, env, directory, python):
     assert marker.exists(), "startup marker control failed"
     marker.unlink()
     return hook, marker
+
+
+PIP_ROWS = "pip native age gate", "pip source-build blocking"
+# In front of a WEAK row's detail, at the end of a GAP row's.
+NOTE = "Python's start files can change this: ([^;]*)"
+START_FILES = re.compile(f"^{NOTE}; |; {NOTE}")
+
+
+def answer(rows, named=False):
+    # Both pip rows, without the start files that they name. Those lower an OK.
+    return [("WEAK" if named and row["status"] == "OK" else row["status"], row["evidence"],
+             START_FILES.sub("", row["detail"])) for row in map(rows.get, PIP_ROWS)]
+
+
+def check_named(rows, name):
+    for gate in PIP_ROWS:
+        found = START_FILES.search(rows[gate]["detail"])
+        assert found and name in (found[1] or found[2]) and rows[gate]["status"] != "OK", rows[gate]
 
 
 def shared_site_control(home, env, run_sch):
@@ -140,13 +158,25 @@ def shared_site_control(home, env, run_sch):
         cfg = venv / "pyvenv.cfg"
         child = dict(env, PATH=str(exe.parent) + ":/usr/bin:/bin", VIRTUAL_ENV=str(venv))
         cfg.write_text(f"home = {python.parent}\ninclude-system-site-packages = true\n")
-        hook, marker = startup_control(home, child, stdlib / "site-packages", exe)
-        rows = run_sch("/opt/sch", home, child, "verify", "--json")
-        assert not marker.exists() and "startup" in rows["pip native age gate"]["detail"]
+        shared, project = stdlib / "site-packages", Path(tmp) / "project"
+        shared.mkdir()
+        (project / ".git").mkdir(parents=True)
+        link = shared / "sch_plan_test_path.pth"
+        link.write_text(f"{project}\n")
+        for directory, name, named in ((project, "sitecustomize.py", link.name),
+                                       (shared, "sitecustomize.py", "sitecustomize.py"),
+                                       (shared, "sch_plan_test.pth", "sch_plan_test.pth")):
+            hook, marker = startup_control(home, child, directory, exe, name)
+            rows = run_sch("/opt/sch", home, child, "verify", "--json",
+                           expect_exec=(str(exe), "pip", "--version"))
+            assert not marker.exists()
+            check_named(rows, named)
+            if name == "sitecustomize.py":
+                hook.unlink()
         cfg.write_text(f"home = {python.parent}\ninclude-system-site-packages = false\n")
-        run_sch("/opt/sch", home, child, "verify", "--json",
-                expect_exec=(str(exe), "-m", "pip", "--version"))
-        assert hook.exists() and not marker.exists()
+        rows = run_sch("/opt/sch", home, child, "verify", "--json",
+                       expect_exec=(str(exe), "pip", "--version"))
+        assert hook.exists() and not marker.exists() and hook.name not in rows["pip native age gate"]["detail"]
 
         # A ._pth override beside the executable can restore site processing
         # even for the initial isolated query. Test the real interpreter first.
@@ -158,7 +188,7 @@ def shared_site_control(home, env, run_sch):
         marker.unlink()
         child = dict(env, PATH=str(python.parent) + ":/usr/bin:/bin")
         rows = run_sch("/opt/sch", home, child, "verify", "--json")
-        assert not marker.exists() and "startup" in rows["pip native age gate"]["detail"]
+        assert not marker.exists() and "search paths" in rows["pip native age gate"]["detail"]
 
 
 def experiment(label, mode, expected):
@@ -230,15 +260,10 @@ def experiment(label, mode, expected):
         system = dict(env, PATH="/usr/bin:/bin", PYTHONNOUSERSITE="1")
         system.pop("VIRTUAL_ENV", None)
         run_sch("/opt/sch", home, system, "verify", "--json",
-                expect_exec=("/usr/bin/python3", "-m", "pip", "--version"))
-        # With the marker active, even a version query would run it.
-        def check_withheld():
-            blocked = run_sch("/opt/sch", home, env, "verify", "--json")
-            for gate in ("pip native age gate", "pip source-build blocking"):
-                row = blocked[gate]
-                assert row["status"] == "GAP" and row["evidence"] == "PRESENT"
-                assert "startup" in row["detail"]
-        check_withheld()
+                expect_exec=("/usr/bin/python3", "pip", "--version"))
+        # Each start file runs with every ordinary python3 -m pip. pip answers
+        # verify without them, and the rows name them.
+        named = [run_sch("/opt/sch", home, env, "verify", "--json")]
         for hook, marker in controls:
             assert hook.is_file() and not marker.exists(), "unexpected Python startup marker"
             hook.unlink()
@@ -250,9 +275,14 @@ def experiment(label, mode, expected):
                     continue
                 assert venv in extra.parents
                 hook, marker = startup_control(home, env, extra, venv / "bin/python3")
-                check_withheld()
+                named.append(run_sch("/opt/sch", home, env, "verify", "--json"))
                 assert not marker.exists(), "unexpected venv startup marker"
                 hook.unlink()
+        clean = run_sch("/opt/sch", home, env, "verify", "--json")
+        assert all(row[1] == "PARSED" for row in answer(clean)), answer(clean)
+        for rows in named:
+            check_named(rows, "sch_plan_test.pth")
+            assert answer(rows) == answer(clean, named=True)
         result["grades"] = verify(env)
         assert verify(env) == result["grades"]
         result["chosen"] = select(server, env)

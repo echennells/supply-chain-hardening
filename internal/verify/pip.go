@@ -177,9 +177,14 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 	return false
 }
 
-func (c *runCtx) pipWithheld() {
+const (
+	pipSelector = "cannot confirm which Python pip would use; check interpreter selection and readable pip configuration"
+	pipUnclear  = "Python's search paths could not be confirmed. Skipped pip queries"
+)
+
+func (c *runCtx) pipWithheld(why string) {
 	for _, gate := range []string{"pip source-build blocking", "pip native age gate"} {
-		c.report.add(StatusGAP, EvidencePresent, gate, "cannot confirm which Python pip would use; check interpreter selection and readable pip configuration", rowMeta{class: ClassConfig})
+		c.report.add(StatusGAP, EvidencePresent, gate, why, rowMeta{class: ClassConfig})
 	}
 }
 

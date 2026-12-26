@@ -36,7 +36,14 @@ func TestReferenceSessionMetadata(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"GIT_FUTURE", "GIT_AUTHOR_NAME_MORE", "GIT_PAGER_ALT", "BASH_FUTURE", "SSH_FUTURE", "XDG_FUTURE", "GO_FUTURE", "GOFUTURE", "GOTOOLCHAIN_FUTURE"} {
+	base := d631Base(t, goOnly, "go checksum verification")
+	for _, name := range []string{"GIT_FUTURE", "GIT_AUTHOR_NAME_MORE", "GIT_PAGER_ALT", "BASH_FUTURE", "SSH_FUTURE", "XDG_FUTURE"} {
+		rep, _ := d631Run(t, d631With(goOnly, map[string]string{name: "private-setting"}))
+		if !slices.Equal(d631GateOK(rep), d631GateOK(base)) || !invNames(zfu3Row(rep, "env other variables").Detail, name) {
+			t.Errorf("%s is not just named: %+v", name, zfu3Row(rep, "env unvouched variables"))
+		}
+	}
+	for _, name := range []string{"GIT_CONFIG_GLOBAL", "BASH_ENV", "SSH_ASKPASS", "GO_FUTURE", "GOFUTURE", "GOTOOLCHAIN_FUTURE"} {
 		rep, _ := d631Run(t, d631With(goOnly, map[string]string{name: "private-setting"}))
 		if r := zfu3Row(rep, "go checksum verification"); r.Status != StatusWEAK || !invNames(r.Detail, name) {
 			t.Errorf("%s lost its warning: %+v", name, r)
@@ -48,8 +55,8 @@ func TestReferenceSessionMetadata(t *testing.T) {
 	}
 }
 
-// A desktop session can also redirect configuration or carry an unknown
-// setting. Only the reviewed names should disappear from the warnings.
+// A desktop session can also redirect configuration, or carry a name that
+// sch does not know: that one is named and lowers nothing.
 func TestReferenceXDGSettings(t *testing.T) {
 	s := d631All(t)
 	d631Base(t, s, d631Need...)
@@ -67,6 +74,7 @@ func TestReferenceXDGSettings(t *testing.T) {
 		"XDG_BIN_HOME":    "/home/u/.local/bin",
 		"XDG_DESKTOP_DIR": "/home/u/Desktop",
 	})
+	control, _ := d631Run(t, desktop)
 	for _, tc := range []struct{ name, value string }{
 		{"XDG_CONFIG_HOME", "/work/config"},
 		{"XDG_RUNTIME_DIR", "/work/missing"},
@@ -77,6 +85,12 @@ func TestReferenceXDGSettings(t *testing.T) {
 		rep, _ := d631Run(t, d631With(desktop, map[string]string{tc.name: tc.value}))
 		for _, gate := range []string{"npm age gate", "npm lifecycle scripts blocked", "go checksum verification"} {
 			r := zfu3Row(rep, gate)
+			if tc.name != "XDG_CONFIG_HOME" {
+				if r != zfu3Row(control, gate) || !invNames(zfu3Row(rep, "env other variables").Detail, tc.name) {
+					t.Errorf("%s with %s: %+v, want it only named", gate, tc.name, r)
+				}
+				continue
+			}
 			if r.Status != StatusWEAK || !invNames(r.Detail, tc.name) || invNames(r.Detail, "XDG_BIN_HOME") || invNames(r.Detail, "XDG_DESKTOP_DIR") {
 				t.Errorf("%s with %s: %+v", gate, tc.name, r)
 			}
@@ -93,8 +107,9 @@ func TestReferenceXDGSettings(t *testing.T) {
 	}
 }
 
-// Runtime sockets are unrelated to a tool's policy only when the runtime
-// directory passes the existing private-directory check.
+// Runtime sockets are unrelated to a tool's policy. sch is silent about the
+// directory where it passes the existing private-directory check, and names
+// it otherwise.
 func TestReferenceRuntimeDirectory(t *testing.T) {
 	s := d631All(t)
 	s.prep = func(tr *testfs.Tree) {
@@ -108,14 +123,12 @@ func TestReferenceRuntimeDirectory(t *testing.T) {
 	for _, dir := range []string{"/run/user/1000", "/run/user/foreign", "/run/user/open", "/run/user/link", "/run/user/missing", "/run/user/1000/", "/home/u/parent/runtime", ""} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{"XDG_RUNTIME_DIR": dir}))
 		for _, gate := range []string{"npm age gate", "npm lifecycle scripts blocked", "go checksum verification"} {
-			row := zfu3Row(rep, gate)
-			if dir == "/run/user/1000" {
-				if row.Status != StatusOK {
-					t.Errorf("%s: %+v", dir, row)
-				}
-			} else if row.Status != StatusWEAK || !invNames(row.Detail, "XDG_RUNTIME_DIR") {
-				t.Errorf("unconfirmed runtime directory %q: %+v", dir, row)
+			if row := zfu3Row(rep, gate); row.Status != StatusOK {
+				t.Errorf("runtime directory %q: %+v", dir, row)
 			}
+		}
+		if named := invNames(zfu3Row(rep, "env other variables").Detail, "XDG_RUNTIME_DIR"); named != (dir != "/run/user/1000") {
+			t.Errorf("runtime directory %q named: %v", dir, named)
 		}
 	}
 }

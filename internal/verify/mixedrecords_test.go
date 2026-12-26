@@ -170,7 +170,7 @@ func TestPendingUserIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	got, err := RunRootHome(r, "/home/u", &plan.Plan{}, fixedNow)
+	got, err := RunRootHome(r, "/home/u", &plan.Plan{}, fixedNow, nil)
 	if err != nil || got.MinAgeHours != nil || findRow(t, got, "hardening user record").Status != StatusGAP {
 		t.Errorf("pending root home record: %+v %v", got, err)
 	}

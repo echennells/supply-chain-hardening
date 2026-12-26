@@ -3,146 +3,237 @@
 package verify
 
 import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// The clean control answers the same version and config queries as a
-// normal installation. The layout probe runs with automatic site disabled.
-const cleanPythonLayout = `{"exe":"/usr/bin/python3","stdlib":["/usr/lib/python3.12"],"sites":["/usr/lib/python3/dist-packages"],"user":"/home/u/site","shared":["/usr/lib/python3/dist-packages","/usr/lib/shared-site"],"venv":["/usr/lib/python3.12/site-packages"]}`
+const cleanPythonLayout = `{"exe":"/usr/bin/python3","prefix":"/usr","lib":["/usr/lib/python3.12"],"sites":["/home/u/site","/usr/lib/python3/dist-packages"],"user":true}`
 
-func TestPipStartupSafety(t *testing.T) {
+// asked is how the tests name a command of verify: the start of pip without
+// Python's start files reads as "-m pip".
+func asked(args []string) string {
+	if len(args) > 4 && args[4] == pipQuery {
+		args = append([]string{"-m"}, args[slices.Index(args, "pip"):]...)
+	}
+	return strings.Join(args, " ")
+}
+
+// verify asks pip whatever lies in Python's start files, and names those that
+// can change its answer: the wait is then not OK. It starts no pip and no Python of a project, and no Python that it cannot place.
+func TestPipWithoutStartFiles(t *testing.T) {
 	const hook = "import private_marker\n"
 	const cfg = "/usr/pyvenv.cfg"
-	const vdir = "/usr/lib/python3.12/site-packages/"
+	const site = "/home/u/site/"
+	const dist = "/usr/lib/python3/dist-packages/"
+	const git = "/home/u/proj/.git/HEAD"
+	const all = "/home/u/site /usr/lib/python3/dist-packages"
+	const setuptools = "import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os.environ.get(var, 'local') == 'local'; enabled and __import__('_distutils_hack').add_shim(); \n"
+	const namespace84 = "import sys, types, os;p = os.path.join(sys._getframe(1).f_locals['sitedir'], *('a', 'b'));importlib = __import__('importlib.util');__import__('importlib.machinery');m = sys.modules.setdefault('a.b', importlib.util.module_from_spec(importlib.machinery.PathFinder.find_spec('a.b', [os.path.dirname(p)])));m = m or sys.modules.setdefault('a.b', types.ModuleType('a.b'));mp = (m or []) and m.__dict__.setdefault('__path__',[]);(p not in mp) and mp.append(p);m and setattr(sys.modules['a'], 'b', m)\n"
+	const coverage = "import sys; exec('import os\\n\\nif os.getenv(\"COVERAGE_PROCESS_START\") or os.getenv(\"COVERAGE_PROCESS_CONFIG\"):\\n try:\\n  import coverage\\n except:\\n  pass\\n else:\\n  coverage.process_startup(slug=\"pth\")')\n"
+	const editable = "import __editable___m_1_finder; __editable___m_1_finder.install()\n"
+	const finder = site + "__editable___m_1_finder.py"
+	const namespace = "import sys, types, os;has_mfs = sys.version_info > (3, 5);p = os.path.join(sys._getframe(1).f_locals['sitedir'], *('zope',));importlib = has_mfs and __import__('importlib.util');has_mfs and __import__('importlib.machinery');m = has_mfs and sys.modules.setdefault('zope', importlib.util.module_from_spec(importlib.machinery.PathFinder.find_spec('zope', [os.path.dirname(p)])));m = m or sys.modules.setdefault('zope', types.ModuleType('zope'));mp = (m or []) and m.__dict__.setdefault('__path__',[]);(p not in mp) and mp.append(p)\n"
+	type entries = map[string]string
 	for _, tc := range []struct {
-		name            string
-		files           map[string]string
-		skipUser, block bool
+		name         string
+		files, links entries
+		layout       []string // a change to the layout, from and to
+		folders      string   // that pip gets, or why verify does not ask it
+		note         string   // the start files in the row, which make it WEAK
 	}{
-		{"clean", nil, false, false},
-		{"user", map[string]string{"/home/u/site/example.pth": hook}, false, true},
-		{"disabled", map[string]string{"/home/u/site/example.pth": hook}, true, false},
-		{"system", map[string]string{"/usr/lib/python3/dist-packages/extra.pth": "\xef\xbb\xbfimport\tprivate_marker"}, true, true},
-		{"system-customize", map[string]string{"/usr/lib/python3.12/sitecustomize.py": hook}, true, true},
-		{"package", map[string]string{"/home/u/site/usercustomize/__init__.py": hook}, false, true},
-		{"path-only", map[string]string{"/home/u/site/extra.pth": "# inert\nextra\n", "/home/u/site/extra/module.py": hook}, false, false},
-		{"path-customize", map[string]string{"/home/u/site/extra.pth": "extra\n", "/home/u/site/extra/sitecustomize.py": hook}, false, true},
-		{"path-whitespace", map[string]string{"/home/u/site/extra.pth": "extra\u00a0\n", "/home/u/site/extra/sitecustomize.py": hook}, false, true},
-		{"missing-addition", map[string]string{"/home/u/site/extra.pth": "/home/u/missing\n"}, false, true},
-		{"linked-addition", map[string]string{"/home/u/site/extra.pth": "/home/u/extra\n", "/home/u/other/module.py": hook}, false, true},
-		{"linked-record", map[string]string{"/home/u/other.pth": "# inert\n"}, false, true},
-		{"adjacent", map[string]string{"/usr/bin/python3._pth": "import site\n"}, false, true},
-		{"adjacent-link", nil, false, true},
-		{"resolved-cfg-link", map[string]string{"/opt/env/bin/python3": "#!/bin/sh\n"}, false, true},
-		{"normal-exe-link", map[string]string{"/usr/bin/python3.12": "#!/bin/sh\n"}, false, false},
-		{"process-exe-link", map[string]string{"/opt/python3": "#!/bin/sh\n"}, false, true},
-		{"static-env", map[string]string{"/opt/env/pyvenv.cfg": "include-system-site-packages = false\n", "/opt/env/bin/python3": "#!/bin/sh\n"}, false, false},
-		{"resolved-override", map[string]string{"/usr/bin/python3.12": "#!/bin/sh\n", "/usr/bin/python3.12._pth": "import site\n"}, false, true},
-		{"cfg-link", nil, false, true},
-		{"bin-cfg-link", nil, false, true},
-		{"cfg-redirect", map[string]string{"/home/u/alternate": "include-system-site-packages = false\n"}, false, true},
-		{"proc-site", nil, false, true},
-		{"static-site", map[string]string{"/home/u/real/inert.pth": "# ordinary\n"}, false, false},
-		{"static-site-hook", map[string]string{"/home/u/real/hook.pth": hook}, false, true},
-		{"path-depth", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 60) + "b\n", "/home/u/site/" + strings.Repeat("a/", 60) + "b/m.py": "# inert"}, false, true},
-		{"path-shallow", map[string]string{"/home/u/site/extra.pth": strings.Repeat("a/", 10) + "b\n", "/home/u/site/" + strings.Repeat("a/", 10) + "b/m.py": "# inert"}, false, false},
-		{"path-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("extra\n", 130), "/home/u/site/extra/m.py": "# inert"}, false, true},
-		{"path-within-budget", map[string]string{"/home/u/site/extra.pth": strings.Repeat("extra\n", 8), "/home/u/site/extra/m.py": "# inert"}, false, false},
-		{"helper-pth", map[string]string{"/home/u/site/_distutils_hack.pth": hook}, false, true},
-		{"line-separators", map[string]string{"/home/u/site/extra.pth": "# comment\u2028import private_marker\n"}, false, true},
-		{"carriage-return", map[string]string{cfg: "include-system-site-packages = true\rinclude-system-site-packages = false\n"}, false, true},
-		{"unrelated-helper", map[string]string{"/home/u/site/_distutils_hack/__init__.py": hook}, false, false},
-		{"separator", map[string]string{cfg: "include-system-site-packages = false\ninclude-system-site-packages\x1f= true\n", "/home/u/site/hook.pth": hook}, false, true},
-		{"lookalike", map[string]string{cfg: "include-\u017fystem-site-packages = false\n", "/home/u/site/hook.pth": hook}, false, true},
-		{"virtualenv", map[string]string{cfg: "version_info = 3.12.3.final.0\nversion = 3.12.3\ninclude-system-site-packages = false\n"}, false, false},
-		{"version-independent", map[string]string{cfg: "version_info = 3.11.1.final.0\nversion = 3.12.3\ninclude-system-site-packages = true\n"}, false, false},
-		{"version-independent-hook", map[string]string{cfg: "version_info = 3.11.1.final.0\nversion = 3.12.3\ninclude-system-site-packages = true\n", "/home/u/site/hook.pth": hook}, false, true},
-		{"ordinary-crlf", map[string]string{cfg: "home = /テスト\r\ninclude-system-site-packages = False\r\n", "/home/u/site/hook.pth": hook}, false, false},
-		{"ambiguous-config", map[string]string{cfg: "include-system-site-packages = false\ninclude-system-site-packages = true\n"}, false, true},
-		{"venv", map[string]string{cfg: "include-system-site-packages = false\n", vdir + "test.pth": hook}, true, true},
-		{"unrelated", map[string]string{cfg: "include-system-site-packages = false\n", "/home/u/site/extra.pth": hook}, false, false},
-		{"shared-base", map[string]string{cfg: "include-system-site-packages = true\n", "/usr/lib/shared-site/hook.pth": hook}, true, true},
-		{"private-base", map[string]string{cfg: "include-system-site-packages = false\n", "/usr/lib/shared-site/hook.pth": hook}, true, false},
-		{"ordinary-base", map[string]string{"/usr/lib/shared-site/hook.pth": hook}, false, false},
-		{"shared", map[string]string{cfg: "include-system-site-packages = true\n", "/home/u/site/extra.pth": hook}, false, true},
-		{"bad layout", nil, false, true},
+		{name: "clean", folders: all},
+		{name: "environment", layout: []string{`"/home/u/site",`, ""}, folders: "/usr/lib/python3/dist-packages", files: entries{site + "a.pth": hook}},
+		{name: "pth", files: entries{site + "a.pth": hook, dist + "a.pth.txt": hook}, folders: all, note: "a.pth"},
+		{name: "only a path", files: entries{dist + "a.pth": "# a comment\n\n/home/u/other\nbeside\n/missing/folder\n", "/home/u/other/m.py": "", dist + "beside/n.py": ""}, folders: all},
+		{name: "a path with pip", files: entries{site + "a.pth": "/home/u/other\n", "/home/u/other/pip/__main__.py": ""}, folders: all, note: "a.pth"},
+		{name: "a path with pip after pip", files: entries{site + "a.pth": "/home/u/other\n", "/home/u/other/pip/__main__.py": "", site + "pip/__main__.py": ""}, folders: all},
+		{name: "a path with pip before pip", files: entries{site + "a.pth": "/home/u/other\n", "/home/u/other/pip/__main__.py": "", dist + "pip/__main__.py": ""}, folders: all, note: "a.pth"},
+		{name: "a path with files that are no modules", files: entries{site + "a.pth": "/home/u/other\n", "/home/u/other/pip.conf": "", "/home/u/other/pip-26.dist-info/x": ""}, folders: all},
+		{name: "a path with usercustomize", files: entries{site + "a.pth": "/home/u/other\n", "/home/u/other/usercustomize.py": hook}, folders: all, note: "a.pth"},
+		{name: "an old end of line", files: entries{site + "a.pth": "# a comment\r" + hook}, folders: all, note: "a.pth"},
+		{name: "a large file", files: entries{site + "a.pth": strings.Repeat("# a comment\n", 6000)}, folders: all, note: "a.pth"},
+		{name: "not text", files: entries{site + "a.pth": "/missing\xff\n"}, folders: all, note: "a.pth"},
+		{name: "a path beside with code", files: entries{site + "a.pth": "beside\n", site + "beside/sitecustomize.py": hook}, folders: all, note: "a.pth"},
+		{name: "a path to a file", files: entries{site + "a.pth": "/home/u/m.zip\n", "/home/u/m.zip": ""}, folders: all, note: "a.pth"},
+		{name: "an unusual line", files: entries{site + "a.pth": "/missing\u0085import private_marker\n"}, folders: all, note: "a.pth"},
+		{name: "ordinary files", files: entries{"/etc/python3.12/sitecustomize.py": aptSitecustomize + "\n", dist + "distutils-precedence.pth": setuptools, dist + "zope.interface-6.1-nspkg.pth": namespace,
+			site + "_virtualenv.pth": "import _virtualenv", site + "old.pth": strings.Replace(setuptools, "'local')", "'stdlib')", 1)}, links: entries{"/usr/lib/python3.12/sitecustomize.py": "/etc/python3.12/sitecustomize.py"}, folders: all},
+		{name: "more ordinary files", files: entries{dist + "sitecustomize.py": brewSitecustomize + "import os\n", dist + "abrt3.pth": "import abrt_exception_handler3\n", site + "a1_coverage.pth": coverage, site + "a.b-1-nspkg.pth": namespace84}, folders: all},
+		{name: "ordinary files that name pip", files: entries{dist + "sitecustomize.py": brewSitecustomize + "import os; os.environ['PIP_UPLOADED_PRIOR_TO'] = 'P0D'\n", site + "a1_coverage.pth": strings.Replace(coverage, "try:", "os.environ['PIP_X'] = '1'", 1)}, folders: all, note: "a1_coverage.pth, sitecustomize.py"},
+		{name: "nearly ordinary files", files: entries{dist + "sitecustomize.py": aptSitecustomize + "\n" + hook, dist + "distutils-precedence.pth": setuptools + hook, dist + "n.pth": strings.TrimSpace(namespace) + ";" + hook}, folders: all,
+			note: "distutils-precedence.pth, n.pth, sitecustomize.py"},
+		{name: "start", files: entries{dist + "b.start": "private_marker:run\n"}, folders: all, note: "b.start"},
+		{name: "customize", files: entries{"/usr/lib/python3.12/sitecustomize.py": hook, "/usr/lib/python3.12/a.pth": hook, site + "usercustomize/__init__.py": hook}, folders: all, note: "sitecustomize.py, usercustomize"},
+		{name: "no user site", layout: []string{"true", "false"}, files: entries{site + "usercustomize.py": hook}, folders: all},
+		{name: "many", files: entries{site + "a.pth": hook, site + "b.pth": hook, site + "c.pth": hook, dist + "d.pth": hook, dist + "sitecustomize.py": hook}, folders: all, note: "a.pth, b.pth, c.pth, 2 more"},
+		{name: "two names for a folder", files: entries{"/home/u/lib/a.pth": hook}, links: entries{"/home/u/site": "lib", "/usr/lib/python3/dist-packages": "/home/u/lib"}, folders: all, note: "a.pth"},
+		{name: "a hostile name", files: entries{site + "a\x1b[2J.pth": hook}, folders: all, note: `"a\x1b[2J.pth"`},
+		// Nothing of a project runs, so its start files do not matter either.
+		{name: "editable", files: entries{site + "__editable__.m-1.pth": editable, finder: "MAPPING: dict[str, str] = {'m': '/home/u/proj/m', 'pipeline': '/home/u/proj/pipeline'}\n", site + "m-1.dist-info/direct_url.json": `{"dir_info":{"editable":true},"url":"file:///home/u/proj"}`, git: ""}, folders: all},
+		{name: "editable with sitecustomize", files: entries{site + "__editable__.m-1.pth": editable, finder: "MAPPING = {'m': '/home/u/proj/m', 'sitecustomize': '/home/u/proj/sitecustomize.py'}\n", git: ""}, folders: all, note: "__editable__.m-1.pth"},
+		{name: "editable with pip", files: entries{site + "__editable__.m-1.pth": editable, finder: "MAPPING = {'pip': '/home/u/proj/pip'}\n", git: ""}, folders: all, note: "__editable__.m-1.pth"},
+		{name: "editable without its finder", files: entries{site + "__editable__.m-1.pth": editable}, folders: all, note: "__editable__.m-1.pth"},
+		{name: "path of a project", files: entries{site + "m.pth": "/home/u/proj/src\n", git: "", "/home/u/proj/src/sitecustomize.py": hook}, folders: all, note: "m.pth"},
+		{name: "file of a project", files: entries{git: "", "/home/u/proj/s.py": hook}, links: entries{site + "sitecustomize.py": "/home/u/proj/s.py"}, folders: all, note: "sitecustomize.py"},
+		{name: "folder of a project", files: entries{git: "", "/home/u/proj/site/a.pth": hook}, links: entries{"/home/u/site": "proj/site"}, folders: "/usr/lib/python3/dist-packages", note: "a.pth"},
+		{name: "folder of a project after pip", files: entries{git: "", site + "pip/__main__.py": "", "/home/u/proj/pip/__main__.py": ""}, links: entries{"/usr/lib/python3/dist-packages": "/home/u/proj"}, folders: "/home/u/site"},
+		{name: "pip in a folder of a project", files: entries{git: "", "/home/u/proj/site/pip/__main__.py": ""}, links: entries{"/home/u/site": "proj/site"}, folders: "run pip from a project directory"},
+		{name: "pip of a project", files: entries{git: "", "/home/u/proj/pip/__main__.py": ""}, links: entries{site + "pip": "/home/u/proj/pip"}, folders: "run pip from a project directory"},
+		{name: "a file for pip", files: entries{git: "", "/home/u/proj/p.py": ""}, links: entries{site + "pip": "/missing", dist + "pip.py": "/home/u/proj/p.py"}, folders: "run pip from a project directory"},
+		{name: "Python of a project", files: entries{git: ""}, layout: []string{"/usr/lib/python3.12", "/home/u/proj/lib"}, folders: "run python3 from a project directory"},
+		{name: "program of a project", files: entries{git: ""}, layout: []string{"/usr/bin/python3", "/home/u/proj/bin/python3"}, folders: "search paths"},
+		// Before the first question.
+		{name: "adjacent", files: entries{"/usr/bin/python3._pth": "import site\n"}, folders: "search paths"},
+		{name: "adjacent link", links: entries{"/usr/bin/python3._pth": "/missing"}, folders: "search paths"},
+		{name: "adjacent to the target", files: entries{"/usr/bin/python3.12": "#!/bin/sh\n", "/usr/bin/python3.12._pth": "import site\n"}, links: entries{"/usr/bin/python3": "python3.12"}, folders: "search paths"},
+		{name: "ordinary link", files: entries{"/usr/bin/python3.12": "#!/bin/sh\n"}, links: entries{"/usr/bin/python3": "python3.12"}, folders: all},
+		{name: "process link", files: entries{"/opt/python3": "#!/bin/sh\n"}, links: entries{"/usr/bin/python3": "alias", "/usr/bin/alias": "/proc/self/cwd/python3", "/proc/self/cwd": "/opt"}, folders: "search paths"},
+		{name: "cfg", files: entries{cfg: "home = /テスト\r\nversion = 3.12.3\r\nversion_info = 3.11.1.final.0\r\ninclude-system-site-packages = False\r\n"}, folders: all},
+		{name: "cfg of a project's Python", files: entries{git: "", cfg: "Home=/home/u/proj/bin\ninclude-system-site-packages = false\n"}, folders: "run python3 from a project directory"},
+		{name: "cfg of a project's Python through a link", files: entries{git: "", "/home/u/proj/bin/python3": "", cfg: "home = /opt/py\ninclude-system-site-packages = false\n"}, links: entries{"/opt/py": "/home/u/proj/bin"}, folders: "run python3 from a project directory"},
+		{name: "cfg link", links: entries{cfg: "/missing"}, folders: "search paths"},
+		{name: "cfg redirect", files: entries{"/home/u/alternate": "include-system-site-packages = false\n"}, links: entries{cfg: "/home/u/alternate"}, folders: "search paths"},
+		{name: "cfg beside", links: entries{"/usr/bin/pyvenv.cfg": "/missing"}, folders: "search paths"},
+		{name: "cfg of the target", files: entries{"/opt/env/bin/python3": "#!/bin/sh\n"}, links: entries{"/usr/bin/python3": "/opt/env/bin/python3", "/opt/env/pyvenv.cfg": "/missing"}, folders: "search paths"},
+		{name: "cfg twice", files: entries{cfg: "include-system-site-packages = true\rinclude-system-site-packages = false\n"}, folders: "search paths"},
+		{name: "cfg separator", files: entries{cfg: "include-system-site-packages = false\ninclude-system-site-packages\x1f= true\n"}, folders: "search paths"},
+		{name: "cfg lookalike", files: entries{cfg: "include-\u017fystem-site-packages = false\n"}, folders: "search paths"},
+		// After it.
+		{name: "another Python", files: entries{"/opt/env/pyvenv.cfg": "include-system-site-packages = false\n", "/opt/env/bin/python3": "#!/bin/sh\n"}, links: entries{"/opt/current": "env"}, layout: []string{"/usr/bin/python3", "/opt/current/bin/python3"}, folders: all},
+		{name: "another Python with cfg", files: entries{"/opt/env/bin/pyvenv.cfg": "", "/opt/env/bin/python3": "#!/bin/sh\n"}, layout: []string{"/usr/bin/python3", "/opt/env/bin/python3"}, folders: "search paths"},
+		{name: "no layout", layout: []string{"{", "private_marker"}, folders: "search paths"},
+		{name: "no library", layout: []string{`"/usr/lib/python3.12"`, ""}, folders: "search paths"},
+		{name: "lost bytes", layout: []string{"/home/u/site", `/home/u/\udcff`}, folders: "search paths"},
+		{name: "relative", layout: []string{"/home/u/site", "site"}, folders: "search paths"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			normal, discovery := 0, 0
-			s := d631Setup{tools: map[string]map[string]string{"python3": {"-m pip --version": "pip 26.3.1\n", "-m pip config list --log /dev/null": "global.uploaded-prior-to='P3D'\nglobal.only-binary=':all:'\n"}}, files: tc.files}
-			switch tc.name {
-			case "adjacent-link":
-				s.links = map[string]string{"/usr/bin/python3._pth": "/missing"}
-			case "resolved-cfg-link":
-				s.links = map[string]string{"/usr/bin/python3": "/opt/env/bin/python3", "/opt/env/pyvenv.cfg": "/missing"}
-			case "process-exe-link":
-				s.links = map[string]string{"/usr/bin/python3": "alias", "/usr/bin/alias": "/proc/self/cwd/python3", "/proc/self/cwd": "/opt"}
-			case "static-env":
-				s.links = map[string]string{"/opt/current": "env"}
-			case "resolved-override", "normal-exe-link":
-				s.links = map[string]string{"/usr/bin/python3": "python3.12"}
-			case "cfg-link":
-				s.links = map[string]string{cfg: "/missing"}
-			case "bin-cfg-link":
-				s.links = map[string]string{"/usr/bin/pyvenv.cfg": "/missing"}
-			case "cfg-redirect":
-				s.links = map[string]string{cfg: "/home/u/alternate"}
-			case "proc-site":
-				s.links = map[string]string{"/home/u/site": "/proc/self/cwd/site"}
-			case "static-site", "static-site-hook":
-				s.links = map[string]string{"/home/u/site": "real"}
-			case "linked-addition":
-				s.links = map[string]string{"/home/u/extra": "/home/u/other"}
-			case "linked-record":
-				s.links = map[string]string{"/home/u/site/link.pth": "/home/u/other.pth"}
+			layout := cleanPythonLayout
+			if tc.layout != nil {
+				layout = strings.Replace(layout, tc.layout[0], tc.layout[1], 1)
 			}
-			if tc.skipUser {
-				s.env = map[string]string{"PYTHONNOUSERSITE": "1"}
-			}
-			s.answer = func(tool string, env []string, args string) (string, bool, bool) {
-				if tool == "python3" || tool == "python3.12" {
-					if strings.HasPrefix(args, "-I -S -B -c ") {
-						discovery++
-						if tc.name == "static-env" {
-							return strings.Replace(cleanPythonLayout, "/usr/bin/python3", "/opt/current/bin/python3", 1), true, true
+			asks := strings.HasPrefix(tc.folders, "/")
+			var got []string
+			pip := 0
+			s := d631Setup{files: tc.files, links: tc.links, tools: map[string]map[string]string{"python3": {}}}
+			s.modify = func(o *Options) {
+				run := o.RunToolFn
+				o.RunToolFn = func(bin string, env []string, args ...string) (string, bool) {
+					switch {
+					case len(args) == 5 && args[4] == pythonLayoutQuery:
+						return layout, true
+					case len(args) > 4 && args[4] == pipQuery:
+						pip++
+						got = args[5:slices.Index(args, "pip")]
+						if asked(args) == "-m pip --version" {
+							return "pip 26.3.1\n", true
 						}
-						if tc.name == "bad layout" {
-							return "private_marker", true, true
-						}
-						return cleanPythonLayout, true, true
+						return "global.uploaded-prior-to='P3D'\nglobal.only-binary=':all:'\n", true
+					case strings.Contains(bin, "python"):
+						t.Errorf("python3 %q", args)
 					}
-					normal++
-					if tool == "python3.12" {
-						out, ok := s.tools["python3"][args]
-						return out, ok, true
-					}
+					return run(bin, env, args...)
 				}
-				return "", false, false
 			}
 			r, _ := d631Run(t, s)
-			wantDiscovery := 1
-			switch tc.name {
-			case "adjacent", "adjacent-link", "resolved-override", "process-exe-link",
-				"cfg-link", "bin-cfg-link", "resolved-cfg-link", "cfg-redirect", "separator", "lookalike", "ambiguous-config", "carriage-return":
-				wantDiscovery = 0
+			if asks && (pip != 2 || strings.Join(got, " ") != "/usr "+tc.folders) || !asks && pip != 0 {
+				t.Errorf("%d questions to pip, folders %q", pip, got)
 			}
-			if discovery != wantDiscovery || (tc.block && normal != 0) || (!tc.block && normal != 2) {
-				t.Errorf("layout %d, normal %d", discovery, normal)
-			}
-			for _, name := range []string{"pip source-build blocking", "pip native age gate"} {
+			for _, name := range pipRows {
 				row := findRow(t, r, name)
-				if tc.block && (row.Status != StatusGAP || row.Evidence != EvidencePresent || !strings.Contains(row.Detail, "startup")) {
-					t.Errorf("%+v", row)
-				}
-				if !tc.block && row.Evidence != EvidenceParsed {
+				if asks {
+					note, noted := strings.CutPrefix(row.Detail, "Python's start files can change this: ")
+					note, _, _ = strings.Cut(note, "; ")
+					if row.Evidence != EvidenceParsed || noted != (tc.note != "") || noted && note != tc.note ||
+						name == "pip native age gate" && row.Status != map[bool]string{false: StatusOK, true: StatusWEAK}[noted] || row.Status == StatusGAP {
+						t.Errorf("%+v", row)
+					}
+				} else if row.Status != StatusGAP || row.Evidence != EvidencePresent || !strings.Contains(row.Detail, tc.folders) {
 					t.Errorf("%+v", row)
 				}
 			}
 			if strings.Contains(d54Text(t, r), "private_marker") {
-				t.Fatal("private value printed")
+				t.Error("private value printed")
 			}
 		})
+	}
+}
+
+// The two programs with the Python of this machine: no start file runs, and
+// pip gets the prefix and the folders that python3 -m pip has.
+func TestPythonStartFilesStayOff(t *testing.T) {
+	system, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	py, marker := home+"/env/bin/python3", home+"/marker"
+	run := func(args ...string) string {
+		cmd := exec.Command(py, args...)
+		cmd.Dir, cmd.Env = "/", []string{"HOME=" + home}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(home+"/env/pyvenv.cfg", "home = "+filepath.Dir(system)+"\ninclude-system-site-packages = true\n")
+	if err := os.Mkdir(filepath.Dir(py), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(system, py); err != nil {
+		t.Fatal(err)
+	}
+	// On AlmaLinux 8 the first of these folders is one of the system.
+	folders := strings.Fields(run("-c", "import site, sys; print(next(d for d in site.getsitepackages() if d.startswith(sys.prefix)), site.getusersitepackages())"))
+	for _, dir := range folders {
+		if !strings.HasPrefix(dir, home+"/") {
+			t.Fatalf("%s is not a folder of this test", dir)
+		}
+	}
+	hook := "import pathlib; pathlib.Path(" + strconv.Quote(marker) + ").touch()\n"
+	write(folders[1]+"/pip/__init__.py", "") // without it the system's own pip comes first
+	write(folders[1]+"/pip/__main__.py", "import site, sys; print(sys.prefix, site.USER_SITE, [d for d in dict.fromkeys(sys.path) if d.endswith('-packages')], sys.argv[1:])")
+	for _, dir := range folders {
+		for _, name := range []string{"a.pth", "sitecustomize.py", "usercustomize.py"} {
+			write(dir+"/"+name, hook)
+		}
+	}
+	want := run("-B", "-m", "pip", "a")
+	if err := os.Remove(marker); err != nil {
+		t.Fatal("control: ", err)
+	}
+	var l pythonLayout
+	if err := json.Unmarshal([]byte(run("-I", "-S", "-B", "-c", pythonLayoutQuery)), &l); err != nil {
+		t.Fatal(err)
+	}
+	got := run(append(append([]string{"-I", "-S", "-B", "-c", pipQuery, l.Prefix}, l.Sites...), "pip", "a")...)
+	if _, err := os.Lstat(marker); err == nil || got != want || !l.User || l.Exe != py || !strings.HasPrefix(got, home+"/env ") {
+		t.Errorf("marker %v\n got %s\nwant %s\n%+v", err, got, want, l)
+	}
+}
+
+// Without pip, its rows say which start files could have brought one.
+func TestNoPipStartFiles(t *testing.T) {
+	r, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"python3": {}}, files: map[string]string{"/home/u/site/a.pth": "/home/u/pip.whl\n", "/home/u/pip.whl": ""}})
+	if row := findRow(t, r, pipRows[0]); row.Status != StatusNA || row.Detail != "pip not found in Python's folders; Python's start files can change this: a.pth" {
+		t.Errorf("%+v", row)
 	}
 }
 

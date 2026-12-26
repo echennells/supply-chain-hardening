@@ -13,7 +13,7 @@ installation. Check the result for the operation you plan to use.
 | pip | [Python layout](#python-startup), then Python module version and pip configuration listing | Support for the cutoff and the applicable command settings. A source restriction in a file alone cannot establish enforcement. |
 | Go | Separate toolchain query, then environment JSON with the local toolchain pinned | The selected toolchain setting and checksum policy, including alternate module files and explicit workspaces. The local pin on the second command cannot establish the first. |
 | Composer | Tested archive or Linux launcher and implementation, plus trusted files | Compare nested policy, permissions, exceptions and session overrides against rules tested offline. Execution and PHP compatibility remain unobserved. |
-| Poetry | No package command | User and project settings, plus metadata for recognized virtual environments and Linux distribution launchers. Competing records or unconfirmed search paths prevent version attribution. Enforcement stays unconfirmed. |
+| Poetry | No package command | User settings, plus metadata for recognized virtual environments and Linux distribution launchers. Competing records or unconfirmed search paths prevent version attribution. Enforcement stays unconfirmed. |
 | Bun, uv, Bundler | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
 | Cargo, Deno, Maven, Gradle, NuGet | No package command | File and path evidence, with additional session checks for Cargo and NuGet. |
 
@@ -60,30 +60,60 @@ the command selected by the user's session.
 
 ## Python startup
 
-Before launching Python, sch checks both the selected executable and its
+Python runs files when it starts: `.pth` files with an `import` line,
+`sitecustomize`, `usercustomize`, and `.start` files since Python 3.15.
+setuptools, coverage, virtualenv, many Linux distributions and every editable
+install (`pip install -e`, `uv sync`) bring such files. sch verify runs none of
+them. It starts Python with `-I -S -B`, which switches them off:
+
+1. The first question is where Python looks for modules. Python's own `site`
+   module gives the answer, so the changes of Debian, Fedora and SUSE count
+   too. For this question every folder looks empty to `site`, so it finds no
+   start file. The answer has the user's own packages unless
+   `PYTHONNOUSERSITE` is set, and the folder of the environment, with its
+   `pip.conf`.
+2. Then sch gives Python those folders in the same order, and starts pip
+   twice, for its version and for its settings. That
+   is the pip that `python3 -m pip` starts, with the same settings. Measured
+   with Python 3.9 to 3.15 and pip 21 to 26, in environments of venv, uv,
+   virtualenv and conda and with the pip of Debian, Ubuntu, AlmaLinux, Fedora
+   and openSUSE.
+
+Between the two, sch looks at the folders. It leaves out a folder in a
+[project directory](../verify.md#it-never-runs-code-a-checkout-supplies). If
+pip itself lies in one, both pip rows are `GAP` and sch does not start it.
+
+What a start file changes in pip is not in pip's answer. It can switch the wait
+off, for example with `PIP_UPLOADED_PRIOR_TO=P0D`, or bring another pip. So sch
+reads these files, and both rows are at most `WEAK` if there is one that it does
+not know. They name up to three: `Python's start files can change this: a.pth,
+b.pth`. Read such a file. `python3 -m site` shows the folders, and `python3 -m
+pip config list` shows the settings with the start files, which it runs.
+
+These change nothing in pip, and sch knows them by their content:
+
+- the `sitecustomize.py` of Debian, Ubuntu and Homebrew, and Fedora's `abrt3.pth`
+- `_virtualenv.pth`, and coverage's `a1_coverage.pth`
+- the lines that setuptools writes for `distutils`, for namespace packages, and for
+  an editable install that has no `pip`, `sitecustomize` or `usercustomize`
+- a `.pth` file that only adds folders without a `sitecustomize` or `usercustomize`,
+  and without a pip that Python would find first
+
+A pip that Python finds only through a start file is not found, and the rows say
+so.
+
+Before it starts Python, sch checks both the selected executable and its
 resolved location for an adjacent `._pth` file. Such a file can change
 the search path and enable automatic site processing even with `-S`.
-It also checks the environment record `pyvenv.cfg` before the first
-query because Python can consult it during path initialization. If
-these checks pass, sch uses `-I -S -B` to ask the interpreter for the
-system and virtual environment layouts. It includes the user and
-system sites when enabled. A link at either startup configuration file leaves the
-layout unconfirmed, even if its target appears to be missing. Checks on
-these paths and the site directories reject lookups through `/proc` or
-process file descriptors. The site policy is independent of version
-metadata.
-A normal pip query on the selected interpreter can therefore see a
-user-installed pip and a virtual environment's own `pip.conf`.
+It also checks the environment record `pyvenv.cfg`, which Python reads even
+with `-S`. A link at either of them, or a record that is not clear, leaves both
+pip rows at `GAP`, and sch does not start Python. The same holds if the record
+names a Python in a project directory.
 
-The check bounds directory listings and reads of `.pth` files. It
-checks added paths for customization modules. A redirected record or
-a missing or redirected directory in a path entry leaves the result
-unconfirmed. Two distribution hooks
-have exceptions for specific file contents on root-trusted paths,
-Debian and Ubuntu's `sitecustomize.py` and `distutils-precedence.pth`.
-A local change, another package build or a tool such as an editable
-installer can leave the result unconfirmed. Check the installation
-independently before trusting its reported settings.
+sch does not start Poetry. It reads the files of the installation, with a limit
+on their number and size. A start file leaves the version of Poetry
+unconfirmed. The exceptions are Debian and Ubuntu's `sitecustomize.py` and
+`distutils-precedence.pth`, with specific contents on root-trusted paths.
 
 This check covers ordinary CPython layouts. It assumes a trusted
 interpreter, standard library and installed packages. It cannot

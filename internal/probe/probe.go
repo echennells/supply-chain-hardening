@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -349,9 +350,15 @@ func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[st
 		}
 	}
 
-	// Check remaining system npms.
+	// Check remaining system npms, and the one that the person starts: it can
+	// lie in a folder that is not among the candidates.
+	others := []string{first}
 	for _, p := range sys.npmBins {
-		if bin := search.resolveUserExec(p); bin != "" && bin != first {
+		others = append(others, search.resolveUserExec(p))
+	}
+	others = append(others, search.lookPath("npm", absPathEntries(env["PATH"])))
+	for i, bin := range others {
+		if i > 0 && bin != "" && !slices.Contains(others[:i], bin) {
 			if o, ok := search.query("npm", bin, childEnv, "--version"); ok {
 				lines = append(lines, headLine(o))
 			}
@@ -504,17 +511,41 @@ func runTool(bin string, childEnv []string, args ...string) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), toolTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = "/"
-	cmd.Env = childEnv
 	lw := &limitWriter{max: maxOutput}
-	cmd.Stdout = lw
-	cmd.Stderr = io.Discard
-	cmd.WaitDelay = toolWaitDelay
-	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	var err error
+	for _, argv := range [][]string{append([]string{bin}, args...), append([]string{"/bin/sh", bin}, args...)} {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = "/"
+		cmd.Env = childEnv
+		cmd.Stdout = lw
+		cmd.Stderr = io.Discard
+		cmd.WaitDelay = toolWaitDelay
+		if err = cmd.Run(); !errors.Is(err, syscall.ENOEXEC) || !hostForShell(bin) {
+			break
+		}
+	}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", false
 	}
 	return lw.buf.String(), true
+}
+
+// ForShell reports whether a file that the kernel does not start is a text for
+// a shell. Shells and execvp start such a file with /bin/sh. pnpm 12 is one if
+// its own install script was left out. A program for another kind of machine
+// has a NUL byte near its start.
+func ForShell(r *trust.Resolver, path string) bool {
+	p, err := r.Peek(path, 512)
+	return err == nil && len(p.Head) > 0 && !bytes.Contains(p.Head, []byte{0})
+}
+
+func hostForShell(path string) bool {
+	r, err := trust.System()
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	return ForShell(r, path)
 }
 
 type limitWriter struct {
@@ -931,6 +962,8 @@ func SkippedProtections(s render.Settings, r Result) []string {
 	if r.YarnVersion != nil {
 		if r.YarnVersion.Less(policy.MustVersion("2.0.0")) {
 			out = append(out, fmt.Sprintf("Yarn hardening: yarn %s is Yarn Classic and does not enforce the modern script or age settings", r.YarnVersion))
+		} else if !policy.YarnTakesAgeGate(r.YarnVersion) {
+			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s has none (needs 4.10.0+), and it refuses every command with a key that it does not know. Key omitted", r.YarnVersion))
 		} else if r.YarnVersion.Less(policy.MustVersion("4.10.0")) {
 			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s does not implement npmMinimalAgeGate (needs 4.10.0+; key is written and activates on upgrade)", r.YarnVersion))
 		}

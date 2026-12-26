@@ -379,6 +379,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		fmt.Fprintf(w, "        %d row(s) N/A — not requested by this host's configuration.\n", r.Result.NADesign)
 	}
 	if r.Result.NAAbsent > 0 {
-		fmt.Fprintf(w, "        %d row(s) N/A — tool or project config absent.\n", r.Result.NAAbsent)
+		fmt.Fprintf(w, "        %d row(s) N/A — tool absent.\n", r.Result.NAAbsent)
 	}
+	fmt.Fprintln(w, "\nThese are your own defaults. A project can change them, and sch verify does not look at one.")
 }

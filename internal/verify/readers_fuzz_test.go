@@ -55,15 +55,9 @@ func FuzzVerifierSettings(f *testing.F) {
 		_ = parseYAMLKeyVal(body, "BUNDLE_FROZEN")
 		yamlNames := []string{"enableScripts", "yarnPath", "registry"}
 		yamlKeys, _ := scanYAMLOrRCKeys([]byte(body), yamlNames)
-		jsonKeys, _ := scanComposerJSONOverrides([]byte(body))
 		for _, k := range yamlKeys {
 			if !slices.Contains(yamlNames, k) {
 				t.Fatal("YAML scanner returned an unrequested name")
-			}
-		}
-		for _, k := range jsonKeys {
-			if !slices.Contains([]string{"allow-plugins", "audit", "policy", "scripts", "secure-http"}, k) {
-				t.Fatal("JSON scanner returned an unrequested name")
 			}
 		}
 	})

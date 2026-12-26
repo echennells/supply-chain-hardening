@@ -120,12 +120,14 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	if py == "" || filepath.Base(bin) != "bin" || c.projectDir(bin) || c.pythonPathOverride(py) {
 		return nil
 	}
-	interp, err := r.OpenExec(py, pol)
+	// A file whose name is read, not a program that sch starts: OpenExec
+	// would refuse it in a home that is mounted nosuid.
+	interp, err := r.OpenFile(py, pol)
 	if err != nil {
 		return nil
 	}
 	defer interp.Close()
-	if c.projectDir(filepath.Dir(interp.Path())) {
+	if info := interp.Info(); !info.IsRegular() || info.Mode&0o111 == 0 || c.projectDir(filepath.Dir(interp.Path())) {
 		return nil
 	}
 	var rec poetryRecords
@@ -299,37 +301,4 @@ func poetryAge(data []byte, inherited int) (days int, valid bool) {
 	digits := strings.TrimPrefix(raw, "+")
 	n, err := strconv.Atoi(digits)
 	return n, err == nil && n >= 0 && strconv.Itoa(n) == digits
-}
-
-// Poetry loads poetry.toml beside the nearest pyproject.toml. Ignore
-// unrelated ancestors, and let the session override the project setting.
-func (c *runCtx) poetryProjectGap(want int) bool {
-	// Only the location of the project marker matters. It can exceed
-	// the config read limit, and HOME itself can contain the project.
-	dir := probe.CleanAbsEnv(c.opts.WorkDir)
-	if dir == "" || c.isRoot || c.skipWorkdir {
-		return false
-	}
-	for depth := 0; depth < 64; depth++ {
-		// A writable ancestor such as /tmp prevents a trusted read.
-		// Metadata alone can still establish absence. Never use it to
-		// authorize reading a policy that does exist.
-		_, markerErr := c.opts.Resolver.LookForChild(filepath.Join(dir, "pyproject.toml"))
-		if !isNotExist(markerErr) {
-			path := filepath.Join(dir, "poetry.toml")
-			if _, err := c.opts.Resolver.LookForChild(path); isNotExist(err) {
-				return false
-			} else if err != nil || markerErr != nil {
-				return true
-			}
-			data, ok := c.readUserFile(path)
-			days, valid := poetryAge(data, want)
-			return !ok || !valid || days < want
-		}
-		if dir == "/" {
-			return false
-		}
-		dir = filepath.Dir(dir)
-	}
-	return true
 }

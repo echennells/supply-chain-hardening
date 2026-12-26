@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -325,6 +326,13 @@ func atLeast(v *Version, min string) bool { return !v.Less(MustVersion(min)) }
 // `v == ” or v is version('4.0.0', '>=')`). v is nil when not found.
 func YarnHasHardenedMode(v *Version) bool { return v == nil || atLeast(v, "4.0.0") }
 
+// YarnTakesAgeGate: Yarn 2 refuses every command while its settings hold a key
+// that it does not know (MEASURED 2.4.1). Yarn 3.0.0 to 4.9 pass over
+// npmMinimalAgeGate, and Yarn 1 does not read the file.
+func YarnTakesAgeGate(v *Version) bool {
+	return v == nil || !atLeast(v, "2.0.0") || atLeast(v, "3.0.0")
+}
+
 // BunHasTextLockfile: saveTextLockfile for bun 1.2.0 and later, or not found
 // (templates/bunfig.toml.j2:2).
 func BunHasTextLockfile(v *Version) bool { return v == nil || atLeast(v, "1.2.0") }
@@ -388,8 +396,13 @@ func NpmWritesMinReleaseAge(vs []Version) bool { return npmWrites(vs, "11.10.0")
 // NpmWritesAllowGit is sch_npm_writes_allow_git (npm 11.9.0 knows allow-git).
 func NpmWritesAllowGit(vs []Version) bool { return npmWrites(vs, "11.9.0") }
 
-// NpmWritesIgnoreExtension reports whether ignore-extension=true should be
-// written without causing Unknown config warnings on npm 11.2..11.x (npm 12.0.0
-// introduced ignore-extension; P1R1-6). Written when no npm version is known,
-// when primary npm is older than 11.2.0, or when any npm found is >= 12.0.0.
-func NpmWritesIgnoreExtension(vs []Version) bool { return npmWrites(vs, "12.0.0") }
+// NpmWritesIgnoreExtension: npm 12.0.0 knows ignore-extension. npm 11.2 to 11.x
+// warns about it at every command, so it is left out as soon as one of those is
+// found and no npm 12. Which one is found first does not matter: that is often
+// an old npm of the distribution, which nobody uses.
+func NpmWritesIgnoreExtension(vs []Version) bool {
+	has := func(min string) bool {
+		return slices.ContainsFunc(vs, func(v Version) bool { return atLeast(&v, min) })
+	}
+	return has("12.0.0") || !has("11.2.0")
+}

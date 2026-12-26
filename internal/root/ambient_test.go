@@ -129,6 +129,7 @@ var purePkgs = map[string]string{
 	"io":              "interfaces and copying between values it is given",
 	"io/fs":           "file mode and error values; it opens nothing by itself",
 	"maps":            "map functions (Clone, Equal)",
+	"net/url":         "address parsing; it opens nothing",
 	"regexp":          "regular expressions",
 	"slices":          "slice functions",
 	"sort":            "sorting",
@@ -209,7 +210,7 @@ var ambientAllow = map[string]allow{
 	"os.Stdin":  {why: whyMain, in: inMain},
 	"os.Stdout": {why: whyMain, in: inMain},
 	"os.Stderr": {why: whyMain, in: inMain},
-	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove refusal under sudo (decision 1); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK"}},
+	"os.Getenv": {why: "SUDO_UID, DOAS_USER, PKEXEC_UID only pick sch apply/remove refusal under sudo (decision 1); GODEBUG, GOTRACEBACK only make a root run refuse (PL2-3); COMPOSER_HOME, CARGO_HOME, XDG_CONFIG_HOME are only named, in a note or a GAP row for root (root.Moved); nothing is taken from them", in: []string{"cmd/sch.cmdApply", "cmd/sch.cmdRemove", "cmd/sch.rootShell", "cmd/sch.runtimeEnvRefusal"}, constArg: 1, constVals: []string{"SUDO_UID", "DOAS_USER", "PKEXEC_UID", "GODEBUG", "GOTRACEBACK", "COMPOSER_HOME", "CARGO_HOME", "XDG_CONFIG_HOME"}},
 	"os.LookupEnv": {why: "HOME, in the caller's own half only (decision 16): where its files go; the caller's trust policy judges that directory before anything is written, and root-apply never comes here",
 		in: []string{"cmd/sch.callerHome"}, constArg: 1, constVals: []string{"HOME"}},
 	"os.Environ":  {why: "reads the invoking non-root user's environment for user-half tool probing (guarded by os.Geteuid() == 0; never reachable from root)", in: []string{"internal/probe.readUserEnv"}},
@@ -349,8 +350,9 @@ var ambientAllow = map[string]allow{
 	"unix.Attrlist.*":         {why: "the attribute request fgetattrlist(2) is given", in: []string{"internal/trust.aclOf"}},
 	"unix.ATTR_BIT_MAP_COUNT": {why: whyFlag}, "unix.ATTR_CMN_RETURNED_ATTRS": {why: whyFlag},
 	"unix.ATTR_CMN_EXTENDED_SECURITY": {why: whyFlag}, "unix.FSOPT_PACK_INVAL_ATTRS": {why: whyFlag},
-	"syscall.ENOSYS": {why: whyErrno},
-	"unix.Sysctl":    {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
+	"syscall.ENOEXEC": {why: whyErrno, in: []string{"internal/probe.runTool"}},
+	"syscall.ENOSYS":  {why: whyErrno},
+	"unix.Sysctl":     {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
 
 	// Paths resolved against the working directory: constant absolute only.
 	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",

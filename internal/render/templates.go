@@ -240,7 +240,12 @@ func yarnrc(w *writer, s Settings, d derived, f Facts) {
 # ignores the key with no warning (MEASURED 4.1.0, 4.9.4), and it becomes
 # active as soon as Yarn is upgraded. tasks/yarn.yml records the inert case.
 `)
-	w.line("npmMinimalAgeGate: ", itoa(policy.YarnMinimalAgeGate(d.h)))
+	if policy.YarnTakesAgeGate(f.Yarn) {
+		w.line("npmMinimalAgeGate: ", itoa(policy.YarnMinimalAgeGate(d.h)))
+	} else {
+		w.text(`# It is left out here: Yarn 2 refuses every command with a key it does not know.
+`)
+	}
 	w.line("enableScripts: ", tf(s.YarnEnableScripts))
 	w.text(`defaultSemverRangePrefix: ""
 enableTelemetry: false

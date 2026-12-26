@@ -138,6 +138,37 @@ For a project whose source you trust:
   and `harden.sh` do not.
 - Or upgrade uv to 0.12.6 or later.
 
+## pip and uv: PyTorch's index "does not provide upload-time metadata"
+
+pytorch.org gives you a line like this one:
+
+```
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+ERROR: Index https://download.pytorch.org/whl/cpu/torch/ does not provide upload-time metadata.
+```
+
+pip now waits until a release is old enough, and this index does not tell pip how old its
+files are. So pip takes nothing from there. It is the same with every index that gives no dates.
+With pip there is no way to keep the wait for such an index. Leave out your pip settings for
+this one command, and keep the block on builds:
+
+```
+env -u PIP_UPLOADED_PRIOR_TO PIP_CONFIG_FILE=/dev/null pip install --only-binary :all: --index-url https://download.pytorch.org/whl/cpu torch
+```
+
+Then nothing in this command waits, also not the packages that torch needs. uv can do better.
+
+`uv pip install torch --index-url ...` ends with "No solution found". uv finds the dates of torch
+there, but the packages that torch needs have none. Let uv take only PyTorch's own packages from
+that index, and the others from PyPI. The wait stays on:
+
+```
+uv pip install torch --torch-backend cpu
+```
+
+In a project, name the index under `[[tool.uv.index]]` with `explicit = true`, and torch under
+`[tool.uv.sources]`. `uv sync` then works. MEASURED on 2026-12-25 with pip 26.3.1 and uv 0.14.0.
+
 ## Yarn (Berry): `YN0028` in a project with no `yarn.lock`
 
 ```
@@ -157,6 +188,15 @@ Create the lockfile once, then commit it:
 
 After that, a plain `yarn install` passes. `yarn add` creates a lockfile
 without either.
+
+## Bun: "lockfile had changes, but lockfile is frozen"
+
+`~/.bunfig.toml` has `frozenLockfile = true`. So `bun add`, `bun remove` and
+`bun install` after a change in `package.json` fail this way (measured on Bun
+1.3.14, 1.4.5 and 1.5.0).
+
+Set `frozenLockfile = false` under `[install]` in the `bunfig.toml` of the project for
+the time of the change.
 
 ## Bundler: `bundle add` in a project with no `Gemfile.lock`
 
@@ -181,6 +221,12 @@ For one command instead:
 
 Either way, a later `bundle install` runs frozen against the new
 `Gemfile.lock` (measured on 2.6.7 and 4.0.24).
+
+`rails new` has the same trouble, but ends with exit 0. The `bundle install`
+that it starts has stopped, so gems are missing and `bundle exec` fails in the
+new app. Run `bundle install` in the app once more: by then it has a
+`Gemfile.lock`. Or start with `BUNDLE_FROZEN=false rails new app` (measured
+with Rails 8.1.4.1).
 
 ## Go: `golang.org/x/...@latest` on a distro Go older than 1.26
 

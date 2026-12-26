@@ -115,7 +115,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		f.dryRun = true
 		p, ex, _, _, err := userHalf(r, f, nil)
 		if err == nil {
-			rep, err = verify.RunRootHome(r, ex.Home, p, opts.Now)
+			rep, err = verify.RunRootHome(r, ex.Home, p, opts.Now, rootShell())
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "sch verify: %v\n", err)
@@ -136,6 +136,8 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}
+		} else {
+			opts.RootShell = rootShell()
 		}
 
 		rep = verify.Run(opts)

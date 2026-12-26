@@ -55,7 +55,6 @@ func YarnProbeEnv(r *trust.Resolver, pol trust.Policy, home, xdg string, child [
 	}
 	if ignore != nil {
 		settings.ignored = *ignore
-		settings.fixedIgnore = *ignore
 	}
 	if settings.selected && !settings.ignored {
 		return nil, nil
@@ -123,18 +122,8 @@ func yarnScopeSuffix(line string) string {
 // YarnStartup records only whether the neutral query can differ from
 // the user's session. It retains no file contents, names or values.
 type YarnStartup struct {
-	selected, ignored, seenIgnore, fixedIgnore bool
-	DynamicAge, DynamicScripts                 bool
-}
-
-// ProjectMayDelegate reports whether a project could reactivate a path
-// that was ignored in the neutral directory.
-func (y *YarnStartup) ProjectMayDelegate(data []byte) bool {
-	if !y.selected || y.fixedIgnore {
-		return false
-	}
-	var project YarnStartup
-	return !project.read(data, true) || (project.seenIgnore && !project.ignored)
+	selected, ignored, seenIgnore bool
+	DynamicAge, DynamicScripts    bool
 }
 
 // A setting expanded from the environment can give a different answer

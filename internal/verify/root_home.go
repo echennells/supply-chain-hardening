@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ const rootHomeScope = "in root's home only"
 // RunRootHome compares the built-in root home plan with its personal record.
 // Only the planner supplies file names. There is no discovery or execution
 // of tools here, even when the report contains a matching file for a tool.
-func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time) (Report, error) {
+func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time, shell map[string]string) (Report, error) {
 	pol := trust.RootCallerReadOnly()
 	h, err := r.OpenDir(home, pol)
 	if err != nil {
@@ -94,6 +95,11 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time) (R
 			seen[tool] = true
 			rep.add(StatusGAP, EvidencePresent, tool+" runtime settings", "Could not confirm because root runs no package tools. Where possible, run sch verify as the non-root account that uses the tool.", rowMeta{class: ClassToolchain, skipTools: true})
 		}
+	}
+	for _, why := range root.Moved(shell, func(path string) bool {
+		return slices.ContainsFunc(p.Steps, func(s plan.Step) bool { return s.Dest == path })
+	}) {
+		rep.add(StatusGAP, EvidenceStatic, rootMovedRow, why, file)
 	}
 	rep.Result = ComputeResult(rep.Rows, rep.meta)
 	return rep, nil

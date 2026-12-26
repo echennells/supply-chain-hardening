@@ -50,6 +50,10 @@ type Options struct {
 	ApplyRun        bool
 	ReleaseAgeHours int // >0 overrides recorded intent window
 
+	// RootShell is for root alone: the few variables that root.Moved
+	// names. Root takes nothing else from its caller, and opens nothing there.
+	RootShell map[string]string
+
 	// Non-root test injection hooks. Both must be set to simulate non-root when
 	// os.Geteuid() == 0; always ignored when EUID == 0.
 	Env       map[string]string
@@ -61,7 +65,6 @@ type runCtx struct {
 	opts             Options
 	isRoot           bool
 	rootHost         string
-	physicalHome     string // boundary for physical checkout walks only
 	env              map[string]string
 	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
 	searchPath       []string
@@ -85,7 +88,6 @@ type runCtx struct {
 	wantPnpmRC       bool
 	checkedTools     map[string]string // tool -> virtual path graded
 	yarnCorepack     bool              // a followed Yarn path reaches Corepack
-	yarnShimActive   bool              // direct or explicitly delegated, not merely a possible fallback
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
@@ -124,7 +126,6 @@ type runCtx struct {
 	projects    *probe.ProjectPaths
 	d66         map[string]string
 	report      *Report
-	skipWorkdir bool
 	foundGradle bool
 	foundMaven  bool
 }
@@ -198,7 +199,6 @@ func Run(opts Options) Report {
 	if isRoot {
 		c.env = nil
 		c.runTool = func(string, []string, ...string) (string, bool) { return "", false }
-		c.skipWorkdir = true
 	} else {
 		if opts.Env != nil {
 			c.env = opts.Env
@@ -228,7 +228,6 @@ func Run(opts Options) Report {
 		// where the shell would run none, stay ones it trusts.
 		c.projects = probe.NewProjectPaths(opts.Resolver, opts.Home, opts.WorkDir)
 		c.opts.WorkDir = c.projects.WorkDir
-		c.physicalHome = c.projects.PhysicalHome
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
@@ -392,7 +391,7 @@ func (c *runCtx) checkOutsideIDMapNote() {
 // to V3_ROOT_WRITE_FILES and V3_WRAPPER_DIRS so root obeys decision 1 and v3-deny.
 func (c *runCtx) runRootChecks() {
 	c.report.add(StatusWEAK, EvidencePresent, "root zero-exec mode",
-		"No package tools were run. Root checks system files and tool directory ownership only. Run sch verify as a normal user for tool readback, shell environment checks, project overrides and the /usr/local/lib/node_modules scan",
+		"No package tools were run. Root checks system files and tool directory ownership only. Run sch verify as a normal user for tool readback, shell environment checks and the /usr/local/lib/node_modules scan",
 		rowMeta{skipTools: true})
 
 	if c.sysRecErr != nil {
@@ -413,8 +412,37 @@ func (c *runCtx) runRootChecks() {
 	c.checkRootToolOwnership(false)
 	c.checkSystemNpmrcCredentials()
 	c.checkRootConfigFiles()
+	c.checkRootMoved()
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
+}
+
+const rootMovedRow = "root's shell variables"
+
+// checkRootMoved says which settings in root's home a variable leaves unread.
+// Without a record of them there is nothing to say.
+func (c *runCtx) checkRootMoved() {
+	recorded := func(path string) bool { _, ok := c.sysRec.Files[path]; return ok }
+	if !recorded(root.RootHome + "/.yarnrc.yml") {
+		return
+	}
+	// What sch wrote for root as for any person is in a record in the home. With
+	// sudo that can be the home of somebody else, where root looks at nothing.
+	home := c.opts.RootShell["HOME"]
+	var own root.Record
+	err := errors.New("not root's home")
+	if home == root.RootHome {
+		var raw []byte
+		if raw, err = probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, UserRecordPath(filepath.Join(home, ".config")), 1<<20); err == nil {
+			own, err = root.ParseRecord(raw)
+		}
+	}
+	for _, why := range root.Moved(c.opts.RootShell, func(path string) bool {
+		_, mine := own.Files[path]
+		return mine || recorded(path) || err != nil && !isNotExist(err) && within(path, home)
+	}) {
+		c.report.add(StatusGAP, EvidenceStatic, rootMovedRow, why, rowMeta{class: ClassConfig, skipTools: true})
+	}
 }
 
 // checkRootRecordHashes, as root, compares each config file root's record
@@ -1155,6 +1183,11 @@ func (c *runCtx) checkRedirectEnvVars() {
 	setTrim := func(v string) bool { return strings.TrimSpace(v) != "" }
 	for _, name := range redirectEnvVars {
 		flag(name, set)
+	}
+	for _, name := range certificateEnv { // git's have no family that names them
+		if strings.HasPrefix(name, "GIT_") {
+			flag(name, set)
+		}
 	}
 	// Decisions 55 and 58: switches that make a tool run other code or read
 	// a settings file verify does not (codeswitch.go).
@@ -1925,8 +1958,11 @@ func (c *runCtx) nodeCacheToolFound() bool {
 	if c.checkedTools["npm"] != "" || c.checkedTools["yarn"] != "" {
 		return true
 	}
-	if c.checkedTools["pnpm"] == "" {
-		return false
-	}
+	return c.checkedTools["pnpm"] != "" && c.pnpmOnNode()
+}
+
+// pnpmOnNode reports whether node runs the pnpm found: 12 is a native
+// program, unless Corepack starts it.
+func (c *runCtx) pnpmOnNode() bool {
 	return c.pnpmVer == nil || c.pnpmVer.Less(policy.MustVersion("12.0.0")) || corepackFound(c, "pnpm age gate")
 }

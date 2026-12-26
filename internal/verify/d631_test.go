@@ -176,7 +176,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 				*s.ran = append(*s.ran, strings.TrimPrefix(bin, dir))
 			}
 			mu.Unlock()
-			a := strings.Join(args, " ")
+			a := asked(args)
 			if s.answer != nil {
 				if out, ok, done := s.answer(tool, env, a); done {
 					return out, ok
@@ -287,25 +287,25 @@ var d631Need = []string{
 	"go checksum verification", "go toolchain switching", "composer config in effect",
 }
 
-// Decision 63.1: an unknown Git variable can affect all tools. It
-// makes every OK gate row WEAK, naming it (never its value), and the
+// Decision 63.1: a Git variable that picks a program can affect all tools.
+// It makes every OK gate row WEAK, naming it (never its value), and the
 // unvouched row names it for every tool found. CONTROL: on 4645c54 every row
 // stays OK and there is no unvouched row.
 func TestD631_UnvouchedMakesGateRowsWeak(t *testing.T) {
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
-	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_ZZV_UNLISTED_NAME": "/work/zzv-value"}))
+	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_SSH_COMMAND": "/work/zzv-value"}))
 	if strings.Contains(d54Text(t, rep), "zzv-value") {
 		t.Error("a value is printed")
 	}
 	for _, p := range d631GateOK(base) {
 		r := zfu3Row(rep, p)
-		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "GIT_ZZV_UNLISTED_NAME") || pre631(r) != zfu3Row(base, p) {
+		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "GIT_SSH_COMMAND") || pre631(r) != zfu3Row(base, p) {
 			t.Errorf("%q: %+v, want WEAK naming the variable around %q", p, r, zfu3Row(base, p).Detail)
 		}
 	}
 	u := zfu3Row(rep, "env unvouched variables")
-	if u.Status != StatusWEAK || !strings.Contains(u.Detail, "GIT_ZZV_UNLISTED_NAME (every tool found)") {
+	if u.Status != StatusWEAK || !strings.Contains(u.Detail, "GIT_SSH_COMMAND (every tool found)") {
 		t.Errorf("unvouched row: %+v", u)
 	}
 	// Rows that are not a tool's gate keep their status.
@@ -415,8 +415,10 @@ func TestD631_VouchedSessionStaysOK(t *testing.T) {
 }
 
 // Decision 63.1: an entry with a condition vouches only for the values it
-// takes; any other value is unvouched (or named by its own row), and the
-// gate rows are WEAK. CONTROL: on 4645c54 the gate rows are OK for most.
+// takes. At any other value a name that can change an install makes the gate
+// rows WEAK (CONTROL: on 4645c54 they are OK for most), and one that cannot
+// is only named (CONTROL: with the rule before 25 December 2026 it made every
+// gate row WEAK).
 func TestD631_VouchedValuesOnly(t *testing.T) {
 	s := d631All(t)
 	s.prep = func(tr *testfs.Tree) {
@@ -428,11 +430,21 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 	base := d631Base(t, s, d631Need...)
 	for _, tc := range []struct{ name, val string }{
 		{"TZ", "/work/zzv-tz"}, {"TZ", ":/work/zzv-tz"}, {"TZ", "Etc/../../work/zzv"},
-		{"LANG", "/work/zzv-locale"}, {"LC_ALL", "/work/zzv-locale"}, {"TERM", "../zzv"}, {"SHELL", "/home/u/zzv-sh"},
-		{"LESS", "+!zzv"}, {"LESS", "--lesskey-file=zzv"}, {"LESSOPEN", "| /home/u/zzv-sh %s"}, {"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"},
-		{"XDG_CONFIG_HOME", "/work/zzv-config"}, {"XDG_RUNTIME_DIR", "/tmp/zzv-mine"}, {"TEMPDIR", "/tmp/zzv-mine"},
-		{"ZDOTDIR", "/work/zzv"},
-		{"TERM_SESSION_ID", "w0t0p0:../zzv"}, {"HOME", "/work/zzv-home"},
+		{"LANG", "/work/zzv-locale"}, {"LC_ALL", "/work/zzv-locale"}, {"TERM", "../zzv"},
+		{"LESS", "+!zzv"}, {"LESS", "--lesskey-file=zzv"}, {"LESSOPEN", "| /home/u/zzv-sh %s"},
+		{"XDG_RUNTIME_DIR", "/tmp/zzv-mine"}, {"TEMPDIR", "/tmp/zzv-mine"}, {"TERM_SESSION_ID", "w0t0p0:../zzv"},
+	} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
+		if strings.Contains(d54Text(t, rep), "zzv") {
+			t.Errorf("%s=%s: a value is printed", tc.name, tc.val)
+		}
+		if !invNames(zfu3Row(rep, "env other variables").Detail, tc.name) || !slices.Equal(d631GateOK(rep), d631GateOK(base)) {
+			t.Errorf("%s=%s: %+v, want it only named", tc.name, tc.val, zfu3Row(rep, "env other variables"))
+		}
+	}
+	for _, tc := range []struct{ name, val string }{
+		{"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"}, {"XDG_CONFIG_HOME", "/work/zzv-config"}, {"SHELL", "/home/u/zzv-sh"},
+		{"ZDOTDIR", "/work/zzv"}, {"HOME", "/work/zzv-home"},
 	} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		// A file row names the file it read (ZFU2f-9), so a config
@@ -459,14 +471,13 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 			t.Errorf("%s=%s: no gate row is WEAK naming it", tc.name, tc.val)
 		}
 	}
-	// The temporary directory where no node tool is found (nothing names
-	// it): every tool's rows.
+	// The temporary directory matters to node's compile cache only.
 	gs := d631Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
 	gbase := d631Base(t, gs, "go toolchain switching")
 	for _, v := range []string{"/work/zzv", "/tmp/user/1000"} {
 		rep, _ := d631Run(t, d631With(gs, map[string]string{"TMPDIR": v}))
 		r := zfu3Row(rep, "go toolchain switching")
-		if want := v == "/work/zzv"; (r.Status == StatusWEAK && strings.Contains(r.Detail, "TMPDIR")) != want || !want && r != zfu3Row(gbase, "go toolchain switching") {
+		if r != zfu3Row(gbase, "go toolchain switching") || zfu3Row(rep, "env unvouched variables").Detail != "" {
 			t.Errorf("go only, TMPDIR=%s: %+v", v, r)
 		}
 	}
@@ -487,11 +498,15 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 			t.Errorf("%s: %+v, want it vouched", k, r)
 		}
 	}
-	// PKG_CONFIG_PATH (setup-python's) only where each entry is absolute.
+	// PKG_CONFIG_PATH (setup-python's) is silent only where each entry is
+	// absolute.
 	for v, want := range map[string]bool{"/opt/hostedtoolcache/Python/3.13.1/x64/lib/pkgconfig": true, "/usr/lib/pkgconfig:lib/pkgconfig": false, "/usr/lib/pkgconfig:": false} {
 		rep, _ := d631Run(t, d631With(gs, map[string]string{"PKG_CONFIG_PATH": v}))
-		if r := zfu3Row(rep, "go toolchain switching"); (r == zfu3Row(gbase, "go toolchain switching")) != want {
-			t.Errorf("PKG_CONFIG_PATH=%q: %+v, want vouched %v", v, r, want)
+		if r := zfu3Row(rep, "go toolchain switching"); r != zfu3Row(gbase, "go toolchain switching") {
+			t.Errorf("PKG_CONFIG_PATH=%q: %+v", v, r)
+		}
+		if got := !invNames(zfu3Row(rep, "env other variables").Detail, "PKG_CONFIG_PATH"); got != want {
+			t.Errorf("PKG_CONFIG_PATH=%q: vouched %v, want %v", v, got, want)
 		}
 	}
 	// A command run over ssh (sshd starts the login shell with -c) or by
@@ -770,6 +785,24 @@ var d631OldNpm = map[string]string{
 	"config list --logs-dir=/dev/null/x --logs-max=0": "ignore-scripts = false\nmin-release-age = 2\n",
 }
 
+// Another account's sch apply gives this shell variables that protect. npm's
+// own settings do not, so the rows stay gaps, and say what a variable does.
+func TestNpmOnlyInThisShell(t *testing.T) {
+	npm := maps.Clone(d631OldNpm)
+	for k, v := range npm {
+		npm[k] = strings.NewReplacer(`"min-release-age":2`, `"min-release-age":null`, "min-release-age = 2", "min-release-age = null").Replace(v)
+	}
+	for _, env := range []map[string]string{nil, {"NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_MIN_RELEASE_AGE": "2"}} {
+		r, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"npm": npm}, env: env})
+		for _, name := range []string{"npm lifecycle scripts blocked", "npm age gate"} {
+			row := findRow(t, r, name)
+			if row.Status != StatusGAP || strings.Contains(row.Detail, "a variable protects this shell") != (env != nil) {
+				t.Errorf("%v: %+v", env, row)
+			}
+		}
+	}
+}
+
 // Decision 63.1: verify follows a version manager's release selector that
 // names releases installed under the shim's own root: it passes it into its
 // clean run of the shim, and the rows describe the release that runs (here
@@ -1030,12 +1063,12 @@ func TestD631_EachToolsPlatformdirs(t *testing.T) {
 // characters, so the unvouched row puts the names first. CONTROL: on
 // 4645c54 there is no such row.
 func TestD631_TableShowsTheNames(t *testing.T) {
-	rep, _ := d631Run(t, d631With(d631All(t), map[string]string{"GIT_ZZV_A": "1"}))
+	rep, _ := d631Run(t, d631With(d631All(t), map[string]string{"GIT_SSH": "1"}))
 	var b strings.Builder
 	FormatTable(&b, rep, FormatOptions{})
 	for _, line := range strings.Split(b.String(), "\n") {
 		if strings.Contains(line, "env unvouched variables") {
-			if !strings.Contains(line, "GIT_ZZV_A (every tool found)") {
+			if !strings.Contains(line, "GIT_SSH (every tool found)") {
 				t.Errorf("table line %q", line)
 			}
 			return

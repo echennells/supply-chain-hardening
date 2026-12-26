@@ -200,6 +200,64 @@ func TestBareRootPassiveUsrEtcNpmrcAndPreflightSummary(t *testing.T) {
 	}
 }
 
+// An image can set a variable with which root's Composer reads its settings
+// somewhere else. sch says so, and verify counts it as a gap.
+func TestRootShellVariables(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, option := range []string{"", "--home-only"} {
+		clearPrivEnv(t)
+		tr := fakeHost(t)
+		command := func(name string) string {
+			args := []string{"sch", name}
+			if option != "" {
+				args = append(args, option)
+			}
+			_, out, errs := runSch("", args...)
+			return out + errs
+		}
+		const says, row = "COMPOSER_HOME is set in root's shell, so Composer will not read", "GAP    STATIC      root's shell variables"
+		t.Setenv("COMPOSER_HOME", "/tmp")
+		if out := command("apply"); !strings.Contains(out, "note: "+says) {
+			t.Errorf("apply %s:\n%s", option, out)
+		}
+		if tr.Exists("/tmp/config.json") {
+			t.Error("sch wrote to the folder that the variable names")
+		}
+		if out := command("verify"); !strings.Contains(out, row) {
+			t.Errorf("verify %s:\n%s", option, out)
+		}
+		t.Setenv("COMPOSER_HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config"))
+		if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun will not read") {
+			t.Errorf("verify %s, Bun:\n%s", option, out)
+		}
+		if option == "" { // sudo can keep the home of the person, and root reads no record there
+			const at = ".config/supply-chain-hardening/record.json"
+			record, ok := tr.Read(root.RootHome + "/" + at)
+			if !ok {
+				t.Fatal("no record in root's home")
+			}
+			tr.Dir("/home/u", 0, 0, 0o755) // or root refuses the record because of the owner
+			tr.Dir("/home/u/.config", 0, 0, 0o755)
+			tr.Dir("/home/u/.config/supply-chain-hardening", 0, 0, 0o755)
+			tr.File("/home/u/"+at, record, 0, 0, 0o644)
+			mine := homeOf
+			homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
+			t.Setenv("XDG_CONFIG_HOME", "/home/u/.config")
+			if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun will not read") {
+				t.Errorf("verify read the record in another home:\n%s", out)
+			}
+			homeOf = mine
+		}
+		t.Setenv("XDG_CONFIG_HOME", "")
+		for _, name := range []string{"apply", "verify"} {
+			if out := command(name); strings.Contains(out, "root's shell") {
+				t.Errorf("%s %s without the variable:\n%s", name, option, out)
+			}
+		}
+	}
+}
+
 func TestUserPreflightNotesUnreadableRootHome(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)

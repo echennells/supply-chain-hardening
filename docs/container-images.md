@@ -52,6 +52,44 @@ it writes nothing outside `HOME` there (cell `uid-without-passwd`). When it hard
 Gradle, the env file `harden.sh` leaves also pins `GRADLE_USER_HOME` to the directory it
 wrote, so sourcing it as another user points Gradle at the build user's.
 
+## With `sch apply` instead of `harden.sh`
+
+The sections on this page describe `harden.sh`. A build can use the Go program just as
+well:
+
+```dockerfile
+RUN sch apply                  # as root: /etc, the env layer and the files in /root
+USER node
+RUN sch apply --home-only      # as the user that the image runs as
+RUN sch verify --fail-on=config
+```
+
+- **Run it as each user that installs packages.** `sch apply` as root protects root, and
+  every account only where a tool reads a file in `/etc`: pip, uv, and the npm of Debian
+  and Ubuntu. The npm of the node images does not read `/etc/npmrc`. After `sch apply`
+  as root alone, `sch verify` as `node` shows a GAP for npm (MEASURED, node:24-slim).
+- **Some images set a variable that moves a tool's settings.** Root's `sch apply` writes
+  below root's home and does not follow these variables. It names them in a note, and
+  root's `sch verify` shows a GAP, `root's shell variables`:
+
+  | Variable | Tool | Set by |
+  |---|---|---|
+  | `COMPOSER_HOME` | Composer | composer:2, to `/tmp` |
+  | `CARGO_HOME` | Cargo | rust, to `/usr/local/cargo` |
+  | `XDG_CONFIG_HOME` | Bun, Go, pnpm, Poetry, Composer | your own image, or the platform |
+
+  In composer:2 a plain `composer require` took a release that was a few hours old after
+  `sch apply`, and an older one without the variable. Set the variable to the folder in
+  root's home into which `sch apply` writes; its output names the file. In composer:2 that is
+  `ENV COMPOSER_HOME=/root/.composer`, on an ordinary Ubuntu, SLES or Azure Linux
+  `/root/.config/composer`. For
+  Bun only an image without `XDG_CONFIG_HOME` helps.
+  For a user other than root, `sch apply` follows a variable that names a folder of that
+  user, and `sch verify` names the others.
+- `sch apply` writes no wrappers.
+- The cutoffs of uv and pip are dates here too, so what is said below about rebuilding
+  counts here as well.
+
 ## Load the env layer with an entrypoint
 
 A container's `CMD` loads no env layer: nothing sources `/etc/profile.d` or the env file

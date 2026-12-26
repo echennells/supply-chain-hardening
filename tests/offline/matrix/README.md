@@ -92,8 +92,8 @@ the expected selection independent of the hour the job starts.
   then the age grade from inside the matching project. The package name
   is the only difference in the project setting. The fixture uses a
   project `.npmrc`, `pnpm-workspace.yaml` or `.yarnrc.yml` as appropriate.
-  Compare the grade with the actual install. Recognition of an exception
-  in a file cannot establish whether the tool implements it.
+  The grade is about the account's own settings. So it is the same as in the
+  clean home, also where the project's exception lets the young release in.
 - **Publication dates in pnpm** get an additional run in a project with
   `minimumReleaseAgeIgnoreMissingTime: false`. The `REQUIRE_TIME` values
   show selection with all dates present, all dates absent and the newest
