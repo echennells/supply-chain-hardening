@@ -101,8 +101,10 @@ These change nothing in pip, and sch knows them by their content:
 
 Homebrew's `sitecustomize.py` puts Homebrew's shared folder, such as
 `/opt/homebrew/lib/python3.14/site-packages`, in place of the one in its Python
-package. sch reads the two names in that file and does the same. It knows the file
-by its first line and by that change, and only if it does not mention pip.
+package, or after it in some environments. sch reads the two names in that file,
+does the same, and reads the start files of both folders. It knows the file by its
+first line and by that change, and only if it does not mention pip. The file of
+Homebrew's Python 3.11 and older is another one, so the pip rows name it there.
 
 A pip that Python finds only through a start file is not found, and the rows say
 so.

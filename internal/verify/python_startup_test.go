@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-const cleanPythonLayout = `{"exe":"/usr/bin/python3","prefix":"/usr","lib":["/usr/lib/python3.12"],"sites":["/home/u/site","/usr/lib/python3/dist-packages"],"user":true}`
+const cleanPythonLayout = `{"exe":"/usr/bin/python3","prefix":"/usr","lib":["/usr/lib/python3.12"],"sites":["/home/u/site","/usr/lib/python3/dist-packages"],"user":true,"base":true}`
 
 // asked is how the tests name a command of verify: the start of pip without
 // Python's start files reads as "-m pip".
@@ -72,7 +72,8 @@ func TestPipWithoutStartFiles(t *testing.T) {
 		{name: "Homebrew", files: entries{lib + "sitecustomize.py": brewed, "/opt/brew/site-packages/pip/__main__.py": "", dist + "pip/__main__.py": ""}, folders: "/home/u/site /opt/brew/site-packages"},
 		{name: "Homebrew with start files", files: entries{lib + "sitecustomize.py": brewed, "/opt/brew/site-packages/a.pth": hook, dist + "b.pth": hook}, folders: "/home/u/site /opt/brew/site-packages", note: "a.pth, b.pth"},
 		{name: "Homebrew with pip only in the other folder", files: entries{lib + "sitecustomize.py": brewed, git: "", "/home/u/proj/pip/__main__.py": ""}, links: entries{dist + "pip": "/home/u/proj/pip"}, folders: "/home/u/site /opt/brew/site-packages"},
-		{name: "Homebrew in an environment", files: entries{lib + "sitecustomize.py": brewed}, layout: []string{`,"/usr/lib/python3/dist-packages"`, ""}, folders: "/home/u/site"},
+		{name: "Homebrew in an environment", files: entries{lib + "sitecustomize.py": brewed}, layout: []string{`,"/usr/lib/python3/dist-packages"],"user":true,"base":true`, "]"}, folders: "/home/u/site"},
+		{name: "Homebrew in an environment with its packages", files: entries{lib + "sitecustomize.py": brewed, "/opt/brew/site-packages/a.pth": hook, "/opt/brew/opt/b.pth": hook}, layout: []string{`"/usr/lib/python3/dist-packages"`, `"/opt/brew/opt"`}, folders: "/home/u/site /opt/brew/opt /opt/brew/site-packages", note: "b.pth, a.pth"},
 		{name: "Homebrew's change in another file", files: entries{lib + "sitecustomize.py": strings.TrimPrefix(brewed, brewSitecustomize)}, folders: all, note: "sitecustomize.py"},
 		{name: "a new text of Homebrew", files: entries{lib + "sitecustomize.py": brewSitecustomize + "import os\n"}, folders: all, note: "sitecustomize.py"},
 		{name: "nearly ordinary files", files: entries{dist + "sitecustomize.py": aptSitecustomize + "\n" + hook, dist + "distutils-precedence.pth": setuptools + hook, dist + "n.pth": strings.TrimSpace(namespace) + ";" + hook}, folders: all,
@@ -234,11 +235,9 @@ func TestPythonStartFilesStayOff(t *testing.T) {
 	}
 	for _, dir := range l.Lib { // on a Mac with Homebrew: its real file
 		b, _ := os.ReadFile(dir + "/sitecustomize.py")
-		sites, _, ok := brewSites(string(b), l.Sites)
-		if ok != strings.HasPrefix(string(b), brewSitecustomize) {
+		if _, ok := l.brewSites(string(b)); ok != strings.HasPrefix(string(b), brewSitecustomize) {
 			t.Errorf("Homebrew's file is not known: %s", b)
 		}
-		l.Sites = sites
 	}
 	got := run(append(append([]string{"-I", "-S", "-B", "-c", pipQuery, l.Prefix}, l.Sites...), "pip", "a")...)
 	if _, err := os.Lstat(marker); err == nil || got != want || !l.User || l.Exe != py || !strings.HasPrefix(got, home+"/env ") {

@@ -30,12 +30,13 @@ lib = sys.path[:]
 os.listdir = os.scandir = lambda *_: []
 site.ENABLE_USER_SITE = "PYTHONNOUSERSITE" not in os.environ
 site.addsitepackages(site.addusersitepackages(site.venv(set(lib))))
-print(json.dumps(dict(exe=sys.executable, prefix=sys.prefix, lib=lib, sites=sys.path[len(lib):], user=site.ENABLE_USER_SITE)))`
+print(json.dumps(dict(exe=sys.executable, prefix=sys.prefix, lib=lib, sites=sys.path[len(lib):], user=site.ENABLE_USER_SITE, base=sys.base_prefix in site.PREFIXES)))`
 
 type pythonLayout struct {
 	Exe, Prefix string
 	Lib, Sites  []string // in the order of Python's search path
 	User        bool     // Python also looks for a usercustomize
+	Base        bool     // no environment, or one with the packages of its Python
 }
 
 // Start pip as python3 -m pip does, with the folders that sch has looked at
@@ -214,24 +215,27 @@ else:
 
 // Homebrew's file begins like this. The rest differs between versions. It puts
 // the folder that all of Homebrew's packages share in place of the one of the
-// Python package itself, and runs the .pth files of both.
+// Python package itself, and runs the .pth files of both. An environment can
+// name the latter in another way (on Linux). Then the shared one comes last.
 const brewSitecustomize = "# This file is created by Homebrew and is executed on each python startup.\n"
 
 var brewFolders = regexp.MustCompile(`(?m)^ +sys\.path = \[p\.replace\('(/[^'\\\n]+)', '(/[^'\\\n]+)'\) for p in sys\.path\]$`)
 
-// brewSites makes the same change in sites. replaced is the folder that is not
+// brewSites makes the same change in l.Sites. replaced is the folder that is not
 // in Python's path any more. ok is false for a text that is not Homebrew's, or
 // that names pip.
-func brewSites(text string, sites []string) (changed []string, replaced string, ok bool) {
+func (l *pythonLayout) brewSites(text string) (replaced string, ok bool) {
 	m := brewFolders.FindStringSubmatch(text)
 	if m == nil || !strings.HasPrefix(text, brewSitecustomize) || strings.Contains(strings.ToLower(text), "pip") {
-		return sites, "", false
+		return "", false
 	}
-	changed = slices.Clone(sites)
-	if i := slices.Index(changed, m[1]); i >= 0 {
-		changed[i], replaced = m[2], m[1]
+	if i := slices.Index(l.Sites, m[1]); i >= 0 {
+		l.Sites[i], replaced = m[2], m[1]
 	}
-	return changed, replaced, true
+	if l.Base && !slices.Contains(l.Sites, m[2]) {
+		l.Sites = append(l.Sites, m[2])
+	}
+	return replaced, true
 }
 
 var harmlessImport = regexp.MustCompile(`^(?:` +
@@ -271,7 +275,7 @@ func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
 		return false
 	}
 	if name == "sitecustomize.py" {
-		_, _, brew := brewSites(text, nil)
+		_, brew := new(pythonLayout).brewSites(text)
 		return brew || strings.TrimSpace(text) == aptSitecustomize
 	}
 	// Releases of Python differ on what ends a line, so leave odd ones alone.
@@ -345,7 +349,7 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 	var replaced string // Python runs its .pth files and does not look for pip there
 	for _, dir := range l.Lib {
 		if text, ok := c.smallText(filepath.Join(dir, "sitecustomize.py")); ok && pythonPath(dir) {
-			if l.Sites, replaced, ok = brewSites(text, l.Sites); ok {
+			if replaced, ok = l.brewSites(text); ok {
 				break
 			}
 		}
