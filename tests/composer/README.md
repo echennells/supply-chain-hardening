@@ -57,9 +57,13 @@ version marked abandoned, and whether the synthetic pre-update script ran
 when asked to skip it. The control requires the script to run when allowed.
 
 The releases are ten, four and one day old, from 1.0.0 to 1.2.0.
-Composer 2.9.0 rejected the entire set in the abandoned-package test.
+With the settings sch writes, Composer must choose the abandoned 1.2.0
+and name it in its output. The control adds `audit.block-abandoned`,
+which sch does not write. Composer 2.9.0 then rejected the entire set.
 Only the specific blocking diagnostic with no resulting lock file counts
 as that outcome. Other tested releases with this feature chose 1.1.0.
+Blocking of releases with a known advisory needs a repository that
+serves advisories and is not exercised here.
 These checks cover the tested settings and operation. They do not exercise
 third-party plugins, live registries or arbitrary PHP installations.
 

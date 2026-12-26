@@ -189,6 +189,31 @@ and reports which settings were skipped. On macOS the system pip file is
 session reads. An unchanged Poetry file created by sch follows a new
 release window on reapply. Personal files stay under your control.
 
+## Adding a dependency
+
+DECISION FOR ERIC: v2 writes three settings that sch leaves out, because
+each stopped an ordinary command that adds a dependency:
+
+| Setting | Where | What it stopped |
+|---|---|---|
+| `BUNDLE_FROZEN` | `~/.bundle/config` | `bundle add`, in every project |
+| `audit.block-abandoned` | Composer's `config.json` | `composer require` of any package, where the project already has an abandoned one |
+| `frozenLockfile` | the user bunfig | `bun add` beside a `bun.lock`. In a new project it exited 0 and wrote no lock file |
+
+The waits and the script settings for the three tools are unchanged.
+Bundler before 4.0.13 and Bun before 1.3.0 have no wait. With them nothing
+in sch holds back a young release now. Bundler's and Bun's frozen settings
+refused some of them, together with every other change to the lock file.
+`sch verify` reports the missing wait as a GAP.
+Composer 2.9 and later still refuses a release with a known security
+advisory. It names an abandoned package and installs it, and
+`composer audit` still exits nonzero for one.
+
+sch does not stop a changed `Gemfile`, `package.json` or `composer.json`
+from changing the lock file, and `sch verify` does not report on it. Where
+that must fail, as in a CI job, ask the tool for it there:
+`BUNDLE_FROZEN=true bundle install`, `bun install --frozen-lockfile`.
+
 ## What a verification result covers
 
 Run verification in the account and the shell session you intend to use.
@@ -659,8 +684,8 @@ against the tool in the current session.
   A missing PHP interpreter is reported for matched releases.
   Observable failures such as a zero cooldown or an incomplete script
   skip list still get a GAP on unknown builds. Base settings omit audit
-  flags on those builds. If no tested reader would confirm both audit
-  protections, verification reports an audit GAP even after apply.
+  flags on those builds. The audit row is then at most WEAK, or a GAP if
+  no tested reader would block advisories with the settings found.
   Keep project and environment warnings separate. See [how the offline checks work](../../tests/composer/README.md).
   The shell Action has its own implementation.
 
@@ -671,14 +696,11 @@ against the tool in the current session.
   reject that string when constructing a policy from the legacy flag.
   With no explicit `block` flag in that section,
   advisory blocking defaults to on and abandoned-package blocking defaults
-  to off. An empty `policy.abandoned` section can therefore turn off
-  blocking even if `audit.block-abandoned` is true. The audit row requires
-  both protections. Composer 2.9 uses the legacy flags with the same
-  defaults. An exemption for all abandoned packages gives a GAP even
-  when the rule lists a version constraint. Composer drops the constraint
-  when it filters abandoned packages. Advisory identifiers use exact
-  matching, so the same wildcard in that list gives a WEAK warning.
-  A named exemption can also leave coverage WEAK. A JSON object with
+  to off. Composer 2.9 uses the legacy flags with the same defaults.
+  The audit row judges advisory blocking only. sch does not block
+  abandoned packages, so turning that on or off changes no row.
+  Advisory identifiers use exact matching, so any exemption in that
+  list, a wildcard included, gives a WEAK warning. A JSON object with
   integer keys can encode a list of package patterns, just like an array.
   A package pattern can have multiple rules. An advisory ID or severity
   uses a single rule, so a nested list cannot establish that an exemption
@@ -702,8 +724,7 @@ against the tool in the current session.
   raises a session warning. It does not by itself disable blocking.
   Policy flags use a separate boolean parser. On 2.10 and later a
   nonempty `COMPOSER_POLICY_ABANDONED_BLOCK` takes priority over
-  `COMPOSER_SECURITY_BLOCKING_ABANDONED`. Leaving that older name
-  exported with an empty value can reset the legacy setting to off.
+  `COMPOSER_SECURITY_BLOCKING_ABANDONED`.
   Composer still parses the older flag. Its policy reader accepts
   `1`, `0`, `true`, `false`, `on` and `off` in lowercase. The 2.9.2–2.9.5
   releases accept only `1` or `0` for the older flag. A malformed
@@ -718,8 +739,9 @@ against the tool in the current session.
   Use a JSON boolean for `policy.cooldown.block`. Both the
   number `0` and the string `"0"` can turn blocking off.
   An explicit `COMPOSER_AUDIT_ABANDONED` of `ignore` or `report` still
-  conflicts with the required audit mode. The resulting GAP alone does
-  not establish whether the solver blocks abandoned packages.
+  conflicts with the audit mode sch writes, `fail`: `composer audit` then
+  no longer exits nonzero for an abandoned package. The resulting GAP does
+  not mean that advisories are not blocked.
 
   Its "env layer
   propagation" row compares each variable's value in this shell with the
@@ -847,7 +869,7 @@ against the tool in the current session.
     a yarn or pnpm installed on its own reads no `COREPACK_HOME`.
   - `PIP_PYTHON` (pip runs itself under that program): both pip rows.
   - `BUNDLER_VERSION`, exactly (RubyGems runs that Bundler; 2.4.20 has no
-    cooldown): both Bundler rows.
+    cooldown): the Bundler row.
 
   These are named among the redirect variables only, as `NODE_OPTIONS` and
   `PYTHONPATH` already were: the runtimes' own hooks `PYTHONUSERBASE`,
@@ -896,8 +918,8 @@ against the tool in the current session.
     `composer.json`): all but the config row.
   - `BUNDLE_USER_CONFIG` and `BUNDLE_USER_HOME`, unless they name
     `~/.bundle`; `BUNDLE_APP_CONFIG`, and `BUNDLE_GEMFILE` beside a
-    `.bundle/config`, whose app config outranked the environment: both
-    Bundler rows.
+    `.bundle/config`, whose app config outranked the environment: the
+    Bundler row.
   - `GOENV`, `off` too, unless it names go's own env file: every go row.
   - `BUN_OPTIONS` carrying `--config`/`-c`: both bun rows;
     `--minimum-release-age` or `--minimum-release-age-excludes`: the age row.
@@ -2111,9 +2133,7 @@ below.
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.
 - Some settings of `sch apply` have an effect that is easy to take for a fault
-  (MEASURED). With `frozenLockfile = true`, plain `bun add` and `bun remove` end with
-  "lockfile had changes, but lockfile is frozen"; [day-one.md](../day-one.md) says what to do.
-  With `audit=true`, every `npm install -g` warns that "config includes both
+  (MEASURED). With `audit=true`, every `npm install -g` warns that "config includes both
   --global and --audit"; it installs all the same. Yarn 2 refuses every command
   with a setting that it does not know, so sch leaves `npmMinimalAgeGate` out if
   the Yarn it finds is version 2. If the Yarn in `PATH` is another one and a project

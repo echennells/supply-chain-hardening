@@ -15,22 +15,24 @@ func TestComposerAuditPolicy(t *testing.T) {
 	for _, tc := range []struct{ name, legacy, policy, want string }{
 		{"legacy", "true", "true", StatusOK},
 		{"legacy off", "false", "true", StatusGAP},
-		{"modern only", "false", `{"advisories":{"block":true},"abandoned":{"block":true}}`, StatusOK},
-		{"disabled override", "true", `{"advisories":{"block":false},"abandoned":{"block":false}}`, StatusGAP},
+		{"modern only", "false", `{"advisories":{"block":true}}`, StatusOK},
+		{"disabled override", "true", `{"advisories":{"block":false}}`, StatusGAP},
 		{"advisories disabled", "true", `{"advisories":false}`, StatusGAP},
-		{"abandoned disabled", "true", `{"abandoned":false}`, StatusGAP},
-		{"empty abandoned group", "true", `{"abandoned":{}}`, StatusGAP},
-		{"abandoned audit only", "true", `{"abandoned":{"audit":"fail"}}`, StatusGAP},
-		{"implicit advisories", "false", `{"abandoned":{"block":true}}`, StatusOK},
-		{"empty advisories group", "false", `{"advisories":{},"abandoned":{"block":true}}`, StatusOK},
-		{"mixed sections", "true", `{"advisories":{"block":true}}`, StatusOK},
+		{"implicit advisories", "false", `{"advisories":{}}`, StatusOK},
 		{"unrelated setting", "true", `{"cooldown":{"period":172800}}`, StatusOK},
-		{"invalid group", "true", `{"abandoned":null}`, StatusGAP},
+		{"invalid group", "true", `{"advisories":null}`, StatusGAP},
 		{"invalid flag", "true", `{"advisories":{"block":null}}`, StatusGAP},
+		// Abandoned packages are not blocked by sch and not judged here.
+		{"abandoned disabled", "true", `{"abandoned":false}`, StatusOK},
+		{"empty abandoned group", "true", `{"abandoned":{}}`, StatusOK},
+		{"abandoned audit only", "true", `{"abandoned":{"audit":"fail"}}`, StatusOK},
+		{"abandoned blocked too", "true", `{"abandoned":{"block":true}}`, StatusOK},
+		// CONTROL: blocking those does not stand in for advisories.
+		{"abandoned blocked only", "false", `{"abandoned":{"block":true}}`, StatusGAP},
 	} {
 		for _, version := range []string{"2.10.0", "2.11.4"} {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
-				rep := testComposerSettings(t, version, `{"audit":{"block-abandoned":`+tc.legacy+`},"policy":`+tc.policy+"}", nil)
+				rep := testComposerSettings(t, version, `{"audit":{"block-insecure":`+tc.legacy+`},"policy":`+tc.policy+"}", nil)
 				if row := findRow(t, rep, "composer audit blocking"); row.Status != tc.want {
 					t.Errorf("got %+v, want %s", row, tc.want)
 				}
@@ -47,38 +49,44 @@ func testComposerSettings(t *testing.T, version, settings string, env map[string
 
 func TestComposerSessionAndDefaults(t *testing.T) {
 	testfs.RequireRoot(t)
-	const legacy = "{\"audit\":{\"block-abandoned\":true}}"
+	const written = `{"audit":{"block-insecure":true,"abandoned":"fail"}}`
+	const modern = `{"policy":{"advisories":{"block":true}}}`
 
-	const both = "{\"audit\":{\"block-abandoned\":true,\"block-insecure\":true}}"
-	const modern = "{\"policy\":{\"abandoned\":{\"block\":true}}}"
-
-	const key = "COMPOSER_POLICY_ABANDONED_BLOCK"
+	const key = "COMPOSER_POLICY_ADVISORIES_BLOCK"
+	const abandoned = "COMPOSER_POLICY_ABANDONED_BLOCK"
 	const alias = "COMPOSER_SECURITY_BLOCKING_ABANDONED"
 	for _, tc := range []struct {
 		name, ver, config string
 		env               map[string]string
 		want              string
 	}{
-		{"default advisory", "2.9.0", legacy, nil, StatusOK},
-		{"explicit false", "2.9.5", "{\"audit\":{\"block-abandoned\":true,\"block-insecure\":false}}", nil, StatusGAP},
-		{"reordered flags", "2.9.5", both, nil, StatusOK},
-		{"unread policy", "2.9.5", both, map[string]string{"COMPOSER_POLICY": "0", key: "0"}, StatusOK},
-		{"old switch absent", "2.9.1", both, map[string]string{"COMPOSER_NO_SECURITY_BLOCKING": "1"}, StatusOK},
-		{"old switch", "2.9.2", both, map[string]string{"COMPOSER_NO_SECURITY_BLOCKING": "false"}, StatusGAP},
-		{"new switch absent", "2.9.5", both, map[string]string{"COMPOSER_NO_BLOCKING": "1"}, StatusOK},
-		{"modern wins", "2.11.4", modern, map[string]string{key: "1", alias: "0"}, StatusOK},
-		{"modern off", "2.11.4", modern, map[string]string{key: "0", alias: "1"}, StatusGAP},
-		{"legacy override", "2.11.4", "{\"audit\":{\"block-abandoned\":false}}", map[string]string{key: "true"}, StatusOK},
-		{"advisory override", "2.10.0", "{\"policy\":{\"advisories\":false,\"abandoned\":{\"block\":true}}}", map[string]string{"COMPOSER_POLICY_ADVISORIES_BLOCK": "1"}, StatusOK},
+		{"default advisory", "2.9.0", "{\"audit\":{\"abandoned\":\"fail\"}}", nil, StatusOK},
+		{"explicit false", "2.9.5", "{\"audit\":{\"block-insecure\":false}}", nil, StatusGAP},
+		{"as written", "2.9.5", written, nil, StatusOK},
+		{"unread policy", "2.9.5", written, map[string]string{"COMPOSER_POLICY": "0", key: "0"}, StatusOK},
+		{"old switch absent", "2.9.1", written, map[string]string{"COMPOSER_NO_SECURITY_BLOCKING": "1"}, StatusOK},
+		{"old switch", "2.9.2", written, map[string]string{"COMPOSER_NO_SECURITY_BLOCKING": "false"}, StatusGAP},
+		{"new switch absent", "2.9.5", written, map[string]string{"COMPOSER_NO_BLOCKING": "1"}, StatusOK},
+		{"modern off", "2.11.4", modern, map[string]string{key: "0"}, StatusGAP},
+		{"legacy override", "2.11.4", "{\"audit\":{\"block-insecure\":false}}", map[string]string{key: "true"}, StatusOK},
+		{"advisory override", "2.10.0", "{\"policy\":{\"advisories\":false}}", map[string]string{key: "1"}, StatusOK},
+		{"empty override", "2.11.4", modern, map[string]string{key: ""}, StatusOK},
 		{"master", "2.11.4", modern, map[string]string{key: "1", "COMPOSER_POLICY": "0"}, StatusGAP},
-		{"empty legacy", "2.11.4", both, map[string]string{alias: ""}, StatusGAP},
-		{"empty modern", "2.11.4", modern, map[string]string{alias: ""}, StatusOK},
-		{"empty modern name", "2.11.4", modern, map[string]string{key: "", alias: "0"}, StatusGAP},
+		// Off for abandoned packages is what sch leaves, by either name.
+		{"abandoned off", "2.11.4", written, map[string]string{abandoned: "0"}, StatusOK},
+		{"abandoned off, old name", "2.11.4", written, map[string]string{alias: "0"}, StatusOK},
+		{"abandoned off, old release", "2.9.5", written, map[string]string{alias: "0"}, StatusOK},
+		// CONTROL: blocking those does not stand in for advisories.
+		{"abandoned on, advisories off", "2.11.4", modern, map[string]string{abandoned: "1", alias: "1", key: "0"}, StatusGAP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rep := testComposerSettings(t, tc.ver, tc.config, tc.env)
 			if row := findRow(t, rep, "composer audit blocking"); row.Status != tc.want {
 				t.Errorf("got %+v, want %s", row, tc.want)
+			}
+			named := zfu3Row(rep, "env config-redirect vars").Detail
+			if strings.Contains(named, abandoned) || strings.Contains(named, alias) {
+				t.Errorf("named an override that changes nothing: %s", named)
 			}
 		})
 	}
@@ -86,7 +94,7 @@ func TestComposerSessionAndDefaults(t *testing.T) {
 
 func TestComposerCommandFlags(t *testing.T) {
 	testfs.RequireRoot(t)
-	const settings = "{\"policy\":{\"abandoned\":{\"block\":true},\"cooldown\":{\"period\":172800,\"block\":true}}}"
+	const settings = "{\"policy\":{\"advisories\":{\"block\":true},\"cooldown\":{\"period\":172800,\"block\":true}}}"
 
 	for _, key := range []string{"COMPOSER_NO_BLOCKING", "COMPOSER_NO_SECURITY_BLOCKING", "COMPOSER_NO_AUDIT"} {
 		for _, value := range []string{"unset", "", "0", "1", "false", "off", "HiddenMarker"} {
@@ -119,14 +127,14 @@ func TestComposerCommandFlags(t *testing.T) {
 func TestComposerAuditExclusions(t *testing.T) {
 	testfs.RequireRoot(t)
 	for _, tc := range []struct{ name, rule, want string }{
-		{"universal", "[\"*\"]", StatusGAP},
-		{"all vendors", "{\"*/*\":{}}", StatusGAP},
+		{"universal", "[\"*\"]", StatusWEAK},
+		{"all vendors", "{\"*/*\":{}}", StatusWEAK},
 		{"audit only", "{\"*\":{\"on-block\":false}}", StatusOK},
-		{"version", "{\"*\":{\"constraint\":\"<1.0\"}}", StatusGAP},
+		{"version", "{\"*\":{\"constraint\":\"<1.0\"}}", StatusWEAK},
 		{"scoped", "[\"HiddenMarker/package\"]", StatusWEAK},
 		{"no exemption", "[]", StatusOK},
 	} {
-		s := "{\"policy\":{\"abandoned\":{\"block\":true,\"ignore\":" + tc.rule + "}}}"
+		s := "{\"policy\":{\"advisories\":{\"block\":true,\"ignore\":" + tc.rule + "}}}"
 		rep := testComposerSettings(t, "2.11.4", s, nil)
 		row := findRow(t, rep, "composer audit blocking")
 		if row.Status != tc.want || strings.Contains(d54Text(t, rep), "HiddenMarker") {
@@ -134,11 +142,11 @@ func TestComposerAuditExclusions(t *testing.T) {
 		}
 	}
 
-	const audit = "\"audit\":{\"block-insecure\":true,\"block-abandoned\":true,\"ignore-abandoned\":[\"*\"]}"
+	const audit = "\"audit\":{\"block-insecure\":true,\"ignore\":[\"*\"]}"
 	for _, modern := range []bool{false, true} {
-		raw, want := "{"+audit, StatusGAP
+		raw, want := "{"+audit, StatusWEAK
 		if modern {
-			raw += ",\"policy\":{\"abandoned\":{\"block\":true}}"
+			raw += ",\"policy\":{\"advisories\":{\"block\":true}}"
 
 			want = StatusOK
 		}
@@ -153,10 +161,10 @@ func TestComposerExemptionMatching(t *testing.T) {
 	testfs.RequireRoot(t)
 	for _, version := range []string{"2.9.0", "2.9.1", "2.9.2", "2.9.5", "2.10.0", "2.11.4"} {
 		for _, tc := range []struct{ key, want string }{
-			{"ignore-abandoned", StatusGAP},
+			{"ignore-abandoned", StatusOK}, // not blocked in the first place
 			{"ignore", StatusWEAK},
 		} {
-			cfg := "{\"audit\":{\"block-abandoned\":true,\"" + tc.key + "\":[\"*\"]}}"
+			cfg := "{\"audit\":{\"block-insecure\":true,\"" + tc.key + "\":[\"*\"]}}"
 			rep := testComposerSettings(t, version, cfg, nil)
 			if row := findRow(t, rep, "composer audit blocking"); row.Status != tc.want {
 				t.Errorf("%s %s got %+v, want %s", version, tc.key, row, tc.want)
@@ -164,10 +172,10 @@ func TestComposerExemptionMatching(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ group, want string }{
-		{"abandoned", StatusGAP},
+		{"abandoned", StatusOK},
 		{"advisories", StatusWEAK},
 	} {
-		cfg := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"" + tc.group + "\":{\"block\":true,\"ignore\":[\"*\"]}}}"
+		cfg := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"" + tc.group + "\":{\"block\":true,\"ignore\":[\"*\"]}}}"
 
 		rep := testComposerSettings(t, "2.11.4", cfg, nil)
 		if row := findRow(t, rep, "composer audit blocking"); row.Status != tc.want {
@@ -177,33 +185,23 @@ func TestComposerExemptionMatching(t *testing.T) {
 }
 
 func TestComposerNumericExemptions(t *testing.T) {
-	for _, tc := range []struct{ rule, want string }{
-		{"{\"0\":\"*\"}", StatusGAP},
-		{"{\"2\":\"*/*\"}", StatusGAP},
-		{"{\"-1\":\"*\"}", StatusGAP},
-		{"{\"0\":\"*\",\"private/name\":\"reason\"}", StatusGAP},
-		{"{\"02\":\"*\"}", StatusWEAK},
-		{"{\"+2\":\"*\"}", StatusWEAK},
-		{"{\"private/name\":\"*\"}", StatusWEAK},
+	for _, rule := range []string{
+		"{\"0\":\"*\"}", "{\"2\":\"*/*\"}", "{\"-1\":\"*\"}", "{\"0\":\"*\",\"private/name\":\"reason\"}",
+		"{\"02\":\"*\"}", "{\"+2\":\"*\"}", "{\"private/name\":\"*\"}",
 	} {
 		for _, version := range []string{"2.9.0", "2.9.2", "2.11.4"} {
-			const legacy = "{\"config\":{\"audit\":{\"block-abandoned\":true,\"ignore-abandoned\":"
-
 			ver := policy.MustVersion(version)
-			if got := parseComposerFile([]byte(legacy+tc.rule+"}}}")).auditStatus(nil, ver); got != tc.want {
-				t.Errorf("%s legacy %s got %s, want %s", version, tc.rule, got, tc.want)
+			docs := map[string]string{ // an exception for advisories, and CONTROL: the same one for abandoned packages
+				"{\"audit\":{\"ignore\":" + rule + "}}":           StatusWEAK,
+				"{\"audit\":{\"ignore-abandoned\":" + rule + "}}": StatusOK,
 			}
-			if version != "2.11.4" {
-				continue
+			if version == "2.11.4" {
+				docs["{\"policy\":{\"advisories\":{\"block\":true,\"ignore\":"+rule+"}}}"] = StatusWEAK
+				docs["{\"policy\":{\"abandoned\":{\"block\":true,\"ignore\":"+rule+"}}}"] = StatusOK
 			}
-			for _, group := range []string{"advisories", "abandoned"} {
-				data := "{\"config\":{\"audit\":{\"block-abandoned\":true},\"policy\":{\"" + group + "\":{\"block\":true,\"ignore\":" + tc.rule + "}}}}"
-				want := tc.want
-				if group == "advisories" {
-					want = StatusWEAK
-				}
-				if got := parseComposerFile([]byte(data)).auditStatus(nil, ver); got != want {
-					t.Errorf("%s %s got %s, want %s", group, tc.rule, got, want)
+			for doc, want := range docs {
+				if got := parseComposerFile([]byte("{\"config\":"+doc+"}")).auditStatus(nil, ver); got != want {
+					t.Errorf("%s %s got %s, want %s", version, doc, got, want)
 				}
 			}
 		}
@@ -215,7 +213,7 @@ func TestComposerAliasValidation(t *testing.T) {
 	const alias = "COMPOSER_SECURITY_BLOCKING_ABANDONED"
 	for _, value := range []string{"", "1", "true", "on", "0", "false", "off", "no", "TRUE", "HiddenMarker"} {
 		env := map[string]string{alias: value, "COMPOSER_POLICY_ABANDONED_BLOCK": "1"}
-		rep := testComposerSettings(t, "2.11.4", "{\"audit\":{\"block-abandoned\":true}}", env)
+		rep := testComposerSettings(t, "2.11.4", "{\"audit\":{\"block-insecure\":true}}", env)
 		invalid := value == "no" || value == "TRUE" || value == "HiddenMarker"
 		want := StatusOK
 		if invalid {
@@ -229,7 +227,7 @@ func TestComposerAliasValidation(t *testing.T) {
 
 func TestComposerPolicySessionParsing(t *testing.T) {
 	testfs.RequireRoot(t)
-	const settings = "{\"config\":{\"policy\":{\"abandoned\":{\"block\":true},\"cooldown\":{\"period\":172800}}}}"
+	const settings = "{\"config\":{\"policy\":{\"advisories\":{\"block\":true},\"cooldown\":{\"period\":172800}}}}"
 
 	for _, tc := range []struct{ key, value, from string }{
 		{"COMPOSER_POLICY", "TRUE", "2.10.0"},
@@ -246,7 +244,7 @@ func TestComposerPolicySessionParsing(t *testing.T) {
 		for _, version := range []string{"2.9.0", "2.9.5", "2.10.3", "2.11.4"} {
 			doc := settings
 			if strings.HasPrefix(version, "2.9.") {
-				doc = "{\"config\":{\"audit\":{\"block-abandoned\":true}}}"
+				doc = "{\"config\":{\"audit\":{\"block-insecure\":true}}}"
 
 			}
 			tools := map[string]map[string]string{"composer": {"fixture": version}}
@@ -272,10 +270,10 @@ func TestComposerNestedNumberedRules(t *testing.T) {
 		{"[{\"on-block\":false}]", StatusOK},
 		{"{\"0\":{\"on-block\":false}}", StatusOK},
 		{"{\"0\":{\"on-block\":false},\"2\":{\"on-block\":false}}", StatusOK},
-		{"{\"0\":{\"on-block\":false},\"2\":{\"on-block\":true}}", StatusGAP},
-		{"{\"2\":{\"on-block\":false}}", StatusGAP},
+		{"{\"0\":{\"on-block\":false},\"2\":{\"on-block\":true}}", StatusWEAK},
+		{"{\"2\":{\"on-block\":false}}", StatusWEAK},
 	} {
-		doc := "{\"config\":{\"policy\":{\"abandoned\":{\"block\":true,\"ignore\":{\"*\":" + tc.body + "}}}}}"
+		doc := "{\"config\":{\"policy\":{\"advisories\":{\"block\":true,\"ignore\":{\"*\":" + tc.body + "}}}}}"
 		if got := parseComposerFile([]byte(doc)).auditStatus(nil, policy.MustVersion("2.11.4")); got != tc.want {
 			t.Errorf("%s got %s, want %s", tc.body, got, tc.want)
 		}
@@ -286,7 +284,7 @@ func TestComposerReportingMode(t *testing.T) {
 	testfs.RequireRoot(t)
 	const setting = "COMPOSER_AUDIT_ABANDONED"
 	for _, mode := range []string{"ignore", "report"} {
-		rep := testComposerSettings(t, "2.11.4", "{\"audit\":{\"block-abandoned\":true}}", map[string]string{setting: mode})
+		rep := testComposerSettings(t, "2.11.4", "{\"audit\":{\"block-insecure\":true}}", map[string]string{setting: mode})
 		row := findRow(t, rep, "composer audit blocking")
 		if row.Status != StatusGAP || !strings.Contains(row.Detail, setting) || strings.Contains(row.Detail, "disables audit blocking") {
 			t.Errorf("report mode is required but distinct from blocking, got %+v", row)
@@ -305,7 +303,7 @@ func TestComposerExceptionTypes(t *testing.T) {
 				{"{\"0\":{\"0\":{\"on-block\":false}}}", StatusWEAK, StatusWEAK},
 				{"{\"0\":{\"on-block\":false}}", StatusWEAK, StatusWEAK},
 			} {
-				doc := "{\"config\":{\"policy\":{\"advisories\":{\"" + field + "\":" + tc.value + "},\"abandoned\":{\"block\":true}}}}"
+				doc := "{\"config\":{\"policy\":{\"advisories\":{\"" + field + "\":" + tc.value + "}}}}"
 				got := parseComposerFile([]byte(doc)).auditStatus(nil, policy.MustVersion(ver))
 				want := tc.advisoryWant
 				if field == "ignore" {
@@ -331,7 +329,7 @@ func TestComposerFilePeriod(t *testing.T) {
 		{"2 DAYS", StatusGAP},
 		{"HiddenMarker", StatusGAP},
 	} {
-		settings := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"cooldown\":{\"period\":\"" + tc.value + "\"}}}"
+		settings := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"cooldown\":{\"period\":\"" + tc.value + "\"}}}"
 
 		rep := testComposerSettings(t, "2.11.4", settings, nil)
 		for _, gate := range []string{"composer audit blocking", "composer publish-age gate"} {
@@ -382,7 +380,7 @@ func TestComposerCooldownFileFlags(t *testing.T) {
 				env["COMPOSER_POLICY_COOLDOWN_BLOCK"] = "1"
 				env["COMPOSER_POLICY_COOLDOWN_PERIOD"] = "172800"
 			}
-			body := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"cooldown\":{\"period\":" + tc.period
+			body := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"cooldown\":{\"period\":" + tc.period
 
 			if tc.block != "" {
 				body += ",\"block\":" + tc.block
@@ -407,7 +405,7 @@ func TestComposerInvalidNumberedEntries(t *testing.T) {
 
 	for _, field := range []string{"ignore", "ignore-id", "ignore-severity"} {
 		for _, rules := range []string{"{\"0\":{\"on-block\":false}}", "[{\"on-block\":false}]", "{\"0\":\"HiddenMarker\"}"} {
-			body := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"advisories\":{\"" + field + "\":" + rules + "},\"cooldown\":{\"period\":172800}}}"
+			body := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"advisories\":{\"" + field + "\":" + rules + "},\"cooldown\":{\"period\":172800}}}"
 			rep := testComposerSettings(t, "2.11.4", body, nil)
 			audit, age := StatusGAP, StatusGAP
 			if strings.Contains(rules, "HiddenMarker") {
@@ -425,7 +423,7 @@ func TestComposerExemptionContainers(t *testing.T) {
 
 	for _, group := range []string{"cooldown", "advisories", "abandoned", "malware"} {
 		for _, rules := range []string{"false", "\"HiddenMarker\"", "{\"private/name\":false}", "{\"0\":{\"reason\":\"HiddenMarker\"}}", "null", "[]"} {
-			doc := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"" + group + "\":{\"block\":true,\"ignore\":" + rules
+			doc := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"" + group + "\":{\"block\":true,\"ignore\":" + rules
 			if group == "cooldown" {
 				doc += ",\"period\":172800"
 			} else {
@@ -460,7 +458,7 @@ func TestComposerRuleOptions(t *testing.T) {
 			{"ignore-id", "{\"HiddenMarker\":{\"on-block\":false,\"reason\":5}}", false},
 			{"ignore-severity", "{\"high\":{\"on-block\":false,\"on-audit\":\"0\"}}", false},
 		} {
-			doc := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"advisories\":{\"" + tc.key + "\":" + tc.rules + "},\"cooldown\":{\"period\":172800}}}"
+			doc := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"advisories\":{\"" + tc.key + "\":" + tc.rules + "},\"cooldown\":{\"period\":172800}}}"
 			rep := testComposerSettings(t, version, doc, nil)
 			audit, age := StatusGAP, StatusGAP
 			if tc.valid {
@@ -473,7 +471,7 @@ func TestComposerRuleOptions(t *testing.T) {
 				t.Errorf("%s %s %s", version, tc.key, tc.rules)
 			}
 		}
-		doc := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"cooldown\":{\"ignore\":false}}}"
+		doc := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"cooldown\":{\"ignore\":false}}}"
 		if row := findRow(t, testComposerSettings(t, version, doc, nil), "composer audit blocking"); row.Status != StatusGAP {
 			t.Errorf("%s invalid ignore in cooldown group got %s", version, row.Status)
 		}
@@ -519,7 +517,7 @@ func TestComposerFirstRuleNull(t *testing.T) {
 	testfs.RequireRoot(t)
 
 	for _, entry := range []string{"[null]", "{\"0\":null}", "[]", "{}", "[null,{\"on-block\":false}]", "[{},null]"} {
-		body := "{\"audit\":{\"block-abandoned\":true},\"policy\":{\"advisories\":{\"ignore\":{\"name/pkg\":" + entry + "}},\"cooldown\":{\"period\":172800}}}"
+		body := "{\"audit\":{\"block-insecure\":true},\"policy\":{\"advisories\":{\"ignore\":{\"name/pkg\":" + entry + "}},\"cooldown\":{\"period\":172800}}}"
 		rep := testComposerSettings(t, "2.11.4", body, nil)
 		audit, age := StatusWEAK, StatusOK
 		if entry == "[{},null]" {
@@ -534,19 +532,21 @@ func TestComposerFirstRuleNull(t *testing.T) {
 func TestComposerNestedSettings(t *testing.T) {
 	testfs.RequireRoot(t)
 
-	const flat = `{"audit.block-abandoned":true,"policy.cooldown.period":172800}`
-	const nested = `{"audit":{"block-abandoned":true},"policy":{"cooldown":{"period":172800}}}`
+	// Composer reads no key with a literal dot, so its own default holds:
+	// advisories are blocked and there is no cooldown.
+	const flat = `{"audit.block-insecure":false,"policy.cooldown.period":172800}`
+	const nested = `{"audit":{"block-insecure":true},"policy":{"cooldown":{"period":172800}}}`
 	for _, tc := range []struct {
 		name, settings string
 		env            map[string]string
 		audit, age     string
 	}{
 		{"nested", nested, nil, StatusOK, StatusOK},
-		{"literal dots", flat, nil, StatusGAP, StatusGAP},
-		{"nested dot", `{"audit":{"block-abandoned":true},"policy":{"cooldown.period":172800}}`, nil, StatusOK, StatusGAP},
-		{"other source", `{}`, nil, StatusGAP, StatusGAP},
-		{"disagreement", `{"audit":{"block-abandoned":false},"policy":{"cooldown":{"period":60}}}`, nil, StatusGAP, StatusGAP},
-		{"session", flat, map[string]string{"COMPOSER_POLICY_ABANDONED_BLOCK": "1", "COMPOSER_POLICY_COOLDOWN_PERIOD": "172800"}, StatusOK, StatusOK},
+		{"literal dots", flat, nil, StatusOK, StatusGAP},
+		{"nested dot", `{"audit":{"block-insecure":true},"policy":{"cooldown.period":172800}}`, nil, StatusOK, StatusGAP},
+		{"defaults", `{}`, nil, StatusOK, StatusGAP},
+		{"disagreement", `{"audit":{"block-insecure":false},"policy":{"cooldown":{"period":60}}}`, nil, StatusGAP, StatusGAP},
+		{"session", flat, map[string]string{"COMPOSER_POLICY_COOLDOWN_PERIOD": "172800"}, StatusOK, StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rep := testComposerSettings(t, "2.11.4", tc.settings, tc.env)

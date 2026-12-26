@@ -30,6 +30,8 @@ def resolve(env, configs, variant):
             if variant != "applied":
                 config = json.loads(contents)
                 config["config"]["policy"]["cooldown"]["period"] = 0
+                if variant == "blocked":
+                    config["config"].setdefault("audit", {})["block-abandoned"] = True
                 contents = json.dumps(config).encode()
             path.write_bytes(contents)
         tool = ["/usr/bin/composer", "--no-plugins", "--no-interaction", "--no-ansi"]
@@ -40,7 +42,7 @@ def resolve(env, configs, variant):
         now = datetime.datetime.now(datetime.timezone.utc)
         packages = [dict(name="fixture/library", type="metapackage", version=v,
                          time=(now - datetime.timedelta(days=days)).isoformat(),
-                         abandoned=days == 1 and variant == "audit")
+                         abandoned=days == 1 and variant in ("audit", "blocked"))
                     for v, days in [("1.2.0", 1), ("1.1.0", 4), ("1.0.0", 10)]]
         doc = {"require": {"fixture/library": "*"},
                "repositories": [{"type": "package", "package": packages}, {"packagist.org": False}],
@@ -51,6 +53,8 @@ def resolve(env, configs, variant):
         p = subprocess.run([*tool, "update"], cwd=project, env=session, capture_output=True, timeout=40)
         assert p.returncode == 0, (variant, p.returncode)
         version = json.loads((project / "composer.lock").read_text())["packages"][0]["version"]
+        if variant == "audit":
+            assert b"is abandoned" in p.stderr, "the abandoned release was not named"
         return str(directory), version, (project / "event").exists()
 
 
@@ -93,15 +97,18 @@ def check(label, mode):
     assert rows["composer plugin execution blocked"]["status"] == "OK"
     active, selected, ran = resolve(env, configs, "applied")
     assert resolve(env, configs, "control") == (active, "1.2.0", True)
+    # sch leaves abandoned releases installable. The control blocks them, which
+    # also shows whether this build has the audit block at all.
     _, audit, _ = resolve(env, configs, "audit")
-    assert selected in ("1.0.0", "1.2.0") and audit in ("1.1.0", "1.2.0")
+    _, blocked, _ = resolve(env, configs, "blocked")
+    assert selected in ("1.0.0", "1.2.0") and audit == "1.2.0" and blocked in ("1.1.0", "1.2.0")
     grades = {}
     for key, supported in [("publish-age gate", selected == "1.0.0"),
-                           ("audit blocking", audit == "1.1.0"), ("lifecycle scripts blocked", not ran)]:
+                           ("audit blocking", blocked == "1.1.0"), ("lifecycle scripts blocked", not ran)]:
         grades[key] = rows["composer " + key]["status"]
         assert grades[key] == ("OK" if supported else "GAP"), (key, supported, grades[key])
     print(json.dumps(dict(image=label, mode=mode, version=version, home=active,
-                          selected=selected, audit=audit, event=ran, grades=grades)), flush=True)
+                          selected=selected, audit=audit, blocked=blocked, event=ran, grades=grades)), flush=True)
 
 
 if __name__ == "__main__":

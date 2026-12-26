@@ -1279,6 +1279,10 @@ func (c *runCtx) checkRedirectEnvVars() {
 			switch k {
 			case "COMPOSER_AUDIT_ABANDONED":
 				return v != "fail"
+			case "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED":
+				// sch does not block abandoned packages, so off changes
+				// nothing. An invalid value was handled above.
+				return false
 			case "COMPOSER_POLICY_COOLDOWN_PERIOD":
 				sec, ok := parseComposerPeriodSeconds(v)
 				return v != "" && (!ok || sec < policy.ComposerCooldownSeconds(c.wantHours))
@@ -1309,7 +1313,6 @@ func (c *runCtx) checkRedirectEnvVars() {
 		d, ok := rubyDays(v)
 		return !ok || d < policy.BundlerCooldownDays(c.wantHours)
 	})
-	flag("BUNDLE_FROZEN", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
 	flag("YARN_ENABLE_SCRIPTS", yarnScriptsOn)
 	flag("YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours)

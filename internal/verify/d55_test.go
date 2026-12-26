@@ -33,7 +33,7 @@ var d55Pnpm = map[string]map[string]string{"pnpm": {
 
 var d55Bundle = map[string]map[string]string{"bundle": {"--version": "Bundler version 4.1.2\n"}}
 
-const d55BundleConfig = "---\nBUNDLE_FROZEN: \"true\"\nBUNDLE_COOLDOWN: \"2\"\n"
+const d55BundleConfig = "---\nBUNDLE_COOLDOWN: \"2\"\n"
 
 // d55Case: with env in the session, each of rows is a GAP naming every one
 // of names and printing no value (want true), or keeps the status it has
@@ -186,7 +186,7 @@ func TestD55_PipPythonAndBundlerVersion(t *testing.T) {
 		{"pip_python", map[string]string{"pip_python": "/zz/python-val"}, false, nil},
 	})
 	d55Check(t, d55Bundle, map[string]string{"/home/u/.bundle/config": d55BundleConfig},
-		[]string{"bundler publish-age gate", "bundler lockfile pinning"}, []d55Case{
+		[]string{"bundler publish-age gate"}, []d55Case{
 			{"BUNDLER_VERSION", map[string]string{"BUNDLER_VERSION": "2.4.20"}, true, []string{"BUNDLER_VERSION"}},
 			{"bundler_version", map[string]string{"bundler_version": "2.4.20"}, false, nil},
 		})
@@ -283,7 +283,7 @@ func TestD55_LeadingUnderscoreNotNonCanonical(t *testing.T) {
 // tool's own config is still shown. CONTROL: on 7c6ee9d the text and JSON
 // carry 987654, 98765, 77 day(s) and 1 day(s).
 func TestD55_SessionNumbersNeverPrinted(t *testing.T) {
-	compFiles := map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`}
+	compFiles := map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":{"cooldown":{"period":172800,"block":true}}}}`}
 	comp := map[string]map[string]string{"composer": nil}
 	for _, tc := range []struct {
 		tools      map[string]map[string]string

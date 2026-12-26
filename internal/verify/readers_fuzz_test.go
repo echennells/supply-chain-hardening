@@ -19,7 +19,7 @@ func FuzzVerifierSettings(f *testing.F) {
 		"", "no-build=true", "[pip]\nexclude-newer='1 hour'", "pip={index-strategy='first-index'}",
 		"[global]\nonly_binary=:all:\n[install]\nno-binary=example", "python\x1f=other",
 		"install.uploaded-prior-to='P1D'", "2026-12-08T01:00:00Z", "P2D", "\xff\x00",
-		"enableScripts: true", `{"config":{"allow-plugins":true}}`, "BUNDLE_FROZEN: 'true'",
+		"enableScripts: true", `{"config":{"allow-plugins":true}}`, "BUNDLE_COOLDOWN: '2'",
 	} {
 		f.Add(s)
 	}
@@ -52,7 +52,7 @@ func FuzzVerifierSettings(f *testing.F) {
 				t.Fatal("unexpected cutoff grade")
 			}
 		}
-		_ = parseYAMLKeyVal(body, "BUNDLE_FROZEN")
+		_ = parseYAMLKeyVal(body, "BUNDLE_COOLDOWN")
 		yamlNames := []string{"enableScripts", "yarnPath", "registry"}
 		yamlKeys, _ := scanYAMLOrRCKeys([]byte(body), yamlNames)
 		for _, k := range yamlKeys {

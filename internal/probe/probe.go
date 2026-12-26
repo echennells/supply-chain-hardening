@@ -983,7 +983,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		if r.ComposerVersion.Less(policy.MustVersion("2.7.0")) {
 			out = append(out, fmt.Sprintf("Composer audit blocking: Composer %s has no audit config (added in 2.7.0)", r.ComposerVersion))
 		} else if r.ComposerVersion.Less(policy.MustVersion("2.9.0")) {
-			out = append(out, fmt.Sprintf("Composer audit blocking: Composer %s lacks audit.block-insecure / block-abandoned (added in 2.9.0)", r.ComposerVersion))
+			out = append(out, fmt.Sprintf("Composer audit blocking: Composer %s lacks audit.block-insecure (added in 2.9.0)", r.ComposerVersion))
 		}
 		if r.ComposerVersion.Less(policy.MustVersion("2.8.6")) {
 			out = append(out, fmt.Sprintf("COMPOSER_SKIP_SCRIPTS: Composer %s ignores it (honoured from 2.8.6+)", r.ComposerVersion))

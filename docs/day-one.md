@@ -191,6 +191,8 @@ without either.
 
 ## Bun: "lockfile had changes, but lockfile is frozen"
 
+Version 2 only: sch does not write this setting.
+
 `~/.bunfig.toml` has `frozenLockfile = true`. So `bun add`, `bun remove` and
 `bun install` after a change in `package.json` fail this way (measured on Bun
 1.3.14, 1.4.5 and 1.5.0).
@@ -199,6 +201,8 @@ Set `frozenLockfile = false` under `[install]` in the `bunfig.toml` of the proje
 the time of the change.
 
 ## Bundler: `bundle add` in a project with no `Gemfile.lock`
+
+Version 2 only: sch does not write this setting.
 
 The role sets `BUNDLE_FROZEN: "true"` in `~/.bundle/config`. `bundle init`
 still works, but `bundle add rack` then fails with

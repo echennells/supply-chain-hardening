@@ -134,6 +134,9 @@ def resolve(archive, data, abandoned, skip, boundary=False):
             return "refused", (work / "event").exists()
         assert result.returncode == 0, (archive.name, result.returncode)
         chosen = json.loads((work / "composer.lock").read_text())["packages"][0]["version"]
+        if abandoned:
+            # An abandoned release is named exactly when it is the one chosen.
+            assert (b"is abandoned" in result.stderr) == (chosen == "1.2.0"), result.stderr[-700:]
         return chosen, (work / "event").exists()
 
 
@@ -168,7 +171,8 @@ def check(binary, archive, version, home):
     config = json.loads(applied)["config"]
     assert config["policy"]["cooldown"]["period"] == 604800
     assert ("audit" in config) == (release >= (2, 7, 0))
-    assert config.get("audit", {}).get("block-abandoned", False) == supports_audit
+    assert config.get("audit", {}).get("block-insecure", False) == supports_audit
+    assert "block-abandoned" not in config.get("audit", {})
     rows = invoke("verify", "--json", "--release-age-hours=168")
     assert rows == invoke("verify", "--json", "--release-age-hours=168")
     assert version in rows["composer config in effect"]["detail"]
@@ -184,15 +188,14 @@ def check(binary, archive, version, home):
     relaxed = json.dumps({"config": config}).encode()
     loose, ran = resolve(archive, relaxed, False, "")
     assert loose == "1.2.0" and ran
+    # An abandoned release is chosen and named. The control blocks them.
     audit, _ = resolve(archive, relaxed, True, "")
-    if release == (2, 9, 0):
-        assert audit == "refused"
-    else:
-        assert audit == ("1.1.0" if supports_audit else "1.2.0")
+    assert audit == "1.2.0"
     if supports_audit:
-        config["audit"]["block-abandoned"] = False
-        neutral, _ = resolve(archive, json.dumps({"config": config}).encode(), True, "")
-        assert neutral == "1.2.0"
+        config["audit"]["block-abandoned"] = True
+        blocked, _ = resolve(archive, json.dumps({"config": config}).encode(), True, "")
+        assert blocked == ("refused" if release == (2, 9, 0) else "1.1.0")
+        del config["audit"]["block-abandoned"]
     cfg.write_bytes(relaxed)
     assert invoke("verify", "--json", "--release-age-hours=168")["composer publish-age gate"]["status"] == "GAP"
     if supports_age:

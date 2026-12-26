@@ -384,7 +384,7 @@ func TestD66_AbsentAndSkippedTools(t *testing.T) {
 	if len(seen) != 0 {
 		t.Fatalf("unexpected tool calls: %v", slices.Sorted(maps.Keys(seen)))
 	}
-	for _, label := range []string{"uv", "bundler lockfile pinning"} {
+	for _, label := range []string{"uv", "bundler publish-age gate"} {
 		if r := zfu3Row(absent, label); r.Status != StatusNA || !strings.HasSuffix(r.Detail, " not installed") {
 			t.Fatalf("absent control for %s: %+v", label, r)
 		}

@@ -93,7 +93,7 @@ func TestComposerAdjacentConfig(t *testing.T) {
 		{"empty group", "{\"policy\":{\"abandoned\":{}}}", false},
 		{"exemption", "{\"audit\":{\"ignore-abandoned\":[\"*\"]}}", false},
 		{"literal policy key", `{"policy.cooldown.period":172800}`, false},
-		{"literal audit key", `{"audit.block-abandoned":true}`, false},
+		{"literal audit key", `{"audit.block-insecure":true}`, false},
 		{"literal plugin key", `{"allow-plugins.HiddenMarker":true}`, false},
 		{"plugin rule", "{\"allow-plugins\":true}", false},
 		{"malformed", "HiddenMarker", false},
@@ -103,7 +103,7 @@ func TestComposerAdjacentConfig(t *testing.T) {
 		{"empty list", "[]", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := map[string]string{cfg: "{\"config\":{\"audit\":{\"block-abandoned\":true}}}"}
+			files := map[string]string{cfg: "{\"config\":{\"audit\":{\"block-insecure\":true}}}"}
 			links := map[string]string{}
 			if tc.name == "link loop" {
 				links[auth] = "auth.json"
@@ -190,7 +190,7 @@ func TestComposerPluginPermissions(t *testing.T) {
 
 func TestComposerUnknownBuild(t *testing.T) {
 	testfs.RequireRoot(t)
-	files := map[string]string{"/usr/bin/composer": "#!/bin/sh\necho 'Composer version 2.11.4'\n", "/home/u/.composer/config.json": `{"config":{"allow-plugins":false,"audit":{"block-abandoned":true},"policy":{"cooldown":{"period":172800}}}}`}
+	files := map[string]string{"/usr/bin/composer": "#!/bin/sh\necho 'Composer version 2.11.4'\n", "/home/u/.composer/config.json": `{"config":{"allow-plugins":false,"audit":{"block-insecure":true},"policy":{"cooldown":{"period":172800}}}}`}
 	calls := 0
 	rep := d58RunWith(t, nil, nil, files, nil, func(o *Options) {
 		o.RunToolFn = func(string, []string, ...string) (string, bool) { calls++; return "Composer version 2.11.4", true }
@@ -214,7 +214,7 @@ func TestComposerUnknownBuild(t *testing.T) {
 
 func TestComposerMissingInterpreter(t *testing.T) {
 	testfs.RequireRoot(t)
-	rep := d58Run(t, nil, nil, map[string]string{"/usr/bin/composer": composerFixture("2.11.4"), "/home/u/.composer/config.json": `{"config":{"allow-plugins":false,"audit":{"block-abandoned":true},"policy":{"cooldown":{"period":172800}}}}`}, nil)
+	rep := d58Run(t, nil, nil, map[string]string{"/usr/bin/composer": composerFixture("2.11.4"), "/home/u/.composer/config.json": `{"config":{"allow-plugins":false,"audit":{"block-insecure":true},"policy":{"cooldown":{"period":172800}}}}`}, nil)
 	if row := findRow(t, rep, "composer config in effect"); row.Status != StatusGAP || !strings.Contains(row.Detail, "PHP") || !strings.Contains(row.Detail, "2.11.4") {
 		t.Errorf("missing PHP: %+v", row)
 	}
@@ -256,7 +256,7 @@ func TestComposerInterpreterOutOfSession(t *testing.T) {
 
 func TestComposerEvidence(t *testing.T) {
 	testfs.RequireRoot(t)
-	const good = `{"audit":{"block-abandoned":true},"policy":{"cooldown":{"period":172800}}}`
+	const good = `{"audit":{"block-insecure":true},"policy":{"cooldown":{"period":172800}}}`
 	rep := testComposerSettings(t, "2.11.4", good, nil)
 	for _, name := range composerRows {
 		if row := findRow(t, rep, name); row.Evidence != "STATIC" {
@@ -323,13 +323,13 @@ func TestComposerIndependentDiagnostics(t *testing.T) {
 func TestComposerUnknownAudit(t *testing.T) {
 	testfs.RequireRoot(t)
 	for _, tc := range []struct{ name, settings, want string }{
-		{"base settings", `{"allow-plugins":{},"policy":{"cooldown":{"period":604800}}}`, StatusGAP},
-		{"malformed ignore", `{"policy":{"abandoned":{"block":true,"ignore":false},"cooldown":{"period":604800}}}`, StatusGAP},
-		{"valid ignore", `{"policy":{"abandoned":{"block":true,"ignore":[]},"cooldown":{"period":604800}}}`, StatusWEAK},
-		{"disabled", `{"audit":{"block-abandoned":false},"policy":{"abandoned":{"block":false}}}`, StatusGAP},
-		{"enabled", `{"audit":{"block-abandoned":true},"policy":{"abandoned":{"block":true}}}`, StatusWEAK},
-		{"legacy only", `{"audit":{"block-abandoned":true},"policy":{"abandoned":{"block":false}}}`, StatusWEAK},
-		{"modern only", `{"audit":{"block-abandoned":false},"policy":{"abandoned":{"block":true}}}`, StatusWEAK},
+		{"base settings", `{"allow-plugins":{},"policy":{"cooldown":{"period":604800}}}`, StatusWEAK},
+		{"malformed ignore", `{"audit":{"block-insecure":false},"policy":{"advisories":{"ignore":false},"cooldown":{"period":604800}}}`, StatusGAP},
+		{"valid ignore", `{"audit":{"block-insecure":false},"policy":{"advisories":{"ignore":[]},"cooldown":{"period":604800}}}`, StatusWEAK},
+		{"disabled", `{"audit":{"block-insecure":false},"policy":{"advisories":{"block":false}}}`, StatusGAP},
+		{"enabled", `{"audit":{"block-insecure":true},"policy":{"advisories":{"block":true}}}`, StatusWEAK},
+		{"legacy only", `{"audit":{"block-insecure":true},"policy":{"advisories":{"block":false}}}`, StatusWEAK},
+		{"modern only", `{"audit":{"block-insecure":false},"policy":{"advisories":{"block":true}}}`, StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"/usr/bin/composer": "#!/bin/sh\n", "/home/u/.composer/config.json": `{"config":` + tc.settings + `}`}

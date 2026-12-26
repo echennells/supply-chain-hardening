@@ -349,8 +349,8 @@ func BunHasMinReleaseAge(v *Version) bool { return v == nil || atLeast(v, "1.3.0
 // (templates/composer-config.json.j2:42, `v != ” and v is version('2.7.0', '>=')`).
 func ComposerHasAudit(v *Version) bool { return v != nil && atLeast(v, "2.7.0") }
 
-// ComposerHasAuditBlock: block-insecure and block-abandoned, for a found
-// Composer 2.9.0 or later (templates/composer-config.json.j2:43).
+// ComposerHasAuditBlock: block-insecure (in v2 block-abandoned too), for a
+// found Composer 2.9.0 or later (templates/composer-config.json.j2:43).
 func ComposerHasAuditBlock(v *Version) bool { return v != nil && atLeast(v, "2.9.0") }
 
 var npmProbeRe = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+$`)

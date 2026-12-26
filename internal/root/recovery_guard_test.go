@@ -4,8 +4,11 @@ package root
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -94,7 +97,7 @@ func TestComposerReapplyKeepsAudit(t *testing.T) {
 	}
 	path := RootHome + "/.config/composer/config.json"
 	data, ok := tr.Read(path)
-	if !ok || !strings.Contains(data, "block-abandoned") {
+	if !ok || !strings.Contains(data, "block-insecure") {
 		t.Fatal("missing control")
 	}
 	f.SystemComposer.Version = nil
@@ -250,7 +253,7 @@ func TestRootComposerPackagedLayout(t *testing.T) {
 		if rs := ex.Apply(context.Background(), o, f); report.AnyRefused(rs) {
 			t.Fatal(xr1Outcomes(rs))
 		}
-		if got, ok := tr.Read(active); ok == dry || (!dry && !strings.Contains(got, "block-abandoned")) {
+		if got, ok := tr.Read(active); ok == dry || (!dry && !strings.Contains(got, "block-insecure")) {
 			t.Fatal("wrong system package version or destination")
 		}
 	}
@@ -322,6 +325,54 @@ func TestRootComposerMissingOriginal(t *testing.T) {
 	}
 }
 
+// Root's own Composer file, as v2 and earlier builds wrote it: recorded, and
+// with abandoned packages blocked too. Apply replaces it, and dropping that
+// setting is no loss of the audit settings (TestComposerReapplyKeepsAudit is
+// the control).
+func TestRootComposerOldAbandonedBlockReplaced(t *testing.T) {
+	raw, err := os.ReadFile("../render/testdata/v2/blobs/user-composer-332ffb62ca35a000") // v2's, for 2.9.0
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := string(raw)
+	const path = RootHome + "/.config/composer/config.json"
+	for _, recorded := range []bool{true, false} {
+		tr, ex := hostTree(t)
+		tr.Dirs(RootHome, filepath.Dir(path))
+		f := Facts{Now: fixedTestNow, HasRootHome: true}
+		version := policy.MustVersion("2.9.0")
+		f.SystemComposer.Version = &version
+		o := Options{Configs: true, ReleaseAgeHours: 48}
+		if recorded {
+			if rs := ex.Apply(context.Background(), o, f); report.AnyRefused(rs) {
+				t.Fatal(xr1Outcomes(rs))
+			}
+			now, _ := tr.Read(path)
+			sha := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+			edited := 0
+			for _, rec := range []string{recordAbs, privAbs} {
+				if body, ok := tr.Read(rec); ok {
+					edited += strings.Count(body, sha(now))
+					tr.File(rec, strings.ReplaceAll(body, sha(now), sha(old)), 0, 0, 0o600)
+				}
+			}
+			if edited == 0 {
+				t.Fatal("no record to age")
+			}
+		}
+		tr.File(path, old, 0, 0, 0o644)
+		rs := ex.Apply(context.Background(), o, f)
+		got, _ := tr.Read(path)
+		if res := xf1Result(rs, path); res.Outcome != "replaced" || !strings.Contains(old, "block-abandoned") ||
+			strings.Contains(got, "block-abandoned") || !strings.Contains(got, `"block-insecure": true`) || !strings.Contains(got, `"abandoned": "fail"`) {
+			t.Errorf("recorded=%t: %+v\n%s", recorded, res, got)
+		}
+		if res := xf1Result(ex.Apply(context.Background(), o, f), path); res.Outcome != "unchanged" {
+			t.Errorf("recorded=%t, a second time: %+v", recorded, res)
+		}
+	}
+}
+
 func TestRootComposerUnknownSystem(t *testing.T) {
 	tr, ex := hostTree(t)
 	tr.Dirs(RootHome)
@@ -331,7 +382,7 @@ func TestRootComposerUnknownSystem(t *testing.T) {
 	if rs := ex.Apply(context.Background(), o, f); report.AnyRefused(rs) {
 		t.Fatal(xr1Outcomes(rs))
 	}
-	if body, ok := tr.Read(RootHome + "/.config/composer/config.json"); !ok || strings.Contains(body, "block-abandoned") {
+	if body, ok := tr.Read(RootHome + "/.config/composer/config.json"); !ok || strings.Contains(body, "block-insecure") {
 		t.Fatal("unrecognized system package borrowed caller version")
 	}
 }
@@ -409,7 +460,7 @@ func TestRootComposerIndependentOfUser(t *testing.T) {
 		if rs := ex.Apply(context.Background(), o, f); report.AnyRefused(rs) {
 			t.Fatal(xr1Outcomes(rs))
 		}
-		if raw, ok := tr.Read(path); !ok || strings.Contains(raw, "block-abandoned") {
+		if raw, ok := tr.Read(path); !ok || strings.Contains(raw, "block-insecure") {
 			t.Errorf("user version %q changed system defaults", v)
 		}
 	}

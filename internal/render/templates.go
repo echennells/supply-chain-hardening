@@ -381,7 +381,7 @@ func bunfig(w *writer, s Settings, d derived, f Facts) {
 #   minimumReleaseAge  DOES NOT EXIST below bun 1.3.0 (absent through 1.2.23).
 #                      Present 1.3.0 -> 1.4.0.
 #   saveTextLockfile   bun 1.2.0+; older bun defaults to binary bun.lockb.
-#   exact / frozenLockfile / auto = "disable"
+#   exact / auto = "disable"
 #                      universal across 1.1.38 -> 1.4.0. auto = "disable" is
 #                      still a valid enum value on 1.4.0 — do not "fix" it.
 #
@@ -408,10 +408,6 @@ func bunfig(w *writer, s Settings, d derived, f Facts) {
 # tasks/bun.yml asserts the variable is a non-negative integer before this
 # file is written.
 #
-# frozenLockfile refuses install if package.json diverges from the
-# lockfile — catches sneaky dep additions during build. Universal
-# across all bun versions.
-#
 # auto = "disable" affects ` + "`" + `bun install` + "`" + `'s fallback auto-install
 # behavior (controlled by this global bunfig). It does NOT block
 # ` + "`" + `bun run` + "`" + `'s runtime auto-install because bun's docs are explicit:
@@ -435,7 +431,6 @@ func bunfig(w *writer, s Settings, d derived, f Facts) {
 	if policy.BunHasIgnoreScripts(f.Bun) {
 		w.line("ignoreScripts = ", tf(s.BunIgnoreScripts))
 	}
-	w.line("frozenLockfile = ", tf(s.BunFrozenLockfile))
 	w.line(`auto = "`, s.BunAuto, `"`)
 	if policy.BunHasTextLockfile(f.Bun) && s.BunSaveTextLockfile {
 		w.text(`saveTextLockfile = true

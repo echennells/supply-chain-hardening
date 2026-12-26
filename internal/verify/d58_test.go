@@ -316,7 +316,7 @@ func TestD58_PoetryConfigDir(t *testing.T) {
 // directory. CONTROL: on 8465114 every composer row keeps its status.
 func TestD58_ComposerHome(t *testing.T) {
 	comp := map[string]map[string]string{"composer": nil}
-	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`},
+	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":{"cooldown":{"period":172800,"block":true}}}}`},
 		rows: []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}}
 	d58Check(t, s, []d58Case{
 		{"COMPOSER_HOME", map[string]string{"COMPOSER_HOME": "/zzv/c"}, s.rows, []string{"COMPOSER_HOME"}},
@@ -326,27 +326,24 @@ func TestD58_ComposerHome(t *testing.T) {
 }
 
 // Bundler 4.1.2 reads the user config BUNDLE_USER_CONFIG names, or
-// BUNDLE_USER_HOME/config, instead of ~/.bundle/config: frozen false and
-// cooldown 0. Decision 59: BUNDLE_FROZEN and BUNDLE_COOLDOWN in the session
-// hold nothing; ~/.bundle itself is no redirect. An app config, at
-// BUNDLE_APP_CONFIG or beside BUNDLE_GEMFILE, outranked them both; it counts
-// while it may exist. CONTROL: on 8465114 both bundler rows keep their
-// status where the session sets both.
+// BUNDLE_USER_HOME/config, instead of ~/.bundle/config: cooldown 0.
+// Decision 59: BUNDLE_COOLDOWN in the session holds nothing; ~/.bundle
+// itself is no redirect. An app config, at BUNDLE_APP_CONFIG or beside
+// BUNDLE_GEMFILE, outranked it; it counts while it may exist. CONTROL: on
+// 8465114 the bundler row keeps its status where the session sets it.
 func TestD58_BundlerConfig(t *testing.T) {
-	s := d58Setup{tools: d55Bundle, rows: []string{"bundler publish-age gate", "bundler lockfile pinning"}, files: map[string]string{
+	s := d58Setup{tools: d55Bundle, rows: []string{"bundler publish-age gate"}, files: map[string]string{
 		"/home/u/.bundle/config":       d55BundleConfig,
-		"/work/zzv-bac/config":         "---\nBUNDLE_FROZEN: \"false\"\n",
+		"/work/zzv-bac/config":         "---\nBUNDLE_COOLDOWN: \"0\"\n",
 		"/work/zzv-app/.bundle/config": "---\nBUNDLE_COOLDOWN: \"0\"\n",
 		"/work/zzv-bare/Gemfile":       "source \"https://rubygems.org\"\n",
 	}}
-	held := map[string]string{"BUNDLE_FROZEN": "true", "BUNDLE_COOLDOWN": "2"}
+	held := map[string]string{"BUNDLE_COOLDOWN": "2"}
 	d58Check(t, s, []d58Case{
 		{"BUNDLE_USER_CONFIG", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"BUNDLE_USER_HOME", map[string]string{"BUNDLE_USER_HOME": "/zzv/h"}, s.rows, []string{"BUNDLE_USER_HOME"}},
-		{"user config, frozen set", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "true"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
-		{"user config, frozen f", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "f"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"user config, cooldown set", map[string]string{"BUNDLE_USER_HOME": "/zzv/h", "BUNDLE_COOLDOWN": "2"}, s.rows, []string{"BUNDLE_USER_HOME"}},
-		{"user config, both set", d58With(held, "BUNDLE_USER_CONFIG", "/zzv/b"), s.rows, []string{"BUNDLE_USER_CONFIG"}},
+		{"user config, cooldown set there", d58With(held, "BUNDLE_USER_CONFIG", "/zzv/b"), s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"its own user config", map[string]string{"BUNDLE_USER_CONFIG": "/home/u/.bundle/config", "BUNDLE_USER_HOME": "/home/u/.bundle/"}, nil, nil},
 		{"BUNDLE_APP_CONFIG", d58With(held, "BUNDLE_APP_CONFIG", "/work/zzv-bac"), s.rows, []string{"BUNDLE_APP_CONFIG"}},
 		{"BUNDLE_APP_CONFIG relative", map[string]string{"BUNDLE_APP_CONFIG": "zzv-bac"}, s.rows, []string{"BUNDLE_APP_CONFIG"}},

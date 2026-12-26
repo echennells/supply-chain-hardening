@@ -1761,7 +1761,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 	auditConflicts := composerAuditConflicts(c.env, ver)
 	if ver != nil && ver.Less(policy.MustVersion("2.9.0")) {
 		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
-			fmt.Sprintf("composer %s lacks audit.block-insecure/block-abandoned (needs >= 2.9.0)", verStr),
+			fmt.Sprintf("composer %s lacks audit.block-insecure (needs >= 2.9.0)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else if invalid != "" {
 		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
@@ -1776,16 +1776,16 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 			rowMeta{class: ClassConfig})
 	} else if ver == nil {
 		if fileSettings.auditGapAcrossReaders(c.env) {
-			c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking", "unrecognized build and no tested audit policy would confirm both blocking settings", rowMeta{class: ClassConfig})
+			c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking", "unrecognized build and no tested audit policy would confirm blocking for security advisories", rowMeta{class: ClassConfig})
 		} else {
 			c.report.add(StatusWEAK, EvidenceStatic, "composer audit blocking", "cannot determine audit policy support for an unrecognized Composer build or wrapper", rowMeta{})
 		}
 	} else {
 		status := fileSettings.auditStatus(c.env, ver)
-		detail := "blocking for security advisories and abandoned packages is not confirmed in this session"
+		detail := "blocking for security advisories is not confirmed in this session"
 		meta := rowMeta{class: ClassConfig}
 		if status == StatusOK {
-			detail = "blocking for security advisories and abandoned packages is configured"
+			detail = "blocking for security advisories is on (abandoned packages are not judged)"
 			meta = rowMeta{}
 		} else if status == StatusWEAK {
 			detail = "audit blocking has exceptions or rules that need review (names omitted)"
@@ -2011,7 +2011,7 @@ func composerAuditConflicts(env map[string]string, ver policy.Version) []string 
 			bad = append(bad, key)
 		}
 	}
-	for _, key := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
+	for _, key := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK"} {
 		if composerOptionApplies(key, ver, env) && isComposerFalsy(env[key]) {
 			bad = append(bad, key)
 		}
@@ -2191,7 +2191,6 @@ func (c *runCtx) gemEnv() (env []string, project bool) {
 func (c *runCtx) checkBundler() {
 	_, bin, ok := c.findTool("bundle")
 	if !ok {
-		c.absRow("bundler lockfile pinning", "bundler not installed")
 		c.absRow("bundler publish-age gate", "bundler not installed")
 		return
 	}
@@ -2206,16 +2205,6 @@ func (c *runCtx) checkBundler() {
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	cfgData, hasCfg := c.readUserFile(filepath.Join(c.opts.Home, ".bundle", "config"))
 	cfgStr := string(cfgData)
-	if ev, hasEv := c.env["BUNDLE_FROZEN"]; hasEv && strings.TrimSpace(ev) != "" && isComposerFalsy(ev) {
-		c.report.add(StatusGAP, EvidencePresent, "bundler lockfile pinning",
-			"caller environment disables frozen mode via BUNDLE_FROZEN (value omitted)", rowMeta{class: ClassConfig})
-	} else if hasCfg && strings.EqualFold(parseYAMLKeyVal(cfgStr, "BUNDLE_FROZEN"), "true") {
-		c.report.add(StatusWEAK, EvidencePresent, "bundler lockfile pinning",
-			"~/.bundle/config sets BUNDLE_FROZEN: true (file presence check; Ruby still runs extconf.rb on native gems)", rowMeta{})
-	} else {
-		c.report.add(StatusGAP, EvidencePresent, "bundler lockfile pinning",
-			"~/.bundle/config missing BUNDLE_FROZEN: true; run sch apply", rowMeta{class: ClassConfig})
-	}
 	wantBundlerDays := policy.BundlerCooldownDays(c.wantHours)
 	cdVal := parseYAMLKeyVal(cfgStr, "BUNDLE_COOLDOWN")
 	cdDays, cdErr := strconv.Atoi(cdVal)

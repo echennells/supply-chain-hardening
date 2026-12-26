@@ -172,7 +172,7 @@ var (
 	poetryRows    = []string{"poetry publish-age gate"}
 	goRows        = []string{"go checksum verification", "go toolchain switching", "go module mode"}
 	bunRows       = []string{"bun install scripts blocked", "bun install age gate"}
-	bundlerRows   = []string{"bundler publish-age gate", "bundler lockfile pinning"}
+	bundlerRows   = []string{"bundler publish-age gate"}
 	composerRows  = []string{"composer config in effect", "composer lifecycle scripts blocked", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	cargoRows     = []string{"cargo publish-age gate"}
 	// The tools that read a file under XDG_CONFIG_HOME verify reads too.

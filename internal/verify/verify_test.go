@@ -190,7 +190,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/etc/profile.d", "/usr", "/usr/bin", "/usr/local/go/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle", "/home/u/proj")
-	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"allow-plugins":{},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"allow-plugins":{},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 	// Fake trusted executables.
 	for _, p := range []string{"/usr/bin/npm", "/usr/bin/uv", "/usr/bin/python3", "/usr/local/go/bin/go", "/usr/bin/composer", "/usr/bin/php", "/usr/bin/bundle"} {
 		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
@@ -201,7 +201,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 		0, 0, 0o644)
 	// Stale uv cutoff (120h old vs 48h + 24h grace).
 	tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"2026-12-03T12:00:00Z\"\nindex-strategy = \"first-index\"\n", 0, 0, 0o644)
-	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"true\"\n", 0, 0, 0o644)
+	tr.File("/home/u/.bundle/config", "---\nBUNDLE_JOBS: \"4\"\n", 0, 0, 0o644)
 	// User ~/.npmrc with our marker + wildcard exclude.
 	tr.File("/home/u/.npmrc", npmrc.BeginPrefix+" x\nignore-scripts=true\n"+npmrc.End+"\nmin-release-age-exclude[]=@priv-secret/*\n", 0, 0, 0o600)
 	// Hostile repo-local .npmrc.
@@ -525,7 +525,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle")
-	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"allow-plugins":{"acme/priv-plugin":true},"policy":{"cooldown":{"period":172800,"block":true,"ignore":["acme/priv-pkg"]}}}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"allow-plugins":{"acme/priv-plugin":true},"policy":{"cooldown":{"period":172800,"block":true,"ignore":["acme/priv-pkg"]}}}}`, 0, 0, 0o644)
 	for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/yarn", "/usr/bin/bun", "/usr/bin/bundle", "/usr/bin/uv"} {
 		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
@@ -533,8 +533,8 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	tr.File("/home/u/.config/supply-chain-hardening/record.json", "{not-json", 0, 0, 0o644)
 	// Bun: stricter minimumReleaseAge (259200 >= 172800), but ignoreScripts only in a comment!
 	tr.File("/home/u/.bunfig.toml", "[install]\n# ignoreScripts = true\nminimumReleaseAge = 259200\n", 0, 0, 0o644)
-	// Bundler: BUNDLE_FROZEN is false even though another line contains "true".
-	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"false\"\nOTHER_FLAG: \"true\"\nBUNDLE_COOLDOWN: \"1\"\n", 0, 0, 0o644)
+	// Bundler: a cooldown of one day, two wanted.
+	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"false\"\nBUNDLE_COOLDOWN: \"1\"\n", 0, 0, 0o644)
 	// UV: short relative span (12h < 48h) -> GAP, not unparsed WEAK.
 	tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"12 hours\"\n", 0, 0, 0o644)
 
@@ -610,9 +610,6 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	if row := findRow(t, rep, "bun install age gate"); row.Status != StatusWEAK {
 		t.Fatalf("bun minimumReleaseAge 259200 = %+v; want WEAK PRESENT", row)
 	}
-	if row := findRow(t, rep, "bundler lockfile pinning"); row.Status != StatusGAP {
-		t.Fatalf("bundler frozen=false = %+v; want GAP", row)
-	}
 	if row := findRow(t, rep, "bundler publish-age gate"); row.Status != StatusGAP {
 		t.Fatalf("bundler cooldown=1d (<2d) = %+v; want GAP", row)
 	}
@@ -634,7 +631,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.composer")
-	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":false}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":false}}`, 0, 0, 0o644)
 	for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/yarn"} {
 		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
@@ -1011,7 +1008,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"*":{}}}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.nuget/NuGet/NuGet.Config", `<configuration><packageSources><clear /></packageSources><config><add key="signatureValidationMode" value="require" /></config><trustedSigners></trustedSigners></configuration>`, 0, 0, 0o644)
 		tr.File(testPoetryDir()+"/config.toml", "[solver]\nmin-release-age = 2\n", 0, 0, 0o644)
-		tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"true\"\nBUNDLE_COOLDOWN: \"2\"\n", 0, 0, 0o644)
+		tr.File("/home/u/.bundle/config", "---\nBUNDLE_COOLDOWN: \"2\"\n", 0, 0, 0o644)
 		// Cargo key under wrong [other] section must fail closed GAP (P2B2-9).
 		tr.File("/home/u/.cargo/cooldown.toml", "[other]\nglobal-min-publish-age = \"48 hours\"\n", 0, 0, 0o644)
 		r, err := trust.Open(tr.Root)
@@ -1031,7 +1028,6 @@ func TestRound2RegressionFixes(t *testing.T) {
 				"COMPOSER_AUDIT_ABANDONED":                "ignore",
 				"DOTNET_NUGET_SIGNATURE_VERIFICATION":     "false",
 				"POETRY_SOLVER_MIN_RELEASE_AGE":           "0",
-				"BUNDLE_FROZEN":                           "false",
 				"BUNDLE_COOLDOWN":                         "0",
 				"PIP_UPLOADED_PRIOR_TO":                   "P768614336404564651D",
 			},
@@ -1075,7 +1071,6 @@ func TestRound2RegressionFixes(t *testing.T) {
 			{"composer publish-age gate", StatusGAP},
 			{"nuget config read by dotnet", StatusGAP},
 			{"poetry publish-age gate", StatusGAP},
-			{"bundler lockfile pinning", StatusGAP},
 			{"bundler publish-age gate", StatusGAP},
 			{"cargo publish-age gate", StatusGAP},
 			{"pip native age gate", StatusGAP}, // Python cannot represent this cutoff.
@@ -1332,7 +1327,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/pnpm", "/usr/bin/uv"} {
 			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 		}
-		tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"48 hours\"\n", 0, 0, 0o644)
 		tr.File("/home/u/proj/pyproject.toml", "[tool.uv.pip]\nno-build = false\n", 0, 0, 0o644)
 		r, err := trust.Open(tr.Root)
@@ -1362,7 +1357,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 			{"COMPOSER_NO_SECURITY_BLOCKING", "1", "composer publish-age gate", StatusGAP},
 			{"COMPOSER_AUDIT_ABANDONED", "ignore", "composer audit blocking", StatusGAP},
 			{"COMPOSER_AUDIT_ABANDONED", "fail", "composer audit blocking", StatusOK},
-			{"COMPOSER_SECURITY_BLOCKING_ABANDONED", "0", "composer audit blocking", StatusGAP},
+			{"COMPOSER_SECURITY_BLOCKING_ABANDONED", "0", "composer audit blocking", StatusOK},
 			{"npm_config_minimum_release_age_exclude", "*", "pnpm age gate", StatusGAP},
 			{"npm_config_minimum_release_age_exclude", "evil-pkg", "pnpm age gate", StatusWEAK},
 		} {
