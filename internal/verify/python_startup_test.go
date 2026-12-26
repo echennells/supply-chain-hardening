@@ -209,7 +209,7 @@ func TestPythonStartFilesStayOff(t *testing.T) {
 	}
 	hook := "import pathlib; pathlib.Path(" + strconv.Quote(marker) + ").touch()\n"
 	write(folders[1]+"/pip/__init__.py", "") // without it the system's own pip comes first
-	write(folders[1]+"/pip/__main__.py", "import site, sys; print(sys.prefix, site.USER_SITE, [d for d in dict.fromkeys(sys.path) if d.endswith('-packages')], sys.argv[1:])")
+	write(folders[1]+"/pip/__main__.py", "import os, site, sys; print(sys.prefix, site.USER_SITE, list(dict.fromkeys(os.path.realpath(d) for d in sys.path if d.endswith('-packages'))), sys.argv[1:])")
 	for _, dir := range folders {
 		for _, name := range []string{"a.pth", "sitecustomize.py", "usercustomize.py"} {
 			write(dir+"/"+name, hook)
