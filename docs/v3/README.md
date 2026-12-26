@@ -218,7 +218,9 @@ that must fail, as in a CI job, ask the tool for it there:
 
 Run verification in the account and the shell session you intend to use.
 The project in the current folder changes no result, also where its files
-switch a protection off. A tool
+switch a protection off. Below the table, `sch verify` names the files that can
+do so ([what it looks for](../verify.md#it-never-runs-code-a-checkout-supplies)).
+A tool
 found inside the working tree, including through a directory alias, can
 prevent a safe query. Verification also withholds a query when the
 launcher or an interpreter it locates cannot be inspected, even if
@@ -649,6 +651,7 @@ against the tool in the current session.
   It reports on the account's own defaults only. The files of a project
   change no row and no exit code, also where they switch a protection off.
   So an `OK` says what an install does by default, not that a project is safe.
+  Below the table it names the settings files that it finds, and opens none.
   [limitations.md](../limitations.md) says what the files of a project can
   change; the rows for projects that it names are version 2's. Install a
   project that you do not trust in a container.
@@ -2142,10 +2145,9 @@ below.
 - A `.corepack.env` in the working directory or any directory above it,
   `~/.corepack.env` included, is read by a Corepack shim (0.36.0) for its
   `COREPACK_` settings, `COREPACK_HOME` among them, without any session
-  variable: yarn 4.9.4 ran from such a home while verify said OK (MEASURED
-  by review 2E-zshenv-followup2-5). verify does not look for that file; as a
-  project or user file, it waits with decision 51's files. The same review
-  found `pnpm_config_dir` on pnpm 11 works like a `cd`: pnpm installs into
+  variable: yarn 4.9.4 ran from such a home while verify said OK
+  (MEASURED). verify names that file below the table and does not judge it yet.
+  `pnpm_config_dir` on pnpm 11 works like a `cd` (MEASURED): pnpm installs into
   that directory and runs the pnpmfile there. verify names it on the
   unreviewed-variables row only (decision 59), as it reads no project's
   pnpm files.

@@ -22,6 +22,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
 // Status values matching docs/verify.md.
@@ -85,6 +88,10 @@ type Report struct {
 	MinAgeHours            *int    `json:"min_age_hours"`
 	Result                 Result  `json:"result"`
 	Rows                   []Row   `json:"rows"`
+
+	// ProjectFiles names files that no row and no exit code depends on.
+	// Null: not looked for (root, or no known working directory).
+	ProjectFiles []probe.ProjectFile `json:"project_files"`
 
 	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
 }
@@ -381,5 +388,31 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	if r.Result.NAAbsent > 0 {
 		fmt.Fprintf(w, "        %d row(s) N/A — tool absent.\n", r.Result.NAAbsent)
 	}
-	fmt.Fprintln(w, "\nThese are your own defaults. A project can change them, and sch verify does not look at one.")
+	fmt.Fprintln(w)
+	r.formatProject(w)
+}
+
+// formatProject says what the rows leave out. It names files and judges none.
+func (r Report) formatProject(w io.Writer) {
+	const most = 20
+	fmt.Fprint(w, "These are your own defaults. A project can change them")
+	switch {
+	case r.ProjectFiles == nil:
+		fmt.Fprintln(w, ", and sch verify did not look for one.")
+		return
+	case len(r.ProjectFiles) == 0:
+		fmt.Fprintln(w, ". sch verify found none of the files\nit knows for that, in this folder or above it.")
+		return
+	}
+	fmt.Fprintln(w, ". These files here can hold such\nsettings, and sch verify has not read them:")
+	shown, width := r.ProjectFiles[:min(most, len(r.ProjectFiles))], 0
+	for _, f := range shown {
+		width = max(width, min(60, utf8.RuneCountInString(sanitizeText(f.Name))))
+	}
+	for _, f := range shown {
+		fmt.Fprintf(w, "  %-*s  %s\n", width, sanitizeText(f.Name), strings.Join(f.Tools, ", "))
+	}
+	if n := len(r.ProjectFiles) - most; n > 0 {
+		fmt.Fprintf(w, "  and %d more, all of them in --json\n", n)
+	}
 }

@@ -98,6 +98,7 @@ report format from a Node 22 test container: [verify-json-example.json](verify-j
 | `result.na_design` | `N/A` rows with evidence `BYDESIGN`: this host's configuration (or this job) never asked for it. |
 | `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or, in the shell verifier, the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
 | `result.tools_seen` | Tool names in row order for graded checks. Host and session checks are excluded. A listing can include a tool whose query was withheld. Read each row’s evidence and detail to see what was established. |
+| `project_files` | `sch verify` only. The files in this folder and above it in which a project can change the defaults: `path` and `tools`. The list is [not complete](#it-never-runs-code-a-checkout-supplies), and no row, count or exit code depends on it. `null` when sch did not look: as root, or where the working directory is not known or too deep. |
 | `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `STATIC`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
 
 When saving a host report, also save the command options and process exit
@@ -135,10 +136,12 @@ A tool too old for a setting is a `GAP` as before (npm, pip, yarn, pnpm, poetry)
 its detail now also says where the tool is when this account cannot change it:
 `read-only (image-owned?)` for root, or the account that owns the directory.
 
-A uv `exclude-newer` span (`"48 hours"`) is `OK` when it covers the window and
+In version 2's verifier and `action/verify.sh`, a uv `exclude-newer` span
+(`"48 hours"`) is `OK` when it covers the window and
 every uv on this `PATH` is 0.9.17 or newer: older ones reject the whole file. A
 uv under the working directory, or in a directory other accounts can write, is
-not run to ask; it keeps the row from `OK`.
+not run to ask; it keeps the row from `OK`. `sch verify` reads such a span from the
+file and gives `WEAK`.
 
 In `sch verify`, a whole-day `uploaded-prior-to` duration such as `P2D`
 can earn `OK` on pip 26.1 or newer if it covers the requested window.
@@ -202,12 +205,30 @@ the installation from a known-clean environment.
 <a id="it-never-runs-code-a-checkout-supplies"></a>
 ## How the verifier handles a checkout
 
-`sch verify` reports on the account's own defaults. **It does not look at the
+`sch verify` reports on the account's own defaults. **It does not judge the
 project in the current folder.** The files of a project change no row and no exit
-code, also where they switch a protection off. The table says so in its last line;
-`--json` and `--quiet` do not. So a result without gaps does not mean that a
-project is safe to install. Version 2's verifier, and `action/verify.sh` in CI, do
-read project files.
+code, also where they switch a protection off. So a result without gaps does not
+mean that a project is safe to install.
+
+Below the table it names the files, in this folder and the folders above it, that
+can hold such settings, and the tools that look for them:
+
+```
+These are your own defaults. A project can change them. These files here can hold such
+settings, and sch verify has not read them:
+  .npmrc                npm, pnpm, Yarn, Bun, Deno
+  /home/u/shop/uv.toml  uv
+```
+
+It goes by the name alone and opens none of them, so a file on the list may change
+nothing. The list is not complete. These are not on it: folders below this one,
+most files that pick the version of a tool (`.nvmrc`, `.tool-versions`), build
+files that are programs (`Gemfile`, `build.gradle`), Bun's `.env` files for
+another `NODE_ENV`, and files that a variable or an option names. Files that a tool
+reads from `HOME` for every project are not on it either, because they are your
+defaults: `~/.npmrc`, `~/.yarnrc.yml`, `~/.yarnrc`, `~/.bundle/config`,
+`~/.cargo/config.toml` and `~/.cargo/config`. `--quiet` prints no list, and root gets none.
+Version 2's verifier, and `action/verify.sh` in CI, do read project files.
 
 `sch verify` queries tools from `/`. For example, it checks the user NuGet file
 directly, and its Poetry check uses the user configuration and available

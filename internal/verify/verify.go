@@ -228,6 +228,10 @@ func Run(opts Options) Report {
 		// where the shell would run none, stay ones it trusts.
 		c.projects = probe.NewProjectPaths(opts.Resolver, opts.Home, opts.WorkDir)
 		c.opts.WorkDir = c.projects.WorkDir
+		rep.ProjectFiles = c.projects.SettingsFiles()
+		for i := range rep.ProjectFiles {
+			rep.ProjectFiles[i].Path = sanitizeText(rep.ProjectFiles[i].Path)
+		}
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
