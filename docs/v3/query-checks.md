@@ -92,12 +92,17 @@ pip config list` shows the settings with the start files, which it runs.
 
 These change nothing in pip, and sch knows them by their content:
 
-- the `sitecustomize.py` of Debian, Ubuntu and Homebrew, and Fedora's `abrt3.pth`
+- the `sitecustomize.py` of Debian and Ubuntu, and Fedora's `abrt3.pth`
 - `_virtualenv.pth`, and coverage's `a1_coverage.pth`
 - the lines that setuptools writes for `distutils`, for namespace packages, and for
   an editable install that has no `pip`, `sitecustomize` or `usercustomize`
 - a `.pth` file that only adds folders without a `sitecustomize` or `usercustomize`,
   and without a pip that Python would find first
+
+Homebrew's `sitecustomize.py` puts Homebrew's shared folder, such as
+`/opt/homebrew/lib/python3.14/site-packages`, in place of the one in its Python
+package. sch reads the two names in that file and does the same. It knows the file
+by its first line and by that change, and only if it does not mention pip.
 
 A pip that Python finds only through a start file is not found, and the rows say
 so.

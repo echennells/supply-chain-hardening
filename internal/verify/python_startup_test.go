@@ -25,17 +25,20 @@ func asked(args []string) string {
 }
 
 // verify asks pip whatever lies in Python's start files, and names those that
-// can change its answer: the wait is then not OK. It starts no pip and no Python of a project, and no Python that it cannot place.
+// can change its answer: the wait is then not OK. It starts no pip and no Python
+// of a project, and no Python that it cannot place.
 func TestPipWithoutStartFiles(t *testing.T) {
 	const hook = "import private_marker\n"
 	const cfg = "/usr/pyvenv.cfg"
 	const site = "/home/u/site/"
 	const dist = "/usr/lib/python3/dist-packages/"
+	const lib = "/usr/lib/python3.12/"
 	const git = "/home/u/proj/.git/HEAD"
 	const all = "/home/u/site /usr/lib/python3/dist-packages"
 	const setuptools = "import os; var = 'SETUPTOOLS_USE_DISTUTILS'; enabled = os.environ.get(var, 'local') == 'local'; enabled and __import__('_distutils_hack').add_shim(); \n"
 	const namespace84 = "import sys, types, os;p = os.path.join(sys._getframe(1).f_locals['sitedir'], *('a', 'b'));importlib = __import__('importlib.util');__import__('importlib.machinery');m = sys.modules.setdefault('a.b', importlib.util.module_from_spec(importlib.machinery.PathFinder.find_spec('a.b', [os.path.dirname(p)])));m = m or sys.modules.setdefault('a.b', types.ModuleType('a.b'));mp = (m or []) and m.__dict__.setdefault('__path__',[]);(p not in mp) and mp.append(p);m and setattr(sys.modules['a'], 'b', m)\n"
 	const coverage = "import sys; exec('import os\\n\\nif os.getenv(\"COVERAGE_PROCESS_START\") or os.getenv(\"COVERAGE_PROCESS_CONFIG\"):\\n try:\\n  import coverage\\n except:\\n  pass\\n else:\\n  coverage.process_startup(slug=\"pth\")')\n"
+	const brewed = brewSitecustomize + "import os\nif os.path.realpath(sys.executable).startswith('/opt/brew/Cellar'):\n    sys.path = [p.replace('/usr/lib/python3/dist-packages', '/opt/brew/site-packages') for p in sys.path]\n"
 	const editable = "import __editable___m_1_finder; __editable___m_1_finder.install()\n"
 	const finder = site + "__editable___m_1_finder.py"
 	const namespace = "import sys, types, os;has_mfs = sys.version_info > (3, 5);p = os.path.join(sys._getframe(1).f_locals['sitedir'], *('zope',));importlib = has_mfs and __import__('importlib.util');has_mfs and __import__('importlib.machinery');m = has_mfs and sys.modules.setdefault('zope', importlib.util.module_from_spec(importlib.machinery.PathFinder.find_spec('zope', [os.path.dirname(p)])));m = m or sys.modules.setdefault('zope', types.ModuleType('zope'));mp = (m or []) and m.__dict__.setdefault('__path__',[]);(p not in mp) and mp.append(p)\n"
@@ -64,8 +67,14 @@ func TestPipWithoutStartFiles(t *testing.T) {
 		{name: "an unusual line", files: entries{site + "a.pth": "/missing\u0085import private_marker\n"}, folders: all, note: "a.pth"},
 		{name: "ordinary files", files: entries{"/etc/python3.12/sitecustomize.py": aptSitecustomize + "\n", dist + "distutils-precedence.pth": setuptools, dist + "zope.interface-6.1-nspkg.pth": namespace,
 			site + "_virtualenv.pth": "import _virtualenv", site + "old.pth": strings.Replace(setuptools, "'local')", "'stdlib')", 1)}, links: entries{"/usr/lib/python3.12/sitecustomize.py": "/etc/python3.12/sitecustomize.py"}, folders: all},
-		{name: "more ordinary files", files: entries{dist + "sitecustomize.py": brewSitecustomize + "import os\n", dist + "abrt3.pth": "import abrt_exception_handler3\n", site + "a1_coverage.pth": coverage, site + "a.b-1-nspkg.pth": namespace84}, folders: all},
-		{name: "ordinary files that name pip", files: entries{dist + "sitecustomize.py": brewSitecustomize + "import os; os.environ['PIP_UPLOADED_PRIOR_TO'] = 'P0D'\n", site + "a1_coverage.pth": strings.Replace(coverage, "try:", "os.environ['PIP_X'] = '1'", 1)}, folders: all, note: "a1_coverage.pth, sitecustomize.py"},
+		{name: "more ordinary files", files: entries{dist + "abrt3.pth": "import abrt_exception_handler3\n", site + "a1_coverage.pth": coverage, site + "a.b-1-nspkg.pth": namespace84}, folders: all},
+		{name: "ordinary files that name pip", files: entries{dist + "sitecustomize.py": brewed + "import os; os.environ['PIP_UPLOADED_PRIOR_TO'] = 'P0D'\n", site + "a1_coverage.pth": strings.Replace(coverage, "try:", "os.environ['PIP_X'] = '1'", 1)}, folders: all, note: "a1_coverage.pth, sitecustomize.py"},
+		{name: "Homebrew", files: entries{lib + "sitecustomize.py": brewed, "/opt/brew/site-packages/pip/__main__.py": "", dist + "pip/__main__.py": ""}, folders: "/home/u/site /opt/brew/site-packages"},
+		{name: "Homebrew with start files", files: entries{lib + "sitecustomize.py": brewed, "/opt/brew/site-packages/a.pth": hook, dist + "b.pth": hook}, folders: "/home/u/site /opt/brew/site-packages", note: "a.pth, b.pth"},
+		{name: "Homebrew with pip only in the other folder", files: entries{lib + "sitecustomize.py": brewed, git: "", "/home/u/proj/pip/__main__.py": ""}, links: entries{dist + "pip": "/home/u/proj/pip"}, folders: "/home/u/site /opt/brew/site-packages"},
+		{name: "Homebrew in an environment", files: entries{lib + "sitecustomize.py": brewed}, layout: []string{`,"/usr/lib/python3/dist-packages"`, ""}, folders: "/home/u/site"},
+		{name: "Homebrew's change in another file", files: entries{lib + "sitecustomize.py": strings.TrimPrefix(brewed, brewSitecustomize)}, folders: all, note: "sitecustomize.py"},
+		{name: "a new text of Homebrew", files: entries{lib + "sitecustomize.py": brewSitecustomize + "import os\n"}, folders: all, note: "sitecustomize.py"},
 		{name: "nearly ordinary files", files: entries{dist + "sitecustomize.py": aptSitecustomize + "\n" + hook, dist + "distutils-precedence.pth": setuptools + hook, dist + "n.pth": strings.TrimSpace(namespace) + ";" + hook}, folders: all,
 			note: "distutils-precedence.pth, n.pth, sitecustomize.py"},
 		{name: "start", files: entries{dist + "b.start": "private_marker:run\n"}, folders: all, note: "b.start"},
@@ -209,7 +218,7 @@ func TestPythonStartFilesStayOff(t *testing.T) {
 	}
 	hook := "import pathlib; pathlib.Path(" + strconv.Quote(marker) + ").touch()\n"
 	write(folders[1]+"/pip/__init__.py", "") // without it the system's own pip comes first
-	write(folders[1]+"/pip/__main__.py", "import os, site, sys; print(sys.prefix, site.USER_SITE, list(dict.fromkeys(os.path.realpath(d) for d in sys.path if d.endswith('-packages'))), sys.argv[1:])")
+	write(folders[1]+"/pip/__main__.py", "import site, sys; print(sys.prefix, site.USER_SITE, [d for d in dict.fromkeys(sys.path) if d.endswith('-packages')], sys.argv[1:])")
 	for _, dir := range folders {
 		for _, name := range []string{"a.pth", "sitecustomize.py", "usercustomize.py"} {
 			write(dir+"/"+name, hook)
@@ -222,6 +231,14 @@ func TestPythonStartFilesStayOff(t *testing.T) {
 	var l pythonLayout
 	if err := json.Unmarshal([]byte(run("-I", "-S", "-B", "-c", pythonLayoutQuery)), &l); err != nil {
 		t.Fatal(err)
+	}
+	for _, dir := range l.Lib { // on a Mac with Homebrew: its real file
+		b, _ := os.ReadFile(dir + "/sitecustomize.py")
+		sites, _, ok := brewSites(string(b), l.Sites)
+		if ok != strings.HasPrefix(string(b), brewSitecustomize) {
+			t.Errorf("Homebrew's file is not known: %s", b)
+		}
+		l.Sites = sites
 	}
 	got := run(append(append([]string{"-I", "-S", "-B", "-c", pipQuery, l.Prefix}, l.Sites...), "pip", "a")...)
 	if _, err := os.Lstat(marker); err == nil || got != want || !l.User || l.Exe != py || !strings.HasPrefix(got, home+"/env ") {

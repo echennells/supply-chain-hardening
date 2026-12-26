@@ -212,8 +212,27 @@ except ImportError:
 else:
     apport_python_hook.install()`
 
-// Homebrew's file begins like this. Its text differs between versions.
+// Homebrew's file begins like this. The rest differs between versions. It puts
+// the folder that all of Homebrew's packages share in place of the one of the
+// Python package itself, and runs the .pth files of both.
 const brewSitecustomize = "# This file is created by Homebrew and is executed on each python startup.\n"
+
+var brewFolders = regexp.MustCompile(`(?m)^ +sys\.path = \[p\.replace\('(/[^'\\\n]+)', '(/[^'\\\n]+)'\) for p in sys\.path\]$`)
+
+// brewSites makes the same change in sites. replaced is the folder that is not
+// in Python's path any more. ok is false for a text that is not Homebrew's, or
+// that names pip.
+func brewSites(text string, sites []string) (changed []string, replaced string, ok bool) {
+	m := brewFolders.FindStringSubmatch(text)
+	if m == nil || !strings.HasPrefix(text, brewSitecustomize) || strings.Contains(strings.ToLower(text), "pip") {
+		return sites, "", false
+	}
+	changed = slices.Clone(sites)
+	if i := slices.Index(changed, m[1]); i >= 0 {
+		changed[i], replaced = m[2], m[1]
+	}
+	return changed, replaced, true
+}
 
 var harmlessImport = regexp.MustCompile(`^(?:` +
 	`import (?:_virtualenv|abrt_exception_handler3(?:_container)?)` +
@@ -251,9 +270,9 @@ func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
 	if !ok {
 		return false
 	}
-	namesPip := strings.Contains(strings.ToLower(text), "pip")
 	if name == "sitecustomize.py" {
-		return strings.TrimSpace(text) == aptSitecustomize || strings.HasPrefix(text, brewSitecustomize) && !namesPip
+		_, _, brew := brewSites(text, nil)
+		return brew || strings.TrimSpace(text) == aptSitecustomize
 	}
 	// Releases of Python differ on what ends a line, so leave odd ones alone.
 	if !strings.HasSuffix(name, ".pth") || strings.ContainsAny(text, "\ufeff\v\f\x1c\x1d\x1e\x1f\u0085\u2028\u2029") {
@@ -272,7 +291,7 @@ func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
 		}
 		if strings.HasPrefix(line, "import ") || strings.HasPrefix(line, "import\t") {
 			// coverage does nothing here unless a variable asks for it.
-			if name == "a1_coverage.pth" && strings.Contains(line, "coverage.process_startup(") && !namesPip {
+			if name == "a1_coverage.pth" && strings.Contains(line, "coverage.process_startup(") && !strings.Contains(strings.ToLower(text), "pip") {
 				continue
 			}
 			return false
@@ -323,7 +342,18 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 	if !ok || len(out) >= probe.ToolOutputLimit || json.Unmarshal([]byte(out), &l) != nil || len(l.Lib) == 0 {
 		return nil, "", pipUnclear
 	}
+	var replaced string // Python runs its .pth files and does not look for pip there
+	for _, dir := range l.Lib {
+		if text, ok := c.smallText(filepath.Join(dir, "sitecustomize.py")); ok && pythonPath(dir) {
+			if l.Sites, replaced, ok = brewSites(text, l.Sites); ok {
+				break
+			}
+		}
+	}
 	folders := slices.Concat(l.Lib, l.Sites)
+	if replaced != "" {
+		folders = append(folders, replaced)
+	}
 	if slices.ContainsFunc(append(folders, l.Exe, l.Prefix), func(p string) bool { return !pythonPath(p) }) ||
 		l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
 		return nil, "", pipUnclear
@@ -350,7 +380,7 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 				if name = trust.Quote(name); !slices.Contains(start, name) { // lib64 is often lib
 					start = append(start, name)
 				}
-			case !found && (name == "pip" || name == "pip.py"):
+			case !found && dir != replaced && (name == "pip" || name == "pip.py"):
 				var pip trust.Peeked
 				pip, found = c.shellFile(filepath.Join(dir, name), 0)
 				if found && (project || c.projectDir(pip.Path)) {
@@ -358,7 +388,7 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 				}
 			}
 		}
-		if site && !project {
+		if site && !project && dir != replaced {
 			cmd = append(cmd, dir)
 		}
 	}
