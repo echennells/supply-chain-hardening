@@ -59,6 +59,11 @@ func TestMain(m *testing.M) {
 		fmt.Printf("FD3 cloexec=%v err=%v\n", fl&unix.FD_CLOEXEC != 0, err)
 		os.Exit(0)
 	}
+	// The shell of a CI machine can set these, and sch then says that root's
+	// tools read their settings somewhere else.
+	for _, name := range []string{"COMPOSER_HOME", "CARGO_HOME", "XDG_CONFIG_HOME"} {
+		os.Unsetenv(name)
+	}
 	os.Exit(m.Run())
 }
 
