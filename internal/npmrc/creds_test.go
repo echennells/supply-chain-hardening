@@ -358,26 +358,6 @@ func TestEffectiveIgnoreScriptsAndProjectOverrides(t *testing.T) {
 			t.Errorf("%s: got keys=%v unc=%v; want %q or uncertain", tc.name, keys, unc, tc.want)
 		}
 	}
-	for _, tc := range []struct {
-		in   string
-		want string
-	}{
-		{"minimum-release-age=0\n", "minimum-release-age"},
-		{"minimum-release-age-exclude[]=evil\n", "minimum-release-age-exclude"},
-		{"minimum-release-age-strict=false\n", "minimum-release-age-strict"},
-		{"block-exotic-subdeps=false\n", "block-exotic-subdeps"},
-		{"only-built-dependencies[]=evil\n", "only-built-dependencies"},
-		{"ignore-dep-scripts=false\n", "ignore-dep-scripts"},
-		{"enable-pre-post-scripts=true\n", "enable-pre-post-scripts"},
-		{"manage-package-manager-versions=false\n", "manage-package-manager-versions"},
-		{"pnpmfile=./evil.cjs\n", "pnpmfile"},
-		{"config-dependencies.a=1\n", "config-dependencies"},
-	} {
-		keys, unc := ScanPnpmProjectNpmrc([]byte(tc.in))
-		if !slices.Contains(keys, tc.want) && !unc {
-			t.Errorf("pnpm %q: got keys=%v unc=%v; want %q", tc.in, keys, unc, tc.want)
-		}
-	}
 	if _, unc := ScanProjectOverrides([]byte("${DYN}=1\n")); !unc {
 		t.Fatal("dynamic key must set uncertain=true")
 	}

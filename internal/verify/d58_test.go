@@ -2,14 +2,9 @@ package verify
 
 import (
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Review 2E-zshenv-followup2-4: ZFU2d-1 (decision 58: a session variable
@@ -30,52 +25,8 @@ func d58Run(t *testing.T, tools map[string]map[string]string, env, files, links 
 // d58RunWith is d58Run with mod applied to the options first.
 func d58RunWith(t *testing.T, tools map[string]map[string]string, env, files, links map[string]string, mod func(*Options)) Report {
 	t.Helper()
-	tr := testfs.New(t)
-	dirs := []string{"/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work", "/work/ws"}
-	for _, p := range append(slices.Collect(maps.Keys(files)), slices.Collect(maps.Keys(links))...) {
-		for d := filepath.Dir(p); d != "/" && !slices.Contains(dirs, d); d = filepath.Dir(d) {
-			dirs = append(dirs, d)
-		}
-	}
-	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
-	tr.Dirs(dirs...)
-	for name := range tools {
-		if name == "composer" {
-			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
-		}
-		if _, ok := links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, testProgram(name, tools[name]), 0, 0, 0o755)
-		}
-	}
-	for p, body := range files {
-		mode := uint32(0o644)
-		if strings.HasPrefix(body, "#!") {
-			mode = 0o755
-		}
-		tr.File(p, body, 0, 0, mode)
-	}
-	for p, target := range links {
-		tr.Link(p, target, 0, 0)
-	}
-	r, err := trust.Open(tr.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	e := map[string]string{"PATH": "/usr/bin"}
-	maps.Copy(e, env)
-	opts := Options{
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
-		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
-		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			out, ok := tools[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
-			return out, ok
-		},
-	}
-	if mod != nil {
-		mod(&opts)
-	}
-	return Run(opts)
+	rep, _ := d631Run(t, d631Setup{tools: tools, env: env, files: files, links: links, modify: mod})
+	return rep
 }
 
 // has58 reports whether a row's detail gives a settings file as the reason:
@@ -365,7 +316,7 @@ func TestD58_PoetryConfigDir(t *testing.T) {
 // directory. CONTROL: on 8465114 every composer row keeps its status.
 func TestD58_ComposerHome(t *testing.T) {
 	comp := map[string]map[string]string{"composer": nil}
-	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`},
+	s := d58Setup{tools: comp, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":{"cooldown":{"period":172800,"block":true}}}}`},
 		rows: []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}}
 	d58Check(t, s, []d58Case{
 		{"COMPOSER_HOME", map[string]string{"COMPOSER_HOME": "/zzv/c"}, s.rows, []string{"COMPOSER_HOME"}},
@@ -375,27 +326,24 @@ func TestD58_ComposerHome(t *testing.T) {
 }
 
 // Bundler 4.1.2 reads the user config BUNDLE_USER_CONFIG names, or
-// BUNDLE_USER_HOME/config, instead of ~/.bundle/config: frozen false and
-// cooldown 0. Decision 59: BUNDLE_FROZEN and BUNDLE_COOLDOWN in the session
-// hold nothing; ~/.bundle itself is no redirect. An app config, at
-// BUNDLE_APP_CONFIG or beside BUNDLE_GEMFILE, outranked them both; it counts
-// while it may exist. CONTROL: on 8465114 both bundler rows keep their
-// status where the session sets both.
+// BUNDLE_USER_HOME/config, instead of ~/.bundle/config: cooldown 0.
+// Decision 59: BUNDLE_COOLDOWN in the session holds nothing; ~/.bundle
+// itself is no redirect. An app config, at BUNDLE_APP_CONFIG or beside
+// BUNDLE_GEMFILE, outranked it; it counts while it may exist. CONTROL: on
+// 8465114 the bundler row keeps its status where the session sets it.
 func TestD58_BundlerConfig(t *testing.T) {
-	s := d58Setup{tools: d55Bundle, rows: []string{"bundler publish-age gate", "bundler lockfile pinning"}, files: map[string]string{
+	s := d58Setup{tools: d55Bundle, rows: []string{"bundler publish-age gate"}, files: map[string]string{
 		"/home/u/.bundle/config":       d55BundleConfig,
-		"/work/zzv-bac/config":         "---\nBUNDLE_FROZEN: \"false\"\n",
+		"/work/zzv-bac/config":         "---\nBUNDLE_COOLDOWN: \"0\"\n",
 		"/work/zzv-app/.bundle/config": "---\nBUNDLE_COOLDOWN: \"0\"\n",
 		"/work/zzv-bare/Gemfile":       "source \"https://rubygems.org\"\n",
 	}}
-	held := map[string]string{"BUNDLE_FROZEN": "true", "BUNDLE_COOLDOWN": "2"}
+	held := map[string]string{"BUNDLE_COOLDOWN": "2"}
 	d58Check(t, s, []d58Case{
 		{"BUNDLE_USER_CONFIG", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"BUNDLE_USER_HOME", map[string]string{"BUNDLE_USER_HOME": "/zzv/h"}, s.rows, []string{"BUNDLE_USER_HOME"}},
-		{"user config, frozen set", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "true"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
-		{"user config, frozen f", map[string]string{"BUNDLE_USER_CONFIG": "/zzv/b", "BUNDLE_FROZEN": "f"}, s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"user config, cooldown set", map[string]string{"BUNDLE_USER_HOME": "/zzv/h", "BUNDLE_COOLDOWN": "2"}, s.rows, []string{"BUNDLE_USER_HOME"}},
-		{"user config, both set", d58With(held, "BUNDLE_USER_CONFIG", "/zzv/b"), s.rows, []string{"BUNDLE_USER_CONFIG"}},
+		{"user config, cooldown set there", d58With(held, "BUNDLE_USER_CONFIG", "/zzv/b"), s.rows, []string{"BUNDLE_USER_CONFIG"}},
 		{"its own user config", map[string]string{"BUNDLE_USER_CONFIG": "/home/u/.bundle/config", "BUNDLE_USER_HOME": "/home/u/.bundle/"}, nil, nil},
 		{"BUNDLE_APP_CONFIG", d58With(held, "BUNDLE_APP_CONFIG", "/work/zzv-bac"), s.rows, []string{"BUNDLE_APP_CONFIG"}},
 		{"BUNDLE_APP_CONFIG relative", map[string]string{"BUNDLE_APP_CONFIG": "zzv-bac"}, s.rows, []string{"BUNDLE_APP_CONFIG"}},

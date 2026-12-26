@@ -294,8 +294,8 @@ func TestD60_LayerNamesOnlyWhereCompared(t *testing.T) {
 
 // The go env query and a stub answer for it: go's own GOROOT, module mode.
 const (
-	d60GoEnvArgs = "env -json GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS GOROOT GO111MODULE"
-	d60GoEnvOut  = `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOROOT":"/usr/local/go","GO111MODULE":""}`
+	d60GoEnvArgs = "env -json GOSUMDB GONOSUMDB GOPRIVATE GOENV GOFLAGS GOROOT GO111MODULE GOWORK GOVERSION"
+	d60GoEnvOut  = `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOROOT":"/usr/local/go","GO111MODULE":"","GOWORK":""}`
 )
 
 // Decision 60, go 1.25.14 (MEASURED, x7-go.sh): GOROOT naming another tree
@@ -442,7 +442,7 @@ func TestD60_Caches(t *testing.T) {
 	comp := map[string]map[string]string{"composer": nil}
 	crow := []string{"composer config in effect", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	// Composer on macOS keeps ~/Library/Caches/composer: nothing named there.
-	d58Check(t, d58Setup{tools: comp, rows: crow, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`}}, []d58Case{
+	d58Check(t, d58Setup{tools: comp, rows: crow, files: map[string]string{"/home/u/.composer/config.json": `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":{"cooldown":{"period":172800,"block":true}}}}`}}, []d58Case{
 		{"composer, XDG_CACHE_HOME", xdg, nil, map[bool][]string{true: nil, false: {"XDG_CACHE_HOME"}}[goosDarwin]},
 		{"composer, its default", own, nil, nil},
 	})
@@ -499,7 +499,7 @@ func TestD60_Caches(t *testing.T) {
 // BUNDLER_ORIG_<KEY> are named on the redirect row (hooks, as RUBYOPT).
 func TestD60_Bundler(t *testing.T) {
 	s := d58Setup{tools: map[string]map[string]string{"bundle": {"--version": "Bundler version 4.1.2\n", "config get cooldown": "7\n"}},
-		files: map[string]string{"/home/u/.bundle/config": "---\nBUNDLE_COOLDOWN: \"2\"\nBUNDLE_FROZEN: \"true\"\n"},
+		files: map[string]string{"/home/u/.bundle/config": d55BundleConfig},
 		rows:  bundlerRows}
 	d58Check(t, s, []d58Case{
 		{"BUNDLE_IGNORE_CONFIG", map[string]string{"BUNDLE_IGNORE_CONFIG": "1"}, s.rows, []string{"BUNDLE_IGNORE_CONFIG"}},
@@ -542,6 +542,7 @@ func TestD60_CargoAgeEnv(t *testing.T) {
 		{map[string]string{"__CARGO_TEST_INVOCATION_TIME": "1"}, "__CARGO_TEST_INVOCATION_TIME"},
 		{map[string]string{"__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS": "file:///zzv"}, "__CARGO_TEST_CRATES_IO_URL_DO_NOT_USE_THIS"},
 		{map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "3 days"}, ""},
+		{map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "7d"}, "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"},
 		{map[string]string{"CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE": "deny"}, ""},
 		{map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": ""}, ""},
 	} {
@@ -607,7 +608,8 @@ func TestD60_UvAndPnpmSwitches(t *testing.T) {
 	})
 	sys := d58Setup{tools: uvTool, rows: uvRows, files: map[string]string{"/etc/uv/uv.toml": toml}}
 	d58Check(t, sys, []d58Case{
-		{"UV_NO_SYSTEM_CONFIG, only /etc", map[string]string{"UV_NO_SYSTEM_CONFIG": "true"}, uvRows, []string{"UV_NO_SYSTEM_CONFIG"}},
+		// TestUVInheritedPolicy covers the true case. The skipped file's
+		// answer must disappear, so d58Check's same-answer rule cannot apply.
 		{"UV_NO_SYSTEM_CONFIG false", map[string]string{"UV_NO_SYSTEM_CONFIG": "false"}, nil, nil},
 	})
 	for _, tc := range []struct {

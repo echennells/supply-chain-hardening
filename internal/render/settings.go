@@ -4,7 +4,8 @@
 // renderer reproduces one of v2's Jinja templates or task bodies, named in its
 // comment, and testdata/v2 holds what v2 itself rendered over a matrix of
 // inputs (tests/v2golden); the tests reproduce every one of those files byte
-// for byte.
+// for byte, but for the differences they name (v3Additions, notWritten and the
+// whole-day minimum).
 //
 // Per-user files are returned as v2's files/user-config.sh writes them (signed:
 // package selfcheck); ~/.npmrc as the settings package npmrc merges.
@@ -25,6 +26,20 @@ import (
 
 // Settings are the role's tunables that reach a config file, by their v2
 // names; Defaults gives defaults/main.yml's values.
+//
+// DECISION FOR ERIC: three settings v2 writes are not here, because each made
+// an ordinary "add a dependency" fail (MEASURED with the real tools):
+//   - BUNDLE_FROZEN in ~/.bundle/config: `bundle add` was refused in every
+//     project (Bundler 4.1.2).
+//   - bun_frozen_lockfile (:475), frozenLockfile in the user bunfig: `bun add`
+//     was refused beside a bun.lock, and in a new project it exited 0 without
+//     writing one (bun 1.4.5).
+//   - composer_audit_block_abandoned (:586), audit.block-abandoned: `composer
+//     require` of any package was refused in a project whose lock file already
+//     had an abandoned package (Composer 2.11.4).
+//
+// They are left out, not written as false: the tool's own default is off, and
+// a project or a CI job that turns one on keeps it.
 type Settings struct {
 	ReleaseAgeHours int  // release_age_hours (defaults/main.yml:4)
 	AgentHost       bool // agent_host (:34): the default of PythonSafePath and UVExcludeNewerEnv
@@ -49,7 +64,6 @@ type Settings struct {
 
 	BunExact            bool   // bun_exact (:461)
 	BunIgnoreScripts    bool   // bun_ignore_scripts (:474)
-	BunFrozenLockfile   bool   // bun_frozen_lockfile (:475)
 	BunAuto             string // bun_auto (:476)
 	BunSaveTextLockfile bool   // bun_save_text_lockfile (:486)
 	BunSecurityScanner  string // bun_security_scanner (:505)
@@ -81,10 +95,9 @@ type Settings struct {
 	GoNoSumDB  string // go_nosumdb (:360)
 	GoFlagsMod string // goflags_mod (:377)
 
-	ComposerAuditAbandoned      string // composer_audit_abandoned (:584)
-	ComposerAuditBlockInsecure  bool   // composer_audit_block_insecure (:585)
-	ComposerAuditBlockAbandoned bool   // composer_audit_block_abandoned (:586)
-	ComposerAllowPlugins        bool   // composer_allow_plugins (:598)
+	ComposerAuditAbandoned     string // composer_audit_abandoned (:584)
+	ComposerAuditBlockInsecure bool   // composer_audit_block_insecure (:585)
+	ComposerAllowPlugins       bool   // composer_allow_plugins (:598)
 
 	CargoCooldownViolationAction string         // cargo_cooldown_violation_action (:679)
 	CargoCooldownAllowExact      []CrateVersion // cargo_cooldown_allow_exact (:700)
@@ -143,12 +156,12 @@ func Defaults() Settings {
 		ReleaseAgeHours:  48,
 		NpmIgnoreScripts: true, NpmAudit: true, NpmSaveExact: true,
 		PnpmMinReleaseAgeStrict: true, PnpmVerifyStoreIntegrity: true,
-		BunExact: true, BunIgnoreScripts: true, BunFrozenLockfile: true, BunAuto: "disable", BunSaveTextLockfile: true,
+		BunExact: true, BunIgnoreScripts: true, BunAuto: "disable", BunSaveTextLockfile: true,
 		YarnEnableImmutableInstalls: true, YarnChecksumBehavior: "throw", YarnEnableHardenedMode: true,
 		PipOnlyBinary: true, PipDisableVersionCheck: true, PipAgeGate: true, PythonDontWriteBytecode: true,
 		UVNoBuild: true, UVExcludeNewer: policy.Rolling, UVIndexStrategy: "first-index",
 		GoSumDB: "sum.golang.org", GoProxy: "https://proxy.golang.org,direct",
-		ComposerAuditAbandoned: "fail", ComposerAuditBlockInsecure: true, ComposerAuditBlockAbandoned: true,
+		ComposerAuditAbandoned: "fail", ComposerAuditBlockInsecure: true,
 		CargoCooldownViolationAction: "deny",
 		PodmanAllowedRegistries:      []string{"docker.io", "docker.io/library", "ghcr.io", "quay.io", "mcr.microsoft.com", "gcr.io"},
 	}

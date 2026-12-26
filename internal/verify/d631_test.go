@@ -4,6 +4,7 @@ package verify
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,7 +36,7 @@ func pre631(r Row) Row {
 }
 
 // d631Setup is a session: tool stubs, the session's variables, files and
-// links (root-owned), and prep to make anything else in the tree. answer,
+// links, and prep to make anything else in the tree. answer,
 // where set, answers a tool's call before the stubs do and sees the
 // environment verify passes it.
 type d631Setup struct {
@@ -46,49 +47,108 @@ type d631Setup struct {
 	files, links map[string]string
 	prep         func(tr *testfs.Tree)
 	answer       func(tool string, env []string, args string) (string, bool, bool)
-	// policy is the trust policy (default root); workDir the working
+	// policy is the trust policy for ownership cases; workDir the working
 	// directory (default /work/ws); ran, where set, gets the path of each
 	// program verify runs (decision 66).
 	policy  *trust.Policy
+	modify  func(*Options)
 	workDir string
 	ran     *[]string
+}
+
+// These scenarios depend on real root ownership, including the absence
+// of a system setting beneath a trusted directory. Composer checks the
+// root-owned XDG defaults even when only its user config is populated.
+func (s d631Setup) needsRoot() bool {
+	if s.prep != nil || s.policy != nil || s.modify != nil || s.ran != nil || s.applyRun {
+		return true
+	}
+	if _, composer := s.tools["composer"]; composer {
+		return true
+	}
+	for _, paths := range []map[string]string{s.files, s.links} {
+		for path := range paths {
+			if strings.HasPrefix(path, "/etc/") || strings.HasPrefix(path, root.RecordDir+"/") || strings.HasPrefix(path, root.PipConfigDir+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sessionFiles uses the calling user's real ownership for ordinary
+// configuration tests. Explicit trust policies and custom setup still
+// require the exact root fixture. The root suite always takes that path.
+func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
+	t.Helper()
+	var tr *testfs.Tree
+	var dir string
+	uid := os.Geteuid()
+	pol := trust.User(uid)
+	if uid == 0 || s.needsRoot() {
+		tr = testfs.New(t)
+		dir, pol, uid = tr.Root, trust.Root(), testfs.UID
+		if s.policy != nil {
+			pol = *s.policy
+		}
+	} else {
+		dir = t.TempDir()
+	}
+	tree, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tree.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"etc", "usr/bin", "home/u", "work/ws"} {
+		check(tree.MkdirAll(path, 0o755))
+	}
+	for _, paths := range []map[string]string{s.files, s.links} {
+		for path := range paths {
+			check(tree.MkdirAll(filepath.Dir(strings.TrimPrefix(path, "/")), 0o755))
+		}
+	}
+	write := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		name := strings.TrimPrefix(path, "/")
+		check(tree.WriteFile(name, []byte(body), mode))
+		check(tree.Chmod(name, mode))
+	}
+	for name := range s.tools {
+		if name == "composer" {
+			write("/usr/bin/php", "#!/bin/sh\n", 0o755)
+		}
+		if _, ok := s.links["/usr/bin/"+name]; !ok {
+			write("/usr/bin/"+name, testProgram(name, s.tools[name]), 0o755)
+		}
+	}
+	for p, body := range s.files {
+		mode := os.FileMode(0o644)
+		if strings.HasPrefix(body, "#!") {
+			mode = 0o755
+		}
+		write(p, body, mode)
+	}
+	for p, target := range s.links {
+		check(tree.Symlink(target, strings.TrimPrefix(p, "/")))
+	}
+	if s.prep != nil {
+		s.prep(tr)
+	}
+	return dir, pol, uid
 }
 
 // d631Run runs verify on s and returns the report and, per tool, the
 // environment of the last call verify made to it.
 func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	t.Helper()
-	tr := testfs.New(t)
-	dirs := []string{"/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work", "/work/ws"}
-	for _, p := range append(slices.Collect(maps.Keys(s.files)), slices.Collect(maps.Keys(s.links))...) {
-		for d := parentDir(p); d != "/" && !slices.Contains(dirs, d); d = parentDir(d) {
-			dirs = append(dirs, d)
-		}
-	}
-	slices.SortFunc(dirs, func(a, b string) int { return strings.Count(a, "/") - strings.Count(b, "/") })
-	tr.Dirs(dirs...)
-	for name := range s.tools {
-		if name == "composer" {
-			tr.File("/usr/bin/php", "#!/bin/sh\n", 0, 0, 0755)
-		}
-		if _, ok := s.links["/usr/bin/"+name]; !ok {
-			tr.File("/usr/bin/"+name, testProgram(name, s.tools[name]), 0, 0, 0o755)
-		}
-	}
-	for p, body := range s.files {
-		mode := uint32(0o644)
-		if strings.HasPrefix(body, "#!") {
-			mode = 0o755
-		}
-		tr.File(p, body, 0, 0, mode)
-	}
-	for p, target := range s.links {
-		tr.Link(p, target, 0, 0)
-	}
-	if s.prep != nil {
-		s.prep(tr)
-	}
-	r, err := trust.Open(tr.Root)
+	dir, pol, uid := sessionFiles(t, s)
+	r, err := trust.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,39 +157,42 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	maps.Copy(e, s.env)
 	var mu sync.Mutex
 	seen := map[string][]string{}
-	pol, wd := trust.Root(), "/work/ws"
-	if s.policy != nil {
-		pol = *s.policy
-	}
+	wd := "/work/ws"
 	if s.workDir != "" {
 		wd = s.workDir
 	}
 	if wd == "-" { // not known (os.Getwd failed)
 		wd = ""
 	}
-	rep := Run(Options{
+	opts := Options{
 		ApplyRun: s.applyRun, ReleaseAgeHours: s.hours,
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: testfs.UID,
+		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: uid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
 			tool := bin[strings.LastIndex(bin, "/")+1:]
 			mu.Lock()
 			seen[tool] = slices.Clone(env)
 			if s.ran != nil {
-				*s.ran = append(*s.ran, strings.TrimPrefix(bin, tr.Root))
+				*s.ran = append(*s.ran, strings.TrimPrefix(bin, dir))
 			}
 			mu.Unlock()
-			a := strings.Join(args, " ")
+			a := asked(args)
 			if s.answer != nil {
 				if out, ok, done := s.answer(tool, env, a); done {
 					return out, ok
 				}
 			}
+			if tool == "python3" && a == "-I -S -B -c "+pythonLayoutQuery {
+				return cleanPythonLayout, true
+			}
 			out, ok := s.tools[tool][a]
 			return out, ok
 		},
-	})
-	return rep, seen
+	}
+	if s.modify != nil {
+		s.modify(&opts)
+	}
+	return Run(opts), seen
 }
 
 func parentDir(p string) string {
@@ -162,6 +225,21 @@ func d631All(t *testing.T) d631Setup {
 	s.tools["python3"] = map[string]string{ // pip 26 with a relative cutoff
 		"-m pip --version":                   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
 		"-m pip config list --log /dev/null": "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n",
+	}
+	return s
+}
+
+// Keep the complete cross-tool checks in the root suite. For an ordinary
+// account omit only tools that also resolve trusted system defaults.
+func projectSession(t *testing.T) d631Setup {
+	t.Helper()
+	s := d631All(t)
+	if os.Geteuid() != 0 {
+		delete(s.tools, "composer")
+		delete(s.tools, "uv")
+	}
+	for name, answers := range s.tools {
+		s.tools[name] = maps.Clone(answers)
 	}
 	return s
 }
@@ -209,25 +287,25 @@ var d631Need = []string{
 	"go checksum verification", "go toolchain switching", "composer config in effect",
 }
 
-// Decision 63.1: an unknown Git variable can affect all tools. It
-// makes every OK gate row WEAK, naming it (never its value), and the
+// Decision 63.1: a Git variable that picks a program can affect all tools.
+// It makes every OK gate row WEAK, naming it (never its value), and the
 // unvouched row names it for every tool found. CONTROL: on 4645c54 every row
 // stays OK and there is no unvouched row.
 func TestD631_UnvouchedMakesGateRowsWeak(t *testing.T) {
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
-	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_ZZV_UNLISTED_NAME": "/work/zzv-value"}))
+	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_SSH_COMMAND": "/work/zzv-value"}))
 	if strings.Contains(d54Text(t, rep), "zzv-value") {
 		t.Error("a value is printed")
 	}
 	for _, p := range d631GateOK(base) {
 		r := zfu3Row(rep, p)
-		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "GIT_ZZV_UNLISTED_NAME") || pre631(r) != zfu3Row(base, p) {
+		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "GIT_SSH_COMMAND") || pre631(r) != zfu3Row(base, p) {
 			t.Errorf("%q: %+v, want WEAK naming the variable around %q", p, r, zfu3Row(base, p).Detail)
 		}
 	}
 	u := zfu3Row(rep, "env unvouched variables")
-	if u.Status != StatusWEAK || !strings.Contains(u.Detail, "GIT_ZZV_UNLISTED_NAME (every tool found)") {
+	if u.Status != StatusWEAK || !strings.Contains(u.Detail, "GIT_SSH_COMMAND (every tool found)") {
 		t.Errorf("unvouched row: %+v", u)
 	}
 	// Rows that are not a tool's gate keep their status.
@@ -337,8 +415,10 @@ func TestD631_VouchedSessionStaysOK(t *testing.T) {
 }
 
 // Decision 63.1: an entry with a condition vouches only for the values it
-// takes; any other value is unvouched (or named by its own row), and the
-// gate rows are WEAK. CONTROL: on 4645c54 the gate rows are OK for most.
+// takes. At any other value a name that can change an install makes the gate
+// rows WEAK (CONTROL: on 4645c54 they are OK for most), and one that cannot
+// is only named (CONTROL: with the rule before 25 December 2026 it made every
+// gate row WEAK).
 func TestD631_VouchedValuesOnly(t *testing.T) {
 	s := d631All(t)
 	s.prep = func(tr *testfs.Tree) {
@@ -350,11 +430,21 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 	base := d631Base(t, s, d631Need...)
 	for _, tc := range []struct{ name, val string }{
 		{"TZ", "/work/zzv-tz"}, {"TZ", ":/work/zzv-tz"}, {"TZ", "Etc/../../work/zzv"},
-		{"LANG", "/work/zzv-locale"}, {"LC_ALL", "/work/zzv-locale"}, {"TERM", "../zzv"}, {"SHELL", "/home/u/zzv-sh"},
-		{"LESS", "+!zzv"}, {"LESS", "--lesskey-file=zzv"}, {"LESSOPEN", "| /home/u/zzv-sh %s"}, {"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"},
-		{"XDG_CONFIG_HOME", "/work/zzv-config"}, {"XDG_RUNTIME_DIR", "/tmp/zzv-mine"}, {"TEMPDIR", "/tmp/zzv-mine"},
-		{"ZDOTDIR", "/work/zzv"},
-		{"TERM_SESSION_ID", "w0t0p0:../zzv"}, {"HOME", "/work/zzv-home"},
+		{"LANG", "/work/zzv-locale"}, {"LC_ALL", "/work/zzv-locale"}, {"TERM", "../zzv"},
+		{"LESS", "+!zzv"}, {"LESS", "--lesskey-file=zzv"}, {"LESSOPEN", "| /home/u/zzv-sh %s"},
+		{"XDG_RUNTIME_DIR", "/tmp/zzv-mine"}, {"TEMPDIR", "/tmp/zzv-mine"}, {"TERM_SESSION_ID", "w0t0p0:../zzv"},
+	} {
+		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
+		if strings.Contains(d54Text(t, rep), "zzv") {
+			t.Errorf("%s=%s: a value is printed", tc.name, tc.val)
+		}
+		if !invNames(zfu3Row(rep, "env other variables").Detail, tc.name) || !slices.Equal(d631GateOK(rep), d631GateOK(base)) {
+			t.Errorf("%s=%s: %+v, want it only named", tc.name, tc.val, zfu3Row(rep, "env other variables"))
+		}
+	}
+	for _, tc := range []struct{ name, val string }{
+		{"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"}, {"XDG_CONFIG_HOME", "/work/zzv-config"}, {"SHELL", "/home/u/zzv-sh"},
+		{"ZDOTDIR", "/work/zzv"}, {"HOME", "/work/zzv-home"},
 	} {
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		// A file row names the file it read (ZFU2f-9), so a config
@@ -381,14 +471,13 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 			t.Errorf("%s=%s: no gate row is WEAK naming it", tc.name, tc.val)
 		}
 	}
-	// The temporary directory where no node tool is found (nothing names
-	// it): every tool's rows.
+	// The temporary directory matters to node's compile cache only.
 	gs := d631Setup{tools: map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}, prep: d631Prep}
 	gbase := d631Base(t, gs, "go toolchain switching")
 	for _, v := range []string{"/work/zzv", "/tmp/user/1000"} {
 		rep, _ := d631Run(t, d631With(gs, map[string]string{"TMPDIR": v}))
 		r := zfu3Row(rep, "go toolchain switching")
-		if want := v == "/work/zzv"; (r.Status == StatusWEAK && strings.Contains(r.Detail, "TMPDIR")) != want || !want && r != zfu3Row(gbase, "go toolchain switching") {
+		if r != zfu3Row(gbase, "go toolchain switching") || zfu3Row(rep, "env unvouched variables").Detail != "" {
 			t.Errorf("go only, TMPDIR=%s: %+v", v, r)
 		}
 	}
@@ -409,11 +498,15 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 			t.Errorf("%s: %+v, want it vouched", k, r)
 		}
 	}
-	// PKG_CONFIG_PATH (setup-python's) only where each entry is absolute.
+	// PKG_CONFIG_PATH (setup-python's) is silent only where each entry is
+	// absolute.
 	for v, want := range map[string]bool{"/opt/hostedtoolcache/Python/3.13.1/x64/lib/pkgconfig": true, "/usr/lib/pkgconfig:lib/pkgconfig": false, "/usr/lib/pkgconfig:": false} {
 		rep, _ := d631Run(t, d631With(gs, map[string]string{"PKG_CONFIG_PATH": v}))
-		if r := zfu3Row(rep, "go toolchain switching"); (r == zfu3Row(gbase, "go toolchain switching")) != want {
-			t.Errorf("PKG_CONFIG_PATH=%q: %+v, want vouched %v", v, r, want)
+		if r := zfu3Row(rep, "go toolchain switching"); r != zfu3Row(gbase, "go toolchain switching") {
+			t.Errorf("PKG_CONFIG_PATH=%q: %+v", v, r)
+		}
+		if got := !invNames(zfu3Row(rep, "env other variables").Detail, "PKG_CONFIG_PATH"); got != want {
+			t.Errorf("PKG_CONFIG_PATH=%q: vouched %v, want %v", v, got, want)
 		}
 	}
 	// A command run over ssh (sshd starts the login shell with -c) or by
@@ -692,6 +785,24 @@ var d631OldNpm = map[string]string{
 	"config list --logs-dir=/dev/null/x --logs-max=0": "ignore-scripts = false\nmin-release-age = 2\n",
 }
 
+// Another account's sch apply gives this shell variables that protect. npm's
+// own settings do not, so the rows stay gaps, and say what a variable does.
+func TestNpmOnlyInThisShell(t *testing.T) {
+	npm := maps.Clone(d631OldNpm)
+	for k, v := range npm {
+		npm[k] = strings.NewReplacer(`"min-release-age":2`, `"min-release-age":null`, "min-release-age = 2", "min-release-age = null").Replace(v)
+	}
+	for _, env := range []map[string]string{nil, {"NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_MIN_RELEASE_AGE": "2"}} {
+		r, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"npm": npm}, env: env})
+		for _, name := range []string{"npm lifecycle scripts blocked", "npm age gate"} {
+			row := findRow(t, r, name)
+			if row.Status != StatusGAP || strings.Contains(row.Detail, "a variable protects this shell") != (env != nil) {
+				t.Errorf("%v: %+v", env, row)
+			}
+		}
+	}
+}
+
 // Decision 63.1: verify follows a version manager's release selector that
 // names releases installed under the shim's own root: it passes it into its
 // clean run of the shim, and the rows describe the release that runs (here
@@ -952,12 +1063,12 @@ func TestD631_EachToolsPlatformdirs(t *testing.T) {
 // characters, so the unvouched row puts the names first. CONTROL: on
 // 4645c54 there is no such row.
 func TestD631_TableShowsTheNames(t *testing.T) {
-	rep, _ := d631Run(t, d631With(d631All(t), map[string]string{"GIT_ZZV_A": "1"}))
+	rep, _ := d631Run(t, d631With(d631All(t), map[string]string{"GIT_SSH": "1"}))
 	var b strings.Builder
 	FormatTable(&b, rep, FormatOptions{})
 	for _, line := range strings.Split(b.String(), "\n") {
 		if strings.Contains(line, "env unvouched variables") {
-			if !strings.Contains(line, "GIT_ZZV_A (every tool found)") {
+			if !strings.Contains(line, "GIT_SSH (every tool found)") {
 				t.Errorf("table line %q", line)
 			}
 			return

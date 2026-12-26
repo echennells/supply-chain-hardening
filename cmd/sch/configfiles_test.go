@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -156,6 +158,80 @@ func TestV2HardenFilesAreRecognised(t *testing.T) {
 				t.Fatalf("outcome %s", res.Outcome)
 			}
 		})
+	}
+}
+
+// An account whose recorded Bundler and bun files are the ones v2 and earlier
+// builds wrote, frozen settings and all: apply replaces them, a second apply
+// changes nothing, and remove gives back the files the person had before the
+// first apply. CONTROL: the same file with a line the person added is refused.
+func TestOldFrozenFilesReplacedAndRemoved(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	const home = "/var/roothome"
+	files := []struct{ path, old, setting, orig string }{
+		{home + "/.bundle/config", "user-bundler-b79177ca7552d9f6", "BUNDLE_FROZEN", "---\nBUNDLE_JOBS: \"4\"\n"},
+		{home + "/.bunfig.toml", "user-bun-2b90a4fa0b689f58", "frozenLockfile", "[install]\nexact = false\n"},
+	}
+	for _, edited := range []bool{false, true} {
+		tr := fakeHost(t)
+		tr.Dirs("/etc", home+"/.bundle")
+		for _, f := range files {
+			tr.File(f.path, f.orig, 0, 0, 0o640)
+		}
+		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--accept-user-overwrite"); code != 0 {
+			t.Fatalf("first apply: %d %s%s", code, out, errs)
+		}
+		const record = home + "/.config/supply-chain-hardening/record.json"
+		sha := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+		for _, f := range files {
+			b, err := os.ReadFile("../../internal/render/testdata/v2/blobs/" + f.old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := string(b)
+			now, _ := tr.Read(f.path)
+			rec, _ := tr.Read(record)
+			if !strings.Contains(old, f.setting) || strings.Contains(now, f.setting) || !strings.Contains(rec, sha(now)) {
+				t.Fatalf("%s: invalid control", f.path)
+			}
+			tr.File(record, strings.ReplaceAll(rec, sha(now), sha(old)), 0, 0, 0o600)
+			if edited {
+				old += "# mine\n"
+			}
+			tr.File(f.path, old, 0, 0, 0o640)
+		}
+		code, out, errs := runSch("", "sch", "apply", "--home-only")
+		if edited {
+			for _, f := range files {
+				if got, _ := tr.Read(f.path); code == 0 || !strings.HasSuffix(got, "# mine\n") {
+					t.Errorf("exit %d, an edited %s was replaced: %s%s", code, f.path, out, errs)
+				}
+			}
+			continue
+		}
+		if code != 0 {
+			t.Fatalf("apply over the old files: %d %s%s", code, out, errs)
+		}
+		for _, f := range files {
+			got, _ := tr.Read(f.path)
+			if strings.Contains(got, f.setting) || !strings.Contains(got, "self-check sha256:") {
+				t.Errorf("%s:\n%s", f.path, got)
+			}
+		}
+		before := tr.Snapshot()
+		if code, out, errs := runSch("", "sch", "apply", "--home-only"); code != 0 {
+			t.Errorf("a second time: %d %s%s", code, out, errs)
+		}
+		tr.SameSnapshot(before)
+		if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+			t.Fatalf("remove: %d %s%s", code, out, errs)
+		}
+		for _, f := range files {
+			if got, _ := tr.Read(f.path); got != f.orig {
+				t.Errorf("remove left %s as\n%s", f.path, got)
+			}
+		}
 	}
 }
 

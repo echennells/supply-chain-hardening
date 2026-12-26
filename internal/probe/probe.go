@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -61,18 +62,15 @@ type Result struct {
 	ComposerVersion    *policy.Version
 	ComposerLegacyHome bool
 	ComposerUnknown    bool // found, but not a tested build
-	PoetryVersion      *policy.Version
 	BundlerVersion     *policy.Version
-	PythonVersion      *policy.Version
-	PipVersion         *policy.Version
 
-	PipChecked            bool // true when python3 -m pip responded
-	PipHasUploadedPriorTo bool // true when pip install --help lists --uploaded-prior-to
-
-	HasUV     bool
-	HasMaven  bool
-	HasGradle bool
-	HasDotnet bool
+	// Executable names only. Python may have pip without a pip launcher.
+	PipCandidate bool
+	HasPoetry    bool
+	HasUV        bool
+	HasMaven     bool
+	HasGradle    bool
+	HasDotnet    bool
 
 	// npm's resolved globalconfig path (when npm is found and globalconfig is
 	// a clean absolute path other than /etc/npmrc).
@@ -206,7 +204,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	if home != "" {
 		childHome = hostJoin(rootHost, home)
 	}
-	childEnv := buildChildEnv(childHome, childPath)
+	childEnv := WithPythonUserSite(buildChildEnv(childHome, childPath), env["PYTHONNOUSERSITE"])
 
 	// 1. npm (tasks/npm_versions.yml + ucf_npm_global).
 	search.probeNpm(&res, home, uid, env, sysOverride, searchPath, childEnv)
@@ -248,39 +246,14 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	res.ComposerVersion, res.ComposerUnknown = build.Version, unknown
 	res.ComposerLegacyHome = build.LegacyHome
 
-	// 6. poetry (tasks/pip.yml).
-	if bin := search.lookPath("poetry", searchPath); bin != "" {
-		if out, ok := search.query("poetry", bin, childEnv, "--no-plugins", "--version"); ok {
-			res.PoetryVersion = parseSemverPtr(out)
-		}
-	}
-
-	// 7. bundler (tasks/bundler.yml).
+	// 6. bundler (tasks/bundler.yml).
 	if bin := search.lookPath("bundle", searchPath); bin != "" {
 		if out, ok := search.query("bundle", bin, childEnv, "--version"); ok {
 			res.BundlerVersion = parseSemverPtr(out)
 		}
 	}
 
-	// 8. python3 + pip (tasks/pip.yml).
-	if bin := search.lookPath("python3", searchPath); bin != "" {
-		if out, ok := search.query("python3", bin, childEnv, "--version"); ok {
-			res.PythonVersion = parseMajorMinorPtr(out)
-		}
-		// Capability checks do not need any package index or user configuration.
-		pipEnv := append(PipChildEnv(childEnv), "PIP_CONFIG_FILE=/dev/null")
-		if out, ok := search.query("python3", bin, pipEnv, "-m", "pip", "--version"); ok {
-			if v := parseMajorMinorPtr(out); v != nil {
-				res.PipChecked = true
-				res.PipVersion = v
-				if help, hok := search.query("python3", bin, pipEnv, "-m", "pip", "install", "--help"); hok {
-					res.PipHasUploadedPriorTo = strings.Contains(help, "--uploaded-prior-to")
-				}
-			}
-		}
-	}
-
-	// 9. uv (tasks/uv.yml).
+	// 7. uv (tasks/uv.yml).
 	uvCandidates := append([]string{}, joinEach(sysOverride.pnpmDirs, "uv")...)
 	if home != "" {
 		uvCandidates = append(uvCandidates, filepath.Join(home, ".local", "bin", "uv"))
@@ -289,7 +262,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	presence := toolSearch{r: r, pol: pol, rootHost: rootHost}
 	res.HasUV = presence.firstExec(uvCandidates, "uv", searchPath) != ""
 
-	// 10. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
+	// 8. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
 	// tasks/gradle.yml: the tool or java found by `command -v`, or an
 	// executable $JAVA_HOME/bin/java; tasks/nuget.yml: `which dotnet`). They
 	// decide only whether a per-user file is written, so the tool is looked
@@ -301,6 +274,12 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	res.HasMaven = onPath(r, "mvn", gateDirs) || java
 	res.HasGradle = onPath(r, "gradle", gateDirs) || java
 	res.HasDotnet = onPath(r, "dotnet", gateDirs)
+
+	// Even a version query can start Python with installed startup hooks.
+	// No Python version or capability affects rendering. Use presence only
+	// to scope the requirements shown in the notes, never to infer support.
+	res.PipCandidate = onPath(r, "python3", gateDirs) || onPath(r, "pip", gateDirs) || onPath(r, "pip3", gateDirs)
+	res.HasPoetry = onPath(r, "poetry", gateDirs)
 
 	res.DiscoveryWithheld = search.withheld
 	return res
@@ -371,9 +350,15 @@ func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[st
 		}
 	}
 
-	// Check remaining system npms.
+	// Check remaining system npms, and the one that the person starts: it can
+	// lie in a folder that is not among the candidates.
+	others := []string{first}
 	for _, p := range sys.npmBins {
-		if bin := search.resolveUserExec(p); bin != "" && bin != first {
+		others = append(others, search.resolveUserExec(p))
+	}
+	others = append(others, search.lookPath("npm", absPathEntries(env["PATH"])))
+	for i, bin := range others {
+		if i > 0 && bin != "" && !slices.Contains(others[:i], bin) {
 			if o, ok := search.query("npm", bin, childEnv, "--version"); ok {
 				lines = append(lines, headLine(o))
 			}
@@ -526,17 +511,41 @@ func runTool(bin string, childEnv []string, args ...string) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), toolTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = "/"
-	cmd.Env = childEnv
 	lw := &limitWriter{max: maxOutput}
-	cmd.Stdout = lw
-	cmd.Stderr = io.Discard
-	cmd.WaitDelay = toolWaitDelay
-	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	var err error
+	for _, argv := range [][]string{append([]string{bin}, args...), append([]string{"/bin/sh", bin}, args...)} {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = "/"
+		cmd.Env = childEnv
+		cmd.Stdout = lw
+		cmd.Stderr = io.Discard
+		cmd.WaitDelay = toolWaitDelay
+		if err = cmd.Run(); !errors.Is(err, syscall.ENOEXEC) || !hostForShell(bin) {
+			break
+		}
+	}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", false
 	}
 	return lw.buf.String(), true
+}
+
+// ForShell reports whether a file that the kernel does not start is a text for
+// a shell. Shells and execvp start such a file with /bin/sh. pnpm 12 is one if
+// its own install script was left out. A program for another kind of machine
+// has a NUL byte near its start.
+func ForShell(r *trust.Resolver, path string) bool {
+	p, err := r.Peek(path, 512)
+	return err == nil && len(p.Head) > 0 && !bytes.Contains(p.Head, []byte{0})
+}
+
+func hostForShell(path string) bool {
+	r, err := trust.System()
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	return ForShell(r, path)
 }
 
 type limitWriter struct {
@@ -924,9 +933,8 @@ func extractPackageJSONVersion(data []byte) string {
 	return string(m[1])
 }
 
-// SkippedProtections returns secret-safe notes for version-tier protections
-// that the detected host toolchains do not enforce, matching v2's
-// skipped_protections records.
+// SkippedProtections returns secret-safe notes on known limitations and
+// version requirements that discovery deliberately leaves unchecked.
 func SkippedProtections(s render.Settings, r Result) []string {
 	var out []string
 	if d := render.DoublyExempt(s); len(d) > 0 && s.PnpmAllowlistConflictAction == "warn" {
@@ -954,6 +962,8 @@ func SkippedProtections(s render.Settings, r Result) []string {
 	if r.YarnVersion != nil {
 		if r.YarnVersion.Less(policy.MustVersion("2.0.0")) {
 			out = append(out, fmt.Sprintf("Yarn hardening: yarn %s is Yarn Classic and does not enforce the modern script or age settings", r.YarnVersion))
+		} else if !policy.YarnTakesAgeGate(r.YarnVersion) {
+			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s has none (needs 4.10.0+), and it refuses every command with a key that it does not know. Key omitted", r.YarnVersion))
 		} else if r.YarnVersion.Less(policy.MustVersion("4.10.0")) {
 			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s does not implement npmMinimalAgeGate (needs 4.10.0+; key is written and activates on upgrade)", r.YarnVersion))
 		}
@@ -973,7 +983,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		if r.ComposerVersion.Less(policy.MustVersion("2.7.0")) {
 			out = append(out, fmt.Sprintf("Composer audit blocking: Composer %s has no audit config (added in 2.7.0)", r.ComposerVersion))
 		} else if r.ComposerVersion.Less(policy.MustVersion("2.9.0")) {
-			out = append(out, fmt.Sprintf("Composer audit blocking: Composer %s lacks audit.block-insecure / block-abandoned (added in 2.9.0)", r.ComposerVersion))
+			out = append(out, fmt.Sprintf("Composer audit blocking: Composer %s lacks audit.block-insecure (added in 2.9.0)", r.ComposerVersion))
 		}
 		if r.ComposerVersion.Less(policy.MustVersion("2.8.6")) {
 			out = append(out, fmt.Sprintf("COMPOSER_SKIP_SCRIPTS: Composer %s ignores it (honoured from 2.8.6+)", r.ComposerVersion))
@@ -982,25 +992,21 @@ func SkippedProtections(s render.Settings, r Result) []string {
 			out = append(out, fmt.Sprintf("Composer publish-age gate: Composer %s ignores config.policy.cooldown (added in 2.11.0; key written and activates on upgrade)", r.ComposerVersion))
 		}
 	}
-	if r.PoetryVersion != nil && r.PoetryVersion.Less(policy.MustVersion("2.4.0")) {
-		out = append(out, fmt.Sprintf("Poetry publish-age gate: Poetry %s has no solver.min-release-age (added in 2.4.0)", r.PoetryVersion))
+	if r.HasPoetry {
+		out = append(out, "Poetry publish-age gate requires Poetry 2.4.0+ (version not checked)")
 	}
 	if r.BundlerVersion != nil && r.BundlerVersion.Less(policy.MustVersion("4.0.13")) {
 		out = append(out, fmt.Sprintf("Bundler publish-age gate: Bundler %s ignores BUNDLE_COOLDOWN (added in 4.0.13)", r.BundlerVersion))
 	}
-	if s.PipAgeGate && r.PipChecked && !r.PipHasUploadedPriorTo {
-		out = append(out, fmt.Sprintf("pip native age gate: python3 -m pip %s does not implement --uploaded-prior-to (added in pip 26.0)", r.PipVersion))
+	if s.PipAgeGate && r.PipCandidate {
+		out = append(out, "The pip native age gate for a fixed date requires pip 26.0+ (support not checked)")
 	}
 	pySafe := s.AgentHost
 	if s.PythonSafePath != nil {
 		pySafe = *s.PythonSafePath
 	}
 	if pySafe {
-		if r.PythonVersion == nil {
-			out = append(out, "PYTHONSAFEPATH: python3 is not installed, so python_safe_path could not be verified")
-		} else if r.PythonVersion.Less(policy.MustVersion("3.11")) {
-			out = append(out, fmt.Sprintf("PYTHONSAFEPATH: python %s ignores it (needs 3.11+)", r.PythonVersion))
-		}
+		out = append(out, "PYTHONSAFEPATH requires Python 3.11+ (version not checked)")
 	}
 	return out
 }

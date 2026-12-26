@@ -65,6 +65,9 @@ func TestCargoCooldownNothingReadsItIsAGap(t *testing.T) {
 			tr.File("/home/u/.cargo/cooldown.toml", c.file, 0, 0, 0o644)
 		}
 		rep := userRun(t, tr, nil, none)
+		if c.class == ClassToolchain && !strings.Contains(condenseDetail(findRow(t, rep, "cargo publish-age gate").Detail), c.detail) {
+			t.Error("short cargo description omits the missing reader")
+		}
 		if got := gapClass(t, rep, "cargo publish-age gate"); got != c.class {
 			t.Errorf("%s: class %q; want %q", c.name, got, c.class)
 		}
@@ -177,7 +180,7 @@ func TestGoWeakValueFromGoEnvFile(t *testing.T) {
 				if strings.Contains(j, "GOTOOLCHAIN") || env[len(env)-1] != "GOTOOLCHAIN=local" {
 					t.Errorf("go env -json would switch toolchains: %q %v", j, env)
 				}
-				return `{"GOSUMDB":"off","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+				return `{"GOSUMDB":"off","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOWORK":"","GO111MODULE":""}`, true
 			}
 			return "", false
 		})
@@ -272,7 +275,7 @@ func TestGoChecksumInherited(t *testing.T) {
 				case "env GOTOOLCHAIN":
 					return "local\n", true
 				case d60GoEnvArgs:
-					return `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"corp.example.test","GOPRIVATE":"corp.example.test","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+					return `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"corp.example.test","GOPRIVATE":"corp.example.test","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOWORK":"","GO111MODULE":""}`, true
 				}
 				return "", false
 			})
@@ -303,7 +306,7 @@ func TestGoChecksumReadLimit(t *testing.T) {
 			case "env GOTOOLCHAIN":
 				return "auto\n", true
 			case d60GoEnvArgs:
-				return `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"corp.example.test","GOPRIVATE":"corp.example.test","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+				return `{"GOSUMDB":"sum.golang.org","GONOSUMDB":"corp.example.test","GOPRIVATE":"corp.example.test","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOWORK":"","GO111MODULE":""}`, true
 			}
 			return "", false
 		})

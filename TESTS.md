@@ -12,6 +12,18 @@ the additional checks that need root, platform-specific behavior and race
 detection. Historical configuration samples under `testdata/v2` are static
 inputs for the Go code. Their presence does not require a second installer.
 
+Run `go test -count=1 -v ./internal/verify` as a regular user to check
+personal and project settings, rendered policies and inventory definitions.
+The single-owner fixtures use the current account. Tests that need
+root-owned system directories, mixed ownership or custom trust policies
+still require the root suite. Check subtest results when counting skips.
+
+Run `bash tests/fuzz/smoke.sh` as a regular user for three short
+checks of configuration readers, report text and Yarn startup handling.
+The Go workflow runs them on topic pushes and pull requests. Each target
+runs with a budget of 100,000 executions to avoid a timed deadline. The longer fuzz matrix on v3/main and manual runs
+also includes these targets and keeps its separate stall checks.
+
 ## Composer compatibility
 
 Run the [offline Composer checks](tests/composer/README.md) in an
@@ -25,10 +37,24 @@ Run the [offline pip checks](tests/pip/README.md) to measure package
 selection, source filtering, missing timestamps and overrides alongside
 the installed Python module's configuration readback.
 
+## uv compatibility
+
+Run the [offline uv comparison](tests/uv/README.md) to check the
+generated home policy against inherited system settings, session
+overrides, actual wheel selection and both verifier exit modes.
+
+## Package manager behaviour
+
+The [Linux behaviour matrix](tests/offline/matrix/README.md) compares
+actual resolutions at four minimum waits, lock reuse, missing timestamps,
+project and dependency scripts, source builds and tool-specific controls in disposable environments. Its expectations
+include documented limitations and unsupported versions.
+
 ## GitHub Actions
 
 | Workflow | Coverage |
 |---|---|
+| [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer, the [Linux version matrix](tests/offline/matrix/README.md) and native uv on macOS |
 | [Go](.github/workflows/go.yml) | Dependencies, formatting, vet, race tests, native macOS and reproducible builds |
 | [Installation and removal](.github/workflows/endstate.yml) | State after application and removal on Linux and macOS |
 | [Privilege separation](.github/workflows/privsep.yml) | Privileged operations, harness checks and the [environment scenarios](tests/env/README.md) |

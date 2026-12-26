@@ -43,6 +43,24 @@ type Policy struct {
 	// noChown: decision 21 read-only preview (preflight / --dry-run): checks
 	// every non-mutating precondition and skips fchownat so ctime is untouched.
 	noChown bool
+	// noProcessPaths also applies as links are expanded during the walk.
+	noProcessPaths bool
+}
+
+// WithoutProcessPaths refuses the conventional process and descriptor
+// namespaces. Use this when inspecting a path that a child in another
+// working directory will reopen. Normal installation links remain valid.
+func (p Policy) WithoutProcessPaths() Policy {
+	p.noProcessPaths = true
+	return p
+}
+
+func processPath(path string) bool {
+	switch path {
+	case "/proc", "/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr":
+		return true
+	}
+	return false
 }
 
 // Root is the policy for root: every component must be root's.
@@ -538,6 +556,9 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			continue
 		}
 		path := join(cur.path, c)
+		if p.noProcessPaths && processPath(path) {
+			return nil, "", failed(path, "process-dependent path", nil)
+		}
 		var st unix.Stat_t
 		if err := unix.Fstatat(cur.fd, c, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return nil, "", lookupError(path, err)
@@ -684,7 +705,7 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
 		return info, err
 	}
-	return info, platformJudge(f.fd, f.path, info)
+	return info, p.platformJudge(f.fd, f.path, info)
 }
 
 func (r *Resolver) checkOutsideIDMap(fd int, path string, info Info, p Policy) bool {
@@ -980,7 +1001,7 @@ func (r *Resolver) PrivateDir(dir string, uid int, p Policy) bool {
 			return false
 		}
 		info := StatInfo(&st)
-		if !info.IsDir() || platformJudge(fd, path, info) != nil {
+		if !info.IsDir() || p.platformJudge(fd, path, info) != nil {
 			return false
 		}
 		switch i {

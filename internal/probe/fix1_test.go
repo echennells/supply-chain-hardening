@@ -196,6 +196,7 @@ func TestNpmVersionLinesAreV2s(t *testing.T) {
 		{"trailing space", "11.5.0 ", "", "", "11.5.0 ", "", "11.5.0"},
 		{"package.json pre-release", "11.5.0", "", "11.4.0-next.1", "11.5.0 11.4.0", "11.5.0 11.4.0", "11.5.0"},
 		{"package.json two parts", "11.5.0", "", "11.4", "11.5.0 11.4", "11.5.0", "11.5.0"},
+		{"another one first in PATH", "8.5.1", "", "in PATH 11.21.3", "8.5.1 11.21.3", "8.5.1 11.21.3", "8.5.1"},
 		{"package.json four parts", "11.5.0", "", "11.4.0.1", "11.5.0 11.4.0.1", "11.5.0", "11.5.0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -221,7 +222,14 @@ func TestNpmVersionLinesAreV2s(t *testing.T) {
 				writeFakeTool(t, filepath.Join(root, "sbin"), "npm", say(c.second))
 				sys.npmBins = append(sys.npmBins, "/sbin/npm")
 			}
-			if c.pkg != "" {
+			path := "/bin"
+			if v, ok := strings.CutPrefix(c.pkg, "in PATH "); ok {
+				if err := os.MkdirAll(filepath.Join(root, "home/u/node/bin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeFakeTool(t, filepath.Join(root, "home/u/node/bin"), "npm", say(v))
+				path = "/home/u/node/bin:/bin"
+			} else if c.pkg != "" {
 				p := filepath.Join(root, "home/u/.nvm/versions/node/v24.0.0/lib/node_modules/npm/package.json")
 				if err := os.WriteFile(p, []byte("{\n  \"name\": \"npm\",\n  \"version\": \""+c.pkg+"\"\n}\n"), 0o644); err != nil {
 					t.Fatal(err)
@@ -237,7 +245,7 @@ func TestNpmVersionLinesAreV2s(t *testing.T) {
 			if uid == 0 {
 				pol = trust.Root()
 			}
-			r := runWith(resolver, pol, "/home/u", "/", uid, map[string]string{"PATH": "/bin"}, sys)
+			r := runWith(resolver, pol, "/home/u", "/", uid, map[string]string{"PATH": path}, sys)
 			var vs []string
 			for _, v := range r.NpmVersions {
 				vs = append(vs, v.String())

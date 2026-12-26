@@ -71,7 +71,6 @@ var d52Table = []struct {
 	{"Poetry 2.5.3", "POETRY_CONFIG_DIR", []string{"POETRY_CONFIG_DIR"}, []string{"poetry_config_dir"}},
 	{"Composer 2.11.3", "COMPOSER_CACHE_DIR", []string{"COMPOSER_CACHE_DIR"}, []string{"composer_cache_dir", "Composer_Cache_Dir", "COMPOSER_cache-dir"}},
 	{"Composer 2.11.3", "COMPOSER_HOME", []string{"COMPOSER_HOME"}, []string{"composer_home", "Composer_Home", "COMPOSER_home"}},
-	{"Bundler 2.4.20, 4.1.2", "BUNDLE_FROZEN", []string{"BUNDLE_FROZEN"}, []string{"bundle_frozen", "Bundle_Frozen", "BUNDLE_frozen"}},
 	{"Bundler 2.4.20, 4.1.2", "BUNDLE_COOLDOWN", []string{"BUNDLE_COOLDOWN"}, []string{"bundle_cooldown", "Bundle_Cooldown", "BUNDLE_cooldown"}},
 	{"Bundler 2.4.20, 4.1.2", "BUNDLE_APP_CONFIG", []string{"BUNDLE_APP_CONFIG"}, []string{"bundle_app_config", "Bundle_App_Config", "BUNDLE_app-config"}},
 	{"cargo 1.100.1", "CARGO_TARGET_DIR", []string{"CARGO_TARGET_DIR"}, []string{"cargo_target_dir", "Cargo_Target_Dir", "CARGO_target-dir"}},

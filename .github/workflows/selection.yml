@@ -1,0 +1,101 @@
+name: Package selection (v3)
+
+on:
+  push:
+    branches: [main, 'v3/**']
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/composer/*.sha256'
+      - 'tests/offline/**'
+      - 'tests/uv/**'
+      - 'tests/pip/**'
+      - 'tests/composer/**'
+      - '.github/workflows/selection.yml'
+  pull_request:
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/composer/*.sha256'
+      - 'tests/offline/**'
+      - 'tests/uv/**'
+      - 'tests/pip/**'
+      - 'tests/composer/**'
+      - '.github/workflows/selection.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selection:
+    name: "Real package selection (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Build sch and check tool digests
+        run: |
+          echo "Revision $GITHUB_SHA"
+          go build -trimpath -o "$RUNNER_TEMP/sch" ./cmd/sch
+          python3 -I -B tests/offline/test_prepare.py
+          python3 -I -B tests/offline/prepare.py "$RUNNER_TEMP/selection-tools"
+      - name: Build disposable Linux image
+        if: runner.os == 'Linux'
+        run: podman build -t localhost/sch-selection:check tests/offline
+      - name: Compare uv, pip and Composer in isolated containers
+        if: runner.os == 'Linux'
+        run: |
+          export IMAGE=localhost/sch-selection:check
+          export SCH_BIN="$RUNNER_TEMP/sch" TOOLS="$RUNNER_TEMP/selection-tools"
+          sh tests/offline/run.sh
+      - name: Compare the macOS home policy with uv selection
+        if: runner.os == 'macOS'
+        run: |
+          shasum -a 256 "$RUNNER_TEMP/sch"
+          python3 -I -B tests/uv/offline.py "$RUNNER_TEMP/sch" "$RUNNER_TEMP/selection-tools"
+
+  behaviour:
+    name: Offline behaviour (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [js, python, ruby, go, cargo, cooldown, maven, gradle, nuget]
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+      CGO_ENABLED: '0'
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Prepare pinned inputs
+        run: bash tests/offline/matrix/prepare.sh "$GROUP"
+      - name: Exercise the built CLI with no external network
+        run: |
+          export SCH_BIN="$RUNNER_TEMP/sch"
+          go build -trimpath -o "$SCH_BIN" ./cmd/sch
+          bash tests/offline/matrix/run.sh "$GROUP"

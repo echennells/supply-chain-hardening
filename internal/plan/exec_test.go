@@ -7,7 +7,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
@@ -506,5 +509,68 @@ func TestComposerReapplyKeepsAudit(t *testing.T) {
 				t.Errorf("%s lost audit on repeat, dry=%v", kind, dry)
 			}
 		}
+	}
+}
+
+// A Composer file that also blocks abandoned packages, as v2 and earlier
+// builds wrote it, is replaced by the one Render makes now: dropping that one
+// setting is no loss of the audit settings (TestComposerReapplyKeepsAudit is
+// the control). A person's own file with the same setting is still refused.
+func TestComposerOldAbandonedBlockReplaced(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dirs("/home/u")
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	raw, err := os.ReadFile("../render/testdata/v2/blobs/user-composer-332ffb62ca35a000") // v2's, for 2.9.0
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := string(raw)
+	version := policy.MustVersion("2.9.0")
+	fs, err := render.Render(render.Defaults(), render.Facts{Now: time.Unix(1700000000, 0), Composer: &version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := ""
+	for _, f := range fs {
+		if f.Name == render.UserPrefix+"composer" {
+			now = string(f.Data)
+		}
+	}
+	if !strings.Contains(old, `"block-abandoned": true`) || strings.Contains(now, "block-abandoned") || !strings.Contains(now, `"block-insecure": true`) {
+		t.Fatalf("invalid control:\n%s\n%s", old, now)
+	}
+	const path = "/home/u/config.json"
+	step := wf(path, now, &Owner{UID: 0, GID: 0}, "0644")
+	step.SelfCheck = "composer"
+	ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0}
+	apply := func() report.Result {
+		t.Helper()
+		rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
+		if len(rs) != 1 {
+			t.Fatalf("%+v", rs)
+		}
+		return rs[0]
+	}
+	tr.File(path, old, 0, 0, 0o644)
+	if res := apply(); res.Outcome != "replaced" {
+		t.Errorf("over the old file: %+v", res)
+	}
+	if got, _ := tr.Read(path); got != now {
+		t.Errorf("wrote\n%s", got)
+	}
+	if res := apply(); res.Outcome != "unchanged" {
+		t.Errorf("a second time: %+v", res)
+	}
+	own := strings.Replace(old, "{\n", "{\n  \"description\": \"mine\",\n", 1)
+	tr.File(path, own, 0, 0, 0o644)
+	if res := apply(); res.Outcome != report.Refused {
+		t.Errorf("a person's own file: %+v", res)
+	}
+	if got, _ := tr.Read(path); got != own {
+		t.Error("changed a person's own file")
 	}
 }

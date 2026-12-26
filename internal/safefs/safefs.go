@@ -1091,21 +1091,22 @@ func RemoveEmptyDir(dir *trust.Handle, name string, o Options) (Outcome, error) 
 	if err := dir.Policy().Judge(entryPath(dir, name), meta.Info); err != nil {
 		return "", err
 	}
+	// Judge checks mode and ownership only. Both preview and removal need
+	// the descriptor checks too, including ACLs on private-group directories.
+	sub, err := dir.OpenDirAt(name)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return Unchanged, nil
+		}
+		return "", refusal(dir, name, "directory cannot be opened", err)
+	}
+	defer sub.Close()
+	info := sub.Info()
+	if !info.IsDir() || !info.SameFile(meta.Info) || info.UID != meta.Info.UID {
+		return "", refusal(dir, name, "directory changed while it was being checked; left alone", nil)
+	}
 	if o.DryRun {
-		sub, err := dir.OpenDirAt(name)
-		if err != nil {
-			if errors.Is(err, unix.ENOENT) {
-				return Unchanged, nil
-			}
-			return "", refusal(dir, name, "directory cannot be opened", err)
-		}
-		same := sub.Info().IsDir() && sub.Info().SameFile(meta.Info)
-		empty := same && emptyDir(sub.Fd())
-		sub.Close()
-		if !same {
-			return "", refusal(dir, name, "directory changed while it was being checked; left alone", nil)
-		}
-		if empty {
+		if emptyDir(sub.Fd()) {
 			return Removed, nil
 		}
 		return Unchanged, nil

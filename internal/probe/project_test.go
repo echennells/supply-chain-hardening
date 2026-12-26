@@ -35,7 +35,7 @@ func TestProbeProjectPrograms(t *testing.T) {
 				tr.File("/home/u/work/.git", "fixture", uid, gid, 0o600)
 			}
 			marker := filepath.Join(t.TempDir(), "asked")
-			for _, tool := range []string{"pnpm", "bun", "poetry", "ruby"} {
+			for _, tool := range []string{"pnpm", "bun", "yarn", "ruby"} {
 				version := "2.11.4"
 				if tool == "ruby" {
 					version = "Bundler version 2.11.4"
@@ -44,7 +44,7 @@ func TestProbeProjectPrograms(t *testing.T) {
 				tr.File("/home/u/work/bin/"+tool, body, uid, gid, 0o755)
 			}
 			tr.Link("/home/u/.bun/bin/bun", "../../work/bin/bun", uid, gid)
-			tr.Link("/home/u/bin/poetry", "../work/bin/poetry", uid, gid)
+			tr.Link("/home/u/bin/yarn", "../work/bin/yarn", uid, gid)
 			tr.Link("/home/u/bin/ruby", "../work/bin/ruby", uid, gid)
 			tr.File("/usr/bin/bundle", "#!/usr/bin/env ruby\n", 0, 0, 0o755)
 			tr.File("/home/u/installed/ruby", "#!/bin/sh\necho 'Bundler version 2.10.3'\n", uid, gid, 0o755)
@@ -60,7 +60,7 @@ func TestProbeProjectPrograms(t *testing.T) {
 				t.Errorf("project exclusion notice = %t, want %t", got.DiscoveryWithheld, !tc.allow)
 			}
 			if tc.allow {
-				if err != nil || got.PnpmVersion == nil || got.BunVersion == nil || got.PoetryVersion == nil || got.BundlerVersion == nil {
+				if err != nil || got.PnpmVersion == nil || got.BunVersion == nil || got.YarnVersion == nil || got.BundlerVersion == nil {
 					t.Fatalf("installed control did not run every tool, calls %q", data)
 				}
 				return
@@ -95,7 +95,7 @@ func TestProbeProjectHandoff(t *testing.T) {
 			if helper == "npm" {
 				body = "#!/bin/sh\nnpm via-helper\n"
 			}
-			tr.File("/usr/bin/poetry", body, 0, 0, 0o755)
+			tr.File("/usr/bin/bundle", body, 0, 0, 0o755)
 			guard := ""
 			if helper == "npm" {
 				guard = "[ \"$1\" = via-helper ] || exit 1\n"
@@ -177,7 +177,7 @@ func TestProbeInterpreterBehindHelper(t *testing.T) {
 			tr.Dir(dir, uid, gid, 0o755)
 		}
 		marker := filepath.Join(t.TempDir(), "ran")
-		tr.File("/usr/bin/poetry", "#!/bin/sh\npython --version\n", 0, 0, 0o755)
+		tr.File("/usr/bin/bundle", "#!/bin/sh\npython --version\n", 0, 0, 0o755)
 		tr.File("/home/u/bin/python", "#!/usr/bin/env python3.12\n", uid, gid, 0o755)
 		tr.File("/home/u/work/python3.12", "#!/bin/sh\necho asked > "+marker+"\necho 2.5.3\n", uid, gid, 0o755)
 		tr.Link("/home/u/bin/python3.12", "../work/python3.12", uid, gid)

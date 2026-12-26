@@ -236,6 +236,33 @@ func TestNpmKeyRules(t *testing.T) {
 	}
 }
 
+func TestNpmIgnoreExtension(t *testing.T) {
+	for _, c := range []struct {
+		probe []string
+		want  bool
+	}{
+		{nil, true}, {[]string{"-"}, true}, {[]string{"8.5.1"}, true}, {[]string{"11.1.9"}, true}, {[]string{"12.0.0"}, true},
+		{[]string{"11.2.0"}, false}, {[]string{"11.21.3"}, false}, {[]string{"11.21.3", "8.5.1"}, false},
+		{[]string{"8.5.1", "11.21.3"}, false}, // the distribution's npm is found first
+		{[]string{"8.5.1", "11.21.3", "12.2.3"}, true}, {[]string{"11.21.3", "12.2.3"}, true}, {[]string{"8.5.1", "10.9.2"}, true},
+	} {
+		if got := NpmWritesIgnoreExtension(NpmVersionsFromProbe(c.probe)); got != c.want {
+			t.Errorf("probe %q: %v", c.probe, got)
+		}
+	}
+}
+
+func TestYarnTakesAgeGate(t *testing.T) {
+	for v, want := range map[string]bool{"1.22.22": true, "2.0.0": false, "2.4.3": false, "3.0.0": true, "4.19.0": true} {
+		if ver := MustVersion(v); YarnTakesAgeGate(&ver) != want {
+			t.Errorf("%s: not %v", v, want)
+		}
+	}
+	if !YarnTakesAgeGate(nil) {
+		t.Error("not found: left out")
+	}
+}
+
 func TestCutoffs(t *testing.T) {
 	now := time.Unix(1796301296, 0) // 2026-12-03T12:34:56Z
 	roll := "2026-12-01T00:00:00Z"

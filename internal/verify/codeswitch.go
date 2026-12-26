@@ -172,7 +172,7 @@ var (
 	poetryRows    = []string{"poetry publish-age gate"}
 	goRows        = []string{"go checksum verification", "go toolchain switching", "go module mode"}
 	bunRows       = []string{"bun install scripts blocked", "bun install age gate"}
-	bundlerRows   = []string{"bundler publish-age gate", "bundler lockfile pinning"}
+	bundlerRows   = []string{"bundler publish-age gate"}
 	composerRows  = []string{"composer config in effect", "composer lifecycle scripts blocked", "composer plugin execution blocked", "composer audit blocking", "composer publish-age gate"}
 	cargoRows     = []string{"cargo publish-age gate"}
 	// The tools that read a file under XDG_CONFIG_HOME verify reads too.
@@ -229,23 +229,26 @@ var codeSwitches = []codeSwitch{
 			return v != "" && !isComposerFalsy(v)
 		}},
 	// Decision 60 (envinventory.go, CHECKED in uv 0.13.15): UV_NO_SYSTEM_CONFIG
-	// drops /etc/uv/uv.toml, which verify reads where no user uv.toml can
-	// exist; UV_INDEX_STRATEGY other than first-index undoes the
+	// drops system settings. Without a user file this leaves no file
+	// protection. Unsafe UV_INDEX_STRATEGY values undo the
 	// dependency-confusion gate; uv merges UV_FIND_LINKS distributions with no
 	// exclude-newer filter (REASONED from flat_index.rs); and
 	// UV_INTERNAL__TEST_CURRENT_TIMESTAMP, read in release builds, moves
 	// relative cutoffs.
-	{name: "UV_NO_SYSTEM_CONFIG", exact: true, file: true, does: "uv reads no /etc/uv/uv.toml", rows: uvRows,
-		when: func(c *runCtx, _ string) bool { return !c.mayExist(c.xdg, "uv", "uv.toml") },
-		present: func(c *runCtx, _ []string) bool {
-			v := strings.TrimSpace(c.env["UV_NO_SYSTEM_CONFIG"])
-			return v != "" && !isComposerFalsy(v)
-		}},
-	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv takes packages from every index, not the first that has the name", rows: uvRows[2:],
-		present: func(c *runCtx, _ []string) bool {
-			v := strings.TrimSpace(c.env["UV_INDEX_STRATEGY"])
-			return v != "" && !strings.EqualFold(v, "first-index")
-		}},
+	{name: "UV_NO_SYSTEM_CONFIG", exact: true, file: true, does: "uv skips system configuration", rows: uvRows,
+		when: func(c *runCtx, row string) bool {
+			// Judge independent session settings on their own merits.
+			if row == "uv age gate" && strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]) != "" {
+				return false
+			}
+			if row == "uv dependency-confusion gate" && c.env["UV_INDEX_STRATEGY"] == "first-index" {
+				return false
+			}
+			return !c.uvUserFile
+		},
+		present: func(c *runCtx, _ []string) bool { return c.uvNoSystemConfig() }},
+	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv may consider later indexes for the same package", rows: uvRows[2:],
+		present: func(c *runCtx, _ []string) bool { return unsafeUVIndex(c.env["UV_INDEX_STRATEGY"]) }},
 	{name: "UV_FIND_LINKS", exact: true, dir: true, does: "uv adds the distributions found there, which no exclude-newer filters", rows: uvRows[1:2]},
 	// Decision 64 (ZFU2g-7, MEASURED by review 7, pip 26.3.1): a young wheel
 	// in a find-links directory installed under uploaded-prior-to, as
@@ -300,7 +303,7 @@ var codeSwitches = []codeSwitch{
 	// Decision 60, MEASURED (round 2E-zshenv-followup2-7, x7-go.sh, go
 	// 1.25.14): GOROOT naming another tree made go read that tree's go.env
 	// (GONOSUMDB=* there, under a user env file that set GOSUMDB); and
-	// GOFLAGS=-modfile= made go take module hashes from that go.mod's go.sum,
+	// a nonempty -modfile in GOFLAGS made go take module hashes from that go.mod's go.sum,
 	// where a module the checksum database refused (from the same proxy,
 	// without it) was built and ran. GOROOT counts unless it is the one the
 	// go found reports in a clean environment.
@@ -309,12 +312,12 @@ var codeSwitches = []codeSwitch{
 			return c.rowFound(goRows[0]) && (c.goRoot == "" || !sameLocDir(c.env["GOROOT"], c.goRoot))
 		}},
 	{name: "GOFLAGS", exact: true, file: true, does: "-modfile makes go take module hashes from the go.sum beside that go.mod", rows: goRows[:1],
-		present: func(c *runCtx, _ []string) bool { return goflagsModfile(c.env["GOFLAGS"]) }},
+		present: func(c *runCtx, _ []string) bool { return goFlags(c.env["GOFLAGS"]).module }},
 	// CHECKED (go 1.25.14, cmd/go/internal/modload): a go.work names the
 	// modules go builds and replaces others with local directories, which
 	// no checksum covers; "auto" (the default) and "off" name none.
 	{name: "GOWORK", exact: true, file: true, does: "go builds the modules and replacements that go.work names", rows: goRows[:1],
-		present: func(c *runCtx, _ []string) bool { v := c.env["GOWORK"]; return v != "auto" && v != "off" }},
+		present: func(c *runCtx, _ []string) bool { return goWorkspace(c.env["GOWORK"]) }},
 	{name: "BUN_OPTIONS", exact: true, file: true, does: "bun takes another bunfig or release age from it", rows: bunRows, when: bunOptionsOff},
 	// cargo 1.100.1 (CHECKED, workspace.rs:1829 local_overlays, read in
 	// release builds; review 7): <url>=<path> lays a local registry
@@ -473,25 +476,8 @@ var codeSwitches = []codeSwitch{
 		}},
 	{name: "XDG_CONFIG_DIRS", exact: true, file: true, does: "uv reads the uv.toml in a directory that lists", rows: uvRows,
 		present: func(c *runCtx, _ []string) bool {
-			return c.configDirsHold(uvConfigDirs(c.env["XDG_CONFIG_DIRS"]), "uv", "uv.toml")
+			return !c.uvNoSystemConfig() && c.configDirsHold(uvConfigDirs(c.env["XDG_CONFIG_DIRS"]), "uv", "uv.toml")
 		}},
-}
-
-// goflagsModfile reports whether a GOFLAGS value sets -modfile. go reads
-// GOFLAGS as -flag=value words, one or two dashes, split as goFlagsWords
-// does; a value go cannot split counts (the safe side).
-func goflagsModfile(v string) bool {
-	words, ok := goFlagsWords(v)
-	if !ok {
-		return true
-	}
-	for _, f := range words {
-		f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
-		if f == "modfile" || strings.HasPrefix(f, "modfile=") {
-			return true
-		}
-	}
-	return false
 }
 
 // goFlagsWords splits GOFLAGS as go 1.25.14 does (cmd/internal/quoted.Split,
@@ -606,6 +592,26 @@ func (c *runCtx) rowFound(row string) bool {
 		if r.Protection == row && r.Status != StatusNA {
 			return true
 		}
+	}
+	return false
+}
+
+// uv rejects padded or mixed-case spellings. Never normalize them into
+// a setting that overrides the file.
+func unsafeUVIndex(strategy string) bool {
+	return strategy == "unsafe-first-match" || strategy == "unsafe-best-match"
+}
+
+func (c *runCtx) uvNoSystemConfig() bool {
+	return c.uvVer != nil && !c.uvVer.Less(policy.MustVersion("0.11.16")) && c.uvSystemOptOut()
+}
+
+func (c *runCtx) uvSystemOptOut() bool {
+	// Only drop inherited settings on an explicit true value. uv
+	// 0.13.15 also accepts n and f as false and rejects padded values.
+	switch strings.ToLower(c.env["UV_NO_SYSTEM_CONFIG"]) {
+	case "1", "true", "t", "yes", "y", "on":
+		return true
 	}
 	return false
 }

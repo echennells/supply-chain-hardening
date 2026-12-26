@@ -10,10 +10,11 @@ installation. Check the result for the operation you plan to use.
 | npm | Version and plain or JSON configuration listings | Script and age settings, subject to version support, complete output, exemptions and overrides. |
 | Yarn | Version and selected configuration keys | Modern script and age settings, including scope and exception checks where supported. Classic cannot establish the same guarantees. |
 | pnpm | Version and selected configuration keys | Script, age and dependency settings on supported versions. A different policy for global installs can require a separate warning. |
-| pip | Python module version and pip configuration listing | Support for the cutoff and the applicable command settings. A source restriction in a file alone cannot establish enforcement. |
-| Go | Separate toolchain query, then environment JSON with the local toolchain pinned | The selected toolchain setting and the reported checksum policy. The local pin on the second command cannot establish the first. |
+| pip | [Python layout](#python-startup), then Python module version and pip configuration listing | Support for the cutoff and the applicable command settings. A source restriction in a file alone cannot establish enforcement. |
+| Go | Separate toolchain query, then environment JSON with the local toolchain pinned | The selected toolchain setting and checksum policy, including alternate module files and explicit workspaces. The local pin on the second command cannot establish the first. |
 | Composer | Tested archive or Linux launcher and implementation, plus trusted files | Compare nested policy, permissions, exceptions and session overrides against rules tested offline. Execution and PHP compatibility remain unobserved. |
-| Bun, uv, Poetry, Bundler | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
+| Poetry | No package command | User settings, plus metadata for recognized virtual environments and Linux distribution launchers. Competing records or unconfirmed search paths prevent version attribution. Enforcement stays unconfirmed. |
+| Bun, uv, Bundler | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
 | Cargo, Deno, Maven, Gradle, NuGet | No package command | File and path evidence, with additional session checks for Cargo and NuGet. |
 
 ## Choosing evidence for a tool
@@ -56,6 +57,77 @@ the command selected by the user's session.
   `TEST_TELEMETRY_DIR`. With Go 1.25.14 on Linux, setting
   `GOTELEMETRY=off` alone still created local counters. The directory
   override is internal to Go. Test it again when changing Go versions.
+
+## Python startup
+
+Python runs files when it starts: `.pth` files with an `import` line,
+`sitecustomize`, `usercustomize`, and `.start` files since Python 3.15.
+setuptools, coverage, virtualenv, many Linux distributions and every editable
+install (`pip install -e`, `uv sync`) bring such files. sch verify runs none of
+them, except [Homebrew's own](#homebrew-startup). It starts Python with `-I -S -B`, which switches them off:
+
+1. The first question is where Python looks for modules. Python's own `site`
+   module gives the answer, so the changes of Debian, Fedora and SUSE count
+   too. For this question every folder looks empty to `site`, so it finds no
+   start file. The answer has the user's own packages unless
+   `PYTHONNOUSERSITE` is set, and the folder of the environment, with its
+   `pip.conf`.
+2. Then sch gives Python those folders in the same order, and starts pip
+   twice, for its version and for its settings. That
+   is the pip that `python3 -m pip` starts, with the same settings. Measured
+   with Python 3.9 to 3.15 and pip 21 to 26, in environments of venv, uv,
+   virtualenv and conda and with the pip of Debian, Ubuntu, AlmaLinux, Fedora
+   and openSUSE.
+
+Between the two, sch looks at the folders. It leaves out a folder in a
+[project directory](../verify.md#it-never-runs-code-a-checkout-supplies). If
+pip itself lies in one, both pip rows are `GAP` and sch does not start it.
+
+What a start file changes in pip is not in pip's answer. It can switch the wait
+off, for example with `PIP_UPLOADED_PRIOR_TO=P0D`, or bring another pip. So sch
+reads these files, and both rows are at most `WEAK` if there is one that it does
+not know. They name up to three: `Python's start files can change this: a.pth,
+b.pth`. Read such a file. `python3 -m site` shows the folders, and `python3 -m
+pip config list` shows the settings with the start files, which it runs.
+
+These change nothing in pip, and sch knows them by their content:
+
+- the `sitecustomize.py` of Debian and Ubuntu, and Fedora's `abrt3.pth`
+- `_virtualenv.pth`, and coverage's `a1_coverage.pth`
+- the lines that setuptools writes for `distutils`, for namespace packages, and for
+  an editable install that has no `pip`, `sitecustomize` or `usercustomize`
+- a `.pth` file that only adds folders without a `sitecustomize` or `usercustomize`,
+  and without a pip that Python would find first
+
+<a id="homebrew-startup"></a>
+Homebrew's `sitecustomize.py` is the exception that sch runs. It is a part of
+Homebrew's Python and changes where that Python looks, for example to
+`/opt/homebrew/lib/python3.14/site-packages`. So if the library of Python has that
+file, sch asks for the folders a second time and lets Python run it first. sch
+does so only if the file has Homebrew's first line, imports nothing but `os`, `re`,
+`site` and `sys`, and does not mention pip. Otherwise it is a file that sch does
+not know.
+
+A pip that Python finds only through a start file is not found, and the rows say
+so.
+
+Before it starts Python, sch checks both the selected executable and its
+resolved location for an adjacent `._pth` file. Such a file can change
+the search path and enable automatic site processing even with `-S`.
+It also checks the environment record `pyvenv.cfg`, which Python reads even
+with `-S`. A link at either of them, or a record that is not clear, leaves both
+pip rows at `GAP`, and sch does not start Python. The same holds if the record
+names a Python in a project directory.
+
+sch does not start Poetry. It reads the files of the installation, with a limit
+on their number and size. A start file leaves the version of Poetry
+unconfirmed. The exceptions are Debian and Ubuntu's `sitecustomize.py` and
+`distutils-precedence.pth`, with specific contents on root-trusted paths.
+
+This check covers ordinary CPython layouts. It assumes a trusted
+interpreter, standard library and installed packages. It cannot
+authenticate wrappers or imported code, prevent files changing during
+verification or cover Python started by another tool.
 
 ## Composer without execution
 

@@ -22,7 +22,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
-	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 	"golang.org/x/sys/unix"
@@ -51,6 +50,10 @@ type Options struct {
 	ApplyRun        bool
 	ReleaseAgeHours int // >0 overrides recorded intent window
 
+	// RootShell is for root alone: the few variables that root.Moved
+	// names. Root takes nothing else from its caller, and opens nothing there.
+	RootShell map[string]string
+
 	// Non-root test injection hooks. Both must be set to simulate non-root when
 	// os.Geteuid() == 0; always ignored when EUID == 0.
 	Env       map[string]string
@@ -62,7 +65,6 @@ type runCtx struct {
 	opts             Options
 	isRoot           bool
 	rootHost         string
-	physicalHome     string // boundary for physical checkout walks only
 	env              map[string]string
 	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
 	searchPath       []string
@@ -86,10 +88,11 @@ type runCtx struct {
 	wantPnpmRC       bool
 	checkedTools     map[string]string // tool -> virtual path graded
 	yarnCorepack     bool              // a followed Yarn path reaches Corepack
-	yarnShimActive   bool              // direct or explicitly delegated, not merely a possible fallback
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
+	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
+	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
 	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)
@@ -123,7 +126,6 @@ type runCtx struct {
 	projects    *probe.ProjectPaths
 	d66         map[string]string
 	report      *Report
-	skipWorkdir bool
 	foundGradle bool
 	foundMaven  bool
 }
@@ -197,7 +199,6 @@ func Run(opts Options) Report {
 	if isRoot {
 		c.env = nil
 		c.runTool = func(string, []string, ...string) (string, bool) { return "", false }
-		c.skipWorkdir = true
 	} else {
 		if opts.Env != nil {
 			c.env = opts.Env
@@ -227,7 +228,10 @@ func Run(opts Options) Report {
 		// where the shell would run none, stay ones it trusts.
 		c.projects = probe.NewProjectPaths(opts.Resolver, opts.Home, opts.WorkDir)
 		c.opts.WorkDir = c.projects.WorkDir
-		c.physicalHome = c.projects.PhysicalHome
+		rep.ProjectFiles = c.projects.SettingsFiles()
+		for i := range rep.ProjectFiles {
+			rep.ProjectFiles[i].Path = sanitizeText(rep.ProjectFiles[i].Path)
+		}
 		c.readSessionPath()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
@@ -243,7 +247,8 @@ func Run(opts Options) Report {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
 		extraEnv = append(extraEnv, "COREPACK_HOME="+c.corepackChildHome())
-		c.childEnv = probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
+		childEnv := probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
+		c.childEnv = probe.WithPythonUserSite(childEnv, c.env["PYTHONNOUSERSITE"])
 	}
 
 	c.loadRecords()
@@ -390,7 +395,7 @@ func (c *runCtx) checkOutsideIDMapNote() {
 // to V3_ROOT_WRITE_FILES and V3_WRAPPER_DIRS so root obeys decision 1 and v3-deny.
 func (c *runCtx) runRootChecks() {
 	c.report.add(StatusWEAK, EvidencePresent, "root zero-exec mode",
-		"running as root (decision 1): checked allowlisted system configs and tool-dir ownership only; run sch verify as a normal user for live tool readback, shell env propagation, repo overrides, and /usr/local/lib/node_modules scan",
+		"No package tools were run. Root checks system files and tool directory ownership only. Run sch verify as a normal user for tool readback, shell environment checks and the /usr/local/lib/node_modules scan",
 		rowMeta{skipTools: true})
 
 	if c.sysRecErr != nil {
@@ -411,8 +416,37 @@ func (c *runCtx) runRootChecks() {
 	c.checkRootToolOwnership(false)
 	c.checkSystemNpmrcCredentials()
 	c.checkRootConfigFiles()
+	c.checkRootMoved()
 	c.checkPodmanConfigs()
 	c.checkWrapperRows()
+}
+
+const rootMovedRow = "root's shell variables"
+
+// checkRootMoved says which settings in root's home a variable leaves unread.
+// Without a record of them there is nothing to say.
+func (c *runCtx) checkRootMoved() {
+	recorded := func(path string) bool { _, ok := c.sysRec.Files[path]; return ok }
+	if !recorded(root.RootHome + "/.yarnrc.yml") {
+		return
+	}
+	// What sch wrote for root as for any person is in a record in the home. With
+	// sudo that can be the home of somebody else, where root looks at nothing.
+	home := c.opts.RootShell["HOME"]
+	var own root.Record
+	err := errors.New("not root's home")
+	if home == root.RootHome {
+		var raw []byte
+		if raw, err = probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, UserRecordPath(filepath.Join(home, ".config")), 1<<20); err == nil {
+			own, err = root.ParseRecord(raw)
+		}
+	}
+	for _, why := range root.Moved(c.opts.RootShell, func(path string) bool {
+		_, mine := own.Files[path]
+		return mine || recorded(path) || err != nil && !isNotExist(err) && within(path, home)
+	}) {
+		c.report.add(StatusGAP, EvidenceStatic, rootMovedRow, why, rowMeta{class: ClassConfig, skipTools: true})
+	}
 }
 
 // checkRootRecordHashes, as root, compares each config file root's record
@@ -884,7 +918,7 @@ func (c *runCtx) checkEnvLayerPropagation() {
 	}
 	other := ""
 	if len(differ) > 0 {
-		other = fmt.Sprintf("%d set to a value other than the env layer's (%s), weaker than it or not one sch can compare (decision 45): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeList(differ, 5))
+		other = fmt.Sprintf("%d set to a value other than the env layer's (%s), weaker than it or not one sch can compare (decision 45): this session's own, a startup file read after the env layer, or a session from before the last apply", len(differ), summarizeEnvNames(differ, 5))
 	}
 	// what counts: "variable(s)", or "protective variable(s)" where the
 	// layer also holds preferences.
@@ -916,7 +950,7 @@ func (c *runCtx) checkEnvLayerPropagation() {
 		}
 		c.report.add(StatusWEAK, EvidenceFunctional, "env layer propagation",
 			fmt.Sprintf("%d of %d env-layer %s set in this shell (missing: %s) — %s%s; config files still apply%s%s",
-				present, protective, what, summarizeList(missing, 5), stale, other, note, shells),
+				present, protective, what, summarizeEnvNames(missing, 5), stale, other, note, shells),
 			rowMeta{skipTools: true})
 	default:
 		c.report.add(StatusGAP, EvidenceFunctional, "env layer propagation",
@@ -959,7 +993,7 @@ func stricterNote(names []string) string {
 	if len(names) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("; note: %d protective variable(s) set to a value at least as strict as the env layer's (%s): that does not count against the host (decision 45)", len(names), summarizeList(names, 7))
+	return fmt.Sprintf("; note: %d protective variable(s) set to a value at least as strict as the env layer's (%s): that does not count against the host (decision 45)", len(names), summarizeEnvNames(names, 7))
 }
 
 // preferenceNote is the propagation row's note on the env layer's
@@ -969,11 +1003,11 @@ func preferenceNote(own, unset []string) string {
 	var parts []string
 	if len(own) > 0 {
 		sort.Strings(own)
-		parts = append(parts, fmt.Sprintf("%d with this session's own value (%s)", len(own), summarizeList(own, 7)))
+		parts = append(parts, fmt.Sprintf("%d with this session's own value (%s)", len(own), summarizeEnvNames(own, 7)))
 	}
 	if len(unset) > 0 {
 		sort.Strings(unset)
-		parts = append(parts, fmt.Sprintf("%d not set (%s)", len(unset), summarizeList(unset, 7)))
+		parts = append(parts, fmt.Sprintf("%d not set (%s)", len(unset), summarizeEnvNames(unset, 7)))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -1154,6 +1188,11 @@ func (c *runCtx) checkRedirectEnvVars() {
 	for _, name := range redirectEnvVars {
 		flag(name, set)
 	}
+	for _, name := range certificateEnv { // git's have no family that names them
+		if strings.HasPrefix(name, "GIT_") {
+			flag(name, set)
+		}
+	}
 	// Decisions 55 and 58: switches that make a tool run other code or read
 	// a settings file verify does not (codeswitch.go).
 	for _, sw := range codeSwitches {
@@ -1232,18 +1271,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 	// run another program for every build tool (-toolexec), swap source
 	// files (-overlay), or take module hashes from another go.sum (-modfile,
 	// also a switch: codeswitch.go). Split as go splits it (goFlagsWords).
-	flag("GOFLAGS", func(v string) bool {
-		words, ok := goFlagsWords(v)
-		if !ok {
-			return true
-		}
-		for _, f := range words {
-			if !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "mod=") {
-				return true
-			}
-		}
-		return false
-	})
+	flag("GOFLAGS", func(v string) bool { return goFlags(v).redirect })
 	for _, k := range composerPolicyKeys {
 		flag(k, func(v string) bool {
 			if invalidComposerSetting(k, v, c.composerVer) {
@@ -1255,6 +1283,10 @@ func (c *runCtx) checkRedirectEnvVars() {
 			switch k {
 			case "COMPOSER_AUDIT_ABANDONED":
 				return v != "fail"
+			case "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED":
+				// sch does not block abandoned packages, so off changes
+				// nothing. An invalid value was handled above.
+				return false
 			case "COMPOSER_POLICY_COOLDOWN_PERIOD":
 				sec, ok := parseComposerPeriodSeconds(v)
 				return v != "" && (!ok || sec < policy.ComposerCooldownSeconds(c.wantHours))
@@ -1285,12 +1317,10 @@ func (c *runCtx) checkRedirectEnvVars() {
 		d, ok := rubyDays(v)
 		return !ok || d < policy.BundlerCooldownDays(c.wantHours)
 	})
-	flag("BUNDLE_FROZEN", func(v string) bool { return strings.TrimSpace(v) != "" && isComposerFalsy(v) })
 	flag("YARN_ENABLE_SCRIPTS", yarnScriptsOn)
 	flag("YARN_NPM_MINIMAL_AGE_GATE", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !yarnAgeCoversHours(policy.MustVersion("4.11.0"), strings.TrimSpace(v), c.wantHours)
 	})
-	flag("UV_NO_BUILD", isComposerFalsy)
 	flag("UV_EXCLUDE_NEWER", func(v string) bool {
 		return strings.TrimSpace(v) != "" && !cutoffCoversWindow(v, c.opts.Now, c.wantHours, true, false)
 	})
@@ -1347,7 +1377,7 @@ func (c *runCtx) checkRedirectEnvVars() {
 	}
 	sort.Strings(names)
 	c.report.add(StatusWEAK, EvidenceFunctional, "env config-redirect vars",
-		fmt.Sprintf("caller environment sets variable(s) that can redirect or relax tool config (names only, values omitted): %s", envNameList(names)),
+		fmt.Sprintf("%s can redirect or relax tool config in this session (values omitted)", envNameList(names)),
 		rowMeta{skipTools: true})
 }
 
@@ -1578,7 +1608,7 @@ func (c *runCtx) scanRootTree(rootPath string, limit int) ([]string, bool) {
 }
 
 func (c *runCtx) checkRootConfigFiles() {
-	checkFile := func(dir, name, protection string, kind selfcheck.Kind, label string, matchFn func([]byte) bool) {
+	checkFile := func(dir, name, protection, label string, matchFn func([]byte) bool) {
 		data, ok := c.readTrustedRootFile(dir, name)
 		full := dir + "/" + name
 		if !ok {
@@ -1587,15 +1617,7 @@ func (c *runCtx) checkRootConfigFiles() {
 				rowMeta{class: ClassConfig, skipTools: true})
 			return
 		}
-		if kind != "" {
-			if st := selfcheck.Classify(kind, data); st == selfcheck.Ours {
-				c.report.add(StatusWEAK, EvidencePresent, protection,
-					fmt.Sprintf("%s carries a valid sch self-check signature (file presence only; run sch verify as a normal user for tool readback)", full),
-					rowMeta{skipTools: true})
-				return
-			}
-		}
-		if matchFn != nil && matchFn(data) {
+		if matchFn(data) {
 			c.report.add(StatusWEAK, EvidencePresent, protection,
 				fmt.Sprintf("%s actively sets %s (file presence only; run sch verify as a normal user for tool readback)", full, label),
 				rowMeta{skipTools: true})
@@ -1605,21 +1627,19 @@ func (c *runCtx) checkRootConfigFiles() {
 			fmt.Sprintf("%s exists but is missing expected active hardening (%s)", full, label),
 			rowMeta{class: ClassConfig, skipTools: true})
 	}
-	checkFile("/etc", "npmrc", "npm system config", "", "ignore-scripts=true", func(b []byte) bool {
+	checkFile("/etc", "npmrc", "npm system config", "ignore-scripts=true", func(b []byte) bool {
 		v, ok := npmrc.EffectiveIgnoreScripts(b)
 		return ok && v
 	})
-	checkFile(root.PipConfigDir, "pip.conf", "pip system config", selfcheck.Pip, "only-binary = :all:", func(b []byte) bool {
-		s := string(b)
-		return parseIniSectionVal(s, "global", "only-binary") == ":all:" || parseIniSectionVal(s, "install", "only-binary") == ":all:"
-	})
-	checkFile("/etc/uv", "uv.toml", "uv system config", selfcheck.UV, "no-build = true", func(b []byte) bool {
-		return uvNoBuildRe.Match(b)
+	checkFile(root.PipConfigDir, "pip.conf", "pip system config", "only-binary = :all:", pipFileBlocksSources)
+	// File ownership cannot establish the scope of no-build.
+	checkFile("/etc/uv", "uv.toml", "uv system config", "no-build = true", func(b []byte) bool {
+		return readToolTOML(string(b))["no-build"] == "true"
 	})
 	if c.wantEnvLayer && zshenvLayer() {
 		c.checkZshenvBlockRow()
 	} else if c.wantEnvLayer {
-		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
+		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
 			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
 		})
 	} else if left := c.earlierEnvLayer(); left != "" {
@@ -1945,8 +1965,11 @@ func (c *runCtx) nodeCacheToolFound() bool {
 	if c.checkedTools["npm"] != "" || c.checkedTools["yarn"] != "" {
 		return true
 	}
-	if c.checkedTools["pnpm"] == "" {
-		return false
-	}
+	return c.checkedTools["pnpm"] != "" && c.pnpmOnNode()
+}
+
+// pnpmOnNode reports whether node runs the pnpm found: 12 is a native
+// program, unless Corepack starts it.
+func (c *runCtx) pnpmOnNode() bool {
 	return c.pnpmVer == nil || c.pnpmVer.Less(policy.MustVersion("12.0.0")) || corepackFound(c, "pnpm age gate")
 }

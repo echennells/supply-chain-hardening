@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -15,47 +16,65 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The main parser runs before command dispatch. Look only for its Python
-// selector, treating malformed input as a possible selection. Section names
-// are case-sensitive and option names are normalized.
-func pipMaySelectPython(body string) bool {
-	type value struct{ set, active bool }
-	var global, defaults, env value
+// scanPipFile walks the bounded INI input once. An empty key marks a
+// section header. Continuations belong to the preceding option.
+func scanPipFile(body string, visit func(section, key, value string, continuation bool)) bool {
+	// Python also strips these separators next to an option delimiter.
+	// Treat them as ambiguous anywhere, including in a selector key.
+	if !utf8.ValidString(body) || strings.ContainsAny(body, "\x00\x1c\x1d\x1e\x1f") {
+		return false
+	}
 	var section string
-	var selected *value
+	var key string
 	indent := -1
-	hasGlobal := false
 	for line := range strings.Lines(strings.ReplaceAll(body, "\r", "\n")) {
 		left := strings.TrimLeft(line, " \t")
 		s := strings.TrimSpace(left)
 		if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, ";") {
 			continue
 		}
+		// ConfigParser counts Unicode whitespace too. Refuse unclear
+		// indentation rather than promoting a continuation to an option.
+		if !strings.HasPrefix(left, s) {
+			return false
+		}
 		n := len(line) - len(left)
 		if indent >= 0 && n > indent {
-			if selected != nil {
-				selected.active = true
-			}
+			visit(section, key, s, true)
 			continue
 		}
-		selected = nil
 		if strings.HasPrefix(s, "[") && strings.LastIndexByte(s, ']') > 1 {
 			section = s[1:strings.LastIndexByte(s, ']')]
-			if section == "global" {
-				hasGlobal = true
-			}
+			visit(section, "", "", false)
 			indent = -1
 			continue
 		}
 		indent = n
 		sep := strings.IndexAny(s, "=:")
 		if sep <= 0 || section == "" {
-			return true
+			return false
 		}
-		key := pipEnvKey(pipEnvKey(strings.TrimSpace(s[:sep])))
-		if key != "python" {
-			continue
+		key = pipEnvKey(strings.TrimSpace(s[:sep]))
+		visit(section, key, strings.TrimSpace(s[sep+1:]), false)
+	}
+	return true
+}
+
+// The main parser runs before command dispatch. Look only for its Python
+// selector, treating malformed input as a possible selection. Section names
+// are case-sensitive and option names are normalized.
+func pipMaySelectPython(body string) bool {
+	type value struct{ set, active bool }
+	var global, defaults, env value
+	hasGlobal, duplicate := false, false
+	valid := scanPipFile(body, func(section, key, text string, continuation bool) {
+		if section == "global" {
+			hasGlobal = true
 		}
+		if pipEnvKey(key) != "python" {
+			return
+		}
+		var selected *value
 		switch section {
 		case "global":
 			selected = &global
@@ -64,20 +83,62 @@ func pipMaySelectPython(body string) bool {
 		case ":env:":
 			selected = &env
 		default:
-			continue
+			return
+		}
+		if continuation {
+			selected.active = true
+			return
 		}
 		if selected.set {
-			return true
+			duplicate = true
 		}
-		*selected = value{true, strings.TrimSpace(s[sep+1:]) != ""}
-	}
-	if env.active {
+		*selected = value{true, text != ""}
+	})
+	if !valid || duplicate || env.active {
 		return true
 	}
 	if !global.set && hasGlobal {
 		global = defaults
 	}
 	return global.active
+}
+
+// Root can inspect the system file only. Require a direct restriction
+// and decline to credit ambiguous continuations or source exceptions.
+func pipFileBlocksSources(body []byte) bool {
+	var global, install string
+	ambiguous := false
+	seen := map[[2]string]bool{}
+	valid := scanPipFile(string(body), func(section, key, value string, continuation bool) {
+		// Some parsers normalize a second option prefix. Root cannot
+		// establish the installed parser, so accept neither interpretation.
+		option := pipEnvKey(key)
+		if option != "only-binary" && option != "no-binary" {
+			return
+		}
+		if section != "global" && section != "install" && section != "DEFAULT" && section != ":env:" {
+			return
+		}
+		id := [2]string{section, key}
+		if key != option || seen[id] || continuation || value == "" {
+			ambiguous = true
+		}
+		seen[id] = true
+		switch {
+		case key == "no-binary":
+			ambiguous = ambiguous || value != ":none:"
+		case section == "global":
+			global = value
+		case section == "install":
+			install = value
+		default:
+			ambiguous = ambiguous || value != ":all:"
+		}
+	})
+	if install != "" {
+		global = install
+	}
+	return valid && !ambiguous && global == ":all:"
 }
 
 // The filtered child receives HOME and possibly XDG_CONFIG_HOME. It never
@@ -105,7 +166,7 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 	// pip 25.3 kept the selector while 24.3.1 and 26.3.1 cleared it.
 	// We cannot ask pip for its version before this check.
 	for _, path := range paths {
-		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, path, maxConfigBytes)
+		b, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy.WithoutProcessPaths(), path, maxConfigBytes)
 		if errors.Is(err, unix.ENOENT) {
 			continue
 		}
@@ -116,31 +177,19 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 	return false
 }
 
-func (c *runCtx) pipWithheld() {
+const (
+	pipSelector = "cannot confirm which Python pip would use; check interpreter selection and readable pip configuration"
+	pipUnclear  = "Python's search paths could not be confirmed. Skipped pip queries"
+)
+
+func (c *runCtx) pipWithheld(why string) {
 	for _, gate := range []string{"pip source-build blocking", "pip native age gate"} {
-		c.report.add(StatusGAP, EvidencePresent, gate, "cannot confirm which Python pip would use; check interpreter selection and readable pip configuration", rowMeta{class: ClassConfig})
+		c.report.add(StatusGAP, EvidencePresent, gate, why, rowMeta{class: ClassConfig})
 	}
 }
 
-// Keep the more specific reason even when the global or session
-// assessment already limits the grade.
 func (c *runCtx) limitPipAge(status, detail string) {
-	const gate = "pip native age gate"
-	for i := range c.report.Rows {
-		row := &c.report.Rows[i]
-		if row.Protection != gate {
-			continue
-		}
-		if row.Status == StatusGAP && status == StatusWEAK {
-			row.Detail = sanitizeText(row.Detail + "; " + detail)
-			return
-		}
-		if row.Status == status {
-			row.Detail = sanitizeText(detail + "; " + row.Detail)
-			return
-		}
-	}
-	c.limitGate(gate, status, detail)
+	c.limitGate("pip native age gate", status, detail)
 }
 
 // After parseCutoffTime, reject the single-digit hours Go accepts but
@@ -210,7 +259,6 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 // pip lists files in filename order, which cannot establish precedence.
 // A short wait is certain only if every possible value falls short.
 func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
-	var warning string
 	var waits []string
 	// pip parses global and command settings before the final override.
 	// A valid shorter wait can be replaced, but a parse error still stops pip.
@@ -229,11 +277,20 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 			keys := envSpellings(c.env, "PIP_UPLOADED_PRIOR_TO")
 			for _, key := range keys {
 				if c.env[key] != "" {
-					warning = "pip session cutoff contains only whitespace"
+					c.limitPipAge(StatusWEAK, "pip session cutoff contains only whitespace")
 				}
 			}
 			if len(keys) > 0 {
 				continue
+			}
+			// A listing can end inside the key or just before the
+			// opening quote. A complete empty value includes its quotes.
+			if len(cfg) >= probe.ToolOutputLimit {
+				last := cfg[strings.LastIndexByte(cfg, '\n')+1:]
+				if last != "" && strings.HasPrefix(":env:.uploaded-prior-to=", last) {
+					overridden = true
+					continue
+				}
 			}
 		}
 		values := pipValues(cfg, section, "uploaded-prior-to")
@@ -256,7 +313,12 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 				why = " has no reported value meeting the requested age"
 			}
 			c.limitPipAge(StatusGAP, prefix+why)
-			break
+			// A short literal still wins over valid command cutoffs.
+			// Continue checking for independent parsing failures.
+			if section == ":env:" {
+				overridden = true
+			}
+			continue
 		}
 		if conflict && !(overridden && allValid) {
 			why = " has conflicting values. Check file precedence"
@@ -265,17 +327,14 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 				waits = append(waits, fmt.Sprintf("%s %s meets %dh", prefix, pipDays(days), c.wantHours))
 			}
 		}
-		if warning == "" && why != "" {
-			warning = prefix + why
+		if why != "" {
+			c.limitPipAge(StatusWEAK, prefix+why)
 		}
 		// An empty value falls back to the command. A conflict
 		// between empty and short cannot protect a short command.
 		if section == ":env:" {
-			overridden = mayProtect && len(cfg) < probe.ToolOutputLimit
+			overridden = mayProtect
 		}
-	}
-	if warning != "" {
-		c.limitPipAge(StatusWEAK, warning)
 	}
 	if len(waits) != 0 {
 		for i := range c.report.Rows {

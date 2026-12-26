@@ -56,7 +56,7 @@ P3|~|policy|~|policy.go|~|	if m <= 2 {|~|	if m <= 1 {
 P4|~|policy|~|policy.go|~|vs[0].Less(MustVersion("11.2.0"))|~|vs[0].Less(MustVersion("11.1.0"))
 P5|~|policy|~|policy.go|~|return v != nil && atLeast(v, "2.7.0")|~|return v == nil || atLeast(v, "2.7.0")
 R1|~|render|~|templates.go|~|# Cargo supply-chain hardening — system defaults.|~|# Cargo supply-chain hardening - system defaults.
-R2|~|render|~|render.go|~|		w.text("    }")|~|		w.text("\n    }")
+R2|~|render|~|render.go|~|s.ComposerAuditAbandoned + "\"    }")|~|s.ComposerAuditAbandoned + "\"\n    }")
 R3|~|render|~|render.go|~|		if !strings.HasSuffix(p, "=") {|~|		if true {
 R4|~|render|~|templates.go|~|		if !slices.Contains(hosts, h) {|~|		if !slices.Contains(hosts[:0], h) {
 R5|~|render|~|templates.go|~|	if s.PnpmPreferFrozenLockfile != nil {|~|	if s.PnpmPreferFrozenLockfile == nil {

@@ -283,6 +283,9 @@ func composerOptionApplies(key string, ver policy.Version, env map[string]string
 	return !ver.Less(policy.MustVersion("2.10.0"))
 }
 
+// auditStatus judges whether Composer refuses releases with a known security
+// advisory. sch does not block abandoned packages, so their settings do not
+// count here. A bad value among them makes Composer refuse every release.
 func (file composerFileSettings) auditStatus(env map[string]string, ver policy.Version) string {
 	if !file.valid {
 		return StatusGAP
@@ -293,99 +296,51 @@ func (file composerFileSettings) auditStatus(env map[string]string, ver policy.V
 	if modern {
 		groups = file.policy
 	}
-	// Measured on 2.9.0–5, 2.10.0/3 and 2.11.0/3/4. Each modern group
+	// Measured on 2.9.0–5, 2.10.0/3 and 2.11.0/3/4. The modern group
 	// replaces its legacy flag and exceptions, even for an empty
 	// object (no lines in --list). Advisory blocking defaults to on.
-	status := StatusOK
-	for _, group := range []string{"advisories", "abandoned"} {
-		advisory := group == "advisories"
-		legacyKey, ignoreKey := "block-abandoned", "ignore-abandoned"
-		if advisory {
-			legacyKey, ignoreKey = "block-insecure", "ignore"
+	raw, selected := groups["advisories"]
+	section, _ := raw.(map[string]any)
+	enabled := true
+	switch {
+	case !selected:
+		if flag, explicit := audit["block-insecure"]; explicit {
+			enabled = flag == true || (!modern && flag == "true")
 		}
-		raw, selected := groups[group]
-		section, _ := raw.(map[string]any)
-		enabled := advisory
-		switch {
-		case !selected:
-			if flag, explicit := audit[legacyKey]; explicit {
-				enabled = flag == true || (!modern && flag == "true")
+	case raw == false:
+		enabled = false
+	case section != nil:
+		if flag, explicit := section["block"]; explicit {
+			value, ok := flag.(bool)
+			if !ok {
+				return StatusGAP
 			}
-		case raw == false:
-			enabled = false
-		case section != nil:
-			if flag, explicit := section["block"]; explicit {
-				value, ok := flag.(bool)
-				if !ok {
-					return StatusGAP
-				}
-				enabled = value
-			}
-		case raw != true:
-			return StatusGAP
+			enabled = value
 		}
-		if !composerGroupEnabled(group, enabled, selected, ver, env) {
-			return StatusGAP
-		}
-		ignore := audit[ignoreKey]
-		kind := composerLegacyRules
-		if selected {
-			kind = composerPackageRules
-			ignore = section["ignore"]
-		}
-		// Auditor matches abandoned package names as patterns. Advisory
-		// identifiers are exact keys, so "*" alone proves no blanket bypass.
-		exempt := composerAuditIgnores(ignore, kind, ver)
-		if !advisory && exempt == StatusGAP {
-			return StatusGAP
-		}
-		if exempt != StatusOK {
-			status = StatusWEAK
-		}
-		if advisory {
-			severity := audit["ignore-severity"]
-			if selected {
-				kind = composerAdvisoryRules
-				severity = section["ignore-severity"]
-				if composerAuditIgnores(section["ignore-id"], kind, ver) != StatusOK {
-					status = StatusWEAK
-				}
-			}
-			if composerAuditIgnores(severity, kind, ver) != StatusOK {
-				status = StatusWEAK
-			}
-		}
+	case raw != true:
+		return StatusGAP
 	}
-	return status
-}
-
-// A canonical group override wins over the legacy alias. An empty
-// alias resets only the legacy abandoned setting to its default.
-func composerGroupEnabled(group string, enabled, selected bool, ver policy.Version, env map[string]string) bool {
-	modern := !ver.Less(policy.MustVersion("2.10.0"))
-	override := ""
-	if modern {
-		override = env["COMPOSER_POLICY_ABANDONED_BLOCK"]
-		if group == "advisories" {
-			override = env["COMPOSER_POLICY_ADVISORIES_BLOCK"]
-		}
+	if override := env["COMPOSER_POLICY_ADVISORIES_BLOCK"]; modern && override != "" {
+		enabled = override == "1" || override == "true" || override == "on"
 	}
-	const aliasKey = "COMPOSER_SECURITY_BLOCKING_ABANDONED"
-	if alias, exists := env[aliasKey]; exists && group == "abandoned" {
-		if composerOptionApplies(aliasKey, ver, env) {
-			if !modern {
-				return alias == "1"
-			}
-			if alias == "" && !selected {
-				return false
-			}
-			override = alias
-		}
+	if !enabled {
+		return StatusGAP
 	}
-	if override == "" {
-		return enabled
+	// Any exception that applies to blocking is one to review. "*" is no
+	// blanket bypass here: Composer compares advisories by exact name.
+	exempt := false
+	if selected {
+		exempt = composerAuditIgnores(section["ignore"], composerPackageRules, ver) ||
+			composerAuditIgnores(section["ignore-id"], composerAdvisoryRules, ver) ||
+			composerAuditIgnores(section["ignore-severity"], composerAdvisoryRules, ver)
+	} else {
+		exempt = composerAuditIgnores(audit["ignore"], composerLegacyRules, ver) ||
+			composerAuditIgnores(audit["ignore-severity"], composerLegacyRules, ver)
 	}
-	return override == "1" || override == "true" || override == "on"
+	if exempt {
+		return StatusWEAK
+	}
+	return StatusOK
 }
 
 type composerRuleKind int
@@ -396,58 +351,47 @@ const (
 	composerAdvisoryRules
 )
 
-// Nested maps can disappear from the listing. The abandoned filter
-// receives only names and reasons, even with a version constraint.
+// composerAuditIgnores reports whether a list of exceptions exempts
+// anything from blocking, or cannot be read.
 // Measured with Composer's Auditor on 2.9.0–5, 2.10.0/3 and 2.11.0/3/4.
-func composerAuditIgnores(ignore any, kind composerRuleKind, ver policy.Version) string {
-	status := StatusOK
-	check := func(pattern string, value any) {
+func composerAuditIgnores(ignore any, kind composerRuleKind, ver policy.Version) bool {
+	blocks := func(value any) bool {
 		options, _ := value.(map[string]any)
-		if kind == composerLegacyRules && options["apply"] == "audit" && !ver.Less(policy.MustVersion("2.9.2")) {
-			return
+		if kind == composerLegacyRules {
+			return options["apply"] != "audit" || ver.Less(policy.MustVersion("2.9.2"))
 		}
-		if kind != composerLegacyRules && options["on-block"] == false {
-			return
-		}
-		if isComposerAllWildcard(pattern) {
-			status = StatusGAP
-		} else if status == StatusOK {
-			status = StatusWEAK
-		}
+		return options["on-block"] != false
 	}
 	switch rules := ignore.(type) {
 	case nil:
+		return false
 	case []any:
-		for _, item := range rules {
-			name, _ := item.(string)
-			check(name, nil)
-		}
+		return len(rules) > 0
 	case map[string]any:
 		for name, rule := range rules {
 			// PHP treats canonical integer keys as indexes. For these
 			// entries a string is the pattern, not a reason. Early 2.9
 			// can reject sparse lists, which also leaves blocking unconfirmed.
 			if composerIndex(name) {
-				pattern, _ := rule.(string)
-				check(pattern, nil)
-				continue
+				return true
 			}
 			// A package can have several rules. An advisory ID or
 			// severity always has one, even if its value contains a list.
 			if kind == composerPackageRules {
 				if items := composerPackageRuleList(rule); len(items) > 0 {
-					for _, item := range items {
-						check(name, item)
+					if slices.ContainsFunc(items, blocks) {
+						return true
 					}
 					continue
 				}
 			}
-			check(name, rule)
+			if blocks(rule) {
+				return true
+			}
 		}
-	default:
-		return StatusWEAK
+		return false
 	}
-	return status
+	return true
 }
 
 // Composer recognizes a list of package rules by index zero, including

@@ -16,7 +16,7 @@ and what it does not, the honest answer is in [threat-model.md](threat-model.md)
 
 Package managers on this host refuse some installs on purpose: releases newer
 than the age window (48 hours by default), source builds, npm git dependencies,
-and, for Yarn, Bundler and cargo, an install that would change the lockfile.
+and, for Yarn and cargo, an install that would change the lockfile.
 Install scripts are skipped silently. A refusal usually does not mention this
 project. It looks like one of these:
 
@@ -24,7 +24,7 @@ project. It looks like one of these:
   installs and then fails when it is loaded (`Could not locate the bindings file`)
 - uv `marked as --no-build`; pip `Could not find a version that satisfies the
   requirement ... (from versions: none)`
-- Yarn `YN0028`, Bundler `Frozen mode is set`
+- Yarn `YN0028`; Bundler `Frozen mode is set`, on a host that the Action set up
 - a Composer plugin or script that did not run (a missing autoload entry), or a
   Composer or Cargo release refused because it was published too recently
 - Go `requires go >= ...` with `GOTOOLCHAIN=local`

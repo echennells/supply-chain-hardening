@@ -109,7 +109,7 @@ func TestJSONContractAndTableFormatting(t *testing.T) {
 	if !strings.Contains(tb.String(), "STATUS EVIDENCE") || !strings.Contains(tb.String(), "--verbose") || !strings.Contains(tb.String(), "RESULT:") {
 		t.Fatalf("table missing header/footer:\n%s", tb.String())
 	}
-	if got := condenseDetail("First sentence here. Second sentence omitted."); got != "First sentence here" {
+	if got := condenseDetail("File matches. Enforcement is unconfirmed."); got != "File matches. Enforcement is unconfirmed." {
 		t.Fatalf("condenseDetail = %q", got)
 	}
 	long := strings.Repeat("a", 80)
@@ -163,6 +163,12 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 	if rep.Scope != "on this host" {
 		t.Fatalf("root scope = %q; want 'on this host'", rep.Scope)
 	}
+	var table bytes.Buffer
+	FormatTable(&table, rep, FormatOptions{})
+	if strings.Contains(table.String(), "checking every installed tool") || !strings.Contains(table.String(), "No package tools were run.") ||
+		!strings.Contains(table.String(), "observed behavior or session state") {
+		t.Errorf("unclear scope of root verification: %s", table.String())
+	}
 	if row := findRow(t, rep, "root zero-exec mode"); row.Status != StatusWEAK {
 		t.Fatalf("root zero-exec mode = %+v", row)
 	}
@@ -184,7 +190,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/etc/profile.d", "/usr", "/usr/bin", "/usr/local/go/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle", "/home/u/proj")
-	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"allow-plugins":{},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"allow-plugins":{},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 	// Fake trusted executables.
 	for _, p := range []string{"/usr/bin/npm", "/usr/bin/uv", "/usr/bin/python3", "/usr/local/go/bin/go", "/usr/bin/composer", "/usr/bin/php", "/usr/bin/bundle"} {
 		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
@@ -195,7 +201,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 		0, 0, 0o644)
 	// Stale uv cutoff (120h old vs 48h + 24h grace).
 	tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"2026-12-03T12:00:00Z\"\nindex-strategy = \"first-index\"\n", 0, 0, 0o644)
-	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"true\"\n", 0, 0, 0o644)
+	tr.File("/home/u/.bundle/config", "---\nBUNDLE_JOBS: \"4\"\n", 0, 0, 0o644)
 	// User ~/.npmrc with our marker + wildcard exclude.
 	tr.File("/home/u/.npmrc", npmrc.BeginPrefix+" x\nignore-scripts=true\n"+npmrc.End+"\nmin-release-age-exclude[]=@priv-secret/*\n", 0, 0, 0o600)
 	// Hostile repo-local .npmrc.
@@ -226,7 +232,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			"COMPOSER_SKIP_SCRIPTS":     "pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create,pre-operations-exec",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			joined := strings.Join(args, " ")
+			joined := asked(args)
 			switch {
 			case strings.HasSuffix(bin, "/npm") && joined == "--version":
 				return "11.12.0\n", true
@@ -242,6 +248,8 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 				return "ignore-scripts = true\nmin-release-age = 2\nbefore = null\n", true
 			case strings.HasSuffix(bin, "/uv") && joined == "--version":
 				return "uv 0.11.16\n", true
+			case strings.HasSuffix(bin, "/python3") && joined == "-I -S -B -c "+pythonLayoutQuery:
+				return cleanPythonLayout, true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip --version":
 				return "pip 24.0 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && joined == "-m pip config list --log /dev/null":
@@ -249,7 +257,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 			case strings.HasSuffix(bin, "/go") && joined == "env GOTOOLCHAIN":
 				return "local", true
 			case strings.HasSuffix(bin, "/go") && strings.HasPrefix(joined, "env -json"):
-				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":""}`, true
+				return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":"","GOENV":"/home/u/.config/go/env","GOFLAGS":"","GOWORK":"","GO111MODULE":""}`, true
 
 			case strings.HasSuffix(bin, "/bundle") && joined == "--version":
 				return "Bundler version 2.4.20\n", true
@@ -266,9 +274,6 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 	}
 	if row := findRow(t, rep, "npm age gate"); row.Status != StatusGAP || !strings.Contains(row.Detail, "before") {
 		t.Fatalf("npm before=null not caught: %+v", row)
-	}
-	if row := findRow(t, rep, "npm repo config override"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "ignore-scripts") {
-		t.Fatalf("npm repo override = %+v", row)
 	}
 	if row := findRow(t, rep, "uv age gate"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "stale") {
 		t.Fatalf("stale uv cutoff not flagged: %+v", row)
@@ -316,7 +321,7 @@ func TestExitCodesStrictAndFailOn(t *testing.T) {
 	rep := Report{
 		Rows: []Row{
 			{Status: StatusOK, Evidence: EvidenceParsed, Protection: "npm lifecycle scripts blocked", Detail: "ok"},
-			{Status: StatusGAP, Evidence: EvidenceFunctional, Protection: "npm age gate", Detail: "old npm"},
+			{Status: StatusGAP, Evidence: EvidenceParsed, Protection: "npm age gate", Detail: "old npm"},
 			{Status: StatusWEAK, Evidence: EvidencePresent, Protection: "uv age gate", Detail: "file only"},
 		},
 		meta: []rowMeta{
@@ -520,7 +525,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle")
-	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"allow-plugins":{"acme/priv-plugin":true},"policy":{"cooldown":{"period":172800,"block":true,"ignore":["acme/priv-pkg"]}}}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"allow-plugins":{"acme/priv-plugin":true},"policy":{"cooldown":{"period":172800,"block":true,"ignore":["acme/priv-pkg"]}}}}`, 0, 0, 0o644)
 	for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/yarn", "/usr/bin/bun", "/usr/bin/bundle", "/usr/bin/uv"} {
 		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
@@ -528,8 +533,8 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	tr.File("/home/u/.config/supply-chain-hardening/record.json", "{not-json", 0, 0, 0o644)
 	// Bun: stricter minimumReleaseAge (259200 >= 172800), but ignoreScripts only in a comment!
 	tr.File("/home/u/.bunfig.toml", "[install]\n# ignoreScripts = true\nminimumReleaseAge = 259200\n", 0, 0, 0o644)
-	// Bundler: BUNDLE_FROZEN is false even though another line contains "true".
-	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"false\"\nOTHER_FLAG: \"true\"\nBUNDLE_COOLDOWN: \"1\"\n", 0, 0, 0o644)
+	// Bundler: a cooldown of one day, two wanted.
+	tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"false\"\nBUNDLE_COOLDOWN: \"1\"\n", 0, 0, 0o644)
 	// UV: short relative span (12h < 48h) -> GAP, not unparsed WEAK.
 	tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"12 hours\"\n", 0, 0, 0o644)
 
@@ -551,9 +556,11 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 			"COMPOSER_SKIP_SCRIPTS": "pre-install-cmd,SECRET_CUSTOM_EVENT",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
+			j := asked(args)
 			switch {
 
+			case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+				return cleanPythonLayout, true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -603,9 +610,6 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	if row := findRow(t, rep, "bun install age gate"); row.Status != StatusWEAK {
 		t.Fatalf("bun minimumReleaseAge 259200 = %+v; want WEAK PRESENT", row)
 	}
-	if row := findRow(t, rep, "bundler lockfile pinning"); row.Status != StatusGAP {
-		t.Fatalf("bundler frozen=false = %+v; want GAP", row)
-	}
 	if row := findRow(t, rep, "bundler publish-age gate"); row.Status != StatusGAP {
 		t.Fatalf("bundler cooldown=1d (<2d) = %+v; want GAP", row)
 	}
@@ -627,7 +631,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.composer")
-	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":false}}`, 0, 0, 0o644)
+	tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":false}}`, 0, 0, 0o644)
 	for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/python3", "/usr/bin/yarn"} {
 		tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 	}
@@ -651,9 +655,11 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 			"COMPOSER_POLICY_COOLDOWN_BLOCK":  "1",
 		},
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
+			j := asked(args)
 			switch {
 
+			case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+				return cleanPythonLayout, true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 				return "pip 26.0.1 from /usr/lib/python3/dist-packages/pip\n", true
 			case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -835,7 +841,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 				"COMPOSER_NO_SECURITY_BLOCKING": "1",
 			},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
+				j := asked(args)
 				switch {
 				case strings.HasSuffix(bin, "/pnpm") && j == "--version":
 					return "10.15.1\n", true
@@ -845,6 +851,8 @@ func TestRound1RegressionFixes(t *testing.T) {
 					return "2880\n", true
 				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "exotic"):
 					return "true\n", true
+				case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+					return cleanPythonLayout, true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /usr/lib/python3/dist-packages/pip\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -853,7 +861,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 				case strings.HasSuffix(bin, "/go") && j == "env GOTOOLCHAIN":
 					return "local", true
 				case strings.HasSuffix(bin, "/go") && strings.HasPrefix(j, "env -json"):
-					return `{"GOTOOLCHAIN":"local","GOSUMDB":"sum.golang.org","GONOSUMDB":"","GOPRIVATE":""}`, true
+					return d60GoEnvOut, true
 
 				case strings.HasSuffix(bin, "/npm") && j == "--version":
 					return "11.21.3\n", true
@@ -865,6 +873,9 @@ func TestRound1RegressionFixes(t *testing.T) {
 				return "", false
 			},
 		})
+		if row := findRow(t, rep, "go checksum verification"); !strings.Contains(row.Detail, "caller environment weakens or exempts checksum verification via GOSUMDB") {
+			t.Errorf("missing Go session reason: %+v", row)
+		}
 		for _, want := range []struct{ prot, st string }{
 			{"pnpm age gate", StatusGAP},
 			{"pnpm exotic-dep blocking", StatusGAP},
@@ -886,51 +897,6 @@ func TestRound1RegressionFixes(t *testing.T) {
 		}
 	})
 
-	// P2B1-5: repo-override scanners fail closed on BOM, lone CR, JSON-escaped key, bare before, flow YAML, yarn-path, untrusted /tmp checkout.
-	t.Run("repo overrides fail closed", func(t *testing.T) {
-		tr := testfs.New(t)
-		tr.Dirs("/usr/bin", "/home/u/p1", "/home/u/p2")
-		tr.Dir("/tmp", 0, 0, 0o1777)
-		tr.Dir("/tmp/hostile", testfs.UID, testfs.UserGID, 0o755)
-		tr.File("/tmp/hostile/.npmrc", "ignore-scripts=false\n", testfs.UID, testfs.UserGID, 0o644)
-		for _, p := range []string{"/usr/bin/npm", "/usr/bin/yarn", "/usr/bin/pnpm", "/usr/bin/composer", "/usr/bin/php"} {
-			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
-		}
-		tr.File("/home/u/p1/.npmrc", "\xef\xbb\xbf; c\r\"ignore\\u002dscripts\"=false\nbefore\n", 0, 0, 0o644)
-		tr.File("/home/u/p1/.yarnrc.yml", "--- {enableScripts: true}\n", 0, 0, 0o644)
-		tr.File("/home/u/p1/pnpm-workspace.yaml", "--- {minimumReleaseAge: 0}\n", 0, 0, 0o644)
-		tr.File("/home/u/p1/composer.json", `{"config":{"al\u006cow-plugins":true}}`, 0, 0, 0o644)
-		tr.File("/home/u/p2/.yarnrc", "yarn-path \"./evil.js\"\n", 0, 0, 0o644)
-		r, err := trust.Open(tr.Root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer r.Close()
-		stub := func(bin string, _ []string, args ...string) (string, bool) {
-			j := strings.Join(args, " ")
-			if j == "--version" || strings.Contains(j, "--version") {
-
-				return "11.21.3\n", true
-			}
-
-			return "", false
-		}
-		rep1 := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/p1", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
-		for _, prot := range []string{"npm repo config override", "yarn repo config override", "pnpm repo config override", "composer repo config override"} {
-			if row := findRow(t, rep1, prot); row.Status != StatusWEAK {
-				t.Errorf("p1 %s = %+v; want WEAK", prot, row)
-			}
-		}
-		rep2 := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/p2", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
-		if row := findRow(t, rep2, "yarn repo config override"); row.Status != StatusWEAK {
-			t.Errorf("p2 yarn-path = %+v; want WEAK", row)
-		}
-		repTmp := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/tmp/hostile", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub})
-		if row := findRow(t, repTmp, "npm repo config override"); row.Status != StatusWEAK {
-			t.Errorf("/tmp/hostile npm override = %+v; want WEAK", row)
-		}
-	})
-
 	// P2B1-15: unparsed pip P* value is never echoed verbatim; P2B1-16: single hook stays root mode.
 	t.Run("pip unparsed P-duration not echoed and single hook stays root", func(t *testing.T) {
 		tr := testfs.New(t)
@@ -945,7 +911,10 @@ func TestRound1RegressionFixes(t *testing.T) {
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
+				j := asked(args)
+				if j == "-I -S -B -c "+pythonLayoutQuery {
+					return cleanPythonLayout, true
+				}
 				if j == "-m pip --version" {
 					return "pip 26.1.2 from /x/pip\n", true
 				}
@@ -1039,7 +1008,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true,"ignore":{"*":{}}}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.nuget/NuGet/NuGet.Config", `<configuration><packageSources><clear /></packageSources><config><add key="signatureValidationMode" value="require" /></config><trustedSigners></trustedSigners></configuration>`, 0, 0, 0o644)
 		tr.File(testPoetryDir()+"/config.toml", "[solver]\nmin-release-age = 2\n", 0, 0, 0o644)
-		tr.File("/home/u/.bundle/config", "---\nBUNDLE_FROZEN: \"true\"\nBUNDLE_COOLDOWN: \"2\"\n", 0, 0, 0o644)
+		tr.File("/home/u/.bundle/config", "---\nBUNDLE_COOLDOWN: \"2\"\n", 0, 0, 0o644)
 		// Cargo key under wrong [other] section must fail closed GAP (P2B2-9).
 		tr.File("/home/u/.cargo/cooldown.toml", "[other]\nglobal-min-publish-age = \"48 hours\"\n", 0, 0, 0o644)
 		r, err := trust.Open(tr.Root)
@@ -1059,12 +1028,11 @@ func TestRound2RegressionFixes(t *testing.T) {
 				"COMPOSER_AUDIT_ABANDONED":                "ignore",
 				"DOTNET_NUGET_SIGNATURE_VERIFICATION":     "false",
 				"POETRY_SOLVER_MIN_RELEASE_AGE":           "0",
-				"BUNDLE_FROZEN":                           "false",
 				"BUNDLE_COOLDOWN":                         "0",
 				"PIP_UPLOADED_PRIOR_TO":                   "P768614336404564651D",
 			},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-				j := strings.Join(args, " ")
+				j := asked(args)
 				switch {
 				case strings.HasSuffix(bin, "/npm") && j == "--version":
 					return "12.2.3\n", true
@@ -1081,6 +1049,8 @@ func TestRound2RegressionFixes(t *testing.T) {
 				case strings.HasSuffix(bin, "/pnpm") && strings.Contains(j, "exotic"):
 					return "true\n", true
 
+				case strings.HasSuffix(bin, "/python3") && j == "-I -S -B -c "+pythonLayoutQuery:
+					return cleanPythonLayout, true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip --version":
 					return "pip 26.1.2 from /x/pip\n", true
 				case strings.HasSuffix(bin, "/python3") && j == "-m pip config list --log /dev/null":
@@ -1101,7 +1071,6 @@ func TestRound2RegressionFixes(t *testing.T) {
 			{"composer publish-age gate", StatusGAP},
 			{"nuget config read by dotnet", StatusGAP},
 			{"poetry publish-age gate", StatusGAP},
-			{"bundler lockfile pinning", StatusGAP},
 			{"bundler publish-age gate", StatusGAP},
 			{"cargo publish-age gate", StatusGAP},
 			{"pip native age gate", StatusGAP}, // Python cannot represent this cutoff.
@@ -1254,8 +1223,8 @@ func TestRound3RegressionFixes(t *testing.T) {
 	}
 
 	// P2B3-6: TOML section header with inline comment.
-	if got := findTOMLSectionString("[registry] # comment\nglobal-min-publish-age = \"48 hours\"\n", "registry", "global-min-publish-age"); got != "48 hours" {
-		t.Fatalf("findTOMLSectionString with inline comment = %q", got)
+	if got := readTableSettings("[registry] # comment\nglobal-min-publish-age = \"48 hours\"\n", true, "registry").text("registry.global-min-publish-age"); got != "48 hours" {
+		t.Fatalf("registry table with inline comment = %q", got)
 	}
 
 	testfs.RequireRoot(t)
@@ -1358,7 +1327,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		for _, p := range []string{"/usr/bin/composer", "/usr/bin/php", "/usr/bin/pnpm", "/usr/bin/uv"} {
 			tr.File(p, testProgram(filepath.Base(p), nil), 0, 0, 0o755)
 		}
-		tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"block-abandoned":true},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
+		tr.File("/home/u/.composer/config.json", `{"config":{"audit":{"block-insecure":true,"abandoned":"fail"},"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		tr.File("/home/u/.config/uv/uv.toml", "no-build = true\nexclude-newer = \"48 hours\"\n", 0, 0, 0o644)
 		tr.File("/home/u/proj/pyproject.toml", "[tool.uv.pip]\nno-build = false\n", 0, 0, 0o644)
 		r, err := trust.Open(tr.Root)
@@ -1388,7 +1357,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 			{"COMPOSER_NO_SECURITY_BLOCKING", "1", "composer publish-age gate", StatusGAP},
 			{"COMPOSER_AUDIT_ABANDONED", "ignore", "composer audit blocking", StatusGAP},
 			{"COMPOSER_AUDIT_ABANDONED", "fail", "composer audit blocking", StatusOK},
-			{"COMPOSER_SECURITY_BLOCKING_ABANDONED", "0", "composer audit blocking", StatusGAP},
+			{"COMPOSER_SECURITY_BLOCKING_ABANDONED", "0", "composer audit blocking", StatusOK},
 			{"npm_config_minimum_release_age_exclude", "*", "pnpm age gate", StatusGAP},
 			{"npm_config_minimum_release_age_exclude", "evil-pkg", "pnpm age gate", StatusWEAK},
 		} {
@@ -1406,26 +1375,6 @@ func TestRound3RegressionFixes(t *testing.T) {
 					t.Errorf("%s=%s -> env config-redirect vars = %+v; want WEAK naming key", tc.key, tc.val, row)
 				}
 			}
-			if row := findRow(t, rep, "uv repo config override"); row.Status != StatusWEAK {
-				t.Errorf("[tool.uv.pip] override = %+v; want WEAK", row)
-			}
-		}
-
-		// P2B4-2 (M60): sideEffectsCache / side-effects-cache in pnpm-workspace.yaml -> WEAK.
-		for _, body := range []string{"sideEffectsCache: false\n", "side-effects-cache: false\n"} {
-			trP := testfs.New(t)
-			trP.Dirs("/etc", "/usr/bin", "/home/u/proj")
-			trP.File("/usr/bin/pnpm", "#!/bin/sh\n", 0, 0, 0o755)
-			trP.File("/home/u/proj/pnpm-workspace.yaml", body, 0, 0, 0o644)
-			rP, _ := trust.Open(trP.Root)
-			repP := Run(Options{
-				Resolver: rP, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/proj", Now: fixedNow,
-				Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: stub,
-			})
-			rP.Close()
-			if row := findRow(t, repP, "pnpm repo config override"); row.Status != StatusWEAK {
-				t.Errorf("pnpm-workspace.yaml %q -> %+v; want WEAK", body, row)
-			}
 		}
 	})
 }
@@ -1433,4 +1382,45 @@ func TestRound3RegressionFixes(t *testing.T) {
 func composerTestCooldown(data []byte) map[string]any {
 	cd, _ := parseComposerFile(data).policy["cooldown"].(map[string]any)
 	return cd
+}
+
+func TestRootUVSettingScope(t *testing.T) {
+	testfs.RequireRoot(t)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"quoted", "'no-build' = true\n", StatusWEAK},
+		{"unrelated", "[other]\nno-build = true\n", StatusGAP},
+		{"legacy marker in wrong scope", "# Managed by supply-chain-harden\n[pip]\nno-build = true\n", StatusGAP},
+		{"blank", " \t\n", StatusGAP},
+		{"inline pip only", "pip = {\nno-build = true\n}\n", StatusGAP},
+		{"inline beside default", "no-build = true\npip = {\nno-build = false\n}\n", StatusWEAK},
+		{"pip only", "[pip]\nno-build = true\n", StatusGAP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dirs("/etc", "/etc/uv")
+			tr.File("/etc/uv/uv.toml", tc.body, 0, 0, 0o644)
+			r, err := trust.Open(tr.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			rep := Run(Options{
+				Resolver: r,
+				Allow:    root.DefaultAllowlist(),
+				Policy:   trust.Root(),
+				EUID:     0,
+				Now:      fixedNow,
+				RunToolFn: func(string, []string, ...string) (string, bool) {
+					t.Fatal("root mode invoked a tool")
+					return "", false
+				},
+			})
+			assertCountInvariant(t, rep)
+			if row := findRow(t, rep, "uv system config"); row.Status != tc.want {
+				t.Errorf("%+v want %s", row, tc.want)
+			}
+		})
+	}
 }

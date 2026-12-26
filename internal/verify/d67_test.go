@@ -245,11 +245,11 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/probe.location", "internal/verify.shellFile"}) {
-		t.Errorf("Peek is called from %v, want only probe.location and verify.shellFile", got)
+	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/probe.ForShell", "internal/probe.location", "internal/verify.shellFile"}) {
+		t.Errorf("Peek is called from %v, want only probe.ForShell, probe.location and verify.shellFile", got)
 	}
-	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker"}) {
-		t.Errorf("Look is called from %v, want only probe.onPath and probe.hasMarker", got)
+	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.SettingsFiles", "internal/probe.SettingsFiles", "internal/verify.harmlessStart"}) {
+		t.Errorf("Look is called from %v, want only probe.onPath, probe.hasMarker, probe.SettingsFiles and verify.harmlessStart", got)
 	}
 }
 

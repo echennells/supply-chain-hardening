@@ -139,11 +139,9 @@ func TestYarnSettingsBoundaries(t *testing.T) {
 		{"conflicting paths", "yarnPath: SamplePrivateValue\nignorePath: true\n", "ignorePath: false\n", "", nil, StatusGAP, StatusGAP},
 		{"publish only", "", "", "npmPublishRegistry: https://example.invalid\n", nil, StatusOK, StatusOK},
 		{"audit only", "", "", "npmAuditRegistry: https://example.invalid\n", nil, StatusOK, StatusOK},
-		{"install registry", "", "", "npmRegistryServer: https://example.invalid\n", nil, StatusWEAK, StatusOK},
-		{"project injection", "", "", "injectEnvironmentFiles: [SamplePrivateValue]\n", nil, StatusWEAK, StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
+			s := projectSession(t)
 			s.env = tc.env
 			for file, body := range map[string]string{"/home/u/.yarnrc.yml": tc.home, "/.yarnrc.yml": tc.root, "/work/ws/.yarnrc.yml": tc.project} {
 				if body != "" {
@@ -184,7 +182,6 @@ func TestYarnSettingsBoundaries(t *testing.T) {
 func TestYarnSessionDependentSettings(t *testing.T) {
 	const ignored = "yarnPath: SamplePrivateValue\nignorePath: true\n"
 	for _, tc := range []struct{ name, home, project, age, scripts string }{
-		{"project override", ignored, "ignorePath: false\n", StatusWEAK, StatusWEAK},
 		{"project retains ignore", ignored, "ignorePath: true\n", StatusOK, StatusOK},
 		{"no selection", "enableScripts: false\n", "ignorePath: false\n", StatusOK, StatusOK},
 		{"global", "npmMinimalAgeGate: \"${WAIT_MINUTES:-2880}\"\n", "", StatusWEAK, StatusOK},
@@ -218,9 +215,6 @@ func TestYarnSessionDependentSettings(t *testing.T) {
 			}
 			r, _ := d631Run(t, s)
 			assertCountInvariant(t, r)
-			if tc.name == "project override" && findRow(t, r, "yarn repo config override").Status != StatusWEAK {
-				t.Error("project switch was not flagged")
-			}
 			for n, want := range map[string]string{"yarn age gate": tc.age, "yarn lifecycle scripts blocked": tc.scripts} {
 				if row := findRow(t, r, n); row.Status != want || strings.Contains(row.Detail, "WAIT_MINUTES") {
 					t.Errorf("%+v, want %s", row, want)

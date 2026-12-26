@@ -256,27 +256,14 @@ func TestD59_XdgNotClean(t *testing.T) {
 	d59NoGap(t, "clean CARGO_HOME", d58Run(t, cargo, map[string]string{"CARGO_HOME": "/work/zzv-c"}, nil, nil), []string{"cargo publish-age gate"})
 }
 
-// ZFU2e-7: pnpm 11.29.1 loads a project .pnpmfile.mjs (before
-// .pnpmfile.cjs); the repo row named neither.
-func TestD59_ProjectPnpmfileMjs(t *testing.T) {
-	rep := d58Run(t, d59Pnpm("11.29.1"), nil, map[string]string{"/work/.pnpmfile.mjs": "export default {}\n"}, nil)
-	if r := zfu3Row(rep, "pnpm repo config override"); r.Status != StatusWEAK || !strings.Contains(r.Detail, ".pnpmfile.mjs") {
-		t.Errorf("repo row: %+v", r)
-	}
-	rep = d58Run(t, d59Pnpm("11.29.1"), nil, nil, nil)
-	if r := zfu3Row(rep, "pnpm repo config override"); !strings.Contains(r.Detail, ".pnpmfile.mjs") {
-		t.Errorf("repo row, nothing there: %+v", r)
-	}
-}
-
 // ZFU2e-10: the official ruby images export BUNDLE_APP_CONFIG=/usr/local/bundle,
 // a root-owned directory of mode 1777 with no config in it (MEASURED,
 // x6-ruby.sh, ruby:3.4). The walk refuses that directory, so the switch
-// counted as "may exist" and both Bundler rows were a GAP for any user but
+// counted as "may exist" and the Bundler row was a GAP for any user but
 // root. A config there, or a directory that is not root's and sticky, still
-// counts. CONTROL: on b336f3b the empty sticky directory makes both rows GAP.
+// counts. CONTROL: on b336f3b the empty sticky directory makes the row GAP.
 func TestD59_BundleAppConfigStickyDir(t *testing.T) {
-	rows := []string{"bundler publish-age gate", "bundler lockfile pinning"}
+	rows := []string{"bundler publish-age gate"}
 	for _, tc := range []struct {
 		label string
 		setup func(tr *testfs.Tree)
@@ -285,7 +272,7 @@ func TestD59_BundleAppConfigStickyDir(t *testing.T) {
 		{"empty, root's, 1777", func(tr *testfs.Tree) { tr.Dir("/usr/local/bundle", 0, 0, 0o1777) }, false},
 		{"a config, root's, 1777", func(tr *testfs.Tree) {
 			tr.Dir("/usr/local/bundle", 0, 0, 0o1777)
-			tr.File("/usr/local/bundle/config", "---\nBUNDLE_FROZEN: \"false\"\n", testfs.Nobody, testfs.Nobody, 0o644)
+			tr.File("/usr/local/bundle/config", "---\nBUNDLE_COOLDOWN: \"0\"\n", testfs.Nobody, testfs.Nobody, 0o644)
 		}, true},
 		{"empty, root's, 0777", func(tr *testfs.Tree) { tr.Dir("/usr/local/bundle", 0, 0, 0o777) }, true},
 		{"empty, another user's, 1777", func(tr *testfs.Tree) { tr.Dir("/usr/local/bundle", testfs.Nobody, testfs.Nobody, 0o1777) }, true},
@@ -374,10 +361,10 @@ func d59FamilyCheck(t *testing.T, cases []d59Family) {
 	}
 }
 
-// d59Named returns the names the row lists: "...decision 59): a, b (npm);
+// d59Named returns the names the row lists: "a, b (npm);
 // c (pip)".
 func d59Named(detail string) []string {
-	_, list, _ := strings.Cut(detail, "decision 59): ")
+	list, _, _ := strings.Cut(detail, ". The effect of these session variables")
 	var names []string
 	for _, part := range strings.Split(list, "; ") {
 		if i := strings.LastIndex(part, " ("); i >= 0 {
@@ -418,7 +405,7 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 			[]string{"NPM_CONFIG_REGISTRY", "npm_config_save_exact", "npm_config__jsr_registry", "npm_config_node_gyp", "npm_config_minimum_release_age_strict"}},
 		{"npm strict true", npm, map[string]string{"npm_config_minimum_release_age_strict": "true"}, nil},
 		{"npm unlisted", npm, map[string]string{"npm_config_yes": "true", "npm_config_call": "zzv", "Npm_Config_Script_Shell": "/zzv/sh", "npm_config_//r.example/:registry": "zzv"},
-			[]string{"npm_config_yes", "npm_config_call", "Npm_Config_Script_Shell", "npm_config_//r.example/:registry"}},
+			[]string{"npm_config_yes", "npm_config_call", "Npm_Config_Script_Shell", "1 name omitted"}},
 		{"npm judged elsewhere", npm, map[string]string{"npm_config_ignore_scripts": "true", "NPM_CONFIG_MIN_RELEASE_AGE": "2", "npm_config_before": "zzv", "npm_config_pnpmfile": "/zzv",
 			"npm_config_userconfig": "/zzv/u", "NPM_CONFIG_IGNORE__SCRIPTS": "zzv", "npm_config_allow_git": "none", "npm_config_ignore_extension": "true"}, nil},
 		{"npm, no node tool", map[string]map[string]string{"cargo": {"--version": "cargo 1.95.0\n"}}, map[string]string{"npm_config_yes": "true"}, nil},
@@ -438,7 +425,7 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 		{"poetry", map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}, map[string]string{"POETRY_HOME": "/zzv", "POETRY_SOLVER_MIN_RELEASE_AGE": "2"}, []string{"POETRY_HOME"}},
 		{"composer", map[string]map[string]string{"composer": nil},
 			map[string]string{"COMPOSER_VERSION": "2.11.3", "COMPOSER_ALLOW_SUPERUSER": "1", "COMPOSER_MIRROR_PATH_REPOS": "1", "COMPOSER_SKIP_SCRIPTS": "zzv"}, []string{"COMPOSER_MIRROR_PATH_REPOS"}},
-		{"bundler", d55Bundle, map[string]string{"BUNDLE_SILENCE_ROOT_WARNING": "1", "BUNDLE_PATH": "/zzv", "BUNDLE_COOLDOWN": "2", "BUNDLE_FROZEN": "true"}, []string{"BUNDLE_PATH"}},
+		{"bundler", d55Bundle, map[string]string{"BUNDLE_SILENCE_ROOT_WARNING": "1", "BUNDLE_PATH": "/zzv", "BUNDLE_COOLDOWN": "2", "BUNDLE_FROZEN": "0"}, []string{"BUNDLE_PATH"}},
 		{"cargo", map[string]map[string]string{"cargo": {"--version": "cargo 1.95.0\n"}}, map[string]string{"CARGO_HOME": "/zzv", "CARGO_TARGET_DIR": "/zzv", "CARGO_REGISTRIES_X_INDEX": "zzv"},
 			[]string{"CARGO_TARGET_DIR", "CARGO_REGISTRIES_X_INDEX"}},
 		{"bun", map[string]map[string]string{"bun": {"--version": "1.4.5\n"}}, map[string]string{"BUN_INSTALL": "/home/u/.bun", "BUN_CONFIG_REGISTRY": "zzv", "BUN_OPTIONS": "--smol"}, []string{"BUN_CONFIG_REGISTRY"}},

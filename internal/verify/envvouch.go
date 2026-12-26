@@ -15,18 +15,20 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
-// Decisions 63.1 and 69: the vouched list. An OK gate needs a judgement
-// for each relevant session variable. This can be a name on the list
-// below (at a value its condition takes), or a name a rule of verify's own
-// judged at the value the session gives it and found to change nothing (the
-// redirect row's value checks, a code switch set to the tool's own value, a
-// reviewed family name at a value its entry takes, an env layer variable at
-// the layer's value or one at least as strict, a version manager's selector
-// verify followed). Unrelated names are informational. For an unvouched
-// setting, the gate rows of each affected tool are WEAK. They show the
-// name but omit its value. The "env unvouched variables" row lists the
-// names that have no row of their own. Known switches
-// stay GAP, and the named WEAK rows of decisions 57 to 64 stay.
+// Decisions 63.1 and 69, and the rule of 25 December 2026 (envscope.go): the
+// vouched list. An OK gate needs a judgement for each session variable that
+// can change an install. This can be a name on the list below (at a value
+// its condition takes), or a name a rule of verify's own judged at the value
+// the session gives it and found to change nothing (the redirect row's value
+// checks, a code switch set to the tool's own value, a reviewed family name
+// at a value its entry takes, an env layer variable at the layer's value or
+// one at least as strict, a version manager's selector verify followed). For
+// one that is not, the gate rows of each affected tool are WEAK. They show
+// the name but omit its value. The "env unvouched variables" row lists the
+// names that have no row of their own. Every other name, one of this list at
+// a value it does not vouch for too, lowers nothing: the "env other
+// variables" row names it. Known switches stay GAP, and the named WEAK rows
+// of decisions 57 to 64 stay.
 //
 // A name is on the list only if each covered tool whose inventory
 // (envinventory_list.go) lists it classes it harmless there (irrelevant,
@@ -105,7 +107,7 @@ var vouchedEnv = []vouch{
 	{name: "LANG", ok: noSlash, why: "Locale: message language and character set.", src: vsGlibc},
 	{name: "LANGUAGE", ok: noSlash, why: "Locale: message language.", src: vsGlibc},
 	{name: "LC_*", ok: noSlash, why: "Locale categories: language, character set and formats.", src: vsGlibc},
-	{name: "PS1", why: "The interactive prompt: non-interactive shells do not read it.", src: vsRuntime},
+	{name: "PS1", why: "The interactive prompt: non-interactive shells do not read it. bash runs a $(...) in it before each prompt; very many people export one that shows git's branch, so it is a known limit and lowers nothing.", src: vsRuntime},
 	{name: "PROMPT_DIRTRIM", why: vwShellRC, src: vsNotRead},
 	{name: "HISTCONTROL", why: "Interactive history only.", src: vsRuntime},
 	{name: "HISTSIZE", why: "Interactive history only.", src: vsRuntime},
@@ -114,7 +116,8 @@ var vouchedEnv = []vouch{
 	{name: "ZDOTDIR", ok: func(c *runCtx, v string) bool { return c.opts.Home != "" && v == c.opts.Home },
 		why: "At HOME only: zsh reads $ZDOTDIR/.zshenv even non-interactive, and HOME is followed (VS Code's zsh integration ends with ZDOTDIR=$USER_ZDOTDIR, the user's HOME).", src: vsRuntime + " (zsh)"},
 	{name: "USER_ZDOTDIR", why: vwEditor, src: vsVSCode},
-	{name: "FPATH", why: "zsh's function path for autoloading in an interactive zsh; no covered tool starts zsh.", src: vsInv + "; zshparam(1)"},
+	{name: "FPATH", ok: func(c *runCtx, v string) bool { return !c.notRoots(v) },
+		why: "zsh's function path for autoloading in an interactive zsh, where every folder is root's; no covered tool starts zsh.", src: vsInv + "; zshparam(1)"},
 	// The terminal.
 	{name: "TERM", ok: noSlash, why: vwOutput, src: vsInv + "; terminfo(5): a name, not a path"},
 	{name: "COLORTERM", why: vwOutput, src: vsInv},
@@ -631,15 +634,15 @@ func (c *runCtx) vouchedAt(name, v string) bool {
 // toolRows are the gate rows of each tool verify finds (checkedTools'
 // keys): the rows an unvouched variable the tool may read makes WEAK.
 var toolRows = map[string][]string{
-	"npm":      append(slices.Clone(npmRows), "npm repo config override"),
-	"yarn":     append(slices.Clone(yarnRows), "yarn repo config override"),
-	"pnpm":     append(slices.Clone(pnpmRows), "pnpm repo config override"),
+	"npm":      npmRows,
+	"yarn":     yarnRows,
+	"pnpm":     pnpmRows,
 	"bun":      bunRows,
 	"python3":  pipRows,
 	"uv":       uvRows,
 	"poetry":   poetryRows,
 	"go":       goRows,
-	"composer": append(slices.Clone(composerRows), "composer repo config override"),
+	"composer": composerRows,
 	"bundle":   bundlerRows,
 	"cargo":    cargoRows,
 }
@@ -651,26 +654,6 @@ var invFound = map[string][]string{
 	"poetry": {"poetry"}, "go": {"go"}, "composer": {"composer"},
 	"bundler": {"bundle"}, "rubygems": {"bundle"}, "ruby": {"bundle"},
 	"cargo": {"cargo"}, "cargo-cooldown": {"cargo"}, "rustup": {"cargo"},
-}
-
-// programWide reports whether name is read by a program every covered tool
-// may start, so no single tool's inventory bounds who reads it: the dynamic
-// loader and libc, git (every tool fetches git dependencies through it, or
-// through libgit2, which reads the same files), sh, ssh and the TLS
-// libraries.
-func programWide(name string) bool {
-	for _, p := range []string{"GIT_", "LD_", "DYLD_", "BASH_", "SSH_", "OPENSSL_", "SSL_", "MALLOC_", "GLIBC_", "PERL"} {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	switch name {
-	case "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "CDPATH", "GLOBIGNORE", "GCONV_PATH", "LOCPATH", "NLSPATH",
-		"HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN", "TZDIR", "HOME", "PATH", "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME",
-		"CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "EDITOR", "VISUAL", "PAGER", "LESSOPEN", "LESSCLOSE":
-		return true
-	}
-	return false
 }
 
 // runtimeTools are the found tools that run on the runtime reading name, by
@@ -815,13 +798,27 @@ func (c *runCtx) foundTools() []string {
 	return out
 }
 
-// scopeOf returns affected tools and whether the name is a setting.
-// Known names keep their existing checks, even if a conditional vouch
-// failed. Only a name outside all rules is informational (decision 69).
+// scopeOf returns the found tools that the session's name can change, and
+// whether it is such a name at all: one that is not is only named
+// (envscope.go has the rule).
 func (c *runCtx) scopeOf(name string) ([]string, bool) {
-	if programWide(name) {
-		return c.foundTools(), true
+	if f, ok := shellFunction(name); ok {
+		tools := c.functionTools(f)
+		return tools, len(tools) > 0
 	}
+	tools, ok := c.readersOf(name)
+	wide, isWide := c.wide(name)
+	for _, t := range wide {
+		if !slices.Contains(tools, t) {
+			tools = append(tools, t)
+		}
+	}
+	sort.Strings(tools)
+	return tools, ok || isWide
+}
+
+// readersOf is scopeOf for the tools that read the name themselves.
+func (c *runCtx) readersOf(name string) ([]string, bool) {
 	// Noncanonical spellings have a known family even where the tool's
 	// regular parser would ignore their casing or separators.
 	if envNonCanonical(name) >= 0 {
@@ -838,12 +835,16 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 		readers = []string{"bun"}
 	case "GITHUB_SERVER_URL":
 		readers = []string{"bun", "pnpm"}
+	case "TMPDIR", "TMP", "TEMP":
+		// node's compile cache is under it (tmpdirMoved); the other tools
+		// make folders of their own there.
+		readers = []string{"npm", "yarn"}
+		if c.pnpmOnNode() {
+			readers = append(readers, "pnpm")
+		}
 	}
 	rt, isRT := c.runtimeTools(name)
 	if len(readers) == 0 && !isRT {
-		if generalSetting(name) || vouchFor(name) != nil {
-			return c.foundTools(), true
-		}
 		if tools, ok := c.settingTools(name); ok {
 			return tools, true
 		}
@@ -894,13 +895,14 @@ func (c *runCtx) scopeOf(name string) ([]string, bool) {
 
 // envVouched reports whether the session's variable k is vouched for: named
 // by no row, and on the list at its value, or judged by a rule of verify's
-// at its value where no program the tools start reads it (programWide): a
+// at its value where no other program the tools start reads it (wideEnv): a
 // rule judges the name for its tool only.
 func (c *runCtx) envVouched(k string) bool {
 	if c.envNamed[k] {
 		return false
 	}
-	return c.vouchedAt(k, c.env[k]) || c.envOK[k] && !programWide(k)
+	_, wide := c.wide(k)
+	return c.vouchedAt(k, c.env[k]) || c.envOK[k] && !wide
 }
 
 // checkUnvouchedEnv works out the session's unvouched variables (after the
@@ -912,7 +914,7 @@ func (c *runCtx) checkUnvouchedEnv() {
 	var other []string
 	displayOnly := gitDisplayOnly(c.env)
 	for k := range c.env {
-		if c.envVouched(k) || displayOnly && gitConfigField(k) && !c.envNamed[k] {
+		if c.envVouched(k) || displayOnly && gitConfigField(k) && !c.envNamed[k] || certificateName(k) && c.envNamed[k] {
 			continue
 		}
 		// A switch it takes keeps the rows it turns off GAP
@@ -935,7 +937,7 @@ func (c *runCtx) checkUnvouchedEnv() {
 	if len(other) > 0 {
 		sort.Strings(other)
 		c.report.add(StatusNA, EvidenceByDesign, "env other variables",
-			envNameList(other)+": outside the checked setting names and prefixes (names only, no effect on grades)",
+			envNameList(other)+": sch knows no way in which these change an install, so they lower no grade (names only)",
 			rowMeta{skipTools: true})
 	}
 	sort.Slice(c.unvouchedEnv, func(i, j int) bool { return c.unvouchedEnv[i].name < c.unvouchedEnv[j].name })
@@ -965,7 +967,7 @@ func (c *runCtx) checkUnvouchedEnv() {
 	// The names come first: the default table shows a detail's first 66
 	// characters only (condenseDetail, INFO-5 of review 8).
 	c.report.add(StatusWEAK, EvidenceFunctional, "env unvouched variables",
-		strings.Join(parts, "; ")+": set by the caller environment, and sch does not vouch for them, so it cannot say they leave the gates alone "+
+		strings.Join(parts, "; ")+": set by the caller environment, and they can make those tools run other code, read other settings or ask another server "+
 			"(names only, values omitted; decision 63.1); the OK gate rows of those tools are WEAK while they are set",
 		rowMeta{skipTools: true})
 }

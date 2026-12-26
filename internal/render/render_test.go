@@ -106,8 +106,8 @@ func apply(t *testing.T, s *Settings, name string, v any) {
 		s.BunExact = b()
 	case "bun_ignore_scripts":
 		s.BunIgnoreScripts = b()
-	case "bun_frozen_lockfile":
-		s.BunFrozenLockfile = b()
+	case "bun_frozen_lockfile", "composer_audit_block_abandoned":
+		_ = b() // v3 has no such setting: notWritten takes v2's line out
 	case "bun_save_text_lockfile":
 		s.BunSaveTextLockfile = b()
 	case "bun_auto":
@@ -166,8 +166,6 @@ func apply(t *testing.T, s *Settings, name string, v any) {
 		s.ComposerAuditAbandoned = str()
 	case "composer_audit_block_insecure":
 		s.ComposerAuditBlockInsecure = b()
-	case "composer_audit_block_abandoned":
-		s.ComposerAuditBlockAbandoned = b()
 	case "composer_allow_plugins":
 		s.ComposerAllowPlugins = b()
 	case "cargo_cooldown_violation_action":
@@ -246,8 +244,8 @@ func withDayMinimum(key string, data []byte, h int) []byte {
 
 // Every file of every case, byte for byte as v2 rendered it with ansible-core
 // (testdata/v2/manifest.json and blobs/, from tests/v2golden/generate.py),
-// with v3 additions and the whole-day minimum, and
-// no file Render makes that v2 did not, or the other way round. ~/.npmrc's
+// with v3 additions, the settings v3 leaves out (notWritten) and the whole-day
+// minimum, and no file Render makes that v2 did not, or the other way round. ~/.npmrc's
 // merge into an empty file is package npmrc's, checked here on these settings.
 func TestRenderMatchesV2(t *testing.T) {
 	cases := loadManifest(t)
@@ -255,6 +253,7 @@ func TestRenderMatchesV2(t *testing.T) {
 		t.Fatalf("only %d cases", len(cases))
 	}
 	compared, distinct, refused, stricter := 0, map[string]bool{}, 0, 0
+	left, wrote := map[string]int{}, map[string]int{}
 	for _, c := range cases {
 		s, f := caseInputs(t, c)
 		files, err := Render(s, f)
@@ -288,7 +287,9 @@ func TestRenderMatchesV2(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want = withDayMinimum(key, withV3Additions(t, key, want), s.ReleaseAgeHours)
+			want = withoutDailyBreakers(t, c, s, f, key, withV3Additions(t, key, want), left)
+			want = withDayMinimum(key, want, s.ReleaseAgeHours)
+			wrote[key]++
 			if key == "user-npmrc-new" {
 				r, err := npmrc.Merge(nil, false, got[NpmrcSettings])
 				if err != nil || !bytes.Equal(r.Content, want) {
@@ -318,12 +319,18 @@ func TestRenderMatchesV2(t *testing.T) {
 			}
 		}
 	}
+	// CONTROL: v2 wrote its frozen settings in every file of theirs, and
+	// block-abandoned in some of Composer's and not in others.
+	if left["BUNDLE_FROZEN"] != wrote[UserPrefix+"bundler"] || left["frozenLockfile"] != wrote[UserPrefix+"bun"] ||
+		left["block-abandoned"] == 0 || left["block-abandoned"] >= wrote[UserPrefix+"composer"] {
+		t.Errorf("settings left out %v, of files %v", left, wrote)
+	}
 	// CONTROL: the matrix reaches the role's refusals and the stricter cases
 	if refused < 10 || stricter != len(stricterThanV2) {
 		t.Errorf("%d refused, %d stricter than v2", refused, stricter)
 	}
-	t.Logf("%d cases (%d refused as v2 refuses them, %d refused where v2 renders), %d files compared (%d distinct)",
-		len(cases), refused, stricter, compared, len(distinct))
+	t.Logf("%d cases (%d refused as v2 refuses them, %d refused where v2 renders), %d files compared (%d distinct), settings left out %v",
+		len(cases), refused, stricter, compared, len(distinct), left)
 }
 
 // The derived values the cases recorded (defaults/main.yml's), as Render's
@@ -614,5 +621,25 @@ func TestDecisions(t *testing.T) {
 	if !strings.HasPrefix(rc, "; Managed by ansible-supply-chain-security; self-check sha256:") ||
 		!strings.Contains(rc, "minimum-release-age-strict=true\nblock-exotic-subdeps=true\n; Store integrity") {
 		t.Errorf("pnpm rc layout:\n%s", rc)
+	}
+}
+
+// Yarn 2 refuses a key that it does not know, so it gets a file without the wait.
+func TestYarn2(t *testing.T) {
+	for v, want := range map[string]bool{"2.4.3": false, "3.0.0": true, "4.19.0": true, "": true} {
+		f := Facts{Now: time.Unix(1796301296, 0)}
+		if v != "" {
+			f.Yarn = version(t, v)
+		}
+		w, s := &writer{}, Defaults()
+		d, err := s.derive(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		yarnrc(w, s, d, f)
+		text := string(w.bytes())
+		if got := strings.Contains(text, "\nnpmMinimalAgeGate: "); got != want || !strings.Contains(text, "\nenableScripts: false\n") {
+			t.Errorf("yarn %q: %v\n%s", v, got, text)
+		}
 	}
 }

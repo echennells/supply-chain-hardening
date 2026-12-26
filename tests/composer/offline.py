@@ -21,7 +21,7 @@ def snapshot(home):
     return result
 
 
-def run_sch(binary, home, env, *args, refuse=False):
+def run_sch(binary, home, env, *args, refuse=False, expect_exec=None):
     # Trace before running any reference command. Also catch temporary writes
     # that would disappear before the final snapshot.
     read_only = args[0] in ("preflight", "verify")
@@ -43,7 +43,14 @@ def run_sch(binary, home, env, *args, refuse=False):
                 assert "sa_family=AF_UNIX" in line, "unexpected internet connection attempt"
         launches = [line for line in lines if line.startswith(("execve(", "execveat("))]
         assert any(line.startswith(f'execve("{binary}",') for line in launches)
+        if expect_exec:
+            # The program and its last arguments. All are fixed ASCII.
+            call, end = f'execve("{expect_exec[0]}", ', json.dumps(expect_exec[1:])[1:] + ","
+            assert any(line.startswith(call) and end in line and line.endswith("= 0") for line in launches), \
+                "expected command was never launched"
         for line in launches:
+            # sch starts no Python with its start files.
+            assert not re.match(r'execve\("[^"]*/python[.0-9]*"', line) or '"-I", "-S", "-B", "-c"' in line, args
             assert not re.search(r'"/[^"]*/(?:composer(?:\.phar)?|php[.0-9]*|sudo)"', line), args
         assert b"PRIVATE_TEST" not in result.stdout + result.stderr
         if read_only:
@@ -58,7 +65,47 @@ def run_sch(binary, home, env, *args, refuse=False):
     return result.stdout + result.stderr
 
 
-def resolve(archive, data, abandoned, skip):
+def plugin(archive, data, allowed):
+    """Load a harmless path plugin under explicit approval or the applied policy."""
+    with tempfile.TemporaryDirectory() as root:
+        work = Path(root)
+        marker = work / "activated"
+        env = dict(HOME=root, COMPOSER_HOME=str(work / "global"), PATH="/usr/bin:/bin",
+                   COMPOSER_DISABLE_NETWORK="1", FIXTURE_MARKER=str(marker))
+        (work / "global").mkdir()
+        config = json.loads(data)
+        assert config["config"]["allow-plugins"] == {}
+        if allowed:
+            config["config"]["allow-plugins"] = {"fixture/plugin": True}
+        (work / "global/config.json").write_text(json.dumps(config))
+        (work / "plugin").mkdir()
+        package = {"name": "fixture/plugin", "version": "1.0.0", "time": "2020-01-01",
+                   "type": "composer-plugin", "require": {"composer-plugin-api": "^2.0"},
+                   "autoload": {"classmap": ["Marker.php"]}, "extra": {"class": "FixtureMarker"}}
+        (work / "plugin/composer.json").write_text(json.dumps(package))
+        (work / "plugin/Marker.php").write_text(r"""<?php
+use Composer\Composer;
+use Composer\IO\IOInterface;
+use Composer\Plugin\PluginInterface;
+class FixtureMarker implements PluginInterface {
+    public function activate(Composer $composer, IOInterface $io) { touch(getenv("FIXTURE_MARKER")); }
+    public function deactivate(Composer $composer, IOInterface $io) {}
+    public function uninstall(Composer $composer, IOInterface $io) {}
+}
+""")
+        project = {"require": {"fixture/plugin": "1.0.0"},
+                   "repositories": [{"type": "path", "url": "plugin"}, {"packagist.org": False}]}
+        (work / "composer.json").write_text(json.dumps(project))
+        p = subprocess.run(["/usr/bin/php", archive, "--no-interaction", "--no-scripts", "update"],
+                           env=env, cwd=work, capture_output=True, timeout=25)
+        if allowed:
+            assert p.returncode == 0 and marker.exists(), p.stderr[-700:]
+        else:
+            assert not marker.exists() and p.returncode != 0, p.stderr[-700:]
+            assert b"fixture/plugin" in p.stderr and b"allow-plugins" in p.stderr, p.stderr[-700:]
+
+
+def resolve(archive, data, abandoned, skip, boundary=False):
     # Separate reference home. No credentials, repositories, executable
     # dependencies or installers. Only the synthetic pre-update marker runs.
     with tempfile.TemporaryDirectory() as root:
@@ -69,10 +116,12 @@ def resolve(archive, data, abandoned, skip):
         (work / "global/config.json").write_bytes(data)
         now = datetime.datetime.now(datetime.timezone.utc)
         packages = []
-        for version, days in [("1.2.0", 1), ("1.1.0", 4), ("1.0.0", 10)]:
+        ages = ([("1.2.0", 24), ("1.1.0", 60), ("1.0.9", 71.5), ("1.0.5", 80), ("1.0.0", 120)]
+                if boundary else [("1.2.0", 24), ("1.1.0", 96), ("1.0.0", 240)])
+        for version, hours in ages:
             packages.append(dict(name="fixture/library", version=version, type="metapackage",
-                                 abandoned=abandoned and days == 1,
-                                 time=(now - datetime.timedelta(days=days)).isoformat()))
+                                 abandoned=abandoned and hours == 24,
+                                 time=(now - datetime.timedelta(hours=hours)).isoformat()))
         project = {"require": {"fixture/library": "*"},
                    "repositories": [{"type": "package", "package": packages}, {"packagist.org": False}],
                    "scripts": {"pre-update-cmd": "@php -r \"touch('event');\""}}
@@ -85,6 +134,9 @@ def resolve(archive, data, abandoned, skip):
             return "refused", (work / "event").exists()
         assert result.returncode == 0, (archive.name, result.returncode)
         chosen = json.loads((work / "composer.lock").read_text())["packages"][0]["version"]
+        if abandoned:
+            # An abandoned release is named exactly when it is the one chosen.
+            assert (b"is abandoned" in result.stderr) == (chosen == "1.2.0"), result.stderr[-700:]
         return chosen, (work / "event").exists()
 
 
@@ -119,7 +171,8 @@ def check(binary, archive, version, home):
     config = json.loads(applied)["config"]
     assert config["policy"]["cooldown"]["period"] == 604800
     assert ("audit" in config) == (release >= (2, 7, 0))
-    assert config.get("audit", {}).get("block-abandoned", False) == supports_audit
+    assert config.get("audit", {}).get("block-insecure", False) == supports_audit
+    assert "block-abandoned" not in config.get("audit", {})
     rows = invoke("verify", "--json", "--release-age-hours=168")
     assert rows == invoke("verify", "--json", "--release-age-hours=168")
     assert version in rows["composer config in effect"]["detail"]
@@ -135,15 +188,14 @@ def check(binary, archive, version, home):
     relaxed = json.dumps({"config": config}).encode()
     loose, ran = resolve(archive, relaxed, False, "")
     assert loose == "1.2.0" and ran
+    # An abandoned release is chosen and named. The control blocks them.
     audit, _ = resolve(archive, relaxed, True, "")
-    if release == (2, 9, 0):
-        assert audit == "refused"
-    else:
-        assert audit == ("1.1.0" if supports_audit else "1.2.0")
+    assert audit == "1.2.0"
     if supports_audit:
-        config["audit"]["block-abandoned"] = False
-        neutral, _ = resolve(archive, json.dumps({"config": config}).encode(), True, "")
-        assert neutral == "1.2.0"
+        config["audit"]["block-abandoned"] = True
+        blocked, _ = resolve(archive, json.dumps({"config": config}).encode(), True, "")
+        assert blocked == ("refused" if release == (2, 9, 0) else "1.1.0")
+        del config["audit"]["block-abandoned"]
     cfg.write_bytes(relaxed)
     assert invoke("verify", "--json", "--release-age-hours=168")["composer publish-age gate"]["status"] == "GAP"
     if supports_age:
@@ -153,6 +205,20 @@ def check(binary, archive, version, home):
         assert resolve(archive, exception, False, "")[0] == "1.2.0"
         assert invoke("verify", "--json", "--release-age-hours=168")["composer publish-age gate"]["status"] == "GAP"
     cfg.write_bytes(applied)
+    plugin(archive, applied, True)
+    plugin(archive, applied, False)
+    print("PLUGIN", version, "approved marker ran, unapproved blocked", flush=True)
+    if supports_age:
+        wait = []
+        for hours in (48, 71, 72, 73):
+            invoke("apply", "--home-only", f"--release-age-hours={hours}")
+            measured = cfg.read_bytes()
+            assert json.loads(measured)["config"]["policy"]["cooldown"]["period"] == hours * 3600
+            wait.append(resolve(archive, measured, False, "pre-update-cmd", boundary=True)[0])
+        assert wait == ["1.1.0", "1.0.9", "1.0.5", "1.0.5"], wait
+        print("WAIT composer", version, *wait, flush=True)
+        invoke("apply", *options)
+        assert cfg.read_bytes() == applied
     tool.write_bytes(tool.read_bytes() + b"\n")
     unknown = invoke("verify", "--json")
     assert unknown["composer config in effect"]["status"] == "WEAK"

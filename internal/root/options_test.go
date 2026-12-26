@@ -28,7 +28,7 @@ var reviewedOptions = map[string]struct {
 	"UVExcludeNewerEnv": {reflect.Ptr, "optional override for UV_EXCLUDE_NEWER in the env layer (*bool)"},
 	"NpmVersions":       {reflect.Slice, "probed X.Y.Z npm versions; reaches boolean key-tier flags only"},
 	"NpmGlobalPath":     {reflect.String, "allowlisted global npmrc path (/usr/etc/npmrc or /usr/local/etc/npmrc)"},
-	"YarnVersion":       {reflect.String, "probed Yarn X.Y.Z version; reaches enableHardenedMode tier only"},
+	"YarnVersion":       {reflect.String, "probed Yarn X.Y.Z version; reaches enableHardenedMode and npmMinimalAgeGate tiers only"},
 	"ComposerVersion":   {reflect.String, "probed Composer X.Y.Z version; reaches audit-block tier only"},
 	"AcceptOverwrite":   {reflect.Slice, "allowlisted write paths root may replace after a 0600 copy"},
 	"SkipRefused":       {reflect.Bool, "when true, apply clean steps and leave refused files untouched instead of aborting all"},

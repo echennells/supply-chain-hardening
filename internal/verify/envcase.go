@@ -1,11 +1,10 @@
 package verify
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Decisions 52 and 54: verify reads a session variable's name the way the
@@ -261,13 +260,31 @@ func canonicalEnvRest(rest string) bool {
 	return !prevSep
 }
 
-// envNameList joins names for a row, each quoted where it is not plain
-// printable ASCII (trust.Quote), so an odd name still reads as one name.
-// Only names: a value is never printed (rule 1.9).
+// A registry, URL or other arbitrary text can be part of the name
+// itself. Count unusual names at display time only. Matching and grading
+// always use the original names, including aliases (rule 1.9).
+var displayEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`)
+
 func envNameList(names []string) string {
-	q := make([]string, len(names))
-	for i, n := range names {
-		q[i] = trust.Quote(n)
+	shown := make([]string, 0, len(names))
+	for _, name := range names {
+		if f, ok := shellFunction(name); ok && (displayEnvName.MatchString(f) || commandName(f)) {
+			shown = append(shown, "function "+f)
+		} else if displayEnvName.MatchString(name) {
+			shown = append(shown, name)
+		}
 	}
-	return strings.Join(q, ", ")
+	if n := len(names) - len(shown); n == 1 {
+		shown = append(shown, "1 name omitted")
+	} else if n > 1 {
+		shown = append(shown, fmt.Sprintf("%d names omitted", n))
+	}
+	return strings.Join(shown, ", ")
+}
+
+func summarizeEnvNames(names []string, limit int) string {
+	if len(names) <= limit {
+		return envNameList(names)
+	}
+	return fmt.Sprintf("%s (+%d more)", envNameList(names[:limit]), len(names)-limit)
 }

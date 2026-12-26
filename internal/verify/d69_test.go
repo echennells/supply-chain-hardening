@@ -117,7 +117,7 @@ func TestD69_Scope(t *testing.T) {
 	for _, tc := range []struct{ name, row string }{
 		{"GO_FUTURE", "go checksum verification"}, {"PNPM_FUTURE", "pnpm age gate"},
 		{"pnpm_config_futureKey", "pnpm age gate"},
-		{"PROMPT_COMMAND", "npm age gate"}, {"XDG_FUTURE", "npm age gate"}, {"GIT_FUTURE", "pip native age gate"},
+		{"PROMPT_COMMAND", "npm age gate"}, {"GIT_CONFIG_FUTURE", "pip native age gate"},
 		{"PHP_FUTURE", "composer config in effect"}, {"nPm_cOnFiG_future", "npm age gate"},
 		{"PYTHONFUTURE", "pip native age gate"}, {"NODE_FUTURE", "npm age gate"},
 	} {
@@ -158,7 +158,7 @@ func TestD69_ReaderScope(t *testing.T) {
 			t.Errorf("missing informational name %s", name)
 		}
 	}
-	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_FUTURE": "1"}))
+	rep, _ := d631Run(t, d631With(s, map[string]string{"GIT_EXEC_PATH": "/work/zzv"}))
 	if rep.ExitCode(true, "any") != 1 || len(d631GateOK(rep)) != 0 {
 		t.Error("shared setting left the Go gates OK")
 	}

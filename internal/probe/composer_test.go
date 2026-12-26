@@ -19,14 +19,14 @@ func TestComposerNeverStarted(t *testing.T) {
 	tr.Dirs("/home/u", "/usr/bin")
 	marker := filepath.Join(t.TempDir(), "started")
 	tr.File("/usr/bin/composer", "#!/bin/sh\necho started > "+marker+"\necho 'Composer version 2.11.4'\n", 0, 0, 0755)
-	tr.File("/usr/bin/poetry", "#!/bin/sh\necho 'Poetry (version 2.5.3)'\n", 0, 0, 0755)
+	tr.File("/usr/bin/bundle", "#!/bin/sh\necho 'Bundler version 4.0.13'\n", 0, 0, 0755)
 	r, err := trust.Open(tr.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
 	res := runWith(r, trust.User(testfs.UID), "/home/u", "/", testfs.UID, nil, &sysDirs{binDirs: []string{"/usr/bin"}})
-	if res.PoetryVersion == nil {
+	if res.BundlerVersion == nil {
 		t.Fatal("the control query did not run")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) || res.ComposerVersion != nil {

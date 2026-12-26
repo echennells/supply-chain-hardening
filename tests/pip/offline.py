@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+from site import getsitepackages, getusersitepackages
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,95 @@ def pip(env, *args):
                           text=True, timeout=35, stdin=subprocess.DEVNULL)
 
 
+def startup_control(home, env, directory, python, name="sch_plan_test.pth"):
+    # Only the disposable user site or the test venv. A Python process
+    # running site initialization records one local marker and nothing else.
+    assert directory.is_relative_to(home)
+    directory.mkdir(parents=True, exist_ok=True)
+    hook = directory / name
+    marker = directory / "sch_plan_test.started"
+    assert not marker.exists()
+    with hook.open("x") as f:
+        print(f"import pathlib; pathlib.Path({str(marker)!r}).touch()", file=f)
+    subprocess.run([python, "-B", "-c", "pass"], env=env, check=True, timeout=10)
+    assert marker.exists(), "startup marker control failed"
+    marker.unlink()
+    return hook, marker
+
+
+PIP_ROWS = "pip native age gate", "pip source-build blocking"
+# In front of a WEAK row's detail, at the end of a GAP row's.
+NOTE = "Python's start files can change this: ([^;]*)"
+START_FILES = re.compile(f"^{NOTE}; |; {NOTE}")
+
+
+def answer(rows, named=False):
+    # Both pip rows, without the start files that they name. Those lower an OK.
+    return [("WEAK" if named and row["status"] == "OK" else row["status"], row["evidence"],
+             START_FILES.sub("", row["detail"])) for row in map(rows.get, PIP_ROWS)]
+
+
+def check_named(rows, name):
+    for gate in PIP_ROWS:
+        found = START_FILES.search(rows[gate]["detail"])
+        assert found and name in (found[1] or found[2]) and rows[gate]["status"] != "OK", rows[gate]
+
+
+def shared_site_control(home, env, run_sch):
+    # Copy the fixture interpreter so the extra system site lives entirely
+    # under the disposable home. Debian adds it only for a shared venv.
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        base = Path(tmp) / "base"
+        python = base / "bin/python3"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(Path(sys.executable).read_bytes())
+        python.chmod(0o755)
+        lib = "python%d.%d" % sys.version_info[:2]
+        stdlib = base / "lib" / lib
+        stdlib.mkdir(parents=True)
+        for item in (Path(sys.base_prefix) / "lib" / lib).iterdir():
+            if item.name not in ("site-packages", "dist-packages", "__pycache__", "sitecustomize.py"):
+                (stdlib / item.name).symlink_to(item)
+        venv = Path(tmp) / "shared"
+        exe = venv / "bin/python3"
+        exe.parent.mkdir(parents=True)
+        exe.symlink_to(python)
+        cfg = venv / "pyvenv.cfg"
+        child = dict(env, PATH=str(exe.parent) + ":/usr/bin:/bin", VIRTUAL_ENV=str(venv))
+        cfg.write_text(f"home = {python.parent}\ninclude-system-site-packages = true\n")
+        shared, project = stdlib / "site-packages", Path(tmp) / "project"
+        shared.mkdir()
+        (project / ".git").mkdir(parents=True)
+        link = shared / "sch_plan_test_path.pth"
+        link.write_text(f"{project}\n")
+        for directory, name, named in ((project, "sitecustomize.py", link.name),
+                                       (shared, "sitecustomize.py", "sitecustomize.py"),
+                                       (shared, "sch_plan_test.pth", "sch_plan_test.pth")):
+            hook, marker = startup_control(home, child, directory, exe, name)
+            rows = run_sch("/opt/sch", home, child, "verify", "--json",
+                           expect_exec=(str(exe), "pip", "--version"))
+            assert not marker.exists()
+            check_named(rows, named)
+            if name == "sitecustomize.py":
+                hook.unlink()
+        cfg.write_text(f"home = {python.parent}\ninclude-system-site-packages = false\n")
+        rows = run_sch("/opt/sch", home, child, "verify", "--json",
+                       expect_exec=(str(exe), "pip", "--version"))
+        assert hook.exists() and not marker.exists() and hook.name not in rows["pip native age gate"]["detail"]
+
+        # A ._pth override beside the executable can restore site processing
+        # even for the initial isolated query. Test the real interpreter first.
+        hook.unlink()
+        python.with_name("python3._pth").write_text(f"{stdlib}\n{hook.parent}\nimport site\n")
+        (hook.parent / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'ab').close()\n")
+        subprocess.run([python, "-I", "-S", "-B", "-c", "pass"], env=env, check=True, timeout=10)
+        assert marker.exists(), "adjacent search path control failed"
+        marker.unlink()
+        child = dict(env, PATH=str(python.parent) + ":/usr/bin:/bin")
+        rows = run_sch("/opt/sch", home, child, "verify", "--json")
+        assert not marker.exists() and "search paths" in rows["pip native age gate"]["detail"]
+
+
 def experiment(label, mode, expected):
     if not __debug__ or os.getuid() != 1001 or set(os.listdir("/sys/class/net")) != {"lo"}:
         raise SystemExit("use the unprivileged disposable offline container")
@@ -109,6 +199,8 @@ def experiment(label, mode, expected):
     assert home == Path.cwd() == Path.home()
     run_sch = runpy.run_path("/tracing.py")["run_sch"]
     env = dict(HOME=str(home), PATH="/usr/local/bin:/usr/bin:/bin", USER="lab", LANG="C", SHELL="/bin/sh")
+    if label == "debian13" and mode == "native":
+        shared_site_control(home, env, run_sch)
     if expected != "native":
         # The caller supplies a previously checked wheel. No package download.
         venv = home / "test-python"
@@ -154,11 +246,43 @@ def experiment(label, mode, expected):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         assert select(server, env) == "2.0"
         assert select(server, env, "sch-source")
+        # Discovery can find the system interpreter before the active venv.
+        controls = [startup_control(home, env, Path(getusersitepackages()), sys.executable)]
+        if expected != "native":
+            controls.append(startup_control(home, env, site, venv / "bin/python3"))
         run_sch("/opt/sch", home, env, "preflight", *opts)
         run_sch("/opt/sch", home, env, "apply", *opts)
         installed = path.read_bytes()
         run_sch("/opt/sch", home, env, "apply", *opts)
         assert installed == path.read_bytes()
+        # Select the system interpreter even in the wheel layout. The
+        # caller opted out of the user site where the first hook lives.
+        system = dict(env, PATH="/usr/bin:/bin", PYTHONNOUSERSITE="1")
+        system.pop("VIRTUAL_ENV", None)
+        run_sch("/opt/sch", home, system, "verify", "--json",
+                expect_exec=("/usr/bin/python3", "pip", "--version"))
+        # Each start file runs with every ordinary python3 -m pip. pip answers
+        # verify without them, and the rows name them.
+        named = [run_sch("/opt/sch", home, env, "verify", "--json")]
+        for hook, marker in controls:
+            assert hook.is_file() and not marker.exists(), "unexpected Python startup marker"
+            hook.unlink()
+        if expected != "native":
+            # A distribution may process additional venv-local sites.
+            # Test each independently so one hook cannot mask a missed site.
+            for extra in dict.fromkeys(map(Path, getsitepackages([str(venv)]))):
+                if extra == site:
+                    continue
+                assert venv in extra.parents
+                hook, marker = startup_control(home, env, extra, venv / "bin/python3")
+                named.append(run_sch("/opt/sch", home, env, "verify", "--json"))
+                assert not marker.exists(), "unexpected venv startup marker"
+                hook.unlink()
+        clean = run_sch("/opt/sch", home, env, "verify", "--json")
+        assert all(row[1] == "PARSED" for row in answer(clean)), answer(clean)
+        for rows in named:
+            check_named(rows, "sch_plan_test.pth")
+            assert answer(rows) == answer(clean, named=True)
         result["grades"] = verify(env)
         assert verify(env) == result["grades"]
         result["chosen"] = select(server, env)

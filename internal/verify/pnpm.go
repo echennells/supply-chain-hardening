@@ -77,6 +77,11 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 		if why, evidence := c.pnpmGlobalAge(config, dynamic, query); why != "" {
 			c.report.add(StatusWEAK, evidence, "pnpm global age override", why, rowMeta{})
 		}
+		npmrc, _ := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc"))
+		auth, _ := c.readUserFile(filepath.Join(dir, "auth.ini"))
+		if (fileOtherRegistry(config) || fileOtherRegistry(npmrc) || fileOtherRegistry(auth)) && !c.pnpmWantsDates(c.pnpmBin) {
+			c.limitGate(pnpmRows[0], StatusWEAK, ownRegistry)
+		}
 	}
 }
 
@@ -272,24 +277,6 @@ func (c *runCtx) pnpmExpansions(path string, ini bool) ([]byte, bool) {
 	return data, dynamic
 }
 
-// Registry expansion and brace globs alone give no reason to distrust
-// the script or exotic dependency setting. Encoded names and hooks can
-// affect all three protections. The project registry check covers age.
-func (c *runCtx) pnpmUncertainProject(data []byte) {
-	const why = "project pnpm settings could not be checked"
-	text := pnpmKey(string(data))
-	if strings.ContainsAny(text, "\\\x00") || strings.Contains(text, "pnpmfile") || strings.Contains(text, "configdependencies") {
-		c.pnpmUnconfirmed(why)
-		return
-	}
-	if strings.Contains(text, "ignorescripts") {
-		c.limitGate(pnpmRows[1], StatusWEAK, why)
-	}
-	if strings.Contains(text, "blockexoticsubdeps") {
-		c.limitGate(pnpmRows[2], StatusWEAK, why)
-	}
-}
-
 func (c *runCtx) pnpmDynamic(key, reason string) {
 	if c.pnpmSessionCovers(key) {
 		return
@@ -347,33 +334,4 @@ func (c *runCtx) pnpmAgeOK(k, v string) bool {
 		return v == "true"
 	}
 	return false
-}
-
-// Preserve simple equal or stronger settings. Leave unfamiliar or competing
-// declarations to the existing project warning and limit the affected row.
-func (c *runCtx) pnpmProjectSettings(data []byte, ini bool, keys []string) {
-	const reason = "project pnpm settings can override the default"
-	yes := func(v string) bool { return v == "true" }
-	for _, raw := range keys {
-		k := pnpmKey(raw)
-		if c.pnpmSessionCovers(k) {
-			continue
-		}
-		switch k {
-		case "minimumreleaseage", "minimumreleaseageexclude", "minimumreleaseageignoremissingtime", "minimumreleaseagestrict":
-			if !pnpmFileSatisfies(data, ini, k, func(v string) bool { return c.pnpmAgeOK(k, v) }) {
-				c.limitGate(pnpmRows[0], StatusWEAK, reason)
-			}
-		case "ignorescripts":
-			if !pnpmFileSatisfies(data, ini, k, yes) {
-				c.limitGate(pnpmRows[1], StatusWEAK, reason)
-			}
-		case "blockexoticsubdeps":
-			if !pnpmFileSatisfies(data, ini, k, yes) {
-				c.limitGate(pnpmRows[2], StatusWEAK, reason)
-			}
-		case "pnpmfile", "globalpnpmfile":
-			c.limitPnpmHooks()
-		}
-	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -53,58 +53,6 @@ func (c *runCtx) findTool(name string) (virt, bin string, ok bool) {
 	return virt, bin, true
 }
 
-type walkHit struct {
-	path string
-	data []byte
-}
-
-// walkUpFiles searches WorkDir and each ancestor directory up to "/" (bounded
-// to 64 levels) returning trusted readable files matching names (closest first)
-// plus any untrusted/unreadable paths that failed with a non-ENOENT error so
-// callers fail closed with WEAK instead of reporting N/A or OK (P2B1-5).
-// Always returns nil, nil when running as root or when WorkDir is unset.
-func (c *runCtx) walkUpFiles(names ...string) (hits []walkHit, skipped []string) {
-	if c.skipWorkdir || c.isRoot {
-		return nil, nil
-	}
-	dir := probe.CleanAbsEnv(c.opts.WorkDir)
-	if dir == "" || dir == "/" {
-		return nil, nil
-	}
-	homeClean := probe.CleanAbsEnv(c.opts.Home)
-	seenSkip := map[string]bool{}
-	for depth := 0; depth < 64 && dir != "" && dir != "/"; depth++ {
-		if dir == homeClean || dir == c.physicalHome {
-			// Skip user's own home dir so ~/.npmrc or ~/.yarnrc.yml is not mistaken for a repo override.
-			break
-		}
-		if dh, derr := c.opts.Resolver.OpenDir(dir, c.opts.Policy); derr != nil {
-			if !isNotExist(derr) && !seenSkip[dir] {
-				seenSkip[dir] = true
-				skipped = append(skipped, trust.Quote(dir))
-			}
-		} else {
-			dh.Close()
-			for _, n := range names {
-				p := filepath.Join(dir, n)
-				data, err := probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, p, maxConfigBytes)
-				if err == nil {
-					hits = append(hits, walkHit{path: p, data: data})
-				} else if !isNotExist(err) && !seenSkip[p] {
-					seenSkip[p] = true
-					skipped = append(skipped, trust.Quote(p))
-				}
-			}
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return hits, skipped
-}
-
 func (c *runCtx) absRow(protection, detail string) {
 	c.report.add(StatusNA, c.report.absentEvidence(), protection, detail, rowMeta{skipTools: true})
 }
@@ -116,7 +64,6 @@ func (c *runCtx) checkNpm() {
 	if !ok {
 		c.absRow("npm lifecycle scripts blocked", "npm not installed")
 		c.absRow("npm age gate", "npm not installed")
-		c.absRow("npm repo config override", "npm not installed")
 		return
 	}
 	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
@@ -182,7 +129,7 @@ func (c *runCtx) checkNpm() {
 			"npm reports ignore-scripts=true", rowMeta{})
 	case hasIgnore && !ignoreScripts:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
-			"npm reports ignore-scripts=false; re-run sch apply or check higher-precedence npmrc/env overrides",
+			"npm reports ignore-scripts=false; "+c.npmFix("npm_config_ignore_scripts", "re-run sch apply or check higher-precedence npmrc/env overrides"),
 			rowMeta{class: ClassConfig})
 	default:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
@@ -217,12 +164,12 @@ func (c *runCtx) checkNpm() {
 	wantDays := policy.NpmMinReleaseAgeDays(c.wantHours)
 	switch {
 	case ver == nil:
-		c.report.add(StatusGAP, EvidenceFunctional, "npm age gate",
+		c.report.add(StatusGAP, EvidencePresent, "npm age gate",
 			fmt.Sprintf("npm (%s) did not report a valid semver version; age gate could not be judged", trust.Quote(virt)),
 			rowMeta{class: ClassToolchain})
 	case ver.Less(policy.MustVersion("11.10.0")):
-		c.report.add(StatusGAP, EvidenceFunctional, "npm age gate",
-			fmt.Sprintf("npm %s does NOT implement min-release-age (added in npm 11.10.0); key is written where safe and activates once npm >= 11.10.0", verStr),
+		c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
+			fmt.Sprintf("npm %s lacks min-release-age. Use npm 11.10.0 or newer. Check the setting again after upgrading.", verStr),
 			rowMeta{class: ClassToolchain})
 	default:
 		beforeSet, beforeChecked := npmBeforeState(cfg, parsedJSON, cfgText, hasPlain, c.env)
@@ -279,7 +226,7 @@ func (c *runCtx) checkNpm() {
 				fmt.Sprintf("npm %s user wait of %d day(s) is below the required %d", verStr, userDays, wantDays), rowMeta{class: ClassConfig})
 		} else if !hasDays || days < float64(wantDays) {
 			c.report.add(StatusGAP, EvidenceParsed, "npm age gate",
-				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); re-run sch apply", verStr, wantDays, c.wantHours),
+				fmt.Sprintf("npm %s reports min-release-age below required %d day(s) (%dh window); %s", verStr, wantDays, c.wantHours, c.npmFix("npm_config_min_release_age", "re-run sch apply")),
 				rowMeta{class: ClassConfig})
 		} else if !beforeChecked {
 			c.report.add(StatusWEAK, EvidenceParsed, "npm age gate",
@@ -304,6 +251,10 @@ func (c *runCtx) checkNpm() {
 		}
 	}
 
+	if npmOtherRegistry(cfg) {
+		c.limitGate("npm age gate", StatusWEAK, ownRegistry)
+	}
+
 	// A partial listing can establish an explicit override, but the unseen
 	// part may include a later setting or an exception.
 	if len(cfgText) >= probe.ToolOutputLimit {
@@ -313,40 +264,16 @@ func (c *runCtx) checkNpm() {
 			c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
 		}
 	}
+}
 
-	// Repo-local .npmrc override scan via internal/npmrc ini 6.0.0 scanner (P2B1-5).
-	repoHits, repoSkipped := c.walkUpFiles(".npmrc")
-	if len(repoHits) == 0 && len(repoSkipped) == 0 {
-		c.absRow("npm repo config override", "no project .npmrc at or above working directory")
-		return
+// npmFix is what helps where npm's settings do not protect. verify asks npm
+// without the variables of the session. Where one of them protects this shell,
+// as after another account's sch apply, the row says so and stays a gap.
+func (c *runCtx) npmFix(variable, usual string) string {
+	if len(envSpellings(c.env, variable)) == 0 {
+		return usual
 	}
-	var reasons []string
-	for _, f := range repoHits {
-		keys, uncertain := npmrc.ScanProjectOverrides(f.data)
-		c.projectRegistry("npm", keys, uncertain)
-		c.npmProjectSettings(f.data, keys, uncertain, wantDays)
-		if len(keys) > 0 && uncertain {
-			reasons = append(reasons, fmt.Sprintf("%s sets %s (plus unparsed/dynamic lines)", trust.Quote(f.path), strings.Join(keys, ", ")))
-		} else if len(keys) > 0 {
-			reasons = append(reasons, fmt.Sprintf("%s sets %s", trust.Quote(f.path), strings.Join(keys, ", ")))
-		} else if uncertain {
-			reasons = append(reasons, fmt.Sprintf("%s contains unparsed/dynamic syntax (not judged)", trust.Quote(f.path)))
-		}
-	}
-	if len(repoSkipped) > 0 {
-		c.projectRegistry("npm", nil, true)
-		c.limitGate("npm lifecycle scripts blocked", StatusWEAK, "project npm settings could not be checked")
-		reasons = append(reasons, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(repoSkipped, 4)))
-	}
-	if len(reasons) > 0 {
-		c.report.add(StatusWEAK, EvidencePresent, "npm repo config override",
-			fmt.Sprintf("project .npmrc override risk (values omitted): %s", strings.Join(reasons, "; ")),
-			rowMeta{})
-		return
-	}
-	c.report.add(StatusOK, EvidencePresent, "npm repo config override",
-		fmt.Sprintf("checked %d project .npmrc file(s); no conflicting hardening keys found", len(repoHits)),
-		rowMeta{})
+	return "a variable protects this shell, but nothing that starts without it, such as a cron job. Run sch apply --home-only as this account"
 }
 
 func npmBoolSetting(cfg map[string]any, isJSON bool, text, key string) (bool, bool) {
@@ -444,31 +371,6 @@ func npmHasExemptions(cfg map[string]any, parsed bool, plain string) bool {
 	}
 }
 
-func (c *runCtx) npmProjectSettings(data []byte, keys []string, uncertain bool, wantDays int) {
-	const age = "npm age gate"
-	const reason = "project npm settings can override the default"
-	checkScripts := len(envSpellings(c.env, "npm_config_ignore_scripts")) == 0
-	if uncertain && checkScripts {
-		c.limitGate("npm lifecycle scripts blocked", StatusWEAK, "project npm settings could not be checked")
-	}
-	for _, k := range keys {
-		switch k {
-		case "min-release-age":
-			// The earlier environment check already rejects short or invalid
-			// session settings. Check this particular key independently.
-			if len(envSpellings(c.env, "npm_config_min_release_age")) == 0 && !npmrc.ProjectAgeCovers(data, wantDays) {
-				c.limitGate(age, StatusWEAK, reason)
-			}
-		case "before", "min-release-age-exclude", "min-release-age-exclude(*)":
-			c.limitGate(age, StatusWEAK, reason)
-		case "ignore-scripts", "no-ignore-scripts":
-			if checkScripts && (k == "no-ignore-scripts" || !npmrc.ProjectScriptsBlocked(data)) {
-				c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
-			}
-		}
-	}
-}
-
 func npmJSONHasStarExclude(cfg map[string]any) bool {
 	raw, ok := cfg["min-release-age-exclude"]
 	if !ok || raw == nil {
@@ -511,7 +413,6 @@ func (c *runCtx) checkYarn() {
 	if !ok {
 		c.absRow("yarn age gate", "yarn not installed")
 		c.absRow("yarn lifecycle scripts blocked", "yarn not installed")
-		c.absRow("yarn repo config override", "yarn not installed")
 		return
 	}
 	var ignore *bool
@@ -531,14 +432,14 @@ func (c *runCtx) checkYarn() {
 			c.report.add(StatusGAP, EvidencePresent, name, "Yarn not run: could not rule out startup path selection, plugins or injected settings. Review Yarn startup files", rowMeta{class: ClassConfig})
 		}
 	} else if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn age gate",
+		c.report.add(StatusGAP, EvidencePresent, "yarn age gate",
 			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
 			rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidencePresent, "yarn lifecycle scripts blocked",
 			"yarn --version returned no version (offline Corepack shim or uninitialized yarn)",
 			rowMeta{class: ClassToolchain})
 	} else if ver.Less(policy.MustVersion("2.0.0")) {
-		c.report.add(StatusGAP, EvidenceFunctional, "yarn hardening",
+		c.report.add(StatusGAP, EvidenceParsed, "yarn hardening",
 			fmt.Sprintf("yarn %s is Yarn Classic and lacks modern Yarn protections (needs Yarn 4.10+ for age gate)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else {
@@ -582,8 +483,6 @@ func (c *runCtx) checkYarn() {
 		}
 	}
 
-	hits, skipped := c.walkUpFiles(".yarnrc.yml", ".yarnrc")
-	var flagged []string
 	if c.yarnModern {
 		if startup.DynamicAge {
 			c.limitGate("yarn age gate", StatusWEAK, "Yarn age settings may expand differently in this session")
@@ -591,54 +490,7 @@ func (c *runCtx) checkYarn() {
 		if startup.DynamicScripts {
 			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "Yarn script settings may expand differently in this session")
 		}
-		flagged = c.yarnProject(verStr)
 	}
-	if len(hits) == 0 && len(skipped) == 0 && len(flagged) == 0 {
-		c.absRow("yarn repo config override", "no .yarnrc.yml at or above working directory")
-		return
-	}
-	yarnKeys := []string{"npmRegistryServer", "npmScopes", "enableScripts", "npmMinimalAgeGate", "npmPreapprovedPackages", "enableHardenedMode", "yarnPath", "yarn-path", "plugins", "injectEnvironmentFiles"}
-	for _, f := range hits {
-		keys, uncertain := scanYAMLOrRCKeys(f.data, yarnKeys)
-		if c.yarnModern && filepath.Base(f.path) == ".yarnrc.yml" && startup.ProjectMayDelegate(f.data) {
-			c.limitGate("yarn age gate", StatusWEAK, "project may reactivate a Yarn path")
-			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project may reactivate a Yarn path")
-			flagged = append(flagged, "project path selection needs review")
-		}
-		c.projectRegistry("yarn", keys, uncertain)
-		for _, k := range keys {
-			switch k {
-			case "npmMinimalAgeGate", "npmPreapprovedPackages":
-				c.limitGate("yarn age gate", StatusWEAK, "project age settings need review")
-			case "enableScripts":
-				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project script settings need review")
-			case "yarnPath", "yarn-path", "plugins", "injectEnvironmentFiles":
-				c.limitGate("yarn age gate", StatusWEAK, "project changes Yarn startup settings")
-				c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project changes Yarn startup settings")
-			}
-		}
-		if len(keys) > 0 && uncertain {
-			flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
-		} else if len(keys) > 0 {
-			flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
-		} else if uncertain {
-			flagged = append(flagged, fmt.Sprintf("%s (unparsed/flow YAML syntax; not judged)", trust.Quote(f.path)))
-		}
-	}
-	if len(skipped) > 0 {
-		c.projectRegistry("yarn", nil, true)
-		c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "project startup settings could not be checked")
-		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
-	}
-	if len(flagged) > 0 {
-		c.report.add(StatusWEAK, EvidencePresent, "yarn repo config override",
-			"project yarn config override risk (values omitted): "+strings.Join(flagged, "; "),
-			rowMeta{})
-		return
-	}
-	c.report.add(StatusOK, EvidencePresent, "yarn repo config override",
-		fmt.Sprintf("checked %d project yarn config file(s); no conflicting hardening keys found", len(hits)),
-		rowMeta{})
 }
 
 func yarnAgeCoversHours(ver policy.Version, v string, wantHours int) bool {
@@ -680,20 +532,17 @@ func (c *runCtx) checkPnpm() {
 		c.absRow("pnpm lifecycle scripts blocked", "pnpm not installed")
 		c.absRow("pnpm age gate", "pnpm not installed")
 		c.absRow("pnpm exotic-dep blocking", "pnpm not installed")
-		c.absRow("pnpm repo config override", "pnpm not installed")
 		return
 	}
 	verOut, verOK := c.runPnpm(bin, "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	if !verOK || !hasVer {
-		c.report.add(StatusGAP, EvidenceFunctional, "pnpm lifecycle scripts blocked",
+		c.report.add(StatusGAP, EvidencePresent, "pnpm lifecycle scripts blocked",
 			"pnpm --version returned no version (offline Corepack shim or uninitialized pnpm)",
 			rowMeta{class: ClassToolchain})
-		c.report.add(StatusGAP, EvidenceFunctional, "pnpm age gate",
+		c.report.add(StatusGAP, EvidencePresent, "pnpm age gate",
 			"pnpm --version returned no version (offline Corepack shim or uninitialized pnpm)",
 			rowMeta{class: ClassToolchain})
-		c.report.add(StatusWEAK, EvidencePresent, "pnpm repo config override",
-			"pnpm did not report a version; project override precedence not verified", rowMeta{})
 		return
 	}
 	c.pnpmVer = ver
@@ -780,6 +629,9 @@ func (c *runCtx) checkPnpm() {
 				// Decision 48: the gate is not strict.
 				weak = append(weak, off)
 			}
+			if skips := c.pnpmSkips(bin, ver); skips != "" {
+				weak = append(weak, skips)
+			}
 			if len(weak) > 0 {
 				c.report.add(StatusWEAK, EvidenceParsed, "pnpm age gate",
 					fmt.Sprintf("pnpm %s reports minimumReleaseAge=%d minutes, but %s", verStr, n, strings.Join(weak, "; and ")),
@@ -826,6 +678,9 @@ func (c *runCtx) checkPnpm() {
 		} else if exOK && strings.EqualFold(strings.TrimSpace(firstLine(exOut)), "true") {
 			c.report.add(StatusOK, EvidenceParsed, "pnpm exotic-dep blocking",
 				fmt.Sprintf("pnpm %s reports blockExoticSubdeps=true", verStr), rowMeta{})
+		} else if v := strings.TrimSpace(exOut); exOK && (v == "undefined" || v == "") && pnpmIn(ver, "12.0.0", "12.22.0") {
+			c.report.add(StatusOK, EvidenceParsed, "pnpm exotic-dep blocking",
+				fmt.Sprintf("pnpm %s blocks these by itself. It says undefined because it does not read blockExoticSubdeps in its config.yaml, whether that says true or false (MEASURED: 12.0.0 to 12.21.0)", verStr), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "pnpm exotic-dep blocking",
 				fmt.Sprintf("pnpm %s did not report blockExoticSubdeps=true", verStr), rowMeta{class: ClassConfig})
@@ -833,90 +688,6 @@ func (c *runCtx) checkPnpm() {
 	}
 
 	c.checkPnpmSettings(bin)
-	hits, skipped := c.walkUpFiles("pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs")
-	if len(hits) == 0 && len(skipped) == 0 {
-		c.absRow("pnpm repo config override", "no pnpm-workspace.yaml, .npmrc, .pnpmfile.cjs or .pnpmfile.mjs at or above working directory")
-		return
-	}
-	var flagged []string
-	pnpmKeys := []string{"registry", "registries", "namedRegistries", "registriesByScope", "minimumReleaseAgeIgnoreMissingTime", "dangerouslyAllowAllBuilds",
-		"minimumReleaseAge", "minimum-release-age",
-		"minimumReleaseAgeExclude", "minimum-release-age-exclude",
-		"minimumReleaseAgeStrict", "minimum-release-age-strict",
-		"ignoreScripts", "ignore-scripts",
-		"ignoreDepScripts", "ignore-dep-scripts",
-		"enablePrePostScripts", "enable-pre-post-scripts",
-		"onlyBuiltDependencies", "only-built-dependencies",
-		"neverBuiltDependencies", "never-built-dependencies",
-		"ignoredBuiltDependencies", "ignored-built-dependencies",
-		"allowBuilds", "allow-builds",
-		"strictDepBuilds", "strict-dep-builds",
-		"blockExoticSubdeps", "block-exotic-subdeps",
-		"configDependencies", "config-dependencies",
-		"managePackageManagerVersions", "manage-package-manager-versions",
-		"pnpmfile", "globalPnpmfile", "ignorePnpmfile", "ignore-pnpmfile",
-		"trustPolicy", "trust-policy",
-		"trustPolicyExclude", "trust-policy-exclude",
-		"sideEffectsCache", "side-effects-cache",
-	}
-	for _, f := range hits {
-		base := filepath.Base(f.path)
-		switch base {
-		case ".pnpmfile.cjs", ".pnpmfile.mjs":
-			// pnpm 11.29.1 tries .pnpmfile.mjs, then .pnpmfile.cjs
-			// (buildPnpmfileEntries; ZFU2e-7).
-			c.limitPnpmHooks()
-			flagged = append(flagged, fmt.Sprintf("%s (executes JS hooks during install)", trust.Quote(f.path)))
-		case ".npmrc":
-			keys, uncertain := npmrc.ScanPnpmProjectNpmrc(f.data)
-			c.projectRegistry("pnpm", keys, uncertain)
-			if pnpmBelow11(c) {
-				if uncertain {
-					c.pnpmUncertainProject(f.data)
-				}
-				c.pnpmProjectSettings(f.data, true, keys)
-			}
-			if len(keys) > 0 || uncertain {
-				if len(keys) > 0 {
-					flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
-				} else {
-					flagged = append(flagged, fmt.Sprintf("%s (unparsed/dynamic .npmrc syntax; not judged)", trust.Quote(f.path)))
-				}
-			}
-		default:
-			keys, uncertain := scanYAMLOrRCKeys(f.data, pnpmKeys)
-			c.projectRegistry("pnpm", keys, uncertain)
-			if uncertain {
-				c.pnpmUncertainProject(f.data)
-			}
-			c.pnpmProjectSettings(f.data, false, keys)
-			if len(keys) > 0 && uncertain {
-				flagged = append(flagged, fmt.Sprintf("%s (%s; plus unparsed syntax)", trust.Quote(f.path), strings.Join(keys, ", ")))
-			} else if len(keys) > 0 {
-				flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
-			} else if uncertain {
-				flagged = append(flagged, fmt.Sprintf("%s (unparsed/flow YAML syntax; not judged)", trust.Quote(f.path)))
-			}
-		}
-	}
-	if len(skipped) > 0 {
-		c.projectRegistry("pnpm", nil, true)
-		for _, path := range skipped {
-			if pnpmBelow11(c) || !strings.HasSuffix(strings.TrimSuffix(path, "\""), "/.npmrc") {
-				c.pnpmUnconfirmed("project pnpm configuration or hooks could not be checked")
-				break
-			}
-		}
-		flagged = append(flagged, fmt.Sprintf("untrusted/unreadable ancestor(s) not judged: %s", summarizeList(skipped, 4)))
-	}
-	if len(flagged) > 0 {
-		c.report.add(StatusWEAK, EvidencePresent, "pnpm repo config override",
-			"project pnpm config override risk (values omitted): "+strings.Join(flagged, "; "),
-			rowMeta{})
-		return
-	}
-	c.report.add(StatusOK, EvidencePresent, "pnpm repo config override",
-		fmt.Sprintf("checked %d project pnpm config file(s); no conflicting keys found", len(hits)), rowMeta{})
 }
 
 // ---- 4. bun ----
@@ -936,16 +707,16 @@ func (c *runCtx) checkBun() {
 		bunPath = filepath.Join(x, ".bunfig.toml")
 	}
 	data, hasCfg := c.readUserFile(bunPath)
-	body := string(data)
+	settings := readToolTOML(string(data))
 
 	switch {
 	case !verOK || !hasVer:
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
+		c.report.add(StatusGAP, EvidencePresent, "bun install scripts blocked",
 			"bun --version returned no version", rowMeta{class: ClassToolchain})
 	case ver.Less(policy.MustVersion("1.2.0")):
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install scripts blocked",
+		c.report.add(StatusGAP, EvidenceParsed, "bun install scripts blocked",
 			fmt.Sprintf("bun %s ignores ignoreScripts (added in bun 1.2.0)", verStr), rowMeta{class: ClassToolchain})
-	case hasCfg && bunIgnoreScriptsRe.MatchString(body):
+	case hasCfg && settings["install.ignoreScripts"] == "true":
 		c.report.add(StatusWEAK, EvidencePresent, "bun install scripts blocked",
 			fmt.Sprintf("bun %s and %s sets ignoreScripts = true (bun has no config readback; file presence only)", verStr, trust.Quote(bunPath)),
 			rowMeta{})
@@ -955,33 +726,21 @@ func (c *runCtx) checkBun() {
 	}
 
 	wantSec := policy.BunMinReleaseAgeSeconds(c.wantHours)
-	bunAge, hasBunAge := findTOMLInt(body, "minimumReleaseAge")
+	bunAge, ageErr := strconv.Atoi(settings["install.minimumReleaseAge"])
 	switch {
 	case !verOK || !hasVer:
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
+		c.report.add(StatusGAP, EvidencePresent, "bun install age gate",
 			"bun --version returned no version", rowMeta{class: ClassToolchain})
 	case ver.Less(policy.MustVersion("1.3.0")):
-		c.report.add(StatusGAP, EvidenceFunctional, "bun install age gate",
+		c.report.add(StatusGAP, EvidenceParsed, "bun install age gate",
 			fmt.Sprintf("bun %s has no minimumReleaseAge (added in bun 1.3.0)", verStr), rowMeta{class: ClassToolchain})
-	case hasCfg && hasBunAge && bunAge >= wantSec:
+	case hasCfg && ageErr == nil && bunAge >= wantSec:
 		c.report.add(StatusWEAK, EvidencePresent, "bun install age gate",
 			fmt.Sprintf("bun %s and %s sets minimumReleaseAge = %d (want >= %d; bun has no config readback; file presence only)", verStr, trust.Quote(bunPath), bunAge, wantSec),
 			rowMeta{})
 	default:
 		c.report.add(StatusGAP, EvidencePresent, "bun install age gate",
 			fmt.Sprintf("%s missing minimumReleaseAge >= %d", trust.Quote(bunPath), wantSec), rowMeta{class: ClassConfig})
-	}
-
-	if hits, skipped := c.walkUpFiles("bunfig.toml"); len(hits) > 0 || len(skipped) > 0 {
-		var parts []string
-		for _, f := range hits {
-			parts = append(parts, trust.Quote(f.path))
-		}
-		if len(skipped) > 0 {
-			parts = append(parts, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
-		}
-		c.report.add(StatusWEAK, EvidencePresent, "bun repo config override",
-			"project bunfig.toml override risk: "+strings.Join(parts, ", "), rowMeta{})
 	}
 }
 
@@ -1026,13 +785,136 @@ func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 
 // ---- 5. uv ----
 
-var (
-	tomlStrRe          = regexp.MustCompile(`(?m)^\s*([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"`)
-	tomlIntRe          = regexp.MustCompile(`(?m)^\s*([A-Za-z0-9_-]+)\s*=\s*([0-9]+)\s*(?:#.*)?$`)
-	uvNoBuildRe        = regexp.MustCompile(`(?m)^\s*no-build\s*=\s*true\b`)
-	bunIgnoreScriptsRe = regexp.MustCompile(`(?m)^\s*ignoreScripts\s*=\s*true\b`)
-	pipDurDaysRe       = regexp.MustCompile(`^P([0-9]+)D$`)
-)
+var pipDurDaysRe = regexp.MustCompile(`^P([0-9]+)D$`)
+
+// A missing file has empty settings. A file that may exist but could
+// not be read or parsed has nil settings and blocks inheritance.
+type uvFile struct {
+	path    string
+	values  toolTOML
+	exempts bool
+}
+
+type uvLayers struct {
+	user, system    uvFile
+	systemUncertain bool
+}
+
+// Resolve the default and [pip] keys independently. A missing key
+// permits inheritance. An unreadable file never proves a key absent.
+func (u uvLayers) setting(key string) (uvFile, bool) {
+	if _, present := u.user.values[key]; present || u.user.values == nil {
+		return u.user, present
+	}
+	if _, present := u.system.values[key]; present || u.system.values == nil {
+		if u.systemUncertain {
+			return uvFile{"system uv.toml (UV_NO_SYSTEM_CONFIG support unknown)", nil, false}, false
+		}
+		return u.system, present
+	}
+	return uvFile{"uv.toml", toolTOML{}, false}, false
+}
+
+func (c *runCtx) uvFile(dir string, rootFile bool) uvFile {
+	path := filepath.Join(dir, "uv.toml")
+	var data []byte
+	var ok bool
+	if rootFile {
+		data, ok = c.readTrustedRootFile(dir, "uv.toml")
+	} else {
+		data, ok = c.readUserFile(path)
+	}
+	if ok {
+		text := strings.TrimPrefix(string(data), "\ufeff")
+		return uvFile{path, readTOMLSettings(text, true), uvExempts(text)}
+	}
+	if c.mayExist(dir, "uv.toml") {
+		return uvFile{path, nil, false}
+	}
+	return uvFile{"", toolTOML{}, false}
+}
+
+// uv 0.13.15 chooses a single system file. Only open fixed system
+// paths. A custom location can trigger a separate session redirect.
+func (c *runCtx) uvSystemFile() uvFile {
+	if c.uvNoSystemConfig() {
+		return uvFile{"", toolTOML{}, false}
+	}
+	for _, dir := range uvConfigDirs(c.env["XDG_CONFIG_DIRS"]) {
+		if hasDotDotEntry(dir) {
+			return uvFile{"system uv.toml", nil, false}
+		}
+		if sameLocDir(dir, "/etc/xdg") {
+			if xdg := c.uvFile("/etc/xdg/uv", false); xdg.path != "" {
+				return xdg
+			}
+		}
+	}
+	return c.uvFile("/etc/uv", true)
+}
+
+// A command-specific strategy does not protect uv lock. Record the gate
+// even when only the session sets it, so gradeCodeSwitches can apply the
+// session rule. Only an explicit first-index overrides unsafe file choices
+// in the safe direction (uv 0.13.15, lock and pip compile --show-settings).
+func (c *runCtx) checkUVIndex(layers uvLayers) {
+	const gate = "uv dependency-confusion gate"
+	session, set := c.env["UV_INDEX_STRATEGY"]
+	if session == "first-index" {
+		c.report.add(StatusWEAK, EvidencePresent, gate,
+			"UV_INDEX_STRATEGY selects the first index in this session", rowMeta{})
+		return
+	}
+
+	if layers.user.values == nil {
+		c.report.add(StatusGAP, EvidencePresent, gate,
+			"cannot check user uv.toml for index-strategy overrides", rowMeta{class: ClassConfig})
+		return
+	}
+	var problems, notes []string
+	if set && !unsafeUVIndex(session) {
+		notes = append(notes, "UV_INDEX_STRATEGY unconfirmed (value omitted)")
+	}
+	for _, scope := range []struct{ key, name string }{
+		{"index-strategy", "default"},
+		{"pip.index-strategy", "[pip]"},
+	} {
+		file, present := layers.setting(scope.key)
+		if file.values == nil {
+			problems = append(problems, "cannot check inherited "+scope.name+" index-strategy in "+trust.Quote(file.path))
+			continue
+		}
+		if !present {
+			continue
+		}
+		if file.path == layers.system.path {
+			scope.name = "system " + scope.name
+		}
+		strategy := file.values.text(scope.key)
+		switch {
+		case unsafeUVIndex(strategy):
+			problems = append(problems, scope.name+" index-strategy allows later indexes for the same package")
+		case strategy == "":
+			// An unreadable command table can supply its own strategy
+			// or inherit one. Neither can be ruled out.
+			problems = append(problems, scope.name+" index-strategy unconfirmed in uv.toml")
+		case strategy == "first-index":
+			notes = append(notes, scope.name+" sets index-strategy to first-index")
+		default:
+			notes = append(notes, scope.name+" index-strategy unconfirmed")
+		}
+	}
+	if len(problems) != 0 {
+		c.report.add(StatusGAP, EvidencePresent, gate, strings.Join(append(problems, notes...), "; "), rowMeta{class: ClassConfig})
+		return
+	}
+	if len(notes) == 0 && (set || (c.uvNoSystemConfig() && !c.uvUserFile)) {
+		notes = append(notes, "no explicit index-strategy confirmed in uv.toml")
+	}
+	if len(notes) != 0 {
+		c.report.add(StatusWEAK, EvidencePresent, gate, strings.Join(notes, "; "), rowMeta{})
+	}
+}
 
 func (c *runCtx) checkUV() {
 	_, bin, ok := c.findTool("uv")
@@ -1040,69 +922,96 @@ func (c *runCtx) checkUV() {
 		c.absRow("uv", "uv not installed")
 		return
 	}
-	verOut, _ := c.runTool(bin, c.childEnv, "--version")
-	ver, verStr, _ := probe.ExtractSemver(firstLine(verOut))
+	var verStr string
+	if out, ok := c.runTool(bin, c.childEnv, "--version"); ok {
+		c.uvVer, verStr, _ = probe.ExtractSemver(firstLine(out))
+	}
+	layers := uvLayers{
+		user:            c.uvFile(filepath.Join(c.xdg, "uv"), false),
+		system:          c.uvSystemFile(),
+		systemUncertain: c.uvVer == nil && c.uvSystemOptOut(),
+	}
+	c.checkUVSettings(layers, verStr)
+}
 
-	userUVPath := filepath.Join(c.xdg, "uv", "uv.toml")
-	userData, hasUser := c.readUserFile(userUVPath)
-	sysData, hasSys := c.readTrustedRootFile("/etc/uv", "uv.toml")
-	srcPath := userUVPath
-	body := string(userData)
-	if !hasUser && hasSys {
-		srcPath = "/etc/uv/uv.toml"
-		body = string(sysData)
-	}
-	if !hasUser && !hasSys {
-		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
-			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
-			"neither user uv.toml nor /etc/uv/uv.toml exists; run sch apply", rowMeta{class: ClassConfig})
-		return
-	}
-	if ev, hasEv := c.env["UV_NO_BUILD"]; hasEv && isComposerFalsy(ev) {
-		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
-			"caller environment disables no-build via UV_NO_BUILD (value omitted)", rowMeta{class: ClassConfig})
-	} else if uvNoBuildRe.MatchString(body) {
+func (c *runCtx) checkUVSettings(layers uvLayers, verStr string) {
+	c.uvUserFile = layers.user.path != ""
+	// UV_NO_BUILD=false cannot unset a file restriction. The flag alone
+	// cannot prove uv pip blocks builds either (uv 0.13.15).
+	build, _ := layers.setting("no-build")
+	if build.values["no-build"] == "true" {
 		c.report.add(StatusWEAK, EvidencePresent, "uv sdist builds blocked",
-			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(srcPath)), rowMeta{})
+			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(build.path)), rowMeta{})
 	} else {
 		c.report.add(StatusGAP, EvidencePresent, "uv sdist builds blocked",
-			fmt.Sprintf("%s missing no-build = true", trust.Quote(srcPath)), rowMeta{class: ClassConfig})
+			fmt.Sprintf("cannot confirm no-build = true in %s", trust.Quote(build.path)), rowMeta{class: ClassConfig})
 	}
 
-	// Cutoff parsing & staleness detection (honor UV_EXCLUDE_NEWER env override).
-	cutoff := findTOMLString(body, "exclude-newer")
-	cutSrc, cutEnv := srcPath, false
+	base, _ := layers.setting("exclude-newer")
+	cutoff := base.values.text("exclude-newer")
+	cutSrc, cutEnv := base.path, false
 	if ev := strings.TrimSpace(c.env["UV_EXCLUDE_NEWER"]); ev != "" {
 		cutoff = ev
 		cutSrc, cutEnv = "UV_EXCLUDE_NEWER", true
 	}
-	c.gradeCutoffRow("uv age gate", ver, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
-
-	if strings.EqualFold(findTOMLString(body, "index-strategy"), "first-index") {
-		c.report.add(StatusWEAK, EvidencePresent, "uv dependency-confusion gate",
-			fmt.Sprintf("%s sets index-strategy = \"first-index\" (also uv's default)", trust.Quote(srcPath)), rowMeta{})
+	// uv 0.13.15 accepts the lowercase session switch for both
+	// uv lock and uv pip. Other spellings may be rejected by uv.
+	if c.env["UV_EXCLUDE_NEWER"] == "false" {
+		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
+			"UV_EXCLUDE_NEWER disables the age cutoff (value omitted)", rowMeta{class: ClassConfig})
+	} else if !cutEnv && base.values == nil {
+		c.report.add(StatusGAP, EvidencePresent, "uv age gate",
+			"cannot check exclude-newer in "+trust.Quote(base.path), rowMeta{class: ClassConfig})
+	} else {
+		c.gradeCutoffRow("uv age gate", c.uvVer, verStr, cutSrc, cutoff, true, cutEnv, EvidencePresent)
 	}
 
-	hits, skipped := c.walkUpFiles("uv.toml", "pyproject.toml")
-	var flagged []string
-	for _, f := range hits {
-		b := string(f.data)
-		if filepath.Base(f.path) == "uv.toml" || strings.Contains(b, "[tool.uv") || strings.Contains(b, "tool.uv.") {
-			if strings.Contains(b, "no-build") || strings.Contains(b, "exclude-newer") || strings.Contains(b, "index-strategy") || strings.Contains(b, "extra-index-url") {
-				flagged = append(flagged, trust.Quote(f.path))
-			}
+	// uv lock uses the top-level cutoff. uv pip can select a different
+	// cutoff from [pip]. A stronger command setting cannot fix the default.
+	if cmd, present := layers.setting("pip.exclude-newer"); (present || cmd.values == nil) && !cutEnv {
+		pip := runCtx{opts: c.opts, wantHours: c.wantHours, report: &Report{}}
+		if cut := cmd.values.text("pip.exclude-newer"); cut == "" {
+			pip.report.add(StatusGAP, EvidencePresent, "uv age gate",
+				"cannot confirm the separate exclude-newer setting for uv pip in "+trust.Quote(cmd.path), rowMeta{class: ClassConfig})
+		} else {
+			pip.gradeCutoffRow("uv age gate", c.uvVer, verStr, cmd.path, cut, true, false, EvidencePresent)
+		}
+		i := len(c.report.Rows) - 1
+		row, command := &c.report.Rows[i], pip.report.Rows[0]
+		// Count one gap. Prefer a usable configuration fix if both fail.
+		if command.Status == StatusGAP && (row.Status != StatusGAP || pip.report.meta[0].class == ClassConfig) {
+			row.Status = StatusGAP
+			c.report.meta[i].class = pip.report.meta[0].class
+			row.Detail = sanitizeText("[pip] " + command.Detail + "; default: " + row.Detail)
+		} else {
+			row.Detail = sanitizeText(row.Detail + "; [pip] " + command.Detail)
 		}
 	}
-	if len(skipped) > 0 {
-		flagged = append(flagged, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
+
+	if layers.user.exempts || layers.system.exempts {
+		c.limitGate("uv age gate", StatusWEAK, ownExemption)
 	}
-	if len(flagged) > 0 {
-		c.report.add(StatusWEAK, EvidencePresent, "uv repo config override",
-			"project uv config override risk: "+strings.Join(flagged, ", "), rowMeta{})
-	} else {
-		c.absRow("uv repo config override", "no conflicting uv.toml or [tool.uv] at or above working directory")
+
+	c.checkUVIndex(layers)
+}
+
+// Only whole hours and days in simple uv spans are comparable here.
+// Keep other units and compound durations unconfirmed.
+var uvSpan = regexp.MustCompile(`^(?:([0-9]+) *(h|hours?|days?)|P([0-9]+)D)$`)
+
+func uvSpanHours(s string) (int, bool) {
+	m := uvSpan.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
 	}
+	n, err := strconv.ParseUint(m[1]+m[3], 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	if m[3] != "" || strings.HasPrefix(m[2], "day") {
+		n *= 24
+	}
+	return int(n), uint64(int(n)) == n
 }
 
 // gradeCutoffRow grades the age-gate cutoff val, read from srcPath. fromEnv
@@ -1121,9 +1030,8 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		return
 	}
 	// Relative span (e.g. "48 hours") for uv >= 0.9.17.
-	if isUV && strings.HasSuffix(val, " hours") {
-		hStr := strings.TrimSpace(strings.TrimSuffix(val, " hours"))
-		if h, err := strconv.Atoi(hStr); err == nil {
+	if isUV {
+		if h, parsed := uvSpanHours(val); parsed {
 			if ver != nil && ver.Less(policy.MustVersion("0.9.17")) {
 				c.report.add(StatusGAP, evidence, protection,
 					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17)", verStr, quoted),
@@ -1150,6 +1058,18 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 	if !ok || (!isUV && !pipClockOK(val)) {
 		c.report.add(StatusWEAK, evidence, protection,
 			fmt.Sprintf("%s has unparsed cutoff format; check manually", trust.Quote(srcPath)), rowMeta{})
+		return
+	}
+	// uv includes the named day, ending at the next local midnight.
+	// UTC midnight at its start cannot establish a sufficient wait.
+	if isUV && len(val) == len("2006-01-02") {
+		if !c.opts.Now.IsZero() && c.opts.Now.Sub(ts) < time.Duration(c.wantHours)*time.Hour {
+			c.report.add(StatusGAP, evidence, protection,
+				trust.Quote(srcPath)+" includes a day newer than the requested age window", rowMeta{class: ClassConfig})
+			return
+		}
+		c.report.add(StatusWEAK, evidence, protection,
+			trust.Quote(srcPath)+" includes the named day through the next local midnight. Check the effective cutoff manually", rowMeta{})
 		return
 	}
 	shown := ts.UTC().Format(time.RFC3339)
@@ -1209,11 +1129,13 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 	if s == "" {
 		return false
 	}
-	if isUV && strings.HasSuffix(s, " hours") {
-		if h, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(s, " hours"))); err == nil {
+	if isUV {
+		if h, ok := uvSpanHours(s); ok {
 			return h >= wantHours
 		}
-		return false
+		if len(s) == len("2006-01-02") {
+			return false // local end of day is unknown
+		}
 	}
 	if isPip && strings.HasPrefix(s, "P") {
 		days, ok := parsePipDurationDays(s, now)
@@ -1296,14 +1218,32 @@ func pipNoBinaryOverride(v string) bool {
 func (c *runCtx) checkPip() {
 	py, pyBin, hasPy := c.findTool("python3")
 	if hasPy && c.pipStartupBlocked(py) {
-		c.pipWithheld()
+		c.pipWithheld(pipSelector)
 		return
 	}
 	pipEnv := probe.PipChildEnv(c.childEnv)
+	var pip []string
+	absent := "pip not installed"
+	if hasPy {
+		cmd, note, why := c.pipCommand(py, pyBin, pipEnv)
+		if why != "" {
+			c.pipWithheld(why)
+			return
+		}
+		pip = cmd
+		if note != "" {
+			absent = "pip not found in Python's folders; " + note // a start file can name one more
+			defer func() {
+				for _, gate := range pipRows {
+					c.limitGate(gate, StatusWEAK, note)
+				}
+			}()
+		}
+	}
 	var pipVer *policy.Version
 	pipOK := false
 	if hasPy {
-		if out, ok := c.runTool(pyBin, pipEnv, "-m", "pip", "--version"); ok {
+		if out, ok := c.runTool(pyBin, pipEnv, append(pip, "pip", "--version")...); ok {
 			pipVer = probe.ParseMajorMinor(out)
 			pipOK = pipVer != nil
 			if pipOK {
@@ -1324,21 +1264,21 @@ func (c *runCtx) checkPip() {
 				}
 			}
 		}
-		c.absRow("pip source-build blocking", "pip not installed")
-		c.absRow("pip native age gate", "pip not installed")
+		c.absRow("pip source-build blocking", absent)
+		c.absRow("pip native age gate", absent)
 	} else {
 		// [config] can narrow the listing or isolate it from user files.
 		// Clear those selectors for the listing alone. Its output may
 		// contain credentials, so override pip's own file log as well.
 		listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
 			"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
-		cfgOut, cfgOK := c.runTool(pyBin, listEnv, "-m", "pip", "config", "list", "--log", "/dev/null")
+		cfgOut, cfgOK := c.runTool(pyBin, listEnv, append(pip, "pip", "config", "list", "--log", "/dev/null")...)
 		// Decision 52: pip reads PIP_ and then the name in any case
 		// (envcase.go), PIP_No_Binary too (ZFU2-7).
 		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", pipOnlyBinaryOverride)
 		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", pipNoBinaryOverride)
 		if v, conflict := pipOption(cfgOut, "global", "python"); cfgOK && (v != "" || conflict) {
-			c.pipWithheld()
+			c.pipWithheld(pipSelector)
 			return
 		}
 		switch {
@@ -1356,7 +1296,7 @@ func (c *runCtx) checkPip() {
 				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
 		case pipBlocksIndexSources(cfgOut):
 			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
-				"pip install has only-binary=:all: for index packages. Direct source paths and URLs can still run build code. Other commands such as pip lock have separate settings",
+				"pip install can run build code from direct paths and URLs. Index packages have only-binary=:all: set. Other commands such as pip lock have separate settings",
 				rowMeta{})
 		default:
 			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
@@ -1381,16 +1321,14 @@ func (c *runCtx) checkPip() {
 		} else if cfgOK {
 			// Tool readback succeeded: require global.uploaded-prior-to; never
 			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
-			if gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to"); conflict {
+			gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to")
+			if conflict {
 				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate", "pip reports conflicting global cutoffs; precedence unconfirmed", rowMeta{})
 			} else if gCut != "" {
 				if strings.HasPrefix(gCut, "P") {
 					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
 				} else {
 					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
-				}
-				if len(cfgOut) >= probe.ToolOutputLimit {
-					c.limitGate("pip native age gate", StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
 				}
 			} else if len(cfgOut) >= probe.ToolOutputLimit {
 				c.report.add(StatusGAP, EvidencePresent, "pip native age gate",
@@ -1403,6 +1341,9 @@ func (c *runCtx) checkPip() {
 				c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
 					fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
 					rowMeta{class: ClassConfig})
+			}
+			if len(cfgOut) >= probe.ToolOutputLimit && (gCut != "" || conflict) {
+				c.limitPipAge(StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
 			}
 			// A command cutoff can be decisive even when the global
 			// default is missing or conflicts across files.
@@ -1433,30 +1374,34 @@ func (c *runCtx) checkPip() {
 	}
 
 	if pipOK {
+		var other []string
 		for _, cmd := range []string{"pip", "pip3"} {
 			if i, path, _ := c.shellHit(cmd, nil); i >= 0 && (path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(py)) {
-				for _, name := range []string{"pip native age gate", "pip source-build blocking"} {
-					c.limitGate(name, StatusWEAK, "checked python3 -m pip; "+cmd+" on PATH may select a different installation")
-				}
-				break
+				other = append(other, cmd)
+			}
+		}
+		if len(other) != 0 {
+			detail := strings.Join(other, " and ") + " on PATH may select a different installation; checked python3 -m pip"
+			for _, name := range pipRows {
+				c.limitGate(name, StatusWEAK, detail)
 			}
 		}
 	}
 }
 
 func (c *runCtx) checkPoetry() {
-	_, poetryBin, hasPoetry := c.findTool("poetry")
+	launcher, _, hasPoetry := c.findTool("poetry")
 	if !hasPoetry {
 		c.absRow("poetry publish-age gate", "poetry not installed")
 		return
 	}
-	pvOut, pvOK := c.runTool(poetryBin, c.childEnv, "--no-plugins", "--version")
-	pv, pvStr, hasPV := probe.ExtractSemver(firstLine(pvOut))
-	if !pvOK || !hasPV {
+	pv := c.poetryVersion(launcher)
+	pvStr := "version unconfirmed"
+	if pv != nil {
+		pvStr = pv.String() + " in installation metadata"
+	}
+	if pv != nil && pv.Less(policy.MustVersion("2.4.0")) {
 		c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-			"poetry --version returned no version", rowMeta{class: ClassToolchain})
-	} else if pv.Less(policy.MustVersion("2.4.0")) {
-		c.report.add(StatusGAP, EvidenceParsed, "poetry publish-age gate",
 			fmt.Sprintf("poetry %s has no solver.min-release-age (added in poetry 2.4.0)", pvStr),
 			rowMeta{class: ClassToolchain})
 	} else {
@@ -1472,14 +1417,17 @@ func (c *runCtx) checkPoetry() {
 		_, poetryDir := c.pythonDirs()
 		pPath := filepath.Join(poetryDir, "config.toml")
 		data, ok := c.readUserFile(pPath)
-		pDays, hasPDays := findTOMLSectionInt(string(data), "solver", "min-release-age")
-		if ok && hasPDays && pDays >= wantDays {
+		pDays, valid := poetryAge(data, 0)
+		if ok && valid && pDays >= wantDays {
 			c.report.add(StatusWEAK, EvidencePresent, "poetry publish-age gate",
 				fmt.Sprintf("poetry %s and %s sets solver.min-release-age = %d day(s) (want >= %d; file presence check)", pvStr, trust.Quote(pPath), pDays, wantDays),
 				rowMeta{})
+			if poetryExempts(data) {
+				c.limitGate("poetry publish-age gate", StatusWEAK, ownExemption)
+			}
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-				fmt.Sprintf("poetry %s: %s missing active [solver] min-release-age >= %d", pvStr, trust.Quote(pPath), wantDays),
+				fmt.Sprintf("poetry %s: %s has no confirmed active [solver] min-release-age >= %d", pvStr, trust.Quote(pPath), wantDays),
 				rowMeta{class: ClassConfig})
 		}
 	}
@@ -1584,32 +1532,31 @@ func (c *runCtx) checkGo() {
 	queryEnv := append(c.childEnv[:len(c.childEnv):len(c.childEnv)], "TEST_TELEMETRY_DIR=/dev/null")
 	tcOut, tcOK := c.runTool(bin, queryEnv, "env", "GOTOOLCHAIN")
 	goEnv := append(queryEnv, "GOTOOLCHAIN=local")
-	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE")
-	vals := map[string]string{}
-	// The two commands are independent. A failed or truncated JSON
-	// answer tells us nothing about the file, even if some fields parsed.
-	jsonOK := ok && json.Unmarshal([]byte(out), &vals) == nil && vals != nil
-	if !jsonOK {
-		vals = nil
+	out, ok := c.runTool(bin, goEnv, "env", "-json", "GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOENV", "GOFLAGS", "GOROOT", "GO111MODULE", "GOWORK", "GOVERSION")
+	var vals map[string]string
+	var complete bool
+	if ok {
+		vals, complete = goSettings(out)
 	}
 	c.goRoot = vals["GOROOT"]
 	// Decision 39: sch apply keeps a value the go/env file sets. Where a weak
 	// value comes from there, the row says so: a re-run does not change it.
 	fileSets := map[string]bool{}
 	var data []byte
-	var inheritsPrivate, fileKnown bool
+	var fileKnown bool
 	envFile := probe.CleanAbsEnv(vals["GOENV"])
-	if !c.isRoot && envFile != "" {
+	if complete && !c.isRoot && envFile != "" {
 		// Only a missing file establishes that apply can supply every
 		// key. A refused or oversized file can already set any of them.
 		var err error
 		data, err = probe.ReadSmallFile(c.opts.Resolver, c.opts.Policy, envFile, maxConfigBytes)
 		fileKnown = err == nil || isNotExist(err)
 	}
+	// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. When
+	// both values match, name GONOSUMDB separately only if the file
+	// confirms a separate setting. The exemption still counts.
+	mayInherit := vals["GONOSUMDB"] == vals["GOPRIVATE"] && (!fileKnown || !goenv.HasValue(data, "GONOSUMDB"))
 	if fileKnown {
-		// Go defaults an absent or empty GONOSUMDB to GOPRIVATE. Explicit
-		// equal values still require changing both keys in the file.
-		inheritsPrivate = vals["GONOSUMDB"] == vals["GOPRIVATE"] && !goenv.HasValue(data, "GONOSUMDB")
 		for _, k := range goenv.Keys(data) {
 			fileSets[k] = true
 		}
@@ -1646,40 +1593,57 @@ func (c *runCtx) checkGo() {
 		badSumEnv = append(badSumEnv, "GO111MODULE")
 	}
 	var badSum []string
-	if vals["GOSUMDB"] != "sum.golang.org" {
+	if sum, known := vals["GOSUMDB"]; known && sum != "sum.golang.org" {
 		badSum = append(badSum, "GOSUMDB")
 	}
-	if vals["GONOSUMDB"] != "" && !inheritsPrivate {
+	if vals["GONOSUMDB"] != "" && !mayInherit {
 		badSum = append(badSum, "GONOSUMDB")
 	}
 	if vals["GOPRIVATE"] != "" {
 		badSum = append(badSum, "GOPRIVATE")
 	}
+	// A partial answer cannot prove safety. A setting it did report
+	// can still establish a configuration gap in its own right.
+	redirects, warning, note := c.goSelections(vals)
+	var reasons []string
+	evidence := EvidenceParsed
 	if len(badSumEnv) > 0 {
-		c.report.add(StatusGAP, EvidencePresent, "go checksum verification",
-			fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")),
-			rowMeta{class: ClassConfig})
-	} else if !jsonOK {
-		c.report.add(StatusGAP, EvidencePresent, "go checksum verification", "go env -json failed", rowMeta{class: ClassToolchain})
-	} else if vals["GO111MODULE"] == "off" {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"go reports GO111MODULE=off: GOPATH mode reads no go.sum and asks no checksum database; check go env and go/env",
-			rowMeta{class: ClassConfig})
-	} else if len(badSum) == 0 {
-		c.report.add(StatusOK, EvidenceParsed, "go checksum verification",
-			"go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
-	} else if !fileKnown {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"Go checksum settings differ, "+unknownSource, rowMeta{class: ClassConfig})
-	} else {
-		c.report.add(StatusGAP, EvidenceParsed, "go checksum verification",
-			"Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...),
-			rowMeta{class: ClassConfig})
+		evidence = EvidencePresent
+		reasons = append(reasons, fmt.Sprintf("caller environment weakens or exempts checksum verification via %s (value omitted)", strings.Join(badSumEnv, ", ")))
+	}
+	if vals["GO111MODULE"] == "off" {
+		reasons = append(reasons, "go reports GO111MODULE=off. GOPATH mode reads no go.sum and asks no checksum database. Check go env and go/env")
+	}
+	if len(badSum) > 0 {
+		reasons = append(reasons, "Check "+strings.Join(badSum, ", ")+" for checksum coverage. "+fix(badSum...))
+	}
+	reasons = append(reasons, redirects...)
+	const gate = "go checksum verification"
+	const incomplete = "go env -json failed or was incomplete"
+	switch {
+	case len(reasons) > 0:
+		if !complete {
+			reasons = append(reasons, incomplete)
+		}
+		c.report.add(StatusGAP, evidence, gate, strings.Join(reasons, "; "), rowMeta{class: ClassConfig})
+	case !complete:
+		c.report.add(StatusGAP, EvidencePresent, gate, incomplete, rowMeta{class: ClassToolchain})
+	default:
+		c.report.add(StatusOK, EvidenceParsed, gate, "go reports GOSUMDB='sum.golang.org' with no GONOSUMDB/GOPRIVATE exemption", rowMeta{})
+	}
+	if warning != "" {
+		c.limitGate(gate, StatusWEAK, warning)
+	}
+	if note != "" {
+		c.limitGate(gate, StatusOK, note)
 	}
 	// Only the final linefeed belongs to the command. Go preserves
 	// whitespace in a file value, including the CR in a CRLF file.
 	tc := strings.TrimSuffix(tcOut, "\n")
-	if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
+	if tcOK && tc == "" && goPredatesSwitching(vals["GOVERSION"]) {
+		c.report.add(StatusNA, EvidenceByDesign, "go toolchain switching",
+			"This Go predates toolchain switching (introduced in Go 1.21)", rowMeta{})
+	} else if ev, ok := c.env["GOTOOLCHAIN"]; ok && nonLocalGoToolchain(ev) {
 		c.report.add(StatusGAP, EvidencePresent, "go toolchain switching",
 			"caller environment overrides GOTOOLCHAIN (value omitted; want 'local')",
 			rowMeta{class: ClassConfig})
@@ -1711,7 +1675,6 @@ func (c *runCtx) checkComposer() {
 		c.absRow("composer audit blocking", "composer not installed")
 		c.absRow("composer publish-age gate", "composer not installed")
 		c.absRow("composer lifecycle scripts blocked", "composer not installed")
-		c.absRow("composer repo config override", "composer not installed")
 		return
 	}
 	// Match only a tested build and inspect local data. A successful
@@ -1769,11 +1732,10 @@ func (c *runCtx) checkComposer() {
 			row := &c.report.Rows[i]
 			if row.Status == StatusOK {
 				row.Status = StatusWEAK
-				row.Detail = identity + ": local setting present, enforcement unconfirmed"
+				row.Detail = "Local setting found, enforcement unconfirmed. " + identity + ". " + row.Detail
 			}
 		}
 	}
-	c.checkComposerProject()
 }
 
 func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composerFileSettings) {
@@ -1799,7 +1761,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 	auditConflicts := composerAuditConflicts(c.env, ver)
 	if ver != nil && ver.Less(policy.MustVersion("2.9.0")) {
 		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
-			fmt.Sprintf("composer %s lacks audit.block-insecure/block-abandoned (needs >= 2.9.0)", verStr),
+			fmt.Sprintf("composer %s lacks audit.block-insecure (needs >= 2.9.0)", verStr),
 			rowMeta{class: ClassToolchain})
 	} else if invalid != "" {
 		c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking",
@@ -1814,16 +1776,16 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 			rowMeta{class: ClassConfig})
 	} else if ver == nil {
 		if fileSettings.auditGapAcrossReaders(c.env) {
-			c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking", "unrecognized build and no tested audit policy would confirm both blocking settings", rowMeta{class: ClassConfig})
+			c.report.add(StatusGAP, EvidenceStatic, "composer audit blocking", "unrecognized build and no tested audit policy would confirm blocking for security advisories", rowMeta{class: ClassConfig})
 		} else {
 			c.report.add(StatusWEAK, EvidenceStatic, "composer audit blocking", "cannot determine audit policy support for an unrecognized Composer build or wrapper", rowMeta{})
 		}
 	} else {
 		status := fileSettings.auditStatus(c.env, ver)
-		detail := "blocking for security advisories and abandoned packages is not confirmed in this session"
+		detail := "blocking for security advisories is not confirmed in this session"
 		meta := rowMeta{class: ClassConfig}
 		if status == StatusOK {
-			detail = "blocking for security advisories and abandoned packages is configured"
+			detail = "blocking for security advisories is on (abandoned packages are not judged)"
 			meta = rowMeta{}
 		} else if status == StatusWEAK {
 			detail = "audit blocking has exceptions or rules that need review (names omitted)"
@@ -1946,33 +1908,6 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 	}
 }
 
-func (c *runCtx) checkComposerProject() {
-	hits, skipped := c.walkUpFiles("composer.json")
-	if len(hits) == 0 && len(skipped) == 0 {
-		c.absRow("composer repo config override", "no composer.json at or above working directory")
-	} else {
-		var flagged []string
-		for _, f := range hits {
-			keys, uncertain := scanComposerJSONOverrides(f.data)
-			if len(keys) > 0 {
-				flagged = append(flagged, fmt.Sprintf("%s (%s)", trust.Quote(f.path), strings.Join(keys, ", ")))
-			} else if uncertain {
-				flagged = append(flagged, fmt.Sprintf("%s (unparsed JSON; not judged)", trust.Quote(f.path)))
-			}
-		}
-		if len(skipped) > 0 {
-			flagged = append(flagged, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
-		}
-		if len(flagged) > 0 {
-			c.report.add(StatusWEAK, EvidencePresent, "composer repo config override",
-				"project composer.json override risk (values omitted): "+strings.Join(flagged, "; "), rowMeta{})
-		} else {
-			c.report.add(StatusOK, EvidencePresent, "composer repo config override",
-				fmt.Sprintf("checked %d composer.json file(s); no override keys found", len(hits)), rowMeta{})
-		}
-	}
-}
-
 // Composer merges auth.json as configuration. Accept normal authentication. A second policy source can
 // override entire groups.
 func (c *runCtx) composerAuthCompatible(dir string) bool {
@@ -2076,7 +2011,7 @@ func composerAuditConflicts(env map[string]string, ver policy.Version) []string 
 			bad = append(bad, key)
 		}
 	}
-	for _, key := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_ABANDONED_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK", "COMPOSER_SECURITY_BLOCKING_ABANDONED"} {
+	for _, key := range []string{"COMPOSER_POLICY_ADVISORIES_BLOCK", "COMPOSER_POLICY_MALWARE_BLOCK"} {
 		if composerOptionApplies(key, ver, env) && isComposerFalsy(env[key]) {
 			bad = append(bad, key)
 		}
@@ -2141,35 +2076,6 @@ func parseComposerJSONCooldownIgnores(cd map[string]any) (count int, wildcard bo
 		}
 	}
 	return count, wildcard
-}
-
-func scanComposerJSONOverrides(data []byte) (keys []string, uncertain bool) {
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
-		return nil, true
-	}
-	found := map[string]bool{}
-	if _, ok := doc["scripts"]; ok {
-		found["scripts"] = true
-	}
-	if rawCfg, ok := doc["config"]; ok {
-		cfg, ok := rawCfg.(map[string]any)
-		if !ok {
-			uncertain = true
-		} else {
-			for _, k := range []string{"allow-plugins", "audit", "policy", "secure-http"} {
-				if _, has := cfg[k]; has {
-					found[k] = true
-				}
-			}
-		}
-	}
-	for _, k := range []string{"allow-plugins", "audit", "policy", "scripts", "secure-http"} {
-		if found[k] {
-			keys = append(keys, k)
-		}
-	}
-	return keys, uncertain
 }
 
 func isComposerFalsy(v string) bool {
@@ -2244,28 +2150,61 @@ func missingComposerSkipEvents(raw string) []string {
 
 // ---- 9. bundler ----
 
+// gemEnv is GEM_HOME and GEM_PATH for the question to bundle: RubyGems
+// starts the newest Bundler that it finds in their folders, whichever bundle
+// is on PATH (MEASURED), so without them the answer is for a copy that the
+// shell does not run (decision 67). A project's folder is left out: verify
+// runs no project code (decision 66). project tells that one holds a Bundler.
+func (c *runCtx) gemEnv() (env []string, project bool) {
+	for _, k := range []string{"GEM_HOME", "GEM_PATH"} {
+		v, set := c.env[k]
+		if !set {
+			continue
+		}
+		var keep []string
+		for _, d := range strings.Split(v, ":") {
+			if d == "" { // in GEM_PATH: the usual folders too
+				keep = append(keep, d)
+				continue
+			}
+			if !strings.HasPrefix(d, "/") {
+				d = filepath.Join(c.opts.WorkDir, d)
+			}
+			d = filepath.Clean(d)
+			if !strings.HasPrefix(d, "/") { // the working directory is not known
+				project = true
+				continue
+			}
+			if !c.projectDir(d) {
+				keep = append(keep, hostJoin(c.rootHost, d))
+				continue
+			}
+			f, _ := c.shellFile(filepath.Join(d, "specifications"), 4096)
+			project = project || len(f.Names) == 4096 ||
+				slices.ContainsFunc(f.Names, func(n string) bool { return strings.HasPrefix(n, "bundler-") })
+		}
+		env = append(env, k+"="+strings.Join(keep, ":"))
+	}
+	return env, project
+}
+
 func (c *runCtx) checkBundler() {
 	_, bin, ok := c.findTool("bundle")
 	if !ok {
-		c.absRow("bundler lockfile pinning", "bundler not installed")
 		c.absRow("bundler publish-age gate", "bundler not installed")
-		c.absRow("bundler local config override", "bundler not installed")
 		return
 	}
-	verOut, verOK := c.runTool(bin, c.childEnv, "--version")
+	gems, project := c.gemEnv()
+	if project {
+		for _, p := range bundlerRows {
+			c.report.add(StatusGAP, EvidencePresent, p, d66Detail("bundle", "from a project directory"), rowMeta{class: ClassConfig})
+		}
+		return
+	}
+	verOut, verOK := c.runTool(bin, append(slices.Clone(c.childEnv), gems...), "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
 	cfgData, hasCfg := c.readUserFile(filepath.Join(c.opts.Home, ".bundle", "config"))
 	cfgStr := string(cfgData)
-	if ev, hasEv := c.env["BUNDLE_FROZEN"]; hasEv && strings.TrimSpace(ev) != "" && isComposerFalsy(ev) {
-		c.report.add(StatusGAP, EvidencePresent, "bundler lockfile pinning",
-			"caller environment disables frozen mode via BUNDLE_FROZEN (value omitted)", rowMeta{class: ClassConfig})
-	} else if hasCfg && strings.EqualFold(parseYAMLKeyVal(cfgStr, "BUNDLE_FROZEN"), "true") {
-		c.report.add(StatusWEAK, EvidencePresent, "bundler lockfile pinning",
-			"~/.bundle/config sets BUNDLE_FROZEN: true (file presence check; Ruby still runs extconf.rb on native gems)", rowMeta{})
-	} else {
-		c.report.add(StatusGAP, EvidencePresent, "bundler lockfile pinning",
-			"~/.bundle/config missing BUNDLE_FROZEN: true; run sch apply", rowMeta{class: ClassConfig})
-	}
 	wantBundlerDays := policy.BundlerCooldownDays(c.wantHours)
 	cdVal := parseYAMLKeyVal(cfgStr, "BUNDLE_COOLDOWN")
 	cdDays, cdErr := strconv.Atoi(cdVal)
@@ -2293,22 +2232,47 @@ func (c *runCtx) checkBundler() {
 		c.report.add(StatusGAP, EvidencePresent, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s: ~/.bundle/config missing BUNDLE_COOLDOWN >= %d day(s)", verStr, wantBundlerDays), rowMeta{class: ClassConfig})
 	}
-	if hits, skipped := c.walkUpFiles(filepath.Join(".bundle", "config")); len(hits) > 0 || len(skipped) > 0 {
-		var ps []string
-		for _, f := range hits {
-			ps = append(ps, trust.Quote(f.path))
-		}
-		if len(skipped) > 0 {
-			ps = append(ps, "untrusted/unreadable ancestor(s) not judged: "+summarizeList(skipped, 4))
-		}
-		c.report.add(StatusWEAK, EvidencePresent, "bundler local config override",
-			"project .bundle/config override risk: "+strings.Join(ps, ", "), rowMeta{})
-	} else {
-		c.absRow("bundler local config override", "no project .bundle/config at or above working directory")
+	if hasCfg && bundleMirror.MatchString(cfgStr) {
+		c.limitGate("bundler publish-age gate", StatusWEAK, ownRegistry)
 	}
 }
 
 // ---- 10. cargo, deno, maven, gradle, nuget ----
+
+// cargo-cooldown takes an integer and a full unit name. Abbreviations
+// accepted by Composer (for example 7d) are rejected by cargo-cooldown.
+// Return zero for a disabled or unconfirmed duration.
+func cargoPeriodSeconds(value string) uint64 {
+	parts := strings.Fields(value)
+	if len(parts) != 2 {
+		return 0
+	}
+	n, err := strconv.ParseUint(strings.TrimPrefix(parts[0], "+"), 10, 64)
+	if err != nil {
+		return 0
+	}
+	var unit uint64
+	switch parts[1] {
+	case "second", "seconds":
+		unit = 1
+	case "minute", "minutes":
+		unit = 60
+	case "hour", "hours":
+		unit = 3600
+	case "day", "days":
+		unit = 86400
+	case "week", "weeks":
+		unit = 7 * 86400
+	case "month", "months":
+		unit = 30 * 86400
+	default:
+		return 0
+	}
+	if n > ^uint64(0)/unit {
+		return 0
+	}
+	return n * unit
+}
 
 func (c *runCtx) checkCargo() {
 	if _, _, ok := c.findTool("cargo"); !ok {
@@ -2327,17 +2291,17 @@ func (c *runCtx) checkCargo() {
 		return
 	}
 	if data, ok := c.readUserFile(cp); ok {
-		rawAge := findTOMLSectionString(string(data), "registry", "global-min-publish-age")
-		if sec, sok := parseComposerPeriodSeconds(rawAge); sok && sec >= c.wantHours*3600 {
+		rawAge := readTableSettings(string(data), true, "registry").text("registry.global-min-publish-age")
+		if sec := cargoPeriodSeconds(rawAge); sec >= uint64(c.wantHours)*3600 {
 			// Cargo reads its own age setting from config.toml. Only the
 			// separate cargo-cooldown command consumes this file.
 			c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-				fmt.Sprintf("%s sets a %dh window, but nothing in force reads it. Only cargo-cooldown uses this file. Its wrapper is planned for Phase 3.", trust.Quote(cp), sec/3600),
+				fmt.Sprintf("cooldown.toml sets %dh, but nothing in force reads it. The cargo-cooldown command alone uses %s. Its wrapper is planned for Phase 3.", sec/3600, trust.Quote(cp)),
 				rowMeta{class: ClassToolchain})
 			return
 		}
 		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-			fmt.Sprintf("%s missing active [registry] global-min-publish-age >= %dh; run sch apply", trust.Quote(cp), c.wantHours),
+			fmt.Sprintf("%s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run sch apply", trust.Quote(cp), c.wantHours),
 			rowMeta{class: ClassConfig})
 		return
 	}
@@ -2353,16 +2317,12 @@ func (c *runCtx) checkCargo() {
 // allow, and two test hooks cargo reads in release builds: the time it takes
 // as now, and another crates.io index.
 func (c *runCtx) cargoAgeEnvOff() []string {
-	short := func(v string) bool {
-		sec, ok := parseComposerPeriodSeconds(v)
-		return !ok || sec < c.wantHours*3600
-	}
 	var bad []string
 	for k, v := range c.env {
 		switch {
 		case v == "":
 		case k == "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", strings.HasPrefix(k, "CARGO_REGISTRIES_") && strings.HasSuffix(k, "_MIN_PUBLISH_AGE"):
-			if short(v) {
+			if cargoPeriodSeconds(v) < uint64(c.wantHours)*3600 {
 				bad = append(bad, k)
 			}
 		case k == "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE":
@@ -2419,12 +2379,13 @@ func (c *runCtx) checkMavenGradleNuget() {
 			gHome = gh
 		}
 		p := filepath.Join(gHome, "init.d", "supply-chain-security.gradle")
-		if _, ok := c.readUserFile(p); ok {
+		data, ok := c.readUserFile(p)
+		if ok && render.MatchesGradleInit(data) {
 			c.report.add(StatusWEAK, EvidencePresent, "gradle HTTPS-only repos",
-				fmt.Sprintf("%s present (file presence check)", trust.Quote(p)), rowMeta{})
+				fmt.Sprintf("%s matches the sch init script. Gradle execution and coverage unconfirmed", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "gradle HTTPS-only repos",
-				fmt.Sprintf("%s missing; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("cannot confirm the sch init script at %s. Check missing, unreadable or custom content", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
 	}
 
@@ -2460,17 +2421,11 @@ var (
 )
 
 func mavenHasFailChecksumPolicy(data []byte) bool {
-	if selfcheck.Classify(selfcheck.Maven, data) == selfcheck.Ours {
-		return true
-	}
 	clean := xmlCommentRe.ReplaceAllString(string(data), "")
 	return mvnFailRe.MatchString(clean) && !mvnWeakRe.MatchString(clean)
 }
 
 func nugetConfigHardened(data []byte) bool {
-	if selfcheck.Classify(selfcheck.NuGet, data) == selfcheck.Ours {
-		return true
-	}
 	clean := xmlCommentRe.ReplaceAllString(string(data), "")
 	return (nugetSigRe.MatchString(clean) || nugetSigRevRe.MatchString(clean)) && strings.Contains(clean, "<trustedSigners>") && nugetClearRe.MatchString(clean)
 }
@@ -2498,26 +2453,6 @@ func parsePosFloat(s string) (float64, error) {
 		return 0, fmt.Errorf("invalid number")
 	}
 	return f, nil
-}
-
-func findTOMLString(body, key string) string {
-	for _, m := range tomlStrRe.FindAllStringSubmatch(body, -1) {
-		if m[1] == key {
-			return m[2]
-		}
-	}
-	return ""
-}
-
-func findTOMLInt(body, key string) (int, bool) {
-	for _, m := range tomlIntRe.FindAllStringSubmatch(body, -1) {
-		if m[1] == key {
-			if n, err := strconv.Atoi(m[2]); err == nil {
-				return n, true
-			}
-		}
-	}
-	return 0, false
 }
 
 func parseYAMLKeyVal(body, key string) string {
@@ -2558,78 +2493,6 @@ func parseIniSectionVal(body, section, key string) string {
 	return val
 }
 
-func findTOMLSectionInt(body, section, key string) (int, bool) {
-	cur := ""
-	var out int
-	found := false
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || t[0] == '#' {
-			continue
-		}
-		if t[0] == '[' {
-			hdr := t
-			if ci := strings.IndexByte(hdr, '#'); ci >= 0 {
-				hdr = strings.TrimSpace(hdr[:ci])
-			}
-			if strings.HasSuffix(hdr, "]") {
-				cur = strings.TrimSpace(hdr[1 : len(hdr)-1])
-				continue
-			}
-		}
-		if cur != section {
-			continue
-		}
-		k, v, ok := strings.Cut(t, "=")
-		if !ok || strings.TrimSpace(k) != key {
-			continue
-		}
-		if ci := strings.IndexByte(v, '#'); ci >= 0 {
-			v = v[:ci]
-		}
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			out = n
-			found = true
-		}
-	}
-	return out, found
-}
-
-func findTOMLSectionString(body, section, key string) string {
-	cur := ""
-	out := ""
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || t[0] == '#' {
-			continue
-		}
-		if t[0] == '[' {
-			hdr := t
-			if ci := strings.IndexByte(hdr, '#'); ci >= 0 {
-				hdr = strings.TrimSpace(hdr[:ci])
-			}
-			if strings.HasSuffix(hdr, "]") {
-				cur = strings.TrimSpace(hdr[1 : len(hdr)-1])
-				continue
-			}
-		}
-		if cur != section {
-			continue
-		}
-		k, v, ok := strings.Cut(t, "=")
-		if !ok || strings.TrimSpace(k) != key {
-			continue
-		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && v[0] == '"' {
-			if end := strings.IndexByte(v[1:], '"'); end >= 0 {
-				out = v[1 : 1+end]
-			}
-		}
-	}
-	return out
-}
-
 var (
 	plainYAMLColonRe  = regexp.MustCompile(`^([A-Za-z0-9_.-]+)[ \t]*:(?:[ \t]+(.*)|[ \t]*)$`)
 	plainYAMLWSRe     = regexp.MustCompile(`^([A-Za-z0-9_.-]+)[ \t]+(.*)$`)
@@ -2647,7 +2510,7 @@ func isYAMLBlockHeader(rest string) bool {
 	return s[0] == '|' || s[0] == '>'
 }
 
-// scanYAMLOrRCKeys scans project .yarnrc.yml / .yarnrc / pnpm-workspace.yaml
+// scanYAMLOrRCKeys scans a .yarnrc.yml, .yarnrc or pnpm-workspace.yaml
 // using a strict positive allowlist (docs/verify.md, P2B2-5, P2B3-1): any NUL
 // byte, Unicode line separator (U+0085, U+2028, U+2029), `# yarn lockfile v1`,
 // flow braces, YAML tag (`!`), explicit key (`?`), anchor/alias (`&`/`*`),

@@ -3,40 +3,171 @@
 package verify
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/render"
 )
 
-func TestProjectLimits(t *testing.T) {
-	for _, tc := range []struct{ file, data, gate, grade string }{
-		{"package.json", `{"scripts":{"postinstall":"TestMarker928"}}`, "yarn lifecycle scripts blocked", StatusGAP},
-		{"package.json", `{"dependenciesMeta":{"TestMarker928":{"built":true}}}`, "yarn lifecycle scripts blocked", StatusGAP},
-		{"package.json", `{"dependenciesMeta":{"TestMarker928":{"built":false}},"scripts":{"test":"TestMarker928"}}`, "yarn lifecycle scripts blocked", StatusOK},
-		{"package.json", `{"packageManager":"yarn@4.9.4"}`, "yarn age gate", StatusWEAK},
-		{"package.json", `{"packageManager":"yarn@4.19.0+sha512.TestMarker928"}`, "yarn age gate", StatusOK},
-		{"package.json", `{TestMarker928`, "yarn age gate", StatusWEAK},
-		{".npmrc", "@TestMarker928:registry=https://TestMarker928/", "npm age gate", StatusWEAK},
-		{".npmrc", "registry=https://TestMarker928/", "npm age gate", StatusWEAK},
-		{".npmrc", "color=true", "npm age gate", StatusOK},
-		{"pnpm-workspace.yaml", "registry: https://TestMarker928/", "pnpm age gate", StatusWEAK},
-		{"pnpm-workspace.yaml", "registries:\n  default: https://TestMarker928/", "pnpm age gate", StatusWEAK},
-	} {
-		t.Run(tc.gate+" "+tc.grade, func(t *testing.T) {
-			s := d631All(t)
-			s.files["/work/ws/"+tc.file] = tc.data
-			r, _ := d631Run(t, s)
-			assertCountInvariant(t, r)
-			if row := findRow(t, r, tc.gate); row.Status != tc.grade {
-				t.Errorf("%+v", row)
+// hostileProject switches off every protection that a project's files can
+// reach, in the project and in a folder above it.
+func hostileProject() map[string]string {
+	files := map[string]string{
+		"package.json":             `{"name":"demo","packageManager":"yarn@4.9.4","devEngines":{"packageManager":{"name":"pnpm","version":"9.0.0"}},"workspaces":["pkg/*"],"scripts":{"preinstall":"x","postinstall":"x"},"dependenciesMeta":{"demo":{"built":true}},"trustedDependencies":["demo"]}`,
+		".npmrc":                   "ignore-scripts=false\nmin-release-age=0\nbefore=null\nregistry=https://example.invalid/\nminimum-release-age=0\nglobal-pnpmfile=x.cjs\n",
+		".yarnrc.yml":              "ignorePath: false\nyarnPath: ./x.cjs\nplugins: [./x.cjs]\nenableScripts: true\nnpmMinimalAgeGate: 0\nnpmPreapprovedPackages: ['*']\ninjectEnvironmentFiles: [.env]\n",
+		".yarnrc":                  "yarn-path \"./x.cjs\"\nignore-scripts false\n",
+		"yarn.lock":                "",
+		"pnpm-workspace.yaml":      "minimumReleaseAge: 0\nminimumReleaseAgeExclude: ['*']\nminimumReleaseAgeStrict: false\nignoreScripts: false\ndangerouslyAllowAllBuilds: true\nblockExoticSubdeps: false\nregistries: {default: 'https://example.invalid/'}\n",
+		".pnpmfile.cjs":            "module.exports = {}\n",
+		".pnpmfile.mjs":            "export default {}\n",
+		"bunfig.toml":              "[install]\nignoreScripts = false\nminimumReleaseAge = 0\n",
+		"uv.toml":                  "no-build = false\nexclude-newer = \"2100-01-01\"\n",
+		"pyproject.toml":           "[project]\nname = 'demo'\n[tool.uv]\nno-build = false\nexclude-newer = '2100-01-01'\n",
+		"poetry.toml":              "[solver]\nmin-release-age = 0\n[installer]\nno-binary = ':all:'\n",
+		"pip.conf":                 "[global]\nonly-binary = :none:\n",
+		"composer.json":            `{"config":{"allow-plugins":true,"policy":false},"scripts":{"post-install-cmd":"x"},"repositories":[{"type":"composer","url":"https://example.invalid"}]}`,
+		".bundle/config":           "---\nBUNDLE_COOLDOWN: \"0\"\nBUNDLE_FROZEN: \"false\"\n",
+		"Gemfile":                  "source 'https://example.invalid'\n",
+		".cargo/config.toml":       "[registry]\nglobal-min-publish-age = '0'\n",
+		"deno.json":                `{"minimumDependencyAge":0}`,
+		"go.mod":                   "module demo\ntoolchain go1.99.0\n",
+		"nuget.config":             "<configuration/>",
+		"mvnw":                     "",
+		".env":                     "BUN_CONFIG_REGISTRY=https://example.invalid/\n",
+		".env.local":               "",
+		".env.production":          "",
+		".env.production.local":    "",
+		"Directory.Build.props":    "<Project/>",
+		"Directory.Build.targets":  "<Project/>",
+		"Directory.Packages.props": "<Project/>",
+		".mvn/extensions.xml":      "<extensions/>",
+	}
+	return files
+}
+
+// No project changes a row or the exit code (docs/v3/README.md).
+func TestProjectChangesNothing(t *testing.T) {
+	run := func(files map[string]string, dir string) Report {
+		s := projectSession(t)
+		s.workDir = "/work/ws/src"
+		s.files["/work/ws/src/file"] = ""
+		for name, body := range files {
+			s.files[dir+name] = body
+		}
+		r, _ := d631Run(t, s)
+		assertCountInvariant(t, r)
+		return r
+	}
+	want := run(nil, "")
+	if len(want.Rows) < 30 || want.Result.OK == 0 {
+		t.Fatalf("control: %d rows, %+v", len(want.Rows), want.Result)
+	}
+	var out strings.Builder
+	FormatTable(&out, want, FormatOptions{})
+	if !strings.HasSuffix(out.String(), "\nThese are your own defaults. A project can change them. sch verify found none of the files\nit knows for that, in this folder or above it.\n") {
+		t.Errorf("the report does not say what it leaves out: %q", out.String())
+	}
+	for _, dir := range []string{"/work/ws/src/", "/work/ws/", "/work/"} {
+		got := run(hostileProject(), dir)
+		for i, r := range got.Rows {
+			if i >= len(want.Rows) || r != want.Rows[i] {
+				t.Errorf("%s: %+v, want %+v", dir, r, want.Rows[i])
 			}
-			for _, row := range r.Rows {
-				if strings.Contains(row.Detail, "TestMarker928") {
-					t.Errorf("exposed project data in %s", row.Protection)
-				}
+		}
+		if len(got.Rows) != len(want.Rows) || got.ExitCode(true, "any") != want.ExitCode(true, "any") {
+			t.Errorf("%s: %d rows, want %d", dir, len(got.Rows), len(want.Rows))
+		}
+	}
+}
+
+// sch verify names the files with which a project can do so.
+func TestProjectFilesNamed(t *testing.T) {
+	run := func(dir, wd string, files map[string]string) (Report, string) {
+		s := projectSession(t)
+		s.workDir = wd
+		s.files["/work/ws/src/file"] = ""
+		for name, body := range files {
+			s.files[dir+name] = body
+		}
+		r, _ := d631Run(t, s)
+		var out strings.Builder
+		FormatTable(&out, r, FormatOptions{})
+		_, end, _ := strings.Cut(out.String(), "These are your own defaults.")
+		return r, end
+	}
+	// Those of hostileProject that are not on the list: what a tool locks, its
+	// recipes and programs, and a file that pip does not look for in a project.
+	other := []string{"yarn.lock", "Gemfile", "go.mod", "mvnw", "pip.conf"}
+	project := hostileProject()
+	for _, dir := range []string{"/work/ws/src/", "/work/ws/", "/work/"} {
+		r, end := run(dir, "/work/ws/src", project)
+		var got []string
+		for _, f := range r.ProjectFiles {
+			name, ok := strings.CutPrefix(f.Path, dir)
+			if _, there := project[name]; !ok || !there || len(f.Tools) == 0 || slices.Contains(got, name) {
+				t.Errorf("%s: names %+v", dir, f)
 			}
-		})
+			got = append(got, name)
+			if want := map[string]string{".npmrc": "npm, pnpm, Yarn, Bun, Deno", "package.json": "npm, pnpm, Yarn, Bun, Corepack"}[name]; want != "" && strings.Join(f.Tools, ", ") != want {
+				t.Errorf("%+v, want %s", f, want)
+			}
+		}
+		for name := range project {
+			if slices.Contains(got, name) == slices.Contains(other, name) {
+				t.Errorf("%s: %s named: %v", dir, name, slices.Contains(got, name))
+			}
+		}
+		if dir != "/work/ws/src/" && !strings.Contains(end, "\n  "+dir+".npmrc ") || dir == "/work/ws/src/" && !strings.Contains(end, "\n  .npmrc ") {
+			t.Errorf("%s: %q", dir, end)
+		}
+	}
+
+	// The person's own files in HOME are the defaults themselves.
+	own := map[string]string{".npmrc": "", ".yarnrc.yml": "", ".yarnrc": "", ".bundle/config": "", ".cargo/config.toml": "", "package.json": "{}"}
+	for _, wd := range []string{"/home/u", "/home/u/code/shop"} {
+		s := map[string]string{"code/shop/file": ""}
+		for name := range own {
+			s[name] = own[name]
+		}
+		r, _ := run("/home/u/", wd, s)
+		if len(r.ProjectFiles) != 1 || r.ProjectFiles[0].Path != "/home/u/package.json" {
+			t.Errorf("%s: %+v", wd, r.ProjectFiles)
+		}
+	}
+
+	// A folder of that name is no settings file, a long list is cut, and a
+	// folder name cannot draw on the terminal.
+	r, _ := run("/work/ws/src/", "/work/ws/src", map[string]string{"uv.toml/x": ""})
+	if r.ProjectFiles == nil || len(r.ProjectFiles) != 0 {
+		t.Errorf("%+v", r.ProjectFiles)
+	}
+	many := map[string]string{}
+	for _, d := range []string{"", "a/", "a/b/"} {
+		for _, name := range []string{".npmrc", ".yarnrc", "uv.toml", "poetry.toml", "deno.json", "package.json", "composer.json", "bunfig.toml"} {
+			many[d+name] = ""
+		}
+	}
+	if r, end := run("/work/ws/", "/work/ws/a/b", many); len(r.ProjectFiles) != 24 || !strings.HasSuffix(end, "\n  and 4 more, all of them in --json\n") {
+		t.Errorf("%d files, %q", len(r.ProjectFiles), end)
+	}
+	if r, end := run("/work/e\x1b[31mvil\n/", "/work/e\x1b[31mvil\n/sub", map[string]string{"uv.toml": "", "sub/x": ""}); len(r.ProjectFiles) != 1 ||
+		strings.ContainsAny(r.ProjectFiles[0].Path, "\x1b\n") || !strings.Contains(end, "\n  /work/evil /uv.toml ") {
+		t.Errorf("%+v, %q", r.ProjectFiles, end)
+	}
+
+	// Too deep to look at everything: found nothing is no answer.
+	for depth, known := range map[int]bool{63: true, 64: false} {
+		wd := strings.Repeat("/d", depth)
+		if r, _ := run(wd, wd, map[string]string{"/file": ""}); (r.ProjectFiles != nil) != known {
+			t.Errorf("%d folders: %+v", depth, r.ProjectFiles)
+		}
+	}
+
+	// No known folder: say that nothing was looked for.
+	if r, end := run("/work/ws/", "-", project); r.ProjectFiles != nil || end != " A project can change them, and sch verify did not look for one.\n" {
+		t.Errorf("%+v, %q", r.ProjectFiles, end)
 	}
 }
 
@@ -53,7 +184,7 @@ func TestComposerOperationsEvent(t *testing.T) {
 }
 
 func TestPipShellMismatch(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.files["/opt/python/bin/pip"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, d631With(s, map[string]string{"PATH": "/opt/python/bin:/usr/bin"}))
 	if row := findRow(t, r, "pip native age gate"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "python3 -m pip") {
@@ -65,7 +196,7 @@ func TestPipShellMismatch(t *testing.T) {
 }
 
 func TestSeparatePipWithoutModule(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.tools["python3"] = map[string]string{}
 	s.files["/usr/bin/pip3"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, s)
@@ -80,7 +211,7 @@ func TestSeparatePipWithoutModule(t *testing.T) {
 }
 
 func TestProjectPythonTakesPrecedenceOverSeparatePip(t *testing.T) {
-	s := d631All(t)
+	s := projectSession(t)
 	s.files["/work/ws/node_modules/.bin/python3"] = "#!/bin/sh\n"
 	s.files["/usr/bin/pip3"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, d631With(s, map[string]string{"PATH": "/work/ws/node_modules/.bin:/usr/bin"}))
@@ -96,284 +227,60 @@ func TestProjectPythonTakesPrecedenceOverSeparatePip(t *testing.T) {
 	}
 }
 
-func TestYarnProjectBoundary(t *testing.T) {
-	const script = `{"scripts":{"postinstall":"TestMarker928"}}`
-	const approval = `{"dependenciesMeta":{"sample":{"built":true}}}`
-	const workspace = `{"workspaces":["ws"],"scripts":{"install":"TestMarker928"}}`
+func TestPipPathKeepsReasons(t *testing.T) {
+	const fixed = "global.uploaded-prior-to='2026-12-06T00:00:00Z'\ninstall.only-binary=':all:'\n"
 	for _, tc := range []struct {
-		name, parent, child, lock, grade string
+		name, config, installed, mismatch string
 	}{
-		{"clean", "{}", "{}", "/work/ws", StatusOK},
-		{"outer script", script, "{}", "/work/ws", StatusOK},
-		{"outer approval", approval, "{}", "/work/ws", StatusOK},
-		{"outer workspaces", workspace, "{}", "/work/ws", StatusOK},
-		{"outer invalid", "{", "{}", "/work/ws", StatusOK},
-		{"active script", "{}", script, "/work/ws", StatusGAP},
-		{"active approval", "{}", approval, "/work/ws", StatusGAP},
-		{"workspace root", workspace, "{}", "/work", StatusGAP},
-		{"workspace child", `{"workspaces":["ws"]}`, script, "/work", StatusGAP},
-		{"uninspected workspaces", `{"workspaces":["ws"]}`, "{}", "/work", StatusWEAK},
-		{"before first install", "{}", script, "", StatusGAP},
+		{"same directory", fixed, "pip pip3", ""},
+		{"pip elsewhere", fixed, "pip3", "pip"},
+		{"pip3 elsewhere", fixed, "pip", "pip3"},
+		{"both elsewhere", fixed, "", "pip pip3"},
+		{"short wait", "global.uploaded-prior-to='P1D'\n", "", "pip"},
+		{"disabled wait", "global.uploaded-prior-to='P0D'\n", "", "pip"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			for k := range s.tools {
-				if k != "yarn" && k != "node" {
-					delete(s.tools, k)
+			s := d631Setup{
+				tools: map[string]map[string]string{"python3": {
+					"-m pip --version":                   "pip 26.3.1 from /usr/lib/python3/dist-packages/pip (python 3.12)\n",
+					"-m pip config list --log /dev/null": tc.config,
+				}},
+				env:   map[string]string{"PATH": "/opt/PrivateSentinel/bin:/usr/bin"},
+				files: map[string]string{},
+			}
+			for _, cmd := range strings.Fields(tc.installed) {
+				s.files["/usr/bin/"+cmd] = "#!/bin/sh\n"
+			}
+			control, _ := d631Run(t, s)
+			if tc.name == "disabled wait" {
+				for _, gate := range pipRows {
+					if gapClass(t, control, gate) != ClassConfig {
+						t.Fatalf("expected configuration gap for %s", gate)
+					}
 				}
 			}
-			s.files["/work/package.json"] = tc.parent
-			s.files["/work/ws/package.json"] = tc.child
-			if tc.lock != "" {
-				s.files[tc.lock+"/yarn.lock"] = ""
+			for _, cmd := range strings.Fields(tc.mismatch) {
+				s.files["/opt/PrivateSentinel/bin/"+cmd] = "#!/bin/sh\n"
 			}
-			r, _ := d631Run(t, s)
+			r, ran := d631Run(t, s)
 			assertCountInvariant(t, r)
-			want := 0
-			if tc.grade == StatusGAP {
-				want = 1
-			}
-			cfg, _ := r.GapCounts()
-			row := findRow(t, r, "yarn lifecycle scripts blocked")
-			if row.Status != tc.grade || cfg != want || r.ExitCode(false, "config") != want || r.ExitCode(false, "any") != want {
-				t.Errorf("want %s and %d configuration gaps, got %d and %+v", tc.grade, want, cfg, row)
-			}
-		})
-	}
-}
-
-func TestYarnVersionSelection(t *testing.T) {
-	for _, tc := range []struct {
-		name                  string
-		shim, disabled, outer bool
-		want                  string
-	}{
-		{"standalone", false, false, false, StatusWEAK},
-		{"enabled", true, false, false, StatusGAP},
-		{"disabled", true, true, false, StatusOK},
-		{"standalone nested", false, false, true, StatusOK},
-		{"corepack ancestor", true, false, true, StatusGAP},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			s.files["/work/ws/yarn.lock"] = ""
-			d := "/work/ws"
-			if tc.outer {
-				s.files["/work/ws/package.json"] = "{}"
-				d = "/work"
-			}
-			s.files[d+"/package.json"] = `{"packageManager":"yarn@4.9.4"}`
-			if tc.shim {
-				s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
-				s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
-			}
-			if tc.disabled {
-				s.env = map[string]string{"COREPACK_ENABLE_PROJECT_SPEC": "0"}
-			}
-			r, _ := d631Run(t, s)
-			row := findRow(t, r, "yarn age gate")
-			if tc.disabled {
-				// The independent session warning stays in effect.
-				if row.Status != StatusWEAK || !strings.Contains(row.Detail, "COREPACK_ENABLE_PROJECT_SPEC") {
-					t.Errorf("missing session warning: %+v", row)
+			for _, cmd := range []string{"pip", "pip3"} {
+				if _, ok := ran[cmd]; ok {
+					t.Fatal("ran " + cmd)
 				}
-				row = pre631(row)
 			}
-			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
-				t.Errorf("want %s, got %+v", tc.want, row)
-			}
-		})
-	}
-}
-
-func TestCorepackYarnManifestPriority(t *testing.T) {
-	const devOld = `{"devEngines":{"packageManager":{"name":"yarn","version":"4.9.4"}}}`
-	const modern = `{"packageManager":"yarn@4.19.0"}`
-	const old = `{"packageManager":"yarn@4.9.4"}`
-	large := strings.Repeat(" ", maxConfigBytes) + "{}"
-	for _, tc := range []struct{ name, child, outer, want string }{
-		{"closest", old, large, StatusGAP},
-		{"modern", modern, large, StatusOK},
-		{"closer unknown", large, old, StatusWEAK},
-		{"fallback", devOld, "", StatusGAP},
-		{"outer fallback", "{}", devOld, StatusGAP},
-		{"explicit wins", modern, devOld, StatusOK},
-		{"ancestor explicit wins", devOld, modern, StatusOK},
-		{"unknown range", `{"devEngines":{"packageManager":{"name":"yarn","version":"*"}}}`, "", StatusWEAK},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
-			s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
-			s.files["/work/ws/yarn.lock"] = ""
-			s.files["/work/ws/package.json"] = tc.child
-			if tc.outer != "" {
-				s.files["/work/package.json"] = tc.outer
-			}
-			r, _ := d631Run(t, s)
-			row := findRow(t, r, "yarn age gate")
-			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
-				t.Errorf("want %s, got %+v", tc.want, row)
-			}
-		})
-	}
-}
-
-func TestYarnWorkspaceMembership(t *testing.T) {
-	for _, tc := range []struct{ name, workspaces, want string }{
-		{"unrelated", `["packages/app"]`, StatusWEAK},
-		{"declared", `["packages", "packages/app"]`, StatusGAP},
-		{"pattern", `["packages/*"]`, StatusWEAK},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			s.workDir = "/work/packages/app"
-			s.files["/work/yarn.lock"] = ""
-			s.files["/work/package.json"] = `{"workspaces":` + tc.workspaces + `}`
-			s.files["/work/packages/package.json"] = `{"scripts":{"install":"TestMarker928"}}`
-			s.files["/work/packages/app/package.json"] = "{}"
-			r, _ := d631Run(t, s)
-			if row := findRow(t, r, "yarn age gate"); row.Status != StatusOK {
-				t.Errorf("workspace membership changed age grade: %+v", row)
-			}
-			if row := findRow(t, r, "yarn lifecycle scripts blocked"); row.Status != tc.want {
-				t.Errorf("want %s, got %+v", tc.want, row)
-			}
-		})
-	}
-}
-
-func TestYarnHomeProject(t *testing.T) {
-	for _, own := range []bool{false, true} {
-		s := d631All(t)
-		s.workDir = "/home/u/app"
-		s.files["/home/u/yarn.lock"] = ""
-		s.files["/home/u/package.json"] = `{"scripts":{"install":"TestMarker928"},"packageManager":"yarn@4.9.4"}`
-		s.files["/home/u/app/package.json"] = "{}"
-		s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
-		s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
-		want := StatusGAP
-		if own {
-			s.files["/home/u/app/yarn.lock"] = ""
-			s.files["/home/u/app/package.json"] = `{"packageManager":"yarn@4.19.0"}`
-			want = StatusOK
-		}
-		r, _ := d631Run(t, s)
-		for _, key := range []string{"yarn lifecycle scripts blocked", "yarn age gate"} {
-			if row := findRow(t, r, key); row.Status != want {
-				t.Errorf("want %s, got %+v", want, row)
-			}
-		}
-	}
-}
-
-func TestYarnIndependentManifestFields(t *testing.T) {
-	for _, tc := range []struct{ name, outer, middle, child, want string }{
-		{"array selector", "{}", "{}", `{"devEngines":{"packageManager":[{"name":"npm"}]},"scripts":{"install":"sample"}}`, StatusGAP},
-		{"unreadable root", strings.Repeat(" ", maxConfigBytes) + "{}", `{"scripts":{"install":"sample"}}`, "{}", StatusWEAK},
-		{"invalid root", "{", `{"scripts":{"install":"sample"}}`, "{}", StatusWEAK},
-		{"known script", "{}", "{}", `{"scripts":{"install":"sample"}}`, StatusGAP},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			s.workDir = "/work/ws/child"
-			s.files["/work/yarn.lock"] = ""
-			s.files["/work/package.json"] = tc.outer
-			s.files["/work/ws/package.json"] = tc.middle
-			s.files["/work/ws/child/package.json"] = tc.child
-			r, _ := d631Run(t, s)
-			if row := findRow(t, r, "yarn lifecycle scripts blocked"); row.Status != tc.want {
-				t.Errorf("want %s, got %+v", tc.want, row)
-			}
-		})
-	}
-}
-
-func TestYarnCorepackAfterSystemHandoff(t *testing.T) {
-	const shims = "/home/u/.nodenv/shims"
-	for _, tc := range []struct{ name, version, dir, want string }{
-		{"system", "system", "/work/ws", StatusGAP},
-		{"system ancestor", "system", "/work", StatusGAP},
-		{"installed", "11.9.0", "/work", StatusOK},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			s.env = map[string]string{"NODENV_VERSION": tc.version, "PATH": shims + ":/usr/bin"}
-			s.files[shims+"/yarn"] = d631Shim("nodenv", "/home/u/.nodenv")
-			s.files["/home/u/.nodenv/versions/11.9.0/bin/yarn"] = "#!/bin/sh\n"
-			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/dist/yarn.js"}
-			s.files["/opt/corepack/dist/yarn.js"] = "#!/usr/bin/env node\n"
-			s.files["/work/ws/yarn.lock"] = ""
-			s.files["/work/ws/package.json"] = "{}"
-			s.files[tc.dir+"/package.json"] = `{"packageManager":"yarn@4.9.4"}`
-			r, _ := d631Run(t, s)
-			row := findRow(t, r, "yarn age gate")
-			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
-				t.Errorf("want %s, got %+v", tc.want, row)
-			}
-		})
-	}
-}
-
-func TestYarnPossibleHandoffDoesNotProvePin(t *testing.T) {
-	const mise = "/home/u/.local/share/mise/shims"
-	s := d631All(t)
-	s.env = map[string]string{"PATH": mise + ":/usr/bin"}
-	s.files[mise+"/yarn"] = "#!/bin/sh\n"
-	s.files["/home/u/.config/mise/config.toml"] = "[tools]\nyarn = \"4.19.0\"\npython = \"system\"\n"
-	s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/dist/yarn.js"}
-	s.files["/opt/corepack/dist/yarn.js"] = "#!/usr/bin/env node\n"
-	s.files["/work/ws/yarn.lock"] = ""
-	s.files["/work/ws/package.json"] = "{}"
-	s.files["/work/package.json"] = `{"packageManager":"yarn@4.9.4"}`
-	r, _ := d631Run(t, s)
-	row := findRow(t, r, "yarn age gate")
-	if row.Status != StatusWEAK || !strings.Contains(row.Detail, "4.19.0") {
-		t.Errorf("possible handoff should leave version unconfirmed, got %+v", row)
-	}
-}
-
-func TestYarnCorepackSelectionEvidence(t *testing.T) {
-	const nodenv = "/home/u/.nodenv/shims"
-	const volta = "/home/u/.volta/bin"
-	const mise = "/home/u/.local/share/mise/shims"
-	for _, tc := range []struct{ name, dir, selector, version, want string }{
-		{"Volta flag by presence", volta, "VOLTA_BYPASS", "", StatusGAP},
-		{"Volta flag", volta, "VOLTA_BYPASS", "1", StatusGAP},
-		{"Volta fallback", volta, "", "", StatusWEAK},
-		{"global system selection", nodenv, "version", "system\n", StatusGAP},
-		{"mixed global", nodenv, "version", "11.9.0:system", StatusWEAK},
-		{"direct then possible", mise, "direct", "", StatusGAP},
-		{"tool-specific selection", mise, ".tool-versions", "yarn system\n", StatusGAP},
-		{"unconfirmed override", mise, "MISE_YARN_VERSION", "unknown", StatusWEAK},
-		{"unrelated selection", mise, ".tool-versions", "python system\n", StatusWEAK},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := d631All(t)
-			s.env = map[string]string{"PATH": tc.dir + ":/usr/bin"}
-			s.files[tc.dir+"/yarn"] = "#!/bin/sh\n"
-			s.links = map[string]string{"/usr/bin/yarn": "/opt/corepack/shims/yarn"}
-			s.files["/opt/corepack/shims/yarn"] = "#!/usr/bin/env node\n"
-			switch tc.selector {
-			case "version":
-				s.files["/home/u/.nodenv/version"] = tc.version
-			case "MISE_YARN_VERSION":
-				s.files["/home/u/.tool-versions"] = "yarn system\n"
-				s.env[tc.selector] = tc.version
-			case "VOLTA_BYPASS":
-				s.env[tc.selector] = tc.version
-			case ".tool-versions":
-				s.files["/home/u/.tool-versions"] = tc.version
-			case "direct":
-				delete(s.files, tc.dir+"/yarn")
-				s.links[tc.dir+"/yarn"] = "/opt/corepack/shims/yarn"
-				s.files["/home/u/.tool-versions"] = "python system\n"
-			}
-			s.files["/work/ws/package.json"] = `{"packageManager":"yarn@4.9.4"}`
-			r, _ := d631Run(t, s)
-			row := findRow(t, r, "yarn age gate")
-			if row.Status != tc.want || !strings.Contains(row.Detail, "4.19.0") {
-				t.Errorf("want %s, got %+v", tc.want, row)
+			for _, gate := range pipRows {
+				before, after := findRow(t, control, gate), findRow(t, r, gate)
+				if after.Status != before.Status || after.Evidence != before.Evidence || !strings.Contains(after.Detail, before.Detail) || strings.Contains(after.Detail, "PrivateSentinel") {
+					t.Errorf("original %+v, new %+v", before, after)
+				}
+				if tc.mismatch == "" {
+					if strings.Contains(after.Detail, "on PATH") {
+						t.Errorf("unexpected warning: %+v", after)
+					}
+				} else if !strings.Contains(after.Detail, strings.ReplaceAll(tc.mismatch, " ", " and ")+" on PATH") || strings.Count(after.Detail, "python3 -m pip") != 1 {
+					t.Errorf("missing or duplicate interpreter warning: %+v", after)
+				}
 			}
 		})
 	}

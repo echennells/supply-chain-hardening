@@ -11,42 +11,19 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // Review 2E-zshenv-followup2-1: ZFU2-1, ZFU2-2 and ZFU2-4 (decision 52: a
 // variable's name is matched the way its tool reads it), ZFU2-5 (the way
 // out of an earlier env layer) and ZFU2-6 (the ACL text's mode test).
 
-// zfu3Run runs verify as uid 1000 with the session env and fake tools: each
+// zfu3Run runs verify with the session env and fake tools: each
 // key of tools is a program under /usr/bin, answering by its arguments
 // (joined by spaces) from the map; any other question fails.
 func zfu3Run(t *testing.T, tools map[string]map[string]string, env map[string]string) Report {
 	t.Helper()
-	tr := testfs.New(t)
-	tr.Dirs("/etc", "/usr", "/usr/bin", "/home", "/home/u", "/work/ws")
-	for name := range tools {
-		tr.File("/usr/bin/"+name, "#!/bin/sh\n", 0, 0, 0o755)
-	}
-	r, err := trust.Open(tr.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	e := map[string]string{"PATH": "/usr/bin"}
-	maps.Copy(e, env)
-	return Run(Options{
-		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
-		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
-		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
-			answers, ok := tools[bin[strings.LastIndex(bin, "/")+1:]]
-			if !ok {
-				return "", false
-			}
-			out, ok := answers[strings.Join(args, " ")]
-			return out, ok
-		},
-	})
+	rep, _ := d631Run(t, d631Setup{tools: tools, env: env})
+	return rep
 }
 
 // zfu3Row is the row named protection, or a zero Row where there is none.

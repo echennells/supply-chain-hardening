@@ -188,7 +188,7 @@ func readACL(fd int) ([]byte, error) {
 // away and are accepted (home directories carry "everyone deny delete").
 // It judges for every caller (aclOf): the user half's walk of its own files,
 // and its check of sudo and of the sch it hands sudo, as root-apply's.
-func platformJudge(fd int, path string, info Info) error {
+func (Policy) platformJudge(fd int, path string, info Info) error {
 	b, err := readACL(fd)
 	if err != nil {
 		return failed(path, "its ACL cannot be read", err)

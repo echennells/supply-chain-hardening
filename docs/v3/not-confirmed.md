@@ -24,6 +24,9 @@ Root never runs package tools. The home check answers two questions separately.
   may also be absent, use a different file, lack support for a setting or
   honor a project override. A matching file cannot settle those questions.
 
+If `COMPOSER_HOME`, `CARGO_HOME` or `XDG_CONFIG_HOME` in root's shell names another
+folder, one more GAP names the tools that do not read these files.
+
 Where a regular account actually uses the tools, run plain `sch verify`
 as that account in its usual session. This checks that account's settings.
 It cannot establish what a different account uses. On a root-only machine

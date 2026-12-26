@@ -5,6 +5,7 @@ package verify
 import (
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -208,10 +209,14 @@ func (c *runCtx) pipConfigDirs() []string {
 }
 
 // uvConfigDirs are the XDG_CONFIG_DIRS entries uv 0.13.15 reads (CHECKED,
-// uv-dirs lib.rs locate_system_config_xdg): the value as it is, split at
+// uv-dirs lib.rs locate_system_config_xdg): empty or non-UTF-8 values
+// use the default. Otherwise use the value as it is, split at
 // each colon, empty entries skipped; no entry is stripped, and a relative
 // one is taken from where uv runs.
 func uvConfigDirs(raw string) []string {
+	if raw == "" || !utf8.ValidString(raw) {
+		return []string{"/etc/xdg"}
+	}
 	var dirs []string
 	for _, d := range strings.Split(raw, ":") {
 		if d != "" {

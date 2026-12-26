@@ -26,12 +26,41 @@ const pnpmStrictEnv = "pnpm_config_minimum_release_age_strict"
 // unset, installs a release younger than minimumReleaseAge where no older
 // one fits (MEASURED on Linux: 11.0.0 to 11.0.3, and 12.0.0 to 12.2.1, do;
 // 11.0.4 to 11.29.1 and 12.3.0 to 12.29.0 refuse it). pnpm 10 refuses it
-// whatever the setting says (MEASURED 10.16.0 to 10.34.10).
+// whatever the setting says (MEASURED 10.17.0 to 10.34.10; see pnpmSkips).
 func pnpmStrictDefaultOff(v policy.Version) bool {
-	inRange := func(lo, hi string) bool {
-		return !v.Less(policy.MustVersion(lo)) && v.Less(policy.MustVersion(hi))
+	return pnpmIn(v, "11.0.0", "11.0.4") || pnpmIn(v, "12.0.0", "12.3.0")
+}
+
+// pnpmIn: v is lo or newer, and older than hi.
+func pnpmIn(v policy.Version, lo, hi string) bool {
+	return !v.Less(policy.MustVersion(lo)) && v.Less(policy.MustVersion(hi))
+}
+
+const pnpmMissingTimeEnv = "pnpm_config_minimum_release_age_ignore_missing_time"
+
+// pnpmWantsDates: this pnpm installs no release without a date.
+func (c *runCtx) pnpmWantsDates(bin string) bool {
+	name, conflict := c.pnpmSessionKey(pnpmMissingTimeEnv)
+	v, set := c.env[name]
+	if !set {
+		v, _ = c.runPnpm(bin, "config", "get", "minimumReleaseAgeIgnoreMissingTime")
 	}
-	return inRange("11.0.0", "11.0.4") || inRange("12.0.0", "12.3.0")
+	return !conflict && strings.TrimSpace(v) == "false"
+}
+
+// pnpmSkips says when this pnpm does not keep to minimumReleaseAge although it
+// has it, or "". sch apply does not write minimumReleaseAgeIgnoreMissingTime=false:
+// from a registry that gives no dates, no version of pnpm would install anything then.
+func (c *runCtx) pnpmSkips(bin string, ver policy.Version) string {
+	switch {
+	case pnpmIn(ver, "10.16.0", "10.17.0"):
+		return "a young release comes in after it was refused one to three times, if its exact version is asked for (MEASURED: 10.16.0 and 10.16.1)"
+	case pnpmIn(ver, "11.0.0", "11.1.2"):
+		if !c.pnpmWantsDates(bin) {
+			return "it does not wait for a package that its cache holds without dates, as from an install before this setting (MEASURED: 11.0.0 to 11.1.1), unless minimumReleaseAgeIgnoreMissingTime is false"
+		}
+	}
+	return ""
 }
 
 // pnpmStrictOff says what keeps pnpm's age gate from being strict for this
@@ -42,8 +71,7 @@ func pnpmStrictDefaultOff(v policy.Version) bool {
 // turns it on, and only "false" off, in the environment; the environment
 // outranks a project's pnpm-workspace.yaml, which outranks pnpm's global
 // config.yaml (MEASURED). The session's variable is judged here, since
-// pnpm config get runs with verify's clean environment from /; a project's
-// file is the repo override row's.
+// pnpm config get runs with verify's clean environment from /.
 func (c *runCtx) pnpmStrictOff(bin string, ver policy.Version, verStr string) string {
 	if ver.Less(policy.MustVersion("11.0.0")) {
 		return ""

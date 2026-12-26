@@ -20,7 +20,7 @@ import (
 // half's Maven, Gradle and NuGet gates (decision 68). It opens directories
 // only to walk them, opens no file, and runs nothing.
 func (r *Resolver) Look(path string) (info Info, exec bool, err error) {
-	p, err := r.look(path, 0)
+	p, err := r.look(path, 0, false)
 	return p.Info, p.Exec, err
 }
 
@@ -29,23 +29,32 @@ type Peeked struct {
 	Path     string // where the lookup ended, links resolved, below the resolver root
 	HostPath string // Path on the host
 	Info     Info
-	Exec     bool   // as Look's exec
-	Head     []byte // nil if not requested or unreadable, non-nil on a successful read
+	Exec     bool     // as Look's exec
+	Head     []byte   // nil if not requested or unreadable, non-nil on a successful read
+	Names    []string // the same for a folder: up to n of the names in it
 }
 
 // Peek is Look, and also reports where the lookup ended and up to n bytes
 // from the start of the regular file it found there, read through a
 // descriptor opened (O_NOFOLLOW, O_NONBLOCK) from the walk's own directory
 // descriptor; no bytes when this process may not read it or it changed under
-// the walk. Like Look it judges no owner or mode. User-side verification
+// the walk. For a folder it reports up to n names. Like Look it judges no
+// owner or mode. User-side verification
 // uses it to identify the shell's copy (decision 67). User-side discovery
 // uses it to exclude project paths and still requires a separate trust
 // check on executable paths. Root's rules never call it.
 func (r *Resolver) Peek(path string, n int) (Peeked, error) {
-	return r.look(path, n)
+	return r.look(path, n, false)
 }
 
-func (r *Resolver) look(path string, n int) (Peeked, error) {
+// LookForChild resolves a shell-selected program, rejecting process
+// paths anywhere in the link chain. Like Look it judges no ownership
+// or permissions beyond reporting whether the program is executable.
+func (r *Resolver) LookForChild(path string) (Peeked, error) {
+	return r.look(path, 0, true)
+}
+
+func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error) {
 	switch {
 	case path == "" || path[0] != '/':
 		return Peeked{}, failed(path, "not an absolute path", nil)
@@ -85,6 +94,9 @@ func (r *Resolver) look(path string, n int) (Peeked, error) {
 			continue
 		}
 		where := join(cur.path, c)
+		if noProcessPaths && processPath(where) {
+			return Peeked{}, failed(where, "process-dependent path", nil)
+		}
 		if len(c) > 255 {
 			return Peeked{}, failed(where, "an entry name longer than 255 bytes", nil)
 		}
@@ -134,7 +146,17 @@ func (r *Resolver) look(path string, n int) (Peeked, error) {
 	if err := unix.Fstat(top.fd, &st); err != nil {
 		return Peeked{}, failed(top.path, "cannot be examined", err)
 	}
-	return Peeked{Path: top.path, HostPath: r.hostPath(top.path), Info: StatInfo(&st)}, nil
+	p := Peeked{Path: top.path, HostPath: r.hostPath(top.path), Info: StatInfo(&st)}
+	if n > 0 {
+		if fd, err := unix.Openat(top.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+			f := os.NewFile(uintptr(fd), top.path)
+			if names, err := f.Readdirnames(n); err == nil || err == io.EOF {
+				p.Names = append([]string{}, names...)
+			}
+			f.Close()
+		}
+	}
+	return p, nil
 }
 
 // readHead reads up to n bytes from the start of name in dirfd, the regular

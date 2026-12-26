@@ -107,16 +107,9 @@ exit 1
 	writeFakeTool(t, hostBin, "yarn", `echo "4.9.4-canary.0"`)
 	writeFakeTool(t, hostBin, "bun", `echo "1.2.23-rc.1"`)
 	writeFakeTool(t, hostBin, "composer", `echo "Composer version 2.7.7"`)
-	writeFakeTool(t, hostBin, "poetry", `
-[ "$*" = "--no-plugins --version" ] && [ -z "$COMPOSER_ALLOW_SUPERUSER" ] || exit 1
-echo "Poetry (version 2.3.1-alpha.1)"`)
+	writeFakeTool(t, hostBin, "poetry", "exit 1")
 	writeFakeTool(t, hostBin, "bundle", `echo "Bundler version 2.4.20"`)
-	writeFakeTool(t, hostBin, "python3", `
-if [ "$1" = "--version" ]; then echo "Python 3.10.12"; exit 0; fi
-if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "--version" ]; then echo "pip 24.0 from /usr/lib"; exit 0; fi
-if [ "$1" = "-m" ] && [ "$2" = "pip" ] && [ "$3" = "install" ]; then echo "Usage: pip install [options]"; exit 0; fi
-exit 1
-`)
+	writeFakeTool(t, hostBin, "python3", "exit 1")
 	// Relative PATH entry must NEVER be executed.
 	writeFakeTool(t, hostRel, "dotnet", `touch "`+relMarker+`"`)
 
@@ -145,6 +138,7 @@ exit 1
 		"NPM_CONFIG_PREFIX": "/evil/prefix",
 		"PREFIX":            "/evil/prefix",
 		"NODE_OPTIONS":      "--require=/evil.js",
+		"PYTHONNOUSERSITE":  "PRIVATE_TEST",
 		"XDG_CONFIG_HOME":   filepath.Join(home, ".xdg"),
 		"CARGO_HOME":        "relative/bad", // must be rejected
 	}
@@ -176,12 +170,9 @@ exit 1
 		t.Errorf("launcher treated as a tested Composer")
 	}
 
-	checkVer("poetry", r.PoetryVersion, "2.3.1")
 	checkVer("bundler", r.BundlerVersion, "2.4.20")
-	checkVer("python3", r.PythonVersion, "3.10.12")
-	checkVer("pip", r.PipVersion, "24.0")
-	if !r.PipChecked || r.PipHasUploadedPriorTo {
-		t.Errorf("pip check = (%v, %v); want (true, false)", r.PipChecked, r.PipHasUploadedPriorTo)
+	if !r.PipCandidate || !r.HasPoetry {
+		t.Error("missing Python and Poetry command hints")
 	}
 	if len(r.NpmVersions) != 1 || r.NpmVersions[0].String() != "11.4.0" ||
 		strings.Join(r.NpmVersionLines, " ") != "11.19.1-rc.2 11.4.0" {
@@ -217,17 +208,17 @@ exit 1
 		t.Fatal(err)
 	}
 	eds := string(ed)
-	for _, bad := range []string{"NPM_CONFIG_PREFIX=", "PREFIX=/evil", "NODE_OPTIONS="} {
+	for _, bad := range []string{"NPM_CONFIG_PREFIX=", "PREFIX=/evil", "NODE_OPTIONS=", "PRIVATE_TEST"} {
 		if strings.Contains(eds, bad) {
 			t.Errorf("hostile env %q leaked to child:\n%s", bad, eds)
 		}
 	}
 	if !strings.Contains(eds, "npm_config_userconfig=/dev/null") || !strings.Contains(eds, "PYTHONSAFEPATH=1") ||
-		!strings.Contains(eds, "PYTHONDONTWRITEBYTECODE=1") {
+		!strings.Contains(eds, "PYTHONDONTWRITEBYTECODE=1") || !strings.Contains(eds, "PYTHONNOUSERSITE=1") {
 		t.Errorf("clean child env missing expected pins:\n%s", eds)
 	}
 
-	// Verify SkippedProtections reports every version-tier gap for these old tools.
+	// Verify SkippedProtections reports gaps and unchecked requirements.
 	s := render.Defaults()
 	s.AgentHost = true
 	skips := SkippedProtections(s, r)

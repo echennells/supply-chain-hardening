@@ -121,6 +121,9 @@ func (w *writer) line(parts ...string) {
 
 func (w *writer) bytes() []byte { return []byte(w.b.String()) }
 
+// MatchesGradleInit compares the entire script without evaluating build code.
+func MatchesGradleInit(data []byte) bool { return string(data) == gradleInit }
+
 func text(s string) func(*writer, Settings, derived, Facts) {
 	return func(w *writer, _ Settings, _ derived, _ Facts) { w.text(s) }
 }
@@ -247,9 +250,10 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
-// bundlerConfig is the ~/.bundle/config body of tasks/bundler.yml.
+// bundlerConfig is the ~/.bundle/config body of tasks/bundler.yml, without its
+// BUNDLE_FROZEN (Settings says why).
 func bundlerConfig(w *writer, _ Settings, d derived, _ Facts) {
-	w.text("---\n# Managed by ansible-supply-chain-security\nBUNDLE_FROZEN: \"true\"\n")
+	w.text("---\n# Managed by ansible-supply-chain-security\n")
 	w.line(`BUNDLE_COOLDOWN: "`, itoa(policy.BundlerCooldownDays(d.h)), `"`)
 	w.text("BUNDLE_DISABLE_CHECKSUM_VALIDATION: \"false\"\n")
 }
@@ -272,6 +276,10 @@ func denoCooldownAlias(w *writer, _ Settings, d derived, _ Facts) {
 // and not here). The template's inline tags are followed as they render:
 // the line break after `{% endif %}` is eaten (trim_blocks), so the audit
 // block's closing brace follows its last value on the same line.
+// block-abandoned is left out (Settings says why). "abandoned" comes last in
+// its place: a line of that shape, with the brace after it, is one v2 wrote for
+// Composer 2.7, so v2 and earlier builds still take the file as theirs
+// (selfcheck: Composer's JSON carries no checksum, only known lines).
 func composerConfig(w *writer, s Settings, d derived, f Facts) {
 	w.text("{\n  \"config\": {\n    \"secure-http\": true,\n    \"lock\": true,\n    \"preferred-install\": \"dist\",\n    \"allow-plugins\": ")
 	if s.ComposerAllowPlugins {
@@ -280,12 +288,11 @@ func composerConfig(w *writer, s Settings, d derived, f Facts) {
 		w.text("{}")
 	}
 	if policy.ComposerHasAudit(f.Composer) {
-		w.text(",\n    \"audit\": {\n      \"abandoned\": \"" + s.ComposerAuditAbandoned + "\"")
+		w.text(",\n    \"audit\": {\n")
 		if policy.ComposerHasAuditBlock(f.Composer) {
-			w.text(",\n      \"block-insecure\": " + tf(s.ComposerAuditBlockInsecure) +
-				",\n      \"block-abandoned\": " + tf(s.ComposerAuditBlockAbandoned))
+			w.text("      \"block-insecure\": " + tf(s.ComposerAuditBlockInsecure) + ",\n")
 		}
-		w.text("    }")
+		w.text("      \"abandoned\": \"" + s.ComposerAuditAbandoned + "\"    }")
 	}
 	w.text(",\n    \"policy\": {\n      \"cooldown\": {\n        \"period\": " + itoa(policy.ComposerCooldownSeconds(d.h)) +
 		",\n        \"block\": true\n      }\n    }\n  }\n}\n")

@@ -61,7 +61,7 @@ func d66Check(t *testing.T, rep Report, tool, want string, ok bool) {
 			}
 		case r.Status == StatusGAP:
 			t.Errorf("%s: GAP: %+v", p, r)
-		case ok && p != "npm repo config override" && r.Status != StatusOK:
+		case ok && r.Status != StatusOK:
 			t.Errorf("%s: want OK, got %+v", p, r)
 		}
 	}
@@ -384,7 +384,7 @@ func TestD66_AbsentAndSkippedTools(t *testing.T) {
 	if len(seen) != 0 {
 		t.Fatalf("unexpected tool calls: %v", slices.Sorted(maps.Keys(seen)))
 	}
-	for _, label := range []string{"uv", "bundler local config override"} {
+	for _, label := range []string{"uv", "bundler publish-age gate"} {
 		if r := zfu3Row(absent, label); r.Status != StatusNA || !strings.HasSuffix(r.Detail, " not installed") {
 			t.Fatalf("absent control for %s: %+v", label, r)
 		}
@@ -472,12 +472,9 @@ func TestLinkedHomeIsNotAProject(t *testing.T) {
 	}
 	p := trust.User(testfs.UID)
 	s.policy = &p
-	rep, env := d631Run(t, d631With(s, map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"}))
+	_, env := d631Run(t, d631With(s, map[string]string{"PATH": "/home/u/.local/bin:/usr/bin"}))
 	if _, ok := env["npm"]; !ok {
 		t.Errorf("home tool was skipped")
-	}
-	if row := findRow(t, rep, "npm repo config override"); row.Status != StatusNA {
-		t.Errorf("home file treated as project: %+v", row)
 	}
 }
 
@@ -508,17 +505,17 @@ func TestD66FallbackInterpreter(t *testing.T) {
 		}
 		links := map[string]string{"/home/u/.local/bin/python3.12": "/home/u/tool/python3.12"}
 		seen := false
-		files["/usr/bin/poetry"] = "#!/usr/bin/env python3.12\n"
+		files["/usr/bin/bundle"] = "#!/usr/bin/env python3.12\n"
 		d58RunWith(t, nil, nil, files, links, func(o *Options) {
 			o.RunToolFn = func(bin string, _ []string, _ ...string) (string, bool) {
-				if strings.HasSuffix(bin, "/poetry") {
+				if strings.HasSuffix(bin, "/bundle") {
 					seen = true
 				}
-				return "Poetry (version 2.5.3)", true
+				return "Bundler version 4.1.2", true
 			}
 		})
 		if seen == project {
-			t.Errorf("project=%t queried Poetry=%t", project, seen)
+			t.Errorf("project=%t queried Bundler=%t", project, seen)
 		}
 	}
 }
@@ -531,7 +528,7 @@ func TestD66OmittedInterpreterDirectory(t *testing.T) {
 			target += ":extra"
 		}
 		files := map[string]string{
-			"/usr/bin/poetry":            "#!/usr/bin/env python3.12\n",
+			"/usr/bin/bundle":            "#!/usr/bin/env python3.12\n",
 			target + "/python3.12":       "#!/bin/sh\n",
 			"/home/u/project/python3.12": "#!/bin/sh\n",
 			"/home/u/project/.git":       "fixture",
@@ -543,14 +540,14 @@ func TestD66OmittedInterpreterDirectory(t *testing.T) {
 		seen := false
 		d58RunWith(t, nil, map[string]string{"PATH": "/home/u/alias:/usr/bin"}, files, links, func(o *Options) {
 			o.RunToolFn = func(bin string, _ []string, _ ...string) (string, bool) {
-				if strings.HasSuffix(bin, "/poetry") {
+				if strings.HasSuffix(bin, "/bundle") {
 					seen = true
 				}
-				return "Poetry (version 2.5.3)", true
+				return "Bundler version 4.1.2", true
 			}
 		})
 		if seen == unsafe {
-			t.Errorf("unsafe=%t queried Poetry=%t", unsafe, seen)
+			t.Errorf("unsafe=%t queried Bundler=%t", unsafe, seen)
 		}
 	}
 }
@@ -562,7 +559,7 @@ func TestD66ChildPathInterpreterChain(t *testing.T) {
 			"/home/u/helper/python":     "#!/usr/bin/env python3.12\n",
 			"/home/u/helper/python3.12": "#!/missing/interpreter\n",
 			"/home/u/later/python3.12":  "#!/bin/sh\n",
-			"/usr/bin/poetry":           "#!/bin/sh\npython --version\n",
+			"/usr/bin/bundle":           "#!/bin/sh\npython --version\n",
 		}
 		if project {
 			files["/home/u/later/.git"] = "fixture"
@@ -572,7 +569,7 @@ func TestD66ChildPathInterpreterChain(t *testing.T) {
 		env := map[string]string{"PATH": "/usr/bin:/home/u/helper:/home/u/bin"}
 		d58RunWith(t, nil, env, files, links, func(o *Options) {
 			o.RunToolFn = func(bin string, child []string, _ ...string) (string, bool) {
-				if strings.HasSuffix(bin, "/poetry") {
+				if strings.HasSuffix(bin, "/bundle") {
 					for _, v := range child {
 						if path, ok := strings.CutPrefix(v, "PATH="); ok {
 							seen = true
@@ -582,11 +579,11 @@ func TestD66ChildPathInterpreterChain(t *testing.T) {
 						}
 					}
 				}
-				return "Poetry (version 2.5.3)", true
+				return "Bundler version 4.1.2", true
 			}
 		})
 		if !seen {
-			t.Fatal("expected installed Poetry")
+			t.Fatal("expected installed Bundler")
 		}
 	}
 }
@@ -595,7 +592,7 @@ func TestD66DirectToolInOmittedDirectory(t *testing.T) {
 	testfs.RequireRoot(t)
 	files := map[string]string{
 		"/home/u/first/python3.12":    "#!/missing/interpreter\n",
-		"/home/u/bin/poetry":          "#!/usr/bin/env python3.12\n",
+		"/home/u/bin/bundle":          "#!/usr/bin/env python3.12\n",
 		"/home/u/bin/python3.12":      "#!/bin/sh\n",
 		"/home/u/checkout/npm":        "#!/bin/sh\n",
 		"/home/u/checkout/python3.12": "#!/bin/sh\n",
@@ -609,7 +606,7 @@ func TestD66DirectToolInOmittedDirectory(t *testing.T) {
 	seen := false
 	d58RunWith(t, nil, env, files, links, func(o *Options) {
 		o.RunToolFn = func(bin string, child []string, _ ...string) (string, bool) {
-			if strings.HasSuffix(bin, "/poetry") {
+			if strings.HasSuffix(bin, "/bundle") {
 				for _, v := range child {
 					if path, ok := strings.CutPrefix(v, "PATH="); ok {
 						seen = true
@@ -619,11 +616,11 @@ func TestD66DirectToolInOmittedDirectory(t *testing.T) {
 					}
 				}
 			}
-			return "Poetry (version 2.5.3)", true
+			return "Bundler version 4.1.2", true
 		}
 	})
 	if !seen {
-		t.Fatal("expected installed Poetry")
+		t.Fatal("expected installed Bundler")
 	}
 }
 

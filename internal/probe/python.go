@@ -6,6 +6,8 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
@@ -44,6 +46,23 @@ func pythonDirs(home, xdg string, mac bool, exists func(string) bool) (pip, poet
 		}
 	}
 	return pip, poetry
+}
+
+// WithPythonUserSite preserves a session's opt-out in the filtered
+// environment, including for tools that start Python indirectly. Forward
+// only a constant flag. Never copy arbitrary text or user search paths.
+//
+// Measured on Linux, CPython 3.10–3.14 (2026-12-21): unset, empty and
+// decimal zero allow the user site. Leading ASCII whitespace and a sign
+// are accepted. Trailing whitespace, nonnumbers and nonzero values disable it.
+func WithPythonUserSite(child []string, value string) []string {
+	if value == "" {
+		return child
+	}
+	if n, err := strconv.ParseInt(strings.TrimLeft(value, " \t\n\r\f\v"), 10, 64); err == nil && n == 0 {
+		return child
+	}
+	return append(child[:len(child):len(child)], "PYTHONNOUSERSITE=1")
 }
 
 // PipChildEnv also suppresses pip's own interpreter re-dispatch during

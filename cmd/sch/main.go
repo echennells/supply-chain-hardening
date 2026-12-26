@@ -711,6 +711,12 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 	}
 
+	if euid == 0 && f.opts.Configs {
+		all := slices.Concat(userRs, rootRs)
+		notes = append(notes, root.Moved(rootShell(), func(path string) bool {
+			return slices.ContainsFunc(all, func(res report.Result) bool { return res.Dest == path && res.Outcome != report.Refused })
+		})...)
+	}
 	printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 	totalChecked := userChecked + rootChecked
 	totalChanged := userChanged + rootChanged
@@ -1509,6 +1515,17 @@ func callerHome(uid int) (homes, error) {
 	env, _ := os.LookupEnv("HOME")
 	pw, pwErr := passwdHome(uid)
 	return homesFor(uid, env, pw, pwErr)
+}
+
+// rootShell is what root's shell says in the variables with which a tool reads
+// its settings from another folder, and the home folder. sch only names them
+// (root.Moved).
+func rootShell() map[string]string {
+	home := root.RootHome
+	if hs, err := homeOf(0); err == nil {
+		home = hs.dir
+	}
+	return map[string]string{"HOME": home, "COMPOSER_HOME": os.Getenv("COMPOSER_HOME"), "CARGO_HOME": os.Getenv("CARGO_HOME"), "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")}
 }
 
 // homesFor is callerHome's rule, on what it read: $HOME (empty when unset)

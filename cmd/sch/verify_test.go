@@ -193,6 +193,11 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 		t.Fatalf("after apply: %+v", rep)
 	}
 	check(0, "--fail-on=config")
+	if c, out, _ := runSch("", "sch", "verify", "--home-only", "--fail-on=config", "--strict"); c != 0 ||
+		!strings.Contains(out, "Exit 0 (--fail-on=config --strict)") || !strings.Contains(out, "[toolchain]") ||
+		!strings.Contains(out, "Contents match the home record. Enforcement is unconfirmed.") {
+		t.Fatalf("home-only policy: %s", out)
+	}
 	if c, out, _ := runSch("", "sch", "verify", "--home-only"); c != 1 || !strings.Contains(out, "docs/v3/not-confirmed.md") || strings.Contains(out, "protections NOT in effect") || strings.Contains(out, "checking every installed tool") {
 		t.Fatalf("home table: %s", out)
 	}

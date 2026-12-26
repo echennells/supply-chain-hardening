@@ -22,6 +22,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 )
 
 // Status values matching docs/verify.md.
@@ -61,6 +64,7 @@ type Row struct {
 type rowMeta struct {
 	class     string
 	skipTools bool
+	limits    []string // Whole reasons can themselves contain punctuation.
 }
 
 // Result holds the tallied row counts and deduplicated tools_seen list.
@@ -85,12 +89,18 @@ type Report struct {
 	Result                 Result  `json:"result"`
 	Rows                   []Row   `json:"rows"`
 
+	// ProjectFiles names files that no row and no exit code depends on.
+	// Null: not looked for (root, or no known working directory).
+	ProjectFiles []probe.ProjectFile `json:"project_files"`
+
 	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
 }
 
 // FormatOptions configures human-readable table formatting.
 type FormatOptions struct {
 	Verbose bool
+	Strict  bool
+	FailOn  string
 }
 
 var ansiRe = regexp.MustCompile(
@@ -134,13 +144,17 @@ func sanitizeText(s string) string {
 
 func condenseDetail(s string) string {
 	s = sanitizeText(s)
-	if idx := strings.Index(s, ". "); idx >= 0 {
-		s = s[:idx]
-	}
 	const maxLen = 66
 	runes := []rune(s)
 	if len(runes) > maxLen {
-		return string(runes[:maxLen-3]) + "..."
+		const end = maxLen - 3
+		prefix := string(runes[:end])
+		if runes[end] != ' ' {
+			if i := strings.LastIndexByte(prefix, ' '); i > 0 {
+				prefix = prefix[:i]
+			}
+		}
+		return strings.TrimRight(prefix, " .") + "..."
 	}
 	return s
 }
@@ -228,13 +242,21 @@ func toolToken(protection string) string {
 	return first
 }
 
+// Use the same classification for the table and the exit decision.
+func (r Report) gapClass(i int) string {
+	if i < len(r.meta) && r.meta[i].class == ClassToolchain {
+		return ClassToolchain
+	}
+	return ClassConfig
+}
+
 // GapCounts splits GAP rows into (config, toolchain) counts for --fail-on=config.
 func (r Report) GapCounts() (cfgGaps, tcGaps int) {
 	for i, row := range r.Rows {
 		if row.Status != StatusGAP {
 			continue
 		}
-		if i < len(r.meta) && r.meta[i].class == ClassToolchain {
+		if r.gapClass(i) == ClassToolchain {
 			tcGaps++
 		} else {
 			cfgGaps++
@@ -294,7 +316,7 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		fmt.Fprintln(w, "supply-chain-hardening — root home files only")
 		fmt.Fprintln(w, "File matches show recorded content. No package tools were run.")
 	} else {
-		fmt.Fprintf(w, "supply-chain-hardening — what is ACTUALLY enforcing %s\n", r.Scope)
+		fmt.Fprintln(w, strings.TrimSpace("supply-chain-hardening — verification "+r.Scope))
 	}
 	fmt.Fprintf(w, "%s\n", r.Generated)
 	if r.DeclaredIntentRecorded != nil {
@@ -314,15 +336,18 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		if r.MinAgeHours != nil {
 			age = fmt.Sprintf(" (checking %dh window)", *r.MinAgeHours)
 		}
-		fmt.Fprintf(w, "declared intent: not recorded%s — checking every installed tool\n", age)
+		fmt.Fprintf(w, "No dated installation record available%s.\n", age)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "%-6s %-11s %-32s %s\n", "STATUS", "EVIDENCE", "PROTECTION", "DETAIL")
 	fmt.Fprintf(w, "%-6s %-11s %-32s %s\n", "------", "-----------", "--------------------------------", "------")
-	for _, row := range r.Rows {
+	for i, row := range r.Rows {
 		det := row.Detail
 		if !opts.Verbose {
 			det = condenseDetail(det)
+		}
+		if row.Status == StatusGAP {
+			det = "[" + r.gapClass(i) + "] " + det
 		}
 		fmt.Fprintf(w, "%-6s %-11s %-32s %s\n", row.Status, row.Evidence, row.Protection, det)
 	}
@@ -330,7 +355,16 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	if !opts.Verbose {
 		fmt.Fprintln(w, "(one-line summaries — run with --verbose for the full rationale, or --json for machine output)")
 	}
-	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior · PARSED = the tool reported the setting back · STATIC = setting checked directly by sch · PRESENT = file, tool or settings check (enforcement unverified).")
+	fmt.Fprintln(w, "EVIDENCE: FUNCTIONAL = observed behavior or session state · PARSED = the tool reported a version or setting · STATIC = setting checked directly by sch · PRESENT = file, tool or settings check (enforcement unverified).")
+	failOn := opts.FailOn
+	if failOn != "config" && failOn != "never" {
+		failOn = "any"
+	}
+	flags := "--fail-on=" + failOn
+	if opts.Strict {
+		flags += " --strict"
+	}
+	fmt.Fprintf(w, "Exit %d (%s)\n", r.ExitCode(opts.Strict, failOn), flags)
 	if r.Scope == rootHomeScope {
 		cfg, tools := r.GapCounts()
 		fmt.Fprintf(w, "RESULT: %d file gap(s), %d runtime check(s) unconfirmed. See %s\n", cfg, tools, r.ExplainedIn)
@@ -339,24 +373,46 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	fmt.Fprintf(w, "N/A rows say %s (nothing here to check) or BYDESIGN (not requested here).\n\n", r.absentEvidence())
 
 	if r.Result.Gaps > 0 {
-		fmt.Fprintf(w, "RESULT: %d gap(s) — protections NOT in effect %s.\n", r.Result.Gaps, r.Scope)
+		fmt.Fprintf(w, "RESULT: %d gap(s) — protections missing or unconfirmed %s.\n", r.Result.Gaps, r.Scope)
 		cfgGaps, tcGaps := r.GapCounts()
 		fmt.Fprintf(w, "        %d configuration gap(s), %d toolchain gap(s). See the affected rows for details.\n", cfgGaps, tcGaps)
 	} else {
 		fmt.Fprintln(w, "RESULT: no gaps.")
 	}
 	if r.Result.Weaks > 0 {
-		wp := r.WeakPresentCount()
-		if wp == r.Result.Weaks {
-			fmt.Fprintf(w, "        %d row(s) WEAK, all verified only as PRESENT — not evidence of enforcement.\n", r.Result.Weaks)
-		} else {
-			fmt.Fprintf(w, "        %d row(s) WEAK — not counted as coverage: %d verified only as PRESENT, the rest checked with a caveat the row states.\n", r.Result.Weaks, wp)
-		}
+		fmt.Fprintf(w, "        %d row(s) WEAK with limited evidence or caveats, including %d PRESENT. See --verbose.\n", r.Result.Weaks, r.WeakPresentCount())
 	}
 	if r.Result.NADesign > 0 {
 		fmt.Fprintf(w, "        %d row(s) N/A — not requested by this host's configuration.\n", r.Result.NADesign)
 	}
 	if r.Result.NAAbsent > 0 {
-		fmt.Fprintf(w, "        %d row(s) N/A — tool or project config absent.\n", r.Result.NAAbsent)
+		fmt.Fprintf(w, "        %d row(s) N/A — tool absent.\n", r.Result.NAAbsent)
+	}
+	fmt.Fprintln(w)
+	r.formatProject(w)
+}
+
+// formatProject says what the rows leave out. It names files and judges none.
+func (r Report) formatProject(w io.Writer) {
+	const most = 20
+	fmt.Fprint(w, "These are your own defaults. A project can change them")
+	switch {
+	case r.ProjectFiles == nil:
+		fmt.Fprintln(w, ", and sch verify did not look for one.")
+		return
+	case len(r.ProjectFiles) == 0:
+		fmt.Fprintln(w, ". sch verify found none of the files\nit knows for that, in this folder or above it.")
+		return
+	}
+	fmt.Fprintln(w, ". These files here can hold such\nsettings, and sch verify has not read them:")
+	shown, width := r.ProjectFiles[:min(most, len(r.ProjectFiles))], 0
+	for _, f := range shown {
+		width = max(width, min(60, utf8.RuneCountInString(sanitizeText(f.Name))))
+	}
+	for _, f := range shown {
+		fmt.Fprintf(w, "  %-*s  %s\n", width, sanitizeText(f.Name), strings.Join(f.Tools, ", "))
+	}
+	if n := len(r.ProjectFiles) - most; n > 0 {
+		fmt.Fprintf(w, "  and %d more, all of them in --json\n", n)
 	}
 }

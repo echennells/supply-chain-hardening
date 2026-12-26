@@ -164,6 +164,7 @@ var envFamilies = []envFamily{
 	{label: "Bundler", tools: []string{"bundle"}, in: exactFamily("BUNDLE_"),
 		allow: map[string]famEntry{
 			"BUNDLE_SILENCE_ROOT_WARNING": {why: "Bundler 2.6.9 (ruby 3.4's own; cli/install.rb, settings.rb): only whether bundle install warns when run as root (the ruby images export it)"},
+			"BUNDLE_FROZEN":               {why: "Bundler 4.1.2 (settings.rb, cli/install.rb): only whether a command may change Gemfile.lock, which sch leaves to the project; the cooldown applies either way"},
 		}},
 	{label: "Cargo", tools: []string{"cargo"}, in: exactFamily("CARGO_")},
 	{label: "Corepack", tools: []string{"corepack"}, in: exactFamily("COREPACK_"),
@@ -346,7 +347,7 @@ func (c *runCtx) checkUnreviewedEnvNames() {
 		return
 	}
 	c.report.add(StatusWEAK, EvidenceFunctional, "env unreviewed tool variables",
-		"caller environment sets variable(s) in a tool's own name family that verify has not reviewed, so it cannot say they leave that tool's gates alone (names only, values omitted; decision 59): "+strings.Join(parts, "; "),
+		strings.Join(parts, "; ")+". The effect of these session variables is unknown (values omitted, decision 59)",
 		rowMeta{skipTools: true})
 }
 
