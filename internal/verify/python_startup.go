@@ -23,20 +23,22 @@ import (
 // Ask the selected interpreter which folders it searches. Its own site module
 // names them, as when Python starts, because Debian, Fedora and SUSE have
 // changed it. It finds no start file (.pth, or .start since Python 3.15), as
-// every folder looks empty to it, and nothing here runs a sitecustomize.
+// every folder looks empty to it. The one sitecustomize that runs here is
+// Homebrew's, whose path is then the argument.
 const pythonLayoutQuery = `import json, os, site, sys
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
-lib = sys.path[:]
+lib, exe = sys.path[:], sys.executable
 os.listdir = os.scandir = lambda *_: []
 site.ENABLE_USER_SITE = "PYTHONNOUSERSITE" not in os.environ
 site.addsitepackages(site.addusersitepackages(site.venv(set(lib))))
-print(json.dumps(dict(exe=sys.executable, prefix=sys.prefix, lib=lib, sites=sys.path[len(lib):], user=site.ENABLE_USER_SITE, base=sys.base_prefix in site.PREFIXES)))`
+for start in sys.argv[1:]:
+    exec(open(start, encoding="utf-8").read(), {})
+print(json.dumps(dict(exe=exe, prefix=sys.prefix, lib=lib, sites=sys.path[len(lib):], user=site.ENABLE_USER_SITE)))`
 
 type pythonLayout struct {
 	Exe, Prefix string
 	Lib, Sites  []string // in the order of Python's search path
 	User        bool     // Python also looks for a usercustomize
-	Base        bool     // no environment, or one with the packages of its Python
 }
 
 // Start pip as python3 -m pip does, with the folders that sch has looked at
@@ -213,29 +215,33 @@ except ImportError:
 else:
     apport_python_hook.install()`
 
-// Homebrew's file begins like this. The rest differs between versions. It puts
-// the folder that all of Homebrew's packages share in place of the one of the
-// Python package itself, and runs the .pth files of both. An environment can
-// name the latter in another way (on Linux). Then the shared one comes last.
+// Homebrew's own file changes the folders and the prefix of its Python. It
+// begins like this and imports nothing else.
 const brewSitecustomize = "# This file is created by Homebrew and is executed on each python startup.\n"
 
-var brewFolders = regexp.MustCompile(`(?m)^ +sys\.path = \[p\.replace\('(/[^'\\\n]+)', '(/[^'\\\n]+)'\) for p in sys\.path\]$`)
+var (
+	anyImport  = regexp.MustCompile(`(?m)^.*\bimport\b.*$`)
+	brewImport = regexp.MustCompile(`^ *import (?:os|re|site|sys)$`)
+)
 
-// brewSites makes the same change in l.Sites. replaced is the folder that is not
-// in Python's path any more. ok is false for a text that is not Homebrew's, or
-// that names pip.
-func (l *pythonLayout) brewSites(text string) (replaced string, ok bool) {
-	m := brewFolders.FindStringSubmatch(text)
-	if m == nil || !strings.HasPrefix(text, brewSitecustomize) || strings.Contains(strings.ToLower(text), "pip") {
-		return "", false
+func isBrewText(text string) bool {
+	return strings.HasPrefix(text, brewSitecustomize) && !strings.Contains(strings.ToLower(text), "pip") &&
+		!slices.ContainsFunc(anyImport.FindAllString(text, -1), func(line string) bool { return line[0] != '#' && !brewImport.MatchString(line) })
+}
+
+// brewStart is Homebrew's file, if Python would run it from one of the folders
+// of its library.
+func (c *runCtx) brewStart(lib []string) string {
+	for _, dir := range lib {
+		path := filepath.Join(dir, "sitecustomize.py")
+		if f, there := c.shellFile(path, 0); there {
+			if text, ok := c.smallText(path); ok && isBrewText(text) && !c.projectDir(filepath.Dir(f.Path)) {
+				return path
+			}
+			return ""
+		}
 	}
-	if i := slices.Index(l.Sites, m[1]); i >= 0 {
-		l.Sites[i], replaced = m[2], m[1]
-	}
-	if l.Base && !slices.Contains(l.Sites, m[2]) {
-		l.Sites = append(l.Sites, m[2])
-	}
-	return replaced, true
+	return ""
 }
 
 var harmlessImport = regexp.MustCompile(`^(?:` +
@@ -275,8 +281,7 @@ func (c *runCtx) harmlessStart(dir, name string, pip bool) bool {
 		return false
 	}
 	if name == "sitecustomize.py" {
-		_, brew := new(pythonLayout).brewSites(text)
-		return brew || strings.TrimSpace(text) == aptSitecustomize
+		return strings.TrimSpace(text) == aptSitecustomize
 	}
 	// Releases of Python differ on what ends a line, so leave odd ones alone.
 	if !strings.HasSuffix(name, ".pth") || strings.ContainsAny(text, "\ufeff\v\f\x1c\x1d\x1e\x1f\u0085\u2028\u2029") {
@@ -341,35 +346,35 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 	if c.projectPython(py) {
 		return nil, "", d66Detail("python3", "from a project directory")
 	}
-	out, ok := c.runTool(bin, env, "-I", "-S", "-B", "-c", pythonLayoutQuery)
-	var l pythonLayout
-	if !ok || len(out) >= probe.ToolOutputLimit || json.Unmarshal([]byte(out), &l) != nil || len(l.Lib) == 0 {
-		return nil, "", pipUnclear
+	ask := func(start ...string) (l pythonLayout, ok bool) {
+		out, ok := c.runTool(bin, env, append([]string{"-I", "-S", "-B", "-c", pythonLayoutQuery}, start...)...)
+		return l, ok && len(out) < probe.ToolOutputLimit && json.Unmarshal([]byte(out), &l) == nil && len(l.Lib) > 0 &&
+			!slices.ContainsFunc(slices.Concat(l.Lib, l.Sites, []string{l.Exe, l.Prefix}), func(p string) bool { return !pythonPath(p) })
 	}
-	var replaced string // Python runs its .pth files and does not look for pip there
-	for _, dir := range l.Lib {
-		if text, ok := c.smallText(filepath.Join(dir, "sitecustomize.py")); ok && pythonPath(dir) {
-			if replaced, ok = l.brewSites(text); ok {
-				break
-			}
-		}
-	}
-	folders := slices.Concat(l.Lib, l.Sites)
-	if replaced != "" {
-		folders = append(folders, replaced)
-	}
-	if slices.ContainsFunc(append(folders, l.Exe, l.Prefix), func(p string) bool { return !pythonPath(p) }) ||
-		l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
+	l, ok := ask()
+	if !ok || l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
 		return nil, "", pipUnclear
 	}
 	if slices.ContainsFunc(append(l.Lib, filepath.Dir(l.Exe)), c.projectDir) {
 		return nil, "", d66Detail("python3", "from a project directory")
 	}
+	brew := c.brewStart(l.Lib)
+	var left []string
+	if brew != "" {
+		before := l.Sites
+		if l, ok = ask(brew); !ok {
+			return nil, "", pipUnclear
+		}
+		// Python has run the .pth files of a folder that Homebrew's file then
+		// takes out of the path.
+		left = slices.DeleteFunc(before, func(dir string) bool { return slices.Contains(l.Sites, dir) })
+	}
+	folders := slices.Concat(l.Lib, l.Sites, left)
 	cmd = []string{"-I", "-S", "-B", "-c", pipQuery, l.Prefix}
 	var start []string
 	found := false
 	for i, dir := range folders {
-		site, project := i >= len(l.Lib), c.projectDir(dir)
+		site, inPath, project := i >= len(l.Lib), i < len(folders)-len(left), c.projectDir(dir)
 		f, _ := c.shellFile(dir, 1<<20)
 		slices.Sort(f.Names)
 		pipFirst := found || slices.Contains(f.Names, "pip") || slices.Contains(f.Names, "pip.py")
@@ -378,13 +383,13 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 			switch {
 			case site && (strings.HasSuffix(name, ".pth") || strings.HasSuffix(name, ".start")),
 				module == "sitecustomize", l.User && module == "usercustomize":
-				if c.harmlessStart(dir, name, pipFirst) {
+				if filepath.Join(dir, name) == brew || c.harmlessStart(dir, name, pipFirst) {
 					continue
 				}
 				if name = trust.Quote(name); !slices.Contains(start, name) { // lib64 is often lib
 					start = append(start, name)
 				}
-			case !found && dir != replaced && (name == "pip" || name == "pip.py"):
+			case !found && inPath && (name == "pip" || name == "pip.py"):
 				var pip trust.Peeked
 				pip, found = c.shellFile(filepath.Join(dir, name), 0)
 				if found && (project || c.projectDir(pip.Path)) {
@@ -392,7 +397,7 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 				}
 			}
 		}
-		if site && !project && dir != replaced {
+		if site && inPath && !project {
 			cmd = append(cmd, dir)
 		}
 	}

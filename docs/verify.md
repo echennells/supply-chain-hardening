@@ -182,7 +182,8 @@ still start Python. `sch verify` checks Poetry without launching it.
 For pip, verification starts the selected Python with `-I -S -B`: first to
 find its library and site directories, then to start pip with those. This
 switches off the files that Python runs when it starts (`.pth` files,
-`sitecustomize` and `usercustomize`) and bytecode writes. Pip's answer does not
+`sitecustomize` and `usercustomize`) and bytecode writes. Only Homebrew's own
+`sitecustomize.py`, which sets the folders of its Python, runs in the first step. Pip's answer does not
 have what they change, so the pip rows name those that sch does not know and are
 then [at most `WEAK`](v3/query-checks.md#python-startup). If sch cannot
 confirm the directories, or if pip lies in a project directory, it does not ask

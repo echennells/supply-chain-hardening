@@ -154,7 +154,8 @@ and the Poetry age gate needs Poetry 2.4.0+. When enabled,
 Other commands that sch queries can still use Python internally. As an
 ordinary user, [verification can start Python](../verify.md#dont-run-it-on-a-host-you-suspect-is-compromised)
 to check pip. It first asks Python for its search paths, and then starts pip
-with them. Neither runs a `.pth` file, a `sitecustomize` or a `usercustomize`,
+with them. Neither runs a `.pth` file, a `usercustomize` or a `sitecustomize`
+other than [Homebrew's own](query-checks.md#homebrew-startup),
 and the pip checks are at most `WEAK` and name the file if there is one that sch
 [does not know](query-checks.md#python-startup). Unconfirmed search paths, or a
 pip in a project directory, leave both pip checks at `GAP PRESENT` without an

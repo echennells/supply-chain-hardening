@@ -64,7 +64,7 @@ Python runs files when it starts: `.pth` files with an `import` line,
 `sitecustomize`, `usercustomize`, and `.start` files since Python 3.15.
 setuptools, coverage, virtualenv, many Linux distributions and every editable
 install (`pip install -e`, `uv sync`) bring such files. sch verify runs none of
-them. It starts Python with `-I -S -B`, which switches them off:
+them, except [Homebrew's own](#homebrew-startup). It starts Python with `-I -S -B`, which switches them off:
 
 1. The first question is where Python looks for modules. Python's own `site`
    module gives the answer, so the changes of Debian, Fedora and SUSE count
@@ -99,12 +99,14 @@ These change nothing in pip, and sch knows them by their content:
 - a `.pth` file that only adds folders without a `sitecustomize` or `usercustomize`,
   and without a pip that Python would find first
 
-Homebrew's `sitecustomize.py` puts Homebrew's shared folder, such as
-`/opt/homebrew/lib/python3.14/site-packages`, in place of the one in its Python
-package, or after it in some environments. sch reads the two names in that file,
-does the same, and reads the start files of both folders. It knows the file by its
-first line and by that change, and only if it does not mention pip. The file of
-Homebrew's Python 3.11 and older is another one, so the pip rows name it there.
+<a id="homebrew-startup"></a>
+Homebrew's `sitecustomize.py` is the exception that sch runs. It is a part of
+Homebrew's Python and changes where that Python looks, for example to
+`/opt/homebrew/lib/python3.14/site-packages`. So if the library of Python has that
+file, sch asks for the folders a second time and lets Python run it first. sch
+does so only if the file has Homebrew's first line, imports nothing but `os`, `re`,
+`site` and `sys`, and does not mention pip. Otherwise it is a file that sch does
+not know.
 
 A pip that Python finds only through a start file is not found, and the rows say
 so.
