@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -234,6 +235,14 @@ func TestTOML(t *testing.T) {
 	}
 }
 
+// slow is whether this is a run with the race detector. It takes many times
+// longer and lets go of memory that is kept for use again, so the limits for both
+// are measured without it, in a step of their own in go.yml.
+var slow = func() bool {
+	b, _ := debug.ReadBuildInfo()
+	return b != nil && slices.Contains(b.Settings, debug.BuildSetting{Key: "-race", Value: "true"})
+}()
+
 // The work grows with the size of a file, and not faster.
 func TestLarge(t *testing.T) {
 	const size = 512 << 10
@@ -300,10 +309,10 @@ func TestLarge(t *testing.T) {
 		runtime.ReadMemStats(&after)
 		used := (after.TotalAlloc - before.TotalAlloc) >> 20
 		t.Logf("%-12s %6d ms %5d MB", name, took.Milliseconds(), used)
-		if used > 250 {
+		if used > 250 && !slow {
 			t.Errorf("%s: %d MB", name, used)
 		}
-		if took > 10*time.Second || len(got) > maxPlaces {
+		if took > 10*time.Second && !slow || len(got) > maxPlaces {
 			t.Errorf("%s: %v, %d places", name, took, len(got))
 		}
 	}
@@ -399,7 +408,11 @@ func TestGrowth(t *testing.T) {
 			return s
 		}
 		t.Run(name, func(t *testing.T) {
-			for range growthTries {
+			tries := growthTries
+			if slow {
+				tries = 3
+			}
+			for range tries {
 				head, open, unit, end := "", "", some(4), ""
 				if random.IntN(2) == 0 {
 					head = some(3)
@@ -415,7 +428,7 @@ func TestGrowth(t *testing.T) {
 				Read(name, []byte(data))
 				took := time.Since(start)
 				runtime.ReadMemStats(&after)
-				if used := (after.TotalAlloc - before.TotalAlloc) / uint64(len(data)); used > 1000 || took > 2*time.Second {
+				if used := (after.TotalAlloc - before.TotalAlloc) / uint64(len(data)); !slow && (used > 1000 || took > 2*time.Second) {
 					t.Errorf("%d bytes for each byte, %v: %.60q + %.60q + %q... + %.30q", used, took, head, open, unit, end)
 				}
 			}

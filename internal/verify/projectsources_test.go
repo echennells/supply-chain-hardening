@@ -151,7 +151,7 @@ func TestProjectTooMuch(t *testing.T) {
 	s.workDir = "/home/u/shop"
 	dir = s.workDir
 	for range 10 {
-		s.files[dir+"/requirements.txt"] = strings.Repeat("#\n", 250<<10) + "-i https://a.example\n"
+		s.files[dir+"/composer.json"] = `{"x": "` + strings.Repeat("x", 500<<10) + `", "repositories": [{"type": "composer", "url": "https://a.example"}]}`
 		dir += "/a"
 	}
 	s.workDir = dir

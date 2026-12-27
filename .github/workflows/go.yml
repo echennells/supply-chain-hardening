@@ -95,6 +95,9 @@ jobs:
       - name: go test -race (as the runner user; the root tests skip here)
         run: go test -race -count=1 ./...
 
+      - name: The limits for time and memory (not measured under -race)
+        run: go test -count=1 -run '^(TestLarge|TestGrowth|TestProjectTooMuch)$' ./internal/sources ./internal/verify
+
       - name: go test -race as root (skipping a root test fails)
         run: |
           set -euo pipefail
