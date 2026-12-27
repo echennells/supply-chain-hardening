@@ -337,14 +337,14 @@ func pythonModule(name string) string {
 
 // pipCommand starts the pip that python3 -m pip would start, but without
 // Python's start files. note names those that can change it: a start file that
-// sch does not know can set a variable or bring another pip. why is why verify
-// may not ask that pip.
-func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, why string) {
+// sch does not know can set a variable or bring another pip. found reports
+// whether a pip lies in the folders, and why is why verify may not ask it.
+func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note string, found bool, why string) {
 	if c.isRoot || c.pythonPathOverride(py) {
-		return nil, "", pipUnclear
+		return nil, "", false, pipUnclear
 	}
 	if c.projectPython(py) {
-		return nil, "", d66Detail("python3", "from a project directory")
+		return nil, "", false, d66Detail("python3", "from a project directory")
 	}
 	ask := func(start ...string) (l pythonLayout, ok bool) {
 		out, ok := c.runTool(bin, env, append([]string{"-I", "-S", "-B", "-c", pythonLayoutQuery}, start...)...)
@@ -353,17 +353,17 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 	}
 	l, ok := ask()
 	if !ok || l.Exe != py && (c.pythonPathOverride(l.Exe) || c.pipStartupBlocked(l.Exe)) {
-		return nil, "", pipUnclear
+		return nil, "", false, pipUnclear
 	}
 	if slices.ContainsFunc(append(l.Lib, filepath.Dir(l.Exe)), c.projectDir) {
-		return nil, "", d66Detail("python3", "from a project directory")
+		return nil, "", false, d66Detail("python3", "from a project directory")
 	}
 	brew := c.brewStart(l.Lib)
 	var left []string
 	if brew != "" {
 		before := l.Sites
 		if l, ok = ask(brew); !ok {
-			return nil, "", pipUnclear
+			return nil, "", false, pipUnclear
 		}
 		// Python has run the .pth files of a folder that Homebrew's file then
 		// takes out of the path.
@@ -372,7 +372,6 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 	folders := slices.Concat(l.Lib, l.Sites, left)
 	cmd = []string{"-I", "-S", "-B", "-c", pipQuery, l.Prefix}
 	var start []string
-	found := false
 	for i, dir := range folders {
 		site, inPath, project := i >= len(l.Lib), i < len(folders)-len(left), c.projectDir(dir)
 		f, _ := c.shellFile(dir, 1<<20)
@@ -393,7 +392,7 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 				var pip trust.Peeked
 				pip, found = c.shellFile(filepath.Join(dir, name), 0)
 				if found && (project || c.projectDir(pip.Path)) {
-					return nil, "", d66Detail("pip", "from a project directory")
+					return nil, "", false, d66Detail("pip", "from a project directory")
 				}
 			}
 		}
@@ -407,7 +406,38 @@ func (c *runCtx) pipCommand(py, bin string, env []string) (cmd []string, note, w
 	if len(start) > 0 {
 		note = "Python's start files can change this: " + strings.Join(start, ", ")
 	}
-	return cmd, note, ""
+	return cmd, note, found, ""
+}
+
+// pipScript is a line of pip's start script, as pip, uv and the Linux
+// distributions write it. Pip renames the function it starts with (main until
+// 26.2, cli since 26.3), so any name from its own package will do.
+var pipScript = regexp.MustCompile(`^(|#.*|import re|import sys|from pip\._internal[.\w]* import \w+|if __name__ == .__main__.:| +(el)?if sys\.argv\[0\]\.endswith\(.*| +sys\.argv\[0\] = .*| +sys\.exit\(\w+\(\)\))$`)
+
+// pipLauncher is the Python that starts a pip program with this head, and
+// whether it leaves out the user's own packages. There is none for a program
+// that is not pip's own script: the shim of a version manager, for example.
+func pipLauncher(head string) (py string, noUser bool) {
+	line, body, _ := strings.Cut(head, "\n")
+	if !strings.HasPrefix(line, "#!") || !strings.Contains(body, "\nfrom pip._internal.") {
+		return "", false
+	}
+	line = "#!" + strings.TrimLeft(line[2:], " \t")
+	script := body
+	if line == "#!/bin/sh" {
+		_, script, _ = strings.Cut(body, "\n' '''\n")
+	}
+	for _, l := range strings.Split(script, "\n") {
+		if !pipScript.MatchString(l) {
+			return "", false
+		}
+	}
+	for _, flags := range []string{" -sP", " -s", " -P"} {
+		if rest, ok := strings.CutSuffix(line, flags); ok {
+			line, noUser = rest, strings.Contains(flags, "s")
+		}
+	}
+	return poetryInterpreter(line + "\n" + body), noUser
 }
 
 // pythonStartup reads the start files that belong to a Poetry, which sch does

@@ -32,6 +32,7 @@ type sharedFiles struct {
 	own, other     root.Record
 	recordDir      string
 	record         safefs.Entry
+	unread         map[string]bool // as in flags
 	err            error
 	steps          map[string]sharedStep
 	aliases        map[string]string
@@ -208,6 +209,13 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 	ex.CheckShared = nil
 	ex.NpmrcOriginal = nil
 	ex.IndependentCopy = nil
+	ex.NpmrcLines = map[string][]string{}
+	ex.WayOut = func(dest string, keep bool) string {
+		if keep {
+			return root.KeepWayOut(dest, f.homeOnly)
+		}
+		return root.ApplyWayOut(dest, f.homeOnly)
+	}
 	hs, err := homeOf(uid)
 	if err != nil || hs.dir == "" {
 		return nil, &report.Result{Index: 1, Op: "record", Outcome: report.Refused, Detail: "cannot determine home for the user record"}
@@ -221,10 +229,18 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 		return nil, &report.Result{Index: 1, Op: "record", Dest: filepath.Join(dir, root.RecordName), Outcome: report.Refused,
 			Detail: reason + "; user files left alone. Check the record and its directory before retrying"}
 	}
+	damaged := func(reason string) (*sharedFiles, *report.Result) {
+		_, res := refuse("")
+		res.Detail = reason + "; user files left alone" + root.DamagedWayOut
+		return nil, res
+	}
 	if err := checkHistoryLocation(r, ex.Policy, hs.dir, pr.XDGConfigHome, uid, f.homeOnly, marked); err != nil {
 		return refuse(err.Error())
 	}
 	own, meta, err := userHistory(r, ex, dir)
+	if errors.Is(err, root.ErrDamaged) {
+		return damaged(err.Error())
+	}
 	if err != nil {
 		return refuse(err.Error())
 	}
@@ -234,18 +250,19 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 	ex.KnownSHA = make(map[string]string, len(own.Files))
 	for path, entry := range own.Files {
 		if entry.SHA256 == "" {
-			return refuse("missing checksum for " + trust.Quote(path))
+			return damaged("missing checksum for " + trust.Quote(path))
 		}
 		if entry.Prior == "" {
-			return refuse("record does not say what existed before installation for " + trust.Quote(path))
+			return damaged("record does not say what existed before installation for " + trust.Quote(path))
 		}
 		ex.KnownSHA[path] = entry.SHA256
+		ex.NpmrcLines[path] = entry.NpmLines
 		if entry.Prior == root.PriorPreexisting {
 			ex.KnownSHA[path] = ""
 		}
 	}
 	a := otherFiles(r, ex.Policy, uid, hs.dir, pr.XDGConfigHome, f.homeOnly, own)
-	a.recordDir, a.record = dir, meta
+	a.recordDir, a.record, a.unread = dir, meta, f.unread
 	// A missing Composer directory can select the other location.
 	// Check both fixed paths before allowing that switch. Only root
 	// is restricted to one original. A user can also have COMPOSER_HOME.
@@ -253,6 +270,9 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 	checkComposer := func() error {
 		for _, rel := range []string{".composer/config.json", ".config/composer/config.json"} {
 			path := filepath.Join(hs.dir, rel)
+			if f.unread[path] {
+				continue // the step for it checks it, and stops nothing else
+			}
 			entry := own.Files[path]
 			if !needsRecovery(entry) {
 				entry = a.other.Files[path]
@@ -285,7 +305,7 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 			backupErr := checkOriginal(h, entry, uid)
 			h.Close()
 			if backupErr != nil {
-				return errors.New(trust.Quote(path) + ": " + backupErr.Error())
+				return errors.New(trust.Quote(path) + ": " + backupErr.Error() + ex.WayOut(path, false))
 			}
 			if readErr != nil || meta.Kind != safefs.Regular {
 				return errors.New("cannot verify the prior Composer configuration at " + trust.Quote(path))
@@ -310,7 +330,7 @@ func loadUserFiles(r *trust.Resolver, ex *plan.Executor, uid int, pr probe.Resul
 		ex.CheckShared = func(h *trust.Handle, s plan.Step, ent safefs.Entry) error {
 			kind := selfcheck.Kind(s.SelfCheck)
 			if kind != selfcheck.Composer && kind != selfcheck.ComposerHome {
-				return checkPersonalOriginal(h, s.Dest, ent, own.Files[s.Dest], uid)
+				return checkPersonalOriginal(ex, f.homeOnly, h, s.Dest, ent, own.Files[s.Dest])
 			}
 			if originalPath != "" && originalPath != s.Dest {
 				return errors.New("resolve the existing Composer installation before switching directories")
@@ -352,21 +372,30 @@ func checkOriginal(h *trust.Handle, entry root.RecordEntry, uid int) error {
 	if entry.Prior != root.PriorBackup {
 		return nil
 	}
+	bad := func(what string) error {
+		return fmt.Errorf("sch's copy of the file from before sch, %s, %s", trust.Quote(filepath.Join(h.Path(), entry.Backup)), what)
+	}
 	// Reject a substituted leaf before reading it. The descriptor
 	// checks below still verify the copy at the point of use.
 	if uid == 0 {
 		meta, err := safefs.Stat(h, entry.Backup)
+		if err == nil && meta.Kind == safefs.Missing {
+			return bad("is gone")
+		}
 		if err != nil || meta.Kind != safefs.Regular || meta.Info.UID != 0 || meta.Info.Perm() != 0600 || meta.Info.Nlink != 1 {
-			return errors.New("cannot verify a private root-owned backup")
+			return bad("cannot be verified: it is not a private file of root's")
 		}
 	}
 	m, _, err := safefs.ReadFile(h, entry.Backup, plan.MaxPlanBytes)
 	if err != nil {
 		return err
 	}
+	if m.Kind == safefs.Missing {
+		return bad("is gone")
+	}
 	sum, err := liveDigest(m, uid)
 	if err != nil || sum != entry.BackupSHA256 || m.Info.Perm() != 0600 || m.Info.Nlink != 1 || m.ACL || m.DirDefaultACL {
-		return fmt.Errorf("cannot verify original backup %s. Check the saved copy before retrying", trust.Quote(filepath.Join(h.Path(), entry.Backup)))
+		return bad("cannot be verified: it is not as sch wrote it")
 	}
 	return nil
 }
@@ -403,7 +432,7 @@ func (a *sharedFiles) match(h *trust.Handle, dest string, history root.Record, a
 				missing = filepath.Dir(path)
 				continue
 			}
-			if errors.Is(err, unix.ENOENT) || (!peer && a.resolver.DistinctDirectory(filepath.Dir(path), h.Info(), a.policy)) {
+			if errors.Is(err, unix.ENOENT) || ((!peer || a.unread[path]) && a.resolver.DistinctDirectory(filepath.Dir(path), h.Info(), a.policy)) {
 				continue
 			}
 			return root.RecordEntry{}, err
@@ -429,6 +458,9 @@ func (a *sharedFiles) match(h *trust.Handle, dest string, history root.Record, a
 	return match, nil
 }
 
+// errSharedEdits: which copy goes back is the person's choice, in both records.
+var errSharedEdits = errors.New("edited after an apply, and two installations (with and without --home-only) name this file")
+
 func (a *sharedFiles) pair(h *trust.Handle, dest string) (root.RecordEntry, root.RecordEntry, error) {
 	own, present := a.own.Files[dest]
 	if present && own.SHA256 == "" {
@@ -452,13 +484,14 @@ func (a *sharedFiles) pair(h *trust.Handle, dest string) (root.RecordEntry, root
 		return own, other, nil
 	}
 	if len(other.EditedBackups) > 0 || len(own.EditedBackups) > 0 || other.Prior == "" {
-		return own, other, errors.New("unresolved user edits in overlapping records")
+		return own, other, errSharedEdits
 	}
 	// Matching current bytes cannot establish what preceded either install.
 	if own.SHA256 != "" {
 		x, y := own, other
 		x.OtherScope, y.OtherScope = nil, nil
 		x.SHA256, y.SHA256 = "", ""
+		x.NpmLines, y.NpmLines = nil, nil
 		if !x.Equal(y) && !savedOriginal(own, other) && !savedOriginal(other, own) {
 			return own, other, errors.New("the two user records disagree on the original file; left alone")
 		}
@@ -519,6 +552,7 @@ func (a *sharedFiles) transfer(ex *plan.Executor, h *trust.Handle, dest string) 
 	a.own.Files[key] = old
 	a.own.Files[dest] = old
 	ex.KnownSHA[dest] = ex.KnownSHA[oldName]
+	ex.NpmrcLines[dest] = ex.NpmrcLines[oldName]
 	return nil
 }
 
@@ -528,19 +562,26 @@ func needsRecovery(entry root.RecordEntry) bool {
 		entry.OtherScope != nil && entry.OtherScope.Backup != ""
 }
 
-func checkPersonalOriginal(h *trust.Handle, dest string, ent safefs.Entry, own root.RecordEntry, uid int) error {
+func checkPersonalOriginal(ex *plan.Executor, homeOnly bool, h *trust.Handle, dest string, ent safefs.Entry, own root.RecordEntry) error {
 	// A remaining installation may still need its original or a
 	// saved policy. Never recreate a missing file over that history.
 	if !needsRecovery(own) {
 		return nil
 	}
-	if h == nil || ent.Kind != safefs.Regular {
-		return errors.New("recorded file is missing or not regular. Restore the file and its saved copies before retrying")
+	if h != nil && ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
+		return errors.New(safefs.NotRegular(ent.Kind))
 	}
-	if err := checkOriginal(h, own, uid); err != nil {
-		return err
+	if h == nil || ent.Kind == safefs.Missing {
+		what := "sch's record names this file, and it is gone"
+		if own.Backup != "" && h != nil && checkOriginal(h, own, ex.UID) == nil {
+			what += "; your file from before sch is in the copy " + trust.Quote(filepath.Join(filepath.Dir(dest), own.Backup))
+		}
+		return errors.New(what + root.MissingWayOut(dest, homeOnly))
 	}
-	return checkSnapshot(h, dest, own, uid, true)
+	if err := checkOriginal(h, own, ex.UID); err != nil {
+		return errors.New(err.Error() + ex.WayOut(dest, false))
+	}
+	return checkSnapshot(h, dest, own, ex.UID, true)
 }
 
 func (a *sharedFiles) prepare(ex *plan.Executor, h *trust.Handle, s plan.Step, ent safefs.Entry) error {
@@ -555,18 +596,30 @@ func (a *sharedFiles) prepare(ex *plan.Executor, h *trust.Handle, s plan.Step, e
 	if own.OtherScope != nil && own.OtherScope.Backup != "" {
 		ex.IndependentCopy[dest] = true
 	}
+	// The two installations are given up one after the other: the refusal
+	// names the command for this one while its record has the file, then the
+	// other's.
+	wayOut := func() string { return root.ApplyWayOut(dest, a.homeOnly == (own.SHA256 != "")) }
+	if errors.Is(err, errSharedEdits) {
+		return errors.New(err.Error() + wayOut())
+	}
 	if err != nil {
 		return err
 	}
 	if other.SHA256 == "" {
-		return checkPersonalOriginal(h, dest, ent, own, ex.UID)
+		return checkPersonalOriginal(ex, a.homeOnly, h, dest, ent, own)
 	}
 	live, err := liveDigest(ent, ex.UID)
 	if err != nil {
 		return err
 	}
+	if s.CreateOnly && live != other.SHA256 && live != own.SHA256 {
+		// Changed since both applies: the executor keeps it as it is, and
+		// each record keeps what its own apply wrote.
+		return nil
+	}
 	if live != other.SHA256 && live != own.SHA256 {
-		return errors.New("shared file changed since both applies; left alone")
+		return errors.New("shared file changed since both applies; left alone" + wayOut())
 	}
 	if err := checkSnapshot(h, dest, own, ex.UID, true); err != nil {
 		return err
@@ -661,7 +714,7 @@ func (a *sharedFiles) save(rec *root.Record, dest string, entry root.RecordEntry
 			base.OtherScope = c
 		}
 	}
-	base.SHA256 = entry.SHA256
+	base.SHA256, base.NpmLines = entry.SHA256, entry.NpmLines
 	if _, exists := rec.Files[dest]; !exists {
 		rec.Order = append(rec.Order, dest)
 	}
@@ -762,7 +815,7 @@ func (a *sharedFiles) remove(h *trust.Handle, base, dest string, uid int, inPlac
 			if err := checkOriginal(h, other, uid); err != nil {
 				return refuse(err.Error())
 			}
-			res = report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: "still in use by the other installation"}
+			res = report.Result{Op: "remove_file", Dest: dest, Outcome: string(safefs.Unchanged), Detail: stillShared}
 			done = true
 		case live != own.SHA256:
 			return refuse(root.WhatChanged)

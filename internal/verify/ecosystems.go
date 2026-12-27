@@ -424,6 +424,10 @@ func (c *runCtx) checkYarn() {
 	var verOut string
 	var verOK bool
 	if startup != nil {
+		// Without a value for a held name Yarn gives no answer, which is a GAP.
+		data, _ := c.readUserFile(filepath.Join(c.opts.Home, ".yarnrc.yml"))
+		more, _ := c.standIns(data, env)
+		env = append(env, more...)
 		verOut, verOK = c.runTool(bin, env, "--version")
 	}
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
@@ -547,6 +551,13 @@ func (c *runCtx) checkPnpm() {
 	}
 	c.pnpmVer = ver
 	c.pnpmBin = bin
+	files := []string{filepath.Join(c.pnpmSettingsDir(), "config.yaml")}
+	if pnpmBelow11(c) {
+		files = []string{filepath.Join(c.opts.Home, ".npmrc"), c.npmOwn("globalconfig"), filepath.Join(c.pnpmSettingsDir(), "rc")}
+	}
+	if why := c.pnpmStandIns(files...); why != "" {
+		defer c.pnpmUnconfirmed(why)
+	}
 
 	var badPnpmIgnoreEnv []string
 	for _, target := range []string{"pnpm_config_ignore_scripts", "npm_config_ignore_scripts"} {
@@ -1216,177 +1227,236 @@ func pipNoBinaryOverride(v string) bool {
 }
 
 func (c *runCtx) checkPip() {
-	py, pyBin, hasPy := c.findTool("python3")
-	if hasPy && c.pipStartupBlocked(py) {
-		c.pipWithheld(pipSelector)
+	env := probe.PipChildEnv(c.childEnv)
+	absent, start := "pip not installed", ""
+	if py, bin, ok := c.findTool("python3"); ok {
+		graded, note := c.askPip(py, bin, env)
+		if graded {
+			c.limitOtherPips("python3 -m pip", py, "")
+			return
+		}
+		if start = note; note != "" {
+			absent = "pip not found in Python's folders; " + note // a start file can name one more
+		}
+	}
+	// Leave a deliberately withheld Python query for gradeShellCopies.
+	// An unrelated pip on PATH must not mask a project-code refusal.
+	if c.d66["python3"] == "" && c.askPathPip(env) {
+		c.limitPip(StatusWEAK, start)
 		return
 	}
-	pipEnv := probe.PipChildEnv(c.childEnv)
-	var pip []string
-	absent := "pip not installed"
-	if hasPy {
-		cmd, note, why := c.pipCommand(py, pyBin, pipEnv)
+	c.absRow("pip source-build blocking", absent)
+	c.absRow("pip native age gate", absent)
+}
+
+// askPathPip grades the pip that the shell would start where the active Python
+// has none, as in an environment that uv made. That is the pip of the Python in
+// its first line. It reports whether there is a pip on PATH.
+func (c *runCtx) askPathPip(env []string) bool {
+	for _, cmd := range []string{"pip", "pip3"} {
+		i, path, f := c.shellHit(cmd, nil)
+		if i < 0 {
+			continue
+		}
+		where := whereUnknown
+		if path != "" {
+			where, _, _ = c.copyGap(i, path, f)
+		}
+		if where != "" {
+			c.pipWithheld(d66Detail(cmd, where))
+			return true
+		}
+		f, _ = c.shellFile(path, 4096)
+		py, noUser := pipLauncher(string(f.Head))
+		if noUser {
+			env = append(env[:len(env):len(env)], "PYTHONNOUSERSITE=1")
+		}
+		var sites []shimSite
+		graded, why := false, ""
+		exe, ok := c.shellFile(py, 0)
+		if ok = ok && exe.Exec && !c.projectDir(filepath.Dir(py)) && !c.projectDir(filepath.Dir(exe.Path)); ok {
+			sites, why = c.toolShims("python3", py)
+		}
+		if ok && why == "" && len(sites) == 0 {
+			graded, _ = c.askPip(py, c.runPath(py, exe), env)
+		}
+		if !graded {
+			c.pipWithheld("there is no python3 -m pip, and the pip on PATH, " + trust.Quote(path) + ", could not be asked. Check it with: pip config list")
+			return true
+		}
+		// The rules for session variables look for the Python of these rows.
+		if c.checkedTools["python3"] == "" {
+			c.checkedTools["python3"] = py
+		}
+		c.limitOtherPips(path, path, py)
+		c.limitPip(StatusOK, "this is about "+trust.Quote(path)+", because there is no python3 -m pip")
+		return true
+	}
+	return false
+}
+
+// limitPip is limitGate for both pip rows, where there is a reason.
+func (c *runCtx) limitPip(status, why string) {
+	for _, row := range pipRows {
 		if why != "" {
-			c.pipWithheld(why)
-			return
-		}
-		pip = cmd
-		if note != "" {
-			absent = "pip not found in Python's folders; " + note // a start file can name one more
-			defer func() {
-				for _, gate := range pipRows {
-					c.limitGate(gate, StatusWEAK, note)
-				}
-			}()
+			c.limitGate(row, status, why)
 		}
 	}
-	var pipVer *policy.Version
-	pipOK := false
-	if hasPy {
-		if out, ok := c.runTool(pyBin, pipEnv, append(pip, "pip", "--version")...); ok {
-			pipVer = probe.ParseMajorMinor(out)
-			pipOK = pipVer != nil
-			if pipOK {
-				c.pipVer = *pipVer
-			}
+}
+
+// limitOtherPips makes the pip rows WEAK where pip or pip3 on PATH lies in
+// another folder than the program that was checked, or starts another Python
+// than launcher, when that is known.
+func (c *runCtx) limitOtherPips(checked, program, launcher string) {
+	var other []string
+	for _, cmd := range []string{"pip", "pip3"} {
+		i, path, _ := c.shellHit(cmd, nil)
+		if i < 0 {
+			continue
+		}
+		differs := path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(program)
+		if !differs && launcher != "" {
+			f, _ := c.shellFile(path, 4096)
+			py, _ := pipLauncher(string(f.Head))
+			differs = py != launcher
+		}
+		if differs {
+			other = append(other, cmd)
 		}
 	}
-	if !pipOK {
-		// Leave a deliberately withheld Python query for gradeShellCopies.
-		// An unrelated pip on PATH must not mask a project-code refusal.
-		if c.d66["python3"] == "" {
-			for _, cmd := range []string{"pip", "pip3"} {
-				if i, path, _ := c.shellHit(cmd, nil); i >= 0 && path != "" {
-					for _, gate := range []string{"pip source-build blocking", "pip native age gate"} {
-						c.report.add(StatusWEAK, EvidencePresent, gate, cmd+" is on PATH, but python3 -m pip could not be confirmed", rowMeta{})
-					}
-					return
-				}
+	if c.pipVer != nil && len(other) != 0 {
+		c.limitPip(StatusWEAK, strings.Join(other, " and ")+" on PATH may select a different installation; checked "+checked)
+	}
+}
+
+// askPip grades the pip that py -m pip would start. It grades nothing where
+// that Python has none: note then names the start files that could bring one.
+func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note string) {
+	if c.pipStartupBlocked(py) {
+		c.pipWithheld(pipSelector)
+		return true, ""
+	}
+	pip, note, found, why := c.pipCommand(py, pyBin, pipEnv)
+	if why != "" {
+		c.pipWithheld(why)
+		return true, ""
+	}
+	out, ok := c.runTool(pyBin, pipEnv, append(pip, "pip", "--version")...)
+	pipVer := probe.ParseMajorMinor(out)
+	if !ok || pipVer == nil {
+		if found {
+			c.pipWithheld("pip gave no answer, so its settings are not known. Check it with: " + trust.Quote(py) + " -m pip config list")
+		}
+		return found, note
+	}
+	c.pipVer = *pipVer
+	defer c.limitPip(StatusWEAK, note)
+
+	// [config] can narrow the listing or isolate it from user files.
+	// Clear those selectors for the listing alone. Its output may
+	// contain credentials, so override pip's own file log as well.
+	listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
+		"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
+	cfgOut, cfgOK := c.runTool(pyBin, listEnv, append(pip, "pip", "config", "list", "--log", "/dev/null")...)
+	// Decision 52: pip reads PIP_ and then the name in any case
+	// (envcase.go), PIP_No_Binary too (ZFU2-7).
+	onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", pipOnlyBinaryOverride)
+	noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", pipNoBinaryOverride)
+	if v, conflict := pipOption(cfgOut, "global", "python"); cfgOK && (v != "" || conflict) {
+		c.pipWithheld(pipSelector)
+		return true, ""
+	}
+	switch {
+	case len(onlyBinEnvBad) > 0:
+		c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
+			"caller environment overrides only-binary via "+envNameList(onlyBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
+	case len(noBinEnvBad) > 0:
+		c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
+			"caller environment forces source builds via "+envNameList(noBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
+	case !cfgOK:
+		c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
+			"pip configuration listing failed, so index source restrictions could not be confirmed", rowMeta{class: ClassConfig})
+	case len(cfgOut) >= probe.ToolOutputLimit:
+		c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
+			"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
+	case pipBlocksIndexSources(cfgOut):
+		c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
+			"pip install can run build code from direct paths and URLs. Index packages have only-binary=:all: set. Other commands such as pip lock have separate settings",
+			rowMeta{})
+	default:
+		c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
+			"pip install lacks confirmed only-binary=:all: or has a source exception. Check [global], [install] and [:env:] settings", rowMeta{class: ClassConfig})
+	}
+
+	if pipVer.Less(policy.MustVersion("26.0")) {
+		c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
+			fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
+			rowMeta{class: ClassToolchain})
+	} else if complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit; c.gradePipSession(*pipVer, complete) {
+		// A partial list can omit a higher-priority value that replaces
+		// an invalid entry. Keep the incomplete session result unconfirmed.
+		if complete {
+			c.checkPipOverrides(*pipVer, cfgOut, true)
+		}
+		// pip normalizes aliases in environment order. The map does
+		// not tell us if an empty spelling cleared the selected value.
+		if len(envSpellingsWhere(c.env, "PIP_UPLOADED_PRIOR_TO", func(s string) bool { return strings.TrimSpace(s) == "" })) != 0 {
+			c.limitPipAge(StatusWEAK, "pip has empty and nonempty cutoff variables. Check which one takes precedence")
+		}
+	} else if cfgOK {
+		// Tool readback succeeded: require global.uploaded-prior-to; never
+		// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
+		gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to")
+		if conflict {
+			c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate", "pip reports conflicting global cutoffs; precedence unconfirmed", rowMeta{})
+		} else if gCut != "" {
+			if strings.HasPrefix(gCut, "P") {
+				c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
+			} else {
+				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
 			}
-		}
-		c.absRow("pip source-build blocking", absent)
-		c.absRow("pip native age gate", absent)
-	} else {
-		// [config] can narrow the listing or isolate it from user files.
-		// Clear those selectors for the listing alone. Its output may
-		// contain credentials, so override pip's own file log as well.
-		listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
-			"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
-		cfgOut, cfgOK := c.runTool(pyBin, listEnv, append(pip, "pip", "config", "list", "--log", "/dev/null")...)
-		// Decision 52: pip reads PIP_ and then the name in any case
-		// (envcase.go), PIP_No_Binary too (ZFU2-7).
-		onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", pipOnlyBinaryOverride)
-		noBinEnvBad := envSpellingsWhere(c.env, "PIP_NO_BINARY", pipNoBinaryOverride)
-		if v, conflict := pipOption(cfgOut, "global", "python"); cfgOK && (v != "" || conflict) {
-			c.pipWithheld(pipSelector)
-			return
-		}
-		switch {
-		case len(onlyBinEnvBad) > 0:
-			c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
-				"caller environment overrides only-binary via "+envNameList(onlyBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
-		case len(noBinEnvBad) > 0:
-			c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
-				"caller environment forces source builds via "+envNameList(noBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})
-		case !cfgOK:
-			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
-				"pip configuration listing failed, so index source restrictions could not be confirmed", rowMeta{class: ClassConfig})
-		case len(cfgOut) >= probe.ToolOutputLimit:
-			c.report.add(StatusGAP, EvidencePresent, "pip source-build blocking",
-				"pip configuration reached the output limit, so index source exceptions cannot be ruled out", rowMeta{class: ClassConfig})
-		case pipBlocksIndexSources(cfgOut):
-			c.report.add(StatusWEAK, EvidenceParsed, "pip source-build blocking",
-				"pip install can run build code from direct paths and URLs. Index packages have only-binary=:all: set. Other commands such as pip lock have separate settings",
+		} else if len(cfgOut) >= probe.ToolOutputLimit {
+			c.report.add(StatusGAP, EvidencePresent, "pip native age gate",
+				"pip configuration reached the output limit before the global cutoff could be confirmed", rowMeta{class: ClassConfig})
+		} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
+			c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
+				fmt.Sprintf("pip %s reports install.uploaded-prior-to without a global cutoff. Set the default under [global] and check command overrides", pipVer),
 				rowMeta{})
-		default:
-			c.report.add(StatusGAP, EvidenceParsed, "pip source-build blocking",
-				"pip install lacks confirmed only-binary=:all: or has a source exception. Check [global], [install] and [:env:] settings", rowMeta{class: ClassConfig})
-		}
-
-		if pipVer.Less(policy.MustVersion("26.0")) {
-			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-				fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
-				rowMeta{class: ClassToolchain})
-		} else if complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit; c.gradePipSession(*pipVer, complete) {
-			// A partial list can omit a higher-priority value that replaces
-			// an invalid entry. Keep the incomplete session result unconfirmed.
-			if complete {
-				c.checkPipOverrides(*pipVer, cfgOut, true)
-			}
-			// pip normalizes aliases in environment order. The map does
-			// not tell us if an empty spelling cleared the selected value.
-			if len(envSpellingsWhere(c.env, "PIP_UPLOADED_PRIOR_TO", func(s string) bool { return strings.TrimSpace(s) == "" })) != 0 {
-				c.limitPipAge(StatusWEAK, "pip has empty and nonempty cutoff variables. Check which one takes precedence")
-			}
-		} else if cfgOK {
-			// Tool readback succeeded: require global.uploaded-prior-to; never
-			// promote a disk file fallback to OK PARSED when pip omitted it (P2B1-3).
-			gCut, conflict := pipOption(cfgOut, "global", "uploaded-prior-to")
-			if conflict {
-				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate", "pip reports conflicting global cutoffs; precedence unconfirmed", rowMeta{})
-			} else if gCut != "" {
-				if strings.HasPrefix(gCut, "P") {
-					c.gradePipDuration(*pipVer, "pip config list", gCut, true, false)
-				} else {
-					c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), "pip config list", gCut, false, false, EvidenceParsed)
-				}
-			} else if len(cfgOut) >= probe.ToolOutputLimit {
-				c.report.add(StatusGAP, EvidencePresent, "pip native age gate",
-					"pip configuration reached the output limit before the global cutoff could be confirmed", rowMeta{class: ClassConfig})
-			} else if iCut, _ := pipOption(cfgOut, "install", "uploaded-prior-to"); iCut != "" {
-				c.report.add(StatusWEAK, EvidenceParsed, "pip native age gate",
-					fmt.Sprintf("pip %s reports install.uploaded-prior-to without a global cutoff. Set the default under [global] and check command overrides", pipVer),
-					rowMeta{})
-			} else {
-				c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-					fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
-					rowMeta{class: ClassConfig})
-			}
-			if len(cfgOut) >= probe.ToolOutputLimit && (gCut != "" || conflict) {
-				c.limitPipAge(StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
-			}
-			// A command cutoff can be decisive even when the global
-			// default is missing or conflicts across files.
-			c.checkPipOverrides(*pipVer, cfgOut, false)
 		} else {
-			// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
-			cutoff, src := "", ""
-			if c.xdg != "" {
-				pipDir, _ := c.pythonDirs()
-				pipPath := filepath.Join(pipDir, "pip.conf")
-				if data, ok := c.readUserFile(pipPath); ok {
-					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
-					src = pipPath
-				}
+			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
+				fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
+				rowMeta{class: ClassConfig})
+		}
+		if len(cfgOut) >= probe.ToolOutputLimit && (gCut != "" || conflict) {
+			c.limitPipAge(StatusWEAK, "pip configuration reached the output limit, so command overrides could not be ruled out")
+		}
+		// A command cutoff can be decisive even when the global
+		// default is missing or conflicts across files.
+		c.checkPipOverrides(*pipVer, cfgOut, false)
+	} else {
+		// Tool readback failed: disk fallback is PRESENT only (at most WEAK).
+		cutoff, src := "", ""
+		if c.xdg != "" {
+			pipDir, _ := c.pythonDirs()
+			pipPath := filepath.Join(pipDir, "pip.conf")
+			if data, ok := c.readUserFile(pipPath); ok {
+				cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
+				src = pipPath
 			}
-			if cutoff == "" {
-				if data, ok := c.readTrustedRootFile(root.PipConfigDir, "pip.conf"); ok {
-					cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
-					src = root.PipConfigDir + "/pip.conf"
-				}
+		}
+		if cutoff == "" {
+			if data, ok := c.readTrustedRootFile(root.PipConfigDir, "pip.conf"); ok {
+				cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
+				src = root.PipConfigDir + "/pip.conf"
 			}
-			if strings.HasPrefix(cutoff, "P") {
-				c.gradePipDuration(*pipVer, src, cutoff, false, false)
-			} else {
-				c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false, EvidencePresent)
-			}
+		}
+		if strings.HasPrefix(cutoff, "P") {
+			c.gradePipDuration(*pipVer, src, cutoff, false, false)
+		} else {
+			c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false, EvidencePresent)
 		}
 	}
-
-	if pipOK {
-		var other []string
-		for _, cmd := range []string{"pip", "pip3"} {
-			if i, path, _ := c.shellHit(cmd, nil); i >= 0 && (path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(py)) {
-				other = append(other, cmd)
-			}
-		}
-		if len(other) != 0 {
-			detail := strings.Join(other, " and ") + " on PATH may select a different installation; checked python3 -m pip"
-			for _, name := range pipRows {
-				c.limitGate(name, StatusWEAK, detail)
-			}
-		}
-	}
+	return true, note
 }
 
 func (c *runCtx) checkPoetry() {
@@ -1396,9 +1466,9 @@ func (c *runCtx) checkPoetry() {
 		return
 	}
 	pv := c.poetryVersion(launcher)
-	pvStr := "version unconfirmed"
+	pvStr, needs := "version unconfirmed", " (needs Poetry 2.4 or later)"
 	if pv != nil {
-		pvStr = pv.String() + " in installation metadata"
+		pvStr, needs = pv.String()+" in installation metadata", ""
 	}
 	if pv != nil && pv.Less(policy.MustVersion("2.4.0")) {
 		c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
@@ -1427,7 +1497,7 @@ func (c *runCtx) checkPoetry() {
 			}
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "poetry publish-age gate",
-				fmt.Sprintf("poetry %s: %s has no confirmed active [solver] min-release-age >= %d", pvStr, trust.Quote(pPath), wantDays),
+				fmt.Sprintf("poetry %s: %s has no confirmed active [solver] min-release-age >= %d. Set it with: poetry config solver.min-release-age %[3]d%[4]s", pvStr, trust.Quote(pPath), wantDays, needs),
 				rowMeta{class: ClassConfig})
 		}
 	}
@@ -2362,8 +2432,11 @@ func (c *runCtx) checkMavenGradleNuget() {
 		c.foundMaven = true
 		p := filepath.Join(jvmHome, ".m2", "settings.xml")
 		if data, ok := c.readUserFile(p); ok && mavenHasFailChecksumPolicy(data) {
-			c.report.add(StatusWEAK, EvidencePresent, "maven settings honored",
-				fmt.Sprintf("%s sets <checksumPolicy>fail</checksumPolicy> (file presence check)", trust.Quote(p)), rowMeta{})
+			why := fmt.Sprintf("%s sets <checksumPolicy>fail</checksumPolicy> (file presence check)", trust.Quote(p))
+			if strings.Contains(string(data), "<mirrorOf>external:http:*</mirrorOf>") {
+				why += ". Only Maven 3.8.1 and later refuses http repositories with it: see mvn --version"
+			}
+			c.report.add(StatusWEAK, EvidencePresent, "maven settings honored", why, rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "maven settings honored",
 				fmt.Sprintf("%s missing active <checksumPolicy>fail</checksumPolicy>; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
@@ -2382,10 +2455,10 @@ func (c *runCtx) checkMavenGradleNuget() {
 		data, ok := c.readUserFile(p)
 		if ok && render.MatchesGradleInit(data) {
 			c.report.add(StatusWEAK, EvidencePresent, "gradle HTTPS-only repos",
-				fmt.Sprintf("%s matches the sch init script. Gradle execution and coverage unconfirmed", trust.Quote(p)), rowMeta{})
+				fmt.Sprintf("%s matches the sch init script, which allows only https and no dynamic or SNAPSHOT versions. Gradle execution and coverage unconfirmed", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "gradle HTTPS-only repos",
-				fmt.Sprintf("cannot confirm the sch init script at %s. Check missing, unreadable or custom content", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("cannot confirm the sch init script at %s, which allows only https and no dynamic or SNAPSHOT versions. Check missing, unreadable or custom content", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
 	}
 

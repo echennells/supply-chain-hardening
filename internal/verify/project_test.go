@@ -3,6 +3,8 @@
 package verify
 
 import (
+	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -195,18 +197,105 @@ func TestPipShellMismatch(t *testing.T) {
 	}
 }
 
-func TestSeparatePipWithoutModule(t *testing.T) {
-	s := projectSession(t)
-	s.tools["python3"] = map[string]string{}
-	s.files["/usr/bin/pip3"] = "#!/bin/sh\n"
-	r, ran := d631Run(t, s)
-	for _, name := range []string{"pip native age gate", "pip source-build blocking"} {
-		if row := findRow(t, r, name); row.Status != StatusWEAK || !strings.Contains(row.Detail, "pip3") {
-			t.Errorf("%+v", row)
-		}
+// Where the active Python has no pip, the rows are about the pip on PATH: that
+// of the Python in its first line. Without an answer they are GAP.
+func TestPipOfAnotherPython(t *testing.T) {
+	const script = "import sys\nfrom pip._internal.cli.main import main\nif __name__ == '__main__':\n    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n    sys.exit(main())\n"
+	const debian = "# -*- coding: utf-8 -*-\nimport re\nimport sys\n\nfrom pip._internal.cli.main import main\nif __name__ == \"__main__\":\n    sys.argv[0] = re.sub(r\"(-script\\.pyw|\\.exe)?$\", \"\", sys.argv[0])\n    sys.exit(main())\n"
+	const uv = "import sys\nfrom pip._internal.cli.main import main\nif __name__ == \"__main__\":\n    if sys.argv[0].endswith(\"-script.pyw\"):\n        sys.argv[0] = sys.argv[0][:-11]\n    elif sys.argv[0].endswith(\".exe\"):\n        sys.argv[0] = sys.argv[0][:-4]\n    sys.exit(main())\n"
+	const pip263 = "# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom pip._internal.cli.main import cli\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(cli())\n"
+	const py, pip = "/opt/py/bin/python3.14", "/opt/py/bin/pip"
+	const refused = "could not be asked"
+	type entries = map[string]string
+	for _, tc := range []struct {
+		name, first, body string
+		version           string
+		files             entries
+		status, detail    string
+		noUser            bool
+	}{
+		{name: "pip", first: "#!" + py, body: script, status: StatusOK, detail: pip + ", because there is no python3 -m pip"},
+		{name: "pip 26.3", first: "#!" + py, body: pip263, status: StatusOK, detail: pip + ", because there is no python3 -m pip"},
+		{name: "pip3 of pip 26.3 beside it", first: "#!" + py, body: pip263, files: entries{"/opt/py/bin/pip3": "#!" + py + "\n" + pip263}, status: StatusOK, detail: pip},
+		{name: "function of another package", first: "#!" + py, body: strings.Replace(pip263, "import cli", "import cli\nfrom other import cli", 1), status: StatusGAP, detail: refused},
+		{name: "Debian", first: "#!" + py, body: debian, status: StatusOK, detail: pip},
+		{name: "uv", first: "#!" + py, body: uv, status: StatusOK, detail: pip},
+		{name: "Fedora", first: "#! " + py + " -sP", body: script, status: StatusOK, detail: pip, noUser: true},
+		{name: "long path", first: "#!/bin/sh\n'''exec' " + py + " \"$0\" \"$@\"\n' '''", body: script, status: StatusOK, detail: pip},
+		{name: "old pip", first: "#!" + py, body: script, version: "24.0", status: StatusGAP, detail: pip},
+		{name: "another pip3", first: "#!" + py, body: script, files: entries{"/usr/bin/pip3": "#!/bin/sh\n"}, status: StatusWEAK, detail: "pip3 on PATH may select"},
+		{name: "pip3 of another Python beside it", first: "#!" + py, body: script, files: entries{"/opt/py/bin/pip3": "#!/opt/old/bin/python3\n" + script}, status: StatusWEAK, detail: "pip3 on PATH may select"},
+		{name: "pip3 of the same Python", first: "#!" + py, body: script, files: entries{"/opt/py/bin/pip3": "#!" + py + "\n" + script}, status: StatusOK, detail: pip},
+		{name: "no answer", first: "#!" + py, body: script, version: "none", status: StatusGAP, detail: refused},
+		{name: "shim", first: "#!/bin/sh", body: "exec shims exec pip \"$@\"\n", status: StatusGAP, detail: refused},
+		{name: "changed script", first: "#!" + py, body: "import os\n" + script, status: StatusGAP, detail: refused},
+		{name: "env", first: "#!/usr/bin/env python3", body: script, status: StatusGAP, detail: refused},
+		{name: "no Python", first: "#!/opt/gone/bin/python3", body: script, status: StatusGAP, detail: refused},
+		{name: "Python of a project", first: "#!/work/ws/env/bin/python3", body: script, files: entries{"/work/ws/env/bin/python3": "#!/bin/sh\n"}, status: StatusGAP, detail: refused},
+		{name: "own pip without an answer", first: "#!" + py, body: script, files: entries{"/usr/lib/python3/dist-packages/pip/__main__.py": ""}, status: StatusGAP, detail: "pip gave no answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := projectSession(t)
+			s.tools["python3"] = map[string]string{}
+			s.files[py], s.files[pip] = "#!/bin/sh\n", tc.first+"\n"+tc.body
+			maps.Copy(s.files, tc.files)
+			version := cmp.Or(tc.version, "26.3.1")
+			s.answer = func(tool string, env []string, args string) (string, bool, bool) {
+				if tool == "pip" || tool == "pip3" {
+					t.Error("ran " + tool)
+				}
+				if tool != "python3.14" {
+					return "", false, false
+				}
+				if slices.Contains(env, "PYTHONNOUSERSITE=1") != tc.noUser {
+					t.Errorf("%q", env)
+				}
+				switch args {
+				case "-I -S -B -c " + pythonLayoutQuery:
+					return `{"exe":"` + py + `","prefix":"/opt/py","lib":["/opt/py/lib/python3.14"],"sites":["/opt/py/lib/python3.14/site-packages"]}`, true, true
+				case "-m pip --version":
+					return "pip " + version + " from /opt/py/lib/python3.14/site-packages/pip\n", version != "none", true
+				}
+				return "global.only-binary=':all:'\nglobal.uploaded-prior-to='P2D'\n", true, true
+			}
+			r, _ := d631Run(t, d631With(s, map[string]string{"PATH": "/usr/bin:/opt/py/bin"}))
+			assertCountInvariant(t, r)
+			for _, name := range pipRows {
+				want := tc.status
+				if want != StatusGAP || name == "pip source-build blocking" && tc.version == "24.0" {
+					want = map[string]string{"pip native age gate": want, "pip source-build blocking": StatusWEAK}[name]
+				}
+				if row := findRow(t, r, name); row.Status != want || !strings.Contains(row.Detail, tc.detail) {
+					t.Errorf("want %s %q: %+v", want, tc.detail, row)
+				}
+			}
+		})
 	}
-	if _, ok := ran["pip3"]; ok {
-		t.Fatal("launched another pip")
+}
+
+// Without any python3 the variables of the session still count for that pip.
+func TestPipWithoutPython3(t *testing.T) {
+	const py, pip = "/opt/py/bin/python3.14", "/opt/py/bin/pip"
+	for name, tc := range map[string]struct{ value, status string }{"LANG": {"C", StatusOK}, "PYTHONPATH": {"/opt/other", StatusWEAK}} {
+		s := projectSession(t)
+		answers := s.tools["python3"]
+		delete(s.tools, "python3")
+		s.files[py] = "#!/bin/sh\n"
+		s.files[pip] = "#!" + py + "\nimport sys\nfrom pip._internal.cli.main import main\nif __name__ == '__main__':\n    sys.exit(main())\n"
+		s.answer = func(tool string, _ []string, args string) (string, bool, bool) {
+			if tool != "python3.14" {
+				return "", false, false
+			}
+			if args == "-I -S -B -c "+pythonLayoutQuery {
+				return `{"exe":"` + py + `","prefix":"/opt/py","lib":["/opt/py/lib/python3.14"],"sites":["/opt/py/lib/python3.14/site-packages"]}`, true, true
+			}
+			out, ok := answers[args]
+			return out, ok, true
+		}
+		r, _ := d631Run(t, d631With(s, map[string]string{"PATH": "/usr/bin:/opt/py/bin", name: tc.value}))
+		if row := findRow(t, r, "pip native age gate"); row.Status != tc.status || !strings.Contains(row.Detail, pip) {
+			t.Errorf("%s: %+v", name, row)
+		}
 	}
 }
 

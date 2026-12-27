@@ -64,7 +64,7 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time, sh
 		}
 	}
 	file := rowMeta{class: ClassConfig, skipTools: true}
-	seen := map[string]bool{}
+	seen, labels := map[string]bool{}, map[string]bool{}
 	for _, step := range p.Steps {
 		if step.Op == plan.EnsureDir {
 			continue
@@ -74,6 +74,10 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time, sh
 			return Report{}, errors.New("unrecognized built-in home file")
 		}
 		label := tool + " home file " + filepath.Base(step.Dest)
+		if labels[label] { // bun: the same name in two folders
+			label = tool + " home file " + strings.TrimPrefix(step.Dest, home+"/")
+		}
+		labels[label] = true
 		limit := int64(4 << 20)
 		if step.Merge == plan.MergeGoEnv {
 			// Compare the entire file that apply can merge and remove can restore.

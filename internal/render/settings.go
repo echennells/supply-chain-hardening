@@ -125,7 +125,8 @@ type Settings struct {
 //     /etc/environment block (tasks/shell_env.yml:61-63), files harden.sh
 //     does not write: it has its own env file (action/harden.sh:2913-2938).
 //   - Maven settings.xml (role: mirrorOf *, tasks/maven.yml:55-119; harden.sh:
-//     external:http:* blocked, :6060-6113), Gradle (role: a Groovy init.d
+//     external:http:* blocked, :6060-6113; Render writes harden.sh's mirror,
+//     bodies.go says why), Gradle (role: a Groovy init.d
 //     script, tasks/gradle.yml:101-104; harden.sh: init.gradle.kts,
 //     :6201-6211), COMPOSER_SKIP_SCRIPTS (role: 24 events; harden.sh: 15,
 //     :4202-4203), cargo's cooldown.toml (role: cargo_cooldown_violation_action

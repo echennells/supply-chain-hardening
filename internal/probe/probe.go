@@ -64,6 +64,11 @@ type Result struct {
 	ComposerUnknown    bool // found, but not a tested build
 	BundlerVersion     *policy.Version
 
+	// Set when a variable names the one settings file that the tool reads
+	// for the account.
+	PipConfigFile bool
+	UVConfigFile  bool
+
 	// Executable names only. Python may have pip without a pip launcher.
 	PipCandidate bool
 	HasPoetry    bool
@@ -164,6 +169,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	res.DotnetCLIHome = cleanAbsEnv(env["DOTNET_CLI_HOME"])
 	res.GradleUserHome = cleanAbsEnv(env["GRADLE_USER_HOME"])
 	res.ComposerHome = cleanAbsEnv(env["COMPOSER_HOME"])
+	res.PipConfigFile, res.UVConfigFile = env["PIP_CONFIG_FILE"] != "", env["UV_CONFIG_FILE"] != ""
 	for k, v := range env {
 		if strings.HasPrefix(k, "XDG_") && v != "" {
 			res.HasXDGEnv = true

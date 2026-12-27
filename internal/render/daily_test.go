@@ -18,8 +18,8 @@ import (
 // wrote, exactly, and what stands there now.
 type leftOut struct{ setting, v2, v3 string }
 
-// notWritten are the settings v3 leaves out of the file key of case c. This
-// list is the whole difference: every other byte of the file is still v2's.
+// notWritten are the settings v3 leaves out of the file key of case c, or
+// writes in another way. This list is the whole difference: every other byte of the file is still v2's.
 func notWritten(c goldenCase, s Settings, f Facts, key string) []leftOut {
 	v2 := func(name string) string { // v2's default for each is true
 		if v, ok := c.Vars[name]; ok {
@@ -28,6 +28,8 @@ func notWritten(c goldenCase, s Settings, f Facts, key string) []leftOut {
 		return "true"
 	}
 	switch key {
+	case UserPrefix + "maven":
+		return []leftOut{{"mirrorOf *", mavenMirrorV2, mavenMirror}, {"", mavenPluginNoteV2, mavenPluginNote}}
 	case UserPrefix + "bundler":
 		return []leftOut{{"BUNDLE_FROZEN", "BUNDLE_FROZEN: \"true\"\n", ""}}
 	case UserPrefix + "bun":
@@ -52,6 +54,48 @@ func notWritten(c goldenCase, s Settings, f Facts, key string) []leftOut {
 	}
 	return nil
 }
+
+// Maven's settings.xml: v2 sends every repository to Central, v3 refuses http
+// repositories only.
+const (
+	mavenMirrorV2 = `  <!-- Force all repositories through HTTPS -->
+  <mirrors>
+    <mirror>
+      <id>central-https</id>
+      <url>https://repo.maven.apache.org/maven2</url>
+      <mirrorOf>*</mirrorOf>
+    </mirror>
+  </mirrors>
+`
+	mavenMirror = `  <!-- Refuse every http repository. An https repository that a project
+       names stays in use, and Maven asks Central before it. Maven before
+       3.8.1 does not know external:http:* and blocked: it warns about
+       the tag 'blocked' and uses an http repository (MEASURED, 3.6.3).
+       Nothing is fetched from the address below, which Maven's own
+       settings have for this as well: with Central's address Maven says
+       "not found in Central" (MEASURED, 3.10.0) and not which repository
+       it refused. -->
+  <mirrors>
+    <mirror>
+      <id>central-https-only</id>
+      <url>http://0.0.0.0/</url>
+      <mirrorOf>external:http:*</mirrorOf>
+      <blocked>true</blocked>
+    </mirror>
+  </mirrors>
+`
+	mavenPluginNoteV2 = `       MEASURED (maven 3.9.11, a plugin jar served with a wrong .sha1
+       through this file's mirror): two checksum WARNINGs and BUILD
+       SUCCESS; a dependency jar with a wrong .sha1 failed the build.
+       A mirror does not close that: it inherits the policy of the
+       repository it replaces, per list.
+`
+	mavenPluginNote = `       MEASURED (maven 3.9.11, a plugin jar served with a wrong .sha1):
+       two checksum WARNINGs and BUILD SUCCESS; a dependency jar with a
+       wrong .sha1 failed the build. This is for Central only: another
+       repository keeps the policy that the project gives it.
+`
+)
 
 // withoutDailyBreakers is want, v2's bytes for the file key, without the
 // settings of notWritten, signed again; left counts them. v2's text must be

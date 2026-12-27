@@ -73,6 +73,9 @@ type Step struct {
 	CreateOnly    bool    `json:"create_only,omitempty"`    // keep an existing regular file untouched (Poetry)
 	Merge         string  `json:"merge,omitempty"`          // MergeGoEnv: add only the keys an existing file does not set (decision 39)
 	Reason        string  `json:"reason"`
+	// Unread says who reads a file that no tool reads in this session. The
+	// caller leaves out such a step when it is refused, and says so.
+	Unread string `json:"-"`
 }
 
 // Plan is what preflight prints and apply takes.

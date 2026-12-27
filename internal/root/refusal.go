@@ -113,6 +113,43 @@ func (c RemovalContext) Refusal(dest, what string, present func(string) bool) st
 		" (it drops " + d + " from sch's record and touches no file)"
 }
 
+// ApplyWayOut ends the refusal of an apply for a file its record names and
+// that is not as recorded: the same way out as remove's, and the option that
+// goes on without the file. Without the record's entry the next apply takes
+// the file as it finds it.
+func ApplyWayOut(dest string, homeOnly bool) string {
+	d := shellWord(dest)
+	return ". Way out: make " + d + " what you want by hand (put your own file back, or delete it), then run " + forgetCommand(d, homeOnly)
+}
+
+// MissingWayOut is ApplyWayOut for a file that is gone, and KeepWayOut for one
+// that can stay as it is.
+func MissingWayOut(dest string, homeOnly bool) string {
+	return ". Way out: put your own file back, or go on without it, and run " + forgetCommand(shellWord(dest), homeOnly)
+}
+
+func KeepWayOut(dest string, homeOnly bool) string {
+	return ". Way out: leave the file as it is, and run " + forgetCommand(shellWord(dest), homeOnly)
+}
+
+func forgetCommand(word string, homeOnly bool) string {
+	scope := ""
+	if homeOnly {
+		scope = " --home-only"
+	}
+	return "sch remove --forget=" + word + scope +
+		" (it takes sch's other settings out too), and apply again" + SkipRest
+}
+
+// SkipRest ends the way out of a file that apply can leave alone.
+const SkipRest = ". To leave this file and apply the rest: --skip-refused"
+
+// DamagedWayOut is what to do about a record that cannot be parsed. Without
+// it sch cannot tell its own settings from the person's, so nothing is
+// written or removed on its word.
+const DamagedWayOut = ". Way out: put a good copy of the record back, if you have one. Without one, put your own settings files back " +
+	"(sch's copies of them are beside them, their names end in ~), delete the files that only sch wrote, move the record away, and apply again"
+
 // ForgetNotNeeded is added to the detail of a --forget path remove handled
 // as usual, and ForgetIfRefused to that of one a dry run says it would
 // handle: --forget drops only an entry remove refuses (P2D2-2), and a dry run

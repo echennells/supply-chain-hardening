@@ -522,22 +522,15 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 			PriorMode:      sr.PriorMode,
 			PriorUID:       sr.PriorUID,
 			PriorGID:       sr.PriorGID,
+			NpmLines:       sr.NpmLines,
+			PriorUnknown:   sr.PriorUnknown,
 		}
 		s.Dest = f.scopes.recordName(s.Dest)
 		if f.scopes.save(&rec, s.Dest, entry, sr) {
 			continue
 		}
-		// Only a Go merge that copied an edit and rewrote the file can
-		// advance the recorded digest here. Keep the original state for
-		// removal, including an original backup. A deduplicated copy of
-		// that original is not another edit.
-		if prev := rec.Files[s.Dest]; s.Merge == plan.MergeGoEnv && entry.Prior == root.PriorBackup &&
-			(prev.Prior == root.PriorAbsent || prev.Prior == root.PriorBackup) {
-			if entry.Backup != prev.Backup && !slices.Contains(prev.EditedBackups, entry.Backup) {
-				prev.EditedBackups = append(slices.Clone(prev.EditedBackups), entry.Backup)
-			}
-			prev.SHA256 = entry.SHA256
-			rec.Files[s.Dest] = prev
+		if s.Op == plan.WriteFile {
+			rec.SetRewritten(s.Dest, entry, sr.ExistingSHA256)
 			continue
 		}
 		rec.SetEntryWithPrev(s.Dest, entry, sr.ExistingSHA256)

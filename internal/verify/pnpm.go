@@ -17,7 +17,7 @@ import (
 )
 
 func (c *runCtx) runPnpm(bin string, args ...string) (string, bool) {
-	return c.runTool(bin, probe.PnpmProbeEnv(c.childEnv), args...)
+	return c.runTool(bin, append(probe.PnpmProbeEnv(c.childEnv), c.pnpmEnv...), args...)
 }
 
 func (c *runCtx) limitPnpmHooks() {
@@ -53,7 +53,14 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 	if !c.pnpmVer.Less(policy.MustVersion("10.16.0")) && !c.pnpmSessionCovers("minimumreleaseageexclude") {
 		raw, ok := query("minimumReleaseAgeExclude")
 		var pkgs []string
+		var text string
 		switch {
+		// Without [] in an .npmrc the exception is a text and not a list. These
+		// versions go through it letter by letter, and a * matches every name.
+		// (MEASURED with releases from 10.20.0 to 10.34.10. 10.16.0 and 10.18.0
+		// do not, nor any without a *.)
+		case ok && json.Unmarshal([]byte(raw), &text) == nil && strings.Contains(text, "*") && pnpmIn(c.pnpmVer, "10.20.0", "11.0.0"):
+			c.limitGate(pnpmRows[0], StatusGAP, "this pnpm exempts every package from the waiting period, because the exception has a * and is written without []. Write minimum-release-age-exclude[]=NAME, one line for each name")
 		case !ok || (raw != "" && json.Unmarshal([]byte(raw), &pkgs) != nil):
 			c.limitGate(pnpmRows[0], StatusWEAK, "could not confirm pnpm age exclusions")
 		case slices.Contains(pkgs, "*") && c.pnpmExclusionsUncertain():
@@ -64,11 +71,7 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 			c.limitGate(pnpmRows[0], StatusWEAK, "pnpm exempts packages from the waiting period")
 		}
 	}
-	settings := c.env
-	if !pnpmFrom12(c) {
-		settings = map[string]string{"XDG_CONFIG_HOME": c.env["XDG_CONFIG_HOME"]}
-	}
-	dir, _ := pnpmConfigDir(settings, c.opts.Home)
+	dir := c.pnpmSettingsDir()
 	if pnpmBelow11(c) {
 		c.pnpmExpansions(filepath.Join(dir, "rc"), true)
 		c.pnpmExpansions(filepath.Join(c.opts.Home, ".npmrc"), true)
@@ -83,6 +86,16 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 			c.limitGate(pnpmRows[0], StatusWEAK, ownRegistry)
 		}
 	}
+}
+
+// pnpmSettingsDir is where this session's pnpm has its rc and config.yaml.
+func (c *runCtx) pnpmSettingsDir() string {
+	settings := c.env
+	if !pnpmFrom12(c) {
+		settings = map[string]string{"XDG_CONFIG_HOME": c.env["XDG_CONFIG_HOME"]}
+	}
+	dir, _ := pnpmConfigDir(settings, c.opts.Home)
+	return dir
 }
 
 func pnpmKey(k string) string {
@@ -242,6 +255,11 @@ func (c *runCtx) pnpmExpansions(path string, ini bool) ([]byte, bool) {
 			key, value, ok := strings.Cut(t, "=")
 			if ok && strings.Contains(value, "${") {
 				c.pnpmDynamic(pnpmKey(key), reason)
+			}
+			// A variable as the name of a setting can be any of them. In the
+			// name of a registry it cannot.
+			if strings.Contains(key, "${") && !strings.Contains(key, "//") && !strings.HasPrefix(key, "@") {
+				c.pnpmUnconfirmed(reason)
 			}
 			continue
 		}

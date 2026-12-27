@@ -251,6 +251,53 @@ Pin a release your Go can build. On go1.24.4,
 `go get golang.org/x/net go@1.24.4` does not do this for you; it fails the
 same way. The other route is to install a newer Go.
 
+## Gradle: "Resolution strategy disallows usage of dynamic versions"
+
+```
+> Could not resolve corp:lib:1.+: Resolution strategy disallows usage of dynamic versions
+> Could not resolve corp:lib:2.0-SNAPSHOT: Resolution strategy disallows usage of changing versions
+```
+
+`~/.gradle/init.d/supply-chain-security.gradle` says this, for every build of
+the account. A dynamic version (`1.+`, `[1.0,2)`, `latest.release`) or a
+SNAPSHOT can become other code without a change in the project. The rule is
+also for what plugins and libraries ask for.
+
+MEASURED on 2026-12-27 with Gradle 9.1.0:
+
+- Write the version you want: `corp:lib:1.1`, not `corp:lib:1.+`.
+- When a library asks for the range, choose the version in `build.gradle`:
+  `configurations.all { resolutionStrategy.force "corp:lib:1.1" }`
+- For a SNAPSHOT, write the version with its time stamp, as it stands in the
+  repository: `corp:lib:2.0-20261201.101010-1`.
+- To build once without the rule, take another Gradle folder:
+  `GRADLE_USER_HOME="$HOME/.gradle-snapshots" gradle build`. That build has
+  none of the settings in `~/.gradle`: http repositories are not refused
+  either, and your own `gradle.properties` there is not read.
+
+## NuGet: `error NU3004`, "this package is unsigned"
+
+```
+error NU3004: Package 'Corp.Lib 1.0.0' from source 'https://nuget.corp.example/v3/index.json': signatureValidationMode is set to require, so packages are allowed only if signed by trusted signers; however, this package is unsigned.
+```
+
+The account's `NuGet.Config` has `signatureValidationMode` = `require` and
+trusts the signature of nuget.org only. nuget.org signs every package. A
+company feed often signs none.
+
+For a feed that you trust, accept unsigned packages in the project that uses
+it. Put this into `<configuration>` in the project's `nuget.config`, beside
+its `<packageSources>` (MEASURED on 2026-12-27 with .NET SDK 9.0.321):
+
+```xml
+<config>
+  <add key="signatureValidationMode" value="accept" />
+</config>
+```
+
+NuGet then takes unsigned packages from every source of that project, not
+only from this feed. Other projects keep the rule.
+
 ## A wrapper disappears after a package upgrade
 
 Some wrappers replace a binary at a path a system package owns, for example

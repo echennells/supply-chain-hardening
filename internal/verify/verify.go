@@ -95,6 +95,7 @@ type runCtx struct {
 	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
+	pnpmEnv          []string          // made-up values for the variables in its settings files (standin.go)
 	pnpmGot          map[string]string // pnpm config get answers, asked once (pnpmOwn)
 	npmCfg           map[string]any    // npm config list --json in a clean environment (npmOwn)
 	goRoot           string            // GOROOT the go found reports in a clean environment (decision 60)

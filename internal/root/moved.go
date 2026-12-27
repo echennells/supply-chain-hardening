@@ -35,7 +35,9 @@ func Moved(env map[string]string, wrote func(path string) bool) []string {
 			}
 		}
 	}
-	name("Bun", ".bunfig.toml") // with the variable it is not in the home folder itself
+	if !wrote(filepath.Join(xdg, ".bunfig.toml")) {
+		name("Bun", ".bunfig.toml") // with the variable it is not in the home folder itself
+	}
 	if config := filepath.Join(home, ".config"); filepath.Clean(xdg) != config {
 		name("Go", ".config/go/env") // on macOS Go does not follow the variable
 		name("pnpm", ".config/pnpm/config.yaml", "Library/Preferences/pnpm/config.yaml")

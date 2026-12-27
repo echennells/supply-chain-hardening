@@ -1,21 +1,35 @@
 // Code assembled from v2's task bodies (tasks/*.yml `content:` and SCH_UCF_BODY):
-// the text is theirs, byte for byte. TestRenderMatchesV2 compares the output with
-// what ansible-core rendered from the tasks.
+// the text is theirs, byte for byte, unless a comment here says otherwise.
+// TestRenderMatchesV2 compares the output with what ansible-core rendered from
+// the tasks.
 
 package render
 
-// mavenBody is the ~/.m2/settings.xml body of tasks/maven.yml.
+// mavenBody is the ~/.m2/settings.xml body of tasks/maven.yml, but for its
+// mirror. DECISION FOR ERIC: v2's role has <mirrorOf>*</mirrorOf>, which sends
+// every repository to Central. A project with a repository of its company or
+// JitPack then stops building, also with everything in the local cache. This
+// refuses http repositories and leaves the others alone, as action/harden.sh
+// does with another address in the mirror.
 const mavenBody = `<!-- Managed by ansible-supply-chain-security -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
           xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0
           https://maven.apache.org/xsd/settings-1.2.0.xsd">
-  <!-- Force all repositories through HTTPS -->
+  <!-- Refuse every http repository. An https repository that a project
+       names stays in use, and Maven asks Central before it. Maven before
+       3.8.1 does not know external:http:* and blocked: it warns about
+       the tag 'blocked' and uses an http repository (MEASURED, 3.6.3).
+       Nothing is fetched from the address below, which Maven's own
+       settings have for this as well: with Central's address Maven says
+       "not found in Central" (MEASURED, 3.10.0) and not which repository
+       it refused. -->
   <mirrors>
     <mirror>
-      <id>central-https</id>
-      <url>https://repo.maven.apache.org/maven2</url>
-      <mirrorOf>*</mirrorOf>
+      <id>central-https-only</id>
+      <url>http://0.0.0.0/</url>
+      <mirrorOf>external:http:*</mirrorOf>
+      <blocked>true</blocked>
     </mirror>
   </mirrors>
   <!-- Refuse an artifact whose content does not match its published
@@ -24,11 +38,10 @@ const mavenBody = `<!-- Managed by ansible-supply-chain-security -->
        and <pluginRepositories> for plugins. The super POM declares
        'central' in both, so redefining it only under <repositories>
        left plugin jars - code that runs inside the build - on 'warn'.
-       MEASURED (maven 3.9.11, a plugin jar served with a wrong .sha1
-       through this file's mirror): two checksum WARNINGs and BUILD
-       SUCCESS; a dependency jar with a wrong .sha1 failed the build.
-       A mirror does not close that: it inherits the policy of the
-       repository it replaces, per list.
+       MEASURED (maven 3.9.11, a plugin jar served with a wrong .sha1):
+       two checksum WARNINGs and BUILD SUCCESS; a dependency jar with a
+       wrong .sha1 failed the build. This is for Central only: another
+       repository keeps the policy that the project gives it.
        Both entries also restore the super POM's
        <snapshots><enabled>false</enabled>: a redefinition without it
        turned snapshot lookups on Central back on (MEASURED: a

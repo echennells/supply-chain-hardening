@@ -118,7 +118,9 @@ func Print(w io.Writer, rs []Result) {
 		line := fmt.Sprintf("%-13s %-15s %s", Quote(r.Outcome), Quote(r.Op), Quote(r.Dest))
 		if r.Detail != "" {
 			line += ": " + Quote(r.Detail)
-		} else if r.Reason != "" {
+		}
+		// What a changed file is for, also beside a copy that was made of it.
+		if r.Reason != "" && (r.Detail == "" || Changes(r.Outcome)) {
 			line += " (" + Quote(r.Reason) + ")"
 		}
 		fmt.Fprintln(w, line)

@@ -143,3 +143,36 @@ func TestD68_RootCallerLooksForNoTool(t *testing.T) {
 		t.Fatal("a tool ran")
 	}
 }
+
+// What the files for Gradle, NuGet and Maven refuse is said where they are
+// written, also beside the copy of NuGet's own first file: a build that needs
+// one of these fails with a message that does not name sch.
+func TestJVMAndNuGetStepsNameTheirRules(t *testing.T) {
+	const stock = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<configuration>\n  <packageSources>\n" +
+		"    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" protocolVersion=\"3\" />\n  </packageSources>\n</configuration>\n"
+	tr := d68Layout(t, "/nonexistent")
+	tr.Dir("/home/u/.nuget", testfs.UID, testfs.UserGID, 0o755)
+	tr.Dir("/home/u/.nuget/NuGet", testfs.UID, testfs.UserGID, 0o755)
+	tr.File(d68Files[2], stock, testfs.UID, testfs.UserGID, 0o644)
+	for _, cmd := range []string{"preflight", "apply"} {
+		out, err := testfs.RunAs(t, testfs.UID, testfs.UserGID, "TestHelperD68Apply", tr.Root, "/usr/local/bin/sch", "/opt/homebrew/bin:/usr/bin:/bin", "-", cmd, "--home-only")
+		if err != nil || !strings.Contains(out, "EXIT 0") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		for i, rule := range []string{
+			"maven: no http repositories (Maven 3.8.1 and later), checksums of Central enforced",
+			"gradle: https only, no dynamic or SNAPSHOT versions",
+			"nuget: only nuget.org by default, signed packages only",
+		} {
+			n := 0
+			for _, l := range strings.Split(out, "\n") {
+				if strings.Contains(l, d68Files[i]) && strings.HasSuffix(l, "("+rule+")") {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Errorf("%s: %d lines name %s and %q:\n%s", cmd, n, d68Files[i], rule, out)
+			}
+		}
+	}
+}

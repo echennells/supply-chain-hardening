@@ -42,7 +42,11 @@ func (e *Executor) Remove(ctx context.Context) []report.Result {
 	// RecordDir nor .lock.
 	_, found, rerr := ReadRecord(e.Resolver, e.Allow)
 	if rerr != nil {
-		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: rerr.Error(), Reason: "root's record of what it wrote"}}
+		detail := rerr.Error()
+		if errors.Is(rerr, ErrDamaged) {
+			detail += DamagedWayOut
+		}
+		return []report.Result{{Index: 1, Op: opRecord, Dest: recPath, Outcome: report.Refused, Detail: detail, Reason: "root's record of what it wrote"}}
 	}
 	if !found {
 		return nil
@@ -354,6 +358,14 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 	if !hasSHA {
 		return refuse(whatNoSum)
 	}
+	if len(entry.EditedBackups) > 0 {
+		// XR1-4: someone edited the file after sch applied, and a re-apply
+		// replaced the edit after copying it, also in a file sch had made.
+		// Restoring the pre-sch copy (or its absence) would lose the edit;
+		// restoring the edit would keep sch's settings. Neither is done: the
+		// refusal names every copy.
+		return refuse(WhatEdited)
+	}
 
 	switch entry.Prior {
 	case PriorPreexisting:
@@ -372,13 +384,6 @@ func (e *Executor) removeOneFile(h *trust.Handle, dest string, entry RecordEntry
 		return e.removePreexisting(h, base, dest, entry, curSHA, refuse)
 
 	case PriorBackup:
-		if len(entry.EditedBackups) > 0 {
-			// XR1-4: someone edited the file after sch applied, and a
-			// re-apply replaced the edit after copying it. Restoring the
-			// pre-sch copy would lose the edit; restoring the edit would
-			// keep sch's settings. Neither is done: the refusal names both.
-			return refuse(WhatEdited)
-		}
 		bakSHA, ok := ParseSHA256(entry.BackupSHA256)
 		if !ok {
 			return refuse("the record holds no sha256 for its copy")

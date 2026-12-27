@@ -293,6 +293,7 @@ func (o optBool) Set(s string) error {
 
 type flags struct {
 	scopes                   *sharedFiles
+	unread                   map[string]bool // files that no tool reads in this session (plan.Step.Unread)
 	opts                     root.Options
 	planPath                 string
 	homeOnly                 bool
@@ -454,6 +455,11 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		f.opts.NpmGlobalPath = passiveBareRootNpmGlobal(r, root.DefaultAllowlist())
 	}
 
+	f.unread = map[string]bool{}
+	for _, s := range p.Steps {
+		f.unread[s.Dest] = s.Unread != ""
+	}
+
 	// Check before write (S3C2-2, decision 25):
 	//   - Always dry-run the user half first.
 	//   - For preflight, apply --dry-run, --home-only, and bare-root apply,
@@ -483,8 +489,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	}
 	dry := ex.DryRun
 	ex.DryRun = true
-	userRs := ex.Apply(p)
+	userRs := leaveUnread(p, ex.Apply(p), &notes)
 	ex.DryRun = dry
+	for _, res := range userRs {
+		if strings.HasSuffix(res.Detail, poetryNoWait) {
+			notes = append(notes, fmt.Sprintf("Poetry has no wait from sch: %s holds settings of yours, and sch does not change such a file. To set the wait: poetry config solver.min-release-age %d",
+				trust.Quote(res.Dest), policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)))
+		}
+	}
 	// MAC2-2: the per-user record is judged with the rest of the user half.
 	var recRefusal *report.Result
 	if f.planPath == "" {
@@ -526,7 +538,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				return
 			}
 		}
-		userRs = ex.Apply(p)
+		userRs = leaveUnread(p, ex.Apply(p), &notes)
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
@@ -974,6 +986,10 @@ func parseReportAnyChanged(out string) bool {
 	return false
 }
 
+// poetryNoWait ends the line of a Poetry config.toml that is kept as it is
+// and does not set the wait itself; a note then says what to run.
+const poetryNoWait = "; Poetry has no wait from sch, see the note"
+
 // userHalf builds the user's plan (the built-in planner, or --plan as that
 // user) and its executor.
 func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Executor, probe.Result, []string, error) {
@@ -1012,6 +1028,12 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	}
 	if f.planPath == "" {
 		var pr probe.Result
+		ex.Kept = func(_ plan.Step, content []byte) string {
+			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) {
+				return ""
+			}
+			return poetryNoWait
+		}
 		if uid != 0 {
 			pr = runProbe(r, ex.Policy, home)
 			local := filepath.Join(home, ".config")
@@ -1036,6 +1058,41 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	}
 	p, err := plan.Parse(in)
 	return p, ex, probe.Result{}, homeNotes, err
+}
+
+// leaveUnread takes a file that no tool reads in this session
+// (plan.Step.Unread) out of p and of its results rs when it is refused, for
+// whatever reason, so that it does not stop the rest. A note says why, in the
+// words of the refusal. A folder that this run already made for it stays.
+func leaveUnread(p *plan.Plan, rs []report.Result, notes *[]string) []report.Result {
+	why := map[string]string{}
+	for i, s := range p.Steps {
+		if r := rs[i]; s.Unread != "" && why[s.Unread] == "" && r.Outcome == report.Refused && r.Detail != report.Interrupted {
+			detail := strings.TrimPrefix(r.Detail, trust.Quote(r.Dest)+": ")
+			for _, skip := range []string{root.SkipRest, plan.SkipChanged, safefs.SkipLink} {
+				detail = strings.TrimSuffix(detail, skip) // sch leaves the file without that option
+			}
+			why[s.Unread] = detail
+		}
+	}
+	if len(why) == 0 {
+		return rs
+	}
+	var steps []plan.Step
+	var kept []report.Result
+	for i, s := range p.Steps {
+		reason := why[s.Unread]
+		if reason == "" || rs[i].Outcome == string(safefs.Created) {
+			steps, kept = append(steps, s), append(kept, rs[i])
+			continue
+		}
+		if s.Op != plan.EnsureDir {
+			*notes = append(*notes, fmt.Sprintf("sch leaves %s as it is: %s. This session does not read it. It is for %s. Run sch verify in such a session",
+				trust.Quote(s.Dest), reason, s.Unread))
+		}
+	}
+	p.Steps = steps
+	return kept
 }
 
 func selfBytes() ([]byte, error) {
@@ -1183,6 +1240,18 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		bunDir = pr.XDGConfigHome
 	}
 	compBase, compExtra, compOutside := composerConfigDirs(r, pol, home, pr, inHome)
+	var configNotes []string
+	// other adds the file that a tool reads in the other kind of session of
+	// this account: many people set XDG_CONFIG_HOME in a shell start file, so
+	// a terminal and a cron job read different files. This session does not
+	// read it, so it never stops the apply (leaveUnread).
+	other := func(unread, dest, contentName, scKind, reason string) {
+		n := len(steps)
+		addWrite(dest, contentName, "0644", scKind, "", reason, false)
+		for i := range steps[n:] {
+			steps[n+i].Unread = unread
+		}
+	}
 
 	// 1. npm (~/.npmrc, merged preserving user tokens, tightened to 0600).
 	addNpmrc(filepath.Join(home, ".npmrc"), "0600", "npm user hardening")
@@ -1196,7 +1265,6 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 4–5. Skip an out-of-scope reader instead of writing a shadow file.
 	pipDir, poetryDir := probe.PythonConfigDirs(r, pol, home, pr.XDGConfigHome)
-	var configNotes []string
 	if compOutside {
 		configNotes = append(configNotes, "active Composer configuration skipped because its directory is outside HOME. Only the base file is in scope")
 	}
@@ -1214,8 +1282,25 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// 6. uv (<xdg>/uv/uv.toml).
 	addWrite(filepath.Join(xdg, "uv", "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening", false)
 
+	pipConf, uvToml := "", ""
+	if allowDir(pipDir) && !pr.PipConfigFile {
+		pipConf = filepath.Join(pipDir, "pip.conf")
+	}
+	if !pr.UVConfigFile {
+		uvToml = filepath.Join(xdg, "uv", "uv.toml")
+	}
+	configNotes = append(configNotes, shorterWaitNotes(r, pol, home, pipConf, uvToml, f)...)
+
 	// 7. Bun (<XDG_CONFIG_HOME or home>/.bunfig.toml).
 	addWrite(filepath.Join(bunDir, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), "0644", string(selfcheck.Bun), "", "bun hardening", false)
+	// DECISION FOR ERIC: v2 writes the one file that this session reads. Bun
+	// reads one file only, so this writes both places it can be in.
+	if bunDir != home && underHome(home, bunDir) && !sameUserDirectory(r, pol, home, bunDir) {
+		other("Bun in sessions without XDG_CONFIG_HOME, such as cron jobs", filepath.Join(home, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), string(selfcheck.Bun), "bun hardening for sessions without XDG_CONFIG_HOME")
+	} else if def := filepath.Join(home, ".config"); pr.XDGConfigHome == "" && !sameUserDirectory(r, pol, home, def) {
+		// The steps above make ~/.config when it is missing.
+		other("Bun in sessions with XDG_CONFIG_HOME set to "+trust.Quote(def), filepath.Join(def, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), string(selfcheck.Bun), "bun hardening for sessions with XDG_CONFIG_HOME")
+	}
 
 	// 8. Bundler (~/.bundle/config).
 	addWrite(filepath.Join(home, ".bundle", "config"), render.UserPrefix+string(selfcheck.Bundler), "0644", string(selfcheck.Bundler), "", "bundler hardening", false)
@@ -1231,6 +1316,12 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	addWrite(filepath.Join(compBase, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.Composer), "", "composer hardening", false)
 	if compExtra != "" {
 		addWrite(filepath.Join(compExtra, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.ComposerHome), "", "composer home hardening", false)
+	}
+	// Without /etc/xdg Composer reads ~/.config/composer only in a session
+	// that has an XDG variable, and ~/.composer in every other.
+	if dot := filepath.Join(home, ".composer"); pr.HasXDGEnv && !pr.HasEtcXDG && pr.ComposerHome == "" && (pr.ComposerVersion != nil || pr.ComposerUnknown) &&
+		compBase != dot && compExtra != dot && !sameUserDirectory(r, pol, compBase, dot) && !sameUserDirectory(r, pol, compExtra, dot) {
+		other("Composer in sessions without an XDG variable, such as cron jobs", filepath.Join(dot, "config.json"), render.UserPrefix+string(selfcheck.Composer), string(selfcheck.ComposerHome), "composer hardening for sessions without an XDG variable")
 	}
 
 	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
@@ -1276,7 +1367,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		if jvmOutside {
 			jvmNote("maven")
 		} else {
-			addWrite(filepath.Join(jvmHome, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven HTTPS enforcement", false)
+			addWrite(filepath.Join(jvmHome, ".m2", "settings.xml"), render.UserPrefix+string(selfcheck.Maven), "0644", string(selfcheck.Maven), "", "maven: no http repositories (Maven 3.8.1 and later), checksums of Central enforced", false)
 		}
 	}
 	if pr.HasGradle {
@@ -1290,7 +1381,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		if gradleHome == "" {
 			jvmNote("gradle")
 		} else {
-			addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle HTTPS enforcement", false)
+			addWrite(filepath.Join(gradleHome, "init.d", "supply-chain-security.gradle"), render.GradleInit, "0644", "", gradleInitMarker, "gradle: https only, no dynamic or SNAPSHOT versions", false)
 		}
 	}
 	if pr.HasDotnet {
@@ -1298,7 +1389,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		if allowDir(pr.DotnetCLIHome) {
 			dotnetHome = pr.DotnetCLIHome
 		}
-		addWrite(filepath.Join(dotnetHome, ".nuget", "NuGet", "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget signature verification", false)
+		addWrite(filepath.Join(dotnetHome, ".nuget", "NuGet", "NuGet.Config"), render.UserPrefix+string(selfcheck.NuGet), "0644", string(selfcheck.NuGet), "", "nuget: only nuget.org by default, signed packages only", false)
 	}
 	if allowDir(pr.NpmGlobalConfig) && pr.NpmGlobalIsUser {
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
@@ -1410,6 +1501,21 @@ func underHome(home, p string) bool {
 		return false
 	}
 	return p == home || strings.HasPrefix(p, home+"/")
+}
+
+// personalFile says that the settings file at path is there and is not one sch
+// wrote, or cannot be told to be.
+func personalFile(r *trust.Resolver, pol trust.Policy, path string, kind selfcheck.Kind) bool {
+	h, err := r.OpenDir(filepath.Dir(path), pol)
+	if err != nil {
+		return false // no folder yet, or the step says what is wrong with it
+	}
+	defer h.Close()
+	ent, data, err := safefs.ReadFile(h, filepath.Base(path), plan.MaxPlanBytes)
+	if err != nil {
+		return true
+	}
+	return ent.Kind != safefs.Missing && (ent.Kind != safefs.Regular || selfcheck.Classify(kind, data) != selfcheck.Ours)
 }
 
 func goEnvPath(home, xdg string) string {

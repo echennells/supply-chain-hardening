@@ -195,7 +195,10 @@ func TestOldFrozenFilesReplacedAndRemoved(t *testing.T) {
 			if !strings.Contains(old, f.setting) || strings.Contains(now, f.setting) || !strings.Contains(rec, sha(now)) {
 				t.Fatalf("%s: invalid control", f.path)
 			}
-			tr.File(record, strings.ReplaceAll(rec, sha(now), sha(old)), 0, 0, 0o600)
+			// Only this file: bun's file for the other kind of session has the
+			// same content and is not an old one.
+			at := strings.Index(rec, `"/root`+strings.TrimPrefix(f.path, home)+`"`)
+			tr.File(record, rec[:at]+strings.Replace(rec[at:], sha(now), sha(old), 1), 0, 0, 0o600)
 			if edited {
 				old += "# mine\n"
 			}
