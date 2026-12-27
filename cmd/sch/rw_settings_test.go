@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -64,6 +65,22 @@ func TestBunFileForBothKindsOfSession(t *testing.T) {
 			}
 			applied := tr.Snapshot()
 			for _, xdg := range []string{tc.xdg, tc.other} {
+				if runtime.GOOS == "darwin" && xdg != tc.xdg {
+					// On a Mac the variable moves the files of pnpm and Poetry
+					// too, and one apply writes those of its own session.
+					run(xdg, 0, "apply")
+					applied = tr.Snapshot()
+					for _, p := range []string{".config/pnpm/rc", "Library/Preferences/pnpm/rc", ".config/pypoetry/config.toml", "Library/Application Support/pypoetry/config.toml"} {
+						if got, _ := tr.Read("/home/u/" + p); got == "" {
+							t.Errorf("no %s after an apply in each kind of session", p)
+						}
+					}
+				}
+				for _, p := range []string{home, tc.file} {
+					if got, _ := tr.Read(p); got != a {
+						t.Errorf("%s changed:\n%s", p, got)
+					}
+				}
 				if out := run(xdg, 0, "apply"); !strings.Contains(out, "already up to date") {
 					t.Errorf("apply again with %q:\n%s", xdg, out)
 				}
@@ -451,6 +468,10 @@ func TestNoteForALongerWait(t *testing.T) {
 			"To keep the longer wait, use --release-age-hours=%d. It is then the wait of every tool", tool, trust.Quote(file), wait, tool, hours)
 	}
 	type files map[string]string
+	var outside []string
+	if runtime.GOOS == "darwin" { // pip does not follow XDG_CONFIG_HOME there
+		outside = []string{note("pip", old, "7 days", 168)}
+	}
 	const xdgPip, xdgUV = "/etc/xdg/pip/pip.conf", "/etc/xdg/uv/uv.toml"
 	for _, tc := range []struct {
 		name  string
@@ -480,7 +501,7 @@ func TestNoteForALongerWait(t *testing.T) {
 		{"CONTROL: the option that the note names", files{old: pip("P7D"), uvEtc: uv("7 days")}, "--home-only --release-age-hours=168", nil},
 		{"CONTROL: the same wait or a shorter one", files{old: pip("P2D"), uvEtc: uv("1 day")}, "--home-only", nil},
 		{"CONTROL: a variable names the file", files{old: pip("P7D"), uvEtc: uv("7 days")}, "PIP_CONFIG_FILE=/home/u/my.conf UV_CONFIG_FILE=/home/u/my.toml --home-only", nil},
-		{"CONTROL: pip's folder is outside the home", files{old: pip("P7D")}, "XDG_CONFIG_HOME=/srv --home-only", nil},
+		{"CONTROL: pip's folder is outside the home", files{old: pip("P7D")}, "XDG_CONFIG_HOME=/srv --home-only", outside},
 		{"CONTROL: a date", files{old: pip("2026-01-01"), etc: pip("P14D"), uvEtc: uv("2026-01-01T00:00:00Z")}, "--home-only", nil},
 		{"CONTROL: only for one command", files{old: "[install]\nuploaded-prior-to = P7D\n"}, "--home-only", nil},
 		{"CONTROL: not clear", files{old: pip("P7D") + "uploaded-prior-to = P9D\n", uvEtc: uv("7 days") + uv("9 days")}, "--home-only", nil},

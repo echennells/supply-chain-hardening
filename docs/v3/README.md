@@ -225,6 +225,9 @@ settings from `sch`. Remove takes both files away.
 `sch verify` checks the session it runs in, so run it in the other one as
 well. A session in which the variable names yet another folder has no settings
 from `sch` there: use one value everywhere.
+On a Mac the variable moves the files of pnpm and Poetry too. There, apply
+writes the ones that its own session reads. Run `sch apply` once in each kind
+of session.
 
 On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 `~/.config`. Home-only apply skips a configuration directory outside HOME
