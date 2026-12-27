@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -41,6 +43,23 @@ func NewProjectPaths(r *trust.Resolver, home, wd string) *ProjectPaths {
 // use these results to grant permission to execute a program.
 func (c *ProjectPaths) location(path string) (trust.Peeked, error) {
 	return c.r.Peek(path, 0)
+}
+
+// ErrNotRead is a file that is there and cannot be read, or not all of it.
+var ErrNotRead = errors.New("cannot be read")
+
+// Content is what a settings file holds, nil when there is none. It judges
+// nobody who could have written the file: use it for text that verify
+// compares, never for one that it believes.
+func Content(r *trust.Resolver, path string, most int) ([]byte, error) {
+	p, err := r.Peek(path, most+1)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR):
+		return nil, nil
+	case err != nil || p.Head == nil || len(p.Head) > most:
+		return nil, ErrNotRead
+	}
+	return p.Head, nil
 }
 
 // vcsMarkers are the names a version-control checkout keeps at its top (CVS

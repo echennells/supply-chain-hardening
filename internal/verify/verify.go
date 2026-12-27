@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -229,7 +230,7 @@ func Run(opts Options) Report {
 		// where the shell would run none, stay ones it trusts.
 		c.projects = probe.NewProjectPaths(opts.Resolver, opts.Home, opts.WorkDir)
 		c.opts.WorkDir = c.projects.WorkDir
-		rep.ProjectFiles = c.projects.SettingsFiles()
+		rep.ProjectFiles, rep.ProjectSources = c.readProject(context.Background())
 		for i := range rep.ProjectFiles {
 			rep.ProjectFiles[i].Path = sanitizeText(rep.ProjectFiles[i].Path)
 		}
