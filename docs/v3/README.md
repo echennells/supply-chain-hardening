@@ -209,25 +209,30 @@ root about a file in `/etc/xdg`, where root does not look. A longer
 apply. After a full apply the variable `NPM_CONFIG_MIN_RELEASE_AGE` comes
 before it, and there is no note for that either: use the option.
 
-Bun reads one user file: `$XDG_CONFIG_HOME/.bunfig.toml`, or
-`~/.bunfig.toml` in a session without that variable. A shell start file often
-sets the variable for a terminal and not for a cron job or a service. So
-apply writes both files when the variable names a folder in the home. When it
-is not set, apply writes `~/.bunfig.toml` and `~/.config/.bunfig.toml`. A
-computer without `/etc/xdg` has the same difference for Composer
-(`~/.config/composer` and `~/.composer`). There apply writes both files where
-Composer could read either one. Otherwise it writes `~/.composer`, which
-Composer then reads in both kinds of session. The
-file that only the other kind of session reads does not stop an apply. When it
-is yours, is a link, or cannot be written, apply leaves it, writes the rest
+`XDG_CONFIG_HOME` can move the file that a tool reads. A shell start file often
+sets it for a terminal and not for a cron job or a service, so the two read
+different files. When the variable is not set, or names a folder in the home,
+one apply writes both:
+
+- Bun: `$XDG_CONFIG_HOME/.bunfig.toml`, and `~/.bunfig.toml` for a session
+  without the variable. When it is not set, apply takes `~/.config` for it.
+- pnpm and Poetry on a Mac, where a session without the variable reads files
+  below `~/Library`.
+- pnpm, pip, Poetry, uv and Go when the variable names another folder than
+  `~/.config`. On a Mac pip and Go do not follow it.
+- Composer on a computer without `/etc/xdg` (`~/.config/composer` and
+  `~/.composer`), where Composer could read either one. Otherwise apply writes
+  `~/.composer`, which Composer then reads in both kinds of session.
+
+A file that only the other kind of session reads does not stop an apply. When
+it is yours, is a link, or cannot be written, apply leaves it, writes the rest
 and prints a note that says why. That kind of session can then be without the
-settings from `sch`. Remove takes both files away.
+settings from `sch`. Go's `env` is the exception in both places: an existing
+one keeps what it sets and gets the missing settings, after a private copy.
+Remove takes both files away, or gives back what was there before.
 `sch verify` checks the session it runs in, so run it in the other one as
 well. A session in which the variable names yet another folder has no settings
 from `sch` there: use one value everywhere.
-On a Mac the variable moves the files of pnpm and Poetry too. There, apply
-writes the ones that its own session reads. Run `sch apply` once in each kind
-of session.
 
 On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 `~/.config`. Home-only apply skips a configuration directory outside HOME

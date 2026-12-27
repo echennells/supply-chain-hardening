@@ -38,49 +38,71 @@ func ordinaryUser(t *testing.T) (*testfs.Tree, func(xdg string, code int, args .
 	}
 }
 
-// Bun reads $XDG_CONFIG_HOME/.bunfig.toml, or ~/.bunfig.toml without the
-// variable, and nothing else. Many people set the variable in a shell start
-// file only, so one apply writes both files. It does not matter which session
-// applies again or removes.
-func TestBunFileForBothKindsOfSession(t *testing.T) {
-	const home, config = "/home/u/.bunfig.toml", "/home/u/.config/.bunfig.toml"
-	for _, tc := range []struct{ xdg, other, file string }{
-		{"", "/home/u/.config", config},
-		{"/home/u/.config", "", config},
-		{"/home/u/.cfg", "/home/u/.cfg", "/home/u/.cfg/.bunfig.toml"},
-		{"/home/u", "/home/u", home},
+// userDirs makes folders of u, with the missing ones above them.
+func userDirs(tr *testfs.Tree, dirs ...string) {
+	for _, dir := range dirs {
+		if !tr.Exists(dir) {
+			userDirs(tr, filepath.Dir(dir))
+			tr.Dir(dir, testfs.UID, testfs.UserGID, 0o700)
+		}
+	}
+}
+
+// sessionFiles are the files that the tools read in a session of u with the
+// given XDG_CONFIG_HOME ("" without it), and a text that sch writes there.
+func sessionFiles(xdg string) map[string]string {
+	const ordinary, app = "/home/u/.config", "/home/u/Library/Application Support"
+	config, bun, pnpm, poetry := xdg, xdg, xdg, xdg
+	if xdg == "" {
+		config, bun, pnpm, poetry = ordinary, "/home/u", ordinary, ordinary
+		if runtime.GOOS == "darwin" {
+			pnpm, poetry = "/home/u/Library/Preferences", app
+		}
+	}
+	pip, golang := config, config
+	if runtime.GOOS == "darwin" {
+		pip, golang = ordinary, app // whatever the variable says
+	}
+	return map[string]string{
+		bun + "/.bunfig.toml":            "minimumReleaseAge = 172800",
+		pnpm + "/pnpm/config.yaml":       "minimumReleaseAge: 2880",
+		pnpm + "/pnpm/rc":                "minimum-release-age=2880",
+		pip + "/pip/pip.conf":            "uploaded-prior-to = ",
+		poetry + "/pypoetry/config.toml": "min-release-age = 2",
+		config + "/uv/uv.toml":           "exclude-newer",
+		golang + "/go/env":               "GOPROXY=",
+	}
+}
+
+// XDG_CONFIG_HOME moves the files of Bun, on macOS those of pnpm and Poetry
+// too, and with an unusual folder those of pip, uv and Go. Many people set the
+// variable in a shell start file only, so one apply writes both places. It
+// does not matter which session applies again or removes.
+func TestFilesForBothKindsOfSession(t *testing.T) {
+	for _, tc := range []struct{ xdg, other string }{
+		{"", "/home/u/.config"},
+		{"/home/u/.config", ""},
+		{"/home/u/.cfg", "/home/u/.cfg"},
+		{"/home/u", "/home/u"},
 	} {
 		t.Run("XDG_CONFIG_HOME="+tc.xdg, func(t *testing.T) {
 			tr, run := ordinaryUser(t)
 			before := tr.Snapshot()
-			if out := run(tc.xdg, 0, "preflight"); !strings.Contains(out, home+" (bun") || !strings.Contains(out, tc.file+" (bun") {
-				t.Errorf("preflight does not name both files:\n%s", out)
-			}
+			preview := run(tc.xdg, 0, "preflight")
 			tr.SameSnapshot(before)
 			run(tc.xdg, 0, "apply")
-			a, _ := tr.Read(home)
-			b, _ := tr.Read(tc.file)
-			if a == "" || a != b || !strings.Contains(a, "minimumReleaseAge = 172800") {
-				t.Fatalf("the two files:\n%s\n%s", a, b)
+			for _, xdg := range []string{tc.xdg, tc.other, ""} {
+				for file, text := range sessionFiles(xdg) {
+					if got, _ := tr.Read(file); !strings.Contains(got, text) {
+						t.Errorf("with XDG_CONFIG_HOME=%s, %s:\n%s", xdg, file, got)
+					}
+					if !strings.Contains(preview, file+" (") {
+						t.Errorf("preflight does not name %s:\n%s", file, preview)
+					}
+				}
 			}
 			applied := tr.Snapshot()
 			for _, xdg := range []string{tc.xdg, tc.other} {
-				if runtime.GOOS == "darwin" && xdg != tc.xdg {
-					// On a Mac the variable moves the files of pnpm and Poetry
-					// too, and one apply writes those of its own session.
-					run(xdg, 0, "apply")
-					applied = tr.Snapshot()
-					for _, p := range []string{".config/pnpm/rc", "Library/Preferences/pnpm/rc", ".config/pypoetry/config.toml", "Library/Application Support/pypoetry/config.toml"} {
-						if got, _ := tr.Read("/home/u/" + p); got == "" {
-							t.Errorf("no %s after an apply in each kind of session", p)
-						}
-					}
-				}
-				for _, p := range []string{home, tc.file} {
-					if got, _ := tr.Read(p); got != a {
-						t.Errorf("%s changed:\n%s", p, got)
-					}
-				}
 				if out := run(xdg, 0, "apply"); !strings.Contains(out, "already up to date") {
 					t.Errorf("apply again with %q:\n%s", xdg, out)
 				}
@@ -89,6 +111,86 @@ func TestBunFileForBothKindsOfSession(t *testing.T) {
 			run(tc.other, 0, "remove")
 			tr.SameSnapshot(before)
 		})
+	}
+}
+
+// One folder under two names gets one file, also before the tool's folder in
+// it exists.
+func TestOneFolderForBothKindsOfSession(t *testing.T) {
+	for _, link := range []struct{ name, at, to string }{
+		{"the whole folder", "/home/u/.config", "/home/u/.cfg"},
+		{"the folder of uv", "/home/u/.config/uv", "/home/u/.cfg/uv"},
+	} {
+		t.Run(link.name, func(t *testing.T) {
+			tr, run := ordinaryUser(t)
+			userDirs(tr, link.to, filepath.Dir(link.at))
+			tr.Link(link.at, link.to, testfs.UID, testfs.UserGID)
+			out := run("/home/u/.cfg", 0, "apply")
+			if strings.Count(out, "/uv.toml (") != 1 || strings.Contains(out, "note: sch leaves") {
+				t.Errorf("written under both names:\n%s", out)
+			}
+			if got, _ := tr.Read("/home/u/.cfg/uv/uv.toml"); !strings.Contains(got, "exclude-newer") {
+				t.Errorf("uv.toml:\n%s", got)
+			}
+			if out := run("/home/u/.cfg", 0, "apply"); !strings.Contains(out, "already up to date") {
+				t.Errorf("apply again:\n%s", out)
+			}
+			run("/home/u/.cfg", 0, "remove")
+			if tr.Exists("/home/u/.cfg/uv/uv.toml") {
+				t.Error("uv.toml is still there")
+			}
+		})
+	}
+}
+
+// A person's own files for the other kind of session stay, each with its own
+// note, and take no other file along.
+func TestOwnFilesForTheOtherKindOfSession(t *testing.T) {
+	tr, run := ordinaryUser(t)
+	other := map[string]string{}
+	for file := range sessionFiles("") {
+		other[filepath.Base(file)] = file
+	}
+	if runtime.GOOS == "darwin" {
+		delete(other, "pip.conf") // both kinds of session read these two
+		delete(other, "env")
+	}
+	own := map[string]string{"rc": "color=never\n", "config.toml": "[installer]\nparallel = false\n"}
+	for name, text := range own {
+		userDirs(tr, filepath.Dir(other[name]))
+		tr.File(other[name], text, testfs.UID, testfs.UserGID, 0o600)
+	}
+	for _, cmd := range []string{"preflight", "apply", "apply"} {
+		out := run("/home/u/.cfg", 0, cmd)
+		for _, want := range []string{
+			"note: sch leaves " + trust.Quote(other["rc"]) + " as it is: exists and is not ours (foreign); ",
+			"It is for pnpm 10 in sessions without XDG_CONFIG_HOME, such as cron jobs. Run sch verify",
+			"note: Poetry has no wait from sch: " + trust.Quote(other["config.toml"]) + " holds settings of yours, and sch does not change such a file. This session does not read it. It is for Poetry in sessions without XDG_CONFIG_HOME, such as cron jobs. To set the wait, run this in such a session: poetry config solver.min-release-age 2",
+		} {
+			if strings.Count(out, want) != 1 {
+				t.Errorf("%s: not once: %s\n%s", cmd, want, out)
+			}
+		}
+		if strings.Count(out, "note: sch leaves") != 1 || strings.Contains(out, "refused ") {
+			t.Errorf("%s:\n%s", cmd, out)
+		}
+	}
+	for name, file := range other {
+		got, _ := tr.Read(file)
+		if text, mine := own[name]; mine && got != text || !mine && got == "" {
+			t.Errorf("%s:\n%s", file, got)
+		}
+	}
+	for file, text := range sessionFiles("/home/u/.cfg") {
+		if got, _ := tr.Read(file); !strings.Contains(got, text) {
+			t.Errorf("CONTROL %s:\n%s", file, got)
+		}
+	}
+	run("/home/u/.cfg", 0, "remove")
+	for name, text := range own {
+		if got, _ := tr.Read(other[name]); got != text {
+			t.Errorf("%s after remove:\n%s", other[name], got)
+		}
 	}
 }
 

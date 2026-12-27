@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,18 +190,25 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 	if c, _, e := runSch("", "sch", "apply", "--home-only", "--release-age-hours=96"); c != 0 {
 		t.Fatal(e)
 	}
+	// The files for sessions with XDG_CONFIG_HOME have the names of the first
+	// ones, so their rows say the folder too.
+	second := []string{"bun home file .config/.bunfig.toml"}
+	if runtime.GOOS == "darwin" {
+		second = append(second, "pnpm home file .config/pnpm/config.yaml", "pnpm home file .config/pnpm/rc", "poetry home file .config/pypoetry/config.toml")
+	}
+	files := 13 + len(second)
 	rep := check(1)
-	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != 14 || rep.Result.Gaps != 11 {
+	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != files || rep.Result.Gaps != 11 {
 		t.Fatalf("after apply: %+v", rep)
 	}
-	bun := ""
+	var rows []string
 	for _, row := range rep.Rows {
-		if strings.HasPrefix(row.Protection, "bun home file ") {
-			bun += row.Protection + "\n"
+		if strings.Contains(row.Protection, " home file .config/") {
+			rows = append(rows, row.Protection)
 		}
 	}
-	if bun != "bun home file .bunfig.toml\nbun home file .config/.bunfig.toml\n" {
-		t.Errorf("the rows for bun's two files:\n%s", bun)
+	if slices.Sort(rows); !slices.Equal(rows, second) {
+		t.Errorf("the rows for the second files: %q; want %q", rows, second)
 	}
 	check(0, "--fail-on=config")
 	if c, out, _ := runSch("", "sch", "verify", "--home-only", "--fail-on=config", "--strict"); c != 0 ||
@@ -222,7 +231,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := check(1, "--fail-on=config")
-	if missing.Result.OK != 0 || missing.Result.Gaps != 25 {
+	if missing.Result.OK != 0 || missing.Result.Gaps != 11+files {
 		t.Fatalf("missing record: %+v", missing.Result)
 	}
 	for _, row := range missing.Rows {
@@ -232,7 +241,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 	}
 	tr.File(recordPath, saved, 0, 0, 0o600)
 	tr.File("/var/roothome/.npmrc", "private-test-marker\n", 0, 0, 0600)
-	if rep := check(1, "--fail-on=config"); rep.Result.OK != 13 || rep.Result.Gaps != 12 {
+	if rep := check(1, "--fail-on=config"); rep.Result.OK != files-1 || rep.Result.Gaps != 12 {
 		t.Errorf("missed changed file: %+v", rep.Result)
 	}
 	check(0, "--fail-on=never")

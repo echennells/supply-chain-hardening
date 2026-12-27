@@ -38,8 +38,12 @@ func TestPythonSettingsDarwin(t *testing.T) {
 				if got, _ := tr.Read(pip); !strings.Contains("\n"+got+"\n", "\nuploaded-prior-to = "+p.cutoff+"\n") || tr.Exists(other) {
 					t.Fatalf("expected only %s to contain pip policy:\n%s", pip, out)
 				}
-				if got, _ := tr.Read(poetry); !strings.Contains("\n"+got+"\n", "\nmin-release-age = "+p.days+"\n") || tr.Exists("/home/u/.config/pypoetry/config.toml") {
-					t.Fatalf("expected %s days in %s:\n%s", p.days, poetry, out)
+				// XDG_CONFIG_HOME moves Poetry's file, so the second place
+				// is for sessions that have it. pip does not follow it.
+				for _, file := range []string{poetry, "/home/u/.config/pypoetry/config.toml"} {
+					if got, _ := tr.Read(file); !strings.Contains("\n"+got+"\n", "\nmin-release-age = "+p.days+"\n") {
+						t.Fatalf("expected %s days in %s:\n%s", p.days, file, out)
+					}
 				}
 			}
 			if out := mac2RunUser(t, tr, "remove", "--home-only"); !strings.Contains(out, "EXIT 0") {

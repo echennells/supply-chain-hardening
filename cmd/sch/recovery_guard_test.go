@@ -67,9 +67,10 @@ func TestNpmRewriteDoesNotAccumulateCopies(t *testing.T) {
 }
 
 func TestPythonXDGPolicy(t *testing.T) {
-	const base = "/home/u/cfg"
-	const poetry = base + "/pypoetry/config.toml"
-	const pip = base + "/pip/pip.conf"
+	// A session without the variable reads the second place and cannot apply
+	// itself (TestChangedConfigLocation), so one apply keeps both alike.
+	const base, second = "/home/u/cfg", "/home/u/.config"
+	const poetry, pip = "/pypoetry/config.toml", "/pip/pip.conf"
 	tr := xr1UserHost(t)
 	apply := func(hours string) string {
 		return configRun(t, tr, base, "apply", "--home-only", "--release-age-hours="+hours)
@@ -78,18 +79,23 @@ func TestPythonXDGPolicy(t *testing.T) {
 		if out := apply(p.hours); !strings.Contains(out, "EXIT 0") {
 			t.Fatal(out)
 		}
-		if got, _ := tr.Read(poetry); !strings.Contains(got, "min-release-age = "+p.days) {
-			t.Fatal(got)
-		}
-		if got, _ := tr.Read(pip); !strings.Contains(got, "uploaded-prior-to = ") {
-			t.Fatal(got)
-		}
-		if tr.Exists("/home/u/.config/pip/pip.conf") || tr.Exists("/home/u/.config/pypoetry/config.toml") {
-			t.Fatal("inactive files created")
+		for file, want := range map[string]string{poetry: "min-release-age = " + p.days, pip: "uploaded-prior-to = "} {
+			got, _ := tr.Read(base + file)
+			if !strings.Contains(got, want) {
+				t.Fatal(got)
+			}
+			if other, _ := tr.Read(second + file); other != got {
+				t.Fatalf("%s for the other kind of session:\n%s", file, other)
+			}
 		}
 	}
-	if out := configRun(t, tr, base, "remove", "--home-only"); !strings.Contains(out, "EXIT 0") || tr.Exists(poetry) || tr.Exists(pip) {
+	if out := configRun(t, tr, base, "remove", "--home-only"); !strings.Contains(out, "EXIT 0") {
 		t.Fatal(out)
+	}
+	for _, file := range []string{base + poetry, base + pip, second + poetry, second + pip} {
+		if tr.Exists(file) {
+			t.Fatal("left after remove: " + file)
+		}
 	}
 }
 

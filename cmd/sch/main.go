@@ -491,10 +491,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	ex.DryRun = true
 	userRs := leaveUnread(p, ex.Apply(p), &notes)
 	ex.DryRun = dry
-	for _, res := range userRs {
+	for i, res := range userRs {
 		if strings.HasSuffix(res.Detail, poetryNoWait) {
-			notes = append(notes, fmt.Sprintf("Poetry has no wait from sch: %s holds settings of yours, and sch does not change such a file. To set the wait: poetry config solver.min-release-age %d",
-				trust.Quote(res.Dest), policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)))
+			set := "To set the wait"
+			if unread := p.Steps[i].Unread; unread != "" {
+				set = "This session does not read it. It is for " + unread + ". To set the wait, run this in such a session"
+			}
+			notes = append(notes, fmt.Sprintf("Poetry has no wait from sch: %s holds settings of yours, and sch does not change such a file. %s: poetry config solver.min-release-age %d",
+				trust.Quote(res.Dest), set, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)))
 		}
 	}
 	// MAC2-2: the per-user record is judged with the rest of the user half.
@@ -1241,46 +1245,83 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 	compBase, compExtra, compOutside := composerConfigDirs(r, pol, home, pr, inHome)
 	var configNotes []string
-	// other adds the file that a tool reads in the other kind of session of
-	// this account: many people set XDG_CONFIG_HOME in a shell start file, so
-	// a terminal and a cron job read different files. This session does not
-	// read it, so it never stops the apply (leaveUnread).
-	other := func(unread, dest, contentName, scKind, reason string) {
+	// other marks the steps that add makes for a file that a tool reads in
+	// the other kind of session of this account: many people set
+	// XDG_CONFIG_HOME in a shell start file, so a terminal and a cron job read
+	// different files. This session does not read it, so it never stops the
+	// apply (leaveUnread). Every file has its own text for unread, so one that
+	// is refused leaves the next one alone, unless that one needs a folder
+	// that only the refused one was going to make.
+	other := func(unread string, add func()) {
 		n := len(steps)
-		addWrite(dest, contentName, "0644", scKind, "", reason, false)
+		add()
 		for i := range steps[n:] {
 			steps[n+i].Unread = unread
 		}
 	}
+	otherXDG, sessions, example := "", "sessions without XDG_CONFIG_HOME", ", such as cron jobs"
+	if pr.XDGConfigHome == "" {
+		otherXDG, sessions = filepath.Join(home, ".config"), "sessions with XDG_CONFIG_HOME"
+		example = " set to " + trust.Quote(otherXDG)
+	}
+	// DECISION FOR ERIC: v2 writes the files that this session reads. The
+	// variable moves Bun's file, on macOS those of pnpm and Poetry too, and
+	// with an unusual folder all that follow it. So twoPlaces lets add
+	// write a file in dir, where this session reads it, and in otherDir. The
+	// steps in second come after everything that this session reads.
+	var second []func()
+	twoPlaces := func(tool, dir, otherDir string, add func(dir, sessions string)) {
+		add(dir, "")
+		if pr.XDGConfigHome != "" && !underHome(home, pr.XDGConfigHome) || dir == otherDir || sameUserDirectory(r, pol, dir, otherDir) ||
+			filepath.Base(dir) == filepath.Base(otherDir) && sameUserDirectory(r, pol, filepath.Dir(dir), filepath.Dir(otherDir)) {
+			return
+		}
+		second = append(second, func() {
+			other(tool+" in "+sessions+example, func() { add(otherDir, " for "+sessions) })
+		})
+	}
+	otherConfig := filepath.Join(home, ".config") // of a session without the variable, and of one that sets it to that
 
 	// 1. npm (~/.npmrc, merged preserving user tokens, tightened to 0600).
 	addNpmrc(filepath.Join(home, ".npmrc"), "0600", "npm user hardening")
 
 	// 2. pnpm (config.yaml + rc).
-	addWrite(filepath.Join(pnpmDir, "config.yaml"), render.UserPrefix+string(selfcheck.PnpmYAML), "0644", string(selfcheck.PnpmYAML), "", "pnpm 11+ hardening", false)
-	addWrite(filepath.Join(pnpmDir, "rc"), render.UserPrefix+string(selfcheck.PnpmRC), "0644", string(selfcheck.PnpmRC), "", "pnpm 10 hardening", false)
+	otherPnpm := pnpmConfigDir(home, otherXDG, true)
+	twoPlaces("pnpm 11 and newer", pnpmDir, otherPnpm, func(dir, sessions string) {
+		addWrite(filepath.Join(dir, "config.yaml"), render.UserPrefix+string(selfcheck.PnpmYAML), "0644", string(selfcheck.PnpmYAML), "", "pnpm 11+ hardening"+sessions, false)
+	})
+	twoPlaces("pnpm 10", pnpmDir, otherPnpm, func(dir, sessions string) {
+		addWrite(filepath.Join(dir, "rc"), render.UserPrefix+string(selfcheck.PnpmRC), "0644", string(selfcheck.PnpmRC), "", "pnpm 10 hardening"+sessions, false)
+	})
 
 	// 3. Yarn (~/.yarnrc.yml).
 	addWrite(filepath.Join(home, ".yarnrc.yml"), render.UserPrefix+string(selfcheck.Yarn), "0644", string(selfcheck.Yarn), "", "yarn hardening", false)
 
 	// 4–5. Skip an out-of-scope reader instead of writing a shadow file.
 	pipDir, poetryDir := probe.PythonConfigDirs(r, pol, home, pr.XDGConfigHome)
+	otherPip, otherPoetry := probe.PythonConfigDirs(r, pol, home, otherXDG)
 	if compOutside {
 		configNotes = append(configNotes, "active Composer configuration skipped because its directory is outside HOME. Only the base file is in scope")
 	}
 	if allowDir(pipDir) {
-		addWrite(filepath.Join(pipDir, "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening", false)
+		twoPlaces("pip", pipDir, otherPip, func(dir, sessions string) {
+			addWrite(filepath.Join(dir, "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening"+sessions, false)
+		})
 	} else {
 		configNotes = append(configNotes, "pip configuration skipped because its directory is outside HOME")
 	}
 	if allowDir(poetryDir) {
-		addWrite(filepath.Join(poetryDir, "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate", true)
+		twoPlaces("Poetry", poetryDir, otherPoetry, func(dir, sessions string) {
+			addWrite(filepath.Join(dir, "config.toml"), render.PoetryConfig, "0644", "", "", "poetry age gate"+sessions, true)
+		})
 	} else {
 		configNotes = append(configNotes, "Poetry configuration skipped because its directory is outside HOME")
 	}
 
 	// 6. uv (<xdg>/uv/uv.toml).
-	addWrite(filepath.Join(xdg, "uv", "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening", false)
+	twoPlaces("uv", filepath.Join(xdg, "uv"), filepath.Join(otherConfig, "uv"), func(dir, sessions string) {
+		addWrite(filepath.Join(dir, "uv.toml"), render.UserPrefix+string(selfcheck.UV), "0644", string(selfcheck.UV), "", "uv hardening"+sessions, false)
+	})
 
 	pipConf, uvToml := "", ""
 	if allowDir(pipDir) && !pr.PipConfigFile {
@@ -1292,15 +1333,13 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	configNotes = append(configNotes, shorterWaitNotes(r, pol, uid, home, pipConf, uvToml, f)...)
 
 	// 7. Bun (<XDG_CONFIG_HOME or home>/.bunfig.toml).
-	addWrite(filepath.Join(bunDir, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), "0644", string(selfcheck.Bun), "", "bun hardening", false)
-	// DECISION FOR ERIC: v2 writes the one file that this session reads. Bun
-	// reads one file only, so this writes both places it can be in.
-	if bunDir != home && underHome(home, bunDir) && !sameUserDirectory(r, pol, home, bunDir) {
-		other("Bun in sessions without XDG_CONFIG_HOME, such as cron jobs", filepath.Join(home, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), string(selfcheck.Bun), "bun hardening for sessions without XDG_CONFIG_HOME")
-	} else if def := filepath.Join(home, ".config"); pr.XDGConfigHome == "" && !sameUserDirectory(r, pol, home, def) {
-		// The steps above make ~/.config when it is missing.
-		other("Bun in sessions with XDG_CONFIG_HOME set to "+trust.Quote(def), filepath.Join(def, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), string(selfcheck.Bun), "bun hardening for sessions with XDG_CONFIG_HOME")
+	otherBun := home
+	if otherXDG != "" {
+		otherBun = otherXDG
 	}
+	twoPlaces("Bun", bunDir, otherBun, func(dir, sessions string) {
+		addWrite(filepath.Join(dir, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), "0644", string(selfcheck.Bun), "", "bun hardening"+sessions, false)
+	})
 
 	// 8. Bundler (~/.bundle/config).
 	addWrite(filepath.Join(home, ".bundle", "config"), render.UserPrefix+string(selfcheck.Bundler), "0644", string(selfcheck.Bundler), "", "bundler hardening", false)
@@ -1321,7 +1360,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// that has an XDG variable, and ~/.composer in every other.
 	if dot := filepath.Join(home, ".composer"); pr.HasXDGEnv && !pr.HasEtcXDG && pr.ComposerHome == "" && (pr.ComposerVersion != nil || pr.ComposerUnknown) &&
 		compBase != dot && compExtra != dot && !sameUserDirectory(r, pol, compBase, dot) && !sameUserDirectory(r, pol, compExtra, dot) {
-		other("Composer in sessions without an XDG variable, such as cron jobs", filepath.Join(dot, "config.json"), render.UserPrefix+string(selfcheck.Composer), string(selfcheck.ComposerHome), "composer hardening for sessions without an XDG variable")
+		other("Composer in sessions without an XDG variable, such as cron jobs", func() {
+			addWrite(filepath.Join(dot, "config.json"), render.UserPrefix+string(selfcheck.Composer), "0644", string(selfcheck.ComposerHome), "", "composer hardening for sessions without an XDG variable", false)
+		})
 	}
 
 	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
@@ -1329,15 +1370,18 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// Decision 39: an existing go/env keeps every key it sets; sch adds the
 	// ones it does not set (after a 0600 copy, for remove). DECISION FOR ERIC
 	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
-	ensureParent(goEnvPath(home, xdg))
-	steps = append(steps, plan.Step{
-		Op:      plan.WriteFile,
-		Dest:    goEnvPath(home, xdg),
-		Content: strPtr("go-env"),
-		Owner:   own,
-		Mode:    "0644",
-		Merge:   plan.MergeGoEnv,
-		Reason:  "go toolchain and checksum hardening",
+	twoPlaces("Go", filepath.Dir(goEnvPath(home, xdg)), filepath.Dir(goEnvPath(home, otherConfig)), func(dir, sessions string) {
+		dest := filepath.Join(dir, "env")
+		ensureParent(dest)
+		steps = append(steps, plan.Step{
+			Op:      plan.WriteFile,
+			Dest:    dest,
+			Content: strPtr("go-env"),
+			Owner:   own,
+			Mode:    "0644",
+			Merge:   plan.MergeGoEnv,
+			Reason:  "go toolchain and checksum hardening" + sessions,
+		})
 	})
 
 	// 11. Tool-gated configs (Maven, Gradle, NuGet) and user-owned npm global config.
@@ -1393,6 +1437,10 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 	if allowDir(pr.NpmGlobalConfig) && pr.NpmGlobalIsUser {
 		addNpmrc(pr.NpmGlobalConfig, "0644", "npm user-owned global config hardening")
+	}
+
+	for _, add := range second {
+		add()
 	}
 
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)

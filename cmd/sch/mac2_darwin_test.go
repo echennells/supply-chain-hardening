@@ -187,7 +187,8 @@ func TestMAC2_2RecordRefusedSkipRefusedDarwin(t *testing.T) {
 		t.Errorf("END1-7: the record's refusal in a --skip-refused run that wrote files: %q", detail)
 	}
 	end17Counts(t, out)
-	made := []string{"/home/u/.config/pip", "/home/u/.config/uv"}
+	// pnpm and Poetry read theirs in sessions with XDG_CONFIG_HOME.
+	made := []string{"/home/u/.config/pip", "/home/u/.config/pnpm", "/home/u/.config/pypoetry", "/home/u/.config/uv"}
 	var listed []string
 	for _, l := range mac2DirWayOut.FindAllStringSubmatch(detail, -1) {
 		listed = append(listed, l[1])
