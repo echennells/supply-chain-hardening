@@ -52,6 +52,11 @@ func TestWholeDaysInVerify(t *testing.T) {
 				t.Errorf("%dh, %s days, session %q: %s = %s, want %s (%s)", tc.hours, d, tc.session, key, row.Status, want, row.Detail)
 			}
 		}
+		// A wait that is too short in Poetry's file comes with the command that sets it.
+		set := fmt.Sprintf("poetry config solver.min-release-age %d (needs Poetry 2.4 or later)", (tc.hours+23)/24)
+		if row := findRow(t, r, "poetry publish-age gate"); row.Status == StatusGAP && tc.session == "" && !strings.HasSuffix(row.Detail, set) {
+			t.Errorf("%dh: %s does not name %q", tc.hours, row.Detail, set)
+		}
 	}
 }
 

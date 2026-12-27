@@ -172,7 +172,7 @@ func TestUserRemoveRound1Regressions(t *testing.T) {
 	testfs.RequireRoot(t)
 
 	// P2C1-1: absent ~/.npmrc + npm login token + same-48h re-apply -> remove keeps token;
-	// absent ~/.cargo/cooldown.toml + [[allow.exact]] edit + re-apply + 72h re-apply -> remove keeps edit & 0 orphan backups!
+	// absent ~/.cargo/cooldown.toml + [[allow.exact]] edit + re-apply + 72h re-apply -> remove refuses it and names the copy of the edit.
 	t.Run("P2C1-1_user_npm_login_and_cooldown_edit", func(t *testing.T) {
 		tr := fakeHost(t)
 		clearPrivEnv(t)
@@ -192,19 +192,27 @@ func TestUserRemoveRound1Regressions(t *testing.T) {
 		if code, out, errs := runSch("", "sch", "apply", "--home-only", "--release-age-hours=72"); code != 0 {
 			t.Fatalf("apply 3 (72h): %d %s %s", code, out, errs)
 		}
-		if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+		// The edited copy holds sch's settings too, so neither it nor "no
+		// file" goes back by itself: remove refuses, and names the copy.
+		live, _ := tr.Read("/var/roothome/.cargo/cooldown.toml")
+		cp := ""
+		for _, n := range tr.Entries("/var/roothome/.cargo") {
+			if c, _ := tr.Read("/var/roothome/.cargo/" + n); c == editedCD {
+				cp = n
+			}
+		}
+		if cp == "" {
+			t.Fatal("no copy of the edit")
+		}
+		code, out, errs := runSch("", "sch", "remove", "--home-only")
+		if code != 1 || !strings.Contains(out, cp) || strings.Contains(out, "remove complete") {
 			t.Fatalf("remove: %d %s %s", code, out, errs)
 		}
 		if got, ok := tr.Read("/var/roothome/.npmrc"); !ok || got != "//registry.npmjs.org/:_authToken=npm_LIVE_TOK\n" {
 			t.Fatalf("~/.npmrc = (%v, %q); want npm login token preserved", ok, got)
 		}
-		if got, ok := tr.Read("/var/roothome/.cargo/cooldown.toml"); !ok || got != editedCD {
-			t.Fatalf("cooldown.toml = (%v, %q); want edited [[allow.exact]] restored", ok, got)
-		}
-		for _, n := range tr.Entries("/var/roothome/.cargo") {
-			if strings.HasSuffix(n, "~") {
-				t.Fatalf("orphan cooldown backup left behind: %s", n)
-			}
+		if got, _ := tr.Read("/var/roothome/.cargo/cooldown.toml"); got != live || !tr.Exists("/var/roothome/.cargo/"+cp) {
+			t.Fatalf("cooldown.toml = %q; want it left as it was, with its copy", got)
 		}
 	})
 
@@ -413,8 +421,9 @@ func TestUserRemoveRound1Regressions(t *testing.T) {
 	})
 }
 
-func TestHelperWithXDG(t *testing.T) {
-	args := testfs.ChildArgs(t)
+func TestHelperWithXDG(t *testing.T) { sessionWithXDG(t, testfs.ChildArgs(t)) }
+
+func sessionWithXDG(t *testing.T, args []string) {
 	newResolver = func() (*trust.Resolver, error) { return trust.Open(args[0]) }
 	homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
 	t.Setenv("XDG_CONFIG_HOME", args[1])

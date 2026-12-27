@@ -271,6 +271,11 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 	// A missing history is normal on first install. Never replace an
 	// unreadable history or discard recovery hashes on a retry.
 	if len(steps) > 0 && recProblem != nil && !errors.Is(recProblem, errPrivateNotRoot) {
+		if errors.Is(recProblem, ErrDamaged) {
+			rs := allRefused(steps, recProblem.Error()+" ("+RecordDir+"/"+RecordName+")")
+			rs[0].Detail += DamagedWayOut
+			return rs
+		}
 		return allRefused(steps, recProblem.Error()+"; preserve and check root's records and copies before retrying")
 	}
 	// A directory change can select the other Composer home. Do not
@@ -691,10 +696,13 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	if ent.Kind != safefs.Regular && needsWholeOriginal(s.dest, prevEnt) {
 		return refused(s, whatMissing)
 	}
+	if ent.Kind == safefs.Symlink && (pip || s.dest == "/etc/uv/uv.toml" || s.selfCheck != "") {
+		return refused(s, safefs.NotRegular(ent.Kind))
+	}
 	// An edit can happen to match the next policy exactly. Advancing the
 	// digest would let a later remove delete that administrator's edit.
 	if tracked && ent.Kind == safefs.Regular && ent.SHA256 == sum && !rec.ours(s.dest, ent.SHA256) {
-		return refused(s, "changed since the last apply; preserve the edit or restore the recorded version before retrying")
+		return refused(s, "changed since the last apply"+ApplyWayOut(s.dest, false))
 	}
 	if selfcheck.DropsComposerAudit(s.selfCheck, existing, s.content) && (rec.ours(s.dest, ent.SHA256) || selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours) {
 		return refused(s, "would remove managed Composer audit settings without a confirmed compatible version")
@@ -793,7 +801,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	} else if ent.Kind == safefs.Regular && ent.SHA256 != sum && !rec.ours(s.dest, ent.SHA256) {
 		if s.selfCheck != "" && selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours {
 			if tracked {
-				return refused(s, "changed since the last apply; preserve the edit or restore the recorded version before retrying")
+				return refused(s, "changed since the last apply"+ApplyWayOut(s.dest, false))
 			}
 			opts.Prev = &ent.SHA256
 			v2Ours = true
@@ -862,7 +870,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 				entry.PriorGID = &gid
 			}
 		}
-		rec.SetEntryWithPrev(s.dest, entry, existHex)
+		rec.SetRewritten(s.dest, entry, existHex)
 	}
 	return report.Result{Op: string(s.op), Dest: s.dest, Outcome: e.outcome(out), Detail: detail, Reason: s.reason}
 }
@@ -956,7 +964,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		return refused(s, err.Error())
 	}
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
-		return refused(s, "exists and is "+ent.Kind.String()+", not a regular file")
+		return refused(s, safefs.NotRegular(ent.Kind))
 	}
 	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, s.content, npmrc.Options{
 		RemoveBefore:        true,

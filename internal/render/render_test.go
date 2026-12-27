@@ -321,7 +321,7 @@ func TestRenderMatchesV2(t *testing.T) {
 	}
 	// CONTROL: v2 wrote its frozen settings in every file of theirs, and
 	// block-abandoned in some of Composer's and not in others.
-	if left["BUNDLE_FROZEN"] != wrote[UserPrefix+"bundler"] || left["frozenLockfile"] != wrote[UserPrefix+"bun"] ||
+	if left["BUNDLE_FROZEN"] != wrote[UserPrefix+"bundler"] || left["frozenLockfile"] != wrote[UserPrefix+"bun"] || left["mirrorOf *"] != wrote[UserPrefix+"maven"] ||
 		left["block-abandoned"] == 0 || left["block-abandoned"] >= wrote[UserPrefix+"composer"] {
 		t.Errorf("settings left out %v, of files %v", left, wrote)
 	}

@@ -287,6 +287,13 @@ func poetryMetadata(record string, data []byte) policy.Version {
 	return v
 }
 
+// PoetryWaits reports whether a Poetry config.toml itself sets a wait of at
+// least days, in a form that leaves no doubt.
+func PoetryWaits(data []byte, days int) bool {
+	got, valid := poetryAge(data, 0)
+	return valid && got >= days
+}
+
 // Only credit an unambiguous positive decimal integer. A missing key in a
 // project file inherits the user value, so distinguish absence from error.
 func poetryAge(data []byte, inherited int) (days int, valid bool) {

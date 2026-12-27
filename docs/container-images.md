@@ -83,7 +83,10 @@ RUN sch verify --fail-on=config
   root's home into which `sch apply` writes; its output names the file. In composer:2 that is
   `ENV COMPOSER_HOME=/root/.composer`, on an ordinary Ubuntu, SLES or Azure Linux
   `/root/.config/composer`. For
-  Bun only an image without `XDG_CONFIG_HOME` helps.
+  the tools that `XDG_CONFIG_HOME` moves, Bun included, it is `ENV XDG_CONFIG_HOME=/root/.config`.
+  Root's `sch verify` does not see a later change to the files that these tools read
+  there. `sch verify --home-only` names a changed one, but after a full `sch apply` it
+  also shows a GAP for the files of Yarn, Cargo and Composer, which are in root's other record.
   For a user other than root, `sch apply` follows a variable that names a folder of that
   user, and `sch verify` names the others.
 - `sch apply` writes no wrappers.

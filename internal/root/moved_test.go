@@ -20,7 +20,9 @@ func TestMoved(t *testing.T) {
 		{"CARGO_HOME", "/usr/local/cargo", full, "Cargo"},
 		{"CARGO_HOME", "/root/.cargo", full, ""},
 		{"XDG_CONFIG_HOME", "/config", home, "Bun, Go, pnpm, Poetry"},
-		{"XDG_CONFIG_HOME", "/root/.config", home, "Bun"},
+		{"XDG_CONFIG_HOME", "/root/.config", home, "Bun"}, // applied before sch wrote both of Bun's files
+		{"XDG_CONFIG_HOME", "/root/.config", append([]string{"/root/.config/.bunfig.toml"}, home...), ""},
+		{"XDG_CONFIG_HOME", "/config", append([]string{"/root/.config/.bunfig.toml"}, home...), "Bun, Go, pnpm, Poetry"},
 		{"XDG_CONFIG_HOME", "/config", home[:3], "Bun, Go, pnpm, pip, uv"},
 		{"XDG_CONFIG_HOME", "/config", []string{"/root/.config/composer/config.json"}, "Composer, pip, uv"},
 		{"XDG_CONFIG_HOME", "/config", full, ""}, // a person applied, and sch wrote nothing for these in root's home

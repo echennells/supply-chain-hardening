@@ -106,13 +106,13 @@ func TestPoetryPersonalOrEdited(t *testing.T) {
 		const self = "[solver]\nmin-release-age = 12\n"
 		tr.File(path, self, testfs.UID, testfs.UserGID, 0600)
 		out := xr1RunUser(t, tr, "apply", "--home-only", "--release-age-hours=168")
-		if strings.Contains(out, "EXIT 0") != prior {
+		if !strings.Contains(out, "EXIT 0") {
 			t.Fatal(out)
 		}
-		if prior {
-			if out := xr1RunUser(t, tr, "remove", "--home-only"); !strings.Contains(out, "EXIT 0") {
-				t.Fatal(out)
-			}
+		// A file sch made and the person changed is still in the record, so
+		// remove refuses it instead of saying that all is gone.
+		if out := xr1RunUser(t, tr, "remove", "--home-only"); strings.Contains(out, "EXIT 0") != prior {
+			t.Fatal(out)
 		}
 		if got, _ := tr.Read(path); got != self {
 			t.Fatal("changed personal file")

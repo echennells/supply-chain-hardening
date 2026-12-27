@@ -189,8 +189,17 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 		t.Fatal(e)
 	}
 	rep := check(1)
-	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != 13 || rep.Result.Gaps != 11 {
+	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != 14 || rep.Result.Gaps != 11 {
 		t.Fatalf("after apply: %+v", rep)
+	}
+	bun := ""
+	for _, row := range rep.Rows {
+		if strings.HasPrefix(row.Protection, "bun home file ") {
+			bun += row.Protection + "\n"
+		}
+	}
+	if bun != "bun home file .bunfig.toml\nbun home file .config/.bunfig.toml\n" {
+		t.Errorf("the rows for bun's two files:\n%s", bun)
 	}
 	check(0, "--fail-on=config")
 	if c, out, _ := runSch("", "sch", "verify", "--home-only", "--fail-on=config", "--strict"); c != 0 ||
@@ -213,7 +222,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := check(1, "--fail-on=config")
-	if missing.Result.OK != 0 || missing.Result.Gaps != 24 {
+	if missing.Result.OK != 0 || missing.Result.Gaps != 25 {
 		t.Fatalf("missing record: %+v", missing.Result)
 	}
 	for _, row := range missing.Rows {
@@ -223,7 +232,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 	}
 	tr.File(recordPath, saved, 0, 0, 0o600)
 	tr.File("/var/roothome/.npmrc", "private-test-marker\n", 0, 0, 0600)
-	if rep := check(1, "--fail-on=config"); rep.Result.OK != 12 || rep.Result.Gaps != 12 {
+	if rep := check(1, "--fail-on=config"); rep.Result.OK != 13 || rep.Result.Gaps != 12 {
 		t.Errorf("missed changed file: %+v", rep.Result)
 	}
 	check(0, "--fail-on=never")

@@ -2,7 +2,10 @@
 
 package probe
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestPythonDirs(t *testing.T) {
 	const app = "/u/Library/Application Support"
@@ -19,5 +22,15 @@ func TestPythonDirs(t *testing.T) {
 		if p != tc.pip || q != tc.poetry {
 			t.Fatalf("%+v: %s %s", tc, p, q)
 		}
+	}
+}
+
+// Under LC_ALL=C pip 26.2 fails at a pip.conf with a letter outside ASCII.
+// LANG=C alone keeps its answers in English.
+func TestPipLocale(t *testing.T) {
+	child := []string{"HOME=/home/u", "LC_ALL=C", "LANG=C"}
+	want := []string{"HOME=/home/u", "LANG=C", "_PIP_RUNNING_IN_SUBPROCESS=1"}
+	if got := PipChildEnv(child); !slices.Equal(got, want) || child[1] != "LC_ALL=C" {
+		t.Errorf("%q, the other tools get %q", got, child)
 	}
 }

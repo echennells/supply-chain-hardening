@@ -235,8 +235,13 @@ func TestRootShellVariables(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// sch writes Bun's file in the home and in its .config.
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(rootHome.dir, ".config"))
-		if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun will not read") {
+		if out := command("verify"); strings.Contains(out, "root's shell") {
+			t.Errorf("verify %s, Bun reads its file in .config:\n%s", option, out)
+		}
+		t.Setenv("XDG_CONFIG_HOME", "/tmp")
+		if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun, ") {
 			t.Errorf("verify %s, Bun:\n%s", option, out)
 		}
 		if option == "" { // sudo can keep the home of the person, and root reads no record there
@@ -251,8 +256,8 @@ func TestRootShellVariables(t *testing.T) {
 			tr.File("/home/u/"+at, record, 0, 0, 0o644)
 			mine := homeOf
 			homeOf = func(int) (homes, error) { return homes{dir: "/home/u", jvm: "/home/u"}, nil }
-			t.Setenv("XDG_CONFIG_HOME", "/home/u/.config")
-			if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun will not read") {
+			t.Setenv("XDG_CONFIG_HOME", "/tmp")
+			if out := command("verify"); !strings.Contains(out, "XDG_CONFIG_HOME is set in root's shell, so Bun, ") {
 				t.Errorf("verify read the record in another home:\n%s", out)
 			}
 			homeOf = mine

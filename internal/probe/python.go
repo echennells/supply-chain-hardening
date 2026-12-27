@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -68,6 +69,11 @@ func WithPythonUserSite(child []string, value string) []string {
 // PipChildEnv also suppresses pip's own interpreter re-dispatch during
 // read-only queries. Pip 24–26 use this flag to prevent recursion. It is
 // defense in depth behind the verifier's file checks, not a public API.
+// pip 26.2 reads pip.conf in the encoding of the locale, and fails at a letter
+// outside ASCII under LC_ALL=C. With LANG=C alone it still answers in English,
+// and Python 3.7+ itself changes the character set to UTF-8, by the name that
+// the system has for it: C.UTF-8 is missing on macOS. (MEASURED with 26.2.2.)
 func PipChildEnv(env []string) []string {
-	return append(env[:len(env):len(env)], "_PIP_RUNNING_IN_SUBPROCESS=1")
+	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, "LC_ALL=") })
+	return append(env, "_PIP_RUNNING_IN_SUBPROCESS=1")
 }

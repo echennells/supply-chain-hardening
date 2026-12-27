@@ -279,6 +279,10 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "sch: remove dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case failed:
 		fmt.Fprintf(stdout, "sch: remove finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
+	case slices.ContainsFunc(userRs, func(r report.Result) bool {
+		return strings.Contains(r.Detail, priorNotKnown) || strings.Contains(r.Detail, settingsLeft)
+	}):
+		fmt.Fprintf(stdout, "sch: remove finished (%d files checked, %d changed, 0 refused); one thing is left for you, see the npmrc line above\n", totalChecked, totalChanged)
 	default:
 		fmt.Fprintf(stdout, "sch: remove complete (%d files checked, %d changed, 0 refused)\n", totalChecked, totalChanged)
 	}
@@ -405,7 +409,11 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	}
 	rec, meta, err := readUserRecord(recDirH, euid, false)
 	if err != nil {
-		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: err.Error()}}, true
+		detail := err.Error()
+		if errors.Is(err, root.ErrDamaged) {
+			detail += root.DamagedWayOut
+		}
+		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: detail}}, true
 	}
 	if meta.Kind == safefs.Missing {
 		return checkExtXDGRecord(r, pol, extXDG)
@@ -540,6 +548,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		}
 		res, done := removeEntry(dest, entry, dryRun)
 		res.Index = nextIdx()
+		if done && !dryRun && res.Outcome != report.Refused && res.Detail != stillShared && strings.HasSuffix(dest, "npmrc") && npmrcHolds(r, pol, dest, entry) {
+			res.Detail = root.WithNote(res.Detail, settingsLeft)
+		}
 		if forgetting {
 			// The way out of a refusal, and of nothing else (P2D2-2, CLN1-2,
 			// as in root's half): remove handles the file as usual, and when
@@ -893,12 +904,16 @@ func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.Record
 	if !ok {
 		return refuse("does not hold sch's block intact")
 	}
+	unknown := ""
+	if entry.PriorUnknown {
+		unknown = "; " + priorNotKnown + npmKeys(entry.NpmLines)
+	}
 	if unlinkIfEmpty && len(stripped) == 0 {
 		out, uerr := safefs.RemoveFile(h, base, safefs.Options{UID: euid, DryRun: dryRun, Prev: &curSHA})
 		if uerr != nil {
 			return refuse(uerr.Error())
 		}
-		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out)}, true
+		return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(out), Detail: strings.TrimPrefix(unknown, "; ")}, true
 	}
 	// P2C1-2, P2C1-3, P2C1-6: reuse plan.KeptModeAndGroup so ACLs, default ACLs,
 	// supplementary groups (never leaking to a shared primary group via GID:-1),
@@ -926,7 +941,47 @@ func removeUserMergedNpmrc(h *trust.Handle, base, dest string, entry root.Record
 	if entry.PriorMode != 0 && uint32(mode) != entry.PriorMode {
 		detail += fmt.Sprintf(" (kept narrower mode %04o; was %04o)", mode, entry.PriorMode)
 	}
-	return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(safefs.Restored), Detail: detail}, true
+	return report.Result{Op: "remove_file", Dest: dest, Outcome: outLabel(safefs.Restored), Detail: detail + unknown}, true
+}
+
+// What remove says of an npmrc whose entry is marked PriorUnknown, and of one
+// that held sch's settings before the record began (put there by v2, or left
+// by an earlier --forget). The run does not end in "complete" with either.
+const (
+	priorNotKnown = "sch had no record of this file when it found its settings in it, so if one of these was your own before sch, set it again: "
+	settingsLeft  = "it held sch's settings before this record began, and holds them still; to be without them, delete sch's lines from it"
+)
+
+// stillShared is the detail of a file that stays for the other installation.
+const stillShared = "still in use by the other installation"
+
+// npmrcHolds reports whether the npmrc remove has just handled still holds
+// sch's settings, in its block or without the marks. All but one is enough to
+// say so (the person may have changed one): this only words the report.
+func npmrcHolds(r *trust.Resolver, pol trust.Policy, dest string, entry root.RecordEntry) bool {
+	h, err := r.OpenDir(filepath.Dir(dest), pol)
+	if err != nil {
+		return false
+	}
+	defer h.Close()
+	_, text, err := safefs.ReadFile(h, filepath.Base(dest), plan.MaxPlanBytes)
+	if err != nil || len(text) == 0 {
+		return false
+	}
+	if npmrc.Marked(text) {
+		return true
+	}
+	_, missing, none := npmrc.Unmarked(text, []byte(strings.Join(entry.NpmLines, "\n")), nil)
+	return len(missing) <= 1 && !none
+}
+
+func npmKeys(lines []string) string {
+	keys := make([]string, 0, len(lines))
+	for _, l := range lines {
+		k, _, _ := strings.Cut(l, "=")
+		keys = append(keys, k)
+	}
+	return strings.Join(keys, ", ")
 }
 
 func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {

@@ -94,7 +94,8 @@ their own home-only settings.
 A missing user record is normal on first installation. If an existing
 record cannot be read or parsed, or its directory is blocked, `sch` stops
 before applying user settings, even with `--skip-refused`. Check the named
-path and its permissions. Preserve the record and any backups. If saving a
+path and its permissions. Preserve the record and any backups. The refusal
+of a damaged record says how to go on without it. If saving a
 record fails after files have changed, the command reports a failure.
 Personal removal uses the same home marker as apply so two removals
 cannot both leave restoration to the other installation. A preview
@@ -113,10 +114,22 @@ If the location changes, restore the earlier environment and preview
 again. Older installations without this marker may need a manual check
 of the original location.
 
-When npm rewrites `.npmrc` and removes the managed block, stop and
-compare it privately with the saved copy. Preserve any newer credentials.
-Repeated apply cannot safely decide which settings to restore. Automatic
-recovery requires the expected block or a verified original.
+`npm login`, `npm config set` and `npm config delete` write `~/.npmrc` again
+without its comments, so the marks around `sch`'s settings go. The next
+apply knows the settings by their lines and puts the marks back; tokens and
+other lines stay. When one of the settings is gone or has another value,
+apply refuses the file and names the line to put back. When no record names
+the file (after `--forget`, or a file copied from another computer), remove
+takes the settings out and tells you which of them to set again if they were
+your own before `sch`.
+
+`--accept-user-overwrite` replaces a settings file whole. The file as it was
+goes into a 0600 copy beside it, and the new file keeps the narrower mode
+and the group. When you edited a file that `sch` wrote, the copy of your edit
+does not take the place of the file from before `sch`: remove then refuses
+the file and names the copies, and you choose. A `yarnPath` line in
+`~/.yarnrc.yml` chooses your Yarn version and has to be put back by hand;
+later applies then ask for the option again, or for `--skip-refused`.
 
 Keep the original backups while either installation is active. They may
 contain credentials. If a required copy is missing or has changed, restore
@@ -181,6 +194,41 @@ does not read that file. For
 Cargo, an adequate setting in `cooldown.toml` still leaves a toolchain
 gap when nothing enforces it.
 
+Someone may already wait longer for new releases than sch's two days, with a
+setting in another pip file (`~/.pip/pip.conf`, `/etc/pip.conf`,
+`/etc/xdg/pip/pip.conf`) or in `/etc/uv/uv.toml`. The file that sch writes
+comes before those, and after a full apply so does its variable
+`PIP_UPLOADED_PRIOR_TO`. The shorter wait then counts. Preflight and apply
+print a note that names the file and the option that keeps the longer wait:
+`--release-age-hours=168` for seven days. The option is for every tool. There
+is no note for a wait that is a date, that uv has in weeks, or that pip has
+for one command, as under `[install]`. There is none for pip or uv either when
+`PIP_CONFIG_FILE` or `UV_CONFIG_FILE` names the file to read, and none for
+root about a file in `/etc/xdg`, where root does not look. A longer
+`min-release-age` in `~/.npmrc` stays there and counts after a home-only
+apply. After a full apply the variable `NPM_CONFIG_MIN_RELEASE_AGE` comes
+before it, and there is no note for that either: use the option.
+
+Bun reads one user file: `$XDG_CONFIG_HOME/.bunfig.toml`, or
+`~/.bunfig.toml` in a session without that variable. A shell start file often
+sets the variable for a terminal and not for a cron job or a service. So
+apply writes both files when the variable names a folder in the home. When it
+is not set, apply writes `~/.bunfig.toml` and `~/.config/.bunfig.toml`. A
+computer without `/etc/xdg` has the same difference for Composer
+(`~/.config/composer` and `~/.composer`). There apply writes both files where
+Composer could read either one. Otherwise it writes `~/.composer`, which
+Composer then reads in both kinds of session. The
+file that only the other kind of session reads does not stop an apply. When it
+is yours, is a link, or cannot be written, apply leaves it, writes the rest
+and prints a note that says why. That kind of session can then be without the
+settings from `sch`. Remove takes both files away.
+`sch verify` checks the session it runs in, so run it in the other one as
+well. A session in which the variable names yet another folder has no settings
+from `sch` there: use one value everywhere.
+On a Mac the variable moves the files of pnpm and Poetry too. There, apply
+writes the ones that its own session reads. Run `sch apply` once in each kind
+of session.
+
 On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 `~/.config`. Home-only apply skips a configuration directory outside HOME
 and reports which settings were skipped. On macOS the system pip file is
@@ -188,7 +236,27 @@ and reports which settings were skipped. On macOS the system pip file is
 `~/Library/Application Support/pip` directory and otherwise uses
 `~/.config/pip`. Separate tool-specific redirects can still change what a
 session reads. An unchanged Poetry file created by sch follows a new
-release window on reapply. Personal files stay under your control.
+release window on reapply. Personal files stay under your control: `sch`
+writes a missing or an empty Poetry `config.toml` and never changes one with
+content, also not one that you changed after `sch` made it. Preflight and
+apply then say that Poetry has no wait from `sch`, unless the file sets a
+long enough one itself, and name the command that sets it, for example
+`poetry config solver.min-release-age 2`.
+
+## Settings files that are links
+
+A dotfiles manager such as GNU Stow puts links into the home that lead to
+files in a folder of its own. sch does not write through a link: apply names
+such a settings file as refused and changes nothing. There are two ways on:
+
+- Replace the link by a copy of the file it points to. Apply again: it keeps
+  your lines in `.npmrc` and in Go's `env`. For another file it says what
+  to do with settings of yours. The dotfiles manager no longer sees changes
+  to that file.
+- Keep the link. Put the settings into the file it points to, and use
+  `sch apply --skip-refused` for the rest. It writes all other files and exits
+  1, because one was refused. sch does not keep the linked file up to date and
+  does not remove its settings.
 
 ## Adding a dependency
 
@@ -214,6 +282,36 @@ sch does not stop a changed `Gemfile`, `package.json` or `composer.json`
 from changing the lock file, and `sch verify` does not report on it. Where
 that must fail, as in a CI job, ask the tool for it there:
 `BUNDLE_FROZEN=true bundle install`, `bun install --frozen-lockfile`.
+
+## Maven, Gradle and NuGet
+
+These three have no wait for young releases. Their files from `sch` refuse
+other things. A build that needs one of them fails with a message that does
+not name `sch`:
+
+| File | What it refuses |
+|---|---|
+| Maven's `settings.xml` | every repository over http, except on this computer itself (Maven 3.8.1 and later only), and a file from Central with a wrong checksum |
+| Gradle's `init.d/supply-chain-security.gradle` | every repository over http, dynamic versions (`1.+`, `[1.0,2)`, `latest.release`) and changing versions (`1.0-SNAPSHOT`), also when a plugin or a library asks for them |
+| `NuGet.Config` | every package without a signature that it trusts. Packages of a company feed often have none. nuget.org is the only source unless the project names another |
+
+[Day one](../day-one.md) has the messages of Gradle and NuGet and the ways
+out: [Gradle](../day-one.md#gradle-resolution-strategy-disallows-usage-of-dynamic-versions),
+[NuGet](../day-one.md#nuget-error-nu3004-this-package-is-unsigned).
+
+DECISION FOR ERIC: v2's Maven file sends every repository to Central. A
+project with a company repository or JitPack stopped building there. The file
+from `sch` leaves the https repositories of a project in use, as the GitHub
+Action does. Maven still asks Central first, also for the names of your
+company's own packages, and only then the repository of the project. A wrong
+checksum from that repository gives a warning, unless the project sets
+`<checksumPolicy>fail</checksumPolicy>` for it.
+
+Maven before 3.8.1 does not know this way to refuse http. It uses a project's
+http repository, after Central, and warns in every build about
+`Unrecognised tag: 'blocked'` (MEASURED on 2026-12-27 with Maven 3.6.3). v2's
+file sent that repository to Central there too. `mvn --version` says which one
+you have; a project's `mvnw` can start another.
 
 ## What a verification result covers
 
@@ -352,8 +450,16 @@ original assessment.
   check. A configured hook can change installation settings, so a clean
   query alone cannot confirm them. A package exception gives WEAK for
   the waiting period. A wildcard exempting every package in the effective
-  user configuration gives GAP.
+  user configuration gives GAP. So does an exception with a `*` that an
+  `.npmrc` of pnpm 10 has without `[]`: from 10.20 on, pnpm then exempts
+  every package. Write `minimum-release-age-exclude[]=@mine/*`.
   Session-dependent values can limit a positive result.
+- pnpm 10 leaves out a whole settings file if a variable in it, such as
+  `${NPM_TOKEN}`, is not set. pnpm 11 and 12 and Yarn 4 then stop. So
+  verification gives them a made-up value for each variable that the file
+  names and your session has. It never passes on yours. A variable that
+  node, pnpm or the shell itself reacts to, such as `TMPDIR`, gets none:
+  the pnpm rows are then WEAK and name it.
 - A registry of your own that gives no release dates has no waiting
   period in npm 11 and 12 and in pnpm 11 and 12. So another registry in
   your settings gives WEAK for the wait, also when it is only for one
@@ -361,6 +467,18 @@ original assessment.
   mirror, and for packages or sources that your uv or Poetry settings exempt.
   pnpm with `minimumReleaseAgeIgnoreMissingTime: false` is the exception: it
   installs no release without a date.
+- Older pnpm and Yarn do the opposite with such a registry: adding a package
+  from it fails. An install from an existing lock file still works. Exempt
+  the packages of that registry, which then have no wait:
+
+  | Version | Message | Way out (`@corp` is the scope of the registry) |
+  |---|---|---|
+  | pnpm 10.16 to 10.34 | `ERR_PNPM_MISSING_TIME` | in `~/.npmrc`: `minimum-release-age-exclude[]=@corp/*`. Keep the `[]`: without it, the `*` switches the wait off for every package. The pattern works from pnpm 10.25. pnpm 10.16 needs a line with the full name for each package |
+  | Yarn 4.10 and later | `YN0016`, with "quarantined", or `YN0082` for an exact version | in the project's `.yarnrc.yml`: `npmPreapprovedPackages: ["@corp/*"]` |
+
+  Yarn 4.16 and later fail there without `sch` too, because they have a wait
+  of their own. Measured with pnpm 10.16.0, 10.26.0 and 10.34.10 and with
+  Yarn 4.10.3, 4.11.0, 4.16.0 and 4.19.0.
 - The pnpm age grade describes local installs. For global installs,
   `pnpm global age override` warns separately if a global setting
   can weaken the wait or the global workspace could not be checked.
@@ -375,6 +493,10 @@ original assessment.
   a different directory and may select another installation. This
   check does not run either launcher or establish which interpreter
   a same-directory launcher uses.
+  Where the active Python has no pip, as in an environment that uv made,
+  both rows are about the `pip` on PATH and name it. sch asks the Python in
+  the first line of that program. If it cannot, for example because `pip` is
+  the shim of a version manager, both rows are GAP.
   Use `--verbose` to see all reasons, including any existing GAP.
   A fixed date remains WEAK because it needs refreshing.
   A relative cutoff taken from the session is STATIC. A failed or
@@ -1506,8 +1628,8 @@ against the tool in the current session.
   `sch` (XR1-3), the record cannot vouch for its hash, or it has an ACL a
   restore would not keep. The refusal says why, and names every copy `sch`
   made of the file, with its full path and whether it is still there.
-  **There is one way out of every refusal:** make the file what you want by
-  hand (one of the copies, say, or delete it), then run
+  **There is one way out of every refusal of a file:** make the file what you
+  want by hand (one of the copies, say, or delete it), then run
   `sch remove --forget=<path>`. Remove handles that path as usual, and when
   it is refused again, that drops the path from `sch`'s record and touches
   no file, neither the file nor any copy; the copies stay until you delete
@@ -1540,6 +1662,15 @@ against the tool in the current session.
   A path inside the reason (what remove found) is not: it is in Go's
   quoting, and a reason that is not printable ASCII is quoted whole
   (CLN1-5).
+
+  A refusal of apply that has to do with the record ends in the same way
+  out: a recorded file that is gone or holds other settings of `sch`, or
+  whose copy from before `sch` is gone. Apply takes a file as it finds it
+  once the record no longer names it. `--forget` cannot help with a record
+  that cannot be parsed, because then nothing says what `sch` wrote: put a
+  good copy of the record back, or put your own settings files back from
+  the copies beside them, delete the files that only `sch` wrote, move the
+  record away, and apply again.
 
   Remove removes empty directories created by `sch`, and removes
   `record.json` (plus `record-private.json`, `.lock` and the empty record

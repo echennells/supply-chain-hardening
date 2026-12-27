@@ -131,6 +131,9 @@ func intentFromOptions(o Options, now time.Time) Intent {
 	return it
 }
 
+// ErrDamaged is a record that is not the JSON sch writes.
+var ErrDamaged = errors.New("the record cannot be parsed; nothing in it counts as ours")
+
 // ParseRecord strictly parses a per-user sch.record/v1 JSON document,
 // refusing unknown fields, wrong schemas, nil file maps, trailing tokens,
 // malformed AppliedAt timestamps, and out-of-range ReleaseAgeHours.
@@ -161,11 +164,11 @@ func parseRecord(raw []byte, kind recordKind) (Record, error) {
 	dec.DisallowUnknownFields()
 	schema := map[recordKind]string{userRecord: userRecordSchema, rootPublic: rootRecordSchema, rootPrivate: privateSchema}[kind]
 	if err := dec.Decode(&got); err != nil || got.Schema != schema || got.Files == nil {
-		return Record{}, errors.New("the record cannot be parsed; nothing in it counts as ours")
+		return Record{}, ErrDamaged
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		return Record{}, errors.New("the record cannot be parsed; nothing in it counts as ours")
+		return Record{}, ErrDamaged
 	}
 	if got.Intent != nil {
 		if got.Intent.AppliedAt != "" && !validAppliedAt(got.Intent.AppliedAt) {
@@ -202,13 +205,16 @@ func parseRecord(raw []byte, kind recordKind) (Record, error) {
 		if ent.PriorUID != nil && ent.Prior != PriorPreexisting && ent.Prior != PriorBackup {
 			return Record{}, errors.New("the record contains an unexpected prior_uid")
 		}
-		if len(ent.EditedBackups) > 0 && ent.Prior != PriorBackup && !(kind == userRecord && ent.Prior == PriorAbsent) {
+		if len(ent.EditedBackups) > 0 && ent.Prior != PriorBackup && ent.Prior != PriorAbsent {
 			return Record{}, errors.New("the record contains unexpected edited_backups")
 		}
 		for _, b := range ent.EditedBackups {
 			if !safefs.IsBackupName(filepath.Base(p), b) || b == ent.Backup {
 				return Record{}, errors.New("the record contains an invalid edited_backups filename")
 			}
+		}
+		if (len(ent.NpmLines) > 0 || ent.PriorUnknown) && (kind != userRecord || !strings.HasSuffix(p, "npmrc")) {
+			return Record{}, errors.New("the record contains npm settings for another file")
 		}
 		if ent.BackupHasBlock && ent.Prior != PriorBackup {
 			return Record{}, errors.New("the record contains an unexpected backup_has_block")
@@ -510,7 +516,7 @@ func publicView(rec Record) Record {
 //     the per-user record (the caller's own 0600 file) keeps it here.
 //   - EditedBackups (XR1-4): later 0600 copies of versions someone edited
 //     after sch applied, which a re-apply then replaced. Backup stays the
-//     pre-sch copy, empty for a user file that began absent. Remove
+//     pre-sch copy, empty for a file that began absent. Remove
 //     refuses the file and names every copy so the person can restore
 //     the desired version by hand.
 //   - BackupHasBlock (P2C3-1): the copy is of a merged npmrc as an earlier
@@ -520,6 +526,11 @@ func publicView(rec Record) Record {
 //   - PriorUID, PriorMode, PriorGID on a PriorPreexisting entry (XR1-3): the
 //     file already held sch's content with this owner, group and mode, which
 //     apply changed; remove puts back what it safely can.
+//   - NpmLines (a user's npmrc only): sch's own settings in its block, so
+//     that apply knows them when npm has dropped the marks around them.
+//   - PriorUnknown (a user's npmrc only): sch found its settings without their
+//     marks in a file no record named. Whether one of them was the person's
+//     own before sch is not known, and remove says so.
 type RecordEntry struct {
 	OtherScope     *ScopeCopy `json:"other_scope,omitempty"`
 	SHA256         string     `json:"sha256,omitempty"`
@@ -534,6 +545,8 @@ type RecordEntry struct {
 	PriorUID       *uint32    `json:"prior_uid,omitempty"`
 	PriorGID       *uint32    `json:"prior_gid,omitempty"`
 	PriorTrimNL    bool       `json:"prior_trim_nl,omitempty"`
+	NpmLines       []string   `json:"npm_lines,omitempty"`
+	PriorUnknown   bool       `json:"prior_unknown,omitempty"`
 }
 
 // ScopeCopy belongs only to a non-root user record. The ordinary Prior
@@ -586,7 +599,9 @@ func (a RecordEntry) Equal(b RecordEntry) bool {
 		a.PriorMode == b.PriorMode &&
 		uint32PtrEqual(a.PriorUID, b.PriorUID) &&
 		uint32PtrEqual(a.PriorGID, b.PriorGID) &&
-		a.PriorTrimNL == b.PriorTrimNL
+		a.PriorTrimNL == b.PriorTrimNL &&
+		slices.Equal(a.NpmLines, b.NpmLines) &&
+		a.PriorUnknown == b.PriorUnknown
 }
 
 // RecordFilesEqual reports whether two record file maps are equal by value.
@@ -871,6 +886,7 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 		// A remaining installation still owns the displaced copy after
 		// its peer is removed. Repeated applies must keep that reference.
 		entry.OtherScope = prev.OtherScope
+		entry.PriorUnknown = prev.PriorUnknown
 		editedAfterApply := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
 		if prev.Prior == PriorBackup && editedAfterApply {
 			// P2C1-1 / P2C2-1: user edited a file whose pre-sch state is in
@@ -892,8 +908,9 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 			if entry.Prior == PriorBackup && entry.Backup != "" && entry.Backup != prev.Backup && !slices.Contains(edited, entry.Backup) {
 				edited = append(edited, entry.Backup)
 			}
-			private := entry.SHA256Private
+			private, lines := entry.SHA256Private, entry.NpmLines
 			entry = prev
+			entry.NpmLines = lines
 			entry.PriorGID = cloneUint32Ptr(prev.PriorGID)
 			entry.PriorUID = cloneUint32Ptr(prev.PriorUID)
 			entry.EditedBackups = edited
@@ -936,6 +953,30 @@ func (rec *Record) SetEntryWithPrev(path string, entry RecordEntry, existingSHA 
 		}
 	}
 	rec.Order = append(rec.Order, path)
+}
+
+// SetRewritten records a whole file this apply wrote. Where the file had
+// been edited after an earlier apply, and the edit was copied aside, the entry
+// keeps what was there before sch, names the copy (EditedBackups), and holds
+// the sha256 of what was written now. So the next apply knows its own file
+// again, and remove refuses it and names every copy: the file from before sch
+// would lose the edit, and the edited copy still holds sch's settings. A copy
+// that is the one from before sch (its owner had put that file back) is no
+// edit. A merged file goes through SetEntryWithPrev: its other lines are the
+// person's, so its sha256 may not vouch for them.
+func (rec *Record) SetRewritten(path string, entry RecordEntry, existingSHA string) {
+	prev := rec.Files[path]
+	edited := existingSHA != "" && prev.SHA256 != "" && existingSHA != prev.SHA256
+	if !edited || prev.Prior != PriorAbsent && prev.Prior != PriorBackup ||
+		entry.Prior == "" && entry.SHA256 != existingSHA {
+		rec.SetEntryWithPrev(path, entry, existingSHA)
+		return
+	}
+	if entry.Prior == PriorBackup && entry.Backup != prev.Backup && !slices.Contains(prev.EditedBackups, entry.Backup) {
+		prev.EditedBackups = append(slices.Clone(prev.EditedBackups), entry.Backup)
+	}
+	prev.SHA256, prev.SHA256Private = entry.SHA256, entry.SHA256Private
+	rec.Files[path] = prev
 }
 
 // AddCreatedDir appends dir to CreatedDirs once in creation order.

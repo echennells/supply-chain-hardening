@@ -152,10 +152,29 @@ func TestGradleFileEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"gradle": {}}, files: map[string]string{file: tc.script}})
 			row := findRow(t, r, "gradle HTTPS-only repos")
-			if row.Status != tc.want || row.Evidence != EvidencePresent || (r.ExitCode(false, "config") == 1) != (tc.want == StatusGAP) {
+			if row.Status != tc.want || row.Evidence != EvidencePresent || (r.ExitCode(false, "config") == 1) != (tc.want == StatusGAP) ||
+				!strings.Contains(row.Detail, "only https and no dynamic or SNAPSHOT versions") {
 				t.Errorf("got %+v, want %s", row, tc.want)
 			}
 		})
+	}
+}
+
+// The Maven row is about wrong checksums. It does not ask for a mirror.
+func TestMavenRowWithoutMirror(t *testing.T) {
+	for _, of := range []string{"", "*", "central", "external:http:*"} {
+		mirrors := ""
+		if of != "" {
+			mirrors = "<mirrors><mirror><id>m</id><url>https://repo.example.invalid/</url><mirrorOf>" + of + "</mirrorOf></mirror></mirrors>"
+		}
+		for policy, want := range map[string]string{"fail": StatusWEAK, "warn": StatusGAP} {
+			file := "<settings>" + mirrors + "<profiles><profile><repositories><repository><id>central</id>" +
+				"<releases><checksumPolicy>" + policy + "</checksumPolicy></releases></repository></repositories></profile></profiles></settings>\n"
+			r, _ := d631Run(t, d631Setup{tools: map[string]map[string]string{"mvn": {}}, files: map[string]string{"/home/u/.m2/settings.xml": file}})
+			if row := findRow(t, r, "maven settings honored"); row.Status != want || row.Evidence != EvidencePresent {
+				t.Errorf("mirrorOf %q, %s: %+v", of, policy, row)
+			}
+		}
 	}
 }
 
@@ -198,6 +217,9 @@ func TestRenderedUserPolicies(t *testing.T) {
 				if row := findRow(t, r, name); row.Status != want || row.Evidence != EvidencePresent {
 					t.Errorf("want %s with file evidence, got %+v", want, row)
 				}
+			}
+			if row := findRow(t, r, maven); !strings.Contains(row.Detail, "Only Maven 3.8.1 and later refuses http repositories") {
+				t.Errorf("the row for Maven does not say which Maven refuses http: %+v", row)
 			}
 			if tc.gap == "" {
 				row := findRow(t, r, age)

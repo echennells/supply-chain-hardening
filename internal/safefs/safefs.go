@@ -147,6 +147,21 @@ func (k Kind) String() string {
 	return [...]string{"missing", "a regular file", "a directory", "a symbolic link", "a special file"}[k]
 }
 
+// SkipLink ends the refusal of a link.
+const SkipLink = " and use --skip-refused for the rest"
+
+// NotRegular says why a settings file that is not a regular file is left
+// alone, and for a link what to do: sch does not write through links, so that
+// it never changes a file outside the place it was asked to write. It is for
+// settings a person links on purpose; for a file only sch writes (the env
+// layer, a wrapper) "copy what the link points to" would be wrong advice.
+func NotRegular(k Kind) string {
+	if k == Symlink {
+		return "is a symbolic link, and sch does not write through links. Replace the link by a copy of the file it points to, or put the settings into that file" + SkipLink
+	}
+	return "exists and is " + k.String() + ", not a regular file"
+}
+
 // Entry is what Inspect found at a name.
 type Entry struct {
 	Kind   Kind

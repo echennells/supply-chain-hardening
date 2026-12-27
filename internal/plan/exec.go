@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +67,16 @@ type Executor struct {
 	// A later policy can displace a setting preserved through several
 	// applies. Avoid copying credentials again if the original is intact.
 	NpmrcOriginal func(*trust.Handle, string) (bool, error)
+	// NpmrcLines are the settings an earlier apply wrote into a tracked
+	// npmrc, from the record: npm drops the marks around them (npmrc.Unmarked).
+	NpmrcLines map[string][]string
+	// Kept, when set, is what to add to the line of a CreateOnly file that
+	// stays as the person has it, from its content.
+	Kept func(s Step, content []byte) string
+	// WayOut, when set, is the end of the refusal of a file the record names:
+	// what the person can do about it (cmd/sch knows the record's scope).
+	// keep: the file can stay as it is, only the record has to let go of it.
+	WayOut func(dest string, keep bool) string
 
 	// Records and CreatedDirs hold per-step pre-sch metadata gathered during
 	// the most recent real Apply call so cmd/sch can write record.json without
@@ -102,6 +113,12 @@ type StepRecord struct {
 	// NpmrcUserBytes distinguishes a displaced block alone from a file
 	// containing personal settings added since sch created it.
 	NpmrcUserBytes bool
+	// NpmLines are the settings now in sch's block of an npmrc.
+	NpmLines []string
+	// PriorUnknown: sch's settings were in this npmrc without their marks and
+	// no record named the file, so whether one of them was the person's own
+	// before sch is not known. Remove says so.
+	PriorUnknown bool
 }
 
 // preexisting is the record of a file that already held exactly the content
@@ -457,32 +474,61 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	wantSum := sha256.Sum256(want)
 	wantHex := hex.EncodeToString(wantSum[:])
 	if s.CreateOnly {
-		ent, _, err := e.readConfig(h, name, s)
+		ent, existing, err := e.readConfig(h, name, s)
 		if err != nil {
 			return "", "", StepRecord{}, err
 		}
 		if ent.Kind == safefs.Regular {
 			// Personal files remain create-only. A file we created and
-			// can still identify follows policy changes on reapply.
-			if known := e.KnownSHA[s.Dest]; known != "" {
-				if known != hex.EncodeToString(ent.SHA256[:]) {
-					return "", "", StepRecord{}, errors.New("managed file changed since apply; left alone")
+			// can still identify follows policy changes on reapply, and one
+			// that says nothing (empty, blank lines) is written like a
+			// missing one.
+			liveHex, known := hex.EncodeToString(ent.SHA256[:]), e.KnownSHA[s.Dest]
+			blank := len(bytes.TrimSpace(existing)) == 0
+			if known != liveHex && !blank {
+				detail := "your own file; kept as it is"
+				if known != "" {
+					detail = "changed since sch made it; kept as it is"
 				}
-				sr := StepRecord{SHA256: wantHex, ExistingSHA256: known}
-				if known == wantHex {
-					return safefs.Unchanged, "", sr, nil
+				if e.Kept != nil {
+					detail += e.Kept(s, existing)
 				}
-				if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
+				return safefs.Unchanged, detail, StepRecord{KeptCreate: true}, nil
+			}
+			sr := StepRecord{SHA256: wantHex, ExistingSHA256: liveHex}
+			if liveHex == wantHex {
+				return safefs.Unchanged, "", sr, nil
+			}
+			if err := keepAccess(&opts, ent); err != nil {
+				return "", "", StepRecord{}, err
+			}
+			detail := ""
+			switch {
+			case !blank:
+			case known != "":
+				// sch made this file and the person emptied it: there is
+				// nothing to keep a copy of, and remove deletes the file.
+				sr.Prior = "absent"
+			case e.DryRun:
+				if err := e.checkCopy(h, name, s.Dest); err != nil {
 					return "", "", StepRecord{}, err
 				}
-				opts.Prev = &ent.SHA256
-				out, err := safefs.CreateOrReplace(h, name, want, opts)
-				return out, "", sr, err
+			default:
+				// The copy is what remove puts back.
+				cp, _, err := e.copyBeside(h, name, s.Dest)
+				if err != nil {
+					return "", "", StepRecord{}, err
+				}
+				sr.Prior, sr.Backup, sr.BackupSHA256 = "backup", filepath.Base(cp), liveHex
+				sr.PriorMode, sr.PriorGID = ent.Info.Perm(), uint32Ptr(ent.Info.GID)
+				detail = "the empty file was copied to " + cp + " (0600)"
 			}
-			return safefs.Unchanged, "exists; kept (create-only)", StepRecord{KeptCreate: true}, nil
+			opts.Prev = &ent.SHA256
+			out, err := safefs.CreateOrReplace(h, name, want, opts)
+			return out, detail, sr, err
 		}
 		if ent.Kind != safefs.Missing {
-			return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s", trust.Quote(s.Dest), ent.Kind)
+			return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 		}
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
@@ -525,23 +571,23 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
 	}
 	if ent.Kind != safefs.Regular {
-		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
 	if e.rootComposer(s) {
 		if ent.Info.Perm() == 0 || ent.Info.Perm()&^0644 != 0 || trust.GroupMayBeOutsideIDMap(ent.Info.GID) {
 			return "", "", StepRecord{}, errors.New("cannot safely restore the original mode or group")
 		}
-		opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent)
-		if err != nil {
-			return "", "", StepRecord{}, err
-		}
+	}
+	accessErr := keepAccess(&opts, ent)
+	if accessErr != nil && e.rootComposer(s) {
+		return "", "", StepRecord{}, accessErr
 	}
 	existHex := hex.EncodeToString(ent.SHA256[:])
 	cls := selfcheck.Classify(selfcheck.Kind(s.SelfCheck), existing)
 	// Recognizing the generated format does not establish that the file
 	// is unedited. CheckShared already identified any verified peer copy.
 	if known := e.KnownSHA[s.Dest]; cls == selfcheck.Ours && known != "" && known != existHex {
-		return "", "", StepRecord{}, errors.New("changed since the last apply; keep the edit or restore the recorded version before retrying")
+		return "", "", StepRecord{}, errors.New("changed since the last apply" + e.wayOut(s.Dest, false))
 	}
 	if cls == selfcheck.Ours && selfcheck.DropsComposerAudit(selfcheck.Kind(s.SelfCheck), existing, want) {
 		return "", "", StepRecord{}, errors.New("would remove managed Composer audit settings without a confirmed compatible version")
@@ -554,8 +600,8 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		return safefs.Unchanged, "", sr, nil
 	}
-	if err := rewriteACL(ent); err != nil {
-		return "", "", StepRecord{}, err
+	if accessErr != nil {
+		return "", "", StepRecord{}, accessErr
 	}
 	if _, tracked := e.KnownSHA[s.Dest]; !tracked && bytes.Equal(existing, want) {
 		// XR1-3: exactly our content, but another owner, group or mode.
@@ -619,7 +665,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 	default:
 		if !e.AcceptForeign {
-			return "", "", StepRecord{}, fmt.Errorf("exists and is not ours (foreign); move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
+			return "", "", StepRecord{}, errors.New(e.foreign(s.Dest, "is not ours (foreign)") + choosesYarn(s, existing))
 		}
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
@@ -643,6 +689,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 				detail = "the old file was copied to " + cp + " (0600)"
 			}
 		}
+		detail += choosesYarn(s, existing)
 	}
 	out, err := safefs.CreateOrReplace(h, name, want, opts)
 	return out, detail, sr, err
@@ -658,8 +705,9 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
 	}
 	if ent.Kind != safefs.Regular {
-		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
+	accessErr := keepAccess(&opts, ent)
 	existHex := hex.EncodeToString(ent.SHA256[:])
 	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
@@ -669,8 +717,8 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		}
 		return safefs.Unchanged, "", sr, nil
 	}
-	if err := rewriteACL(ent); err != nil {
-		return "", "", StepRecord{}, err
+	if accessErr != nil {
+		return "", "", StepRecord{}, accessErr
 	}
 	if _, tracked := e.KnownSHA[s.Dest]; !tracked && bytes.Equal(existing, want) {
 		// XR1-3: exactly our content, but another owner, group or mode.
@@ -712,7 +760,7 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 		}
 	} else {
 		if !e.AcceptForeign {
-			return "", "", StepRecord{}, fmt.Errorf("exists and does not carry our managed header; move it aside or pass --accept-user-overwrite to replace it after a 0600 copy")
+			return "", "", StepRecord{}, errors.New(e.foreign(s.Dest, "does not carry our managed header"))
 		}
 		opts.Prev = &ent.SHA256
 		if e.DryRun {
@@ -757,7 +805,7 @@ func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte,
 		return out, "", StepRecord{SHA256: wantHex, Prior: "absent"}, err
 	}
 	if ent.Kind != safefs.Regular {
-		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
 	existHex := hex.EncodeToString(ent.SHA256[:])
 	merged, added := goenv.Merge(existing, want)
@@ -839,9 +887,26 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		return "", "", StepRecord{}, err
 	}
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
-		return "", "", StepRecord{}, fmt.Errorf("%s: exists and is %s, not a regular file", trust.Quote(s.Dest), ent.Kind)
+		return "", "", StepRecord{}, errors.New(safefs.NotRegular(ent.Kind))
 	}
-	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, []byte(*s.Content), npmrc.Options{
+	settings := []byte(*s.Content)
+	// known: an earlier apply wrote this file and the record has its hash.
+	known, inKnown := e.KnownSHA[s.Dest]
+	tracked := inKnown && known != ""
+	// npm writes the file again without comments (npm config set), and sch's
+	// marks go with them. base is the file without sch's settings then, and
+	// the merge puts them back with their marks.
+	base, unmarked := existing, false
+	if ent.Kind == safefs.Regular && !npmrc.Marked(existing) {
+		rest, missing, none := npmrc.Unmarked(existing, settings, e.NpmrcLines[s.Dest])
+		switch {
+		case len(missing) == 0:
+			base, unmarked = rest, true
+		case tracked && known != hex.EncodeToString(ent.SHA256[:]):
+			return "", "", StepRecord{}, errors.New(e.settingsGone(s.Dest, missing, none))
+		}
+	}
+	res, err := npmrc.MergeWithOptions(base, ent.Kind == safefs.Regular, settings, npmrc.Options{
 		RemoveBefore:        true,
 		WarnWildcardExclude: true,
 	})
@@ -854,8 +919,11 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		}
 	}
 	sum := sha256.Sum256(res.Content)
-	sr := StepRecord{SHA256: hex.EncodeToString(sum[:])}
+	sr := StepRecord{SHA256: hex.EncodeToString(sum[:]), NpmLines: npmrc.Lines(settings)}
 	var notes []string
+	if unmarked {
+		notes = append(notes, "the marks around sch's settings were gone (npm rewrites the file without comments); put back")
+	}
 	notes = append(notes, res.Notes...)
 	if res.Unchanged && ent.Kind == safefs.Regular && ent.Info.Perm() == uint32(opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
@@ -879,19 +947,12 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		// (KnownSHA[dest] == "") for a new policy window. For already-tracked
 		// non-preexisting files, replacing only an intact managed block
 		// preserves every user byte without duplicating secrets on disk.
-		known, inKnown := e.KnownSHA[s.Dest]
 		preexisting := inKnown && known == ""
-		tracked := inKnown && known != ""
-		if tracked && known != existHex {
-			if !bytes.Contains(existing, []byte(npmrc.BeginPrefix)) || !bytes.Contains(existing, []byte(npmrc.End)) {
-				return "", "", StepRecord{}, errors.New("npm rewrote or removed the tracked block; preserve personal settings and review the record before retrying")
-			}
-		}
-		preserves := npmrc.AddedOnlyBlock(existing, res.Content, res.BlockLen)
-		if !preserves && tracked {
+		preserves := npmrc.AddedOnlyBlock(base, res.Content, res.BlockLen)
+		if !preserves && tracked && !unmarked {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)
 		}
-		needCopy := preexisting || res.Copy || !preserves
+		needCopy := preexisting && !unmarked || res.Copy || !preserves
 		if needCopy && tracked && known == existHex && e.NpmrcOriginal != nil {
 			saved, err := e.NpmrcOriginal(h, s.Dest)
 			if err != nil {
@@ -920,7 +981,9 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 				// sch's block from an earlier apply. (Where the record
 				// already names a copy from before sch, the record keeps that
 				// one, and this flag is not used.)
-				sr.BackupHasBlock = tracked
+				// A copy without marks holds sch's settings too: remove
+				// cannot tell them from the person's, and refuses.
+				sr.BackupHasBlock = tracked || unmarked
 				if preexisting && e.IndependentCopy[s.Dest] {
 					personal, intact, err := npmrc.StripBlock(existing)
 					sr.NpmrcUserBytes = err != nil || !intact || len(personal) > 0
@@ -933,10 +996,60 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 			}
 		} else {
 			sr.Prior = "merged-npmrc"
+			if unmarked && !inKnown {
+				sr.PriorUnknown = true
+				if len(bytes.TrimSpace(base)) == 0 {
+					sr.Prior = "absent"
+				}
+			}
 		}
 	}
 	out, err := safefs.CreateOrReplace(h, name, res.Content, opts)
 	return out, strings.Join(notes, "; "), sr, err
+}
+
+// yarnPath is the line of a .yarnrc.yml that names the Yarn to run.
+var yarnPath = regexp.MustCompile(`(?m)^[ \t]*["']?yarnPath["']?[ \t]*:`)
+
+// choosesYarn is what to add where a .yarnrc.yml with a yarnPath is, or would
+// be, replaced: without that line the person gets another Yarn.
+func choosesYarn(s Step, existing []byte) string {
+	if s.SelfCheck != string(selfcheck.Yarn) || !yarnPath.Match(existing) {
+		return ""
+	}
+	return "; this file chooses your Yarn version: put the yarnPath line back afterwards"
+}
+
+// SkipChanged ends the refusal of a file that the person changed.
+const SkipChanged = ", or --skip-refused to leave it and apply the rest"
+
+// foreign is the refusal of a person's file that a step would replace. One
+// that sch wrote and the person changed cannot just be moved aside: its record
+// may hold the copy of an earlier file, and a missing file is refused then.
+func (e *Executor) foreign(dest, what string) string {
+	if e.KnownSHA[dest] != "" {
+		return "was changed after sch wrote it; pass --accept-user-overwrite to replace it after a 0600 copy" + SkipChanged
+	}
+	return "exists and " + what + "; move it aside or pass --accept-user-overwrite to replace it after a 0600 copy"
+}
+
+func (e *Executor) wayOut(dest string, keep bool) string {
+	if e.WayOut == nil {
+		return ""
+	}
+	return e.WayOut(dest, keep)
+}
+
+// settingsGone is the refusal of an npmrc that holds sch's settings without
+// their marks and not all of them, or not with their values. The lines it
+// names are sch's own.
+func (e *Executor) settingsGone(dest string, missing []string, none bool) string {
+	d := trust.Quote(dest)
+	if none {
+		return "none of sch's settings are in this file any more, so it is yours" + e.wayOut(dest, true)
+	}
+	return "sch's marks are gone (npm rewrites the file without comments), and of its settings these are missing or have another value: " +
+		strings.Join(missing, ", ") + ". Give them this value again in " + d + " (change a line that has another value, do not add a second one) and apply again: sch then puts its marks back, and sch remove can take its settings out"
 }
 
 // KeptModeAndGroup exposes keptModeAndGroup so sch remove enforces the exact
@@ -959,6 +1072,20 @@ func rewriteACL(ent safefs.Entry) error {
 		return errors.New("parent directory has a default ACL, which a rewrite would inherit, so who may read it could change; left as it is")
 	}
 	return nil
+}
+
+// keepAccess is keptModeAndGroup for a person's file that a step replaces
+// whole: a file they had kept to themselves (0600, a token in it) must not
+// become readable to others when sch writes it, nor for the token they put
+// back afterwards. The error, a file whose access a rewrite cannot keep, is
+// for the caller to give once it has to write; opts then stays as it was.
+// v2 kept the narrower mode of these files too (ucf_mode).
+func keepAccess(opts *safefs.Options, ent safefs.Entry) error {
+	mode, gid, err := keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent)
+	if err == nil {
+		opts.Mode, opts.GID = mode, gid
+	}
+	return err
 }
 
 // keptModeAndGroup is how an npmrc whose other lines (tokens) stay is

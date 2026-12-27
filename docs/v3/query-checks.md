@@ -74,7 +74,9 @@ them, except [Homebrew's own](#homebrew-startup). It starts Python with `-I -S -
    `pip.conf`.
 2. Then sch gives Python those folders in the same order, and starts pip
    twice, for its version and for its settings. That
-   is the pip that `python3 -m pip` starts, with the same settings. Measured
+   is the pip that `python3 -m pip` starts, with the same settings. If that
+   Python has no pip, sch puts the same questions to the Python in the first
+   line of the `pip` on PATH. Measured
    with Python 3.9 to 3.15 and pip 21 to 26, in environments of venv, uv,
    virtualenv and conda and with the pip of Debian, Ubuntu, AlmaLinux, Fedora
    and openSUSE.

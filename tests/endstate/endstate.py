@@ -1696,8 +1696,8 @@ def finish(a, results):
 # name: (platforms, check that must catch it, [(file, old, new)])
 MUTANTS = {
     "npmrc-0644": (("linux", "darwin"), "readers", [
-        ("internal/plan/exec.go", "\tsum := sha256.Sum256(res.Content)\n\tsr := StepRecord{SHA256: hex.EncodeToString(sum[:])}\n",
-         "\topts.Mode = 0o644\n\tsum := sha256.Sum256(res.Content)\n\tsr := StepRecord{SHA256: hex.EncodeToString(sum[:])}\n"),
+        ("internal/plan/exec.go", "\tsum := sha256.Sum256(res.Content)\n",
+         "\topts.Mode = 0o644\n\tsum := sha256.Sum256(res.Content)\n"),
     ]),
     "token-split-output": (("linux", "darwin"), "secrets", [
         ("internal/plan/exec.go", "\tcase MergeNpmrc:\n\t\tout, detail, sr, err = e.mergeNpmrc(h, name, s, opts)\n",

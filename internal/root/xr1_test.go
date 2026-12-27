@@ -26,7 +26,7 @@ func TestXR1RootRecordParseKeepsPrivateHashesOut(t *testing.T) {
 		`{"schema":"sch.root-record/v1","files":{"/etc/npmrc":{"sha256":"` + h + `","sha256_private":true}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"backup","backup":"` + bak + `","backup_sha256":"` + h + `"}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"absent","prior_uid":0}}}`,
-		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"absent","edited_backups":["` + bak + `"]}}}`,
+		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"preexisting","edited_backups":["` + bak + `"]}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"backup","backup":"` + bak + `","edited_backups":["` + bak + `"]}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"backup","backup":"` + bak + `","edited_backups":["../x~"]}}}`,
 		`{"schema":"sch.record/v1","files":{}}`,
@@ -36,6 +36,7 @@ func TestXR1RootRecordParseKeepsPrivateHashesOut(t *testing.T) {
 		}
 	}
 	for _, good := range []string{
+		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"absent","edited_backups":["` + bak + `"]}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/npmrc":{"sha256_private":true,"prior":"merged-npmrc","prior_mode":416}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"backup","backup":"` + bak + `","edited_backups":["pip.conf.1.2026-12-09@00:00:01~"]}}}`,
 		`{"schema":"sch.root-record/v1","files":{"/etc/pip.conf":{"sha256":"` + h + `","prior":"preexisting","prior_mode":384,"prior_uid":1000,"prior_gid":1000}}}`,
@@ -197,7 +198,8 @@ func TestXR1_3RootEntryWithoutPriorLeftAlone(t *testing.T) {
 	}
 }
 
-// Only the caller's record can have an edited copy without an original.
+// A file sch made can have an edited copy without an original, in root's
+// record as in the caller's.
 func TestEditedCopiesOfGeneratedUserFile(t *testing.T) {
 	const file = "/home/u/.config/go/env"
 	const copyName = "env.1.2026-12-09@00:00:00~"
@@ -209,8 +211,9 @@ func TestEditedCopiesOfGeneratedUserFile(t *testing.T) {
 		{userRecord, userRecordSchema, PriorAbsent, copyName, true},
 		{userRecord, userRecordSchema, PriorAbsent, "invalid", false},
 		{userRecord, userRecordSchema, PriorPreexisting, copyName, false},
-		{rootPublic, rootRecordSchema, PriorAbsent, copyName, false},
-		{rootPrivate, privateSchema, PriorAbsent, copyName, false},
+		{rootPublic, rootRecordSchema, PriorAbsent, copyName, true},
+		{rootPrivate, privateSchema, PriorAbsent, copyName, true},
+		{rootPublic, rootRecordSchema, PriorPreexisting, copyName, false},
 	} {
 		entry := RecordEntry{Prior: tc.prior, SHA256: strings.Repeat("a", 64), EditedBackups: []string{tc.copy}}
 		raw, err := json.Marshal(Record{Schema: tc.schema, Files: map[string]RecordEntry{file: entry}})
