@@ -203,7 +203,8 @@ print a note that names the file and the option that keeps the longer wait:
 `--release-age-hours=168` for seven days. The option is for every tool. There
 is no note for a wait that is a date, that uv has in weeks, or that pip has
 for one command, as under `[install]`. There is none for pip or uv either when
-`PIP_CONFIG_FILE` or `UV_CONFIG_FILE` names the file to read. A longer
+`PIP_CONFIG_FILE` or `UV_CONFIG_FILE` names the file to read, and none for
+root about a file in `/etc/xdg`, where root does not look. A longer
 `min-release-age` in `~/.npmrc` stays there and counts after a home-only
 apply. After a full apply the variable `NPM_CONFIG_MIN_RELEASE_AGE` comes
 before it, and there is no note for that either: use the option.

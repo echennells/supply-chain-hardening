@@ -527,3 +527,37 @@ func TestNoteForALongerWait(t *testing.T) {
 		})
 	}
 }
+
+// Root may read few files outside its home (internal/root/allowlist.go), and
+// none in /etc/xdg. CONTROL: a file that is on the list gives the note.
+func TestRootLooksAtNoWaitInEtcXDG(t *testing.T) {
+	testfs.RequireRoot(t)
+	const pip, uv = "[global]\nuploaded-prior-to = P7D\n", "exclude-newer = \"7 days\"\n"
+	const etcPip = root.PipConfigDir + "/pip.conf"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		notes []string
+	}{
+		{"in /etc/xdg", map[string]string{"/etc/xdg/pip/pip.conf": pip, "/etc/xdg/uv/uv.toml": uv}, nil},
+		{"CONTROL: in /etc", map[string]string{etcPip: pip, "/etc/uv/uv.toml": uv}, []string{etcPip, "/etc/uv/uv.toml"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := fakeHost(t)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			tr.Dirs("/etc/uv", "/etc/xdg/pip", "/etc/xdg/uv")
+			for p, s := range tc.files {
+				tr.File(p, s, 0, 0, 0o644)
+			}
+			code, out, errs := runSch("", "sch", "preflight", "--home-only")
+			if code != 0 || strings.Count(out+errs, "for new releases") != len(tc.notes) {
+				t.Errorf("exit %d, want %d notes:\n%s%s", code, len(tc.notes), out, errs)
+			}
+			for _, p := range tc.notes {
+				if !strings.Contains(out+errs, trust.Quote(p)+" waits 7 days") {
+					t.Errorf("no note about %s:\n%s%s", p, out, errs)
+				}
+			}
+		})
+	}
+}

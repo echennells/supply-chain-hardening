@@ -1289,7 +1289,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	if !pr.UVConfigFile {
 		uvToml = filepath.Join(xdg, "uv", "uv.toml")
 	}
-	configNotes = append(configNotes, shorterWaitNotes(r, pol, home, pipConf, uvToml, f)...)
+	configNotes = append(configNotes, shorterWaitNotes(r, pol, uid, home, pipConf, uvToml, f)...)
 
 	// 7. Bun (<XDG_CONFIG_HOME or home>/.bunfig.toml).
 	addWrite(filepath.Join(bunDir, ".bunfig.toml"), render.UserPrefix+string(selfcheck.Bun), "0644", string(selfcheck.Bun), "", "bun hardening", false)

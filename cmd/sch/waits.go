@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/plan"
@@ -20,10 +21,15 @@ import (
 // before them: the person would get the shorter wait without a word. pipConf
 // and uvToml are the files this apply writes, empty for one that it does not
 // write or that the tool does not read. A wait that is a date or not clear is
-// left out. Only the file and its wait are printed.
-func shorterWaitNotes(r *trust.Resolver, pol trust.Policy, home, pipConf, uvToml string, f flags) []string {
+// left out. Only the file and its wait are printed. Root looks at no file in
+// /etc/xdg: the few files root may read outside its home are listed in
+// internal/root/allowlist.go, and a note is no reason to add to them.
+func shorterWaitNotes(r *trust.Resolver, pol trust.Policy, uid int, home, pipConf, uvToml string, f flags) []string {
 	// read gives the text of the file at p, and whether there is something.
 	read := func(p string) (string, bool) {
+		if uid == 0 && strings.HasPrefix(p, "/etc/xdg/") {
+			return "", false
+		}
 		h, err := r.OpenDir(filepath.Dir(p), pol)
 		if err != nil {
 			return "", false
