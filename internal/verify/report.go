@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
 
 // Status values matching docs/verify.md.
@@ -92,6 +93,9 @@ type Report struct {
 	// ProjectFiles names files that no row and no exit code depends on.
 	// Null: not looked for (root, or no known working directory).
 	ProjectFiles []probe.ProjectFile `json:"project_files"`
+	// ProjectSources is what in the project's files, and in those that say what
+	// to install, takes packages from elsewhere than the person's own settings.
+	ProjectSources []ProjectSource `json:"project_sources"`
 
 	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
 }
@@ -392,7 +396,8 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 	r.formatProject(w)
 }
 
-// formatProject says what the rows leave out. It names files and judges none.
+// formatProject says what the rows leave out. Nothing in it is a verdict on the
+// project.
 func (r Report) formatProject(w io.Writer) {
 	const most = 20
 	fmt.Fprint(w, "These are your own defaults. A project can change them")
@@ -400,19 +405,49 @@ func (r Report) formatProject(w io.Writer) {
 	case r.ProjectFiles == nil:
 		fmt.Fprintln(w, ", and sch verify did not look for one.")
 		return
+	case len(r.ProjectFiles) == 0 && len(r.ProjectSources) > 0: // in a file that is no settings file
+		fmt.Fprintln(w, ".")
 	case len(r.ProjectFiles) == 0:
 		fmt.Fprintln(w, ". sch verify found none of the files\nit knows for that, in this folder or above it.")
+	default:
+		fmt.Fprintln(w, ". These files here can hold such\nsettings. sch verify looks in them only for where packages come from:")
+		names, notes := []string{}, []string{}
+		for _, f := range r.ProjectFiles {
+			note := strings.Join(f.Tools, ", ")
+			if !sources.Knows(f.Path) {
+				note += " (not opened)"
+			}
+			names, notes = append(names, f.Name), append(notes, note)
+		}
+		formatPairs(w, names, notes, most)
+	}
+	if len(r.ProjectSources) == 0 {
 		return
 	}
-	fmt.Fprintln(w, ". These files here can hold such\nsettings, and sch verify has not read them:")
-	shown, width := r.ProjectFiles[:min(most, len(r.ProjectFiles))], 0
-	for _, f := range shown {
-		width = max(width, min(60, utf8.RuneCountInString(sanitizeText(f.Name))))
+	fmt.Fprintln(w, "\nThese lines bring in package sources that your own settings do not name, or change how\nyour tools reach a source. That changes no result above. If you do not know them, find\nout before you install:")
+	names, notes := []string{}, []string{}
+	for _, s := range r.ProjectSources {
+		name := s.name
+		if s.Line > 0 {
+			name = fmt.Sprintf("%s line %d", name, s.Line)
+		}
+		names, notes = append(names, name), append(notes, s.what)
 	}
-	for _, f := range shown {
-		fmt.Fprintf(w, "  %-*s  %s\n", width, sanitizeText(f.Name), strings.Join(f.Tools, ", "))
+	formatPairs(w, names, notes, most)
+}
+
+func formatPairs(w io.Writer, names, notes []string, most int) {
+	width := 0
+	for i := range names {
+		names[i] = sanitizeText(names[i])
+		if i < most {
+			width = max(width, min(60, utf8.RuneCountInString(names[i])))
+		}
 	}
-	if n := len(r.ProjectFiles) - most; n > 0 {
+	for i := range names[:min(most, len(names))] {
+		fmt.Fprintf(w, "  %-*s  %s\n", width, names[i], notes[i])
+	}
+	if n := len(names) - most; n > 0 {
 		fmt.Fprintf(w, "  and %d more, all of them in --json\n", n)
 	}
 }

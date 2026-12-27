@@ -51,8 +51,8 @@ jobs:
   test:
     name: "vet and test (${{ matrix.runner }})"
     runs-on: ${{ matrix.runner }}
-    # The two Ubuntu race runs can take the full 20 minutes before cleanup.
-    timeout-minutes: ${{ matrix.runner == 'ubuntu-24.04' && 30 || 20 }}
+    # The two Ubuntu race runs and a slow Mac can take the full 20 minutes.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -295,6 +295,7 @@ jobs:
           - { pkg: internal/verify, target: FuzzVerifierSettings, root: 'false' }
           - { pkg: internal/verify, target: FuzzVerifierOutput, root: 'false' }
           - { pkg: internal/probe, target: FuzzYarnStartup, root: 'false' }
+          - { pkg: internal/sources, target: FuzzRead, root: 'false' }
     env:
       PKG: ${{ matrix.pkg }}
       TARGET: ${{ matrix.target }}

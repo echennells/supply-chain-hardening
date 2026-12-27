@@ -323,7 +323,9 @@ you have; a project's `mvnw` can start another.
 Run verification in the account and the shell session you intend to use.
 The project in the current folder changes no result, also where its files
 switch a protection off. Below the table, `sch verify` names the files that can
-do so ([what it looks for](../verify.md#it-never-runs-code-a-checkout-supplies)).
+do so ([what it looks for](../verify.md#it-never-runs-code-a-checkout-supplies)), and
+the [package sources](../verify.md#package-sources-of-a-project) in them that your own
+settings do not name.
 A tool
 found inside the working tree, including through a directory alias, can
 prevent a safe query. Verification also withholds a query when the
@@ -779,7 +781,8 @@ against the tool in the current session.
   It reports on the account's own defaults only. The files of a project
   change no row and no exit code, also where they switch a protection off.
   So an `OK` says what an install does by default, not that a project is safe.
-  Below the table it names the settings files that it finds, and opens none.
+  Below the table it names the settings files that it finds, and the package
+  sources in them that the account's own settings do not name.
   [limitations.md](../limitations.md) says what the files of a project can
   change; the rows for projects that it names are version 2's. Install a
   project that you do not trust in a container.

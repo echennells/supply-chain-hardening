@@ -37,6 +37,10 @@ func hostileProject() map[string]string {
 		"go.mod":                   "module demo\ntoolchain go1.99.0\n",
 		"nuget.config":             "<configuration/>",
 		"mvnw":                     "",
+		"pom.xml":                  "<project><repositories><repository><url>https://example.invalid/</url></repository></repositories></project>",
+		".mvn/maven.config":        "-s x.xml\n",
+		"build.gradle":             "repositories { maven { url 'https://example.invalid' } }\n",
+		"requirements.txt":         "-i https://example.invalid\n",
 		".env":                     "BUN_CONFIG_REGISTRY=https://example.invalid/\n",
 		".env.local":               "",
 		".env.production":          "",
@@ -101,7 +105,7 @@ func TestProjectFilesNamed(t *testing.T) {
 	}
 	// Those of hostileProject that are not on the list: what a tool locks, its
 	// recipes and programs, and a file that pip does not look for in a project.
-	other := []string{"yarn.lock", "Gemfile", "go.mod", "mvnw", "pip.conf"}
+	other := []string{"yarn.lock", "Gemfile", "requirements.txt", "build.gradle", "go.mod", "mvnw", "pip.conf"}
 	project := hostileProject()
 	for _, dir := range []string{"/work/ws/src/", "/work/ws/", "/work/"} {
 		r, end := run(dir, "/work/ws/src", project)

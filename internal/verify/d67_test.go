@@ -245,11 +245,11 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/probe.ForShell", "internal/probe.location", "internal/verify.shellFile"}) {
-		t.Errorf("Peek is called from %v, want only probe.ForShell, probe.location and verify.shellFile", got)
+	if got := callers["Peek"]; !slices.Equal(got, []string{"internal/probe.ForShell", "internal/probe.location", "internal/probe.Content", "internal/verify.ownSettingsFiles", "internal/verify.shellFile"}) {
+		t.Errorf("Peek is called from %v, want only probe.Content, probe.ForShell, probe.location, verify.ownSettingsFiles and verify.shellFile", got)
 	}
-	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.SettingsFiles", "internal/probe.SettingsFiles", "internal/verify.harmlessStart"}) {
-		t.Errorf("Look is called from %v, want only probe.onPath, probe.hasMarker, probe.SettingsFiles and verify.harmlessStart", got)
+	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.files", "internal/probe.files", "internal/verify.ownSettingsFiles", "internal/verify.harmlessStart"}) {
+		t.Errorf("Look is called from %v, want only probe.onPath, probe.hasMarker, probe.files, verify.harmlessStart and verify.ownSettingsFiles", got)
 	}
 }
 

@@ -99,6 +99,7 @@ report format from a Node 22 test container: [verify-json-example.json](verify-j
 | `result.na_absent` | The other `N/A` rows: nothing here to check, because the tool is not installed or, in the shell verifier, the project config the row looks for is not here. Evidence `-` on `role`, `ABSENT` on `ci`. |
 | `result.tools_seen` | Tool names in row order for graded checks. Host and session checks are excluded. A listing can include a tool whose query was withheld. Read each row’s evidence and detail to see what was established. |
 | `project_files` | `sch verify` only. The files in this folder and above it in which a project can change the defaults: `path` and `tools`. The list is [not complete](#it-never-runs-code-a-checkout-supplies), and no row, count or exit code depends on it. `null` when sch did not look: as root, or where the working directory is not known or too deep. |
+| `project_sources` | `sch verify` only. The [package sources of the project](#package-sources-of-a-project) that your own settings do not name: `path`, `line` (0 for the whole file), `tools`, `kind`, and for a source its `host` where that is an ordinary one. `kind` is `source`, `reroute` (a proxy or certificates), `other-settings` (the tool reads other settings than yours) or `unread` (sch could not read all of it; with the folder as `path`, of the project). No row, count or exit code depends on it. `null` when `project_files` is. |
 | `rows[]` | One object per table row, in table order: `status` (`OK`, `GAP`, `WEAK`, `N/A`), `evidence` (`FUNCTIONAL`, `PARSED`, `STATIC`, `PRESENT`, or `-`, `ABSENT`, `BYDESIGN` on `N/A` rows), `protection`, and `detail` (the full rationale, as `--verbose` prints it). |
 
 When saving a host report, also save the command options and process exit
@@ -216,12 +217,13 @@ can hold such settings, and the tools that look for them:
 
 ```
 These are your own defaults. A project can change them. These files here can hold such
-settings, and sch verify has not read them:
+settings. sch verify looks in them only for where packages come from:
   .npmrc                npm, pnpm, Yarn, Bun, Deno
   /home/u/shop/uv.toml  uv
+  package.json          npm, pnpm, Yarn, Bun, Corepack (not opened)
 ```
 
-It goes by the name alone and opens none of them, so a file on the list may change
+A file is on this list for its name alone, so it may change
 nothing. The list is not complete. These are not on it: folders below this one,
 most files that pick the version of a tool (`.nvmrc`, `.tool-versions`), build
 files that are programs (`Gemfile`, `build.gradle`), Bun's `.env` files for
@@ -229,7 +231,57 @@ another `NODE_ENV`, and files that a variable or an option names. Files that a t
 reads from `HOME` for every project are not on it either, because they are your
 defaults: `~/.npmrc`, `~/.yarnrc.yml`, `~/.yarnrc`, `~/.bundle/config`,
 `~/.cargo/config.toml` and `~/.cargo/config`. `--quiet` prints no list, and root gets none.
-Version 2's verifier, and `action/verify.sh` in CI, do read project files.
+
+<a id="package-sources-of-a-project"></a>
+### Package sources that your settings do not name
+
+A project can also bring a package source of its own. `sch verify` reads the files
+on the list for that, except those with `(not opened)` behind them, and also `Gemfile`, `gems.rb`, `requirements.txt`,
+`build.gradle(.kts)` and `settings.gradle(.kts)`. It compares each source with the
+usual public one and with every address in your own settings files and variables (without npm's
+variables under `npm run`, because npm puts the project's settings there). What is in
+neither gets a line:
+
+```
+These lines bring in package sources that your own settings do not name, or change how
+your tools reach a source. That changes no result above. If you do not know them, find
+out before you install:
+  .npmrc line 1             npm.example.net
+  Gemfile line 3            rubygems.org, without encryption
+  .mvn/maven.config line 1  makes Maven read other settings than yours
+```
+
+The usual settings for a proxy or for certificates, and those that make a tool read
+other settings, get a line also where you have the same one yourself.
+
+This is a note, not a verdict. Many projects need a second source for good reasons,
+and `sch verify` stops none of them. It shows the host and never the rest of an
+address, which can hold a login. In a `.env` file it looks at three names only:
+`BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` and `COREPACK_NPM_REGISTRY`.
+
+**No such lines does not mean that a project is safe, or that there is no other
+source.** The note finds the usual ways to name one. A project that is made to hide
+its source can do so:
+
+- `Gemfile` and Gradle's files are programs. `sch verify` runs none of them. It sees
+  an address that stands as plain text after `source` or in a `repositories` block,
+  and says `an address that a variable fills in` for a name or other code there. It
+  does not see what a method or a plugin does.
+- It does not look at a single package that has its own address, such as a Git
+  repository or an archive, or at lock files. In `composer.json` these are the
+  repositories of the types `package`, `vcs`, `git` and the like.
+- It does not follow a file to others, such as a parent `pom.xml`, `-r other.txt` or
+  a Gradle plugin.
+- It leaves out folders on this machine, and places that a project only publishes to.
+- It reads no file above 512 KiB, no more than 4 MiB of all files together, 200
+  sources in one file and 1000 lines like these, and it stops after three seconds.
+
+A file that it could not read to the end is named with `sch could not read all of
+it`. That includes files that use an uncommon way of writing, which can be harmless.
+Where the time or the 4 MiB were over before the last file, `this project` gets the
+line `sch could not look at all of it`. It looks in the 64 nearest folders only, and
+does not say so where there are more.
+Version 2's verifier, and `action/verify.sh` in CI, read project files in their own way.
 
 `sch verify` queries tools from `/`. For example, it checks the user NuGet file
 directly, and its Poetry check uses the user configuration and available
