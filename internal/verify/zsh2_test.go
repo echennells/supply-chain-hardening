@@ -228,7 +228,7 @@ func zsh2Run(t *testing.T, euid int, wrote bool, env map[string]string, plant fu
 	}
 	defer r.Close()
 	env["PATH"], env["SHELL"] = "/usr/bin", "/bin/zsh"
-	return Run(Options{
+	return Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: euid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: env,
 		RunToolFn: func(string, []string, ...string) (string, bool) { return "", false },
@@ -252,7 +252,7 @@ func TestZSH2_3VerifyReadsAsFarAsRootTakes(t *testing.T) {
 	if row := findRow(t, zsh2Run(t, 1000, true, env(), big), "env layer propagation"); row.Status != StatusOK {
 		t.Fatalf("300 KiB, the propagation row: %+v", row)
 	}
-	if row := findRow(t, zsh2Run(t, 0, true, env(), big), "env layer zshenv block"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "actively sets NPM_CONFIG_IGNORE_SCRIPTS=true") {
+	if row := findRow(t, zsh2Run(t, 0, true, env(), big), "env layer zshenv block"); row.Status != StatusWEAK || !strings.Contains(row.Detail, "actively sets GOTOOLCHAIN=local") {
 		t.Fatalf("300 KiB, the block row: %+v", row)
 	}
 	// Why a large file is not taken is told as of a small one.

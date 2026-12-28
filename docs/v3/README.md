@@ -277,6 +277,106 @@ apply then say that Poetry has no wait from `sch`, unless the file sets a
 long enough one itself, and name the command that sets it, for example
 `poetry config solver.min-release-age 2`.
 
+<a id="install-scripts"></a>
+## Install scripts and source builds
+
+DECISION FOR ERIC: v2 blocks every install script and every build from source.
+Ordinary projects need some of them, so sch leaves the choice to the tool where
+the tool has a list of approved packages.
+
+| Tool | Install scripts of dependencies | To let one package run its script |
+|---|---|---|
+| npm 12 or newer | npm runs only what the project approves | `npm install-scripts approve NAME`, then `npm rebuild NAME` |
+| npm 11 or older | sch blocks all of them | `npm rebuild NAME --ignore-scripts=false` |
+| pnpm 10.26 or newer | pnpm runs only what the project approves | `pnpm approve-builds` |
+| pnpm 10.0 to 10.25 | sch blocks all of them | the name in `pnpm.onlyBuiltDependencies` in `package.json`, then `pnpm rebuild NAME` |
+| pnpm 9 or older | sch blocks all of them | `pnpm rebuild NAME` |
+| Bun 1.2 or newer | Bun runs only what the project trusts, and a list of its own | `bun pm trust NAME` |
+| Yarn 2 or newer | sch blocks all that the project does not enable | `"dependenciesMeta": {"NAME": {"built": true}}` in `package.json` |
+| Yarn 1 | They run. sch has no block for it | |
+
+What to expect from this:
+
+- The approval is part of the project, in `package.json` or
+  `pnpm-workspace.yaml`. A project that you clone can approve its own packages,
+  and its own install scripts run too. For a project that you do not trust, use
+  `npm install --ignore-scripts`. pnpm and Bun have the same option.
+- pnpm has a list of approved packages since 10.0, but until 10.26 it ran the
+  `prepare` script of a package from Git without asking that list
+  (CVE-2025-69264). So sch keeps the block for these versions.
+- npm 12 refuses packages from Git, and so do sch's settings. If you allow them for
+  one command with `--allow-git`, npm runs their `prepare` script without an
+  approval, though it says that it blocked it. Add `--ignore-scripts` if you do
+  not want that.
+- sch goes by the versions that it finds when it runs. All npm versions of an
+  account read the same `~/.npmrc`, and so do pnpm 10 and older. If one of them
+  has no list of approved packages, or if sch cannot tell its version, the block
+  stays for all of them, and a note names the program. With npm 12 the project
+  must then approve the package, and `npm rebuild` needs `--ignore-scripts=false`
+  too. Corepack's `pnpm` often gives sch no version, because each project
+  chooses its own. sch does not run a program from a folder that a group can
+  write to, such as Homebrew's. It then reads the version from npm's or pnpm's
+  own files.
+- The same goes for an `ignore-scripts=true` that somebody else than sch wrote
+  into npm's global settings, such as `/etc/npmrc`, or into the `rc` file of
+  pnpm 10. It stays in force, and a note names the file. `npm config set` can
+  take the marks around sch's own lines out of such a file. sch then takes the
+  line for its own, and a note says so.
+- sch looks for npm and pnpm in each folder of your `PATH` (not in a relative one
+  such as `./bin`), in the usual folders
+  of Linux, Homebrew, MacPorts and Snap, in `~/.local/bin` and `~/bin`, among the
+  older versions that Homebrew does not link, such as `node@22`, and in the
+  folders of nvm, fnm, Volta, asdf, mise, nodenv, n, proto, nvs, nodebrew and
+  pnpm's own installer. It follows `XDG_DATA_HOME` and the variables of these
+  tools. It does not see a version anywhere else. If you have one
+  that is older, put `ignore-scripts=true` into your `~/.npmrc`.
+- If you set `ignore-scripts=true` in your `~/.npmrc` yourself, below sch's lines,
+  it stays, and a note says so. npm then runs no install script, not even an
+  approved one. When sch stops blocking all scripts in npm, a note says that too.
+  If you see that note and had such a line, add it again. An older sch did not
+  remember that the line was yours, and `npm login` and `npm config set` can
+  make one line out of yours and the one of sch.
+- A project can ask for an older pnpm in its `package.json`. A newer pnpm, or
+  Corepack, then starts that one. One before 10.16 knows no waiting period, one
+  before 10.26 runs the `prepare` script of a package from Git, and pnpm 9 or older
+  runs every install script. sch does not prevent this. In the folder of such a
+  project, `sch verify` shows a WEAK that says so. There, use
+  `pnpm install --ignore-scripts`, and then `pnpm rebuild` (for pnpm 9 or older,
+  `pnpm rebuild NAME`) for the packages that need their script.
+- `pnpm dlx NAME` starts the package NAME, so pnpm runs its install script without
+  an approval.
+- The GitHub Action in [action/](../../action/README.md) still blocks all install
+  scripts and source builds.
+- pnpm 10 and Bun can read npm's settings. Where npm's block stays, these two
+  may not run the scripts that a project approves either. The commands in the
+  table can then fail for them: `pnpm approve-builds` finds nothing to approve,
+  and `bun pm trust` stops. Write the names into the project instead, for pnpm 10 as
+  `pnpm.onlyBuiltDependencies` and for Bun as `trustedDependencies`, both in
+  `package.json`. After the install, `pnpm rebuild` runs those scripts. With
+  Bun 1.4.5 it is `NPM_CONFIG_IGNORE_SCRIPTS=false bun install --force`. Bun
+  1.2.23 has no such way. The block stays too where sch finds no npm.
+- After a full `sch apply` the login script holds npm's block as a variable for
+  every account, unless each npm and pnpm that `sch apply` found has a list of
+  approved packages. sch does not look into other accounts. So without the
+  variable, an account with its own older npm or pnpm must run `sch apply` too.
+  `/etc/npmrc` keeps the block, but an npm from nvm, for example, does not read
+  that file.
+- If you install an older npm or pnpm later, run `sch apply` again. Until then
+  that one runs every install script. `sch verify` shows a GAP if it is the one
+  that your shell starts, and a WEAK if sch finds it elsewhere.
+- Root's own `~/.npmrc` keeps the block, because sch runs no tool as root.
+
+pip and uv may build a package from source, which runs its code. Many packages
+have no other form. Both still wait: pip 26.0 and newer and uv refuse a source
+package that is too young, and the build tools that it asks for. An older pip
+knows no wait, so sch does not protect it at all. `sch apply` and `sch verify`
+say so.
+
+`sch apply --block-source-builds` refuses such packages, also in an old pip. To
+let one through, name it: `pip install --no-binary=NAME NAME`, or for uv
+`no-build = false` or `no-binary-package = ["NAME"]` in the project. A later
+apply without the option takes the block out again.
+
 ## Settings files that are links
 
 A dotfiles manager such as GNU Stow puts links into the home that lead to
@@ -385,8 +485,8 @@ original assessment.
 - Go releases before 1.21 lack automatic toolchain switching. When Go
   identifies such a release and returns an empty toolchain setting,
   that row is N/A. The checksum row is checked independently.
-- Root checks the system pip file for an explicit `only-binary = :all:`
-  restriction covering `pip install`. An install override, source
+- Root checks the system pip file for a wait. With `--block-source-builds` it
+  checks for an explicit `only-binary = :all:` restriction covering `pip install`. An install override, source
   exception or ambiguous restriction can leave a GAP. Root never runs pip.
 - The Maven and NuGet file checks look for policy settings outside XML
   comments. Gradle requires an exact match to the generated init script.
@@ -401,7 +501,7 @@ original assessment.
   before 1.3 has no wait, so `sch apply` leaves `minimumReleaseAge` out there
   and says so. If Bun becomes 1.3 or newer afterwards, it has no wait until
   `sch apply` runs again. `sch verify` shows a GAP until then.
-- In `uv.toml`, set `exclude-newer` and `no-build` at the top level.
+- In `uv.toml`, set `exclude-newer` (and `no-build`, if you want it) at the top level.
   Check `[pip]` separately. For example, a shorter `exclude-newer` there
   can let `uv pip install` choose a younger wheel while `uv lock` observes
   the top-level wait. With uv 0.13.15, setting `UV_EXCLUDE_NEWER=false`
@@ -811,6 +911,8 @@ against the tool in the current session.
   [docs/verify.md](../verify.md#it-never-runs-code-a-checkout-supplies)).
   It reports on the account's own defaults only. The files of a project
   change no row and no exit code, also where they switch a protection off.
+  The one exception is a `package.json` that asks for a pnpm before 10.26 or,
+  where Corepack starts npm, for an npm before 12.
   So an `OK` says what an install does by default, not that a project is safe.
   Below the table it names the settings files that it finds, and the package
   sources in them that the account's own settings do not name.
@@ -1630,7 +1732,8 @@ against the tool in the current session.
     `COREPACK_INTEGRITY_KEYS`, ...) and the npm and pnpm build-approval
     names (`npm_config_dangerously_allow_all_scripts`,
     `pnpm_config_allow_builds`, ...), with which no script ran while the
-    gate was on (MEASURED, x7-sw.sh). `COREPACK_ROOT` stays on the reviewed
+    gate was on (MEASURED, x7-sw.sh). Without sch's block (decision 83), the
+    two names that allow all scripts are a `GAP`. `COREPACK_ROOT` stays on the reviewed
     list: set by hand, pnpm stops switching releases, and yarn 4 runs it
     inside scripts only.
   - Decision 69 also covers build and Git settings. Shared names such
@@ -2296,14 +2399,15 @@ below.
   wherever its home is (decision 68 leaves this as it was). A note says so.
 - `root-apply` executes no wrapped tool when gathering facts (inspected only);
   runtime tool checks belong to the wrappers (step 4).
-- A repository can choose an older package manager, and verify does not see
-  it (ZFU2-3, decision 53; a later follow-up with decision 51's switches set
-  in files). A checkout whose `package.json` has `"packageManager":
-  "pnpm@10.15.0"` makes pnpm 10.34.10, 11 and 12 hand over to 10.15.0, which
-  has no age gate, and a release younger than the gate installs; `sch
-  verify` in that checkout still says the env layer and the pnpm age gate are
-  fine, since it asks the host's pnpm (MEASURED
-  by review 2E-zshenv-followup2-1). Whether sch should turn off pnpm's
+- A repository can choose an older package manager (ZFU2-3, decision 53). A
+  checkout whose `package.json` has `"packageManager": "pnpm@10.15.0"` makes
+  pnpm 10.34.10, 11 and 12 hand over to 10.15.0, which has no age gate, and a
+  release younger than the gate installs (MEASURED by review
+  2E-zshenv-followup2-1). `sch verify` asks the host's pnpm, so it reads
+  `packageManager` and `devEngines` in that checkout and shows a WEAK for a
+  pnpm before 10.26 (decision 83), and for an npm before 12 where Corepack
+  starts npm. It does not do this for Yarn or for another file that names a
+  version, such as `package.yaml`. Whether sch should turn off pnpm's
   version switching on the host (`manage-package-manager-versions`), which
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.

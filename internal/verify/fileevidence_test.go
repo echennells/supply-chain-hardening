@@ -125,7 +125,7 @@ func TestRootPipFileEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			rep := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 0, Now: fixedNow})
+			rep := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 0, Now: fixedNow})
 			row := findRow(t, rep, "pip system config")
 			if row.Status != tc.want || row.Evidence != EvidencePresent || strings.Contains(row.Detail, "signature") || strings.Contains(row.Detail, "PrivateMarker") {
 				t.Errorf("got %+v, want %s from file settings", row, tc.want)

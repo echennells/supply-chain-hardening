@@ -70,7 +70,7 @@ def build(tool, env, archive, case, operation):
             artifact = wd / "uv.lock"
         p = run(args, env, wd, (0, 1, 2))
         assert "/simple/sch-example/" in requests
-        if case == "control" or (tool == "pip" and operation != "install"):
+        if case in ("control", "default") or (tool == "pip" and operation != "install"):
             assert not p.returncode and LINK in requests and marker.exists() and artifact.is_file(), (
                 operation, p.stderr, requests, marker.exists(), artifact.is_file())
             if operation == "lock":

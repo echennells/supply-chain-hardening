@@ -46,7 +46,7 @@ var userFiles = map[selfcheck.Kind]func(*writer, Settings, derived, Facts){
 	selfcheck.Maven:     text(mavenBody),
 	selfcheck.NuGet:     text(nugetBody),
 	selfcheck.Composer:  composerConfig,
-	selfcheck.NpmGlobal: npmrcSettings,
+	selfcheck.NpmGlobal: npmGlobal,
 }
 
 var systemFiles = map[string]func(*writer, Settings, derived, Facts){
@@ -358,12 +358,16 @@ func envBlock(w *writer, s Settings, d derived, _ Facts) {
 	if d.npmAllowGit {
 		git = "none"
 	}
+	ignoreScripts := tf(s.NpmIgnoreScripts)
+	if d.npmEnvApproves {
+		ignoreScripts = ""
+	}
 	goflags := ""
 	if s.GoFlagsMod != "" {
 		goflags = "-mod=" + s.GoFlagsMod
 	}
 	pairs := []string{
-		"NPM_CONFIG_IGNORE_SCRIPTS=" + tf(s.NpmIgnoreScripts),
+		"NPM_CONFIG_IGNORE_SCRIPTS=" + ignoreScripts,
 		"NPM_CONFIG_AUDIT=" + tf(s.NpmAudit),
 		"NPM_CONFIG_SAVE_EXACT=" + tf(s.NpmSaveExact),
 		"NPM_CONFIG_FUND=" + tf(s.NpmFund),

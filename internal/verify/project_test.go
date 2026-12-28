@@ -16,7 +16,7 @@ import (
 // reach, in the project and in a folder above it.
 func hostileProject() map[string]string {
 	files := map[string]string{
-		"package.json":             `{"name":"demo","packageManager":"yarn@4.9.4","devEngines":{"packageManager":{"name":"pnpm","version":"9.0.0"}},"workspaces":["pkg/*"],"scripts":{"preinstall":"x","postinstall":"x"},"dependenciesMeta":{"demo":{"built":true}},"trustedDependencies":["demo"]}`,
+		"package.json":             `{"name":"demo","packageManager":"yarn@4.9.4","devEngines":{"packageManager":{"name":"npm","version":"9.0.0"}},"workspaces":["pkg/*"],"scripts":{"preinstall":"x","postinstall":"x"},"dependenciesMeta":{"demo":{"built":true}},"trustedDependencies":["demo"]}`,
 		".npmrc":                   "ignore-scripts=false\nmin-release-age=0\nbefore=null\nregistry=https://example.invalid/\nminimum-release-age=0\nglobal-pnpmfile=x.cjs\n",
 		".yarnrc.yml":              "ignorePath: false\nyarnPath: ./x.cjs\nplugins: [./x.cjs]\nenableScripts: true\nnpmMinimalAgeGate: 0\nnpmPreapprovedPackages: ['*']\ninjectEnvironmentFiles: [.env]\n",
 		".yarnrc":                  "yarn-path \"./x.cjs\"\nignore-scripts false\n",
@@ -53,7 +53,8 @@ func hostileProject() map[string]string {
 	return files
 }
 
-// No project changes a row or the exit code (docs/v3/README.md).
+// No project changes a row or the exit code (docs/v3/README.md), except one that
+// asks for an old pnpm (TestD83_ProjectAsksForAnOlderPnpm).
 func TestProjectChangesNothing(t *testing.T) {
 	run := func(files map[string]string, dir string) Report {
 		s := projectSession(t)

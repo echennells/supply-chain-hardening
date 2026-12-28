@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -98,6 +99,8 @@ type Report struct {
 	ProjectSources []ProjectSource `json:"project_sources"`
 
 	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
+
+	noSource bool // --block-source-builds is recorded
 }
 
 // FormatOptions configures human-readable table formatting.
@@ -331,7 +334,11 @@ func FormatTable(w io.Writer, r Report, opts FormatOptions) {
 		if r.Scope == rootHomeScope {
 			fmt.Fprintf(w, "home record from %s%s\n", sanitizeText(*r.DeclaredIntentRecorded), age)
 		} else {
-			fmt.Fprintf(w, "declared intent recorded %s%s — re-run sch apply to refresh it\n", sanitizeText(*r.DeclaredIntentRecorded), age)
+			again := "sch apply"
+			if r.noSource {
+				again += " --block-source-builds"
+			}
+			fmt.Fprintf(w, "declared intent recorded %s%s — re-run %s to refresh it\n", sanitizeText(*r.DeclaredIntentRecorded), age, again)
 		}
 	} else if r.Scope == rootHomeScope {
 		fmt.Fprintln(w, "No dated home record available.")
@@ -414,7 +421,9 @@ func (r Report) formatProject(w io.Writer) {
 		names, notes := []string{}, []string{}
 		for _, f := range r.ProjectFiles {
 			note := strings.Join(f.Tools, ", ")
-			if !sources.Knows(f.Path) {
+			if filepath.Base(f.Path) == "package.json" {
+				note += " (only for the pnpm version)"
+			} else if !sources.Knows(f.Path) {
 				note += " (not opened)"
 			}
 			names, notes = append(names, f.Name), append(notes, note)

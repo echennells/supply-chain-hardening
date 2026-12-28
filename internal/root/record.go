@@ -79,6 +79,7 @@ type Intent struct {
 	Wrappers               bool   `json:"wrappers,omitempty"`
 	HomeOnly               bool   `json:"home_only,omitempty"`
 	PnpmBlockExoticSubdeps bool   `json:"pnpm_block_exotic_subdeps,omitempty"`
+	BlockSourceBuilds      bool   `json:"block_source_builds,omitempty"`
 }
 
 func cloneBoolPtr(p *bool) *bool {
@@ -111,7 +112,8 @@ func (a *Intent) SamePolicy(b *Intent) bool {
 		boolPtrEqual(a.UVExcludeNewerEnv, b.UVExcludeNewerEnv) &&
 		a.Wrappers == b.Wrappers &&
 		a.HomeOnly == b.HomeOnly &&
-		a.PnpmBlockExoticSubdeps == b.PnpmBlockExoticSubdeps
+		a.PnpmBlockExoticSubdeps == b.PnpmBlockExoticSubdeps &&
+		a.BlockSourceBuilds == b.BlockSourceBuilds
 }
 
 func intentFromOptions(o Options, now time.Time) Intent {
@@ -123,6 +125,7 @@ func intentFromOptions(o Options, now time.Time) Intent {
 		AgentHost:         o.AgentHost,
 		PythonSafePath:    cloneBoolPtr(o.PythonSafePath),
 		UVExcludeNewerEnv: cloneBoolPtr(o.UVExcludeNewerEnv),
+		BlockSourceBuilds: o.BlockSourceBuilds,
 		Wrappers:          o.Wrappers,
 	}
 	if !now.IsZero() {

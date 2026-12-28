@@ -164,6 +164,17 @@ type Decisions struct {
 	// outranks the files above, and every version takes a date. uv's variable
 	// stays the date of the apply: uv.lock would change with it every day.
 	CutoffAtLogin bool
+	// ToolApprovals leaves the install scripts of dependencies to the lists of
+	// npm 12, pnpm 10 and later and bun, which run none that the project does
+	// not approve (DECISION FOR ERIC, approved: decision 83). ignore-scripts
+	// turns those lists off, and hides the message that names the package.
+	// npm's block in ~/.npmrc reaches pnpm 10 and older too, so it goes only
+	// where each npm and pnpm found has a list. It is for the person's own
+	// files: npm's global files keep the block for everybody else.
+	ToolApprovals bool
+	// EnvToolApprovals leaves NPM_CONFIG_IGNORE_SCRIPTS out of the env layer
+	// where every npm found has a list: it outranks ~/.npmrc.
+	EnvToolApprovals bool
 }
 
 // CrateVersion is one cargo_cooldown_allow_exact entry.
@@ -209,6 +220,10 @@ type Facts struct {
 	NpmVersions []policy.Version
 	// The detected versions, nil when the tool was not found (v2's '').
 	Yarn, Bun, Composer *policy.Version
+	Pnpm                *policy.Version // v3 only: decision 83
+	// KeepScriptBlock: a tool found here that reads npm's settings runs every
+	// install script, or may, because its version is not known (decision 83).
+	KeepScriptBlock bool
 }
 
 // derived holds what defaults/main.yml computes from Settings and Facts.
@@ -222,6 +237,9 @@ type derived struct {
 	npmAllowGit        bool // sch_npm_writes_allow_git
 	npmIgnoreExtension bool // NpmIgnoreExtension && policy.NpmWritesIgnoreExtension (P1R1-6)
 	pnpmExcludes       string
+	npmApproves        bool // Decisions.ToolApprovals, and each npm and pnpm found has a list
+	npmEnvApproves     bool // Decisions.EnvToolApprovals, and each npm found has a list
+	pnpmRCApproves     bool // Decisions.ToolApprovals, and the pnpm found has a list
 }
 
 // Charsets for the values that land in files unescaped (v2 interpolates them
@@ -329,6 +347,10 @@ func (s Settings) derive(f Facts) (derived, error) {
 	if err != nil {
 		return derived{}, err
 	}
+	// npm and pnpm read the same ~/.npmrc and the same variable, so sch's
+	// script block goes only where each one found has a list of approved scripts.
+	keep := f.KeepScriptBlock || f.Pnpm != nil && !policy.PnpmBlocksScripts(f.Pnpm)
+	npmOwn := !keep && policy.NpmBlocksScripts(f.NpmVersions)
 	uvRolls := s.UVExcludeNewer == policy.Rolling
 	pipRolls := s.PipUploadedPriorTo == policy.Rolling || s.PipUploadedPriorTo == "" && uvRolls
 	return derived{
@@ -340,6 +362,9 @@ func (s Settings) derive(f Facts) (derived, error) {
 		npmAllowGit:        policy.NpmWritesAllowGit(f.NpmVersions),
 		npmIgnoreExtension: s.Decisions.NpmIgnoreExtension && policy.NpmWritesIgnoreExtension(f.NpmVersions),
 		pnpmExcludes:       jsonList(s.PnpmMinReleaseAgeExclude),
+		npmApproves:        s.Decisions.ToolApprovals && npmOwn,
+		npmEnvApproves:     s.Decisions.EnvToolApprovals && npmOwn,
+		pnpmRCApproves:     s.Decisions.ToolApprovals && !keep && policy.PnpmBlocksScripts(f.Pnpm),
 	}, nil
 }
 

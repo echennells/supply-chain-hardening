@@ -313,7 +313,7 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 	// destroy the post-apply token; it must refuse and leave both file and backup.
 	t.Run("P2C1-1b_prior_backup_post_apply_edit_never_clobbered", func(t *testing.T) {
 		tr, ex := hostTree(t)
-		tr.File("/etc/npmrc", "ignore-scripts=true\n//old.invalid/:_authToken=OLD_TOK\n", 0, 0, 0o600)
+		tr.File("/etc/npmrc", "audit=true\n//old.invalid/:_authToken=OLD_TOK\n", 0, 0, 0o600)
 		if rs := ex.Apply(context.Background(), Options{ReleaseAgeHours: 48, Configs: true}, f); report.AnyRefused(rs) {
 			t.Fatalf("apply 48h: %+v", rs)
 		}

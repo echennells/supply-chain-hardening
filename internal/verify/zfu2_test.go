@@ -75,7 +75,7 @@ func zfu2Pnpm(t *testing.T, ver string, strict *string, env map[string]string) (
 	defer r.Close()
 	e := map[string]string{"PATH": "/usr/bin"}
 	maps.Copy(e, env)
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
@@ -257,7 +257,7 @@ func zfu2Run(t *testing.T, euid int, envLayer bool, wrote []string, files map[st
 	defer r.Close()
 	e := map[string]string{"PATH": "/usr/bin", "SHELL": "/bin/zsh"}
 	maps.Copy(e, env)
-	return Run(Options{
+	return Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: euid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(string, []string, ...string) (string, bool) { return "", false },

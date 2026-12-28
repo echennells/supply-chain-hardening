@@ -248,6 +248,30 @@ func TestNpmrcMarksPutBack(t *testing.T) {
 	}
 }
 
+// Decision 83: npm makes one line of the person's ignore-scripts=true and
+// sch's. The record knows that it is the person's too, so it stays, also when
+// sch goes.
+func TestNpmrcMarksPutBackOwnScriptBlock(t *testing.T) {
+	const own = "ignore-scripts=true\n"
+	tr, run := rwHost(t)
+	tr.File(rwNpmrc, own, 0, 0, 0o600)
+	run(0, "apply")
+	text, _ := tr.Read(rwNpmrc)
+	if strings.Count(text, own) != 2 {
+		t.Fatalf("no line of each: %q", text)
+	}
+	tr.File(rwNpmrc, strings.Replace(text, own, "", 1), 0, 0, 0o600)
+	npmSet(tr, rwToken)
+	run(0, "apply")
+	if got, _ := tr.Read(rwNpmrc); !strings.HasSuffix(got, npmrc.End+"\n"+own+rwToken) {
+		t.Fatalf("after apply:\n%s", got)
+	}
+	run(0, "remove")
+	if got, _ := tr.Read(rwNpmrc); got != own+rwToken {
+		t.Errorf("after remove %q", got)
+	}
+}
+
 // One of sch's settings was the person's own before sch: apply took it out
 // after a copy, so only the copy says so. Apply goes on, and remove refuses
 // the file and names the copy instead of losing the setting or the token.

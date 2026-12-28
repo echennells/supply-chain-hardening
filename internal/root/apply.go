@@ -966,8 +966,19 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	if ent.Kind != safefs.Missing && ent.Kind != safefs.Regular {
 		return refused(s, safefs.NotRegular(ent.Kind))
 	}
-	res, err := npmrc.MergeWithOptions(existing, ent.Kind == safefs.Regular, s.content, npmrc.Options{
+	// npm config set --location=global writes the file again without comments,
+	// and sch's marks go with them. base is the file without sch's settings.
+	base, unmarked := existing, false
+	prevEnt, tracked := rec.Files[s.dest]
+	if ent.Kind == safefs.Regular && !npmrc.Marked(existing) {
+		rest, missing, _ := npmrc.Unmarked(existing, s.content, nil)
+		if _, rewritten := npmrc.OwnBlock(existing); rewritten || tracked && len(missing) == 0 {
+			base, unmarked = rest, true
+		}
+	}
+	res, err := npmrc.MergeWithOptions(base, ent.Kind == safefs.Regular, s.content, npmrc.Options{
 		RemoveBefore:        true,
+		KeepOwnScriptBlock:  true,
 		WarnWildcardExclude: true,
 	})
 	if err != nil {
@@ -978,6 +989,9 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		return refused(s, why)
 	}
 	var notes []string
+	if unmarked {
+		notes = append(notes, "the marks around sch's settings were gone (npm rewrites the file without comments); put back")
+	}
 	notes = append(notes, res.Notes...)
 	// DECISION FOR ERIC (decision 22, B+): keep merging system npmrc files
 	// (preserving RHEL prefix=/usr/local, corporate registries/proxies/CAs,
@@ -993,7 +1007,6 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 	sum := sha256.Sum256(res.Content)
 	opts := safefs.Options{UID: rootUID, GID: gid, Mode: mode, DryRun: e.DryRun}
 	cpName := ""
-	prevEnt, tracked := rec.Files[s.dest]
 	preexisting := tracked && prevEnt.Prior == PriorPreexisting
 	if ent.Kind == safefs.Regular {
 		opts.Prev = &ent.SHA256
@@ -1012,7 +1025,10 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s step, rec *Record)
 		// when overwriting a PriorPreexisting file for a new policy window. On
 		// already-tracked non-preexisting repeat applies, replacing only an
 		// intact managed block preserves every user byte without extra 0600 copies.
-		preserves := npmrc.AddedOnlyBlock(existing, res.Content, res.BlockLen)
+		preserves := npmrc.AddedOnlyBlock(base, res.Content, res.BlockLen)
+		if unmarked && !tracked {
+			preserves = false // the record does not say that these lines are sch's
+		}
 		if !preserves && tracked && !preexisting {
 			preserves = npmrc.PreservesAllUserBytes(existing, res.Content, res.BlockLen)
 		}

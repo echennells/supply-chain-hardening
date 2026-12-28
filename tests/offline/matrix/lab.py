@@ -23,8 +23,8 @@ def run(args, env, cwd=HOME, exits=(0,)):
     return p
 
 
-def apply(env, hours=71):
-    run(["/opt/sch", "apply", "--home-only", f"--release-age-hours={hours}"], env)
+def apply(env, hours=71, *options):
+    run(["/opt/sch", "apply", "--home-only", f"--release-age-hours={hours}", *options], env)
 
 
 # Distinguish a 71 hour cutoff from three whole days. No exact timestamp ties.

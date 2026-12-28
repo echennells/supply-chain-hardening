@@ -63,7 +63,7 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 		calls := 0
 		session := map[string]string{"PATH": "/usr/bin"}
 		maps.Copy(session, tc.session)
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(os.Geteuid()), EUID: os.Geteuid(),
 			Home: "/home/u", Now: fixedNow, Env: session,
 			RunToolFn: func(tool string, env []string, args ...string) (string, bool) {

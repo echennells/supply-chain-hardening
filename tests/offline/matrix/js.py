@@ -140,7 +140,7 @@ def install(label, hook=False, allow=False, dated=True, hours=None, *, exception
         installed = work / "node_modules" / name / "package.json"
         if p.returncode:
             error = p.stdout + p.stderr
-            if (tool == "pnpm" and label == "script-baseline" and
+            if (tool == "pnpm" and label in ("script-baseline", "script-policy") and
                     "ERR_PNPM_IGNORED_BUILDS" in error and "sch-hook@1.0.0" in error):
                 assert installed.is_file() and not mark.exists() and "/" + name in events
                 assert any(path.endswith("sch-hook-1.0.0.tgz") for path in events)

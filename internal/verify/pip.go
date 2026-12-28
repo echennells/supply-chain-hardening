@@ -104,6 +104,18 @@ func pipMaySelectPython(body string) bool {
 	return global.active
 }
 
+// pipFileWaits reports whether the system file sets a wait, once and plainly.
+func pipFileWaits(body []byte) bool {
+	n, set := 0, false
+	valid := scanPipFile(string(body), func(section, key, value string, continuation bool) {
+		if pipEnvKey(key) == "uploaded-prior-to" && section == "global" {
+			n++
+			set = key == "uploaded-prior-to" && !continuation && value != ""
+		}
+	})
+	return valid && set && n == 1
+}
+
 // Root can inspect the system file only. Require a direct restriction
 // and decline to credit ambiguous continuations or source exceptions.
 func pipFileBlocksSources(body []byte) bool {

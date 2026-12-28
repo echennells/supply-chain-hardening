@@ -51,18 +51,26 @@ type Result struct {
 	Probed bool // false when skipped (euid == 0)
 
 	// Tool versions (nil when not found or unreadable).
-	NpmVersionLines    []string
-	NpmVersions        []policy.Version
-	NpmVersion         *policy.Version // primary npm version, if detected
-	PnpmVersion        *policy.Version
-	YarnVersion        *policy.Version
-	YarnWithheld       bool
-	DiscoveryWithheld  bool
-	BunVersion         *policy.Version
-	ComposerVersion    *policy.Version
-	ComposerLegacyHome bool
-	ComposerUnknown    bool // found, but not a tested build
-	BundlerVersion     *policy.Version
+	NpmVersionLines []string
+	NpmVersions     []policy.Version
+	NpmVersion      *policy.Version // primary npm version, if detected
+	PnpmVersion     *policy.Version
+	// ScriptBlockWhy names what keeps sch's script block in ~/.npmrc and in the
+	// login variable, "" for nothing (decision 83): an npm before 12, a pnpm
+	// before 10, one whose version is not known, or a file with such a block of
+	// somebody else. ScriptBlockRewritten is a file whose block sch takes for its
+	// own, though its marks are gone. ScriptBlockEnv: the session has the variable.
+	ScriptBlockWhy       string
+	ScriptBlockRewritten string
+	ScriptBlockEnv       bool
+	YarnVersion          *policy.Version
+	YarnWithheld         bool
+	DiscoveryWithheld    bool
+	BunVersion           *policy.Version
+	ComposerVersion      *policy.Version
+	ComposerLegacyHome   bool
+	ComposerUnknown      bool // found, but not a tested build
+	BundlerVersion       *policy.Version
 
 	// Set when a variable names the one settings file that the tool reads
 	// for the account.
@@ -107,6 +115,9 @@ func (r Result) Facts(now time.Time) render.Facts {
 		Yarn:        r.YarnVersion,
 		Bun:         r.BunVersion,
 		Composer:    r.ComposerVersion,
+		Pnpm:        r.PnpmVersion,
+
+		KeepScriptBlock: r.ScriptBlockWhy != "",
 	}
 }
 
@@ -187,35 +198,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 		res.HasConfigComposer = isTrustedDir(r, pol, filepath.Join(home, ".config", "composer"))
 	}
 
-	// Build safe PATH: absolute, clean, and trusted under pol (root or uid,
-	// never another account or world-writable directory).
-	pathDirs := safePathDirs(env["PATH"])
-	defaultSearch := append([]string{}, sysOverride.binDirs...)
-	if home != "" {
-		defaultSearch = append(defaultSearch, filepath.Join(home, ".local", "bin"))
-	}
-	rawSearch := mergeUniqueDirs(defaultSearch, pathDirs)
-	search := toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd)}
-	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
-	// Keep discovery's stricter ownership checks. A trusted directory
-	// can still be part of a checkout or contain a link to its helper.
-	search.untrusted = make(map[string]map[string]bool)
-	unsafe := search.projects.UnsafeChildDirs(searchPath, search.trustedHead)
-	var childPath []string
-	for i, dir := range searchPath {
-		if !unsafe[dir] {
-			search.childDirs = append(search.childDirs, dir)
-			childPath = append(childPath, hostPath[i])
-		}
-	}
-	if len(childPath) == 0 {
-		childPath = []string{"/dev/null"} // never restore the default PATH
-	}
-	childHome := ""
-	if home != "" {
-		childHome = hostJoin(rootHost, home)
-	}
-	childEnv := WithPythonUserSite(buildChildEnv(childHome, childPath), env["PYTHONNOUSERSITE"])
+	search, searchPath, childEnv := newToolSearch(r, pol, rootHost, home, wd, env, sysOverride)
 
 	// 1. npm (tasks/npm_versions.yml + ucf_npm_global).
 	search.probeNpm(&res, home, uid, env, sysOverride, searchPath, childEnv)
@@ -228,6 +211,30 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	if bin := search.firstExec(pnpmCandidates, "pnpm", searchPath); bin != "" {
 		if out, ok := search.query("pnpm", bin, PnpmProbeEnv(childEnv), "--version"); ok {
 			res.PnpmVersion = parseSemverPtr(out)
+			search.asked[bin] = exactVersion(headLine(out))
+		}
+	}
+	// What sch does not run says its version in its package.json.
+	if len(res.NpmVersionLines) == 0 {
+		if res.NpmVersions = search.readVersions("npm", home, env, sysOverride, childEnv); len(res.NpmVersions) > 0 {
+			res.NpmVersion = &res.NpmVersions[0]
+		}
+	}
+	if res.PnpmVersion == nil {
+		if vs := search.readVersions("pnpm", home, env, sysOverride, PnpmProbeEnv(childEnv)); len(vs) > 0 {
+			res.PnpmVersion = &vs[0]
+		}
+	}
+	if res.ScriptBlockWhy = search.blockWhy("npm", home, env, sysOverride, childEnv); res.ScriptBlockWhy == "" {
+		res.ScriptBlockWhy = search.blockWhy("pnpm", home, env, sysOverride, PnpmProbeEnv(childEnv))
+	}
+	if res.ScriptBlockWhy == "" {
+		res.ScriptBlockWhy, res.ScriptBlockRewritten = search.ownBlockWhy(&res, home, env, sysOverride, childEnv)
+	}
+	for k, v := range env {
+		on := !slices.Contains([]string{"", "0", "false", "null"}, strings.ToLower(strings.TrimSpace(v)))
+		if on && strings.EqualFold(k, "npm_config_ignore_scripts") {
+			res.ScriptBlockEnv = true
 		}
 	}
 
@@ -280,7 +287,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	// for in every absolute PATH entry as the kernel resolves it ("..", links)
 	// and in the fixed search directories, whoever else could write them, and
 	// nothing is run (decision 68).
-	gateDirs := mergeUniqueDirs(defaultSearch, absPathEntries(env["PATH"]))
+	gateDirs := mergeUniqueDirs(fixedDirs(sysOverride, home), absPathEntries(env["PATH"]))
 	java := onPath(r, "java", gateDirs) || javaHomeJava(r, env)
 	res.HasMaven = onPath(r, "mvn", gateDirs) || java
 	res.HasGradle = onPath(r, "gradle", gateDirs) || java
@@ -356,6 +363,8 @@ func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[st
 		return
 	}
 	lines = append(lines, l)
+	search.npm = first
+	search.asked[first] = exactVersion(l)
 	if t := strings.TrimSpace(out); npmExactRe.MatchString(t) {
 		if v, err := policy.ParseVersion(t); err == nil {
 			res.NpmVersion = &v
@@ -373,13 +382,14 @@ func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[st
 		if i > 0 && bin != "" && !slices.Contains(others[:i], bin) {
 			if o, ok := search.query("npm", bin, childEnv, "--version"); ok {
 				lines = append(lines, headLine(o))
+				search.asked[bin] = exactVersion(headLine(o))
 			}
 		}
 	}
 
 	// Read package.json versions of manager-installed npms without executing them
 	// (tasks/npm_versions.yml:38-51).
-	for _, pattern := range npmPackageJSONGlobs(home, env, sys) {
+	for _, pattern := range packageJSONGlobs("npm", home, env, sys) {
 		for _, f := range globSorted(rootHost, pattern) {
 			if data, err := readSmallFile(r, pol, f, maxOutput); err == nil {
 				if s := extractPackageJSONVersion(data); s != "" {
@@ -401,7 +411,9 @@ func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[st
 	}
 }
 
-func npmPackageJSONGlobs(home string, env map[string]string, sys *sysDirs) []string {
+// packageJSONGlobs are the places of an npm, or of a pnpm that npm installed for
+// the account, in the folders of the version managers.
+func packageJSONGlobs(tool, home string, env map[string]string, sys *sysDirs) []string {
 	var globs []string
 	if home != "" {
 		nvmDir := cleanAbsEnv(env["NVM_DIR"])
@@ -429,16 +441,16 @@ func npmPackageJSONGlobs(home string, env map[string]string, sys *sysDirs) []str
 			miseDir = filepath.Join(home, ".local", "share", "mise")
 		}
 		globs = append(globs,
-			filepath.Join(nvmDir, "versions", "node", "*", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(fnmDir, "node-versions", "*", "installation", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(home, ".fnm", "node-versions", "*", "installation", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(home, "Library", "Application Support", "fnm", "node-versions", "*", "installation", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(voltaHome, "tools", "image", "npm", "*", "package.json"),
-			filepath.Join(voltaHome, "tools", "image", "node", "*", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(asdfDir, "installs", "nodejs", "*", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(nodenvRoot, "versions", "*", "lib", "node_modules", "npm", "package.json"),
-			filepath.Join(miseDir, "installs", "node", "*", "lib", "node_modules", "npm", "package.json"),
+			filepath.Join(nvmDir, "versions", "node", "*", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(fnmDir, "node-versions", "*", "installation", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(home, ".fnm", "node-versions", "*", "installation", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(home, "Library", "Application Support", "fnm", "node-versions", "*", "installation", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(voltaHome, "tools", "image", tool, "*", "package.json"),
+			filepath.Join(voltaHome, "tools", "image", "node", "*", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(asdfDir, "installs", "nodejs", "*", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(nodenvRoot, "versions", "*", "lib", "node_modules", tool, "package.json"),
+			filepath.Join(miseDir, "installs", "node", "*", "lib", "node_modules", tool, "package.json"),
 		)
 	}
 	nPrefix := cleanAbsEnv(env["N_PREFIX"])
@@ -446,7 +458,7 @@ func npmPackageJSONGlobs(home string, env map[string]string, sys *sysDirs) []str
 		nPrefix = sys.nPrefixRoot
 	}
 	if nPrefix != "" {
-		globs = append(globs, filepath.Join(nPrefix, "n", "versions", "node", "*", "lib", "node_modules", "npm", "package.json"))
+		globs = append(globs, filepath.Join(nPrefix, "n", "versions", "node", "*", "lib", "node_modules", tool, "package.json"))
 	}
 	return globs
 }
@@ -682,6 +694,48 @@ func isTrustedDir(r *trust.Resolver, pol trust.Policy, p string) bool {
 
 // The verifier applies its own session selection. Discovery also
 // checks fixed paths outside PATH, such as version-manager installations.
+// fixedDirs are the search directories that do not come from PATH.
+func fixedDirs(sys *sysDirs, home string) []string {
+	dirs := append([]string{}, sys.binDirs...)
+	if home != "" {
+		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
+	}
+	return dirs
+}
+
+// newToolSearch prepares the search: the folders to look in, and the
+// environment for the tools it asks.
+func newToolSearch(r *trust.Resolver, pol trust.Policy, rootHost, home, wd string, env map[string]string, sys *sysDirs) (search *toolSearch, searchPath, childEnv []string) {
+	// Build safe PATH: absolute, clean, and trusted under pol (root or uid,
+	// never another account or world-writable directory).
+	pathDirs := safePathDirs(env["PATH"])
+	rawSearch := mergeUniqueDirs(fixedDirs(sys, home), pathDirs)
+	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), asked: map[string]*policy.Version{}}
+	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
+	// Keep discovery's stricter ownership checks. A trusted directory
+	// can still be part of a checkout or contain a link to its helper.
+	search.untrusted = make(map[string]map[string]bool)
+	unsafe := search.projects.UnsafeChildDirs(searchPath, search.trustedHead)
+	var childPath []string
+	for i, dir := range searchPath {
+		if !unsafe[dir] {
+			search.childDirs = append(search.childDirs, dir)
+			childPath = append(childPath, hostPath[i])
+		}
+	}
+	if len(childPath) == 0 {
+		childPath = []string{"/dev/null"} // never restore the default PATH
+	}
+	childHome := ""
+	if home != "" {
+		childHome = hostJoin(rootHost, home)
+	}
+	return search, searchPath, WithPythonUserSite(buildChildEnv(childHome, childPath), env["PYTHONNOUSERSITE"])
+}
+
+// RunFunc runs a tool, as RunTool does.
+type RunFunc = func(bin string, env []string, args ...string) (string, bool)
+
 type toolSearch struct {
 	r         *trust.Resolver
 	pol       trust.Policy
@@ -690,6 +744,10 @@ type toolSearch struct {
 	childDirs []string
 	untrusted map[string]map[string]bool
 	withheld  bool
+	asked     map[string]*policy.Version // each npm and pnpm asked, nil for no clear answer
+	run       RunFunc                    // nil: runTool
+	npm       string                     // the npm that answered, as a path of the host
+	pnpm10    bool                       // a pnpm before 11 is there
 }
 
 // queryDirs applies the same exclusions to the virtual directories
@@ -726,6 +784,9 @@ func (search *toolSearch) query(name, bin string, env []string, args ...string) 
 			}
 			env[i] = "PATH=" + strings.Join(kept, ":")
 		}
+	}
+	if search.run != nil {
+		return search.run(bin, env, args...)
 	}
 	return runTool(bin, env, args...)
 }
@@ -953,6 +1014,58 @@ func dateWhy(why string) string {
 	return ". Only the next sch apply moves it" + why
 }
 
+// pnpm10Way: pnpm 10 rebuilds only what its own list names, and says nothing
+// about the rest (MEASURED, 10.15.0).
+const pnpm10Way = " (for pnpm 10, first write the name into pnpm.onlyBuiltDependencies in package.json)"
+
+// scriptNotes say what keeps sch's script block, and the way to run the script
+// of one package (decision 83).
+func scriptNotes(r Result) []string {
+	var out []string
+	has12 := func(v policy.Version) bool { return !v.Less(policy.MustVersion("12.0.0")) }
+	new12 := slices.IndexFunc(r.NpmVersions, has12)
+	if policy.NpmBlocksScripts(r.NpmVersions) {
+		if r.ScriptBlockWhy == "" {
+			if f := r.ScriptBlockRewritten; f != "" {
+				out = append(out, fmt.Sprintf("npm install scripts: %s has ignore-scripts=true. npm or pnpm has written that file again without comments, and sch takes the line for its own, so the scripts that a project approves run. If you set it yourself, put ignore-scripts=true into ~/.npmrc too", trust.Quote(f)))
+			}
+			if r.ScriptBlockEnv {
+				out = append(out, "npm install scripts: this session has NPM_CONFIG_IGNORE_SCRIPTS=true, with which npm and pnpm 10 do not run the scripts that a project approves either. If it comes from an earlier sch apply, a full sch apply takes it out, and it is gone when you log in again")
+			}
+			return out
+		}
+		out = []string{fmt.Sprintf("npm install scripts: sch blocks them all because of %s. npm and pnpm read the same settings, so npm %s does not run the scripts that a project approves either. If a package needs its script, run npm install-scripts approve NAME (only npm 12 needs that) and then npm rebuild NAME --ignore-scripts=false, or pnpm rebuild NAME"+pnpm10Way, r.ScriptBlockWhy, r.NpmVersions[0])}
+	}
+	if len(r.NpmVersions) == 0 && r.ScriptBlockWhy != "" {
+		out = []string{fmt.Sprintf("npm install scripts: sch blocks them all because of %s. If a package needs its script, run npm install-scripts approve NAME (only npm 12 needs that) and then npm rebuild NAME --ignore-scripts=false, or pnpm rebuild NAME"+pnpm10Way, r.ScriptBlockWhy)}
+	}
+	for _, v := range r.NpmVersions {
+		if !has12(v) {
+			out = []string{fmt.Sprintf("npm install scripts: npm %s would run all of them, so sch blocks them. If a package needs its script, run npm rebuild NAME --ignore-scripts=false after the install", v)}
+			if new12 >= 0 {
+				out[0] += fmt.Sprintf(". The block is for npm %s too, because both read ~/.npmrc: there, first approve the package in the project with npm install-scripts approve NAME", r.NpmVersions[new12])
+			}
+			break
+		}
+	}
+	var also, how []string
+	if v := r.PnpmVersion; v != nil && !v.Less(policy.MustVersion("10.0.0")) && v.Less(policy.MustVersion("11.0.0")) {
+		also, how = append(also, fmt.Sprintf("pnpm %s", r.PnpmVersion)), append(how, "pnpm rebuild")
+	}
+	if r.BunVersion != nil {
+		also = append(also, fmt.Sprintf("bun %s", r.BunVersion))
+		how = append(how, "NPM_CONFIG_IGNORE_SCRIPTS=false bun install --force (with bun 1.4.5 or newer)")
+	}
+	if len(also) > 0 {
+		why := ""
+		if len(r.NpmVersions) == 0 && r.ScriptBlockWhy == "" {
+			why = "sch knows no npm version here, so npm's script block stays. "
+		}
+		out = append(out, why+"npm's script block can reach "+strings.Join(also, " and ")+" too, which then does not run the scripts that a project approves. To run these after the install: "+strings.Join(how, ", or "))
+	}
+	return out
+}
+
 // SkippedProtections returns secret-safe notes on known limitations and
 // version requirements that discovery deliberately leaves unchecked.
 func SkippedProtections(s render.Settings, r Result) []string {
@@ -970,8 +1083,11 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		if policy.NpmWritesMinReleaseAge(r.NpmVersions) {
 			out = append(out, fmt.Sprintf("npm publish-age gate: npm %s does not implement min-release-age (needs 11.10.0+; key is written and activates on upgrade)", r.NpmVersion))
 		} else {
-			out = append(out, fmt.Sprintf("npm publish-age gate: npm %s does not implement min-release-age and warns on unknown keys (11.2.0..11.9.0); key omitted until npm >= 11.10.0", r.NpmVersion))
+			out = append(out, fmt.Sprintf("npm publish-age gate: npm %s does not implement min-release-age and warns on unknown keys (11.2.0..11.9.0), so sch left the key out. Run sch apply again after you update npm", r.NpmVersion))
 		}
+	}
+	if s.Decisions.ToolApprovals {
+		out = append(out, scriptNotes(r)...)
 	}
 	if r.PnpmVersion != nil && r.PnpmVersion.Less(policy.MustVersion("11.0.0")) && !s.Decisions.PnpmRCBlockExoticSubdeps {
 		out = append(out, fmt.Sprintf("pnpm exotic-dependency blocking: pnpm %s does not read config.yaml (blockExoticSubdeps requires pnpm >= 11, or pass --pnpm-block-exotic-subdeps for pnpm 10.26+)", r.PnpmVersion))
@@ -1023,6 +1139,10 @@ func SkippedProtections(s render.Settings, r Result) []string {
 			out = append(out, "The pip native age gate for a wait in days requires pip 26.1+ (support not checked). pip before 26.0 ignores it, and pip 26.0 stops with an error: then run sch apply --fixed-cutoff")
 		} else {
 			out = append(out, "The pip native age gate for a fixed date requires pip 26.0+ (support not checked)"+dateWhy(r.PipDateOnly))
+		}
+		if !s.PipOnlyBinary {
+			out = append(out, "A pip before 26.0 has no protection from sch: it does not know the wait, and it may build packages from source, which runs their code. "+
+				"python3 -m pip --version shows the version. sch apply --block-source-builds refuses such packages")
 		}
 	}
 	if r.HasUV && !s.Decisions.UVRelative {

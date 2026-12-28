@@ -229,6 +229,10 @@ if tool == "poetry":
     assert resolve("local") == "2.0.0"
     assert regenerated == after
 else:
+    # Source builds are allowed unless the option blocks them.
+    for cmd in ["install", *commands]:
+        assert build(tool, base, archive, "default", cmd) == "backend-ran"
+    apply(base, 71, "--block-source-builds")
     for cmd in ["install", *commands]:
         outcome = build(tool, base, archive, "policy", cmd)
         print("SOURCE", tool, version, cmd, outcome, flush=True)

@@ -47,6 +47,8 @@ request it. The restricted run must ignore it. The test checks both
 an install section and session overrides, repeats application, and
 checks removal in the same home. It also distinguishes resetting
 no-binary alone from resetting both options or forcing a source package.
+The test applies with `--block-source-builds`, because sch allows source
+builds by default.
 The first case must leave the configured wheel restriction in force.
 
 For pip 26 and later the test also reads the version in a generated

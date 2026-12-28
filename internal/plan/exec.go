@@ -908,6 +908,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	}
 	res, err := npmrc.MergeWithOptions(base, ent.Kind == safefs.Regular, settings, npmrc.Options{
 		RemoveBefore:        true,
+		KeepOwnScriptBlock:  true,
 		WarnWildcardExclude: true,
 	})
 	if err != nil {
@@ -919,12 +920,15 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 		}
 	}
 	sum := sha256.Sum256(res.Content)
-	sr := StepRecord{SHA256: hex.EncodeToString(sum[:]), NpmLines: npmrc.Lines(settings)}
+	sr := StepRecord{SHA256: hex.EncodeToString(sum[:]), NpmLines: npmrc.Wrote(settings, res.Content, res.BlockLen)}
 	var notes []string
 	if unmarked {
 		notes = append(notes, "the marks around sch's settings were gone (npm rewrites the file without comments); put back")
 	}
 	notes = append(notes, res.Notes...)
+	if npmrc.StopsBlocking(existing, res.Content) && !slices.Contains(notes, npmrc.NowApproves) {
+		notes = append(notes, npmrc.NowApproves) // the line in a file without marks can be the person's
+	}
 	if res.Unchanged && ent.Kind == safefs.Regular && ent.Info.Perm() == uint32(opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
 		sr.ExistingSHA256 = hex.EncodeToString(ent.SHA256[:])

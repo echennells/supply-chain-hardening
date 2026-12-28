@@ -26,6 +26,8 @@ var reviewedOptions = map[string]struct {
 	"AgentHost":         {reflect.Bool, "default for PythonSafePath and UVExcludeNewerEnv (agent_host)"},
 	"PythonSafePath":    {reflect.Ptr, "optional override for PYTHONSAFEPATH=1 in the env layer (*bool)"},
 	"UVExcludeNewerEnv": {reflect.Ptr, "optional override for UV_EXCLUDE_NEWER in the env layer (*bool)"},
+	"BlockSourceBuilds": {reflect.Bool, "whether pip.conf and uv.toml refuse source builds (decision 83)"},
+	"KeepScriptBlock":   {reflect.Bool, "whether NPM_CONFIG_IGNORE_SCRIPTS stays whatever the npm versions say (decision 83)"},
 	"NpmVersions":       {reflect.Slice, "probed X.Y.Z npm versions; reaches boolean key-tier flags only"},
 	"NpmGlobalPath":     {reflect.String, "allowlisted global npmrc path (/usr/etc/npmrc or /usr/local/etc/npmrc)"},
 	"YarnVersion":       {reflect.String, "probed Yarn X.Y.Z version; reaches enableHardenedMode and npmMinimalAgeGate tiers only"},

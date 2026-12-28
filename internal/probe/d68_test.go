@@ -129,7 +129,8 @@ func TestD68_ToolGatesFindAnyCopy(t *testing.T) {
 }
 
 // Decision 68's gates stay on the user's side: onPath, the unjudged lookup,
-// is called from runWith, javaHomeJava and uvDateOnly alone, javaHomeJava from
+// is called from runWith, javaHomeJava, uvDateOnly and there (which npm and
+// pnpm decide about the script block, decision 83) alone, javaHomeJava from
 // runWith, and runWith from Run, which returns before it as root
 // (TestRunAsRootReturnsEmpty).
 func TestD68_GatesOnlyFromRun(t *testing.T) {
@@ -160,7 +161,7 @@ func TestD68_GatesOnlyFromRun(t *testing.T) {
 		}
 	}
 	for name, want := range map[string][]string{
-		"onPath":       {"javaHomeJava", "runWith", "uvDateOnly"},
+		"onPath":       {"javaHomeJava", "runWith", "there", "uvDateOnly"},
 		"javaHomeJava": {"runWith"},
 		"runWith":      {"Run"},
 	} {

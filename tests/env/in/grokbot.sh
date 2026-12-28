@@ -33,7 +33,7 @@ first)
   say "== the outcome"
   expect_eq "npm ignore-scripts" true "$(box 'cd / && npm config get ignore-scripts' 2>/dev/null)"
   expect_eq "a project's install script" blocked "$(postinstall box)"
-  expect "pip reports only-binary" box 'pip config list 2>/dev/null | grep -q only-binary'
+  expect "pip reports the wait" box 'pip config list 2>/dev/null | grep -q uploaded-prior-to'
   expect "the system level is written" system_level
   expect_eq "~/.npmrc: owner and mode" "1000:600" "$(stat -c %u:%a /home/dev/.npmrc)"
   say "== a second run changes nothing"

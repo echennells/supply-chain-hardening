@@ -107,9 +107,12 @@ def experiment(sch, home, env, system):
                 Path("pyproject.toml").write_text(
                     '[project]\nname="example"\nversion="0"\nrequires-python=">=3.12"\n')
                 before = datetime.datetime.now(datetime.timezone.utc)
+                run(env, sch, "apply", "--home-only")
+                assert "no-build" not in re.sub(r"(?m)^#.*$", "", (home / ".config/uv/uv.toml").read_text())
                 for option in ("--fixed-cutoff", "--home-only", "--home-only"):
-                    run(env, sch, "apply", "--home-only", option)
+                    run(env, sch, "apply", "--home-only", "--block-source-builds", option)
                     text = (home / ".config/uv/uv.toml").read_text()
+                    assert re.findall(r"(?m)^no-build = true$", text)
                     cutoff, = re.findall(r'^exclude-newer = "([^"]+)"$', text, re.M)
                     if option == "--fixed-cutoff":
                         start = datetime.datetime.fromisoformat(cutoff.replace("Z", "+00:00"))

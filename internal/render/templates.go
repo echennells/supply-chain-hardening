@@ -13,7 +13,14 @@ import (
 
 // npmrcSettings is templates/npmrc.j2: the npm settings, both the block merged into ~/.npmrc
 // and npm's global config (files/user-config.sh npm-global).
-func npmrcSettings(w *writer, s Settings, d derived, f Facts) {
+// npm's global config keeps the script block (Decisions.ToolApprovals).
+func npmrcSettings(w *writer, s Settings, d derived, _ Facts) {
+	npmrcLines(w, s, d, s.NpmIgnoreScripts && !d.npmApproves)
+}
+
+func npmGlobal(w *writer, s Settings, d derived, _ Facts) { npmrcLines(w, s, d, s.NpmIgnoreScripts) }
+
+func npmrcLines(w *writer, s Settings, d derived, ignoreScripts bool) {
 	w.text(`; Managed by ansible-supply-chain-security
 ; npm config — npm-RECOGNISED keys only. Deployed both as per-user ~/.npmrc and
 ; as npm's resolved global config on non-apt layouts (e.g. /usr/etc/npmrc on
@@ -23,7 +30,12 @@ func npmrcSettings(w *writer, s Settings, d derived, f Facts) {
 ; ` + "`" + `ignore-scripts` + "`" + ` reaches them there and their age gate does not. See
 ; templates/etc-npmrc.j2 (ECH-196).
 `)
-	w.line("ignore-scripts=", tf(s.NpmIgnoreScripts))
+	if d.npmApproves {
+		w.text(`; npm 12 runs the install scripts of a dependency only if the project approves
+; it: npm install-scripts approve NAME. true here turns that list off.
+`)
+	}
+	w.line("ignore-scripts=", tf(ignoreScripts))
 	w.text(`; audit: install-time vulnerability REPORT only. It prints counts and blocks
 ; nothing, and POSTs the dependency tree to the registry. Observability, not a
 ; gate — do not count it among the protections. See defaults/main.yml (npm_audit).
@@ -77,6 +89,23 @@ func etcNpmrc(w *writer, s Settings, d derived, f Facts) {
 	}
 }
 
+// pnpmYAMLScripts is v2's choice of ignoreScripts.
+func pnpmYAMLScripts(w *writer, s Settings) {
+	w.text(`# So: true by default (strictly stronger: it also blocks a build the user
+# later approves). false when pnpm_built_dependencies is non-empty, the same
+# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an
+# allowlist asked for approved builds to run, and under true no project's
+# allowBuilds can take effect. The names in the list only reach pnpm 10.
+`)
+	if len(s.PnpmBuiltDependencies) > 0 {
+		w.text(`ignoreScripts: false
+`)
+	} else {
+		w.text(`ignoreScripts: true
+`)
+	}
+}
+
 // pnpmYAML is templates/pnpm-config.yaml.j2: pnpm 11+'s config.yaml.
 func pnpmYAML(w *writer, s Settings, d derived, f Facts) {
 	w.text(`# Managed by ansible-supply-chain-security
@@ -116,18 +145,14 @@ func pnpmYAML(w *writer, s Settings, d derived, f Facts) {
 # A project can also set ` + "`" + `ignoreScripts: false` + "`" + ` in its own
 # pnpm-workspace.yaml, which outranks this file (MEASURED, same versions).
 #
-# So: true by default (strictly stronger: it also blocks a build the user
-# later approves). false when pnpm_built_dependencies is non-empty, the same
-# as pnpm-rc.j2 (pnpm 10) and the GitHub Action, because an operator who set an
-# allowlist asked for approved builds to run, and under true no project's
-# allowBuilds can take effect. The names in the list only reach pnpm 10.
 `)
-	if len(s.PnpmBuiltDependencies) > 0 {
-		w.text(`ignoreScripts: false
+	if s.Decisions.ToolApprovals {
+		w.text(`# So: false. pnpm names the packages that it did not build, and pnpm
+# approve-builds allows one for the project.
+ignoreScripts: false
 `)
 	} else {
-		w.text(`ignoreScripts: true
-`)
+		pnpmYAMLScripts(w, s)
 	}
 	w.line("minimumReleaseAge: ", itoa(policy.PnpmMinReleaseAgeMinutes(d.h)))
 	w.line("minimumReleaseAgeStrict: ", tf(s.PnpmMinReleaseAgeStrict))
@@ -199,7 +224,13 @@ func pnpmRC(w *writer, s Settings, d derived, f Facts) {
 `)
 		w.line("prefer-frozen-lockfile=", tf(*s.PnpmPreferFrozenLockfile))
 	}
-	if len(s.PnpmBuiltDependencies) > 0 {
+	if d.pnpmRCApproves && len(s.PnpmBuiltDependencies) == 0 {
+		w.text(`; pnpm 10 runs the build scripts of a dependency only if the project approves
+; it: pnpm approve-builds. true here turns that list off. So does
+; ignore-scripts=true in ~/.npmrc, which outranks this file.
+ignore-scripts=false
+`)
+	} else if len(s.PnpmBuiltDependencies) > 0 {
 		w.text(`; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file
 ; and has no global allowlist). Listed packages may run build
 ; scripts; everything else is blocked. Override the ignore-scripts=true of
@@ -303,14 +334,14 @@ func pipConf(w *writer, s Settings, d derived, f Facts) {
 		w.text(`
 [install]
 ; Refuses sdists (source distributions) that pip RESOLVES, from an index or
-; --find-links. Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack
-; where setup.py executes arbitrary code at install time. NOT an sdist named
+; --find-links. Blocks a package whose setup.py runs code at install time. NOT an sdist named
 ; by path or URL: ` + "`" + `pip install ./x.tar.gz` + "`" + ` still runs its setup.py (MEASURED on
-; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the October-2026 LiteLLM
-; compromise, which shipped its payload inside the WHEEL (.pth +
-; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:
+; pip 22.0.2 to 26.0.1); uv's no-build refuses that one too. NOTE: this does NOT cover the LiteLLM
+; compromises of March and October 2026, which shipped their payload inside the
+; WHEEL (.pth and sitecustomize.py startup hooks, or code run at import). Trade-off:
 ; sdist-only packages (rare for popular libs, common for niche/old/pre-release)
-; will fail to install. Set pip_only_binary: false to disable.
+; will fail to install. For one package: pip install --no-binary=NAME NAME.
+; For all: sch apply without --block-source-builds.
 only-binary = :all:
 `)
 	}
@@ -454,7 +485,12 @@ func bunfig(w *writer, s Settings, d derived, f Facts) {
 	}
 	w.line("exact = ", tf(s.BunExact))
 	if policy.BunHasIgnoreScripts(f.Bun) {
-		w.line("ignoreScripts = ", tf(s.BunIgnoreScripts))
+		if s.Decisions.ToolApprovals {
+			w.text(`# false: bun itself runs the scripts of a dependency only if it is in the
+# project's trustedDependencies or in bun's own short list. true turns both off.
+`)
+		}
+		w.line("ignoreScripts = ", tf(s.BunIgnoreScripts && !s.Decisions.ToolApprovals))
 	}
 	w.line(`auto = "`, s.BunAuto, `"`)
 	if policy.BunHasTextLockfile(f.Bun) && s.BunSaveTextLockfile {
@@ -651,7 +687,14 @@ func profileEnv(w *writer, s Settings, d derived, f Facts) {
 
 # === npm / pnpm / yarn / bun ===
 `)
-	w.line("export NPM_CONFIG_IGNORE_SCRIPTS=", tf(s.NpmIgnoreScripts))
+	if d.npmEnvApproves {
+		w.text(`# NPM_CONFIG_IGNORE_SCRIPTS is left out: each npm found at apply time is 12 or
+# later and each pnpm 10 or later. These run only the install scripts that a
+# project approves.
+`)
+	} else {
+		w.line("export NPM_CONFIG_IGNORE_SCRIPTS=", tf(s.NpmIgnoreScripts))
+	}
 	w.line("export NPM_CONFIG_AUDIT=", tf(s.NpmAudit))
 	w.line("export NPM_CONFIG_SAVE_EXACT=", tf(s.NpmSaveExact))
 	w.line("export NPM_CONFIG_FUND=", tf(s.NpmFund))

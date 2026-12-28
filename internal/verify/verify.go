@@ -55,6 +55,8 @@ type Options struct {
 	// names. Root takes nothing else from its caller, and opens nothing there.
 	RootShell map[string]string
 
+	blockSource bool // in-package tests: as if --block-source-builds was recorded
+
 	// Non-root test injection hooks. Both must be set to simulate non-root when
 	// os.Geteuid() == 0; always ignored when EUID == 0.
 	Env       map[string]string
@@ -68,6 +70,7 @@ type runCtx struct {
 	rootHost         string
 	env              map[string]string
 	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
+	askTool          probe.RunFunc // runTool without the session's selectors
 	searchPath       []string
 	hostPath         []string
 	childEnv         []string
@@ -86,6 +89,7 @@ type runCtx struct {
 	wantPodman       bool
 	wantWrappers     bool
 	wantEnvLayer     bool
+	wantNoSource     bool // --block-source-builds (decision 83)
 	wantPnpmRC       bool
 	checkedTools     map[string]string // tool -> virtual path graded
 	yarnCorepack     bool              // a followed Yarn path reaches Corepack
@@ -214,6 +218,7 @@ func Run(opts Options) Report {
 		if opts.RunToolFn != nil {
 			run = opts.RunToolFn
 		}
+		c.askTool = run
 		// Decision 63.1: a version manager's shim is asked with the
 		// selectors verify follows (envselect.go), so it answers for the
 		// release that runs in the session.
@@ -338,12 +343,15 @@ func (c *runCtx) loadRecords() {
 		c.wantWrappers = c.intent.Wrappers
 		c.wantEnvLayer = c.intent.EnvLayer
 		c.wantPnpmRC = c.intent.PnpmBlockExoticSubdeps
+		c.wantNoSource = c.intent.BlockSourceBuilds
 	} else {
 		// No recorded intent yet: check the env layer if sch's file (the
 		// profile.d script, or its block in /etc/zshenv) is there.
 		_, c.wantEnvLayer = c.envLayerVars()
 	}
 
+	c.wantNoSource = c.wantNoSource || c.opts.blockSource
+	c.report.noSource = c.wantNoSource
 	if c.opts.ReleaseAgeHours > 0 && policy.CheckHours(c.opts.ReleaseAgeHours) == nil {
 		c.wantHours = c.opts.ReleaseAgeHours
 		h := c.opts.ReleaseAgeHours
@@ -1630,6 +1638,12 @@ func (c *runCtx) scanRootTree(rootPath string, limit int) ([]string, bool) {
 	return bad, truncated
 }
 
+// envLayerMark is a variable that each env layer of sch sets, whatever tools it
+// was written for (NPM_CONFIG_IGNORE_SCRIPTS is not: decision 83).
+var envLayerMark = envfile.Var{Name: "GOTOOLCHAIN", Value: "local"}
+
+const sourceBuildsAllowed = "packages may be built from source; sch apply --block-source-builds refuses them"
+
 func (c *runCtx) checkRootConfigFiles() {
 	checkFile := func(dir, name, protection, label string, matchFn func([]byte) bool) {
 		data, ok := c.readTrustedRootFile(dir, name)
@@ -1654,16 +1668,23 @@ func (c *runCtx) checkRootConfigFiles() {
 		v, ok := npmrc.EffectiveIgnoreScripts(b)
 		return ok && v
 	})
-	checkFile(root.PipConfigDir, "pip.conf", "pip system config", "only-binary = :all:", pipFileBlocksSources)
-	// File ownership cannot establish the scope of no-build.
-	checkFile("/etc/uv", "uv.toml", "uv system config", "no-build = true", func(b []byte) bool {
-		return readToolTOML(string(b))["no-build"] == "true"
-	})
+	if c.wantNoSource {
+		checkFile(root.PipConfigDir, "pip.conf", "pip system config", "only-binary = :all:", pipFileBlocksSources)
+		// File ownership cannot establish the scope of no-build.
+		checkFile("/etc/uv", "uv.toml", "uv system config", "no-build = true", func(b []byte) bool {
+			return readToolTOML(string(b))["no-build"] == "true"
+		})
+	} else {
+		checkFile(root.PipConfigDir, "pip.conf", "pip system config", "uploaded-prior-to", pipFileWaits)
+		checkFile("/etc/uv", "uv.toml", "uv system config", "exclude-newer", func(b []byte) bool {
+			return readToolTOML(string(b)).text("exclude-newer") != ""
+		})
+	}
 	if c.wantEnvLayer && zshenvLayer() {
 		c.checkZshenvBlockRow()
 	} else if c.wantEnvLayer {
-		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "export NPM_CONFIG_IGNORE_SCRIPTS=true", func(b []byte) bool {
-			return hasExportedEnvValue(string(b), "NPM_CONFIG_IGNORE_SCRIPTS", "true")
+		checkFile("/etc/profile.d", "supply-chain-hardening.sh", "env layer profile script", "export "+envLayerMark.Name+"="+envLayerMark.Value, func(b []byte) bool {
+			return hasExportedEnvValue(string(b), envLayerMark.Name, envLayerMark.Value)
 		})
 	} else if left := c.earlierEnvLayer(); left != "" {
 		// ZFU1-3: an earlier apply's env layer is still in force.
@@ -1674,7 +1695,7 @@ func (c *runCtx) checkRootConfigFiles() {
 }
 
 // checkZshenvBlockRow is the "env layer zshenv block" row: whether sch's
-// block in /etc/zshenv sets NPM_CONFIG_IGNORE_SCRIPTS=true, read as far as
+// block in /etc/zshenv sets envLayerMark, read as far as
 // root takes the file (ZSH2-3). A file it cannot judge as sch's says why, as
 // the propagation row does (decision 36), not that the value is missing
 // (ZSH2-4: a host's later CR left the block, and its value, in force).
@@ -1698,14 +1719,14 @@ func (c *runCtx) checkZshenvBlockRow() {
 		c.report.add(StatusGAP, EvidencePresent, protection, why, rowMeta{class: ClassConfig, skipTools: true})
 		return
 	}
-	if slices.Contains(vars, envfile.Var{Name: "NPM_CONFIG_IGNORE_SCRIPTS", Value: "true"}) {
+	if slices.Contains(vars, envLayerMark) {
 		c.report.add(StatusWEAK, EvidencePresent, protection,
-			"/etc/zshenv actively sets NPM_CONFIG_IGNORE_SCRIPTS=true in sch's block (file presence only; run sch verify as a normal user for tool readback)",
+			"/etc/zshenv actively sets "+envLayerMark.Name+"="+envLayerMark.Value+" in sch's block (file presence only; run sch verify as a normal user for tool readback)",
 			rowMeta{skipTools: true})
 		return
 	}
 	c.report.add(StatusGAP, EvidencePresent, protection,
-		"/etc/zshenv exists but is missing expected active hardening (NPM_CONFIG_IGNORE_SCRIPTS=true in sch's block)",
+		"/etc/zshenv exists but is missing expected active hardening ("+envLayerMark.Name+"="+envLayerMark.Value+" in sch's block)",
 		rowMeta{class: ClassConfig, skipTools: true})
 }
 

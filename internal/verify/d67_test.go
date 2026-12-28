@@ -185,7 +185,7 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	defer r.Close()
 	run := func(euid int, pol trust.Policy) []string {
 		var ran []string
-		Run(Options{
+		Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: euid,
 			Home: "/home/u", WorkDir: "/work/ws", Now: fixedNow,
 			Env: map[string]string{"PATH": "/opt/homebrew/bin:/opt/hostedtoolcache/node/22.1.0/x64/bin:/opt/team/bin:/usr/local/bin:/home/u/setup-pnpm/node_modules/.bin:/usr/bin"},
@@ -245,8 +245,8 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := callers["Peek"]; !slices.Equal(got, []string{"cmd/sch.uvCutoffAtLogin", "internal/probe.uvDateOnly", "internal/probe.pipDateOnly", "internal/probe.pipDateOnly", "internal/probe.ForShell", "internal/probe.location", "internal/probe.Content", "internal/verify.ownSettingsFiles", "internal/verify.shellFile"}) {
-		t.Errorf("Peek is called from %v, want only sch.uvCutoffAtLogin, probe.uvDateOnly, probe.pipDateOnly, probe.Content, probe.ForShell, probe.location, verify.ownSettingsFiles and verify.shellFile", got)
+	if got := callers["Peek"]; !slices.Equal(got, []string{"cmd/sch.uvCutoffAtLogin", "internal/probe.uvDateOnly", "internal/probe.pipDateOnly", "internal/probe.pipDateOnly", "internal/probe.ForShell", "internal/probe.location", "internal/probe.Content", "internal/probe.there", "internal/probe.versionOf", "internal/probe.blockWhy", "internal/verify.pnpmAsked", "internal/verify.ownSettingsFiles", "internal/verify.shellFile"}) {
+		t.Errorf("Peek is called from %v, want only sch.uvCutoffAtLogin, probe.uvDateOnly, probe.pipDateOnly, probe.Content, probe.there, probe.versionOf, probe.blockWhy, verify.pnpmAsked, probe.ForShell, probe.location, verify.ownSettingsFiles and verify.shellFile", got)
 	}
 	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.files", "internal/probe.files", "internal/verify.ownSettingsFiles", "internal/verify.harmlessStart"}) {
 		t.Errorf("Look is called from %v, want only probe.onPath, probe.hasMarker, probe.files, verify.harmlessStart and verify.ownSettingsFiles", got)

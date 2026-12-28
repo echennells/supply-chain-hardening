@@ -7,7 +7,7 @@ with sch's block in it (ZSH1-1; adapted from review 2E-zshenv-1's probe).
 
 A plain run starts each zsh with none of the env layer's variables: with
 sch's block it must see sch's values. A kept run starts it with the
-session's own GOPROXY and GOPRIVATE and an empty NPM_CONFIG_IGNORE_SCRIPTS,
+session's own GOPROXY and GOPRIVATE and an empty NPM_CONFIG_AUDIT,
 which the block must keep (decision 35). compare fails unless every
 invocation has the stock status and stderr and the expected values, the
 tracing options (verbose, xtrace, sourcetrace, -v, -x) excepted, whose
@@ -19,21 +19,21 @@ import subprocess
 import sys
 
 ZSH = "/bin/zsh"
-PR = 'print -r -- "IGN=${NPM_CONFIG_IGNORE_SCRIPTS-unset} GOP=${GOPROXY-unset} PRIV=${GOPRIVATE-unset} MARK"'
+PR = 'print -r -- "AUD=${NPM_CONFIG_AUDIT-unset} GOP=${GOPROXY-unset} PRIV=${GOPRIVATE-unset} MARK"'
 TRACING = ("verbose", "xtrace", "sourcetrace")
 
 
 def env(kept):
     e = {"HOME": "/nonexistent", "PATH": "/usr/bin:/bin", "TERM": "dumb"}
     if kept:
-        e.update({"GOPROXY": "https://goproxy.example.invalid", "GOPRIVATE": "corp.example.invalid", "NPM_CONFIG_IGNORE_SCRIPTS": ""})
+        e.update({"GOPROXY": "https://goproxy.example.invalid", "GOPRIVATE": "corp.example.invalid", "NPM_CONFIG_AUDIT": ""})
     return e
 
 
 def want(kept):
     if kept:
-        return "IGN= GOP=https://goproxy.example.invalid PRIV=corp.example.invalid MARK"
-    return "IGN=true GOP=https://proxy.golang.org,direct PRIV= MARK"
+        return "AUD= GOP=https://goproxy.example.invalid PRIV=corp.example.invalid MARK"
+    return "AUD=true GOP=https://proxy.golang.org,direct PRIV= MARK"
 
 
 def run(kept):

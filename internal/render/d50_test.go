@@ -50,6 +50,27 @@ func withV3Additions(t *testing.T, key string, want []byte) []byte {
 ; upload times. Tested pip 26 releases refused an index without timestamps.
 ; A fixed date needs refreshing. Check direct URL and local installs separately.`
 		updated := strings.Replace(string(want), old, current, 1)
+		// v2's words on the source block: the LiteLLM packages of March 2026
+		// were wheels, and the way out is sch's.
+		for _, r := range [][2]string{
+			{`Blocks the March-2026 LiteLLM / BufferZoneCorp-class attack
+; where setup.py executes arbitrary code at install time. NOT an sdist named
+`, `Blocks a package whose setup.py runs code at install time. NOT an sdist named
+`},
+			{`NOTE: this does NOT cover the October-2026 LiteLLM
+; compromise, which shipped its payload inside the WHEEL (.pth +
+; sitecustomize.py startup hooks) and was unaffected by only-binary. Trade-off:
+`, `NOTE: this does NOT cover the LiteLLM
+; compromises of March and October 2026, which shipped their payload inside the
+; WHEEL (.pth and sitecustomize.py startup hooks, or code run at import). Trade-off:
+`},
+			{`Set pip_only_binary: false to disable.
+`, `For one package: pip install --no-binary=NAME NAME.
+; For all: sch apply without --block-source-builds.
+`},
+		} {
+			updated = strings.Replace(updated, r[0], r[1], 1)
+		}
 		if key == EtcPipConf || updated == string(want) {
 			return []byte(updated)
 		}

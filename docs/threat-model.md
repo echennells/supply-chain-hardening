@@ -10,8 +10,10 @@ for current support and [verification](verify.md) for how to read a result.
 - A release age gate gives maintainers time to find and withdraw a bad
   release. An older release can still be harmful. Check the window and
   whether the tool enforces it for your operation.
-- Limits on install scripts and source builds reduce the code that can
-  run during installation. Code can still run when you use a dependency,
+- Limits on install scripts reduce the code that can run during
+  installation. A project can [approve its own packages](v3/README.md#install-scripts),
+  and pip and uv may build a package from source unless you ask `sch` to
+  refuse that. Code can still run when you use a dependency,
   build the project or start a development tool.
 - Checksum and source settings help determine where dependencies come
   from and whether their contents match expectations. They cannot

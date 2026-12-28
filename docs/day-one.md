@@ -112,7 +112,8 @@ npm install --allow-git=all     # git dependencies anywhere in the tree
 ```
 
 The flag outranks the variable (MEASURED on npm 11.19.1, 2026-11-22); the
-next command is refused again.
+next command is refused again. npm 12 then runs the `prepare` script of that
+dependency without an approval: add `--ignore-scripts` if you do not want that.
 
 ## uv: `uv sync` in your own project fails with "marked as `--no-build`"
 

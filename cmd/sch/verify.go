@@ -556,6 +556,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		Wrappers:               f.opts.Wrappers && !f.homeOnly,
 		HomeOnly:               f.homeOnly,
 		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
+		BlockSourceBuilds:      f.opts.BlockSourceBuilds,
 	}
 	// Alternating scopes can put the same bytes back while a different
 	// record describes the intervening apply. A write must advance the
@@ -588,6 +589,9 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 	}
 	if err := f.scopes.cleanup(ex, rec); err != nil {
 		return "obsolete scope copy retained: " + err.Error(), nil
+	}
+	if hasPrev && prevRec.Intent != nil && prevRec.Intent.BlockSourceBuilds && !wantIntent.BlockSourceBuilds && (prevRec.Intent.HomeOnly || !f.homeOnly) {
+		return "pip and uv may build packages from source again: the apply before this one had --block-source-builds, this one does not", nil
 	}
 	return "", nil
 }
