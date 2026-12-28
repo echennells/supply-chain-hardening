@@ -21,7 +21,7 @@ def snapshot(home):
     return result
 
 
-def run_sch(binary, home, env, *args, refuse=False, expect_exec=None):
+def run_sch(binary, home, env, *args, kept=False, expect_exec=None):
     # Trace before running any reference command. Also catch temporary writes
     # that would disappear before the final snapshot.
     read_only = args[0] in ("preflight", "verify")
@@ -30,11 +30,9 @@ def run_sch(binary, home, env, *args, refuse=False, expect_exec=None):
         cmd = ["strace", "-qq", "-ff", "-s", "512", "-e", "trace=%file,%process,connect",
                "-o", logs + "/trace", binary, *args]
         result = subprocess.run(cmd, cwd=home, env=env, capture_output=True, timeout=50)
-        if refuse:
-            assert result.returncode == 1
-            assert b"would remove managed Composer audit settings" in result.stdout + result.stderr
-        else:
-            assert result.returncode in ((0, 1) if args[0] == "verify" else (0,)), (args, result.returncode)
+        assert result.returncode in ((0, 1) if args[0] == "verify" else (0,)), (args, result.returncode)
+        note = b"left as it is: it holds sch's audit settings"
+        assert (note in result.stdout + result.stderr) == kept, args
         lines = [line for f in Path(logs).glob("trace.*") for line in f.read_text().splitlines()]
         # Check attempted connections before dropping failed syscalls.
         # Local Unix sockets used by the OS are outside this check.
@@ -225,14 +223,15 @@ def check(binary, archive, version, home):
     assert all(r["status"] != "OK" for key, r in unknown.items() if key.startswith("composer "))
     if version == "2.11.4":
         # Replacing the executable must never silently remove existing
-        # protections. Check both the atomic and partial-apply paths.
+        # protections. The file stays, and the rest of the apply goes on.
+        # Check both the atomic and partial-apply paths.
         previous = snapshot(cfg.parent)
         records = {f: f.read_bytes() for f in home.rglob("record.json")}
         assert records
         for command in [("preflight",), ("apply",), ("apply", "--skip-refused")]:
-            run_sch(binary, home, env, *command, "--home-only", "--release-age-hours=72", refuse=True)
+            run_sch(binary, home, env, *command, "--home-only", "--release-age-hours=72", kept=True)
             assert snapshot(cfg.parent) == previous
-            if "--skip-refused" not in command:
+            if command == ("preflight",):
                 assert records == {f: f.read_bytes() for f in home.rglob("record.json")}
     invoke("remove", "--home-only")
     assert not cfg.exists() and snapshot(cfg.parent)[auth] == original
