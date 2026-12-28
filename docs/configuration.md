@@ -9,6 +9,7 @@ and limits for individual package managers.
 | Configure a workstation and the current account | Use the default full scope |
 | Configure only the current account | Add `--home-only` |
 | Change the minimum package age | Set `--release-age-hours` where supported |
+| Refuse packages that pip and uv would build from source | Add `--block-source-builds` ([what it stops](v3/README.md#install-scripts)) |
 | Inspect settings in effect | Run `sch verify` from the target shell |
 | Inspect the recorded home configuration as root | Run `sch verify --home-only` and review [unconfirmed checks](v3/not-confirmed.md) |
 

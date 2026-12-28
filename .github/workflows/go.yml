@@ -160,14 +160,14 @@ jobs:
           [ "$(head -n 1 /private/etc/zshenv)" = "# BEGIN SUPPLY CHAIN HARDENING (managed by sch)" ] || { echo "::error::the block is not first"; exit 1; }
           test ! -e /private/etc/profile.d && test ! -e /private/etc/environment
           zsh -n /private/etc/zshenv
-          get='printf "%s" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"'
+          get='printf "%s" "${NPM_CONFIG_AUDIT-unset}"'
           for inv in "zsh -c" "zsh -l -c" "zsh -i -c" "env -i PATH=/usr/bin:/bin HOME=$HOME zsh -c"; do
             got=$($inv "$get" < /dev/null)
             echo "$inv: $got"
-            [ "$got" = true ] || { echo "::error::$inv does not see NPM_CONFIG_IGNORE_SCRIPTS=true ($got)"; exit 1; }
+            [ "$got" = true ] || { echo "::error::$inv does not see NPM_CONFIG_AUDIT=true ($got)"; exit 1; }
           done
           for inv in "bash -c" "bash -l -c" "sh -c" "zsh --emulate sh -c"; do
-            got=$(env -u NPM_CONFIG_IGNORE_SCRIPTS $inv "$get" < /dev/null)
+            got=$(env -u NPM_CONFIG_AUDIT $inv "$get" < /dev/null)
             echo "$inv: $got"
             [ "$got" = unset ] || { echo "::error::$inv sees the env layer ($got): only zsh reads /etc/zshenv"; exit 1; }
           done

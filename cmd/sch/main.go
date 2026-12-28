@@ -223,6 +223,8 @@ apply and preflight take:
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --fixed-cutoff                your uv.toml and pip.conf get the wait as a date, which only the next apply
                                 moves (default: only where a uv or pip that sch finds needs one)
+  --block-source-builds         have pip and uv refuse packages that they would build from source, which runs
+                                the package's code (default: they may; many packages have no other form)
   --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
   --accept-overwrite PATH       let root replace PATH after a 0600 copy (repeatable)
   --accept-user-overwrite       let the user half replace foreign user configs after a 0600 copy
@@ -318,6 +320,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
 	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in the env layer")
 	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
+	fs.BoolVar(&f.opts.BlockSourceBuilds, "block-source-builds", false, "have pip and uv refuse packages that they would build from source")
 	fs.BoolVar(&f.fixedCutoff, "fixed-cutoff", false, "write the wait of uv and pip as a date in your own files")
 	fs.BoolVar(&f.opts.Wrappers, "wrappers", false, "install wrappers (not built yet)")
 	fs.Var(&accept, "accept-overwrite", "let root replace this file after a 0600 copy")
@@ -913,8 +916,10 @@ func enrichRootOptions(o *root.Options, pr probe.Result, homeOnly bool) string {
 	// Validate would refuse. Root's policy.NpmVersionsFromProbe of this list
 	// gives the same versions, the first one included.
 	var vers []string
+	o.KeepScriptBlock = pr.ScriptBlockWhy != ""
 	for _, v := range pr.NpmVersions {
 		if len(vers) >= 32 {
+			o.KeepScriptBlock = true // root does not hear of the others
 			break
 		}
 		if s := v.String(); !slices.Contains(vers, s) {
@@ -1128,6 +1133,8 @@ func uvCutoffAtLogin(r *trust.Resolver, s render.Settings, f flags) bool {
 func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmHome string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
 	settings := render.Defaults()
 	settings.Decisions.NpmIgnoreExtension = true
+	settings.Decisions.ToolApprovals = true
+	settings.PipOnlyBinary, settings.UVNoBuild = f.opts.BlockSourceBuilds, f.opts.BlockSourceBuilds
 	settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
 	settings.AgentHost = f.opts.AgentHost
 	settings.PythonSafePath = f.opts.PythonSafePath

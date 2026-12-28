@@ -42,8 +42,8 @@ func TestBunAndUVSettingsScope(t *testing.T) {
 			}
 			r, _ := d631Run(t, s)
 			assertCountInvariant(t, r)
-			for k, want := range map[string]string{"bun install age gate": tc.bunAge, "bun install scripts blocked": tc.scripts, age: tc.uvAge, build: tc.build} {
-				if row := findRow(t, r, k); row.Status != want || strings.Contains(row.Detail, "private-marker-928") {
+			for k, want := range map[string]string{"bun install age gate": tc.bunAge, "bun install scripts blocked": StatusWEAK, age: tc.uvAge, build: tc.build} {
+				if row := findRow(t, r, k); row.Status != want || k == "bun install scripts blocked" && strings.Contains(row.Detail, "ignoreScripts = true") != (tc.scripts == weak) || strings.Contains(row.Detail, "private-marker-928") {
 					t.Errorf("%+v want %s", row, want)
 				}
 			}

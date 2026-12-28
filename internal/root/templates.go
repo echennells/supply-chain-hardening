@@ -21,6 +21,8 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 	s := render.Defaults()
 	s.Decisions.NpmIgnoreExtension = true
 	s.Decisions.CutoffAtLogin = true
+	s.Decisions.EnvToolApprovals = true
+	s.PipOnlyBinary, s.UVNoBuild = o.BlockSourceBuilds, o.BlockSourceBuilds
 	s.ReleaseAgeHours = o.ReleaseAgeHours
 	s.AgentHost = o.AgentHost
 	s.PythonSafePath = o.PythonSafePath
@@ -29,6 +31,8 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 	rf := render.Facts{
 		Now:         now,
 		NpmVersions: policy.NpmVersionsFromProbe(o.NpmVersions),
+
+		KeepScriptBlock: o.KeepScriptBlock,
 	}
 	if o.YarnVersion != "" {
 		if v, err := policy.ParseVersion(o.YarnVersion); err == nil {

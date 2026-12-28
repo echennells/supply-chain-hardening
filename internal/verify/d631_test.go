@@ -40,13 +40,14 @@ func pre631(r Row) Row {
 // where set, answers a tool's call before the stubs do and sees the
 // environment verify passes it.
 type d631Setup struct {
-	applyRun     bool
-	hours        int
-	tools        map[string]map[string]string
-	env          map[string]string
-	files, links map[string]string
-	prep         func(tr *testfs.Tree)
-	answer       func(tool string, env []string, args string) (string, bool, bool)
+	applyRun      bool
+	sourceAllowed bool // no --block-source-builds, which is the default
+	hours         int
+	tools         map[string]map[string]string
+	env           map[string]string
+	files, links  map[string]string
+	prep          func(tr *testfs.Tree)
+	answer        func(tool string, env []string, args string) (string, bool, bool)
 	// policy is the trust policy for ownership cases; workDir the working
 	// directory (default /work/ws); ran, where set, gets the path of each
 	// program verify runs (decision 66).
@@ -165,7 +166,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 		wd = ""
 	}
 	opts := Options{
-		ApplyRun: s.applyRun, ReleaseAgeHours: s.hours,
+		ApplyRun: s.applyRun, ReleaseAgeHours: s.hours, blockSource: !s.sourceAllowed,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: uid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {

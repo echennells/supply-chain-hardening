@@ -56,7 +56,7 @@ func TestJSONContractAndTableFormatting(t *testing.T) {
 	}
 	defer r.Close()
 
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r,
 		Allow:    root.DefaultAllowlist(),
 		Policy:   trust.Root(),
@@ -142,7 +142,7 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 	defer r.Close()
 
 	called := false
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r,
 		Allow:    root.DefaultAllowlist(),
 		Policy:   trust.Root(),
@@ -215,7 +215,7 @@ func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
 
 	const envSecret = "ENV_REDIRECT_SECRET_VALUE_777"
 	var sawNpmLogsDir bool
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r,
 		Allow:    root.DefaultAllowlist(),
 		Policy:   trust.Root(),
@@ -356,7 +356,7 @@ func TestNpmrc0600CredentialDoesNotWarn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver:  r,
 		Allow:     root.DefaultAllowlist(),
 		Policy:    trust.Root(),
@@ -384,7 +384,7 @@ func TestScanNodeModulesCatchesNonRootFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver:  r,
 		Allow:     root.DefaultAllowlist(),
 		Policy:    trust.Root(),
@@ -491,7 +491,7 @@ func TestNpmBeforeUnsetVsExplicitAndPlainFailure(t *testing.T) {
 			if env == nil {
 				env = map[string]string{"PATH": "/usr/bin"}
 			}
-			rep := Run(Options{
+			rep := Run(Options{blockSource: true,
 				Resolver: r,
 				Allow:    root.DefaultAllowlist(),
 				Policy:   trust.Root(),
@@ -544,7 +544,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	}
 	defer r.Close()
 
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r,
 		Allow:    root.DefaultAllowlist(),
 		Policy:   trust.Root(),
@@ -604,8 +604,8 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 	if row := findRow(t, rep, "yarn age gate"); row.Status != StatusGAP {
 		t.Fatalf("yarn 4.10.3 2d = %+v; want GAP", row)
 	}
-	if row := findRow(t, rep, "bun install scripts blocked"); row.Status != StatusGAP {
-		t.Fatalf("commented bun ignoreScripts = %+v; want GAP", row)
+	if row := findRow(t, rep, "bun install scripts blocked"); row.Status != StatusWEAK || strings.Contains(row.Detail, "ignoreScripts = true") {
+		t.Fatalf("commented bun ignoreScripts = %+v; want bun's own list", row)
 	}
 	if row := findRow(t, rep, "bun install age gate"); row.Status != StatusWEAK {
 		t.Fatalf("bun minimumReleaseAge 259200 = %+v; want WEAK PRESENT", row)
@@ -642,7 +642,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 	defer r.Close()
 
 	// Case 1: policy=false disables both composer audit and cooldown; pip 26.0 rejects P2D; yarn 4.11.0 accepts "2d".
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r,
 		Allow:    root.DefaultAllowlist(),
 		Policy:   trust.Root(),
@@ -690,7 +690,7 @@ func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
 	}
 
 	// Case 2: COMPOSER_POLICY=1 + COMPOSER_POLICY_COOLDOWN_PERIOD outranks config file.
-	rep2 := Run(Options{
+	rep2 := Run(Options{blockSource: true,
 		Resolver: r,
 		Allow:    root.DefaultAllowlist(),
 		Policy:   trust.Root(),
@@ -771,7 +771,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver:  r,
 			Allow:     root.DefaultAllowlist(),
 			Policy:    trust.Root(),
@@ -797,7 +797,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		rep := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 0, Now: fixedNow})
+		rep := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 0, Now: fixedNow})
 		if row := findRow(t, rep, "npm system config"); row.Status != StatusGAP {
 			t.Fatalf("commented /etc/npmrc = %+v; want GAP", row)
 		}
@@ -825,7 +825,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r,
 			Allow:    root.DefaultAllowlist(),
 			Policy:   trust.Root(),
@@ -907,7 +907,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
@@ -926,7 +926,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 			t.Fatalf("pip unparsed duration = %+v", row)
 		}
 		// Real euid==0 with only Env (missing RunToolFn) must remain in root zero-exec mode.
-		repRoot := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Env: map[string]string{"PATH": "/usr/bin"}})
+		repRoot := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Env: map[string]string{"PATH": "/usr/bin"}})
 		if rr := findRow(t, repRoot, "root zero-exec mode"); rr.Status != StatusWEAK {
 			t.Fatalf("expected root zero-exec mode with single hook: %+v", rr)
 		}
@@ -1016,7 +1016,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{
 				"PATH":                                    "/usr/bin",
@@ -1086,7 +1086,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 		}
 
 		// Same composer {"*": {}} WITHOUT COMPOSER_NO_BLOCKING must STILL be GAP (P2B2-2).
-		repStar := Run(Options{
+		repStar := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
@@ -1100,7 +1100,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 
 		// P2B2-2: short period (60s) + scoped ignore ["acme/a"] must be GAP, not WEAK.
 		tr.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":60,"block":true,"ignore":["acme/a"]}}}}`, 0, 0, 0o644)
-		repShort := Run(Options{
+		repShort := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
@@ -1124,7 +1124,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env:       map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(string, []string, ...string) (string, bool) { t.Fatal("unexpected program"); return "", false },
@@ -1155,7 +1155,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 		if _, trunc := c.scanRootTree("/usr/local/lib/node_modules", 100); !trunc {
 			t.Fatal("expected scanRootTree truncation when directory exceeds depth 4")
 		}
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env:       map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: func(string, []string, ...string) (string, bool) { return "", false },
@@ -1247,7 +1247,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 			t.Fatal("unexpected Composer subprocess")
 			return "", false
 		}
-		repA := Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
+		repA := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
 		if row := findRow(t, repA, "composer publish-age gate"); row.Status != StatusGAP {
 			t.Fatalf("case (a) active XDG wildcard = %+v; want GAP", row)
 		}
@@ -1260,7 +1260,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		tr2.File("/home/u/.config/composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r2, _ := trust.Open(tr2.Root)
 		defer r2.Close()
-		repB := Run(Options{Resolver: r2, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
+		repB := Run(Options{blockSource: true, Resolver: r2, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: compStub})
 		if row := findRow(t, repB, "composer config in effect"); row.Status != StatusOK {
 			t.Fatalf("case (b) valid XDG config with empty ~/.composer = %+v; want OK", row)
 		}
@@ -1273,7 +1273,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		tr3.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r3, _ := trust.Open(tr3.Root)
 		defer r3.Close()
-		repC := Run(Options{
+		repC := Run(Options{blockSource: true,
 			Resolver: r3, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env:       map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: compStub,
@@ -1291,7 +1291,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		tr4.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r4, _ := trust.Open(tr4.Root)
 		defer r4.Close()
-		repD := Run(Options{
+		repD := Run(Options{blockSource: true,
 			Resolver: r4, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env:       map[string]string{"PATH": "/usr/bin"},
 			RunToolFn: compStub,
@@ -1310,7 +1310,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 		tr5.File("/home/u/.composer/config.json", `{"config":{"policy":{"cooldown":{"period":172800,"block":true}}}}`, 0, 0, 0o644)
 		r5, _ := trust.Open(tr5.Root)
 		defer r5.Close()
-		repE := Run(Options{
+		repE := Run(Options{blockSource: true,
 			Resolver: r5, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow,
 			Env:       map[string]string{"PATH": "/usr/bin", "XDG_CACHE_HOME": ""},
 			RunToolFn: compStub,
@@ -1361,7 +1361,7 @@ func TestRound3RegressionFixes(t *testing.T) {
 			{"npm_config_minimum_release_age_exclude", "*", "pnpm age gate", StatusGAP},
 			{"npm_config_minimum_release_age_exclude", "evil-pkg", "pnpm age gate", StatusWEAK},
 		} {
-			rep := Run(Options{
+			rep := Run(Options{blockSource: true,
 				Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", WorkDir: "/home/u/proj", Now: fixedNow,
 				Env:       map[string]string{"PATH": "/usr/bin", tc.key: tc.val},
 				RunToolFn: stub,
@@ -1406,7 +1406,7 @@ func TestRootUVSettingScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Close()
-			rep := Run(Options{
+			rep := Run(Options{blockSource: true,
 				Resolver: r,
 				Allow:    root.DefaultAllowlist(),
 				Policy:   trust.Root(),

@@ -40,7 +40,7 @@ exactly what each one sees and what it does not.
              not; zsh -n passes on the file. Every variable of sch's block,
              in the file and in each zsh, has its value from ENV_WANT, and
              the block has no other (ZSH1-10); a zsh started with its own
-             GOPRIVATE and an empty NPM_CONFIG_IGNORE_SCRIPTS keeps both
+             GOPRIVATE and an empty NPM_CONFIG_AUDIT keeps both
              (decision 35). Skipped on Linux
   roundtrip  apply then sch remove: the snapshot equals the first, except a
              file's mode where remove's own rule narrows it, and noise the
@@ -486,7 +486,7 @@ def cmd_login(a):
 ZSHENV = "/private/etc/zshenv"
 MAC_PIP_DIR = "/Library/Application Support/pip"
 # env, then "VALUE|HOST" on the last line (env_seen).
-ENV_PROBE = 'env; printf "%s|%s\\n" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}" "${ES_HOST_ZSHENV-unset}"'
+ENV_PROBE = 'env; printf "%s|%s\\n" "${NPM_CONFIG_AUDIT-unset}" "${ES_HOST_ZSHENV-unset}"'
 # Decision 33: (invocation, flags, the environment: the account's, an empty
 # one, or the account's with values of the session's own that decision 35
 # keeps, ENV_OWN); zsh reads /etc/zshenv in each, bash and sh in none.
@@ -495,13 +495,13 @@ ENV_SHELLS = [("zsh login", ["/bin/zsh", "-l", "-c"], False), ("zsh interactive"
               ("zsh kept", ["/bin/zsh", "-c"], "kept"),
               ("bash login", ["/bin/bash", "-l", "-c"], False), ("bash command", ["/bin/bash", "-c"], False),
               ("sh login", ["/bin/sh", "-l", "-c"], False)]
-ENV_OWN = {"GOPRIVATE": "corp.example.invalid", "NPM_CONFIG_IGNORE_SCRIPTS": ""}
+ENV_OWN = {"GOPRIVATE": "corp.example.invalid", "NPM_CONFIG_AUDIT": ""}
 # ZSH1-10: the env layer's variables and values at the scenarios' window (48
 # hours, no agent host), written down here rather than read from sch. Those
 # of ENV_MAYBE depend on the npm version found (render's tiers); the pip
 # cutoff on the day (judged in env_value_bad).
 ENV_WANT = {
-    "NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_AUDIT": "true", "NPM_CONFIG_SAVE_EXACT": "true",
+    "NPM_CONFIG_AUDIT": "true", "NPM_CONFIG_SAVE_EXACT": "true",
     "NPM_CONFIG_FUND": "false", "NPM_CONFIG_UPDATE_NOTIFIER": "false",
     "pnpm_config_minimum_release_age": "2880", "pnpm_config_minimum_release_age_exclude": "[]",
     "pnpm_config_minimum_release_age_strict": "true",  # decision 50
@@ -516,7 +516,7 @@ ENV_WANT = {
     "COMPOSER_POLICY_COOLDOWN_PERIOD": "172800", "COMPOSER_POLICY_COOLDOWN_BLOCK": "1",
     "POETRY_SOLVER_MIN_RELEASE_AGE": "2", "BUNDLE_COOLDOWN": "2", "DOTNET_NUGET_SIGNATURE_VERIFICATION": "true",
 }
-ENV_MAYBE = {"NPM_CONFIG_MIN_RELEASE_AGE": "2", "NPM_CONFIG_ALLOW_GIT": "none"}
+ENV_MAYBE = {"NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_MIN_RELEASE_AGE": "2", "NPM_CONFIG_ALLOW_GIT": "none"}
 ZSH_FILL = re.compile(r"""\[ -n "\$\{([A-Za-z_][A-Za-z0-9_]*)\+x\}" \] \|\| export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'""")
 # A cutoff that zsh counts at login (decision 82). The value is the date of the
 # apply, for a Mac without date(1).
@@ -1315,10 +1315,10 @@ def judge_envlayer(st):
         if rc != 0:
             bad.append([key, "rc %d" % rc])
         elif zsh and want and val != ("" if kept else "true"):
-            bad.append([key, "NPM_CONFIG_IGNORE_SCRIPTS is %r: zsh did not get the block in /etc/zshenv%s" % (
+            bad.append([key, "NPM_CONFIG_AUDIT is %r: zsh did not get the block in /etc/zshenv%s" % (
                 val, ", or did not keep the session's empty value (decision 35)" if kept else "")])
         elif (not zsh or not want) and val != ("" if kept else "unset"):
-            bad.append([key, "NPM_CONFIG_IGNORE_SCRIPTS is %s where no env layer is read" % val])
+            bad.append([key, "NPM_CONFIG_AUDIT is %s where no env layer is read" % val])
         elif zsh and st["scenario"] == "main" and host != "1":
             bad.append([key, "the host's own line in /etc/zshenv no longer runs (ES_HOST_ZSHENV %s)" % host])
         elif zsh and want and blk:
@@ -1513,7 +1513,7 @@ def judge(out, allow):
         # the env layer's variable (but the one zsh kept starts with), and
         # only zsh runs the host's /etc/zshenv.
         if rc != 0 or val != ("" if key.endswith(" zsh kept") else "unset") or host != ("1" if st["scenario"] == "main" and " zsh " in key else "unset"):
-            ctl.append([key, "before the run: rc %d, NPM_CONFIG_IGNORE_SCRIPTS %s, ES_HOST_ZSHENV %s" % (rc, val, host)])
+            ctl.append([key, "before the run: rc %d, NPM_CONFIG_AUDIT %s, ES_HOST_ZSHENV %s" % (rc, val, host)])
     for p, should in writers_control(st["plant"]["trapdir"]).items():
         tried = {a: ok for a, ok in st["W0"].get(p, {}).items() if ok is not None}
         if not tried:
@@ -1899,11 +1899,11 @@ MUTANTS.update({
         ("internal/root/envlayer.go", "\tif zshenvLayer {\n\t\treturn []step{{op: OpMergeEnv,",
          "\tif zshenvLayer {\n\t\treturn nil\n\t}\n\tif zshenvLayer {\n\t\treturn []step{{op: OpMergeEnv,"),
     ]),
-    # Review 2E-zshenv-1's x1: the block keeps NPM_CONFIG_IGNORE_SCRIPTS
+    # Review 2E-zshenv-1's x1: the block keeps NPM_CONFIG_AUDIT
     # only (envlayer: the other variables are not in it, ZSH1-10).
     "zshenv-one-var": (("darwin",), "envlayer", [
         ("internal/render/render.go", "\t\tline, err := envfile.FillLine(name, val)\n",
-         "\t\tif name != \"NPM_CONFIG_IGNORE_SCRIPTS\" {\n\t\t\tcontinue\n\t\t}\n\t\tline, err := envfile.FillLine(name, val)\n"),
+         "\t\tif name != \"NPM_CONFIG_AUDIT\" {\n\t\t\tcontinue\n\t\t}\n\t\tline, err := envfile.FillLine(name, val)\n"),
     ]),
     # Review 2E-zshenv-1's x4: the block turns the Go checksum database off
     # (envlayer: GOSUMDB is not the env layer's value, ZSH1-10).

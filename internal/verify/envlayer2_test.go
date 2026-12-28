@@ -32,7 +32,7 @@ func envLayerRunFiles(t *testing.T, files map[string]string, env map[string]stri
 		t.Fatal(err)
 	}
 	defer r.Close()
-	return Run(Options{
+	return Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: env,
 		RunToolFn: func(string, []string, ...string) (string, bool) { return "", false },

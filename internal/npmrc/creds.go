@@ -407,7 +407,7 @@ func EffectiveIgnoreScripts(data []byte) (val, ok bool) {
 			case "false", "null", "":
 				seen, val = true, false
 			default:
-				return false, false
+				seen, val = true, readsTrue(v) // such as 1 and yes
 			}
 		} else if lk == "no-ignore-scripts" {
 			if isArr {

@@ -135,6 +135,8 @@ def answer(rows, named=False):
 
 def check_named(rows, name):
     for gate in PIP_ROWS:
+        if gate == PIP_ROWS[1] and rows[gate]["status"] == "N/A":
+            continue  # source builds are allowed, so no setting can be changed
         found = START_FILES.search(rows[gate]["detail"])
         assert found and name in (found[1] or found[2]) and rows[gate]["status"] != "OK", rows[gate]
 
@@ -222,7 +224,7 @@ def experiment(label, mode, expected):
     assert expected == "native" or version == expected
     supports = int(version.split(".")[0]) >= 26
     result = dict(image=label, mode=mode, version=version, package=expected)
-    opts = ["--home-only", "--release-age-hours=168"]
+    opts = ["--home-only", "--release-age-hours=168", "--block-source-builds"]
 
     def verify(session, *, expect_install_override=False):
         rows = run_sch("/opt/sch", home, session, "verify", "--json", "--release-age-hours=168")

@@ -698,7 +698,7 @@ func TestHeaderAccessChild(t *testing.T) {
 		t.Fatal("unexpected helper directory decision")
 	}
 	asked := false
-	rep := Run(Options{
+	rep := Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(testfs.UID), EUID: testfs.UID,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work", Hostname: "h", Now: fixedNow,
 		Env: map[string]string{"PATH": "/usr/bin:/opt/bin"},

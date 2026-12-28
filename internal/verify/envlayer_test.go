@@ -43,7 +43,7 @@ func envLayerRun(t *testing.T, zshenv string, euid int, env map[string]string) R
 		t.Fatal(err)
 	}
 	defer r.Close()
-	return Run(Options{
+	return Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: euid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: env,
 		RunToolFn: func(string, []string, ...string) (string, bool) { return "", false },
@@ -194,7 +194,7 @@ func TestZSH1_2VerifyShowsTheLayerAsAGap(t *testing.T) {
 			tr.File(root.RecordDir+"/"+root.RecordName,
 				`{"schema":"sch.root-record/v1","intent":{"applied_at":"2026-12-08T00:00:00Z","release_age_hours":48,"env_layer":true,"home_only":false},"files":{}}`, 0, 0, 0o644)
 		}
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: euid,
 			Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow,
 			Env:       map[string]string{"PATH": "/usr/bin", "SHELL": "/bin/zsh", "NPM_CONFIG_IGNORE_SCRIPTS": "true", "GOTOOLCHAIN": "local"},

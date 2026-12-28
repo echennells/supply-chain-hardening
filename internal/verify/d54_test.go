@@ -343,7 +343,7 @@ func d54RunFiles(t *testing.T, tools map[string]map[string]string, env, files ma
 	defer r.Close()
 	e := map[string]string{"PATH": "/usr/bin"}
 	maps.Copy(e, env)
-	return Run(Options{
+	return Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {

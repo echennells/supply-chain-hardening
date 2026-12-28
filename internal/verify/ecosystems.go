@@ -119,7 +119,31 @@ func (c *runCtx) checkNpm() {
 		}
 	}
 	ignoreScripts, hasIgnore := npmBoolSetting(cfg, parsedJSON, cfgText, "ignore-scripts")
+	// Decision 83: npm 12 and later run only the scripts that the project
+	// lists in allowScripts, unless this setting has them all run.
+	runsAll, hasRunsAll := npmBoolSetting(cfg, parsedJSON, cfgText, "dangerously-allow-all-scripts")
+	ownList := ver != nil && policy.NpmBlocksScripts([]policy.Version{ver}) && hasIgnore && !ignoreScripts
+	var allowAllEnv []string // npm passes over an empty one
+	for _, k := range envSpellings(c.env, "npm_config_dangerously_allow_all_scripts") {
+		if v := strings.TrimSpace(c.env[k]); v != "" && !strings.EqualFold(v, "false") {
+			allowAllEnv = append(allowAllEnv, k)
+		}
+	}
 	switch {
+	case ownList && len(allowAllEnv) > 0:
+		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
+			fmt.Sprintf("npm %s: %s lets every install script run (value omitted); unset it", verStr, envNameList(allowAllEnv)), rowMeta{class: ClassConfig})
+	case ownList && hasRunsAll && !runsAll:
+		c.report.add(StatusOK, EvidenceParsed, "npm lifecycle scripts blocked",
+			fmt.Sprintf("npm %s runs an install script of a dependency only if the project approves it", verStr), rowMeta{})
+		c.checkOtherCopies("npm", "npm lifecycle scripts blocked")
+		if _, bin, where := c.sessionCopy("pnpm"); bin == "" && where == "" {
+			c.checkOtherCopies("pnpm", "npm lifecycle scripts blocked")
+		}
+	case ownList && runsAll:
+		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
+			"npm reports dangerously-allow-all-scripts=true; "+c.npmFix("npm_config_dangerously_allow_all_scripts", "take it out of the npmrc that sets it"),
+			rowMeta{class: ClassConfig})
 	case len(badIgnoreEnv) > 0:
 		c.report.add(StatusGAP, EvidenceParsed, "npm lifecycle scripts blocked",
 			fmt.Sprintf("caller environment overrides ignore-scripts via %s (value omitted); unset it or re-source the env layer", envNameList(badIgnoreEnv)),
@@ -264,6 +288,7 @@ func (c *runCtx) checkNpm() {
 			c.limitGate("npm lifecycle scripts blocked", StatusWEAK, reason)
 		}
 	}
+	c.checkPin(npmHandOver, bin, ver, hasIgnore && ignoreScripts)
 }
 
 // npmFix is what helps where npm's settings do not protect. verify asks npm
@@ -568,11 +593,14 @@ func (c *runCtx) checkPnpm() {
 		}
 	}
 	isOut, isOK := c.runPnpm(bin, "config", "get", "ignore-scripts")
-	if len(badPnpmIgnoreEnv) > 0 {
+	blocked := isOK && strings.EqualFold(strings.TrimSpace(firstLine(isOut)), "true")
+	if !blocked && isOK && policy.PnpmBlocksScripts(&ver) {
+		c.checkPnpmApprovals(bin, verStr)
+	} else if len(badPnpmIgnoreEnv) > 0 {
 		c.report.add(StatusGAP, EvidenceParsed, "pnpm lifecycle scripts blocked",
 			fmt.Sprintf("pnpm %s: caller environment overrides ignore-scripts via %s (value omitted)", verStr, envNameList(badPnpmIgnoreEnv)),
 			rowMeta{class: ClassConfig})
-	} else if isOK && strings.EqualFold(strings.TrimSpace(firstLine(isOut)), "true") {
+	} else if blocked {
 		c.report.add(StatusOK, EvidenceParsed, "pnpm lifecycle scripts blocked",
 			fmt.Sprintf("pnpm %s reports ignore-scripts=true", verStr), rowMeta{})
 	} else {
@@ -699,6 +727,36 @@ func (c *runCtx) checkPnpm() {
 	}
 
 	c.checkPnpmSettings(bin)
+	c.checkPin(pnpmHandOver, bin, ver, blocked)
+}
+
+// checkPnpmApprovals grades the scripts of pnpm 10 and later where nothing
+// blocks them all: these run only the ones that the project approves, unless
+// dangerouslyAllowAllBuilds has them all run (decision 83).
+func (c *runCtx) checkPnpmApprovals(bin, verStr string) {
+	const row = "pnpm lifecycle scripts blocked"
+	for _, name := range []string{"pnpm_config_dangerously_allow_all_builds", "npm_config_dangerously_allow_all_builds"} {
+		for _, k := range envSpellings(c.env, name) {
+			if !strings.EqualFold(strings.TrimSpace(c.env[k]), "false") {
+				c.report.add(StatusGAP, EvidenceParsed, row,
+					fmt.Sprintf("pnpm %s: %s lets every install script run (value omitted)", verStr, envNameList([]string{k})), rowMeta{class: ClassConfig})
+				return
+			}
+		}
+	}
+	out, ok := c.runPnpm(bin, "config", "get", "dangerously-allow-all-builds")
+	switch v := strings.TrimSpace(firstLine(out)); {
+	case ok && (v == "" || v == "undefined" || strings.EqualFold(v, "false")):
+		c.report.add(StatusOK, EvidenceParsed, row,
+			fmt.Sprintf("pnpm %s runs an install script of a dependency only if the project approves it", verStr), rowMeta{})
+		c.checkOtherCopies("pnpm", row)
+	case ok:
+		c.report.add(StatusGAP, EvidenceParsed, row,
+			fmt.Sprintf("pnpm %s reports dangerously-allow-all-builds, which lets every install script run", verStr), rowMeta{class: ClassConfig})
+	default:
+		c.report.add(StatusGAP, EvidenceParsed, row,
+			fmt.Sprintf("pnpm %s did not say whether every install script may run", verStr), rowMeta{class: ClassConfig})
+	}
 }
 
 // ---- 4. bun ----
@@ -732,8 +790,9 @@ func (c *runCtx) checkBun() {
 			fmt.Sprintf("bun %s and %s sets ignoreScripts = true (bun has no config readback; file presence only)", verStr, trust.Quote(bunPath)),
 			rowMeta{})
 	default:
-		c.report.add(StatusGAP, EvidencePresent, "bun install scripts blocked",
-			fmt.Sprintf("%s missing ignoreScripts = true", trust.Quote(bunPath)), rowMeta{class: ClassConfig})
+		// Decision 83: bun has no setting that lets every script run.
+		c.report.add(StatusWEAK, EvidenceStatic, "bun install scripts blocked",
+			fmt.Sprintf("bun %s runs an install script of a dependency only if the project trusts it or bun's own list has it (from its version; bun has no config readback)", verStr), rowMeta{})
 	}
 
 	wantSec := policy.BunMinReleaseAgeSeconds(c.wantHours)
@@ -950,7 +1009,9 @@ func (c *runCtx) checkUVSettings(layers uvLayers, verStr string) {
 	// UV_NO_BUILD=false cannot unset a file restriction. The flag alone
 	// cannot prove uv pip blocks builds either (uv 0.13.15).
 	build, _ := layers.setting("no-build")
-	if build.values["no-build"] == "true" {
+	if !c.wantNoSource && build.values["no-build"] != "true" {
+		c.report.add(StatusNA, EvidenceByDesign, "uv sdist builds blocked", sourceBuildsAllowed, rowMeta{})
+	} else if build.values["no-build"] == "true" {
 		c.report.add(StatusWEAK, EvidencePresent, "uv sdist builds blocked",
 			fmt.Sprintf("%s sets no-build = true (file presence check)", trust.Quote(build.path)), rowMeta{})
 	} else {
@@ -1393,6 +1454,8 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 		return true, ""
 	}
 	switch {
+	case !c.wantNoSource && !(cfgOK && len(cfgOut) < probe.ToolOutputLimit && len(onlyBinEnvBad)+len(noBinEnvBad) == 0 && pipBlocksIndexSources(cfgOut)):
+		c.report.add(StatusNA, EvidenceByDesign, "pip source-build blocking", sourceBuildsAllowed, rowMeta{})
 	case len(onlyBinEnvBad) > 0:
 		c.report.add(StatusGAP, EvidenceStatic, "pip source-build blocking",
 			"caller environment overrides only-binary via "+envNameList(onlyBinEnvBad)+" (value omitted)", rowMeta{class: ClassConfig})

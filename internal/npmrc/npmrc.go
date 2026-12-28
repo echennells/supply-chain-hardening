@@ -52,6 +52,9 @@ const (
 	End         = "; <<< supply-chain-hardening"
 	header      = "; These lines are rewritten on every run. Your own settings go below them."
 	managedBy   = "; Managed by "
+	// The first lines of the files that an earlier version wrote whole.
+	roleHeader   = managedBy + "ansible-supply-chain-security"
+	actionHeader = managedBy + "supply-chain-harden action"
 )
 
 // Result is a merge's outcome.
@@ -65,7 +68,8 @@ type Result struct {
 	// Notes are v2's, in order and each once: "removed <key>" (a line of the
 	// user's for that key was taken out), "stricter min-release-age" (a
 	// user's longer window stays and beats the block's), and "unsure line <n>,
-	// ..." (a line that stays and may set or defeat one of the block's keys).
+	// ..." (a line that stays and may set or defeat one of the block's keys);
+	// v3 adds KeptScriptBlock and NowApproves.
 	Notes []string
 	// Removed are the keys of the "removed" notes.
 	Removed []string
@@ -99,6 +103,11 @@ type Options struct {
 	// pattern text; rule 1.9) for kept min-release-age-exclude lines holding
 	// a "*" wildcard glob (checkpoint 2 item 27).
 	WarnWildcardExclude bool
+	// KeepOwnScriptBlock keeps a line of the user's with which npm runs no
+	// install script at all, whatever the block says now: the block can leave
+	// the scripts to a project's approvals, at this apply or at a later one
+	// (decision 83). It adds the notes KeptScriptBlock and NowApproves.
+	KeepOwnScriptBlock bool
 }
 
 // Merge merges settings (the npmrc settings v2 renders from templates/npmrc.j2:
@@ -142,13 +151,13 @@ func MergeWithOptions(existing []byte, exists bool, settings []byte, opts Option
 		s := "\n" + strings.ReplaceAll(cur, "\r", "") + "\n"
 		switch {
 		case strings.Contains(s, "\n"+BeginPrefix):
-		case strings.Contains(s, "\n; Managed by ansible-supply-chain-security\n"):
+		case strings.Contains(s, "\n"+roleHeader+"\n"):
 			old = "role"
-		case strings.Contains(s, "\n; Managed by supply-chain-harden action\n"):
+		case strings.Contains(s, "\n"+actionHeader+"\n"):
 			old = "action"
 		}
 	}
-	notes, keep, cut, err := scan(cur, want, intact, old, opts.RemoveBefore)
+	notes, keep, cut, err := scan(cur, want, intact, old, opts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -167,6 +176,9 @@ func MergeWithOptions(existing []byte, exists bool, settings []byte, opts Option
 		}
 	}
 	r.Copy = len(r.Removed) > 0 || cut
+	if opts.KeepOwnScriptBlock && StopsBlocking(existing, r.Content) {
+		r.Notes = append(r.Notes, NowApproves)
+	}
 	r.Unchanged = exists && string(r.Content) == bomText+cur
 	return r, nil
 }
@@ -359,13 +371,15 @@ type scanner struct {
 	skip         bool            // inside the intact block
 	loose        bool            // a block that was not intact began: our comments go too
 	npm          npmSection
-	stricter     bool // the line kept is a stricter min-release-age
+	stricter     bool // the line kept is a stricter min-release-age, or an own script block
 	cut          bool // a line went that names no key (too deep to read): copy the file
 	removeBefore bool // Options.RemoveBefore
+	keepOwn      bool // Options.KeepOwnScriptBlock
+	past         bool // the end of sch's block was seen
 }
 
-func scan(content, want string, intact bool, old string, removeBefore bool) (notes []string, keep string, cut bool, err error) {
-	s := &scanner{intact: intact, old: old, removeBefore: removeBefore, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
+func scan(content, want string, intact bool, old string, opts Options) (notes []string, keep string, cut bool, err error) {
+	s := &scanner{intact: intact, old: old, removeBefore: opts.RemoveBefore, keepOwn: opts.KeepOwnScriptBlock, keys: " ", vals: map[string]bool{}, body: map[string]bool{}, seen: " ", noted: map[string]bool{}}
 	for _, l := range strings.Split(want, "\n") {
 		s.body[l] = true
 		if l == "" || l[0] == ';' || l[0] == '#' {
@@ -538,7 +552,7 @@ func (s *scanner) dropV2(seg string) bool {
 		return true
 	}
 	if seg == End {
-		s.skip = false
+		s.skip, s.past = false, true
 		return true
 	}
 	if s.skip {
@@ -635,6 +649,13 @@ func (s *scanner) dropV2(seg string) bool {
 		return true
 	}
 	if arr == "0" {
+		if s.keepOwn && k == scriptKey && s.old == "" && (s.past || !s.loose) && readsTrue(v) {
+			if s.vals[noScriptBlock] {
+				s.note(KeptScriptBlock)
+			}
+			s.stricter = true
+			return false
+		}
 		// the same setting the block has: nothing of the user's is lost
 		if s.vals[k+"="+v] {
 			s.seen += k + " "
@@ -681,6 +702,29 @@ func (s *scanner) blockValue(key string) string {
 		}
 	}
 	return ""
+}
+
+const (
+	scriptKey     = "ignore-scripts"
+	noScriptBlock = scriptKey + "=false"
+	// KeptScriptBlock is the note on an own block of every script that stays.
+	KeptScriptBlock = "your own ignore-scripts stays, so npm runs no install script, not even one that a project approves"
+	// NowApproves is the note on a file that blocked them all and now does not.
+	NowApproves = "npm now runs the install scripts that a project approves. To block those too, add ignore-scripts=true below sch's lines"
+)
+
+// readsTrue: npm reads the value of a yes-or-no setting as yes (nopt: a number
+// but 0, and each word but false and null; MEASURED, npm 12.2.3). A ${VAR} is
+// not known.
+func readsTrue(v string) bool {
+	if v = jsTrim(v); v == "" || v == "false" || v == "null" || strings.Contains(v, "${") {
+		return false
+	}
+	if f, err := strconv.ParseFloat(v, 64); err == nil {
+		return f != 0
+	}
+	n, err := strconv.ParseInt(v, 0, 64)
+	return err != nil || n != 0
 }
 
 // varKey: a key with ${VAR} in it, which npm expands. Kept; noted when what it

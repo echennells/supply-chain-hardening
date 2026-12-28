@@ -32,7 +32,7 @@ func TestXR1RecordHashesRow(t *testing.T) {
 		t.Fatalf("apply: %+v", rs)
 	}
 	asRoot := func() Report {
-		return Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 0, Now: fixedNow})
+		return Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 0, Now: fixedNow})
 	}
 	rep := asRoot()
 	assertCountInvariant(t, rep)
@@ -46,7 +46,7 @@ func TestXR1RecordHashesRow(t *testing.T) {
 		t.Fatalf("root, /etc/npmrc changed: %+v", row)
 	}
 	// Any other account: the private one is named, not judged.
-	rep = Run(Options{Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(testfs.UID), EUID: testfs.UID, Home: "/home/u",
+	rep = Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(testfs.UID), EUID: testfs.UID, Home: "/home/u",
 		Now: fixedNow, Env: map[string]string{"PATH": "/usr/bin"}, RunToolFn: func(string, []string, ...string) (string, bool) { return "", false }})
 	assertCountInvariant(t, rep)
 	row := findRow(t, rep, "hardening run record hashes")

@@ -6,8 +6,9 @@ Give it this file, or the rules in it; nothing installs or loads it for you.
 ## What the hardening is
 
 The package managers on this host treat a package differently before it runs. Where the
-tool supports it, releases newer than the age window are refused, install scripts are
-skipped, and pip and uv refuse source builds from an index. Not every tool: Go, Maven, Gradle and NuGet
+tool supports it, releases newer than the age window are refused, and an install script
+runs only if the project approves the package, or not at all. On some hosts pip and uv
+refuse source builds. Not every tool: Go, Maven, Gradle and NuGet
 have no age gate here, and Cargo's and Ruby's build scripts still run. It is not a sandbox. You run as the same user and could undo every setting,
 which is why the rules below ask you not to. If your user asks what it protects against
 and what it does not, the honest answer is in [threat-model.md](threat-model.md).
@@ -15,10 +16,10 @@ and what it does not, the honest answer is in [threat-model.md](threat-model.md)
 ## What a refusal looks like
 
 Package managers on this host refuse some installs on purpose: releases newer
-than the age window (48 hours by default), source builds, npm git dependencies,
+than the age window (48 hours by default), npm git dependencies, on some hosts source builds,
 and, for Yarn and cargo, an install that would change the lockfile.
-Install scripts are skipped silently. A refusal usually does not mention this
-project. It looks like one of these:
+npm 11 and older skip install scripts silently. npm 12, pnpm and Bun name the package.
+A refusal usually does not mention this project. It looks like one of these:
 
 - npm `ETARGET ... with a date before` or `EALLOWGIT`; a native module that
   installs and then fails when it is loaded (`Could not locate the bindings file`)

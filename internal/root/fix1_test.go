@@ -5,9 +5,11 @@ package root
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
@@ -90,6 +92,65 @@ func TestMergeNewFileIsOurs(t *testing.T) {
 	for _, p := range []string{"/etc/npmrc", "/usr/etc/npmrc", "/etc/environment"} {
 		if got := ownerOf(t, tr, p); got != (owner{0o644, 0, 0}) {
 			t.Fatalf("%s: %+v; want 0644 0:0", p, got)
+		}
+	}
+}
+
+// npm config set --location=global takes the comments out of a file, and sch's
+// marks with them. The next apply puts them back, instead of keeping its own
+// ignore-scripts=true as somebody else's (decision 83). CONTROL: a block that
+// was there before sch.
+func TestMergeNpmrcMarksPutBack(t *testing.T) {
+	const reg, own = "registry=https://r.example/\n", "ignore-scripts=true\n"
+	for _, c := range []struct {
+		before, from, to, below string
+		untracked               bool // the record does not have the file
+	}{
+		{below: reg},
+		{below: reg, untracked: true},
+		{before: "color=false\n", below: "color=false\n" + reg},
+		{from: "audit=true\n", to: "audit=false\n", below: reg},
+		{before: own + "color=false\n", below: own + "color=false\n"},
+	} {
+		tr, ex := hostTree(t)
+		tr.Dirs("/usr", "/usr/etc")
+		if c.before != "" {
+			tr.File("/usr/etc/npmrc", c.before, 0, 0, 0o644)
+		}
+		o := Options{ReleaseAgeHours: 48, Configs: true, EnvLayer: true, NpmGlobalPath: "/usr/etc/npmrc"}
+		apply := func() string {
+			t.Helper()
+			for _, r := range ex.Apply(context.Background(), o, Facts{Now: fixedTestNow}) {
+				if r.Outcome == report.Refused {
+					t.Fatalf("refused %s: %s", r.Dest, r.Detail)
+				}
+			}
+			text, _ := tr.Read("/usr/etc/npmrc")
+			return text
+		}
+		first := apply()
+		if !strings.HasPrefix(c.before, own) {
+			var kept strings.Builder
+			for l := range strings.Lines(first) {
+				if !strings.HasPrefix(l, ";") {
+					kept.WriteString(l)
+				}
+			}
+			if c.untracked {
+				tr, ex = hostTree(t)
+				tr.Dirs("/usr", "/usr/etc")
+			}
+			tr.File("/usr/etc/npmrc", strings.Replace(kept.String(), c.from, c.to, 1)+reg, 0, 0, 0o644)
+		}
+		got := apply()
+		if _, below, _ := strings.Cut(got, npmrc.End+"\n"); !npmrc.Marked([]byte(got)) || below != c.below {
+			t.Errorf("%+v:\n%s", c, got)
+		}
+		if copies, _ := filepath.Glob(filepath.Join(tr.Root, "usr/etc/npmrc.*")); c.untracked && len(copies) != 1 {
+			t.Errorf("%+v: copies %q", c, copies)
+		}
+		if again := apply(); again != got {
+			t.Errorf("%+v: the next apply changes it:\n%s", c, again)
 		}
 	}
 }

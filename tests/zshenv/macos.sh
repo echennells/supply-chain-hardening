@@ -140,8 +140,8 @@ check "env -i zsh -c" "$T/z-n.env" || fail "env -i zsh -c lacks a value"
 grep -qxF 'pnpm_config_minimum_release_age_strict=true' "$T/z-n.env" || fail "decision 50: env -i zsh -c lacks pnpm_config_minimum_release_age_strict=true"
 clean env "${own[@]}" /bin/zsh -c 'unset GOPROXY UV_LINK_MODE; zsh -c env' > "$T/z-u.env" < /dev/null
 check "unset, then a child zsh" "$T/z-u.env" GOPRIVATE=git.example.invalid NPM_CONFIG_IGNORE_SCRIPTS=false || fail "a variable unset in the session was not filled in again"
-got=$(env -i PATH=/usr/bin:/bin NPM_CONFIG_IGNORE_SCRIPTS= /bin/zsh -c 'printf "[%s]" "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"' < /dev/null)
-[ "$got" = "[]" ] || fail "an empty NPM_CONFIG_IGNORE_SCRIPTS became $got"
+got=$(env -i PATH=/usr/bin:/bin NPM_CONFIG_AUDIT= /bin/zsh -c 'printf "[%s]" "${NPM_CONFIG_AUDIT-unset}"' < /dev/null)
+[ "$got" = "[]" ] || fail "an empty NPM_CONFIG_AUDIT became $got"
 
 echo "== launchd jobs (as a GUI app is started)"
 for j in env zsh; do
@@ -260,7 +260,7 @@ rc=0; "$SCH" apply > "$T/z-cr.txt" 2>&1 || rc=$?
 grep -F '/etc/zshenv' "$T/z-cr.txt"
 [ "$rc" -eq 0 ] && grep -E '^kept +merge_env +/etc/zshenv: ' "$T/z-cr.txt" | grep -qF "sch's block from an earlier apply is still in it, with that apply's values, and in force for every zsh that reads the file" &&
   grep -qF "note: on macOS this apply did not write the env layer" "$T/z-cr.txt" && ! grep -qxF "$KEPT" "$T/z-cr.txt" || fail "the re-apply after a host edit does not say the old block is in force"
-got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"' < /dev/null)
+got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${NPM_CONFIG_AUDIT-unset}"' < /dev/null)
 [ "$got" = true ] || fail "CONTROL: the old block is not in force ($got)"
 zverify > "$T/z-vcr.json"
 r=$(vrow "$T/z-vcr.json" "env layer propagation"); echo "$r"
@@ -271,7 +271,7 @@ sudo /usr/bin/sed -i '' '$d' /private/etc/zshenv
 echo "== a host line above the block keeps zsh from it (ZFU1-2)"
 { printf 'return 0 # host\r\n'; sudo cat /private/etc/zshenv; } > "$T/z-above"
 sudo install -o root -g wheel -m 0644 "$T/z-above" /private/etc/zshenv
-got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${NPM_CONFIG_IGNORE_SCRIPTS-unset}"' < /dev/null)
+got=$(env -i PATH=/usr/bin:/bin /bin/zsh -c 'printf %s "${NPM_CONFIG_AUDIT-unset}"' < /dev/null)
 [ "$got" = unset ] || fail "CONTROL: a zsh read the block below the return ($got)"
 rc=0; "$SCH" apply > "$T/z-above.txt" 2>&1 || rc=$?
 grep -F '/etc/zshenv' "$T/z-above.txt"

@@ -114,7 +114,8 @@ the expected selection independent of the hour the job starts.
   **Deno** tests an explicit `--minimum-dependency-age` argument only.
   A `flag` result makes no claim about activation by sch.
 - **pip and uv** install local wheels and exercise a dependency-free
-  source build with a harmless marker. The backend must run for each
+  source build with a harmless marker, after an ordinary apply and after one
+  with `--block-source-builds`. The backend must run for each
   command before apply. Each `SOURCE` result then identifies the command
   and whether it still runs the backend. Both guarded installs must decline
   the archive before download. For the tested releases the same restriction

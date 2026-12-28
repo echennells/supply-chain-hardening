@@ -286,7 +286,7 @@ func TestD59_BundleAppConfigStickyDir(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rep := Run(Options{
+		rep := Run(Options{blockSource: true,
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 			Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin", "BUNDLE_APP_CONFIG": "/usr/local/bundle", "BUNDLE_SILENCE_ROOT_WARNING": "1"},

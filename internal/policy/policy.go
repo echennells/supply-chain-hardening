@@ -359,6 +359,19 @@ func ComposerHasAudit(v *Version) bool { return v != nil && atLeast(v, "2.7.0") 
 // found Composer 2.9.0 or later (templates/composer-config.json.j2:43).
 func ComposerHasAuditBlock(v *Version) bool { return v != nil && atLeast(v, "2.9.0") }
 
+// NpmBlocksScripts: every npm found is 12.0.0 or later. Those run no install
+// script of a dependency that the project does not list in allowScripts, and
+// ignore-scripts=true turns that list off (MEASURED, npm 12.2.3).
+func NpmBlocksScripts(vs []Version) bool {
+	return len(vs) > 0 && !slices.ContainsFunc(vs, func(v Version) bool { return !atLeast(&v, "12.0.0") })
+}
+
+// PnpmBlocksScripts: pnpm 10.26 and later run no build script of a dependency
+// that the project does not list (onlyBuiltDependencies, allowBuilds). The list
+// came with 10.0, but until 10.26 pnpm ran the prepare script of a package from
+// Git without asking it (CVE-2025-69264; MEASURED, 10.15.0).
+func PnpmBlocksScripts(v *Version) bool { return v != nil && atLeast(v, "10.26.0") }
+
 var npmProbeRe = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+$`)
 
 // NpmVersionsFromProbe is sch_npm_versions (defaults/main.yml:207): the lines

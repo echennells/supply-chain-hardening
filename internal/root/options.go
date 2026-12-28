@@ -60,6 +60,8 @@ type Options struct {
 	AgentHost         bool     `json:"agent_host,omitempty"`
 	PythonSafePath    *bool    `json:"python_safe_path,omitempty"`
 	UVExcludeNewerEnv *bool    `json:"uv_exclude_newer_env,omitempty"`
+	BlockSourceBuilds bool     `json:"block_source_builds,omitempty"`
+	KeepScriptBlock   bool     `json:"keep_script_block,omitempty"`
 	NpmVersions       []string `json:"npm_versions,omitempty"`
 	NpmGlobalPath     string   `json:"npm_global_path,omitempty"`
 	YarnVersion       string   `json:"yarn_version,omitempty"`
@@ -89,6 +91,8 @@ func ParseOptions(r io.Reader) (Options, error) {
 		AgentHost         bool     `json:"agent_host"`
 		PythonSafePath    *bool    `json:"python_safe_path"`
 		UVExcludeNewerEnv *bool    `json:"uv_exclude_newer_env"`
+		BlockSourceBuilds bool     `json:"block_source_builds"`
+		KeepScriptBlock   bool     `json:"keep_script_block"`
 		NpmVersions       []string `json:"npm_versions"`
 		NpmGlobalPath     string   `json:"npm_global_path"`
 		YarnVersion       string   `json:"yarn_version"`
@@ -124,6 +128,8 @@ func ParseOptions(r io.Reader) (Options, error) {
 		AgentHost:         raw.AgentHost,
 		PythonSafePath:    raw.PythonSafePath,
 		UVExcludeNewerEnv: raw.UVExcludeNewerEnv,
+		BlockSourceBuilds: raw.BlockSourceBuilds,
+		KeepScriptBlock:   raw.KeepScriptBlock,
 		NpmVersions:       raw.NpmVersions,
 		NpmGlobalPath:     raw.NpmGlobalPath,
 		YarnVersion:       raw.YarnVersion,

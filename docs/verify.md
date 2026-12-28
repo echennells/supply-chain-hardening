@@ -30,7 +30,7 @@ STATUS EVIDENCE    PROTECTION                       DETAIL
 OK     PARSED      go toolchain switching           go reports GOTOOLCHAIN=local...
 GAP    PARSED      npm age gate                     [toolchain] npm 10.9.0 lacks min-release-age. Use npm 11.10.0 or newer...
 GAP    PARSED      npm lifecycle scripts blocked    [config] npm reports ignore-scripts=false...
-WEAK   PARSED      pip source-build blocking        pip install can run build code from direct paths and URLs...
+N/A    BYDESIGN    pip source-build blocking        packages may be built from source; sch apply --block-source-builds refuses them
 ```
 
 Every row states **how** it was established, because that is the whole point:
@@ -214,6 +214,11 @@ project in the current folder.** The files of a project change no row and no exi
 code, also where they switch a protection off. So a result without gaps does not
 mean that a project is safe to install.
 
+There is one exception. If a `package.json` in this folder or above it asks for a pnpm
+before 10.26, a newer pnpm or Corepack starts that older one. So the pnpm rows, which are
+about your own pnpm, are at most `WEAK` there and name the file. With Corepack's npm the same
+goes for an npm before 12.
+
 Below the table it names the files, in this folder and the folders above it, that
 can hold such settings, and the tools that look for them:
 
@@ -222,7 +227,7 @@ These are your own defaults. A project can change them. These files here can hol
 settings. sch verify looks in them only for where packages come from:
   .npmrc                npm, pnpm, Yarn, Bun, Deno
   /home/u/shop/uv.toml  uv
-  package.json          npm, pnpm, Yarn, Bun, Corepack (not opened)
+  package.json          npm, pnpm, Yarn, Bun, Corepack (only for the pnpm version)
 ```
 
 A file is on this list for its name alone, so it may change
@@ -238,7 +243,7 @@ defaults: `~/.npmrc`, `~/.yarnrc.yml`, `~/.yarnrc`, `~/.bundle/config`,
 ### Package sources that your settings do not name
 
 A project can also bring a package source of its own. `sch verify` reads the files
-on the list for that, except those with `(not opened)` behind them, and also `Gemfile`, `gems.rb`, `requirements.txt`,
+on the list for that, except `package.json` and those with `(not opened)` behind them, and also `Gemfile`, `gems.rb`, `requirements.txt`,
 `build.gradle(.kts)` and `settings.gradle(.kts)`. It compares each source with the
 usual public one and with every address in your own settings files and variables (without npm's
 variables under `npm run`, because npm puts the project's settings there). What is in
