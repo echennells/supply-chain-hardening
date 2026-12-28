@@ -109,6 +109,8 @@ the expected selection independent of the hour the job starts.
   pnpm's ignored-build error. A separate **project script** runs from the
   top-level manifest in the ordinary install. Its marker must appear in
   the clean control, even when dependency scripts are blocked by default.
+  There is no npm in this image. sch then keeps npm's block, which pnpm 10 and
+  Bun before 1.4 read too, so an approved script does not run there after apply.
 - **Bun** also runs a standalone import and `bun x` against a local package
   with a known output. Verify the fetch, output and corresponding CLI gaps.
   **Deno** tests an explicit `--minimum-dependency-age` argument only.
