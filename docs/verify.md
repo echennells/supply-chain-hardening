@@ -224,10 +224,11 @@ can hold such settings, and the tools that look for them:
 
 ```
 These are your own defaults. A project can change them. These files here can hold such
-settings. sch verify looks in them only for where packages come from:
+settings. sch verify looks in them only for where packages come from, and for an
+older version of a tool that the project asks for:
   .npmrc                npm, pnpm, Yarn, Bun, Deno
   /home/u/shop/uv.toml  uv
-  package.json          npm, pnpm, Yarn, Bun, Corepack (only for the pnpm version)
+  package.json          npm, pnpm, Yarn, Bun, Corepack (only for the version)
 ```
 
 A file is on this list for its name alone, so it may change
@@ -347,8 +348,8 @@ responses. Some tools load project code even for a version query. The
 experiments used marker files to detect when this happened.
 
 For the current Go verifier, use the [v3 query inventory](v3/query-checks.md).
-In particular, v3 checks Cargo, Deno, Maven, Gradle and NuGet without
-executing their package commands. The older project queries and scratch
+In particular, v3 asks Cargo and Deno only for their version, and checks Maven,
+Gradle and NuGet without executing their package commands. The older project queries and scratch
 probes described below do not establish v3 coverage. `sch verify` has none of the
 `repo config override` rows.
 

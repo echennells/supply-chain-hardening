@@ -79,7 +79,7 @@ func RunRootHome(r *trust.Resolver, home string, p *plan.Plan, now time.Time, sh
 		}
 		labels[label] = true
 		limit := int64(4 << 20)
-		if step.Merge == plan.MergeGoEnv {
+		if step.Merge != "" {
 			// Compare the entire file that apply can merge and remove can restore.
 			limit = plan.MaxPlanBytes
 		}
@@ -117,6 +117,8 @@ func rootHomeTool(s plan.Step) string {
 		return "npm"
 	case s.Merge == plan.MergeGoEnv:
 		return "go"
+	case s.Merge == plan.MergeGemrc:
+		return "rubygems"
 	case s.ManagedMarker != "" && filepath.Base(s.Dest) == "cooldown.toml":
 		return "cargo"
 	case s.CreateOnly && filepath.Base(s.Dest) == "config.toml":

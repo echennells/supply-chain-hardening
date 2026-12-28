@@ -41,7 +41,7 @@ func zfu2Preview(t *testing.T, tr *testfs.Tree, flag string) (string, string) {
 // zfu2Big is a host /etc/zshenv of n bytes: comment lines.
 func zfu2Big(n int) string {
 	line := "# a host comment that makes the file large\n"
-	b := strings.Repeat(line, n/len(line))
+	b := strings.Repeat(line, n/len(line)-1)
 	return b + "#" + strings.Repeat("x", n-len(b)-2) + "\n"
 }
 

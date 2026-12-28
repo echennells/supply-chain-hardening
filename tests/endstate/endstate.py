@@ -515,6 +515,7 @@ ENV_WANT = {
     "post-file-download,pre-command-run,pre-pool-create,pre-operations-exec",
     "COMPOSER_POLICY_COOLDOWN_PERIOD": "172800", "COMPOSER_POLICY_COOLDOWN_BLOCK": "1",
     "POETRY_SOLVER_MIN_RELEASE_AGE": "2", "BUNDLE_COOLDOWN": "2", "DOTNET_NUGET_SIGNATURE_VERIFICATION": "true",
+    "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "48 hours",
 }
 ENV_MAYBE = {"NPM_CONFIG_IGNORE_SCRIPTS": "true", "NPM_CONFIG_MIN_RELEASE_AGE": "2", "NPM_CONFIG_ALLOW_GIT": "none"}
 ZSH_FILL = re.compile(r"""\[ -n "\$\{([A-Za-z_][A-Za-z0-9_]*)\+x\}" \] \|\| export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'""")

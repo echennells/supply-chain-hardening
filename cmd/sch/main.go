@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/composer"
+	"github.com/echennells/supply-chain-hardening/internal/gemrc"
 	"github.com/echennells/supply-chain-hardening/internal/plan"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -1074,18 +1075,25 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 }
 
 // leaveUnread takes a file that no tool reads in this session
-// (plan.Step.Unread) out of p and of its results rs when it is refused, for
-// whatever reason, so that it does not stop the rest. A note says why, in the
-// words of the refusal. A folder that this run already made for it stays.
+// (plan.Step.Unread), or that is an extra (plan.Step.Extra), out of p and of
+// its results rs when it is refused, for whatever reason, so that it does not
+// stop the rest. A note says why, in the words of the refusal. A folder that
+// this run already made for it stays.
 func leaveUnread(p *plan.Plan, rs []report.Result, notes *[]string) []report.Result {
 	why := map[string]string{}
+	of := func(s plan.Step) string {
+		if s.Unread != "" {
+			return s.Unread
+		}
+		return s.Extra
+	}
 	for i, s := range p.Steps {
-		if r := rs[i]; s.Unread != "" && why[s.Unread] == "" && r.Outcome == report.Refused && r.Detail != report.Interrupted {
+		if r := rs[i]; of(s) != "" && why[of(s)] == "" && r.Outcome == report.Refused && r.Detail != report.Interrupted {
 			detail := strings.TrimPrefix(r.Detail, trust.Quote(r.Dest)+": ")
 			for _, skip := range []string{root.SkipRest, plan.SkipChanged, safefs.SkipLink} {
 				detail = strings.TrimSuffix(detail, skip) // sch leaves the file without that option
 			}
-			why[s.Unread] = detail
+			why[of(s)] = detail
 		}
 	}
 	if len(why) == 0 {
@@ -1094,12 +1102,16 @@ func leaveUnread(p *plan.Plan, rs []report.Result, notes *[]string) []report.Res
 	var steps []plan.Step
 	var kept []report.Result
 	for i, s := range p.Steps {
-		reason := why[s.Unread]
+		reason := why[of(s)]
 		if reason == "" || rs[i].Outcome == string(safefs.Created) {
 			steps, kept = append(steps, s), append(kept, rs[i])
 			continue
 		}
-		if s.Op != plan.EnsureDir {
+		switch {
+		case s.Op == plan.EnsureDir:
+		case s.Unread == "":
+			*notes = append(*notes, fmt.Sprintf("sch leaves %s as it is: %s. %s", trust.Quote(s.Dest), reason, s.Extra))
+		default:
 			*notes = append(*notes, fmt.Sprintf("sch leaves %s as it is: %s. This session does not read it. It is for %s. Run sch verify in such a session",
 				trust.Quote(s.Dest), reason, s.Unread))
 		}
@@ -1134,6 +1146,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	settings := render.Defaults()
 	settings.Decisions.NpmIgnoreExtension = true
 	settings.Decisions.ToolApprovals = true
+	settings.Decisions.CargoWait = true
 	settings.PipOnlyBinary, settings.UVNoBuild = f.opts.BlockSourceBuilds, f.opts.BlockSourceBuilds
 	settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
 	settings.AgentHost = f.opts.AgentHost
@@ -1178,6 +1191,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		byName[rf.Name] = string(rf.Data)
 	}
 	byName["go-env"] = string(goEnvData)
+	byName["gemrc"] = string(gemrc.File(policy.BundlerCooldownDays(f.opts.ReleaseAgeHours)))
 	strPtr := func(name string) *string {
 		s := byName[name]
 		return &s
@@ -1376,6 +1390,43 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 8. Bundler (~/.bundle/config).
 	addWrite(filepath.Join(home, ".bundle", "config"), render.UserPrefix+string(selfcheck.Bundler), "0644", string(selfcheck.Bundler), "", "bundler hardening", false)
+
+	// 8b. RubyGems (~/.gemrc), whose wait `gem install` takes since 4.1.0, and
+	// Bundler too: it takes the longer one, so a project's own BUNDLE_COOLDOWN
+	// cannot shorten it (MEASURED). RubyGems reads gem/gemrc in the XDG folder
+	// only where there is no ~/.gemrc, so a new one would hide the person's.
+	addGemrc := func(dest, sessions string) {
+		ensureParent(dest)
+		steps = append(steps, plan.Step{
+			Op:      plan.WriteFile,
+			Dest:    dest,
+			Content: strPtr("gemrc"),
+			Owner:   own,
+			Mode:    "0644",
+			Merge:   plan.MergeGemrc,
+			Reason:  "rubygems waiting period" + sessions,
+			Extra:   "gem install has no waiting period from sch then. To set it, add this line to the file: :cooldown: " + strconv.Itoa(policy.BundlerCooldownDays(f.opts.ReleaseAgeHours)),
+		})
+	}
+	there := func(p string) bool {
+		if uid == 0 { // root looks in no folder that its files may not go to
+			h, err := r.OpenDir(filepath.Dir(p), pol)
+			if err != nil {
+				return false
+			}
+			h.Close()
+		}
+		data, err := probe.Content(r, p, plan.MaxPlanBytes)
+		return data != nil || err != nil
+	}
+	dotGemrc, xdgGemrc, otherGemrc := filepath.Join(home, ".gemrc"), filepath.Join(xdg, "gem", "gemrc"), filepath.Join(otherConfig, "gem", "gemrc")
+	if there(dotGemrc) || !there(xdgGemrc) && !there(otherGemrc) {
+		addGemrc(dotGemrc, "")
+	} else {
+		twoPlaces("RubyGems", filepath.Dir(xdgGemrc), filepath.Dir(otherGemrc), func(dir, sessions string) {
+			addGemrc(filepath.Join(dir, "gemrc"), sessions)
+		})
+	}
 
 	// 9. Cargo (<CARGO_HOME>/config.toml + cooldown.toml).
 	addWrite(filepath.Join(cargoHome, "config.toml"), render.UserPrefix+string(selfcheck.Cargo), "0644", string(selfcheck.Cargo), "", "cargo hardening", false)

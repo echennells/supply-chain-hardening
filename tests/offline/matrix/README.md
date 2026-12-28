@@ -113,8 +113,8 @@ the expected selection independent of the hour the job starts.
   Bun before 1.4 read too, so an approved script does not run there after apply.
 - **Bun** also runs a standalone import and `bun x` against a local package
   with a known output. Verify the fetch, output and corresponding CLI gaps.
-  **Deno** tests an explicit `--minimum-dependency-age` argument only.
-  A `flag` result makes no claim about activation by sch.
+  **Deno** has no settings file from sch. It takes the wait from npm's line in
+  `~/.npmrc`.
 - **pip and uv** install local wheels and exercise a dependency-free
   source build with a harmless marker, after an ordinary apply and after one
   with `--block-source-builds`. The backend must run for each
@@ -145,7 +145,7 @@ the expected selection independent of the hour the job starts.
 | Tool | Controls |
 |---|---|
 | Go | Observe checksum service requests with verification off, after apply, and with matching and unrelated module exceptions. On Go 1.21+ compare automatic toolchain requests with local selection. |
-| Cargo | Observe Git CLI delegation and plain Cargo selection. Separately add a native age setting to a fixture and check fresh resolution, a young pin and reuse of a young lock. Successful fetches must request the expected crate with an empty cache. The native setting is only in the test project. |
+| Cargo | Observe Git CLI delegation and plain Cargo selection. With the wait from sch, check fresh resolution, a young pin, reuse of a young lock and a project that sets 0 for its registry. Successful fetches must request the expected crate with an empty cache. |
 | cargo-cooldown | The `cooldown` group builds the [pinned helper releases](cooldown.txt) from checksum-verified source using locked dependencies. With Cargo 1.100.0 compare plain Cargo, an old exact pin, fresh selection, a young exact pin and a pre-existing young lock. Every successful check must produce fresh compiler metadata. The helper is never installed on the host. |
 | Maven | Redirect the mirror to a local repository. Test a parent POM and an extension JAR independently. Each wrong checksum must warn or resolve under relaxed settings and fail under the generated settings. Correct checksums must succeed. |
 | Gradle | Compare HTTP with HTTPS repository configuration, dynamic with pinned resolution and acceptance of a changing module with rejection after loading the generated script. |

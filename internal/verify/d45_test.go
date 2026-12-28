@@ -27,6 +27,7 @@ var d45Ordered = []string{
 	"NPM_CONFIG_IGNORE_SCRIPTS", "NPM_CONFIG_MIN_RELEASE_AGE", "pnpm_config_minimum_release_age",
 	"PYTHONSAFEPATH", "PIP_UPLOADED_PRIOR_TO", "UV_EXCLUDE_NEWER", "COMPOSER_SKIP_SCRIPTS",
 	"COMPOSER_POLICY_COOLDOWN_PERIOD", "BUNDLE_COOLDOWN", "POETRY_SOLVER_MIN_RELEASE_AGE",
+	"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE",
 }
 
 // d45Unit is each age gate's unit in seconds; 100 years of it is the
@@ -57,6 +58,16 @@ func d45Cases(t *testing.T, want map[string]string) (strict, weak []d45Case) {
 			more + ".0", "1e9", "-1", "", "18446744073709551617", more + "d"} {
 			weak = append(weak, d45Case{name, v})
 		}
+	}
+	const cargo = "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"
+	if want[cargo] != "48 hours" {
+		t.Fatalf("%s: the layer's value %q", cargo, want[cargo])
+	}
+	for _, v := range []string{"49 hours", "2 days", "7days", "5000 weeks"} {
+		strict = append(strict, d45Case{cargo, v})
+	}
+	for _, v := range []string{"47 hours", "1 day", "0", "", "49", "49h", "5300 weeks", "49  hours", "allow"} {
+		weak = append(weak, d45Case{cargo, v})
 	}
 	const z = "2006-01-02T15:04:05Z"
 	for _, name := range []string{"PIP_UPLOADED_PRIOR_TO", "UV_EXCLUDE_NEWER"} {

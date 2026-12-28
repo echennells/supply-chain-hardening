@@ -44,35 +44,136 @@ func gapClass(t *testing.T, rep Report, protection string) string {
 	return ""
 }
 
-// Cargo reads config.toml, not cooldown.toml
-// (MEASURED, cargo 1.100.1), and nothing routes cargo through cargo-cooldown
-// before Phase 3, so a cooldown.toml with the right window is a gap no re-run
-// closes, not WEAK. CONTROL: a missing or short one stays a config gap.
-func TestCargoCooldownNothingReadsItIsAGap(t *testing.T) {
-	testfs.RequireRoot(t)
-	none := func(string, []string, ...string) (string, bool) { return "", false }
-	for _, c := range []struct {
-		name, file, class, detail string
+// Cargo has read a waiting period from config.toml since 1.100.0 (MEASURED,
+// 1.100.0; 1.99.1 says that it ignores it). It has no way to say what it uses,
+// so a good one is WEAK.
+func TestCargoWait(t *testing.T) {
+	const good = "[registry]\nglobal-min-publish-age = \"48 hours\"\n"
+	for _, tc := range []struct {
+		name, version, file, body string
+		env                       map[string]string
+		status, class, detail     string
 	}{
-		{"read by nothing", "[cooldown]\n[registry]\nglobal-min-publish-age = \"48 hours\"\n", ClassToolchain, "nothing in force reads it"},
-		{"CONTROL short window", "[registry]\nglobal-min-publish-age = \"12 hours\"\n", ClassConfig, "run sch apply"},
-		{"CONTROL missing", "", ClassConfig, "cooldown.toml missing"},
+		{"sch's file", "1.100.0", "config.toml", good, nil, StatusWEAK, "", "cargo 1.100.0 and /home/u/.cargo/config.toml sets a wait of 48h"},
+		{"cargo install does not wait", "1.100.0", "config.toml", good, nil, StatusWEAK, "", "`cargo install NAME` does not wait"},
+		{"too old", "1.99.1", "config.toml", good, nil, StatusGAP, ClassToolchain, "cargo 1.99.1 has no waiting period (added in cargo 1.100.0)"},
+		{"no version", "", "config.toml", good, nil, StatusGAP, ClassToolchain, "returned no version"},
+		{"short", "1.100.0", "config.toml", "[registry]\nglobal-min-publish-age = \"12 hours\"\n", nil, StatusGAP, ClassConfig, "run sch apply"},
+		{"no file", "1.100.0", "", "", nil, StatusGAP, ClassConfig, "run sch apply"},
+		{"cargo-cooldown's file", "1.100.0", "cooldown.toml", good, nil, StatusGAP, ClassConfig, "run sch apply"},
+		{"the old name", "1.100.0", "config", good, nil, StatusWEAK, "", "/home/u/.cargo/config sets a wait of 48h"},
+		{"the variable", "1.100.0", "", "", map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "48 hours"}, StatusWEAK, "", "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE sets a wait of 48h"},
+		{"switched off", "1.100.0", "config.toml", good + "[resolver]\nincompatible-publish-age = \"allow\"\n", nil, StatusGAP, ClassConfig, "turns the wait off"},
+		{"one registry", "1.100.0", "config.toml", good + "[registries.crates-io]\nmin-publish-age = \"0\"\n", nil, StatusGAP, ClassConfig, "for one registry"},
+		{"another home", "1.100.0", "", "", map[string]string{"CARGO_HOME": "/work/zzv-c"}, StatusGAP, ClassConfig, "$CARGO_HOME/config.toml has no confirmed"},
 	} {
-		tr := testfs.New(t)
-		tr.Dirs("/etc", "/usr/bin", "/home/u/.cargo")
-		tr.File("/usr/bin/cargo", "#!/bin/sh\n", 0, 0, 0o755)
-		if c.file != "" {
-			tr.File("/home/u/.cargo/cooldown.toml", c.file, 0, 0, 0o644)
+		s := d631Setup{tools: map[string]map[string]string{"cargo": {}}, files: map[string]string{}, env: tc.env}
+		if tc.version != "" {
+			s.tools["cargo"]["--version"] = "cargo " + tc.version + " (3acc79c0c 2026-11-05)\n"
 		}
-		rep := userRun(t, tr, nil, none)
-		if c.class == ClassToolchain && !strings.Contains(condenseDetail(findRow(t, rep, "cargo publish-age gate").Detail), c.detail) {
-			t.Error("short cargo description omits the missing reader")
+		if tc.file != "" {
+			s.files["/home/u/.cargo/"+tc.file] = tc.body
 		}
-		if got := gapClass(t, rep, "cargo publish-age gate"); got != c.class {
-			t.Errorf("%s: class %q; want %q", c.name, got, c.class)
+		rep, _ := d631Run(t, s)
+		r := findRow(t, rep, "cargo publish-age gate")
+		if r.Status != tc.status || !strings.Contains(r.Detail, tc.detail) || strings.Contains(r.Detail, "zzv") {
+			t.Errorf("%s: %+v", tc.name, r)
 		}
-		if row := findRow(t, rep, "cargo publish-age gate"); !strings.Contains(row.Detail, c.detail) || strings.Contains(row.Detail, "enforced once") {
-			t.Errorf("%s: detail %q", c.name, row.Detail)
+		if tc.status == StatusGAP && gapClass(t, rep, r.Protection) != tc.class {
+			t.Errorf("%s: class %s", tc.name, gapClass(t, rep, r.Protection))
+		}
+	}
+}
+
+// rustup starts cargo: sch asks the one of the session, starts no program that
+// a path names, has rustup download nothing, and does not start a rustup that
+// has no folder, because it would make one (MEASURED, 1.29.3).
+func TestCargoFromRustup(t *testing.T) {
+	const good = "[registry]\nglobal-min-publish-age = \"48 hours\"\n"
+	setup := func(env map[string]string) d631Setup {
+		return d631Setup{tools: map[string]map[string]string{"cargo": {"--version": "cargo 1.100.0\n"}}, env: env,
+			files: map[string]string{"/usr/bin/rustup": "#!/bin/sh\n", "/home/u/.cargo/config.toml": good, "/home/u/.rustup/settings.toml": "", "/opt/rustup/settings.toml": ""}}
+	}
+	for _, tc := range []struct {
+		env    map[string]string
+		passed string
+		not    string
+		detail string
+	}{
+		{nil, "RUSTUP_AUTO_INSTALL=0", "RUSTUP_TOOLCHAIN=", "a wait of 48h"},
+		{map[string]string{"RUSTUP_TOOLCHAIN": "1.100"}, "RUSTUP_TOOLCHAIN=1.100", "zz", "a wait of 48h"},
+		{map[string]string{"RUSTUP_TOOLCHAIN": "/work/zz"}, "RUSTUP_AUTO_INSTALL=0", "RUSTUP_TOOLCHAIN=", "RUSTUP_TOOLCHAIN names another cargo, which sch did not start"},
+		{map[string]string{"RUSTUP_HOME": "/opt/rustup"}, "/opt/rustup", "zz", "a wait of 48h"},
+		{map[string]string{"RUSTUP_HOME": "/work/ws/zz"}, "RUSTUP_AUTO_INSTALL=0", "RUSTUP_HOME=", "a wait of 48h"},
+	} {
+		s := setup(tc.env)
+		s.files["/work/ws/.git/config"] = ""
+		rep, seen := d631Run(t, s)
+		env := strings.Join(seen["cargo"], "\n")
+		if r := findRow(t, rep, "cargo publish-age gate"); r.Status != StatusWEAK || !strings.Contains(r.Detail, tc.detail) || strings.Contains(r.Detail, "zz") {
+			t.Errorf("%v: %+v", tc.env, r)
+		}
+		if !strings.Contains(env, tc.passed) || strings.Contains(env, tc.not) {
+			t.Errorf("%v: asked with %q", tc.env, env)
+		}
+	}
+	s := setup(nil)
+	delete(s.files, "/home/u/.rustup/settings.toml")
+	rep, seen := d631Run(t, s)
+	if r := findRow(t, rep, "cargo publish-age gate"); r.Status != StatusGAP || seen["cargo"] != nil {
+		t.Errorf("no rustup folder: asked with %q, %+v", seen["cargo"], r)
+	}
+}
+
+// deno has read min-release-age from ~/.npmrc since 2.8.0 (MEASURED).
+func TestDenoWait(t *testing.T) {
+	for _, tc := range []struct{ name, version, npmrc, status, class, detail string }{
+		{"sch's line", "2.9.10", "min-release-age=2\n", StatusWEAK, "", "deno 2.9.10 takes min-release-age = 2 day(s) from /home/u/.npmrc"},
+		{"first", "2.8.0", "min-release-age=2\n", StatusWEAK, "", "Code from other web addresses has no release date"},
+		{"too old", "2.7.14", "min-release-age=2\n", StatusGAP, ClassToolchain, "deno 2.7.14 does not read min-release-age"},
+		{"short", "2.9.10", "min-release-age=1\n", StatusGAP, ClassConfig, "run sch apply"},
+		{"none", "2.9.10", "", StatusGAP, ClassConfig, "run sch apply"},
+		{"no version", "", "min-release-age=2\n", StatusGAP, ClassToolchain, "returned no version"},
+	} {
+		s := d631Setup{tools: map[string]map[string]string{"deno": {}}, files: map[string]string{"/home/u/.npmrc": tc.npmrc}}
+		if tc.version != "" {
+			s.tools["deno"]["--version"] = "deno " + tc.version + " (stable, release, x86_64-unknown-linux-gnu)\nv8 14.6\ntypescript 6.0.1\n"
+		}
+		rep, _ := d631Run(t, s)
+		if r := findRow(t, rep, "deno publish-age gate"); r.Status != tc.status || !strings.Contains(r.Detail, tc.detail) {
+			t.Errorf("%s: %+v", tc.name, r)
+		}
+		if tc.status == StatusGAP && gapClass(t, rep, "deno publish-age gate") != tc.class {
+			t.Errorf("%s: class", tc.name)
+		}
+	}
+}
+
+// Bundler 4.1 takes the longer of its own wait and RubyGems' (MEASURED), so
+// one in ~/.gemrc holds where a project sets BUNDLE_COOLDOWN to 0.
+func TestBundlerTakesGemrcToo(t *testing.T) {
+	const missing = "so a project can shorten the wait"
+	for _, tc := range []struct {
+		version, file, body string
+		env                 map[string]string
+		named               string
+	}{
+		{"4.1.4", "/home/u/.gemrc", ":cooldown: 2\n", nil, ""},
+		{"4.1.4", "/home/u/.gemrc", ":cooldown: 1\n", nil, "~/.gemrc has no"},
+		{"4.1.4", "", "", nil, "~/.gemrc has no"},
+		{"4.1.4", "/home/u/.config/gem/gemrc", "cooldown: 2\n", nil, ""},
+		{"4.1.4", "/work/zzv/gem/gemrc", ":cooldown: 0\n", map[string]string{"XDG_CONFIG_HOME": "/work/zzv"}, "$XDG_CONFIG_HOME/gem/gemrc has no"},
+		{"4.0.13", "", "", nil, ""},
+	} {
+		s := d631Setup{tools: map[string]map[string]string{"bundle": {"--version": "Bundler version " + tc.version + "\n"}}, env: tc.env,
+			files: map[string]string{"/home/u/.bundle/config": "---\nBUNDLE_COOLDOWN: \"2\"\n"}}
+		if tc.file != "" {
+			s.files[tc.file] = tc.body
+		}
+		rep, _ := d631Run(t, s)
+		r := findRow(t, rep, "bundler publish-age gate")
+		if r.Status != StatusWEAK || strings.Contains(r.Detail, missing) != (tc.named != "") || !strings.Contains(r.Detail, tc.named) || strings.Contains(r.Detail, "zzv") {
+			t.Errorf("%s %s %q: %+v", tc.version, tc.file, tc.body, r)
 		}
 	}
 }

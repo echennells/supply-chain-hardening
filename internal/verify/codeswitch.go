@@ -59,8 +59,8 @@ import (
 // the hook ran under npm run, not npm install), script-shell and git, cargo's
 // RUSTC_WRAPPER (build time; on the redirect row) and Go's GOTOOLCHAIN (GAP
 // on "go toolchain switching"). RUSTUP_TOOLCHAIN and RUSTUP_HOME do run
-// another cargo, but the cargo row reads a file and never asks cargo, so they
-// are on the redirect row only. BUN_OPTIONS runs no other code, but its
+// another cargo: the cargo row asks that one for its version (cargoVersion),
+// so they are on the redirect row only. BUN_OPTIONS runs no other code, but its
 // --config names another bunfig: decision 58, below. The language runtimes'
 // own hooks (NODE_OPTIONS, PYTHONPATH, PYTHONUSERBASE, PYTHONHOME, RUBYOPT,
 // RUBYLIB, PHP_INI_SCAN_DIR, PHPRC) are on the redirect row only, as

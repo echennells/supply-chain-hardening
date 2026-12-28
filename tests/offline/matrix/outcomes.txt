@@ -9,9 +9,9 @@ bundler   4.0.0     2.0.0    2.0.0     2.0.0    -                               
 bundler   4.0.12    2.0.0    2.0.0     2.0.0    -                                    GAP      2.0.0    -
 bundler   4.0.13    1.0.0    2.0.0     2.0.0    -                                    WEAK     2.0.0    -
 bundler   4.1.2     1.0.0    2.0.0     2.0.0    -                                    WEAK     2.0.0    -
-deno      2.8.2     1.0.0    2.0.0     2.0.0    -                                    flag     2.0.0    -
-deno      2.9.2     1.0.0    2.0.0     2.0.0    -                                    flag     2.0.0    -
-deno      2.9.8     1.0.0    2.0.0     2.0.0    -                                    flag     2.0.0    -
+deno      2.8.2     1.0.0    2.0.0     2.0.0    -                                    WEAK     2.0.0    -
+deno      2.9.2     1.0.0    2.0.0     2.0.0    -                                    WEAK     2.0.0    -
+deno      2.9.8     1.0.0    2.0.0     2.0.0    -                                    WEAK     2.0.0    -
 npm       10.9.9    2.0.0    2.0.0     2.0.0    ran/blocked/ran/blocked              GAP      2.0.0    ran/blocked
 npm       11.9.0    2.0.0    2.0.0     2.0.0    ran/blocked/ran/blocked              GAP      2.0.0    ran/blocked
 npm       11.10.0   1.0.0    2.0.0     2.0.0    ran/blocked/ran/blocked              OK       2.0.0    ran/blocked

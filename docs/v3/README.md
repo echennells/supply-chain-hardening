@@ -219,9 +219,7 @@ The Poetry and Cargo file checks recognize simple tables, dotted keys
 and simple inline tables. A duplicate setting or a multiline string
 prevents confirmation. Review the file before changing it. For Poetry,
 the nearest project's `poetry.toml` can set a shorter wait. `sch verify`
-does not read that file. For
-Cargo, an adequate setting in `cooldown.toml` still leaves a toolchain
-gap when nothing enforces it.
+does not read that file.
 
 Someone may already wait longer for new releases than sch's two days, with a
 setting in another pip file (`~/.pip/pip.conf`, `/etc/pip.conf`,
@@ -236,7 +234,8 @@ for one command, as under `[install]`. There is none for pip or uv either when
 root about a file in `/etc/xdg`, where root does not look. A longer
 `min-release-age` in `~/.npmrc` stays there and counts after a home-only
 apply. After a full apply the variable `NPM_CONFIG_MIN_RELEASE_AGE` comes
-before it, and there is no note for that either: use the option.
+before it, and there is no note for that either: use the option. The same goes
+for a longer wait in your own Cargo `config.toml`.
 
 `XDG_CONFIG_HOME` can move the file that a tool reads. A shell start file often
 sets it for a terminal and not for a cron job or a service, so the two read
@@ -256,8 +255,9 @@ one apply writes both:
 A file that only the other kind of session reads does not stop an apply. When
 it is yours, is a link, or cannot be written, apply leaves it, writes the rest
 and prints a note that says why. That kind of session can then be without the
-settings from `sch`. Go's `env` is the exception in both places: an existing
-one keeps what it sets and gets the missing settings, after a private copy.
+settings from `sch`. Go's `env` and RubyGems' `gemrc` are the exceptions in both
+places: an existing one keeps what it sets and gets the missing settings, after a
+private copy.
 Remove takes both files away, or gives back what was there before.
 `sch verify` checks the session it runs in, so run it in the other one as
 well. A session in which the variable names yet another folder has no settings
@@ -377,14 +377,93 @@ let one through, name it: `pip install --no-binary=NAME NAME`, or for uv
 `no-build = false` or `no-binary-package = ["NAME"]` in the project. A later
 apply without the option takes the block out again.
 
+<a id="young-releases"></a>
+## Where a young release still gets in
+
+The wait counts when a tool chooses a version. DECISION FOR ERIC: sch also sets
+Cargo's own wait and the one of RubyGems, which v2 does not write. There are ways
+past the wait:
+
+- **A lock file.** A version that is already in the project's lock file is
+  installed, whatever its age. Exceptions: pip (from a file with hashes) and pnpm
+  11.1.3 and later refuse it, and uv installs it only with `uv sync --frozen`.
+- **A registry that gives no dates**, for example one of your company. npm, pnpm 11
+  and later, Bun, Deno, Poetry, Bundler and Cargo then install the release. pip,
+  uv, pnpm 10 and Yarn 4 refuse it.
+- **A web address or a Git source** has no release date. sch refuses Git sources
+  in npm 11.9 and later. npm before 12 still installs a package from a web address
+  (`"dep": "https://example.com/dep.tgz"`). sch leaves that so, because
+  `allow-remote=none` would also stop a project whose lock file was made with
+  another registry.
+- **An old version of the tool** has no wait. The table says which version is the
+  first one with it. A project can ask for an old version, and pnpm, Yarn, Bundler
+  and rustup then start that one. If the project in the folder where you run
+  `sch verify` does so, the row of that tool says it.
+- **The project's own settings** can shorten the wait, or name packages that do
+  not wait. `sch verify` names such files. After a full `sch apply` the login
+  variables take precedence over some of these settings: npm's and Poetry's
+  `min-release-age`, both settings of pnpm 11 and later, and Cargo's
+  `global-min-publish-age`.
+
+| Tool | First version with the wait | Settings with which a project can shorten it | To let one release in |
+|---|---|---|---|
+| npm | 11.10 | `min-release-age` and `min-release-age-exclude` in `.npmrc` | `npm install NAME --min-release-age=0` |
+| pnpm | 10.16 | `minimumReleaseAge` and `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`; an older pnpm in `package.json` | `pnpm add NAME --config.minimumReleaseAge=0` |
+| Yarn | 4.10 | `npmMinimalAgeGate` and `npmPreapprovedPackages` in `.yarnrc.yml`; an older Yarn in `yarnPath` or `package.json` | `YARN_NPM_MINIMAL_AGE_GATE=0 yarn add NAME` |
+| Bun | 1.3 | `minimumReleaseAge` and `minimumReleaseAgeExcludes` in `bunfig.toml` | `bun add NAME --minimum-release-age=0` |
+| Deno | 2.8 | `minimumDependencyAge` in `deno.json`; `min-release-age` in `.npmrc` | `deno add npm:NAME --minimum-dependency-age=0` |
+| pip | 26.0 | None | `pip install NAME --uploaded-prior-to 2100-01-01` |
+| uv | 0.9.16, the oldest that we tested | `exclude-newer` and `exclude-newer-package` in `uv.toml` or `pyproject.toml` | `uv pip install NAME --exclude-newer 2100-01-01` |
+| Poetry | 2.4 | `min-release-age` and `min-release-age-exclude` in `poetry.toml` | `POETRY_SOLVER_MIN_RELEASE_AGE=0 poetry add NAME` |
+| Composer | 2.11 | `policy` in `composer.json` | `composer require NAME --no-cooldown` |
+| Bundler | 4.0.13 | An older Bundler in `Gemfile.lock`; before 4.1 also `BUNDLE_COOLDOWN` in `.bundle/config` | `bundle add NAME --cooldown 0` |
+| `gem install` | RubyGems 4.1 | None | `gem install NAME --cooldown 0` |
+| Cargo | 1.100 | In `.cargo/config.toml`: `global-min-publish-age`, `min-publish-age` for one registry, `incompatible-publish-age = "allow"`; an older Rust in `rust-toolchain.toml` | `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update NAME` |
+
+Such a command writes the young release into the lock file. Until it is old enough,
+pnpm 11.1.3 and later refuse that lock file, `uv lock` fails, and the next
+`cargo update` goes back to the older release. If you need the release for longer,
+name the package in the project's settings, if the tool has a setting for that.
+
+More about single tools:
+
+- `cargo install NAME` does not wait. Look at the date of the release first.
+- Do you publish crates that need each other? `cargo package`, which `cargo publish`
+  runs first, fails for the second one until the first one is old enough. Cargo's
+  message names the way out: `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`.
+- Cargo 1.99 knows the setting but does not use it. It prints a warning with each
+  command: ``ignoring `registry.global-min-publish-age` ``. The build works.
+- Bundler 4.1 and later takes the longer of its own wait and the one of RubyGems.
+  So sch also writes `:cooldown:` into `~/.gemrc`, and a project's
+  `BUNDLE_COOLDOWN` of 0 then changes nothing. The other lines of that file stay
+  as they are. If you have no `~/.gemrc` but a `~/.config/gem/gemrc`, the line goes
+  there. sch leaves the file alone if you set `:cooldown:` yourself, if it is a
+  link, or if sch cannot tell where to add the line. A note says so. On Linux
+  `sudo gem install` does not wait, because root has no such line.
+- A program can make Bun load a missing package while it runs, if there is no
+  `node_modules` folder. That package does not wait, and `auto = "disable"` in
+  `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Use
+  `bun --no-install run FILE`, or put `auto = "disable"` under `[install]` into the
+  `bunfig.toml` of the project.
+
+Two tools have more protections, which sch does not switch on:
+
+- pnpm: `trustPolicy: no-downgrade` refuses a release that was published in a less
+  trusted way than the ones before it. For that, pnpm loads the full record of
+  every package. For a project with 657 packages this was 104 MB more in an
+  install with an empty cache.
+- uv: `UV_MALWARE_CHECK=1` asks the OSV database about each package. This is still a
+  preview function of uv.
+
 ## Settings files that are links
 
 A dotfiles manager such as GNU Stow puts links into the home that lead to
 files in a folder of its own. sch does not write through a link: apply names
-such a settings file as refused and changes nothing. There are two ways on:
+such a settings file as refused and changes nothing. (For `~/.gemrc` it writes
+all other files, and a note names this one.) There are two ways on:
 
 - Replace the link by a copy of the file it points to. Apply again: it keeps
-  your lines in `.npmrc` and in Go's `env`. For another file it says what
+  your lines in `.npmrc`, `.gemrc` and Go's `env`. For another file it says what
   to do with settings of yours. The dotfiles manager no longer sees changes
   to that file.
 - Keep the link. Put the settings into the file it points to, and use
@@ -1142,8 +1221,9 @@ against the tool in the current session.
   `PYTHONPATH` already were: the runtimes' own hooks `PYTHONUSERBASE`,
   `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`, `PHP_INI_SCAN_DIR` and `PHPRC` (each
   ran code in pip, bundle or Composer); `RUSTUP_TOOLCHAIN` and
-  `RUSTUP_HOME`, which ran another cargo, but the cargo row reads a file and
-  never asks cargo. npm's `node-options` is not among them: npm passes it
+  `RUSTUP_HOME`, which ran another cargo. The cargo row asks the cargo that they
+  choose for its version, but not one that `RUSTUP_TOOLCHAIN` names by a path.
+  npm's `node-options` is not among them: npm passes it
   to the scripts it runs, not to itself (decision 57). A switch set in a
   project's file (a `.yarnrc.yml`'s `yarnPath`, a `.pnpmfile.cjs`) is not
   reported here.
@@ -2077,9 +2157,9 @@ below.
     session overrides. A failed query or an override observed only in the
     session uses `PRESENT` evidence. A setting reported by Go uses `PARSED`.
   - The user plan recognises both v2 headers on Cargo's `cooldown.toml`.
-    Root's separate file policy still applies to system writes. A complete
-    file alone leaves the age gate at `GAP` because the file belongs to
-    cargo-cooldown. Native Cargo configuration is separate (decision 42).
+    Root's separate file policy still applies to system writes. The file
+    belongs to cargo-cooldown, and verify does not look at it. Cargo reads its own
+    wait from `config.toml` (decision 42).
   - The Bun install checks and the runtime checks have separate rows.
     The verifier cannot confirm wrapper coverage, so runtime auto-install
     and bunx remain toolchain gaps even when install settings are present.

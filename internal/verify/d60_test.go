@@ -530,7 +530,7 @@ func TestD60_Bundler(t *testing.T) {
 // at or above the window is no flag.
 func TestD60_CargoAgeEnv(t *testing.T) {
 	tools := map[string]map[string]string{"cargo": {"--version": "cargo 1.100.1\n"}}
-	files := map[string]string{"/home/u/.cargo/cooldown.toml": "[registry]\nglobal-min-publish-age = \"3 days\"\n"}
+	files := map[string]string{"/home/u/.cargo/config.toml": "[registry]\nglobal-min-publish-age = \"3 days\"\n"}
 	for _, tc := range []struct {
 		env   map[string]string
 		named string
@@ -549,8 +549,8 @@ func TestD60_CargoAgeEnv(t *testing.T) {
 		rep := d58Run(t, tools, tc.env, files, nil)
 		r := zfu3Row(rep, "cargo publish-age gate")
 		if tc.named == "" {
-			if r.Status != StatusGAP || !strings.Contains(r.Detail, "nothing in force reads it") {
-				t.Errorf("%v: %+v, want the cooldown.toml toolchain GAP", tc.env, r)
+			if r.Status != StatusWEAK || !strings.Contains(r.Detail, "a wait of 72h") {
+				t.Errorf("%v: %+v, want the wait", tc.env, r)
 			}
 		} else if r.Status != StatusGAP || !strings.Contains(r.Detail, tc.named) {
 			t.Errorf("%v: %+v, want a GAP naming %s", tc.env, r, tc.named)

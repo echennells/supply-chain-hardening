@@ -1104,9 +1104,9 @@ var redirectEnvVars = []string{
 	// PYTHONUSERBASE ran in pip; PYTHONHOME replaces the standard library;
 	// RUBYOPT and RUBYLIB loaded a file in bundle; PHP_INI_SCAN_DIR and PHPRC
 	// added an ini whose auto_prepend_file ran in Composer. And two that
-	// change which cargo runs, whose row does not depend on asking cargo:
-	// RUSTUP_TOOLCHAIN (a path is taken as a toolchain) and RUSTUP_HOME ran
-	// another cargo. BUN_OPTIONS is named whatever it carries; with
+	// change which cargo runs, and the cargo row asks that one: RUSTUP_TOOLCHAIN
+	// (a path is taken as a toolchain, which sch does not start) and RUSTUP_HOME
+	// ran another cargo. BUN_OPTIONS is named whatever it carries; with
 	// --config it also makes the bun rows GAP (decision 58, codeswitch.go).
 	"PYTHONUSERBASE",
 	"PYTHONHOME",

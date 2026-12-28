@@ -86,6 +86,7 @@ func TestOwnExceptions(t *testing.T) {
 			if s.tools[strings.Fields(tc.row)[0]] == nil && tc.name != "bundler mirror" {
 				t.Skip("this tool needs root here")
 			}
+			s.files["/home/u/.gemrc"] = ":cooldown: 2\n"
 			s.files[tc.file] = tc.body
 			r, _ := d631Run(t, s)
 			if row := findRow(t, r, tc.row); row.Status != StatusWEAK || !strings.HasPrefix(row.Detail, tc.why) {

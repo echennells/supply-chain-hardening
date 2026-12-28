@@ -545,6 +545,14 @@ git-fetch-with-cli = true
 # cached older revision in ways that mask version-pin drift.
 retry = 3
 `)
+	if s.Decisions.CargoWait {
+		w.text(`
+[registry]
+# Cargo 1.100 and later take no release younger than this into a project's
+# Cargo.lock. An older Cargo ignores it (1.99 says so in a warning).
+`)
+		w.line(`global-min-publish-age = "`, policy.CargoGlobalMinPublishAge(d.h), `"`)
+	}
 	if s.CargoInstallRoot != "" {
 		w.text(`
 [install]
@@ -871,6 +879,15 @@ export COMPOSER_SKIP_SCRIPTS='` + ComposerSkipScripts + `'
 # outranks it, and nothing gates ` + "`" + `gem install` + "`" + `; see docs/limitations.md.
 `)
 	w.line("export BUNDLE_COOLDOWN=", itoa(policy.BundlerCooldownDays(d.h)))
+	if s.Decisions.CargoWait {
+		w.text(`
+# === Rust (Cargo) ===
+# Publish-age gate, cargo >= 1.100.0. It goes before a config.toml of the
+# person or of a project. The value has a space, so it is not in
+# /etc/environment, which some scripts read word by word.
+`)
+		w.line("export CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=", shellQuote(policy.CargoGlobalMinPublishAge(d.h)))
+	}
 	w.text(`
 # === .NET (NuGet) ===
 # This env var OVERRIDES signatureValidationMode in NuGet.Config in BOTH

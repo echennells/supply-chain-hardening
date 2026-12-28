@@ -14,8 +14,8 @@ installation. Check the result for the operation you plan to use.
 | Go | Separate toolchain query, then environment JSON with the local toolchain pinned | The selected toolchain setting and checksum policy, including alternate module files and explicit workspaces. The local pin on the second command cannot establish the first. |
 | Composer | Tested archive or Linux launcher and implementation, plus trusted files | Compare nested policy, permissions, exceptions and session overrides against rules tested offline. Execution and PHP compatibility remain unobserved. |
 | Poetry | No package command | User settings, plus metadata for recognized virtual environments and Linux distribution launchers. Competing records or unconfirmed search paths prevent version attribution. Enforcement stays unconfirmed. |
-| Bun, uv, Bundler | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
-| Cargo, Deno, Maven, Gradle, NuGet | No package command | File and path evidence, with additional session checks for Cargo and NuGet. |
+| Bun, uv, Bundler, Cargo, Deno | Version only | Tool capability. Separate file checks cannot prove which settings an install will use. |
+| Maven, Gradle, NuGet | No package command | File and path evidence, with additional session checks for NuGet. |
 
 ## Choosing evidence for a tool
 

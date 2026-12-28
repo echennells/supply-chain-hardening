@@ -177,7 +177,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 				tools[tool] = true
 			}
 		}
-		for _, tool := range strings.Fields("npm pnpm yarn pip poetry uv bun bundler cargo composer go") {
+		for _, tool := range strings.Fields("npm pnpm yarn pip poetry uv bun bundler rubygems cargo composer go") {
 			if !tools[tool] {
 				t.Errorf("missing %s", tool)
 			}
@@ -196,9 +196,9 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		second = append(second, "pnpm home file .config/pnpm/config.yaml", "pnpm home file .config/pnpm/rc", "poetry home file .config/pypoetry/config.toml")
 	}
-	files := 13 + len(second)
+	files := 14 + len(second)
 	rep := check(1)
-	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != files || rep.Result.Gaps != 11 {
+	if rep.MinAgeHours == nil || *rep.MinAgeHours != 96 || rep.Result.OK != files || rep.Result.Gaps != 12 {
 		t.Fatalf("after apply: %+v", rep)
 	}
 	var rows []string
@@ -231,7 +231,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := check(1, "--fail-on=config")
-	if missing.Result.OK != 0 || missing.Result.Gaps != 11+files {
+	if missing.Result.OK != 0 || missing.Result.Gaps != 12+files {
 		t.Fatalf("missing record: %+v", missing.Result)
 	}
 	for _, row := range missing.Rows {
@@ -241,7 +241,7 @@ func TestVerifyRootHomeFiles(t *testing.T) {
 	}
 	tr.File(recordPath, saved, 0, 0, 0o600)
 	tr.File("/var/roothome/.npmrc", "private-test-marker\n", 0, 0, 0600)
-	if rep := check(1, "--fail-on=config"); rep.Result.OK != files-1 || rep.Result.Gaps != 12 {
+	if rep := check(1, "--fail-on=config"); rep.Result.OK != files-1 || rep.Result.Gaps != 13 {
 		t.Errorf("missed changed file: %+v", rep.Result)
 	}
 	check(0, "--fail-on=never")
