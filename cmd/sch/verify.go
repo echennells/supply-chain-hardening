@@ -557,6 +557,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		HomeOnly:               f.homeOnly,
 		PnpmBlockExoticSubdeps: f.pnpmRCBlockExoticSubdeps,
 		BlockSourceBuilds:      f.opts.BlockSourceBuilds,
+		FixedCutoff:            f.fixedCutoff,
 	}
 	// Alternating scopes can put the same bytes back while a different
 	// record describes the intervening apply. A write must advance the
@@ -590,10 +591,16 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 	if err := f.scopes.cleanup(ex, rec); err != nil {
 		return "obsolete scope copy retained: " + err.Error(), nil
 	}
-	if hasPrev && prevRec.Intent != nil && prevRec.Intent.BlockSourceBuilds && !wantIntent.BlockSourceBuilds && (prevRec.Intent.HomeOnly || !f.homeOnly) {
-		return "pip and uv may build packages from source again: the apply before this one had --block-source-builds, this one does not", nil
+	var lost []string
+	if hasPrev && prevRec.Intent != nil {
+		if prevRec.Intent.BlockSourceBuilds && !wantIntent.BlockSourceBuilds && (prevRec.Intent.HomeOnly || !f.homeOnly) {
+			lost = append(lost, "pip and uv may build packages from source again: the apply before this one had --block-source-builds, this one does not")
+		}
+		if prevRec.Intent.FixedCutoff && !wantIntent.FixedCutoff {
+			lost = append(lost, "the apply before this one had --fixed-cutoff, this one does not. If uv or pip now stops with an error about the wait, run sch apply --fixed-cutoff")
+		}
 	}
-	return "", nil
+	return strings.Join(lost, ". And "), nil
 }
 
 // The per-user record is the caller's own 0600 file in a 0700 directory

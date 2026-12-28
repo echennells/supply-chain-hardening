@@ -247,7 +247,7 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 		assertSameFS(t, tr, before)
 	})
 
-	// P2C1-6: PriorGID narrowing on --accept-overwrite (0640 root:devs -> 0600 root:root with note)
+	// P2C1-6: --accept-overwrite gives the original its group back (0640 root:devs)
 	// AND never widen a tightened live merged /etc/npmrc (0640 -> chmod 0600 -> stays 0600).
 	t.Run("P2C1-6_prior_gid_and_no_mode_widening", func(t *testing.T) {
 		tr, ex := hostTree(t)
@@ -264,8 +264,8 @@ func TestRootRemoveRound1Regressions(t *testing.T) {
 			t.Fatalf("remove: %+v", rs)
 		}
 		fiPip, _ := os.Stat(filepath.Join(tr.Root, PipConfigDir+"/pip.conf"))
-		if fiPip.Mode().Perm() != 0o600 {
-			t.Fatalf("pip.conf mode = %04o; want 0600 (narrowed when original gid could not stay)", fiPip.Mode().Perm())
+		if st, _ := tr.Stat(PipConfigDir + "/pip.conf"); fiPip.Mode().Perm() != 0o640 || st.Gid != testfs.UserGID {
+			t.Fatalf("pip.conf mode = %04o, gid %d; want 0640 of its own group", fiPip.Mode().Perm(), st.Gid)
 		}
 		fiNpm, _ := os.Stat(filepath.Join(tr.Root, "etc/npmrc"))
 		if fiNpm.Mode().Perm() != 0o600 {

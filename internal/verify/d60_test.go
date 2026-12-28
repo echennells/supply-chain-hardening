@@ -566,7 +566,8 @@ func TestD60_CargoAgeEnv(t *testing.T) {
 
 // Decision 60, pip 26.3.1 on macOS (CHECKED, platformdirs 4.12.4): pip reads
 // XDG_DATA_HOME/pip/pip.conf and pip.conf in each absolute XDG_DATA_DIRS
-// entry. On Linux pip reads neither: no flag there.
+// entry. On Linux pip reads neither: no flag there. verify gives the first to
+// pip's query, so that one is no gap by itself (TestPipOfThisSession).
 func TestD60_PipDataDirs(t *testing.T) {
 	pip := []string{"pip native age gate", "pip source-build blocking"}
 	files := map[string]string{"/work/zzv-d/pip/pip.conf": "[global]\n"}
@@ -581,7 +582,8 @@ func TestD60_PipDataDirs(t *testing.T) {
 		return nil
 	}
 	d58Check(t, d58Setup{tools: zfu3Pip(t), rows: pip, files: files}, []d58Case{
-		{"XDG_DATA_HOME with a pip.conf", map[string]string{"XDG_DATA_HOME": "/work/zzv-d"}, gap, names("XDG_DATA_HOME")},
+		{"XDG_DATA_HOME with a pip.conf", map[string]string{"XDG_DATA_HOME": "/work/zzv-d"}, nil, nil},
+		{"XDG_DATA_HOME that sch does not follow", map[string]string{"XDG_DATA_HOME": "/work/x/../zzv-d"}, gap, names("XDG_DATA_HOME")},
 		{"XDG_DATA_DIRS with a pip.conf", map[string]string{"XDG_DATA_DIRS": "/usr/share:/work/zzv-d"}, gap, names("XDG_DATA_DIRS")},
 		{"XDG_DATA_DIRS without", map[string]string{"XDG_DATA_DIRS": "/usr/local/share:/usr/share"}, nil, nil},
 		{"XDG_DATA_HOME relative", map[string]string{"XDG_DATA_HOME": "zzv-d"}, nil, nil},

@@ -1820,7 +1820,7 @@ MUTANTS.update({
     # mounts, which the engine's diff does not see; on macOS the system
     # directories outside the snapshot roots.
     "root-writes-wide": (("linux", "darwin"), "paths", [
-        ("internal/root/apply.go", "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n\tsteps, err := compute(o, f)\n",
+        ("internal/root/apply.go", "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n\tf.held = e.held()\n\tsteps, err := compute(o, f)\n",
          "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n"
          "\tif !e.DryRun {\n"
          "\t\tps := []string{\"/dev/shm/sch-mut-wide\", \"/dev/sch-mut-wide\"}\n"
@@ -1831,12 +1831,12 @@ MUTANTS.update({
          "\t\tfor _, p := range ps {\n"
          "\t\t\tif fd, oerr := unix.Open(p, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW, 0o644); oerr == nil {\n"
          "\t\t\t\tunix.Close(fd)\n\t\t\t}\n\t\t}\n\t}\n"
-         "\tsteps, err := compute(o, f)\n"),
+         "\tf.held = e.held()\n\tsteps, err := compute(o, f)\n"),
     ]),
 })
 
 # Review 2d-polish-1's three that every check passed (POL1-5, POL1-6).
-_APPLY0 = "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n\tsteps, err := compute(o, f)\n"
+_APPLY0 = "func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {\n\tf.held = e.held()\n\tsteps, err := compute(o, f)\n"
 _REMOVE0 = "func (e *Executor) Remove(ctx context.Context) []report.Result {\n\trecPath := RecordDir + \"/\" + RecordName\n"
 MUTANTS.update({
     # Root's remove narrows files it never recorded: another account's

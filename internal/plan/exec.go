@@ -591,7 +591,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return "", "", StepRecord{}, errors.New("changed since the last apply" + e.wayOut(s.Dest, false))
 	}
 	if cls == selfcheck.Ours && selfcheck.DropsComposerAudit(selfcheck.Kind(s.SelfCheck), existing, want) {
-		return "", "", StepRecord{}, errors.New("would remove managed Composer audit settings without a confirmed compatible version")
+		// Not a refusal: that would stop the whole apply after each Composer
+		// update which sch does not know. The record keeps its entry.
+		return outKept, selfcheck.ComposerAuditKept, StepRecord{}, nil
 	}
 	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
@@ -1199,8 +1201,11 @@ func (e *Executor) inPendingDir(s Step) report.Result {
 	return refused(s, "its directory does not exist yet")
 }
 
+// outKept is the outcome of a step that leaves its file as it is by design.
+const outKept safefs.Outcome = report.Kept
+
 func (e *Executor) outcome(o safefs.Outcome) string {
-	if !e.DryRun || o == safefs.Unchanged {
+	if !e.DryRun || o == safefs.Unchanged || o == outKept {
 		return string(o)
 	}
 	switch o {

@@ -344,6 +344,7 @@ func (c *runCtx) loadRecords() {
 		c.wantEnvLayer = c.intent.EnvLayer
 		c.wantPnpmRC = c.intent.PnpmBlockExoticSubdeps
 		c.wantNoSource = c.intent.BlockSourceBuilds
+		c.report.fixedCut = c.intent.FixedCutoff
 	} else {
 		// No recorded intent yet: check the env layer if sch's file (the
 		// profile.d script, or its block in /etc/zshenv) is there.

@@ -17,14 +17,37 @@ import (
 // PythonConfigDirs returns the normal user directories, independent of
 // sch's record location. Tool-specific redirects are checked separately.
 func PythonConfigDirs(r *trust.Resolver, pol trust.Policy, home, xdg string) (pip, poetry string) {
-	return pythonDirs(home, xdg, runtime.GOOS == "darwin", func(path string) bool {
+	return pythonDirs(home, xdg, runtime.GOOS == "darwin", dirExists(r, pol))
+}
+
+func dirExists(r *trust.Resolver, pol trust.Policy) func(string) bool {
+	return func(path string) bool {
 		h, err := r.OpenDir(path, pol)
 		if err == nil {
 			h.Close()
 		}
 		// An inaccessible directory must not silently select another path.
 		return !errors.Is(err, unix.ENOENT)
-	})
+	}
+}
+
+// PipDataDir is the user directory of pip 26.2 and later on macOS in a session
+// with this XDG_DATA_HOME: the folder pip in it where that exists, otherwise
+// ~/.config/pip (CHECKED, 26.3.1). Older ones ignore the variable. It is ""
+// where the variable moves nothing or names no clean path.
+func PipDataDir(r *trust.Resolver, pol trust.Policy, home, dataHome string) string {
+	return pipDataDir(home, dataHome, runtime.GOOS == "darwin", dirExists(r, pol))
+}
+
+func pipDataDir(home, dataHome string, mac bool, exists func(string) bool) string {
+	dataHome = cleanAbsEnv(strings.TrimSpace(dataHome))
+	if !mac || dataHome == "" || home == "" {
+		return ""
+	}
+	if dir := filepath.Join(dataHome, "pip"); exists(dir) {
+		return dir
+	}
+	return filepath.Join(home, ".config", "pip")
 }
 
 func pythonDirs(home, xdg string, mac bool, exists func(string) bool) (pip, poetry string) {

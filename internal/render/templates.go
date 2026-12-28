@@ -271,7 +271,7 @@ func yarnrc(w *writer, s Settings, d derived, f Facts) {
 # ignores the key with no warning (MEASURED 4.1.0, 4.9.4), and it becomes
 # active as soon as Yarn is upgraded. tasks/yarn.yml records the inert case.
 `)
-	if policy.YarnTakesAgeGate(f.Yarn) {
+	if policy.YarnTakesAgeGate(f.Yarn) || f.Held.YarnAge {
 		w.line("npmMinimalAgeGate: ", itoa(policy.YarnMinimalAgeGate(d.h)))
 	} else {
 		w.text(`# It is left out here: Yarn 2 refuses every command with a key it does not know.
@@ -294,7 +294,7 @@ enableTelemetry: false
 		w.text(`unsafeHttpWhitelist: []
 `)
 	}
-	if policy.YarnHasHardenedMode(f.Yarn) && s.YarnEnableHardenedMode {
+	if (policy.YarnHasHardenedMode(f.Yarn) || f.Held.YarnHardened) && s.YarnEnableHardenedMode {
 		w.text(`enableHardenedMode: true
 `)
 	}

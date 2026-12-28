@@ -154,8 +154,63 @@ func pipFileBlocksSources(body []byte) bool {
 	return valid && !ambiguous && global == ":all:"
 }
 
-// The filtered child receives HOME and possibly XDG_CONFIG_HOME. It never
-// inherits the caller's explicit pip file or XDG system search list.
+// pipReadsData is the first pip that follows XDG_DATA_HOME and XDG_DATA_DIRS
+// on macOS (its release notes).
+var pipReadsData = policy.MustVersion("26.2")
+
+// pipDataDir is the user's directory of such a pip in this session.
+func (c *runCtx) pipDataDir() string {
+	return probe.PipDataDir(c.opts.Resolver, c.opts.Policy, c.opts.Home, c.env["XDG_DATA_HOME"])
+}
+
+// pipDirsVar is the variable that lists the folders of pip's system file, the
+// file that pip reads without it, and whether a listed folder other than that
+// one has or may have a pip.conf.
+func (c *runCtx) pipDirsVar() (name, file string, held bool) {
+	if goosDarwin {
+		return "XDG_DATA_DIRS", root.PipConfigDir + "/pip.conf", c.dataDirsHold("pip", "pip.conf")
+	}
+	return "XDG_CONFIG_DIRS", "/etc/xdg/pip/pip.conf", c.configDirsHold(c.pipConfigDirs(), "pip", "pip.conf")
+}
+
+// pipDirsEnv gives pip's query the session's variables that move its settings
+// files, so that a file that pip leaves out here counts as missing. It gives
+// them only where sch has read or missed every file that they can lead to:
+// another one could name another Python. The switches report that one.
+func (c *runCtx) pipDirsEnv() []string {
+	var env []string
+	if name, _, held := c.pipDirsVar(); !held && c.env[name] != "" {
+		env = append(env, name+"="+c.env[name])
+	}
+	if c.pipDataDir() != "" {
+		env = append(env, "XDG_DATA_HOME="+c.env["XDG_DATA_HOME"])
+	}
+	return env
+}
+
+// nameSkippedPipFile adds to a gap of pip that this session's variable keeps
+// pip from reading the system file.
+func (c *runCtx) nameSkippedPipFile() {
+	name, file, held := c.pipDirsVar()
+	if held || goosDarwin && (c.pipVer == nil || c.pipVer.Less(pipReadsData)) || !c.mayExist(filepath.Dir(file), "pip.conf") {
+		return
+	}
+	moved := false
+	for _, d := range strings.Split(c.env[name], ":") {
+		if d = pyStrip(d); sameLocDir(d, filepath.Dir(filepath.Dir(file))) {
+			return
+		}
+		moved = moved || absPath(d)
+	}
+	for _, row := range pipRows {
+		if moved {
+			c.addToGap(row, "pip does not read "+file+" in this session, because "+name+" does not list its folder")
+		}
+	}
+}
+
+// The filtered child receives HOME, possibly XDG_CONFIG_HOME, and what
+// pipDirsEnv adds. It never inherits the caller's explicit pip file.
 // Check both apparent and resolved bin prefixes. A shim may obscure the
 // actual prefix, so also suppress pip's second dispatch and check readback.
 func (c *runCtx) pipStartupBlocked(py string) bool {
@@ -167,6 +222,9 @@ func (c *runCtx) pipStartupBlocked(py string) bool {
 	if c.opts.Home != "" {
 		dir, _ := c.pythonDirs()
 		paths = append(paths, filepath.Join(c.opts.Home, ".pip", "pip.conf"), filepath.Join(dir, "pip.conf"))
+		if dir = c.pipDataDir(); dir != "" {
+			paths = append(paths, filepath.Join(dir, "pip.conf"))
+		}
 	}
 	if filepath.Base(filepath.Dir(py)) == "bin" {
 		paths = append(paths, filepath.Join(filepath.Dir(filepath.Dir(py)), "pip.conf"))

@@ -459,6 +459,10 @@ func Cksum(data []byte) uint32 {
 	return ^c
 }
 
+// ComposerAuditKept is what both halves of apply say about a config that
+// DropsComposerAudit keeps as it is.
+const ComposerAuditKept = "left as it is: it holds sch's audit settings, and sch does not know the Composer found now, if any, as one that has them; a new waiting time does not reach this file"
+
 // DropsComposerAudit protects an existing managed config on a repeat
 // apply when discovery loses the version evidence needed to render an
 // audit setting. Match only the fixed keys in sch's own template.

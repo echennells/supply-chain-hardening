@@ -263,8 +263,8 @@ func TestD64_GoenvDefault(t *testing.T) {
 
 // ZFU2g-4, ZFU2g-5: platformdirs 4.12.4 strips XDG_DATA_HOME as Python's
 // str.strip() does, and pip on macOS takes its user config from
-// <XDG_DATA_HOME>/pip only where that directory exists. pyStrip and the
-// directory lists, unit by unit.
+// <XDG_DATA_HOME>/pip only where that directory exists. pip answers for both
+// cases itself. pyStrip and the directory lists, unit by unit.
 func TestD64_PlatformdirsStrip(t *testing.T) {
 	for in, want := range map[string]string{
 		" /a ": "/a", "\t/a\x0b\x0c\r\n": "/a", " /a ": "/a", "　/a ": "/a", "\x1c/a\x1f": "/a",
@@ -280,10 +280,8 @@ func TestD64_PlatformdirsStrip(t *testing.T) {
 	}
 	pipTool := zfu3Pip(t)
 	files := map[string]string{"/work/zzv-d/pip/.keep": "x\n"}
-	gap := map[bool][]string{true: pipRows}[goosDarwin]
-	names := map[bool][]string{true: {"XDG_DATA_HOME"}}[goosDarwin]
 	d58Check(t, d58Setup{tools: pipTool, rows: pipRows, files: files}, []d58Case{
-		{"a pip dir, spaces around", map[string]string{"XDG_DATA_HOME": " /work/zzv-d\t"}, gap, names},
+		{"a pip dir, spaces around", map[string]string{"XDG_DATA_HOME": " /work/zzv-d\t"}, nil, nil},
 		{"no pip dir", map[string]string{"XDG_DATA_HOME": "/work/zzv-none"}, nil, nil},
 		{"relative", map[string]string{"XDG_DATA_HOME": "work/zzv-d"}, nil, nil},
 	})

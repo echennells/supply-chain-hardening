@@ -15,12 +15,18 @@ import (
 const (
 	ownRegistry  = "releases without a date from your other registry do not wait"
 	ownExemption = "your settings exempt packages or sources from the waiting period"
+
+	// MEASURED: pip 26.3.1 with a folder, uv 0.13.10 with a folder and a page.
+	pipFindLinksDoes = "pip adds the distributions found there, which uploaded-prior-to does not filter"
+	uvFindLinksDoes  = "uv adds the distributions found there, which no exclude-newer filters"
 )
 
 var (
 	registryName = regexp.MustCompile(`(?i)^\s*["']?(?:@[^:=\s]+:)?registry["']?\s*[=:]`)
 	registryMap  = regexp.MustCompile(`(?i)(?:^|[{,\s])["']?(?:registries|named-?registries)["']?\s*:`)
 	webAddress   = regexp.MustCompile(`(?i)\bhttps?://[^\s"',}\]]+`)
+	uvFlat       = regexp.MustCompile(`(?:^|[{,\s])["']?format["']?\s*=\s*["']flat["']`)
+	uvLinks      = regexp.MustCompile(`(?:^|[{,.\s])["']?find-links["']?\s*=\s*(.*)`)
 	bundleMirror = regexp.MustCompile(`(?im)^\s*["']?BUNDLE_MIRROR__`)
 )
 
@@ -85,6 +91,33 @@ func uvExempts(text string) bool {
 		if strings.Contains(line, "exclude-newer-package") && !strings.HasSuffix(strings.ReplaceAll(line, " ", ""), "={}") ||
 			(index || strings.HasPrefix(line, "index")) && strings.Contains(line, "exclude-newer") {
 			return true
+		}
+	}
+	return false
+}
+
+// uvFindLinks finds find-links with a value, at the top level or for uv pip, and
+// an index with format = "flat", which is the same.
+func uvFindLinks(text string) bool {
+	for line := range strings.Lines(text) {
+		line, _, _ = tomlLine(line, 0)
+		if m := uvLinks.FindStringSubmatch(line); m != nil && strings.ReplaceAll(m[1], " ", "") != "[]" || uvFlat.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// pipFindLinks reads pip's own listing. pip refuses a web page in find-links,
+// because its files have no date (MEASURED, 26.3.1). No value is printed.
+func pipFindLinks(listing string) bool {
+	for _, section := range []string{"global", ":env:", "install", "download", "wheel", "lock"} {
+		for _, v := range pipValues(listing, section, "find-links") {
+			for _, link := range strings.Fields(strings.ReplaceAll(v, `\n`, " ")) {
+				if l := strings.ToLower(link); !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
+					return true
+				}
+			}
 		}
 	}
 	return false

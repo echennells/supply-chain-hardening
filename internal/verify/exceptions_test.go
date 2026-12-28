@@ -67,6 +67,52 @@ func TestPoetryExempts(t *testing.T) {
 	}
 }
 
+func TestUVFindLinks(t *testing.T) {
+	for body, want := range map[string]bool{
+		"find-links = [\"/srv/w\"]\n":                                true,
+		"find-links = [ # wheels\n \"/srv/w\"]\n":                    true,
+		"[pip]\nfind-links = [\"/srv/w\"]\n":                         true,
+		"pip = { find-links = [\"/srv/w\"] }\n":                      true,
+		"\"find-links\"=['/srv/w']\n":                                true,
+		"pip.find-links = [\"/srv/w\"]\n":                            true,
+		"find-links = [ ]\n":                                         false,
+		"[[index]]\nurl = \"/srv/w\"\nformat = \"flat\"\n":           true,
+		"index = [{ url = \"/srv/w\", format = 'flat' }]\n":          true,
+		"[[index]]\nurl = \"https://x/flat\"\nformat = \"simple\"\n": false,
+		"# find-links = [\"/srv/w\"]\n":                              false,
+		"exclude-newer = \"2 days\"\n":                               false,
+	} {
+		if got := uvFindLinks(body); got != want {
+			t.Errorf("%q: %v", body, got)
+		}
+	}
+}
+
+// pip lists where a folder of wheels is set. The rest of the index still waits.
+func TestPipFindLinks(t *testing.T) {
+	for line, want := range map[string]string{
+		"":                                                    StatusOK,
+		"global.find-links='/srv/zzv'\n":                      StatusWEAK,
+		"install.find-links='/srv/zzv'\n":                     StatusWEAK,
+		"download.find-links='/srv/zzv'\n":                    StatusWEAK,
+		"global.find-links='file:///zzv'\n":                   StatusWEAK,
+		"global.find-links='https://x/zzv'\n":                 StatusOK,
+		"global.find-links='\\nhttps://x/zzv\\n/srv/zzv'\n":   StatusWEAK,
+		"global.find-links='\\nhttps://x/zzv\\nHTTP://y/z'\n": StatusOK,
+		"global.find-links=''\n":                              StatusOK,
+		"list.find-links='/srv/zzv'\n":                        StatusOK,
+	} {
+		s := projectSession(t)
+		const list = "-m pip config list --log /dev/null"
+		s.tools["python3"][list] += line
+		r, _ := d631Run(t, s)
+		row := findRow(t, r, "pip native age gate")
+		if row.Status != want || strings.Contains(row.Detail, pipFindLinksDoes) != (want == StatusWEAK) || strings.Contains(row.Detail, "zzv") {
+			t.Errorf("%q: %+v", line, row)
+		}
+	}
+}
+
 // An exception in the account's own files lowers the row that it opens.
 func TestOwnExceptions(t *testing.T) {
 	pnpm := "/home/u/.config/pnpm/config.yaml"
@@ -80,6 +126,7 @@ func TestOwnExceptions(t *testing.T) {
 		{"bundler mirror", "bundler publish-age gate", "/home/u/.bundle/config", "---\nBUNDLE_COOLDOWN: \"2\"\nBUNDLE_MIRROR__ALL: \"https://example.invalid/\"\n", ownRegistry},
 		{"poetry", "poetry publish-age gate", testPoetryDir() + "/config.toml", "[solver]\nmin-release-age = 2\nmin-release-age-exclude = [\"demo\"]\n", ownExemption},
 		{"uv", "uv age gate", "/home/u/.config/uv/uv.toml", "exclude-newer = \"2 days\"\nexclude-newer-package = { demo = false }\n", ownExemption},
+		{"uv links", "uv age gate", "/home/u/.config/uv/uv.toml", "exclude-newer = \"2 days\"\nfind-links = [\"https://example.invalid/zzv\"]\n", "/home/u/.config/uv/uv.toml has find-links or a flat index. " + uvFindLinksDoes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := projectSession(t)

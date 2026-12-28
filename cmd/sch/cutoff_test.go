@@ -12,6 +12,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/verify"
 )
 
 // Decision 82, a person's whole run: the files say the wait itself, so that
@@ -47,10 +48,29 @@ func TestOwnFilesSayTheWaitItself(t *testing.T) {
 
 	out = run("", 0, "apply", "--fixed-cutoff")
 	check(out, date, date)
-	if strings.Count(out, "Only the next sch apply moves it, because of --fixed-cutoff") == 0 {
+	if !strings.Contains(out, "Only the next sch apply --fixed-cutoff moves it") {
 		t.Errorf("no note on the date:\n%s", out)
 	}
-	check(run("", 0, "apply"), "48 hours", "P2D")
+	// sch verify names the command with the option from the record, and an
+	// apply without it says that the date is gone.
+	recorded := func() bool {
+		got, _ := tr.Read(verify.UserRecordPath("/home/u/.config"))
+		return strings.Contains(got, `"fixed_cutoff": true`)
+	}
+	if !recorded() {
+		t.Error("the option is not in the record")
+	}
+	const gone = "the apply before this one had --fixed-cutoff, this one does not"
+	if out = run("", 0, "apply"); !strings.Contains(out, gone) {
+		t.Errorf("no note:\n%s", out)
+	}
+	check(out, "48 hours", "P2D")
+	if out = run("", 0, "apply"); strings.Contains(out, gone) {
+		t.Errorf("the note stays:\n%s", out)
+	}
+	if recorded() {
+		t.Error("the option stays in the record")
+	}
 
 	uvIs("0.9.16")
 	out = run("", 0, "apply")

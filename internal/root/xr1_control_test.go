@@ -228,18 +228,18 @@ func TestXR1_2EarlierRootRecordFormatRefused(t *testing.T) {
 }
 
 // XR1-3: a file that already held exactly sch's content, with another mode,
-// group or owner, is not removed by remove; the mode goes back where it is
-// safe. On 0034821 it was recorded with no prior and unlinked.
+// group or owner, is not removed by remove; its group stays, and the mode goes
+// back. On 0034821 it was recorded with no prior and unlinked.
 func TestXR1_3PreexistingIdenticalOtherMetaNotRemoved(t *testing.T) {
 	cases := []struct {
 		name      string
 		uid, gid  int
 		mode      uint32
-		wantAfter uint32 // mode after remove; root:root throughout
+		wantAfter uint32 // mode after remove; the owner is root and the group stays
 	}{
 		{"CONTROL same meta 0644 root", 0, 0, 0o644, 0o644},
 		{"mode 0600", 0, 0, 0o600, 0o600},
-		{"group 1000 0640", 0, testfs.UserGID, 0o640, 0o600},
+		{"group 1000 0640", 0, testfs.UserGID, 0o640, 0o640},
 		{"group 1000 0644", 0, testfs.UserGID, 0o644, 0o644},
 		{"owner 1000 0644", testfs.UID, testfs.UserGID, 0o644, 0o644},
 	}
@@ -266,8 +266,8 @@ func TestXR1_3PreexistingIdenticalOtherMetaNotRemoved(t *testing.T) {
 				t.Fatalf("XR1-3: pre-existing /etc/pip.conf (uid %d gid %d mode %04o) after remove: present %v\n%s", c.uid, c.gid, c.mode, ok, xr1Outcomes(rs))
 			}
 			st, _ := tr.Stat("/etc/pip.conf")
-			if st.Mode&0o7777 != c.wantAfter || st.Uid != 0 || st.Gid != 0 {
-				t.Fatalf("XR1-3: after remove %d:%d %04o; want 0:0 %04o\n%s", st.Uid, st.Gid, st.Mode&0o7777, c.wantAfter, xr1Outcomes(rs))
+			if st.Mode&0o7777 != c.wantAfter || st.Uid != 0 || int(st.Gid) != c.gid {
+				t.Fatalf("XR1-3: after remove %d:%d %04o; want 0:%d %04o\n%s", st.Uid, st.Gid, st.Mode&0o7777, c.gid, c.wantAfter, xr1Outcomes(rs))
 			}
 		})
 	}

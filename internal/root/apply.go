@@ -41,6 +41,7 @@ type step struct {
 	content   []byte
 	selfCheck selfcheck.Kind // non-empty for root home sudo-coverage files (refuse foreign)
 	reason    string
+	note      string // for the line of a step that is not refused
 }
 
 // compute is the whole of root's plan: templates, Options, Facts.
@@ -137,7 +138,7 @@ func compute(o Options, f Facts) ([]step, error) {
 				reason: "the sch wrapper for " + t.Name})
 		}
 	}
-	return steps, nil
+	return withHeldNotes(steps, o, f.held), nil
 }
 
 // Executor applies root's steps.
@@ -175,6 +176,7 @@ var afterCheck = func() {}
 // between is refused, not written; the run stops there, and the steps after
 // it are skipped (those before it stay written, and are recorded).
 func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Result {
+	f.held = e.held()
 	steps, err := compute(o, f)
 	if err != nil {
 		return []report.Result{{
@@ -324,6 +326,9 @@ func (e *Executor) run(ctx context.Context, steps []step, o Options, f Facts) []
 			r = refused(s, report.Interrupted)
 		default:
 			r = e.step(s, o, f, &rec, swept, pending)
+			if s.note != "" && r.Outcome != report.Refused {
+				r.Detail = strings.TrimPrefix(r.Detail+"; "+s.note, "; ")
+			}
 		}
 		r.Index = i + 1
 		if report.Changes(r.Outcome) {
@@ -704,8 +709,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 	if tracked && ent.Kind == safefs.Regular && ent.SHA256 == sum && !rec.ours(s.dest, ent.SHA256) {
 		return refused(s, "changed since the last apply"+ApplyWayOut(s.dest, false))
 	}
-	if selfcheck.DropsComposerAudit(s.selfCheck, existing, s.content) && (rec.ours(s.dest, ent.SHA256) || selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours) {
-		return refused(s, "would remove managed Composer audit settings without a confirmed compatible version")
+	if ours := rec.ours(s.dest, ent.SHA256); (ours || !tracked && selfcheck.Classify(s.selfCheck, existing) == selfcheck.Ours) &&
+		selfcheck.DropsComposerAudit(s.selfCheck, existing, s.content) {
+		return report.Result{Op: string(s.op), Dest: s.dest, Outcome: report.Kept, Reason: s.reason, Detail: selfcheck.ComposerAuditKept}
 	}
 	changed := ent.Kind == safefs.Regular && ent.SHA256 != sum
 	if ent.Kind == safefs.Regular && ent.Info.Perm() > 0o777 &&
@@ -737,8 +743,9 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		}
 		// System pip replaces the entire file with public policy. The
 		// private original stays in its own copy until removal.
+		opts.GID = group
 		if !pip {
-			opts.Mode, opts.GID = mode, group
+			opts.Mode = mode
 		}
 		// Public previews receive a redacted record and report that
 		// private hashes could not be checked. Root still verifies them.
@@ -759,6 +766,22 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 			if _, err := safefs.RestoreBackup(h, name, prevEnt.Backup, digest, maxConfigFile, check); err != nil {
 				return refused(s, err.Error())
 			}
+		}
+	}
+	if ent.Kind == safefs.Regular && s.selfCheck == "" && !pip {
+		// The group stays on the public file too, so sch remove can give the
+		// original back to it (priorModeAndGroup).
+		_, group, reason := keptModeAndGroup(s.mode, ent)
+		if changed && !rec.ours(s.dest, ent.SHA256) && o.accepts(s.dest) {
+			if reason == "" {
+				reason = losesReaders(ent)
+			}
+			if reason != "" {
+				return refused(s, reason)
+			}
+		}
+		if reason == "" {
+			opts.GID = group
 		}
 	}
 	if acceptedPip || unrecordedComposer || (changed && tracked && prevEnt.Prior == PriorPreexisting && rec.ours(s.dest, ent.SHA256)) {
@@ -941,6 +964,24 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 		return mode&^0o077 | both<<3 | both, rootGID, ""
 	}
 	return mode, int(ent.Info.GID), ""
+}
+
+// losesReaders says why sch remove could not give a file that is replaced whole
+// back to the accounts that read it now, or "". It makes the file root's, and
+// keptModeAndGroup keeps every group but one that may be outside the id map.
+func losesReaders(ent safefs.Entry) string {
+	perm := ent.Info.Perm()
+	switch {
+	case perm&0o004 != 0:
+		return ""
+	case int(ent.Info.UID) != rootUID && perm&0o400 != 0:
+		return fmt.Sprintf("its owner (uid %d) may read it and others may not (mode %04o): sch remove gives a file back as root's, so uid %d could no longer read it; left as it is",
+			ent.Info.UID, perm, ent.Info.UID)
+	case perm&0o040 != 0 && trust.GroupMayBeOutsideIDMap(ent.Info.GID):
+		return fmt.Sprintf("its group (gid %d) may read it and others may not (mode %04o), and that group may be outside this user namespace: sch remove could not give it back; left as it is",
+			ent.Info.GID, perm)
+	}
+	return ""
 }
 
 // mergeNpmrc merges our npm block into a root-owned global npmrc (/etc/npmrc,
