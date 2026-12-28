@@ -110,6 +110,7 @@ func TestRootsFilesHoldADate(t *testing.T) {
 		t.Skip("root's home is another one there")
 	}
 	testfs.RequireRoot(t)
+	t.Setenv("SUDO_UID", "") // the tests themselves can run through sudo
 	tr := fakeHost(t)
 	tr.File("/usr/local/bin/uv", "#!/bin/sh\necho uv 0.14.0\n", 0, 0, 0o755)
 	code, out, errs := runSch("", "sch", "apply", "--home-only")
