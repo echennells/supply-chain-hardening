@@ -107,13 +107,18 @@ def experiment(sch, home, env, system):
                 Path("pyproject.toml").write_text(
                     '[project]\nname="example"\nversion="0"\nrequires-python=">=3.12"\n')
                 before = datetime.datetime.now(datetime.timezone.utc)
-                for _ in range(2):
-                    run(env, sch, "apply", "--home-only")
-                text = (home / ".config/uv/uv.toml").read_text()
-                cutoff, = re.findall(r'^exclude-newer = "([^"]+)"$', text, re.M)
-                start = datetime.datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
-                now = datetime.datetime.now(datetime.timezone.utc)
-                assert before - datetime.timedelta(hours=72) < start <= now - datetime.timedelta(hours=48)
+                for option in ("--fixed-cutoff", "--home-only", "--home-only"):
+                    run(env, sch, "apply", "--home-only", option)
+                    text = (home / ".config/uv/uv.toml").read_text()
+                    cutoff, = re.findall(r'^exclude-newer = "([^"]+)"$', text, re.M)
+                    if option == "--fixed-cutoff":
+                        start = datetime.datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
+                        now = datetime.datetime.now(datetime.timezone.utc)
+                        assert before - datetime.timedelta(hours=72) < start <= now - datetime.timedelta(hours=48)
+                        assert settings(env, "lock") == cutoff
+                # This uv takes the wait itself, and shows it in its own form.
+                assert cutoff == "48 hours"
+                cutoff = "48h"
                 if system is None:
                     protected = observe(server, sch, env, "user cutoff", cutoff, cutoff, native=True)
                     relaxed = observe(server, sch, dict(env, UV_EXCLUDE_NEWER="0 hours"),

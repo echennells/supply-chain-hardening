@@ -725,7 +725,7 @@ func TestSanitizeTextAndPureParsers(t *testing.T) {
 		t.Fatal("isEnvKeyName rejected lowercase pnpm_config_* key")
 	}
 	if vars := parseExportedEnv("export A=1\nexport pnpm_config_minimum_release_age=2880\nexport Q='[]'\nexport B=$HOME\n"); !slices.Equal(vars,
-		[]envVar{{"A", "1", true}, {"B", "", false}, {"Q", "[]", true}, {"pnpm_config_minimum_release_age", "2880", true}}) {
+		[]envVar{{"A", "1", true, 0}, {"B", "", false, 0}, {"Q", "[]", true, 0}, {"pnpm_config_minimum_release_age", "2880", true, 0}}) {
 		t.Fatalf("parseExportedEnv = %v", vars)
 	}
 	for _, items := range [][]any{{"*"}, {"*/*"}, {"acme/a", "*"}} {

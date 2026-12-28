@@ -149,6 +149,8 @@ can earn `OK` on pip 26.1 or newer if it covers the requested window.
 pip 26.0 accepts a date but rejects relative durations. Earlier versions
 lack the option. Both cases give a duration a `GAP`. The tested pip
 26.1.2, 26.2.2 and 26.3 releases rejected `PT48H` and `P1W` at install time.
+`sch apply --fixed-cutoff` writes a date in your own files. The guide says
+[which form sch writes](v3/README.md#uv-pip-wait).
 
 For the settings query alone, sch clears pip's user, site, global and
 isolated selectors so `[config]` preferences do not hide another scope.

@@ -27,9 +27,9 @@ func TestPythonSettingsDarwin(t *testing.T) {
 			}
 			before := tr.Snapshot()
 			for _, p := range []struct{ hours, days, cutoff string }{
-				{"48", "2", "2026-12-08T00:00:00Z"},
-				{"168", "7", "2026-12-03T00:00:00Z"},
-				{"168", "7", "2026-12-03T00:00:00Z"},
+				{"48", "2", "P2D"},
+				{"168", "7", "P7D"},
+				{"168", "7", "P7D"},
 			} {
 				out := mac2RunUser(t, tr, "apply", "--home-only", "--release-age-hours="+p.hours)
 				if !strings.Contains(out, "EXIT 0") {

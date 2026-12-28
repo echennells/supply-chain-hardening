@@ -248,16 +248,23 @@ for hours in HOURS:
     if tool == "poetry":
         times = {v: stamp(age) for v, age in BOUNDARY.items()}
     else:
-        # Validate the UTC date written at apply, then offer a wheel on each
+        # Validate the cutoff written at apply, then offer a wheel on each
         # side of it. A fixed clock hour here would make the test time-dependent.
+        # A tool that takes the relative form gets it: the wait itself.
         if tool == "uv":
             value = tomllib.loads((HOME / ".config/uv/uv.toml").read_text())["exclude-newer"]
         else:
             value, = [s.split("=", 1)[1].strip() for s in (HOME / ".config/pip/pip.conf").read_text().splitlines()
                       if s.startswith("uploaded-prior-to =")]
-        cutoff = datetime.fromisoformat(value)
-        assert cutoff in {(t - timedelta(hours=hours)).replace(hour=0, minute=0, second=0, microsecond=0)
-                          for t in (before, now)}
+        since = tuple(map(int, version.split(".")[:3])) + (0,) * (2 - version.count("."))
+        if since >= ((0, 9, 17) if tool == "uv" else (26, 1, 0)) or tool == "pip" and since < (26,):
+            days = (hours + 23) // 24
+            assert value == (f"{hours} hours" if tool == "uv" else f"P{days}D"), value
+            cutoff = now - (timedelta(hours=hours) if tool == "uv" else timedelta(days=days))
+        else:
+            cutoff = datetime.fromisoformat(value)
+            assert cutoff in {(t - timedelta(hours=hours)).replace(hour=0, minute=0, second=0, microsecond=0)
+                              for t in (before, now)}
         times = {v: (cutoff + timedelta(minutes=delta)).isoformat().replace("+00:00", "Z")
                  for v, delta in zip(AGES, (-60, -2, 2))}
     wait.append(resolve(f"boundary-{hours}", times))

@@ -13,6 +13,7 @@ package root
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -267,15 +268,21 @@ func TestZshenvBlockMatchesProfile(t *testing.T) {
 		for _, l := range strings.Split(string(files[render.ProfileEnv]), "\n") {
 			if rest, ok := strings.CutPrefix(l, "export "); ok {
 				k, raw, _ := strings.Cut(rest, "=")
-				v, ok := render.ShellUnquote(raw)
+				hours, v, ok := envfile.ParseCutoffWord(raw)
+				if !ok {
+					v, ok = render.ShellUnquote(raw)
+				}
 				if !ok {
 					t.Fatalf("%+v: the profile.d value of %s: %q", o, k, raw)
 				}
-				prof = append(prof, k+"="+v)
+				if (k == "PIP_UPLOADED_PRIOR_TO") != (hours == o.ReleaseAgeHours) {
+					t.Fatalf("%+v: %s is counted back %d hours at login", o, k, hours)
+				}
+				prof = append(prof, fmt.Sprintf("%s=%s %d", k, v, hours))
 			}
 		}
 		for _, v := range vars {
-			zsh = append(zsh, v.Name+"="+v.Value)
+			zsh = append(zsh, fmt.Sprintf("%s=%s %d", v.Name, v.Value, v.Hours))
 		}
 		if strings.Join(prof, "\n") != strings.Join(zsh, "\n") || len(zsh) < 20 {
 			t.Fatalf("%+v: the block's variables differ from the profile.d script's:\n%s\n--\n%s", o, strings.Join(prof, "\n"), strings.Join(zsh, "\n"))
@@ -335,7 +342,7 @@ func TestZshenvParsesAndExportsInZsh(t *testing.T) {
 		for _, l := range strings.Split(string(files[render.ProfileEnv]), "\n") {
 			if rest, ok := strings.CutPrefix(l, "export "); ok {
 				k, raw, _ := strings.Cut(rest, "=")
-				v, _ := render.ShellUnquote(raw)
+				v, _ := loginValue(raw)
 				if got, ok := env[k]; !ok || got != v {
 					t.Errorf("%d: zsh exported %s=%q (set: %v); the profile.d script exports %q", i, k, got, ok, v)
 				}

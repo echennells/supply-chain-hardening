@@ -122,12 +122,15 @@ PIP_ROWS = "pip native age gate", "pip source-build blocking"
 # In front of a WEAK row's detail, at the end of a GAP row's.
 NOTE = "Python's start files can change this: ([^;]*)"
 START_FILES = re.compile(f"^{NOTE}; |; {NOTE}")
+# In front of a row that would be OK without that variable.
+SESSION = re.compile("^caller environment sets XDG_CONFIG_HOME, .*?; the installed tool: ")
 
 
 def answer(rows, named=False):
-    # Both pip rows, without the start files that they name. Those lower an OK.
+    # Both pip rows, without the start files and the variable that they name.
+    # Those lower an OK.
     return [("WEAK" if named and row["status"] == "OK" else row["status"], row["evidence"],
-             START_FILES.sub("", row["detail"])) for row in map(rows.get, PIP_ROWS)]
+             SESSION.sub("", START_FILES.sub("", row["detail"]))) for row in map(rows.get, PIP_ROWS)]
 
 
 def check_named(rows, name):
@@ -253,6 +256,10 @@ def experiment(label, mode, expected):
         run_sch("/opt/sch", home, env, "preflight", *opts)
         run_sch("/opt/sch", home, env, "apply", *opts)
         installed = path.read_bytes()
+        # pip 26.0 stops at a wait in days, every other pip takes or ignores it.
+        wait, = re.findall(rb"(?m)^uploaded-prior-to = (.+)$", installed)
+        dated = version.startswith("26.0") or sys.version_info[:2] == (3, 9)
+        assert re.fullmatch(rb"\d{4}-\d\d-\d\dT00:00:00Z" if dated else rb"P7D", wait), wait
         run_sch("/opt/sch", home, env, "apply", *opts)
         assert installed == path.read_bytes()
         # Select the system interpreter even in the wheel layout. The
@@ -280,6 +287,12 @@ def experiment(label, mode, expected):
                 hook.unlink()
         clean = run_sch("/opt/sch", home, env, "verify", "--json")
         assert all(row[1] == "PARSED" for row in answer(clean)), answer(clean)
+        # A date needs a new apply some day. The wait itself does not. Another
+        # pip on PATH and a folder that a variable names limit both to WEAK.
+        detail = clean["pip native age gate"]["detail"]
+        limited = "may select a different installation" in detail or SESSION.match(detail)
+        assert bool(SESSION.match(detail)) <= (mode == "xdg")
+        age = "GAP" if not supports else "WEAK" if dated or limited else "OK"
         for rows in named:
             check_named(rows, "sch_plan_test.pth")
             assert answer(rows) == answer(clean, named=True)
@@ -451,7 +464,7 @@ def experiment(label, mode, expected):
     assert result["without_time"] == ("refused" if supports else "2.0")
     assert not result["source_request"] and result["override_source"]
     assert result["override_chosen"] == "2.0"
-    assert result["grades"] == ["WEAK" if supports else "GAP", "WEAK"]
+    assert result["grades"] == [age, "WEAK"]
     if supports:
         assert result["evidence"] == "PARSED"
     for override in ("override", "session"):

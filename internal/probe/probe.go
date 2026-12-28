@@ -73,9 +73,14 @@ type Result struct {
 	PipCandidate bool
 	HasPoetry    bool
 	HasUV        bool
-	HasMaven     bool
-	HasGradle    bool
-	HasDotnet    bool
+
+	// Why the person's own file has to say a wait as a date, "" if a relative
+	// one will do (decision 82). They say something only when Probed is set.
+	UVDateOnly  string
+	PipDateOnly string
+	HasMaven    bool
+	HasGradle   bool
+	HasDotnet   bool
 
 	// npm's resolved globalconfig path (when npm is found and globalconfig is
 	// a clean absolute path other than /etc/npmrc).
@@ -260,13 +265,13 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	}
 
 	// 7. uv (tasks/uv.yml).
-	uvCandidates := append([]string{}, joinEach(sysOverride.pnpmDirs, "uv")...)
-	if home != "" {
-		uvCandidates = append(uvCandidates, filepath.Join(home, ".local", "bin", "uv"))
+	// Any copy counts, also one in a folder where sch runs nothing: an older uv
+	// there refuses the wait, and the note names it.
+	uvDirs := mergeUniqueDirs(mergeUniqueDirs(sysOverride.pnpmDirs, DefaultSearchDirs(home)), absPathEntries(env["PATH"]))
+	uvDirs = mergeUniqueDirs(uvDirs, uvOfTools(rootHost, home))
+	if res.HasUV = onPath(r, "uv", uvDirs); res.HasUV {
+		res.UVDateOnly = search.uvDateOnly(uvDirs, childEnv)
 	}
-	// Presence alone gates the uv file. No uv code runs here.
-	presence := toolSearch{r: r, pol: pol, rootHost: rootHost}
-	res.HasUV = presence.firstExec(uvCandidates, "uv", searchPath) != ""
 
 	// 8. Maven, Gradle and NuGet: v2's role gates (tasks/maven.yml and
 	// tasks/gradle.yml: the tool or java found by `command -v`, or an
@@ -286,6 +291,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	// to scope the requirements shown in the notes, never to infer support.
 	res.PipCandidate = onPath(r, "python3", gateDirs) || onPath(r, "pip", gateDirs) || onPath(r, "pip3", gateDirs)
 	res.HasPoetry = onPath(r, "poetry", gateDirs)
+	res.PipDateOnly = pipDateOnly(r, rootHost, home, gateDirs)
 
 	res.DiscoveryWithheld = search.withheld
 	return res
@@ -939,6 +945,14 @@ func extractPackageJSONVersion(data []byte) string {
 	return string(m[1])
 }
 
+// dateWhy ends a note on a cutoff that is a date.
+func dateWhy(why string) string {
+	if why != "" {
+		why = ", because of " + why
+	}
+	return ". Only the next sch apply moves it" + why
+}
+
 // SkippedProtections returns secret-safe notes on known limitations and
 // version requirements that discovery deliberately leaves unchecked.
 func SkippedProtections(s render.Settings, r Result) []string {
@@ -1005,7 +1019,16 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		out = append(out, fmt.Sprintf("Bundler publish-age gate: Bundler %s ignores BUNDLE_COOLDOWN (added in 4.0.13)", r.BundlerVersion))
 	}
 	if s.PipAgeGate && r.PipCandidate {
-		out = append(out, "The pip native age gate for a fixed date requires pip 26.0+ (support not checked)")
+		if s.Decisions.PipRelative {
+			out = append(out, "The pip native age gate for a wait in days requires pip 26.1+ (support not checked). pip before 26.0 ignores it, and pip 26.0 stops with an error: then run sch apply --fixed-cutoff")
+		} else {
+			out = append(out, "The pip native age gate for a fixed date requires pip 26.0+ (support not checked)"+dateWhy(r.PipDateOnly))
+		}
+	}
+	if r.HasUV && !s.Decisions.UVRelative {
+		out = append(out, "The uv age gate is a fixed date"+dateWhy(r.UVDateOnly))
+	} else if r.Probed && !r.HasUV {
+		out = append(out, "sch finds no uv, so the uv age gate is a fixed date. Run sch apply again after you install uv")
 	}
 	pySafe := s.AgentHost
 	if s.PythonSafePath != nil {

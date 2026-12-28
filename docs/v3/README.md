@@ -160,9 +160,38 @@ check the reported private copy before retrying.
 
 Preflight and apply can plan the Python settings without asking Python,
 pip or Poetry for a version or help text. An executable name only determines
-which requirements appear in the notes. A fixed pip cutoff needs pip 26.0+
-and the Poetry age gate needs Poetry 2.4.0+. When enabled,
+which requirements appear in the notes. A pip cutoff needs pip 26.0+ as a
+date and pip 26.1+ as a wait in days, and the Poetry age gate needs Poetry 2.4.0+. When enabled,
 `PYTHONSAFEPATH` needs Python 3.11+. These notes leave support unconfirmed.
+
+<a id="uv-pip-wait"></a>
+The wait of uv and pip moves by itself:
+
+- Your own `uv.toml` says `exclude-newer = "48 hours"`, and your own `pip.conf`
+  says `uploaded-prior-to = P2D`. uv and pip count that back from each run.
+  pip takes whole days, so sch rounds the wait up to them. Where sch finds no
+  uv, `uv.toml` has a date, and a note says so.
+- uv before 0.9.17 refuses a file with such a wait, and pip 26.0 stops with an
+  error. sch asks each `uv` that it finds for its version. For pip it runs
+  nothing. It looks in the usual places for the files of pip 26.0 and of Python
+  3.9, for which pip 26.0.1 is the last one. If it finds any of these, that file
+  gets a date. A note names what it found. Only the next `sch apply` moves the
+  date.
+- sch cannot find every copy, for example in a project's own environment. If uv
+  or pip reports an error about this setting, run `sch apply --fixed-cutoff`.
+  It writes the date in your own files. A later apply without the option
+  chooses again.
+- The files in `/etc` hold a date, because every uv and pip on the machine reads
+  them. Root's own files hold one too, because sch runs no tool as root.
+- For pip, the login script also sets `PIP_UPLOADED_PRIOR_TO`. It takes precedence
+  over the files. It is a date, which every pip from 26.0 takes, and the script
+  counts it back at each login. A session that stays open keeps its date, so after
+  some weeks it refuses more of the newer releases than your files do.
+- uv writes this setting into `uv.lock`. If the setting changes from a date to a
+  wait or back, `uv sync --locked` fails until you run `uv lock`. With
+  `--agent-host`, logins get `UV_EXCLUDE_NEWER` as a date. Your next `sch apply`
+  then writes a date in your `uv.toml` too. Both stay as they are until somebody
+  runs `sch apply` again.
 
 Other commands that sch queries can still use Python internally. As an
 ordinary user, [verification can start Python](../verify.md#dont-run-it-on-a-host-you-suspect-is-compromised)
@@ -506,7 +535,9 @@ original assessment.
   the shim of a version manager, both rows are GAP.
   Use `--verbose` to see all reasons, including any existing GAP.
   A fixed date remains WEAK because it needs refreshing.
-  A relative cutoff taken from the session is STATIC. A failed or
+  A relative cutoff taken from the session is STATIC, and so is a date that
+  the [login script counts](#uv-pip-wait). If that date is more than a week
+  older than the one a new login gets, the row is WEAK. A failed or
   truncated query leaves that session check unconfirmed.
   PARSED means pip reported the date. PRESENT can mean only a file
   could be checked. The [offline pip tests](../../tests/pip/README.md)
@@ -1985,7 +2016,8 @@ below.
   script's variables with the same values. Each line fills in its variable
   only where the environment does not have it (decision 35):
   `[ -n "${NAME+x}" ] || export NAME='value'`, single-quoted, so zsh expands
-  nothing in the value. A value the session already has, even an empty one,
+  nothing in the value. Only pip's date is counted by the line itself, in one
+  fixed form with `/usr/bin/env` and `/bin/date`. A value the session already has, even an empty one,
   is kept: a child `zsh -c` or zsh script keeps the `GOPRIVATE` or `GOPROXY`
   a `~/.zshrc` set, as the children of a Linux login shell do, and a
   variable something unset is filled in again by the next zsh. A zsh started

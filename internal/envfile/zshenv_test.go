@@ -181,7 +181,7 @@ func TestFillLine(t *testing.T) {
 			t.Fatalf("FillLine(%q, %q) = %q, %v", tc.name, tc.value, l, err)
 		}
 		vars, err := ZshenvVars([]byte(l + "\n"))
-		if err != nil || len(vars) != 1 || vars[0] != (Var{tc.name, tc.value}) {
+		if err != nil || len(vars) != 1 || vars[0] != (Var{Name: tc.name, Value: tc.value}) {
 			t.Fatalf("ZshenvVars(%q) = %v, %v", l, vars, err)
 		}
 	}
@@ -215,13 +215,18 @@ func FuzzZshenv(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Add([]byte(`[ -n "${A+x}" ] || export A='1'`))
+	f.Add([]byte(`[ -n "${A+x}" ] || export A="$(/usr/bin/env LC_ALL=C /bin/date -u -v-48H +%Y-%m-%dT00:00:00Z 2>/dev/null || echo 2026-12-25T00:00:00Z)"`))
 	f.Fuzz(func(t *testing.T, host []byte) {
 		// Nothing looser than FillLine: a fill line ZshenvLine takes is
 		// exactly the one FillLine writes for its variable and value.
 		if l := string(host); ZshenvLine(l) {
-			if name, val, ok := parseFill(l); ok {
-				if w, err := FillLine(name, val); err != nil || w != l {
-					t.Fatalf("ZshenvLine took %q; FillLine writes %q (%v)", l, w, err)
+			if v, ok := parseFill(l); ok {
+				w, err := FillLine(v.Name, v.Value)
+				if v.Hours != 0 {
+					w, err = FillCutoff(v.Name, v.Hours, v.Value)
+				}
+				if err != nil || w != l {
+					t.Fatalf("ZshenvLine took %q; sch writes %q (%v)", l, w, err)
 				}
 			} else if l != "" && !strings.HasPrefix(l, "#") {
 				t.Fatalf("ZshenvLine took %q, which is no comment, blank or fill line", l)

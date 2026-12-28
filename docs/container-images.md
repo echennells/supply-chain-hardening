@@ -90,8 +90,9 @@ RUN sch verify --fail-on=config
   For a user other than root, `sch apply` follows a variable that names a folder of that
   user, and `sch verify` names the others.
 - `sch apply` writes no wrappers.
-- The cutoffs of uv and pip are dates here too, so what is said below about rebuilding
-  counts here as well.
+- The cutoffs in the files in `/etc` and in root's own files are dates, so what is said
+  below about rebuilding counts for them. Another user's own files can say the wait
+  itself ([which form sch writes](v3/README.md#uv-pip-wait)).
 
 ## Load the env layer with an entrypoint
 

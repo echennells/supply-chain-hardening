@@ -57,7 +57,7 @@ func TestPythonRequirementNotes(t *testing.T) {
 	notes := func(r Result) string {
 		return strings.Join(SkippedProtections(s, r), "\n")
 	}
-	if got := notes(Result{Probed: true}); got != "" {
+	if got := notes(Result{Probed: true}); got != "sch finds no uv, so the uv age gate is a fixed date. Run sch apply again after you install uv" {
 		t.Errorf("no Python commands or safe path setting, got %q", got)
 	}
 	if got := notes(Result{Probed: true, PipCandidate: true}); !strings.Contains(got, "pip 26.0+") ||

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -212,7 +213,9 @@ func (c *runCtx) pipCommandCutoff(v policy.Version, cut string, overridden bool)
 	}
 	if strings.HasPrefix(cut, "P") {
 		days, ok := parsePipDurationDays(cut, c.opts.Now)
-		if !ok || v.Less(policy.MustVersion("26.1")) {
+		if ok && v.Less(policy.MustVersion("26.1")) {
+			return StatusGAP, " has a duration, which pip " + v.String() + " refuses. sch apply --fixed-cutoff writes a date in your own file"
+		} else if !ok {
 			return StatusGAP, " has an invalid or unsupported duration"
 		}
 		if !overridden && days < (c.wantHours+23)/24 {
@@ -350,6 +353,36 @@ func (c *runCtx) checkPipOverrides(v policy.Version, cfg string, session bool) {
 			}
 		}
 	}
+}
+
+// withoutOutranked leaves out the global cutoff of /etc/pip.conf where the
+// person's own file has another one, as after sch apply (decision 82). pip
+// lists both and says of neither which file it is from. The own file outranks
+// the other. So the two files have to account for exactly the values that pip
+// lists, and otherwise, as with one more file, the listing stays as it is.
+func (c *runCtx) withoutOutranked(out string) string {
+	const section, key = "global", "uploaded-prior-to"
+	values := pipValues(out, section, key)
+	if len(values) != 2 || values[0] == values[1] || len(out) >= probe.ToolOutputLimit {
+		return out
+	}
+	dir, _ := c.pythonDirs()
+	own, ok := c.readUserFile(filepath.Join(dir, "pip.conf"))
+	etc, ok2 := c.readTrustedRootFile(root.PipConfigDir, "pip.conf")
+	if dir == "" || !ok || !ok2 {
+		return out
+	}
+	ours, theirs := parseIniSectionVal(string(own), section, key), parseIniSectionVal(string(etc), section, key)
+	if !slices.Contains(values, ours) || !slices.Contains(values, theirs) || ours == theirs {
+		return out
+	}
+	var b strings.Builder
+	for line := range strings.Lines(out) {
+		if v := pipValues(line, section, key); len(v) == 0 || v[0] != theirs {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
 }
 
 func pipValues(out, section, key string) []string {

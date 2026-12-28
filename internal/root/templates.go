@@ -20,6 +20,7 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 	}
 	s := render.Defaults()
 	s.Decisions.NpmIgnoreExtension = true
+	s.Decisions.CutoffAtLogin = true
 	s.ReleaseAgeHours = o.ReleaseAgeHours
 	s.AgentHost = o.AgentHost
 	s.PythonSafePath = o.PythonSafePath

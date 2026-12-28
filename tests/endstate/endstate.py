@@ -518,6 +518,10 @@ ENV_WANT = {
 }
 ENV_MAYBE = {"NPM_CONFIG_MIN_RELEASE_AGE": "2", "NPM_CONFIG_ALLOW_GIT": "none"}
 ZSH_FILL = re.compile(r"""\[ -n "\$\{([A-Za-z_][A-Za-z0-9_]*)\+x\}" \] \|\| export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'""")
+# A cutoff that zsh counts at login (decision 82). The value is the date of the
+# apply, for a Mac without date(1).
+ZSH_CUTOFF = re.compile(r"""\[ -n "\$\{([A-Za-z_][A-Za-z0-9_]*)\+x\}" \] \|\| export ([A-Za-z_][A-Za-z0-9_]*)="""
+                        r'''"\$\(/usr/bin/env LC_ALL=C /bin/date -u -v-48H \+%Y-%m-%dT00:00:00Z 2>/dev/null \|\| echo ([0-9TZ:-]+)\)"''')
 
 
 def cmd_envlayer(a):
@@ -544,7 +548,7 @@ def cmd_envlayer(a):
         if begin in lines and end in lines:
             blk = {"vars": [], "other": []}
             for l in lines[lines.index(begin) + 1:lines.index(end)]:
-                m = ZSH_FILL.fullmatch(l)
+                m = ZSH_FILL.fullmatch(l) or ZSH_CUTOFF.fullmatch(l)
                 if m and m.group(1) == m.group(2):
                     blk["vars"].append([m.group(1), m.group(3)])
                 elif l and not l.startswith("#"):
@@ -1882,7 +1886,7 @@ MUTANTS.update({
     # login shell, interactive and with -c fails).
     "zshenv-exit": (("darwin",), "login", [
         ("internal/render/render.go", "and sch remove takes them out.\n`\n", "and sch remove takes them out.\nexit 3\n`\n"),
-        ("internal/envfile/envfile.go", "\t_, _, ok := parseFill(line)\n\treturn ok\n", "\t_, _, ok := parseFill(line)\n\treturn ok || line == \"exit 3\"\n"),
+        ("internal/envfile/envfile.go", "\t_, ok := parseFill(line)\n\treturn ok\n", "\t_, ok := parseFill(line)\n\treturn ok || line == \"exit 3\"\n"),
     ]),
     # The block goes after the host's lines, as blockinfile puts it, where an
     # early return in the host's file keeps zsh -c from it (envlayer).
@@ -1912,10 +1916,10 @@ MUTANTS.update({
     "zshenv-overrides": (("darwin",), "envlayer", [
         ("internal/envfile/envfile.go", "\treturn line, nil\n}\n\n// parseFill",
          "\treturn line + \"; export \" + name + \"='\" + value + \"'\", nil\n}\n\n// parseFill"),
-        ("internal/envfile/envfile.go", "\t_, _, ok := parseFill(line)\n\treturn ok\n",
-         "\t_, _, ok := parseFill(strings.SplitN(line, \"; export \", 2)[0])\n\treturn ok\n"),
-        ("internal/envfile/envfile.go", "\t\tname, val, ok := parseFill(l)\n",
-         "\t\tname, val, ok := parseFill(strings.SplitN(l, \"; export \", 2)[0])\n"),
+        ("internal/envfile/envfile.go", "\t_, ok := parseFill(line)\n\treturn ok\n",
+         "\t_, ok := parseFill(strings.SplitN(line, \"; export \", 2)[0])\n\treturn ok\n"),
+        ("internal/envfile/envfile.go", "\t\tv, ok := parseFill(l)\n",
+         "\t\tv, ok := parseFill(strings.SplitN(l, \"; export \", 2)[0])\n"),
     ]),
     # Remove leaves the /etc/zshenv sch made, emptied (roundtrip).
     "zshenv-remove-leaves": (("darwin",), "roundtrip", [

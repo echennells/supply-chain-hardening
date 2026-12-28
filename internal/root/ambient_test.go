@@ -320,7 +320,7 @@ var ambientAllow = map[string]allow{
 	"time.Time":           {why: "a UTC instant value; zone-reading methods remain unreviewed/refused"},
 	"time.Time.UnixMilli": {why: "pure UTC milliseconds to bound npm-generated cutoffs by the two user queries", in: []string{"internal/verify.npmUserWait"}},
 	"time.Time.Unix":      {why: "UTC seconds for rolling cutoffs and pip calendar bounds without reading $TZ", in: []string{"internal/policy", "internal/verify.parsePipDurationDays"}},
-	"time.Time.Sub":       {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
+	"time.Time.Sub":       {why: "pure monotonic/UTC elapsed duration for cutoff staleness checks in sch verify", in: []string{"internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow", "internal/verify.runCtx.countedAtLogin"}},
 	"time.Time.After":     {why: "compares two parsed record instants without reading the clock or zone", in: []string{"internal/verify.appliedLater"}},
 	"time.Time.IsZero":    {why: "pure zero-value check on UTC instants", in: []string{"internal/root.renderAll", "internal/root.intentFromOptions", "internal/verify.reportTimestamp", "internal/verify.runCtx.gradeCutoffRow", "internal/verify.cutoffCoversWindow"}},
 	"time.Now":            {why: "the wall clock (converted via .UTC() immediately)", in: []string{"internal/safefs.CopyBeside", "internal/root.Gather", "internal/root.renderAll", "cmd/sch.defaultNowUTC", "internal/verify.runCtx.checkNpm"}},

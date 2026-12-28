@@ -1045,7 +1045,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		if h, parsed := uvSpanHours(val); parsed {
 			if ver != nil && ver.Less(policy.MustVersion("0.9.17")) {
 				c.report.add(StatusGAP, evidence, protection,
-					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17)", verStr, quoted),
+					fmt.Sprintf("uv %s rejects relative exclude-newer span %s (needs uv >= 0.9.17). sch apply --fixed-cutoff writes a date in your own file", verStr, quoted),
 					rowMeta{class: ClassToolchain})
 				return
 			}
@@ -1168,6 +1168,22 @@ func (c *runCtx) pythonDirs() (string, string) {
 	return probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
 }
 
+// countedAtLogin reports whether the env layer counts name at each login, far
+// enough back, and the session has that date or an older one: a new login gets
+// a new one, so it does not go stale as a date in a file does. fresh says that
+// this login was in the last week.
+func (c *runCtx) countedAtLogin(name, date string) (counted, fresh bool) {
+	vars, _ := c.envLayerVars()
+	for _, v := range vars {
+		if v.name == name && v.hours >= c.wantHours && earlierCutoff(v.value, date) {
+			now, ok := parseCutoffTime(v.value)
+			then, ok2 := parseCutoffTime(date)
+			return ok && ok2, now.Sub(then) <= 7*24*time.Hour
+		}
+	}
+	return false, false
+}
+
 // pip normalizes the part after PIP_ in environment order. We have a
 // map, so grade each possible winner and keep the worst result. A date
 // we cannot parse must not mask a spelling that disables the wait.
@@ -1186,6 +1202,15 @@ func (c *runCtx) gradePipSession(v policy.Version, complete bool) bool {
 			one.gradePipDuration(v, k, c.env[k], complete, true)
 		} else {
 			one.gradeCutoffRow("pip native age gate", v, v.String(), k, ev, false, true, EvidencePresent)
+			if counted, fresh := c.countedAtLogin(k, ev); counted && !fresh {
+				one.report = &Report{}
+				one.report.add(StatusWEAK, EvidencePresent, "pip native age gate",
+					fmt.Sprintf("session %s (value omitted) is more than a week older than the date that %s gives a new login. It is as strict, and refuses more of the newer releases every day", trust.Quote(k), envLayerName()), rowMeta{})
+			} else if counted && complete {
+				one.report = &Report{}
+				one.report.add(StatusOK, EvidenceStatic, "pip native age gate",
+					fmt.Sprintf("session %s (value omitted) meets the %dh policy. %s sets a new one at each login, unless a file after it has its own (pip %s)", trust.Quote(k), c.wantHours, envLayerName(), v), rowMeta{})
+			}
 		}
 		row := one.report.Rows[0]
 		if row.Status == StatusGAP {
@@ -1358,6 +1383,7 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 	listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
 		"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
 	cfgOut, cfgOK := c.runTool(pyBin, listEnv, append(pip, "pip", "config", "list", "--log", "/dev/null")...)
+	cfgOut = c.withoutOutranked(cfgOut)
 	// Decision 52: pip reads PIP_ and then the name in any case
 	// (envcase.go), PIP_No_Binary too (ZFU2-7).
 	onlyBinEnvBad := envSpellingsWhere(c.env, "PIP_ONLY_BINARY", pipOnlyBinaryOverride)
@@ -1546,7 +1572,7 @@ func (c *runCtx) gradePipDuration(pipVer policy.Version, src, val string, comple
 	}
 	if pipVer.Less(policy.MustVersion("26.1")) {
 		c.report.add(StatusGAP, ev, gate,
-			fmt.Sprintf("pip %s rejects relative uploaded-prior-to durations (P<n>D requires pip >= 26.1)", pipVer),
+			fmt.Sprintf("pip %s rejects relative uploaded-prior-to durations (P<n>D requires pip >= 26.1). sch apply --fixed-cutoff writes a date in your own file", pipVer),
 			rowMeta{class: ClassConfig})
 		return
 	}

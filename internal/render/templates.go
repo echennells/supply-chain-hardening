@@ -285,9 +285,19 @@ func pipConf(w *writer, s Settings, d derived, f Facts) {
 ; ten pre-26 pips). MUST live under [global]: under [install] it does not cover
 ; ` + "`" + `pip download` + "`" + `, ` + "`" + `pip wheel` + "`" + ` or ` + "`" + `pip index` + "`" + `. Index filtering depends on trustworthy
 ; upload times. Tested pip 26 releases refused an index without timestamps.
-; A fixed date needs refreshing. Check direct URL and local installs separately.
 `)
-		w.line("uploaded-prior-to = ", d.cut.Pip)
+		if d.pipRelative {
+			w.text(`; The wait is in days, counted back from each run. Only pip 26.1 and later take
+; that. pip 26.0 stops with an error, so sch writes a date instead where it
+; finds that pip, or Python 3.9, which gets no later one. To have the date, run
+; sch apply --fixed-cutoff. Check direct URL and local installs separately.
+`)
+			w.line("uploaded-prior-to = ", policy.PipWait(d.h))
+		} else {
+			w.text(`; A fixed date needs refreshing. Check direct URL and local installs separately.
+`)
+			w.line("uploaded-prior-to = ", d.cut.Pip)
+		}
 	}
 	if s.PipOnlyBinary {
 		w.text(`
@@ -335,17 +345,17 @@ func uvToml(w *writer, s Settings, d derived, f Facts) {
 		w.text(`allow-insecure-host = []
 `)
 	}
-	w.text(`
-# Reject packages published after this instant
+	if d.uvRelative {
+		w.text(`
+# Reject packages published less than this long before each run. uv reads such
+# a span from 0.9.17. An older uv refuses it and with it this whole file, so
+# sch writes a date instead unless every uv that it finds is 0.9.17 or later.
+# To have the date, run sch apply --fixed-cutoff.
 `)
-	w.line("# (release_age_hours = ", itoa(d.h), " back from the clock, rounded down to midnight UTC).")
-	w.text(`# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)
-# only from 0.9.17; older uv rejects it and with it this whole file, which is
-# also written to /etc/uv/uv.toml for every uv on the host. It is set at
-# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is
-# advanced in place, otherwise re-apply the role to advance it.
-`)
-	w.line(`exclude-newer = "`, d.cut.UV, `"`)
+		w.line(`exclude-newer = "`, policy.UVWait(d.h), `"`)
+	} else {
+		uvDate(w, d)
+	}
 	w.text(`
 `)
 	if s.UVNoBuild {
@@ -359,6 +369,21 @@ no-build = true
 # ad-hoc installs.
 verify-hashes = true
 `)
+}
+
+// uvDate is the template's cutoff: a date.
+func uvDate(w *writer, d derived) {
+	w.text(`
+# Reject packages published after this instant
+`)
+	w.line("# (release_age_hours = ", itoa(d.h), " back from the clock, rounded down to midnight UTC).")
+	w.text(`# An absolute RFC 3339 instant, not a relative span. uv reads a span (48 hours)
+# only from 0.9.17; older uv rejects it and with it this whole file, which is
+# also written to /etc/uv/uv.toml for every uv on the host. It is set at
+# apply time; where systemd runs supply-chain-age-gate-refresh.timer it is
+# advanced in place, otherwise re-apply the role to advance it.
+`)
+	w.line(`exclude-newer = "`, d.cut.UV, `"`)
 }
 
 // bunfig is templates/bunfig.toml.j2: bun's global bunfig.
@@ -691,7 +716,7 @@ export PYTHONSAFEPATH=1
 # accepted and inert below that (MEASURED). Absolute Z-suffixed instant only --
 # see defaults/main.yml and the preflight assert.
 `)
-		w.line("export PIP_UPLOADED_PRIOR_TO=", d.cut.Pip)
+		w.cutoff("PIP_UPLOADED_PRIOR_TO", d.cut.Pip, d.pipAtLogin, d.h)
 	}
 	if d.cut.UVEnv != "" {
 		w.text(`# Opt-in (uv_exclude_newer_env). The same cutoff as exclude-newer in uv.toml,

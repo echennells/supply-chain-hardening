@@ -14,8 +14,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/envfile"
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 )
 
@@ -33,6 +35,21 @@ func lookZsh(t *testing.T) string {
 	return zsh
 }
 
+// loginValue is the value that a login gets now from a word of the profile.d
+// script, or from its line in /etc/zshenv. That line counts a cutoff with
+// macOS's date, so elsewhere it gives the date of the apply.
+func loginValue(word string) (string, bool) {
+	hours, fixed, ok := envfile.ParseCutoffWord(word)
+	if !ok {
+		return render.ShellUnquote(word)
+	}
+	if runtime.GOOS != "darwin" {
+		return fixed, true
+	}
+	now, err := policy.RollingCutoff(time.Now(), hours)
+	return now, err == nil
+}
+
 // profileValues is the profile.d script's variables and values: what the
 // block fills in.
 func profileValues(t *testing.T, files map[string][]byte) map[string]string {
@@ -41,7 +58,7 @@ func profileValues(t *testing.T, files map[string][]byte) map[string]string {
 	for _, l := range strings.Split(string(files[render.ProfileEnv]), "\n") {
 		if rest, ok := strings.CutPrefix(l, "export "); ok {
 			k, raw, _ := strings.Cut(rest, "=")
-			v, ok := render.ShellUnquote(raw)
+			v, ok := loginValue(raw)
 			if !ok {
 				t.Fatalf("the profile.d script's value of %s is not one sh reads plainly: %q", k, raw)
 			}
