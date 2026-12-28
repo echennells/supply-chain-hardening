@@ -193,8 +193,8 @@ func TestD55_PipPythonAndBundlerVersion(t *testing.T) {
 }
 
 // Decision 55's other switches, on the redirect row only: the runtimes'
-// hooks (as NODE_OPTIONS), RUSTUP_TOOLCHAIN and RUSTUP_HOME (the cargo row
-// reads a file and never asks cargo) and BUN_OPTIONS (changes bun's config,
+// hooks (as NODE_OPTIONS), RUSTUP_TOOLCHAIN and RUSTUP_HOME (verify asks cargo
+// with these, unless the first is a path) and BUN_OPTIONS (changes bun's config,
 // runs no other code). Each MEASURED to run code in, or change, the tool.
 // CONTROL: on 7c6ee9d none is named.
 func TestD55_RedirectOnlySwitches(t *testing.T) {

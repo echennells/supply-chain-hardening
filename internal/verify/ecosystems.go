@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/composer"
+	"github.com/echennells/supply-chain-hardening/internal/gemrc"
 	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
@@ -519,6 +520,7 @@ func (c *runCtx) checkYarn() {
 		if startup.DynamicScripts {
 			c.limitGate("yarn lifecycle scripts blocked", StatusWEAK, "Yarn script settings may expand differently in this session")
 		}
+		c.checkPin(yarnHandOver, bin, ver, false)
 	}
 }
 
@@ -2376,7 +2378,7 @@ func (c *runCtx) checkBundler() {
 	if !verOK || !hasVer {
 		c.report.add(StatusGAP, EvidencePresent, "bundler publish-age gate",
 			"bundle --version returned no version", rowMeta{class: ClassToolchain})
-	} else if ver.Less(policy.MustVersion("4.0.13")) {
+	} else if ver.Less(bundlerWait) {
 		c.report.add(StatusGAP, EvidenceParsed, "bundler publish-age gate",
 			fmt.Sprintf("bundler %s does NOT implement cooldown (added in 4.0.13); key is written and ignored", verStr),
 			rowMeta{class: ClassToolchain})
@@ -2394,79 +2396,162 @@ func (c *runCtx) checkBundler() {
 	if hasCfg && bundleMirror.MatchString(cfgStr) {
 		c.limitGate("bundler publish-age gate", StatusWEAK, ownRegistry)
 	}
+	if verOK && hasVer && !ver.Less(bundlerWait) {
+		if !ver.Less(gemWait) {
+			if file, days := c.gemrcWait(); days < wantBundlerDays {
+				c.limitGate("bundler publish-age gate", StatusWEAK, fmt.Sprintf("%s has no :cooldown: >= %d, so a project can shorten the wait, and gem install has none: run sch apply", file, wantBundlerDays))
+			}
+		}
+		c.checkBundlerPin("bundler publish-age gate", ver, cfgStr)
+	}
+}
+
+// bundlerWait: the first Bundler with a waiting period. gemWait: the first
+// RubyGems with one, and the first Bundler that takes the longer of the two
+// (MEASURED, 4.1.4: a project's own BUNDLE_COOLDOWN of 0 then changes nothing).
+var bundlerWait, gemWait = policy.MustVersion("4.0.13"), policy.MustVersion("4.1.0")
+
+// gemrcWait is the waiting period in the gemrc that RubyGems reads.
+func (c *runCtx) gemrcWait() (named string, days int) {
+	dot := filepath.Join(c.opts.Home, ".gemrc")
+	data, ok := c.readUserFile(dot)
+	if !ok && !c.mayExist(dot) {
+		other, named := filepath.Join(c.opts.Home, ".config", "gem", "gemrc"), "~/.config/gem/gemrc"
+		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
+			other, named = filepath.Join(x, "gem", "gemrc"), "$XDG_CONFIG_HOME/gem/gemrc"
+		}
+		if data, ok = c.readUserFile(other); ok {
+			return named, gemrc.Days(data)
+		}
+	}
+	return "~/.gemrc", gemrc.Days(data)
 }
 
 // ---- 10. cargo, deno, maven, gradle, nuget ----
 
-// cargo-cooldown takes an integer and a full unit name. Abbreviations
-// accepted by Composer (for example 7d) are rejected by cargo-cooldown.
-// Return zero for a disabled or unconfirmed duration.
+// cargoPeriodRe is what cargo takes as a wait (MEASURED, 1.100.0): anything
+// else, such as 2d, stops it with an error. 0 needs no unit.
+var cargoPeriodRe = regexp.MustCompile(`^([0-9]+) ?(second|minute|hour|day|week|month)s?$`)
+
+// cargoPeriodSeconds returns zero for a disabled or unconfirmed duration.
 func cargoPeriodSeconds(value string) uint64 {
-	parts := strings.Fields(value)
-	if len(parts) != 2 {
+	m := cargoPeriodRe.FindStringSubmatch(value)
+	if m == nil {
 		return 0
 	}
-	n, err := strconv.ParseUint(strings.TrimPrefix(parts[0], "+"), 10, 64)
-	if err != nil {
-		return 0
-	}
-	var unit uint64
-	switch parts[1] {
-	case "second", "seconds":
-		unit = 1
-	case "minute", "minutes":
-		unit = 60
-	case "hour", "hours":
-		unit = 3600
-	case "day", "days":
-		unit = 86400
-	case "week", "weeks":
-		unit = 7 * 86400
-	case "month", "months":
-		unit = 30 * 86400
-	default:
-		return 0
-	}
-	if n > ^uint64(0)/unit {
+	n, err := strconv.ParseUint(m[1], 10, 64)
+	unit := map[string]uint64{"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 7 * 86400, "month": 30 * 86400}[m[2]]
+	if err != nil || n > ^uint64(0)/unit {
 		return 0
 	}
 	return n * unit
 }
 
-func (c *runCtx) checkCargo() {
-	if _, _, ok := c.findTool("cargo"); !ok {
-		c.absRow("cargo publish-age gate", "cargo not installed")
-		return
-	}
-	cargoHome := filepath.Join(c.opts.Home, ".cargo")
-	if ch := probe.CleanAbsEnv(c.env["CARGO_HOME"]); ch != "" {
-		cargoHome = ch
-	}
-	cp := filepath.Join(cargoHome, "cooldown.toml")
-	if bad := c.cargoAgeEnvOff(); len(bad) > 0 {
-		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-			fmt.Sprintf("caller environment turns off or shortens cargo's publish-age gate via %s (value omitted)", envNameList(bad)),
-			rowMeta{class: ClassConfig})
-		return
-	}
-	if data, ok := c.readUserFile(cp); ok {
-		rawAge := readTableSettings(string(data), true, "registry").text("registry.global-min-publish-age")
-		if sec := cargoPeriodSeconds(rawAge); sec >= uint64(c.wantHours)*3600 {
-			// Cargo reads its own age setting from config.toml. Only the
-			// separate cargo-cooldown command consumes this file.
-			c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-				fmt.Sprintf("cooldown.toml sets %dh, but nothing in force reads it. The cargo-cooldown command alone uses %s. Its wrapper is planned for Phase 3.", sec/3600, trust.Quote(cp)),
-				rowMeta{class: ClassToolchain})
-			return
+// cargoWait: the first cargo with a waiting period.
+var cargoWait = policy.MustVersion("1.100.0")
+
+// cargoVersion asks cargo, which rustup starts: from the folders of this
+// session, and the toolchain that RUSTUP_TOOLCHAIN names, if that is a name. A
+// path is code that sch does not start (codeswitch.go names the variable).
+// rustup makes its folder where there is none, and has no cargo to start then.
+func (c *runCtx) cargoVersion(virt, bin string) (ver policy.Version, text string, ok, rustup bool) {
+	rustup = c.isRustup(virt)
+	env := append(slices.Clone(c.childEnv), "RUSTUP_AUTO_INSTALL=0")
+	home := filepath.Join(c.opts.Home, ".rustup")
+	for _, k := range []string{"CARGO_HOME", "RUSTUP_HOME"} {
+		if d := probe.CleanAbsEnv(c.env[k]); d != "" && !c.projectDir(d) {
+			env = append(env, k+"="+hostJoin(c.rootHost, d))
+			if k == "RUSTUP_HOME" {
+				home = d
+			}
 		}
-		c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-			fmt.Sprintf("%s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run sch apply", trust.Quote(cp), c.wantHours),
-			rowMeta{class: ClassConfig})
+	}
+	if v := c.env["RUSTUP_TOOLCHAIN"]; releaseRe.MatchString(v) {
+		env = append(env, "RUSTUP_TOOLCHAIN="+v)
+	}
+	if rustup && !c.mayExistDir(home) {
+		return nil, "", false, true
+	}
+	out, ran := c.runTool(bin, env, "--version")
+	ver, text, ok = probe.ExtractSemver(firstLine(out))
+	return ver, text, ok && ran, rustup
+}
+
+// isRustup: cargo is a link to rustup or a copy of it, which has rustup beside
+// it in either case.
+func (c *runCtx) isRustup(virt string) bool {
+	f, ok := c.shellFile(filepath.Join(filepath.Dir(virt), "rustup"), 0)
+	return ok && f.Info.IsRegular()
+}
+
+func (c *runCtx) checkCargo() {
+	const row = "cargo publish-age gate"
+	virt, bin, ok := c.findTool("cargo")
+	if !ok {
+		c.absRow(row, "cargo not installed")
 		return
 	}
-	c.report.add(StatusGAP, EvidencePresent, "cargo publish-age gate",
-		"cargo cooldown.toml missing; run sch apply", rowMeta{class: ClassConfig})
+	add := func(status, class, detail string) {
+		c.report.add(status, EvidencePresent, row, detail, rowMeta{class: class})
+	}
+	ver, text, ok, rustup := c.cargoVersion(virt, bin)
+	if !ok {
+		add(StatusGAP, ClassToolchain, "cargo --version returned no version")
+		return
+	}
+	if ver.Less(cargoWait) {
+		add(StatusGAP, ClassToolchain, fmt.Sprintf("cargo %s has no waiting period (added in cargo 1.100.0)", text))
+		return
+	}
+	if bad := c.cargoAgeEnvOff(); len(bad) > 0 {
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: caller environment turns off or shortens cargo's publish-age gate via %s (value omitted)", text, envNameList(bad)))
+		return
+	}
+	dir := filepath.Join(c.opts.Home, ".cargo")
+	named := trust.Quote(dir)
+	if d := probe.CleanAbsEnv(c.env["CARGO_HOME"]); d != "" {
+		dir, named = d, "$CARGO_HOME" // rule 1.9: no value of the session
+	}
+	// The old name goes first where both are there.
+	data, found := c.readUserFile(filepath.Join(dir, "config"))
+	if found {
+		named += "/config"
+	} else {
+		data, _ = c.readUserFile(filepath.Join(dir, "config.toml"))
+		named += "/config.toml"
+	}
+	want := uint64(c.wantHours) * 3600
+	of := func(table, key string) (string, bool) {
+		v, there := readTableSettings(string(data), true, table)[table+"."+key]
+		return strings.Trim(v, `"'`), there
+	}
+	where := named + " sets"
+	age, _ := of("registry", "global-min-publish-age")
+	if v := c.env["CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"]; v != "" { // it goes before the file
+		age, where = v, "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE sets"
+	}
+	switch policyWord, _ := of("resolver", "incompatible-publish-age"); {
+	case cargoOwnRegistryAge.Match(data):
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has a min-publish-age for one registry, which goes before the general one. sch does not compare it: check the file", text, named))
+		return
+	case policyWord == "allow" && c.env["CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE"] == "":
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s sets incompatible-publish-age = \"allow\", which turns the wait off", text, named))
+		return
+	case cargoPeriodSeconds(age) < want:
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run sch apply", text, named, c.wantHours))
+		return
+	}
+	add(StatusWEAK, "", fmt.Sprintf("cargo %s and %s a wait of %dh for a project's dependencies (want >= %dh; cargo does not report it). `cargo install NAME` does not wait",
+		text, where, cargoPeriodSeconds(age)/3600, c.wantHours))
+	if v := c.env["RUSTUP_TOOLCHAIN"]; v != "" && !releaseRe.MatchString(v) {
+		c.limitGate(row, StatusWEAK, "RUSTUP_TOOLCHAIN names another cargo, which sch did not start")
+	} else if rustup && v == "" {
+		c.checkRustPin(row)
+	}
 }
+
+// cargoOwnRegistryAge is a wait for one registry in cargo's settings.
+var cargoOwnRegistryAge = regexp.MustCompile(`(?m)^[^#\n]*[^-\w]min-publish-age|^min-publish-age`)
 
 // cargoAgeEnvOff returns the session variables that turn off or shorten
 // cargo's publish-age gate (decision 60, envinventory.go; CHECKED in cargo
@@ -2496,18 +2581,38 @@ func (c *runCtx) cargoAgeEnvOff() []string {
 	return bad
 }
 
+// denoWait: the first deno that reads min-release-age in ~/.npmrc, for npm and
+// JSR packages (MEASURED: 2.7.14 does not, 2.8.0 and 2.9.10 do).
+var denoWait = policy.MustVersion("2.8.0")
+
 func (c *runCtx) checkDeno() {
-	if _, _, ok := c.findTool("deno"); !ok {
-		c.absRow("deno publish-age gate", "deno not installed")
+	const row = "deno publish-age gate"
+	_, bin, ok := c.findTool("deno")
+	if !ok {
+		c.absRow(row, "deno not installed")
 		return
 	}
-	if c.wantWrappers {
-		c.report.add(StatusGAP, EvidencePresent, "deno publish-age gate",
-			"deno age gate wrapper not built yet (Phase 3)", rowMeta{class: ClassToolchain})
+	add := func(status, class, detail string) {
+		c.report.add(status, EvidencePresent, row, detail, rowMeta{class: class})
+	}
+	out, ran := c.runTool(bin, append(slices.Clone(c.childEnv), "DENO_NO_UPDATE_CHECK=1"), "--version")
+	ver, text, ok := probe.ExtractSemver(firstLine(out))
+	if !ran || !ok {
+		add(StatusGAP, ClassToolchain, "deno --version returned no version")
 		return
 	}
-	c.report.add(StatusWEAK, EvidencePresent, "deno publish-age gate",
-		"deno installed; cooldown wrapper is scheduled for Phase 3", rowMeta{})
+	if ver.Less(denoWait) {
+		add(StatusGAP, ClassToolchain, fmt.Sprintf("deno %s does not read min-release-age in ~/.npmrc (added in deno 2.8.0). A wait for one command: --minimum-dependency-age", text))
+		return
+	}
+	path, want := filepath.Join(c.opts.Home, ".npmrc"), policy.NpmMinReleaseAgeDays(c.wantHours)
+	data, _ := c.readUserFile(path)
+	days, ok := npmrc.UserWaitDays(data)
+	if !ok || days < want {
+		add(StatusGAP, ClassConfig, fmt.Sprintf("deno %s: %s has no confirmed min-release-age >= %d day(s), which deno reads too; check the file and run sch apply", text, trust.Quote(path), want))
+		return
+	}
+	add(StatusWEAK, "", fmt.Sprintf("deno %s takes min-release-age = %d day(s) from %s for npm and JSR packages (want >= %d; file presence check). Code from other web addresses has no release date", text, days, trust.Quote(path), want))
 }
 
 func (c *runCtx) checkMavenGradleNuget() {

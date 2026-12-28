@@ -1,6 +1,7 @@
 package render
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,4 +90,40 @@ func TestRelativeCutoffs(t *testing.T) {
 	has(uv, got[uv], `exclude-newer = "`+pin+`"`)
 	has(pip, got[pip], "uploaded-prior-to = P2D")
 	has(ProfileEnv, got[ProfileEnv], "export PIP_UPLOADED_PRIOR_TO="+word)
+}
+
+// Cargo's own wait (since 1.100.0): in config.toml, the profile.d script and
+// macOS's /etc/zshenv, not in /etc/environment. No [resolver] key: Cargo 1.85
+// says on every build that it does not know that one (MEASURED).
+func TestCargoWaitLines(t *testing.T) {
+	for _, hours := range []int{48, 168} {
+		s := Defaults()
+		s.ReleaseAgeHours, s.Decisions.CargoWait = hours, true
+		fs, err := Render(s, Facts{Now: time.Unix(1796301296, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		age := strconv.Itoa(hours) + " hours"
+		fill, err := envfile.FillLine("CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", age)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			UserPrefix + "cargo": "\n[registry]\n# Cargo 1.100 and later take no release younger than this into a project's\n# Cargo.lock. An older Cargo ignores it (1.99 says so in a warning).\nglobal-min-publish-age = \"" + age + "\"\n",
+			ProfileEnv:           "\nexport CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE='" + age + "'\n",
+			ZshenvBlock:          "\n" + fill + "\n",
+		}
+		for _, f := range fs {
+			body := string(f.Data)
+			if line := want[f.Name]; !strings.Contains(body, line) {
+				t.Errorf("%s: want %q in:\n%s", f.Name, line, body)
+			}
+			if f.Name == EnvBlock && strings.Contains(body, "CARGO_") {
+				t.Error("a value with a space in /etc/environment")
+			}
+			if f.Name == UserPrefix+"cargo" && strings.Contains(body, "[resolver]") {
+				t.Error("a [resolver] table")
+			}
+		}
+	}
 }

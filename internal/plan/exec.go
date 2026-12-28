@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/gemrc"
 	"github.com/echennells/supply-chain-hardening/internal/goenv"
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/report"
@@ -536,8 +537,8 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 	if s.ManagedMarker != "" {
 		return e.writeManagedMarker(h, name, s, want, wantHex, opts)
 	}
-	if s.Merge == MergeGoEnv {
-		return e.mergeGoEnv(h, name, s, want, wantHex, opts)
+	if s.Merge != "" {
+		return e.mergeKeys(h, name, s, want, wantHex, opts)
 	}
 	if s.SelfCheck == "" {
 		meta, _ := safefs.Inspect(h, name)
@@ -789,13 +790,13 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 	return out, detail, sr, err
 }
 
-// mergeGoEnv writes a Go env file (decision 39). A missing one gets want
-// whole. An existing one keeps every key it sets, whatever its value (a
+// mergeKeys writes a Go env file (decision 39) or a gemrc. A missing one gets
+// want whole. An existing one keeps every key it sets, whatever its value (a
 // weaker one is sch verify's to report), and gets the keys of want it does
 // not set, after a 0600 copy of it so sch remove can put it back; one that
 // sets them all is left as it is. The file keeps its narrower mode and its
 // group, as a merged npmrc does.
-func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte, wantHex string, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
+func (e *Executor) mergeKeys(h *trust.Handle, name string, s Step, want []byte, wantHex string, opts safefs.Options) (safefs.Outcome, string, StepRecord, error) {
 	ent, existing, err := e.readConfig(h, name, s)
 	if err != nil {
 		return "", "", StepRecord{}, err
@@ -809,9 +810,16 @@ func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte,
 	}
 	existHex := hex.EncodeToString(ent.SHA256[:])
 	merged, added := goenv.Merge(existing, want)
+	kept, kind := "sets every key sch writes; kept as it is", "Go env file"
+	if s.Merge == MergeGemrc {
+		added, kind = nil, "gemrc"
+		if merged, kept = gemrc.Merge(existing, want); !bytes.Equal(merged, existing) {
+			added = []string{":cooldown:"}
+		}
+	}
 	// Both repeat apply and remove must be able to read the result.
 	if len(merged) > MaxPlanBytes {
-		return "", "", StepRecord{}, fmt.Errorf("%s: merged Go env file exceeds %d bytes", trust.Quote(s.Dest), MaxPlanBytes)
+		return "", "", StepRecord{}, fmt.Errorf("%s: merged %s exceeds %d bytes", trust.Quote(s.Dest), kind, MaxPlanBytes)
 	}
 	if len(added) == 0 {
 		sr := StepRecord{SHA256: existHex, ExistingSHA256: existHex}
@@ -822,7 +830,7 @@ func (e *Executor) mergeGoEnv(h *trust.Handle, name string, s Step, want []byte,
 			// still detects edits to a file originally created by sch.
 			sr.SHA256 = known
 		}
-		return safefs.Unchanged, "sets every key sch writes; kept as it is", sr, nil
+		return safefs.Unchanged, kept, sr, nil
 	}
 	if opts.Mode, opts.GID, err = keptModeAndGroup(opts.Mode, opts.GID, opts.UID, ent); err != nil {
 		return "", "", StepRecord{}, fmt.Errorf("%s: %w", trust.Quote(s.Dest), err)

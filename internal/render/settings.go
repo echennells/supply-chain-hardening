@@ -175,6 +175,10 @@ type Decisions struct {
 	// EnvToolApprovals leaves NPM_CONFIG_IGNORE_SCRIPTS out of the env layer
 	// where every npm found has a list: it outranks ~/.npmrc.
 	EnvToolApprovals bool
+	// CargoWait writes Cargo's own waiting period, which Cargo has since
+	// 1.100.0, into config.toml and the profile.d script (DECISION FOR ERIC,
+	// approved). v2 has only the file of cargo-cooldown.
+	CargoWait bool
 }
 
 // CrateVersion is one cargo_cooldown_allow_exact entry.

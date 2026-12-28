@@ -117,9 +117,10 @@ Read these before relying on either gate:
 - **Both gates act at resolution.** Installing an existing lockfile is unaffected.
 - **A checked-out repo can switch them off.** A `composer.json` with
   `"policy": {"cooldown": {"ignore": ["*"]}}` exempts every package, and a repo's
-  `.bundle/config` with `BUNDLE_COOLDOWN: "0"` turns Bundler's gate off. Both outrank
+  `.bundle/config` with `BUNDLE_COOLDOWN: "0"` turns Bundler's gate off (from
+  Bundler 4.1 on not where `~/.gemrc` has `:cooldown:`, which `sch` v3 writes). Both outrank
   the environment. `supply-chain-verify` reports each when run from that directory.
-- **Each tool has a per-command escape.** `composer --no-cooldown` and `bundle lock
+- **Each tool has a per-command escape.** `composer --no-cooldown` and `bundle install
   --cooldown 0` get through by design, for an urgent fix.
 - **Private registries behave differently.** Per Composer's docs, a Composer repository
   without `published-time` makes `update` and `require` fail until that repository sets

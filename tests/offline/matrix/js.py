@@ -116,8 +116,6 @@ def install(label, hook=False, allow=False, dated=True, hours=None, *, exception
             env.update(DENO_DIR=str(work / "cache"), NPM_CONFIG_REGISTRY=url + "/",
                        DENO_NO_UPDATE_CHECK="1")
             args += ["--node-modules-dir=auto"]
-            if label != "control":
-                args += [f"--minimum-dependency-age=P{((hours or 71) + 23) // 24}D"]
         if locked:
             filename = {"npm": "package-lock.json", "pnpm": "pnpm-lock.yaml", "yarn": "yarn.lock",
                         "bun": "bun.lock", "deno": "deno.lock"}[tool]
@@ -227,7 +225,11 @@ else:
     check_version([tool, "--version"], base, version)
 with registry(index("sch-example", True, None)) as control_feed:
     assert install("control") == "2.0.0"
-    if tool != "deno":
+    if tool == "deno":
+        # Deno takes the wait from npm's line in ~/.npmrc.
+        apply(base)
+        status = grade(base, "deno publish-age gate")
+    else:
         ordinary = install("script-baseline", hook=True)
         assert install("script-control", hook=True, allow=True) == "ran"
         apply(base)
@@ -235,8 +237,6 @@ with registry(index("sch-example", True, None)) as control_feed:
         if tool == "yarn" and version.startswith("1."):
             row = "yarn hardening"
         status = grade(base, row)
-    else:
-        status = "flag"
     after = install("policy")
     script = install("script-policy", hook=True) if tool != "deno" else "-"
     if tool != "deno":
@@ -264,8 +264,7 @@ if tool != "deno":
     assert len(project_markers) == 2 and project_markers[0] == "ran", project_markers
 wait = []
 for hours in HOURS:
-    if tool != "deno":
-        apply(base, hours)
+    apply(base, hours)
     wait.append(install(f"boundary-{hours}", hours=hours))
 check_wait(tool, version, wait, after == "1.0.0", tool in ("npm", "deno"))
 compare(tool, version, after, missing, locked, script, status, partial, "/".join(project_markers) or "-")

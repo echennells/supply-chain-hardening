@@ -25,7 +25,7 @@ a file. What an escape drops depends on which it is:
 | Escape | What it drops |
 |---|---|
 | `composer --no-cooldown` | Composer's age gate, for that command. |
-| `bundle lock --cooldown 0` | Bundler's age gate, for that command. |
+| `bundle install --cooldown 0` (from Bundler 4.1 on also `bundle lock --cooldown 0`) | Bundler's age gate, for that command. |
 | `uv --no-config`, `uv --config-file <f>`, `UV_CONFIG_FILE=<f>` | Every setting in the `uv.toml` files: the age gate, `no-build`, the index order, all at once. |
 | Unsetting or overriding a variable from the env layer (`NPM_CONFIG_IGNORE_SCRIPTS=false`, `BUNDLE_FROZEN=false bundle add x`, `GOTOOLCHAIN=auto`, ...) | That one setting, for that command, if nothing else sets it. |
 | `composer-real`, `deno-real`, `bun-real`, `cargo-real`, or the binary a wrapper names | Everything the wrapper adds: `--no-scripts`, `--no-plugins`, the age gate, `--locked`, Socket Firewall. |

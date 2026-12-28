@@ -94,6 +94,7 @@ var envProtective = []string{
 	"COMPOSER_POLICY_COOLDOWN_PERIOD",         // Composer's age gate
 	"COMPOSER_POLICY_COOLDOWN_BLOCK",          // the same, blocking
 	"BUNDLE_COOLDOWN",                         // Bundler's age gate
+	"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE",   // Cargo's age gate
 	"POETRY_SOLVER_MIN_RELEASE_AGE",           // Poetry's age gate
 	"DOTNET_NUGET_SIGNATURE_VERIFICATION",     // NuGet's signature check
 }
@@ -126,6 +127,8 @@ func envPreference(name string) bool { return envPreferences[name] }
 //     Integer() reads "010" as octal), and only up to 100 years: a tool
 //     whose date arithmetic overflows on a larger one might not refuse at
 //     all.
+//   - CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE: the same with its unit, such as
+//     "48 hours" (cargoPeriodSeconds).
 //   - PIP_UPLOADED_PRIOR_TO, UV_EXCLUDE_NEWER: packages uploaded before the
 //     instant are taken, so an earlier one refuses more (pip:
 //     --uploaded-prior-to; uv: exclude-newer). Only a real instant in the
@@ -156,10 +159,14 @@ var envOrders = map[string]func(layer, session string) bool{
 	"COMPOSER_POLICY_COOLDOWN_PERIOD":        longerAge(1),
 	"BUNDLE_COOLDOWN":                        longerAge(86400),
 	"POETRY_SOLVER_MIN_RELEASE_AGE":          longerAge(86400),
-	"PIP_UPLOADED_PRIOR_TO":                  earlierCutoff,
-	"UV_EXCLUDE_NEWER":                       earlierCutoff,
-	"PYTHONSAFEPATH":                         safePathSet,
-	"COMPOSER_SKIP_SCRIPTS":                  moreEvents,
+	"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": func(layer, session string) bool {
+		l, s := cargoPeriodSeconds(layer), cargoPeriodSeconds(session)
+		return l > 0 && s >= l && s <= maxAgeSeconds
+	},
+	"PIP_UPLOADED_PRIOR_TO": earlierCutoff,
+	"UV_EXCLUDE_NEWER":      earlierCutoff,
+	"PYTHONSAFEPATH":        safePathSet,
+	"COMPOSER_SKIP_SCRIPTS": moreEvents,
 }
 
 // envAtLeastAsStrict reports whether this session's value of the env layer's

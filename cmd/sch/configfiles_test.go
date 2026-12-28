@@ -75,6 +75,110 @@ func TestGoEnvMergeKeepsThePersonsKeys(t *testing.T) {
 	}
 }
 
+// ~/.gemrc: sch adds RubyGems' waiting period and keeps the rest, a second
+// apply changes nothing, another --release-age-hours changes sch's own line,
+// and remove gives the file back. A file that sch cannot add to, or that is a
+// link, stays as it is and does not stop the apply.
+func TestGemrc(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	const home = "/var/roothome/"
+	line := func(days string) string {
+		return "# Added by supply-chain-hardening: days that a release must be old (RubyGems 4.1 and later)\n:cooldown: " + days + "\n"
+	}
+	for _, c := range []struct{ name, file, theirs, want, note string }{
+		{"none", ".gemrc", "", line("2"), ""},
+		{"a usual one", ".gemrc", "gem: --no-document\n", "gem: --no-document\n" + line("2"), "added :cooldown:"},
+		{"their own wait", ".gemrc", ":cooldown: 1\n", ":cooldown: 1\n", "sets :cooldown: itself"},
+		{"no mapping", ".gemrc", "{gem: -N}\n", "{gem: -N}\n", "sch cannot tell where to add :cooldown:"},
+		{"the XDG place", ".config/gem/gemrc", "gem: -N\n", "gem: -N\n" + line("2"), "added :cooldown:"},
+		{"a link", "dotfiles/gemrc", "gem: -N\n", "gem: -N\n", "sch leaves " + root.RootHome + "/.gemrc as it is"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tr := fakeHost(t)
+			tr.Dirs("/etc", filepath.Dir(home+c.file))
+			if c.theirs != "" {
+				tr.File(home+c.file, c.theirs, 0, 0, 0o600)
+			}
+			if c.name == "a link" {
+				tr.Link(home+".gemrc", "dotfiles/gemrc", 0, 0)
+			}
+			code, out, errs := runSch("", "sch", "apply", "--home-only")
+			if got, _ := tr.Read(home + c.file); code != 0 || got != c.want || !strings.Contains(out, c.note) {
+				t.Fatalf("apply %d, %q\n%s%s", code, got, out, errs)
+			}
+			if _, there := tr.Read(home + ".gemrc"); there && c.file == ".config/gem/gemrc" {
+				t.Error("a new ~/.gemrc hides the file")
+			}
+			if code, out, _ := runSch("", "sch", "apply", "--home-only"); code != 0 || !strings.Contains(out, " 0 changed") {
+				t.Errorf("second apply %d\n%s", code, out)
+			}
+			if got, _ := tr.Read(home + c.file); got != c.want {
+				t.Errorf("second apply: %q", got)
+			}
+			if strings.HasSuffix(c.want, line("2")) {
+				if code, out, _ := runSch("", "sch", "apply", "--home-only", "--release-age-hours=168"); code != 0 {
+					t.Errorf("a longer wait: %d\n%s", code, out)
+				}
+				if got, _ := tr.Read(home + c.file); got != strings.Replace(c.want, ": 2\n", ": 7\n", 1) {
+					t.Errorf("a longer wait: %q", got)
+				}
+			}
+			if code, out, errs := runSch("", "sch", "remove", "--home-only"); code != 0 {
+				t.Fatalf("remove %d\n%s%s", code, out, errs)
+			}
+			if got, _ := tr.Read(home + c.file); got != c.theirs {
+				t.Errorf("remove gave back %q", got)
+			}
+		})
+	}
+}
+
+// Root looks for a gemrc only in a folder that its own files may go to. The
+// root check (tests/privsep, v3-03 and v3-06) found that it looked below a home
+// of another account, which it then refused.
+func TestGemrcRootLooksInTrustedFolders(t *testing.T) {
+	testfs.RequireRoot(t)
+	clearPrivEnv(t)
+	for _, c := range []struct {
+		name          string
+		homeUID, conf int
+		homeMode      uint32
+		want          string
+	}{
+		{"root's own", 0, 0, 0o700, "/h/.config/gem/gemrc"},
+		{"another account's home", testfs.UID, 0, 0o755, "/h/.gemrc"},
+		{"a home that a group can write", 0, 0, 0o770, "/h/.gemrc"},
+		{"another account's .config", 0, testfs.UID, 0o700, "/h/.gemrc"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tr := testfs.New(t)
+			tr.Dir("/h", c.homeUID, 0, c.homeMode)
+			tr.Dir("/h/.config", c.conf, 0, 0o755)
+			tr.Dir("/h/.config/gem", c.conf, 0, 0o755)
+			tr.File("/h/.config/gem/gemrc", "gem: -N\n", c.conf, 0, 0o644)
+			r, err := trust.Open(tr.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			p, _, err := buildUserPlan(r, trust.RootCallerReadOnly(), 0, 0, "/h", "/h", flags{homeOnly: true, opts: root.Options{ReleaseAgeHours: 48, Configs: true}}, probe.Result{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, s := range p.Steps {
+				if s.Merge == plan.MergeGemrc {
+					got = append(got, s.Dest)
+				}
+			}
+			if len(got) != 1 || got[0] != c.want {
+				t.Errorf("gemrc steps %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Every per-user file v2's harden.sh
 // --home-only wrote (testdata/v2-harden-home-only, MEASURED from 9afc687) is
 // taken as v2's by the step that writes its path: replaced, merged or kept,

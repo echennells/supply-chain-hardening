@@ -56,6 +56,7 @@ results = {}
   if label == "policy"
     system("/opt/sch", "apply", "--home-only", "--release-age-hours=71", out: File::NULL, exception: true)
     raise unless File.read(".bundle/config").include?('BUNDLE_COOLDOWN: "3"')
+    raise unless File.read(".gemrc").end_with?("\n:cooldown: 3\n")
   end
   if label == "undated"
     out, status = Open3.capture2("/opt/sch", "verify", "--json")
@@ -111,7 +112,9 @@ results = {}
   end
   results[label] = File.read(lock)[/sch-example \(([\d.]+)\)/, 1]
 end
-raise unless results["control"] == "2.0.0" && results["local"] == "2.0.0"
+# Bundler 4.1 takes the longer of its own wait and the one in ~/.gemrc, so a
+# project's BUNDLE_COOLDOWN of 0 changes nothing there.
+raise results.inspect unless results["control"] == "2.0.0" && results["local"] == (version == "4.1.2" ? "1.0.0" : "2.0.0")
 raise results.inspect unless results["update-control"] == "2.0.0"
 raise results.inspect unless results["update"] == (version == "4.0.13" ? "refused" : "2.0.0")
 puts "UPDATE bundler #{version} #{results['update']}"

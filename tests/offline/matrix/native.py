@@ -105,18 +105,22 @@ def crate_index():
     return lookup
 
 
-def crate_project(case, spec, url, native=False):
+def crate_project(case, spec, url, own_age=None):
     work = HOME / case
     (work / ".cargo").mkdir(parents=True)
     cfg = f'[registries.lab]\nindex="sparse+{url}/"\n'
-    if native:
-        cfg += '[registry]\nglobal-min-publish-age="71 hours"\n'
+    if own_age:
+        cfg += f'min-publish-age="{own_age}"\n'
     (work / ".cargo/config.toml").write_text(cfg)
     (work / "lib.rs").touch()
     (work / "Cargo.toml").write_text(
         '[package]\nname="sample"\nversion="1.0.0"\n[lib]\npath="lib.rs"\n'
         f'[dependencies]\nsch-example={{version="{spec}",registry="lab"}}\n')
     return work
+
+
+# Cargo's wait switched off for one command.
+NO_WAIT = {"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "0"}
 
 
 def selection(work):
@@ -129,10 +133,10 @@ def selection(work):
 
 
 def native_age(env, url, version, requests):
-    # The extra Cargo setting is only in this fixture. sch currently writes
-    # cooldown.toml, consumed by a separate command.
-    for label, spec in (("any", "*"), ("pinned", "=2.0.0"), ("reuse", "*")):
-        work = crate_project(label, spec, url, native=True)
+    # Cargo 1.100 and later read the wait from sch's config.toml. A lock file
+    # and a project's own setting for its registry go before it.
+    for label, spec in (("any", "*"), ("pinned", "=2.0.0"), ("reuse", "*"), ("project", "*")):
+        work = crate_project(label, spec, url, "0" if label == "project" else None)
         if label == "reuse":
             (work / "Cargo.lock").write_bytes((HOME / "latest/Cargo.lock").read_bytes())
         # A pre-existing lock must cause a real fetch. Give every case an
@@ -151,6 +155,8 @@ def native_age(env, url, version, requests):
             expected = "1.0.0" if version == "1.100.0" and label == "any" else "2.0.0"
             assert p.returncode == 0 and selection(work) == expected, p.stderr
             assert f"/sch-example/{expected}/download" in requests, (label, requests)
+        if version != "1.100.0":
+            assert "publish-age" not in p.stderr, p.stderr
         print("NATIVE", version, label, selection(work))
 
 
@@ -170,17 +176,17 @@ def cooldown(version, env):
             # output from this project for every successful check.
             assert not (work / "target").exists()
             args = ["cargo", "check"] if label == "plain" else ["cargo", "cooldown", "check"]
-            p = run(args, env, work, exits=(0, 1, 2, 101))
+            p = run(args, dict(env, **NO_WAIT) if label == "plain" else env, work, exits=(0, 1, 2, 101))
             artifacts = list(work.glob("target/**/libsample-*.rmeta"))
             if label == "new":
                 assert not artifacts
                 assert selection(work) == "absent"
+                # Cargo's own wait from config.toml applies in the helper too.
+                assert 'failed to select a version for the requirement `sch-example = "=2.0.0"`' in p.stderr
                 if version == "0.3.5":
-                    assert p.returncode == 1 and "inside the configured cooldown window" in p.stderr
-                    assert "sch-example" in p.stderr and "2.0.0" in p.stderr
+                    assert p.returncode == 1 and "minimum age 71 hours" in p.stderr
                 else:
-                    assert p.returncode == 101 and "version 2.0.0 is too new" in p.stderr
-                    assert "minimum age 255600 seconds" in p.stderr
+                    assert p.returncode == 101 and "versions found which didn't match: 1.0.0" in p.stderr
             else:
                 expected = "2.0.0" if label in ("plain", "reuse") else "1.0.0"
                 assert p.returncode == 0 and selection(work) == expected, p.stderr
@@ -197,13 +203,13 @@ def crates(env, version):
         for case, spec in (("baseline", "=1.0.0"), ("latest", "*")):
             work = crate_project(case, spec, url)
             requests.clear()
-            run(["cargo", "fetch"], env, work)
+            run(["cargo", "fetch"], dict(env, **NO_WAIT), work)
             wanted = "1.0.0" if case == "baseline" else "2.0.0"
             assert f"/sch-example/{wanted}/download" in requests, requests
             assert selection(work) == wanted
         native_age(env, url, version, requests)
     assert 'global-min-publish-age = "71 hours"' in (HOME / ".cargo/cooldown.toml").read_text()
-    assert grade(env, "cargo publish-age gate") == "GAP"
+    assert grade(env, "cargo publish-age gate") == ("WEAK" if version == "1.100.0" else "GAP")
 
 
 def cargo(version, env):
@@ -233,7 +239,7 @@ def cargo(version, env):
         assert 'name = "fixture"' in (project / "Cargo.lock").read_text()
         assert (HOME / "fetched").exists() == (label == "after"), (label, list((HOME / ".cargo").glob("*")))
     crates(env, version)
-    print(version, "Git CLI selected after apply, plain Cargo fetched a 24h release, verified GAP")
+    print(version, "Git CLI selected after apply")
 
 
 {"go": go, "cargo": cargo, "cooldown": cooldown}[sys.argv[1]](sys.argv[2], dict(os.environ))

@@ -229,10 +229,11 @@ type handOver struct {
 
 var (
 	npmHandOver  = handOver{"npm", "npm lifecycle scripts blocked", "npm age gate", policy.MustVersion("12.0.0"), policy.MustVersion("11.10.0")}
+	yarnHandOver = handOver{"yarn", yarnBerryRows[0], yarnBerryRows[1], policy.MustVersion("2.0.0"), policy.MustVersion("4.10.0")}
 	pnpmHandOver = handOver{"pnpm", pnpmRows[1], pnpmRows[0], policy.MustVersion("10.26.0"), policy.MustVersion("10.16.0")}
 )
 
-// checkPin: Corepack, and pnpm 10 and later by itself, hand over to the version
+// checkPin: Corepack, and pnpm 10 and later and Yarn by themselves, hand over to the version
 // that a project asks for, and an older one has neither the list of approved
 // scripts nor the wait. The rows are about the version that verify asked, so
 // they say it.
@@ -240,7 +241,10 @@ func (c *runCtx) checkPin(h handOver, bin string, host policy.Version, blocked b
 	who := h.tool + " " + host.String() + " hands"
 	var text, file string
 	var err error
-	if corepackFound(c, h.wait) {
+	if h.tool == "yarn" { // the last word, also after Corepack
+		text, file, err = c.yarnPathAsked()
+	}
+	if text == "" && err == nil && corepackFound(c, h.wait) {
 		if text, file, err = c.corepackAsked(h.tool); text != "" {
 			who = "Corepack hands"
 		}
@@ -281,6 +285,15 @@ func (c *runCtx) checkPin(h handOver, bin string, host policy.Version, blocked b
 			one = "One before " + h.hasWait.String()
 		}
 		c.limitGate(h.wait, StatusWEAK, why+". "+one+" knows no waiting period")
+	}
+	if h.tool == "yarn" { // Yarn 1, which sch cannot block
+		if !reaches(h.hasList) {
+			if !known {
+				one = "Yarn 1"
+			}
+			c.limitGate(h.scripts, StatusWEAK, fmt.Sprintf("%s. %s runs every install script: use yarn install --ignore-scripts there", why, one))
+		}
+		return
 	}
 	// The older one reads npm's settings.
 	if h.tool == "pnpm" {

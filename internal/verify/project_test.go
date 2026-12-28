@@ -54,7 +54,8 @@ func hostileProject() map[string]string {
 }
 
 // No project changes a row or the exit code (docs/v3/README.md), except one that
-// asks for an old pnpm (TestD83_ProjectAsksForAnOlderPnpm).
+// asks for an old version of the tool (TestD83_ProjectAsksForAnOlderPnpm,
+// TestProjectAsksForAnOlderVersion).
 func TestProjectChangesNothing(t *testing.T) {
 	run := func(files map[string]string, dir string) Report {
 		s := projectSession(t)
@@ -76,8 +77,10 @@ func TestProjectChangesNothing(t *testing.T) {
 	if !strings.HasSuffix(out.String(), "\nThese are your own defaults. A project can change them. sch verify found none of the files\nit knows for that, in this folder or above it.\n") {
 		t.Errorf("the report does not say what it leaves out: %q", out.String())
 	}
+	files := hostileProject()
+	files[".yarnrc.yml"] = strings.Replace(files[".yarnrc.yml"], "yarnPath: ./x.cjs\n", "", 1)
 	for _, dir := range []string{"/work/ws/src/", "/work/ws/", "/work/"} {
-		got := run(hostileProject(), dir)
+		got := run(files, dir)
 		for i, r := range got.Rows {
 			if i >= len(want.Rows) || r != want.Rows[i] {
 				t.Errorf("%s: %+v, want %+v", dir, r, want.Rows[i])

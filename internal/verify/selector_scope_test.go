@@ -154,10 +154,10 @@ func TestSelectorAsdfSystemPerTool(t *testing.T) {
 func TestSelectorPresenceOnly(t *testing.T) {
 	s := d631Setup{
 		files: map[string]string{
-			"/home/u/.asdf/shims/cargo":                "#!/bin/sh\n",
-			"/home/u/.asdf/installs/rust/1.90.0/.keep": "x",
+			"/home/u/.asdf/shims/gradle":                "#!/bin/sh\n",
+			"/home/u/.asdf/installs/gradle/8.9.0/.keep": "x",
 		},
-		env: map[string]string{"PATH": "/home/u/.asdf/shims:/usr/bin", "ASDF_RUST_VERSION": "1.90.0"},
+		env: map[string]string{"PATH": "/home/u/.asdf/shims:/usr/bin", "ASDF_GRADLE_VERSION": "8.9.0"},
 	}
 	for _, mixed := range []bool{false, true} {
 		if mixed {
@@ -166,13 +166,13 @@ func TestSelectorPresenceOnly(t *testing.T) {
 		}
 		rep, seen := d631Run(t, s)
 		r := findRow(t, rep, d64Selectors)
-		if _, ok := seen["cargo"]; ok {
-			t.Error("unexpected Cargo invocation")
+		if _, ok := seen["gradle"]; ok {
+			t.Error("unexpected Gradle invocation")
 		}
-		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "not queried") || !strings.Contains(r.Detail, "asdf shim: cargo") || strings.Contains(r.Detail, "1.90.0") {
+		if r.Status != StatusWEAK || !strings.Contains(r.Detail, "not queried") || !strings.Contains(r.Detail, "asdf shim: gradle") || strings.Contains(r.Detail, "8.9.0") {
 			t.Errorf("presence-only shim: %+v", r)
 		}
-		if mixed != slices.Contains(seen["go"], "ASDF_RUST_VERSION=1.90.0") || mixed != strings.Contains(r.Detail, "verify followed ASDF_RUST_VERSION (asdf shim: go)") {
+		if mixed != slices.Contains(seen["go"], "ASDF_GRADLE_VERSION=8.9.0") || mixed != strings.Contains(r.Detail, "verify followed ASDF_GRADLE_VERSION (asdf shim: go)") {
 			t.Errorf("mixed=%v: query and report disagree: %+v", mixed, r)
 		}
 	}
@@ -194,19 +194,19 @@ func TestSelectorCommonEnvironment(t *testing.T) {
 				env:   map[string]string{"PATH": "/home/u/.local/share/mise/shims:/usr/bin", name: path},
 			}
 			if mixed {
-				s.files["/home/u/.local/share/mise/shims/cargo"] = "#!/bin/sh\n"
+				s.files["/home/u/.local/share/mise/shims/gradle"] = "#!/bin/sh\n"
 			}
 			rep, seen := d631Run(t, s)
 			received := slices.ContainsFunc(seen["go"], func(v string) bool {
 				return strings.HasPrefix(v, name+"=") && strings.HasSuffix(v, path)
 			})
-			if len(seen["go"]) == 0 || received != clean || len(seen["cargo"]) != 0 {
+			if len(seen["go"]) == 0 || received != clean || len(seen["gradle"]) != 0 {
 				t.Fatalf("probe control: mixed=%v clean=%v received=%v", mixed, clean, received)
 			}
 			r := findRow(t, rep, d64Selectors)
 			if r.Status != StatusWEAK || strings.Contains(r.Detail, "zzv") ||
 				!strings.Contains(r.Detail, name+" (mise shim: go)") ||
-				mixed != strings.Contains(r.Detail, name+" (mise shim: cargo)") ||
+				mixed != strings.Contains(r.Detail, name+" (mise shim: gradle)") ||
 				received != strings.Contains(r.Detail, "query environment") ||
 				received == strings.Contains(r.Detail, "without") {
 				t.Errorf("mixed=%v received=%v: %+v", mixed, received, r)
@@ -219,18 +219,18 @@ func TestSelectorReceivedAndOmitted(t *testing.T) {
 	const dir = "/home/u/.local/share/mise/shims"
 	s := d631Setup{
 		tools: map[string]map[string]string{"go": d631All(t).tools["go"]},
-		files: map[string]string{dir + "/go": "#!/bin/sh\n", dir + "/cargo": "#!/bin/sh\n"},
+		files: map[string]string{dir + "/go": "#!/bin/sh\n", dir + "/gradle": "#!/bin/sh\n"},
 		env:   map[string]string{"PATH": dir + ":/usr/bin", "XDG_CONFIG_HOME": "/home/u/zzv", "MISE_ENV": "zzv"},
 	}
 	rep, seen := d631Run(t, s)
 	r := findRow(t, rep, d64Selectors)
-	if len(seen["cargo"]) > 0 || !slices.ContainsFunc(seen["go"], func(v string) bool {
+	if len(seen["gradle"]) > 0 || !slices.ContainsFunc(seen["go"], func(v string) bool {
 		return strings.HasPrefix(v, "XDG_CONFIG_HOME=") && strings.HasSuffix(v, "/home/u/zzv")
 	}) || slices.ContainsFunc(seen["go"], func(v string) bool { return strings.HasPrefix(v, "MISE_ENV=") }) {
 		t.Fatal("mixed probe control failed")
 	}
 	for _, part := range []string{
-		"not queried: MISE_ENV, XDG_CONFIG_HOME (mise shim: cargo)",
+		"not queried: MISE_ENV, XDG_CONFIG_HOME (mise shim: gradle)",
 		"Included in the query environment with unconfirmed effect: XDG_CONFIG_HOME (mise shim: go)",
 		"without these settings: MISE_ENV (mise shim: go)",
 	} {

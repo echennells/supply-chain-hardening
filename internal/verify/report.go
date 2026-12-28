@@ -417,12 +417,12 @@ func (r Report) formatProject(w io.Writer) {
 	case len(r.ProjectFiles) == 0:
 		fmt.Fprintln(w, ". sch verify found none of the files\nit knows for that, in this folder or above it.")
 	default:
-		fmt.Fprintln(w, ". These files here can hold such\nsettings. sch verify looks in them only for where packages come from:")
+		fmt.Fprintln(w, ". These files here can hold such\nsettings. sch verify looks in them only for where packages come from, and for an\nolder version of a tool that the project asks for:")
 		names, notes := []string{}, []string{}
 		for _, f := range r.ProjectFiles {
 			note := strings.Join(f.Tools, ", ")
 			if filepath.Base(f.Path) == "package.json" {
-				note += " (only for the pnpm version)"
+				note += " (only for the version)"
 			} else if !sources.Knows(f.Path) {
 				note += " (not opened)"
 			}

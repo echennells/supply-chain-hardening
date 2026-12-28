@@ -36,6 +36,7 @@ func layerWith(t *testing.T, set func(*render.Settings)) (profile, zshenv string
 	s := render.Defaults()
 	s.AgentHost = true // PYTHONSAFEPATH and UV_EXCLUDE_NEWER
 	s.GoFlagsMod = "readonly"
+	s.Decisions.CargoWait = true
 	set(&s)
 	files, err := render.Render(s, render.Facts{Now: fixedNow})
 	if err != nil {

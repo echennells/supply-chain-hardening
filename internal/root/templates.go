@@ -22,6 +22,7 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 	s.Decisions.NpmIgnoreExtension = true
 	s.Decisions.CutoffAtLogin = true
 	s.Decisions.EnvToolApprovals = true
+	s.Decisions.CargoWait = true
 	s.PipOnlyBinary, s.UVNoBuild = o.BlockSourceBuilds, o.BlockSourceBuilds
 	s.ReleaseAgeHours = o.ReleaseAgeHours
 	s.AgentHost = o.AgentHost

@@ -46,10 +46,13 @@ const (
 	MergeNpmrc Op = "merge_npmrc"
 )
 
-// MergeGoEnv is the one Step.Merge kind: a Go env file (go/env). An existing
-// one keeps every key it sets, and gets the keys of the step's content it
-// does not set (goenv.Merge, decision 39), after a 0600 copy of it.
-const MergeGoEnv = "go-env"
+// The kinds of Step.Merge: a Go env file (go/env) and a RubyGems gemrc. An
+// existing one keeps every key it sets, and gets the keys of the step's content
+// it does not set (goenv.Merge, decision 39; gemrc.Merge), after a 0600 copy.
+const (
+	MergeGoEnv = "go-env"
+	MergeGemrc = "gemrc"
+)
 
 var knownOps = map[Op]bool{WriteFile: true, EnsureDir: true, MoveAside: true, InstallWrapper: true, MergeNpmrc: true}
 
@@ -71,11 +74,14 @@ type Step struct {
 	SelfCheck     string  `json:"self_check,omitempty"`     // selfcheck.Kind: judge an existing file before replacing
 	ManagedMarker string  `json:"managed_marker,omitempty"` // exact line 1 or 2 header proving an unsigned managed file is ours
 	CreateOnly    bool    `json:"create_only,omitempty"`    // keep an existing regular file untouched (Poetry)
-	Merge         string  `json:"merge,omitempty"`          // MergeGoEnv: add only the keys an existing file does not set (decision 39)
+	Merge         string  `json:"merge,omitempty"`          // MergeGoEnv, MergeGemrc: add only the keys an existing file does not set (decision 39)
 	Reason        string  `json:"reason"`
 	// Unread says who reads a file that no tool reads in this session. The
 	// caller leaves out such a step when it is refused, and says so.
 	Unread string `json:"-"`
+	// Extra says what the person goes without when this file is refused. The
+	// caller then leaves out the step, and says so.
+	Extra string `json:"-"`
 }
 
 // Plan is what preflight prints and apply takes.
@@ -192,7 +198,7 @@ func (s *Step) Validate() error {
 		if s.Op != WriteFile {
 			return fmt.Errorf("%s takes no merge", s.Op)
 		}
-		if s.Merge != MergeGoEnv {
+		if s.Merge != MergeGoEnv && s.Merge != MergeGemrc {
 			return errors.New("unknown merge kind")
 		}
 		if s.SelfCheck != "" || s.ManagedMarker != "" || s.CreateOnly || s.Replace != "" {
