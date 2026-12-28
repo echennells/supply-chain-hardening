@@ -146,6 +146,24 @@ type Decisions struct {
 	// file tried to set ignore-extension=false (DECISION FOR ERIC, checkpoint 2
 	// item 26; zero value false keeps v2 golden byte parity).
 	NpmIgnoreExtension bool
+	// UVRelative and PipRelative write a rolling cutoff of the person's own
+	// uv.toml and pip.conf as a wait ("48 hours", P2D), which uv and pip count
+	// back from each run. v2 wrote a date, which only the next apply moves
+	// (DECISION FOR ERIC, approved: decision 82). An older uv refuses the
+	// whole file at a span, and pip 26.0 stops at a wait in days, so package
+	// probe says where these can be used, and the files in /etc, which every
+	// uv and pip on the host reads, keep the date.
+	UVRelative, PipRelative bool
+	//
+	// uv writes the form and the date into uv.lock, and takes another one for
+	// a change of the project. So UVRelative stays off where the env layer has
+	// UV_EXCLUDE_NEWER, which has to be a date for an older uv.
+	//
+	// CutoffAtLogin has the env layer count pip's rolling cutoff at each login
+	// (envfile.CutoffWord, decision 82) and not at the apply. The variable
+	// outranks the files above, and every version takes a date. uv's variable
+	// stays the date of the apply: uv.lock would change with it every day.
+	CutoffAtLogin bool
 }
 
 // CrateVersion is one cargo_cooldown_allow_exact entry.
@@ -175,7 +193,8 @@ func (s Settings) pythonSafePath() bool {
 	return s.AgentHost
 }
 
-func (s Settings) uvExcludeNewerEnv() bool {
+// UVCutoffInEnv reports whether the env layer exports UV_EXCLUDE_NEWER.
+func (s Settings) UVCutoffInEnv() bool {
 	if s.UVExcludeNewerEnv != nil {
 		return *s.UVExcludeNewerEnv
 	}
@@ -196,6 +215,9 @@ type Facts struct {
 type derived struct {
 	h                  int
 	cut                policy.Cutoffs
+	uvRelative         bool // Decisions.UVRelative, for a rolling cutoff
+	pipRelative        bool
+	pipAtLogin         bool // Decisions.CutoffAtLogin, for a rolling cutoff
 	npmAge             bool // sch_npm_writes_min_release_age
 	npmAllowGit        bool // sch_npm_writes_allow_git
 	npmIgnoreExtension bool // NpmIgnoreExtension && policy.NpmWritesIgnoreExtension (P1R1-6)
@@ -303,12 +325,17 @@ func (s Settings) derive(f Facts) (derived, error) {
 	if err := s.validate(); err != nil {
 		return derived{}, err
 	}
-	cut, err := policy.ComputeCutoffs(f.Now, s.ReleaseAgeHours, s.UVExcludeNewer, s.PipUploadedPriorTo, s.uvExcludeNewerEnv(), s.PipAgeGate, s.Decisions.CutoffPrecision)
+	cut, err := policy.ComputeCutoffs(f.Now, s.ReleaseAgeHours, s.UVExcludeNewer, s.PipUploadedPriorTo, s.UVCutoffInEnv(), s.PipAgeGate, s.Decisions.CutoffPrecision)
 	if err != nil {
 		return derived{}, err
 	}
+	uvRolls := s.UVExcludeNewer == policy.Rolling
+	pipRolls := s.PipUploadedPriorTo == policy.Rolling || s.PipUploadedPriorTo == "" && uvRolls
 	return derived{
 		h: s.ReleaseAgeHours, cut: cut,
+		uvRelative:         s.Decisions.UVRelative && uvRolls,
+		pipRelative:        s.Decisions.PipRelative && pipRolls,
+		pipAtLogin:         s.Decisions.CutoffAtLogin && pipRolls,
 		npmAge:             policy.NpmWritesMinReleaseAge(f.NpmVersions),
 		npmAllowGit:        policy.NpmWritesAllowGit(f.NpmVersions),
 		npmIgnoreExtension: s.Decisions.NpmIgnoreExtension && policy.NpmWritesIgnoreExtension(f.NpmVersions),

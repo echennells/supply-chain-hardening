@@ -58,7 +58,8 @@ python3 -I "$HERE/optmatrix.py" run kept > "$T/om-sch-kept.json"
 python3 -I "$HERE/optmatrix.py" compare "$T/om-stock.json" "$T/om-sch.json" || fail "a zsh option or flag behaves otherwise with sch's block"
 python3 -I "$HERE/optmatrix.py" compare "$T/om-stock-kept.json" "$T/om-sch-kept.json" kept || fail "a zsh option or flag does not keep the session's values"
 
-# The block's variables and values, read from its fill lines.
+# The block's variables and values, read from its fill lines. pip's cutoff is
+# counted at each login, so its value here is only the mark @48h.
 python3 -I - /private/etc/zshenv > "$T/z-want.txt" <<'PY'
 import re, sys
 want = {}
@@ -66,7 +67,11 @@ for l in open(sys.argv[1]).read().split("\n"):
     m = re.fullmatch(r"""\[ -n "\$\{([A-Za-z_][A-Za-z0-9_]*)\+x\}" \] \|\| export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'""", l)
     if m and m.group(1) == m.group(2):
         want[m.group(1)] = m.group(3)
+    m = re.fullmatch(r"""\[ -n "\$\{([A-Z_]+)\+x\}" \] \|\| export ([A-Z_]+)="\$\(/usr/bin/env LC_ALL=C /bin/date -u -v-48H \+%Y-%m-%dT00:00:00Z 2>/dev/null \|\| echo [0-9TZ:-]+\)\"""", l)
+    if m and m.group(1) == m.group(2):
+        want[m.group(1)] = "@48h"
 assert len(want) >= 20, want
+assert [k for k in want if want[k] == "@48h"] == ["PIP_UPLOADED_PRIOR_TO"], want
 for k in sorted(want):
     print("%s=%s" % (k, want[k]))
 PY
@@ -75,7 +80,7 @@ echo "the block sets $(wc -l < "$T/z-want.txt") variables"
 # block has its value, or the one given.
 check() {
   python3 -I - "$T/z-want.txt" "$@" <<'PY'
-import sys
+import sys, time
 want = dict(l.rstrip("\n").split("=", 1) for l in open(sys.argv[1]))
 label, got_file = sys.argv[2], sys.argv[3]
 for kv in sys.argv[4:]:
@@ -86,7 +91,9 @@ for l in open(got_file):
     if "=" in l:
         k, v = l.rstrip("\n").split("=", 1)
         got[k] = v
-bad = [k for k in want if got.get(k) != want[k]]
+# Midnight can pass between the shell and this line.
+days = [time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime(time.time() - 48 * 3600 - ago)) for ago in (0, 600)]
+bad = [k for k in want if got.get(k) != want[k] and not (want[k] == "@48h" and got.get(k) in days)]
 print("%s: %d of %d variables as expected%s" % (label, len(want) - len(bad), len(want), (", not: " + " ".join(sorted(bad))) if bad else ""))
 sys.exit(1 if bad else 0)
 PY

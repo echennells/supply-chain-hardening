@@ -121,6 +121,22 @@ func (w *writer) line(parts ...string) {
 
 func (w *writer) bytes() []byte { return []byte(w.b.String()) }
 
+// cutoff exports a date in the profile.d script, or with atLogin what works
+// it out at each login. derive takes only hours that CutoffWord takes, and a
+// rolling date has its form.
+func (w *writer) cutoff(name, date string, atLogin bool, hours int) {
+	word := date
+	if atLogin {
+		if c, err := envfile.CutoffWord(hours, date); err == nil {
+			w.text(`# The date is counted back from each login. Without date(1) it is the one of the
+# last sch apply.
+`)
+			word = c
+		}
+	}
+	w.line("export ", name, "=", word)
+}
+
 // MatchesGradleInit compares the entire script without evaluating build code.
 func MatchesGradleInit(data []byte) bool { return string(data) == gradleInit }
 
@@ -155,15 +171,17 @@ const zshenvHeader = `# The env layer of sch on macOS (decision 33). Every zsh r
 # with the same values. Each line sets its variable only where the
 # environment does not have it yet (decision 35): a value set before, by the
 # session or for one command, even an empty one, is kept, and a zsh started
-# with none of them gets them all. The block is first in the file (decision
-# 37): a line above it could keep zsh from it. sch apply replaces the lines
+# with none of them gets them all. A cutoff date is counted back from that
+# moment. The block is first in the file (decision 37): a line above it could
+# keep zsh from it. sch apply replaces the lines
 # between the markers, and sch remove takes them out.
 `
 
 // zshenvBlock is the block for /etc/zshenv: for each export line of profile
 // (the profile.d script), a fill line (envfile.FillLine), which sets the
 // variable only where the environment does not have it, with the value
-// single-quoted, so zsh expands, globs and splits nothing in it. A value
+// single-quoted, so zsh expands, globs and splits nothing in it. A cutoff
+// that the script counts at login is counted here too (envfile.FillCutoff). A value
 // profileEnv quoted in a way this does not read, or one FillLine refuses, is
 // refused: the block is then not written at all.
 func zshenvBlock(profile []byte) ([]byte, error) {
@@ -177,6 +195,14 @@ func zshenvBlock(profile []byte) ([]byte, error) {
 		name, raw, ok := strings.Cut(rest, "=")
 		if !ok {
 			return nil, errors.New("render: an export line of the env layer has no value")
+		}
+		if hours, fixed, ok := envfile.ParseCutoffWord(raw); ok {
+			line, err := envfile.FillCutoff(name, hours, fixed)
+			if err != nil {
+				return nil, errors.New("render: " + err.Error())
+			}
+			w.line(line)
+			continue
 		}
 		val, ok := ShellUnquote(raw)
 		if !ok {

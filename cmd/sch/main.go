@@ -221,6 +221,8 @@ apply and preflight take:
   --agent-host                  system-wide defaults for dedicated agent hosts (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
   --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
+  --fixed-cutoff                your uv.toml and pip.conf get the wait as a date, which only the next apply
+                                moves (default: only where a uv or pip that sch finds needs one)
   --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
   --accept-overwrite PATH       let root replace PATH after a 0600 copy (repeatable)
   --accept-user-overwrite       let the user half replace foreign user configs after a 0600 copy
@@ -300,6 +302,7 @@ type flags struct {
 	dryRun                   bool
 	acceptUserOverwrite      bool
 	pnpmRCBlockExoticSubdeps bool
+	fixedCutoff              bool
 }
 
 func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (flags, bool) {
@@ -315,6 +318,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
 	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in the env layer")
 	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
+	fs.BoolVar(&f.fixedCutoff, "fixed-cutoff", false, "write the wait of uv and pip as a date in your own files")
 	fs.BoolVar(&f.opts.Wrappers, "wrappers", false, "install wrappers (not built yet)")
 	fs.Var(&accept, "accept-overwrite", "let root replace this file after a 0600 copy")
 	fs.BoolVar(&f.acceptUserOverwrite, "accept-user-overwrite", false, "let the user half replace foreign user configs after a 0600 copy")
@@ -1108,6 +1112,17 @@ func selfBytes() ([]byte, error) {
 	return io.ReadAll(io.NewSectionReader(h.File(), 0, h.Info().Size))
 }
 
+// uvCutoffAtLogin reports whether a login gets uv's cutoff from the env layer:
+// from the one of this apply, or if that writes none, from the one that is
+// there. uv.toml then has to say it in the same form (Decisions.UVRelative).
+func uvCutoffAtLogin(r *trust.Resolver, s render.Settings, f flags) bool {
+	if f.opts.EnvLayer && !f.homeOnly {
+		return s.UVCutoffInEnv()
+	}
+	layer, err := r.Peek(root.EnvLayerFile(), 64<<10)
+	return err == nil && bytes.Contains(layer.Head, []byte("export UV_EXCLUDE_NEWER="))
+}
+
 // buildUserPlan renders every per-user config file (check before write: validate and
 // render everything before touching any file) and emits the user's steps.
 func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmHome string, f flags, pr probe.Result) (*plan.Plan, []string, error) {
@@ -1118,6 +1133,17 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	settings.PythonSafePath = f.opts.PythonSafePath
 	settings.UVExcludeNewerEnv = f.opts.UVExcludeNewerEnv
 	settings.Decisions.PnpmRCBlockExoticSubdeps = f.pnpmRCBlockExoticSubdeps
+	// Decision 82: where the versions found here take it, the person's own
+	// files say the wait itself, not a date that only the next apply moves.
+	// Without a probe (as root) nothing is known about them.
+	if f.fixedCutoff {
+		pr.UVDateOnly, pr.PipDateOnly = "--fixed-cutoff", "--fixed-cutoff"
+	}
+	if pr.HasUV && uvCutoffAtLogin(r, settings, f) {
+		pr.UVDateOnly = "UV_EXCLUDE_NEWER in " + root.EnvLayerFile() + ", which holds a date"
+	}
+	settings.Decisions.UVRelative = pr.HasUV && pr.UVDateOnly == ""
+	settings.Decisions.PipRelative = pr.Probed && pr.PipDateOnly == ""
 
 	// UID 0 never probes the session. For its own home the same fixed
 	// package facts apply as in the system pass, even with --home-only.

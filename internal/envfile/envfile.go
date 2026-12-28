@@ -21,8 +21,9 @@
 // the host's file, rather than of the block, is a *FileError. Zshenv also
 // refuses a block that is not only comments, blank lines and fill lines
 // (FillLine), so nothing in it expands, globs or continues onto the next
-// line, and each of its variables is set only where the environment does not
-// have it yet (decision 35). A refusal names no value from the file.
+// line, but for a cutoff in the one form of FillCutoff, and each of its
+// variables is set only where the environment does not have it yet (decision
+// 35). A refusal names no value from the file.
 //
 // Pure: bytes in, bytes out.
 package envfile
@@ -31,6 +32,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -352,7 +354,8 @@ func (f Format) checkBlock(block []byte) error {
 // is not an error under nounset. The value is in single quotes, inside which
 // zsh expands nothing, and holds no single quote, so the line ends where it
 // seems to. No command of the line fails but the test, and a list a test
-// fails in does not stop zsh under errexit or errreturn.
+// fails in does not stop zsh under errexit or errreturn. A cutoff has a value
+// that zsh works out (FillCutoff), in one fixed form.
 const (
 	fillOpen = `[ -n "${`
 	fillMid  = `+x}" ] || export `
@@ -369,31 +372,38 @@ func FillLine(name, value string) (string, error) {
 		return "", errors.New("a value of the env layer cannot be written to /etc/zshenv")
 	}
 	line := fillOpen + name + fillMid + name + "='" + value + "'"
-	if _, _, ok := parseFill(line); !ok {
+	if _, ok := parseFill(line); !ok {
 		return "", errors.New("a value of the env layer cannot be written to /etc/zshenv")
 	}
 	return line, nil
 }
 
 // parseFill reads a fill line: its variable and its value.
-func parseFill(line string) (string, string, bool) {
+func parseFill(line string) (Var, bool) {
 	rest, ok := strings.CutPrefix(line, fillOpen)
 	if !ok {
-		return "", "", false
+		return Var{}, false
 	}
 	name, rest, ok := strings.Cut(rest, fillMid)
 	if !ok || !isName(name) {
-		return "", "", false
+		return Var{}, false
 	}
-	rest, ok = strings.CutPrefix(rest, name+"='")
-	if !ok || !strings.HasSuffix(rest, "'") {
-		return "", "", false
+	rest, ok = strings.CutPrefix(rest, name+"=")
+	if !ok {
+		return Var{}, false
 	}
-	val := rest[:len(rest)-1]
+	if m := fillCutoffRe.FindStringSubmatch(rest); m != nil {
+		h, err := strconv.Atoi(m[1])
+		return Var{Name: name, Value: m[2], Hours: h}, err == nil
+	}
+	if len(rest) < 2 || rest[0] != '\'' || rest[len(rest)-1] != '\'' {
+		return Var{}, false
+	}
+	val := rest[1 : len(rest)-1]
 	if !fillValue(val) {
-		return "", "", false
+		return Var{}, false
 	}
-	return name, val, true
+	return Var{Name: name, Value: val}, true
 }
 
 // fillValue reports whether value can stand between a fill line's single
@@ -415,12 +425,17 @@ func ZshenvLine(line string) bool {
 	case strings.HasPrefix(line, "#"):
 		return !strings.ContainsAny(line, "'\"`$\\")
 	}
-	_, _, ok := parseFill(line)
+	_, ok := parseFill(line)
 	return ok
 }
 
-// Var is a variable of the block and the value it fills in.
-type Var struct{ Name, Value string }
+// Var is a variable of the block and the value it fills in. For a cutoff that
+// the shell counts at login, Hours says how far back, and Value is the date
+// that it gets if that fails.
+type Var struct {
+	Name, Value string
+	Hours       int
+}
 
 // ZshenvVars reads the variables of a /etc/zshenv block (the lines between
 // its markers, as Block returns them), in order. Any line that is not one
@@ -436,15 +451,15 @@ func ZshenvVars(block []byte) ([]Var, error) {
 		if !ZshenvLine(l) {
 			return nil, errors.New("a line of the block is not a comment, a blank line or a fill line")
 		}
-		name, val, ok := parseFill(l)
+		v, ok := parseFill(l)
 		if !ok {
 			continue
 		}
-		if seen[name] {
+		if seen[v.Name] {
 			return nil, errors.New("the block sets a variable twice")
 		}
-		seen[name] = true
-		vars = append(vars, Var{name, val})
+		seen[v.Name] = true
+		vars = append(vars, v)
 	}
 	return vars, nil
 }

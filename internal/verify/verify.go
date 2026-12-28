@@ -628,10 +628,23 @@ func envLayerName() string {
 
 // envVar is a variable of the env layer and the value it sets (known false
 // where the profile.d script's word is not one render.ShellUnquote reads:
-// then only its presence is compared).
+// then only its presence is compared). hours is not 0 for a cutoff that the
+// shell counts at login, and says how far back (envfile.CutoffWord).
 type envVar struct {
 	name, value string
 	known       bool
+	hours       int
+}
+
+// loginCutoff gives a cutoff counted at login the value that a login gets
+// now. An earlier login has an earlier date, which is as strict.
+func (c *runCtx) loginCutoff(v envVar) envVar {
+	if v.hours != 0 {
+		if date, err := policy.RollingCutoff(c.opts.Now, v.hours); err == nil {
+			v.value = date
+		}
+	}
+	return v
 }
 
 // envLayerVars reads the env layer file as root's (readTrustedRootFile) and
@@ -646,7 +659,11 @@ func (c *runCtx) envLayerVars() ([]envVar, bool) {
 		if !ok {
 			return nil, false
 		}
-		return parseExportedEnv(string(data)), true
+		vars := parseExportedEnv(string(data))
+		for i, v := range vars {
+			vars[i] = c.loginCutoff(v)
+		}
+		return vars, true
 	}
 	data, ok := c.readZshenv()
 	if !ok {
@@ -662,7 +679,7 @@ func (c *runCtx) envLayerVars() ([]envVar, bool) {
 	}
 	vars := make([]envVar, 0, len(zv))
 	for _, v := range zv {
-		vars = append(vars, envVar{v.Name, v.Value, true})
+		vars = append(vars, c.loginCutoff(envVar{v.Name, v.Value, true, v.Hours}))
 	}
 	return vars, true
 }
@@ -1034,8 +1051,12 @@ func parseExportedEnv(body string) []envVar {
 			continue
 		}
 		seen[k] = true
+		if hours, fixed, ok := envfile.ParseCutoffWord(raw); ok {
+			vars = append(vars, envVar{k, fixed, true, hours})
+			continue
+		}
 		v, known := render.ShellUnquote(raw)
-		vars = append(vars, envVar{k, v, known})
+		vars = append(vars, envVar{k, v, known, 0})
 	}
 	sort.Slice(vars, func(i, j int) bool { return vars[i].name < vars[j].name })
 	return vars

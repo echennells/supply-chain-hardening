@@ -76,6 +76,12 @@ func days(h int) int { return 1 + (h-1)/24 }
 // NPM_CONFIG_MIN_RELEASE_AGE (defaults/main.yml:56 npm_minimum_release_age_days).
 func NpmMinReleaseAgeDays(h int) int { return days(h) }
 
+// PipWait is pip's wait in days, for pip 26.1 and later. pip takes whole days.
+func PipWait(h int) string { return "P" + strconv.Itoa(days(h)) + "D" }
+
+// UVWait is uv's wait as a span, for uv 0.9.17 and later.
+func UVWait(h int) string { return strconv.Itoa(h) + " hours" }
+
 // PnpmMinReleaseAgeMinutes is pnpm's minimumReleaseAge, minutes
 // (defaults/main.yml:57 pnpm_minimum_release_age_minutes: release_age_hours * 60).
 func PnpmMinReleaseAgeMinutes(h int) int { return h * 60 }

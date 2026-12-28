@@ -253,6 +253,10 @@ def experiment(label, mode, expected):
         run_sch("/opt/sch", home, env, "preflight", *opts)
         run_sch("/opt/sch", home, env, "apply", *opts)
         installed = path.read_bytes()
+        # pip 26.0 stops at a wait in days, every other pip takes or ignores it.
+        wait, = re.findall(rb"(?m)^uploaded-prior-to = (.+)$", installed)
+        dated = version.startswith("26.0") or sys.version_info[:2] == (3, 9)
+        assert re.fullmatch(rb"\d{4}-\d\d-\d\dT00:00:00Z" if dated else rb"P7D", wait), wait
         run_sch("/opt/sch", home, env, "apply", *opts)
         assert installed == path.read_bytes()
         # Select the system interpreter even in the wheel layout. The
