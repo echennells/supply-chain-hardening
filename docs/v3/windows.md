@@ -86,7 +86,8 @@ settings there for all accounts:
 
 The Command Prompt looks for a program in the folder you are in before `PATH`,
 and it also runs each `.cmd` file for PowerShell. If a project has its own
-`npm.cmd` or `node.exe` there, `verify` shows a GAP for that tool. The variable
+`npm.cmd` or `npm.vbs` there, `verify` shows a GAP for that tool, and a GAP or
+WEAK for the tools that a project's own `node.exe` would run. The variable
 `NoDefaultCurrentDirectoryInExePath` with the value 1 switches this search off.
 
 `py` picks a Python in its own way, often the newest. If that is another one than
@@ -102,7 +103,7 @@ the value and not only the file, so it shows a GAP there.
   The row "composer lifecycle scripts blocked" is therefore a GAP.
 - Podman's settings.
 - Settings of tools whose folder, `%APPDATA%` or `%LOCALAPPDATA%`, is on a network
-  share. `apply` leaves them out and says so.
+  share. `apply` leaves them out and says so, and `verify` shows a GAP.
 - Checks on Windows 10, on a home folder on a network share and on a drive
   without access lists (FAT, exFAT).
 

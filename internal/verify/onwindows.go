@@ -362,6 +362,71 @@ func (c *runCtx) looksHereFirst() bool {
 	return goosWindows && !off
 }
 
+// hereEntry is the working folder wd as the first place of the search. A window
+// of an administrator opens in System32, so a folder that only administrators can
+// change is none of a project, as in projectDir. Neither is one that is on PATH.
+func (c *runCtx) hereEntry(wd, path string) pathEntry {
+	clean := filepath.Clean(wd)
+	if c.opts.Resolver != nil && !c.projectDir(clean) {
+		onPath := slices.ContainsFunc(strings.Split(path, ":"), func(e string) bool { return strings.EqualFold(filepath.Clean(e), clean) })
+		h, err := c.opts.Resolver.OpenDir(clean, trust.Root())
+		if err == nil {
+			h.Close()
+		}
+		if onPath || err == nil {
+			return pathEntry{dir: clean, clean: clean, here: true}
+		}
+	}
+	return pathEntry{dir: wd, project: true, here: true}
+}
+
+// startsHere is the file that cmd.exe starts for p, a name in the folder of a
+// project: with each ending of PATHEXT, so also a script npm.vbs (MEASURED).
+func (c *runCtx) startsHere(p string) (string, trust.Peeked, bool) {
+	endings := c.env["PATHEXT"]
+	if endings == "" {
+		endings = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
+	}
+	for _, e := range strings.Split(endings, ";") {
+		if e = strings.ToLower(strings.TrimSpace(e)); len(e) < 2 || e[0] != '.' || strings.ContainsAny(e, `/\`) {
+			continue
+		}
+		if f, ok := c.shellFile(p+e, 0); ok && f.Info.IsRegular() {
+			return p + e, f, true
+		}
+	}
+	return "", trust.Peeked{}, false
+}
+
+// limitGradleJava: without JAVA_HOME gradle.bat starts java.exe by its name, and
+// cmd.exe takes the one of the working folder (MEASURED). mvn.cmd looks on PATH.
+func (c *runCtx) limitGradleJava() {
+	if !c.looksHereFirst() || c.env["JAVA_HOME"] != "" || len(c.pathEntries) == 0 || !c.pathEntries[0].here || !c.pathEntries[0].project {
+		return
+	}
+	if f, ok := c.shellFile(strings.TrimSuffix(c.pathEntries[0].dir, "/")+"/java.exe", 0); ok && f.Info.IsRegular() {
+		c.limitGate("gradle HTTPS-only repos", StatusGAP, d66Detail("gradle with java.exe", fromHere))
+	}
+}
+
+// checkFarFolders: a tool whose settings folder lies on a network share reads what
+// is there. sch does not, and has asked it about the usual folder instead.
+func (c *runCtx) checkFarFolders() {
+	if !goosWindows {
+		return
+	}
+	for name, tools := range map[string][]string{"APPDATA": {"uv ", "go "}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}} {
+		if v := c.env[name]; v == "" || probe.CleanAbsEnv(v) != "" {
+			continue
+		}
+		for _, row := range slices.Clone(c.report.Rows) {
+			if slices.ContainsFunc(tools, func(t string) bool { return strings.HasPrefix(row.Protection, t) }) {
+				c.limitGate(row.Protection, StatusGAP, name+" is no folder on a drive of this machine. The tool reads its settings there, and sch neither writes nor reads them")
+			}
+		}
+	}
+}
+
 // pyPython is the Python that the launcher py starts, which has its own way to
 // pick one: often the newest, also where PATH has another. python.org installs
 // py, and by default puts no python on PATH. where is set as sessionCopy's.
@@ -373,38 +438,68 @@ func (c *runCtx) pyPython() (virt, bin, where string) {
 	if !ok || where != "" {
 		return "", "", where
 	}
-	env := slices.Clone(c.childEnv)
-	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM", "VIRTUAL_ENV"} {
-		if v := c.env[name]; v != "" {
-			env = append(env, name+"="+v)
-		}
+	if v := probe.CleanAbsEnv(c.env["VIRTUAL_ENV"]); v != "" && c.projectDir(v) {
+		return "", "", "py starts the Python that VIRTUAL_ENV names, in a project directory; verify does not run project code (decision 66)"
 	}
-	// The install manager would fetch a Python where there is none.
-	env = append(env, "PYTHON_MANAGER_AUTOMATIC_INSTALL=false")
-	out, ran := c.runTool(py, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
-	virt = unix.FromNative(strings.TrimSpace(out))
+	virt = c.startedPython(py)
 	f, there := c.shellFile(virt, 0)
 	switch {
-	case !ran || !pythonPath(virt) || !there || !f.Exec:
+	case !pythonPath(virt) || !there || !f.Exec:
 		return "", "", ""
 	case c.projectDir(filepath.Dir(virt)) || c.projectDir(filepath.Dir(f.Path)):
-		return "", "", d66Detail("py", "from a project directory")
+		return "", "", d66Detail("py", fromProject)
 	}
 	return virt, c.runPath(virt, f), ""
 }
 
+// startedPython is the Python that the program bin starts: bin itself, or the one
+// that a starter such as py picks.
+func (c *runCtx) startedPython(bin string) string {
+	env := slices.Clone(c.childEnv)
+	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM"} {
+		if v := c.env[name]; v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	if v := probe.CleanAbsEnv(c.env["VIRTUAL_ENV"]); v != "" && !c.projectDir(v) {
+		env = append(env, "VIRTUAL_ENV="+v)
+	}
+	out, ran := c.runTool(bin, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
+	if !ran {
+		return ""
+	}
+	return unix.FromNative(strings.TrimSpace(out))
+}
+
 // limitPy lowers the pip rows where py -m pip is not the pip that was checked,
-// the one of program, but another Python's or a program of the project.
-func (c *runCtx) limitPy(checked, program string) {
+// the one of python, but another Python's, and where a project has a python of its
+// own. What PATH has as python can also be a starter: python.org's install manager
+// brings one beside its py.
+func (c *runCtx) limitPy(checked, python string) {
 	if !goosWindows || c.pipVer == nil {
 		return
+	}
+	for _, name := range []string{"python", "python3"} {
+		if i, path, f := c.shellHit(name, nil); i >= 0 && path != "" {
+			if why, _, _ := c.copyGap(i, path, f); why != "" {
+				c.limitPip(StatusGAP, d66Detail(name, why))
+			}
+		}
 	}
 	virt, _, where := c.pyPython()
 	if where != "" {
 		c.limitPip(StatusGAP, where)
-	} else if virt != "" && !samePath(virt, program) && c.otherPython(virt, program) {
-		c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
+		return
 	}
+	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) {
+		return
+	}
+	if f, ok := c.shellFile(python, 0); ok && f.Exec {
+		if own := c.startedPython(c.runPath(python, f)); own != "" && (samePath(virt, own) || !c.otherPython(virt, own)) {
+			return
+		}
+	}
+	c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
 }
 
 // findPython is findTool for the Python that people start. Windows has a

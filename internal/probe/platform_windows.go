@@ -225,7 +225,9 @@ func systemEnv(home string) []string {
 	slices.Sort(env)
 	env = append(env, "PATHEXT=.COM;.EXE;.BAT;.CMD",
 		// cmd.exe looks for a program in the current folder first otherwise.
-		"NODEFAULTCURRENTDIRECTORYINEXEPATH=1")
+		"NODEFAULTCURRENTDIRECTORYINEXEPATH=1",
+		// Python's install manager fetches a Python otherwise where there is none.
+		"PYTHON_MANAGER_AUTOMATIC_INSTALL=false")
 	if home != "" {
 		env = append(env, "USERPROFILE="+home, "APPDATA="+roaming(home), "LOCALAPPDATA="+local(home), "TEMP="+local(home)+"/Temp", "TMP="+local(home)+"/Temp")
 	}

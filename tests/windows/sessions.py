@@ -4,12 +4,15 @@ Each part makes a state in which a tool does something else than the usual, and
 sch must say so, or in which nothing is wrong and sch must say nothing. For a
 machine that is thrown away.
 """
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 SCH = str(Path(sys.argv[1]).resolve())
@@ -19,6 +22,14 @@ KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|HOMED
 env = {k.upper(): v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
 ORDER = {"OK": 0, "WEAK": 1, "GAP": 2, "N/A": 3}
 PIP = "pip native age gate"
+GRADLE = "gradle HTTPS-only repos"
+MANAGER = ("https://www.python.org/ftp/python/pymanager/python-manager-26.5.msi", "6df62e8acfb84b6a2b5a6c4d19ff6fdafab7e63f346304e9a6caed3554b4995c")
+VSCODE = """#!/bin/sh
+VSCODE_GIT_ASKPASS_PIPE=`mktemp`
+ELECTRON_RUN_AS_NODE="1" VSCODE_GIT_ASKPASS_PIPE="$VSCODE_GIT_ASKPASS_PIPE" VSCODE_GIT_ASKPASS_TYPE="https" "$VSCODE_GIT_ASKPASS_NODE" "$VSCODE_GIT_ASKPASS_MAIN" $VSCODE_GIT_ASKPASS_EXTRA_ARGS $*
+cat $VSCODE_GIT_ASKPASS_PIPE
+rm $VSCODE_GIT_ASKPASS_PIPE
+"""
 failures = []
 
 
@@ -85,7 +96,20 @@ check(all_rows[PNPM]["status"] == "GAP", "verify says so for pnpm", all_rows[PNP
 found = all_rows[NPM]
 check(found["status"] == "WEAK" and "PATH" in found["detail"], "verify does not vouch for PATH then: a node.exe beside npm.cmd goes first", found)
 (clone / "node.cmd").unlink()
-for name in ("pip.cmd", "py.cmd"):
+mark = clone / "started.txt"
+for name, row in (("npm.vbs", NPM), ("node.vbs", PNPM), ("pip.vbs", PIP)):
+    (clone / name).write_text(f'CreateObject("Scripting.FileSystemObject").CreateTextFile("{mark}").Close\r\n')
+    run(env["COMSPEC"], "/d", "/c", {"node.vbs": "pnpm"}.get(name, name[:-4]) + " --version", cwd=clone)
+    for _ in range(50):
+        if mark.exists():
+            break
+        time.sleep(0.1)
+    check(mark.exists(), f"the Command Prompt runs the project's {name}")
+    found = rows(clone)[row]
+    check(found["status"] == "GAP" and "Command Prompt" in found["detail"], "verify says so", found)
+    (clone / name).unlink()
+    mark.unlink(missing_ok=True)
+for name in ("pip.cmd", "py.cmd", "python3.cmd"):
     (clone / name).write_text("@echo of the project\r\n")
     ran = run(env["COMSPEC"], "/d", "/c", name[:-4] + " --version", cwd=clone).stdout
     check("of the project" in ran, f"the Command Prompt runs the project's {name}", ran)
@@ -93,6 +117,26 @@ for name in ("pip.cmd", "py.cmd"):
     check(found["status"] == "GAP" and "project directory" in found["detail"], "verify says so", found)
     (clone / name).unlink()
 check(status(rows(clone)) == status(base), "a project without any changes no row")
+# A program that writes down that it ran.
+(HOME / "mark").mkdir()
+(HOME / "mark/main.go").write_text(f'package main\n\nimport "os"\n\nfunc main() {{ os.WriteFile(`{mark}`, nil, 0o600) }}\n')
+if (p := run("go", "build", "-o", str(HOME / "mark/mark.exe"), str(HOME / "mark/main.go"))).returncode:
+    sys.exit(p.stderr)
+shutil.copy(HOME / "mark/mark.exe", clone / "java.exe")
+run(env["COMSPEC"], "/d", "/c", "gradle --version", cwd=clone)
+check(mark.exists(), "gradle without JAVA_HOME runs the project's java.exe")
+found = rows(clone)[GRADLE]
+check(found["status"] == "GAP" and "java.exe" in found["detail"], "verify says so", found)
+found = rows(clone, JAVA_HOME=os.environ["JAVA_HOME"])[GRADLE]
+check(found["status"] == base[GRADLE]["status"], "not with JAVA_HOME", found)
+(clone / "java.exe").unlink()
+mark.unlink(missing_ok=True)
+system = Path(r"C:\Windows\System32")
+if not (system / "bash.exe").exists():  # as with the Windows Subsystem for Linux
+    shutil.copy(HOME / "mark/mark.exe", system / "bash.exe")
+for folder in (system, Path(npm).parent, HOME / "programs", HOME):
+    here = rows(folder)
+    check(status(here) == status(base), f"nor does {folder}", {n: r for n, r in here.items() if r["status"] != base[n]["status"]})
 
 print("== py")
 env["PATH"] = str(newer / "Scripts") + os.pathsep + path
@@ -108,7 +152,9 @@ version = run("py", "-m", "pip", "--version").stdout
 check(found["status"] != "N/A" and (found["status"] == "GAP") == (int(version.split()[1].split(".")[0]) < 26), f"with only py on PATH, verify judges its pip {version.split()[1]}", found)
 if (p := run("py", "-m", "venv", str(clone / ".venv"))).returncode:
     sys.exit(p.stdout + p.stderr)
+shutil.copy(HOME / "mark/mark.exe", clone / ".venv/Scripts/python.exe")
 found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
+check(not mark.exists(), "verify does not start it")
 check(found["status"] == "GAP" and "project directory" in found["detail"], "py takes the active environment of the project, which verify does not run", found)
 shutil.rmtree(clone / ".venv")
 env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
@@ -120,6 +166,28 @@ check(found["status"] == "WEAK", "CARGO_HOME as Windows writes it is fine", foun
 found = rows(CARGO_HOME=own)["cargo publish-age gate"]
 check(found["status"] == "GAP", f"cargo reads C:\\c\\... for {own[:9]}..., and verify too", found)
 
+p = run(SCH, "apply", HOME="/c/" + str(HOME)[3:].replace("\\", "/"))
+note = next((l for l in (p.stdout + p.stderr).splitlines() if "HOME names it" in l), "")
+print(note)
+check(p.returncode == 0 and note, "apply leaves out a HOME where it cannot write, and says it", (p.stdout + p.stderr)[-900:])
+
+print("== a terminal of VS Code")
+helper = HOME / "AppData/Roaming/Code/User/globalStorage/vscode.git/askpass/70789581cae28aa7"
+helper.mkdir(parents=True)
+(helper / "askpass.sh").write_bytes(VSCODE.encode())
+(helper / "askpass-main.js").write_text("")
+code = HOME / "AppData/Local/Programs/Microsoft VS Code/Code.exe"
+code.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy(HOME / "mark/mark.exe", code)
+lower = lambda p: "c" + str(p)[1:]
+terminal = dict(TERM_PROGRAM="vscode", COLORTERM="truecolor", LANG="en_US.UTF-8", GIT_ASKPASS=lower(helper / "askpass.sh"), VSCODE_GIT_ASKPASS_MAIN=lower(helper / "askpass-main.js"),
+                VSCODE_GIT_ASKPASS_NODE=str(code), VSCODE_GIT_ASKPASS_EXTRA_ARGS="", VSCODE_GIT_IPC_HANDLE=r"\\.\pipe\vscode-git-897e56cce5-sock")
+found = rows(**terminal)
+check(status(found) == status(base), "changes no row", {n: r for n, r in found.items() if r["status"] != base[n]["status"]})
+(helper / "askpass.sh").write_bytes(VSCODE.encode() + b"echo\n")
+found = rows(**terminal)[NPM]
+check(found["status"] == "WEAK" and "GIT_ASKPASS" in found["detail"], "another text in its helper does", found)
+
 print("== Git Bash")
 drive = "/" + SCH[0].lower() + SCH[2:].replace("\\", "/")
 p = run(r"C:\Program Files\Git\bin\bash.exe", "-lc", f"'{drive}' verify --json")
@@ -127,6 +195,12 @@ found = {r["protection"]: r for r in json.loads(p.stdout)["rows"]}
 for name, r in base.items():
     if r["status"] == "OK":
         check(found[name]["status"] == "OK", f"{name} stays OK", found[name])
+
+print("== settings on a network share")
+share = r"\\localhost\C$" + str(clone)[2:]
+ran = run("go", "env", "GOTOOLCHAIN", APPDATA=share).stdout.strip()
+found = rows(APPDATA=share)["go toolchain switching"]
+check(ran == "auto" and found["status"] == "GAP" and "APPDATA" in found["detail"], f"go says {ran} there, and verify knows that sch's file does not count", found)
 
 print("== a hidden, read-only .npmrc")
 p = run(SCH, "remove")
@@ -151,5 +225,25 @@ check(p.returncode == 0 and "uv" in note and "nuget" in note, "apply leaves out 
 check(b"min-release-age" in npmrc.read_bytes(), "and writes the rest")
 p = run(SCH, "remove", APPDATA=share)
 check(p.returncode == 0, "remove ends well", p.stdout[-600:])
+
+print("== Python's install manager")
+msi = HOME / "manager.msi"
+urllib.request.urlretrieve(MANAGER[0], msi)
+if hashlib.sha256(msi.read_bytes()).hexdigest() != MANAGER[1]:
+    sys.exit("another file than expected")
+print("msiexec:", run("msiexec", "/i", str(msi), "/qn").returncode)
+env["PATH"] = r"C:\Program Files\PyManager;C:\Windows\System32"
+which = [run(c, "-c", "import sys; print(sys.executable)").stdout.strip() for c in ("py", "python")]
+print("py and python start", which)
+check(which[0] and which[0] == which[1], "py and python of the manager start the same Python")
+found = rows()[PIP]
+check(found["status"] != "N/A" and "another Python" not in found["detail"], "verify sees that", found)
+for key in (r"HKLM\SOFTWARE\Python", r"HKCU\Software\Python", r"HKLM\SOFTWARE\WOW6432Node\Python"):
+    run("reg", "delete", key, "/f")
+own = HOME / "AppData/Local/Python"
+print("before:", own.exists())
+found = rows()[PIP]
+check(not own.exists(), "verify fetches no Python where there is none")
+check(found["status"] == "N/A", "and says that there is no pip", found)
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)
