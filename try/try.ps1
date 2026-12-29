@@ -1,5 +1,8 @@
-python -B try/weak.py 4
-go vet ./internal/trust ./internal/sys
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\weak.exe ./cmd/sch
-python -B tests/windows/attack.py C:\sch\weak.exe swaps-1
-"exit $LASTEXITCODE"
+$env:PYTHONUTF8 = '1'
+# The folder must not matter, and anything else must.
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\PlaceholderTileLogoFolder" -ErrorAction SilentlyContinue
+$job = Start-Job { Start-Sleep 25; New-Item -ItemType Directory "$env:LOCALAPPDATA\PlaceholderTileLogoFolder" }
+./tests/windows/as-user.ps1 C:\sch\sch.exe
+"RESULT as-user: exit $LASTEXITCODE"
+"made during the test: $(Test-Path "$env:LOCALAPPDATA\PlaceholderTileLogoFolder")"
+$global:LASTEXITCODE = 0
