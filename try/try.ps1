@@ -1,1 +1,2 @@
-python -B try/sessions.py C:\sch\sch.exe
+. ./try/old.ps1
+python -B try/pythons.py

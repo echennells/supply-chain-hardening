@@ -482,6 +482,10 @@ const (
 // others is what the entries of a list for which use answers true allow to
 // accounts other than the system and this one.
 func others(acl *windows.ACL, use func(flags uint8) bool) (mask uint32, err error) {
+	return allowed(acl, use, func(sid *windows.SID) bool { return uidOf(sid) == Other && !nobody(sid) })
+}
+
+func allowed(acl *windows.ACL, use func(flags uint8) bool, who func(*windows.SID) bool) (mask uint32, err error) {
 	if acl == nil {
 		return windows.GENERIC_ALL, nil // no list: everyone may do everything
 	}
@@ -493,12 +497,12 @@ func others(acl *windows.ACL, use func(flags uint8) bool) (mask uint32, err erro
 		if !use(ace.Header.AceFlags) {
 			continue
 		}
-		const allowed, denied, deniedObject, allowedCallback, deniedCallback, deniedCallbackObject = 0, 1, 6, 9, 10, 12
+		const allow, denied, deniedObject, allowCallback, deniedCallback, deniedCallbackObject = 0, 1, 6, 9, 10, 12
 		switch ace.Header.AceType {
 		case denied, deniedObject, deniedCallback, deniedCallbackObject:
-		case allowed, allowedCallback:
+		case allow, allowCallback:
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-			if uidOf(sid) == Other && !nobody(sid) {
+			if who(sid) {
 				mask |= uint32(ace.Mask)
 			}
 		default:
@@ -525,6 +529,24 @@ func permissions(mask uint32, dir bool) uint32 {
 	return perm
 }
 
+// Given reports whether the list of the folder fd names this account and lets it
+// change what is in there, as where an administrator made the folder for it.
+func Given(fd int) bool {
+	sd, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return true
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return true
+	}
+	mask, err := allowed(acl, here, func(sid *windows.SID) bool { return uidOf(sid) == Self })
+	return err != nil || mask&(changesDir|addsToDir) != 0
+}
+
+// here leaves out what counts only for new entries.
+func here(flags uint8) bool { return flags&windows.INHERIT_ONLY_ACE == 0 }
+
 func rights(h windows.Handle, dir bool) (uid, perm uint32, err error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -541,7 +563,7 @@ func rights(h windows.Handle, dir bool) (uid, perm uint32, err error) {
 	if err != nil {
 		acl = nil // none
 	}
-	mask, err := others(acl, func(flags uint8) bool { return flags&windows.INHERIT_ONLY_ACE == 0 })
+	mask, err := others(acl, here)
 	if err != nil {
 		return 0, 0, err
 	}

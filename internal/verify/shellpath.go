@@ -48,7 +48,7 @@ func (c *runCtx) readSessionPath() {
 		wd = c.opts.WorkDir
 	}
 	if c.looksHereFirst() && wd != "" {
-		c.pathEntries = append(c.pathEntries, c.hereEntry(wd))
+		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
 	}
 	for _, e := range strings.Split(raw, ":") {
 		switch {
@@ -132,7 +132,8 @@ func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string
 		return fromHere, "", ""
 	} else if e.here {
 		// Only the Command Prompt looks here first.
-		if _, other, _ := c.shellHitFrom(i+1, probe.ProgramName(p), nil); other != "" && !samePath(other, p) {
+		_, other, o := c.shellHitFrom(i+1, probe.ProgramName(p), nil)
+		if other != "" && (o.Info.Dev != f.Info.Dev || o.Info.Ino != f.Info.Ino) {
 			return "from the folder you are in at the Command Prompt, but " + trust.Quote(other) + " in PowerShell", "", ""
 		}
 	}

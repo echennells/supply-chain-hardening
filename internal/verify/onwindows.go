@@ -363,20 +363,13 @@ func (c *runCtx) looksHereFirst() bool {
 }
 
 // hereEntry is the working folder wd as the first place of the search. A window
-// of an administrator opens in System32: a folder of Windows itself or of its
-// programs, which only administrators can change, is none of a project. Elsewhere
-// the owner of a folder says too little, as an administrator may have made it for
-// the account.
-func (c *runCtx) hereEntry(wd string) pathEntry {
-	clean, usual := filepath.Clean(wd), probe.SystemFolders()
-	for _, dir := range []string{usual["SYSTEMROOT"], usual["PROGRAMFILES"], usual["PROGRAMFILES"] + " (x86)"} {
-		if c.opts.Resolver == nil || !samePath(clean, dir) && !within(clean, dir) {
-			continue
-		}
-		if h, err := c.opts.Resolver.OpenDir(clean, trust.Root()); err == nil {
-			h.Close()
-			return pathEntry{dir: clean, clean: clean, here: true}
-		}
+// of an administrator opens in System32, so a folder of the system is none of a
+// project. Neither is a home folder that is on PATH.
+func (c *runCtx) hereEntry(wd, path string) pathEntry {
+	clean := filepath.Clean(wd)
+	onPath := slices.ContainsFunc(strings.Split(path, ":"), func(e string) bool { return samePath(filepath.Clean(e), clean) })
+	if !c.projectDir(clean) && (onPath || probe.SystemDir(c.opts.Resolver, clean)) {
+		return pathEntry{dir: clean, clean: clean, here: true}
 	}
 	return pathEntry{dir: wd, project: true, here: true}
 }
@@ -444,6 +437,11 @@ func (c *runCtx) pyPython() (virt, bin, where string) {
 	if !ok || where != "" {
 		return "", "", where
 	}
+	return c.pickedPython("py", py)
+}
+
+// pickedPython is the Python that the starter bin picks in this session.
+func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
 	env := slices.Clone(c.childEnv)
 	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM"} {
 		if v := c.env[name]; v != "" {
@@ -453,34 +451,41 @@ func (c *runCtx) pyPython() (virt, bin, where string) {
 	switch active, ours := c.activeEnv(); {
 	case active == "":
 	case !ours:
-		return "", "", "py starts the Python that VIRTUAL_ENV names, in a project directory or on a network share; verify does not run project code (decision 66)"
+		return "", "", name + " starts the Python that VIRTUAL_ENV names, in a project directory or on a network share; verify does not run project code (decision 66)"
 	default:
 		env = append(env, "VIRTUAL_ENV="+active)
 	}
-	virt = c.startedPython(py, env)
+	out, ran := c.runTool(bin, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
+	if !ran {
+		return "", "", ""
+	}
+	virt = unix.FromNative(strings.TrimSpace(out))
 	f, there := c.shellFile(virt, 0)
 	switch {
 	case !pythonPath(virt) || !there || !f.Exec:
 		return "", "", ""
 	case c.projectDir(filepath.Dir(virt)) || c.projectDir(filepath.Dir(f.Path)):
-		return "", "", d66Detail("py", fromProject)
+		return "", "", d66Detail(name, fromProject)
 	}
 	return virt, c.runPath(virt, f), ""
 }
 
 // activeEnv is the environment that VIRTUAL_ENV names, where it has a Python, and
 // whether verify may start that one. py takes a name without a drive from the
-// working folder.
+// working folder, and C:.venv from the one of that drive.
 func (c *runCtx) activeEnv() (dir string, ours bool) {
 	v := strings.ReplaceAll(c.env["VIRTUAL_ENV"], `\`, "/")
-	if v == "" {
+	switch {
+	case v == "":
 		return "", false
+	case strings.HasPrefix(v, "/"):
+	case strings.Contains(v, ":") || !strings.HasPrefix(c.opts.WorkDir, "/"):
+		return v, false
+	default:
+		v = c.opts.WorkDir + "/" + v
 	}
 	if strings.HasPrefix(v, "//") {
 		return v, false
-	}
-	if !strings.HasPrefix(v, "/") {
-		v = c.opts.WorkDir + "/" + v
 	}
 	v = filepath.Clean(v)
 	if _, there := c.shellFile(v+"/"+envBin+"/python.exe", 0); !there {
@@ -489,20 +494,9 @@ func (c *runCtx) activeEnv() (dir string, ours bool) {
 	return v, !c.projectDir(v)
 }
 
-// startedPython is the Python that the program bin starts: bin itself, or the one
-// that a starter such as py picks.
-func (c *runCtx) startedPython(bin string, env []string) string {
-	out, ran := c.runTool(bin, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
-	if !ran {
-		return ""
-	}
-	return unix.FromNative(strings.TrimSpace(out))
-}
-
 // limitPy lowers the pip rows where py -m pip is not the pip that was checked,
 // the one of python, but another Python's, and where a project has a python of its
-// own. What PATH has as python can also be a starter: python.org's install manager
-// brings one beside its py.
+// own.
 func (c *runCtx) limitPy(checked, python string) {
 	if !goosWindows || c.pipVer == nil {
 		return
@@ -522,18 +516,13 @@ func (c *runCtx) limitPy(checked, python string) {
 	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) {
 		return
 	}
-	if f, ok := c.shellFile(python, 0); ok && f.Exec {
-		// Asked as its pip was, without the variables that py follows.
-		if own := c.startedPython(c.runPath(python, f), c.childEnv); own != "" && (samePath(virt, own) || !c.otherPython(virt, own)) {
-			return
-		}
-	}
 	c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
 }
 
 // findPython is findTool for the Python that people start. Windows has a
-// stand-in for one that is not installed, which only leads to the Store, and the
-// one of Python's install manager may have none to start yet.
+// stand-in for one that is not installed, which only leads to the Store. Python's
+// install manager has starters named python.exe, one beside its py and one for the
+// folder on PATH: it is the Python behind them that has the pip.
 func (c *runCtx) findPython() (virt, bin string, ok bool) {
 	if !goosWindows {
 		return c.findTool("python3")
@@ -549,14 +538,26 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 		if !ok {
 			continue
 		}
-		f, there := c.shellFile(virt, 0)
-		_, starter := c.shellFile(filepath.Dir(virt)+"/pymanager.exe", 0)
-		if starter || there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
+		found := virt
+		_, manager := c.shellFile(filepath.Dir(virt)+"/pymanager.exe", 0)
+		_, target := c.shellFile(virt+".__target__", 0)
+		if f, there := c.shellFile(virt, 0); manager || target {
+			var where string
+			if virt, bin, where = c.pickedPython(name, bin); where != "" {
+				if c.d66 == nil {
+					c.d66 = map[string]string{}
+				}
+				c.d66["python3"] = where
+				return "", "", false
+			} else if virt == "" {
+				continue
+			}
+		} else if there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
 			if _, ran := c.runTool(bin, c.childEnv, "--version"); !ran {
 				continue
 			}
 		}
-		c.checkedTools["python3"] = virt
+		c.checkedTools["python3"] = found
 		return virt, bin, true
 	}
 	virt, bin, where := c.pyPython()
