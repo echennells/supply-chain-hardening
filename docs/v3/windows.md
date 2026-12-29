@@ -65,12 +65,12 @@ the folder would let others in. A file that is replaced keeps its access list.
 
 ## What verify looks at besides
 
-Every account can put files in two places that tools read for all accounts:
+Every account can make folders in `C:\` and in `C:\ProgramData`. Some tools read
+settings there for all accounts:
 
 - `C:\.cargo\config.toml`, which Cargo reads for each project on that drive
   before your own settings.
-- `C:\ProgramData\pip\pip.ini`, `C:\ProgramData\uv\uv.toml` and
-  `C:\ProgramData\gemrc`.
+- `C:\ProgramData\pip\pip.ini` and `C:\ProgramData\uv\uv.toml`.
 
 `verify` shows a GAP that names the file if another account made one.
 

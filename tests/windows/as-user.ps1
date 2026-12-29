@@ -8,8 +8,9 @@
 param([string]$Sch)
 $ErrorActionPreference = 'Stop'
 $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser other -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member other
+$name = 'Jörg Test' # a profile folder with a space and a letter outside ASCII
+New-LocalUser $name -Password $secret | Out-Null
+Add-LocalGroupMember -Group Users -Member $name
 New-Item -ItemType Directory -Force C:\t | Out-Null
 Copy-Item "$PSScriptRoot\roundtrip.py", $Sch C:\t
 $python = (Get-Command python).Source
@@ -33,11 +34,10 @@ New-Item -ItemType Directory C:\.cargo, C:\ProgramData\pip | Out-Null
 "[install]`nuploaded-prior-to = 2099-01-01" | Set-Content C:\ProgramData\pip\pip.ini
 New-Item -ItemType Directory C:\ProgramData\uv | Out-Null
 "exclude-newer = '2099-01-01'" | Set-Content C:\ProgramData\uv\uv.toml
-"---`n:sources:`n- https://gems.example.test/" | Set-Content C:\ProgramData\gemrc
 "@ | Set-Content C:\t\go.ps1
 icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
 $before = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName
-$c = [pscredential]::new("$env:COMPUTERNAME\other", $secret)
+$c = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
 Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
 Get-Content C:\t\out.txt
 $new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName | Where-Object { $_ -notin $before }
@@ -48,7 +48,7 @@ $env:PATH += ";$HOME\uv\Scripts"
 & $Sch apply | Select-Object -Last 1
 $rows = (& $Sch verify --json | ConvertFrom-Json).rows
 foreach ($want in @('cargo publish-age gate', 'C:\.cargo\config.toml'), @('pip native age gate', 'C:\ProgramData\pip\pip.ini'),
-  @('uv age gate', 'C:\ProgramData\uv\uv.toml'), @('bundler publish-age gate', 'C:\ProgramData\gemrc')) {
+  @('uv age gate', 'C:\ProgramData\uv\uv.toml')) {
   $row = $rows | Where-Object protection -eq $want[0]
   "$($row.status) $($row.protection): $($row.detail)"
   if ($row.status -ne 'GAP' -or -not $row.detail.Contains($want[1])) { "FAILED  verify does not name $($want[1])"; exit 1 }

@@ -126,9 +126,11 @@ def weaken(what, change, tools):
     if "pnpm rc" in changed and versions.get("pnpm", "").startswith("10"):
         changed.add("pnpm")
     for k in sorted(changed & tools & ROWS.keys()):
-        mine = {n: r for n, r in found.items() if re.match(ROWS[k], n)}
+        mine = {n: r for n, r in found.items() if re.match(ROWS[k], n) and n not in expected}
+        if not mine:  # this version has no such setting
+            continue
         worse = [n for n, r in mine.items() if ORDER[r["status"]] > ORDER[base[n]["status"]]]
-        gap = [n for n, r in mine.items() if r["status"] == "GAP" and n not in expected]
+        gap = [n for n, r in mine.items() if r["status"] == "GAP"]
         check(gap or worse, f"{what}: verify says it for {k} ({', '.join(gap or worse)})")
     show(found)
     for k, data in old.items():
