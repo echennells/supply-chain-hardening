@@ -1,3 +1,4 @@
-$env:PYTHONIOENCODING = "utf-8"; $env:CGO_ENABLED = "0"
-python -B try/changed.py unsaved; if ($LASTEXITCODE) { exit 1 }
-python -B tests/windows/roundtrip.py C:\changed\sch.exe | Select-String "^FAILED|^    "; "round trip: exit $LASTEXITCODE"
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+python -B tests/windows/sessions.py C:\sch\sch.exe elsewhere
