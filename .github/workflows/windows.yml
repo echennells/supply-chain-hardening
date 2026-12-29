@@ -4,6 +4,7 @@ name: Windows (v3)
 # roundtrip: preflight, apply, verify and remove in the real profile of the
 # runner's account, an administrator, and of an ordinary one.
 # gaps: sch verify with the real tools, after apply and with weaker settings.
+# store: a Python whose pip can have settings of its own.
 
 on:
   push:
@@ -88,7 +89,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [windows-2025]
-        what: [newest, older, first]
+        what: [newest, older, first, corepack]
         include:
           - {runner: windows-11-arm, what: newest}
     steps:
@@ -110,6 +111,28 @@ jobs:
           newest: npm=12.2.3 pnpm=12.29.0 yarn=4.19.0 bun=1.4.5 deno=2.9.9 pip=26.3.1 uv=0.13.15 poetry=2.5.3 bundler=4.1.2 composer=here
           older: npm=11.19.1 pnpm=11.29.1 yarn=4.10.3 bun=1.3.0 deno=2.8.2 pip=26.1 uv=0.9.17 poetry=2.4.0 bundler=4.0.13
           first: npm=11.10.0 pnpm=10.34.10 yarn=1.22.22 pip=26.0 uv=0.9.16
+          corepack: corepack-yarn=4.19.0 corepack-pnpm=11.29.1
           WHAT: ${{ matrix.what }}
         # first: in a folder in which every account can write.
         run: python -B tests/windows/gaps.py C:\sch\sch.exe $(if ($env:WHAT -eq 'first') { 'C:\tools\gaps' } else { "$HOME\tools" }) @((Get-Item "env:$env:WHAT").Value -split ' ')
+
+  store:
+    name: Python from the Microsoft Store
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: pip's settings
+        shell: pwsh
+        run: ./tests/windows/store.ps1 C:\sch\sch.exe

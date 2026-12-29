@@ -23,6 +23,7 @@ Set-Location C:\t
 `$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 `$own = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$sid").ProfileImagePath
 `$env:USERPROFILE = `$own; `$env:APPDATA = "`$own\AppData\Roaming"; `$env:LOCALAPPDATA = "`$own\AppData\Local"
+`$env:HOMEDRIVE = Split-Path -Qualifier `$own; `$env:HOMEPATH = Split-Path -NoQualifier `$own
 `$env:TEMP = `$env:TMP = "`$own\AppData\Local\Temp"; `$env:PYTHONUTF8 = '1'
 '== with its own'
 & '$python' -B roundtrip.py C:\t\sch.exe
@@ -44,7 +45,7 @@ $rows = (& $Sch verify --json | ConvertFrom-Json).rows
 foreach ($want in @('cargo publish-age gate', 'C:\.cargo\config.toml'), @('pip native age gate', 'C:\ProgramData\pip\pip.ini')) {
   $row = $rows | Where-Object protection -eq $want[0]
   "$($row.status) $($row.protection): $($row.detail)"
-  if ($row.status -eq 'OK' -or -not $row.detail.Contains($want[1])) { "FAILED  verify does not name $($want[1])"; exit 1 }
+  if ($row.status -ne 'GAP' -or -not $row.detail.Contains($want[1])) { "FAILED  verify does not name $($want[1])"; exit 1 }
 }
 & $Sch remove | Select-Object -Last 1
 exit $LASTEXITCODE

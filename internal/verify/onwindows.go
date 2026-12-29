@@ -500,7 +500,7 @@ func (c *runCtx) checkOpenFolders() {
 					h.Close()
 					continue
 				}
-				c.limitGate(o.row, StatusWEAK, trust.Quote(p)+" is a file that other accounts can change, and "+o.tool+" reads it for each project on that drive, before your own settings")
+				c.limitGate(o.row, StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and "+o.tool+" reads it for each project on that drive, before your own settings")
 			}
 		}
 	}

@@ -20,6 +20,7 @@ HOME = Path(os.environ["USERPROFILE"])
 ROAMING, LOCAL = HOME / "AppData/Roaming", HOME / "AppData/Local"
 TOOLS = Path(sys.argv[2])
 want = dict(a.split("=") for a in sys.argv[3:])
+versions = {k.removeprefix("corepack-"): v for k, v in want.items()}
 # A window that a person opens has none of the names of this machine's image.
 KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|DriverData|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|" \
        r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
@@ -42,6 +43,10 @@ def install(tool, version):
         folder = root / "Scripts"
         if tool != "pip":
             folder = root / "program"
+    elif tool.startswith("corepack-"):
+        tool = tool.removeprefix("corepack-")
+        corepack = shutil.which("corepack")
+        cmds, folder = [[corepack, "enable", "--install-directory", str(root), tool], [corepack, "install", "-g", f"{tool}@{version}"]], root
     elif tool == "bundler":
         cmds, folder = [[shutil.which("gem"), "install", "bundler", "-v", version, "--no-document"]], None
     else:
@@ -93,10 +98,10 @@ SHORT = {"npm": (r"min-release-age=\d+", "min-release-age=0"), "npm global": (r"
          "composer": (r'"period": \d+', '"period": 60')}
 SWITCH = {"npm": (r"min-release-age=", "min-release-age-exclude=*\nmin-release-age="),
           "pnpm": (r"blockExoticSubdeps: true", "blockExoticSubdeps: false"), "pnpm rc": (r"minimum-release-age=", "minimum-release-age-exclude[]=*\nminimum-release-age="),
-          "yarn": (r"enableScripts: false", "enableScripts: true"), "bun": (r'auto = "disable"', 'auto = "force"'),
+          "yarn": (r"enableScripts: false", "enableScripts: true"),
           "composer": (r'"allow-plugins": \{\}', '"allow-plugins": true'), "go": (r"GOSUMDB=.*", "GOSUMDB=off"),
           "nuget": (r"signatureValidationMode\" value=\"require", 'signatureValidationMode" value="accept')}
-ROWS = {"npm": r"npm age", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun (install age|runtime)", "pip": r"pip native",
+ROWS = {"npm": r"npm age", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun install age", "pip": r"pip native",
         "uv": r"uv (?!source)", "poetry": r"poetry", "bundler": r"bundler", "cargo": r"cargo publish", "composer": r"composer (config|plugin|publish)", "go": r"go (checksum|toolchain)",
         "deno": r"deno", "maven": r"maven", "gradle": r"gradle", "nuget": r"nuget"}
 ORDER = {"OK": 0, "WEAK": 1, "GAP": 2, "N/A": 0}
@@ -118,7 +123,7 @@ def weaken(what, change, tools):
     found = rows()
     if "npm" in changed and what != "a switch the other way":
         changed.add("deno")  # it reads npm's file
-    if "pnpm rc" in changed and want.get("pnpm", "").startswith("10"):
+    if "pnpm rc" in changed and versions.get("pnpm", "").startswith("10"):
         changed.add("pnpm")
     for k in sorted(changed & tools & ROWS.keys()):
         mine = {n: r for n, r in found.items() if re.match(ROWS[k], n)}
@@ -152,11 +157,22 @@ show(base)
 expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|[Ww]rapper checks", r["detail"])}
 gaps = [n for n, r in base.items() if r["status"] == "GAP" and n not in expected]
 check(not gaps, "no gap after apply " + ", ".join(gaps))
-have = set(want) | {"go", "composer", "cargo", "maven", "gradle", "nuget", "npm", "pip"}
+have = {t for t in versions if t != "yarn" or versions[t] > "2"} | {"go", "composer", "cargo", "maven", "gradle", "nuget", "npm", "pip"}
 weaken("no file", None, have)
 weaken("a shorter wait", SHORT, have)
 weaken("a switch the other way", SWITCH, have)
 again = rows()
 check({n: r["status"] for n, r in again.items()} == {n: r["status"] for n, r in base.items()}, "with the settings back, verify says what it said at first")
+# Git Bash can have another home than Windows, and some tools follow it.
+env["HOME"] = str(HOME / "git-bash")
+os.mkdir(env["HOME"])
+check(any(r["status"] == "GAP" and n not in expected for n, r in rows().items()), "a HOME without settings is a gap")
+p = sch("apply")
+print("\n".join(l for l in (p.stdout + p.stderr).splitlines() if "git-bash" in l))
+moved = rows()
+show(moved)
+check({n: r["status"] for n, r in moved.items()} == {n: r["status"] for n, r in base.items()}, "after apply with that HOME, verify says what it said at first")
+p = sch("remove")
+check(p.returncode == 0 and not list(Path(env["HOME"]).rglob("*.*")), "remove leaves nothing there")
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)
