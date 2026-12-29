@@ -1,13 +1,12 @@
 package verify
 
 import (
-	"errors"
 	filepath "path"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -70,11 +69,8 @@ func (c *runCtx) readSessionPath() {
 			c.cwdPath = true
 		default:
 			cl := filepath.Clean(e)
-			if goosWindows && c.opts.Resolver != nil {
-				// A link to another machine: the shell can find a program there.
-				if _, err := c.opts.Resolver.Peek(cl, 0); errors.Is(err, unix.ENOTSUP) {
-					c.cwdPath = true
-				}
+			if goosWindows && c.opts.Resolver != nil && c.kindOnWindows(cl) == safefs.Symlink {
+				c.cwdPath = true // the shell can find a program there
 			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
 		}

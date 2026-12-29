@@ -5,7 +5,6 @@ package verify
 import (
 	"bytes"
 	"errors"
-	"io/fs"
 	filepath "path"
 	"regexp"
 	"slices"
@@ -278,7 +277,8 @@ func (c *runCtx) pythonIn(prefix string) bool {
 }
 
 // kindOnWindows and fileOnWindows look at a file as Python does, whoever could
-// change it: a folder that an installer made in C:\ is open to every account.
+// change it: a folder that an installer made in C:\ is open to every account. A
+// Symlink is one that leads to another machine.
 func (c *runCtx) kindOnWindows(path string) safefs.Kind {
 	f, err := c.opts.Resolver.Peek(path, 0)
 	switch {
@@ -288,6 +288,8 @@ func (c *runCtx) kindOnWindows(path string) safefs.Kind {
 		return safefs.Regular
 	case err == nil && f.Info.IsDir():
 		return safefs.Directory
+	case errors.Is(err, unix.ENOTSUP):
+		return safefs.Symlink
 	}
 	return safefs.Other
 }
@@ -486,15 +488,13 @@ func (c *runCtx) activeEnv() (dir string, ours bool) {
 		v = c.opts.WorkDir + "/" + strings.ReplaceAll(v, `\`, "/")
 	}
 	v = filepath.Clean(v)
-	if c.opts.Resolver == nil {
-		return v, false
-	}
-	switch _, err := c.opts.Resolver.Peek(v+"/"+envBin+"/python.exe", 0); {
-	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR):
+	switch c.kindOnWindows(v + "/" + envBin + "/python.exe") {
+	case safefs.Missing:
 		return "", false
-	default:
-		return v, err == nil && !c.projectDir(v)
+	case safefs.Regular:
+		return v, !c.projectDir(v)
 	}
+	return v, false
 }
 
 // standsFor reports whether program is only another name of the Python py: the
