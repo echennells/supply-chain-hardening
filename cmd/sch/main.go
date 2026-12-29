@@ -559,6 +559,13 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
+			if onWindows {
+				dirs := []string{f.scopes.home, f.scopes.recordDir}
+				for _, s := range p.Steps {
+					dirs = append(dirs, filepath.Dir(s.Dest))
+				}
+				sweepLeftovers(r, ex.Policy, dirs)
+			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
 		// Record every successful step even if another was refused.

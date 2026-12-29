@@ -1136,114 +1136,7 @@ def share():
     shutil.copy(__file__, SHARED / "attack.py")
 
 
-def listing(p):
-    return subprocess.run(["icacls", str(p)], capture_output=True, text=True).stdout.strip()
-
-
-def can_write(p):
-    try:
-        with open(p, "r+b"):
-            return "yes"
-    except OSError as e:
-        return repr(e)
-
-
-def lists_kept(*_):
-    """Lists that a person can have given a file."""
-    me = os.environ["USERNAME"]
-    cases = {
-        "owner-rights": ("/inheritance:r", "/grant:r", "*S-1-3-4:F", "*S-1-5-18:F", "*S-1-5-32-544:F"),
-        "packages": ("/grant", "*S-1-15-2-1:M"),
-        "deny": ("/deny", "*S-1-5-32-546:R"),
-        "users-read": ("/grant", "*S-1-5-32-545:R"),
-        "users-change": ("/grant", "*S-1-5-32-545:M"),
-    }
-    for case, args in cases.items():
-        for name in (".npmrc", ".cargo/config.toml"):
-            (HOME / name).unlink(missing_ok=True)  # the folder allows it
-            build()
-            p = HOME / name
-            subprocess.run(["icacls", str(p), "/reset"], capture_output=True, check=True)
-            subprocess.run(["icacls", str(p), *args], capture_output=True, check=True)
-            before, w = rights(p), can_write(p)
-            code, text = sch(*FIRST)
-            during, w2 = rights(p), can_write(p)
-            g = subprocess.run(["icacls", str(p), "/grant", f"{me}:F"], capture_output=True, text=True) if case == "owner-rights" and name == ".npmrc" else None
-            npmset = None
-            code2, text2 = sch("remove")
-            after, w3 = rights(p), can_write(p)
-            print(f"--- {case} {name}: apply {code}, remove {code2}; same list after remove: {before == after}\n  before {before} write {w}\n  apply  {during} write {w2}\n  remove {after} write {w3}")
-            if g:
-                print("  icacls as the owner after apply:", g.returncode, (g.stdout + g.stderr).strip()[:200])
-            (HOME / name).unlink()
-            if code or code2:
-                print(text[-600:], text2[-600:])
-
-
-def killed_then_removed(*_):
-    """sch apply is ended, the person puts the files back and does not want sch any more."""
-    steps, command = COMMANDS["a first apply"]
-    prepare(steps)
-    changes, after = trace(command)
-    left_at = 0
-    for n, change in enumerate(changes):
-        if not (".TEMP" in change and change.startswith(("write", "rename")) and n):
-            continue
-        start, before = prepare(steps)
-        run_until(n, command, Program.end)
-        now = snapshot()
-        temps = [k for k in now if TEMP.search(k)]
-        with_secret = [k for k in temps if SECRET in (now[k][0] or b"")]
-        if PENDING not in now:
-            continue
-        put_back(start)
-        (HOME / PENDING).exists() and print("marker still there")
-        code, text = sch("remove")
-        still = [k for k in snapshot() if TEMP.search(k)]
-        if with_secret or left_at < 2:
-            left_at += 1
-            print(f"--- ended before {n + 1} ({change}): temps {len(temps)}, with the token {len(with_secret)}; sch remove ends with {code}: {text.strip()[-300:]!r}; temps still there: {still}; with the token: {[k for k in still if SECRET in (HOME / k).read_bytes()]}")
-            code, text = sch("remove")
-            print("   again:", code, [k for k in snapshot() if TEMP.search(k)])
-
-
-def links_made(*_):
-    """The other account: can it make a hard link to a file it may only read?"""
-    target = Path(r"C:\sch-parent-x\readable.txt")
-    for how in ("CreateHardLink", "NtSetInformationFile"):
-        new = Path(r"C:\Users\Public") / f"link-{how}"
-        if how == "CreateHardLink":
-            try:
-                os.link(target, new)
-                print(how, "made")
-            except OSError as e:
-                print(how, repr(e))
-        else:
-            h = open_as_is(target, 0x100080)
-            name = ("\\??\\" + str(new)).encode("utf-16-le")
-            info = struct.pack("<QQI", 0, 0, len(name)) + name + b"\0\0\0\0"
-            iosb = (c.c_uint64 * 2)()
-            f = nt.NtSetInformationFile
-            f.argtypes, f.restype = (P, P, P, D, D), c.c_uint32
-            print(how, hex(f(h, iosb, info, len(info), 11)))
-
-
-def extra():
-    print("ProgramData:", rights(r"C:\ProgramData"))
-    print(listing(r"C:\ProgramData"))
-    os.mkdir(r"C:\ProgramData\new-one")
-    print("new folder in it:", rights(r"C:\ProgramData\new-one"))
-    hide_tools()
-    Path(r"C:\sch-parent-x").mkdir()
-    f = Path(r"C:\sch-parent-x\readable.txt")
-    f.write_text("x")
-    icacls(f, "/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-32-545:R")
-    started = [Account(n).start(n) for n in ("lists_kept",)]
-    for t in finish(started, 700):
-        print(t)
-
-
-ACCOUNT = {"lists_kept": lists_kept, "killed_then_removed": killed_then_removed, "links_made": links_made, "stops": stops, "presses": presses, "hands": hands, "swapped": swapped, "watched": watched, "stormed": stormed}  # what another account runs
+ACCOUNT = {"stops": stops, "presses": presses, "hands": hands, "swapped": swapped, "watched": watched, "stormed": stormed}  # what another account runs
 
 
 def main():
@@ -1255,7 +1148,7 @@ def main():
     share()
     for part in sys.argv[2:]:
         name, _, half = part.partition("-")
-        {"interrupts": interrupts, "signals": signals, "swaps": swaps, "storm": storm, "extra": extra}[name](*[int(half) - 1] if half else ())
+        {"interrupts": interrupts, "signals": signals, "swaps": swaps, "storm": storm}[name](*[int(half) - 1] if half else ())
     print(f"{len(failures)} failed")
     sys.exit(1 if failures else 0)
 

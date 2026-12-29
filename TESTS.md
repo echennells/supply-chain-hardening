@@ -70,6 +70,13 @@ machines that are thrown away. Do not run these scripts anywhere else.
   project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
   settings on a network share.
 - `tests/windows/store.ps1`: Python from the Microsoft Store.
+- `tests/windows/attack.py`: sch is ended before each of its changes to the disk,
+  gets Ctrl+C, loses its window and meets a second sch. Every file must then be the
+  old or the new one, and all must be recoverable. In other parts a second
+  ordinary account puts folders, links and files in the place of those that sch
+  is at work in, before each of its calls about them and as fast as it can.
+  Nothing outside the places of sch may change or become readable to others. A
+  sudden loss of power is not tested.
 
 ## GitHub Actions
 

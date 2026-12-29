@@ -810,6 +810,18 @@ func (search *toolSearch) resolveProgram(p string) string {
 	if !info.IsRegular() || !h.Executable() {
 		return ""
 	}
+	// On Windows others may add files to a folder on the way (trust), and a
+	// program takes libraries and programs from its own: npm.cmd starts the
+	// node.exe beside it.
+	if onWindows {
+		for _, dir := range []string{filepath.Dir(p), filepath.Dir(target)} {
+			d, err := search.r.OpenDir(dir, search.pol)
+			if err != nil {
+				return ""
+			}
+			d.Close()
+		}
+	}
 	if projects := search.projects; projects != nil {
 		if projects.WorkDir == "" || projects.Contains(filepath.Dir(p)) || projects.Contains(filepath.Dir(target)) ||
 			!search.interpreterOK(h, search.queryDirs(programName(p), search.childDirs), 0, make(map[string]bool)) {
