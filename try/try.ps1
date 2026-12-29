@@ -1,2 +1,6 @@
-$env:PYTHONIOENCODING = 'utf-8'
-python -B try/facts.py C:\sch\sch.exe C:\lab\tools npm=12.2.3 npm=11.19.1 pnpm=12.29.0 pnpm=12.0.0 pnpm=11.29.1 pnpm=11.0.6 pnpm=11.0.5 poetry=2.5.3 cargo=here composer=here
+$env:WSL_UTF8 = '1'
+$env:GOOS = 'linux'; $env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o try/sch-linux ./cmd/sch; $env:GOOS = ''
+wsl.exe --install --no-launch -d Debian | Select-Object -Last 1
+$t = '/mnt/' + (Get-Location).Path.Substring(0, 1).ToLower() + (Get-Location).Path.Substring(2).Replace('\', '/')
+(Get-Content -Raw try/linux.sh).Replace("`r`n", "`n") | Set-Content -NoNewline -Encoding utf8NoBOM try/linux.lf.sh
+wsl.exe -d Debian -u root -e bash "$t/try/linux.lf.sh" $t
