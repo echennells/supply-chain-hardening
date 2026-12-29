@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package probe
 
@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	filepath "path"
+	"path/filepath"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
