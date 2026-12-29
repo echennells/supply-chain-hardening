@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
@@ -131,6 +132,21 @@ func TestTopOfDrive(t *testing.T) {
 		r := findRow(t, rep, "cargo publish-age gate")
 		if found := strings.Contains(r.Detail, "is a file that other accounts can change"); found != (tc.want != "") || !strings.Contains(r.Detail, tc.want) || found && r.Status != StatusGAP {
 			t.Errorf("%s: %+v, want %q", tc.name, r, tc.want)
+		}
+	}
+}
+
+// Settings in the home folder say nothing where the tool reads those on a share.
+func TestToolFolderOnShare(t *testing.T) {
+	const gate = "gradle HTTPS-only repos"
+	s := d631Setup{tools: map[string]map[string]string{"gradle": {}}, files: map[string]string{
+		"/home/u/.gradle/init.d/supply-chain-security.gradle": string(defaultFile(t, render.GradleInit)),
+	}}
+	for value, want := range map[string]string{"": StatusWEAK, `\\server\ann\gradle`: StatusGAP} {
+		s.env = map[string]string{"GRADLE_USER_HOME": value}
+		r, _ := d631Run(t, s)
+		if row := findRow(t, r, gate); row.Status != want || strings.Contains(row.Detail, "GRADLE_USER_HOME is no folder on a drive") != (want == StatusGAP) {
+			t.Errorf("GRADLE_USER_HOME=%s: %+v", value, row)
 		}
 	}
 }

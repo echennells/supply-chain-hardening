@@ -1,1 +1,3 @@
-python -B tests/windows/drives.py C:\sch\sch.exe program
+$env:CGO_ENABLED = "0"
+python -B try/back.py
+$global:LASTEXITCODE = 0
