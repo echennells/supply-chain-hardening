@@ -549,6 +549,21 @@ func TestNoList(t *testing.T) {
 	}
 }
 
+// An entry whose account is cut off says nothing of the bytes behind it. Here
+// these would make it an entry for SYSTEM, and what it allows would not count.
+func TestShortEntry(t *testing.T) {
+	behind := []byte{18, 0, 0, 0}
+	for _, kind := range []byte{0, 9} {
+		for size, want := range map[byte]uint32{16: 0x1f01ff, 20: 0} {
+			list := append([]byte{2, 0, 28, 0, 1, 0, 0, 0, kind, 0, size, 0, 255, 1, 31, 0, 1, 1, 0, 0, 0, 0, 0, 5}, behind...)
+			got, err := others((*windows.ACL)(guarded(list)), here)
+			if err != nil || got != want {
+				t.Errorf("kind %d, %d bytes: %#x, %v, want %#x", kind, size, got, err, want)
+			}
+		}
+	}
+}
+
 func TestGiven(t *testing.T) {
 	own, err := SID()
 	if err != nil {
