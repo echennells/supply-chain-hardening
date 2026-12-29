@@ -585,6 +585,9 @@ func (c *runCtx) safeTempDir(v string) bool {
 	if v == "" {
 		return false
 	}
+	if goosWindows {
+		return c.ownTemp(v)
+	}
 	if strings.TrimRight(v, "/") == "/tmp" || goosDarwin && launchdTemp(v) {
 		return true
 	}
@@ -608,6 +611,9 @@ func vouchFor(name string) *vouch {
 		name = "NO_PROXY"
 	}
 	for i, e := range vouchedEnv {
+		if goosWindows {
+			e.name = asciiUpper(e.name) // as probe.UserEnv writes the names there
+		}
 		switch p, prefix := strings.CutSuffix(e.name, "*"); {
 		case e.re != nil:
 			if !e.re.MatchString(name) {
@@ -627,6 +633,9 @@ func vouchFor(name string) *vouch {
 
 // vouchedAt reports whether the list vouches for name at value v.
 func (c *runCtx) vouchedAt(name, v string) bool {
+	if c.vouchedOnWindows(name, v) {
+		return true
+	}
 	e := vouchFor(name)
 	return e != nil && (e.ok == nil || e.ok(c, v))
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 type npmQueryWindow struct{ start, end time.Time }
@@ -116,12 +117,13 @@ type npmWaitListing struct {
 // heading against the companion JSON. Never rely on a heading alone.
 func npmListedWait(text, user, global string) (out npmWaitListing, ok bool) {
 	section := ""
+	globalPath := unix.FromNative(global)
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, `; "`) {
 			switch line {
 			case `; "global" config from ` + global:
-				if section != "" || global == "" || probe.CleanAbsEnv(global) != global || global == user {
+				if section != "" || global == "" || probe.CleanAbsEnv(globalPath) != globalPath || global == user {
 					return
 				}
 				section = "global"

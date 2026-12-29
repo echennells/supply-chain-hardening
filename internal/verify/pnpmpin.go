@@ -302,7 +302,7 @@ func (c *runCtx) checkPin(h handOver, bin string, host policy.Version, blocked b
 	for _, k := range envSpellings(c.env, "npm_config_ignore_scripts") {
 		blocked = blocked || strings.EqualFold(strings.TrimSpace(c.env[k]), "true")
 	}
-	if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+	if data, ok := c.readUserFile(c.homeFile(".npmrc")); ok {
 		v, known := npmrc.EffectiveIgnoreScripts(data)
 		blocked = blocked || known && v
 	}
@@ -322,7 +322,7 @@ func (c *runCtx) checkPin(h handOver, bin string, host policy.Version, blocked b
 // project. A version manager can start another one in some folder, and apply
 // looks at them all.
 func (c *runCtx) checkOtherCopies(tool, row string) {
-	if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+	if data, ok := c.readUserFile(c.homeFile(".npmrc")); ok {
 		if v, known := npmrc.EffectiveIgnoreScripts(data); known && v {
 			return // each one that has no list of its own reads this file
 		}

@@ -74,6 +74,7 @@ type runCtx struct {
 	hostPath         []string
 	childEnv         []string
 	xdg              string
+	places           probe.Places // on Windows
 	wantHours        int
 	sysRec           root.Record
 	hasSysRec        bool
@@ -97,6 +98,7 @@ type runCtx struct {
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
 	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
 	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
+	pipBlocker       string            // the settings file that kept verify from asking pip
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
 	pnpmEnv          []string          // made-up values for the variables in its settings files (standin.go)
@@ -226,6 +228,7 @@ func Run(opts Options) Report {
 			return run(bin, append(slices.Clone(env), c.follow[bin]...), args...)
 		}
 		c.xdg = c.resolveXDG()
+		c.places = probe.PlacesOf(opts.Home, c.env)
 		// Decision 66: verify searches no project directory, so it runs
 		// no tool, and no program a tool starts, from one. Decision 67:
 		// the tools it asks start programs from the session's own PATH
@@ -252,6 +255,7 @@ func Run(opts Options) Report {
 		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
+		extraEnv = append(extraEnv, c.windowsChildEnv()...)
 		extraEnv = append(extraEnv, "COREPACK_HOME="+c.corepackChildHome())
 		childEnv := probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
 		c.childEnv = probe.WithPythonUserSite(childEnv, c.env["PYTHONNOUSERSITE"])
@@ -550,15 +554,19 @@ func (c *runCtx) runUserChecks() {
 			strings.Join(c.userRecNotes, ". "), rowMeta{skipTools: true})
 	}
 	c.checkRecordedWindows()
-	c.checkRebuildDrift()
-	c.checkEnvLayerPropagation()
+	if !goosWindows { // sch writes nothing for all accounts there
+		c.checkRebuildDrift()
+		c.checkEnvLayerPropagation()
+	}
 	// The redirect row and decision 59's row stand here, but are worked out
 	// after the tools' checks: a switch set to a tool's own value points
 	// nowhere new, and that needs the tool's answer (codeswitch.go).
 	envRowsAt := len(c.report.Rows)
 	c.checkNonCanonicalEnvNames()
-	c.checkRootToolOwnership(true)
-	c.checkSystemNpmrcCredentials()
+	if !goosWindows {
+		c.checkRootToolOwnership(true)
+		c.checkSystemNpmrcCredentials()
+	}
 	c.checkUserNpmrcCredentials()
 
 	c.checkNpm()
@@ -573,9 +581,12 @@ func (c *runCtx) runUserChecks() {
 	c.checkCargo()
 	c.checkDeno()
 	c.checkMavenGradleNuget()
+	c.checkOpenFolders()
 	c.checkJVMHome()
-	c.checkPodmanConfigs()
-	c.checkWrapperRows()
+	if !goosWindows {
+		c.checkPodmanConfigs()
+		c.checkWrapperRows()
+	}
 	c.gradeShellCopies()
 	c.checkPathReachability()
 	n := len(c.report.Rows)
@@ -1983,7 +1994,7 @@ func (c *runCtx) tmpdirMoved() string {
 		if v == "" {
 			continue
 		}
-		if sameLocDir(v, "/tmp") || c.safeTempDir(v) {
+		if !goosWindows && sameLocDir(v, "/tmp") || c.safeTempDir(v) {
 			return ""
 		}
 		return k

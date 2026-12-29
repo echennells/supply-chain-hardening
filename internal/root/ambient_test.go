@@ -213,6 +213,8 @@ var ambientAllow = map[string]allow{
 	"unix.Geteuid":    {why: "the process's own effective uid"},
 	"unix.Getegid":    {why: "the process's own effective gid"},
 	"unix.FromNative": {why: whyString},
+	"unix.Native":     {why: whyString},
+	"unix.JSONText":   {why: whyString},
 	"os.Getgid":       {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
 		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups"}},
@@ -808,7 +810,7 @@ func (s *scanner) collectTrustedFDs(info *types.Info, d ast.Decl) map[types.Obje
 
 // checkPassThrough: every declaration of internal/sys is the one of the same
 // name in golang.org/x/sys/unix, or os.Geteuid or os.Getegid, and a function
-// hands on what it is given. Native and FromNative return their argument. So a
+// hands on what it is given. Native, FromNative, Text and JSONText return their argument. So a
 // use of sys.X is checked where it is, as unix.X.
 func (s *scanner) checkPassThrough(f *ast.File) (hits []string) {
 	bad := func(n ast.Node, what string) {
@@ -869,7 +871,7 @@ func (s *scanner) checkPassThrough(f *ast.File) (hits []string) {
 					if call, isCall := ret.Results[0].(*ast.CallExpr); isCall {
 						ok = same(call.Fun, d.Name.Name) && named(call.Args) && !call.Ellipsis.IsValid()
 					} else {
-						ok = (d.Name.Name == "Native" || d.Name.Name == "FromNative") && named(ret.Results)
+						ok = slices.Contains([]string{"Native", "FromNative", "Text", "JSONText"}, d.Name.Name) && named(ret.Results)
 					}
 				}
 			}

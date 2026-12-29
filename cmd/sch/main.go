@@ -89,7 +89,7 @@ func mainWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
 		return 1
 	}
-	return run(args, stdin, stdout, stderr)
+	return run(args, stdin, written(stdout), written(stderr))
 }
 
 func defaultNowUTC() time.Time { return time.Now().UTC() }
@@ -249,7 +249,7 @@ remove takes:
   --home-only                   remove only your own recorded files (no sudo)
   --forget PATH                 drop PATH from sch's record and touch no file (repeatable): the way
                                 out of a refusal, once you have made PATH what you want by hand
-`)
+`+usageHere)
 }
 
 func versionLine() string {

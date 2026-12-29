@@ -46,6 +46,8 @@ func runProgram(ctx context.Context, argv, env []string, out io.Writer) error {
 
 func toolText(s string) string { return s }
 
+func systemFolders() map[string]string { return nil }
+
 // ourEnv is the environment as the rest of sch reads it.
 func ourEnv(env map[string]string) map[string]string { return env }
 

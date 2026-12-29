@@ -39,6 +39,11 @@ func (c *runCtx) verifyLocEnv() map[string]string {
 	if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 		e["XDG_CONFIG_HOME"] = x
 	}
+	for _, name := range []string{"APPDATA", "LOCALAPPDATA"} {
+		if d := windowsFolder(c.opts.Home, name); d != "" {
+			e[name] = d
+		}
+	}
 	return e
 }
 
@@ -50,7 +55,7 @@ func absPath(p string) bool { return strings.HasPrefix(p, "/") }
 // relative one is taken from where the tool runs, which verify does not
 // know, so it is never the same.
 func sameLocDir(a, b string) bool {
-	return strings.HasPrefix(a, "/") && strings.HasPrefix(b, "/") && filepath.Clean(a) == filepath.Clean(b)
+	return strings.HasPrefix(a, "/") && strings.HasPrefix(b, "/") && samePath(filepath.Clean(a), filepath.Clean(b))
 }
 
 // locNames returns the variable that makes the directory f works out in
@@ -141,6 +146,9 @@ func corepackHome(env map[string]string, home string) (string, string) {
 			return filepath.Join(v, "node", "corepack"), n
 		}
 	}
+	if goosWindows {
+		return filepath.Join(windowsFolder(home, "LOCALAPPDATA"), "node", "corepack"), ""
+	}
 	return filepath.Join(home, ".cache", "node", "corepack"), ""
 }
 
@@ -228,8 +236,13 @@ func uvConfigDirs(raw string) []string {
 }
 
 // npmCacheDir is npm's cache directory where nothing sets it: ~/.npm on
-// every platform but Windows (@npmcli/config definitions.js, cache).
-func npmCacheDir(_ map[string]string, home string) (string, string) {
+// every platform but Windows (@npmcli/config definitions.js, cache). For
+// Windows, this and the functions below say what the tools did there (MEASURED
+// 2026-12-29 with each variable naming a folder of its own).
+func npmCacheDir(env map[string]string, home string) (string, string) {
+	if goosWindows {
+		return localFolder(env, home, "npm-cache")
+	}
 	return filepath.Join(home, ".npm"), ""
 }
 
@@ -240,6 +253,9 @@ func npmCacheDir(_ map[string]string, home string) (string, string) {
 func pnpmCacheDir(env map[string]string, home string) (string, string) {
 	if v := env["XDG_CACHE_HOME"]; v != "" {
 		return filepath.Join(v, "pnpm"), "XDG_CACHE_HOME"
+	}
+	if goosWindows {
+		return localFolder(env, home, "pnpm-cache")
 	}
 	if goosDarwin {
 		return filepath.Join(home, "Library", "Caches", "pnpm"), ""
@@ -252,6 +268,9 @@ func pnpmCacheDir(env map[string]string, home string) (string, string) {
 // is not empty (resolved from the working directory when relative), else
 // ~/.yarn/berry, on macOS too.
 func yarnGlobalFolder(env map[string]string, home string) (string, string) {
+	if goosWindows {
+		return localFolder(env, home, "Yarn", "Berry")
+	}
 	if v := env["XDG_DATA_HOME"]; v != "" {
 		return filepath.Join(v, "yarn", "berry"), "XDG_DATA_HOME"
 	}
@@ -269,6 +288,9 @@ func pnpmHomeDir(env map[string]string, home string) (string, string) {
 	if v := env["XDG_DATA_HOME"]; v != "" {
 		return filepath.Join(v, "pnpm"), "XDG_DATA_HOME"
 	}
+	if goosWindows {
+		return localFolder(env, home, "pnpm")
+	}
 	if goosDarwin {
 		return filepath.Join(home, "Library", "pnpm"), ""
 	}
@@ -281,6 +303,9 @@ func pnpmHomeDir(env map[string]string, home string) (string, string) {
 func pnpmStateDir(env map[string]string, home string) (string, string) {
 	if v := env["XDG_STATE_HOME"]; absPath(v) {
 		return filepath.Join(v, "pnpm"), "XDG_STATE_HOME"
+	}
+	if goosWindows {
+		return localFolder(env, home, "pnpm-state")
 	}
 	return filepath.Join(home, ".local", "state", "pnpm"), ""
 }
@@ -296,6 +321,9 @@ func pnpmConfigDir(env map[string]string, home string) (string, string) {
 	}
 	if v := env["XDG_CONFIG_HOME"]; v != "" {
 		return filepath.Join(v, "pnpm"), ""
+	}
+	if goosWindows {
+		return localFolder(env, home, "pnpm", "config")
 	}
 	if goosDarwin {
 		return filepath.Join(home, "Library", "Preferences", "pnpm"), ""
@@ -316,6 +344,9 @@ func pnpmConfigDir(env map[string]string, home string) (string, string) {
 // here, so a padded one counts as a move for every pip (pip 26 over-flagged,
 // on the safe side); decision 63.1 vouches only for the clean default.
 func pipCacheDir(env map[string]string, home string) (string, string) {
+	if goosWindows { // pip asks Windows, not the session
+		return filepath.Join(windowsFolder(home, "LOCALAPPDATA"), "pip", "Cache"), ""
+	}
 	if v := env["XDG_CACHE_HOME"]; pyStrip(v) != "" && (!goosDarwin || absPath(pyStrip(v))) {
 		return filepath.Join(v, "pip"), "XDG_CACHE_HOME"
 	}
@@ -330,6 +361,9 @@ func pipCacheDir(env map[string]string, home string) (string, string) {
 // (a legacy ~/Library/Caches/uv that exists comes first, whatever the
 // session sets, so it is the same for verify).
 func uvCacheDir(env map[string]string, home string) (string, string) {
+	if goosWindows {
+		return localFolder(env, home, "uv", "cache")
+	}
 	if v := env["XDG_CACHE_HOME"]; absPath(v) {
 		return filepath.Join(v, "uv"), "XDG_CACHE_HOME"
 	}
@@ -341,6 +375,9 @@ func uvCacheDir(env map[string]string, home string) (string, string) {
 // XDG_CACHE_HOME/pypoetry, else ~/.cache/pypoetry or
 // ~/Library/Caches/pypoetry.
 func poetryCacheDir(env map[string]string, home string) (string, string) {
+	if goosWindows { // as pip
+		return filepath.Join(windowsFolder(home, "LOCALAPPDATA"), "pypoetry", "Cache"), ""
+	}
 	if v := env["XDG_CACHE_HOME"]; absPath(v) {
 		return filepath.Join(v, "pypoetry"), "XDG_CACHE_HOME"
 	}
@@ -370,6 +407,9 @@ func bunCacheDir(env map[string]string, home string) (string, string) {
 // ~/.cache/composer. macOS takes ~/Library/Caches/composer first and never
 // reads XDG_CACHE_HOME.
 func composerCacheDir(env map[string]string, home string) (string, string) {
+	if goosWindows {
+		return localFolder(env, home, "Composer")
+	}
 	if goosDarwin {
 		return filepath.Join(home, "Library", "Caches", "composer"), ""
 	}
@@ -409,6 +449,12 @@ func (c *runCtx) cacheSwitchOff(name string, def locFunc) bool {
 // ~/Library/Application Support on macOS (ZFU2g-5) and XDG_CONFIG_HOME, or
 // ~/.config, elsewhere; "" where there is no home.
 func (c *runCtx) goEnvFile() string {
+	if goosWindows {
+		if c.places.Go == "" {
+			return ""
+		}
+		return filepath.Join(c.places.Go, "env")
+	}
 	if goosDarwin {
 		if c.opts.Home == "" {
 			return ""
@@ -447,6 +493,9 @@ func goBuildCache(env map[string]string, home string) (string, string) {
 		}
 		return v, "GOCACHE"
 	}
+	if goosWindows {
+		return localFolder(env, home, "go-build")
+	}
 	if goosDarwin {
 		return filepath.Join(home, "Library", "Caches", "go-build"), ""
 	}
@@ -461,6 +510,9 @@ func goBuildCache(env map[string]string, home string) (string, string) {
 // too (a legacy ~/Library/Application Support/uv that exists comes first,
 // whatever the session sets).
 func uvDataDir(env map[string]string, home string) (string, string) {
+	if goosWindows {
+		return appFolder(env, home, "uv")
+	}
 	if v := env["XDG_DATA_HOME"]; absPath(v) {
 		return filepath.Join(v, "uv"), "XDG_DATA_HOME"
 	}
@@ -473,6 +525,9 @@ func uvDataDir(env map[string]string, home string) (string, string) {
 // ~/.local/share/pypoetry, or ~/Library/Application Support/pypoetry on
 // macOS.
 func poetryDataDir(env map[string]string, home string) (string, string) {
+	if goosWindows { // as pip
+		return filepath.Join(windowsFolder(home, "APPDATA"), "pypoetry"), ""
+	}
 	if v := env["XDG_DATA_HOME"]; absPath(v) {
 		return filepath.Join(v, "pypoetry"), "XDG_DATA_HOME"
 	}

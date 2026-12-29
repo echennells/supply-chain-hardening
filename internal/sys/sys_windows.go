@@ -27,6 +27,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -187,6 +188,22 @@ func FromNative(p string) string {
 		return p
 	}
 	return "/" + strings.ToUpper(p[:1]) + strings.TrimSuffix(path.Clean("/"+strings.ReplaceAll(p[3:], `\`, "/")), "/")
+}
+
+// inText is a path of sch in a text: up to a space or a sign that ends it.
+var inText = regexp.MustCompile(`(^|[\s"'(=:,])/([A-Z])(/[^\s"'(),:;]*)`)
+
+// Text writes the paths in a text as Windows does.
+func Text(s string) string { return text(s, `\`) }
+
+// JSONText is Text for a JSON document.
+func JSONText(s string) string { return text(s, `\\`) }
+
+func text(s, slash string) string {
+	return inText.ReplaceAllStringFunc(s, func(m string) string {
+		g := inText.FindStringSubmatch(m)
+		return g[1] + g[2] + ":" + strings.ReplaceAll(g[3], "/", slash)
+	})
 }
 
 // checkName refuses what is no plain name of an entry: Windows reads "a:b" as
@@ -715,11 +732,12 @@ func rename(olddirfd int, oldname string, newdirfd int, newname string, flags ui
 	defer Close(fd)
 	name := utf16.Encode([]rune(newname))
 	start := unsafe.Offsetof(renameInformation{}.name)
-	buf := make([]uint64, (int(start)+2*len(name))/8+1) // aligned as the struct
+	buf := make([]uint64, (int(start)+2*len(name))/8+4) // aligned as the struct, and no shorter
 	info := (*renameInformation)(unsafe.Pointer(&buf[0]))
 	info.flags, info.root, info.length = flags|windows.FILE_RENAME_POSIX_SEMANTICS, windows.Handle(newdirfd), uint32(2*len(name))
 	copy(unsafe.Slice(&info.name[0], len(name)), name)
-	size := uint32(start) + info.length
+	// Windows wants no less than the whole struct, also for a name of one letter.
+	size := max(uint32(start)+info.length, uint32(unsafe.Sizeof(renameInformation{})))
 	var iosb windows.IO_STATUS_BLOCK
 	err = windows.NtSetInformationFile(windows.Handle(fd), &iosb, (*byte)(unsafe.Pointer(&buf[0])), size, fileRenameInformationEx)
 	if errors.Is(err, windows.STATUS_INVALID_PARAMETER) || errors.Is(err, windows.STATUS_INVALID_INFO_CLASS) || errors.Is(err, windows.STATUS_NOT_SUPPORTED) || errors.Is(err, windows.STATUS_NOT_IMPLEMENTED) {

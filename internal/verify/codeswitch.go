@@ -10,6 +10,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Decision 55: a session variable that makes a tool run code other than the
@@ -263,7 +264,7 @@ var codeSwitches = []codeSwitch{
 	{name: "PIP_CONFIG_FILE", exact: true, file: true, does: "pip reads that file last (or none for /dev/null), which can name another interpreter", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool {
 			v := c.env["PIP_CONFIG_FILE"]
-			return v == "/dev/null" || c.mayExist(v) // pip's os.devnull
+			return v == "/dev/null" || goosWindows && strings.EqualFold(v, "nul") || c.mayExist(v) // pip's os.devnull
 		}},
 	{name: "POETRY_CONFIG_DIR", exact: true, file: true, does: "Poetry reads its config.toml there", rows: poetryRows,
 		when: func(c *runCtx, _ string) bool { _, dir := c.pythonDirs(); return !c.sameDir("POETRY_CONFIG_DIR", dir) }},
@@ -271,15 +272,17 @@ var codeSwitches = []codeSwitch{
 	{name: "COMPOSER", exact: true, file: true, does: "Composer reads that composer.json's config", rows: composerRows[1:]},
 	{name: "BUNDLE_USER_CONFIG", exact: true, file: true, does: bundleUser, rows: bundlerRows,
 		when: func(c *runCtx, _ string) bool {
-			return !c.sameFile("BUNDLE_USER_CONFIG", c.opts.Home, ".bundle", "config")
+			return !c.sameFile("BUNDLE_USER_CONFIG", c.homeOfNode(), ".bundle", "config")
 		}},
 	// Bundler 4.1.2 (CHECKED, settings.rb global_config_file, ZFU2g-9): a
 	// non-empty BUNDLE_CONFIG names the global config, before
 	// BUNDLE_USER_CONFIG.
 	{name: "BUNDLE_CONFIG", exact: true, file: true, does: "Bundler reads that global config instead of ~/.bundle/config", rows: bundlerRows,
-		when: func(c *runCtx, _ string) bool { return !c.sameFile("BUNDLE_CONFIG", c.opts.Home, ".bundle", "config") }},
+		when: func(c *runCtx, _ string) bool {
+			return !c.sameFile("BUNDLE_CONFIG", c.homeOfNode(), ".bundle", "config")
+		}},
 	{name: "BUNDLE_USER_HOME", exact: true, file: true, does: bundleUser, rows: bundlerRows,
-		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_USER_HOME", c.opts.Home, ".bundle") }},
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("BUNDLE_USER_HOME", c.homeOfNode(), ".bundle") }},
 	{name: "BUNDLE_APP_CONFIG", exact: true, file: true, does: bundleApp, rows: bundlerRows,
 		present: func(c *runCtx, _ []string) bool { return c.mayExist(c.env["BUNDLE_APP_CONFIG"], "config") }},
 	// Decision 60 (envinventory.go, CHECKED in Bundler 4.1.2 and RubyGems
@@ -441,13 +444,13 @@ var codeSwitches = []codeSwitch{
 	// interpreter they run and install into. An activated one is where the
 	// python3 verify asked is (its bin first on PATH), and is not named.
 	{name: "VIRTUAL_ENV", exact: true, weak: true, file: true, does: "uv and Poetry run that environment's interpreter", rows: slices.Concat(uvRows, poetryRows),
-		present: func(c *runCtx, _ []string) bool { return !c.foundIn("python3", c.env["VIRTUAL_ENV"], "bin") }},
+		present: func(c *runCtx, _ []string) bool { return !c.pythonIn(c.env["VIRTUAL_ENV"]) }},
 	{name: "CONDA_PREFIX", exact: true, weak: true, file: true, does: "uv and Poetry run that environment's interpreter", rows: slices.Concat(uvRows, poetryRows),
-		present: func(c *runCtx, _ []string) bool { return !c.foundIn("python3", c.env["CONDA_PREFIX"], "bin") }},
+		present: func(c *runCtx, _ []string) bool { return !c.pythonIn(c.env["CONDA_PREFIX"]) }},
 	// Poetry 2.5.3's findpython 0.8.0 (CHECKED): where it looks for a
 	// Python to run when the one on PATH does not fit the project.
 	{name: "PYENV_ROOT", exact: true, weak: true, file: true, does: "Poetry may run a Python from there", rows: poetryRows,
-		when: func(c *runCtx, _ string) bool { return !c.sameDir("PYENV_ROOT", c.opts.Home, ".pyenv") }},
+		when: func(c *runCtx, _ string) bool { return !c.sameDir("PYENV_ROOT", c.opts.Home, managerHome(".pyenv")) }},
 	{name: "ASDF_DATA_DIR", exact: true, weak: true, file: true, does: "Poetry may run a Python from there", rows: poetryRows,
 		when: func(c *runCtx, _ string) bool { return !c.sameDir("ASDF_DATA_DIR", c.opts.Home, ".asdf") }},
 	{name: "RYE_PY_ROOT", exact: true, weak: true, file: true, does: "Poetry may run a Python from there", rows: poetryRows,
@@ -805,7 +808,7 @@ func (c *runCtx) npmrcSwitchOff(key, row string) bool {
 		case !pnpm:
 			own = []string{c.npmOwn(key)}
 		case key == "userconfig":
-			own = []string{filepath.Join(c.opts.Home, ".npmrc")}
+			own = []string{c.homeFile(".npmrc")}
 		case key == "prefix", key == "PREFIX":
 			// pnpm 10 reads the npmrc under the prefix as npm's global config.
 			v = filepath.Join(v, "etc", "npmrc")
@@ -829,7 +832,7 @@ func sameCleanPath(v string, own ...string) bool {
 		return false
 	}
 	for _, o := range own {
-		if o != "" && probe.CleanAbsEnv(o) == cv {
+		if o != "" && samePath(probe.CleanAbsEnv(o), cv) {
 			return true
 		}
 	}
@@ -939,7 +942,7 @@ func (c *runCtx) nameGoneNpmrc(names []string, cfg map[string]any) {
 // environment, or "" when npm was not asked or did not say.
 func (c *runCtx) npmOwn(key string) string {
 	if v, ok := c.npmCfg[key].(string); ok {
-		return v
+		return unix.FromNative(v)
 	}
 	return ""
 }
@@ -1015,7 +1018,7 @@ func (c *runCtx) mayExist(dir string, elem ...string) bool {
 		h.Close()
 		return true
 	}
-	return !isNotExist(err) && !c.opts.Resolver.MissingInSticky(filepath.Dir(p), filepath.Base(p), c.opts.Policy)
+	return !isNotExist(err) && !c.opts.Resolver.MissingInSticky(filepath.Dir(p), filepath.Base(p), c.opts.Policy) && !c.absentOnWindows(p)
 }
 
 // mayExistDir is mayExist for a directory: one that exists or cannot be
@@ -1030,7 +1033,7 @@ func (c *runCtx) mayExistDir(dir string, elem ...string) bool {
 		h.Close()
 		return true
 	}
-	return !isNotExist(err) && !c.opts.Resolver.MissingInSticky(filepath.Dir(p), filepath.Base(p), c.opts.Policy)
+	return !isNotExist(err) && !c.opts.Resolver.MissingInSticky(filepath.Dir(p), filepath.Base(p), c.opts.Policy) && !c.absentOnWindows(p)
 }
 
 // anyMayExist is mayExist for any of names's values.

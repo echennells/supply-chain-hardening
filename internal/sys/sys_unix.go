@@ -118,3 +118,8 @@ func Getegid() int { return os.Getegid() }
 func Native(p string) string { return p }
 
 func FromNative(p string) string { return p }
+
+// Text and JSONText are Native for each path in a text.
+func Text(s string) string { return s }
+
+func JSONText(s string) string { return s }

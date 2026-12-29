@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"os/user"
 	filepath "path"
 	"strconv"
@@ -27,6 +28,11 @@ func systemHome(id string) (string, error) {
 	}
 	return u.HomeDir, nil
 }
+
+// written is w, to which sch writes its answer.
+func written(w io.Writer) io.Writer { return w }
+
+const usageHere = ""
 
 const noRootHalf = "== root's files: skipped (--home-only)"
 

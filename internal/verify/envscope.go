@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -242,6 +243,14 @@ func (c *runCtx) ownCompiler(v string) bool {
 func (c *runCtx) wide(name string) ([]string, bool) {
 	if strings.HasPrefix(name, "DYLD_PRINT_") { // only a log
 		return nil, false
+	}
+	if goosWindows {
+		if slices.ContainsFunc(windowsMoved, func(w wideVar) bool { return w.name == name }) {
+			return c.foundTools(), c.movedOnWindows(name)
+		}
+		if name == "HOME" {
+			return c.foundTools(), probe.CleanAbsEnv(c.env[name]) == ""
+		}
 	}
 	for _, w := range wideEnv {
 		p, prefix := strings.CutSuffix(w.name, "*")

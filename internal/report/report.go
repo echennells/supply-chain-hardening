@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
+
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Outcomes that change nothing.
@@ -112,10 +115,19 @@ func CountsAsFile(op, outcome string) bool {
 	return outcome != Unchecked
 }
 
+// quotePath quotes a path as the system writes it. The backslashes of one on
+// Windows stay as they are.
+func quotePath(p string) string {
+	if native := unix.Native(p); native != p && Printable(strings.ReplaceAll(native, `\`, "/")) {
+		return native
+	}
+	return Quote(p)
+}
+
 // Print writes one line per result.
 func Print(w io.Writer, rs []Result) {
 	for _, r := range rs {
-		line := fmt.Sprintf("%-13s %-15s %s", Quote(r.Outcome), Quote(r.Op), Quote(r.Dest))
+		line := fmt.Sprintf("%-13s %-15s %s", Quote(r.Outcome), Quote(r.Op), quotePath(r.Dest))
 		if r.Detail != "" {
 			line += ": " + Quote(r.Detail)
 		}

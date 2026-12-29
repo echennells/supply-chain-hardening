@@ -259,6 +259,9 @@ func (c *runCtx) ownSettingsFiles(set sources.Set) []string {
 	}
 	var out []string
 	add := func(files []string) { out = append(out, files...) }
+	if goosWindows {
+		add(c.ownFilesOnWindows(set))
+	}
 	switch set {
 	case sources.JavaScript:
 		add(at(home, ".npmrc", ".yarnrc.yml", ".yarnrc", ".bunfig.toml"))
@@ -288,8 +291,8 @@ func (c *runCtx) ownSettingsFiles(set sources.Set) []string {
 		add(at("/etc", "uv/uv.toml", "xdg/uv/uv.toml", "pip.conf", "xdg/pip/pip.conf"))
 		add(at("/Library", "Application Support/pip/pip.conf"))
 		add(at(env("POETRY_CONFIG_DIR"), "config.toml"))
-		add(at(env("VIRTUAL_ENV"), "pip.conf"))
-		add(at(env("CONDA_PREFIX"), "pip.conf"))
+		add(at(env("VIRTUAL_ENV"), pipConf))
+		add(at(env("CONDA_PREFIX"), pipConf))
 	case sources.Ruby:
 		add(at(home, ".bundle/config", ".gemrc"))
 		add(at("/etc", "gemrc"))

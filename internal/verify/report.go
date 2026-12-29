@@ -27,6 +27,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/sources"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Status values matching docs/verify.md.
@@ -312,10 +313,15 @@ func FormatJSON(w io.Writer, r Report) error {
 	if r.Rows == nil {
 		r.Rows = []Row{}
 	}
-	enc := json.NewEncoder(w)
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	return enc.Encode(r)
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, unix.JSONText(out.String()))
+	return err
 }
 
 // again is the command that repeats the recorded apply. The options that it

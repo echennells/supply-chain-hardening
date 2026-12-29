@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	filepath "path"
 	hostpath "path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -66,6 +67,15 @@ func programFolder() string {
 func programData() string { return knownFolder(windows.FOLDERID_ProgramData, "/C/ProgramData") }
 
 func systemFolder() string { return knownFolder(windows.FOLDERID_System, "/C/Windows/System32") }
+
+func systemFolders() map[string]string {
+	system, data := systemFolder(), programData()
+	dir := filepath.Dir(system)
+	return map[string]string{
+		"SYSTEMROOT": dir, "WINDIR": dir, "SYSTEMDRIVE": dir[1:2] + ":", "COMSPEC": system + "/cmd.exe",
+		"PROGRAMDATA": data, "ALLUSERSPROFILE": data, "PROGRAMFILES": programFolder(),
+	}
+}
 
 func installDirs(home string) []string {
 	programs, data := programFolder(), programData()
@@ -155,6 +165,15 @@ func ourEnv(env map[string]string) map[string]string {
 	return out
 }
 
+// native is unix.Native, and also turns the path that leads nowhere into the one
+// of Windows. As it is, it would be a folder that any account can make.
+func native(p string) string {
+	if rest, ok := strings.CutPrefix(p, "/dev/null"); ok && (rest == "" || rest[0] == '/') {
+		return "NUL" + strings.ReplaceAll(rest, "/", `\`)
+	}
+	return unix.Native(p)
+}
+
 // childEnv is ourEnv the other way round, for a program that sch starts.
 func childEnv(env []string) []string {
 	out := make([]string, 0, len(env))
@@ -164,15 +183,11 @@ func childEnv(env []string) []string {
 		case lists[k]:
 			dirs := strings.Split(v, ":")
 			for i, d := range dirs {
-				dirs[i] = unix.Native(d)
+				dirs[i] = native(d)
 			}
 			v = strings.Join(dirs, ";")
-		case v == "/dev/null":
-			v = "NUL"
-		case v == "/dev/null/x":
-			v = `NUL\x` // a folder that no program can make
 		default:
-			v = unix.Native(v)
+			v = native(v)
 		}
 		out = append(out, k+"="+v)
 	}
@@ -186,15 +201,14 @@ const noDirs = "NUL"
 // for the account's settings. A program that finds no folder for its
 // temporary files uses the one of Windows.
 func systemEnv(home string) []string {
-	system := systemFolder()
-	windowsDir := filepath.Dir(system)
-	env := []string{
-		"SYSTEMROOT=" + windowsDir, "WINDIR=" + windowsDir, "SYSTEMDRIVE=" + windowsDir[1:2] + ":",
-		"COMSPEC=" + system + "/cmd.exe", "PATHEXT=.COM;.EXE;.BAT;.CMD",
-		"PROGRAMDATA=" + programData(), "PROGRAMFILES=" + programFolder(),
-		// cmd.exe looks for a program in the current folder first otherwise.
-		"NODEFAULTCURRENTDIRECTORYINEXEPATH=1",
+	var env []string
+	for name, v := range systemFolders() {
+		env = append(env, name+"="+v)
 	}
+	slices.Sort(env)
+	env = append(env, "PATHEXT=.COM;.EXE;.BAT;.CMD",
+		// cmd.exe looks for a program in the current folder first otherwise.
+		"NODEFAULTCURRENTDIRECTORYINEXEPATH=1")
 	if home != "" {
 		env = append(env, "USERPROFILE="+home, "APPDATA="+roaming(home), "LOCALAPPDATA="+local(home), "TEMP="+local(home)+"/Temp", "TMP="+local(home)+"/Temp")
 	}
@@ -208,7 +222,11 @@ func systemEnv(home string) []string {
 func runProgram(ctx context.Context, argv, env []string, out io.Writer) error {
 	args := make([]string, len(argv))
 	for i, a := range argv {
-		args[i] = unix.Native(a)
+		if option, p, ok := strings.Cut(a, "=/"); ok && strings.HasPrefix(option, "--") {
+			args[i] = option + "=" + native("/"+p)
+		} else {
+			args[i] = native(a)
+		}
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = unix.Native(systemFolder())

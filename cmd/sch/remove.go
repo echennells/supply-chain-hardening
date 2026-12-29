@@ -123,6 +123,9 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch remove: unexpected argument(s)")
 		return 2
 	}
+	for i, p := range forget {
+		forget[i] = unix.FromNative(p)
+	}
 	if err := forgetPaths(forget); err != nil {
 		fmt.Fprintln(stderr, "sch remove: "+err.Error())
 		return 2

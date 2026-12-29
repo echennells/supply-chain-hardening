@@ -141,7 +141,7 @@ func (m versionManager) defaultRoot(c *runCtx) string {
 	if c.opts.Home == "" {
 		return ""
 	}
-	return filepath.Join(c.opts.Home, m.home)
+	return filepath.Join(c.opts.Home, managerHome(m.home))
 }
 
 // shimRoot reports whether path, a tool verify found, is one of m's shims,
@@ -155,6 +155,9 @@ func (c *runCtx) shimRoot(m versionManager, path string, file trust.Peeked) (str
 	resolved := file.Path
 	if resolved != "" && resolved != path {
 		cands = append(cands, resolved)
+	}
+	if root, ok := c.shimOnWindows(m, path); ok {
+		return root, true
 	}
 	for _, q := range cands {
 		dir := filepath.Dir(q)
@@ -337,7 +340,7 @@ func (m versionManager) selectorsSet(c *runCtx) []string {
 		if def == "" {
 			def = c.xdgDefault(n)
 		} else if c.opts.Home != "" {
-			def = filepath.Join(c.opts.Home, def)
+			def = filepath.Join(c.opts.Home, managerHome(def))
 		}
 		// ASDF_CONFIG_FILE names a file. A trailing slash changes
 		// what the tool can open, unlike a directory setting.

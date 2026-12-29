@@ -108,6 +108,9 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 	if c.isRoot || c.env["PYTHONPATH"] != "" || c.env["PYTHONHOME"] != "" || c.env["PYTHONPLATLIBDIR"] != "" {
 		return nil
 	}
+	if goosWindows {
+		return c.poetryOnWindows(launcher)
+	}
 	r, pol := c.opts.Resolver, c.opts.Policy.WithoutProcessPaths()
 	f, err := r.OpenFile(launcher, pol)
 	if err != nil {

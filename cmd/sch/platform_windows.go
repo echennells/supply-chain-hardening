@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	filepath "path"
 	"strings"
 
@@ -25,6 +26,24 @@ func systemHome(id string) (string, error) {
 	p, err := windows.GetCurrentProcessToken().GetUserProfileDirectory()
 	return unix.FromNative(p), err
 }
+
+// inWindows writes the paths in each text as Windows does.
+type inWindows struct{ w io.Writer }
+
+func written(w io.Writer) io.Writer { return inWindows{w} }
+
+func (o inWindows) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(o.w, unix.Text(string(b))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+const usageHere = `
+On Windows sch protects the account that runs it, with its own files. Nothing is
+written for all accounts yet, so --env-layer, --podman, --agent-host,
+--accept-overwrite, root-apply and root-remove do nothing here or are refused.
+`
 
 const noRootHalf = "== files for all accounts: not written on Windows yet"
 

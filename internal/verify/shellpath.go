@@ -70,6 +70,9 @@ func hasDotDotEntry(p string) bool {
 
 // within reports whether p is strictly below dir (both clean).
 func within(p, dir string) bool {
+	if goosWindows {
+		p, dir = asciiLower(p), asciiLower(dir)
+	}
 	return dir != "" && strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }
 
@@ -91,9 +94,10 @@ func (c *runCtx) shellHit(name string, skip map[string]bool) (int, string, trust
 		if e.dir == "" {
 			return i, "", trust.Peeked{}
 		}
-		p := strings.TrimSuffix(e.dir, "/") + "/" + name
-		if f, ok := c.shellFile(p, 0); ok && f.Exec {
-			return i, p, f
+		for _, p := range probe.ProgramFiles(strings.TrimSuffix(e.dir, "/") + "/" + name) {
+			if f, ok := c.shellFile(p, 0); ok && f.Exec {
+				return i, p, f
+			}
 		}
 	}
 	return -1, "", trust.Peeked{}
@@ -190,9 +194,14 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 				if skip[dir] {
 					continue
 				}
-				candidate := filepath.Join(dir, name)
-				f, ok := c.shellFile(candidate, 0)
-				if !ok || !f.Exec {
+				candidate, f := "", trust.Peeked{}
+				for _, p := range probe.ProgramFiles(filepath.Join(dir, name)) {
+					if found, ok := c.shellFile(p, 0); ok && found.Exec {
+						candidate, f = p, found
+						break
+					}
+				}
+				if candidate == "" {
 					continue
 				}
 				if c.projectDir(filepath.Dir(f.Path)) {
@@ -249,6 +258,9 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		if !parsed {
 			return nil, d66Detail(cur.name, "with an unconfirmed interpreter")
 		}
+		if goosWindows && prog == "" {
+			prog = c.batchProgram(cur.path, string(file.Head))
+		}
 		if prog != "" {
 			if why := next(prog, cur.name+" with "+prog, cur.forward, false); why != "" {
 				return nil, why
@@ -256,7 +268,7 @@ func (c *runCtx) toolShims(tool, virt string) ([]shimSite, string) {
 		}
 		// Record the same-command handoff while we have its resolved
 		// path. The first executable may instead be a version manager.
-		if tool == "yarn" && cur.name == tool && cur.forward && corepackShim(file.Path) {
+		if tool == "yarn" && cur.name == tool && cur.forward && isCorepack(file) {
 			c.yarnCorepack = true
 		}
 		for _, m := range versionManagers {
