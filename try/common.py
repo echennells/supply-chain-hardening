@@ -2,7 +2,7 @@
 import json, os, re, shutil, subprocess, sys, time, traceback
 from pathlib import Path
 
-NEW, OLD = r"C:\sch\sch.exe", r"C:\sch\old.exe"
+NEW, OLD = r"C:\sch\sch.exe", r"C:\schold\sch.exe"
 HOME = Path(os.environ["USERPROFILE"])
 KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|" \
        r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
@@ -49,7 +49,7 @@ def both(what, *names, cwd=HOME, **more):
         for n in names:
             r = out[label].get(n, {})
             print(f"   {label}: {r.get('status')} {n}: {r.get('detail', '')[:330]}")
-    for n in out["new"]:
+    for n in out["new"] if out["old"] else ():
         a, b = out["old"].get(n, {}).get("status"), out["new"][n]["status"]
         if a != b and n not in names:
             print(f"   differs: {n}: old {a}, new {b}: {out['new'][n]['detail'][:200]}")

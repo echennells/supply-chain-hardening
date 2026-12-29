@@ -6,6 +6,6 @@ Get-ChildItem try\old -Recurse -Filter *.txt | ForEach-Object {
   Copy-Item $_.FullName (Join-Path C:\old $rel) -Force
 }
 Push-Location C:\old
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\old.exe ./cmd/sch
+go build -trimpath -ldflags '-X main.version=v3-test' -o C:\schold\sch.exe ./cmd/sch
 Pop-Location
-Get-FileHash C:\sch\*.exe | ForEach-Object { "$($_.Hash.Substring(0,12)) $($_.Path)" }
+Get-FileHash C:\sch\sch.exe, C:\schold\sch.exe | ForEach-Object { "$($_.Hash.Substring(0,12)) $($_.Path)" }
