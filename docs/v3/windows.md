@@ -76,31 +76,15 @@ account is a member.
 
 A new folder directly in `C:\` can be changed by every account. If a tool is
 installed in one, for example `C:\Python314` or `C:\tools`, `apply` does not
-start it. The same goes for a folder in which others can only add files, as in
-most new ones below `C:\ProgramData`: a program loads files that lie beside it.
-pip and uv can then get their wait as a fixed date, and `apply` says so.
+start it. pip and uv can then get their wait as a fixed date, and `apply` says so.
 `verify` does ask such a tool, because your terminal would run it too. A new
 folder at the top of a second drive is open to every account as well. If
 `CARGO_HOME` names one, `apply` refuses and changes nothing.
-
-`sch` follows a junction or a symbolic link only if no other account made it or
-can change it.
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list.
 What `sch` writes belongs to your account, also where the file belonged to the
 Administrators group before. It stays hidden or read-only if it was.
-
-## If sch is ended in the middle
-
-After Ctrl+C or when its window is closed, `sch` finishes the step it is at and
-saves its record. If it is ended from the Task Manager, each file is still the
-old one or the new one, but the record is not complete. The file
-`.sch-apply-pending` in your home folder then stays, and `apply` and `remove`
-refuse until you have
-[put things in order](README.md#design-principle-for-safe-removal). The old files are
-in the private copies beside the new ones. The next `apply` or `remove` that
-works again deletes the unfinished files, whose names start with `.sch-tmp-`.
 
 ## What verify looks at besides
 
