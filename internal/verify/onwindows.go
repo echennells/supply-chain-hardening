@@ -499,21 +499,6 @@ func (c *runCtx) startedPython(bin string, env []string) string {
 	return unix.FromNative(strings.TrimSpace(out))
 }
 
-// isPythonOf reports whether py is the Python program, or the one that program
-// starts: python.exe of the install manager is a starter too. That one is asked
-// as its pip was, without the variables that py follows.
-func (c *runCtx) isPythonOf(py, program string) bool {
-	if samePath(py, program) || !c.otherPython(py, program) {
-		return true
-	}
-	f, ok := c.shellFile(program, 0)
-	if !ok || !f.Exec {
-		return false
-	}
-	own := c.startedPython(c.runPath(program, f), c.childEnv)
-	return own != "" && (samePath(py, own) || !c.otherPython(py, own))
-}
-
 // limitPy lowers the pip rows where py -m pip is not the pip that was checked,
 // the one of python, but another Python's, and where a project has a python of its
 // own. What PATH has as python can also be a starter: python.org's install manager
@@ -534,8 +519,14 @@ func (c *runCtx) limitPy(checked, python string) {
 		c.limitPip(StatusGAP, where)
 		return
 	}
-	if virt == "" || c.isPythonOf(virt, python) {
+	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) {
 		return
+	}
+	if f, ok := c.shellFile(python, 0); ok && f.Exec {
+		// Asked as its pip was, without the variables that py follows.
+		if own := c.startedPython(c.runPath(python, f), c.childEnv); own != "" && (samePath(virt, own) || !c.otherPython(virt, own)) {
+			return
+		}
 	}
 	c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
 }
@@ -627,7 +618,7 @@ func (c *runCtx) otherPipOnWindows(path, program, launcher string) bool {
 	case launcher != "":
 		return !samePath(py, launcher)
 	case py != "":
-		return !c.isPythonOf(py, program)
+		return !samePath(py, program) && c.otherPython(py, program)
 	default:
 		return !samePath(dir, own) && !samePath(dir, own+"/"+envBin)
 	}

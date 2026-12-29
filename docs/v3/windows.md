@@ -37,8 +37,7 @@ the Command Prompt or Git Bash.
 
 Git Bash and some company networks set a `HOME` that differs from
 `%USERPROFILE%`. npm, Bundler and RubyGems follow it, so `apply` in such a
-session writes their files there as well. If `sch` cannot write there, it leaves
-them out and says so.
+session writes their files there as well.
 
 `sch` keeps its record in `%USERPROFILE%\.config\supply-chain-hardening`.
 Inside the record a path is written `/C/Users/ann`, which is `C:\Users\ann`.
