@@ -468,8 +468,9 @@ func (c *runCtx) ownFilesOnWindows(set sources.Set) (out []string) {
 }
 
 // checkOpenFolders names settings of a tool that another account could have made
-// for this one. Cargo looks in each folder above a project, up to the top of the
-// drive, and every account can make a folder there and files in it (MEASURED).
+// for this one. Cargo and Maven look in each folder above a project, up to the
+// top of the drive, and every account can make a folder there and files in it
+// (MEASURED).
 // So the drives of the home folder and of the working folder count. An account can
 // also make the folders of pip and uv in C:\ProgramData, whose own checks judge
 // them, but no file in C:\ProgramData itself, as the one of RubyGems (MEASURED).
@@ -495,5 +496,16 @@ func (c *runCtx) checkOpenFolders() {
 			}
 			c.limitGate("cargo publish-age gate", StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and cargo reads it for each project on that drive, before your own settings")
 		}
+		// Maven takes its own options from the nearest .mvn above a project, also
+		// which settings.xml it reads and which code it loads (MEASURED).
+		p := filepath.Join(top, ".mvn")
+		if c.kindOnWindows(p) == safefs.Missing {
+			continue
+		}
+		if h, err := c.opts.Resolver.OpenDir(p, c.opts.Policy); err == nil {
+			h.Close()
+			continue
+		}
+		c.limitGate("maven settings honored", StatusGAP, trust.Quote(p)+" is a folder that other accounts can change, and Maven takes options from it for each project on that drive that has no .mvn of its own, such as another settings.xml")
 	}
 }

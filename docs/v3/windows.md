@@ -44,7 +44,11 @@ Inside the record a path is written `/C/Users/ann`, which is `C:\Users\ann`.
 
 NuGet's file starts with `<clear />`, as on the other systems. On a machine with
 Visual Studio this also leaves out its source "Microsoft Visual Studio Offline
-Packages".
+Packages". That is on purpose: many packages there are not signed, `sch` asks for
+signed ones, and with this source such a package stops the restore (NU3004). All
+279 packages that came with Visual Studio on the test machine are also on
+nuget.org in the same versions, signed. Only a restore without a network needs
+the folder.
 
 ## Who can change a file
 
@@ -72,6 +76,8 @@ settings there for all accounts:
 
 - `C:\.cargo\config.toml`, which Cargo reads for each project on that drive
   before your own settings.
+- `C:\.mvn`, from which Maven takes options for each project on that drive that
+  has no `.mvn` of its own. One of them can name another `settings.xml`.
 - `C:\ProgramData\pip\pip.ini` and `C:\ProgramData\uv\uv.toml`.
 
 `verify` shows a GAP that names the file if another account made one.
@@ -85,6 +91,8 @@ the value and not only the file, so it shows a GAP there.
 - Settings for all accounts, and variables such as `COMPOSER_SKIP_SCRIPTS`.
   The row "composer lifecycle scripts blocked" is therefore a GAP.
 - Podman's settings.
+- A settings file with the read-only attribute. `apply` leaves it as it is and
+  says so; clear the attribute and run it again.
 - Checks on Windows 10, on a home folder on a network share and on a drive
   without access lists (FAT, exFAT).
 
