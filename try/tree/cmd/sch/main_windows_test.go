@@ -26,7 +26,8 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(name)
 		}
 	}
-	// Not those of the account that runs the tests: tests/windows/registry.py does that.
+	// No test changes the variables of the account that runs it. For those,
+	// tests/windows/roundtrip.py has a machine that is thrown away.
 	variableStore = func() winvars.Store { return nil }
 	os.Exit(m.Run())
 }
