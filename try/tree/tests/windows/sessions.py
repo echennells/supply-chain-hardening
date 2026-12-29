@@ -429,7 +429,7 @@ def elsewhere():
     check(says == "false" and found["status"] == "GAP" and "HOME" in found["detail"], f"npm says ignore-scripts={says}, and verify does not say another thing", found)
 
 
-for part in sys.argv[2:] or ("projects", "shells", "elsewhere", "pythons"):
+for part in sys.argv[2:] or ("projects", "elsewhere", "pythons", "shells"):  # shells ends with sch remove
     {"projects": projects, "shells": shells, "elsewhere": elsewhere, "pythons": pythons}[part]()
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)

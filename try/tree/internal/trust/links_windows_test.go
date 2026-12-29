@@ -59,7 +59,7 @@ func TestLinksAsWindows(t *testing.T) {
 	symlink("b/sub/top", strings.Repeat(`..\`, strings.Count(in("b/sub"), `\`))+strings.TrimPrefix(in("f"), filepath.VolumeName(top)+`\`), false)
 	symlink("b/sub/above", strings.Repeat(`..\`, 30)+strings.TrimPrefix(in("f"), filepath.VolumeName(top)+`\`), false)
 	symlink("b/sub/drive", strings.TrimPrefix(in("f"), filepath.VolumeName(top)), false) // \...\f, from the top of the drive
-	symlink("d/drive", strings.TrimPrefix(in("a/j"), filepath.VolumeName(top)), true)
+	symlink("d/fromtop", strings.TrimPrefix(in("a/j"), filepath.VolumeName(top)), true)
 	symlink("d/drivedots", strings.TrimPrefix(in("a"), filepath.VolumeName(top))+`\j\..\f`, false)
 	junction("c/k", "a/j")                // a junction to a junction
 	junction("c/m", "a/s")                // a junction to a symbolic link
@@ -76,7 +76,7 @@ func TestLinksAsWindows(t *testing.T) {
 	}
 	defer r.Close()
 	n := 0
-	for _, dir := range []string{"a/j", "a/s", "a/whole", "b/sub", "c/k", "c/m", "d/k", "a/j/dirup", "a/s/dirup", "c/k/dirup", "c/n", "d", "e", "a/j/deep", "a/s/deep", "c/k/deep", "d/drive", "d/drive/dirup"} {
+	for _, dir := range []string{"a/j", "a/s", "a/whole", "b/sub", "c/k", "c/m", "d/k", "a/j/dirup", "a/s/dirup", "c/k/dirup", "c/n", "d", "e", "a/j/deep", "a/s/deep", "c/k/deep", "d/fromtop", "d/fromtop/dirup"} {
 		for _, name := range []string{"f", "up", "here", "down", "deep/up2", "up2", "across", "dirup/f", "dirup/sub/f", "top", "above", "round", "slash", "gone", "drive", "drivedots"} {
 			p := in(dir + "/" + name)
 			want, werr := os.ReadFile(p)
