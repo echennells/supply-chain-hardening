@@ -1,10 +1,9 @@
-Copy-Item try/tree/* . -Recurse -Force
-$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
-if ($LASTEXITCODE) { exit 1 }
-go test -timeout 17m -run '^Test[M-Z]' -v ./internal/verify > $env:RUNNER_TEMP\v.txt 2>&1
-"exit $LASTEXITCODE"
-Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^(ok|FAIL|--- FAIL|panic)' | Select-Object -First 40
-"slow:"
-Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^--- \w+: .*\((\d+\.\d+)s\)' | Sort-Object { -[double]$_.Matches[0].Groups[1].Value } | Select-Object -First 12
-"tests: " + (Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^--- ').Count
-Get-Content $env:RUNNER_TEMP\v.txt | Select-Object -Last 5
+$ErrorActionPreference = 'Continue'
+$env:CGO_ENABLED = '0'
+Copy-Item -Recurse . C:\basetree
+Copy-Item -Recurse -Force try\base\* C:\basetree\
+Push-Location C:\basetree; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\schbase\sch.exe ./cmd/sch; Pop-Location
+Get-ChildItem C:\sch, C:\schbase | Format-Table Name, Length
+python -B try/t6.py
+go test ./internal/sys ./internal/trust ./internal/safefs ./internal/probe ./internal/verify 2>&1 | Select-Object -Last 25
+python -B tests/windows/sessions.py C:\sch\sch.exe elsewhere | Select-String 'FAILED|failed' -Context 0,3

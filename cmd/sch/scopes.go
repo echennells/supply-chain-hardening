@@ -32,8 +32,7 @@ type sharedFiles struct {
 	own, other     root.Record
 	recordDir      string
 	record         safefs.Entry
-	variables      map[string]root.VariableEntry // for the record of this run, nil to keep the ones in it
-	unread         map[string]bool               // as in flags
+	unread         map[string]bool // as in flags
 	err            error
 	steps          map[string]sharedStep
 	aliases        map[string]string
