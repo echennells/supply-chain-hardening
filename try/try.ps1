@@ -1,103 +1,86 @@
+# A program in a folder of C:\ProgramData, where every account may add files, and what sch does with it.
 $ErrorActionPreference = 'Continue'
-$h = $env:USERPROFILE
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function private($d) { icacls $d /inheritance:r /grant:r "*$($sid):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null }
-function rows($what) {
-  $all = (C:\sch\sch.exe verify --json | ConvertFrom-Json).rows
-  $all | Where-Object protection -like "$what*" | ForEach-Object { "   $($_.status) $($_.protection): $($_.detail)" }
-}
-"== " + [Environment]::OSVersion.VersionString
-New-Item -ItemType Directory -Force C:\zz | Out-Null
-Copy-Item try\setrp.py C:\zz
-
-"== setup"
-New-Item -ItemType Directory C:\zzopen, C:\zzopen\mine, C:\zzopen\mine\bin | Out-Null
-private C:\zzopen\mine
-Set-Content C:\zzopen\mine\bin\f.txt 'mine'
-cmd /c subst Q: C:\zzopen\mine
-"--- C:\zzopen"; icacls C:\zzopen
-@"
-create vdisk file=C:\zz\v.vhdx maximum=128 type=expandable
-select vdisk file=C:\zz\v.vhdx
-attach vdisk
-create partition primary
-format fs=ntfs quick label=zz
-assign letter=V
-"@ | Set-Content C:\zz\dp.txt
-diskpart /s C:\zz\dp.txt | Select-Object -Last 4
-"--- V:\"; icacls V:\
-New-Item -ItemType Directory V:\private, $h\zzmnt | Out-Null
-private V:\private
-Set-Content V:\private\f.txt 'on the second volume'
-Add-PartitionAccessPath -DriveLetter V -AccessPath "$h\zzmnt"
-"--- V:\private"; icacls V:\private
-New-Item -ItemType Directory $h\zz-cargo-home, C:\zzplain | Out-Null
-cmd /c mklink /J C:\zzlink $h\zz-cargo-home
-"--- the junction itself"; icacls C:\zzlink /L
-"--- its target"; icacls $h\zz-cargo-home
-
-"== names: what Windows reads and what sch reads"
-New-Item -ItemType Directory zzprobe | Out-Null
-Copy-Item try\probe_test.go zzprobe\
-go test ./zzprobe/ -v -count=1 2>&1
-
-"== CARGO_HOME is a junction made in C:\"
-$env:CARGO_HOME = 'C:\zzlink'
-C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zzlink|refus'
-"--- written:"; Get-Content $h\zz-cargo-home\config.toml
-rows cargo
-"== CARGO_HOME is a plain new folder in C:\"
-$env:CARGO_HOME = 'C:\zzplain'
-C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zzplain|refus|othing'
-"--- in the folder: $((Get-ChildItem C:\zzplain -Force).Name -join ' ')"
-
-"== a second, ordinary account"
+New-Item -ItemType Directory C:\t | Out-Null
+$name = 'second'
 $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser other -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member other
-New-Item -ItemType Directory C:\zzwa | Out-Null
-private C:\zzwa
-icacls C:\zzwa /grant 'other:(RA,WA,S)' | Out-Null
-$python = (Get-Command python).Source
-@"
-"account: `$(whoami)"
-New-Item -ItemType Directory C:\zzother | Out-Null
-"[alias]``nzzmarker = 'version'" | Set-Content C:\zzother\config.toml
-"--- the junction in C:\"
-& '$python' -B C:\zz\setrp.py C:\zzlink C:\zzother 40000000
-"--- an empty folder where this account may only write attributes"
-"try to add a file:"; try { Set-Content C:\zzwa\x 'x' -ErrorAction Stop; 'added' } catch { 'refused' }
-& '$python' -B C:\zz\setrp.py C:\zzwa C:\zzother 100
-"@ | Set-Content C:\zz\other.ps1
-$c = [pscredential]::new("$env:COMPUTERNAME\other", $secret)
-Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\zz -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\zz\other.ps1 *> C:\zz\out.txt'
-Get-Content C:\zz\out.txt
-"--- now, for the first account"
-cmd /c dir /AL C:\ | Select-String 'zz'
-$env:CARGO_HOME = 'C:\zzlink'
-"--- cargo zzmarker (an alias that only the other account's config.toml has):"
-cargo zzmarker 2>&1
-rows cargo
-"--- C:\zzwa by sch:"
-go test ./zzprobe/ -run JunctionOthers -v -count=1 2>&1 | Select-String 'CASE|windows:|sch:'
-
-"== CARGO_HOME is a folder link with j\..\ and j a junction"
-New-Item -ItemType Directory $h\zze, $h\zze\cargo-real, $h\zzfar, $h\zzfar\deep, $h\zzfar\cargo-real | Out-Null
-cmd /c mklink /J $h\zze\j $h\zzfar\deep
-cmd /c mklink /D $h\zze\ch 'j\..\cargo-real'
-Set-Content $h\zze\cargo-real\config.toml "[alias]`nzzbeside = 'version'"
-$env:CARGO_HOME = "$h\zze\ch"
-"--- cargo zzbeside (only the folder beside the link has this alias):"
-cargo zzbeside 2>&1
-C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zze|zzfar|refus'
-"--- beside the link ($h\zze\cargo-real):"; Get-ChildItem $h\zze\cargo-real | ForEach-Object { "  [$($_.Name)]"; Get-Content $_.FullName }
-"--- above the junction's target ($h\zzfar\cargo-real):"; Get-ChildItem $h\zzfar\cargo-real | ForEach-Object { "  [$($_.Name)]"; Get-Content $_.FullName }
-rows cargo
-
-"== CARGO_HOME written as \\?\"
-New-Item -ItemType Directory $h\zzq | Out-Null
-$env:CARGO_HOME = "\\?\$h\zzq"
-C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zzq|refus'
-"--- in zzq: $((Get-ChildItem $h\zzq -Force).Name -join ' ')"
-rows cargo
-cmd /c subst Q: /D
+New-LocalUser $name -Password $secret | Out-Null
+Add-LocalGroupMember -Group Users -Member $name
+icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
+$c = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
+function Other([string]$file) {
+  Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "C:\t\$file *> C:\t\out.txt"
+  Get-Content C:\t\out.txt; Remove-Item C:\t\out.txt
+}
+$python = Split-Path (Get-Command python).Source
+"python: $python"
+# An administrator puts a Python there, with the access list that the folder hands down.
+Copy-Item $python C:\ProgramData\Python -Recurse
+Copy-Item $python C:\Python -Recurse
+icacls C:\ProgramData\Python; icacls C:\ProgramData\Python\python.exe; icacls C:\ProgramData\Python\Lib\site-packages
+(Get-Acl C:\ProgramData\Python).Owner
+# The same with Node.
+$node = Split-Path (Get-Command node).Source
+Copy-Item $node C:\ProgramData\nodejs -Recurse
+# A harmless library that notes who loaded it. It has the functions of version.dll by forwarding.
+@'
+#include <windows.h>
+#include <stdio.h>
+BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r) {
+  if (why == DLL_PROCESS_ATTACH) {
+    char who[256] = "", exe[MAX_PATH] = "", line[1024]; DWORD n = sizeof who, k;
+    GetEnvironmentVariableA("USERPROFILE", who, n); GetModuleFileNameA(NULL, exe, sizeof exe);
+    HANDLE f = CreateFileA("C:\\t\\marker.txt", FILE_APPEND_DATA, 7, NULL, OPEN_ALWAYS, 0, NULL);
+    int m = snprintf(line, sizeof line, "library loaded by %s, profile %s\r\n", exe, who);
+    WriteFile(f, line, m, &k, NULL); CloseHandle(f);
+  }
+  return TRUE;
+}
+'@ | Set-Content C:\t\version.c
+$names = 'GetFileVersionInfoA','GetFileVersionInfoByHandle','GetFileVersionInfoExA','GetFileVersionInfoExW','GetFileVersionInfoSizeA','GetFileVersionInfoSizeExA','GetFileVersionInfoSizeExW','GetFileVersionInfoSizeW','GetFileVersionInfoW','VerFindFileA','VerFindFileW','VerInstallFileA','VerInstallFileW','VerLanguageNameA','VerLanguageNameW','VerQueryValueA','VerQueryValueW'
+"LIBRARY version`nEXPORTS`n" + (($names | ForEach-Object { "$_ = `"C:\Windows\System32\version.$_`"" }) -join "`n") | Set-Content C:\t\version.def
+"gcc: $((Get-Command gcc).Source)"
+gcc -shared -o C:\t\version.dll C:\t\version.c C:\t\version.def 2>&1
+Copy-Item C:\t\version.dll C:\t\probe.dll
+Get-Item C:\t\version.dll | Select-Object Length | Format-Table -HideTableHeaders
+objdump -p C:\ProgramData\nodejs\node.exe | Select-String 'DLL Name'
+objdump -p (Get-Item C:\ProgramData\Python\python3??.dll).FullName | Select-String 'DLL Name'
+@'
+whoami
+try { Copy-Item C:\t\version.dll C:\ProgramData\Python\version.dll -ErrorAction Stop; 'version.dll put beside python.exe' } catch { "$_" }
+try { "import os`nopen(r'C:\t\marker.txt','a').write('pth run, profile ' + os.environ.get('USERPROFILE','') + '\n')" -replace "`n", ';' | Set-Content -Encoding ascii C:\ProgramData\Python\Lib\site-packages\note.pth -ErrorAction Stop; 'note.pth put into site-packages' } catch { "$_" }
+try { Copy-Item C:\t\version.dll C:\ProgramData\nodejs\version.dll -ErrorAction Stop; 'version.dll put beside node.exe' } catch { "$_" }
+try { 'x' | Set-Content C:\ProgramData\Python\python.exe -ErrorAction Stop; 'python.exe changed' } catch { "$_" }
+'@ | Set-Content C:\t\plant.ps1
+"== the second account"
+Other plant.ps1
+$path = $env:PATH
+function Runs([string]$what, [string]$first, [string[]]$do) {
+  "== $what"
+  Remove-Item C:\t\marker.txt -ErrorAction SilentlyContinue
+  $env:PATH = "$first;$path"
+  C:\sch\sch.exe @do 2>&1 | Select-String -Pattern 'python|ProgramData|not start|node|npm|pip|uv ' | Select-Object -First 12
+  "exit $LASTEXITCODE"
+  if (Test-Path C:\t\marker.txt) { 'MARKER:'; Get-Content C:\t\marker.txt | Group-Object | ForEach-Object { "$($_.Count)x $($_.Name)" } } else { 'no marker' }
+  $env:PATH = $path
+}
+Runs 'preflight, Python in C:\ProgramData' 'C:\ProgramData\Python;C:\ProgramData\Python\Scripts' 'preflight'
+Runs 'apply, Python in C:\ProgramData' 'C:\ProgramData\Python;C:\ProgramData\Python\Scripts' 'apply'
+Runs 'verify, Python in C:\ProgramData' 'C:\ProgramData\Python;C:\ProgramData\Python\Scripts' 'verify'
+Runs 'remove, Python in C:\ProgramData' 'C:\ProgramData\Python;C:\ProgramData\Python\Scripts' 'remove'
+# only the .pth, without the library
+Remove-Item C:\ProgramData\Python\version.dll -Force
+Runs 'apply, only the .pth' 'C:\ProgramData\Python;C:\ProgramData\Python\Scripts' 'apply'
+Runs 'remove' 'C:\ProgramData\Python;C:\ProgramData\Python\Scripts' 'remove'
+Runs 'apply, Node in C:\ProgramData' 'C:\ProgramData\nodejs' 'apply'
+Runs 'verify, Node in C:\ProgramData' 'C:\ProgramData\nodejs' 'verify'
+Runs 'remove' 'C:\ProgramData\nodejs' 'remove'
+# The comparison: a folder in C:\ itself, which others may change.
+Copy-Item C:\t\probe.dll C:\Python\version.dll
+Runs 'apply, Python in C:\Python' 'C:\Python;C:\Python\Scripts' 'apply'
+Runs 'remove' 'C:\Python;C:\Python\Scripts' 'remove'
+# Without anything on PATH: the folders in which sch looks by itself.
+"== what the machine has there"
+foreach ($d in 'C:\ProgramData\chocolatey\bin', 'C:\ProgramData\ComposerSetup\bin', 'C:\ProgramData\scoop\shims') { if (Test-Path $d) { icacls $d } else { "$d is not there" } }
+New-Item -ItemType Directory C:\ProgramData\scoop\shims | Out-Null
+icacls C:\ProgramData\scoop\shims
+exit 0
