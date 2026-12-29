@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 KEEP = (r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|DriverData|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|"
-        r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)")
+        r"OS|PATH|PATHEXT|PROCESSOR_.*|SCH_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)")
 text = (HERE / "same.py").read_text(encoding="utf-8")
 for old, new in (('Path("C:/tools/same")', 'Path(os.environ["USERPROFILE"]) / "m/tools"'), ('Path("C:/p")', 'Path(os.environ["USERPROFILE"]) / "m/p"'),
                  # only what a window has that a person opens
