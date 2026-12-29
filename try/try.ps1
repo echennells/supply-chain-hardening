@@ -1,9 +1,7 @@
 $env:CGO_ENABLED = '0'
-$map = @{}
-Get-ChildItem try\base -Filter *.txt | ForEach-Object { $map["$PWD\" + $_.Name.Replace('.txt', '').Replace('+', '\')] = $_.FullName }
-@{ Replace = $map } | ConvertTo-Json | Set-Content C:\sch\overlay.json
-New-Item -ItemType Directory C:\sch\before | Out-Null
-go build -trimpath -overlay C:\sch\overlay.json -ldflags '-X main.version=v3-test' -o C:\sch\before\sch.exe ./cmd/sch
-"build of the earlier one: $LASTEXITCODE"
-python -B try\trial5.py C:\sch\before\sch.exe C:\sch\sch.exe
-"trial5.py: $LASTEXITCODE"
+foreach ($p in './internal/plan', './internal/probe', './internal/verify') {
+  "=== PACKAGE $p"
+  go test -json -count=1 -timeout 8m $p 2>&1 | Out-File -Encoding utf8 out.json
+  python -B try/sum.py out.json
+}
+$global:LASTEXITCODE = 0
