@@ -80,6 +80,19 @@ func systemFolders() map[string]string {
 	}
 }
 
+// ofSystem reports whether h, which no ordinary account owns, is a folder of
+// Windows or of the programs for all accounts. The owner alone says too little: an
+// administrator can make a folder for a person's work, also in there.
+func ofSystem(h *trust.Handle) bool {
+	path, programs := strings.ToLower(h.Path()), strings.ToLower(programFolder())
+	for _, dir := range []string{strings.ToLower(filepath.Dir(systemFolder())), programs, programs + " (x86)"} {
+		if path == dir || within(path, dir) {
+			return !unix.Given(h.Fd())
+		}
+	}
+	return false
+}
+
 func installDirs(home string) []string {
 	programs, data := programFolder(), programData()
 	dirs := []string{

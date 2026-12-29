@@ -23,6 +23,7 @@ env = {k.upper(): v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
 ORDER = {"OK": 0, "WEAK": 1, "GAP": 2, "N/A": 3}
 PIP = "pip native age gate"
 GRADLE = "gradle HTTPS-only repos"
+DENO = "deno publish-age gate"
 MANAGER = ("https://www.python.org/ftp/python/pymanager/python-manager-26.5.msi", "6df62e8acfb84b6a2b5a6c4d19ff6fdafab7e63f346304e9a6caed3554b4995c")
 VSCODE = """#!/bin/sh
 VSCODE_GIT_ASKPASS_PIPE=`mktemp`
@@ -147,6 +148,32 @@ def projects():
     found = rows(given)[NPM]
     check(found["status"] == "GAP" and not mark.exists(), "a folder that is somebody else's is still a project", found)
     mark.unlink(missing_ok=True)
+    (given / ".venv/Scripts").mkdir(parents=True)
+    (given / "npm.exe").rename(given / ".venv/Scripts/python.exe")
+    run("icacls", str(given), "/setowner", "SYSTEM", "/T")
+    for name in (str(given / ".venv"), ".venv"):
+        found = rows(given, VIRTUAL_ENV=name, PATH=env["PATH"] + r";C:\Windows")[PIP]
+        check(found["status"] == "GAP" and not mark.exists(), f"verify starts no Python there with VIRTUAL_ENV={name}", found)
+        mark.unlink(missing_ok=True)
+    work = Path(r"C:\Program Files\work")
+    work.mkdir()
+    for name in ("deno.exe", "java.exe"):
+        shutil.copy(HOME / "mark/mark.exe", work / name)
+    run("icacls", str(work), "/grant", os.environ["USERNAME"] + ":(OI)(CI)M")
+    run("icacls", str(work), "/setowner", "SYSTEM", "/T")
+    here = rows(work)
+    check(here[DENO]["status"] == "GAP" and not mark.exists(), "nor a program from a folder below Program Files that the account may change", here[DENO])
+    check(here[GRADLE]["status"] == "GAP", "gradle has a GAP there", here[GRADLE])
+    shutil.rmtree(work)
+    mark.unlink(missing_ok=True)
+    short = subprocess.run(f'for %I in ("{Path(npm).parent}") do @echo %~sI', shell=True, capture_output=True, text=True).stdout.strip()
+    here = rows(Path(npm).parent, PATH=env["PATH"].replace(str(Path(npm).parent), short))
+    check("~" in short and status(here) == status(base), f"{short} on PATH is the same folder", {n: r for n, r in here.items() if r["status"] != status(base).get(n)})
+    shutil.copy(HOME / "mark/mark.exe", HOME / "deno.exe")
+    here = rows(HOME, PATH=str(HOME) + ";" + env["PATH"])
+    check(here[NPM]["status"] == "OK" and "project" not in here[DENO]["detail"], "the home folder on PATH is no project", (here[NPM], here[DENO]))
+    (HOME / "deno.exe").unlink()
+    mark.unlink(missing_ok=True)
     system = Path(r"C:\Windows\System32")
     if not (system / "bash.exe").exists():  # as with the Windows Subsystem for Linux
         shutil.copy(HOME / "mark/mark.exe", system / "bash.exe")
@@ -185,6 +212,10 @@ def pythons():
     check(found["status"] == "GAP" and "project directory" in found["detail"], "py takes the active environment of the project, which verify does not run", found)
     found = rows(clone, VIRTUAL_ENV=".venv")[PIP]
     check(found["status"] == "GAP" and not mark.exists(), "nor with a name that starts at the project", found)
+    share = Path(r"\\localhost\C$" + str(clone)[2:])
+    for folder, name in ((clone, "C:.venv"), (share, ".venv")):
+        found = rows(folder, VIRTUAL_ENV=name)[PIP]
+        check(found["status"] == "GAP" and "VIRTUAL_ENV" in found["detail"] and not mark.exists(), f"nor with {name} in {folder}", found)
     shutil.rmtree(clone / ".venv")
     found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
     check("VIRTUAL_ENV names" not in found["detail"], "an environment that is gone does not count", found)
@@ -209,7 +240,9 @@ def pythons():
         sys.exit(p.stdout + p.stderr)
     versions = [run(env["COMSPEC"], "/d", "/c", f"{c} -m pip --version", VIRTUAL_ENV=str(older)).stdout.split()[1] for c in ("py", "python")]
     found = rows(VIRTUAL_ENV=str(older))[PIP]
-    check(versions == ["25.0.1"] * 2 and found["status"] in ("GAP", "WEAK") and "another Python" in found["detail"], f"with VIRTUAL_ENV they start pip {versions}, and verify does not call that OK", found)
+    check(versions == ["25.0.1"] * 2 and found["status"] == "GAP", f"with VIRTUAL_ENV they start pip {versions}, and verify says that it has no wait", found)
+    found = rows(VIRTUAL_ENV=str(newer))[PIP]
+    check(found["status"] == "OK", "an environment with a newer pip is OK", found)
     for key in (r"HKLM\SOFTWARE\Python", r"HKCU\Software\Python", r"HKLM\SOFTWARE\WOW6432Node\Python"):
         run("reg", "delete", key, "/f")
     own = HOME / "AppData/Local/Python"
@@ -223,6 +256,12 @@ def pythons():
     print(starts)
     found = rows()[PIP]
     check(starts[0] == starts[1] == starts[2] and found["status"] == "OK", "with its folder of starters on PATH, all start the same pip, and the row is OK", found)
+    for active in (older, newer):
+        starts = [run(env["COMSPEC"], "/d", "/c", c + " --version", VIRTUAL_ENV=str(active)).stdout.split()[1:4] for c in ("pip", "python -m pip", "py -m pip")]
+        print(starts)
+        want = "GAP" if starts[1][0] == "25.0.1" else "OK" if starts[0] == starts[1] == starts[2] else "WEAK"
+        found = rows(VIRTUAL_ENV=str(active))[PIP]
+        check(found["status"] == want, f"with VIRTUAL_ENV={active.name} too, the row is {want}", found)
 
 
 def shells():
