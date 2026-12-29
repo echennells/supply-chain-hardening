@@ -1,1 +1,1 @@
-python -B tests/windows/drives.py C:\sch\sch.exe projects
+python -B tests/windows/drives.py C:\sch\sch.exe program
