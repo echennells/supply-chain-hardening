@@ -1,11 +1,13 @@
 package verify
 
 import (
+	"errors"
 	filepath "path"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -34,8 +36,6 @@ type pathEntry struct {
 const (
 	fromProject = "from a project directory"
 	fromHere    = fromProject + " (the Command Prompt, which also runs each .cmd file, looks in the folder you are in before PATH)"
-	// fromWindows, with the path after it: in WSL, see probe.CopyOfWindows.
-	fromWindows = "of Windows, "
 )
 
 // readSessionPath splits the session's PATH into the entries the shell
@@ -51,6 +51,8 @@ func (c *runCtx) readSessionPath() {
 	}
 	if c.looksHereFirst() && wd != "" {
 		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
+		c.farHere = c.leadsAway(wd)
+		c.cwdPath = c.farHere
 	}
 	for _, e := range strings.Split(raw, ":") {
 		switch {
@@ -70,6 +72,12 @@ func (c *runCtx) readSessionPath() {
 			c.cwdPath = true
 		default:
 			cl := filepath.Clean(e)
+			if goosWindows {
+				// The shell can find a program on another machine, and Windows
+				// takes a dot from the end of a name that sch refuses.
+				_, err := c.shellLook(cl, 0)
+				c.cwdPath = c.cwdPath || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL)
+			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
 		}
 	}
@@ -117,8 +125,12 @@ func (c *runCtx) shellHitFrom(first int, name string, skip map[string]bool) (int
 			continue
 		}
 		for _, p := range probe.ProgramFiles(p) {
-			if f, ok := c.shellFile(p, 0); ok && f.Exec {
+			f, err := c.shellLook(p, 0)
+			if err == nil && f.Exec {
 				return i, p, f
+			}
+			if goosWindows && errors.Is(err, unix.ENOTSUP) {
+				c.cwdPath = true // the shell starts it, and what follows is about another
 			}
 		}
 	}
@@ -142,9 +154,6 @@ func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string
 	if c.pathEntries[i].project || c.projectDir(filepath.Dir(f.Path)) {
 		return fromProject, "", ""
 	}
-	if h, ok := c.shellFile(p, probe.HeadOfScript); ok && probe.CopyOfWindows(c.opts.Resolver, h) {
-		return fromWindows + trust.Quote(p), "", ""
-	}
 	return "", p, c.runPath(p, f)
 }
 
@@ -153,11 +162,15 @@ func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string
 // the start of the file (decision 67). Never on root's side: root's rules
 // judge every file with the strict trust policy.
 func (c *runCtx) shellFile(p string, n int) (trust.Peeked, bool) {
-	if c.isRoot || c.opts.Resolver == nil {
-		return trust.Peeked{}, false
-	}
-	f, err := c.opts.Resolver.Peek(p, n)
+	f, err := c.shellLook(p, n)
 	return f, err == nil
+}
+
+func (c *runCtx) shellLook(p string, n int) (trust.Peeked, error) {
+	if c.isRoot || c.opts.Resolver == nil {
+		return trust.Peeked{}, unix.ENOENT
+	}
+	return c.opts.Resolver.Peek(p, n)
 }
 
 // runPath is the path verify runs the shell's copy at p (found as f) by: p
@@ -175,9 +188,6 @@ func (c *runCtx) runPath(p string, f trust.Peeked) string {
 func d66Detail(what, where string) string {
 	if where == fromProject || where == fromHere {
 		return "the shell would run " + what + " " + where + "; verify does not run project code (decision 66)"
-	}
-	if strings.HasPrefix(where, fromWindows) {
-		return "the shell would run " + what + " " + where + ", which reads the settings of Windows and not those of this distribution. Only the sch of Windows, run in Windows, can protect and check it. Or install " + what + " in this distribution"
 	}
 	return "the shell would run " + what + " " + where + "; verify does not ask a different copy instead (decision 66)"
 }
@@ -446,13 +456,8 @@ func (c *runCtx) xdgConfigDir() string {
 // and, for each program the covered tools start by name, the copy the shell
 // would run is not in a project directory.
 func (c *runCtx) pathVouched() bool {
-	if c.cwdPath {
+	if c.cwdPath || len(c.d66) > 0 {
 		return false
-	}
-	for _, why := range c.d66 {
-		if !strings.Contains(why, " "+fromWindows) { // that is about its own tool alone
-			return false
-		}
 	}
 	for _, prog := range probe.PathPrograms() {
 		i, p, f := c.shellHit(prog, nil)
@@ -463,7 +468,7 @@ func (c *runCtx) pathVouched() bool {
 			return false
 		}
 	}
-	return true
+	return !c.cwdPath
 }
 
 // d66Rows are the rows a tool's check emits when findTool returns false.

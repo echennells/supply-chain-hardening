@@ -1,4 +1,4 @@
-# as-user.ps1 SCH: roundtrip.py in the session of an ordinary account
+﻿# as-user.ps1 SCH: roundtrip.py in the session of an ordinary account
 #
 # Start-Process -Credential hands over the variables of the caller, so the
 # script asks Windows for the account's own folders first, as a sign-in does.
@@ -12,13 +12,15 @@ $name = 'Jörg Test' # a profile folder with a space and a letter outside ASCII
 New-LocalUser $name -Password $secret | Out-Null
 Add-LocalGroupMember -Group Users -Member $name
 New-Item -ItemType Directory -Force C:\t | Out-Null
-Copy-Item "$PSScriptRoot\roundtrip.py", $Sch C:\t
+Copy-Item "$PSScriptRoot\roundtrip.py", "$PSScriptRoot\account.py", $Sch C:\t
 $python = (Get-Command python).Source
 @"
 `$env:PATH = '$($env:PATH -replace "'", "''")'
 Set-Location C:\t
 "account: `$(whoami)"
 '== with the folders of the account that opened the window'
+# PowerShell 5.1 hands over the new account's own, PowerShell 7 these.
+`$env:USERPROFILE = '$env:USERPROFILE'; `$env:APPDATA = '$env:APPDATA'; `$env:LOCALAPPDATA = '$env:LOCALAPPDATA'
 .\sch.exe apply
 "refused: `$(`$LASTEXITCODE -ne 0)"
 `$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -41,7 +43,10 @@ $before = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force
 $c = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
 Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
 Get-Content C:\t\out.txt
-$new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName | Where-Object { $_ -notin $before }
+# What this account makes belongs to it. The caller's own programs make folders at
+# any time, as Windows does for its Start menu and Firefox (MEASURED).
+$new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName |
+  Where-Object { $_ -notin $before -and (Get-Acl -LiteralPath $_).Owner -eq "$env:COMPUTERNAME\$name" }
 if ($new) { "FAILED  something new in the caller's folders: $new"; exit 1 }
 foreach ($line in '^exit 0', '^refused: True') { if (-not (Select-String -Quiet $line C:\t\out.txt)) { "FAILED  no line $line"; exit 1 } }
 python -m venv $HOME\uv; & $HOME\uv\Scripts\python -m pip install -q uv==0.13.15
