@@ -249,8 +249,8 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if got := callers["Peek"]; !slices.Equal(got, []string{"cmd/sch.uvCutoffAtLogin", "internal/probe.uvDateOnly", "internal/probe.pipDateOnly", "internal/probe.pipDateOnly", "internal/probe.composerArchive", "internal/probe.ForShell", "internal/probe.location", "internal/probe.Content", "internal/probe.there", "internal/probe.versionOf", "internal/probe.blockWhy", "internal/probe.firstOnPath", "internal/verify.kindOnWindows", "internal/verify.fileOnWindows", "internal/verify.pnpmAsked", "internal/verify.ownSettingsFiles", "internal/verify.shellLook"}) {
 		t.Errorf("Peek is called from %v, want only sch.uvCutoffAtLogin, probe.uvDateOnly, probe.pipDateOnly, probe.Content, probe.there, probe.versionOf, probe.blockWhy, probe.firstOnPath, verify.kindOnWindows, verify.fileOnWindows, verify.pnpmAsked, probe.composerArchive, probe.ForShell, probe.location, verify.ownSettingsFiles and verify.shellLook", got)
 	}
-	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.npmLeadsHome", "internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.files", "internal/probe.files", "internal/verify.ownFolder", "internal/verify.ownSettingsFiles", "internal/verify.harmlessStart"}) {
-		t.Errorf("Look is called from %v, want only probe.npmLeadsHome, probe.onPath, probe.hasMarker, probe.files, verify.ownFolder, verify.harmlessStart and verify.ownSettingsFiles", got)
+	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.npmOfNode", "internal/probe.npmOfNode", "internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.files", "internal/probe.files", "internal/verify.ownFolder", "internal/verify.ownSettingsFiles", "internal/verify.harmlessStart"}) {
+		t.Errorf("Look is called from %v, want only probe.npmOfNode, probe.onPath, probe.hasMarker, probe.files, verify.ownFolder, verify.harmlessStart and verify.ownSettingsFiles", got)
 	}
 }
 

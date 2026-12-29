@@ -1,7 +1,6 @@
 package verify
 
 import (
-	"errors"
 	filepath "path"
 	"slices"
 	"strings"
@@ -53,7 +52,8 @@ func (c *runCtx) readSessionPath() {
 	}
 	if c.looksHereFirst() && wd != "" {
 		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
-		c.farHere = c.leadsAway(wd)
+		_, err := c.shellLook(wd, 0)
+		c.farHere = probe.Unseen(wd, err)
 		c.cwdPath = c.farHere
 	}
 	for _, e := range strings.Split(raw, ":") {
@@ -75,10 +75,10 @@ func (c *runCtx) readSessionPath() {
 		default:
 			cl := filepath.Clean(e)
 			if goosWindows {
-				// The shell can find a program on another machine, and Windows
-				// takes a dot from the end of a name that sch refuses.
+				// The shell can find a program there. Windows also takes a dot
+				// from the end of a name that sch refuses.
 				_, err := c.shellLook(cl, 0)
-				c.cwdPath = c.cwdPath || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL)
+				c.cwdPath = c.cwdPath || probe.Unseen(cl, err)
 			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
 		}
@@ -131,7 +131,7 @@ func (c *runCtx) shellHitFrom(first int, name string, skip map[string]bool) (int
 			if err == nil && f.Exec {
 				return i, p, f
 			}
-			if goosWindows && errors.Is(err, unix.ENOTSUP) {
+			if probe.Unseen(p, err) {
 				c.cwdPath = true // the shell starts it, and what follows is about another
 			}
 		}

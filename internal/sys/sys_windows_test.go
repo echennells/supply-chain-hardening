@@ -162,10 +162,21 @@ func TestOwners(t *testing.T) {
 	d := openDir(t, dir)
 	for _, c := range []struct {
 		name, owner string
+		folder      bool
 		want        uint32
-	}{{"system", "*S-1-5-18", 0}, {"users", users, Other}} {
+	}{
+		{"system", "*S-1-5-18", false, 0}, {"users", users, false, Other},
+		// NETWORK SERVICE counts as the system at the top of a volume alone.
+		{"network-service", "*S-1-5-20", false, Other}, {"network-service-folder", "*S-1-5-20", true, Other},
+	} {
 		p := filepath.Join(dir, c.name)
-		write(t, p, "x")
+		if c.folder {
+			if err := os.Mkdir(p, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write(t, p, "x")
+		}
 		if out, err := exec.Command("icacls", p, "/setowner", c.owner).CombinedOutput(); err != nil {
 			t.Skipf("only an administrator gives a file away: %s", out)
 		}
@@ -317,6 +328,12 @@ func TestKeepRights(t *testing.T) {
 		{onlyFiles, "own-by-an-entry-for-files", nil, 0o600, 0o600, true},
 		{onlyFiles, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
 		{dir, "open-private", []string{"/grant", users + ":M"}, 0o600, 0o600, false},
+		// These give no other account anything: the first is the account itself, and
+		// its only entry here, the second counts together with the account's own.
+		{dir, "owner-rights", []string{"/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-3-4:F"}, 0o600, 0o600, true},
+		{dir, "owner-rights-0644", []string{"/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-3-4:F"}, 0o644, 0o600, true},
+		{dir, "packaged-apps", []string{"/grant", "*S-1-15-2-1:M"}, 0o600, 0o600, true},
+		{dir, "packaged-apps-0644", []string{"/grant", "*S-1-15-2-1:M"}, 0o644, 0o600, true},
 		{shared, "from-the-folder", nil, 0o644, 0o644, true},
 		{shared, "from-the-folder-private", nil, 0o600, 0o600, false},
 		{shared, "own-entry-shared", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
@@ -350,6 +367,11 @@ func TestKeepRights(t *testing.T) {
 		}
 		if after := list(t, p); c.same && after != before {
 			t.Errorf("%s: the list was %s and is %s", c.name, before, after)
+		}
+		if f, err := os.OpenFile(p, os.O_RDWR, 0); err != nil {
+			t.Errorf("%s: the account can no longer write in its file: %v", c.name, err)
+		} else {
+			f.Close()
 		}
 	}
 }
@@ -683,6 +705,10 @@ func TestAccounts(t *testing.T) {
 		}
 		if got := uidOf(sid); got != want {
 			t.Errorf("%s is %d, want %d", text, got, want)
+		}
+		// Nobody else formats drives, so the top of one is nobody else's.
+		if got := formattedBy(sid); got != (text == "S-1-5-20") {
+			t.Errorf("%s formats drives: %v", text, got)
 		}
 	}
 }

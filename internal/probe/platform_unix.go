@@ -33,7 +33,14 @@ func moreGlobs(tool, home string, env map[string]string) []string { return nil }
 // npmPrefix is npm's folder for global packages, from the place of its program.
 func npmPrefix(p string) string { return filepath.Dir(filepath.Dir(p)) }
 
-func (search *toolSearch) npmLeadsHome(bin string, env []string) bool { return true }
+func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string, ok, done bool) {
+	return "", false, false
+}
+
+// Unseen: what this account cannot look up, its tools cannot read either.
+func Unseen(path string, err error) bool { return false }
+
+func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool { return true }
 
 // besideProgram is the package.json of the npm or pnpm that p starts, where p
 // is no link into it.

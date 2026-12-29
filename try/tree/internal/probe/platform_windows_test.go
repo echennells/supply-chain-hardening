@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,26 +19,43 @@ import (
 
 // Others may add files to a folder that is made in C:\ProgramData, or on a second
 // drive, and change none. npm.cmd starts the node.exe that lies beside it.
+// Through a link, Windows takes that from the folder of the link, and npm.cmd
+// started by its own name from its own.
 func TestProgramBesideFilesOfOthers(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(dir+`\npm.cmd`, []byte("@echo 1.2.3\r\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r, err := trust.System()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	search := toolSearch{r: r, pol: trust.User(unix.Geteuid()), rootHost: "/"}
-	npm := unix.FromNative(dir) + "/npm"
-	if got := search.resolveUserExec(npm); got != npm+".cmd" {
-		t.Fatalf("found %q", got)
-	}
-	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if got := search.resolveUserExec(npm); got != "" {
-		t.Errorf("sch would start %s, where others can put files", got)
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	for i, c := range []struct {
+		program, link string // the folders of the two; "" is no link
+		starts        bool
+	}{
+		{"private", "", true}, {"open", "", false},
+		{"private", "links", true}, {"open", "links", false}, {"private", "open", false},
+	} {
+		folder := func(name string) string { return filepath.Join(dir, strconv.Itoa(i), name) }
+		npm := put(t, filepath.Join(folder(c.program), "npm.cmd"), "@echo 1.2.3\r\n")
+		if c.link != "" {
+			if err := os.Mkdir(folder(c.link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(folder(c.link), "npm.cmd")
+			if err := os.Symlink(unix.Native(npm), link); err != nil {
+				t.Logf("this account may make no symbolic link: %v", err)
+				continue
+			}
+			npm = unix.FromNative(link)
+		}
+		if _, err := os.Stat(folder("open")); err == nil {
+			if out, err := exec.Command("icacls", folder("open"), "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		want := ""
+		if c.starts {
+			want = npm
+		}
+		if got := search.resolveUserExec(strings.TrimSuffix(npm, ".cmd")); got != want {
+			t.Errorf("a program in the folder %q, a link to it in %q: sch would start %q, want %q", c.program, c.link, got, want)
+		}
 	}
 }
 
@@ -108,7 +126,7 @@ func TestNpmOfSharedFolder(t *testing.T) {
 func TestOnlyOurs(t *testing.T) {
 	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
 	own := unix.FromNative(t.TempDir())
-	for path, want := range map[string]bool{own + "/x": true, own + "/a/b/x": true, "/C/not-there-yet/a/x": false, "/C/Windows/System32/cmd.exe": true, "/C/Windows/not-there-yet/x": true, "/no-drive/x": false} {
+	for path, want := range map[string]bool{own + "/x": true, own + "/a/b/x": true, "/C/not-there-yet/a/x": false, "/C/Windows/System32/cmd.exe": true, "/C/Windows/not-there-yet/x": true} {
 		if got := search.onlyOurs(path); got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
 		}

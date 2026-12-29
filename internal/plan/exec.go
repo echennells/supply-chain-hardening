@@ -341,6 +341,9 @@ func (e *Executor) step(s Step) report.Result {
 		}
 		return e.inPendingDir(s)
 	}
+	if dir == "/" && unix.Native(s.Dest) != s.Dest { // a drive of Windows
+		return refused(s, trust.Quote(s.Dest)+" is not there now")
+	}
 	h, err := e.Resolver.OpenDir(dir, e.Policy)
 	if err != nil {
 		return refused(s, "untrusted directory: "+err.Error())

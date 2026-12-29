@@ -10,9 +10,11 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/winvars"
 )
 
 // The tests decide themselves what the session has.
@@ -24,6 +26,9 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(name)
 		}
 	}
+	// No test changes the variables of the account that runs it. For those,
+	// tests/windows/roundtrip.py has a machine that is thrown away.
+	variableStore = func() winvars.Store { return nil }
 	os.Exit(m.Run())
 }
 
@@ -89,6 +94,63 @@ func TestRoundTripOnWindows(t *testing.T) {
 	if code, out, errs = runSch("", "sch", "remove"); code != 0 || strings.Contains(out, "/C/") {
 		t.Errorf("remove: %d\n%s%s", code, out, errs)
 	}
+	if after := tr.Snapshot(); !maps.Equal(contents(before), contents(after)) {
+		t.Errorf("before %q\nafter  %q", contents(before), contents(after))
+	}
+}
+
+// A file of the person's own is replaced only if they ask for it, after a copy.
+// What is in it is shown nowhere, and remove puts it back. A second apply leaves
+// the record as it is.
+func TestOwnFileReplaced(t *testing.T) {
+	const token, yarnrc = "SYNTHETIC-YARN-TOKEN", ann + "/.yarnrc.yml"
+	const own = "nodeLinker: node-modules\r\nnpmAuthToken: " + token + "\r\n"
+	tr := windowsHost(t, nil)
+	tr.File(yarnrc, own, testfs.UID, testfs.UserGID, 0o644)
+	before := tr.Snapshot()
+	sch := func(want int, args ...string) string {
+		t.Helper()
+		code, out, errs := runSch("", append([]string{"sch"}, args...)...)
+		if code != want || strings.Contains(out+errs, token) {
+			t.Fatalf("%q: %d, want %d\n%s%s", args, code, want, out, errs)
+		}
+		return out
+	}
+	copies := func() (names []string) {
+		for _, name := range tr.Entries(ann) {
+			if strings.HasPrefix(name, ".yarnrc.yml.") {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	if out := sch(1, "apply", "--release-age-hours=96"); !strings.Contains(out, "refused") || !strings.Contains(out, "--accept-user-overwrite") {
+		t.Errorf("not refused:\n%s", out)
+	}
+	if now := tr.Snapshot(); now[yarnrc] != before[yarnrc] || copies() != nil {
+		t.Errorf("a refused file changed, or has the copies %q:\n%s\n%s", copies(), before[yarnrc], now[yarnrc])
+	}
+	sch(0, "apply", "--release-age-hours=96", "--accept-user-overwrite")
+	if text, _ := tr.Read(yarnrc); strings.Contains(text, token) || !strings.Contains(text, "npmMinimalAgeGate: 5760") {
+		t.Errorf(".yarnrc.yml is now\n%s", text)
+	}
+	if names := copies(); len(names) != 1 {
+		t.Errorf("the copies are %q", names)
+	} else if text, _ := tr.Read(ann + "/" + names[0]); text != own {
+		t.Errorf("the copy is %q", text)
+	} else if st, ok := tr.Stat(ann + "/" + names[0]); !ok || st.Mode&0o077 != 0 {
+		t.Errorf("others can read the copy: %+v", st)
+	}
+	record, _ := tr.Read(ann + "/.config/supply-chain-hardening/record.json")
+	if rec, err := root.ParseRecord([]byte(record)); err != nil || rec.Intent == nil || rec.Intent.ReleaseAgeHours != 96 || len(rec.Files) == 0 || strings.Contains(record, token) {
+		t.Errorf("the record: %v\n%s", err, record)
+	}
+	applied := tr.Snapshot()
+	if out := sch(0, "apply", "--release-age-hours=96"); !strings.Contains(out, "already up to date") {
+		t.Errorf("a second apply:\n%s", out)
+	}
+	tr.SameSnapshot(applied)
+	sch(0, "remove")
 	if after := tr.Snapshot(); !maps.Equal(contents(before), contents(after)) {
 		t.Errorf("before %q\nafter  %q", contents(before), contents(after))
 	}
@@ -163,6 +225,9 @@ func TestDriveThatIsAway(t *testing.T) {
 			t.Errorf("%v without the drive: %d\n%s%s", args, code, out, errs)
 		}
 	}
+	if code, out, errs := runSch("", "sch", "apply"); code != 1 || !strings.Contains(out, `D:\: D:\ is not there now`) || strings.Contains(out, "handle") {
+		t.Errorf("apply without the drive: %d\n%s%s", code, out, errs)
+	}
 	if tr.Exists(ann+"/.cargo/config.toml") || !tr.Exists("/away/ann/cargo/config.toml") {
 		t.Error("the wrong files are gone")
 	}
@@ -172,6 +237,35 @@ func TestDriveThatIsAway(t *testing.T) {
 	}
 	t.Setenv("USERPROFILE", unix.Native(ann))
 	move("/away", "/D")
+	if code, out, errs := runSch("", "sch", "remove"); code != 0 {
+		t.Errorf("remove: %d\n%s%s", code, out, errs)
+	}
+	if after := tr.Snapshot(); !maps.Equal(contents(before), contents(after)) {
+		t.Errorf("before %q\nafter  %q", contents(before), contents(after))
+	}
+}
+
+// A drive can have a folder instead of a letter, and a link can lead to it.
+func TestLinkToDriveThatIsAway(t *testing.T) {
+	tr := windowsHost(t, map[string]string{"CARGO_HOME": ann + "/dev/ann/cargo"})
+	tr.Dir("/C/disk", testfs.UID, testfs.UserGID, 0o700)
+	tr.Dir("/C/disk/ann", testfs.UID, testfs.UserGID, 0o700)
+	tr.Link(ann+"/dev", "/C/disk", testfs.UID, testfs.UserGID)
+	before := tr.Snapshot()
+	if code, out, errs := runSch("", "sch", "apply"); code != 0 {
+		t.Fatalf("apply: %d\n%s%s", code, out, errs)
+	}
+	if err := os.Rename(tr.Path("/C/disk"), tr.Path("/C/away")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if code, out, errs := runSch("", "sch", "remove"); code != 1 || strings.Contains(out, `cargo\config.toml: already absent`) || !strings.Contains(out, `what C:\Users\ann\dev leads to is not there now`) {
+			t.Errorf("remove without the drive: %d\n%s%s", code, out, errs)
+		}
+	}
+	if err := os.Rename(tr.Path("/C/away"), tr.Path("/C/disk")); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errs := runSch("", "sch", "remove"); code != 0 {
 		t.Errorf("remove: %d\n%s%s", code, out, errs)
 	}

@@ -43,6 +43,9 @@ const (
 	sessionAfter  = "Programs that are open now still have the variables of sch, this terminal included. A new terminal has the ones that are there now."
 	excludesPnpm  = "pnpm_config_minimum_release_age_exclude"
 	npmAgeName    = "NPM_CONFIG_MIN_RELEASE_AGE"
+	pnpmAgeName   = "pnpm_config_minimum_release_age"
+	cargoAgeName  = "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"
+	composerAge   = "COMPOSER_POLICY_COOLDOWN_PERIOD"
 	poetryAgeName = "POETRY_SOLVER_MIN_RELEASE_AGE"
 )
 
@@ -327,6 +330,9 @@ func (f flags) planVariables(r *trust.Resolver, ex *plan.Executor, pr probe.Resu
 		}
 		return refused(err)
 	}
+	if f.opts.EnvLayer {
+		notes = append(notes, unreadWaits(pr.Places, vs.record)...)
+	}
 	return vs, notes, nil
 }
 
@@ -368,7 +374,6 @@ func besideOwnFiles(r *trust.Resolver, ex *plan.Executor, p *plan.Plan, rs []rep
 			}
 		}
 	}
-	first := true
 	for i, s := range p.Steps {
 		if s.Unread != "" || s.Op != plan.MergeNpmrc && s.Op != plan.WriteFile {
 			continue
@@ -376,8 +381,7 @@ func besideOwnFiles(r *trust.Resolver, ex *plan.Executor, p *plan.Plan, rs []rep
 		tool, prefix, keys := ownWait(s.Reason)
 		refused := i < len(rs) && rs[i].Outcome == report.Refused
 		switch {
-		case s.Op == plan.MergeNpmrc && first:
-			first = false
+		case s.Op == plan.MergeNpmrc:
 			for _, set := range npmrc.Settings(readOwn(r, ex, s.Dest)) {
 				if n, err := strconv.Atoi(set.Value); err == nil && !set.List && set.Key == "min-release-age" {
 					longer(npmAgeName, n, s.Dest)
@@ -395,6 +399,22 @@ func besideOwnFiles(r *trust.Resolver, ex *plan.Executor, p *plan.Plan, rs []rep
 		}
 	}
 	return want, notes
+}
+
+// unreadWaits: sch does not read a person's settings on a network share, where a
+// longer wait than the one of its variables can be.
+func unreadWaits(places probe.Places, record map[string]root.VariableEntry) (notes []string) {
+	far := slices.Clone(places.Far)
+	if places.HomeAway != "" {
+		far = append(far, "HOME")
+	}
+	for _, name := range far {
+		v := map[string]string{"CARGO_HOME": cargoAgeName, "COMPOSER_HOME": composerAge, "XDG_CONFIG_HOME": pnpmAgeName, "HOME": npmAgeName}[name]
+		if e, ok := record[v]; ok && !e.Left {
+			notes = append(notes, fmt.Sprintf("sch cannot read your settings where %s leads. The variable %s = %s goes before them. If you have a longer wait there, set the variable to it yourself, and sch leaves it so", name, v, e.Value))
+		}
+	}
+	return notes
 }
 
 // ownWait names the settings of a tool's file that its variables go before.

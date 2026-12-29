@@ -708,7 +708,7 @@ func newToolSearch(r *trust.Resolver, pol trust.Policy, rootHost, home, wd strin
 	// never another account or world-writable directory).
 	pathDirs := safePathDirs(env["PATH"])
 	rawSearch := mergeUniqueDirs(fixedDirs(sys, home), pathDirs)
-	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), path: env["PATH"], asked: map[string]*policy.Version{}, leads: map[string]bool{}}
+	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), path: env["PATH"], asked: map[string]*policy.Version{}, globals: map[string]string{}}
 	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
 	// Keep discovery's stricter ownership checks. A trusted directory
 	// can still be part of a checkout or contain a link to its helper.
@@ -747,7 +747,7 @@ type toolSearch struct {
 	run       RunFunc                    // nil: runTool
 	npm       string                     // the npm that answered, as a path of the host
 	pnpm10    bool                       // a pnpm before 11 is there
-	leads     map[string]bool            // npmLeadsHome, by the npm.cmd and its environment
+	globals   map[string]string          // npm's folder for global packages, by the npm.cmd and its environment
 }
 
 // queryDirs applies the same exclusions to the virtual directories
@@ -788,8 +788,10 @@ func (search *toolSearch) query(name, bin string, env []string, args ...string) 
 	if search.run != nil {
 		return search.run(bin, env, args...)
 	}
-	if name == "npm" && !search.npmLeadsHome(bin, env) {
-		return "", false
+	if name == "npm" {
+		if out, ok, done := search.npmOfNode(bin, env, args); done {
+			return out, ok
+		}
 	}
 	return runTool(bin, env, args...)
 }
@@ -816,7 +818,7 @@ func (search *toolSearch) resolveProgram(p string) string {
 	info := h.Info()
 	defer h.Close()
 	host, target := h.HostPath(), h.Path()
-	if !info.IsRegular() || !h.Executable() {
+	if !info.IsRegular() || !h.Executable() || !search.partsOurs(p, h) {
 		return ""
 	}
 	if projects := search.projects; projects != nil {

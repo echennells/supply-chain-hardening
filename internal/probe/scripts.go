@@ -2,12 +2,15 @@ package probe
 
 import (
 	"encoding/json"
+	"maps"
 	filepath "path"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -154,7 +157,12 @@ func ScriptBlockWhy(r *trust.Resolver, pol trust.Policy, name, home, wd string, 
 // goes before these files, so without the block sch would undo it. rewritten is
 // a file whose line sch takes for its own (npmrc.OwnBlock).
 func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]string, sys *sysDirs, childEnv []string) (why, rewritten string) {
-	files := []string{"/etc/npmrc", res.NpmGlobalConfig, search.globalConfig(env, childEnv)}
+	files := []string{"/etc/npmrc", res.NpmGlobalConfig}
+	if f := search.globalConfig(env, childEnv); f != "" {
+		files = append(files, f)
+	} else {
+		files = append(files, search.namedGlobals(home, env)...)
+	}
 	prefix := func(p string) { files = append(files, filepath.Join(p, "etc", "npmrc")) }
 	for _, p := range search.programs("npm", home, env, sys) {
 		if search.there(p) {
@@ -220,6 +228,41 @@ func (search *toolSearch) globalConfig(env map[string]string, childEnv []string)
 		return ""
 	}
 	return cleanAbsEnv(lastNonEmptyLine(out))
+}
+
+var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
+
+// namedGlobals are npm's global files as ~/.npmrc and the environment name them,
+// for an npm that sch does not ask.
+func (search *toolSearch) namedGlobals(home string, env map[string]string) (files []string) {
+	add := func(key, value string) {
+		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string { return env[npmVariable.FindStringSubmatch(v)[1]] })
+		if strings.HasPrefix(value, "~/") || onWindows && strings.HasPrefix(value, `~\`) {
+			value = unix.Native(home) + value[1:]
+		}
+		switch value = cleanAbsEnv(unix.FromNative(value)); {
+		case value == "":
+		case strings.EqualFold(key, "globalconfig"):
+			files = append(files, value)
+		case strings.EqualFold(key, "prefix"):
+			files = append(files, filepath.Join(value, "etc", "npmrc"))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if l := strings.ToLower(k); k == "PREFIX" || strings.HasPrefix(l, "npm_config_") {
+			add(strings.TrimPrefix(l, "npm_config_"), env[k])
+		}
+	}
+	for i, dir := range []string{home, cleanAbsEnv(env["HOME"])} {
+		if dir == "" || i > 0 && dir == home {
+			continue
+		}
+		data, _ := Content(search.r, dir+"/.npmrc", maxOutput)
+		for _, set := range npmrc.Settings(data) {
+			add(set.Key, set.Value)
+		}
+	}
+	return files
 }
 
 // blockWhy names an npm or pnpm (name) that needs the block, "" for none: one
