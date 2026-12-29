@@ -57,18 +57,10 @@ machines that are thrown away. Do not run these scripts anywhere else.
 
 - `go test` on the packages whose tests run on Windows. Those of `internal/trust`,
   `internal/plan` and `cmd/sch` need Linux or macOS; what they do on Windows is
-  tested by the scripts below. `cmd/sch/variables_test.go` runs what sch does with
-  the variables of a Windows account on Linux, also stopped at every single change.
+  tested by the scripts below.
 - `tests/windows/roundtrip.py`: preflight, apply, a second apply, verify and
-  remove, as an administrator and as an ordinary account. Afterwards every file,
-  access list and variable of the account must be as it was, a variable with its
-  type and the case of its name. Values that sch leaves alone are deleted after
-  apply, and verify must say so.
-- `tests/windows/project.py`: projects that switch the wait off with their own
-  settings, for npm, pnpm, Poetry, Cargo and Composer with a registry on the same
-  machine. Without the variables of sch the young release must come in, with them
-  it must not. Each time verify must name the project's file. For Cargo and pnpm
-  also with a variable for all accounts whose name is in other letters.
+  remove, as an administrator and as an ordinary account. Afterwards every file
+  and access list must be as it was.
 - `tests/windows/as-user.ps1`: settings that another account planted must show in
   verify.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
@@ -78,6 +70,13 @@ machines that are thrown away. Do not run these scripts anywhere else.
   project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
   settings on a network share.
 - `tests/windows/store.ps1`: Python from the Microsoft Store.
+- `tests/windows/attack.py`: sch is ended before each of its changes to the disk,
+  gets Ctrl+C, loses its window and meets a second sch. Every file must then be the
+  old or the new one, and all must be recoverable. In other parts a second
+  ordinary account puts folders, links and files in the place of those that sch
+  is at work in, before each of its calls about them and as fast as it can.
+  Nothing outside the places of sch may change or become readable to others. A
+  sudden loss of power is not tested.
 
 ## GitHub Actions
 
