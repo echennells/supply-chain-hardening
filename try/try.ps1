@@ -1,1 +1,1 @@
-python -B tests/windows/roundtrip.py C:\sch\sch.exe
+./tests/windows/as-user.ps1 C:\sch\sch.exe; exit $LASTEXITCODE
