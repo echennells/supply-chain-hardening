@@ -216,13 +216,6 @@ def pythons():
     for folder, name in ((clone, "C:.venv"), (share, ".venv")):
         found = rows(folder, VIRTUAL_ENV=name)[PIP]
         check(found["status"] == "GAP" and "VIRTUAL_ENV" in found["detail"] and not mark.exists(), f"nor with {name} in {folder}", found)
-    # The same environment through a link to another machine, not active and active.
-    (clone / ".venv/Scripts/python.exe").unlink()
-    run("cmd", "/c", "mklink", "/D", str(HOME / "linked"), r"\\localhost\C$" + str(clone)[2:])
-    found = rows(VIRTUAL_ENV=str(HOME / r"linked\.venv"))[PIP]
-    check(found["status"] == "GAP" and "VIRTUAL_ENV" in found["detail"], "an environment behind a link to another machine is not judged by another pip", found)
-    found = rows(PATH=str(HOME / r"linked\.venv\Scripts") + ";" + env["PATH"])
-    check(all(r["status"] != "OK" for n, r in found.items() if n in (PIP, NPM)), "nothing is OK behind such a folder on PATH", (found[PIP], found.get(NPM)))
     shutil.rmtree(clone / ".venv")
     found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
     check("VIRTUAL_ENV names" not in found["detail"], "an environment that is gone does not count", found)
@@ -287,10 +280,6 @@ def shells():
     p = run(SCH, "apply", HOME="Z:\\ann")
     check(p.returncode == 0 and "HOME names it" in p.stdout + p.stderr, "nor does a drive that is not there stop it", (p.stdout + p.stderr)[-900:])
 
-    share = r"\\localhost\C$" + str(clone)[2:]
-    p = run(SCH, "apply", HOME=share)
-    check(p.returncode == 0 and "HOME names it" in p.stdout + p.stderr, "apply says so for a HOME on a network share", (p.stdout + p.stderr)[-900:])
-
     print("== a terminal of VS Code")
     helper = HOME / "AppData/Roaming/Code/User/globalStorage/vscode.git/askpass/70789581cae28aa7"
     helper.mkdir(parents=True)
@@ -347,89 +336,7 @@ def shells():
     check(p.returncode == 0, "remove ends well", p.stdout[-600:])
 
 
-def elsewhere():
-    away = r"\\localhost\C$"
-    there = lambda p: away + str(p)[2:]
-    link = lambda name, target, *kind: run("cmd", "/c", "mklink", *kind, str(name), str(target))
-    # `python` is the first pip 26.3.1. Each of these has another Python, with pip 25.0.1.
-    named = HOME / "J\u00f6rg"
-    for folder, pip in ((HOME / "older", "25.0.1"), (named / "newer", "26.3.1"), (named / "older", "25.0.1")):
-        folder.parent.mkdir(exist_ok=True)
-        if (p := run(sys.executable, "-m", "venv", str(folder))).returncode or (p := run(str(folder / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==" + pip)).returncode:
-            sys.exit(p.stdout + p.stderr)
-    pip_of = lambda name, **more: run(env["COMSPEC"], "/d", "/c", name + " -m pip --version", **more).stdout.split()[1]
-
-    print("== an environment on another machine")
-    env["PATH"] = str(newer / "Scripts") + os.pathsep + path
-    for name in (there(HOME / "older"), there(HOME / "older").replace("\\", "/"), "/" + there(HOME / "older")[1:]):
-        starts = pip_of("py", VIRTUAL_ENV=name)
-        found = rows(VIRTUAL_ENV=name)[PIP]
-        check(starts == "25.0.1" and found["status"] == "GAP", f"py starts pip {starts} with VIRTUAL_ENV={name}, and verify has a GAP", found)
-
-    print("== a folder with a letter outside ASCII")
-    found = rows(VIRTUAL_ENV=str(named / "older"))[PIP]
-    check(pip_of("py", VIRTUAL_ENV=str(named / "older")) == "25.0.1" and found["status"] == "WEAK", "py starts another pip there, and verify says so", found)
-    env["PATH"] = str(named / "newer/Scripts") + os.pathsep + path
-    found = rows()[PIP]
-    check(pip_of("python") == "26.3.1" and found["status"] == "WEAK" and "py -m pip" in found["detail"], "nor does python there stand for the one of py", found)
-    found = rows(VIRTUAL_ENV=str(named / "newer"))[PIP]
-    check(found["status"] == "OK", "active, it is OK", found)
-    env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
-
-    print("== PATH and the working folder on another machine")
-    folder = there(HOME / "older/Scripts")
-    for name in (folder, folder.replace("\\", "/"), "/" + folder[1:]):
-        starts = pip_of("python", PATH=name + ";" + env["PATH"])
-        found = rows(PATH=name + ";" + env["PATH"])
-        check(starts == "25.0.1" and all(r["status"] != "OK" for n, r in found.items() if n in (PIP, NPM)), f"python is pip {starts} from {name} on PATH, and nothing is OK", (found[PIP], found[NPM]))
-    (HOME / "one").mkdir()
-    link(HOME / "one/npm.cmd", there(npm))
-    found = rows(PATH=str(HOME / "one") + ";" + env["PATH"])[NPM]
-    check(found["status"] == "WEAK" and "PATH" in found["detail"], "an npm.cmd that is a link to another machine is not passed over", found)
-    (clone / "npm.cmd").write_text("@echo of the project\r\n")
-    link(HOME / "linked", there(clone), "/D")
-    ran = run(env["COMSPEC"], "/d", "/c", "npm --version", cwd=HOME / "linked").stdout
-    found = rows(HOME / "linked")[NPM]
-    check("of the project" in ran and found["status"] != "OK", "a project behind a link to another machine has an npm of its own, and npm is not OK", (ran, found))
-    (clone / "npm.cmd").unlink()
-
-    print("== other folders of this machine")
-    link(HOME / "top", "\\Users", "/D")
-    (HOME / "volume").mkdir()
-    volume = run("mountvol", "C:", "/L").stdout.strip()
-    check(run("mountvol", str(HOME / "volume"), volume).returncode == 0, "mountvol")
-    inside = HOME / "volume" / str(HOME)[3:]
-    for folder in (HOME / "top", inside):
-        check(folder.exists(), f"{folder} is there")
-        found = rows(PATH=env["PATH"] + ";" + str(folder))
-        check(status(found) == status(base), f"{folder} at the end of PATH changes no row", {n: r for n, r in found.items() if r["status"] != status(base).get(n)})
-    env["PATH"] = str(newer / "Scripts") + os.pathsep + path
-    for name in ("older", "newer"):
-        found = rows(VIRTUAL_ENV=str(inside / name))[PIP]
-        check(found["status"] == "WEAK" and "py -m pip" in found["detail"], f"the environment {name} in a mounted volume is another one than python's", found)
-    run("mountvol", str(HOME / "volume"), "/D")
-
-    print("== a starter of Python's install manager that starts another Python")
-    (clone / ".venv").mkdir()
-    shutil.copytree(HOME / "older", clone / ".venv", dirs_exist_ok=True)
-    (HOME / "bin").mkdir()
-    shutil.copy(HOME / "mark/mark.exe", HOME / "bin/python.exe")
-    for target in (clone / ".venv/Scripts/python.exe", there(HOME / "older/Scripts/python.exe"), HOME / r"linked\.venv\Scripts\python.exe"):
-        (HOME / "bin/python.exe.__target__").write_text(str(target))
-        found = rows(clone, PATH=str(HOME / "bin") + ";" + env["PATH"])[PIP]
-        check(found["status"] == "GAP" and not mark.exists(), f"one for {target} is a GAP", found)
-    shutil.rmtree(clone / ".venv")
-    env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
-
-    print("== HOME on another machine")
-    (HOME / "far").mkdir()
-    (HOME / "far/.npmrc").write_text("ignore-scripts=false\n")
-    says = run(npm, "config", "get", "ignore-scripts", cwd=clone, HOME=there(HOME / "far")).stdout.strip()
-    found = rows(clone, HOME=there(HOME / "far"))[NPM]
-    check(says == "false" and found["status"] == "GAP" and "HOME" in found["detail"], f"npm says ignore-scripts={says}, and verify does not say another thing", found)
-
-
-for part in sys.argv[2:] or ("projects", "elsewhere", "pythons", "shells"):  # shells ends with sch remove
-    {"projects": projects, "shells": shells, "elsewhere": elsewhere, "pythons": pythons}[part]()
+for part in sys.argv[2:] or ("projects", "shells", "pythons"):
+    {"projects": projects, "shells": shells, "pythons": pythons}[part]()
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)

@@ -1,8 +1,2 @@
-git fetch -q --depth 1 origin f7f28243a296fde8f160ff7646336ecfe93133d5
-git worktree add -q C:\earlier FETCH_HEAD
-Push-Location C:\earlier
-$env:CGO_ENABLED = '0'
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\earlier.exe ./cmd/sch
-Pop-Location
-Get-ChildItem C:\sch | ForEach-Object Name
-python -B try/one.py C:\sch\sch.exe C:\sch\earlier.exe
+python -B tests/windows/attack.py C:\sch\sch.exe interrupts
+"exit $LASTEXITCODE"
