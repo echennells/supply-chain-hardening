@@ -414,15 +414,12 @@ past the wait:
   not wait. `sch verify` names such files. After a full `sch apply` the login
   variables take precedence over some of these settings: npm's and Poetry's
   `min-release-age`, both settings of pnpm 11 and later, and Cargo's
-  `global-min-publish-age`. A longer wait of a project does not count then either:
-  `sch apply --release-age-hours=168` waits 7 days in every project. On Windows
-  `sch apply` sets such variables for the account:
-  [what a project can still change there](windows.md#what-a-project-can-change).
+  `global-min-publish-age`.
 
 | Tool | First version with the wait | Settings with which a project can shorten it | To let one release in |
 |---|---|---|---|
 | npm | 11.10 | `min-release-age` and `min-release-age-exclude` in `.npmrc` | `npm install NAME --min-release-age=0` |
-| pnpm | 10.16 | `minimumReleaseAge` and `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`; an older pnpm in `package.json` | `pnpm add NAME --config.minimum-release-age=0` |
+| pnpm | 10.16 | `minimumReleaseAge` and `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`; an older pnpm in `package.json` | `pnpm add NAME --config.minimumReleaseAge=0` |
 | Yarn | 4.10 | `npmMinimalAgeGate` and `npmPreapprovedPackages` in `.yarnrc.yml`; an older Yarn in `yarnPath` or `package.json` | `YARN_NPM_MINIMAL_AGE_GATE=0 yarn add NAME` |
 | Bun | 1.3 | `minimumReleaseAge` and `minimumReleaseAgeExcludes` in `bunfig.toml` | `bun add NAME --minimum-release-age=0` |
 | Deno | 2.8 | `minimumDependencyAge` in `deno.json`; `min-release-age` in `.npmrc` | `deno add npm:NAME --minimum-dependency-age=0` |
@@ -438,9 +435,6 @@ Such a command writes the young release into the lock file. Until it is old enou
 pnpm 11.1.3 and later refuse that lock file, `uv lock` fails, and the next
 `cargo update` goes back to the older release. If you need the release for longer,
 name the package in the project's settings, if the tool has a setting for that.
-For pnpm 11 and later such a list does not count where the variables of `sch` are
-set. There, set the variable `pnpm_config_minimum_release_age_exclude` to a list of
-your own, for example `["NAME"]`.
 
 More about single tools:
 
@@ -1959,7 +1953,6 @@ against the tool in the current session.
 |---|---|
 | `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. On Linux this exception requires a readable access ACL check and no extended access ACL. For its own per-user files as the caller (`RootCaller`), root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below); `root-apply` and every executable keep the plain rule. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, an ACL that permits anyone to write is refused whoever runs `sch`: the ACL is read with `fgetattrlist(2)`, which answers any account that may stat the file, and the user half opens an execute-only binary such as `sudo` with `O_EXEC` to judge it (macOS 13 and later; before 13 it refuses such a binary, see Known limits). |
 | `internal/sys` | The system calls of the other packages. On Linux and macOS each one is the call of the same name. On Windows it is made of handles, owners and access lists, and paths are written `/C/Users/ann` (see [sch on Windows](windows.md)). |
-| `internal/winvars` | The variables of an account in the registry of Windows, as bytes with their type. Linux and macOS have none |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
 | `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
@@ -1971,8 +1964,8 @@ against the tool in the current session.
 
 ## Build
 
-Go 1.25.14, the standard library and `golang.org/x/sys` only. The build is
-reproducible:
+Go 1.25.14, the standard library and `golang.org/x/sys` only. The release
+build is reproducible:
 
 ```bash
 GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -mod=readonly -trimpath -o sch ./cmd/sch
@@ -1986,32 +1979,6 @@ supported: the packages do not build there.
 For `root-apply` to install wrappers (a later step), `sch` itself must be
 root-owned in root-owned directories: root never copies an `sch` it cannot
 trust.
-
-### Releases
-
-A tag such as `v3.0.0-rc.1` starts `.github/workflows/release-sch.yml`. It builds
-all six programs on Linux and again on Windows, stops if one byte differs, writes
-`SHA256SUMS`, signs the files with a GitHub attestation and puts them into a
-prerelease. For a pull request that changes the workflow it only builds and
-compares. After its first run, or once the file is in the default branch,
-`gh workflow run release-sch.yml --ref BRANCH` does the same for a branch.
-
-To build the same file yourself, take the tag, any system and
-
-```bash
-GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath \
-  -buildvcs=false -ldflags "-X main.version=v3.0.0-rc.1" -o sch-linux-amd64 ./cmd/sch
-```
-
-Without `-buildvcs=false` the file depends on how much of the history the checkout
-has. The [quick start](../../README.md#quick-start) shows how to check a download.
-This also checks the workflow and the tag, with `gh` 2.68 or later:
-
-```bash
-gh attestation verify sch-linux-amd64 -R echennells/supply-chain-hardening --bundle attestation.json \
-  --signer-workflow echennells/supply-chain-hardening/.github/workflows/release-sch.yml \
-  --source-ref refs/tags/v3.0.0-rc.1
-```
 
 ## Test
 

@@ -147,9 +147,7 @@ assign letter=V
 assign mount={mount}
 """)
 must("diskpart", "/s", part)
-# As Windows 10 and 11 format a drive, and as Windows Server does.
 must("icacls", "V:\\", "/grant", SIGNED_IN + ":M", SIGNED_IN + ":(OI)(CI)(IO)M")
-must("icacls", "V:\\", "/grant", USERS + ":(CI)(AD)", USERS + ":(CI)(IO)(WD)")
 print(must("icacls", "V:\\"))
 folder(private(Path("V:/ann")) / "cargo-home")
 apply(Path(r"V:\ann\cargo-home"), True, "a private folder on a drive as Windows 11 formats it")
@@ -159,7 +157,7 @@ apply(mount / "open/cargo-home", False, "a folder on it that every account can c
 code, out = run(SCH, "apply", CARGO_HOME=r"V:\open\cargo-home")
 check(r"icacls V:\open" in out, "and the message says how to see who can", out)
 must("icacls", r"V:\open", "/inheritance:d")
-must("icacls", r"V:\open", "/grant:r", USERS + ":(OI)(CI)RX", "/remove:g", SIGNED_IN)
+must("icacls", r"V:\open", "/remove:g", SIGNED_IN)
 apply(Path(r"V:\open\cargo-home"), True, "after the two commands of the guide it is used")
 apply(mount, False, "and so is its top folder")
 

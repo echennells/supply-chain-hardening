@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package trust_test
 
@@ -8,12 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -42,19 +41,15 @@ func refused(t *testing.T, h *trust.Handle, err error, wantPath, wantReason stri
 	if !errors.As(err, &te) {
 		t.Fatalf("error %T %v is not a *trust.Error", err, err)
 	}
-	wantReason = said(wantReason)
 	if te.Path != wantPath || !strings.Contains(te.Reason, wantReason) {
 		t.Fatalf("refused %q for %q; want %q for %q", te.Path, te.Reason, wantPath, wantReason)
 	}
 	if wantOwner >= 0 {
-		if te.Mode&unix.S_IFMT != unix.S_IFLNK {
-			wantMode = shown(wantMode, te.Mode&unix.S_IFMT == unix.S_IFDIR, wantOwner)
-		}
 		if te.Owner != wantOwner || te.Mode&0o7777 != wantMode {
 			t.Fatalf("refusal names owner %d mode %04o; want %d %04o (%v)", te.Owner, te.Mode&0o7777, wantOwner, wantMode, err)
 		}
 		msg := err.Error()
-		if !namesOwner(msg, wantOwner, wantMode) {
+		if !strings.Contains(msg, fmt.Sprintf("owner uid %d", wantOwner)) || !strings.Contains(msg, fmt.Sprintf("mode %04o", wantMode)) {
 			t.Fatalf("message %q does not name owner and mode", msg)
 		}
 	}
@@ -197,7 +192,7 @@ func TestModes(t *testing.T) {
 			r := resolver(t, tr)
 			for _, pol := range []trust.Policy{trust.Root(), trust.User(u)} {
 				h, err := r.OpenFile("/a/d/f", pol)
-				if c.reason == "" || addOnlyOnWay && c.mode&0o1000 != 0 {
+				if c.reason == "" {
 					accepted(t, h, err, "/a/d/f")
 				} else {
 					refused(t, h, err, "/a/d", c.reason, 0, c.mode)
@@ -226,7 +221,9 @@ func TestRootDirItselfJudged(t *testing.T) {
 	r := resolver(t, tr)
 	h, err := r.OpenDir("/etc", trust.Root())
 	accepted(t, h, err, "/etc") // CONTROL
-	tr.Dir("/", 0, 0, 0o777)
+	if err := syscall.Chmod(tr.Root, 0o777); err != nil {
+		t.Fatal(err)
+	}
 	h, err = r.OpenDir("/etc", trust.Root())
 	refused(t, h, err, "/", "writable by others", 0, 0o777)
 }
@@ -272,11 +269,7 @@ func TestLinks(t *testing.T) {
 func TestRootLinkToUntrustedTarget(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/tmp")
-	mode := uint32(0o1777)
-	if addOnlyOnWay {
-		mode = 0o777
-	}
-	tr.Dir("/tmp/open", 0, 0, mode)
+	tr.Dir("/tmp/open", 0, 0, 0o1777)
 	tr.File("/tmp/open/payload", "", 0, 0, 0o644)
 	tr.Dir("/home", 0, 0, 0o755)
 	tr.Dir("/home/u", u, u, 0o755)
@@ -285,7 +278,7 @@ func TestRootLinkToUntrustedTarget(t *testing.T) {
 	tr.Link("/etc/b", "/home/u/tool", 0, 0)
 	r := resolver(t, tr)
 	h, err := r.OpenFile("/etc/a", trust.Root())
-	refused(t, h, err, "/tmp/open", "writable by others", 0, mode)
+	refused(t, h, err, "/tmp/open", "writable by others", 0, 0o1777)
 	h, err = r.OpenFile("/etc/b", trust.Root())
 	refused(t, h, err, "/home/u", "not owned by root", u, 0o755)
 	h, err = r.OpenFile("/etc/b", trust.User(u)) // CONTROL
@@ -358,9 +351,6 @@ func TestAbsoluteLinkStaysInRoot(t *testing.T) {
 	refused(t, h, err, "/nonexistent", "does not exist", -1, 0)
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%v is not ErrNotExist", err)
-	}
-	if runtime.GOOS == "windows" {
-		return // a full target would name a drive of the machine; these are relative there
 	}
 	// From a handle too.
 	base, err := r.OpenDir("/opt", trust.Root())
@@ -456,9 +446,6 @@ func TestHandleOutlivesPath(t *testing.T) {
 	d, err := r.OpenDir("/d", trust.Root())
 	d = accepted(t, d, err, "/d")
 	if err := os.Rename(tr.Path("/d"), tr.Path("/moved")); err != nil {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows moves no folder that a program has open")
-		}
 		t.Fatal(err)
 	}
 	tr.Dir("/d", u, u, 0o777)
@@ -471,7 +458,6 @@ func TestErrorMessageIsOneLine(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/d")
 	name := "evil\nname$(id)"
-	testfs.NotOnWindows(t, "no name there holds the end of a line")
 	tr.Dir("/d/"+name, u, u, 0o777)
 	r := resolver(t, tr)
 	_, err := r.OpenDir("/d/"+name, trust.Root())
