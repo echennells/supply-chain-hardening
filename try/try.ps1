@@ -1,6 +1,8 @@
-go test ./internal/winvars -v 2>&1 | Select-Object -Last 20
-go test ./internal/render ./internal/verify ./internal/root 2>&1 | Select-Object -Last 40
-python -B tests/windows/roundtrip.py C:\sch\sch.exe
-"exit $LASTEXITCODE"
-./tests/windows/as-user.ps1 C:\sch\sch.exe
-"exit $LASTEXITCODE"
+$env:CGO_ENABLED = '0'
+$map = @{}
+Get-ChildItem try\base -Filter *.txt | ForEach-Object { $map["$PWD\" + $_.Name.Replace('.txt', '').Replace('+', '\')] = $_.FullName }
+@{ Replace = $map } | ConvertTo-Json | Set-Content C:\sch\overlay.json
+go build -trimpath -overlay C:\sch\overlay.json -ldflags '-X main.version=v3-test' -o C:\sch\before.exe ./cmd/sch
+"build of the earlier one: $LASTEXITCODE"
+python -B try\trial.py C:\sch\before.exe C:\sch\sch.exe
+"trial.py: $LASTEXITCODE"
