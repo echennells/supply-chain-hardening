@@ -101,7 +101,7 @@ func (c *runCtx) vscodeAskpassNode(v string) bool {
 	}
 	switch {
 	case h.server:
-		if v != h.root+"/node" {
+		if v != h.root+"/node" && !(goosWindows && v == h.root+"/node.exe") {
 			return false
 		}
 	case goosWindows:

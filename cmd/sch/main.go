@@ -1762,16 +1762,17 @@ func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
 // canHold reports whether files of the account can go to dir, or to a new folder
 // of that name.
 func canHold(r *trust.Resolver, pol trust.Policy, dir string) bool {
-	for ; ; dir = filepath.Dir(dir) {
+	for ; dir != "/" && dir != "."; dir = filepath.Dir(dir) { // no more is left of a drive that is not there
 		h, err := r.OpenDir(dir, pol)
 		if err == nil {
-			h.Close()
-			return true
+			defer h.Close()
+			return unix.Faccessat(h.Fd(), ".", unix.W_OK|unix.X_OK, unix.AT_EACCESS) == nil
 		}
-		if !errors.Is(err, unix.ENOENT) || dir == "/" || dir == "." {
+		if !errors.Is(err, unix.ENOENT) {
 			return false
 		}
 	}
+	return false
 }
 
 // composerConfigDirs implements files/user-config.sh's ucf_composer_base and
