@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -121,9 +121,6 @@ func TestD66_ShellCopyVerifyMayNotAsk(t *testing.T) {
 			}}, want: d66Project, dir: "/work/ws"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "dotdot after a link" {
-				testfs.NotOnWindows(t, "the text of a path counts there: /opt/link/../bin is /opt/bin")
-			}
 			rep, ran := d66Run(t, tc.d66Case)
 			d66Check(t, rep, "npm", tc.want, false)
 			if got := d66RanUnder(ran, tc.dir); len(got) > 0 {
@@ -177,9 +174,6 @@ func TestD66_ShellCopyAsked(t *testing.T) {
 			}}, asked: "/usr/bin/npm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.workDir == "/usr/local" {
-				testfs.NotOnWindows(t, "the account owns the files of a fixture there, and the system none")
-			}
 			rep, ran := d66Run(t, tc.d66Case)
 			d66Check(t, rep, "npm", "", false)
 			var npms []string
@@ -485,7 +479,6 @@ func TestLinkedHomeIsNotAProject(t *testing.T) {
 }
 
 func TestFilteredInterpreterDirectory(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	s := d631All(t)
 	for _, p := range []string{"/early/git", "/work/ws/node_modules/.bin/git", "/runtime/node", "/usr/bin/node"} {
 		s.files[p] = "#!/bin/sh\n"
@@ -502,7 +495,6 @@ func TestFilteredInterpreterDirectory(t *testing.T) {
 }
 
 func TestD66FallbackInterpreter(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	for _, project := range []bool{false, true} {
 		files := map[string]string{
@@ -529,7 +521,6 @@ func TestD66FallbackInterpreter(t *testing.T) {
 }
 
 func TestD66OmittedInterpreterDirectory(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	for _, unsafe := range []bool{false, true} {
 		target := "/home/u/installed"
@@ -562,7 +553,6 @@ func TestD66OmittedInterpreterDirectory(t *testing.T) {
 }
 
 func TestD66ChildPathInterpreterChain(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	for _, project := range []bool{false, true} {
 		files := map[string]string{
@@ -599,7 +589,6 @@ func TestD66ChildPathInterpreterChain(t *testing.T) {
 }
 
 func TestD66DirectToolInOmittedDirectory(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	files := map[string]string{
 		"/home/u/first/python3.12":    "#!/missing/interpreter\n",
@@ -636,7 +625,6 @@ func TestD66DirectToolInOmittedDirectory(t *testing.T) {
 }
 
 func TestD66_DirectInterpreter(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	for _, tc := range []struct {
 		name, interpreter string
 		allow             bool

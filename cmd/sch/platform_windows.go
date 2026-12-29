@@ -49,13 +49,10 @@ func (o inWindows) Write(b []byte) (int, error) {
 }
 
 const usageHere = `
-On Windows sch protects the account that runs it, with its own files and
-variables. --env-layer=false and --home-only leave the variables out. Nothing is
-written for all accounts yet, so --podman, --agent-host, --accept-overwrite,
-root-apply and root-remove do nothing here or are refused.
+On Windows sch protects the account that runs it, with its own files. Nothing is
+written for all accounts yet, so --env-layer, --podman, --agent-host,
+--accept-overwrite, root-apply and root-remove do nothing here or are refused.
 `
-
-const envLayerUsage = "set variables for the account that go before a project's settings"
 
 const noRootHalf = "== files for all accounts: not written on Windows yet"
 
