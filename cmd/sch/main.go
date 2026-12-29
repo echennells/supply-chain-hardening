@@ -627,6 +627,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			if vars, _, varRefusal = f.planVariables(r, ex, pr, p, userRs); vars != nil {
 				f.scopes.variables = vars.record
 			}
+		} else if i := slices.IndexFunc(notes, func(n string) bool { return n == sessionNote || n == sessionAfter }); i >= 0 {
+			notes[i] = variablesLeft
 		}
 		letGo()
 		// Record every successful step even if another was refused.

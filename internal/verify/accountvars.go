@@ -207,7 +207,7 @@ func (c *runCtx) checkAccountVariables() {
 	if unread {
 		note += ". The stored variables of the account cannot be read, so this says nothing about a new terminal"
 	}
-	const renew = "Open a new terminal, and start an editor again that has one"
+	const renew = "Open a new terminal, and start an editor again that has one. If that does not help, sign out of Windows and in again"
 	const since = "deleted or weakened since the last sch apply. sch apply sets them again"
 	var parts []string
 	say := func(names []string, format string, more ...any) {

@@ -40,6 +40,7 @@ const (
 	changedSince  = "changed since sch set it; left as it is"
 	priorNotBack  = ". The value that you had before sch is not put back"
 	sessionNote   = "Programs that are open now do not have the new variables, this terminal and your editor included. Open a new terminal and start the editor again before you install anything. sch verify says what a session has."
+	variablesLeft = "The variables of your account are as they were, because a file was refused. Until sch apply goes through, a project's own settings can change the wait."
 	sessionAfter  = "Programs that are open now still have the variables of sch, this terminal included. A new terminal has the ones that are there now."
 	excludesPnpm  = "pnpm_config_minimum_release_age_exclude"
 	npmAgeName    = "NPM_CONFIG_MIN_RELEASE_AGE"
@@ -331,7 +332,7 @@ func (f flags) planVariables(r *trust.Resolver, ex *plan.Executor, pr probe.Resu
 		return refused(err)
 	}
 	if f.opts.EnvLayer {
-		notes = append(notes, unreadWaits(pr.Places, vs.record)...)
+		notes = append(notes, unreadWaits(pr, vs.record)...)
 	}
 	return vs, notes, nil
 }
@@ -403,15 +404,22 @@ func besideOwnFiles(r *trust.Resolver, ex *plan.Executor, p *plan.Plan, rs []rep
 
 // unreadWaits: sch does not read a person's settings on a network share, where a
 // longer wait than the one of its variables can be.
-func unreadWaits(places probe.Places, record map[string]root.VariableEntry) (notes []string) {
-	far := slices.Clone(places.Far)
-	if places.HomeAway != "" {
-		far = append(far, "HOME")
-	}
-	for _, name := range far {
-		v := map[string]string{"CARGO_HOME": cargoAgeName, "COMPOSER_HOME": composerAge, "XDG_CONFIG_HOME": pnpmAgeName, "HOME": npmAgeName}[name]
-		if e, ok := record[v]; ok && !e.Left {
-			notes = append(notes, fmt.Sprintf("sch cannot read your settings where %s leads. The variable %s = %s goes before them. If you have a longer wait there, set the variable to it yourself, and sch leaves it so", name, v, e.Value))
+func unreadWaits(pr probe.Result, record map[string]root.VariableEntry) (notes []string) {
+	at, far := pr.Places, func(name string) bool { return slices.Contains(pr.Places.Far, name) }
+	for _, c := range []struct {
+		place, variable string
+		unread          bool
+	}{
+		{"CARGO_HOME", cargoAgeName, far("CARGO_HOME")},
+		{"COMPOSER_HOME", composerAge, far("COMPOSER_HOME")},
+		{"APPDATA", composerAge, at.Composer == "" && pr.ComposerHome == "" && !far("COMPOSER_HOME")},
+		{"APPDATA", poetryAgeName, at.Poetry == ""},
+		{"XDG_CONFIG_HOME", pnpmAgeName, far("XDG_CONFIG_HOME")},
+		{"LOCALAPPDATA", pnpmAgeName, at.Pnpm == "" && pr.XDGConfigHome == "" && !far("XDG_CONFIG_HOME")},
+		{"HOME", npmAgeName, at.HomeAway != ""},
+	} {
+		if e, ok := record[c.variable]; ok && !e.Left && c.unread {
+			notes = append(notes, fmt.Sprintf("sch cannot read your settings where %s leads. The variable %s = %s goes before them. If you have a longer wait there, set the variable to it yourself, and sch leaves it so", c.place, c.variable, e.Value))
 		}
 	}
 	return notes

@@ -853,6 +853,7 @@ func (search *toolSearch) lookPath(name string, dirs []string) string {
 func absPathEntries(raw string) []string {
 	var out []string
 	for _, e := range strings.Split(raw, ":") {
+		e = strings.TrimSuffix(e, OneShell)
 		if strings.HasPrefix(e, "/") && !slices.Contains(out, e) {
 			out = append(out, e)
 		}

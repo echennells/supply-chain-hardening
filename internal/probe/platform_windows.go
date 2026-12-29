@@ -200,8 +200,10 @@ func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string,
 }
 
 // inStarter finds the files that a .cmd file names in its own folder, which is
-// %~dp0 there, or by their full path.
-var inStarter = regexp.MustCompile(`(?i)%(?:~dp0|dp0%)([^"%;*?<>|\r\n]+)|\b([a-z]:[\\/][^"%;*?<>|\r\n]+)`)
+// %~dp0 there, by its own name without the ending (%~dpn0), or by their full path.
+var inStarter = regexp.MustCompile(`(?i)%(?:~dp0|dp0%)([\\/]?%~n0)?([^"%;*?<>|\r\n]*)|%~dpn0([^"%;*?<>|\r\n]*)|\b([a-z]:[\\/][^"%;*?<>|\r\n]+)`)
+
+var remark = regexp.MustCompile(`(?i)^[\s@]*(?:rem\b|::)`)
 
 // partsOurs reports whether nobody else can change what the .cmd file p, opened
 // as h, starts: npm.cmd is one line about the node.exe and the script beside it.
@@ -214,16 +216,22 @@ func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool {
 		return false
 	}
 	for _, line := range strings.Split(string(text), "\n") {
+		if remark.MatchString(line) {
+			continue
+		}
 		for i, part := range strings.Split(line, `"`) {
 			for _, m := range inStarter.FindAllStringSubmatch(part, -1) {
-				name := m[1] + m[2]
+				name := m[2] + m[3] + m[4]
 				if end := strings.IndexAny(name, " \t,=&()"); i%2 == 0 && end >= 0 { // not between quotes
 					name = name[:end]
 				}
 				name = strings.ReplaceAll(strings.TrimRight(name, " ."), `\`, "/")
-				if m[2] != "" {
+				switch {
+				case m[4] != "":
 					name = unix.FromNative(name)
-				} else {
+				case m[1] != "" || strings.HasPrefix(strings.ToLower(m[0]), "%~dpn0"):
+					name = strings.TrimSuffix(p, filepath.Ext(p)) + name
+				default:
 					name = filepath.Dir(p) + "/" + name
 				}
 				if name = filepath.Clean(name); name != filepath.Dir(p) && !search.onlyOurs(name) {
@@ -266,15 +274,17 @@ func Unseen(path string, err error) bool {
 	switch {
 	case err == nil, errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ENXIO):
 		return false
-	case errors.Is(err, unix.EACCES):
-		name, err := windows.UTF16PtrFromString(unix.Native(path))
-		if err != nil || within(strings.ToLower(path), strings.ToLower(programFolder())+"/windowsapps") {
-			return false
-		}
-		_, err = windows.GetFileAttributes(name)
-		return err == nil
+	case errors.Is(err, unix.ENOTSUP), !strings.HasPrefix(path, "/"): // another machine, which sch does not ask
+		return true
+	case errors.Is(err, unix.EACCES) && within(strings.ToLower(path), strings.ToLower(programFolder())+"/windowsapps"):
+		return false
 	}
-	return true
+	name, err := windows.UTF16PtrFromString(unix.Native(path))
+	if err != nil {
+		return false
+	}
+	_, err = windows.GetFileAttributes(name)
+	return err == nil
 }
 
 func besideProgram(p, name string) string {
@@ -286,6 +296,14 @@ var lists = map[string]bool{
 	"PATH": true, "GOPATH": true, "NODE_PATH": true, "PYTHONPATH": true, "GEM_PATH": true,
 	"XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true,
 }
+
+// OneShell ends an entry of PATH that not every shell takes, and no other entry
+// ends so. MEASURED on Windows 10 and Server 2025: PowerShell passes over one in
+// quotes, the Command Prompt over one with a space in front and, on Windows 10, over
+// one that starts with \\?\.
+const OneShell = "/."
+
+var oneShell = regexp.MustCompile(`"|^\s+\S|^[\\/]{2}[?.][\\/]`)
 
 // ourEnv writes the names of variables in capitals, since case means nothing
 // to Windows, except npm's and pnpm's, which those look for in any case. It
@@ -310,10 +328,13 @@ func ourEnv(env map[string]string) map[string]string {
 		}
 		if lists[k] {
 			var dirs []string
-			for _, d := range strings.Split(v, ";") {
-				d = fromSession(strings.Trim(strings.TrimSpace(d), `"`))
+			for _, entry := range strings.Split(v, ";") {
+				d := fromSession(strings.Trim(strings.TrimSpace(entry), `"`))
 				if k == "PATH" { // C:tools is a folder too, and one that sch cannot name
 					d = strings.ReplaceAll(d, ":", "?")
+					if d != "" && oneShell.MatchString(entry) {
+						d += OneShell
+					}
 				}
 				if d != "" && !strings.Contains(d, ":") {
 					dirs = append(dirs, d)

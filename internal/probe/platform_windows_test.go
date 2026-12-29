@@ -3,6 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -133,6 +134,55 @@ func TestOnlyOurs(t *testing.T) {
 	}
 }
 
+// An npm that sch does not ask: its global file is the one that npm would take.
+func TestNamedGlobals(t *testing.T) {
+	home := t.TempDir()
+	own := unix.FromNative(home)
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	for _, tc := range []struct{ line, want string }{
+		{`prefix=${APPDATA}\npm`, own + "/data/npm/etc/npmrc"},
+		{`prefix=${APPDATA}/npm`, own + "/data/npm/etc/npmrc"},
+		{`globalconfig=${APPDATA}\npm\npmrc`, own + "/data/npm/npmrc"},
+		{`prefix=~\npm`, own + "/npm/etc/npmrc"},
+		{`prefix=D:\npm`, "/D/npm/etc/npmrc"},
+		{`prefix=\\server\share\npm`, ""},
+	} {
+		put(t, filepath.Join(home, ".npmrc"), tc.line+"\r\n")
+		got := strings.Join(search.namedGlobals(own, map[string]string{"APPDATA": own + "/data"}), " ")
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}
+
+// What sch cannot look at can be there all the same, but not everything is.
+func TestUnseen(t *testing.T) {
+	dir := t.TempDir()
+	own := unix.FromNative(dir)
+	put(t, filepath.Join(dir, "here"), "")
+	for _, tc := range []struct {
+		path string
+		err  error
+		want bool
+	}{
+		{own + "/here", nil, false},
+		{own + "/here", unix.ENOENT, false},
+		{own + "/here", unix.EACCES, true},
+		{own + "/here", unix.ELOOP, true},
+		{own + "/here", errors.New("too long"), true},
+		{own + "/gone", unix.EACCES, false},
+		{own + "/gone", errors.New("no file system"), false},
+		{"/C/" + strings.Repeat("x", 300), errors.New("too long"), false},
+		{"/C/what?", unix.EINVAL, false},
+		{own + "/gone", unix.ENOTSUP, true},
+		{`\\server\share`, errors.New("not a full path"), true},
+	} {
+		if got := Unseen(tc.path, tc.err); got != tc.want {
+			t.Errorf("%s with %v: %v, want %v", tc.path, tc.err, got, tc.want)
+		}
+	}
+}
+
 // What a .cmd file starts from its own folder must not be open to others either.
 func TestPartsOfStarter(t *testing.T) {
 	const node = "@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\"%_prog%\"  \"%dp0%\\node_modules\\corepack\\dist\\pnpm.js\" %*\r\n"
@@ -143,15 +193,27 @@ func TestPartsOfStarter(t *testing.T) {
 		{"npm.cmd", "SET \"NODE_EXE=%~dp0\\node.exe\"\r\nSET \"NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js\"\r\n", `node_modules\npm\bin\npm-cli.js`},
 		{"no quotes", "@%~dp0tool.exe run /c x:y %*\r\n", `tool.exe`},
 		{"both", "@\"%COMSPEC%\" /c %~dp0tool.exe \"a b\" %*\r\n", `tool.exe`},
+		{"bundle.bat", "@\"%~dp0ruby.exe\" \"%~dpn0\" %*\r\n", `pnpm`},
+		{"its name with an ending", "@node \"%~dpn0.js\" %*\r\n", `pnpm.js`},
+		{"its name after the folder", "@node \"%~dp0%~n0.mjs\" %*\r\n", `pnpm.mjs`},
+		{"its name after dp0", "@node \"%dp0%\\%~n0.cjs\" %*\r\n", `pnpm.cjs`},
+		{"a space", "@\"%~dp0two words\\x.exe\" %*\r\n", `two words\x.exe`},
+		{"a folder", "@set \"NODE_PATH=%~dp0lib\"\r\n", `lib\`},
+		{"after remarks", "@rem C:\\not there\\npm.cmd\r\n :: C:\\nor there\\npm.cmd\r\n@\"%~dp0tool.exe\" %*\r\n", `tool.exe`},
 		{"up", "@\"%~dp0\\..\\up\\x.js\" %*\r\n", `..\up\x.js`},
 		{"a full path", "@\"FOLDER\\full\\x.cmd\" %*\r\n", `full\x.cmd`},
 	} {
 		dir := filepath.Join(t.TempDir(), "bin")
 		put(t, filepath.Join(dir, "pnpm.cmd"), strings.ReplaceAll(tc.text, "FOLDER", dir))
 		part := filepath.Join(dir, tc.open)
-		if tc.open == "node_modules" {
+		switch {
+		case tc.open == "node_modules":
 			put(t, filepath.Join(part, `corepack\dist\pnpm.js`), "")
-		} else {
+		case strings.HasSuffix(tc.open, `\`):
+			if err := os.MkdirAll(part, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		default:
 			put(t, part, "")
 		}
 		put(t, filepath.Join(dir, "other.js"), "")
@@ -181,7 +243,7 @@ func TestEnvBothWays(t *testing.T) {
 		"UserProfile": `C:\Users\ann`, "npm_config_Prefix": `c:\npm`, "GoPath": `C:\go;D:\go`, "EMPTY": "", "PIP_INDEX_URL": "https://example.test/C:/x",
 	})
 	want := map[string]string{
-		"PATH": `/C/Windows/system32:/C/Program Files/nodejs:/D/tools:\\server\share:rel`, "USERPROFILE": "/C/Users/ann",
+		"PATH": `/C/Windows/system32:/C/Program Files/nodejs/.:/D/tools:\\server\share:rel`, "USERPROFILE": "/C/Users/ann",
 		"npm_config_Prefix": "/C/npm", "GOPATH": "/C/go:/D/go", "EMPTY": "", "PIP_INDEX_URL": "https://example.test/C:/x",
 	}
 	if !maps.Equal(got, want) {
@@ -221,6 +283,14 @@ func TestOneSlash(t *testing.T) {
 	}
 	if got := ourEnv(map[string]string{"PATH": `/c/x;C:\y;C:z`})["PATH"]; got != "/C/c/x:/C/y:C?z" {
 		t.Errorf("PATH is %q", got)
+	}
+	// An entry that one of the shells passes over has the mark, and no other.
+	got := ourEnv(map[string]string{"PATH": `"C:\a"; C:\b;\\?\C:\c;//?/C:/d;C:\e ;C:\f.;C:\g\.;C:\h\; ;""`})["PATH"]
+	if want := "/C/a/.:/C/b/.:/C/c/.:/C/d/.:/C/e:/C/f.:/C/g:/C/h"; got != want {
+		t.Errorf("PATH is %q, want %q", got, want)
+	}
+	if got := absPathEntries("/C/a/.:/C/b"); !slices.Equal(got, []string{"/C/a", "/C/b"}) {
+		t.Errorf("the folders are %q", got)
 	}
 }
 

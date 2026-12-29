@@ -42,7 +42,11 @@ func ownerNote(path, kind string, owner int64, mode uint32) string {
 	note := kind + " of " + who
 	if mode&0o022 != 0 {
 		note += ", which other accounts can change"
-		if p := unix.Native(path); !notInShell.MatchString(p) {
+		p := unix.Native(path)
+		if strings.HasSuffix(p, `\`) {
+			p += "." // cmd.exe takes \" for a quote that is part of the name
+		}
+		if !notInShell.MatchString(p) {
 			note += `; to see them: icacls "` + p + `"`
 		}
 	}

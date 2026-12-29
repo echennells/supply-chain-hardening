@@ -4,6 +4,8 @@ package verify
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -369,6 +371,10 @@ func TestD58_GoEnv(t *testing.T) {
 		"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut,
 	}}, files: map[string]string{"/work/zzv-go/env": "GONOSUMDB=*\n"}, links: map[string]string{"/work/zzv-loop": "zzv-loop"},
 		rows: []string{"go checksum verification", "go toolchain switching"}}
+	if err := os.Symlink("x", filepath.Join(t.TempDir(), "x")); err != nil {
+		t.Logf("the file that cannot be examined is one that is not there: %v", err) // an ordinary account of Windows
+		s.links = nil
+	}
 	d58Check(t, s, []d58Case{
 		{"GOENV", map[string]string{"GOENV": "/work/zzv-go/env"}, s.rows, []string{"GOENV"}},
 		{"GOENV, toolchain set", map[string]string{"GOENV": "/work/zzv-go/env", "GOTOOLCHAIN": "local"}, s.rows, []string{"GOENV"}},

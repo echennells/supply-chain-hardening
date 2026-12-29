@@ -63,6 +63,36 @@ func TestStartersOnWindows(t *testing.T) {
 	}
 }
 
+// A folder on PATH that one shell takes and another passes over (probe.OneShell).
+func TestPathOfOneShell(t *testing.T) {
+	c, dir := windowsRun(t, nil)
+	c.projects = probe.NewProjectPaths(c.opts.Resolver, c.opts.Home, "/C/none")
+	for _, d := range []string{"a", "b", "none"} {
+		if err := os.Mkdir(unix.Native(dir+"/"+d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, dir+"/a/npm.cmd", "@rem a\r\n")
+	put(t, dir+"/b/npm.cmd", "@rem b\r\n")
+	if err := os.Link(unix.Native(dir+"/a/npm.cmd"), unix.Native(dir+"/none/pnpm.cmd")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		gap  bool
+	}{
+		{"a/.:b", true}, {"b/.:a", true}, {"none/.:a/.:b", true},
+		{"a:b/.", false}, {"a:b", false}, {"a/.", false}, {"a/.:none", false}, {"a/.:a", false},
+	} {
+		c.env, c.pathEntries, c.rootHost = map[string]string{"PATH": dir + "/" + strings.ReplaceAll(tc.path, ":", ":"+dir+"/")}, nil, "/"
+		c.readSessionPath()
+		virt, _, where := c.sessionCopy("npm")
+		if tc.gap != (strings.Contains(where, "passes over the first folder") && virt == "") || !tc.gap && virt == "" {
+			t.Errorf("%s: %q, %q", tc.path, virt, where)
+		}
+	}
+}
+
 func TestLauncherPython(t *testing.T) {
 	c, dir := windowsRun(t, nil)
 	const zip = "\nPK\x03\x04rest"

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -426,6 +427,18 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	if g.shown() != start || tr.Exists(record) {
 		t.Errorf("after an apply that changed only a variable, remove leaves:\n%s\nwant\n%s", g.shown(), start)
 	}
+	// A file is refused while apply writes: the variables stay, and it says so.
+	hook := betweenCheckAndWrite
+	t.Cleanup(func() { betweenCheckAndWrite = hook })
+	betweenCheckAndWrite = func() { tr.Dir("/var/roothome/.npmrc", 0, 0, 0o700) }
+	if out := run(1, "apply"); !strings.Contains(out, variablesLeft) || strings.Contains(out, sessionNote) || g.shown() != start {
+		t.Errorf("a file refused at the write: %s\n%s", g.shown(), out)
+	}
+	betweenCheckAndWrite = hook
+	run(0, "remove")
+	if err := os.Remove(tr.Path("/var/roothome/.npmrc")); err != nil {
+		t.Fatal(err)
+	}
 	// remove cannot write one of them: the record keeps its old value for the
 	// next remove.
 	run(0, "apply")
@@ -488,13 +501,32 @@ func TestVariablesBesideOwnFiles(t *testing.T) {
 		t.Errorf("notes %q", notes)
 	}
 	// Where sch reads nothing, it says so, except beside a value of one's own.
-	places := probe.Places{Far: []string{"CARGO_HOME", "GRADLE_USER_HOME", "XDG_CONFIG_HOME"}, HomeAway: `\\server\home`}
-	record := map[string]root.VariableEntry{npmAgeName: {Value: "2"}, pnpmAgeName: {Value: "2880", Left: true}, cargoAgeName: {Value: "48 hours"}}
-	notes = unreadWaits(places, record)
-	if len(notes) != 2 || !strings.Contains(notes[0], "where CARGO_HOME leads. The variable "+cargoAgeName+" = 48 hours goes") || !strings.Contains(notes[1], "where HOME leads. The variable "+npmAgeName+" = 2 goes") {
-		t.Errorf("notes %q", notes)
-	}
-	if notes := unreadWaits(probe.Places{}, record); notes != nil {
-		t.Errorf("notes %q", notes)
+	here := probe.Places{Pnpm: "/C/l/pnpm/config", Poetry: "/C/r/pypoetry", Composer: "/C/r/Composer"}
+	record := map[string]root.VariableEntry{npmAgeName: {Value: "2"}, pnpmAgeName: {Value: "2880", Left: true}, cargoAgeName: {Value: "48 hours"}, poetryAgeName: {Value: "2"}, composerAge: {Value: "172800"}}
+	places := here
+	places.Far, places.HomeAway = []string{"CARGO_HOME", "GRADLE_USER_HOME", "XDG_CONFIG_HOME"}, `\\server\home`
+	appdata := here
+	appdata.Composer, appdata.Poetry, appdata.Pnpm = "", "", ""
+	for _, tc := range []struct {
+		pr   probe.Result
+		left bool // the pnpm variable is the person's own
+		want []string
+	}{
+		{probe.Result{Places: places}, true, []string{"CARGO_HOME leads. The variable " + cargoAgeName + " = 48 hours goes", "HOME leads. The variable " + npmAgeName + " = 2 goes"}},
+		{probe.Result{Places: here}, true, nil},
+		{probe.Result{Places: appdata}, false, []string{"APPDATA leads. The variable " + composerAge, "APPDATA leads. The variable " + poetryAgeName, "LOCALAPPDATA leads. The variable " + pnpmAgeName}},
+		{probe.Result{Places: appdata, ComposerHome: "/C/c", XDGConfigHome: "/C/x"}, false, []string{"APPDATA leads. The variable " + poetryAgeName}},
+	} {
+		record[pnpmAgeName] = root.VariableEntry{Value: "2880", Left: tc.left}
+		notes := unreadWaits(tc.pr, record)
+		if len(notes) != len(tc.want) {
+			t.Errorf("notes %q, want %q", notes, tc.want)
+			continue
+		}
+		for i, want := range tc.want {
+			if !strings.Contains(notes[i], "where "+want) {
+				t.Errorf("%q, want %q", notes[i], want)
+			}
+		}
 	}
 }
