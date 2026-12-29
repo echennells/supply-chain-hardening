@@ -10,24 +10,25 @@ def change(old, new):
     s = s.replace(old, new)
 
 
-change("""	if err := keepAttributes(old, fd); err != nil {
-		return err
+change("""	mask, err := others(acl, here)
+	if err != nil {
+		return 0, 0, err
 	}
-""", """	if err := keepAttributes(old, fd); err != nil {
-		return err
+	return ownerOf(owner), permissions(mask, dir), nil
+}""", """	mask, err := others(acl, here)
+	if err != nil {
+		return 0, 0, err
 	}
-	if _, perm, err := rights(windows.Handle(old), false); err != nil {
-		return err
-	} else if perm&0o022 != 0 {
-		return nil
+	if dir && volumeTop(h) {
+		mask &^= windows.DELETE
 	}
-""")
-change("""	mask, err := others(acl, func(flags uint8) bool { return flags&inherits != 0 })
-""", """	mask, err := allowed(acl, func(flags uint8) bool { return flags&inherits != 0 }, func(sid *windows.SID) bool {
-		return sid.String() == "S-1-3-1" || uidOf(sid) == Other && !nobody(sid)
-	})
-""")
-start = s.index("	own := control&windows.SE_DACL_PROTECTED != 0\n")
-end = s.index("	h, err := reopen(fd, windows.READ_CONTROL|windows.WRITE_DAC)", start)
-s = s[:start] + s[end:]
+	return ownerOf(owner), permissions(mask, dir), nil
+}
+
+func volumeTop(h windows.Handle) bool {
+	const noVolumeName = 4
+	buf := make([]uint16, 8)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), noVolumeName)
+	return err == nil && n == 1
+}""")
 p.write_text(s, encoding="utf-8", newline="\n")
