@@ -7,7 +7,7 @@ def sub(a, b):
 sub('	for _, j := range jobs {\n		ch <- j\n	}\n', '''	end := time.Now().Add(16 * time.Minute)
 	sent, of := 0, 0
 	for i, j := range jobs {
-		if i%10 == 4 {
+		if i%10 == 7 {
 			of++
 			if time.Now().Before(end) {
 				ch <- j
