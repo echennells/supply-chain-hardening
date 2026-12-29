@@ -1497,6 +1497,10 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 		if i < 0 {
 			continue
 		}
+		if goosWindows && c.pipVer != nil && c.pathEntries[i].project { // no rare case there, see looksHereFirst
+			c.limitPip(StatusGAP, d66Detail(cmd, "from a project directory"))
+			continue
+		}
 		differs := path == "" || c.pathEntries[i].project || !goosWindows && filepath.Dir(path) != filepath.Dir(program)
 		if goosWindows {
 			differs = differs || c.otherPipOnWindows(path, program, launcher)
@@ -1513,6 +1517,7 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 			other = append(other, cmd)
 		}
 	}
+	c.limitPy(checked, program)
 	if c.pipVer != nil && len(other) != 0 {
 		c.limitPip(StatusWEAK, strings.Join(other, " and ")+" on PATH may select a different installation; checked "+checked)
 	}

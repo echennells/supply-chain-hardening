@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	filepath "path"
 	hostpath "path/filepath"
@@ -154,17 +155,31 @@ func ourEnv(env map[string]string) map[string]string {
 		if lists[k] {
 			var dirs []string
 			for _, d := range strings.Split(v, ";") {
-				if d = unix.FromNative(strings.Trim(strings.TrimSpace(d), `"`)); d != "" && !strings.Contains(d, ":") {
+				if d = fromSession(strings.Trim(strings.TrimSpace(d), `"`)); d != "" && !strings.Contains(d, ":") {
 					dirs = append(dirs, d)
 				}
 			}
 			v = strings.Join(dirs, ":")
-		} else {
-			v = unix.FromNative(v)
+		} else if k != "HOMEPATH" { // that one belongs to HOMEDRIVE
+			v = fromSession(v)
 		}
 		out[k] = v
 	}
 	return out
+}
+
+// fromSession is unix.FromNative for a value of the session. One that starts with
+// a single slash is a folder on the drive of the working folder to each program
+// here (/c/Users is C:\c\Users), and must not count as sch's way to write C:\Users.
+func fromSession(v string) string {
+	if v == "" || v[0] != '/' && v[0] != '\\' || len(v) > 1 && (v[1] == '/' || v[1] == '\\') {
+		return unix.FromNative(v)
+	}
+	wd, _ := os.Getwd()
+	if wd = unix.FromNative(wd); !strings.HasPrefix(wd, "/") || len(wd) < 2 {
+		return `\` + v[1:]
+	}
+	return unix.FromNative(wd[1:2] + ":" + v)
 }
 
 // native is unix.Native, and also turns the path that leads nowhere into the one

@@ -41,6 +41,9 @@ func (c *runCtx) readSessionPath() {
 	if c.opts.WorkDir != "" && strings.HasPrefix(c.opts.WorkDir, "/") {
 		wd = c.opts.WorkDir
 	}
+	if c.looksHereFirst() && wd != "" {
+		c.pathEntries = append(c.pathEntries, pathEntry{dir: wd, project: true})
+	}
 	for _, e := range strings.Split(raw, ":") {
 		switch {
 		case e == "" || !strings.HasPrefix(e, "/"):
@@ -140,6 +143,9 @@ func (c *runCtx) runPath(p string, f trust.Peeked) string {
 // d66Detail is a gate row's detail where verify does not ask a tool.
 func d66Detail(what, where string) string {
 	if where == "from a project directory" {
+		if goosWindows {
+			where += " (the Command Prompt, which also runs each .cmd file, looks in the folder you are in before PATH)"
+		}
 		return "the shell would run " + what + " " + where + "; verify does not run project code (decision 66)"
 	}
 	return "the shell would run " + what + " " + where + "; verify does not ask a different copy instead (decision 66)"

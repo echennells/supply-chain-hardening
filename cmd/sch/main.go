@@ -1256,7 +1256,21 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// Decision D3 Kept semantics.
 	allow := root.DefaultAllowlist()
 	skipRootOwned := uid == 0 && !f.homeOnly && f.opts.Configs && rootHalfHandlesRootHome(r, allow, home)
+	// Tools whose folder Windows has where sch cannot write.
+	var away []string
+	isAway := func(dest, reason string) bool {
+		if !onWindows || strings.HasPrefix(dest, "/") {
+			return false
+		}
+		if tool, _, _ := strings.Cut(strings.ReplaceAll(reason, ":", " "), " "); !slices.Contains(away, tool) {
+			away = append(away, tool)
+		}
+		return true
+	}
 	addWrite := func(dest, contentName, mode, scKind, marker, reason string, createOnly bool) {
+		if isAway(dest, reason) {
+			return
+		}
 		if skipRootOwned {
 			if _, ok := allow.Match(root.OpWriteFile, rootAllowPath(dest, home)); ok {
 				return
@@ -1511,6 +1525,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
 	twoPlaces("Go", goDir, otherGo, func(dir, sessions string) {
 		dest := filepath.Join(dir, "env")
+		if isAway(dest, "go") {
+			return
+		}
 		ensureParent(dest)
 		steps = append(steps, plan.Step{
 			Op:      plan.WriteFile,
@@ -1584,6 +1601,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	for _, add := range second {
 		add()
+	}
+	if len(away) > 0 {
+		configNotes = append(configNotes, "no settings for "+strings.Join(away, ", ")+": APPDATA or LOCALAPPDATA is no folder on a drive of this machine, and sch does not write to a network share yet")
 	}
 
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)

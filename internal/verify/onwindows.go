@@ -141,10 +141,28 @@ func (c *runCtx) vouchedOnWindows(name, v string) bool {
 		return probe.CleanAbsEnv(v) != "" // the queries get it too
 	case "TMP", "TEMP", "TMPDIR":
 		return c.safeTempDir(v)
+	case "SHELL", "SSH_ASKPASS":
+		return c.ofGit(v)
 	case "PYTHONUTF8": // usual where the console has another code page
 		return v == "0" || v == "1"
 	}
 	return windowsNames.MatchString(name)
+}
+
+var gitPrograms = []string{"bash.exe", "sh.exe", "zsh.exe", "fish.exe", "git-askpass.exe", "git-gui--askpass"}
+
+// ofGit reports whether v is one of the programs that Git Bash names in each of
+// its sessions, in a place where only the account and administrators can write.
+func (c *runCtx) ofGit(v string) bool {
+	if c.opts.Resolver == nil || !absPath(v) || v != filepath.Clean(v) || !slices.Contains(gitPrograms, strings.ToLower(filepath.Base(v))) {
+		return false
+	}
+	h, err := c.opts.Resolver.OpenFile(v, c.opts.Policy)
+	if err != nil {
+		return false
+	}
+	h.Close()
+	return true
 }
 
 // ownTemp reports whether v is the account's own folder for temporary files.
@@ -336,6 +354,59 @@ func (c *runCtx) pipReadsAnother() string {
 	return ". " + trust.Quote(own) + " has one, but this Python reads another file of that name: a Python from the Microsoft Store can have its own in " + trust.Quote(packages) + ", and then only that one counts"
 }
 
+// looksHereFirst: cmd.exe finds a program in the working folder before it looks
+// at PATH (MEASURED), and it is cmd.exe that runs npm.cmd in PowerShell too. sch
+// cannot tell from which shell it was started.
+func (c *runCtx) looksHereFirst() bool {
+	_, off := c.env["NODEFAULTCURRENTDIRECTORYINEXEPATH"]
+	return goosWindows && !off
+}
+
+// pyPython is the Python that the launcher py starts, which has its own way to
+// pick one: often the newest, also where PATH has another. python.org installs
+// py, and by default puts no python on PATH. where is set as sessionCopy's.
+func (c *runCtx) pyPython() (virt, bin, where string) {
+	_, py, ok := c.findTool("py")
+	where = c.d66["py"]
+	delete(c.d66, "py")
+	delete(c.checkedTools, "py")
+	if !ok || where != "" {
+		return "", "", where
+	}
+	env := slices.Clone(c.childEnv)
+	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM", "VIRTUAL_ENV"} {
+		if v := c.env[name]; v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	// The install manager would fetch a Python where there is none.
+	env = append(env, "PYTHON_MANAGER_AUTOMATIC_INSTALL=false")
+	out, ran := c.runTool(py, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
+	virt = unix.FromNative(strings.TrimSpace(out))
+	f, there := c.shellFile(virt, 0)
+	switch {
+	case !ran || !pythonPath(virt) || !there || !f.Exec:
+		return "", "", ""
+	case c.projectDir(filepath.Dir(virt)) || c.projectDir(filepath.Dir(f.Path)):
+		return "", "", d66Detail("py", "from a project directory")
+	}
+	return virt, c.runPath(virt, f), ""
+}
+
+// limitPy lowers the pip rows where py -m pip is not the pip that was checked,
+// the one of program, but another Python's or a program of the project.
+func (c *runCtx) limitPy(checked, program string) {
+	if !goosWindows || c.pipVer == nil {
+		return
+	}
+	virt, _, where := c.pyPython()
+	if where != "" {
+		c.limitPip(StatusGAP, where)
+	} else if virt != "" && !samePath(virt, program) && c.otherPython(virt, program) {
+		c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
+	}
+}
+
 // findPython is findTool for the Python that people start. Windows has a
 // stand-in for one that is not installed, which only leads to the Store.
 func (c *runCtx) findPython() (virt, bin string, ok bool) {
@@ -361,7 +432,18 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 		c.checkedTools["python3"] = virt
 		return virt, bin, true
 	}
-	return "", "", false
+	virt, bin, where := c.pyPython()
+	if where != "" {
+		if c.d66 == nil {
+			c.d66 = map[string]string{}
+		}
+		c.d66["python3"] = where
+	}
+	if virt == "" {
+		return "", "", false
+	}
+	c.checkedTools["python3"] = virt
+	return virt, bin, true
 }
 
 // launcherPython is the Python that path starts, a pip.exe or poetry.exe as pip
@@ -468,8 +550,9 @@ func (c *runCtx) ownFilesOnWindows(set sources.Set) (out []string) {
 }
 
 // checkOpenFolders names settings of a tool that another account could have made
-// for this one. Cargo looks in each folder above a project, up to the top of the
-// drive, and every account can make a folder there and files in it (MEASURED).
+// for this one. Cargo and Maven look in each folder above a project, up to the
+// top of the drive, and every account can make a folder there and files in it
+// (MEASURED).
 // So the drives of the home folder and of the working folder count. An account can
 // also make the folders of pip and uv in C:\ProgramData, whose own checks judge
 // them, but no file in C:\ProgramData itself, as the one of RubyGems (MEASURED).
@@ -495,5 +578,16 @@ func (c *runCtx) checkOpenFolders() {
 			}
 			c.limitGate("cargo publish-age gate", StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and cargo reads it for each project on that drive, before your own settings")
 		}
+		// Maven takes its own options from the nearest .mvn above a project, also
+		// which settings.xml it reads and which code it loads (MEASURED).
+		p := filepath.Join(top, ".mvn")
+		if c.kindOnWindows(p) == safefs.Missing {
+			continue
+		}
+		if h, err := c.opts.Resolver.OpenDir(p, c.opts.Policy); err == nil {
+			h.Close()
+			continue
+		}
+		c.limitGate("maven settings honored", StatusGAP, trust.Quote(p)+" is a folder that other accounts can change, and Maven takes options from it for each project on that drive that has no .mvn of its own, such as another settings.xml")
 	}
 }

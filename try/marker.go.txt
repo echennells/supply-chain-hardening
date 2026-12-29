@@ -1,0 +1,18 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Writes down how it was started, and says its own path.
+func main() {
+	f, err := os.OpenFile(`C:\marks\ran.txt`, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666)
+	if err == nil {
+		fmt.Fprintln(f, strings.Join(os.Args, " "))
+		f.Close()
+	}
+	p, _ := os.Executable()
+	fmt.Println(p)
+}
