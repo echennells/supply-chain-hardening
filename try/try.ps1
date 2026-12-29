@@ -1,8 +1,7 @@
-# The shared tests on Windows, over fake trees with owners and access lists.
+$env:PYTHONUTF8="1"
+python -B try/patch.py
 $env:CGO_ENABLED = '0'
-foreach ($p in './internal/trust', './internal/plan', './internal/composer', './internal/safefs', './internal/probe', './cmd/sch', './internal/verify') {
-  "=== PACKAGE $p"
-  go test -json -count=1 -timeout 8m $p 2>&1 | Out-File -Encoding utf8 out.json
-  python -B try/sum.py out.json
-}
-$global:LASTEXITCODE = 0
+go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch2\sch.exe ./cmd/sch
+"built: $LASTEXITCODE"
+go test ./internal/safefs 2>&1 | Select-Object -Last 5
+python -B try/try.py
