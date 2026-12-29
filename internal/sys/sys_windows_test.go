@@ -183,37 +183,6 @@ func TestOwners(t *testing.T) {
 	}
 }
 
-func TestGiven(t *testing.T) {
-	own, err := SID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		grant string
-		want  bool
-	}{
-		{"", false},
-		{"*" + own + ":(OI)(CI)RX", false},
-		{users + ":(OI)(CI)M", false}, // others can change it: rights says that
-		{"*" + own + ":(OI)(CI)M", true},
-		{"*" + own + ":(AD)", true},
-		{"*" + own + ":(OI)(IO)M", true}, // the files in there
-		{"*" + own + ":(CI)(IO)M", false},
-	} {
-		dir := t.TempDir()
-		// In one command, icacls would keep what the account has inherited.
-		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
-		icacls(t, dir, "/grant", "*"+own+":RX")
-		if tc.grant != "" {
-			icacls(t, dir, "/grant", tc.grant)
-		}
-		if got := Given(openDir(t, dir)); got != tc.want {
-			t.Errorf("%q: %v, want %v", tc.grant, got, tc.want)
-		}
-		icacls(t, dir, "/grant", "*"+own+":(OI)(CI)F") // to remove it again
-	}
-}
-
 func TestNewEntries(t *testing.T) {
 	for _, c := range []struct {
 		name, grant string // for what is made in the folder

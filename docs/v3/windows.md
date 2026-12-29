@@ -2,8 +2,8 @@
 
 On Windows `sch` protects the account that runs it. Nothing is written for all
 accounts yet, so no administrator is needed. A window that was opened as
-administrator changes nothing about that: `sch` still writes only the files of
-the account.
+administrator changes nothing about that: `sch` still writes only the files and
+variables of the account.
 
 Run these commands in the terminal where you use the tools, in PowerShell,
 the Command Prompt or Git Bash.
@@ -11,11 +11,17 @@ the Command Prompt or Git Bash.
 ```powershell
 .\sch.exe preflight
 .\sch.exe apply
-.\sch.exe verify
-.\sch.exe remove
 ```
 
-`preflight` shows what `apply` would do. `remove` puts back what was there.
+Now open a new terminal, and start your editor again. Programs that were open
+before do not have the variables that `apply` has set. In the new terminal:
+
+```powershell
+.\sch.exe verify
+```
+
+`preflight` shows what `apply` would do. `.\sch.exe remove` puts back what was
+there.
 
 ## Where the settings go
 
@@ -40,6 +46,35 @@ Git Bash and some company networks set a `HOME` that differs from
 session writes their files there as well. If `sch` cannot write there, it leaves
 them out and says so.
 
+<a id="variables"></a>
+`apply` also sets variables of your account. They go before the settings of a
+project (see [below](#what-a-project-can-change)). You see them in the window
+"Edit environment variables for your account", and Windows keeps them in
+`HKEY_CURRENT_USER\Environment`.
+
+| Variable | Value for 48 hours |
+|---|---|
+| `NPM_CONFIG_MIN_RELEASE_AGE` | `2` |
+| `NPM_CONFIG_ALLOW_GIT` | `none` |
+| `pnpm_config_minimum_release_age` | `2880` |
+| `pnpm_config_minimum_release_age_exclude` | `[]` |
+| `pnpm_config_minimum_release_age_strict` | `true` |
+| `POETRY_SOLVER_MIN_RELEASE_AGE` | `2` |
+| `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE` | `48 hours` |
+| `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE` | `deny` |
+| `COMPOSER_POLICY_COOLDOWN_PERIOD` | `172800` |
+| `COMPOSER_POLICY_COOLDOWN_BLOCK` | `1` |
+
+- If your npm is a version 11 that warns about one of npm's two names with each
+  command, `sch` leaves that one out.
+- A value of your own that is at least as strict stays, and so does one that is set
+  for all accounts. A weaker one is replaced, and `apply` says so. If `~/.npmrc` or
+  Poetry's file has a longer wait of your own, the variable gets that one.
+- `remove` puts back the old value with its type, or deletes the variable if there
+  was none. If you changed it after `apply`, it stays as it is, and `remove` says so.
+- `sch apply --env-layer=false` works without the variables. It takes them out if an
+  earlier `apply` set them. `--home-only` leaves them as they are.
+
 `sch` keeps its record in `%USERPROFILE%\.config\supply-chain-hardening`.
 Inside the record a path is written `/C/Users/ann`, which is `C:\Users\ann`.
 
@@ -53,17 +88,42 @@ the folder.
 
 ## What a project can change
 
-What `sch` writes are your defaults. A project that you clone can have settings
-of its own, and in most tools those win. It can shorten the wait or turn it off,
-for example with `min-release-age=0` in its `.npmrc`. Only pip and `gem install`
-take no such setting from a project.
-[This table](README.md#young-releases) names the setting for each tool, and
+The files that `sch` writes are your defaults. A project that you clone can have
+settings of its own, and in most tools those win. It can shorten the wait or
+turn it off, for example with `min-release-age=0` in its `.npmrc`.
+[This table](README.md#young-releases) names the setting for each tool.
+
+The [variables](#variables) go before such a setting. This is what a project can
+still do in a new terminal after `sch apply`:
+
+| Tool | A project cannot shorten the wait | It can still let a young release in with |
+|---|---|---|
+| npm 11.10 and later | `min-release-age`, `before` | `min-release-age-exclude`, in the npm versions that know it |
+| pnpm 11 and later | `minimumReleaseAge`, `minimumReleaseAgeExclude`, `minimumReleaseAgeStrict` | An older pnpm in `package.json` |
+| pnpm 10 | It reads no variable for this | All of its settings |
+| Poetry 2.4 and later | `min-release-age` | `min-release-age-exclude`, `min-release-age-exclude-source` |
+| Cargo 1.100 and later | `global-min-publish-age`, `incompatible-publish-age` | `min-publish-age` for one registry, for example `[registries.crates-io]`; an older Rust in `rust-toolchain.toml` |
+| Composer 2.11 and later | `period`, `block` and `false` for `cooldown` | `ignore`, `"policy": false` |
+| Yarn 4, Bun, Deno, uv, Bundler | `sch` sets no variable for them | See [the table](README.md#young-releases) |
+| pip, `gem install` | They take no such setting from a project | |
+
 `sch verify` names the files of that kind in the folder where you run it. Look at
 them before you install anything in a project that you do not know.
 
-On Linux and macOS a full `sch apply` also sets variables, which a project cannot
-change, for npm, pnpm 11 and later, Poetry and Cargo. On Windows `sch` does not
-do that yet.
+`verify` also says which variables the session has in which you run it. A terminal
+or an editor from before the last `apply` has none, or old ones, and hands these
+down to what it starts. The row "env layer propagation" is then GAP or WEAK. The
+rows of the tools show what holds in this session.
+
+To let one release in, use the command in [that table](README.md#young-releases).
+Those for npm, pnpm, Poetry, Cargo and Composer also work with the variables. In
+PowerShell a variable cannot stand before the command. Set it in a window of its
+own, and close that window afterwards:
+
+```powershell
+$env:POETRY_SOLVER_MIN_RELEASE_AGE = '0'
+poetry add NAME
+```
 
 ## Who can change a file
 
@@ -114,8 +174,9 @@ the value and not only the file, so it shows a GAP there.
 
 ## Not there yet
 
-- Settings for all accounts, and variables such as `COMPOSER_SKIP_SCRIPTS`.
-  The row "composer lifecycle scripts blocked" is therefore a GAP.
+- Settings for all accounts.
+- `COMPOSER_SKIP_SCRIPTS`, which the login script of Linux sets. The row
+  "composer lifecycle scripts blocked" is therefore a GAP.
 - Podman's settings.
 - Settings of tools whose folder, `%APPDATA%` or `%LOCALAPPDATA%`, is on a network
   share. `apply` leaves them out and says so, and `verify` shows a GAP.

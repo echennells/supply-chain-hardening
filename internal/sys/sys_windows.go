@@ -530,8 +530,7 @@ func permissions(mask uint32, dir bool) uint32 {
 }
 
 // Given reports whether the list of the folder fd names this account and lets it
-// change what is in there, or only the files, as where an administrator made the
-// folder for it.
+// change what is in there, as where an administrator made the folder for it.
 func Given(fd int) bool {
 	sd, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -541,9 +540,8 @@ func Given(fd int) bool {
 	if err != nil {
 		return true
 	}
-	files := func(flags uint8) bool { return here(flags) || flags&windows.OBJECT_INHERIT_ACE != 0 }
-	mask, err := allowed(acl, files, func(sid *windows.SID) bool { return uidOf(sid) == Self })
-	return err != nil || mask&(changesDir|changesFile) != 0
+	mask, err := allowed(acl, here, func(sid *windows.SID) bool { return uidOf(sid) == Self })
+	return err != nil || mask&(changesDir|addsToDir) != 0
 }
 
 // here leaves out what counts only for new entries.
