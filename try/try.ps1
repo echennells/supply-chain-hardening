@@ -1,8 +1,3 @@
-$env:CGO_ENABLED = '0'
-foreach ($p in './internal/sys', './internal/trust', './internal/safefs', './internal/probe', './cmd/sch') {
-  "=== PACKAGE $p"
-  go test -json -count=1 -timeout 8m $p 2>&1 | Out-File -Encoding utf8 out.json
-  python -B try/sum.py out.json
-}
-go test -count=1 -run 'Windows|Launcher|HomeDrive|Starters|Fuzz' ./internal/verify 2>&1 | Select-Object -Last 60
+'=== FuzzRawAccessList'; go test -count=1 -run '^$' -fuzz '^FuzzRawAccessList$' -fuzztime 420s -timeout 30m ./internal/sys 2>&1 | Select-Object -Last 45; Get-ChildItem -Recurse -File internal/sys/testdata/fuzz -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+'=== FuzzLauncherPython'; go test -count=1 -run '^$' -fuzz '^FuzzLauncherPython$' -fuzztime 420s -timeout 30m ./internal/verify 2>&1 | Select-Object -Last 45; Get-ChildItem -Recurse -File internal/verify/testdata/fuzz -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
 $global:LASTEXITCODE = 0
