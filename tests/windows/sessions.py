@@ -233,7 +233,8 @@ if hashlib.sha256(msi.read_bytes()).hexdigest() != MANAGER[1]:
     sys.exit("another file than expected")
 print("msiexec:", run("msiexec", "/i", str(msi), "/qn").returncode)
 env["PATH"] = r"C:\Program Files\PyManager;C:\Windows\System32"
-which = [run(c, "-c", "import sys; print(sys.executable)").stdout.strip() for c in ("py", "python")]
+(HOME / "which.py").write_text("import sys\nprint(sys.executable)\n")
+which = [run(env["COMSPEC"], "/d", "/c", f"{c} {HOME / 'which.py'}").stdout.strip() for c in ("py", "python")]
 print("py and python start", which)
 check(which[0] and which[0] == which[1], "py and python of the manager start the same Python")
 found = rows()[PIP]
