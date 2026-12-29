@@ -24,7 +24,7 @@ func userRun(t *testing.T, tr *testfs.Tree, env map[string]string, stub func(bin
 	if env == nil {
 		env = map[string]string{"PATH": "/usr/bin"}
 	}
-	rep := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: env, RunToolFn: stub})
+	rep := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: env, RunToolFn: askedBy(stub)})
 	assertCountInvariant(t, rep)
 	return rep
 }

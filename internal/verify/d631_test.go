@@ -178,7 +178,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 			mu.Lock()
 			seen[tool] = slices.Clone(env)
 			if s.ran != nil {
-				*s.ran = append(*s.ran, strings.TrimPrefix(bin, dir))
+				*s.ran = append(*s.ran, fixtureTool(strings.TrimPrefix(bin, dir)))
 			}
 			mu.Unlock()
 			a := fixtureAsked(asked(args))
@@ -197,7 +197,15 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	if s.modify != nil {
 		s.modify(&opts)
 	}
+	opts.RunToolFn = askedBy(opts.RunToolFn)
 	return Run(opts), seen
+}
+
+// askedBy gives a stub the name of the program as the fixture has it.
+func askedBy(stub func(string, []string, ...string) (string, bool)) func(string, []string, ...string) (string, bool) {
+	return func(bin string, env []string, args ...string) (string, bool) {
+		return stub(fixtureTool(bin), env, args...)
+	}
 }
 
 func parentDir(p string) string {
