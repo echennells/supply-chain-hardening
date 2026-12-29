@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -49,6 +50,7 @@ func (c *runCtx) readSessionPath() {
 	}
 	if c.looksHereFirst() && wd != "" {
 		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
+		c.cwdPath = c.opts.Resolver != nil && c.kindOnWindows(wd) == safefs.Symlink
 	}
 	for _, e := range strings.Split(raw, ":") {
 		switch {
@@ -68,6 +70,9 @@ func (c *runCtx) readSessionPath() {
 			c.cwdPath = true
 		default:
 			cl := filepath.Clean(e)
+			if goosWindows && c.opts.Resolver != nil && c.kindOnWindows(cl) == safefs.Symlink {
+				c.cwdPath = true // the shell can find a program there
+			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
 		}
 	}
@@ -117,6 +122,8 @@ func (c *runCtx) shellHitFrom(first int, name string, skip map[string]bool) (int
 		for _, p := range probe.ProgramFiles(p) {
 			if f, ok := c.shellFile(p, 0); ok && f.Exec {
 				return i, p, f
+			} else if !ok && c.leadsAway(p) {
+				c.cwdPath = true // the shell starts it, and what follows is about another
 			}
 		}
 	}
@@ -450,7 +457,7 @@ func (c *runCtx) pathVouched() bool {
 			return false
 		}
 	}
-	return true
+	return !c.cwdPath
 }
 
 // d66Rows are the rows a tool's check emits when findTool returns false.
