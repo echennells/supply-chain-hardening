@@ -1,4 +1,4 @@
-# On the port with the last repairs.
+# On the port with the last repairs of PATH and messages.
 name: The Linux tests on Windows with sch
 on:
   push:
