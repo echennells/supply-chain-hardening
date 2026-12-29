@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // Review 2E-zshenv-followup2-4: ZFU2d-1 (decision 58: a session variable
@@ -374,7 +376,7 @@ func TestD58_GoEnv(t *testing.T) {
 		{"GOENV, no such file", map[string]string{"GOENV": "/work/zzv-none/env"}, s.rows, []string{"GOENV"}},
 		{"GOENV, a path that cannot be examined", map[string]string{"GOENV": "/work/zzv-loop"}, s.rows, []string{"GOENV"}},
 		{"GOENV=off, toolchain set", map[string]string{"GOENV": "off", "GOTOOLCHAIN": "local"}, s.rows, []string{"GOENV"}},
-		{"go's own file", map[string]string{"GOENV": map[bool]string{false: "/home/u/.config/go/env", true: "/home/u/Library/Application Support/go/env"}[goosDarwin]}, nil, nil},
+		{"go's own file", map[string]string{"GOENV": map[bool]string{false: fixturePath("/home/u/.config/go/env"), true: "/home/u/Library/Application Support/go/env"}[goosDarwin]}, nil, nil},
 		{"goenv", map[string]string{"goenv": "/work/zzv-go/env"}, nil, nil},
 	})
 }
@@ -417,6 +419,7 @@ func TestD58_BunOptions(t *testing.T) {
 // hardened (MEASURED by review 2E-zshenv-followup2-4). CONTROL: on 8465114
 // the plain yarn's and pnpm's rows are a GAP with COREPACK_HOME set.
 func TestD58_CorepackHomeOnlyForAShim(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	yarnRows := []string{"yarn lifecycle scripts blocked", "yarn age gate"}
 	pnpmRows := []string{"pnpm age gate", "pnpm lifecycle scripts blocked", "pnpm exotic-dep blocking"}
 	env := map[string]string{"COREPACK_HOME": "/zzv/cp"}

@@ -1,13 +1,11 @@
 package verify
 
 import (
-	"errors"
 	filepath "path"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -51,8 +49,6 @@ func (c *runCtx) readSessionPath() {
 	}
 	if c.looksHereFirst() && wd != "" {
 		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
-		c.farHere = c.leadsAway(wd)
-		c.cwdPath = c.farHere
 	}
 	for _, e := range strings.Split(raw, ":") {
 		switch {
@@ -72,12 +68,6 @@ func (c *runCtx) readSessionPath() {
 			c.cwdPath = true
 		default:
 			cl := filepath.Clean(e)
-			if goosWindows {
-				// The shell can find a program on another machine, and Windows
-				// takes a dot from the end of a name that sch refuses.
-				_, err := c.shellLook(cl, 0)
-				c.cwdPath = c.cwdPath || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL)
-			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
 		}
 	}
@@ -125,12 +115,8 @@ func (c *runCtx) shellHitFrom(first int, name string, skip map[string]bool) (int
 			continue
 		}
 		for _, p := range probe.ProgramFiles(p) {
-			f, err := c.shellLook(p, 0)
-			if err == nil && f.Exec {
+			if f, ok := c.shellFile(p, 0); ok && f.Exec {
 				return i, p, f
-			}
-			if goosWindows && errors.Is(err, unix.ENOTSUP) {
-				c.cwdPath = true // the shell starts it, and what follows is about another
 			}
 		}
 	}
@@ -162,15 +148,11 @@ func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string
 // the start of the file (decision 67). Never on root's side: root's rules
 // judge every file with the strict trust policy.
 func (c *runCtx) shellFile(p string, n int) (trust.Peeked, bool) {
-	f, err := c.shellLook(p, n)
-	return f, err == nil
-}
-
-func (c *runCtx) shellLook(p string, n int) (trust.Peeked, error) {
 	if c.isRoot || c.opts.Resolver == nil {
-		return trust.Peeked{}, unix.ENOENT
+		return trust.Peeked{}, false
 	}
-	return c.opts.Resolver.Peek(p, n)
+	f, err := c.opts.Resolver.Peek(p, n)
+	return f, err == nil
 }
 
 // runPath is the path verify runs the shell's copy at p (found as f) by: p
@@ -468,7 +450,7 @@ func (c *runCtx) pathVouched() bool {
 			return false
 		}
 	}
-	return !c.cwdPath
+	return true
 }
 
 // d66Rows are the rows a tool's check emits when findTool returns false.

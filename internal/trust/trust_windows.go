@@ -23,7 +23,10 @@ func accountName(uid int) string {
 	return "another account"
 }
 
-func ownerNote(path, kind string, owner int64, mode uint32) string {
+func ownerNote(kind string, owner int64, mode uint32) string {
+	if owner == unix.NoOwners {
+		return kind + " on a drive without permissions, as FAT32 and exFAT are, where every account can change everything. sch keeps settings only on a drive that has them, such as NTFS or ReFS"
+	}
 	who := "another account"
 	switch owner {
 	case 0:
@@ -33,7 +36,7 @@ func ownerNote(path, kind string, owner int64, mode uint32) string {
 	}
 	note := kind + " of " + who
 	if mode&0o022 != 0 {
-		note += ", which other accounts can change; to see them: icacls " + Quote(path)
+		note += ", which other accounts can change"
 	}
 	return note
 }
@@ -78,17 +81,6 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 
 // readLinkFD reads the owner and the target of a link through one handle.
 func readLinkFD(dirfd int, name, path string) (string, Info, error) {
-	if dirfd == unix.Root { // a letter made with subst
-		var st unix.Stat_t
-		if err := unix.Fstatat(dirfd, name, &st, 0); err != nil {
-			return "", Info{}, lookupError(path, err)
-		}
-		target := unix.DriveTarget(name)
-		if !strings.HasPrefix(target, "/") {
-			return "", Info{}, failed(path, "leads to a place that is on no drive, such as another machine", unix.ENOTSUP)
-		}
-		return target, StatInfo(&st), nil
-	}
 	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", Info{}, lookupError(path, err)
