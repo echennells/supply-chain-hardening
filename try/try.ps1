@@ -1,6 +1,4 @@
-$env:CGO_ENABLED = '1'
-go test -race ./... 2>&1 | Out-File -Encoding utf8 out.txt
-Get-Content out.txt | Select-String -Pattern '^(ok|FAIL|---|panic|WARNING: DATA RACE|\s+---)' | Select-Object -First 150
-"--- times"
-Get-Content out.txt | Select-Object -Last 5
+bash tests/fuzz/smoke.sh
+"exit $LASTEXITCODE"
+Get-ChildItem -Recurse -File internal -Include * | Where-Object { $_.FullName -match 'testdata\\fuzz' } | ForEach-Object { $_.FullName; Get-Content $_.FullName }
 $global:LASTEXITCODE = 0
