@@ -426,6 +426,9 @@ def elsewhere():
     (HOME / "far/.npmrc").write_text("ignore-scripts=false\n")
     says = run(npm, "config", "get", "ignore-scripts", cwd=clone, HOME=there(HOME / "far")).stdout.strip()
     found = rows(clone, HOME=there(HOME / "far"))[NPM]
+    link(clone / "uv.toml", there(HOME / "far/uv.toml"))
+    named = json.loads(run(SCH, "verify", "--json", cwd=clone).stdout)["project_files"]
+    check("uv.toml" in json.dumps(named), "a project's settings file that is a link to another machine is named", named)
     check(says == "false" and found["status"] == "GAP" and "HOME" in found["detail"], f"npm says ignore-scripts={says}, and verify does not say another thing", found)
 
 

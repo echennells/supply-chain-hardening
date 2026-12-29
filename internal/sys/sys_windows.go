@@ -877,7 +877,13 @@ func KeepRights(dirfd int, name string, fd int, mode uint32) error {
 		return makeAlone(fd, mode, false)
 	}
 	if !own {
-		// Only the entries of the folder, which come back by themselves.
+		// Only the entries of the folder. The new file has them, or gets them back
+		// if it was made for the account alone.
+		if now, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION); err != nil {
+			return asUnix(err)
+		} else if control, _, err := now.Control(); err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+			return asUnix(err)
+		}
 		none, err := windows.SecurityDescriptorFromString("D:")
 		if err != nil {
 			return asUnix(err)
