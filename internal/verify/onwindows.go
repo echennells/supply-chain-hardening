@@ -731,10 +731,9 @@ func (c *runCtx) checkOpenFolders() {
 	}
 	var tops []string
 	for _, p := range places {
-		rest, full := strings.CutPrefix(p, "/") // a share has no top that others can add to
-		drive, _, _ := strings.Cut(rest, "/")
-		if full && drive != "" && !slices.Contains(tops, "/"+drive) {
-			tops = append(tops, "/"+drive)
+		p, full := strings.CutPrefix(p, "/")
+		if top, _, _ := strings.Cut("/"+p, "/"); full && !slices.Contains(tops, top) {
+			tops = append(tops, top)
 		}
 	}
 	for _, top := range tops {
