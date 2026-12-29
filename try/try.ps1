@@ -1,19 +1,15 @@
-"D: $((Get-Acl D:\).Sddl)"
-"C: $((Get-Acl C:\).Sddl)"
-# an ordinary account that makes folders in C:\
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser plain -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member plain
-New-Item -ItemType Directory -Force C:\t | Out-Null
-icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
-@'
-New-Item -ItemType Directory C:\.mvn, C:\.bundle, C:\node_modules, C:\other | Out-Null
-[IO.File]::WriteAllText('C:\.mvn\maven.config', "-s`nC:/other/settings.xml`n")
-[IO.File]::WriteAllText('C:\other\settings.xml', "<settings><mirrors><mirror><id>m</id><mirrorOf>*</mirrorOf><url>http://127.0.0.1:9/of-another-account</url></mirror></mirrors></settings>")
-[IO.File]::WriteAllText('C:\.bundle\config', "---`nBUNDLE_COOLDOWN: `"0`"`nBUNDLE_JOBS: `"3`"`n")
-whoami; Get-ChildItem C:\.mvn, C:\.bundle
-'@ | Set-Content C:\t\go.ps1
-$c = [pscredential]::new("$env:COMPUTERNAME\plain", $secret)
-Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
-Get-Content C:\t\out.txt
-python -B try/t4.py 2>&1
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+"--- installing"
+iex "& {$(irm get.scoop.sh)} -RunAsAdmin" 2>&1 | Select-Object -Last 2
+$env:PATH = "$HOME\scoop\shims;$env:PATH"
+scoop install uv fnm mise python nodejs-lts 2>&1 | Select-String 'was installed|rror' 
+winget install --id Volta.Volta --accept-package-agreements --accept-source-agreements --disable-interactivity --silent 2>&1 | Select-Object -Last 1
+winget install --id CoreyButler.NVMforWindows --accept-package-agreements --accept-source-agreements --disable-interactivity --silent 2>&1 | Select-Object -Last 1
+winget install --id Oven-sh.Bun --accept-package-agreements --accept-source-agreements --disable-interactivity --silent 2>&1 | Select-Object -Last 1
+winget install --id astral-sh.uv --accept-package-agreements --accept-source-agreements --disable-interactivity --silent 2>&1 | Select-Object -Last 1
+winget install --id 9NQ7512CXL7T --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 1
+python -m pip install -q pyenv-win --target "$HOME\.pyenv"
+[Environment]::GetEnvironmentVariables('Machine').GetEnumerator() | Where-Object Name -match 'NVM|VOLTA|PYENV' | ForEach-Object { "machine $($_.Name)=$($_.Value)" }
+[Environment]::GetEnvironmentVariables('User').GetEnumerator() | Where-Object Name -match 'NVM|VOLTA|PYENV|^PATH$' | ForEach-Object { "user $($_.Name)=$($_.Value)" }
+python -B try/t5.py 2>&1
