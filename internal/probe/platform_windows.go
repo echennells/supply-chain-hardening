@@ -389,11 +389,6 @@ func PlacesOf(home string, env map[string]string) Places {
 	if h := cleanAbsEnv(env["HOME"]); h != home {
 		p.Home = h
 	}
-	for _, name := range []string{"HOME", "CARGO_HOME", "COMPOSER_HOME", "GRADLE_USER_HOME", "XDG_CONFIG_HOME"} {
-		if env[name] != "" && cleanAbsEnv(env[name]) == "" {
-			p.Far = append(p.Far, name)
-		}
-	}
 	return p
 }
 
