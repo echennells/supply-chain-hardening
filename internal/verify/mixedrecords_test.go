@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -15,7 +15,6 @@ import (
 )
 
 func TestReferenceMixedRecords(t *testing.T) {
-	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	withZshenvLayer(t, false)
 	sys := root.RecordDir + "/" + root.RecordName
 	user := UserRecordPath("/home/u/.config")
@@ -56,7 +55,6 @@ func TestReferenceMixedRecords(t *testing.T) {
 }
 
 func TestReferenceExternalXDGRecords(t *testing.T) {
-	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	withZshenvLayer(t, false)
 	const outside = "/home/ux/config" // Shares a prefix with HOME, but is outside it.
 	const home = `{"schema":"sch.record/v1","intent":{"applied_at":"2026-12-06T00:00:00Z","release_age_hours":72,"home_only":true},"files":{}}`
