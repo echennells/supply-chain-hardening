@@ -503,7 +503,8 @@ func (c *runCtx) limitPy(checked, python string) {
 }
 
 // findPython is findTool for the Python that people start. Windows has a
-// stand-in for one that is not installed, which only leads to the Store.
+// stand-in for one that is not installed, which only leads to the Store, and the
+// one of Python's install manager may have none to start yet.
 func (c *runCtx) findPython() (virt, bin string, ok bool) {
 	if !goosWindows {
 		return c.findTool("python3")
@@ -519,7 +520,9 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 		if !ok {
 			continue
 		}
-		if f, there := c.shellFile(virt, 0); there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
+		f, there := c.shellFile(virt, 0)
+		_, starter := c.shellFile(filepath.Dir(virt)+"/pymanager.exe", 0)
+		if starter || there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
 			if _, ran := c.runTool(bin, c.childEnv, "--version"); !ran {
 				continue
 			}

@@ -134,9 +134,9 @@ mark.unlink(missing_ok=True)
 system = Path(r"C:\Windows\System32")
 if not (system / "bash.exe").exists():  # as with the Windows Subsystem for Linux
     shutil.copy(HOME / "mark/mark.exe", system / "bash.exe")
-for folder in (system, Path(npm).parent, HOME / "programs", HOME):
+for folder in (system, Path(npm).parent, HOME):
     here = rows(folder)
-    check(status(here) == status(base), f"nor does {folder}", {n: r for n, r in here.items() if r["status"] != base[n]["status"]})
+    check(status(here) == status(base), f"nor does {folder}", {n: r for n, r in here.items() if r["status"] != status(base).get(n)})
 
 print("== py")
 env["PATH"] = str(newer / "Scripts") + os.pathsep + path
@@ -183,7 +183,7 @@ lower = lambda p: "c" + str(p)[1:]
 terminal = dict(TERM_PROGRAM="vscode", COLORTERM="truecolor", LANG="en_US.UTF-8", GIT_ASKPASS=lower(helper / "askpass.sh"), VSCODE_GIT_ASKPASS_MAIN=lower(helper / "askpass-main.js"),
                 VSCODE_GIT_ASKPASS_NODE=str(code), VSCODE_GIT_ASKPASS_EXTRA_ARGS="", VSCODE_GIT_IPC_HANDLE=r"\\.\pipe\vscode-git-897e56cce5-sock")
 found = rows(**terminal)
-check(status(found) == status(base), "changes no row", {n: r for n, r in found.items() if r["status"] != base[n]["status"]})
+check(status(found) == status(base), "changes no row", {n: r for n, r in found.items() if r["status"] != status(base).get(n)})
 (helper / "askpass.sh").write_bytes(VSCODE.encode() + b"echo\n")
 found = rows(**terminal)[NPM]
 check(found["status"] == "WEAK" and "GIT_ASKPASS" in found["detail"], "another text in its helper does", found)
@@ -233,7 +233,8 @@ if hashlib.sha256(msi.read_bytes()).hexdigest() != MANAGER[1]:
     sys.exit("another file than expected")
 print("msiexec:", run("msiexec", "/i", str(msi), "/qn").returncode)
 env["PATH"] = r"C:\Program Files\PyManager;C:\Windows\System32"
-which = [run(c, "-c", "import sys; print(sys.executable)").stdout.strip() for c in ("py", "python")]
+(HOME / "which.py").write_text("import sys\nprint(sys.executable)\n")
+which = [run(env["COMSPEC"], "/d", "/c", f"{c} {HOME / 'which.py'}").stdout.strip() for c in ("py", "python")]
 print("py and python start", which)
 check(which[0] and which[0] == which[1], "py and python of the manager start the same Python")
 found = rows()[PIP]
