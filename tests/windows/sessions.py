@@ -129,7 +129,21 @@ found = rows(clone)[GRADLE]
 check(found["status"] == "GAP" and "java.exe" in found["detail"], "verify says so", found)
 found = rows(clone, JAVA_HOME=os.environ["JAVA_HOME"])[GRADLE]
 check(found["status"] == base[GRADLE]["status"], "not with JAVA_HOME", found)
-(clone / "java.exe").unlink()
+(clone / "java.exe").rename(clone / "java.exe.exe")
+mark.unlink(missing_ok=True)
+run(env["COMSPEC"], "/d", "/c", "gradle --version", cwd=clone)
+check(mark.exists(), "gradle runs the project's java.exe.exe too")
+found = rows(clone)[GRADLE]
+check(found["status"] == "GAP" and "java.exe" in found["detail"], "verify says so", found)
+(clone / "java.exe.exe").unlink()
+mark.unlink(missing_ok=True)
+# A folder that another account made for this one, as an administrator would.
+given = HOME / "given"
+given.mkdir()
+shutil.copy(HOME / "mark/mark.exe", given / "npm.exe")
+print(run("icacls", str(given), "/setowner", "SYSTEM").stdout.splitlines()[-1])
+found = rows(given)[NPM]
+check(found["status"] == "GAP" and not mark.exists(), "a folder that is somebody else's is still a project", found)
 mark.unlink(missing_ok=True)
 system = Path(r"C:\Windows\System32")
 if not (system / "bash.exe").exists():  # as with the Windows Subsystem for Linux
@@ -137,6 +151,15 @@ if not (system / "bash.exe").exists():  # as with the Windows Subsystem for Linu
 for folder in (system, Path(npm).parent, HOME):
     here = rows(folder)
     check(status(here) == status(base), f"nor does {folder}", {n: r for n, r in here.items() if r["status"] != status(base).get(n)})
+
+print("== a folder of the system with another npm than PATH has first")
+if (p := run(npm, "install", "-g", "--no-audit", "--no-fund", "--loglevel=error", "--prefix", str(HOME / "npm12"), "npm@12.2.3")).returncode:
+    sys.exit(p.stdout + p.stderr)
+usual, env["PATH"] = env["PATH"], str(HOME / "npm12") + os.pathsep + env["PATH"]
+shells = [run(*c, cwd=Path(npm).parent).stdout.strip() for c in ((env["COMSPEC"], "/d", "/c", "npm --version"), ("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "npm --version"))]
+found = rows(Path(npm).parent)["npm age gate"]
+check(shells[0] != shells[1] and found["status"] == "GAP" and "PowerShell" in found["detail"], f"npm is {shells[0]} at the Command Prompt and {shells[1]} in PowerShell, and verify says so", found)
+env["PATH"] = usual
 
 print("== py")
 env["PATH"] = str(newer / "Scripts") + os.pathsep + path
@@ -156,7 +179,11 @@ shutil.copy(HOME / "mark/mark.exe", clone / ".venv/Scripts/python.exe")
 found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
 check(not mark.exists(), "verify does not start it")
 check(found["status"] == "GAP" and "project directory" in found["detail"], "py takes the active environment of the project, which verify does not run", found)
+found = rows(clone, VIRTUAL_ENV=".venv")[PIP]
+check(found["status"] == "GAP" and not mark.exists(), "nor with a name that starts at the project", found)
 shutil.rmtree(clone / ".venv")
+found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
+check("VIRTUAL_ENV names" not in found["detail"], "an environment that is gone does not count", found)
 env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
 
 print("== a path with one slash at its start")
@@ -170,6 +197,9 @@ p = run(SCH, "apply", HOME="/c/" + str(HOME)[3:].replace("\\", "/"))
 note = next((l for l in (p.stdout + p.stderr).splitlines() if "HOME names it" in l), "")
 print(note)
 check(p.returncode == 0 and note, "apply leaves out a HOME where it cannot write, and says it", (p.stdout + p.stderr)[-900:])
+
+p = run(SCH, "apply", HOME="Z:\\ann")
+check(p.returncode == 0 and "HOME names it" in p.stdout + p.stderr, "nor does a drive that is not there stop it", (p.stdout + p.stderr)[-900:])
 
 print("== a terminal of VS Code")
 helper = HOME / "AppData/Roaming/Code/User/globalStorage/vscode.git/askpass/70789581cae28aa7"
@@ -239,6 +269,12 @@ print("py and python start", which)
 check(which[0] and which[0] == which[1], "py and python of the manager start the same Python")
 found = rows()[PIP]
 check(found["status"] != "N/A" and "another Python" not in found["detail"], "verify sees that", found)
+older = HOME / "older"
+if (p := run(which[1], "-m", "venv", str(older))).returncode or (p := run(str(older / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==25.0.1")).returncode:
+    sys.exit(p.stdout + p.stderr)
+versions = [run(env["COMSPEC"], "/d", "/c", f"{c} -m pip --version", VIRTUAL_ENV=str(older)).stdout.split()[1] for c in ("py", "python")]
+found = rows(VIRTUAL_ENV=str(older))[PIP]
+check(versions == ["25.0.1"] * 2 and found["status"] in ("GAP", "WEAK") and "another Python" in found["detail"], f"with VIRTUAL_ENV they start pip {versions}, and verify does not call that OK", found)
 for key in (r"HKLM\SOFTWARE\Python", r"HKCU\Software\Python", r"HKLM\SOFTWARE\WOW6432Node\Python"):
     run("reg", "delete", key, "/f")
 own = HOME / "AppData/Local/Python"
@@ -246,5 +282,11 @@ print("before:", own.exists())
 found = rows()[PIP]
 check(not own.exists(), "verify fetches no Python where there is none")
 check(found["status"] == "N/A", "and says that there is no pip", found)
+p = run("pymanager", "install", "3.14")
+env["PATH"] = str(own / "bin") + ";" + env["PATH"]
+starts = [run(env["COMSPEC"], "/d", "/c", c + " --version").stdout.split()[1:4] for c in ("pip", "python -m pip", "py -m pip")]
+print(starts)
+found = rows()[PIP]
+check(starts[0] == starts[1] == starts[2] and found["status"] == "OK", "with its folder of starters on PATH, all start the same pip, and the row is OK", found)
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)

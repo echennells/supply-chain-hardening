@@ -363,17 +363,18 @@ func (c *runCtx) looksHereFirst() bool {
 }
 
 // hereEntry is the working folder wd as the first place of the search. A window
-// of an administrator opens in System32, so a folder that only administrators can
-// change is none of a project, as in projectDir. Neither is one that is on PATH.
-func (c *runCtx) hereEntry(wd, path string) pathEntry {
-	clean := filepath.Clean(wd)
-	if c.opts.Resolver != nil && !c.projectDir(clean) {
-		onPath := slices.ContainsFunc(strings.Split(path, ":"), func(e string) bool { return strings.EqualFold(filepath.Clean(e), clean) })
-		h, err := c.opts.Resolver.OpenDir(clean, trust.Root())
-		if err == nil {
-			h.Close()
+// of an administrator opens in System32: a folder of Windows itself or of its
+// programs, which only administrators can change, is none of a project. Elsewhere
+// the owner of a folder says too little, as an administrator may have made it for
+// the account.
+func (c *runCtx) hereEntry(wd string) pathEntry {
+	clean, usual := filepath.Clean(wd), probe.SystemFolders()
+	for _, dir := range []string{usual["SYSTEMROOT"], usual["PROGRAMFILES"], usual["PROGRAMFILES"] + " (x86)"} {
+		if c.opts.Resolver == nil || !samePath(clean, dir) && !within(clean, dir) {
+			continue
 		}
-		if onPath || err == nil {
+		if h, err := c.opts.Resolver.OpenDir(clean, trust.Root()); err == nil {
+			h.Close()
 			return pathEntry{dir: clean, clean: clean, here: true}
 		}
 	}
@@ -404,7 +405,12 @@ func (c *runCtx) limitGradleJava() {
 	if !c.looksHereFirst() || c.env["JAVA_HOME"] != "" || len(c.pathEntries) == 0 || !c.pathEntries[0].here || !c.pathEntries[0].project {
 		return
 	}
-	if f, ok := c.shellFile(strings.TrimSuffix(c.pathEntries[0].dir, "/")+"/java.exe", 0); ok && f.Info.IsRegular() {
+	java := strings.TrimSuffix(c.pathEntries[0].dir, "/") + "/java.exe"
+	f, ok := c.shellFile(java, 0)
+	if ok = ok && f.Info.IsRegular(); !ok {
+		_, _, ok = c.startsHere(java) // java.exe.bat too (MEASURED)
+	}
+	if ok {
 		c.limitGate("gradle HTTPS-only repos", StatusGAP, d66Detail("gradle with java.exe", fromHere))
 	}
 }
@@ -415,7 +421,7 @@ func (c *runCtx) checkFarFolders() {
 	if !goosWindows {
 		return
 	}
-	for name, tools := range map[string][]string{"APPDATA": {"uv ", "go "}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}} {
+	for name, tools := range map[string][]string{"APPDATA": {"uv ", "go ", "composer plugin execution blocked"}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}} {
 		if v := c.env[name]; v == "" || probe.CleanAbsEnv(v) != "" {
 			continue
 		}
@@ -438,10 +444,20 @@ func (c *runCtx) pyPython() (virt, bin, where string) {
 	if !ok || where != "" {
 		return "", "", where
 	}
-	if v := probe.CleanAbsEnv(c.env["VIRTUAL_ENV"]); v != "" && c.projectDir(v) {
-		return "", "", "py starts the Python that VIRTUAL_ENV names, in a project directory; verify does not run project code (decision 66)"
+	env := slices.Clone(c.childEnv)
+	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM"} {
+		if v := c.env[name]; v != "" {
+			env = append(env, name+"="+v)
+		}
 	}
-	virt = c.startedPython(py)
+	switch active, ours := c.activeEnv(); {
+	case active == "":
+	case !ours:
+		return "", "", "py starts the Python that VIRTUAL_ENV names, in a project directory or on a network share; verify does not run project code (decision 66)"
+	default:
+		env = append(env, "VIRTUAL_ENV="+active)
+	}
+	virt = c.startedPython(py, env)
 	f, there := c.shellFile(virt, 0)
 	switch {
 	case !pythonPath(virt) || !there || !f.Exec:
@@ -452,18 +468,30 @@ func (c *runCtx) pyPython() (virt, bin, where string) {
 	return virt, c.runPath(virt, f), ""
 }
 
+// activeEnv is the environment that VIRTUAL_ENV names, where it has a Python, and
+// whether verify may start that one. py takes a name without a drive from the
+// working folder.
+func (c *runCtx) activeEnv() (dir string, ours bool) {
+	v := strings.ReplaceAll(c.env["VIRTUAL_ENV"], `\`, "/")
+	if v == "" {
+		return "", false
+	}
+	if strings.HasPrefix(v, "//") {
+		return v, false
+	}
+	if !strings.HasPrefix(v, "/") {
+		v = c.opts.WorkDir + "/" + v
+	}
+	v = filepath.Clean(v)
+	if _, there := c.shellFile(v+"/"+envBin+"/python.exe", 0); !there {
+		return "", false
+	}
+	return v, !c.projectDir(v)
+}
+
 // startedPython is the Python that the program bin starts: bin itself, or the one
 // that a starter such as py picks.
-func (c *runCtx) startedPython(bin string) string {
-	env := slices.Clone(c.childEnv)
-	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM"} {
-		if v := c.env[name]; v != "" {
-			env = append(env, name+"="+v)
-		}
-	}
-	if v := probe.CleanAbsEnv(c.env["VIRTUAL_ENV"]); v != "" && !c.projectDir(v) {
-		env = append(env, "VIRTUAL_ENV="+v)
-	}
+func (c *runCtx) startedPython(bin string, env []string) string {
 	out, ran := c.runTool(bin, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
 	if !ran {
 		return ""
@@ -495,7 +523,8 @@ func (c *runCtx) limitPy(checked, python string) {
 		return
 	}
 	if f, ok := c.shellFile(python, 0); ok && f.Exec {
-		if own := c.startedPython(c.runPath(python, f)); own != "" && (samePath(virt, own) || !c.otherPython(virt, own)) {
+		// Asked as its pip was, without the variables that py follows.
+		if own := c.startedPython(c.runPath(python, f), c.childEnv); own != "" && (samePath(virt, own) || !c.otherPython(virt, own)) {
 			return
 		}
 	}
@@ -546,8 +575,15 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 
 // launcherPython is the Python that path starts, a pip.exe or poetry.exe as pip
 // makes them: a program with the first line of the script and a zip archive at
-// its end. It is "" for any other, such as one that uv made.
+// its end. Python's install manager writes the name in a file beside its own. It
+// is "" for any other, such as one that uv made.
 func (c *runCtx) launcherPython(path string) string {
+	if f, ok := c.shellFile(path+".__target__", 4096); ok && f.Info.IsRegular() {
+		if py := unix.FromNative(strings.TrimSpace(string(f.Head))); pythonPath(py) {
+			return py
+		}
+		return ""
+	}
 	f, ok := c.shellFile(path, 1<<19)
 	if !ok || int64(len(f.Head)) != f.Info.Size {
 		return ""
