@@ -1,4 +1,4 @@
-# On the port with everything merged.
+# On the port with the last repairs.
 name: The Linux tests on Windows with sch
 on:
   push:
