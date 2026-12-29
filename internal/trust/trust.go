@@ -312,6 +312,11 @@ type Resolver struct {
 	idmapCache        map[idmapKey]idmapEntry
 	outsideAccepted   map[string]bool
 	outsideUnverified map[string]bool
+
+	drivesOnce sync.Once
+	drives     []string // see WindowsDrive
+	folderMu   sync.Mutex
+	folders    map[string]map[string]bool // see notOnDrive
 }
 
 // OutsideAcceptedDirs returns sorted paths accepted under decision 17/21 after
@@ -711,6 +716,9 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
+	if r.WindowsDrive(f.path) {
+		return info, refuse(f.path, "on a drive of Windows, whose real access rights WSL does not show", info)
+	}
 	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
 		return info, err
 	}
