@@ -1,0 +1,31 @@
+name: Windows measurements
+on:
+  push:
+    branches: ['windows/measurements']
+permissions:
+  contents: read
+jobs:
+  trace:
+    name: "Files read (${{ matrix.group }})"
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [js, py, more, jvm]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Tools
+        shell: pwsh
+        run: ./setup.ps1 ${{ matrix.group }}
+      - name: Trace
+        shell: pwsh
+        run: python -B trace.py ${{ matrix.group }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trace-${{ matrix.group }}
+          path: C:\result.json
+          if-no-files-found: ignore
