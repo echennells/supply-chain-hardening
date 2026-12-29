@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	filepath "path"
@@ -155,15 +156,24 @@ var lists = map[string]bool{
 
 // ourEnv writes the names of variables in capitals, since case means nothing
 // to Windows, except npm's and pnpm's, which those look for in any case. It
-// writes full paths as sch does, and lists of them with colons.
+// writes full paths as sch does, and lists of them with colons. Git Bash can
+// hand down a name in two spellings. The one in capitals counts here, or else
+// the first in the order of the letters.
 func ourEnv(env map[string]string) map[string]string {
+	if env == nil {
+		return nil
+	}
 	out := make(map[string]string, len(env))
-	for k, v := range env {
+	for _, k := range slices.Sorted(maps.Keys(env)) { // capitals come first
+		v := env[k]
 		if k == "" || k[0] == '=' {
 			continue // the folder of each drive, which cmd.exe keeps there
 		}
 		if l := strings.ToLower(k); !strings.HasPrefix(l, "npm_") && !strings.HasPrefix(l, "pnpm_") {
 			k = strings.ToUpper(k)
+		}
+		if _, twice := out[k]; twice {
+			continue
 		}
 		if lists[k] {
 			var dirs []string
@@ -184,14 +194,9 @@ func ourEnv(env map[string]string) map[string]string {
 // fromSession is unix.FromNative for a value of the session. One that starts with
 // a single slash is a folder on the drive of the working folder to each program
 // here (/c/Users is C:\c\Users), and must not count as sch's way to write C:\Users.
-// One with two is on another machine, and Git Bash writes it //server/share.
 func fromSession(v string) string {
-	slash := func(n int) bool { return len(v) > n && (v[n] == '/' || v[n] == '\\') }
-	if !slash(0) {
+	if v == "" || v[0] != '/' && v[0] != '\\' || len(v) > 1 && (v[1] == '/' || v[1] == '\\') {
 		return unix.FromNative(v)
-	}
-	if slash(1) {
-		return `\\` + v[2:]
 	}
 	wd, _ := os.Getwd()
 	if wd = unix.FromNative(wd); !strings.HasPrefix(wd, "/") || len(wd) < 2 {
@@ -393,9 +398,6 @@ func PlacesOf(home string, env map[string]string) Places {
 	}
 	if h := cleanAbsEnv(env["HOME"]); h != home {
 		p.Home = h
-		if h == "" {
-			p.HomeAway = env["HOME"]
-		}
 	}
 	return p
 }
