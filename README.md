@@ -5,67 +5,26 @@ reports what the installed tools actually enforce and records changes for
 removal. This branch is under development. The [v3 guide](docs/v3/README.md)
 describes the implemented features and current limits.
 
-## Quick start
+## Start on an ordinary Linux machine
 
-These steps protect your own account on Linux and macOS and need no `sudo`. For
-Windows see [its own quick start](docs/v3/windows.md#quick-start).
+Build from a trusted checkout with Go 1.25.14 using `make build`.
+Choose the scope that matches your account. Review the preview before
+applying changes.
 
-**1. Download.** Look for the newest version that begins with `v3` on the
-[releases page](https://github.com/echennells/supply-chain-hardening/releases)
-and put it in the place of `vX.Y.Z`. The other files are `sch-linux-arm64`,
-`sch-darwin-arm64` (a Mac with Apple silicon) and `sch-darwin-amd64` (a Mac with
-Intel).
+### Personal installation without sudo
 
-```sh
-mkdir -p ~/sch && cd ~/sch
-url=https://github.com/echennells/supply-chain-hardening/releases/download/vX.Y.Z
-curl -fLO "$url/sch-linux-amd64"
-```
-
-**2. Check the file.** This must print the name of the file and `OK`. If it does
-not, delete the file. On a Mac write `shasum -a 256` in the place of `sha256sum`.
+Run these commands as the account that uses the tools.
 
 ```sh
-curl -fLO "$url/SHA256SUMS"
-sha256sum --ignore-missing -c SHA256SUMS
-```
-
-The signature says more: that GitHub built the file from this repository. If you
-have GitHub's program `gh` (2.56 or later), look at that too. It must say that the
-verification succeeded. You need no account. An older `gh` stops with an error, also
-for a good file.
-
-```sh
-curl -fLO "$url/attestation.json"
-gh attestation verify sch-linux-amd64 -R echennells/supply-chain-hardening --bundle attestation.json
-```
-
-**3. Look, then apply.** `preflight` shows what `apply` would do and changes nothing.
-
-```sh
-mv sch-linux-amd64 sch && chmod +x sch
 ./sch preflight --home-only
 ./sch apply --home-only
+./sch verify
 ```
 
-**4. Open a new terminal and verify.** Run this as the account that uses the tools.
-[What the results mean](#reading-results) is below.
+To remove just your personal changes, use `./sch remove --home-only`.
+This leaves the system installation in place.
 
-```sh
-~/sch/sch verify
-```
-
-**5. Undo it**, if you want to. This puts back what was there and leaves a system
-installation alone.
-
-```sh
-~/sch/sch remove --home-only
-```
-
-You can also build `sch` yourself, from a checkout that you trust, with Go 1.25.14
-and `make build`. The result is `./sch`.
-
-## Full installation
+### Full installation
 
 A full install includes shared system settings. The privileged steps
 require a root-owned copy of the same build in a trusted directory.
@@ -89,13 +48,10 @@ before switching scopes.
 can affect other accounts and projects. An agent running on a computer
 does not by itself require this option.
 
-## Windows
+### Windows
 
 On Windows `sch` protects the account that runs it. There is no installation for
 all accounts yet. See [sch on Windows](docs/v3/windows.md).
-
-If you also use WSL, install the `sch` of Linux in each distribution too. See
-[sch and WSL](docs/v3/wsl.md).
 
 ## Reading results
 

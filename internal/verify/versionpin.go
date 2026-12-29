@@ -13,10 +13,10 @@ import (
 // upward calls f for the working directory and each folder above it, until f
 // says that it is done.
 func (c *runCtx) upward(f func(dir string) (done bool)) {
-	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
+	if c.projects == nil || !strings.HasPrefix(c.projects.WorkDir, "/") {
 		return
 	}
-	dir := filepath.Clean(c.projects.SearchFrom)
+	dir := filepath.Clean(c.projects.WorkDir)
 	for range 64 {
 		if f(dir) || dir == "/" {
 			return
@@ -54,7 +54,7 @@ func (c *runCtx) yarnPathAsked() (text, file string, err error) {
 		return "", "", nil
 	}
 	c.upward(func(dir string) bool {
-		if dir == filepath.Clean(c.opts.Home) || goosWindows && c.projects.AtHome(dir) {
+		if dir == filepath.Clean(c.opts.Home) {
 			return false // the person's own file: verify asked that Yarn
 		}
 		p := filepath.Join(dir, ".yarnrc.yml")
