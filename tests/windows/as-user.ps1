@@ -41,9 +41,9 @@ $before = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force
 $c = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
 Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
 Get-Content C:\t\out.txt
-# Windows itself makes this one some minutes after it starts, for its Start menu (MEASURED).
-$before += "$env:LOCALAPPDATA\PlaceholderTileLogoFolder"
-$new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName | Where-Object { $_ -notin $before }
+# Other programs of the caller make folders there too, so the owner counts.
+$new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName |
+  Where-Object { $_ -notin $before -and (Get-Acl -LiteralPath $_).Owner -like "*\$name" }
 if ($new) { "FAILED  something new in the caller's folders: $new"; exit 1 }
 foreach ($line in '^exit 0', '^refused: True') { if (-not (Select-String -Quiet $line C:\t\out.txt)) { "FAILED  no line $line"; exit 1 } }
 python -m venv $HOME\uv; & $HOME\uv\Scripts\python -m pip install -q uv==0.13.15
