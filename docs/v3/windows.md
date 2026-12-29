@@ -51,20 +51,6 @@ signed ones, and with this source such a package stops the restore (NU3004). All
 nuget.org in the same versions, signed. Only a restore without a network needs
 the folder.
 
-## What a project can change
-
-What `sch` writes are your defaults. A project that you clone can have settings
-of its own, and in most tools those win. It can shorten the wait or turn it off,
-for example with `min-release-age=0` in its `.npmrc`. Only pip and `gem install`
-take no such setting from a project.
-[This table](README.md#young-releases) names the setting for each tool, and
-`sch verify` names the files of that kind in the folder where you run it. Look at
-them before you install anything in a project that you do not know.
-
-On Linux and macOS a full `sch apply` also sets variables, which a project cannot
-change, for npm, pnpm 11 and later, Poetry and Cargo. On Windows `sch` does not
-do that yet.
-
 ## Who can change a file
 
 The rule is the one of Linux and macOS: `sch` reads settings, starts programs
