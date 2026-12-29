@@ -1,144 +1,140 @@
-# PATH spellings and folder names: what each shell starts, and what verify takes. Also npm's global file from the environment.
+# sch in sessions with an unusual PATH, an npm prefix from the environment, and files with access entries of their own.
 $ErrorActionPreference = 'Continue'
 $utf8 = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText("$PWD\internal\probe\zz_windows_test.go", @'
-package probe
+New-Item -ItemType Directory -Force C:\t, C:\marks | Out-Null
+icacls C:\marks /grant '*S-1-1-0:(OI)(CI)M' | Out-Null
+[IO.File]::WriteAllText('C:\t\mark.go', @'
+package main
 
 import (
-	"path/filepath"
-	"testing"
-
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
-	"github.com/echennells/supply-chain-hardening/internal/trust"
-)
-
-func TestZZGlobals(t *testing.T) {
-	home := t.TempDir()
-	own := unix.FromNative(home)
-	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
-	put(t, filepath.Join(home, ".npmrc"), "fund=false\r\n")
-	for _, raw := range []map[string]string{
-		{"npm_config_prefix": home + `\g`}, {"NPM_CONFIG_PREFIX": home + `\g`}, {"PREFIX": home + `\g`},
-		{"npm_config_globalconfig": home + `\g\npmrc`}, {"NPM_CONFIG_GLOBALCONFIG": home + `\g\npmrc`},
-		{"npm_config_prefix": `${AppData}\g`, "APPDATA": home},
-	} {
-		env := ourEnv(raw)
-		t.Logf("home %s; session %v; as sch has it %v; global files %q", own, raw, env, search.namedGlobals(own, env))
-	}
-}
-'@, $utf8)
-[IO.File]::WriteAllText("$PWD\internal\verify\zz_windows_test.go", @'
-package verify
-
-import (
-	"encoding/json"
+	"fmt"
 	"os"
-	"testing"
-
-	"github.com/echennells/supply-chain-hardening/internal/probe"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"strings"
 )
 
-func TestZZPaths(t *testing.T) {
-	data, err := os.ReadFile(os.Getenv("ZZ_IN"))
-	if err != nil {
-		t.Skip()
-	}
-	var in map[string]string
-	if err := json.Unmarshal(data, &in); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string][]string{}
-	for name, path := range in {
-		t.Setenv("PATH", path)
-		c, _ := windowsRun(t, probe.UserEnv())
-		c.env["NODEFAULTCURRENTDIRECTORYINEXEPATH"] = "1"
-		c.projects = probe.NewProjectPaths(c.opts.Resolver, c.opts.Home, "/C/none")
-		c.rootHost = "/"
-		c.readSessionPath()
-		virt, _, where := c.sessionCopy("npm")
-		away := ""
-		if c.cwdPath {
-			away = "PATH not vouched"
-		}
-		out[name] = []string{unix.Native(virt), where, away}
-	}
-	data, _ = json.Marshal(out)
-	os.WriteFile(os.Getenv("ZZ_OUT"), data, 0o600)
+func main() {
+	exe, _ := os.Executable()
+	os.WriteFile(fmt.Sprintf(`C:\marks\%d.txt`, os.Getpid()), []byte(os.Getenv("USERNAME")+" started "+exe+" "+strings.Join(os.Args[1:], " ")), 0o666)
 }
 '@, $utf8)
+go build -o C:\t\mark.exe C:\t\mark.go
+icacls C:\t /grant 'Users:(OI)(CI)RX' /T | Out-Null
+# One line of the program written another way, to compare.
+Copy-Item internal\probe\scripts.go C:\t\scripts.go.txt
+$s = [IO.File]::ReadAllText("$PWD\internal\probe\scripts.go")
+$n = $s.Replace('add(strings.TrimPrefix(l, "npm_config_"), env[k])', 'add(strings.TrimPrefix(l, "npm_config_"), unix.Native(env[k]))').Replace('add("prefix", env["PREFIX"])', 'add("prefix", unix.Native(env["PREFIX"]))')
+"changed: $($n -ne $s)"
+[IO.File]::WriteAllText("$PWD\internal\probe\scripts.go", $n)
+go build -o C:\sch\sch-other.exe ./cmd/sch
+[IO.File]::WriteAllText("$PWD\internal\probe\scripts.go", $s)
+# A second ordinary account makes a folder at the top of the drive.
+$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+New-LocalUser second -Password $secret | Out-Null; Add-LocalGroupMember -Group Users -Member second
+$c = [pscredential]::new("$env:COMPUTERNAME\second", $secret)
+Start-Process cmd.exe -Credential $c -WorkingDirectory C:\ -Wait -ArgumentList '/d /c "mkdir C:\dev & copy C:\t\mark.exe C:\dev\node.exe"'
+New-Item -ItemType Directory 'C:\dev;v2' | Out-Null
+icacls 'C:\dev;v2' /inheritance:r /grant "$($env:USERNAME):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+"owner of C:\dev: $((Get-Acl C:\dev).Owner); of C:\dev;v2: $((Get-Acl -LiteralPath 'C:\dev;v2').Owner)"
+icacls C:\dev
 [IO.File]::WriteAllText("$PWD\zz.py", @'
-import json, os, subprocess, sys, tempfile
+import glob, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
-B = "\\"
-top = Path(tempfile.mkdtemp()).resolve()
-SYS = os.environ["SystemRoot"] + r"\System32"
-PS5 = SYS + r"\WindowsPowerShell\v1.0\powershell.exe"
-PS7 = r"C:\Program Files\PowerShell\7\pwsh.exe"
-long = lambda p: B*2 + "?" + B + str(p)
-def make(folder, label):
-    os.makedirs(long(folder), exist_ok=True)
-    with open(long(folder) + r"\npm.cmd", "w") as f: f.write("@echo " + label + "\r\n")
-    return str(folder)
-make(top / "b", "b"); make(top / "a", "a")
-b, a = str(top / "b"), str(top / "a")
-paths = {}
-def case(name, entry, more=None): paths[name] = entry + ";" + (more or b) + ";" + SYS
-names = {"brackets": "a[1]", "bracket front": "[a]", "open bracket": "a[1", "and": "a&b", "caret": "a^b", "percent": "a%TEMP%b", "one percent": "a%b", "bang": "a!b", "parens": "a(1)", "comma": "a,b", "equals": "a=b", "plus": "a+b",
-  "apostrophe": "a'b", "backtick": "a`b", "dollar": "a$b", "dollar home": "a$HOME", "hash": "a#b", "at": "a@b", "tilde": "a~1", "braces": "a{b}", "umlaut": "\u00e4\u00f6", "polish": "\u0141uk", "japanese": "\u65e5\u672c", "emoji": "\U0001f600",
-  "nfd": "e\u0301x", "zero width inside": "a\u200bb", "space first": " a", "dot first": ".a", "two dots inside": "a..b", "minus": "-a", "nbsp inside": "a\u00a0b", "nbsp last": "a\u00a0", "ideographic space last": "a\u3000", "control": "a\u0001b" if False else "a_b"}
-for k, n in names.items():
-    try: case("name " + k, make(top / n, "x"))
-    except OSError as e: print("cannot make", k, e)
-for k, n in {"middle space last": "m ", "middle dot last": "n."}.items():
-    try: case("name " + k, make(str(top) + B + n + B + "bin", "x"))
-    except OSError as e: print("cannot make", k, e)
-for n in (230, 240, 246, 247, 250, 255, 258, 262, 300):
-    d = str(top)
-    while len(d) < n - 1: d += B + "x" * min(100, n - len(d) - 1)
-    case(f"name long {len(d)}", make(d, "x"))
-make(top / "s;t", "s"); make(top / "s", "p")
-case("semicolon in quotes", f'"{top}\\s;t"'); case("semicolon, a part in quotes", f'{top}\\"s;t"'); case("semicolon quoted sign", f'{top}\\s";"t'); case("semicolon plain", f'{top}\\s;t')
-case("quote pair over two", f'"{a};{b}"', a); case("quote pair over two then", f'"{top}\\none;{a}"')
-for k, e in {"dot": a + r"\.", "dotdot": a + r"\..\a", "dots": a + "..", "dots3": a + "...", "space dot": a + " .", "dot space": a + ". ", "slash": a + "/", "slashes": a.replace(B, "/"), "small": a.lower(), "drive small": a[0].lower() + a[1:],
-  "double back": a.replace(B, B*2), "open quote": '"' + a, "close quote": a + '"', "stray before": 'C:\\x";' + a, "stray front before": '"C:\\x;' + a, "stray alone before": '";' + a, "stray before, pair": 'C:\\x";"' + a + '"', "empty pair before": '"";' + a,
-  "empty pair glued": '""' + a, "two pairs glued": '"""' + a + '"', "pair with space before": '" ";' + a, "empties": ";;" + a, "dev ?": long(a), "dev .": B*2 + "." + B + a, "dev ? slashes": "//?/" + a.replace(B, "/"), "dev quoted": '"' + long(a) + '"',
-  "unc dev": r"\\?\UNC\localhost\C$" + a[2:], "unc": r"\\localhost\C$" + a[2:], "unc quoted": r'"\\localhost\C$' + a[2:] + '"', "unc space": r" \\localhost\C$" + a[2:], "rooted": a[2:], "rooted slashes": a[2:].replace(B, "/"), "rooted space": " " + a[2:], "nt": r"\??" + B + a,
-  "star": a[:-1] + "*", "question": a[:-1] + "?", "stream": a + "::$INDEX_ALLOCATION", "stream i30": a + ":$I30:$INDEX_ALLOCATION", "space front": " " + a, "space behind": a + " ", "space quote": ' "' + a + '"', "quote space": '"' + a + ' "', "quote behind space": '"' + a + '" ', "quote slash": '"' + a + B + '"',
-  "2003 front": "\u2003" + a, "3000 front": "\u3000" + a, "3000 behind": a + "\u3000", "85 front": "\u0085" + a, "85 behind": a + "\u0085", "180e front": "\u180e" + a, "180e behind": a + "\u180e", "feff behind": a + "\ufeff", "200b behind": a + "\u200b", "1f front": "\u001f" + a, "1f behind": a + "\u001f", "01 behind": a + "\u0001", "cr behind": a + "\r",
-  "202f behind": a + "\u202f", "2028 behind": a + "\u2028", "00ad front": "\u00ad" + a, "single quotes": "'" + a + "'", "drive no slash": a[:2] + a[3:], "provider": "Microsoft.PowerShell.Core\\FileSystem::" + a, "file": "file:///" + a.replace(B, "/"), "twice": f'"{a}";"{a}"', "comma": a + "," + b}.items(): case("way " + k, e)
-# Two ways one after the other: the first shell passes over one, the second over the other.
-c_ = make(top / "c", "c")
-paths["two ways"] = f'"{a}"; {c_};{b};{SYS}'; paths["two ways same"] = f'"{a}"; {a};{b};{SYS}'; paths["two ways, plain same behind"] = f'"{a}"; {a};{a};{b};{SYS}'
-# A folder that may be passed through and not listed, and links.
-shut = make(top / "shut", "x"); subprocess.run(["icacls", shut, "/deny", os.environ["USERNAME"] + ":(RD)"], capture_output=True); case("not listed", shut)
-subprocess.run(["cmd", "/c", "mklink", "/J", str(top / "jn"), a], capture_output=True); case("junction", str(top / "jn")); case("junction same behind", f'"{a}"', str(top / "jn") + ";" + b)
-(top / "in.json").write_text(json.dumps(paths))
-env = {k: v for k, v in os.environ.items()}
-p = subprocess.run(["go", "test", "-count=1", "-run", "TestZZPaths", "./internal/verify"], env={**env, "ZZ_IN": str(top / "in.json"), "ZZ_OUT": str(top / "out.json")}, capture_output=True, text=True); print(p.stdout[-500:], p.stderr[-2000:])
-said = json.loads((top / "out.json").read_text(encoding="utf-8"))
-base = {k: v for k, v in env.items() if k.upper() != "PATH"}
-def ask(cmd, path):
-    try: r = subprocess.run(cmd, env={**base, "PATH": path, "NoDefaultCurrentDirectoryInExePath": "1"}, cwd=str(top.parent), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-    except Exception as e: return "error " + type(e).__name__
-    return (r.stdout.split() or ["-"])[0]
-label = {}
-for name, path in paths.items():
-    got = {"cmd": ask([SYS + r"\cmd.exe", "/d", "/c", "npm"], path), "ps5": ask([PS5, "-NoProfile", "-Command", "npm"], path), "ps7": ask([PS7, "-NoProfile", "-Command", "npm"], path)}
-    virt, where, away = said[name]
-    mine = "-"
-    if virt:
-        try: mine = open(long(virt)).read().split()[1]
-        except OSError as e: mine = "?" + str(e)
-    shells = set(got.values()) - {"-"}
-    grade = "gap" if where else away or "asks " + mine
-    bad = ""
-    if not where and not away and shells - {mine}: bad = "  <<<<< another copy"
-    if where and len(shells) < 2: bad = "  (gap, though the shells take one: " + " ".join(shells) + ")"
-    print(ascii(f"{name:32} {got}  verify: {grade}")[1:-1], bad, flush=True)
+SCH, OTHER = r"C:\sch\sch.exe", r"C:\sch\sch-other.exe"
+HOME = Path(os.environ["USERPROFILE"])
+KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
+env = {k.upper(): v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
+PIP, NPM = "pip native age gate", "npm lifecycle scripts blocked"
+PS = env["SYSTEMROOT"] + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+SYS = env["SYSTEMROOT"] + r"\System32"
+def run(*cmd, cwd=HOME, **more):
+    return subprocess.run(cmd, cwd=cwd, env={**env, **more}, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+def rows(sch=SCH, **more):
+    t = time.time(); p = run(sch, "verify", "--json", **more)
+    if not p.stdout.startswith("{"): print("NO ROWS", p.stdout[-500:], p.stderr[-500:]); return {}, 0
+    return {r["protection"]: r for r in json.loads(p.stdout)["rows"]}, time.time() - t
+def marks():
+    out = sorted({open(f).read() for f in glob.glob(r"C:\marks\*.txt")})
+    for f in glob.glob(r"C:\marks\*.txt"): os.remove(f)
+    return out
+newer, older = HOME / "newer", HOME / "older"
+npm = shutil.which("npm"); nodedir = os.path.dirname(shutil.which("node"))
+for cmd in ([sys.executable, "-m", "venv", str(newer)], [str(newer / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==26.3.1"], [sys.executable, "-m", "venv", str(older)], [str(older / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==25.0.1"],
+  [npm, "install", "-g", "--no-audit", "--no-fund", "--loglevel=error", "--prefix", str(HOME / "programs"), "pnpm@11.29.1"], [npm, "install", "-g", "--no-audit", "--no-fund", "--loglevel=error", "--prefix", r"C:\tools\node", "npm@12"]):
+    if (p := run(*cmd)).returncode: print("SETUP", cmd, p.stdout, p.stderr)
+full = env["PATH"]
+print("node", nodedir, "npm", npm, "entries of PATH", len(full.split(";")))
+
+print("== a folder with ; in its name"); marks()
+base = f"{HOME}\\programs;{nodedir};{SYS}"
+q = '"C:\\dev;v2";' + base
+for name, cmd in {"cmd": [env["COMSPEC"], "/d", "/c", "pnpm --version"], "powershell": [PS, "-NoProfile", "-Command", "pnpm --version"], "python": [sys.executable, "-c", "import shutil; print(shutil.which('node'))"]}.items():
+    p = run(*cmd, PATH=q); print(name, p.stdout.split(), "marks", marks())
+for name, path in {"plain, the folder of the second account": "C:\\dev;" + base, "in quotes": q}.items():
+    for what in (["preflight"], ["verify"]):
+        p = run(SCH, *what, PATH=path); print(name, what, "exit", p.returncode, "marks", marks())
+run("cmd", "/c", "mklink", "/J", r"C:\t\join", r"C:\dev;v2"); p = run(SCH, "preflight", PATH="C:\\t\\join;" + base); print("through a junction, preflight, exit", p.returncode, "marks", marks())
+
+print("== the npm of a folder that others can change, and a prefix from the environment")
+off = [d for d in (r"C:\Program Files\nodejs",) if os.path.isdir(d)]
+g = HOME / "g"; (g / "etc").mkdir(parents=True); (g / "etc/npmrc").write_text("ignore-scripts=true\n"); (HOME / ".npmrc").write_text("fund=false\n")
+nodeonly = Path(r"C:\only"); nodeonly.mkdir(); shutil.copy(nodedir + r"\node.exe", nodeonly)
+for d in off: os.rename(d, d + "-off")
+path = rf"C:\tools\node;{nodeonly};{SYS}"
+print(subprocess.run(["icacls", r"C:\tools\node"], capture_output=True, text=True).stdout)
+for var, val in (("NPM_CONFIG_PREFIX", str(g)), ("PREFIX", str(g)), ("NPM_CONFIG_GLOBALCONFIG", str(g / "etc/npmrc"))):
+    more = {"PATH": path, var: val}
+    asked = lambda: run(env["COMSPEC"], "/d", "/c", "npm --version & npm config get globalconfig & npm config get ignore-scripts", **more).stdout.split()
+    print(var, "npm says before:", asked())
+    for sch in (SCH, OTHER):
+        p = run(sch, "preflight", **more); print("  ", sch, "preflight exit", p.returncode, [l for l in p.stdout.splitlines() if "install scripts" in l])
+    for sch in (SCH, OTHER):
+        p = run(sch, "apply", **more); print("  ", sch, "apply exit", p.returncode, "npm says after:", asked(), [l for l in (HOME / ".npmrc").read_text().splitlines() if "script" in l])
+        r, _ = rows(sch, **more); print("     verify:", r.get(NPM))
+        run(sch, "remove", **more)
+for d in off: os.rename(d + "-off", d)
+(HOME / ".npmrc").unlink(missing_ok=True)
+
+print("== ordinary PATHs")
+good, old = str(newer / "Scripts"), str(older / "Scripts")
+p = run(SCH, "apply", PATH=good + ";" + base); print("apply", p.returncode, p.stdout[-200:])
+print("sessions have these variables:", [k for k in env if "RELEASE" in k])
+def differ(name, path, against):
+    r, took = rows(PATH=path)
+    d = {n: (against[n]["status"], x["status"], x["detail"][:420]) for n, x in r.items() if n in against and (x["status"], x["detail"]) != (against[n]["status"], against[n]["detail"])}
+    print(f"-- {name}: {took:.1f}s, {len(path.split(';'))} entries, {len(d)} rows differ")
+    for n, x in d.items(): print("    ", n, x)
+    return r
+long = good + ";" + full
+ref, took = rows(PATH=long); print(f"reference {took:.1f}s", {n: r["status"] for n, r in ref.items()})
+for name, path in {"again": long, "; at the end": long + ";", "two ;": long.replace(";", ";;"), "empty quotes at the end": long + ';""', "a quote at the end": long + '"', "double backslashes": long.replace("\\", "\\\\"), "a backslash behind each": ";".join(d.rstrip("\\") + "\\" for d in long.split(";")),
+  "all in quotes": ";".join('"' + d + '"' for d in long.split(";") if d), "a space behind each ;": long.replace(";", "; "), "one more in quotes, without tools": '"C:\\Program Files\\Some Tool";' + long,
+  "a quote without its pair in front": 'C:\\Program Files\\Some Tool";' + long, "300 more": ";".join(f"C:\\none\\{i}" for i in range(300)) + ";" + long, "300 more in quotes": ";".join(f'"C:\\none\\{i}"' for i in range(300)) + ";" + long,
+  "300 times the same in quotes": ";".join([f'"{good}"'] * 300) + ";" + long}.items(): differ(name, path, ref)
+
+print("== a quote without its pair, and two Pythons")
+two = f"{good};{old};{base}"
+for name, path in {"no quote": two, "one quote in front": 'C:\\none";' + two, "one quote in front, the tool in front of it": f'{good};C:\\none";{old};{base}'}.items():
+    cmd = run(env["COMSPEC"], "/d", "/c", "python -m pip --version", PATH=path).stdout.split()[1:2]
+    ps = run(PS, "-NoProfile", "-Command", "python -m pip --version", PATH=path).stdout.split()[1:2]
+    r, _ = rows(PATH=path); print(name, "cmd", cmd, "powershell", ps, "verify", r[PIP]["status"], r[PIP]["detail"][:500])
+
+print("== git from a project behind one in quotes")
+clone = HOME / "clone"; (clone / ".git").mkdir(parents=True); (clone / "bin").mkdir(); shutil.copy(r"C:\t\mark.exe", clone / "bin/git.exe")
+git = r"C:\Program Files\Git\cmd"
+for name, path in {"plain": f"{git};{clone}\\bin;{good};{base}", "project first": f"{clone}\\bin;{git};{good};{base}", "in quotes": f'"{git}";{clone}\\bin;{good};{base}'}.items():
+    ps = run(PS, "-NoProfile", "-Command", "(Get-Command git).Source", PATH=path).stdout.strip()
+    r, _ = rows(PATH=path); print(name, "| powershell starts", ps, "|", {n: x["status"] for n, x in r.items() if x["status"] != "N/A"}); marks()
+
+print("== files with entries of their own")
+run(SCH, "remove", PATH=good + ";" + base)
+rc = HOME / ".npmrc"; rc.write_text("fund=false\n//registry.npmjs.org/:_authToken=0123\n")
+cargo = HOME / ".cargo/config.toml"; cargo.parent.mkdir(exist_ok=True); cargo.write_text("[net]\nretry = 3\n") if not cargo.exists() else None
+for who, right in (("*S-1-5-32-545", "M"), ("*S-1-5-32-545", "RX")):
+    for f in (rc, cargo): subprocess.run(["icacls", str(f), "/grant", f"{who}:{right}"], capture_output=True)
+    for how in ("preflight", "apply"):
+        p = run(SCH, how, PATH=good + ";" + base); print(right, how, "exit", p.returncode, [l for l in (p.stdout + p.stderr).splitlines() if "npmrc" in l or "config.toml" in l or "refused" in l][:8])
+    print(subprocess.run(["icacls", str(rc)], capture_output=True, text=True).stdout, subprocess.run(["icacls", str(cargo)], capture_output=True, text=True).stdout, rc.read_text()[:300])
+    p = run(SCH, "remove", PATH=good + ";" + base); print("remove", p.returncode); print(subprocess.run(["icacls", str(rc)], capture_output=True, text=True).stdout)
 '@, $utf8)
-"== global files"
-go test -count=1 -v -run TestZZGlobals ./internal/probe
-"== PATH"
 python zz.py
 exit 0
