@@ -1,3 +1,6 @@
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
 go test -timeout 14m -v ./internal/verify > $env:RUNNER_TEMP\v.txt 2>&1
 "exit $LASTEXITCODE"
 Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^(ok|FAIL|--- FAIL|panic)' | Select-Object -First 40
