@@ -68,6 +68,8 @@ func ofSystem(h *trust.Handle) bool { return true }
 // ourEnv is the environment as the rest of sch reads it.
 func ourEnv(env map[string]string) map[string]string { return env }
 
+func fromSession(v string) string { return v }
+
 // composerArchive is the archive that the program at path starts.
 func composerArchive(r *trust.Resolver, path string) string { return path }
 
