@@ -1,1 +1,2 @@
-python -B try/m_other2.py
+python -B tests/windows/attack.py C:\sch\sch.exe interrupts
+"exit $LASTEXITCODE"

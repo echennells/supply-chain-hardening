@@ -1,0 +1,586 @@
+"""attack.py SCH interrupts: sch is ended before each of its changes to the disk. Is anything lost?
+
+It makes ordinary accounts and runs sch as them, under a debugger that stops
+the program before each call that changes a file. sch needs no part for that,
+so the program under test is the one that people get. For a machine that is
+thrown away; the debugger needs x64.
+"""
+import ctypes as c
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+SCH = str(Path(sys.argv[1]).resolve())
+SHARED = Path(r"C:\sch-attack")  # the program and this file, for the other accounts; and what they say
+WORKERS = 4
+failures = []
+
+
+def check(ok, what, found=None):
+    if not ok:
+        failures.append(what)
+        print("FAILED  " + what + (f"\n    {found}" if found else ""), flush=True)
+    return ok
+
+
+# ---- Windows
+
+kernel, security, nt = (c.WinDLL(n, use_last_error=True) for n in ("kernel32", "advapi32", "ntdll"))
+P, D = c.c_void_p, c.c_uint32
+for f, args, result in (
+        (kernel.CreateFileW, (c.c_wchar_p, D, D, P, D, D, P), P), (kernel.CloseHandle, (P,), D), (kernel.LocalFree, (P,), P),
+        (kernel.CreateProcessW, (P, c.c_wchar_p, P, P, D, D, P, P, P, P), D), (kernel.GetExitCodeProcess, (P, P), D), (kernel.WaitForSingleObject, (P, D), D),
+        (kernel.WaitForDebugEvent, (P, D), D), (kernel.ContinueDebugEvent, (D, D, D), D), (kernel.TerminateProcess, (P, D), D),
+        (kernel.GetThreadContext, (P, P), D), (kernel.SetThreadContext, (P, P), D), (kernel.SuspendThread, (P,), D), (kernel.ResumeThread, (P,), D),
+        (kernel.ReadProcessMemory, (P, P, P, c.c_size_t, P), D), (kernel.WriteProcessMemory, (P, P, P, c.c_size_t, P), D),
+        (kernel.FlushInstructionCache, (P, P, c.c_size_t), D), (kernel.GetProcAddress, (P, c.c_char_p), P),
+        (kernel.DuplicateHandle, (P, P, P, P, D, D, D), D), (kernel.GetFinalPathNameByHandleW, (P, P, D, D), D),
+        (kernel.CreatePipe, (P, P, P, D), D), (kernel.ReadFile, (P, P, D, P, P), D), (kernel.WriteFile, (P, P, D, P, P), D),
+        (kernel.CreatePseudoConsole, (D, P, P, D, P), c.c_int32), (kernel.ClosePseudoConsole, (P,), None),
+        (kernel.InitializeProcThreadAttributeList, (P, D, D, P), D), (kernel.UpdateProcThreadAttribute, (P, D, P, P, c.c_size_t, P, P), D),
+        (security.CreateProcessWithLogonW, (c.c_wchar_p, c.c_wchar_p, c.c_wchar_p, D, c.c_wchar_p, c.c_wchar_p, D, P, c.c_wchar_p, P, P), D),
+        (security.GetSecurityInfo, (P, D, D, P, P, P, P, P), D),
+        (security.ConvertSecurityDescriptorToStringSecurityDescriptorW, (P, D, D, P, P), D)):
+    f.argtypes, f.restype = args, result
+NO_HANDLE, SELF = P(-1).value, P(-1)
+
+
+def must(ok):
+    if not ok:
+        raise c.WinError(c.get_last_error())
+    return ok
+
+
+def open_as_is(path, access, share=7):
+    """A handle on a file, folder or link itself."""
+    h = kernel.CreateFileW("\\\\?\\" + str(path), access, share, None, 3, 0x02200000, None)
+    must(h != NO_HANDLE)
+    return h
+
+
+def rights(path):
+    """Owner and access list, in the text form of Windows."""
+    h = open_as_is(path, 0x20000)
+    sd, text = P(), c.c_wchar_p()
+    try:
+        if error := security.GetSecurityInfo(h, 1, 5, None, None, None, None, c.byref(sd)):
+            raise c.WinError(error)
+        must(security.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 5, c.byref(text), None))
+        out = text.value
+        kernel.LocalFree(text)
+        kernel.LocalFree(sd)
+        return out
+    finally:
+        kernel.CloseHandle(h)
+
+
+class Account:
+    """An ordinary account of this machine, new, with a profile of its own."""
+
+    def __init__(self, name):
+        self.name, self.secret = name, "aA1!" + secrets.token_hex(5)  # net asks a question about more than 14 characters
+        if subprocess.run(["net", "user", name, self.secret, "/add"], capture_output=True).returncode:
+            sys.exit(f"cannot make the account {name}")
+
+    def start(self, *args):
+        """This file as that account, with the names that Windows gives a new session."""
+        out = SHARED / "out" / f"{self.name}-{args[0]}.txt"
+        start, info = c.create_string_buffer(struct.pack("<I", 104), 104), (c.c_uint64 * 3)()
+        line = subprocess.list2cmdline([sys.executable, "-B", str(SHARED / "attack.py"), str(SHARED / "sch.exe"), *map(str, args), str(out)])
+        must(security.CreateProcessWithLogonW(self.name, ".", self.secret, 1, None, line, 0x08000000, None, str(SHARED), start, info))
+        return info[0], out
+
+
+def finish(started, seconds):
+    """What the accounts have written, when all have ended."""
+    deadline, texts = time.time() + seconds, []
+    for process, out in started:
+        kernel.WaitForSingleObject(process, max(0, int((deadline - time.time()) * 1000)))
+        code = D()
+        kernel.GetExitCodeProcess(process, c.byref(code))
+        text = out.read_text("utf-8", "replace") if out.exists() else ""
+        check(code.value == 0, f"{out.stem} ends well", f"exit {code.value:#x}\n{text[-3000:]}")
+        texts.append(text)
+    return texts
+
+
+# ---- sch under a debugger
+
+HOOKS = {}
+if os.environ.get("PROCESSOR_ARCHITECTURE") == "AMD64":
+    for name in ("NtCreateFile", "NtOpenFile", "NtSetInformationFile", "NtWriteFile", "NtSetSecurityObject"):
+        at = kernel.GetProcAddress(nt._handle, name.encode())
+        if c.string_at(at, 3) != b"\x4c\x8b\xd1":  # mov r10, rcx
+            sys.exit(f"{name} does not start as expected")
+        HOOKS[name] = at  # a library of the system lies at the same place in all programs
+KINDS = {4: "marks", 10: "rename", 11: "link", 13: "delete", 19: "size", 20: "size", 64: "delete", 65: "rename"}
+COPY, TEMP = re.compile(r"\.\d+\.\d{4}-\d\d-\d\d@[\d-]+~$"), re.compile(r"\.sch-tmp-\w+")
+PENDING = ".sch-apply-pending"
+
+
+class Call:
+    """A call to the file system that is not made yet."""
+
+    def __init__(self, what, path, changes, to=""):
+        self.what, self.path, self.changes, self.to = what, path, changes, to
+
+    def __str__(self):
+        text = self.what + " " + self.path.replace(str(HOME), "~") + (" -> " + COPY.sub(".COPY", self.to) if self.to else "")
+        return TEMP.sub(".TEMP", COPY.sub(".COPY", text))
+
+
+class Program:
+    """sch, held just before each of its calls that opens or changes a file."""
+
+    def __init__(self, *args, window=None):
+        self.args, self.threads, self.process, self.ended, self.window = args, {}, None, False, window
+        self.held = None
+        if window:
+            self.pid = window.start([SCH, *args])
+        else:
+            self.log = tempfile.TemporaryFile(dir=os.environ["TEMP"])
+            self.p = subprocess.Popen([SCH, *args], stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT, creationflags=2)
+
+    def run(self, act, late=False):
+        """act(program, call) runs while the whole program stands still. The
+        result is what sch ends with and says. late: look at opens only from the
+        first write on, which is much faster."""
+        event, armed = c.create_string_buffer(176), False
+        deadline = time.time() + 120
+        while True:
+            if self.held and time.time() > self.held[1]:
+                kernel.ResumeThread(self.held[0])
+                self.held = None
+            if not kernel.WaitForDebugEvent(event, 20 if self.held else 1000):
+                if time.time() > deadline:
+                    kernel.TerminateProcess(self.process, 9)
+                    raise RuntimeError(f"sch {self.args} does not end")
+                continue
+            code, pid, tid = struct.unpack_from("<III", event)
+            go = 0x10002
+            if code == 3:
+                file, self.process, self.threads[tid] = struct.unpack_from("<QQQ", event, 16)
+                kernel.CloseHandle(file)
+            elif code == 2:
+                self.threads[tid], = struct.unpack_from("<Q", event, 16)
+            elif code == 6:
+                kernel.CloseHandle(struct.unpack_from("<Q", event, 16)[0])
+            elif code == 1:
+                number, where = struct.unpack_from("<I", event, 16)[0], struct.unpack_from("<Q", event, 32)[0]
+                name = next((n for n, at in HOOKS.items() if at == where), None) if number == 0x80000003 else None
+                if number == 0x80000003 and not armed:
+                    armed = True
+                    self.arm(*(["NtWriteFile"] if late else HOOKS))
+                elif name:
+                    if late and name == "NtWriteFile" and self.hit(tid, name, act):
+                        self.arm(*HOOKS)
+                        late = False
+                    elif not late:
+                        self.hit(tid, name, act)
+                elif number != 0xC0000008:  # a close of what is no handle, which only a debugger hears of
+                    go = 0x80010001
+            elif code == 5:
+                status, = struct.unpack_from("<I", event, 16)
+            kernel.ContinueDebugEvent(pid, tid, go)
+            if code == 5:
+                break
+        if self.window:
+            return status, self.window.text()
+        self.p.wait()
+        self.log.seek(0)
+        return status, self.log.read().decode("utf-8", "replace")
+
+    def arm(self, *names):
+        for name in names:
+            must(kernel.WriteProcessMemory(self.process, HOOKS[name], b"\xcc", 1, None))
+            kernel.FlushInstructionCache(self.process, HOOKS[name], 1)
+
+    def read(self, at, n):
+        buf = c.create_string_buffer(n)
+        must(kernel.ReadProcessMemory(self.process, at, buf, n, None))
+        return buf.raw
+
+    def hit(self, tid, name, act):
+        buf = c.create_string_buffer(1232 + 16)
+        ctx = c.addressof(buf) + 15 & ~15
+        off, thread = ctx - c.addressof(buf), self.threads[tid]
+        struct.pack_into("<I", buf, off + 0x30, 0x100003)
+        must(kernel.GetThreadContext(thread, ctx))
+        rcx, rdx, rsp, r8 = (struct.unpack_from("<Q", buf, off + a)[0] for a in (0x80, 0x88, 0x98, 0xB8))
+        # What the breakpoint stands on: mov r10, rcx.
+        struct.pack_into("<Q", buf, off + 0xC8, rcx)
+        struct.pack_into("<Q", buf, off + 0xF8, HOOKS[name] + 3)
+        must(kernel.SetThreadContext(thread, ctx))
+        if self.ended:
+            return False
+        call = self.describe(name, rcx, r8, struct.unpack("<5Q", self.read(rsp + 0x28, 40)))
+        if call:
+            self.thread = thread
+            act(self, call)
+        return bool(call)
+
+    def end(self):
+        """As the Task Manager ends a program: at once, and it hears nothing of it."""
+        kernel.TerminateProcess(self.process, 9)
+        self.ended = True
+
+    def hold(self, seconds):
+        """The thread that makes this call waits; the others go on."""
+        kernel.SuspendThread(self.thread)
+        self.held = self.thread, time.time() + seconds
+
+    def name(self, handle):
+        """Where the entry behind a handle of sch lies now."""
+        own, buf = P(), c.create_unicode_buffer(1024)
+        if not kernel.DuplicateHandle(self.process, handle, SELF, c.byref(own), 0, 0, 2):
+            return None
+        n = kernel.GetFinalPathNameByHandleW(own, buf, 1024, 0)
+        kernel.CloseHandle(own)
+        return buf.value.removeprefix("\\\\?\\") if n else None
+
+    def describe(self, name, rcx, r8, more):
+        if name in ("NtCreateFile", "NtOpenFile"):
+            _, root, text = struct.unpack("<QQQ", self.read(r8, 24))
+            size, _, _, at = struct.unpack("<HHIQ", self.read(text, 16))
+            path = self.read(at, size).decode("utf-16-le", "replace") if size else ""
+            if root:
+                path = (self.name(root) or "?").rstrip("\\") + ("\\" + path if path else "")
+            path = path.removeprefix("\\??\\")
+            if not re.match(r"[A-Za-z]:\\", path):
+                return None
+            new = name == "NtCreateFile" and more[3] & 0xffffffff != 1
+            return Call(("make folder" if more[4] & 1 else "make") if new else "open", path, new)
+        path = self.name(rcx)
+        if not path or path.startswith(os.environ["TEMP"]):
+            return None
+        if name != "NtSetInformationFile":
+            return Call({"NtWriteFile": "write", "NtSetSecurityObject": "rights"}[name], path, True)
+        kind, to = KINDS.get(more[0] & 0xffffffff), ""
+        if kind == "rename":
+            size, = struct.unpack("<I", self.read(r8 + 16, 4))
+            to = self.read(r8 + 20, size).decode("utf-16-le", "replace")
+        return Call(kind, path, True, to) if kind else None
+
+
+class Window:
+    """A console window that no one sees."""
+
+    def __init__(self):
+        (give, self.keys), (self.shows, take) = self.pipe(), self.pipe()
+        self.console, self.data = P(), b""
+        if kernel.CreatePseudoConsole(200 << 16 | 1000, give, take, 0, c.byref(self.console)):
+            raise OSError("no console")
+        kernel.CloseHandle(give)
+        kernel.CloseHandle(take)
+        self.reader = threading.Thread(target=self.listen, daemon=True)
+        self.reader.start()
+
+    def pipe(self):
+        a, b = P(), P()
+        must(kernel.CreatePipe(c.byref(a), c.byref(b), None, 0))
+        return a, b
+
+    def listen(self):
+        buf, n = c.create_string_buffer(65536), D()
+        while kernel.ReadFile(self.shows, buf, 65536, c.byref(n), None) and n.value:
+            self.data += buf.raw[:n.value]
+
+    def start(self, command):
+        size = c.c_size_t()
+        kernel.InitializeProcThreadAttributeList(None, 1, 0, c.byref(size))
+        extra = c.create_string_buffer(size.value)
+        must(kernel.InitializeProcThreadAttributeList(extra, 1, 0, c.byref(size)))
+        must(kernel.UpdateProcThreadAttribute(extra, 0, P(0x20016), self.console, 8, None, None))
+        start = c.create_string_buffer(112)
+        struct.pack_into("<I", start, 0, 112)
+        struct.pack_into("<I", start, 60, 0x100)  # no input or output of this program
+        struct.pack_into("<Q", start, 104, c.addressof(extra))
+        info = (c.c_uint64 * 3)()
+        must(kernel.CreateProcessW(None, subprocess.list2cmdline(command), None, None, 0, 0x80002, None, None, start, info))
+        kernel.CloseHandle(info[0])
+        kernel.CloseHandle(info[1])
+        return info[2] & 0xffffffff
+
+    def ctrl_c(self):
+        must(kernel.WriteFile(self.keys, b"\x03", 1, c.byref(D()), None))
+
+    def close(self):
+        """The person closes the window."""
+        if self.console:
+            console, self.console = self.console, None
+            threading.Thread(target=kernel.ClosePseudoConsole, args=(console,), daemon=True).start()  # it returns when the programs in it have ended
+
+    def text(self):
+        time.sleep(0.2)
+        self.close()
+        self.reader.join(20)
+        return re.sub(rb"\x1b(\[[0-9;?]*[A-Za-z]|\][^\x07]*\x07)", b"", self.data).decode("utf-8", "replace")
+
+
+# ---- the settings of an account
+
+HOME = Path(os.environ["USERPROFILE"])
+PLACES = [HOME / p for p in (".cargo", ".gradle", ".m2", ".bundle", ".config", "AppData/Local/pnpm", *(f"AppData/Roaming/{d}" for d in ("pip", "uv", "pypoetry", "Composer", "go", "NuGet", "npm")))]
+RECORD = ".config/supply-chain-hardening/record.json"
+SECRET = b"synthetic-secret-of-this-test"
+OWN = {
+    ".npmrc": b"; mine\r\n//registry.example.test/:_authToken=" + SECRET + b"\r\nfund=false\r\nignore-scripts=false\r\n",
+    ".yarnrc.yml": b"nodeLinker: node-modules\r\nnpmAuthToken: " + SECRET + b"\r\n",
+    ".gemrc": b"---\r\n:verbose: true\r\n",
+    ".cargo/config.toml": b"[build]\njobs = 2\n",
+    "AppData/Roaming/pip/pip.ini": b"[global]\r\ntimeout = 20\r\n",
+    "AppData/Roaming/uv/uv.toml": b"concurrent-downloads = 3\r\n",
+    "AppData/Roaming/go/env": b"GOPRIVATE=example.test\r\n",
+}
+
+
+def places():
+    return [p for p in [*HOME.glob(".*"), *PLACES] if p.is_file() or p in PLACES and p.exists()]
+
+
+def snapshot():
+    """Bytes, rights and marks of every entry at the places of sch."""
+    found = {}
+
+    def add(p):
+        s = os.lstat(p)
+        data = None
+        if stat.S_ISDIR(s.st_mode):
+            for child in os.listdir(p):
+                add(p / child)
+        else:
+            data = p.read_bytes()
+        found[p.relative_to(HOME).as_posix()] = (data, rights(p), s.st_file_attributes & 0x27)
+
+    for p in places():
+        add(p)
+    return found
+
+
+def differences(a, b):
+    return [f"{k}: {a.get(k)} -> {b.get(k)}" for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+
+
+def drop(p):
+    if p.is_dir():
+        shutil.rmtree(p, onexc=lambda f, q, e: (os.chmod(q, stat.S_IWRITE), f(q)))
+    else:
+        os.chmod(p, stat.S_IWRITE)
+        p.unlink()
+
+
+def build():
+    """The settings that the account had before. Some have marks or a list of their own."""
+    for p in places():
+        drop(p)
+    for name, data in OWN.items():
+        (HOME / name).parent.mkdir(parents=True, exist_ok=True)
+        (HOME / name).write_bytes(data)
+    for name, *args in ((".yarnrc.yml", "/grant", "*S-1-5-19:R"), (".cargo/config.toml", "/inheritance:d")):
+        subprocess.run(["icacls", str(HOME / name), *args], capture_output=True, check=True)
+    for name, marks in (("AppData/Roaming/pip/pip.ini", 0x22), ("AppData/Roaming/uv/uv.toml", 0x21)):
+        must(kernel.SetFileAttributesW(str(HOME / name), marks))
+
+
+def put_back(start):
+    """What a person does after an interruption: put the saved copies back, and
+    delete what was not there. The temporary files of sch stay."""
+    for p in [HOME / n for n in snapshot()]:
+        if COPY.search(p.name) and p.exists():
+            to = p.with_name(COPY.sub("", p.name))
+            marks = os.lstat(to).st_file_attributes
+            os.chmod(to, stat.S_IWRITE)
+            with open(to, "r+b") as f:
+                f.write(p.read_bytes())
+                f.truncate()
+            must(kernel.SetFileAttributesW(str(to), marks))
+            p.unlink()
+    for name in sorted(snapshot(), key=len, reverse=True):
+        if name not in start and not TEMP.search(name):
+            p = HOME / name
+            if not p.is_dir():
+                p.unlink()
+            elif not any(p.iterdir()):
+                p.rmdir()
+
+
+def sch(*args):
+    p = subprocess.run([SCH, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    return p.returncode, p.stdout + p.stderr
+
+
+# ---- interruptions
+
+FIRST = "apply", "--accept-user-overwrite"
+COMMANDS = {
+    "a first apply": ([], FIRST),
+    "an apply with another number of hours": ([FIRST], (*FIRST, "--release-age-hours", "72")),
+    "remove": ([FIRST], ("remove",)),
+}
+
+
+def plain(data):
+    """A file without what differs from run to run: the time in it."""
+    return data and re.sub(rb"\d{4}-\d\d-\d\d(T[\d:.]+Z)?", b"DATE", data)
+
+
+def private(sddl):
+    """No other account is in it."""
+    return {t for t in re.findall(r";([^;)]+)\)", sddl)} <= {"SY", "BA", sddl[2:].split("D:")[0].removesuffix("G:")}
+
+
+def judge(now, start, before, after):
+    """What is wrong with the files as an interruption left them."""
+    wrong = []
+    copies = {}
+    for name, (data, sddl, marks) in now.items():
+        if COPY.search(name):
+            copies.setdefault(COPY.sub("", name), []).append(data)
+            if not private(sddl):
+                wrong.append(f"others can read {name}: {sddl}")
+        elif TEMP.search(name):
+            if not private(sddl) and sddl != start[".yarnrc.yml"][1]:
+                wrong.append(f"others can read {name}: {sddl}")
+        elif name == RECORD and before.get(name, (None,))[0] != data:
+            if json.loads(data)["files"].keys() != json.loads(after[name][0])["files"].keys():
+                wrong.append("a record that is neither the old nor the new one")
+        elif name != PENDING and (plain(data), sddl, marks) not in [(plain(s[name][0]), *s[name][1:]) for s in (before, after) if name in s]:
+            wrong.append(f"{name} is neither the old nor the new one: {data} {sddl} {marks}")
+    for name in before.keys() & after.keys() - now.keys():
+        if not COPY.search(name):
+            wrong.append(f"{name} is gone")
+    for name, data in OWN.items():
+        if name not in now or now[name][0] != data and data not in copies.get(name, ()):
+            wrong.append(f"what was in {name} is nowhere")
+    if PENDING not in now and [d for d in differences(before, now) if not TEMP.search(d.split(":")[0])]:
+        wrong.append("changed files, and no marker")
+    return wrong
+
+
+def refuses(when):
+    """The next sch says what is the matter, and leaves everything as it is."""
+    was = snapshot()
+    for args in (FIRST, ("remove",)):
+        code, text = sch(*args)
+        check(code == 1 and "unfinished apply" in text, f"{when}: sch {args[0]} says that one is unfinished", (code, text[-600:]))
+        check(snapshot() == was, f"{when}: sch {args[0]} changes nothing then", differences(was, snapshot()))
+
+
+def round_trip(when, start):
+    for args in (FIRST, ("remove",)):
+        code, text = sch(*args)
+        check(code == 0, f"{when}: sch {args[0]} ends well after that", (code, text[-900:]))
+    check(snapshot() == start, f"{when}: and all is as it was before sch", differences(start, snapshot()))
+
+
+def prepare(steps):
+    build()
+    start = snapshot()
+    for args in steps:
+        code, text = sch(*args)
+        if code:
+            sys.exit(text)
+    return start, snapshot()
+
+
+def stops(part, *_):
+    """Ends sch before every WORKERS-th change, each time from the same files."""
+    build()
+    for args in (("apply", "--dry-run", "--accept-user-overwrite"),):  # the tools start faster the second time
+        sch(*args)
+    for title, (steps, command) in COMMANDS.items():
+        prepare(steps)
+        changes = []
+        code, text = Program(*command).run(lambda _, call: call.changes and changes.append(str(call)))
+        check(code == 0, f"{title} ends well under the debugger", (code, text[-900:]))
+        after = snapshot()
+        done = []
+        for n in range(int(part), len(changes), WORKERS):
+            start, before = prepare(steps)
+            at, met = [0 if n == 0 else 1], []
+
+            def act(program, call):
+                if call.changes:
+                    if at[0] == n:
+                        met.append(str(call))
+                        program.end()
+                    at[0] += 1
+
+            Program(*command).run(act, late=n > 0)
+            when = f"{title}, ended before change {n + 1} ({changes[n]})"
+            check(met == changes[n:n + 1], f"{when}: the program does the same again", met)
+            now = snapshot()
+            wrong = judge(now, start, before, after)
+            check(not wrong, f"{when}: each file is the old or the new one, and nothing is lost", "\n    ".join(wrong))
+            if PENDING in now:
+                refuses(when)
+                put_back(start)
+                left = {k: v for k, v in snapshot().items() if not TEMP.search(k)}
+                check(left == start, f"{when}: with the copies all can be put back", differences(start, left))
+                round_trip(when, start)
+            elif not steps:
+                round_trip(when, start)
+            done.append(n)
+        print("DONE " + json.dumps([title, changes, done]), flush=True)
+
+
+def interrupts():
+    accounts = [Account(f"sch{i}") for i in range(WORKERS)]
+    began = time.time()
+    texts = finish([a.start("stops", i) for i, a in enumerate(accounts)], 900)
+    seen = {}
+    for text in texts:
+        for line in text.splitlines():
+            if line.startswith("DONE "):
+                title, changes, done = json.loads(line[5:])
+                seen.setdefault(title, []).append((changes, done))
+            else:
+                print(line)
+                failures.extend(["one of an account"] * line.startswith("FAILED"))
+    for title in COMMANDS:
+        runs = seen.get(title, [])
+        check(len(runs) == WORKERS and all(r[0] == runs[0][0] for r in runs), f"{title} makes the same changes in all accounts", [len(r[0]) for r in runs])
+        count = len(runs[0][0]) if runs else 0
+        check(count > 40 and sorted(n for r in runs for n in r[1]) == list(range(count)), f"sch was ended before each change of {title}")
+        print(f"{title}: ended before each of {count} changes", flush=True)
+    print(f"{time.time() - began:.0f} s")
+
+
+def share():
+    """The program and this file where other accounts can read them."""
+    out = SHARED / "out"
+    out.mkdir(parents=True)
+    subprocess.run(["icacls", str(SHARED), "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"], capture_output=True, check=True)
+    subprocess.run(["icacls", str(out), "/grant", "*S-1-5-32-545:(OI)(CI)M"], capture_output=True, check=True)
+    shutil.copy(SCH, SHARED / "sch.exe")
+    shutil.copy(__file__, SHARED / "attack.py")
+
+
+ACCOUNT = {"stops": stops}  # what another account runs
+
+
+def main():
+    if sys.argv[2] in ACCOUNT:
+        sys.stdout = sys.stderr = open(sys.argv[-1], "w", encoding="utf-8", buffering=1)
+        os.environ["PATH"] = r"C:\Windows\System32"
+        ACCOUNT[sys.argv[2]](*sys.argv[3:-1])
+        sys.exit(0)
+    share()
+    for part in sys.argv[2:]:
+        {"interrupts": interrupts}[part]()
+    print(f"{len(failures)} failed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
