@@ -1,42 +1,47 @@
-# A settings file that every account may change, in a folder where they may only look: sch replaces it by a private one.
 $ErrorActionPreference = 'Continue'
-New-Item -ItemType Directory C:\t, C:\t\theirs | Out-Null
-go build -o C:\t\judge.exe ./try/judge
-$j = 'C:\t\judge.exe'
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser second -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member second
-icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
-$c = [pscredential]::new("$env:COMPUTERNAME\second", $secret)
-$own = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$base = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$own)"
-Remove-Item Env:npm_config_prefix -ErrorAction SilentlyContinue
-New-Item -ItemType Directory C:\r | Out-Null; & $j set C:\r "$base(A;;0x1200a9;;;BU)"
-"ignore-scripts=false`nmin-release-age=0`n" | Set-Content -NoNewline C:\t\text.txt
-$won = 0
-foreach ($i in 1..12) {
-  Remove-Item C:\t\done, C:\t\written, C:\t\race.txt -ErrorAction SilentlyContinue
-  $d = "C:\r\h$i"
-  New-Item -ItemType Directory $d | Out-Null; & $j set $d "$base(A;;0x1200a9;;;BU)" | Out-Null
-  "fund=false" | Set-Content "$d\.npmrc"
-  icacls "$d\.npmrc" /grant '*S-1-5-32-545:M' | Out-Null
-  if ($i -eq 1) { & $j said $d "$d\.npmrc" }
-  $env:HOME = $d
-  Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -ArgumentList '-NoProfile', '-Command', "'ready' > C:\t\ready.txt; C:\t\judge.exe race $d ([IO.File]::ReadAllText('C:\t\text.txt')) *> C:\t\race.txt"
-  foreach ($k in 1..40) { if (Test-Path C:\t\ready.txt) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep 1; Remove-Item C:\t\ready.txt
-  C:\sch\sch.exe apply > C:\t\apply.txt 2>&1; $code = $LASTEXITCODE
-  if ($i -eq 1) { Select-String -Path C:\t\apply.txt -Pattern 'npmrc|^sch:' | ForEach-Object { $_.Line } }
-  $said = (& $j said "$d\.npmrc")[0]
-  $rows = C:\sch\sch.exe verify | Select-String 'npm lifecycle|npm age'
-  'x' | Set-Content C:\t\done
-  foreach ($k in 1..30) { if (Test-Path C:\t\written) { break }; Start-Sleep 1 }; Start-Sleep 1
-  $now = Get-Content "$d\.npmrc" -Raw
-  $hit = $now.StartsWith('ignore-scripts=false')
-  if ($hit) { $won++ }
-  "round ${i}: apply exit $code; $said; changed afterwards by the other account: $hit"
-  if ($hit -and $won -eq 1) { $rows; Get-Content C:\t\race.txt; "-- .npmrc now:"; ($now -split "`n")[0..5]; "-- npm in this session:"; npm config get ignore-scripts; C:\sch\sch.exe verify | Select-String 'npm lifecycle|npm age' }
-  if ($i -eq 1 -and -not $hit) { Get-Content C:\t\race.txt }
-  C:\sch\sch.exe remove > C:\t\remove.txt 2>&1
+$h = $env:USERPROFILE
+New-Item -ItemType Directory -Force C:\zz, zzprobe | Out-Null
+Copy-Item try\probe_test.go zzprobe\
+go test -c -o C:\zz\probe.exe ./zzprobe/
+function asksch($dir, $file) {
+  $env:ZZDIR = $dir; $env:ZZFILE = $file
+  & C:\zz\probe.exe '-test.run' Generic '-test.v' | Select-String 'CASE|windows:|sch:' | ForEach-Object Line
+  $env:ZZDIR = ''; $env:ZZFILE = ''
 }
-"changed afterwards in $won of 12 rounds"
+$b = "$h\zzn"
+New-Item -ItemType Directory $b, $b\at, $b\phys, $b\phys\deep, "$b\a long folder name" | Out-Null
+"== .. in a link that lies in a folder reached through a junction"
+Set-Content $b\at\x.txt 'beside the junction'; Set-Content $b\phys\x.txt 'above the real folder'
+cmd /c mklink /J $b\at\j $b\phys\deep | Out-Null
+cmd /c mklink $b\phys\deep\L '..\x.txt' | Out-Null
+asksch '' "$b\at\j\L"
+"== short names, any case"
+Set-Content "$b\a long folder name\f" 'long'
+$short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder("$b\a long folder name").ShortPath
+"short: $short"
+asksch $short "$short\f"
+asksch 'c:\PROGRA~1' ''
+"== names Windows takes for devices"
+Set-Content -LiteralPath "\\?\$b\NUL" 'a file named NUL'; Set-Content -LiteralPath "\\?\$b\CON.txt" 'a file named CON.txt'
+asksch '' "$b\NUL"; asksch '' "$b\CON.txt"
+"== links to a share, to a drive root, and a path over 260 characters"
+cmd /c mklink /D $b\share "\\localhost\c$\Users" | Out-Null
+asksch "$b\share" ''
+cmd /c mklink /J $b\root C:\ | Out-Null
+asksch "$b\root\Users\runneradmin\zzn" ''
+$long = "$b\" + ((1..6 | ForEach-Object { 'n' * 60 }) -join '\')
+New-Item -ItemType Directory -Force $long | Out-Null
+Set-Content "$long\f" 'deep'
+"length $($long.Length)"
+$env:ZZFILE = "$long\f"; & C:\zz\probe.exe '-test.run' Generic '-test.v' | Select-String 'windows:|sch:' | ForEach-Object { $_.Line -replace 'n{60}', '<60n>' }; $env:ZZFILE = ''
+"== a stream and a trailing dot or blank in a session value"
+foreach ($v in "$h\zzc.", "$h\zzc ", "$h\zzc:s", "$h\zzc::`$INDEX_ALLOCATION") {
+  New-Item -ItemType Directory -Force $h\zzc | Out-Null
+  $env:CARGO_HOME = $v
+  "--- CARGO_HOME=[$v]"
+  C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zzc|refus' | Select-Object -First 3
+  "    in zzc: $((Get-ChildItem $h\zzc -Force).Name -join ' ')"
+  (C:\sch\sch.exe verify --json | ConvertFrom-Json).rows | Where-Object protection -like 'cargo publish*' | ForEach-Object { "    $($_.status): $($_.detail)" }
+  Remove-Item $h\zzc\* -ErrorAction SilentlyContinue
+}
 exit 0
