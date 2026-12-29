@@ -1817,7 +1817,7 @@ func callerHome(uid int) (homes, error) {
 	env, _ := os.LookupEnv(homeVariable)
 	env = unix.FromNative(env)
 	pw, pwErr := passwdHome(uid)
-	return homesFor(uid, env, pw, pwErr)
+	return homesFor(uid, asAccount(env, pw), pw, pwErr)
 }
 
 // rootShell is what root's shell says in the variables with which a tool reads

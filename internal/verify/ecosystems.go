@@ -1951,7 +1951,7 @@ func (c *runCtx) checkComposer() {
 	}
 	// Match only a tested build and inspect local data. A successful
 	// match does not say whether a future PHP invocation will succeed.
-	build, _ := composerBuilds.Identify(c.opts.Resolver, c.opts.Policy, c.composerArchive(virt))
+	build, _ := composerBuilds.Identify(c.opts.Resolver, c.opts.Policy, virt)
 	ver := build.Version
 	identity := "Composer (unrecognized build or wrapper)"
 	missingPHP := false

@@ -27,6 +27,15 @@ func systemHome(id string) (string, error) {
 	return unix.FromNative(p), err
 }
 
+// asAccount is the home env, as the account's own home writes it: Windows takes
+// it in any case.
+func asAccount(env, own string) string {
+	if strings.EqualFold(env, own) {
+		return own
+	}
+	return env
+}
+
 // inWindows writes the paths in each text as Windows does.
 type inWindows struct{ w io.Writer }
 

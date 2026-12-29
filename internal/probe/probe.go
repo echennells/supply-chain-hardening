@@ -36,8 +36,7 @@ import (
 )
 
 const (
-	toolTimeout = 5 * time.Second
-	maxOutput   = 64 << 10
+	maxOutput = 64 << 10
 	// toolWaitDelay bounds how long a tool's output pipe is waited for after
 	// the tool itself has exited or been killed: a grandchild that keeps it
 	// open (a daemon, a background job) no longer holds the run (S3C2-5).

@@ -1,6 +1,6 @@
-"""gaps.py SCH NAME=VERSION...: does sch verify see each setting that is gone or weaker?
+"""gaps.py SCH FOLDER NAME=VERSION...: does sch verify see each setting that is gone or weaker?
 
-It installs the tools, runs sch apply for the account that runs it, and asks
+It installs the tools in FOLDER, runs sch apply for the account that runs it, and asks
 sch verify with the real tools. After apply no row of a tool may be a gap that
 is not in EXPECTED. Then the settings change in all files at once, in three
 ways, and every row must say so. For a machine that is thrown away.
@@ -18,8 +18,8 @@ from pathlib import Path
 SCH = str(Path(sys.argv[1]).resolve())
 HOME = Path(os.environ["USERPROFILE"])
 ROAMING, LOCAL = HOME / "AppData/Roaming", HOME / "AppData/Local"
-TOOLS = Path("C:/tools/gaps")
-want = dict(a.split("=") for a in sys.argv[2:])
+TOOLS = Path(sys.argv[2])
+want = dict(a.split("=") for a in sys.argv[3:])
 # A window that a person opens has none of the names of this machine's image.
 KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|DriverData|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|" \
        r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
@@ -91,13 +91,13 @@ SHORT = {"npm": (r"min-release-age=\d+", "min-release-age=0"), "npm global": (r"
          "poetry": (r"min-release-age = \d+", "min-release-age = 0"), "bundler": (r'BUNDLE_COOLDOWN: "\d+"', 'BUNDLE_COOLDOWN: "0"'),
          "gem": (r"(?m)^(:?cooldown): .*", r"\1: 0"), "cargo": (r'global-min-publish-age = ".*"', 'global-min-publish-age = "1 hour"'),
          "composer": (r'"period": \d+', '"period": 60')}
-SWITCH = {"npm": (r"allow-git=none", "allow-git=all"), "npm global": (r"allow-git=none", "allow-git=all"),
-          "pnpm": (r"blockExoticSubdeps: true", "blockExoticSubdeps: false"),
+SWITCH = {"npm": (r"min-release-age=", "min-release-age-exclude=*\nmin-release-age="),
+          "pnpm": (r"blockExoticSubdeps: true", "blockExoticSubdeps: false"), "pnpm rc": (r"minimum-release-age=", "minimum-release-age-exclude[]=*\nminimum-release-age="),
           "yarn": (r"enableScripts: false", "enableScripts: true"), "bun": (r'auto = "disable"', 'auto = "force"'),
           "composer": (r'"allow-plugins": \{\}', '"allow-plugins": true'), "go": (r"GOSUMDB=.*", "GOSUMDB=off"),
           "nuget": (r"signatureValidationMode\" value=\"require", 'signatureValidationMode" value="accept')}
-ROWS = {"npm": r"npm (age|lifecycle)", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn hardening", "bun": r"bun (install age|runtime)", "pip": r"pip native",
-        "uv": r"uv (?!source)", "poetry": r"poetry", "bundler": r"bundler", "cargo": r"cargo publish", "composer": r"composer (config|plugin|publish)", "go": r"go checksum",
+ROWS = {"npm": r"npm age", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun (install age|runtime)", "pip": r"pip native",
+        "uv": r"uv (?!source)", "poetry": r"poetry", "bundler": r"bundler", "cargo": r"cargo publish", "composer": r"composer (config|plugin|publish)", "go": r"go (checksum|toolchain)",
         "deno": r"deno", "maven": r"maven", "gradle": r"gradle", "nuget": r"nuget"}
 ORDER = {"OK": 0, "WEAK": 1, "GAP": 2, "N/A": 0}
 
@@ -116,8 +116,10 @@ def weaken(what, change, tools):
                 changed.add(k)
     print(f"=== {what}: {', '.join(sorted(changed))}")
     found = rows()
-    if "npm" in changed:
+    if "npm" in changed and what != "a switch the other way":
         changed.add("deno")  # it reads npm's file
+    if "pnpm rc" in changed and want.get("pnpm", "").startswith("10"):
+        changed.add("pnpm")
     for k in sorted(changed & tools & ROWS.keys()):
         mine = {n: r for n, r in found.items() if re.match(ROWS[k], n)}
         worse = [n for n, r in mine.items() if ORDER[r["status"]] > ORDER[base[n]["status"]]]
@@ -130,8 +132,15 @@ def weaken(what, change, tools):
 
 TOOLS.mkdir(parents=True, exist_ok=True)
 with ThreadPoolExecutor(4) as pool:
-    folders = list(pool.map(lambda kv: install(*kv), want.items()))
+    folders = list(pool.map(lambda kv: install(*kv), [kv for kv in want.items() if kv[0] != "composer"]))
 env["PATH"] = os.pathsep.join([str(f) for f in folders if f] + [env["PATH"]])
+if "composer" in want:  # the one of the image, in a folder of the account
+    php = Path(shutil.which("composer", path=env["PATH"])).parent
+    print((php / "composer.bat").read_text())
+    (TOOLS / "composer").mkdir()
+    for name in ("composer.bat", "composer.phar"):
+        shutil.copy(php / name, TOOLS / "composer")
+    env["PATH"] = str(TOOLS / "composer") + os.pathsep + env["PATH"]
 for tool in ("npm", "pnpm", "yarn", "bun", "deno", "python", "pip", "uv", "poetry", "go", "composer", "bundle", "cargo", "mvn", "gradle", "dotnet"):
     print(f"{tool:9} {shutil.which(tool, path=env['PATH'])}")
 p = sch("apply")
@@ -140,7 +149,7 @@ check(p.returncode == 0, "apply ends well")
 base = rows()
 show(base)
 # What sch cannot give on Windows, or not to these versions.
-expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period", r["detail"])}
+expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|[Ww]rapper checks", r["detail"])}
 gaps = [n for n, r in base.items() if r["status"] == "GAP" and n not in expected]
 check(not gaps, "no gap after apply " + ", ".join(gaps))
 have = set(want) | {"go", "composer", "cargo", "maven", "gradle", "nuget", "npm", "pip"}

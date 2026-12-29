@@ -8,6 +8,9 @@ import (
 	"os/exec"
 	filepath "path"
 	hostpath "path/filepath"
+	"time"
+
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // What platform_windows.go says differently.
@@ -51,6 +54,11 @@ func systemFolders() map[string]string { return nil }
 // ourEnv is the environment as the rest of sch reads it.
 func ourEnv(env map[string]string) map[string]string { return env }
 
+// composerArchive is the archive that the program at path starts.
+func composerArchive(r *trust.Resolver, path string) string { return path }
+
+const toolTimeout = 5 * time.Second
+
 // systemEnv is what a program of Windows needs to start.
 func systemEnv(home string) []string { return nil }
 
@@ -62,9 +70,11 @@ const envPrograms, exeSuffix = "/bin/", ""
 // pythonPrefixes are the folders of the Python whose programs lie in d.
 func pythonPrefixes(d string) []string { return []string{filepath.Dir(filepath.Clean(d))} }
 
-// python39 is a file that only Python 3.9 has below its folder p, and inLib is
-// name in the library of any.
+// python39 is a file that only Python 3.9 has below its folder p, anyPython one
+// that each Python has, and inLib is name in the library of any.
 func python39(p string) string { return p + "/lib*/python3.9/os.py" }
+
+func anyPython(p string) string { return python39(p) }
 
 func inLib(p, name string) string { return p + "/lib*/python3*/" + name }
 

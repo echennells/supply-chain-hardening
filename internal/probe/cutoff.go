@@ -186,7 +186,7 @@ func pipDateOnly(r *trust.Resolver, rootHost, home string, env map[string]string
 			continue
 		}
 		p = strings.TrimSuffix(p, "/")
-		if f := first(python39(p)); f != "" {
+		if f := first(python39(p)); f != "" && first(anyPython(p)) != "" {
 			return "Python 3.9 at " + f
 		}
 		for _, name := range pipNames {

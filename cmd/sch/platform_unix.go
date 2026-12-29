@@ -29,6 +29,9 @@ func systemHome(id string) (string, error) {
 	return u.HomeDir, nil
 }
 
+// asAccount is the home env, as the account's own home writes it.
+func asAccount(env, own string) string { return env }
+
 // written is w, to which sch writes its answer.
 func written(w io.Writer) io.Writer { return w }
 

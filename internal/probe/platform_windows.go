@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/windows"
 )
 
@@ -276,7 +278,30 @@ func pythonPrefixes(d string) []string {
 	return []string{d}
 }
 
+// A program made with Python can bring that file along without a python.exe.
 func python39(p string) string { return p + "/python39.dll" }
+
+func anyPython(p string) string { return p + "/python.exe" }
+
+// The first start after the machine's takes long: Windows looks through each
+// file of the program. 5 s were too few for cargo by way of rustup (MEASURED).
+const toolTimeout = 20 * time.Second
+
+// composerArchive is the composer.phar that a composer.bat starts from its own
+// folder, as the installer of Composer makes it.
+func composerArchive(r *trust.Resolver, path string) string {
+	for _, p := range programFiles(path) {
+		f, err := r.Peek(p, 1024)
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(p), ".bat") && strings.Contains(strings.ToLower(string(f.Head)), "%~dp0composer.phar") {
+			return filepath.Join(filepath.Dir(p), "composer.phar")
+		}
+		return p
+	}
+	return path
+}
 
 func inLib(p, name string) string { return p + "/Lib/" + name }
 

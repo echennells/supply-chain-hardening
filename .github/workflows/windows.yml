@@ -2,7 +2,7 @@ name: Windows (v3)
 
 # test: the packages whose tests run on Windows, on x64 and ARM.
 # roundtrip: preflight, apply, verify and remove in the real profile of the
-# runner's account, an administrator.
+# runner's account, an administrator, and of an ordinary one.
 # gaps: sch verify with the real tools, after apply and with weaker settings.
 
 on:
@@ -49,7 +49,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - run: go vet ./cmd/sch ./internal/sys ./internal/trust ./internal/safefs
+      - run: go vet ./...
       - run: go test ./internal/sys ./internal/trust ./internal/safefs ./internal/composer ./internal/envfile ./internal/gemrc ./internal/goenv ./internal/npmrc ./internal/policy ./internal/report ./internal/selfcheck ./internal/sources
 
   roundtrip:
@@ -76,6 +76,9 @@ jobs:
       - name: preflight, apply, verify and remove
         shell: pwsh
         run: python -B tests/windows/roundtrip.py C:\sch\sch.exe
+      - name: the same as an ordinary account
+        shell: pwsh
+        run: ./tests/windows/as-user.ps1 C:\sch\sch.exe; exit $LASTEXITCODE
 
   gaps:
     name: "gaps (${{ matrix.what }}, ${{ matrix.runner }})"
@@ -104,8 +107,9 @@ jobs:
       - name: verify with the real tools
         shell: pwsh
         env:
-          newest: npm=12.2.3 pnpm=12.29.0 yarn=4.19.0 bun=1.4.5 deno=2.9.9 pip=26.3.1 uv=0.13.15 poetry=2.5.3 bundler=4.1.2
+          newest: npm=12.2.3 pnpm=12.29.0 yarn=4.19.0 bun=1.4.5 deno=2.9.9 pip=26.3.1 uv=0.13.15 poetry=2.5.3 bundler=4.1.2 composer=here
           older: npm=11.19.1 pnpm=11.29.1 yarn=4.10.3 bun=1.3.0 deno=2.8.2 pip=26.1 uv=0.9.17 poetry=2.4.0 bundler=4.0.13
           first: npm=11.10.0 pnpm=10.34.10 yarn=1.22.22 pip=26.0 uv=0.9.16
           WHAT: ${{ matrix.what }}
-        run: python -B tests/windows/gaps.py C:\sch\sch.exe @((Get-Item "env:$env:WHAT").Value -split ' ')
+        # first: in a folder in which every account can write.
+        run: python -B tests/windows/gaps.py C:\sch\sch.exe $(if ($env:WHAT -eq 'first') { 'C:\tools\gaps' } else { "$HOME\tools" }) @((Get-Item "env:$env:WHAT").Value -split ' ')
