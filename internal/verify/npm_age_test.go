@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -12,6 +12,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Use the original hours in verify, independent of the writer. A two-day
@@ -160,10 +161,11 @@ func TestNpmUserWaitAndBefore(t *testing.T) {
 					calls++
 					home := ""
 					for _, kv := range env {
-						if strings.HasPrefix(kv, "HOME=") {
-							home = strings.TrimPrefix(kv, "HOME=")
+						if name, v, _ := strings.Cut(kv, "="); name == "HOME" || goosWindows && name == "USERPROFILE" {
+							home = v
 						}
 					}
+					user := unix.Native(unix.FromNative(home) + "/.npmrc")
 					var out string
 					switch args {
 					case "--version":
@@ -172,12 +174,12 @@ func TestNpmUserWaitAndBefore(t *testing.T) {
 						if tc.json == "" {
 							return "", false, true
 						}
-						out = fmt.Sprintf(`{"userconfig":%q,"globalconfig":"/opt/etc/npmrc","ignore-scripts":true%s}`, home+"/.npmrc", tc.json)
+						out = fmt.Sprintf(`{"userconfig":%q,"globalconfig":"/opt/etc/npmrc","ignore-scripts":true%s}`, user, tc.json)
 					case "config list --logs-dir=/dev/null/x --logs-max=0":
 						if tc.plain == "" {
 							return "", false, true
 						}
-						out = strings.ReplaceAll(tc.plain, "HOME", home) + "\nignore-scripts = true\n" + tail
+						out = strings.ReplaceAll(tc.plain, "HOME/.npmrc", user) + "\nignore-scripts = true\n" + tail
 						if strings.Contains(out, "STAMP") {
 							time.Sleep(2 * time.Millisecond)
 						}
