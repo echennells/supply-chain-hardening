@@ -1,0 +1,82 @@
+from lib import *
+
+installs(HOME / "tools", "npm=12.2.3 pnpm=12.29.0 uv=0.13.15 bundler=4.1.2")
+pyexe = Path(sys.executable)
+print(run([SCH, "apply"], show=False)[0])
+base = rows(); show(base, only="maven|bundler|pip|cargo|npm")
+
+title("folders in C:\\ of another account")
+d = HOME / "proj"; (d / "src/main/java").mkdir(parents=True)
+(d / "pom.xml").write_text("<project><modelVersion>4.0.0</modelVersion><groupId>x</groupId><artifactId>x</artifactId><version>1</version></project>")
+code, out = run("mvn -B -X validate", cwd=d, shell=True, show=False, timeout=400)
+print("\n".join(l[:200] for l in out.splitlines() if re.search(r"(?i)settings|of-another|BUILD|multiModule|user\.dir|ERROR", l))[:3000])
+code, out = run([SCH, "verify"], cwd=d, show=False)
+print("\n".join(l for l in out.splitlines() if re.search(r"(?i)maven|\.mvn|\.bundle|other accounts|RESULT", l)))
+code, out = run([SCH, "verify"], cwd=HOME, show=False)
+print("in the home folder:\n" + "\n".join(l for l in out.splitlines() if re.search(r"(?i)maven|\.mvn|\.bundle|other accounts|RESULT", l)))
+show(rows(cwd=d), only="maven|bundler", n=600)
+run("bundle config", cwd=d, shell=True)
+(d / "Gemfile").write_text('source "https://rubygems.org"\n'); run("bundle config", cwd=d, shell=True)
+
+title("HOME as Git Bash writes it, in a session of Windows")
+for v in ("/c/Users/runneradmin", r"\\localhost\c$\share", "~", "C:/Users/runneradmin", r"c:\users\RUNNERADMIN", r"\Users\runneradmin", r"C:\Users\runneradmin\."):
+    e = dict(env, HOME=v)
+    print("==== HOME =", v)
+    for t in ("bundle config get cooldown", "npm config get userconfig", "npm config get min-release-age", 'ruby -e "p Gem.configuration[:cooldown], Gem.configuration.config_file_name"'):
+        run(t, e, shell=True, n=300)
+    show(rows(e), base=base, n=330)
+title("CARGO_HOME as Git Bash writes it")
+e = dict(env, CARGO_HOME="/c/Users/runneradmin/.cargo", XDG_CONFIG_HOME="/c/Users/runneradmin/xdg")
+show(rows(e), base=base, n=400)
+
+title("programs in the folder of a project, in the Command Prompt")
+d2 = HOME / "proj2"; d2.mkdir()
+(d2 / "node.cmd").write_text("@echo this is the node.cmd of the project\r\n"); (d2 / "uv.cmd").write_text("@echo this is the uv.cmd of the project\r\n")
+for t in ("npm --version", "pnpm --version", "uv --version"):
+    run(t, cwd=d2, shell=True, n=200)
+    run(t, dict(env, NoDefaultCurrentDirectoryInExePath="1"), cwd=d2, shell=True, n=200)
+show(rows(cwd=d2), only="npm|uv|env ", n=330)
+
+title("the py launcher")
+no = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not re.search(r"(?i)python|WindowsApps", p))
+e = dict(env, PATH=no)
+run(["where", "python", "pip", "py"], e)
+run(["py", "-m", "pip", "--version"], e)
+run(["py", "-m", "pip", "install", "-q", "--force-reinstall", "pip==25.3"], e)
+run(["py", "-m", "pip", "--version"], e); run(["py", "-m", "pip", "config", "list"], e)
+print("only py on PATH:"); show(rows(e), only="pip|python", n=600)
+code, out = run([SCH, "apply"], e, show=False); print("\n".join(l for l in out.splitlines() if "pip" in l or "ython" in l))
+print("python on PATH is another one than py starts:")
+run(["python", "-m", "pip", "--version"])
+show(rows(), only="pip|python", n=600)
+
+title("PATH with a folder on another machine, and with a name that was not expanded")
+for extra in (r"\\localhost\c$\tools", r"%USERPROFILE%\bin", r"C:\nowhere", "C:"):
+    e = dict(env, PATH=env["PATH"] + ";" + extra)
+    print("==== +", extra); show(rows(e), base=base, n=330)
+
+title("folders on another drive")
+run("diskpart /s try\\disk.txt", cwd=os.environ["GITHUB_WORKSPACE"], shell=True, n=800)
+run(["icacls", "V:\\"])
+Path(r"V:\cargo").mkdir()
+e = dict(env, CARGO_HOME=r"V:\cargo")
+code, out = run([SCH, "apply"], e, show=False); print(code, "\n".join(l for l in out.splitlines() if "refused" in l or "V:" in l or l.startswith("sch:"))[:2000])
+show(rows(e), base=base, n=400)
+run("subst S: C:\\Users\\runneradmin\\sub", shell=True)
+(HOME / "sub/cargo").mkdir(parents=True); run("subst S: C:\\Users\\runneradmin\\sub", shell=True)
+e = dict(env, CARGO_HOME=r"S:\cargo")
+code, out = run([SCH, "apply"], e, show=False); print(code, "\n".join(l for l in out.splitlines() if "refused" in l or "S:" in l or l.startswith("sch:"))[:2000])
+show(rows(e), base=base, n=400)
+
+title("AppData on another machine, as a company's rules can set it")
+run([SCH, "remove"], show=False)
+Path(r"C:\Users\runneradmin\redir").mkdir()
+unc = r"\\localhost\c$\Users\runneradmin\redir"
+key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+run(["reg", "add", key, "/v", "AppData", "/t", "REG_EXPAND_SZ", "/d", unc, "/f"])
+e = dict(env, APPDATA=unc)
+run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('ApplicationData')"], e)
+code, out = run([SCH, "apply"], e, show=False); print(code, "\n".join(l for l in out.splitlines() if re.search("refused|redir|skipped|^sch:|pip|oetry", l))[:3000])
+code, out = run([SCH, "apply", "--skip-refused"], e, show=False); print(code, "\n".join(l for l in out.splitlines() if re.search("refused|redir|skipped|^sch:|pip|oetry", l))[:3000])
+show(rows(e), n=300)
+run([SCH, "remove"], e, show=False)

@@ -1,0 +1,6 @@
+create vdisk file="C:\data.vhdx" maximum=200 type=expandable
+select vdisk file="C:\data.vhdx"
+attach vdisk
+create partition primary
+format fs=ntfs quick label=data
+assign letter=V
