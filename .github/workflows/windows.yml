@@ -118,9 +118,13 @@ jobs:
         run: python -B tests/windows/gaps.py C:\sch\sch.exe $(if ($env:WHAT -eq 'first') { 'C:\tools\gaps' } else { "$HOME\tools" }) @((Get-Item "env:$env:WHAT").Value -split ' ')
 
   sessions:
-    name: other sessions
+    name: "other sessions (${{ matrix.part }})"
     runs-on: windows-2025
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [projects, shells, pythons]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -136,7 +140,9 @@ jobs:
           go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
       - name: Git Bash, py, a project's own programs
         shell: pwsh
-        run: python -B tests/windows/sessions.py C:\sch\sch.exe
+        env:
+          PART: ${{ matrix.part }}
+        run: python -B tests/windows/sessions.py C:\sch\sch.exe $env:PART
 
   store:
     name: Python from the Microsoft Store
