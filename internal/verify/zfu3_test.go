@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/unix"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
