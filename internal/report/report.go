@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"strings"
 
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
@@ -118,10 +117,7 @@ func CountsAsFile(op, outcome string) bool {
 // quotePath quotes a path as the system writes it. The backslashes of one on
 // Windows stay as they are.
 func quotePath(p string) string {
-	if native := unix.Native(p); native != p && Printable(strings.ReplaceAll(native, `\`, "/")) {
-		return native
-	}
-	return Quote(p)
+	return Quote(unix.Native(p))
 }
 
 // Print writes one line per result.

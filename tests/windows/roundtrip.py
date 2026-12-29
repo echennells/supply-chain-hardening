@@ -58,6 +58,13 @@ def sch(*args, env=None):
     return p.returncode, p.stdout + p.stderr
 
 
+def written_right(what, out):
+    # Every path as Windows writes it, also with a space or an umlaut in it.
+    home = {HOME.name, HOME.name.encode("ascii", "backslashreplace").decode().replace("\\xf6", "\\u00f6")}
+    wrong = [l for l in out.splitlines() if "/C/" in l or any(n + "/" in l for n in home)]
+    check(not wrong, f"{what} names places as Windows does" + "".join("\n    " + l for l in wrong[:5]))
+
+
 def differences(a, b):
     return [f"{k}: {a.get(k)} -> {b.get(k)}" for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
 
@@ -78,7 +85,7 @@ check(code == 0, "preflight ends well")
 check(not differences(before, snapshot()), "preflight changes nothing")
 code, out = sch("apply")
 check(code == 0, "apply ends well")
-check("/C/" not in out, "apply names places as Windows does")
+written_right("apply", out)
 after = snapshot()
 OWN = re.match(r"O:.*?(?=G:)", next(acl for k, (_, acl) in after.items() if k.endswith("record.json")))[0]
 print("owner of the record:", OWN)
@@ -88,10 +95,25 @@ print("made:", *made, sep="\n  ")
 check(any(k.endswith("record.json") for k in made), "apply keeps a record")
 code, out = sch("apply")
 check(code == 0 and "already up to date" in out, "a second apply finds nothing to do")
+# A project below the home folder, whose files verify names in full from a folder in it.
+project = HOME / "a project"
+(project / "sub").mkdir(parents=True)
+(project / ".npmrc").write_text("registry=https://other.example.test/\n")
+os.chdir(project / "sub")
 code, out = sch("verify", "--verbose")
-check("/C/" not in out, "verify names places as Windows does")
+check(str(project / ".npmrc") in out, "verify names the project's file")
+written_right("verify", out)
+code, out = sch("verify", "--json")
+written_right("verify --json", out)
+found = json.loads(out)
+check([str(project / ".npmrc")] == [f["path"] for f in found["project_files"]] == [f["path"] for f in found["project_sources"]], "verify --json names it too")
+os.chdir(HOME)
+(project / ".npmrc").unlink()
+(project / "sub").rmdir()
+project.rmdir()
 code, out = sch("remove")
 check(code == 0, "remove ends well")
+written_right("remove", out)
 left = differences(owned(before), owned(snapshot()))
 check(not left, "remove leaves everything as it was" + "".join("\n    " + d for d in left))
 sys.exit(1 if failures else 0)

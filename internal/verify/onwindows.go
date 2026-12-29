@@ -141,10 +141,28 @@ func (c *runCtx) vouchedOnWindows(name, v string) bool {
 		return probe.CleanAbsEnv(v) != "" // the queries get it too
 	case "TMP", "TEMP", "TMPDIR":
 		return c.safeTempDir(v)
+	case "SHELL", "SSH_ASKPASS":
+		return c.ofGit(v)
 	case "PYTHONUTF8": // usual where the console has another code page
 		return v == "0" || v == "1"
 	}
 	return windowsNames.MatchString(name)
+}
+
+var gitPrograms = []string{"bash.exe", "sh.exe", "zsh.exe", "fish.exe", "git-askpass.exe", "git-gui--askpass"}
+
+// ofGit reports whether v is one of the programs that Git Bash names in each of
+// its sessions, in a place where only the account and administrators can write.
+func (c *runCtx) ofGit(v string) bool {
+	if c.opts.Resolver == nil || !absPath(v) || v != filepath.Clean(v) || !slices.Contains(gitPrograms, strings.ToLower(filepath.Base(v))) {
+		return false
+	}
+	h, err := c.opts.Resolver.OpenFile(v, c.opts.Policy)
+	if err != nil {
+		return false
+	}
+	h.Close()
+	return true
 }
 
 // ownTemp reports whether v is the account's own folder for temporary files.
@@ -336,8 +354,175 @@ func (c *runCtx) pipReadsAnother() string {
 	return ". " + trust.Quote(own) + " has one, but this Python reads another file of that name: a Python from the Microsoft Store can have its own in " + trust.Quote(packages) + ", and then only that one counts"
 }
 
+// looksHereFirst: cmd.exe finds a program in the working folder before it looks
+// at PATH (MEASURED), and it is cmd.exe that runs npm.cmd in PowerShell too. sch
+// cannot tell from which shell it was started.
+func (c *runCtx) looksHereFirst() bool {
+	_, off := c.env["NODEFAULTCURRENTDIRECTORYINEXEPATH"]
+	return goosWindows && !off
+}
+
+// hereEntry is the working folder wd as the first place of the search. A window
+// of an administrator opens in System32, so a folder of the system is none of a
+// project. Neither is a home folder that is on PATH.
+func (c *runCtx) hereEntry(wd, path string) pathEntry {
+	clean := filepath.Clean(wd)
+	onPath := slices.ContainsFunc(strings.Split(path, ":"), func(e string) bool { return samePath(filepath.Clean(e), clean) })
+	if !c.projectDir(clean) && (onPath || probe.SystemDir(c.opts.Resolver, clean)) {
+		return pathEntry{dir: clean, clean: clean, here: true}
+	}
+	return pathEntry{dir: wd, project: true, here: true}
+}
+
+// startsHere is the file that cmd.exe starts for p, a name in the folder of a
+// project: with each ending of PATHEXT, so also a script npm.vbs (MEASURED).
+func (c *runCtx) startsHere(p string) (string, trust.Peeked, bool) {
+	endings := c.env["PATHEXT"]
+	if endings == "" {
+		endings = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
+	}
+	for _, e := range strings.Split(endings, ";") {
+		if e = strings.ToLower(strings.TrimSpace(e)); len(e) < 2 || e[0] != '.' || strings.ContainsAny(e, `/\`) {
+			continue
+		}
+		if f, ok := c.shellFile(p+e, 0); ok && f.Info.IsRegular() {
+			return p + e, f, true
+		}
+	}
+	return "", trust.Peeked{}, false
+}
+
+// limitGradleJava: without JAVA_HOME gradle.bat starts java.exe by its name, and
+// cmd.exe takes the one of the working folder (MEASURED). mvn.cmd looks on PATH.
+func (c *runCtx) limitGradleJava() {
+	if !c.looksHereFirst() || c.env["JAVA_HOME"] != "" || len(c.pathEntries) == 0 || !c.pathEntries[0].here || !c.pathEntries[0].project {
+		return
+	}
+	java := strings.TrimSuffix(c.pathEntries[0].dir, "/") + "/java.exe"
+	f, ok := c.shellFile(java, 0)
+	if ok = ok && f.Info.IsRegular(); !ok {
+		_, _, ok = c.startsHere(java) // java.exe.bat too (MEASURED)
+	}
+	if ok {
+		c.limitGate("gradle HTTPS-only repos", StatusGAP, d66Detail("gradle with java.exe", fromHere))
+	}
+}
+
+// checkFarFolders: a tool whose settings folder lies on a network share reads what
+// is there. sch does not, and has asked it about the usual folder instead.
+func (c *runCtx) checkFarFolders() {
+	if !goosWindows {
+		return
+	}
+	for name, tools := range map[string][]string{"APPDATA": {"uv ", "go ", "composer plugin execution blocked"}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}} {
+		if v := c.env[name]; v == "" || probe.CleanAbsEnv(v) != "" {
+			continue
+		}
+		for _, row := range slices.Clone(c.report.Rows) {
+			if slices.ContainsFunc(tools, func(t string) bool { return strings.HasPrefix(row.Protection, t) }) {
+				c.limitGate(row.Protection, StatusGAP, name+" is no folder on a drive of this machine. The tool reads its settings there, and sch neither writes nor reads them")
+			}
+		}
+	}
+}
+
+// pyPython is the Python that the launcher py starts, which has its own way to
+// pick one: often the newest, also where PATH has another. python.org installs
+// py, and by default puts no python on PATH. where is set as sessionCopy's.
+func (c *runCtx) pyPython() (virt, bin, where string) {
+	_, py, ok := c.findTool("py")
+	where = c.d66["py"]
+	delete(c.d66, "py")
+	delete(c.checkedTools, "py")
+	if !ok || where != "" {
+		return "", "", where
+	}
+	return c.pickedPython("py", py)
+}
+
+// pickedPython is the Python that the starter bin picks in this session.
+func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
+	env := slices.Clone(c.childEnv)
+	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM"} {
+		if v := c.env[name]; v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	switch active, ours := c.activeEnv(); {
+	case active == "":
+	case !ours:
+		return "", "", name + " starts the Python that VIRTUAL_ENV names, in a project directory or on a network share; verify does not run project code (decision 66)"
+	default:
+		env = append(env, "VIRTUAL_ENV="+active)
+	}
+	out, ran := c.runTool(bin, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
+	if !ran {
+		return "", "", ""
+	}
+	virt = unix.FromNative(strings.TrimSpace(out))
+	f, there := c.shellFile(virt, 0)
+	switch {
+	case !pythonPath(virt) || !there || !f.Exec:
+		return "", "", ""
+	case c.projectDir(filepath.Dir(virt)) || c.projectDir(filepath.Dir(f.Path)):
+		return "", "", d66Detail(name, fromProject)
+	}
+	return virt, c.runPath(virt, f), ""
+}
+
+// activeEnv is the environment that VIRTUAL_ENV names, where it has a Python, and
+// whether verify may start that one. py takes a name without a drive from the
+// working folder, and C:.venv from the one of that drive.
+func (c *runCtx) activeEnv() (dir string, ours bool) {
+	v := strings.ReplaceAll(c.env["VIRTUAL_ENV"], `\`, "/")
+	switch {
+	case v == "":
+		return "", false
+	case strings.HasPrefix(v, "/"):
+	case strings.Contains(v, ":") || !strings.HasPrefix(c.opts.WorkDir, "/"):
+		return v, false
+	default:
+		v = c.opts.WorkDir + "/" + v
+	}
+	if strings.HasPrefix(v, "//") {
+		return v, false
+	}
+	v = filepath.Clean(v)
+	if _, there := c.shellFile(v+"/"+envBin+"/python.exe", 0); !there {
+		return "", false
+	}
+	return v, !c.projectDir(v)
+}
+
+// limitPy lowers the pip rows where py -m pip is not the pip that was checked,
+// the one of python, but another Python's, and where a project has a python of its
+// own.
+func (c *runCtx) limitPy(checked, python string) {
+	if !goosWindows || c.pipVer == nil {
+		return
+	}
+	for _, name := range []string{"python", "python3"} {
+		if i, path, f := c.shellHit(name, nil); i >= 0 && path != "" {
+			if why, _, _ := c.copyGap(i, path, f); why != "" {
+				c.limitPip(StatusGAP, d66Detail(name, why))
+			}
+		}
+	}
+	virt, _, where := c.pyPython()
+	if where != "" {
+		c.limitPip(StatusGAP, where)
+		return
+	}
+	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) {
+		return
+	}
+	c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
+}
+
 // findPython is findTool for the Python that people start. Windows has a
-// stand-in for one that is not installed, which only leads to the Store.
+// stand-in for one that is not installed, which only leads to the Store. Python's
+// install manager has starters named python.exe, one beside its py and one for the
+// folder on PATH: it is the Python behind them that has the pip.
 func (c *runCtx) findPython() (virt, bin string, ok bool) {
 	if !goosWindows {
 		return c.findTool("python3")
@@ -353,21 +538,53 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 		if !ok {
 			continue
 		}
-		if f, there := c.shellFile(virt, 0); there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
+		found := virt
+		_, manager := c.shellFile(filepath.Dir(virt)+"/pymanager.exe", 0)
+		_, target := c.shellFile(virt+".__target__", 0)
+		if f, there := c.shellFile(virt, 0); manager || target {
+			var where string
+			if virt, bin, where = c.pickedPython(name, bin); where != "" {
+				if c.d66 == nil {
+					c.d66 = map[string]string{}
+				}
+				c.d66["python3"] = where
+				return "", "", false
+			} else if virt == "" {
+				continue
+			}
+		} else if there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
 			if _, ran := c.runTool(bin, c.childEnv, "--version"); !ran {
 				continue
 			}
 		}
-		c.checkedTools["python3"] = virt
+		c.checkedTools["python3"] = found
 		return virt, bin, true
 	}
-	return "", "", false
+	virt, bin, where := c.pyPython()
+	if where != "" {
+		if c.d66 == nil {
+			c.d66 = map[string]string{}
+		}
+		c.d66["python3"] = where
+	}
+	if virt == "" {
+		return "", "", false
+	}
+	c.checkedTools["python3"] = virt
+	return virt, bin, true
 }
 
 // launcherPython is the Python that path starts, a pip.exe or poetry.exe as pip
 // makes them: a program with the first line of the script and a zip archive at
-// its end. It is "" for any other, such as one that uv made.
+// its end. Python's install manager writes the name in a file beside its own. It
+// is "" for any other, such as one that uv made.
 func (c *runCtx) launcherPython(path string) string {
+	if f, ok := c.shellFile(path+".__target__", 4096); ok && f.Info.IsRegular() {
+		if py := unix.FromNative(strings.TrimSpace(string(f.Head))); pythonPath(py) {
+			return py
+		}
+		return ""
+	}
 	f, ok := c.shellFile(path, 1<<19)
 	if !ok || int64(len(f.Head)) != f.Info.Size {
 		return ""
@@ -468,8 +685,9 @@ func (c *runCtx) ownFilesOnWindows(set sources.Set) (out []string) {
 }
 
 // checkOpenFolders names settings of a tool that another account could have made
-// for this one. Cargo looks in each folder above a project, up to the top of the
-// drive, and every account can make a folder there and files in it (MEASURED).
+// for this one. Cargo and Maven look in each folder above a project, up to the
+// top of the drive, and every account can make a folder there and files in it
+// (MEASURED).
 // So the drives of the home folder and of the working folder count. An account can
 // also make the folders of pip and uv in C:\ProgramData, whose own checks judge
 // them, but no file in C:\ProgramData itself, as the one of RubyGems (MEASURED).
@@ -495,5 +713,16 @@ func (c *runCtx) checkOpenFolders() {
 			}
 			c.limitGate("cargo publish-age gate", StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and cargo reads it for each project on that drive, before your own settings")
 		}
+		// Maven takes its own options from the nearest .mvn above a project, also
+		// which settings.xml it reads and which code it loads (MEASURED).
+		p := filepath.Join(top, ".mvn")
+		if c.kindOnWindows(p) == safefs.Missing {
+			continue
+		}
+		if h, err := c.opts.Resolver.OpenDir(p, c.opts.Policy); err == nil {
+			h.Close()
+			continue
+		}
+		c.limitGate("maven settings honored", StatusGAP, trust.Quote(p)+" is a folder that other accounts can change, and Maven takes options from it for each project on that drive that has no .mvn of its own, such as another settings.xml")
 	}
 }

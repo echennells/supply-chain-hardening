@@ -51,6 +51,8 @@ func toolText(s string) string { return s }
 
 func systemFolders() map[string]string { return nil }
 
+func ofSystem(h *trust.Handle) bool { return true }
+
 // ourEnv is the environment as the rest of sch reads it.
 func ourEnv(env map[string]string) map[string]string { return env }
 

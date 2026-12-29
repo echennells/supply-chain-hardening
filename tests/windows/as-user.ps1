@@ -29,7 +29,8 @@ Set-Location C:\t
 '== with its own'
 & '$python' -B roundtrip.py C:\t\sch.exe
 "exit `$LASTEXITCODE"
-New-Item -ItemType Directory C:\.cargo, C:\ProgramData\pip | Out-Null
+New-Item -ItemType Directory C:\.cargo, C:\.mvn, C:\ProgramData\pip | Out-Null
+"--settings=C:\t\settings.xml" | Set-Content C:\.mvn\maven.config
 "[registry]`nglobal-min-publish-age = '0 hours'" | Set-Content C:\.cargo\config.toml
 "[install]`nuploaded-prior-to = 2099-01-01" | Set-Content C:\ProgramData\pip\pip.ini
 New-Item -ItemType Directory C:\ProgramData\uv | Out-Null
@@ -47,7 +48,7 @@ python -m venv $HOME\uv; & $HOME\uv\Scripts\python -m pip install -q uv==0.13.15
 $env:PATH += ";$HOME\uv\Scripts"
 & $Sch apply | Select-Object -Last 1
 $rows = (& $Sch verify --json | ConvertFrom-Json).rows
-foreach ($want in @('cargo publish-age gate', 'C:\.cargo\config.toml'), @('pip native age gate', 'C:\ProgramData\pip\pip.ini'),
+foreach ($want in @('cargo publish-age gate', 'C:\.cargo\config.toml'), @('maven settings honored', 'C:\.mvn'), @('pip native age gate', 'C:\ProgramData\pip\pip.ini'),
   @('uv age gate', 'C:\ProgramData\uv\uv.toml')) {
   $row = $rows | Where-Object protection -eq $want[0]
   "$($row.status) $($row.protection): $($row.detail)"

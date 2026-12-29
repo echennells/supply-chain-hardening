@@ -1,7 +1,7 @@
 # store.ps1 SCH: Python from the Microsoft Store, whose pip can read a file of
 # its own in place of the one where every other Python looks
 param([string]$Sch)
-$env:PATH = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:SystemRoot\System32;$env:SystemRoot"
+$env:PATH = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:SystemRoot\System32" # without the launcher py, which knows more Pythons
 Get-ChildItem env: | Where-Object Name -match '^(PIP|PYTHON|VIRTUAL_ENV)' | Remove-Item
 $failed = 0
 function Row([string]$when) {

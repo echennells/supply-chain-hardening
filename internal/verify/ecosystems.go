@@ -1497,6 +1497,11 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 		if i < 0 {
 			continue
 		}
+		if goosWindows && c.pipVer != nil && c.pathEntries[i].project { // no rare case there, see looksHereFirst
+			why, _, _ := c.copyGap(i, path, trust.Peeked{})
+			c.limitPip(StatusGAP, d66Detail(cmd, why))
+			continue
+		}
 		differs := path == "" || c.pathEntries[i].project || !goosWindows && filepath.Dir(path) != filepath.Dir(program)
 		if goosWindows {
 			differs = differs || c.otherPipOnWindows(path, program, launcher)
@@ -1513,6 +1518,10 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 			other = append(other, cmd)
 		}
 	}
+	if launcher == "" {
+		launcher = program
+	}
+	c.limitPy(checked, launcher)
 	if c.pipVer != nil && len(other) != 0 {
 		c.limitPip(StatusWEAK, strings.Join(other, " and ")+" on PATH may select a different installation; checked "+checked)
 	}
@@ -2779,6 +2788,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 			c.report.add(StatusGAP, EvidencePresent, "gradle HTTPS-only repos",
 				fmt.Sprintf("cannot confirm the sch init script at %s, which allows only https and no dynamic or SNAPSHOT versions. Check missing, unreadable or custom content", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
+		c.limitGradleJava()
 	}
 
 	if _, _, ok := c.findTool("dotnet"); !ok {
