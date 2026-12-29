@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package trust_test
 
@@ -12,7 +12,6 @@ package trust_test
 import (
 	"math/rand"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,9 +38,6 @@ func shellWordCases() []string {
 }
 
 func TestShellWordReadsBack(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("sch prints no line for a shell of Unix on Windows")
-	}
 	cases := shellWordCases()
 	var script strings.Builder
 	for _, s := range cases {
@@ -77,9 +73,6 @@ func TestShellWordReadsBack(t *testing.T) {
 }
 
 func TestQuoteIsPrintableASCII(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows writes paths in another way: TestQuoteOnWindows")
-	}
 	for _, s := range shellWordCases() {
 		q := trust.Quote(s)
 		if !report.Printable(q) {

@@ -178,10 +178,6 @@ func resetLimitsIf(asRoot bool) error {
 
 // command runs the subcommand args[1].
 func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if onWindows && (args[1] == "root-apply" || args[1] == "root-remove") {
-		fmt.Fprintln(stderr, "sch "+args[1]+": not on Windows, where sch writes only your own files")
-		return 2
-	}
 	switch args[1] {
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
@@ -1367,11 +1363,13 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
-	otherHome := ""
+	otherHome, awayHome := "", pr.Places.HomeAway
 	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
-		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
-		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
-	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
+	}
+	if awayHome != "" {
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
+	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
 		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}
@@ -1609,9 +1607,6 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	for _, add := range second {
 		add()
 	}
-	for _, name := range pr.Places.Far {
-		configNotes = append(configNotes, farNote(name))
-	}
 	if len(away) > 0 {
 		configNotes = append(configNotes, "no settings for "+strings.Join(away, ", ")+": APPDATA or LOCALAPPDATA is no folder on a drive of this machine, and sch does not write to a network share yet")
 	}
@@ -1766,13 +1761,6 @@ func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
 	return true
 }
 
-// farNote says which tools read their settings where sch does not write on
-// Windows, because the session's variable name leads to no drive.
-func farNote(name string) string {
-	tools := map[string]string{"HOME": "npm, Bundler and RubyGems", "CARGO_HOME": "cargo", "COMPOSER_HOME": "Composer", "GRADLE_USER_HOME": "Gradle", "XDG_CONFIG_HOME": "pnpm and Bun"}[name]
-	return "no settings for " + tools + " where this session reads them: " + name + " is no folder on a drive of this machine, and sch does not write to a network share yet"
-}
-
 // canHold reports whether files of the account can go to dir, or to a new folder
 // of that name.
 func canHold(r *trust.Resolver, pol trust.Policy, dir string) bool {
@@ -1888,22 +1876,13 @@ func rootShell() map[string]string {
 	return map[string]string{"HOME": home, "COMPOSER_HOME": os.Getenv("COMPOSER_HOME"), "CARGO_HOME": os.Getenv("CARGO_HOME"), "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")}
 }
 
-// checkHome is plan.CheckPath, with the reason in plain words for a home on a
-// network share, which is a full path on Windows.
-func checkHome(home string) error {
-	if onWindows && strings.HasPrefix(home, `\\`) {
-		return errors.New("it is on no drive of this machine, and sch does not write to a network share yet")
-	}
-	return plan.CheckPath(home)
-}
-
 // homesFor is callerHome's rule, on what it read: $HOME (empty when unset)
 // and the account's home, or why there is none.
 func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 	if env == "" {
 		return homes{dir: pw, jvm: pw}, pwErr
 	}
-	if err := checkHome(env); err != nil {
+	if err := plan.CheckPath(env); err != nil {
 		return homes{}, fmt.Errorf("%s is %s, which cannot be the home directory: %v", homeVariable, trust.Quote(env), err)
 	}
 	switch {
@@ -1959,7 +1938,7 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 	case lookupErr != nil:
 		return "", fmt.Errorf("uid %d: %w (%v)", uid, errAccountUnread, lookupErr)
 	}
-	if err := checkHome(home); err != nil {
+	if err := plan.CheckPath(home); err != nil {
 		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(home), err)
 	}
 	return home, nil

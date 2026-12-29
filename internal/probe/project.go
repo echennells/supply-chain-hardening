@@ -22,7 +22,6 @@ type ProjectPaths struct {
 	home         string
 	PhysicalHome string
 	WorkDir      string
-	SearchFrom   string // where tools begin to look for a project's settings
 	projectSeen  map[string]bool
 }
 
@@ -35,11 +34,6 @@ func NewProjectPaths(r *trust.Resolver, home, wd string) *ProjectPaths {
 	}
 	if f, err := p.location(home); err == nil && f.Info.IsDir() {
 		p.PhysicalHome = f.Path
-	}
-	// Windows keeps the way in which a folder was entered, and npm, pnpm and
-	// cargo then look in the folders above a link to it (MEASURED).
-	if p.SearchFrom = p.WorkDir; onWindows {
-		p.SearchFrom = wd
 	}
 	return p
 }
