@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 	"testing"

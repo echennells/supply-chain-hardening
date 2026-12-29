@@ -33,7 +33,7 @@ def package(name, version):
 
 
 def index(name, dated, hours):
-    ages = BOUNDARY if hours else {"1.0.0": 120, "1.1.0": 60, "2.0.0": 30}  # pnpm 11 waits 24 by itself
+    ages = BOUNDARY if hours else {"1.0.0": 120, "1.1.0": 60, "2.0.0": 24}
     if name in ("sch-hook", "sch-runtime"):
         ages = {"1.0.0": 120}
     assets = {v: package(name, v) for v in ages}

@@ -1363,13 +1363,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
-	otherHome, awayHome := "", pr.Places.HomeAway
+	otherHome := ""
 	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
-		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
-	}
-	if awayHome != "" {
-		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
-	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
+	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
 		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}

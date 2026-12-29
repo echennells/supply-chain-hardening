@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	filepath "path"
 	"runtime"
 	"strings"
 	"testing"
@@ -140,6 +140,7 @@ func fakeHost(t *testing.T) *testfs.Tree {
 
 // Decision 1: sch apply under sudo refuses.
 func TestApplyUnderSudoRefuses(t *testing.T) {
+	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	t.Setenv("SUDO_UID", "1000")
 	before := tr.Snapshot()
@@ -153,6 +154,7 @@ func TestApplyUnderSudoRefuses(t *testing.T) {
 // M1, decision 7: root-apply reads options from stdin only, and a plan (the
 // review's H1 PoC) is not options: nothing is written.
 func TestRootApplyTakesOnlyOptionsOnStdin(t *testing.T) {
+	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	t.Setenv("SUDO_UID", "1000")
 	before := tr.Snapshot()
@@ -256,6 +258,7 @@ func TestApplyAsTheUser(t *testing.T) {
 // Root as the invoker (no sudo): its own files at its home, then its
 // half in-process; --plan is refused (decision 7).
 func TestApplyAsRootInvoker(t *testing.T) {
+	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	tmpWD := t.TempDir()
@@ -296,6 +299,7 @@ func TestApplyAsRootInvoker(t *testing.T) {
 
 // preflight shows both halves and changes nothing.
 func TestPreflightShowsBothHalves(t *testing.T) {
+	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	before := tr.Snapshot()
@@ -321,6 +325,7 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 // Foreign user config files are refused by default and replaced after a 0600
 // copy with --accept-user-overwrite, without leaking secrets.
 func TestForeignUserConfigAndFlags(t *testing.T) {
+	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	secret := "USER-YARN-TOKEN-999"
@@ -351,6 +356,7 @@ func TestForeignUserConfigAndFlags(t *testing.T) {
 }
 
 func TestPodmanAgentHostFlags(t *testing.T) {
+	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	// --podman and --agent-host with tri-state --python-safe-path=false.
