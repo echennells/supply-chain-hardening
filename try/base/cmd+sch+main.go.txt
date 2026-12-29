@@ -534,7 +534,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		betweenCheckAndWrite()
 		userRs = nil // Preview outcomes cannot count as changes if marking fails.
 		var complete func() error
-		letGo := func() {}
 		refuse := func(err error) {
 			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
 			userRefused = true
@@ -560,22 +559,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
-			// The record goes last. If it could not, sch would not know its own files any more.
-			if d, err := r.OpenDir(f.scopes.recordDir, ex.Policy); err == nil {
-				defer d.Close()
-				if letGo, err = safefs.Hold(d, root.RecordName); err != nil {
-					letGo = func() {}
-					refuse(err)
-					if err := complete(); err != nil {
-						refuse(err)
-					}
-					return
-				}
-				defer letGo()
-			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
-		letGo()
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
@@ -963,7 +948,7 @@ func enrichRootOptions(o *root.Options, pr probe.Result, homeOnly bool) string {
 		if _, ok := root.DefaultAllowlist().Match(root.OpMergeNpmrc, pr.NpmGlobalConfig); ok {
 			o.NpmGlobalPath = pr.NpmGlobalConfig
 		} else {
-			// DECISION FOR ERIC (D5): v2 writes npm's resolved global config
+			// (D5) v2 writes npm's resolved global config
 			// wherever root alone controls the path (tasks/npm.yml:138-160).
 			// Root here writes only the allowlisted two, so root's write set
 			// does not depend on what the user's npm says; any other path
@@ -1350,7 +1335,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		otherXDG, sessions = filepath.Join(home, ".config"), "sessions with XDG_CONFIG_HOME"
 		example = " set to " + trust.Quote(otherXDG)
 	}
-	// DECISION FOR ERIC: v2 writes the files that this session reads. The
+	// v2 writes the files that this session reads. The
 	// variable moves Bun's file, on macOS those of pnpm and Poetry too, and
 	// with an unusual folder all that follow it. So twoPlaces lets add
 	// write a file in dir, where this session reads it, and in otherDir. The
@@ -1378,13 +1363,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
-	otherHome, awayHome := "", pr.Places.HomeAway
+	otherHome := ""
 	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
-		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
-	}
-	if awayHome != "" {
-		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
-	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
+	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
 		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}
@@ -1519,7 +1502,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 
 	// 9. Cargo (<CARGO_HOME>/config.toml + cooldown.toml).
 	addWrite(filepath.Join(cargoHome, "config.toml"), render.UserPrefix+string(selfcheck.Cargo), "0644", string(selfcheck.Cargo), "", "cargo hardening", false)
-	// DECISION FOR ERIC (D4): v2 renders $CARGO_HOME/cooldown.toml as a
+	// (D4) v2 renders $CARGO_HOME/cooldown.toml as a
 	// template every run (tasks/cargo.yml:87-97). Here one without our marker
 	// line is refused unless --accept-user-overwrite (then copied 0600 first).
 	addWrite(filepath.Join(cargoHome, "cooldown.toml"), render.CargoCooldown, "0644", "", cargoCooldownMarker, "cargo publish-age gate", false)
@@ -1541,7 +1524,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// 10b. Go file-backed go/env (decision 24: protects Go on macOS, --home-only,
 	// and non-login/non-PAM shells; omits GOFLAGS=-mod=readonly).
 	// Decision 39: an existing go/env keeps every key it sets; sch adds the
-	// ones it does not set (after a 0600 copy, for remove). DECISION FOR ERIC
+	// ones it does not set (after a 0600 copy, for remove). 
 	// (decision 39 itself): v2's `go env -w` replaced the person's GOPROXY.
 	twoPlaces("Go", goDir, otherGo, func(dir, sessions string) {
 		dest := filepath.Join(dir, "env")
@@ -1629,7 +1612,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
 	notes = append(notes, configNotes...)
 	if uid == 0 {
-		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
+		// (S3C2-9, D8) v2 run as root asks npm its version
 		// as root (tasks/npm_versions.yml) and leaves out a key the npm it
 		// finds would warn about. sch runs no tool as root (decision 1), so
 		// the root invoker's npmrc files get both keys, as for an npm that
@@ -1870,7 +1853,7 @@ type homes struct {
 // nothing from the environment, and sch apply refuses to run under sudo, so a
 // $HOME that sudo kept is never root's.
 //
-// DECISION FOR ERIC (rule 1.11): v2's role takes each account's home from the
+// (rule 1.11) v2's role takes each account's home from the
 // account database, and its harden.sh --home-only takes $HOME; v3 takes $HOME
 // for every caller.
 func callerHome(uid int) (homes, error) {
