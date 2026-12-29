@@ -69,19 +69,11 @@ project (see [below](#what-a-project-can-change)). You see them in the window
   command, `sch` leaves that one out.
 - A value of your own that is at least as strict stays, and so does one that is set
   for all accounts. A weaker one is replaced, and `apply` says so. If `~/.npmrc` or
-  Poetry's file has a longer wait of your own, the variable gets that one. `verify`
-  looks at all of them, whoever set them.
-- If a variable for all accounts has one of these names in other letters, Windows
-  keeps those letters. Cargo reads capitals only, pnpm before 11.0.6 small letters
-  only, and pnpm before 12 no mixed ones. `apply` and `verify` say so. An
-  administrator has to rename or delete that variable.
+  Poetry's file has a longer wait of your own, the variable gets that one.
 - `remove` puts back the old value with its type, or deletes the variable if there
   was none. If you changed it after `apply`, it stays as it is, and `remove` says so.
-  One exception: if your old variable had its name in other letters and you deleted
-  the one of `sch`, `remove` brings your old one back.
 - `sch apply --env-layer=false` works without the variables. It takes them out if an
-  earlier `apply` set them. `--home-only` leaves them as they are, and names the ones
-  that then have a shorter wait than your files.
+  earlier `apply` set them. `--home-only` leaves them as they are.
 
 `sch` keeps its record in `%USERPROFILE%\.config\supply-chain-hardening`.
 Inside the record a path is written `/C/Users/ann`, which is `C:\Users\ann`.
@@ -107,32 +99,14 @@ still do in a new terminal after `sch apply`:
 
 | Tool | Project settings that no longer count | What still lets a young release in |
 |---|---|---|
-| npm 11.10 and later | `min-release-age`, `before`, `allow-git` | `min-release-age-exclude`, in the npm versions that know it |
-| pnpm 11 and later | `minimumReleaseAge`, `minimumReleaseAgeExclude`, `minimumReleaseAgeStrict` | `configDependencies` in `pnpm-workspace.yaml`; an older pnpm in `package.json` |
+| npm 11.10 and later | `min-release-age`, `before` | `min-release-age-exclude`, in the npm versions that know it |
+| pnpm 11 and later | `minimumReleaseAge`, `minimumReleaseAgeExclude`, `minimumReleaseAgeStrict` | An older pnpm in `package.json` |
 | pnpm 10 | None: it reads no variable for this | All of its settings |
 | Poetry 2.4 and later | `min-release-age` | `min-release-age-exclude`, `min-release-age-exclude-source` |
 | Cargo 1.100 and later | `global-min-publish-age`, `incompatible-publish-age` | `min-publish-age` for one registry, for example `[registries.crates-io]`; an older Rust in `rust-toolchain.toml` |
 | Composer 2.11 and later | `period`, `block` and `false` for `cooldown` | `ignore`, `"policy": false` |
 | Yarn 4, Bun, Deno, uv, Bundler | None: `sch` sets no variable for them | See [the table](README.md#young-releases) |
 | pip, `gem install` | They never take such a setting from a project | Nothing in a project's settings |
-
-The variables also go before settings with which a project is stricter, or that it
-needs:
-
-- **A longer wait**, for example 7 days, does not count for npm, pnpm 11 and later,
-  Poetry, Cargo and Composer. `sch apply --release-age-hours=168` waits 7 days in
-  every project. With `sch apply --env-layer=false` each project decides, also one
-  that shortens the wait. For one command, `npm install --min-release-age=7` and
-  `pnpm install --config.minimum-release-age=10080` do it, or for the others the
-  [variable](#variables) with a longer time, set as shown below.
-- **pnpm's list of packages that do not wait** does not count. If the lock file has
-  a younger release of such a package, pnpm 11.1.3 and later stop with
-  `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`. Set the variable
-  `pnpm_config_minimum_release_age_exclude` of your account to a list of your own,
-  for example `["my-package", "company-*"]`. `sch` keeps it, for all projects.
-- **npm's `allow-git=all`** does not count, so npm stops at a dependency from Git
-  with `EALLOWGIT`. `npm install --allow-git=all` lets it in for one command. If a
-  project always needs one, use `sch apply --env-layer=false`.
 
 `sch verify` names the files of that kind in the folder where you run it. Look at
 them before you install anything in a project that you do not know.

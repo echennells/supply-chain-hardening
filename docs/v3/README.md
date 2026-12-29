@@ -414,15 +414,13 @@ past the wait:
   not wait. `sch verify` names such files. After a full `sch apply` the login
   variables take precedence over some of these settings: npm's and Poetry's
   `min-release-age`, both settings of pnpm 11 and later, and Cargo's
-  `global-min-publish-age`. A longer wait of a project does not count then either:
-  `sch apply --release-age-hours=168` waits 7 days in every project. On Windows
-  `sch apply` sets such variables for the account:
-  [what a project can still change there](windows.md#what-a-project-can-change).
+  `global-min-publish-age`. On Windows `sch apply` sets such variables for the
+  account: [what a project can still change there](windows.md#what-a-project-can-change).
 
 | Tool | First version with the wait | Settings with which a project can shorten it | To let one release in |
 |---|---|---|---|
 | npm | 11.10 | `min-release-age` and `min-release-age-exclude` in `.npmrc` | `npm install NAME --min-release-age=0` |
-| pnpm | 10.16 | `minimumReleaseAge` and `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`; an older pnpm in `package.json` | `pnpm add NAME --config.minimum-release-age=0` |
+| pnpm | 10.16 | `minimumReleaseAge` and `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`; an older pnpm in `package.json` | `pnpm add NAME --config.minimumReleaseAge=0` |
 | Yarn | 4.10 | `npmMinimalAgeGate` and `npmPreapprovedPackages` in `.yarnrc.yml`; an older Yarn in `yarnPath` or `package.json` | `YARN_NPM_MINIMAL_AGE_GATE=0 yarn add NAME` |
 | Bun | 1.3 | `minimumReleaseAge` and `minimumReleaseAgeExcludes` in `bunfig.toml` | `bun add NAME --minimum-release-age=0` |
 | Deno | 2.8 | `minimumDependencyAge` in `deno.json`; `min-release-age` in `.npmrc` | `deno add npm:NAME --minimum-dependency-age=0` |
@@ -438,9 +436,6 @@ Such a command writes the young release into the lock file. Until it is old enou
 pnpm 11.1.3 and later refuse that lock file, `uv lock` fails, and the next
 `cargo update` goes back to the older release. If you need the release for longer,
 name the package in the project's settings, if the tool has a setting for that.
-For pnpm 11 and later such a list does not count where the variables of `sch` are
-set. There, set the variable `pnpm_config_minimum_release_age_exclude` to a list of
-your own, for example `["NAME"]`.
 
 More about single tools:
 

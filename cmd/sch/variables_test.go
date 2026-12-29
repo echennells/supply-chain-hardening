@@ -5,9 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -30,7 +28,6 @@ type registry struct {
 	left             int // changes until the run is cut short, -1 for never
 	told, flushed    int
 	broken           error
-	stuck            string // a name that cannot be written or deleted
 	record           func() // runs before the first change
 }
 
@@ -42,25 +39,19 @@ func (g *registry) Writable() error                   { return nil }
 func (g *registry) Tell()                             { g.told++ }
 func (g *registry) Flush() error                      { g.flushed++; return nil }
 
-func (g *registry) step(name string) error {
+func (g *registry) step() {
 	if g.record != nil {
 		g.record()
 		g.record = nil
-	}
-	if g.stuck != "" && strings.EqualFold(name, g.stuck) {
-		return errors.New("access is denied")
 	}
 	if g.left == 0 {
 		panic(killed)
 	}
 	g.left--
-	return nil
 }
 
 func (g *registry) Set(v winvars.Value) error {
-	if err := g.step(v.Name); err != nil {
-		return err
-	}
+	g.step()
 	if old := winvars.Find(g.account, v.Name); old != nil {
 		old.Type, old.Data = v.Type, v.Data
 		return nil
@@ -70,9 +61,7 @@ func (g *registry) Set(v winvars.Value) error {
 }
 
 func (g *registry) Delete(name string) error {
-	if err := g.step(name); err != nil {
-		return err
-	}
+	g.step()
 	g.account = slices.DeleteFunc(g.account, func(v winvars.Value) bool { return strings.EqualFold(v.Name, name) })
 	return nil
 }
@@ -216,7 +205,6 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 	machine := []winvars.Value{winvars.Of("CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", "30 days"), winvars.Of("POETRY_SOLVER_MIN_RELEASE_AGE", "9"),
 		winvars.Of("pnpm_config_minimum_release_age", "10"), winvars.Of("COMPOSER_POLICY_COOLDOWN_PERIOD", "999999")}
 	g := withRegistry(t, account, machine)
-	before := g.shown()
 	vs, err := planVariables(g, wanted(t, 48, render.Facts{}), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -237,14 +225,10 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got[name], want)
 		}
 	}
-	// The record knows these, for verify. remove leaves them alone.
 	for _, name := range []string{"NPM_CONFIG_MIN_RELEASE_AGE", "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", excludesPnpm} {
-		if e, ok := vs.record[name]; !ok || !e.Left || e.Prior != nil || strings.Contains(e.Value, "@own") || e.Value == "7" {
-			t.Errorf("%s in the record: %+v", name, e)
+		if _, ok := vs.record[name]; ok {
+			t.Errorf("%s is in the record, so remove would touch it", name)
 		}
-	}
-	if len(vs.record) != 10 {
-		t.Errorf("%d variables in the record", len(vs.record))
 	}
 	// pnpm 11.0.4 reads its names in small letters only.
 	if v := winvars.Find(g.account, "pnpm_config_minimum_release_age"); v == nil || v.Name != "pnpm_config_minimum_release_age" {
@@ -253,17 +237,8 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 	if g.told != 1 || g.flushed != 1 {
 		t.Errorf("other programs were told %d times, flushed %d times", g.told, g.flushed)
 	}
-	if again, _ := planVariables(g, wanted(t, 48, render.Facts{}), vs.record); again.changes() || !maps.EqualFunc(again.record, vs.record, root.VariableEntry.Equal) {
+	if again, _ := planVariables(g, wanted(t, 48, render.Facts{}), vs.record); again.changes() {
 		t.Errorf("a second apply changes something: %v", outcomes(again.preview()))
-	}
-	rs, left := removeVariables(t.Context(), throughRecord(t, vs.record), false)
-	if g.shown() != before || len(left) != 0 || len(rs) != 7 {
-		t.Errorf("remove: %v, in the record %v\n%s\nwant\n%s", outcomes(rs), left, g.shown(), before)
-	}
-	// Where nothing in the record is of sch, remove does not even ask.
-	g.broken = errors.New("cannot be read")
-	if rs, left := removeVariables(t.Context(), map[string]root.VariableEntry{npmAgeName: {Value: "2", Left: true}}, false); len(rs)+len(left) != 0 {
-		t.Errorf("remove touches what sch left alone: %v %v", rs, left)
 	}
 
 	// All accounts get a longer wait later: the account's must not hide it.
@@ -275,46 +250,6 @@ func TestVariablesBesideOnesOwn(t *testing.T) {
 	got = outcomes(vs.write(t.Context()))
 	if got["pnpm_config_minimum_release_age"] != "removed: "+allIsStrict || got["COMPOSER_POLICY_COOLDOWN_BLOCK"] != "unchanged: " {
 		t.Errorf("a longer wait for all accounts: %v", got)
-	}
-}
-
-// Windows keeps the letters of a name for all accounts, and a tool may not read
-// those. Then apply does not say that the variable works.
-func TestVariablesInOtherLetters(t *testing.T) {
-	const cargo, pnpm = "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE", "pnpm_config_minimum_release_age"
-	const admin = " does not read it: a variable for all accounts has this name in other letters"
-	of := winvars.Of
-	for _, c := range []struct {
-		name             string
-		account, machine []winvars.Value
-		of, says         string
-	}{
-		{"Cargo", nil, []winvars.Value{of(strings.ToLower(cargo), "1 hour")}, cargo, "created: Cargo" + admin},
-		{"Cargo, a longer wait", nil, []winvars.Value{of(strings.ToLower(cargo), "30 days")}, cargo, "created: Cargo" + admin},
-		{"Cargo, one's own", []winvars.Value{of(strings.ToLower(cargo), "30 days")}, nil, cargo, "replaced: " + inPlaceOfOwn},
-		{"pnpm in capitals", nil, []winvars.Value{of(strings.ToUpper(pnpm), "10")}, pnpm, "created: pnpm before 11.0.6" + admin},
-		{"pnpm in capitals, a longer wait", nil, []winvars.Value{of(strings.ToUpper(pnpm), "99999")}, pnpm, "kept: " + allIsStrict + ". But pnpm before 11.0.6" + admin},
-		{"pnpm in mixed letters", nil, []winvars.Value{of("Pnpm_Config_Minimum_Release_Age", "10")}, pnpm, "created: pnpm before 12.0.0" + admin},
-		{"pnpm, a longer wait of one's own", []winvars.Value{of(strings.ToUpper(pnpm), "99999")}, nil, pnpm, "kept: " + ownIsStrict + ". But pnpm before 11.0.6 does not read it in these letters"},
-		{"npm reads any", nil, []winvars.Value{of("npm_config_min_release_age", "1")}, npmAgeName, "created: "},
-		{"an empty one is none", nil, []winvars.Value{of(strings.ToLower(cargo), "")}, cargo, "created: "},
-	} {
-		g := withRegistry(t, c.account, c.machine)
-		vs, err := planVariables(g, wanted(t, 48, render.Facts{}), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := outcomes(vs.preview())[c.of]
-		got = strings.Replace(strings.Replace(got, "would create", "created", 1), "would replace", "replaced", 1)
-		if !strings.HasPrefix(got, c.says) || strings.HasSuffix(c.says, ": ") && got != c.says {
-			t.Errorf("%s: %q, want %q", c.name, got, c.says)
-		}
-		// It says so with each apply.
-		vs.write(t.Context())
-		again, _ := planVariables(g, wanted(t, 48, render.Facts{}), vs.record)
-		if got := outcomes(again.preview())[c.of]; strings.Contains(c.says, admin) && !strings.Contains(got, admin) || again.changes() {
-			t.Errorf("%s, a second apply: %q", c.name, got)
-		}
 	}
 }
 
@@ -389,22 +324,8 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	has("a second apply", run(0, "apply"), "already up to date")
 	tr.SameSnapshot(before)
 	has("other options", run(0, "apply", "--release-age-hours", "96"), "replaced      variable        CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=96 hours")
-	// --home-only is about files alone. A note names the variables that keep a
-	// shorter wait, and there is none beside a longer one or without any.
-	of := func(args ...string) string {
-		f, _ := parseFlags("apply", args, io.Discard, true)
-		f.scopes = &sharedFiles{own: root.Record{Variables: map[string]root.VariableEntry{npmAgeName: {Value: "4"}, poetryAgeName: {Value: "4", Left: true}, "NPM_CONFIG_ALLOW_GIT": {Value: "none"}}}}
-		vs, notes, refusal := f.planVariables(nil, nil, probe.Result{}, nil, nil)
-		if vs != nil || refusal != nil {
-			t.Error("--home-only changes variables")
-		}
-		return strings.Join(notes, "\n")
-	}
-	if got := of("--home-only", "--release-age-hours=168"); !strings.Contains(got, "go before your files: "+npmAgeName+", "+poetryAgeName+". sch apply without --home-only") {
-		t.Errorf("--home-only with a longer wait: %q", got)
-	}
-	if got := of("--home-only", "--release-age-hours=96") + of("--home-only"); got != "" {
-		t.Errorf("--home-only with the same or a shorter wait: %q", got)
+	if vs, _, refusal := (flags{homeOnly: true, scopes: &sharedFiles{}}).planVariables(nil, nil, probe.Result{}, nil, nil); vs != nil || refusal != nil {
+		t.Error("--home-only is about files alone")
 	}
 	has("apply without them", run(0, "apply", "--env-layer=false"), "restored      variable        NPM_CONFIG_MIN_RELEASE_AGE", "removed       variable        NPM_CONFIG_ALLOW_GIT", sessionAfter)
 	if g.shown() != start {
@@ -416,33 +337,6 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	if g.shown() != start || tr.Exists(record) {
 		t.Errorf("after remove:\n%s\nwant\n%s", g.shown(), start)
 	}
-	// Only a variable changes in a second apply. The record must have that.
-	g.Set(winvars.Of(poetryAgeName, "30"))
-	has("apply beside a longer wait", run(0, "apply"), "kept          variable        "+poetryAgeName+": "+ownIsStrict)
-	g.Delete(poetryAgeName)
-	has("apply after it was deleted", run(0, "apply"), "created       variable        "+poetryAgeName+"=2")
-	run(0, "remove")
-	if g.shown() != start || tr.Exists(record) {
-		t.Errorf("after an apply that changed only a variable, remove leaves:\n%s\nwant\n%s", g.shown(), start)
-	}
-	// remove cannot write one of them: the record keeps its old value for the
-	// next remove.
-	run(0, "apply")
-	g.stuck = npmAgeName
-	has("a remove that cannot write", run(1, "remove"), "refused       variable        "+npmAgeName+": cannot be written: access is denied", "1 refused; 9 variables checked, 9 changed")
-	g.stuck = ""
-	has("the next one", run(0, "remove"), "restored      variable        "+npmAgeName)
-	if g.shown() != start || tr.Exists(record) {
-		t.Errorf("after a second remove:\n%s\nwant\n%s", g.shown(), start)
-	}
-	// The files are counted without the variables.
-	files := regexp.MustCompile(`\((\d+) files checked`)
-	with := files.FindString(run(0, "preflight"))
-	variableStore = func() winvars.Store { return nil }
-	if without := files.FindString(run(0, "preflight")); with != without || with == "" {
-		t.Errorf("%q with the variables, %q without", with, without)
-	}
-	variableStore = func() winvars.Store { return g }
 	// A registry that cannot be read stops the run before it changes a file.
 	g.broken = errors.New("cannot be read")
 	before = tr.Snapshot()

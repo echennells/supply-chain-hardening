@@ -62,13 +62,11 @@ machines that are thrown away. Do not run these scripts anywhere else.
 - `tests/windows/roundtrip.py`: preflight, apply, a second apply, verify and
   remove, as an administrator and as an ordinary account. Afterwards every file,
   access list and variable of the account must be as it was, a variable with its
-  type and the case of its name. Values that sch leaves alone are deleted after
-  apply, and verify must say so.
+  type and the case of its name.
 - `tests/windows/project.py`: projects that switch the wait off with their own
   settings, for npm, pnpm, Poetry, Cargo and Composer with a registry on the same
   machine. Without the variables of sch the young release must come in, with them
-  it must not. Each time verify must name the project's file. For Cargo and pnpm
-  also with a variable for all accounts whose name is in other letters.
+  it must not. Each time verify must name the project's file.
 - `tests/windows/as-user.ps1`: settings that another account planted must show in
   verify.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After

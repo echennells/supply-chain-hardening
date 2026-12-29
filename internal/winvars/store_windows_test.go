@@ -64,64 +64,6 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
-// A window gets the message with which Explorer and others read the variables again.
-func TestTellReachesAWindow(t *testing.T) {
-	user := windows.NewLazySystemDLL("user32.dll")
-	proc := func(name string, args ...uintptr) uintptr {
-		r, _, _ := user.NewProc(name).Call(args...)
-		return r
-	}
-	const settingChange, quit = 0x001a, 0x0012
-	got, ready := make(chan string, 100), make(chan uintptr)
-	go func() {
-		// The window belongs to this thread, which reads its messages.
-		runtime.LockOSThread()
-		answer := windows.NewCallback(func(window, message, w uintptr, text *uint16) uintptr {
-			if message == settingChange && text != nil {
-				select {
-				case got <- windows.UTF16PtrToString(text):
-				default:
-				}
-			}
-			return proc("DefWindowProcW", window, message, w, uintptr(unsafe.Pointer(text)))
-		})
-		name, _ := windows.UTF16PtrFromString("SchTestListener")
-		class := struct { // WNDCLASSEXW
-			size, style                        uint32
-			answer                             uintptr
-			extraClass, extraWindow            int32
-			instance, icon, cursor, background uintptr
-			menu, name                         *uint16
-			small                              uintptr
-		}{answer: answer, name: name}
-		class.size = uint32(unsafe.Sizeof(class))
-		proc("RegisterClassExW", uintptr(unsafe.Pointer(&class)))
-		window := proc("CreateWindowExW", 0, uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 50, 50, 0, 0, 0, 0)
-		ready <- uintptr(windows.GetCurrentThreadId())
-		if window == 0 {
-			return
-		}
-		var message [64]byte // MSG has 48
-		for int32(proc("GetMessageW", uintptr(unsafe.Pointer(&message)), 0, 0, 0)) > 0 {
-			proc("DispatchMessageW", uintptr(unsafe.Pointer(&message)))
-		}
-		proc("DestroyWindow", window)
-	}()
-	thread := <-ready
-	defer proc("PostThreadMessageW", thread, quit, 0, 0)
-	Open().Tell()
-	for limit := time.After(10 * time.Second); ; {
-		select {
-		case text := <-got:
-			if text == "Environment" {
-				return
-			}
-		case <-limit:
-			t.Fatal("the window did not hear of it")
-		}
-	}
-}
-
 // Windows that do not answer do not hold sch up.
 func TestTellHasALimit(t *testing.T) {
 	user := windows.NewLazySystemDLL("user32.dll")

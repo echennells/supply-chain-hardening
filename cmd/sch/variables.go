@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,33 +76,30 @@ func cutShort(name string, had root.VariableEntry, now *winvars.Value) bool {
 
 // judge says what an apply does with the variable v: had is its entry in the
 // record, now the account's value, all the one for all accounts. It returns
-// the entry for the record.
-func judge(v render.Variable, had *root.VariableEntry, now, all *winvars.Value) (variableStep, root.VariableEntry) {
-	if had != nil && had.Left {
-		had = nil // not a value of sch
-	}
+// the entry for the record, nil where the variable is not sch's.
+func judge(v render.Variable, had *root.VariableEntry, now, all *winvars.Value) (variableStep, *root.VariableEntry) {
 	want := winvars.Of(v.Name, v.Value)
 	s := variableStep{name: v.Name, now: now, to: &want, res: report.Result{Op: opVariable, Dest: v.Name + "=" + v.Value, Reason: v.Reason}}
 	strict := func(x *winvars.Value) bool {
 		switch {
-		case x == nil || strings.HasPrefix(v.Name, "CARGO_") && x.Name != v.Name: // Cargo reads no other letters
+		case x == nil || !verify.ReadsName(v.Name, x.Name):
 			return false
 		case x.Text() == v.Value: // the same in the name that every version reads
 			return x.Name == v.Name || !strings.HasPrefix(v.Name, "pnpm_")
 		}
 		return verify.AtLeastAsStrict(v.Name, v.Value, x.Text())
 	}
-	leave := func(why string) (variableStep, root.VariableEntry) {
+	leave := func(why string) (variableStep, *root.VariableEntry) {
 		s.to, s.res.Dest, s.res.Outcome, s.res.Detail = now, v.Name, report.Kept, why
-		return s, root.VariableEntry{Value: v.Value, Left: true}
+		return s, nil
 	}
-	entry := root.VariableEntry{Value: v.Value}
+	entry := &root.VariableEntry{Value: v.Value}
 	switch {
 	case had != nil && ours(*had, now):
 		if had.Prior == nil && strict(all) && all.Text() != v.Value {
 			// The account's value would go before a stricter one.
 			s.to, s.res.Dest, s.res.Outcome, s.res.Detail = nil, v.Name, "removed", allIsStrict
-			return s, *had
+			return s, had
 		}
 		entry.Prior = had.Prior
 		switch {
@@ -135,22 +131,6 @@ func judge(v render.Variable, had *root.VariableEntry, now, all *winvars.Value) 
 		s.res.Outcome = "replaced"
 	}
 	return s, entry
-}
-
-// otherLetters says who does not read the variable of a new session because of
-// the letters of its name. Windows keeps the ones of a variable for all
-// accounts, also where the account's value counts (MEASURED).
-func otherLetters(name string, account, all *winvars.Value) string {
-	if all != nil && all.Text() != "" {
-		if who := verify.UnreadBy(name, all.Name); who != "" {
-			return fmt.Sprintf("%s does not read it: a variable for all accounts has this name in other letters, and Windows keeps those. A project can change this setting until an administrator renames or deletes that variable", who)
-		}
-	} else if account != nil {
-		if who := verify.UnreadBy(name, account.Name); who != "" {
-			return fmt.Sprintf("%s does not read it in these letters", who)
-		}
-	}
-	return ""
 }
 
 // takeBack says what gives the variable back the state from before sch.
@@ -190,16 +170,14 @@ func planVariables(store winvars.Store, want []render.Variable, had map[string]r
 		if e, ok := had[v.Name]; ok {
 			entry = &e
 		}
-		forAll := winvars.Find(all, v.Name)
-		s, kept := judge(v, entry, winvars.Find(now, v.Name), forAll)
-		if why := otherLetters(v.Name, s.to, forAll); why != "" {
-			s.res.Detail = strings.TrimPrefix(s.res.Detail+". But "+why, ". But ")
+		s, entry := judge(v, entry, winvars.Find(now, v.Name), winvars.Find(all, v.Name))
+		if entry != nil {
+			vs.record[v.Name] = *entry
 		}
-		vs.record[v.Name] = kept
 		vs.steps = append(vs.steps, s)
 	}
-	for _, name := range slices.Sorted(maps.Keys(had)) {
-		if !had[name].Left && !slices.ContainsFunc(want, func(v render.Variable) bool { return v.Name == name }) {
+	for _, name := range sortedNames(had) {
+		if !slices.ContainsFunc(want, func(v render.Variable) bool { return v.Name == name }) {
 			s := takeBack(name, had[name], winvars.Find(now, name))
 			if !same(s.now, s.to) {
 				// The entry stays until the next run finds the old state there.
@@ -214,6 +192,15 @@ func planVariables(store winvars.Store, want []render.Variable, had map[string]r
 		}
 	}
 	return vs, nil
+}
+
+func sortedNames(m map[string]root.VariableEntry) []string {
+	var names []string
+	for name := range m {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (vs *variables) changes() bool {
@@ -293,19 +280,7 @@ func (vs *variables) change(s variableStep) error {
 // the variables alone. rs are the results of the file steps in p.
 func (f flags) planVariables(r *trust.Resolver, ex *plan.Executor, pr probe.Result, p *plan.Plan, rs []report.Result) (*variables, []string, *report.Result) {
 	store := variableStore()
-	if store == nil || f.planPath != "" || f.scopes == nil {
-		return nil, nil, nil
-	}
-	wanted := func() ([]render.Variable, error) {
-		settings := render.Defaults()
-		settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
-		settings.Decisions.CargoWait = true
-		return render.AccountVariables(settings, pr.Facts(nowUTC()))
-	}
-	if f.homeOnly {
-		if want, err := wanted(); err == nil {
-			return nil, shorterThanFiles(store, want, f.scopes.own.Variables), nil
-		}
+	if store == nil || f.planPath != "" || f.homeOnly || f.scopes == nil {
 		return nil, nil, nil
 	}
 	refused := func(err error) (*variables, []string, *report.Result) {
@@ -314,8 +289,11 @@ func (f flags) planVariables(r *trust.Resolver, ex *plan.Executor, pr probe.Resu
 	var want []render.Variable
 	var notes []string
 	if f.opts.EnvLayer {
+		settings := render.Defaults()
+		settings.ReleaseAgeHours = f.opts.ReleaseAgeHours
+		settings.Decisions.CargoWait = true
 		var err error
-		if want, err = wanted(); err != nil {
+		if want, err = render.AccountVariables(settings, pr.Facts(nowUTC())); err != nil {
 			return refused(err)
 		}
 		want, notes = besideOwnFiles(r, ex, p, rs, want)
@@ -328,32 +306,6 @@ func (f flags) planVariables(r *trust.Resolver, ex *plan.Executor, pr probe.Resu
 		return refused(err)
 	}
 	return vs, notes, nil
-}
-
-// shorterThanFiles: --home-only leaves the variables of an earlier apply as they
-// are. The note names the ones with a shorter wait than the files get now.
-func shorterThanFiles(store winvars.Store, want []render.Variable, had map[string]root.VariableEntry) []string {
-	now, err := store.Account()
-	all, errAll := store.Machine()
-	if err != nil || errAll != nil {
-		return nil
-	}
-	var names []string
-	for _, v := range want {
-		x := winvars.Find(now, v.Name)
-		if x == nil {
-			x = winvars.Find(all, v.Name)
-		}
-		_, known := had[v.Name]
-		wait := verify.AtLeastAsStrict(v.Name, v.Value, v.Value)
-		if known && wait && x != nil && x.Text() != "" && !verify.AtLeastAsStrict(v.Name, v.Value, x.Text()) {
-			names = append(names, v.Name)
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	return []string{"--home-only leaves the variables of your account as they are. These have a shorter wait than this run, and they go before your files: " + strings.Join(names, ", ") + ". sch apply without --home-only sets them again"}
 }
 
 // besideOwnFiles: a variable goes before the person's own files too. Where sch
@@ -427,11 +379,9 @@ func readOwn(r *trust.Resolver, ex *plan.Executor, dest string) []byte {
 	return data
 }
 
-// removeVariables gives every variable of sch in the record its old state back.
-// left are the entries that must stay in the record.
-func removeVariables(ctx context.Context, recorded map[string]root.VariableEntry, dryRun bool) (rs []report.Result, left map[string]root.VariableEntry) {
-	had := maps.Clone(recorded)
-	maps.DeleteFunc(had, func(_ string, e root.VariableEntry) bool { return e.Left })
+// removeVariables gives every variable in the record its old state back. left
+// are the entries that must stay in the record.
+func removeVariables(ctx context.Context, had map[string]root.VariableEntry, dryRun bool) (rs []report.Result, left map[string]root.VariableEntry) {
 	if len(had) == 0 {
 		return nil, nil
 	}

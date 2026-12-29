@@ -63,15 +63,11 @@ def variables_are(want, what):
     check(not wrong, what + "".join("\n    " + w for w in wrong))
 
 
-def verify_says(env, status, *texts, start=()):
+def verify_says(env, status, *texts):
     """The row about the variables, in a session with ENV."""
-    p = subprocess.run([*start, SCH, "verify", "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=600)
+    p = subprocess.run([SCH, "verify", "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=600)
     row, = [r for r in json.loads(p.stdout)["rows"] if r["protection"] == "env layer propagation"]
     check(row["status"] == status and all(t in row["detail"] for t in texts), f"verify: {row['status']} {row['detail']}")
-
-
-def recorded():
-    return json.loads((HOME / ".config/supply-chain-hardening/record.json").read_text())["variables"]
 
 
 def sch(*args, env=None):
@@ -126,10 +122,7 @@ check(account.stored()["SCH_OTHER"] == variables["SCH_OTHER"], "a variable that 
 verify_says({k: v for k, v in session.items() if k not in account.OF_SCH}, "GAP", "Open a new terminal")
 verify_says({**session, "POETRY_SOLVER_MIN_RELEASE_AGE": "0"}, "WEAK", "POETRY_SOLVER_MIN_RELEASE_AGE")
 verify_says(session, "OK")
-# Git Bash hands down two spellings of a name. Each one counts, the same with every run.
-bash = r"C:\Program Files\Git\bin\bash.exe", "-c", 'export poetry_solver_min_release_age=0; exec "$@"', "bash"
-verify_says(session, "WEAK", "another value for poetry_solver_min_release_age", start=bash)
-check(recorded()["COMPOSER_POLICY_COOLDOWN_PERIOD"] == {"value": "172800", "left": True}, "the record has the name of what sch left alone, not its value")
+check("COMPOSER_POLICY_COOLDOWN_PERIOD" not in json.loads((HOME / ".config/supply-chain-hardening/record.json").read_text())["variables"], "the record does not have what sch left alone")
 written_right("apply", out)
 after = snapshot()
 OWN = re.match(r"O:.*?(?=G:)", next(acl for k, (_, acl) in after.items() if k.endswith("record.json")))[0]
@@ -151,36 +144,7 @@ code, out = sch("apply")
 check(code == 0 and account.new_session()["NPM_CONFIG_MIN_RELEASE_AGE"] == "2", "and apply sets them again")
 code, out = sch("apply", "--home-only")
 check(code == 0 and account.of_sch(account.new_session()).keys() == account.OF_SCH, "--home-only leaves them as they are")
-check("--home-only leaves the variables" not in out, "and there is nothing to say about them")
 verify_says(session, "OK")
-code, out = sch("apply", "--home-only", "--release-age-hours", "168")
-note = next((l for l in out.splitlines() if "--home-only leaves the variables" in l), "")
-check(code == 0 and "NPM_CONFIG_MIN_RELEASE_AGE" in note and "COMPOSER_POLICY_COOLDOWN_PERIOD" not in note, f"with a longer wait it names the ones that stay shorter: {note}")
-code, out = sch("apply")
-check(code == 0, "apply ends well")
-# What sch left alone, and the person deleted after that.
-kind, data = variables["COMPOSER_POLICY_COOLDOWN_PERIOD"]
-account.delete("COMPOSER_POLICY_COOLDOWN_PERIOD")
-verify_says(session, "WEAK", "A new terminal does not get COMPOSER_POLICY_COOLDOWN_PERIOD")
-verify_says(account.new_session(), "WEAK", "lacks COMPOSER_POLICY_COOLDOWN_PERIOD, and so does a new terminal")
-code, out = sch("apply")
-check(code == 0 and account.new_session()["COMPOSER_POLICY_COOLDOWN_PERIOD"] == "172800" and "left" not in recorded()["COMPOSER_POLICY_COOLDOWN_PERIOD"], "apply sets it, and the record says so")
-verify_says(account.new_session(), "OK")
-sch("remove")
-check("COMPOSER_POLICY_COOLDOWN_PERIOD" not in account.stored(), "remove deletes it")
-account.store("COMPOSER_POLICY_COOLDOWN_PERIOD", kind, data)
-if account.administrator:
-    # Windows keeps the letters of a variable for all accounts, which Cargo does not read.
-    cargo = "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"
-    account.for_all(cargo.lower(), "1 hour")
-    code, out = sch("apply")
-    check(code == 0 and any(cargo in l and "Cargo does not read it: a variable for all accounts" in l for l in out.splitlines()), "apply says that Cargo does not read the variable")
-    verify_says(account.new_session(), "WEAK", cargo + " in other letters", "administrator")
-    old = account.new_session()
-    account.for_all(cargo.lower(), None)
-    verify_says(old, "WEAK", "This session lacks " + cargo)
-    verify_says(account.new_session(), "OK")
-sch("apply")
 # What an apply leaves that was stopped.
 pending = HOME / ".sch-apply-pending"
 pending.touch()

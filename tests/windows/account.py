@@ -13,21 +13,8 @@ OF_SCH = {"NPM_CONFIG_MIN_RELEASE_AGE", "NPM_CONFIG_ALLOW_GIT", "pnpm_config_min
 advapi32, kernel32, userenv = (ctypes.WinDLL(n, use_last_error=True) for n in ("advapi32", "kernel32", "userenv"))
 
 
-ALL = winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
-administrator = bool(ctypes.windll.shell32.IsUserAnAdmin())  # who can change the variables for all accounts
-
-
 def key(access=winreg.KEY_READ):
     return winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, access)
-
-
-def for_all(name, value):
-    """Sets the variable for all accounts, or deletes it with None."""
-    with winreg.OpenKey(*ALL, 0, winreg.KEY_ALL_ACCESS) as k:
-        if value is None:
-            winreg.DeleteValue(k, name)
-        else:
-            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
 
 
 def stored():

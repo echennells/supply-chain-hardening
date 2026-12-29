@@ -72,7 +72,6 @@ type runCtx struct {
 	isRoot           bool
 	rootHost         string
 	env              map[string]string
-	names            map[string]string // on Windows: env with the names as the session has them
 	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
 	askTool          probe.RunFunc // runTool without the session's selectors
 	searchPath       []string
@@ -219,10 +218,6 @@ func Run(opts Options) Report {
 		}
 		if c.env == nil {
 			c.env = map[string]string{}
-		}
-		if c.names = c.env; goosWindows && opts.Env == nil {
-			c.names = probe.SessionEnv()
-			c.weakestSpellings()
 		}
 		run := probe.RunTool
 		if opts.RunToolFn != nil {
@@ -563,7 +558,9 @@ func (c *runCtx) runUserChecks() {
 			strings.Join(c.userRecNotes, ". "), rowMeta{skipTools: true})
 	}
 	c.checkRecordedWindows()
-	if !goosWindows { // sch writes nothing for all accounts there
+	if goosWindows { // sch writes nothing for all accounts there
+		c.checkAccountVariables()
+	} else {
 		c.checkRebuildDrift()
 		c.checkEnvLayerPropagation()
 	}
@@ -600,9 +597,6 @@ func (c *runCtx) runUserChecks() {
 	c.gradeShellCopies()
 	c.checkPathReachability()
 	n := len(c.report.Rows)
-	if goosWindows {
-		c.checkAccountVariables() // it asks for the version of pnpm
-	}
 	c.checkRedirectEnvVars()
 	c.checkUnreviewedEnvNames()
 	c.checkVersionSelectors()

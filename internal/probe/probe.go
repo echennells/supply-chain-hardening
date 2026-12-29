@@ -136,7 +136,7 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if unix.Geteuid() == 0 || r == nil {
 		return Result{}
 	}
-	env := UserEnv()
+	env := readUserEnv()
 	if env == nil {
 		return Result{}
 	}
@@ -165,7 +165,7 @@ func readUserEnv() map[string]string {
 			out[k] = v
 		}
 	}
-	return out
+	return ourEnv(out)
 }
 
 // runWith performs probing against an explicit resolver, policy, home, uid,

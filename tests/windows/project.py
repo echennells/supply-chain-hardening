@@ -4,9 +4,8 @@ It installs the tools in FOLDER and runs sch apply for the account that runs
 it. Then each tool resolves one package from a registry on this machine, in a
 project that switches the wait off: in a session from before the apply, where
 that must work (or the test shows nothing), and in a new one, where it must
-not. sch verify has to name the project's file each time. And where a variable
-for all accounts has the name in other letters, verify has to know whether the
-tool reads it. For a machine that is thrown away.
+not. sch verify has to name the project's file each time. For a machine that is
+thrown away.
 """
 import json
 import os
@@ -141,12 +140,8 @@ STILL = {
                  ("ignore", {"composer.json": json.dumps({"config": {"policy": {"cooldown": {"ignore": ["sch/example"]}}}})})],
 }
 # The commands of docs/v3/README.md with which one release is let in.
-WAY_OUT = {"npm": (["--min-release-age=0"], {}), "pnpm": (["--config.minimum-release-age=0"], {}), "poetry": ([], {"POETRY_SOLVER_MIN_RELEASE_AGE": "0"}),
+WAY_OUT = {"npm": (["--min-release-age=0"], {}), "pnpm": (["--config.minimumReleaseAge=0"], {}), "poetry": ([], {"POETRY_SOLVER_MIN_RELEASE_AGE": "0"}),
            "cargo": ([], {"CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE": "allow"}), "composer": (["--no-cooldown"], {})}
-
-# Names in other letters, which Windows keeps if a variable for all accounts has them.
-PNPM, CARGO = "pnpm_config_minimum_release_age", "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"
-LETTERS = {"pnpm": [(PNPM, PNPM.upper()), (PNPM, PNPM.title())], "cargo": [(CARGO, CARGO.lower())]}
 
 TOOLS.mkdir(parents=True, exist_ok=True)
 registry = Registry()
@@ -162,11 +157,6 @@ def session(of, folder, tool=""):
     if folder:
         env["PATH"] = str(folder) + os.pathsep + env["PATH"]
     return env
-
-
-def propagation(env):
-    row, = [r for r in json.loads(sch(env, "verify", "--json"))["rows"] if r["protection"] == "env layer propagation"]
-    return row
 
 
 def take(tool, folder, of, files=None, spec="*", more=((), {})):
@@ -189,7 +179,7 @@ print(sch(session(before, None), "apply"))
 after = account.new_session()
 check(account.of_sch(after).keys() == account.OF_SCH, "a new session has all of them")
 for name, of, status in ("before", before, "GAP"), ("new", after, "OK"):
-    row = propagation(session(of, None))
+    row, = [r for r in json.loads(sch(session(of, None), "verify", "--json"))["rows"] if r["protection"] == "env layer propagation"]
     check(row["status"] == status, f"{name} session: verify says {row['status']} {row['detail']}")
 for (tool, version), folder in zip(want, folders):
     print(f"=== {tool}", run([tool, "--version"], TOOLS, session(before, folder, tool))[1].splitlines()[0])
@@ -209,14 +199,6 @@ for (tool, version), folder in zip(want, folders):
             check(got == OLD, f"new session, {what}: {got}" + ("" if got == OLD else out[-600:]))
     for what, files in STILL.get(tool, ()):
         print(f"        new session, {what}: {take(tool, folder, after, files)[0]}")
-    for name, other in LETTERS.get(tool, ()) if account.administrator else ():
-        account.for_all(other, "1")
-        of = account.new_session()  # with these letters, and the value of the account
-        now = {other: of[other]}
-        got, out = take(tool, folder, of, OFF[tool][0][1], more=((), now))
-        says = propagation(session(of, folder, tool) | now)["detail"]
-        account.for_all(other, None)
-        check(got in (OLD, YOUNG) and (f"{name} in other letters" in says) == (got == YOUNG), f"{other} for all accounts: {got}; verify: {says}")
     got, out = take(tool, folder, after, more=WAY_OUT[tool])
     check(got == YOUNG, f"the way to let one release in works: {got}" + ("" if got == YOUNG else out[-600:]))
 sch(session(after, None), "remove")

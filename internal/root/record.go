@@ -56,18 +56,13 @@ type Record struct {
 	Files       map[string]RecordEntry `json:"files"`
 	Order       []string               `json:"order,omitempty"`
 	CreatedDirs []string               `json:"created_dirs,omitempty"`
-	// The variables of a Windows account that an apply wanted, in a person's
-	// record only.
+	// The variables of a Windows account that sch set, in a person's record only.
 	Variables map[string]VariableEntry `json:"variables,omitempty"`
 }
 
-// VariableEntry is what sch knows of a variable that it set, or would have set.
+// VariableEntry is what sch knows of a variable that it set.
 type VariableEntry struct {
 	Value string `json:"value"`
-	// Left: a value was there that is at least as strict as this one, and sch
-	// left it alone. verify looks whether that still holds; remove does not
-	// touch the variable.
-	Left bool `json:"left,omitempty"`
 	// Earlier is the value of the apply before. The variable still has it if
 	// this apply was cut short.
 	Earlier string         `json:"earlier,omitempty"`
@@ -75,7 +70,7 @@ type VariableEntry struct {
 }
 
 func (a VariableEntry) Equal(b VariableEntry) bool {
-	return a.Value == b.Value && a.Left == b.Left && a.Earlier == b.Earlier && (a.Prior == nil) == (b.Prior == nil) && (a.Prior == nil || a.Prior.Same(*b.Prior))
+	return a.Value == b.Value && a.Earlier == b.Earlier && (a.Prior == nil) == (b.Prior == nil) && (a.Prior == nil || a.Prior.Same(*b.Prior))
 }
 
 var variableName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,99}$`)
