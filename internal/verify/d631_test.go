@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"maps"
 	"os"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -84,7 +85,7 @@ func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
 	t.Helper()
 	var tr *testfs.Tree
 	var dir string
-	uid := os.Geteuid()
+	uid := unix.Geteuid()
 	pol := trust.User(uid)
 	if uid == 0 || s.needsRoot() {
 		tr = testfs.New(t)
@@ -93,9 +94,9 @@ func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
 			pol = *s.policy
 		}
 	} else {
-		dir = t.TempDir()
+		dir = unix.FromNative(t.TempDir())
 	}
-	tree, err := os.OpenRoot(dir)
+	tree, err := os.OpenRoot(unix.Native(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,12 +112,15 @@ func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
 	}
 	for _, paths := range []map[string]string{s.files, s.links} {
 		for path := range paths {
-			check(tree.MkdirAll(filepath.Dir(strings.TrimPrefix(path, "/")), 0o755))
+			check(tree.MkdirAll(filepath.Dir(strings.TrimPrefix(fixturePath(path), "/")), 0o755))
 		}
 	}
 	write := func(path, body string, mode os.FileMode) {
 		t.Helper()
-		name := strings.TrimPrefix(path, "/")
+		if mode&0o111 != 0 {
+			path = fixtureProgram(path)
+		}
+		name := strings.TrimPrefix(fixturePath(path), "/")
 		check(tree.WriteFile(name, []byte(body), mode))
 		check(tree.Chmod(name, mode))
 	}
@@ -154,7 +158,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	e := map[string]string{"PATH": "/usr/bin"}
+	e := maps.Clone(fixtureEnv)
 	maps.Copy(e, s.env)
 	var mu sync.Mutex
 	seen := map[string][]string{}
@@ -170,14 +174,14 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: uid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
-			tool := bin[strings.LastIndex(bin, "/")+1:]
+			tool := fixtureTool(bin[strings.LastIndex(bin, "/")+1:])
 			mu.Lock()
 			seen[tool] = slices.Clone(env)
 			if s.ran != nil {
 				*s.ran = append(*s.ran, strings.TrimPrefix(bin, dir))
 			}
 			mu.Unlock()
-			a := asked(args)
+			a := fixtureAsked(asked(args))
 			if s.answer != nil {
 				if out, ok, done := s.answer(tool, env, a); done {
 					return out, ok
@@ -235,7 +239,7 @@ func d631All(t *testing.T) d631Setup {
 func projectSession(t *testing.T) d631Setup {
 	t.Helper()
 	s := d631All(t)
-	if os.Geteuid() != 0 {
+	if unix.Geteuid() != 0 {
 		delete(s.tools, "composer")
 		delete(s.tools, "uv")
 	}
