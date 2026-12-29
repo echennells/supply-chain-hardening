@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -38,6 +38,7 @@ func testProgram(name string, fixture map[string]string) string {
 }
 
 func TestComposerFileSelection(t *testing.T) {
+	testfs.NotOnWindows(t, "Composer reads no XDG variable there")
 	testfs.RequireRoot(t)
 	const legacy = "/home/u/.composer/config.json"
 	const xdg = "/home/u/.config/composer/config.json"
@@ -81,6 +82,7 @@ func TestComposerIncompleteFile(t *testing.T) {
 }
 
 func TestComposerAdjacentConfig(t *testing.T) {
+	testfs.NotOnWindows(t, "Composer has one folder there, and it is not .composer")
 	testfs.RequireRoot(t)
 	const auth = "/home/u/.composer/auth.json"
 	const cfg = "/home/u/.composer/config.json"
@@ -238,6 +240,7 @@ func TestComposerMissingInterpreter(t *testing.T) {
 // A PHP interpreter outside the caller's search path is a missing
 // prerequisite, even when sch finds Composer in a system directory.
 func TestComposerInterpreterOutOfSession(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	tools := map[string]map[string]string{"composer": nil}
 	files := map[string]string{"/home/u/.composer/config.json": `{"config":{"allow-plugins":false}}`}

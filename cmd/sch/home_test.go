@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
@@ -95,6 +95,7 @@ func TestCallerHome(t *testing.T) {
 // note says what is wrong, and the JVM tools, which read there, get no home
 // sch could write below (review 1 of v3/env-fixes, EF1-7).
 func TestHomesForAnAccountHomeThatCannotBeOne(t *testing.T) {
+	testfs.NotOnWindows(t, "TestHomeOnWindows is the test there: no home is asked for by a number")
 	// The account database itself: CheckPath's reason reaches the error.
 	for _, bad := range []string{"/", "", "relative", "/home/u/"} {
 		pwErr := fmt.Errorf("uid 1000: its home in the account database, %q, cannot be a home directory", bad)
