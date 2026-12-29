@@ -1,0 +1,615 @@
+--- a/cmd/sch/remove.go
++++ b/cmd/sch/remove.go
+@@ -1027,20 +1027,35 @@
+ }
+ 
+ // awayDrive is the drive of path on Windows if it is not there, or "". A network
+-// share is away without its network, and what sch wrote on it is not gone.
++// share is away without its network, and what sch wrote on it is not gone. A drive
++// can also have a folder instead of a letter, or a link that leads to it.
+ func awayDrive(r *trust.Resolver, pol trust.Policy, path string) string {
+ 	if !onWindows || len(path) < 2 {
+ 		return ""
+ 	}
+-	drive, _, _ := strings.Cut(path[1:], "/")
+-	h, err := r.OpenDir("/"+drive, pol)
+-	if err == nil {
+-		h.Close()
++	away := func(p string) bool {
++		h, err := r.OpenDir(p, pol)
++		if err == nil {
++			h.Close()
++		}
++		return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENXIO)
+ 	}
+-	if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENXIO) {
+-		return ""
++	if drive, _, _ := strings.Cut(path[1:], "/"); away("/" + drive) {
++		return trust.Quote("/" + drive)
++	}
++	for p := path; filepath.Dir(p) != "/"; p = filepath.Dir(p) {
++		h, err := r.OpenDir(filepath.Dir(p), pol)
++		if err != nil {
++			continue
++		}
++		defer h.Close()
++		var st unix.Stat_t
++		if unix.Fstatat(h.Fd(), filepath.Base(p), &st, unix.AT_SYMLINK_NOFOLLOW) != nil || !trust.StatInfo(&st).IsLink() || !away(p) {
++			return ""
++		}
++		return "what " + trust.Quote(p) + " leads to"
+ 	}
+-	return trust.Quote("/" + drive)
++	return ""
+ }
+ 
+ func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {
+--- a/cmd/sch/variables.go
++++ b/cmd/sch/variables.go
+@@ -43,6 +43,9 @@
+ 	sessionAfter  = "Programs that are open now still have the variables of sch, this terminal included. A new terminal has the ones that are there now."
+ 	excludesPnpm  = "pnpm_config_minimum_release_age_exclude"
+ 	npmAgeName    = "NPM_CONFIG_MIN_RELEASE_AGE"
++	pnpmAgeName   = "pnpm_config_minimum_release_age"
++	cargoAgeName  = "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE"
++	composerAge   = "COMPOSER_POLICY_COOLDOWN_PERIOD"
+ 	poetryAgeName = "POETRY_SOLVER_MIN_RELEASE_AGE"
+ )
+ 
+@@ -327,6 +330,9 @@
+ 		}
+ 		return refused(err)
+ 	}
++	if f.opts.EnvLayer {
++		notes = append(notes, unreadWaits(pr.Places, vs.record)...)
++	}
+ 	return vs, notes, nil
+ }
+ 
+@@ -368,7 +374,6 @@
+ 			}
+ 		}
+ 	}
+-	first := true
+ 	for i, s := range p.Steps {
+ 		if s.Unread != "" || s.Op != plan.MergeNpmrc && s.Op != plan.WriteFile {
+ 			continue
+@@ -376,8 +381,7 @@
+ 		tool, prefix, keys := ownWait(s.Reason)
+ 		refused := i < len(rs) && rs[i].Outcome == report.Refused
+ 		switch {
+-		case s.Op == plan.MergeNpmrc && first:
+-			first = false
++		case s.Op == plan.MergeNpmrc:
+ 			for _, set := range npmrc.Settings(readOwn(r, ex, s.Dest)) {
+ 				if n, err := strconv.Atoi(set.Value); err == nil && !set.List && set.Key == "min-release-age" {
+ 					longer(npmAgeName, n, s.Dest)
+@@ -397,6 +401,22 @@
+ 	return want, notes
+ }
+ 
++// unreadWaits: sch does not read a person's settings on a network share, where a
++// longer wait than the one of its variables can be.
++func unreadWaits(places probe.Places, record map[string]root.VariableEntry) (notes []string) {
++	far := slices.Clone(places.Far)
++	if places.HomeAway != "" {
++		far = append(far, "HOME")
++	}
++	for _, name := range far {
++		v := map[string]string{"CARGO_HOME": cargoAgeName, "COMPOSER_HOME": composerAge, "XDG_CONFIG_HOME": pnpmAgeName, "HOME": npmAgeName}[name]
++		if e, ok := record[v]; ok && !e.Left {
++			notes = append(notes, fmt.Sprintf("sch cannot read your settings where %s leads. The variable %s = %s goes before them. If you have a longer wait there, set the variable to it yourself, and sch leaves it so", name, v, e.Value))
++		}
++	}
++	return notes
++}
++
+ // ownWait names the settings of a tool's file that its variables go before.
+ func ownWait(reason string) (tool, prefix string, keys []string) {
+ 	switch {
+--- a/internal/plan/exec.go
++++ b/internal/plan/exec.go
+@@ -341,6 +341,9 @@
+ 		}
+ 		return e.inPendingDir(s)
+ 	}
++	if dir == "/" && unix.Native(s.Dest) != s.Dest { // a drive of Windows
++		return refused(s, trust.Quote(s.Dest)+" is not there now")
++	}
+ 	h, err := e.Resolver.OpenDir(dir, e.Policy)
+ 	if err != nil {
+ 		return refused(s, "untrusted directory: "+err.Error())
+--- a/internal/probe/platform_unix.go
++++ b/internal/probe/platform_unix.go
+@@ -33,7 +33,14 @@
+ // npmPrefix is npm's folder for global packages, from the place of its program.
+ func npmPrefix(p string) string { return filepath.Dir(filepath.Dir(p)) }
+ 
+-func (search *toolSearch) npmLeadsHome(bin string, env []string) bool { return true }
++func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string, ok, done bool) {
++	return "", false, false
++}
++
++// Unseen: what this account cannot look up, its tools cannot read either.
++func Unseen(path string, err error) bool { return false }
++
++func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool { return true }
+ 
+ // besideProgram is the package.json of the npm or pnpm that p starts, where p
+ // is no link into it.
+--- a/internal/probe/platform_windows.go
++++ b/internal/probe/platform_windows.go
+@@ -9,6 +9,7 @@
+ 	"os/exec"
+ 	filepath "path"
+ 	hostpath "path/filepath"
++	"regexp"
+ 	"slices"
+ 	"strings"
+ 	"syscall"
+@@ -145,66 +146,137 @@
+ 
+ func npmPrefix(p string) string { return filepath.Dir(p) }
+ 
+-// npmLeadsHome: the npm.cmd of Node.js does not start the npm beside it if there
+-// is one in npm's folder for global packages (MEASURED). An administrator can have
+-// made that folder one for all accounts. So sch asks first where it is, and starts
+-// npm.cmd only if nobody else can put an npm there. A starter of another kind has
+-// no npm beside it.
+-func (search *toolSearch) npmLeadsHome(bin string, env []string) bool {
++// npmOfNode asks an npm.cmd of Node.js in another way, if done says so. Such a
++// file does not start the npm beside it if there is one in npm's folder for global
++// packages (MEASURED), and an administrator can have made that folder one for all
++// accounts. So sch asks first where it is. It starts npm.cmd only if nobody else
++// can put an npm there. Else the npm beside npm.cmd says where the settings are,
++// and a package.json which version a person gets.
++func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string, ok, done bool) {
+ 	const program = "node_modules/npm/bin/npm-cli.js"
+ 	dir := filepath.Dir(bin)
+ 	if !strings.EqualFold(filepath.Base(bin), "npm.cmd") {
+-		return true
++		return "", false, false
+ 	}
+ 	if _, _, err := search.r.Look(dir + "/" + program); err != nil {
+-		return true
+-	}
+-	key := bin + "\n" + strings.Join(env, "\n")
+-	if known, asked := search.leads[key]; asked {
+-		return known
++		return "", false, false
+ 	}
+ 	node := search.resolveUserExec(dir + "/node")
+ 	if node == "" {
+ 		node = search.lookPath("node", search.childDirs)
+ 	}
+-	out, ok := "", false
+-	if node != "" {
+-		out, ok = runTool(node, env, dir+"/"+program, "prefix", "-g")
++	if node == "" {
++		return "", false, true
+ 	}
+-	home := ok && search.onlyOurs(cleanAbsEnv(lastNonEmptyLine(out)), program)
+-	if search.leads != nil {
+-		search.leads[key] = home
++	ask := func(args ...string) (string, bool) {
++		return runTool(node, env, append([]string{dir + "/" + program}, args...)...)
+ 	}
+-	return home
+-}
+-
+-// onlyOurs reports whether nobody else can change the file name below dir, or
+-// make it. "" is a folder on no drive.
+-func (search *toolSearch) onlyOurs(dir, name string) bool {
+-	if dir == "" {
++	key := bin + "\n" + strings.Join(env, "\n")
++	global, asked := search.globals[key]
++	if !asked {
++		if out, ok := ask("prefix", "-g"); ok {
++			global = cleanAbsEnv(lastNonEmptyLine(out))
++		}
++		if search.globals != nil {
++			search.globals[key] = global
++		}
++	}
++	switch {
++	case global == "": // it is not known, or on no drive
++		return "", false, true
++	case search.onlyOurs(global + "/" + program):
++		return "", false, false
++	case !slices.Equal(args, []string{"--version"}):
++		out, ok = ask(args...)
++		return out, ok, true
++	}
++	if _, _, err := search.r.Look(global + "/" + program); err == nil {
++		dir = global
++	}
++	if v := search.packageVersion("npm", dir+"/node_modules/npm/package.json"); v != nil {
++		return v.String(), true, true
++	}
++	return "", false, true
++}
++
++// inStarter finds the files that a .cmd file names in its own folder, which is
++// %~dp0 there, or by their full path.
++var inStarter = regexp.MustCompile(`(?i)%(?:~dp0|dp0%)([^"%;*?<>|\r\n]+)|\b([a-z]:[\\/][^"%;*?<>|\r\n]+)`)
++
++// partsOurs reports whether nobody else can change what the .cmd file p, opened
++// as h, starts: npm.cmd is one line about the node.exe and the script beside it.
++func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool {
++	if e := strings.ToLower(filepath.Ext(p)); e != ".cmd" && e != ".bat" {
++		return true
++	}
++	text, err := io.ReadAll(io.NewSectionReader(h.File(), 0, maxOutput))
++	if err != nil {
+ 		return false
+ 	}
+-	file := dir + "/" + name
+-	for p := filepath.Dir(file); ; p = filepath.Dir(p) {
++	for _, line := range strings.Split(string(text), "\n") {
++		for i, part := range strings.Split(line, `"`) {
++			for _, m := range inStarter.FindAllStringSubmatch(part, -1) {
++				name := m[1] + m[2]
++				if end := strings.IndexAny(name, " \t,=&()"); i%2 == 0 && end >= 0 { // not between quotes
++					name = name[:end]
++				}
++				name = strings.ReplaceAll(strings.TrimRight(name, " ."), `\`, "/")
++				if m[2] != "" {
++					name = unix.FromNative(name)
++				} else {
++					name = filepath.Dir(p) + "/" + name
++				}
++				if name = filepath.Clean(name); name != filepath.Dir(p) && !search.onlyOurs(name) {
++					return false
++				}
++			}
++		}
++	}
++	return true
++}
++
++// onlyOurs reports whether nobody else can change the file or folder at path, or
++// make it.
++func (search *toolSearch) onlyOurs(path string) bool {
++	for p := filepath.Dir(path); ; p = filepath.Dir(p) {
+ 		h, err := search.r.OpenDir(p, search.pol)
+ 		if err == nil {
+ 			h.Close()
+-			if p == dir || len(p) <= len(dir) {
+-				break
+-			}
+-			continue
++			break
+ 		}
+ 		if !errors.Is(err, unix.ENOENT) || p == "/" {
+ 			return false
+ 		}
+ 	}
+-	h, err := search.r.OpenFile(file, search.pol)
++	h, err := search.r.OpenFile(path, search.pol)
++	if err != nil {
++		h, err = search.r.OpenDir(path, search.pol)
++	}
+ 	if err == nil {
+ 		h.Close()
+ 	}
+ 	return err == nil || errors.Is(err, unix.ENOENT)
+ }
+ 
++// Unseen reports whether a program can find something at path although sch, which
++// got err there, cannot look at it: behind a chain of more links than sch follows,
++// on another machine, or below a folder that this account may only pass through.
++// Windows installs the apps of its store below a folder of the last kind.
++func Unseen(path string, err error) bool {
++	switch {
++	case err == nil, errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ENXIO):
++		return false
++	case errors.Is(err, unix.EACCES):
++		name, err := windows.UTF16PtrFromString(unix.Native(path))
++		if err != nil || within(strings.ToLower(path), strings.ToLower(programFolder())+"/windowsapps") {
++			return false
++		}
++		_, err = windows.GetFileAttributes(name)
++		return err == nil
++	}
++	return true
++}
++
+ func besideProgram(p, name string) string {
+ 	return filepath.Join(filepath.Dir(p), "node_modules", name, "package.json")
+ }
+--- a/internal/probe/probe.go
++++ b/internal/probe/probe.go
+@@ -708,7 +708,7 @@
+ 	// never another account or world-writable directory).
+ 	pathDirs := safePathDirs(env["PATH"])
+ 	rawSearch := mergeUniqueDirs(fixedDirs(sys, home), pathDirs)
+-	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), path: env["PATH"], asked: map[string]*policy.Version{}, leads: map[string]bool{}}
++	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), path: env["PATH"], asked: map[string]*policy.Version{}, globals: map[string]string{}}
+ 	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
+ 	// Keep discovery's stricter ownership checks. A trusted directory
+ 	// can still be part of a checkout or contain a link to its helper.
+@@ -747,7 +747,7 @@
+ 	run       RunFunc                    // nil: runTool
+ 	npm       string                     // the npm that answered, as a path of the host
+ 	pnpm10    bool                       // a pnpm before 11 is there
+-	leads     map[string]bool            // npmLeadsHome, by the npm.cmd and its environment
++	globals   map[string]string          // npm's folder for global packages, by the npm.cmd and its environment
+ }
+ 
+ // queryDirs applies the same exclusions to the virtual directories
+@@ -788,8 +788,10 @@
+ 	if search.run != nil {
+ 		return search.run(bin, env, args...)
+ 	}
+-	if name == "npm" && !search.npmLeadsHome(bin, env) {
+-		return "", false
++	if name == "npm" {
++		if out, ok, done := search.npmOfNode(bin, env, args); done {
++			return out, ok
++		}
+ 	}
+ 	return runTool(bin, env, args...)
+ }
+@@ -816,7 +818,7 @@
+ 	info := h.Info()
+ 	defer h.Close()
+ 	host, target := h.HostPath(), h.Path()
+-	if !info.IsRegular() || !h.Executable() {
++	if !info.IsRegular() || !h.Executable() || !search.partsOurs(p, h) {
+ 		return ""
+ 	}
+ 	if projects := search.projects; projects != nil {
+--- a/internal/probe/projectfiles.go
++++ b/internal/probe/projectfiles.go
+@@ -4,11 +4,8 @@
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	filepath "path"
+ 	"strings"
+-
+-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+ )
+ 
+ // ProjectFile is a file of a project that can hold settings for the tools.
+@@ -74,8 +71,7 @@
+ }
+ 
+ // SettingsFiles names the settings files in the working directory and above
+-// it, the nearest first. It opens none of them, and a file that this account
+-// cannot look up is one its tools cannot read either. The result is nil if the
++// it, the nearest first. It opens none of them. The result is nil if the
+ // working directory is not known or cannot be looked up, and if there is
+ // nothing in the 64 nearest of even more directories. The search ends with ctx:
+ // links in a project can make each lookup long.
+@@ -114,8 +110,7 @@
+ 					break
+ 				}
+ 				path := filepath.Join(dir, name)
+-				// A link of Windows to another machine leads the tools to a file, but not sch.
+-				if info, _, err := c.r.Look(path); err != nil && !errors.Is(err, unix.ENOTSUP) || info.IsDir() {
++				if info, _, err := c.r.Look(path); err != nil && !Unseen(path, err) || info.IsDir() {
+ 					continue
+ 				}
+ 				if dir != wd {
+--- a/internal/probe/scripts.go
++++ b/internal/probe/scripts.go
+@@ -2,12 +2,15 @@
+ 
+ import (
+ 	"encoding/json"
++	"maps"
+ 	filepath "path"
++	"regexp"
+ 	"slices"
+ 	"strings"
+ 
+ 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
+ 	"github.com/echennells/supply-chain-hardening/internal/policy"
++	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+ 	"github.com/echennells/supply-chain-hardening/internal/trust"
+ )
+ 
+@@ -154,7 +157,12 @@
+ // goes before these files, so without the block sch would undo it. rewritten is
+ // a file whose line sch takes for its own (npmrc.OwnBlock).
+ func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]string, sys *sysDirs, childEnv []string) (why, rewritten string) {
+-	files := []string{"/etc/npmrc", res.NpmGlobalConfig, search.globalConfig(env, childEnv)}
++	files := []string{"/etc/npmrc", res.NpmGlobalConfig}
++	if f := search.globalConfig(env, childEnv); f != "" {
++		files = append(files, f)
++	} else {
++		files = append(files, search.namedGlobals(home, env)...)
++	}
+ 	prefix := func(p string) { files = append(files, filepath.Join(p, "etc", "npmrc")) }
+ 	for _, p := range search.programs("npm", home, env, sys) {
+ 		if search.there(p) {
+@@ -222,6 +230,41 @@
+ 	return cleanAbsEnv(lastNonEmptyLine(out))
+ }
+ 
++var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
++
++// namedGlobals are npm's global files as ~/.npmrc and the environment name them,
++// for an npm that sch does not ask.
++func (search *toolSearch) namedGlobals(home string, env map[string]string) (files []string) {
++	add := func(key, value string) {
++		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string { return env[npmVariable.FindStringSubmatch(v)[1]] })
++		if strings.HasPrefix(value, "~/") || onWindows && strings.HasPrefix(value, `~\`) {
++			value = unix.Native(home) + value[1:]
++		}
++		switch value = cleanAbsEnv(unix.FromNative(value)); {
++		case value == "":
++		case strings.EqualFold(key, "globalconfig"):
++			files = append(files, value)
++		case strings.EqualFold(key, "prefix"):
++			files = append(files, filepath.Join(value, "etc", "npmrc"))
++		}
++	}
++	for _, k := range slices.Sorted(maps.Keys(env)) {
++		if l := strings.ToLower(k); k == "PREFIX" || strings.HasPrefix(l, "npm_config_") {
++			add(strings.TrimPrefix(l, "npm_config_"), env[k])
++		}
++	}
++	for i, dir := range []string{home, cleanAbsEnv(env["HOME"])} {
++		if dir == "" || i > 0 && dir == home {
++			continue
++		}
++		data, _ := Content(search.r, dir+"/.npmrc", maxOutput)
++		for _, set := range npmrc.Settings(data) {
++			add(set.Key, set.Value)
++		}
++	}
++	return files
++}
++
+ // blockWhy names an npm or pnpm (name) that needs the block, "" for none: one
+ // that runs every install script, or one whose version is not known.
+ func (search *toolSearch) blockWhy(name, home string, env map[string]string, sys *sysDirs, childEnv []string) string {
+--- a/internal/sys/sys_windows.go
++++ b/internal/sys/sys_windows.go
+@@ -482,10 +482,15 @@
+ 	if !ok {
+ 		return ""
+ 	}
+-	if own := FromNative(target); own != target {
+-		return own
++	if len(target) > 4 && strings.EqualFold(target[:4], `UNC\`) {
++		return ""
++	}
++	for _, name := range []string{target, `\\?\` + target} { // a volume can stand there with its long name
++		if own := FromNative(name); own != name {
++			return own
++		}
+ 	}
+-	return ""
++	return target
+ }
+ 
+ // surrogate is the bit of a reparse tag that stands for another name. The
+--- a/internal/trust/trust_windows.go
++++ b/internal/trust/trust_windows.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"errors"
++	"regexp"
+ 	"strings"
+ 
+ 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+@@ -16,6 +17,10 @@
+ 
+ const systemName = "the system"
+ 
++// notInShell finds what means something to a shell of Windows between quotes, and
++// letters that sch does not print.
++var notInShell = regexp.MustCompile("[^ -~]|[\"$%!`]")
++
+ func accountName(uid int) string {
+ 	if uid == unix.Self {
+ 		return "you"
+@@ -36,7 +41,10 @@
+ 	}
+ 	note := kind + " of " + who
+ 	if mode&0o022 != 0 {
+-		note += ", which other accounts can change; to see them: icacls " + Quote(path)
++		note += ", which other accounts can change"
++		if p := unix.Native(path); !notInShell.MatchString(p) {
++			note += `; to see them: icacls "` + p + `"`
++		}
+ 	}
+ 	return note
+ }
+--- a/internal/verify/onwindows.go
++++ b/internal/verify/onwindows.go
+@@ -417,16 +417,20 @@
+ 		if e = strings.ToLower(strings.TrimSpace(e)); len(e) < 2 || e[0] != '.' || strings.ContainsAny(e, `/\`) {
+ 			continue
+ 		}
+-		if f, ok := c.shellFile(p+e, 0); ok && f.Info.IsRegular() || !ok && c.startsAway(p+e) {
++		if f, ok := c.startable(p + e); ok {
+ 			return p + e, f, true
+ 		}
+ 	}
+ 	return "", trust.Peeked{}, false
+ }
+ 
+-// startsAway reports whether p, a file of the working folder, is a link to
+-// another machine: a clone can bring one, and the Command Prompt starts it.
+-func (c *runCtx) startsAway(p string) bool { return !c.farHere && c.leadsAway(p) }
++// startable reports whether p, a file of the working folder, is one, or a link
++// that sch cannot follow: a clone can bring one to another machine or through 41
++// others, and the Command Prompt starts what is there.
++func (c *runCtx) startable(p string) (trust.Peeked, bool) {
++	f, err := c.shellLook(p, 0)
++	return f, err == nil && f.Info.IsRegular() || !c.farHere && probe.Unseen(p, err)
++}
+ 
+ // limitGradleJava: without JAVA_HOME gradle.bat starts java.exe by its name, and
+ // cmd.exe takes the one of the working folder (MEASURED). mvn.cmd looks on PATH.
+@@ -435,8 +439,8 @@
+ 		return
+ 	}
+ 	java := strings.TrimSuffix(c.pathEntries[0].dir, "/") + "/java.exe"
+-	f, ok := c.shellFile(java, 0)
+-	if ok = ok && f.Info.IsRegular() || !ok && c.startsAway(java); !ok {
++	_, ok := c.startable(java)
++	if !ok {
+ 		_, _, ok = c.startsHere(java) // java.exe.bat too (MEASURED)
+ 	}
+ 	if ok {
+--- a/internal/verify/python_startup.go
++++ b/internal/verify/python_startup.go
+@@ -62,7 +62,7 @@
+     sys.prefix = sys.exec_prefix = sys.argv[1]
+ sys.path += sys.argv[2:pip]
+ sys.argv = sys.argv[pip:]
+-if sys.platform == "win32": # pip prints its folder, whose name may have no place in the code page
++if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"): # pip prints its folder, whose name may have no place in the code page
+     sys.stdout.reconfigure(errors="backslashreplace")
+ site.getusersitepackages() # sets USER_SITE, which pip 9 of AlmaLinux 8 needs
+ runpy.run_module("pip", run_name="__main__", alter_sys=True)`
+--- a/internal/verify/shellpath.go
++++ b/internal/verify/shellpath.go
+@@ -1,7 +1,6 @@
+ package verify
+ 
+ import (
+-	"errors"
+ 	filepath "path"
+ 	"slices"
+ 	"strings"
+@@ -53,7 +52,8 @@
+ 	}
+ 	if c.looksHereFirst() && wd != "" {
+ 		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
+-		c.farHere = c.leadsAway(wd)
++		_, err := c.shellLook(wd, 0)
++		c.farHere = probe.Unseen(wd, err)
+ 		c.cwdPath = c.farHere
+ 	}
+ 	for _, e := range strings.Split(raw, ":") {
+@@ -75,10 +75,10 @@
+ 		default:
+ 			cl := filepath.Clean(e)
+ 			if goosWindows {
+-				// The shell can find a program on another machine, and Windows
+-				// takes a dot from the end of a name that sch refuses.
++				// The shell can find a program there. Windows also takes a dot
++				// from the end of a name that sch refuses.
+ 				_, err := c.shellLook(cl, 0)
+-				c.cwdPath = c.cwdPath || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL)
++				c.cwdPath = c.cwdPath || probe.Unseen(cl, err)
+ 			}
+ 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
+ 		}
+@@ -131,7 +131,7 @@
+ 			if err == nil && f.Exec {
+ 				return i, p, f
+ 			}
+-			if goosWindows && errors.Is(err, unix.ENOTSUP) {
++			if probe.Unseen(p, err) {
+ 				c.cwdPath = true // the shell starts it, and what follows is about another
+ 			}
+ 		}
