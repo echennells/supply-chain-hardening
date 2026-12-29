@@ -113,7 +113,6 @@ type Result struct {
 type Places struct {
 	Home                                       string // of npm, Bundler and RubyGems, where HOME names another one
 	Pnpm, Pip, Poetry, UV, Go, Composer, NuGet string
-	Far                                        []string // variables that name a folder of settings on no drive
 }
 
 // Facts converts the probed tool versions into render.Facts with the given UTC instant.

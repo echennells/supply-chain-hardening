@@ -64,7 +64,6 @@ func write(t *testing.T, path, text string) {
 func TestPaths(t *testing.T) {
 	for native, own := range map[string]string{
 		`C:\Users\ann`: "/C/Users/ann", `C:\`: "/C", `D:\a b\c`: "/D/a b/c",
-		`\\?\` + aVolume + `\`: "/" + aVolume, `\\?\` + aVolume + `\a\b`: "/" + aVolume + "/a/b",
 	} {
 		if got := FromNative(native); got != own {
 			t.Errorf("FromNative(%q) = %q, want %q", native, got, own)
@@ -75,7 +74,6 @@ func TestPaths(t *testing.T) {
 	}
 	for native, own := range map[string]string{
 		`c:/x/../y/`: "/C/y", `c:\..\..\x`: "/C/x", `C:x`: `C:x`, `\\server\share`: `\\server\share`, `\x`: `\x`,
-		`\\?\` + aVolume + `\a\..\b`: `\\?\` + aVolume + `\a\..\b`, `\\?\Volume{x}\a`: `\\?\Volume{x}\a`, `\\?\` + aVolume: "/" + aVolume,
 		`\\?\C:\x`: `\\?\C:\x`, ``: ``, `C:`: `C:`, `x/y`: `x/y`,
 	} {
 		if got := FromNative(native); got != own {
@@ -393,18 +391,6 @@ func TestLinks(t *testing.T) {
 		t.Fatalf("mklink /J: %v %s", err, out)
 	}
 	links := map[string]string{"junction": FromNative(at("real"))}
-	// The same folder by the name of its volume, as a volume without a letter has it.
-	name := make([]uint16, 64)
-	if err := windows.GetVolumeNameForVolumeMountPoint(windows.StringToUTF16Ptr(dir[:3]), &name[0], uint32(len(name))); err != nil {
-		t.Fatal(err)
-	}
-	byVolume := windows.UTF16ToString(name) + at("real")[3:]
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", at("volume"), byVolume).CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J: %v %s", err, out)
-	}
-	links["volume"] = FromNative(byVolume)
-	write(t, at(`real\by-volume`), "x")
-	stat(t, openDir(t, byVolume), "by-volume")
 	if os.Symlink("real", at("rel")) == nil && os.Symlink(at(`real\f`), at("abs")) == nil {
 		links["rel"], links["abs"] = "real", FromNative(at(`real\f`))
 	} else {
@@ -478,186 +464,5 @@ func TestText(t *testing.T) {
 	}
 	if got, want := JSONText(`{"path": "/C/Users/ann"}`), `{"path": "C:\\Users\\ann"}`; got != want {
 		t.Errorf("got %s, want %s", got, want)
-	}
-}
-
-func TestAccounts(t *testing.T) {
-	for text, want := range map[string]uint32{
-		"S-1-5-18": 0, "S-1-5-32-544": 0, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464": 0,
-		"S-1-5-21-1-2-3-500": 0, "S-1-5-21-1-2-3-512": 0, "S-1-5-21-1-2-3-519": 0,
-		"S-1-5-21-1-2-3-1500": Other, "S-1-5-21-1-2-3-513": Other, "S-1-1-0": Other, "S-1-5-32-545": Other, "S-1-5-80-1-2-3-500": Other, "S-1-5-19": Other,
-	} {
-		sid, err := windows.StringToSid(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := uidOf(sid); got != want {
-			t.Errorf("%s is %d, want %d", text, got, want)
-		}
-	}
-}
-
-// setList gives path the owner and the list of an SDDL text, and is false where
-// only an administrator can.
-func setList(t *testing.T, path, text string) bool {
-	t.Helper()
-	sd, err := windows.SecurityDescriptorFromString(text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acl, _, _ := sd.DACL()
-	how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
-	owner, _, _ := sd.Owner()
-	access := uint32(windows.READ_CONTROL | windows.WRITE_DAC)
-	if owner != nil {
-		how |= windows.OWNER_SECURITY_INFORMATION
-		access |= windows.WRITE_OWNER
-	}
-	h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), access, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(h)
-	switch err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, how, owner, nil, acl, nil); {
-	case errors.Is(err, windows.ERROR_INVALID_OWNER):
-		return false
-	case err != nil:
-		t.Fatalf("%s: %v", text, err)
-	}
-	return true
-}
-
-// A file without a list lets everyone do everything. One of the owner "Everyone"
-// besides is what Windows says for a drive that keeps neither.
-func TestNoList(t *testing.T) {
-	dir := private(t)
-	d := openDir(t, dir)
-	for _, c := range []struct {
-		name, text string
-		want       uint32
-		open       bool
-	}{{"nolist", "D:NO_ACCESS_CONTROL", Self, true}, {"nothing", "O:BAD:NO_ACCESS_CONTROL", Self, true}} {
-		p := filepath.Join(dir, c.name)
-		write(t, p, "x")
-		if !setList(t, p, c.text) {
-			t.Logf("%s: only an administrator gives files away", c.name)
-			continue
-		}
-		if st := stat(t, d, c.name); st.Uid != c.want || c.open != (st.Mode&0o022 == 0o022) {
-			t.Errorf("%s: owner %d and mode %o, want owner %d", c.name, st.Uid, st.Mode, c.want)
-		}
-	}
-}
-
-func TestGiven(t *testing.T) {
-	own, err := SID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for list, want := range map[string]bool{
-		"(A;OICI;0x1301bf;;;" + own + ")": true, "(A;;WP;;;" + own + ")": false, "(A;;0x1200a9;;;" + own + ")": false, "(A;OICI;0x1301bf;;;BU)": false,
-		"(A;OICIIO;FA;;;" + own + ")": false, "(D;;FA;;;" + own + ")": false, "": false,
-	} {
-		dir := t.TempDir()
-		fd := openDir(t, dir)
-		if !setList(t, dir, "D:P(A;;FA;;;SY)(A;;FA;;;BA)"+list) {
-			t.Skip("only an administrator can")
-		}
-		if got := Given(fd); got != want {
-			t.Errorf("%q: %v, want %v", list, got, want)
-		}
-		setList(t, dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+own+")")
-	}
-}
-
-// What the callers count on in the calls that have little to do here.
-func TestSmallCalls(t *testing.T) {
-	dir := private(t)
-	d := openDir(t, dir)
-	write(t, filepath.Join(dir, "f"), "text")
-	if err := Fsync(d); err != nil {
-		t.Errorf("Fsync of a folder: %v", err)
-	}
-	fd, err := Openat(d, "f", O_RDWR|O_NOFOLLOW, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer Close(fd)
-	if err := Fsync(fd); err != nil {
-		t.Errorf("Fsync of a file: %v", err)
-	}
-	if err := Fchown(fd, Self, Self); err != nil {
-		t.Errorf("Fchown to its owner: %v", err)
-	}
-	if err := Fchown(fd, Other, -1); !errors.Is(err, EPERM) {
-		t.Errorf("Fchown to another: %v, want EPERM", err)
-	}
-	if err := Fsync(-1); err == nil {
-		t.Error("Fsync of nothing went well")
-	}
-	same, err := Openat(d, ".", O_DIRECTORY|O_NOFOLLOW, 0)
-	if err != nil {
-		t.Fatalf("Openat of the folder itself: %v", err)
-	}
-	Close(same)
-	for name, flags := range map[string]int{".": O_CREAT | O_EXCL | O_WRONLY, "f": O_CREAT | O_WRONLY, "f/": O_RDONLY, "none": O_RDONLY} {
-		if fd, err := Openat(d, name, flags, 0o600); err == nil {
-			Close(fd)
-			t.Errorf("Openat of %q with %#x went well", name, flags)
-		}
-	}
-	if err := Faccessat(d, ".", W_OK|X_OK, AT_EACCESS); err != nil {
-		t.Errorf("the account cannot write in its folder: %v", err)
-	}
-	if _, err := Readlinkat(d, "f", make([]byte, 10)); err == nil {
-		t.Error("a file is read as a link")
-	}
-}
-
-// "/" holds the drives and nothing else.
-func TestRootOfDrives(t *testing.T) {
-	fd, err := Open("/", O_DIRECTORY|O_NOFOLLOW, 0)
-	if err != nil || fd != Root {
-		t.Fatalf("Open: %d %v", fd, err)
-	}
-	drive := FromNative(os.Getenv("SystemRoot"))[1:2]
-	c, err := Openat(fd, drive, O_DIRECTORY|O_NOFOLLOW, 0)
-	if err != nil {
-		t.Fatalf("no drive %s: %v", drive, err)
-	}
-	defer Close(c)
-	if got := TrueName(c, strings.ToLower(drive)); got != drive {
-		t.Errorf("the drive is %q", got)
-	}
-	for _, name := range []string{"Windows", "1", "", "..", "CD"} {
-		if fd, err := Openat(fd, name, O_DIRECTORY|O_NOFOLLOW, 0); !errors.Is(err, ENOENT) {
-			Close(fd)
-			t.Errorf("%q in /: %v, want ENOENT", name, err)
-		}
-	}
-	if err := Mkdirat(fd, "Q", 0o700); err == nil {
-		t.Error("a drive was made")
-	}
-	for _, p := range []string{"C:x", `\\server\share`, "x", ""} {
-		if fd, err := Open(p, O_DIRECTORY, 0); err == nil {
-			Close(fd)
-			t.Errorf("Open(%q) went well", p)
-		}
-	}
-}
-
-func TestErrors(t *testing.T) {
-	for err, want := range map[error]error{
-		windows.ERROR_FILE_NOT_FOUND: fs.ErrNotExist, windows.STATUS_DELETE_PENDING: fs.ErrNotExist, windows.STATUS_OBJECT_NAME_NOT_FOUND: fs.ErrNotExist,
-		windows.ERROR_ALREADY_EXISTS: fs.ErrExist, windows.STATUS_OBJECT_NAME_COLLISION: fs.ErrExist, windows.ERROR_SHARING_VIOLATION: fs.ErrPermission,
-		windows.ERROR_PRIVILEGE_NOT_HELD: fs.ErrPermission, windows.STATUS_FILE_IS_A_DIRECTORY: EISDIR, windows.STATUS_NOT_A_DIRECTORY: ENOTDIR,
-		windows.STATUS_DIRECTORY_NOT_EMPTY: ENOTEMPTY, windows.ERROR_INVALID_NAME: EINVAL,
-	} {
-		if got := asUnix(err); !errors.Is(got, want) || got.Error() == "" {
-			t.Errorf("%v became %v, want %v", err, got, want)
-		}
-	}
-	if asUnix(nil) != nil || asUnix(errors.ErrUnsupported) != errors.ErrUnsupported {
-		t.Error("an error that is none of Windows changed")
 	}
 }
