@@ -1,10 +1,12 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 func TestUVIndexStrategy(t *testing.T) {
@@ -114,6 +116,9 @@ func TestUVIndexStrategyLayers(t *testing.T) {
 		{"invalid encoding skips fallback", good, pip + bad, good, "XDG_CONFIG_DIRS", "/missing/\xff", StatusWEAK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.xdg != "" || tc.key == "XDG_CONFIG_DIRS" {
+				testfs.NotOnWindows(t, "uv reads no XDG variable there")
+			}
 			s := d631Setup{
 				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
 				files: map[string]string{
@@ -174,6 +179,9 @@ func TestUVIndexUnresolvedSystem(t *testing.T) {
 		{"parent traversal", system, bad, "/missing/../etc/xdg", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.path != system || tc.dirs != "" {
+				testfs.NotOnWindows(t, "uv reads no XDG variable there")
+			}
 			s := d631Setup{
 				tools: map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}},
 				files: map[string]string{user: "no-build=true\npip.exclude-newer='48 hours'\nexclude-newer='48 hours'\n" + good},

@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -124,6 +124,7 @@ func d631bRun(t *testing.T, env map[string]string) Report {
 // dash, env and the root-owned helper with another text are vouched, and
 // the VS Code Server's is not.
 func TestD631_AskpassOnlyTheHelpers(t *testing.T) {
+	testfs.NotOnWindows(t, "VS Code keeps its helper in other places there (tests/windows/sessions.py)")
 	dist := parentDir(d631Askpass)
 	srv := "/home/u/.vscode-server/bin/" + d631bCommit
 	cli := "/home/u/.vscode-server/cli/servers/Stable-" + d631bCommit + "/server"
@@ -199,6 +200,7 @@ func TestD631_AskpassOnlyTheHelpers(t *testing.T) {
 // does not: these are named, and lower a grade where the name can change an
 // install (weak). CONTROL: on c132e1c every value here is vouched.
 func TestD631_EntryConditions(t *testing.T) {
+	testfs.NotOnWindows(t, "D-Bus, less and pkg-config belong to Linux and macOS")
 	for _, tc := range []struct {
 		name, val string
 		vouched   bool
@@ -319,6 +321,7 @@ func TestD631_HonestSessionNames(t *testing.T) {
 // is a move of node's compile cache; go alone has none (the rule of 25
 // December 2026; before it, go's row was WEAK too).
 func TestD631_TmpNamedAlone(t *testing.T) {
+	testfs.NotOnWindows(t, "the account's folder for temporary files is another one there (TestWindowsVariables)")
 	all := d631All(t)
 	for tool, row := range map[string]string{"go": "go toolchain switching", "npm": "npm age gate"} {
 		s := d631Setup{applyRun: true, tools: map[string]map[string]string{tool: all.tools[tool]}, prep: d631Prep}
