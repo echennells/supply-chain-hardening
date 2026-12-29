@@ -23,7 +23,7 @@ func accountName(uid int) string {
 	return "another account"
 }
 
-func ownerNote(kind string, owner int64, mode uint32) string {
+func ownerNote(path, kind string, owner int64, mode uint32) string {
 	who := "another account"
 	switch owner {
 	case 0:
@@ -33,7 +33,7 @@ func ownerNote(kind string, owner int64, mode uint32) string {
 	}
 	note := kind + " of " + who
 	if mode&0o022 != 0 {
-		note += ", which other accounts can change"
+		note += ", which other accounts can change; to see them: icacls " + Quote(path)
 	}
 	return note
 }
@@ -78,6 +78,17 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 
 // readLinkFD reads the owner and the target of a link through one handle.
 func readLinkFD(dirfd int, name, path string) (string, Info, error) {
+	if dirfd == unix.Root { // a letter made with subst
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirfd, name, &st, 0); err != nil {
+			return "", Info{}, lookupError(path, err)
+		}
+		target := unix.DriveTarget(name)
+		if !strings.HasPrefix(target, "/") {
+			return "", Info{}, failed(path, "leads to a place that is on no drive, such as another machine", unix.ENOTSUP)
+		}
+		return target, StatInfo(&st), nil
+	}
 	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", Info{}, lookupError(path, err)
@@ -124,6 +135,3 @@ func GroupMayBeOutsideIDMap(gid uint32) bool { return false }
 func PrivateGroup(r *Resolver, uid, gid int) (Policy, error) {
 	return User(uid), errors.New("accounts have no group of their own on Windows")
 }
-
-// mountInfo is for WSL.
-func mountInfo(rootfd int) string { return "" }
