@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +23,7 @@ func testPoetryDir() string {
 	if goosDarwin {
 		return "/home/u/Library/Application Support/pypoetry"
 	}
-	return "/home/u/.config/pypoetry"
+	return filepath.Dir(fixturePath("/home/u/.config/pypoetry/config.toml"))
 }
 
 func findRow(t *testing.T, r Report, protection string) Row {
