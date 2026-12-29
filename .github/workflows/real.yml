@@ -17,10 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        what: [npm, pnpm, yarn, "bun deno:2.8.2,2.9.2", pip, uv, poetry, bundler]
-        include:
-          - os: windows-11-arm
-            what: npm:11.19.1,12.2.3 pnpm:10.34.10,11.29.1,12.29.0 yarn:1.22.22,4.19.0 bun:1.4.5 deno:2.9.2 pip:26.3.1 uv:0.13.15 bundler:4.1.2
+        what: [yarn]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

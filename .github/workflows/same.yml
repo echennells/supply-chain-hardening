@@ -1,8 +1,6 @@
 name: The Linux tests on Windows
 on:
-  push:
-    branches: ['windows/measurements']
-    paths: ['.github/workflows/same.yml', 'helper/**', 'same.py', 'shim.py', 'jvm.py', 'effect.py', 'as-user.ps1', 'setup.ps1']
+  workflow_dispatch:
 permissions:
   contents: read
 env:

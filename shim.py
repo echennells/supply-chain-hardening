@@ -47,6 +47,7 @@ exec(patched("lab.py", [
     ('HOME = Path("/home/lab")', 'HOME = Path(os.environ["USERPROFILE"])'),
     ('os.geteuid() != 1001 or Path.home() != HOME or Path.cwd() != HOME or\n        os.listdir("/sys/class/net") != ["lo"] or ', ""),
     ("/suite/outcomes.txt", (SUITE / "outcomes.txt").as_posix()),
+    ('    return row["status"]', '    print("verify:", row["status"], row.get("detail"))\n    return row["status"]'),
 ]), lab.__dict__)
 lab.run = run
 
