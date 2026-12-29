@@ -1,0 +1,50 @@
+name: The Linux tests on Windows
+on:
+  push:
+    branches: ['windows/measurements']
+    paths: ['.github/workflows/same.yml', 'helper/**', 'same.py', 'shim.py', 'jvm.py', 'effect.py', 'as-user.ps1', 'setup.ps1']
+permissions:
+  contents: read
+env:
+  SCH_SUITE: ${{ github.workspace }}\sch\tests\offline\matrix
+  SCH_HELPER: C:\tools\settings.exe
+jobs:
+  test:
+    name: "${{ matrix.what }} (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025]
+        what: [npm, pnpm, yarn, bun deno, pip uv poetry, bundler, maven gradle nuget gem, account js, account py, account more]
+        include:
+          - os: windows-11-arm
+            what: npm:11.19.1,12.2.3 pnpm:10.34.10,11.29.1,12.29.0 yarn:1.22.22,4.19.0 bun:1.4.5 deno:2.9.2 pip:26.3.1 uv:0.13.15 poetry:2.5.3 bundler:4.1.2
+          - os: windows-11-arm
+            what: maven gradle nuget gem
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: 2b70ca9f1564702eb6ab456196aa55b5ff0d96f3
+          path: sch
+          persist-credentials: false
+      - name: Settings as sch renders them
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\tools, sch\cmd\settings | Out-Null
+          Copy-Item helper\main.go sch\cmd\settings
+          Set-Location sch; go build -o C:\tools\settings.exe ./cmd/settings; exit $LASTEXITCODE
+      - name: Test
+        shell: pwsh
+        env:
+          WHAT: ${{ matrix.what }}
+        run: |
+          $what = $env:WHAT -split ' '
+          if ($what[0] -eq 'account') { ./setup.ps1 $what[1]; ./as-user.ps1 $what[1] }
+          elseif ($what[0] -eq 'maven') { gem update --system 4.1.2 --no-document | Select-Object -Last 1; python -B jvm.py @what }
+          else { python -B same.py @what }
+          exit $LASTEXITCODE

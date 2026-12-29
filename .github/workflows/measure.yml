@@ -2,6 +2,7 @@ name: Windows measurements
 on:
   push:
     branches: ['windows/measurements']
+    paths: ['trace.py', '.github/workflows/measure.yml']
 permissions:
   contents: read
 jobs:
@@ -29,24 +30,6 @@ jobs:
           name: trace-${{ matrix.group }}
           path: C:\result.json
           if-no-files-found: ignore
-  effect:
-    name: "Settings at work (${{ matrix.group }})"
-    runs-on: windows-2025
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [js, py, more]
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-      - name: Tools
-        shell: pwsh
-        run: ./setup.ps1 ${{ matrix.group }}
-      - name: Install with and without the settings
-        shell: pwsh
-        run: python -B effect.py ${{ matrix.group }}
   rights:
     name: "Who may write where"
     runs-on: windows-2025
