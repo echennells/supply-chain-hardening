@@ -24,7 +24,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"github.com/echennells/supply-chain-hardening/internal/winvars"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
@@ -54,9 +53,6 @@ type Options struct {
 	// RootShell is for root alone: the few variables that root.Moved
 	// names. Root takes nothing else from its caller, and opens nothing there.
 	RootShell map[string]string
-
-	// Variables is where Windows has the variables of the account.
-	Variables winvars.Store
 
 	blockSource bool // in-package tests: as if --block-source-builds was recorded
 
@@ -558,9 +554,7 @@ func (c *runCtx) runUserChecks() {
 			strings.Join(c.userRecNotes, ". "), rowMeta{skipTools: true})
 	}
 	c.checkRecordedWindows()
-	if goosWindows { // sch writes nothing for all accounts there
-		c.checkAccountVariables()
-	} else {
+	if !goosWindows { // sch writes nothing for all accounts there
 		c.checkRebuildDrift()
 		c.checkEnvLayerPropagation()
 	}
