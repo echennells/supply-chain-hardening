@@ -589,15 +589,11 @@ func (c *runCtx) launcherPython(path string) string {
 	if !ok || int64(len(f.Head)) != f.Info.Size {
 		return ""
 	}
-	return launcherLine(f.Head)
-}
-
-func launcherLine(program []byte) string {
-	zip := bytes.Index(program, []byte("\nPK\x03\x04"))
+	zip := bytes.Index(f.Head, []byte("\nPK\x03\x04"))
 	if zip < 0 {
 		return ""
 	}
-	line := program[max(0, zip-1024):zip]
+	line := f.Head[max(0, zip-1024):zip]
 	at := bytes.LastIndex(line, []byte("#!"))
 	if at < 0 || bytes.IndexByte(line[at:], '\n') >= 0 {
 		return ""
@@ -605,7 +601,7 @@ func launcherLine(program []byte) string {
 	py := strings.TrimSpace(string(line[at+2:]))
 	if quoted, ok := strings.CutPrefix(py, `"`); ok {
 		py, _, _ = strings.Cut(quoted, `"`)
-	} else if end := strings.Index(asciiLower(py), ".exe"); end >= 0 {
+	} else if end := strings.Index(strings.ToLower(py), ".exe"); end >= 0 {
 		py = py[:end+len(".exe")]
 	}
 	if py = unix.FromNative(py); !pythonPath(py) {

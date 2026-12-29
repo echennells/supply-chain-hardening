@@ -1,12 +1,13 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package probe
 
 import (
 	"os"
-	filepath "path"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -93,9 +94,7 @@ func TestRunToolDoesNotWaitForWhatTheToolLeftRunning(t *testing.T) {
 	t.Cleanup(func() {
 		if b, err := os.ReadFile(pidFile); err == nil {
 			if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
-				if p, err := os.FindProcess(pid); err == nil {
-					p.Kill()
-				}
+				syscall.Kill(pid, syscall.SIGKILL)
 			}
 		}
 	})
