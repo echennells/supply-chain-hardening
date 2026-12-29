@@ -1,8 +1,4 @@
-$env:CGO_ENABLED = '0'
-go vet ./...
-"vet: $LASTEXITCODE"
-$t = Get-Date
-go test -json -timeout 17m ./... 2>&1 | Out-File -Encoding utf8 out.json
-"exit $LASTEXITCODE, seconds: $(((Get-Date) - $t).TotalSeconds)"
-python -B try/all.py out.json
+$env:PYTHONUTF8 = '1'
+python -B tests/windows/sessions.py C:\sch\sch.exe projects
+"RESULT sessions projects: exit $LASTEXITCODE"
 $global:LASTEXITCODE = 0
