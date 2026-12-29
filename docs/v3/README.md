@@ -1964,8 +1964,8 @@ against the tool in the current session.
 
 ## Build
 
-Go 1.25.14, the standard library and `golang.org/x/sys` only. The release
-build is reproducible:
+Go 1.25.14, the standard library and `golang.org/x/sys` only. The build is
+reproducible:
 
 ```bash
 GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -mod=readonly -trimpath -o sch ./cmd/sch
@@ -1979,6 +1979,31 @@ supported: the packages do not build there.
 For `root-apply` to install wrappers (a later step), `sch` itself must be
 root-owned in root-owned directories: root never copies an `sch` it cannot
 trust.
+
+### Releases
+
+A tag such as `v3.0.0-rc.1` starts `.github/workflows/release-sch.yml`. It builds
+all six programs on Linux and again on Windows, stops if one byte differs, writes
+`SHA256SUMS`, signs the files with a GitHub attestation and puts them into a
+prerelease. On a branch it builds, compares and stops:
+`gh workflow run release-sch.yml --ref BRANCH`.
+
+To build the same file yourself, take the tag, any system and
+
+```bash
+GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath \
+  -buildvcs=false -ldflags "-X main.version=v3.0.0-rc.1" -o sch-linux-amd64 ./cmd/sch
+```
+
+Without `-buildvcs=false` the file depends on how much of the history the checkout
+has. The [quick start](../../README.md#quick-start) shows how to check a download.
+This also checks the workflow and the tag:
+
+```bash
+gh attestation verify sch-linux-amd64 -R echennells/supply-chain-hardening --bundle attestation.json \
+  --signer-workflow echennells/supply-chain-hardening/.github/workflows/release-sch.yml \
+  --source-ref refs/tags/v3.0.0-rc.1
+```
 
 ## Test
 

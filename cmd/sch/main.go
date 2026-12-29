@@ -109,8 +109,9 @@ var (
 	betweenCheckAndWrite = func() {}
 )
 
-// sch names: "sch" or a release file name such as sch-linux-amd64.
-var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?$`)
+// sch names: "sch" or a release file name such as sch-linux-amd64, also with the
+// number that a browser gives to a second download: "sch-windows-amd64 (1).exe".
+var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?( ?\([0-9]+\)(\.exe)?)?$`)
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	argv0 := "sch"
