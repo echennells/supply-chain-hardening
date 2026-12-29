@@ -47,3 +47,25 @@ jobs:
       - name: Install with and without the settings
         shell: pwsh
         run: python -B effect.py ${{ matrix.group }}
+  rights:
+    name: "Who may write where"
+    runs-on: windows-2025
+    steps:
+      - name: An ordinary account and the shared folders
+        shell: pwsh
+        run: |
+          foreach ($d in 'C:\', 'C:\ProgramData', "$env:APPDATA", 'C:\Program Files\nodejs') { icacls $d }
+          $p = [guid]::NewGuid().ToString() + 'aA1!'
+          $s = ConvertTo-SecureString $p -AsPlainText -Force
+          New-LocalUser other -Password $s | Out-Null
+          Add-LocalGroupMember -Group Users -Member other
+          $c = [pscredential]::new("$env:COMPUTERNAME\other", $s)
+          $try = @'
+          foreach ($d in 'C:\.cargo', 'C:\ProgramData\pip', 'C:\ProgramData\uv', 'C:\ProgramData\npm') {
+            try { New-Item -ItemType Directory $d -ErrorAction Stop | Out-Null; Set-Content "$d\config.toml" 'x' -ErrorAction Stop; "$d may be made by an ordinary account" } catch { "$d refused" } }
+          foreach ($f in 'C:\.npmrc', 'C:\.yarnrc.yml', 'C:\NuGet.Config', 'C:\ProgramData\gemrc2') {
+            try { Set-Content $f 'x' -ErrorAction Stop; "$f may be made by an ordinary account" } catch { "$f refused" } }
+          '@
+          New-Item -ItemType Directory C:\t | Out-Null; Set-Content C:\t\try.ps1 $try; icacls C:\t /grant 'Users:(OI)(CI)M' | Out-Null
+          Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command','C:\t\try.ps1 *> C:\t\out.txt'
+          Get-Content C:\t\out.txt

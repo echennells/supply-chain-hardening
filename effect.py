@@ -72,9 +72,10 @@ def registry(lookup):
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
-        do_POST = do_GET
+        do_HEAD = do_POST = do_GET
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_port}"
@@ -331,13 +332,18 @@ def main(group):
     for p in held:
         p.unlink()
     table = {}
-    for label in ("without", "with"):
+    for label in ("without", "with", "npm12"):
+        if label == "npm12":
+            # For npm 12 sch leaves out ignore-scripts: npm blocks what is not approved itself.
+            (HOME / ".npmrc").write_bytes(SETTINGS[HOME / ".npmrc"].replace("ignore-scripts=true\n", "").encode())
         if label == "with":
             for path, text in SETTINGS.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(text.encode())
         jobs = []
         for case, tool, exe in CASES[group]:
+            if label == "npm12" and not tool.startswith("npm-12"):
+                continue
             jobs.append((tool, "version", case, exe, {}))
             if case is js and not tool.startswith("deno"):
                 jobs += [(tool, "script", case, exe, {"scripted": True}),
@@ -351,7 +357,7 @@ def main(group):
                     result = repr(e)[:300]
                 table.setdefault((tool, kind), {})[label] = result
     for (tool, kind), r in table.items():
-        print(f"{tool:16} {kind:15} without: {r['without']:28} with: {r['with']}")
+        print(f"{tool:16} {kind:15} without: {r['without']:28} with: {r['with']}" + ("   npm 12's file: " + r["npm12"] if "npm12" in r else ""))
 
 
 main(sys.argv[1])
