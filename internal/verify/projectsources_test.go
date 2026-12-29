@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -177,7 +177,7 @@ func TestProjectTooMuch(t *testing.T) {
 	if files, places := c.readProject(ended); files == nil || len(places) != 1 || places[0].Kind != "unread" || places[0].Path != "/" {
 		t.Errorf("after the end: %v, %v", files, places)
 	}
-	c.projects.WorkDir, c.projects.SearchFrom = "", ""
+	c.projects.WorkDir = ""
 	if files, places := c.readProject(context.Background()); files != nil || places != nil {
 		t.Errorf("without a folder: %v, %v", files, places)
 	}

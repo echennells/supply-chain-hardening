@@ -11,6 +11,8 @@ import (
 
 const addOnlyOnWay = false
 
+const linksHaveRights = false
+
 const systemName = "root"
 
 func accountName(uid int) string { return "uid " + strconv.Itoa(uid) }
