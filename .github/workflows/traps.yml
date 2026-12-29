@@ -1,0 +1,66 @@
+name: Windows traps
+on:
+  push:
+    branches: ['windows/measurements']
+    paths: ['.github/workflows/traps.yml', 'traps.py']
+permissions:
+  contents: read
+jobs:
+  planted:
+    name: Settings planted by another account
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Before
+        shell: pwsh
+        run: python -B traps.py before
+      - name: An ordinary account writes to the shared folders
+        shell: pwsh
+        run: |
+          $s = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser other -Password $s | Out-Null
+          Add-LocalGroupMember -Group Users -Member other
+          New-Item -ItemType Directory C:\t | Out-Null
+          @'
+          whoami
+          New-Item -ItemType Directory C:\.cargo, C:\ProgramData\pip | Out-Null
+          Set-Content C:\.cargo\config.toml "[registry]`nglobal-min-publish-age = `"0`"" -Encoding ascii
+          Set-Content C:\ProgramData\pip\pip.ini "[global]`ntimeout = 77`n[install]`nuploaded-prior-to = P0D" -Encoding ascii
+          Get-Content C:\.cargo\config.toml, C:\ProgramData\pip\pip.ini
+          '@ | Set-Content C:\t\plant.ps1
+          icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
+          $c = [pscredential]::new("$env:COMPUTERNAME\other", $s)
+          Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\plant.ps1 *> C:\t\out.txt'
+          Get-Content C:\t\out.txt
+      - name: After
+        shell: pwsh
+        run: python -B traps.py after
+  store:
+    name: Python from the Microsoft Store
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    steps:
+      - name: Install it and look for pip's settings
+        shell: pwsh
+        run: |
+          winget --version
+          winget install --id 9NCVDN91XZQP --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          Get-AppxPackage *Python* | Select-Object Name, Version, InstallLocation | Format-List
+          $py = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WindowsApps" -Filter python3.1*.exe | Select-Object -First 1
+          if (-not $py) { 'no Python from the Store on this machine'; exit 0 }
+          New-Item -ItemType Directory -Force "$env:APPDATA\pip" | Out-Null
+          Set-Content "$env:APPDATA\pip\pip.ini" "[global]`ntimeout = 77" -Encoding ascii
+          & $py.FullName -m pip --version
+          & $py.FullName -m pip config debug
+          'The Store Python writes a setting of its own:'
+          & $py.FullName -m pip config set global.retries 3
+          & $py.FullName -m pip config list
+          Get-Content "$env:APPDATA\pip\pip.ini"
+          Get-ChildItem "$env:LOCALAPPDATA\Packages" -Recurse -Filter pip.ini -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
