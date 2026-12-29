@@ -414,3 +414,19 @@ func TestProgram(t *testing.T) {
 		}
 	}
 }
+
+func TestText(t *testing.T) {
+	for text, want := range map[string]string{
+		"created /C/Users/ann/.npmrc (npm)":       `created C:\Users\ann\.npmrc (npm)`,
+		"see /C/a/b, (/D/c) or x=/E/f: done":      `see C:\a\b, (D:\c) or x=E:\f: done`,
+		"https://example.test/C/x and /etc/npmrc": "https://example.test/C/x and /etc/npmrc",
+		"/Cx/y, a/C/d and /C":                     "/Cx/y, a/C/d and /C",
+	} {
+		if got := Text(text); got != want {
+			t.Errorf("%q is %q, want %q", text, got, want)
+		}
+	}
+	if got, want := JSONText(`{"path": "/C/Users/ann"}`), `{"path": "C:\\Users\\ann"}`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}

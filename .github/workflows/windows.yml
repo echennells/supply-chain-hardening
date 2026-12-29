@@ -51,7 +51,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
       - run: go vet ./...
-      - run: go test ./internal/sys ./internal/trust ./internal/safefs ./internal/composer ./internal/envfile ./internal/gemrc ./internal/goenv ./internal/npmrc ./internal/policy ./internal/report ./internal/selfcheck ./internal/sources
+      - run: go test ./internal/sys ./internal/trust ./internal/safefs ./internal/composer ./internal/envfile ./internal/gemrc ./internal/goenv ./internal/npmrc ./internal/policy ./internal/probe ./internal/report ./internal/selfcheck ./internal/sources ./internal/verify
 
   roundtrip:
     name: "round trip (${{ matrix.runner }})"
