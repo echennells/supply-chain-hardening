@@ -55,12 +55,23 @@ include documented limitations and unsupported versions.
 The [Windows workflow](.github/workflows/windows.yml) runs in real accounts of
 machines that are thrown away. Do not run these scripts anywhere else.
 
-- `go test` on the packages whose tests run on Windows. Those of `internal/trust`,
-  `internal/plan` and `cmd/sch` need Linux or macOS; what they do on Windows is
-  tested by the scripts below.
+- `go test ./...` in one account. A test that needs a second account, root or a
+  place that only Linux and macOS have is skipped with the reason. The scripts
+  below test what the account of a real session gets.
+- `go test -race ./...` and a short run of the fuzz targets for paths, links,
+  access lists and the files that start a program.
+- `cmd/sch/variables_test.go`: on Linux too, what sch does with the variables of a
+  Windows account, also stopped at every single change.
 - `tests/windows/roundtrip.py`: preflight, apply, a second apply, verify and
-  remove, as an administrator and as an ordinary account. Afterwards every file
-  and access list must be as it was.
+  remove, as an administrator and as an ordinary account. Afterwards every file,
+  access list and variable of the account must be as it was, a variable with its
+  type and the case of its name. Values that sch leaves alone are deleted after
+  apply, and verify must say so.
+- `tests/windows/project.py`: projects that switch the wait off with their own
+  settings, for npm, pnpm, Poetry, Cargo and Composer with a registry on the same
+  machine. Without the variables of sch the young release must come in, with them
+  it must not. Each time verify must name the project's file. For Cargo and pnpm
+  also with a variable for all accounts whose name is in other letters.
 - `tests/windows/as-user.ps1`: settings that another account planted must show in
   verify.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
@@ -72,7 +83,21 @@ machines that are thrown away. Do not run these scripts anywhere else.
 - `tests/windows/sessions.py`: sessions that differ from the usual one, such as a
   project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
   settings on a network share.
+- `tests/windows/drives.py`: a home folder, a tool's folder, a project and
+  `sch.exe` on a network share, on ReFS, a Dev Drive and a volume in a folder, and
+  on FAT32 and exFAT, which keep no permissions.
 - `tests/windows/store.ps1`: Python from the Microsoft Store.
+- `tests/windows/attack.py`: sch is ended before each of its changes to the disk,
+  gets Ctrl+C, loses its window and meets a second sch. Every file must then be the
+  old or the new one, and all must be recoverable. In other parts a second
+  ordinary account puts folders, links and files in the place of those that sch
+  is at work in, before each of its calls about them and as fast as it can.
+  Nothing outside the places of sch may change or become readable to others. A
+  sudden loss of power is not tested.
+- `tests/windows/wsl.ps1`: the `sch` of Linux in WSL, on Ubuntu and Debian: the
+  round trip, the npm of Windows in `PATH` for an ordinary account and for root,
+  which sessions have the variables, the mount option `metadata`, WSL 1, and a
+  distribution that is changed to WSL 1 after apply.
 
 ## GitHub Actions
 
@@ -80,6 +105,7 @@ machines that are thrown away. Do not run these scripts anywhere else.
 |---|---|
 | [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer, the [Linux version matrix](tests/offline/matrix/README.md) and native uv on macOS |
 | [Go](.github/workflows/go.yml) | Dependencies, formatting, vet, race tests, native macOS and reproducible builds |
+| [Release](.github/workflows/release-sch.yml) | On a branch a dry run: all six programs, built on Linux and on Windows and compared. It signs and publishes only for the tag of a v3 prerelease |
 | [Installation and removal](.github/workflows/endstate.yml) | State after application and removal on Linux and macOS |
 | [Windows](.github/workflows/windows.yml) | Personal installation on Windows Server 2025 (x64) and Windows 11 (ARM) |
 | [Privilege separation](.github/workflows/privsep.yml) | Privileged operations, harness checks and the [environment scenarios](tests/env/README.md) |

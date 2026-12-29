@@ -1,71 +1,51 @@
-$ErrorActionPreference = 'Continue'
-(Get-CimInstance Win32_OperatingSystem).Caption
-@"
-create vdisk file=$HOME\disk.vhdx maximum=200 type=expandable
-select vdisk file=$HOME\disk.vhdx
-attach vdisk
-create partition primary
-format fs=ntfs quick label=second
-assign letter=V
-"@ | Set-Content -Encoding ascii $HOME\disk.txt
-diskpart /s $HOME\disk.txt | Select-Object -Last 2
-'diskpart leaves'; icacls V:\
-Format-Volume -DriveLetter V -FileSystem NTFS -Force -Confirm:$false | Out-Null
-'Format-Volume leaves'; icacls V:\
-cmd /c "format V: /fs:ntfs /q /y /v:third" | Select-Object -Last 2
-'format leaves'; icacls V:\
-'the drives of this machine'; Get-Volume | Format-Table DriveLetter, FileSystem, Size; Get-PSDrive -PSProvider FileSystem | ForEach-Object { icacls $_.Root }
-Write-Output '== an ordinary account and the two commands'
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser ann -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member ann
-New-Item -ItemType Directory -Force C:\t | Out-Null
-Copy-Item C:\sch\sch.exe C:\t; icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
-$c = [pscredential]::new("$env:COMPUTERNAME\ann", $secret)
-function As-Ann($name, $text) {
-@"
-`$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-`$own = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$sid").ProfileImagePath
-`$env:USERPROFILE = `$own; `$env:APPDATA = "`$own\AppData\Roaming"; `$env:LOCALAPPDATA = "`$own\AppData\Local"
-`$env:HOMEDRIVE = Split-Path -Qualifier `$own; `$env:HOMEPATH = Split-Path -NoQualifier `$own
-`$env:TEMP = `$env:TMP = "`$own\AppData\Local\Temp"; `$env:PSModulePath = ''
-Set-Location C:\t
-$text
-"@ | Set-Content C:\t\go.ps1
-  Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
-  "--- $name"; Get-Content C:\t\out.txt
+# The quick starts of the guides, as written, with files built here; and mounts in WSL.
+$env:WSL_UTF8 = '1'; $PSNativeCommandUseErrorActionPreference = $false
+$rel = 'C:\rel'; New-Item -ItemType Directory -Force $rel | Out-Null
+$env:CGO_ENABLED = '0'
+foreach ($t in 'windows/amd64/.exe', 'linux/amd64/') {
+  $os, $arch, $ext = $t -split '/'; $env:GOOS = $os; $env:GOARCH = $arch
+  go build -trimpath -buildvcs=false -ldflags '-X main.version=v3.0.0-test.1' -o "$rel\sch-$os-$arch$ext" ./cmd/sch
 }
-
-$write = @'
-$env:CARGO_HOME = "WHERE"
-icacls $env:CARGO_HOME
-try { "x" | Set-Content -ErrorAction Stop "$env:CARGO_HOME\cache.txt"; "ann can write a file there" } catch { "ann cannot write there: $_" }
-$o = .\sch.exe apply 2>&1 | Out-String; "apply exit $LASTEXITCODE"
-($o -split "`n") | Where-Object { $_ -match 'V:|refus|denied|cannot' } | Select-Object -First 4
-"written: $(Test-Path $env:CARGO_HOME\config.toml)"
-.\sch.exe remove 2>&1 | Select-Object -Last 1
-'@
-function Try-Guide($what) {
-  Write-Output "=== $what"; icacls V:\
-  cmd /c mkdir V:\Users
-  As-Ann 'makes her folders' 'cmd /c mkdir V:\Users\ann\cargo-home V:\cargo-home'
-  foreach ($c in @('V:\Users', 'V:\Users\ann\cargo-home'), @('V:\cargo-home', 'V:\cargo-home')) {
-    As-Ann "before, $($c[1])" $write.Replace('WHERE', $c[1])
-    icacls $c[0] /inheritance:d; icacls $c[0] /remove:g '*S-1-5-11'
-    As-Ann "after the two commands for $($c[0]), $($c[1])" $write.Replace('WHERE', $c[1])
+$env:GOOS = $env:GOARCH = $null
+$sums = Get-ChildItem $rel -Filter 'sch-*' | ForEach-Object { (Get-FileHash $_.FullName).Hash.ToLower() + '  ' + $_.Name }
+[IO.File]::WriteAllText("$rel\SHA256SUMS", ($sums -join "`n") + "`n")
+'=== quick start of windows.md'
+$text = (Get-Content -Raw -Encoding utf8 docs/v3/windows.md) -split '### If Windows stops the file' | Select-Object -First 1
+$blocks = [regex]::Matches($text, '(?s)```powershell\r?\n(.*?)```') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notmatch 'attestation' }
+"$($blocks.Count) blocks"
+$n = 0
+foreach ($b in $blocks) {
+  $n++
+  $code = '$url = "file:///C:/rel"; cd ~\sch -ErrorAction Ignore' + "`n" + ($b -replace '(?m)^\$url = .*$', '')
+  Set-Content "C:\rel\b$n.ps1" $code -Encoding utf8
+  "--- block $n"; $b
+  # A new terminal has the variables of the account.
+  $p = "foreach (`$n in [Environment]::GetEnvironmentVariables('User').GetEnumerator()) { if (`$n.Key -ne 'Path') { Set-Item ('env:' + `$n.Key) `$n.Value } }; . C:\rel\b$n.ps1; 'exit ' + `$LASTEXITCODE"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command $p 2>&1 | Out-String -Width 200
+  if ($b -match 'exe apply') {
+    '--- the files of the table'
+    foreach ($f in '%USERPROFILE%\.npmrc', '%LOCALAPPDATA%\pnpm\config\config.yaml', '%LOCALAPPDATA%\pnpm\config\rc', '%USERPROFILE%\.yarnrc.yml', '%USERPROFILE%\.bunfig.toml', '%APPDATA%\pip\pip.ini', '%APPDATA%\uv\uv.toml', '%APPDATA%\pypoetry\config.toml', '%USERPROFILE%\.bundle\config', '%USERPROFILE%\.gemrc', '%USERPROFILE%\.cargo\config.toml', '%USERPROFILE%\.cargo\cooldown.toml', '%APPDATA%\Composer\config.json', '%APPDATA%\go\env', '%USERPROFILE%\.m2\settings.xml', '%USERPROFILE%\.gradle\init.d', '%APPDATA%\NuGet\NuGet.Config', '%USERPROFILE%\.config\supply-chain-hardening\record.json') { "$(Test-Path ([Environment]::ExpandEnvironmentVariables($f))) $f" }
+    [Environment]::GetEnvironmentVariables('User').GetEnumerator() | Where-Object Key -match 'npm|poetry|cargo|composer' | Sort-Object Key | ForEach-Object { "$($_.Key) = $($_.Value)" }
   }
-  cmd /c rmdir /s /q V:\Users V:\cargo-home
 }
-Try-Guide 'the list that format leaves here'
-# As the disk management of Windows 10 and 11 leaves a second drive.
-icacls V:\ /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-foreach ($w in '*S-1-3-0', '*S-1-1-0') { icacls V:\ /remove:g $w | Out-Null }
-icacls V:\ /grant '*S-1-5-11:M' '*S-1-5-11:(OI)(CI)(IO)M' | Out-Null
-Try-Guide 'Authenticated Users may change, no entry for the creator'
-@"
-select vdisk file=$HOME\disk.vhdx
-detach vdisk
-"@ | Set-Content -Encoding ascii $HOME\disk.txt
-diskpart /s $HOME\disk.txt | Select-Object -Last 1
-Remove-Item $HOME\disk.vhdx, $HOME\disk.txt
-python -B tests/windows/places.py C:\sch\sch.exe | Select-String 'FAILED|guide|failed|icacls V|second drive|as Windows'
+'=== scripts without an ending in PATH, and their lines with .exe'
+foreach ($d in $env:PATH -split ';' | Where-Object { $_ } | Select-Object -Unique) {
+  foreach ($t in 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python3', 'pip', 'pip3', 'uv', 'poetry', 'bundle', 'cargo', 'go', 'composer', 'mvn', 'gradle', 'dotnet') {
+    $f = Join-Path $d $t
+    if (Test-Path -PathType Leaf $f) {
+      $lines = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f)[0..8191]) -split "`n"
+      "$f | $($lines[0].Trim()) | " + (($lines | Where-Object { $_ -match '\.exe' -and $_ -notmatch '^\s*#' } | Select-Object -First 2) -join ' / ')
+    }
+  }
+}
+'=== WSL'
+wsl.exe --install --no-launch -d Ubuntu-24.04 | Select-Object -Last 1
+$sh = (Get-Content -Raw "$PSScriptRoot\in-wsl.sh") -replace "`r", ''; [IO.File]::WriteAllText("$rel\in-wsl.sh", $sh)
+(Get-Content -Raw README.md) -replace "`r", '' | ForEach-Object { [IO.File]::WriteAllText("$rel\README.md", $_) }
+wsl.exe -d Ubuntu-24.04 -u root --cd '~' -e bash /mnt/c/rel/in-wsl.sh setup
+wsl.exe -d Ubuntu-24.04 -u ann --cd '~' -e bash -lc 'bash /mnt/c/rel/in-wsl.sh quick'
+'--- wsl bash -lic "sch verify"'
+wsl.exe -d Ubuntu-24.04 -u ann --cd 'C:\rel' bash -lic "sch verify" | Select-String 'npm|propagation|RESULT|exit'
+wsl.exe -d Ubuntu-24.04 -u ann --cd '~' -e bash -lc 'bash /mnt/c/rel/in-wsl.sh links'
+wsl.exe -d Ubuntu-24.04 -u root --cd '~' -e bash /mnt/c/rel/in-wsl.sh mounts
+exit 0

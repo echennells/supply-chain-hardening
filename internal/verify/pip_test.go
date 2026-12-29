@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -634,7 +634,7 @@ func TestPipFallbackAndSessionPrivacy(t *testing.T) {
 	if r := findRow(t, rep, "pip native age gate"); r.Status != StatusWEAK || !strings.HasPrefix(condenseDetail(r.Detail), "File only") {
 		t.Errorf("missing file qualification: %+v", r)
 	}
-	const path = "/home/u/.config/pip/pip.conf"
+	path := fixturePath("/home/u/.config/pip/pip.conf")
 	rep = d54RunFiles(t, tools, nil, map[string]string{path: "[global]\nuploaded-prior-to = PT48H\n"})
 	if r := findRow(t, rep, "pip native age gate"); r.Status != StatusGAP || !strings.Contains(condenseDetail(r.Detail), "listing failed") || !strings.Contains(r.Detail, path) {
 		t.Errorf("missing evidence for invalid file setting: %+v", r)

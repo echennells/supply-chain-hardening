@@ -89,11 +89,11 @@ func (c *ProjectPaths) RecipeFiles(ctx context.Context) []ProjectFile {
 }
 
 func (c *ProjectPaths) files(ctx context.Context, wanted []projectFile) []ProjectFile {
-	if c == nil || c.r == nil || !strings.HasPrefix(c.WorkDir, "/") {
+	if c == nil || c.r == nil || !strings.HasPrefix(c.SearchFrom, "/") {
 		return nil
 	}
 	found := []ProjectFile{}
-	wd := filepath.Clean(c.WorkDir)
+	wd := filepath.Clean(c.SearchFrom)
 	if _, _, err := c.r.Look(wd); err != nil {
 		return nil
 	}
@@ -104,8 +104,9 @@ func (c *ProjectPaths) files(ctx context.Context, wanted []projectFile) []Projec
 			}
 			return found
 		}
+		atHome := c.AtHome(dir)
 		for _, f := range wanted {
-			if f.own && (dir == c.home || dir == c.PhysicalHome) {
+			if f.own && atHome {
 				continue
 			}
 			for _, name := range f.names {
