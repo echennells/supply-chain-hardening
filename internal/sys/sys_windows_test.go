@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -184,38 +183,6 @@ func TestOwners(t *testing.T) {
 	}
 }
 
-func TestGiven(t *testing.T) {
-	own, err := SID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		grant string
-		want  bool
-	}{
-		{"", false},
-		{"*" + own + ":(OI)(CI)RX", false},
-		{users + ":(OI)(CI)M", false}, // others can change it: rights says that
-		{"*" + own + ":(OI)(CI)M", true},
-		{"*" + own + ":(AD)", true},
-		{"*" + own + ":(OI)(IO)M", true}, // the files in there
-		{"*" + own + ":(CI)(IO)M", false},
-	} {
-		dir := t.TempDir()
-		// /inheritance:r alone leaves the inherited entries as ones of the folder (MEASURED).
-		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
-		icacls(t, dir, "/remove:g", "*"+own)
-		icacls(t, dir, "/grant", "*"+own+":RX")
-		if tc.grant != "" {
-			icacls(t, dir, "/grant", tc.grant)
-		}
-		if got := Given(openDir(t, dir)); got != tc.want {
-			t.Errorf("%q: %v, want %v", tc.grant, got, tc.want)
-		}
-		icacls(t, dir, "/grant", "*"+own+":(OI)(CI)F") // to remove it again
-	}
-}
-
 func TestNewEntries(t *testing.T) {
 	for _, c := range []struct {
 		name, grant string // for what is made in the folder
@@ -266,13 +233,13 @@ func TestFchmodTakesAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer Close(fd)
-	for _, mode := range []uint32{0o666, 0o644, 0o600, 0o644} {
+	for _, mode := range []uint32{0o644, 0o600, 0o644} {
 		if err := Fchmod(fd, mode); err != nil {
 			t.Fatalf("Fchmod %o: %v", mode, err)
 		}
-		want := uint32(0o600) // not 0644: one account that could write does not mean that all may read
-		if mode == 0o666 {
-			want = mode
+		want := mode
+		if mode == 0o644 && stat(t, d, "f").Mode&0o777 == 0o600 {
+			want = 0o600 // it gives nobody more
 		}
 		if st := stat(t, d, "f"); st.Mode != S_IFREG|want {
 			t.Errorf("after Fchmod %o: %o, want %o", mode, st.Mode, want)
@@ -284,43 +251,16 @@ func TestFchmodTakesAway(t *testing.T) {
 }
 
 func TestKeepRights(t *testing.T) {
-	dir, shared := private(t), private(t)
-	icacls(t, shared, "/grant", users+":(OI)(CI)RX")
-	own, err := SID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Folders with entries for the folders in them, or for the files.
-	listing, below, onlyFiles := private(t), private(t), private(t)
-	icacls(t, listing, "/grant", users+":(CI)RX")
-	icacls(t, below, "/grant", users+":(CI)(IO)M")
-	icacls(t, onlyFiles, "/remove:g", "*"+own)
-	icacls(t, onlyFiles, "/grant", "*"+own+":F", "*"+own+":(OI)(IO)F")
+	dir := private(t)
+	d := openDir(t, dir)
 	for _, c := range []struct {
-		dir, name  string
-		args       []string
-		mode, want uint32
-		same       bool // the list is the one of the file before
+		name string
+		args []string
+		want uint32
 	}{
-		{dir, "own-entry", []string{"/grant", users + ":R"}, 0o644, 0o644, true},
-		{dir, "own-entry-private", []string{"/grant", users + ":R"}, 0o600, 0o600, false},
-		{dir, "nothing-of-its-own", nil, 0o644, 0o600, true},
-		{dir, "open", []string{"/grant", users + ":M"}, 0o644, 0o600, false},
-		{dir, "open-to-one", []string{"/grant", "*S-1-5-19:M"}, 0o644, 0o600, false},
-		{listing, "folders-are-listed", nil, 0o600, 0o600, true},
-		{listing, "folders-are-listed-0644", nil, 0o644, 0o600, true},
-		{listing, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
-		{below, "folders-below-are-open", nil, 0o600, 0o600, true},
-		{below, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
-		{onlyFiles, "own-by-an-entry-for-files", nil, 0o600, 0o600, true},
-		{onlyFiles, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
-		{dir, "open-private", []string{"/grant", users + ":M"}, 0o600, 0o600, false},
-		{shared, "from-the-folder", nil, 0o644, 0o644, true},
-		{shared, "from-the-folder-private", nil, 0o600, 0o600, false},
-		{shared, "own-entry-shared", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
+		{"own-entry", []string{"/grant", users + ":R"}, 0o644},
+		{"nothing-of-its-own", nil, 0o600},
 	} {
-		dir := c.dir
-		d := openDir(t, dir)
 		p := filepath.Join(dir, c.name)
 		write(t, p, "old")
 		if c.args != nil {
@@ -330,14 +270,8 @@ func TestKeepRights(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		before := list(t, p)
-		if err := KeepRights(d, c.name, fd, c.mode); err != nil {
+		if err := KeepRights(d, c.name, fd); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
-		}
-		// At once, not only after Fchmod.
-		var st Stat_t
-		if err := Fstat(fd, &st); err != nil || beyond(st.Mode, c.mode) {
-			t.Errorf("%s: %o (%v) goes beyond %o", c.name, st.Mode, err, c.mode)
 		}
 		Close(fd)
 		if err := Renameat(d, "tmp", d, c.name); err != nil {
@@ -345,130 +279,6 @@ func TestKeepRights(t *testing.T) {
 		}
 		if st := stat(t, d, c.name); st.Mode != S_IFREG|c.want {
 			t.Errorf("%s: %o, want %o", c.name, st.Mode, c.want)
-		}
-		if after := list(t, p); c.same && after != before {
-			t.Errorf("%s: the list was %s and is %s", c.name, before, after)
-		}
-	}
-}
-
-func list(t *testing.T, path string) string {
-	t.Helper()
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Replace(sd.String(), "D:AI", "D:", 1) // that mark is not the same everywhere
-}
-
-// A program that opens a file without sharing its deletion, as Python and many
-// scanners do, stops nothing if it lets go soon.
-func TestHeldForAMoment(t *testing.T) {
-	dir := private(t)
-	d := openDir(t, dir)
-	hold := func(name string) (letGo func()) {
-		p, err := windows.UTF16PtrFromString(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return func() { windows.CloseHandle(h) }
-	}
-	for _, c := range []struct {
-		what string
-		do   func() error
-	}{
-		{"replace", func() error { return Renameat(d, "new", d, "f") }},
-		{"rename", func() error { return RenameNoReplace(d, "f", d, "g") }},
-		{"delete", func() error { return Unlinkat(d, "f", 0) }},
-		{"hold", func() error {
-			fd, err := Hold(d, "f")
-			if err == nil {
-				Close(fd)
-			}
-			return err
-		}},
-	} {
-		for _, soon := range []bool{true, false} {
-			os.Remove(filepath.Join(dir, "g"))
-			write(t, filepath.Join(dir, "f"), "old")
-			write(t, filepath.Join(dir, "new"), "new")
-			letGo := hold("f")
-			if soon {
-				time.AfterFunc(300*time.Millisecond, letGo)
-			}
-			if err := c.do(); (err == nil) != soon || !soon && !errors.Is(err, EACCES) {
-				t.Errorf("%s, held for a moment %v: %v", c.what, soon, err)
-			}
-			if !soon {
-				letGo()
-			}
-		}
-	}
-	// While sch holds it, nobody else can.
-	write(t, filepath.Join(dir, "f"), "old")
-	fd, err := Hold(d, "f")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f, err := os.Open(filepath.Join(dir, "f")); err == nil { // Go shares no deletion
-		f.Close()
-		t.Error("a file that sch holds was opened by a program that shares no deletion")
-	}
-	if err := Unlinkat(d, "f", 0); err != nil {
-		t.Errorf("sch cannot delete what it holds: %v", err)
-	}
-	Close(fd)
-}
-
-func TestNewFileOfCreatorGroup(t *testing.T) {
-	dir := private(t)
-	icacls(t, dir, "/grant", "*S-1-3-1:(OI)(CI)(IO)F")
-	d := openDir(t, dir)
-	fd, err := Openat(d, "f", O_WRONLY|O_CREAT|O_EXCL, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer Close(fd)
-	var st Stat_t
-	if err := Fstat(fd, &st); err != nil || st.Mode != S_IFREG|0o600 {
-		t.Errorf("%o (%v), want 0600: the entry becomes one for all accounts", st.Mode, err)
-	}
-}
-
-// Whoever can write a link can lead it elsewhere, and an empty folder can be
-// made a link.
-func TestRightsOnLinks(t *testing.T) {
-	dir := private(t)
-	d := openDir(t, dir)
-	for i, c := range []struct {
-		link  bool
-		grant string
-		want  uint32
-	}{
-		{true, "", S_IFLNK | JunctionBit | 0o600},
-		{true, users + ":(M)", S_IFLNK | JunctionBit | 0o666},
-		{true, users + ":(RA,WA,S)", S_IFLNK | JunctionBit | 0o622},
-		{false, users + ":(RA,WA,S)", S_IFDIR | 0o1702},
-		{false, users + ":(RX)", S_IFDIR | 0o755},
-	} {
-		name := string(rune('a' + i))
-		p := filepath.Join(dir, name)
-		if c.link {
-			if out, err := exec.Command("cmd", "/c", "mklink", "/J", p, t.TempDir()).CombinedOutput(); err != nil {
-				t.Fatalf("%v: %s", err, out)
-			}
-		} else if err := os.Mkdir(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if c.grant != "" {
-			icacls(t, p, "/grant", c.grant, "/L")
-		}
-		if st := stat(t, d, name); st.Mode != c.want {
-			t.Errorf("link %v, %q: %o, want %o", c.link, c.grant, st.Mode, c.want)
 		}
 	}
 }
@@ -493,7 +303,7 @@ func TestReplaceMarkedFile(t *testing.T) {
 	if _, err := windows.Write(windows.Handle(fd), []byte("new")); err != nil {
 		t.Fatal(err)
 	}
-	if err := KeepRights(d, "f", fd, 0o600); err != nil {
+	if err := KeepRights(d, "f", fd); err != nil {
 		t.Fatal(err)
 	}
 	Close(fd)

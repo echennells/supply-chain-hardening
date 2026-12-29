@@ -534,7 +534,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		betweenCheckAndWrite()
 		userRs = nil // Preview outcomes cannot count as changes if marking fails.
 		var complete func() error
-		letGo := func() {}
 		refuse := func(err error) {
 			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
 			userRefused = true
@@ -560,22 +559,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
-			// The record goes last. If it could not, sch would not know its own files any more.
-			if d, err := r.OpenDir(f.scopes.recordDir, ex.Policy); err == nil {
-				defer d.Close()
-				if letGo, err = safefs.Hold(d, root.RecordName); err != nil {
-					letGo = func() {}
-					refuse(err)
-					if err := complete(); err != nil {
-						refuse(err)
-					}
-					return
-				}
-				defer letGo()
-			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
-		letGo()
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
@@ -1378,13 +1363,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
-	otherHome, awayHome := "", pr.Places.HomeAway
+	otherHome := ""
 	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
-		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
-	}
-	if awayHome != "" {
-		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
-	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
+	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
 		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}

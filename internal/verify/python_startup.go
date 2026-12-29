@@ -62,8 +62,6 @@ if sys.prefix != sys.argv[1]:
     sys.prefix = sys.exec_prefix = sys.argv[1]
 sys.path += sys.argv[2:pip]
 sys.argv = sys.argv[pip:]
-if sys.platform == "win32": # pip prints its folder, whose name may have no place in the code page
-    sys.stdout.reconfigure(errors="backslashreplace")
 site.getusersitepackages() # sets USER_SITE, which pip 9 of AlmaLinux 8 needs
 runpy.run_module("pip", run_name="__main__", alter_sys=True)`
 

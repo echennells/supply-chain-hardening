@@ -1,10 +1,9 @@
 # sch on Windows
 
 On Windows `sch` protects the account that runs it. Nothing is written for all
-accounts yet, so no administrator is needed. If your account is an administrator,
-a window that was opened as administrator changes nothing about that: `sch` still
-writes only the files of the account. If it is not, such a window belongs to the
-other account whose password you typed, and `sch` then works for that one.
+accounts yet, so no administrator is needed. A window that was opened as
+administrator changes nothing about that: `sch` still writes only the files of
+the account.
 
 Run these commands in the terminal where you use the tools, in PowerShell,
 the Command Prompt or Git Bash.
@@ -59,9 +58,8 @@ of its own, and in most tools those win. It can shorten the wait or turn it off,
 for example with `min-release-age=0` in its `.npmrc`. Only pip and `gem install`
 take no such setting from a project.
 [This table](README.md#young-releases) names the setting for each tool, and
-`sch verify` names the files of that kind in the folder where you run it, but not
-in a folder on another machine. Look at them before you install anything in a
-project that you do not know.
+`sch verify` names the files of that kind in the folder where you run it. Look at
+them before you install anything in a project that you do not know.
 
 On Linux and macOS a full `sch apply` also sets variables, which a project cannot
 change, for npm, pnpm 11 and later, Poetry and Cargo. On Windows `sch` does not
@@ -79,38 +77,14 @@ account is a member.
 A new folder directly in `C:\` can be changed by every account. If a tool is
 installed in one, for example `C:\Python314` or `C:\tools`, `apply` does not
 start it. pip and uv can then get their wait as a fixed date, and `apply` says so.
-`verify` does ask such a tool, because your terminal would run it too.
-
-A new folder at the top of a second drive is open to every account as well. If
-your home folder, `%APPDATA%` or `CARGO_HOME` lies in one, `apply` refuses and
-names the folder. `icacls` shows who can change it. Your settings are only safe
-there once the others cannot. For a folder `V:\Users` that Windows left open to
-everybody who is signed in, these two commands do that, in a window opened as
-administrator. The first makes the inherited entries the folder's own, the second
-takes away the one for all accounts:
-
-```powershell
-icacls V:\Users /inheritance:d
-icacls V:\Users /remove:g '*S-1-5-11'
-```
-
-The same goes for the folder that a program lies in, because Windows looks for
-its libraries there first. Other accounts can often add files below
-`C:\ProgramData`, so `apply` starts no program from such a folder. A link whose
-access list lets other accounts change it is not followed either.
+`verify` does ask such a tool, because your terminal would run it too. A new
+folder at the top of a second drive is open to every account as well. If
+`CARGO_HOME` names one, `apply` refuses and changes nothing.
 
 New files are private to the account, the system and the administrators where
-the folder would let others in. A file that is replaced keeps its access list,
-unless that lets another account change it. Then only your account, the system and
-the administrators can open it afterwards. The same goes for an `.npmrc` that
-another account could read, because it can hold a password. What `sch` writes belongs to your account, also where the file belonged
-to the Administrators group before. It stays hidden, read-only or encrypted if it
-was. NTFS compression and additional data streams are lost.
-
-Windows does not let a file be replaced while another program holds it open in
-the usual way. `sch` tries again for two seconds. If its record is held open,
-`apply` and `remove` change nothing and say so. For another file they say which
-one is left as it was. Close the program and run the command again.
+the folder would let others in. A file that is replaced keeps its access list.
+What `sch` writes belongs to your account, also where the file belonged to the
+Administrators group before. It stays hidden or read-only if it was.
 
 ## What verify looks at besides
 
@@ -143,9 +117,8 @@ the value and not only the file, so it shows a GAP there.
 - Settings for all accounts, and variables such as `COMPOSER_SKIP_SCRIPTS`.
   The row "composer lifecycle scripts blocked" is therefore a GAP.
 - Podman's settings.
-- Settings of tools whose folder, `%APPDATA%`, `%LOCALAPPDATA%` or a `HOME` that
-  you set, is on a network share. `apply` leaves them out and says so, and
-  `verify` shows a GAP.
+- Settings of tools whose folder, `%APPDATA%` or `%LOCALAPPDATA%`, is on a network
+  share. `apply` leaves them out and says so, and `verify` shows a GAP.
 - Checks on Windows 10, on a home folder on a network share and on a drive
   without access lists (FAT, exFAT).
 
