@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -16,9 +16,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 // Decision 47: NPM_CONFIG_SAVE_EXACT is protective. A session value other
@@ -27,7 +27,6 @@ import (
 // (decision 45). CONTROL: on 92a98a7 each of these rows is OK, with a
 // preference note.
 func TestD47_SaveExactIsProtective(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	profile, zshenv, want := d45Values(t, func(*render.Settings) {})
 	if want["NPM_CONFIG_SAVE_EXACT"] != "true" {
@@ -74,12 +73,12 @@ func zfu2Pnpm(t *testing.T, ver string, strict *string, env map[string]string) (
 		t.Fatal(err)
 	}
 	defer r.Close()
-	e := maps.Clone(fixtureEnv)
+	e := map[string]string{"PATH": "/usr/bin"}
 	maps.Copy(e, env)
 	rep := Run(Options{blockSource: true,
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow, Env: e,
-		RunToolFn: askedBy(func(bin string, _ []string, args ...string) (string, bool) {
+		RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 			if !strings.HasSuffix(bin, "/pnpm") {
 				return "", false
 			}
@@ -102,7 +101,7 @@ func zfu2Pnpm(t *testing.T, ver string, strict *string, env map[string]string) (
 				return *strict + "\n", true
 			}
 			return "true\n", true
-		}),
+		},
 	})
 	for _, row := range rep.Rows {
 		if row.Protection == "env config-redirect vars" {
@@ -273,7 +272,6 @@ func zfu2Run(t *testing.T, euid int, envLayer bool, wrote []string, files map[st
 // and for root, on both platforms; a /etc/zshenv sch does not take says what
 // of the block is in force. CONTROL: on 92a98a7 each row is N/A.
 func TestZFU1_3AnEarlierEnvLayerIsNotNA(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	profile, zshenv, _ := fullLayer(t)
 	const pd = "/etc/profile.d/supply-chain-hardening.sh"
@@ -320,7 +318,6 @@ func TestZFU1_3AnEarlierEnvLayerIsNotNA(t *testing.T) {
 // They now say how many lines of the host's zsh runs first. CONTROL: on
 // 92a98a7 both rows say "in force for every zsh that reads the file".
 func TestZFU1_2VerifyAHostLineAboveTheBlock(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, true)
 	plant := func(tr *testfs.Tree) { tr.File("/etc/zshenv", "return 0 # host\r\n"+zshenvWithBlock, 0, 0, 0o644) }
@@ -380,7 +377,6 @@ func TestD48_OtherToolsSessionSwitches(t *testing.T) {
 // row, named, on both platforms, and so does its absence; the layer's own
 // value is OK. CONTROL: on f3a37b0 the layer has no such variable.
 func TestD50_PnpmStrictIsProtective(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	profile, zshenv, want := d45Values(t, func(*render.Settings) {})
 	if want[pnpmStrictEnv] != "true" {
