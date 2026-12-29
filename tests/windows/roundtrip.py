@@ -41,7 +41,10 @@ def snapshot():
     # The access lists too, in the text form of Windows.
     names = [str(HOME / k) for k in found]
     ask = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $i = [Console]::In.ReadToEnd() | ConvertFrom-Json; $o = @{}; foreach ($f in $i) { $o[$f] = (Get-Acl -LiteralPath $f).Sddl }; $o | ConvertTo-Json"
-    p = subprocess.run(["powershell", "-NoProfile", "-Command", ask], input=json.dumps(names), capture_output=True, text=True, encoding="utf-8")
+    # PowerShell 7 hands over its own module folders, with which the PowerShell
+    # of Windows has no Get-Acl.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    p = subprocess.run(["powershell", "-NoProfile", "-Command", ask], input=json.dumps(names), capture_output=True, text=True, encoding="utf-8", env=env)
     lists = json.loads(p.stdout.lstrip("\ufeff") or "{}")
     if not all(lists.get(n) for n in names):
         sys.exit("cannot read the access lists: " + p.stderr[-500:])
