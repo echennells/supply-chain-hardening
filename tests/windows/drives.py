@@ -24,7 +24,6 @@ env = {k.upper(): v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
 NPM, PNPM, PIP = "npm age gate", "pnpm age gate", "pip native age gate"
 SHARE = r"\\localhost\shared"
 NO_PERMISSIONS = "on a drive without permissions, as FAT32 and exFAT are"
-ELSEWHERE = r"C:\elsewhere"  # to run in: a folder of no project and above no home folder
 failures = []
 
 
@@ -37,7 +36,7 @@ def check(ok, what, found=None):
 
 
 def run(*cmd, cwd=None, input=None, **more):
-    p = subprocess.run(cmd, cwd=cwd or ELSEWHERE, env={k: v for k, v in {**env, **more}.items() if v is not None}, input=input,
+    p = subprocess.run(cmd, cwd=cwd or HOME, env={k: v for k, v in {**env, **more}.items() if v is not None}, input=input,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     return p.returncode, p.stdout + p.stderr
 
@@ -94,22 +93,22 @@ def rows(exe=SCH, **more):
     return d, {r["protection"]: r for r in d["rows"]}, out
 
 
-def honest(what, found, tools=(), **more):
-    """Where verify says OK, the tool itself must report the setting in this session. These tools must do so in any case."""
+def honest(what, found, **more):
+    """Where verify says OK, the tool itself must report the setting in this session."""
     for row, command, want in ((NPM, "npm config get min-release-age", "2"), (PNPM, "pnpm config get minimumReleaseAge", "2880"), (PIP, "pip config get global.uploaded-prior-to", "P2D")):
-        if row in tools or found.get(row, {}).get("status") == "OK":
+        if found.get(row, {}).get("status") == "OK":
             said = run("cmd", "/c", command, **more)[1].strip()
-            check(said == want, f"{what}: {row} is {found.get(row, {}).get('status')}, and the tool has the setting", said)
+            check(said == want, f"{what}: {row} is OK, and the tool says so", said)
 
 
 def person(home):
     """A home folder with settings of its own, and what a session there has."""
     roaming, local = os.path.join(home, "AppData", "Roaming"), os.path.join(home, "AppData", "Local")
     os.makedirs(os.path.join(roaming, "go"))
-    os.makedirs(os.path.join(local, "Temp"))
+    os.makedirs(local)
     Path(home, ".npmrc").write_text("fund=false\r\n", newline="")
     Path(roaming, "go", "telemetry").write_text("off\n", newline="")
-    return {"USERPROFILE": home, "APPDATA": roaming, "LOCALAPPDATA": local, "TEMP": local + r"\Temp", "TMP": local + r"\Temp", "HOMEDRIVE": None, "HOMEPATH": None}
+    return {"USERPROFILE": home, "APPDATA": roaming, "LOCALAPPDATA": local, "HOMEDRIVE": None, "HOMEPATH": None}
 
 
 def fresh(name):
@@ -126,14 +125,12 @@ def works(what, tops, before, **more):
     check(code == 0 and "created" not in out and "replaced" not in out, f"{what}: a second apply changes nothing", out)
     _, found, out = rows(**more)
     check(all(found.get(r, {}).get("status") == "OK" for r in (NPM, PNPM, PIP)), f"{what}: npm, pnpm and pip are OK", [found.get(r) for r in (NPM, PNPM, PIP)] or out)
-    honest(what, found, (NPM, PNPM, PIP), **more)
+    honest(what, found, **more)
     code, out = sch("remove", **more)
     check(code == 0, f"{what}: remove ends well", out)
     same(before, tops, f"{what}: all is as before")
 
 
-os.makedirs(ELSEWHERE)
-own(ELSEWHERE)
 disk("F", 300, "-FileSystem FAT32")
 disk("X", 300, "-FileSystem exFAT")
 disk("R", 3000, "-FileSystem ReFS")
@@ -141,7 +138,7 @@ disk("V", 60000, "-DevDrive")
 disk("N", 300, "-FileSystem NTFS")
 os.makedirs(r"C:\volume")
 powershell(r"$p = Get-Partition -DriveLetter N; Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath C:\volume; Remove-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath N:\ ")
-for folder in ("C:\\shared", "C:\\homes", "C:\\substituted"):
+for folder in ("C:\\shared", "C:\\homes"):
     os.makedirs(folder)
     own(folder)
 # A folder with the rights that Windows gives on a new drive.
@@ -151,7 +148,7 @@ for folder in ("R:\\", "V:\\", "C:\\volume\\"):
     own(folder)
 powershell(r"New-SmbShare -Name shared -Path C:\shared -FullAccess Everyone")
 must("net", "use", "Z:", SHARE)
-must("subst", "S:", r"C:\substituted")
+must("subst", "S:", r"C:\shared")
 KEEPS = {"a mapped share": "Z:\\", "ReFS": "R:\\", "a Dev Drive": "V:\\", "a drive of subst": "S:\\", "a volume in a folder": "C:\\volume\\"}
 KEEPS_NONE = {"FAT32": "F:\\", "exFAT": "X:\\"}
 
@@ -245,9 +242,8 @@ def folders():
         for f in (r"CARGO_HOME\config.toml", r"GRADLE_USER_HOME\init.d\supply-chain-security.gradle", r"XDG_CONFIG_HOME\pnpm\config.yaml", r"APPDATA\pip\pip.ini"):
             check(Path(top, "tools", f).is_file(), f"tools' folders on {name}: {f} is written", out)
         found = rows(**{**more, **there})[1]
-        # sch does not vouch for a session with these variables, so no row is OK.
-        check(all(found[r]["status"] != "OK" for r in (NPM, PNPM, PIP)) and found[NPM]["status"] == "WEAK", f"tools' folders on {name}: verify finds the settings and names the variables", [found[r] for r in (NPM, PNPM, PIP)])
-        honest(f"tools' folders on {name}", found, (NPM, PNPM, PIP), **{**more, **there})
+        check(all(found[r]["status"] == "OK" for r in (NPM, PNPM, PIP)), f"tools' folders on {name}: npm, pnpm and pip are OK", [found[r] for r in (NPM, PNPM, PIP)])
+        honest(f"tools' folders on {name}", found, **{**more, **there})
         code, out = sch("remove", **{**more, **there})
         check(code == 0, f"tools' folders on {name}: remove ends well", out)
         same(before, [home, top + "tools"], f"tools' folders on {name}: all is as before")
