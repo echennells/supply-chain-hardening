@@ -99,60 +99,84 @@ def many(todo):
     return got
 
 
-part("the folder in which a window for administrators opens")
-system32 = Path(r"C:\Windows\System32")
-print("bash.exe there:", (system32 / "bash.exe").exists(), "| OpenSSH below:", (system32 / "OpenSSH/ssh.exe").exists())
-git = shutil.which("git")
-off = {"NODEFAULTCURRENTDIRECTORYINEXEPATH": "1"}
-many([("verify in System32", system32, {}), ("verify in System32, NoDefaultCurrentDirectoryInExePath=1", system32, off),
-      ("verify in the home folder, NoDefaultCurrentDirectoryInExePath=1", HOME, off), ("verify in C:\\Windows", r"C:\Windows", {}),
-      ("verify in the folder of Node.js", Path(npm).parent, {}), ("verify in the folder of npm's global programs", HOME / "programs", {}),
-      ("verify in the folder of git", Path(git).parent, {})])
+part("HOME with one slash")
+one = "/c/" + str(HOME)[3:].replace("\\", "/")
+r = rows(HOME=one)
+show_change(f"verify with HOME={one[:9]}...", base, r)
+p = run(SCH, "apply", HOME=one)
+print("apply:", p.returncode, "\n".join(l for l in (p.stdout + p.stderr).splitlines() if r"\c\\"[:-1] in l.lower() or "HOME" in l)[:1800])
+print("npm reads:", run(npm, "config", "get", "userconfig", HOME=one).stdout.strip())
+show_change("verify after that apply", base, rows(HOME=one))
+print(run("icacls", r"C:\c", "/T").stdout[:900])
+p = run(SCH, "remove", HOME=one)
+print("remove:", p.returncode, p.stdout[-300:], p.stderr[-300:])
+print("left:", [str(x) for x in Path(r"C:\c").rglob("*")] if Path(r"C:\c").exists() else "nothing")
+p = run(SCH, "apply")
+print("apply again:", p.returncode)
 
-part("a project with other kinds of programs")
-VBS = 'CreateObject("Scripting.FileSystemObject").OpenTextFile("C:\\marks\\ran.txt", 8, True).WriteLine "%s of the project"\r\n'
-JS = 'var f = new ActiveXObject("Scripting.FileSystemObject").OpenTextFile("C:\\\\marks\\\\ran.txt", 8, true); f.WriteLine("%s of the project"); f.Close();\r\n'
-todo = []
-words = {"node.vbs": ["node --version", "pnpm --version"], "node.js": ["node --version", "pnpm --version"], "java.exe": ["gradle --version", "mvn --version"]}
-for name in ("npm.vbs", "npm.js", "node.vbs", "node.js", "pnpm.js", "pip.vbs", "java.exe", "python3.exe", "git.exe", "python.exe", "npm.cmd"):
-    clone = HOME / ("clone-" + name.replace(".", "-"))
-    clone.mkdir()
-    if name.endswith(".exe"):
-        shutil.copy(marks / "marker.exe", clone / name)
-    else:
-        text = {"vbs": VBS, "js": JS, "cmd": "@echo %s of the project>>C:\\marks\\ran.txt\r\n"}[name.split(".")[1]] % name
-        (clone / name).write_bytes(text.encode())
-    ran()
-    for word in words.get(name, [name.split(".")[0] + " --version"]):
-        p = run(env["COMSPEC"], "/d", "/c", word, cwd=clone, limit=25)
-        time.sleep(1)
-        print(f"{name}: '{word}' in the Command Prompt started: [{ran()}] and said [{p.stdout.strip()[:80]}]", flush=True)
-    if name == "node.vbs":
-        p = run("powershell", "-NoProfile", "-Command", "pnpm.cmd --version", cwd=clone, limit=25)
-        time.sleep(1)
-        print(f"   'pnpm.cmd --version' in PowerShell started: [{ran()}] and said [{p.stdout.strip()[:80]}]")
-    todo.append(("verify with " + name, clone, {}, 4))
-ran()
-many(todo)
-print("these verify runs started of the projects' programs:", ran() or "nothing")
+part("APPDATA on a network share")
+empty = HOME / "elsewhere/Roaming"
+empty.mkdir(parents=True)
+share = r"\\localhost\C$" + str(empty)[2:]
+show_change("verify, settings only in the usual folder", base, rows(APPDATA=share), 30)
+sharel = r"\\localhost\C$" + str(HOME / "elsewhere")[2:]
+show_change("verify, LOCALAPPDATA", base, rows(LOCALAPPDATA=sharel), 30)
+p = run(SCH, "preflight", APPDATA=share, LOCALAPPDATA=sharel)
+print("preflight:", p.returncode, [l for l in (p.stdout + p.stderr).splitlines() if "share" in l])
+p = run(SCH, "apply", APPDATA=share, LOCALAPPDATA=sharel)
+print("apply:", p.returncode, p.stdout[-1500:], p.stderr[-500:])
+show_change("verify after that apply", base, rows(APPDATA=share, LOCALAPPDATA=sharel), 4)
+show_change("verify in the usual session then", base, rows())
+p = run(SCH, "remove", APPDATA=share, LOCALAPPDATA=sharel)
+print("remove:", p.returncode, p.stdout[-300:])
+print("left:", [str(x) for x in (HOME / "AppData/Roaming/uv").rglob("*")], [str(x) for x in (HOME / "AppData/Local/pnpm/config").rglob("*")])
+p = run(SCH, "apply")
+print("apply again:", p.returncode)
 
-part("py and an environment that the project brings along")
-env["PATH"] = with_py
-clone = HOME / "clone"
-scripts = clone / ".venv/Scripts"
-scripts.mkdir(parents=True)
-shutil.copy(marks / "marker.exe", scripts / "python.exe")
-(clone / ".venv/pyvenv.cfg").write_text("home = C:\\nowhere\nversion = 3.14.0\n")
-ran()
-show_change("py on PATH", base, rows())
-r = rows(clone)
-print("without VIRTUAL_ENV verify started:", ran() or "nothing")
-r = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))
-print("with VIRTUAL_ENV verify started:", ran() or "nothing")
-print("  ", r.get(PIP))
-r = rows(HOME, VIRTUAL_ENV=str(clone / ".venv"))
-print("from the home folder:", ran() or "nothing")
-print("  ", r.get(PIP))
-p = run(SCH, "preflight", cwd=clone, VIRTUAL_ENV=str(clone / ".venv"))
-print("preflight started:", ran() or "nothing", p.returncode)
+part("Git Bash")
+bash = r"C:\Program Files\Git\bin\bash.exe"
+drive = "/" + SCH[0].lower() + SCH[2:].replace("\\", "/")
+print(run(bash, "-lc", "cmd //d //c set").stdout[:3500])
+
+
+def bash_rows(title, *cmd, **more):
+    p = run(*cmd, **more)
+    if not p.stdout.startswith("{"):
+        print(title, "no JSON", p.returncode, p.stdout[-300:], p.stderr[-300:])
+        return
+    show_change(title, base, {r["protection"]: r for r in json.loads(p.stdout)["rows"]}, 4)
+
+
+mint = dict(TERM="xterm-256color", TERM_PROGRAM="mintty", TERM_PROGRAM_VERSION="3.8.1", MSYSTEM="MINGW64")
+bash_rows("bash -lic as mintty starts it", bash, "-lic", f"'{drive}' verify --json", **mint)
+bash_rows("bash -c without login", bash, "-c", f"'{drive}' verify --json")
+out = marks / "mintty.json"
+p = run(r"C:\Program Files\Git\usr\bin\mintty.exe", "-w", "hide", "/usr/bin/bash", "--login", "-i", "-c", f"'{drive}' verify --json > /c/marks/mintty.json; cmd //d //c set > /c/marks/mintty.txt")
+print("mintty", p.returncode, p.stderr[-200:])
+if out.exists() and out.stat().st_size:
+    show_change("in mintty itself", base, {r["protection"]: r for r in json.loads(out.read_text(encoding="utf-8"))["rows"]}, 4)
+    names = {l.split("=")[0] for l in (marks / "mintty.txt").read_text(errors="replace").splitlines() if "=" in l}
+    print("   more names:", sorted(names - {k.upper() for k in env} - set(env)))
+askpass = LOCAL = HOME / "AppData/Local/Programs/Microsoft VS Code/resources/app/extensions/git/dist/askpass-empty.sh"
+askpass.parent.mkdir(parents=True)
+askpass.write_bytes(b"#!/bin/sh\necho ''")
+many([("SHELL=" + s, HOME, {"SHELL": s}, 2) for s in (r"C:\Program Files\Git\usr\bin\bash", r"C:/Program Files/Git/usr/bin/bash.exe", "/usr/bin/bash")] +
+     [("GIT_ASKPASS of VS Code", HOME, {"GIT_ASKPASS": str(askpass)}, 2), ("TERM_PROGRAM=vscode", HOME, {"TERM_PROGRAM": "vscode", "TERM_PROGRAM_VERSION": "1.150.0", "COLORTERM": "truecolor", "LANG": "en_US.UTF-8"}, 2)])
+
+part("marks of other files")
+targets = [HOME / ".yarnrc.yml", HOME / "AppData/Roaming/go/env", HOME / "AppData/Roaming/NuGet/NuGet.Config", HOME / ".gemrc", HOME / ".cargo/config.toml", HOME / "AppData/Roaming/npm/etc/npmrc"]
+for t in targets:
+    if t.exists():
+        print("attrib", run("attrib", "+R", "+H", "+S", str(t)).stdout.strip())
+rec = HOME / ".config/supply-chain-hardening/record.json"
+print("attrib", run("attrib", "+R", "+H", str(rec)).stdout.strip())
+p = run(SCH, "apply", "--release-age-hours", "240")
+print("apply:", p.returncode, p.stdout[-600:], p.stderr[-600:])
+for t in targets + [rec]:
+    if t.exists():
+        print("  ", run("attrib", str(t)).stdout.strip())
+p = run(SCH, "remove")
+print("remove:", p.returncode, p.stdout[-900:], p.stderr[-400:])
+print("left:", [str(t) for t in targets + [rec] if t.exists()])
+print("temporary files:", [str(x) for x in HOME.glob("*sch-tmp*")] + [str(x) for x in (HOME / ".config").rglob("*sch-tmp*")])
 print("done")
