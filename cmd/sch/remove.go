@@ -364,9 +364,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	}
 	homeH, err := r.OpenDir(home, pol)
 	if err != nil {
-		if drive := awayDrive(r, pol, home); drive != "" {
-			return []report.Result{{Index: 1, Op: "record", Dest: home, Outcome: report.Refused, Detail: drive + " is not there now"}}, true
-		}
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 			return nil, false
 		}

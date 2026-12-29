@@ -160,7 +160,7 @@ func TestDriveThatIsAway(t *testing.T) {
 		t.Error("the wrong files are gone")
 	}
 	t.Setenv("USERPROFILE", `Q:\ann`)
-	if code, out, errs := runSch("", "sch", "remove"); code != 1 || !strings.Contains(out, "Q: is not there now") || strings.Contains(out, "nothing recorded") {
+	if code, out, errs := runSch("", "sch", "remove"); code != 1 || !strings.Contains(errs, `Q:\: does not exist`) || strings.Contains(out, "nothing recorded") {
 		t.Errorf("remove for a home folder on a drive that is away: %d\n%s%s", code, out, errs)
 	}
 	t.Setenv("USERPROFILE", unix.Native(ann))

@@ -150,14 +150,18 @@ func TestD60_MetadataCache(t *testing.T) {
 		{"npm's own", map[string]string{"npm_config_cache": npmDefault}, nil, nil},
 		{"XDG_CACHE_HOME", map[string]string{"XDG_CACHE_HOME": "/zzv-c"}, nil, nil},
 	})
+	yarnDefault, dataRows, dataNames := "/home/u/.yarn/berry", yarnBerryRows, []string{"XDG_DATA_HOME"}
+	if goosWindows { // Yarn reads no XDG variable there
+		yarnDefault, dataRows, dataNames = "/home/u/AppData/Local/Yarn/Berry", nil, nil
+	}
 	d58Check(t, d58Setup{tools: zfu3Yarn, rows: yarnBerryRows}, []d58Case{
-		{"XDG_DATA_HOME", map[string]string{"XDG_DATA_HOME": "/zzv-d"}, yarnBerryRows, []string{"XDG_DATA_HOME"}},
-		{"XDG_DATA_HOME relative", map[string]string{"XDG_DATA_HOME": "zzv-d"}, yarnBerryRows, []string{"XDG_DATA_HOME"}},
+		{"XDG_DATA_HOME", map[string]string{"XDG_DATA_HOME": "/zzv-d"}, dataRows, dataNames},
+		{"XDG_DATA_HOME relative", map[string]string{"XDG_DATA_HOME": "zzv-d"}, dataRows, dataNames},
 		{"XDG_DATA_HOME empty", map[string]string{"XDG_DATA_HOME": ""}, nil, nil},
 		{"XDG_DATA_HOME its XDG default", map[string]string{"XDG_DATA_HOME": "/home/u/.local/share"}, nil, nil},
 		{"YARN_GLOBAL_FOLDER", map[string]string{"YARN_GLOBAL_FOLDER": "/zzv-g"}, yarnBerryRows, []string{"YARN_GLOBAL_FOLDER"}},
 		{"yarn_global_folder", map[string]string{"yarn_global_folder": "/zzv-g"}, yarnBerryRows, []string{"yarn_global_folder"}},
-		{"yarn's own", map[string]string{"YARN_GLOBAL_FOLDER": "/home/u/.yarn/berry"}, nil, nil},
+		{"yarn's own", map[string]string{"YARN_GLOBAL_FOLDER": yarnDefault}, nil, nil},
 		{"XDG_CACHE_HOME", map[string]string{"XDG_CACHE_HOME": "/zzv-c"}, nil, nil},
 	})
 	// A tool that is not installed: its location rule names nothing.

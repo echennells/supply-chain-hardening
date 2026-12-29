@@ -97,7 +97,7 @@ on another drive:
 |---|---|
 | NTFS or ReFS, a Dev Drive, a drive letter of `subst`, a volume in a folder such as `C:\mnt` | as on `C:` |
 | A drive letter for a network share (`Z:`) | as on `C:`, while the share is there |
-| A drive without permissions (FAT32, exFAT) | A home folder or a tool's folder: `apply` is refused, says why and changes nothing. If only `HOME` or `COMPOSER_HOME` is there, `apply` leaves out the settings that would go there and says so |
+| A drive without permissions (FAT32, exFAT) | A home folder or a tool's folder: `apply` is refused, says why and changes nothing. If only `HOME` is there, `apply` leaves out the settings that would go there and says so |
 | `\\server\share` | As the home folder (`USERPROFILE`): `sch` is refused and says why. In any other variable: `apply` leaves out the settings that would go there and says so, and `verify` shows a GAP for the tools that look there |
 
 If a share is away when you run `sch remove`, it says which files it could not

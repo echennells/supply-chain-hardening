@@ -263,10 +263,9 @@ def folders():
             os.makedirs(rf"{top}tools\{n}")
             before = tree(home, top + "tools")
             code, out = sch("apply", **{**more, n: rf"{top}tools\{n}"})
-            there = NO_PERMISSIONS in out and "nothing was changed" in out
-            check(code == 1 and there or n == "COMPOSER_HOME" and code == 0, f"{n} on {name}: apply is refused and says why", out)
-            if code == 0:
-                sch("remove", **{**more, n: rf"{top}tools\{n}"})
+            # The record itself would lie below XDG_CONFIG_HOME.
+            unchanged = "user files left alone" if n == "XDG_CONFIG_HOME" else "nothing was changed"
+            check(code == 1 and NO_PERMISSIONS in out and unchanged in out, f"{n} on {name}: apply is refused and says why", out)
             same(before, [home, top + "tools"], f"{n} on {name}: nothing changed")
         caches = {n: rf"{top}cache\{n}" for n in ("UV_CACHE_DIR", "NPM_CONFIG_CACHE", "PIP_CACHE_DIR")}
         check(sch("apply", **more, **caches)[0] == 0, f"caches on {name} stop no apply")
