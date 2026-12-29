@@ -35,6 +35,9 @@ func TestOneSlash(t *testing.T) {
 			t.Errorf("%q is %q, want %q", v, got, want)
 		}
 	}
+	if got := ourEnv(map[string]string{"HomePath": `\Users\ann`})["HOMEPATH"]; got != `\Users\ann` {
+		t.Errorf("HOMEPATH is %q", got)
+	}
 	if got := ourEnv(map[string]string{"PATH": `/c/x;C:\y`})["PATH"]; got != "/C/c/x:/C/y" {
 		t.Errorf("PATH is %q", got)
 	}

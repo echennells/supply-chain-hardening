@@ -103,7 +103,7 @@ SWITCH = {"npm": (r"min-release-age=", "min-release-age-exclude=*\nmin-release-a
           "nuget": (r"signatureValidationMode\" value=\"require", 'signatureValidationMode" value="accept')}
 # Older versions of npm run the scripts unless this is set.
 SCRIPTS = {k: (r"(?m)^ignore-scripts=true", "ignore-scripts=false") for k in ("npm", "npm global")}
-ROWS = {"npm": r"npm (age|lifecycle)", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun install age", "pip": r"pip native",
+ROWS = {"npm": r"npm age", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun install age", "pip": r"pip native",
         "uv": r"uv (?!source)", "poetry": r"poetry", "bundler": r"bundler", "cargo": r"cargo publish", "composer": r"composer (config|plugin|publish)", "go": r"go (checksum|toolchain)",
         "deno": r"deno", "maven": r"maven", "gradle": r"gradle", "nuget": r"nuget"}
 ORDER = {"OK": 0, "WEAK": 1, "GAP": 2, "N/A": 0}
@@ -123,12 +123,12 @@ def weaken(what, change, tools):
                 changed.add(k)
     print(f"=== {what}: {', '.join(sorted(changed))}")
     found = rows()
-    if "npm" in changed and what != "a switch the other way":
+    if "npm" in changed and what in ("no file", "a shorter wait"):
         changed.add("deno")  # it reads npm's file
     if "pnpm rc" in changed and versions.get("pnpm", "").startswith("10"):
         changed.add("pnpm")
     for k in sorted(changed & tools & ROWS.keys()):
-        mine = {n: r for n, r in found.items() if re.match(ROWS[k], n) and n not in expected}
+        mine = {n: r for n, r in found.items() if re.match("npm lifecycle" if what == "scripts on" else ROWS[k], n) and n not in expected}
         if not mine:
             print(f"skipped {k}: this version has no such setting")
             continue

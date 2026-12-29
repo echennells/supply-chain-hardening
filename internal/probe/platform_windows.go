@@ -160,7 +160,7 @@ func ourEnv(env map[string]string) map[string]string {
 				}
 			}
 			v = strings.Join(dirs, ":")
-		} else {
+		} else if k != "HOMEPATH" { // that one belongs to HOMEDRIVE
 			v = fromSession(v)
 		}
 		out[k] = v

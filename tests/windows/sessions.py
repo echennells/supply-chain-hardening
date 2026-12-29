@@ -47,18 +47,22 @@ def status(found):
 
 # One environment with a pip that knows the wait, first on PATH and not active.
 newer = HOME / "newer"
-for cmd in ([sys.executable, "-m", "venv", str(newer)], [str(newer / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==26.3.1"]):
+npm = shutil.which("npm")
+for cmd in ([sys.executable, "-m", "venv", str(newer)], [str(newer / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==26.3.1"],
+            [npm, "install", "-g", "--no-audit", "--no-fund", "--loglevel=error", "--prefix", str(HOME / "programs"), "pnpm@12.29.0"]):
     if (p := run(*cmd)).returncode:
         sys.exit(p.stdout + p.stderr)
 path = env["PATH"]
 no_py = os.pathsep.join(d for d in path.split(os.pathsep) if d.rstrip("\\").lower() != r"c:\windows")
+path = str(HOME / "programs") + os.pathsep + path
+no_py = str(HOME / "programs") + os.pathsep + no_py
 env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
 p = run(SCH, "apply")
 print(p.stdout[-300:] + p.stderr)
 check(p.returncode == 0, "apply ends well")
 base = rows()
-NPM = "npm lifecycle scripts blocked"
-for name in (NPM, PIP):
+NPM, PNPM = "npm lifecycle scripts blocked", "pnpm age gate"
+for name in (NPM, PNPM, PIP):
     check(base[name]["status"] == "OK", f"{name} is OK at first", base[name])
 
 print("== a project with programs of its own")
@@ -74,8 +78,12 @@ check(found["status"] == "OK", "not where cmd.exe does not look there", found)
 (clone / "npm.cmd").rename(clone / "node.cmd")
 ran = run(env["COMSPEC"], "/d", "/c", "npm.cmd --version", cwd=clone).stdout
 print("npm.cmd with the project's node.cmd:", ran.strip())
-found = rows(clone)[NPM]
-check(found["status"] == "GAP", "verify names the project's node.cmd too", found)
+ran = run(env["COMSPEC"], "/d", "/c", "pnpm.cmd --version", cwd=clone).stdout
+check("of the project" in ran, "a pnpm that npm installed starts the project's node.cmd", ran)
+all_rows = rows(clone)
+check(all_rows[PNPM]["status"] == "GAP", "verify says so for pnpm", all_rows[PNPM])
+found = all_rows[NPM]
+check(found["status"] == "WEAK" and "PATH" in found["detail"], "verify does not vouch for PATH then: a node.exe beside npm.cmd goes first", found)
 (clone / "node.cmd").unlink()
 check(status(rows(clone)) == status(base), "a project without any changes no row")
 
@@ -114,7 +122,7 @@ check(p.returncode == 0, "remove ends well")
 npmrc = HOME / ".npmrc"
 npmrc.write_bytes(b"fund=false\r\n")
 run("attrib", "+R", "+H", str(npmrc))
-marks = lambda: run("attrib", str(npmrc)).stdout.split(str(npmrc))[0].split()
+marks = lambda: run("attrib", str(npmrc)).stdout.split(str(npmrc))[0].replace(" ", "")
 print("attrib:", marks())
 p = run(SCH, "apply")
 check(p.returncode == 0 and b"min-release-age" in npmrc.read_bytes(), "apply writes it", p.stdout[-600:])
