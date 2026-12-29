@@ -60,7 +60,8 @@ def disk(letter, megabytes, how):
 
 
 def own(folder):
-    must("icacls", folder, "/inheritance:r", "/grant:r", f"{env['USERNAME']}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+    must("icacls", folder, "/inheritance:r", "/remove", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545", "*S-1-3-0",
+         "/grant:r", f"{env['USERNAME']}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 
 
 def tree(*tops):

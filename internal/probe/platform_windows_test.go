@@ -157,7 +157,10 @@ func TestSystemDir(t *testing.T) {
 // npm, pnpm and cargo look above the link through which a folder was entered, and
 // not above the folder itself.
 func TestProjectBehindLink(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // without short names
+	if err != nil {
+		t.Fatal(err)
+	}
 	put(t, filepath.Join(dir, `real\project\sub\x`), "")
 	way := put(t, filepath.Join(dir, `way\.npmrc`), "x=y")
 	put(t, filepath.Join(dir, `real\.npmrc`), "x=y")
@@ -207,13 +210,14 @@ func TestComposerArchive(t *testing.T) {
 
 // A program that takes too long ends with all that it started.
 func TestProgramThatTakesLong(t *testing.T) {
-	mark := filepath.Join(t.TempDir(), "mark")
+	dir := t.TempDir()
+	mark := filepath.Join(dir, "mark")
+	late := put(t, filepath.Join(dir, "late.cmd"), "@ping -n 12 127.0.0.1 > nul\r\n@echo late> \""+mark+"\"\r\n")
 	var out bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	shell := systemFolder() + "/cmd.exe"
 	start := time.Now()
-	err := runProgram(ctx, []string{shell, "/d", "/c", "ping -n 12 127.0.0.1 > nul & echo late> " + mark}, systemEnv(unix.FromNative(t.TempDir())), &out)
+	err := runProgram(ctx, []string{put(t, filepath.Join(dir, "tool.cmd"), "@cmd /c \"%~dp0late.cmd\"\r\n")}, systemEnv(late), &out)
 	if err == nil || time.Since(start) > 9*time.Second {
 		t.Errorf("it ended after %v with %v", time.Since(start), err)
 	}
@@ -221,7 +225,8 @@ func TestProgramThatTakesLong(t *testing.T) {
 	if _, err := os.Stat(mark); err == nil {
 		t.Error("it went on to work")
 	}
-	if err := runProgram(context.Background(), []string{shell, "/d", "/c", "echo %PATHEXT%"}, systemEnv("/C/Users/ann"), &out); err != nil || !strings.Contains(out.String(), ".COM;.EXE") {
+	short := put(t, filepath.Join(dir, "short.cmd"), "@echo %PATHEXT% %CD% %APPDATA% %1\r\n")
+	if err := runProgram(context.Background(), []string{short, "--x=/C/a"}, systemEnv("/C/Users/ann"), &out); err != nil || !strings.HasPrefix(out.String(), `.COM;.EXE;.BAT;.CMD `+unix.Native(systemFolder())+` C:\Users\ann\AppData\Roaming --x`) {
 		t.Errorf("a short one: %v %q", err, out.String())
 	}
 }

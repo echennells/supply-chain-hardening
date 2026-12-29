@@ -1888,10 +1888,13 @@ func rootShell() map[string]string {
 	return map[string]string{"HOME": home, "COMPOSER_HOME": os.Getenv("COMPOSER_HOME"), "CARGO_HOME": os.Getenv("CARGO_HOME"), "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")}
 }
 
+// farHome is a path on a network share, and none like \\?\C:\Users.
+var farHome = regexp.MustCompile(`^[\\/]{2}[^\\/?.]`)
+
 // checkHome is plan.CheckPath, with the reason in plain words for a home on a
 // network share, which is a full path on Windows.
 func checkHome(home string) error {
-	if onWindows && strings.HasPrefix(home, `\\`) {
+	if onWindows && farHome.MatchString(home) {
 		return errors.New("it is on no drive of this machine, and sch does not write to a network share yet")
 	}
 	return plan.CheckPath(home)

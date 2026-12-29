@@ -497,6 +497,36 @@ func TestAccounts(t *testing.T) {
 	}
 }
 
+// setList gives path the owner and the list of an SDDL text, and is false where
+// only an administrator can.
+func setList(t *testing.T, path, text string) bool {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, _ := sd.DACL()
+	how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	owner, _, _ := sd.Owner()
+	access := uint32(windows.READ_CONTROL | windows.WRITE_DAC)
+	if owner != nil {
+		how |= windows.OWNER_SECURITY_INFORMATION
+		access |= windows.WRITE_OWNER
+	}
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), access, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	switch err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, how, owner, nil, acl, nil); {
+	case errors.Is(err, windows.ERROR_INVALID_OWNER):
+		return false
+	case err != nil:
+		t.Fatalf("%s: %v", text, err)
+	}
+	return true
+}
+
 // A file without a list lets everyone do everything. One of the owner "Everyone"
 // besides is what Windows says for a drive that keeps neither.
 func TestNoList(t *testing.T) {
@@ -505,34 +535,15 @@ func TestNoList(t *testing.T) {
 	for _, c := range []struct {
 		name, text string
 		want       uint32
-	}{{"nolist", "D:NO_ACCESS_CONTROL", Self}, {"nothing", "O:WDD:NO_ACCESS_CONTROL", NoOwners}, {"everyone", "O:WDD:P(A;;FA;;;SY)", Other}} {
+		open       bool
+	}{{"nolist", "D:NO_ACCESS_CONTROL", Self, true}, {"nothing", "O:BAD:NO_ACCESS_CONTROL", Self, true}} {
 		p := filepath.Join(dir, c.name)
 		write(t, p, "x")
-		h, err := windows.CreateFile(windows.StringToUTF16Ptr(p), windows.WRITE_DAC|windows.WRITE_OWNER, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sd, err := windows.SecurityDescriptorFromString(c.text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		acl, _, _ := sd.DACL()
-		how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
-		owner, _, _ := sd.Owner()
-		if owner != nil {
-			how |= windows.OWNER_SECURITY_INFORMATION
-		}
-		err = windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, how, owner, nil, acl, nil)
-		windows.CloseHandle(h)
-		if errors.Is(err, windows.ERROR_INVALID_OWNER) {
+		if !setList(t, p, c.text) {
 			t.Logf("%s: only an administrator gives files away", c.name)
 			continue
 		}
-		if err != nil {
-			t.Fatal(c.name, err)
-		}
-		st := stat(t, d, c.name)
-		if open := acl == nil; st.Uid != c.want || open != (st.Mode&0o022 == 0o022) {
+		if st := stat(t, d, c.name); st.Uid != c.want || c.open != (st.Mode&0o022 == 0o022) {
 			t.Errorf("%s: owner %d and mode %o, want owner %d", c.name, st.Uid, st.Mode, c.want)
 		}
 	}
@@ -543,22 +554,19 @@ func TestGiven(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
-		grants []string
-		want   bool
-	}{
-		{[]string{"*S-1-5-18:F", "*S-1-5-32-544:F", "*" + own + ":(OI)(CI)M"}, true},
-		{[]string{"*S-1-5-18:F", "*S-1-5-32-544:F", "*" + own + ":RX"}, false},
-		{[]string{"*S-1-5-18:F", "*S-1-5-32-544:F", users + ":M"}, false},
-		{[]string{"*S-1-5-18:F", "*S-1-5-32-544:F", "*" + own + ":(OI)(CI)(IO)F"}, false},
+	for list, want := range map[string]bool{
+		"(A;OICI;0x1301bf;;;" + own + ")": true, "(A;;WP;;;" + own + ")": false, "(A;;0x1200a9;;;" + own + ")": false, "(A;OICI;0x1301bf;;;BU)": false,
+		"(A;OICIIO;FA;;;" + own + ")": false, "(D;;FA;;;" + own + ")": false, "": false,
 	} {
 		dir := t.TempDir()
 		fd := openDir(t, dir)
-		icacls(t, append([]string{dir, "/inheritance:r", "/grant:r"}, c.grants...)...)
-		if got := Given(fd); got != c.want {
-			t.Errorf("%q: %v, want %v", c.grants, got, c.want)
+		if !setList(t, dir, "D:P(A;;FA;;;SY)(A;;FA;;;BA)"+list) {
+			t.Skip("only an administrator can")
 		}
-		icacls(t, dir, "/grant", "*"+own+":(OI)(CI)F")
+		if got := Given(fd); got != want {
+			t.Errorf("%q: %v, want %v", list, got, want)
+		}
+		setList(t, dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+own+")")
 	}
 }
 

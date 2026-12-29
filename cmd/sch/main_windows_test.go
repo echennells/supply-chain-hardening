@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -87,7 +89,20 @@ func TestRoundTripOnWindows(t *testing.T) {
 	if code, out, errs = runSch("", "sch", "remove"); code != 0 || strings.Contains(out, "/C/") {
 		t.Errorf("remove: %d\n%s%s", code, out, errs)
 	}
-	tr.SameSnapshot(before)
+	if after := tr.Snapshot(); !maps.Equal(contents(before), contents(after)) {
+		t.Errorf("before %q\nafter  %q", contents(before), contents(after))
+	}
+}
+
+// contents leaves out which file it is: one that sch changes is a new one, with the
+// access list of the old one.
+func contents(tree map[string]string) map[string]string {
+	number := regexp.MustCompile(` ino \S+`)
+	out := map[string]string{}
+	for k, v := range tree {
+		out[k] = number.ReplaceAllString(v, "")
+	}
+	return out
 }
 
 // A folder on another drive gets its files, one on a share a note with its name

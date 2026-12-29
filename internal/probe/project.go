@@ -36,8 +36,8 @@ func NewProjectPaths(r *trust.Resolver, home, wd string) *ProjectPaths {
 	if f, err := p.location(home); err == nil && f.Info.IsDir() {
 		p.PhysicalHome = f.Path
 	}
-	// Windows keeps the way in which a folder was entered, and npm, pnpm and
-	// cargo then look in the folders above a link to it (MEASURED).
+	// Windows keeps the way in which a folder was entered, and npm, pnpm, uv,
+	// cargo and Bundler look in the folders above a link to it (MEASURED).
 	if p.SearchFrom = p.WorkDir; onWindows {
 		p.SearchFrom = wd
 	}
