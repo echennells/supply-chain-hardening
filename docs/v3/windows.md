@@ -5,61 +5,17 @@ accounts yet, so no administrator is needed. A window that was opened as
 administrator changes nothing about that: `sch` still writes only the files of
 the account.
 
-## Quick start
-
-`sch` is one program without a window of its own. Open PowerShell and work
-through these steps.
-
-**1. Download.** Put the newest version from the
-[releases page](https://github.com/echennells/supply-chain-hardening/releases)
-in the place of `vX.Y.Z`. On a computer with an ARM processor the file is
-`sch-windows-arm64.exe`.
-
-```powershell
-mkdir ~\sch; cd ~\sch
-$url = "https://github.com/echennells/supply-chain-hardening/releases/download/vX.Y.Z"
-curl.exe -fL -o sch.exe "$url/sch-windows-amd64.exe"
-```
-
-**2. Check the file.** This must print the line with the name of the file that you
-downloaded. If it does not, delete the file.
-
-```powershell
-(curl.exe -fsL "$url/SHA256SUMS") -match (Get-FileHash sch.exe).Hash
-```
-
-The signature says more: that GitHub built the file from this repository. If you
-have GitHub's program `gh` (2.49 or later), look at that too. It must say that the
-verification succeeded. You need no account.
-
-```powershell
-curl.exe -fL -o attestation.json "$url/attestation.json"
-gh attestation verify sch.exe -R echennells/supply-chain-hardening --bundle attestation.json
-```
-
-**3. Look, then apply.** `preflight` shows what `apply` would do and changes nothing.
+Run these commands in the terminal where you use the tools, in PowerShell,
+the Command Prompt or Git Bash.
 
 ```powershell
 .\sch.exe preflight
 .\sch.exe apply
-```
-
-**4. Open a new terminal and verify.** OK means that a setting counts. A GAP or
-WEAK says what is missing.
-
-```powershell
-cd ~\sch
 .\sch.exe verify
-```
-
-**5. Undo it**, if you want to. `remove` puts back what was there.
-
-```powershell
 .\sch.exe remove
 ```
 
-Run `verify` in the terminal where you use the tools. In the Command Prompt it is
-`.\sch.exe verify` too, in Git Bash `./sch.exe verify`.
+`preflight` shows what `apply` would do. `remove` puts back what was there.
 
 ## Where the settings go
 
