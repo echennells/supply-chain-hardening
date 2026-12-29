@@ -1,1 +1,2 @@
-python -B tests/windows/drives.py C:\sch\sch.exe variables
+$env:PYTHONIOENCODING = 'utf-8'
+python -B try/scenarios.py
