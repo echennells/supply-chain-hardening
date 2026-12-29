@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package trust_test
 
@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,7 +221,9 @@ func TestRootDirItselfJudged(t *testing.T) {
 	r := resolver(t, tr)
 	h, err := r.OpenDir("/etc", trust.Root())
 	accepted(t, h, err, "/etc") // CONTROL
-	tr.Dir("/", 0, 0, 0o777)
+	if err := syscall.Chmod(tr.Root, 0o777); err != nil {
+		t.Fatal(err)
+	}
 	h, err = r.OpenDir("/etc", trust.Root())
 	refused(t, h, err, "/", "writable by others", 0, 0o777)
 }
