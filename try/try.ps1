@@ -1,2 +1,1 @@
-go test -count=1 -run "TestDriveThatIsAway" ./cmd/sch
-$global:LASTEXITCODE = 0
+python -B tests/windows/drives.py C:\sch\sch.exe homes
