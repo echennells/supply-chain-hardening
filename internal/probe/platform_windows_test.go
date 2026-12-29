@@ -139,13 +139,23 @@ func TestNamedGlobals(t *testing.T) {
 	home := t.TempDir()
 	own := unix.FromNative(home)
 	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive := unix.FromNative(wd)[:2]
 	for _, tc := range []struct{ line, want string }{
 		{`prefix=${APPDATA}\npm`, own + "/data/npm/etc/npmrc"},
 		{`prefix=${APPDATA}/npm`, own + "/data/npm/etc/npmrc"},
 		{`globalconfig=${APPDATA}\npm\npmrc`, own + "/data/npm/npmrc"},
 		{`prefix=~\npm`, own + "/npm/etc/npmrc"},
 		{`prefix=D:\npm`, "/D/npm/etc/npmrc"},
-		{`prefix=\\server\share\npm`, ""},
+		// npm's reader takes two backslashes for one, so this is a folder of the drive in use.
+		{`prefix=\\server\share\npm`, drive + "/server/share/npm/etc/npmrc"},
+		{`prefix=\\\\server\share\npm`, ""},
+		{`prefix=//server/share/npm`, ""},
+		{`prefix=/g`, drive + "/g/etc/npmrc"},
+		{`prefix=${AppData}\npm`, own + "/data/npm/etc/npmrc"},
 	} {
 		put(t, filepath.Join(home, ".npmrc"), tc.line+"\r\n")
 		got := strings.Join(search.namedGlobals(own, map[string]string{"APPDATA": own + "/data"}), " ")
@@ -284,10 +294,22 @@ func TestOneSlash(t *testing.T) {
 	if got := ourEnv(map[string]string{"PATH": `/c/x;C:\y;C:z`})["PATH"]; got != "/C/c/x:/C/y:C?z" {
 		t.Errorf("PATH is %q", got)
 	}
-	// An entry that one of the shells passes over has the mark, and no other.
-	got := ourEnv(map[string]string{"PATH": `"C:\a"; C:\b;\\?\C:\c;//?/C:/d;C:\e ;C:\f.;C:\g\.;C:\h\; ;""`})["PATH"]
-	if want := "/C/a/.:/C/b/.:/C/c/.:/C/d/.:/C/e:/C/f.:/C/g:/C/h"; got != want {
-		t.Errorf("PATH is %q, want %q", got, want)
+	// An entry that a shell passes over has the mark, and no other.
+	for v, want := range map[string]string{
+		`C:\f.;C:\g\.;C:\h\;; ;"";C:/i;C:\j k`:                 "/C/f.:/C/g:/C/h:/C/i:/C/j k",
+		`"C:\a"; C:\b;\\?\C:\c;//?/C:/d`:                       "/C/a/.:/C/b/.:/C/c/.:/C/d/.",
+		"C:\\e ;C:\\e\\ ;\u00a0C:\\e;\vC:\\e":                  "/C/e/.:/C/e/.:/C/e/.:/C/e/.",
+		`"C:\Users"\x;C:\"Users"\x;"C:\Users\"x;" C:\Users\x"`: "/C/Users/x/.:/C/Users/x/.:/C/Users/x/.:/C/Users/x/.",
+		`"C:\x\s;t";C:\b`:                                      "/C/x/s;t/.:/C/x/s/.:t/.:/C/b",
+		`C:\x\"s;t";C:\b`:                                      "/C/x/s;t/.:/C/x/s/.:t/.:/C/b",
+		`C:\a";C:\b;C:\c`:                                      "/C/a/.:/C/b/.:/C/c/.",
+		`C:\a";C:\b";C:\c`:                                     "/C/a/.:/C/b/.:/C/c",
+		`"C:\a;C:\b";C:\c`:                                     "/C/a/.:/C/b/.:/C/c",
+		`C:\x::$INDEX_ALLOCATION;\??\C:\y`:                     "C/x??$INDEX_ALLOCATION:C/??/C?/y",
+	} {
+		if got := ourEnv(map[string]string{"PATH": v})["PATH"]; got != want {
+			t.Errorf("PATH %q is %q, want %q", v, got, want)
+		}
 	}
 	if got := absPathEntries("/C/a/.:/C/b"); !slices.Equal(got, []string{"/C/a", "/C/b"}) {
 		t.Errorf("the folders are %q", got)
