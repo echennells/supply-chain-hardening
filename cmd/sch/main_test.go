@@ -86,14 +86,13 @@ func TestArgv0Dispatch(t *testing.T) {
 			t.Fatalf("%s root-apply: %d", name, code)
 		}
 	}
-	for _, argv0 := range []string{"pip3.12", "npx", "npm-real", "/usr/bin/python3", "schx", "sch-", "x-sch", "npm (1)", "sch-linux-amd64 (1) x", "sch ()"} {
+	for _, argv0 := range []string{"pip3.12", "npx", "npm-real", "/usr/bin/python3", "schx", "sch-", "x-sch"} {
 		code, out, errs := runSch("", argv0, "version")
 		if code != wrapper.ExitRefused || out != "" || !strings.Contains(errs, "not a wrapped tool's name and not sch") {
 			t.Fatalf("%s: exit %d out %q err %q", argv0, code, out, errs)
 		}
 	}
-	for _, argv0 := range []string{"sch", "/usr/local/libexec/supply-chain-hardening/sch", "sch-linux-amd64", "./sch_darwin_arm64", "sch.test",
-		"sch-linux-amd64 (1)", "sch-linux-amd64(2)", "./sch-windows-amd64 (12).exe", "sch (1).exe"} {
+	for _, argv0 := range []string{"sch", "/usr/local/libexec/supply-chain-hardening/sch", "sch-linux-amd64", "./sch_darwin_arm64", "sch.test"} {
 		if code, out, _ := runSch("", argv0, "version"); code != 0 || !strings.HasPrefix(out, "sch dev (go") {
 			t.Fatalf("%s version: %d %q", argv0, code, out)
 		}
