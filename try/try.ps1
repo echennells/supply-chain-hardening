@@ -1,1 +1,1 @@
-python -B tests/windows/project.py C:\sch\sch.exe "$HOME\tools" pnpm=12.0.0 pnpm=11.29.1 pnpm=11.0.6 pnpm=11.0.5
+python -B try/changed.py early; cd C:\changed; python -B tests/windows/project.py C:\changed\sch.exe "$HOME\tools" pnpm=11.29.1 pnpm=11.0.5 | Select-String "^(ok|FAILED)"
