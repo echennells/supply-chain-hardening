@@ -63,11 +63,14 @@ func (w *route) follow(r *Resolver, stack []frame, c, target string, link Info, 
 	case strings.HasPrefix(target, `\`) && !w.atRoot:
 		return stack, nil, failed(path, "is a link to the top of a drive, which is not known here", nil)
 	case strings.HasPrefix(target, `\`):
-		from = cur.text[:2] + filepath.Clean(strings.ReplaceAll(target, `\`, "/"))
+		drive, _ := topOf(cur.text)
+		from = drive + filepath.Clean(strings.ReplaceAll(target, `\`, "/"))
 	default:
 		drive, below := "", cur.text
-		if w.atRoot && len(below) >= 2 {
-			drive, below = below[:2]+"/", below[2:]
+		if w.atRoot {
+			if drive, below = topOf(below); drive != "" {
+				drive += "/"
+			}
 		}
 		if from = filepath.Clean("." + below + "/" + target); from == ".." || strings.HasPrefix(from, "../") {
 			if drive != "" {
@@ -84,6 +87,14 @@ func (w *route) follow(r *Resolver, stack []frame, c, target string, link Info, 
 	}
 	w.base.text = ""
 	return []frame{w.base}, append(strings.Split(from, "/"), rest...), nil
+}
+
+// topOf cuts a text after its drive or volume, its first name.
+func topOf(text string) (top, below string) {
+	if i := strings.IndexByte(strings.TrimPrefix(text, "/"), '/'); i >= 0 {
+		return text[:i+1], text[i+1:]
+	}
+	return text, ""
 }
 
 // inProgramsFolder: Windows looks for the libraries of a program beside it, or
