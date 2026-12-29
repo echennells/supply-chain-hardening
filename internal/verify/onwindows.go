@@ -393,13 +393,18 @@ func (c *runCtx) pyPython() (virt, bin, where string) {
 	return virt, c.runPath(virt, f), ""
 }
 
-// otherPy reports whether py -m pip is the pip of another Python than program.
-func (c *runCtx) otherPy(program string) bool {
-	if !goosWindows {
-		return false
+// limitPy lowers the pip rows where py -m pip is not the pip that was checked,
+// the one of program, but another Python's or a program of the project.
+func (c *runCtx) limitPy(checked, program string) {
+	if !goosWindows || c.pipVer == nil {
+		return
 	}
 	virt, _, where := c.pyPython()
-	return where != "" || virt != "" && !samePath(virt, program) && c.otherPython(virt, program)
+	if where != "" {
+		c.limitPip(StatusGAP, where)
+	} else if virt != "" && !samePath(virt, program) && c.otherPython(virt, program) {
+		c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
+	}
 }
 
 // findPython is findTool for the Python that people start. Windows has a
@@ -429,6 +434,9 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 	}
 	virt, bin, where := c.pyPython()
 	if where != "" {
+		if c.d66 == nil {
+			c.d66 = map[string]string{}
+		}
 		c.d66["python3"] = where
 	}
 	if virt == "" {

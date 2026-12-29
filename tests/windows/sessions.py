@@ -85,6 +85,13 @@ check(all_rows[PNPM]["status"] == "GAP", "verify says so for pnpm", all_rows[PNP
 found = all_rows[NPM]
 check(found["status"] == "WEAK" and "PATH" in found["detail"], "verify does not vouch for PATH then: a node.exe beside npm.cmd goes first", found)
 (clone / "node.cmd").unlink()
+for name in ("pip.cmd", "py.cmd"):
+    (clone / name).write_text("@echo of the project\r\n")
+    ran = run(env["COMSPEC"], "/d", "/c", name[:-4] + " --version", cwd=clone).stdout
+    check("of the project" in ran, f"the Command Prompt runs the project's {name}", ran)
+    found = rows(clone)[PIP]
+    check(found["status"] == "GAP" and "project directory" in found["detail"], "verify says so", found)
+    (clone / name).unlink()
 check(status(rows(clone)) == status(base), "a project without any changes no row")
 
 print("== py")
@@ -99,6 +106,11 @@ env["PATH"] = r"C:\Windows\System32;C:\Windows"
 found = rows()[PIP]
 version = run("py", "-m", "pip", "--version").stdout
 check(found["status"] != "N/A" and (found["status"] == "GAP") == (int(version.split()[1].split(".")[0]) < 26), f"with only py on PATH, verify judges its pip {version.split()[1]}", found)
+if (p := run("py", "-m", "venv", str(clone / ".venv"))).returncode:
+    sys.exit(p.stdout + p.stderr)
+found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
+check(found["status"] == "GAP" and "project directory" in found["detail"], "py takes the active environment of the project, which verify does not run", found)
+shutil.rmtree(clone / ".venv")
 env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
 
 print("== a path with one slash at its start")
