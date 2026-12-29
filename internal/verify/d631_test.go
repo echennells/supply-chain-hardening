@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"maps"
 	"os"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
