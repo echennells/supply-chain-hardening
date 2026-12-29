@@ -365,6 +365,11 @@ var ambientAllow = map[string]allow{
 	"syscall.ENOEXEC": {why: whyErrno, in: []string{"internal/probe.runTool"}},
 	"syscall.ENOSYS":  {why: whyErrno},
 	"unix.Sysctl":     {why: "kern.osrelease, to know whether freadlink exists; a sysctl name, not a path", in: []string{"internal/trust.probeFreadlink"}, notPath: true, constArg: 1, constVals: []string{"kern.osrelease"}},
+	// The name of the kernel says WSL 1; uname(2) asks for nothing else.
+	"unix.Uname":             {why: "the release of the running kernel, to know WSL 1", in: []string{"internal/safefs.OnWSL1"}},
+	"unix.Utsname":           {why: "what uname(2) fills", in: []string{"internal/safefs.OnWSL1"}},
+	"unix.Utsname.Release":   {why: "what uname(2) fills", in: []string{"internal/safefs.OnWSL1"}},
+	"unix.ByteSliceToString": {why: whyString, in: []string{"internal/safefs.OnWSL1"}},
 
 	// Paths resolved against the working directory: constant absolute only.
 	"unix.Open": {why: "the resolver's root; trust.Open refuses a relative one (System passes \"/\"). Decision 17: this process's own gid map and the kernel's overflow gid (enforced constant paths; the descriptor must be on procfs)",
