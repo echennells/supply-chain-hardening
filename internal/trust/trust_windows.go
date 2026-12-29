@@ -14,10 +14,6 @@ const walkDirFlags = unix.O_PATH
 // on the way to an entry, which is judged itself. Nothing is written into one.
 const addOnlyOnWay = true
 
-// linksHaveRights: whoever may write to a junction can lead it elsewhere, and
-// can make one of an empty folder. It still belongs to the one who made it.
-const linksHaveRights = true
-
 const systemName = "the system"
 
 func accountName(uid int) string {
@@ -82,6 +78,17 @@ func checkExecLeaf(curfd int, name, path string, p Policy) error {
 
 // readLinkFD reads the owner and the target of a link through one handle.
 func readLinkFD(dirfd int, name, path string) (string, Info, error) {
+	if dirfd == unix.Root { // a letter made with subst
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirfd, name, &st, 0); err != nil {
+			return "", Info{}, lookupError(path, err)
+		}
+		target := unix.DriveTarget(name)
+		if !strings.HasPrefix(target, "/") {
+			return "", Info{}, failed(path, "leads to a place that is on no drive, such as another machine", unix.ENOTSUP)
+		}
+		return target, StatInfo(&st), nil
+	}
 	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", Info{}, lookupError(path, err)

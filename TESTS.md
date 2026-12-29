@@ -66,17 +66,13 @@ machines that are thrown away. Do not run these scripts anywhere else.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
   apply there must be no gap that the version does not explain. Then each
   setting is removed, shortened or turned round, and verify must say so.
+- `tests/windows/places.py`: settings behind links and junctions, on a second
+  volume, a `subst` drive and in folders that other accounts can change, and what
+  a replaced file keeps. It also holds the record open while `sch` runs.
 - `tests/windows/sessions.py`: sessions that differ from the usual one, such as a
   project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
   settings on a network share.
 - `tests/windows/store.ps1`: Python from the Microsoft Store.
-- `tests/windows/attack.py`: sch is ended before each of its changes to the disk,
-  gets Ctrl+C, loses its window and meets a second sch. Every file must then be the
-  old or the new one, and all must be recoverable. In other parts a second
-  ordinary account puts folders, links and files in the place of those that sch
-  is at work in, before each of its calls about them and as fast as it can.
-  Nothing outside the places of sch may change or become readable to others. A
-  sudden loss of power is not tested.
 
 ## GitHub Actions
 
