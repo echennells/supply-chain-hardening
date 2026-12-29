@@ -12,7 +12,7 @@ $name = 'Jörg Test' # a profile folder with a space and a letter outside ASCII
 New-LocalUser $name -Password $secret | Out-Null
 Add-LocalGroupMember -Group Users -Member $name
 New-Item -ItemType Directory -Force C:\t | Out-Null
-Copy-Item "$PSScriptRoot\roundtrip.py", $Sch C:\t
+Copy-Item "$PSScriptRoot\roundtrip.py", "$PSScriptRoot\account.py", $Sch C:\t
 $python = (Get-Command python).Source
 @"
 `$env:PATH = '$($env:PATH -replace "'", "''")'
