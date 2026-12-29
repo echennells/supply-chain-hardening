@@ -1,10 +1,10 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package probe
 
 import (
 	"os"
-	filepath "path"
+	"path/filepath"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"

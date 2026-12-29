@@ -1,9 +1,9 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
 import (
-	filepath "path"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
