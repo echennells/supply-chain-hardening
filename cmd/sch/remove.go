@@ -153,6 +153,12 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
+	if cannotRename(r, euid) {
+		// MEASURED in a distribution that was changed to WSL 1 after the
+		// apply: root's files were taken back, and the person's then refused.
+		fmt.Fprintln(stderr, "sch remove: this kernel cannot rename a file without replacing another one, so sch could take back only a part of its files. This is so in WSL 1. Nothing was changed. If this distribution was in WSL 2 when you ran sch apply, change it back in PowerShell: wsl --export NAME copy.tar keeps a copy, and wsl --set-version NAME 2 makes the change. Then run sch remove.")
+		return 1
+	}
 
 	hs, err := homeOf(euid)
 	if err != nil {
@@ -426,8 +432,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "cannot write the record directory: " + err.Error()}}, true
 	}
 	prev := meta.SHA256
-	letGo := func() {}
-	defer func() { letGo() }()
 
 	active := xdg
 	if extXDG != "" {
@@ -468,11 +472,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		}
 		if now.Kind != safefs.Regular || !now.Info.SameFile(meta.Info) || now.SHA256 != prev {
 			return refused(errors.New("record changed during removal. Review the installation before retrying"))
-		}
-		// The record goes last. If it could not, sch would not know its own files any more.
-		if letGo, err = safefs.Hold(recDirH, root.RecordName); err != nil {
-			letGo = func() {}
-			return refused(err)
 		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
@@ -639,7 +638,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			if merr != nil {
 				rr.Outcome, rr.Detail = report.Refused, merr.Error()
 			} else {
-				letGo()
 				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: &prev, InPlace: inPlace}); werr != nil {
 					rr.Outcome, rr.Detail = report.Refused, werr.Error()
 				} else {
@@ -650,7 +648,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return append(results, rr), true
 	}
 
-	letGo()
 	out, rerr := safefs.RemoveFile(recDirH, root.RecordName, safefs.Options{UID: euid, DryRun: dryRun, Prev: &prev})
 	if rerr != nil {
 		return append(results, report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Outcome: report.Refused, Detail: rerr.Error()}), true

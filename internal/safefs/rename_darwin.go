@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,3 +25,6 @@ func renameNoReplace(olddirfd int, oldname string, newdirfd int, newname string)
 	}
 	return err
 }
+
+// CanRename is for WSL 1: every kernel here has the call.
+func CanRename(dir *trust.Handle) error { return nil }
