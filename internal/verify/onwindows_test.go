@@ -5,11 +5,13 @@ package verify
 import (
 	"os"
 	"os/exec"
+	"path"
 	"strings"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -95,6 +97,38 @@ func TestWindowsVariables(t *testing.T) {
 		c.env = map[string]string{name: v, "HOMEDRIVE": "C:"}
 		if c.vouchedOnWindows(name, v) {
 			t.Errorf("%s=%s lowers no grade", name, v)
+		}
+	}
+}
+
+// Every account can add files at the top of a drive, where Cargo and Maven look.
+func TestTopOfDrive(t *testing.T) {
+	open := func(list ...string) func(*testfs.Tree) {
+		return func(tr *testfs.Tree) {
+			for _, p := range list {
+				tr.Dir(path.Dir(p), testfs.UID, 0, 0o755)
+				tr.File(p, "", testfs.UID, 0, 0o666)
+			}
+		}
+	}
+	const good = "[registry]\nglobal-min-publish-age = \"48 hours\"\n"
+	tools := map[string]map[string]string{"cargo": {"--version": "cargo 1.100.0\n"}}
+	for _, tc := range []struct {
+		name string
+		prep func(*testfs.Tree)
+		dir  string // where verify runs
+		want string
+	}{
+		{"nobody's", nil, "/work/ws", ""},
+		{"the drive of the home folder", open("/home/.cargo/config.toml"), "/work/ws", `/home/.cargo/config.toml is a file that other accounts can change`},
+		{"the drive of the project", open("/work/.cargo/config"), "/work/ws", `/work/.cargo/config is a file that other accounts can change`},
+		{"another drive", open("/opt/.cargo/config"), "/work/ws", ""},
+		{"no folder known", nil, "-", ""},
+	} {
+		rep, _ := d631Run(t, d631Setup{tools: tools, files: map[string]string{"/home/u/.cargo/config.toml": good}, prep: tc.prep, workDir: tc.dir})
+		r := findRow(t, rep, "cargo publish-age gate")
+		if found := strings.Contains(r.Detail, "is a file that other accounts can change"); found != (tc.want != "") || !strings.Contains(r.Detail, tc.want) || found && r.Status != StatusGAP {
+			t.Errorf("%s: %+v, want %q", tc.name, r, tc.want)
 		}
 	}
 }

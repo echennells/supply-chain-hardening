@@ -187,8 +187,11 @@ func (tr *Tree) Link(p, target string, uid, gid int) {
 		must(tr.t, err)
 		target = rel
 	}
-	if full := tr.Path(path.Join(path.Dir(p), filepath.ToSlash(target))); Ending != "" && strings.HasSuffix(full, Ending) && !strings.HasSuffix(target, Ending) {
-		p, target = p+Ending, target+Ending
+	if full := tr.Path(path.Join(path.Dir(p), filepath.ToSlash(target))); Ending != "" && strings.HasSuffix(full, Ending) {
+		target = strings.TrimSuffix(target, Ending) + Ending
+		if path.Ext(p) == "" {
+			p += Ending
+		}
 	}
 	hp := tr.Path(p)
 	must(tr.t, os.Symlink(filepath.FromSlash(target), hp))

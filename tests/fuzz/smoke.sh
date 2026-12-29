@@ -23,7 +23,7 @@ if [[ "${OS:-}" == Windows_NT ]]; then
     smoke internal/sys FuzzRawAccessList
     smoke internal/sys FuzzNames 5000
     smoke internal/probe FuzzSession
-    smoke internal/verify FuzzLauncherPython
+    smoke internal/verify FuzzLauncherPython 20000
     smoke internal/verify FuzzBatchProgram 10000
     exit
 fi

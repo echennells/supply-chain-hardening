@@ -5,6 +5,7 @@ package plan
 import (
 	"encoding/json"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -339,6 +340,9 @@ func TestPreserveUntrackedConfig(t *testing.T) {
 			// Another scope may already depend on an identical copy.
 			// A successful removal consumes the copy in its own record.
 			sibling := tc.name + ".100.2026-12-17@01:02:03~"
+			if runtime.GOOS == "windows" {
+				sibling = strings.ReplaceAll(sibling, ":", "-") // as safefs names it there
+			}
 			tr.File("/home/u/"+sibling, tc.original, testfs.Runner, 0, 0o600)
 			step := wf(dest, next, &Owner{UID: testfs.Runner, GID: 0}, "0600")
 			step.SelfCheck = "pip"

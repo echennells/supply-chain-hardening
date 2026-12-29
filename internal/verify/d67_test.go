@@ -219,6 +219,7 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 			return err
 		}
 		pkg, _ := filepath.Rel(mod, filepath.Dir(p))
+		pkg = filepath.ToSlash(pkg)
 		for _, decl := range f.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
