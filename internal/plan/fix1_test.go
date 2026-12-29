@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package plan
 
@@ -101,6 +101,7 @@ func TestMergeNpmrcNeverWidensReaders(t *testing.T) {
 // The same rule when root is the invoker (its own files, in its own process):
 // root may keep any group, so a 0640 file of group 42 stays 0640 group 42.
 func TestMergeNpmrcRootKeepsGroup(t *testing.T) {
+	testfs.NotOnWindows(t, "sch never works as the system there, and a file has no group that counts")
 	tr := testfs.New(t)
 	tr.Dirs("/home")
 	tr.Dir("/home/r", 0, 0, 0o755)
