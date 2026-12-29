@@ -19,3 +19,4 @@ if ($Group -eq 'py') {
   python -m venv C:\tools\uv; C:\tools\uv\Scripts\python -m pip install -q uv==0.13.15
   python -m venv C:\tools\poetry; C:\tools\poetry\Scripts\python -m pip install -q poetry==2.5.3
 }
+if ($Group -eq 'more') { gem install bundler -v 4.1.2 --no-document; bundle --version }
