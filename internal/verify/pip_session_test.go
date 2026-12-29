@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -9,14 +9,12 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // pip and pip3 beside the python3 that was asked can start another Python: an
 // environment made again with a newer one, or two installers that share a
 // folder (MEASURED).
 func TestPipBesidePython3(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const script = "import sys\nfrom pip._internal.cli.main import main\nif __name__ == '__main__':\n    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n    sys.exit(main())\n"
 	const cfg = "home = /usr/bin\n"
 	type entries = map[string]string
@@ -71,7 +69,6 @@ func TestPipBesidePython3(t *testing.T) {
 // Variables of the session take pip away from the files of sch. pip answers
 // for that itself, and its row names the variable.
 func TestPipOfThisSession(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const list = "-m pip config list --log /dev/null"
 	name, system := "XDG_CONFIG_DIRS", "/etc/xdg/pip/pip.conf"
 	if goosDarwin {

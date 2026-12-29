@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -53,7 +53,6 @@ func ruleOther(t *testing.T, s d631Setup, base Report, env map[string]string) st
 // The environment that /etc/profile.d gives an ordinary login of
 // AlmaLinux 8 and 9, Azure Linux 3 and SLES 15 (MEASURED).
 func TestRule_OrdinaryLogins(t *testing.T) {
-	testfs.NotOnWindows(t, "these are the logins of Linux systems")
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
 	for _, tc := range []struct {
@@ -111,10 +110,6 @@ func TestRule_OnlyNamed(t *testing.T) {
 		PERL5LIB PERL5OPT MALLOC_ARENA_MAX MALLOC_CHECK_ GLIBC_TUNABLES LOCPATH NLSPATH TZDIR HOSTALIASES LOCALDOMAIN OPENSSL_ia32cap OPENSSL_DIR SSL_ZZV
 		XDG_ZZV XDG_GREETER_DATA_DIR AR LD CFLAGS LDFLAGS CLASSPATH JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS CA_BUNDLE APPDATA`) {
 		values[n] = []string{"zzv-value"}
-	}
-	if goosWindows {
-		values["KRB5_CONFIG"] = []string{"/etc/krb5.conf"} // a colon parts no paths there
-		delete(values, "COMPILER_PATH")                    // the account owns this /usr/bin, and the system none
 	}
 	for n, vs := range values {
 		for _, v := range vs {

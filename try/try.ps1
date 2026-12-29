@@ -1,3 +1,3 @@
-$env:CGO_ENABLED = '0'
-go test -count=1 -timeout 15m -run 'TestNpmUserWait|TestPipBefore|TestProjectFilesNamed|TestRule_|TestUV|TestGoQueries|TestRendered|TestD48|TestPipFallback' ./internal/verify 2>&1 | ForEach-Object { "$_".Substring(0, [Math]::Min(700, "$_".Length)) }
-$global:LASTEXITCODE = 0
+go vet ./...
+go test ./internal/sys ./internal/trust ./internal/safefs ./internal/composer ./internal/envfile ./internal/gemrc ./internal/goenv ./internal/npmrc ./internal/policy ./internal/probe ./internal/render ./internal/report ./internal/selfcheck ./internal/sources ./internal/verify ./internal/winvars
+go test ./internal/winvars ./internal/probe ./internal/verify -run 'Registry|Tell|EnvBothWays|AccountVariables|Weakest' -v | Select-String '^(---|ok|FAIL|\s+\S+_test)'
