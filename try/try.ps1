@@ -1,2 +1,2 @@
-python -B tests/windows/attack.py C:\sch\sch.exe swaps-2
+python -B try/more.py C:\sch\sch.exe extra
 "exit $LASTEXITCODE"
