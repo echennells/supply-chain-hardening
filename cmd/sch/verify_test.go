@@ -77,7 +77,7 @@ func TestVerifyCLIFlagsAndRootZeroExec(t *testing.T) {
 }
 
 func TestHomeOnlySavesUserRecordIdempotently(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
+	testfs.NotOnWindows(t, "it is about root's own home folder; TestOwnFileReplaced does this with an account of Windows")
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)

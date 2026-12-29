@@ -417,16 +417,20 @@ func (c *runCtx) startsHere(p string) (string, trust.Peeked, bool) {
 		if e = strings.ToLower(strings.TrimSpace(e)); len(e) < 2 || e[0] != '.' || strings.ContainsAny(e, `/\`) {
 			continue
 		}
-		if f, ok := c.shellFile(p+e, 0); ok && f.Info.IsRegular() || !ok && c.startsAway(p+e) {
+		if f, ok := c.startable(p + e); ok {
 			return p + e, f, true
 		}
 	}
 	return "", trust.Peeked{}, false
 }
 
-// startsAway reports whether p, a file of the working folder, is a link to
-// another machine: a clone can bring one, and the Command Prompt starts it.
-func (c *runCtx) startsAway(p string) bool { return !c.farHere && c.leadsAway(p) }
+// startable reports whether p, a file of the working folder, is one, or a link
+// that sch cannot follow: a clone can bring one to another machine or through 41
+// others, and the Command Prompt starts what is there.
+func (c *runCtx) startable(p string) (trust.Peeked, bool) {
+	f, err := c.shellLook(p, 0)
+	return f, err == nil && f.Info.IsRegular() || !c.farHere && probe.Unseen(p, err)
+}
 
 // limitGradleJava: without JAVA_HOME gradle.bat starts java.exe by its name, and
 // cmd.exe takes the one of the working folder (MEASURED). mvn.cmd looks on PATH.
@@ -435,8 +439,8 @@ func (c *runCtx) limitGradleJava() {
 		return
 	}
 	java := strings.TrimSuffix(c.pathEntries[0].dir, "/") + "/java.exe"
-	f, ok := c.shellFile(java, 0)
-	if ok = ok && f.Info.IsRegular() || !ok && c.startsAway(java); !ok {
+	_, ok := c.startable(java)
+	if !ok {
 		_, _, ok = c.startsHere(java) // java.exe.bat too (MEASURED)
 	}
 	if ok {

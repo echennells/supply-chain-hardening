@@ -458,6 +458,7 @@ func TestVariablesBesideOwnFiles(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	tr.File("/var/roothome/npmrc", "min-release-age=30\nmin-release-age-exclude[]=9\n", 0, 0, 0o600)
+	tr.File("/var/roothome/other", "min-release-age=40\n", 0, 0, 0o600)
 	tr.File("/var/roothome/config.toml", "[solver]\nmin-release-age = 14\n", 0, 0, 0o600)
 	tr.File("/var/roothome/cargo.toml", "[registry]\nglobal-min-publish-age = \"9 days\"\n", 0, 0, 0o600)
 	tr.File("/var/roothome/composer.json", "{}\n", 0, 0, 0o600)
@@ -471,6 +472,7 @@ func TestVariablesBesideOwnFiles(t *testing.T) {
 		{Op: plan.WriteFile, Dest: "/root/config.toml", CreateOnly: true, Reason: "poetry age gate"},
 		{Op: plan.WriteFile, Dest: "/root/cargo.toml", Reason: "cargo hardening"},
 		{Op: plan.WriteFile, Dest: "/root/composer.json", Reason: "composer hardening"},
+		{Op: plan.MergeNpmrc, Dest: "/root/other", Reason: "npm user hardening for sessions with HOME"},
 	}}
 	rs := []report.Result{{Outcome: "updated"}, {Outcome: "unchanged"}, {Outcome: report.Refused}, {Outcome: report.Refused}}
 	want, notes := besideOwnFiles(r, &plan.Executor{Policy: trust.RootCaller()}, p, rs, wanted(t, 48, render.Facts{}))
@@ -479,10 +481,20 @@ func TestVariablesBesideOwnFiles(t *testing.T) {
 		got[v.Name] = v.Value
 	}
 	names := slices.Sorted(maps.Keys(got))
-	if got[npmAgeName] != "30" || got[poetryAgeName] != "14" || got["COMPOSER_POLICY_COOLDOWN_PERIOD"] != "172800" || strings.Contains(fmt.Sprint(names), "CARGO_") {
+	if got[npmAgeName] != "40" || got[poetryAgeName] != "14" || got["COMPOSER_POLICY_COOLDOWN_PERIOD"] != "172800" || strings.Contains(fmt.Sprint(names), "CARGO_") {
 		t.Errorf("%v", got)
 	}
 	if len(notes) != 1 || !strings.Contains(notes[0], "Cargo gets no variables") || !strings.Contains(notes[0], "/root/cargo.toml") {
+		t.Errorf("notes %q", notes)
+	}
+	// Where sch reads nothing, it says so, except beside a value of one's own.
+	places := probe.Places{Far: []string{"CARGO_HOME", "GRADLE_USER_HOME", "XDG_CONFIG_HOME"}, HomeAway: `\\server\home`}
+	record := map[string]root.VariableEntry{npmAgeName: {Value: "2"}, pnpmAgeName: {Value: "2880", Left: true}, cargoAgeName: {Value: "48 hours"}}
+	notes = unreadWaits(places, record)
+	if len(notes) != 2 || !strings.Contains(notes[0], "where CARGO_HOME leads. The variable "+cargoAgeName+" = 48 hours goes") || !strings.Contains(notes[1], "where HOME leads. The variable "+npmAgeName+" = 2 goes") {
+		t.Errorf("notes %q", notes)
+	}
+	if notes := unreadWaits(probe.Places{}, record); notes != nil {
 		t.Errorf("notes %q", notes)
 	}
 }

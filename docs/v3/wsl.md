@@ -114,10 +114,10 @@ instead. Look with `command -v npm`, or run `sch verify` as an ordinary account.
   its settings, also one from there. Keep folders that others can change out of
   `PATH`.
 - If `HOME` is there, `apply` refuses and changes nothing.
-- The same holds for a full `apply` if `CARGO_HOME` or `XDG_CONFIG_HOME` is
-  there. Run it in a session without the variable. In a session with it, the tool
-  then finds no settings file from `sch`. `--home-only` leaves such a folder out
-  and says so.
+- The same holds for a full `apply` if `CARGO_HOME`, `COMPOSER_HOME` or
+  `XDG_CONFIG_HOME` is there. Run it in a session without the variable. In a
+  session with it, the tool then finds no settings file from `sch`. `--home-only`
+  leaves such a folder out and says so.
 
 ## sch.exe in a folder of Linux
 

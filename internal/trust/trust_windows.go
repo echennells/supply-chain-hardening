@@ -2,6 +2,7 @@ package trust
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
@@ -15,6 +16,10 @@ const walkDirFlags = unix.O_PATH
 const addOnlyOnWay = true
 
 const systemName = "the system"
+
+// notInShell finds what means something to a shell of Windows between quotes, and
+// letters that sch does not print.
+var notInShell = regexp.MustCompile("[^ -~]|[\"$%!`]")
 
 func accountName(uid int) string {
 	if uid == unix.Self {
@@ -36,7 +41,10 @@ func ownerNote(path, kind string, owner int64, mode uint32) string {
 	}
 	note := kind + " of " + who
 	if mode&0o022 != 0 {
-		note += ", which other accounts can change; to see them: icacls " + Quote(path)
+		note += ", which other accounts can change"
+		if p := unix.Native(path); !notInShell.MatchString(p) {
+			note += `; to see them: icacls "` + p + `"`
+		}
 	}
 	return note
 }

@@ -335,7 +335,11 @@ func TestDotDot(t *testing.T) {
 	accepted(t, h, err, "/aa/b/c")
 	tr.Link("/aa/b/out", "../../xx", 0, 0)
 	h, err = base.OpenDirAt("out")
-	refused(t, h, err, "/aa/b", "leave the starting directory", -1, 0)
+	named := "/aa/b"
+	if runtime.GOOS == "windows" {
+		named = "/aa/b/out" // the link itself
+	}
+	refused(t, h, err, named, "leave the starting directory", -1, 0)
 	for _, n := range []string{"..", ".", "c/x", "", "a\x00"} {
 		h, err = base.OpenDirAt(n)
 		if err == nil {

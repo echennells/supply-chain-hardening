@@ -482,10 +482,15 @@ func DriveTarget(name string) string {
 	if !ok {
 		return ""
 	}
-	if own := FromNative(target); own != target {
-		return own
+	if len(target) > 4 && strings.EqualFold(target[:4], `UNC\`) {
+		return ""
 	}
-	return ""
+	for _, name := range []string{target, `\\?\` + target} { // a volume can stand there with its long name
+		if own := FromNative(name); own != name {
+			return own
+		}
+	}
+	return target
 }
 
 // surrogate is the bit of a reparse tag that stands for another name. The

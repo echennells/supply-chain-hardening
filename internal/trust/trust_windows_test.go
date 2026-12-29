@@ -99,6 +99,25 @@ func TestFoldersOnTheWay(t *testing.T) {
 	}
 }
 
+// The command in a refusal can be pasted into both shells, or there is none.
+func TestWhoCanChange(t *testing.T) {
+	native, own, r := ownFolder(t)
+	for name, there := range map[string]bool{"open": true, "two words": true, "R&D (old)": true, "J\u00f6rg": false, "$x": false, "%TEMP%": false, "a`b": false} {
+		if err := os.Mkdir(filepath.Join(native, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		icacls(t, filepath.Join(native, name), "/grant", everyUser+":(OI)(CI)M")
+		_, err := r.OpenDir(own+"/"+name, trust.User(unix.Self))
+		if err == nil {
+			t.Fatalf("%s is taken", name)
+		}
+		_, command, _ := strings.Cut(err.Error(), "to see them: ")
+		if want := `icacls "` + unix.Native(own+"/"+name) + `"`; there != strings.HasPrefix(command, want) || !there && command != "" {
+			t.Errorf("%s: %q in %v, want %q: %v", name, command, err, want, there)
+		}
+	}
+}
+
 // Windows starts a file by the end of its name, whatever its access list says.
 func TestProgramsOnWindows(t *testing.T) {
 	native, own, r := ownFolder(t)

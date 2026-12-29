@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,74 +19,152 @@ import (
 
 // Others may add files to a folder that is made in C:\ProgramData, or on a second
 // drive, and change none. npm.cmd starts the node.exe that lies beside it.
+// Through a link, Windows takes that from the folder of the link, and npm.cmd
+// started by its own name from its own.
 func TestProgramBesideFilesOfOthers(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(dir+`\npm.cmd`, []byte("@echo 1.2.3\r\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r, err := trust.System()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	search := toolSearch{r: r, pol: trust.User(unix.Geteuid()), rootHost: "/"}
-	npm := unix.FromNative(dir) + "/npm"
-	if got := search.resolveUserExec(npm); got != npm+".cmd" {
-		t.Fatalf("found %q", got)
-	}
-	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if got := search.resolveUserExec(npm); got != "" {
-		t.Errorf("sch would start %s, where others can put files", got)
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	for i, c := range []struct {
+		program, link string // the folders of the two; "" is no link
+		starts        bool
+	}{
+		{"private", "", true}, {"open", "", false},
+		{"private", "links", true}, {"open", "links", false}, {"private", "open", false},
+	} {
+		folder := func(name string) string { return filepath.Join(dir, strconv.Itoa(i), name) }
+		npm := put(t, filepath.Join(folder(c.program), "npm.cmd"), "@echo 1.2.3\r\n")
+		if c.link != "" {
+			if err := os.Mkdir(folder(c.link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(folder(c.link), "npm.cmd")
+			if err := os.Symlink(unix.Native(npm), link); err != nil {
+				t.Logf("this account may make no symbolic link: %v", err)
+				continue
+			}
+			npm = unix.FromNative(link)
+		}
+		if _, err := os.Stat(folder("open")); err == nil {
+			if out, err := exec.Command("icacls", folder("open"), "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		want := ""
+		if c.starts {
+			want = npm
+		}
+		if got := search.resolveUserExec(strings.TrimSuffix(npm, ".cmd")); got != want {
+			t.Errorf("a program in the folder %q, a link to it in %q: sch would start %q, want %q", c.program, c.link, got, want)
+		}
 	}
 }
 
 // npm.cmd starts the npm in npm's folder for global packages instead of its own.
 func TestNpmOfSharedFolder(t *testing.T) {
-	const cli = `node_modules\npm\bin\npm-cli.js`
+	const cli, pkg = `node_modules\npm\bin\npm-cli.js`, `node_modules\npm\package.json`
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, "npm.cmd"), "@echo 1.2.3\r\n")
 	put(t, filepath.Join(dir, cli), "")
+	put(t, filepath.Join(dir, pkg), `{"name": "npm", "version": "11.0.0"}`)
 	npm := unix.FromNative(filepath.Join(dir, "npm.cmd"))
 	for _, tc := range []struct {
 		name string
 		make func(global string) // an answer to npm prefix -g
-		want bool
+		want string              // the version, 1.2.3 from npm.cmd itself
 	}{
-		{"private and empty", func(string) {}, true},
-		{"not there yet", func(global string) { os.Remove(global) }, true},
-		{"private, with an npm", func(global string) { put(t, filepath.Join(global, cli), "") }, true},
-		{"others can add files", func(global string) { grant(t, global, "*S-1-5-32-545:(CI)(WD,AD)") }, false},
+		{"private and empty", func(string) {}, "1.2.3"},
+		{"not there yet", func(global string) { os.Remove(global) }, "1.2.3"},
+		{"private, with an npm", func(global string) { put(t, filepath.Join(global, cli), "") }, "1.2.3"},
+		{"others can add files", func(global string) { grant(t, global, "*S-1-5-32-545:(CI)(WD,AD)") }, "11.0.0"},
 		{"others can make it", func(global string) {
 			os.Remove(global)
 			grant(t, filepath.Dir(global), "*S-1-5-32-545:(CI)(WD,AD)")
-		}, false},
+		}, "11.0.0"},
 		{"others can add files beside the npm", func(global string) {
 			put(t, filepath.Join(global, cli), "")
 			grant(t, filepath.Join(global, filepath.Dir(cli)), "*S-1-5-32-545:(WD)")
-		}, false},
+		}, ""},
 		{"others can change the npm", func(global string) {
 			put(t, filepath.Join(global, cli), "")
 			grant(t, filepath.Join(global, cli), "*S-1-5-32-545:M")
-		}, false},
+		}, ""},
+		{"others can change the npm, which has a version", func(global string) {
+			put(t, filepath.Join(global, cli), "")
+			put(t, filepath.Join(global, pkg), `{"name": "npm", "version": "10.9.0"}`)
+			grant(t, filepath.Join(global, cli), "*S-1-5-32-545:M")
+		}, "10.9.0"},
 	} {
 		global := filepath.Join(t.TempDir(), "global")
 		if err := os.Mkdir(global, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		tc.make(global)
-		put(t, filepath.Join(dir, "node.cmd"), "@echo "+global+"\r\n")
-		search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", leads: map[string]bool{}}
-		if out, ok := search.query("npm", npm, nil, "--version"); ok != tc.want || ok && strings.TrimSpace(out) != "1.2.3" {
-			t.Errorf("%s: %q %v, want an answer: %v", tc.name, out, ok, tc.want)
+		put(t, filepath.Join(dir, "node.cmd"), "@type \"%~dp0answer\"\r\n")
+		put(t, filepath.Join(dir, "answer"), global+"\r\n")
+		search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", globals: map[string]string{}}
+		if out, ok := search.query("npm", npm, nil, "--version"); ok != (tc.want != "") || strings.TrimSpace(out) != tc.want {
+			t.Errorf("%s: %q %v, want %q", tc.name, out, ok, tc.want)
+		}
+		// The npm beside npm.cmd says where the settings are.
+		want := unix.FromNative(global)
+		if tc.want == "1.2.3" {
+			want = "1.2.3"
+		}
+		if out, ok := search.query("npm", npm, nil, "config", "get", "globalconfig"); !ok || strings.TrimSpace(out) != want {
+			t.Errorf("%s: %q %v, want %q", tc.name, out, ok, want)
 		}
 	}
 	// Without an answer nothing is known about that folder.
 	put(t, filepath.Join(dir, "node.cmd"), "@exit 1\r\n")
-	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", leads: map[string]bool{}}
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", globals: map[string]string{}}
 	if out, ok := search.query("npm", npm, nil, "--version"); ok {
 		t.Errorf("npm was started: %q", out)
+	}
+}
+
+// Every account can make a folder at the top of a drive.
+func TestOnlyOurs(t *testing.T) {
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	own := unix.FromNative(t.TempDir())
+	for path, want := range map[string]bool{own + "/x": true, own + "/a/b/x": true, "/C/not-there-yet/a/x": false, "/C/Windows/System32/cmd.exe": true, "/C/Windows/not-there-yet/x": true, "/no-drive/x": false} {
+		if got := search.onlyOurs(path); got != want {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
+}
+
+// What a .cmd file starts from its own folder must not be open to others either.
+func TestPartsOfStarter(t *testing.T) {
+	const node = "@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\"%_prog%\"  \"%dp0%\\node_modules\\corepack\\dist\\pnpm.js\" %*\r\n"
+	for _, tc := range []struct{ name, text, open string }{
+		{"the script", node, `node_modules\corepack\dist\pnpm.js`},
+		{"a folder above it", node, `node_modules`},
+		{"node.exe", node, `node.exe`},
+		{"npm.cmd", "SET \"NODE_EXE=%~dp0\\node.exe\"\r\nSET \"NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js\"\r\n", `node_modules\npm\bin\npm-cli.js`},
+		{"no quotes", "@%~dp0tool.exe run /c x:y %*\r\n", `tool.exe`},
+		{"both", "@\"%COMSPEC%\" /c %~dp0tool.exe \"a b\" %*\r\n", `tool.exe`},
+		{"up", "@\"%~dp0\\..\\up\\x.js\" %*\r\n", `..\up\x.js`},
+		{"a full path", "@\"FOLDER\\full\\x.cmd\" %*\r\n", `full\x.cmd`},
+	} {
+		dir := filepath.Join(t.TempDir(), "bin")
+		put(t, filepath.Join(dir, "pnpm.cmd"), strings.ReplaceAll(tc.text, "FOLDER", dir))
+		part := filepath.Join(dir, tc.open)
+		if tc.open == "node_modules" {
+			put(t, filepath.Join(part, `corepack\dist\pnpm.js`), "")
+		} else {
+			put(t, part, "")
+		}
+		put(t, filepath.Join(dir, "other.js"), "")
+		search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+		pnpm := unix.FromNative(dir) + "/pnpm"
+		grant(t, filepath.Join(dir, "other.js"), "*S-1-5-32-545:M") // CONTROL: not named
+		if got := search.resolveUserExec(pnpm); got != pnpm+".cmd" {
+			t.Errorf("%s: found %q", tc.name, got)
+		}
+		grant(t, part, "*S-1-5-32-545:M")
+		if got := search.resolveUserExec(pnpm); got != "" {
+			t.Errorf("%s: sch would start %s, of which others can change a part", tc.name, got)
+		}
 	}
 }
 

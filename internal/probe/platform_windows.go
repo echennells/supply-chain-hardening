@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	filepath "path"
 	hostpath "path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -145,64 +146,135 @@ func moreGlobs(tool, home string, env map[string]string) []string {
 
 func npmPrefix(p string) string { return filepath.Dir(p) }
 
-// npmLeadsHome: the npm.cmd of Node.js does not start the npm beside it if there
-// is one in npm's folder for global packages (MEASURED). An administrator can have
-// made that folder one for all accounts. So sch asks first where it is, and starts
-// npm.cmd only if nobody else can put an npm there. A starter of another kind has
-// no npm beside it.
-func (search *toolSearch) npmLeadsHome(bin string, env []string) bool {
+// npmOfNode asks an npm.cmd of Node.js in another way, if done says so. Such a
+// file does not start the npm beside it if there is one in npm's folder for global
+// packages (MEASURED), and an administrator can have made that folder one for all
+// accounts. So sch asks first where it is. It starts npm.cmd only if nobody else
+// can put an npm there. Else the npm beside npm.cmd says where the settings are,
+// and a package.json which version a person gets.
+func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string, ok, done bool) {
 	const program = "node_modules/npm/bin/npm-cli.js"
 	dir := filepath.Dir(bin)
 	if !strings.EqualFold(filepath.Base(bin), "npm.cmd") {
-		return true
+		return "", false, false
 	}
 	if _, _, err := search.r.Look(dir + "/" + program); err != nil {
-		return true
-	}
-	key := bin + "\n" + strings.Join(env, "\n")
-	if known, asked := search.leads[key]; asked {
-		return known
+		return "", false, false
 	}
 	node := search.resolveUserExec(dir + "/node")
 	if node == "" {
 		node = search.lookPath("node", search.childDirs)
 	}
-	out, ok := "", false
-	if node != "" {
-		out, ok = runTool(node, env, dir+"/"+program, "prefix", "-g")
+	if node == "" {
+		return "", false, true
 	}
-	home := ok && search.onlyOurs(cleanAbsEnv(lastNonEmptyLine(out)), program)
-	if search.leads != nil {
-		search.leads[key] = home
+	ask := func(args ...string) (string, bool) {
+		return runTool(node, env, append([]string{dir + "/" + program}, args...)...)
 	}
-	return home
+	key := bin + "\n" + strings.Join(env, "\n")
+	global, asked := search.globals[key]
+	if !asked {
+		if out, ok := ask("prefix", "-g"); ok {
+			global = cleanAbsEnv(lastNonEmptyLine(out))
+		}
+		if search.globals != nil {
+			search.globals[key] = global
+		}
+	}
+	switch {
+	case global == "": // it is not known, or on no drive
+		return "", false, true
+	case search.onlyOurs(global + "/" + program):
+		return "", false, false
+	case !slices.Equal(args, []string{"--version"}):
+		out, ok = ask(args...)
+		return out, ok, true
+	}
+	if _, _, err := search.r.Look(global + "/" + program); err == nil {
+		dir = global
+	}
+	if v := search.packageVersion("npm", dir+"/node_modules/npm/package.json"); v != nil {
+		return v.String(), true, true
+	}
+	return "", false, true
 }
 
-// onlyOurs reports whether nobody else can change the file name below dir, or
-// make it. "" is a folder on no drive.
-func (search *toolSearch) onlyOurs(dir, name string) bool {
-	if dir == "" {
+// inStarter finds the files that a .cmd file names in its own folder, which is
+// %~dp0 there, or by their full path.
+var inStarter = regexp.MustCompile(`(?i)%(?:~dp0|dp0%)([^"%;*?<>|\r\n]+)|\b([a-z]:[\\/][^"%;*?<>|\r\n]+)`)
+
+// partsOurs reports whether nobody else can change what the .cmd file p, opened
+// as h, starts: npm.cmd is one line about the node.exe and the script beside it.
+func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool {
+	if e := strings.ToLower(filepath.Ext(p)); e != ".cmd" && e != ".bat" {
+		return true
+	}
+	text, err := io.ReadAll(io.NewSectionReader(h.File(), 0, maxOutput))
+	if err != nil {
 		return false
 	}
-	file := dir + "/" + name
-	for p := filepath.Dir(file); ; p = filepath.Dir(p) {
+	for _, line := range strings.Split(string(text), "\n") {
+		for i, part := range strings.Split(line, `"`) {
+			for _, m := range inStarter.FindAllStringSubmatch(part, -1) {
+				name := m[1] + m[2]
+				if end := strings.IndexAny(name, " \t,=&()"); i%2 == 0 && end >= 0 { // not between quotes
+					name = name[:end]
+				}
+				name = strings.ReplaceAll(strings.TrimRight(name, " ."), `\`, "/")
+				if m[2] != "" {
+					name = unix.FromNative(name)
+				} else {
+					name = filepath.Dir(p) + "/" + name
+				}
+				if name = filepath.Clean(name); name != filepath.Dir(p) && !search.onlyOurs(name) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// onlyOurs reports whether nobody else can change the file or folder at path, or
+// make it.
+func (search *toolSearch) onlyOurs(path string) bool {
+	for p := filepath.Dir(path); ; p = filepath.Dir(p) {
 		h, err := search.r.OpenDir(p, search.pol)
 		if err == nil {
 			h.Close()
-			if p == dir || len(p) <= len(dir) {
-				break
-			}
-			continue
+			break
 		}
 		if !errors.Is(err, unix.ENOENT) || p == "/" {
 			return false
 		}
 	}
-	h, err := search.r.OpenFile(file, search.pol)
+	h, err := search.r.OpenFile(path, search.pol)
+	if err != nil {
+		h, err = search.r.OpenDir(path, search.pol)
+	}
 	if err == nil {
 		h.Close()
 	}
 	return err == nil || errors.Is(err, unix.ENOENT)
+}
+
+// Unseen reports whether a program can find something at path although sch, which
+// got err there, cannot look at it: behind a chain of more links than sch follows,
+// on another machine, or below a folder that this account may only pass through.
+// Windows installs the apps of its store below a folder of the last kind.
+func Unseen(path string, err error) bool {
+	switch {
+	case err == nil, errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ENXIO):
+		return false
+	case errors.Is(err, unix.EACCES):
+		name, err := windows.UTF16PtrFromString(unix.Native(path))
+		if err != nil || within(strings.ToLower(path), strings.ToLower(programFolder())+"/windowsapps") {
+			return false
+		}
+		_, err = windows.GetFileAttributes(name)
+		return err == nil
+	}
+	return true
 }
 
 func besideProgram(p, name string) string {

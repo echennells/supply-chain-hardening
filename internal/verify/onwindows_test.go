@@ -4,12 +4,16 @@ package verify
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
@@ -128,11 +132,55 @@ func TestTopOfDrive(t *testing.T) {
 		{"the drive of the project", open("/work/.cargo/config"), "/work/ws", `/work/.cargo/config is a file that other accounts can change`},
 		{"another drive", open("/opt/.cargo/config"), "/work/ws", ""},
 		{"no folder known", nil, "-", ""},
+		{"the drive of a link to the project", func(tr *testfs.Tree) {
+			open("/opt/.cargo/config")(tr)
+			tr.Link("/opt/in", "/work/ws", testfs.UID, 0)
+		}, "/opt/in", `/opt/.cargo/config is a file that other accounts can change`},
 	} {
 		rep, _ := d631Run(t, d631Setup{tools: tools, files: map[string]string{"/home/u/.cargo/config.toml": good}, prep: tc.prep, workDir: tc.dir})
 		r := findRow(t, rep, "cargo publish-age gate")
 		if found := strings.Contains(r.Detail, "is a file that other accounts can change"); found != (tc.want != "") || !strings.Contains(r.Detail, tc.want) || found && r.Status != StatusGAP {
 			t.Errorf("%s: %+v, want %q", tc.name, r, tc.want)
+		}
+	}
+}
+
+// The tools and Corepack look for the version that a project asks for above the
+// link through which its folder was entered, and not above the folder itself.
+func TestPinBehindLink(t *testing.T) {
+	c, _ := windowsRun(t, nil)
+	long, err := filepath.EvalSymlinks(t.TempDir()) // without short names
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := unix.FromNative(long)
+	for _, d := range []string{"way", "real/project/sub"} {
+		if err := os.MkdirAll(unix.Native(dir+"/"+d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", unix.Native(dir+"/way/link"), unix.Native(dir+"/real/project")).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, out)
+	}
+	for place, v := range map[string]struct{ pnpm, yarn string }{"way": {"9.15.9", "4.9.4"}, "real": {"10.34.10", "4.12.0"}} {
+		put(t, dir+"/"+place+"/package.json", `{"packageManager":"pnpm@`+v.pnpm+`"}`)
+		put(t, dir+"/"+place+"/.yarnrc.yml", "yarnPath: .yarn/releases/yarn-"+v.yarn+".cjs\n")
+	}
+	for in, want := range map[string]struct{ place, pnpm, yarn string }{
+		"way/link/sub": {"way", "9.15.9", "4.9.4"}, "real/project/sub": {"real", "10.34.10", "4.12.0"},
+	} {
+		c.projects = probe.NewProjectPaths(c.opts.Resolver, c.opts.Home, dir+"/"+in)
+		for _, q := range []struct {
+			tool, want, file string
+			ask              func() (string, string, error)
+		}{
+			{"pnpm", want.pnpm, "package.json", func() (string, string, error) { return c.pnpmAsked(policy.MustVersion("11.29.1")) }},
+			{"Corepack", want.pnpm, "package.json", func() (string, string, error) { return c.corepackAsked("pnpm") }},
+			{"Yarn", want.yarn, ".yarnrc.yml", c.yarnPathAsked},
+		} {
+			if text, file, err := q.ask(); err != nil || text != q.want || !strings.EqualFold(file, dir+"/"+want.place+"/"+q.file) {
+				t.Errorf("%s in %s: %q from %s (%v), want %s from %s", q.tool, in, text, file, err, q.want, want.place)
+			}
 		}
 	}
 }
@@ -184,6 +232,34 @@ func TestHomeDriveOfCompany(t *testing.T) {
 		for _, name := range []string{"HOMEDRIVE", "HOMEPATH"} {
 			if got := c.vouchedOnWindows(name, c.env[name]); got != tc.want {
 				t.Errorf("%s with HOMEDRIVE=%s HOMEPATH=%s: vouched %v, want %v", name, tc.drive, tc.path, got, tc.want)
+			}
+		}
+	}
+}
+
+// A drive at which this account may not look is there, and not away: git would
+// read what lies on it.
+func TestHomeDriveNotShown(t *testing.T) {
+	tr := testfs.New(t)
+	tr.Dir("/Q", 0, 0, 0o700)
+	if out, err := exec.Command("icacls", tr.Path("/Q"), "/remove:g", "*S-1-5-32-544").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v\n%s", err, out)
+	}
+	r, err := trust.Open(tr.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, _, err := r.Look("/Q"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("CONTROL: the drive can be looked at: %v", err)
+	}
+	c := &runCtx{opts: Options{Home: "/C/Users/ann", Resolver: r, Policy: trust.User(unix.Self)}}
+	c.projects = probe.NewProjectPaths(r, c.opts.Home, "/C/none")
+	for drive, want := range map[string]bool{"Q:": false, "R:": true} { // no drive R
+		for _, path := range []string{`\`, `\ann`} {
+			c.env = map[string]string{"HOMEDRIVE": drive, "HOMEPATH": path}
+			if got := c.vouchedOnWindows("HOMEDRIVE", drive); got != want {
+				t.Errorf("HOMEDRIVE=%s HOMEPATH=%s: vouched %v, want %v", drive, path, got, want)
 			}
 		}
 	}

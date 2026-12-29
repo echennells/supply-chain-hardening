@@ -1027,20 +1027,35 @@ func npmKeys(lines []string) string {
 }
 
 // awayDrive is the drive of path on Windows if it is not there, or "". A network
-// share is away without its network, and what sch wrote on it is not gone.
+// share is away without its network, and what sch wrote on it is not gone. A drive
+// can also have a folder instead of a letter, or a link that leads to it.
 func awayDrive(r *trust.Resolver, pol trust.Policy, path string) string {
 	if !onWindows || len(path) < 2 {
 		return ""
 	}
-	drive, _, _ := strings.Cut(path[1:], "/")
-	h, err := r.OpenDir("/"+drive, pol)
-	if err == nil {
-		h.Close()
+	away := func(p string) bool {
+		h, err := r.OpenDir(p, pol)
+		if err == nil {
+			h.Close()
+		}
+		return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENXIO)
 	}
-	if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENXIO) {
-		return ""
+	if drive, _, _ := strings.Cut(path[1:], "/"); away("/" + drive) {
+		return trust.Quote("/" + drive)
 	}
-	return trust.Quote("/" + drive)
+	for p := path; filepath.Dir(p) != "/"; p = filepath.Dir(p) {
+		h, err := r.OpenDir(filepath.Dir(p), pol)
+		if err != nil {
+			continue
+		}
+		defer h.Close()
+		var st unix.Stat_t
+		if unix.Fstatat(h.Fd(), filepath.Base(p), &st, unix.AT_SYMLINK_NOFOLLOW) != nil || !trust.StatInfo(&st).IsLink() || !away(p) {
+			return ""
+		}
+		return "what " + trust.Quote(p) + " leads to"
+	}
+	return ""
 }
 
 func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {

@@ -4,11 +4,8 @@ package probe
 
 import (
 	"context"
-	"errors"
 	filepath "path"
 	"strings"
-
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // ProjectFile is a file of a project that can hold settings for the tools.
@@ -74,8 +71,7 @@ var recipeFiles = []projectFile{
 }
 
 // SettingsFiles names the settings files in the working directory and above
-// it, the nearest first. It opens none of them, and a file that this account
-// cannot look up is one its tools cannot read either. The result is nil if the
+// it, the nearest first. It opens none of them. The result is nil if the
 // working directory is not known or cannot be looked up, and if there is
 // nothing in the 64 nearest of even more directories. The search ends with ctx:
 // links in a project can make each lookup long.
@@ -114,8 +110,7 @@ func (c *ProjectPaths) files(ctx context.Context, wanted []projectFile) []Projec
 					break
 				}
 				path := filepath.Join(dir, name)
-				// A link of Windows to another machine leads the tools to a file, but not sch.
-				if info, _, err := c.r.Look(path); err != nil && !errors.Is(err, unix.ENOTSUP) || info.IsDir() {
+				if info, _, err := c.r.Look(path); err != nil && !Unseen(path, err) || info.IsDir() {
 					continue
 				}
 				if dir != wd {

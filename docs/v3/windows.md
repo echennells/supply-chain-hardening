@@ -131,9 +131,11 @@ project (see [below](#what-a-project-can-change)). You see them in the window
 - If your npm is a version 11 that warns about one of npm's two names with each
   command, `sch` leaves that one out.
 - A value of your own that is at least as strict stays, and so does one that is set
-  for all accounts. A weaker one is replaced, and `apply` says so. If `~/.npmrc` or
-  Poetry's file has a longer wait of your own, the variable gets that one. `verify`
-  looks at all of them, whoever set them.
+  for all accounts. A weaker one is replaced, and `apply` says so. If an `.npmrc` that
+  `apply` writes to or Poetry's file has a longer wait of your own, the variable gets
+  that one. `sch` does not read files on a network share, so `apply` names a variable
+  that goes before your settings there. `verify` looks at all variables, whoever set
+  them.
 - If a variable for all accounts has one of these names in other letters, Windows
   keeps those letters. Cargo reads capitals only, pnpm before 11.0.6 small letters
   only, and pnpm before 12 no mixed ones. `apply` and `verify` say so. An
@@ -219,7 +221,9 @@ poetry add NAME
 ## Who can change a file
 
 The rule is the one of Linux and macOS: `sch` reads settings, starts programs
-and writes files only where no other ordinary account can change them. It reads
+and writes files only where no other ordinary account can change them. For a program
+that is a `.cmd` file, this includes the files that it names, such as the `node.exe`
+and the script beside `npm.cmd`, but not each file that these load. `sch` reads
 the owner and the access list for that. The system, the Administrators group,
 TrustedInstaller and the domain's administrators count as root does elsewhere.
 A file that the Administrators group owns counts as the account's own if the
@@ -235,23 +239,28 @@ start it. pip and uv can then get their wait as a fixed date, and `apply` says s
 A new folder at the top of a second drive is open to every account as well. If
 your home folder, `%APPDATA%` or `CARGO_HOME` lies in one, `apply` refuses and
 names the folder. `icacls` shows who can change it. Your settings are only safe
-there once the others cannot. For a folder `V:\Users` that Windows left open to
-all accounts, these commands do that, in a window opened as administrator. The
-first makes the inherited entries the folder's own. The second takes away those for
-all accounts, and the third lets them read there again:
+there once the others cannot. For the home folder `V:\Users\ann` of the account
+`ann`, these commands do that, in a window opened as administrator:
 
 ```powershell
+icacls V:\Users\ann /inheritance:r /grant 'ann:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
 icacls V:\Users /inheritance:d
 icacls V:\Users /remove:g '*S-1-5-11' '*S-1-5-32-545'
 icacls V:\Users /grant '*S-1-5-32-545:(OI)(CI)RX'
 ```
+
+The first one gives the folder to its account, the system and the administrators.
+Run it for each account that has a folder there, or that account cannot write in it
+afterwards. The others are about the folder above: its inherited entries become its
+own, those that let all accounts change it go, and all accounts can read there again.
 
 The same goes for the folder that a program lies in, because Windows looks for
 its libraries there first. Other accounts can often add files below
 `C:\ProgramData`, so `apply` starts no program from such a folder. The `npm.cmd`
 of Node.js prefers an npm that lies in npm's folder for global packages. If an
 administrator made that a folder for all accounts, for example with
-`prefix=C:\ProgramData\npm`, `apply` does not start npm.
+`prefix=C:\ProgramData\npm`, `apply` does not start `npm.cmd`. It asks the npm that
+lies beside it for the settings, and reads the version from a `package.json`.
 
 `apply` and `remove` follow a junction or a symbolic link only if no other account
 made it or can change it. `verify` follows one in `PATH`, as your terminal does.

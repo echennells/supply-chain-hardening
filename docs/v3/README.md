@@ -440,7 +440,8 @@ pnpm 11.1.3 and later refuse that lock file, `uv lock` fails, and the next
 name the package in the project's settings, if the tool has a setting for that.
 For pnpm 11 and later such a list does not count where the variables of `sch` are
 set. There, set the variable `pnpm_config_minimum_release_age_exclude` to a list of
-your own, for example `["NAME"]`.
+your own, for example `["NAME"]`. `verify` then says WEAK, and GAP if the list lets
+in every package.
 
 More about single tools:
 

@@ -31,6 +31,7 @@ ELECTRON_RUN_AS_NODE="1" VSCODE_GIT_ASKPASS_PIPE="$VSCODE_GIT_ASKPASS_PIPE" VSCO
 cat $VSCODE_GIT_ASKPASS_PIPE
 rm $VSCODE_GIT_ASKPASS_PIPE
 """
+me = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
 failures = []
 
 
@@ -445,6 +446,45 @@ def elsewhere():
     check(found["status"] == "GAP", "but its npm.cmd does", found)
     (clone / "npm.cmd").unlink()
     run("subst", "X:", "/D")
+
+    print("== links that sch does not follow to the end, and Windows does")
+    (clone / "l00").write_text("@echo of the project\r\n")
+    for i in range(1, 46):
+        os.symlink(f"l{i - 1:02}", clone / f"l{i:02}")
+    long = "\u6f22" * 100
+    (clone / long).mkdir()
+    for what, target in (("the last of 46 links", "l45"), ("a link with a long target", (long + "\\..\\") * 15 + "l00")):
+        os.symlink(target, clone / "npm.cmd")
+        os.symlink(target, clone / ".npmrc")
+        ran = run(env["COMSPEC"], "/d", "/c", "npm --version", cwd=clone).stdout
+        p = json.loads(run(SCH, "verify", "--json", cwd=clone).stdout)
+        found = {r["protection"]: r for r in p["rows"]}[NPM]
+        check("of the project" in ran and found["status"] == "GAP", f"a project's npm.cmd that is {what} starts, and verify says so", (ran, found))
+        check(any(f["path"].endswith(".npmrc") for f in p["project_files"]), "and it names the .npmrc of the same kind", p["project_files"])
+        (clone / "npm.cmd").unlink()
+        (clone / ".npmrc").unlink()
+
+    print("== a project below a folder that this account may only pass through")
+    closed = HOME / "closed"
+    for name in ("project", "tools"):
+        (closed / name).mkdir(parents=True)
+        (closed / name / "npm.cmd").write_text("@echo of the project\r\n")
+        run("icacls", str(closed / name), "/inheritance:r", "/grant:r", me + ":(OI)(CI)F")
+    # Not even an administrator is on its list, or owns it.
+    run("icacls", str(closed), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F")
+    print(run("icacls", str(closed), "/setowner", "*S-1-5-18").stdout.strip())
+    check(run(env["COMSPEC"], "/d", "/c", f'dir "{closed}"').returncode != 0, "it is closed")
+    ran = run(env["COMSPEC"], "/d", "/c", "npm --version", cwd=closed / "project").stdout
+    found = rows(closed / "project")[NPM]
+    check("of the project" in ran and found["status"] != "OK", "the project's npm.cmd starts there, and npm is not OK", (ran, found))
+    first = str(closed / "tools") + ";" + env["PATH"]
+    ran = run(env["COMSPEC"], "/d", "/c", "npm --version", PATH=first).stdout
+    found = rows(PATH=first)[NPM]
+    check("of the project" in ran and found["status"] != "OK", "nor is it with such a folder first on PATH", (ran, found))
+    # CONTROL: folders on PATH that an ordinary session can have.
+    for name in (str(closed / "gone"), r"C:\Program Files\WindowsApps\gone", r"C:\System Volume Information\x"):
+        found = rows(PATH=env["PATH"] + ";" + name)
+        check(status(found) == status(base), f"{name} at the end of PATH changes no row", {n: r for n, r in found.items() if r["status"] != status(base).get(n)})
 
     print("== other folders of this machine")
     link(HOME / "top", "\\Users", "/D")

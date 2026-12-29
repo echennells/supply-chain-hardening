@@ -57,6 +57,7 @@ jobs:
           set -euo pipefail
           tag="${INPUT_TAG:-$REF_NAME}"
           case "$tag" in
+            v3.*-*) echo "::error::release-sch.yml publishes '$tag'"; exit 1 ;;
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::'$tag' is not a vX.Y.Z tag"; exit 1 ;;
           esac

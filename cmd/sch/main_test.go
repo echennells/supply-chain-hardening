@@ -326,7 +326,7 @@ func TestPreflightShowsBothHalves(t *testing.T) {
 // Foreign user config files are refused by default and replaced after a 0600
 // copy with --accept-user-overwrite, without leaking secrets.
 func TestForeignUserConfigAndFlags(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
+	testfs.NotOnWindows(t, "it is about root's own home folder; TestOwnFileReplaced does this with an account of Windows")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	secret := "USER-YARN-TOKEN-999"

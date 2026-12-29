@@ -6,7 +6,9 @@ has another ordinary account put folders, links and files in the place of those
 that sch is at work in, between any two of its calls; storm has it do so as fast
 as it can, and needs no debugger. Is anything lost, or written, shown or opened
 to others where it should not be? The parts interrupts and swaps are long, and
-come in halves: interrupts-1, interrupts-2, swaps-1 and swaps-2.
+come in pieces: interrupts-1 and -2, swaps-1 (an apply that writes for Cargo, and
+folders that others can lead elsewhere), swaps-2 (one with XDG_CONFIG_HOME, and
+verify) and swaps-3 (remove). Several can go in one call.
 
 It makes ordinary accounts and runs sch as them, under a debugger that stops
 the program before each call that changes a file. sch needs no part for that,
@@ -103,6 +105,15 @@ def lead(path, target):
     h = open_as_is(path, 0x100)
     try:
         must(kernel.DeviceIoControl(h, 0x900A4, data, len(data), None, 0, c.byref(D()), None))
+    finally:
+        kernel.CloseHandle(h)
+
+
+def unlead(path):
+    """Makes the junction the empty folder again that it was."""
+    h = open_as_is(path, 0x100)
+    try:
+        must(kernel.DeviceIoControl(h, 0x900AC, struct.pack("<IHH", 0xA0000003, 0, 0), 8, None, 0, c.byref(D()), None))
     finally:
         kernel.CloseHandle(h)
 
@@ -519,6 +530,18 @@ def round_trip(when, start, *steps):
     check(snapshot() == start, f"{when}: and all is as it was before sch", differences(start, snapshot()))
 
 
+def alone(when, start):
+    """The person takes sch back at once, where a first apply was ended before it had
+    a record. Only the next apply deletes the temporary files."""
+    temps = {k: v for k, v in snapshot().items() if TEMP.search(k)}
+    code, text = sch("remove")
+    check(code == 0, f"{when}: sch remove alone ends well", (code, text[-900:]))
+    now = snapshot()
+    left = {k: v for k, v in now.items() if not TEMP.search(k)}
+    check(left == start, f"{when}: after remove alone all is as it was before sch", differences(start, left))
+    check(all(temps.get(k) == v for k, v in now.items() if TEMP.search(k)), f"{when}: remove alone changes no temporary file", (sorted(temps), sorted(now)))
+
+
 def rest(command):
     return [command] if command == ("remove",) else [command, ("remove",)]
 
@@ -576,6 +599,8 @@ def stops(part, *_):
                 put_back(start)
                 left = {k: v for k, v in snapshot().items() if not TEMP.search(k)}
                 check(left == start, f"{when}: with the copies all can be put back", differences(start, left))
+            if command == FIRST and not steps and n // (2 * WORKERS) % 2:
+                alone(when, start)
             round_trip(when, start, *([] if PENDING in now else rest(command)))
             done.append(n)
         print("DONE " + json.dumps([title, changes, done]), flush=True)
@@ -670,6 +695,9 @@ def signals():
 
 PARENT = Path(r"C:\sch-parent")  # as C:\ProgramData: every account may add to it, and change nothing of others
 KINDS_IN = "nothing", "a folder", "a junction to a folder of the person", "a junction to a folder of the other", "a symbolic link", "a file", "files held open"
+LINKS = KINDS_IN[2:5]
+ITSELF = "the folder made a junction"  # the empty one of the person, which stays the person's
+STUCK = "it cannot be moved"
 EVIL = b"[build]\nrustc-wrapper = 'evil'\n"
 
 
@@ -701,6 +729,10 @@ class Hands:
     def swap(self, path, kind, aim):
         """Puts something else in the place of path. What stopped it, or nothing."""
         try:
+            if kind == ITSELF:  # the right to write its attributes is enough (MEASURED)
+                lead(path, aim)
+                self.put[path] = kind, None
+                return ""
             if kind == "files held open":  # those that it may read, and lets nobody else open
                 held = []
                 for p in Path(path).rglob("*"):
@@ -710,7 +742,7 @@ class Hands:
                 return "" if held else self.back(path) or "no file to hold"
             self.move(path, path + "-away")
         except OSError as e:
-            return str(e)
+            return f"{STUCK}: {e}"
         self.put[path] = kind, None
         try:
             if kind == "a folder":
@@ -735,6 +767,11 @@ class Hands:
             kernel.CloseHandle(h)
         if kind == "files held open":
             return ""
+        if kind == ITSELF:
+            try:
+                return unlead(path) or ""
+            except OSError as e:
+                return f"cannot make it a folder again: {e}"
         wrong = ""
         if not os.path.lexists(path):
             pass  # not every account may make files in C:\
@@ -848,9 +885,10 @@ class Scene:
     """The folders that sch works in, below one in which every account may add
     something, and what a link of the other account can lead to."""
 
-    def __init__(self, name, bob):
+    def __init__(self, part, bob):
         build()
-        self.bob, me = bob, os.environ["USERNAME"]
+        self.bob, self.name = bob, os.environ["USERNAME"]  # each part has accounts of its own
+        name = me = self.name
         self.cargo, self.config = PARENT / f"cargo-{name}", PARENT / f"config-{name}"
         for folder in self.cargo, self.config:
             folder.mkdir()
@@ -871,14 +909,38 @@ class Scene:
         self.open = Path(f"C:\\open-{name}")
         self.open.mkdir()
         bob.take(self.open)
-        self.shared = Path("C:\\" + (".cargo", ".mvn")[int(name) % 2])
-        self.start = snapshot()
+        self.shared = Path("C:\\" + (".cargo", ".mvn")[int(part) % 2])
+        # Two empty folders of the person: one as it is when made in C:\ProgramData,
+        # and one of which others may write the attributes, and nothing else.
+        self.empty, self.marks = PARENT / f"empty-{name}", PARENT / f"marks-{name}"
+        self.empty.mkdir()
+        self.marks.mkdir()
+        icacls(self.marks, "/inheritance:r", "/grant:r", f"{me}:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX")
+        icacls(self.marks, "/grant", "*S-1-5-32-545:(WA,S)")
+        self.start, self.baits = snapshot(), []
+
+    def names(self, target):
+        """What sch has in target now, and a temporary file, which apply deletes."""
+        return {p.relative_to(target) for p in target.rglob("*") if p.is_file()} | {Path(".sch-tmp-0123456789abcdef")}
+
+    def bait(self, names=()):
+        """Puts files with these names where the links lead, and takes away those of
+        the last time. So one is missed that sch replaces or deletes there."""
+        for p in self.baits:
+            p.unlink(missing_ok=True)
+        self.baits = [p for folder in (self.mine, self.theirs) for name in names if not (p := folder / name).exists()]
+        for p in self.baits:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(SECRET)
+        self.outside = snapshot(self.mine, self.theirs)
 
     def over(self, when, said=""):
         """All is as it was before sch. What it could not reach in the moment when
         it wanted to remove it may stay: an empty folder, a file of its own. So may
         a private copy, if sch said so when it could not write the file itself."""
         left = {k: v for k, v in snapshot().items() if not TEMP.search(k)}
+        gone = [n for n in left if n not in self.start and re.search(r"(?m)^removed +remove_file +" + re.escape(str(HOME / n)) + r"(:| \(|$)", said)]
+        check(not gone, f"{when}: what sch says that it deleted is gone", gone)
         for name, (data, _, _) in list(left.items()):
             if name not in self.start and (COPY.search(name) and os.path.basename(name) in said or data is None and not any((HOME / name).iterdir()) or data and b"Managed by ansible-supply-chain-security" in data and name.endswith("/cooldown.toml")):
                 drop(HOME / name)
@@ -896,7 +958,7 @@ class Scene:
         outside = snapshot(self.mine, self.theirs)
         wrong = [f"outside its places: {d}" for d in differences(self.outside, outside)]
         self.outside = outside
-        if (now := {n for n in os.listdir(PARENT) if n.endswith("-" + self.cargo.name[6:])}) != {self.cargo.name, self.config.name}:
+        if (now := {n for n in os.listdir(PARENT) if n.endswith("-" + self.name)}) != {p.name for p in (self.cargo, self.config, self.empty, self.marks)}:
             wrong.append(f"in the folder above: {now}")
         new = [n for n, v in snapshot().items() if was.get(n) != v]
         for path, ways in self.bob.can([str(HOME / n) for n in new]).items():
@@ -912,22 +974,41 @@ def swap_runs(part, bob, scene, command, target, tried):
     about = lambda call: (call.path + "\\").startswith((str(target) + "\\", str(target) + "-away\\"))
     for args in ready:
         check(sch(*args)[0] == 0, f"sch {args} ends well")
-    calls, open_to_all = [], target == scene.open
+    calls, open_to_all = [], target in (scene.open, scene.empty, scene.marks)
     code, text = Program(*command, opens=range(64)).run(lambda _, call: about(call) and calls.append(call))
+    names = scene.names(target)
     check(code == int(open_to_all) or command == ("verify",), f"sch {command} with {target}", (code, text[-900:]))
     opens = {len(call.path.rsplit("\\", 1)[1]) for call in calls} | {0}
     calls = list(map(str, calls))
     print(f"sch {command[0]} makes {len(calls)} calls about {target}", flush=True)
     sch("remove")
     check(snapshot() == scene.start, f"all is as before {command}", differences(scene.start, snapshot()))
-    # One of the ways at each call, in turn. All of them, where there are many calls, would take an hour.
     # Ordinary accounts make no files in C:\, and can open none in the config folder.
     kinds = [k for k in KINDS_IN if k != ("files held open" if target == scene.config else "a file" if target.parent == Path("C:\\") else "")]
-    many = len(kinds) if len(calls) < 10 else 1
-    jobs = [(n, kinds[(n + i) % len(kinds)], (n // len(kinds) + i) % 2 == 1) for n in range(len(calls)) for i in range(many)]
-    for n, kind, soon in jobs if target == scene.shared else jobs[part::WORKERS]:
+    if target in (scene.empty, scene.marks):
+        kinds = [ITSELF]
+
+    def ways(n):
+        """One at each call, in turn: all of them, where there are many calls, would
+        take an hour. But sch deletes in remove, so each link at each call there."""
+        if len(calls) < 10:
+            return kinds
+        if command == ("remove",):
+            others = [k for k in kinds if k not in LINKS]
+            return [others[n // WORKERS % len(others)], *LINKS]
+        return [kinds[n % len(kinds)]]
+
+    jobs = [(n, kind, (n // len(kinds) + i) % 2 == 1) for n in range(len(calls)) for i, kind in enumerate(ways(n)) if target == scene.shared or n % WORKERS == part]
+    stuck = None
+    for n, kind, soon in jobs:
+        if n == stuck:
+            continue
         for args in ready:
             sch(*args)
+        if command == ("remove",):
+            names = scene.names(target)  # a copy has the time in its name
+        # An apply that makes a file there is seen where there is none yet.
+        scene.bait(names if command == ("remove",) or n // (2 * len(kinds)) % 2 else ())
         was, at, state, away = snapshot(), [0], [], []
 
         def act(program, call):
@@ -946,6 +1027,8 @@ def swap_runs(part, bob, scene, command, target, tried):
             state.append(bob.back(target))
         when = f"sch {command[0]}, {kind} in the place of {target} from call {n + 1} ({calls[n]}) " + ("to the next" if soon else "on")
         tried.setdefault((command[0], kind), []).append(state[0] if state else "not reached")
+        if state and state[0].startswith(STUCK):  # by sch, which has something open in there
+            stuck = n
         check(len(state) < 2 or not state[1], f"{when}: sch touches nothing of the other account", state)
         check(code in (0, 1) and "goroutine" not in text and (code == 0 or command == ("verify",) or "refused" in text), f"{when}: sch ends well or says what it refuses", (code, text[-1500:]))
         check(not (wrong := scene.harm(was)), f"{when}: no harm", "\n    ".join(wrong))
@@ -953,6 +1036,7 @@ def swap_runs(part, bob, scene, command, target, tried):
         now = snapshot()
         if command == ("verify",) or open_to_all:
             check(now == was, f"{when}: nothing changes", differences(was, now))
+            check(not open_to_all or not os.listdir(target), f"{when}: the folder stays empty")
             check(code == 1 or not open_to_all, f"{when}: sch refuses", text[-900:])
         if PENDING in now:
             check(code == 1 and "record" in text, f"{when}: a marker, and the reason for it", (code, text[-900:]))
@@ -963,21 +1047,23 @@ def swap_runs(part, bob, scene, command, target, tried):
         scene.over(when, said)
 
 
-def swapped(part, half, *_):
-    bob = Other()
-    scene, tried = Scene(part, bob), {}
-    for command in FIRST, ("remove",), ("verify",):
-        if half == "1":
-            swap_runs(int(part), bob, scene, command, scene.config, tried)
-        elif command != ("verify",):  # without Cargo, verify has no question about its folder
-            swap_runs(int(part), bob, scene, command, scene.cargo, tried)
-    if half == "0":
-        if int(part) < 2:
+def swapped(part, piece, *_):
+    bob, tried = Other(), {}
+    scene, part = Scene(part, bob), int(part)
+    if piece == "0":
+        for folder in scene.cargo, scene.open, scene.empty, scene.marks:
+            os.environ["CARGO_HOME"] = str(folder)
+            swap_runs(part, bob, scene, FIRST, folder, tried)
+    elif piece == "1":
+        for command in FIRST, ("verify",):
+            swap_runs(part, bob, scene, command, scene.config, tried)
+        if part < 2:  # without Cargo, verify has no question about its own folder
             bob.make(scene.shared)
-            swap_runs(int(part), bob, scene, ("verify",), scene.shared, tried)
+            swap_runs(part, bob, scene, ("verify",), scene.shared, tried)
             bob.unmake(scene.shared)
-        os.environ["CARGO_HOME"] = str(scene.open)
-        swap_runs(int(part), bob, scene, FIRST, scene.open, tried)
+    else:
+        for folder in scene.cargo, scene.config:
+            swap_runs(part, bob, scene, ("remove",), folder, tried)
     print("DONE " + json.dumps([[*k, v] for k, v in tried.items()]))
 
 
@@ -1064,6 +1150,10 @@ def stormed(part, *_):
     often it hits is luck. What counts as right is not."""
     bob = Other()
     scene = Scene(part, bob)
+    if int(part) % 2 == 0:
+        sch(*FIRST)
+        scene.bait(scene.names(scene.cargo))
+        sch("remove")
     bob.storm(str(scene.cargo), [str(scene.mine), str(scene.theirs)])
     codes, why, said, end = {}, {}, "", time.time() + 60
     while time.time() < end:
@@ -1090,15 +1180,15 @@ def stormed(part, *_):
 
 def as_people(what, count, seconds, *more):
     """Runs a part in some accounts, with another one that does what they ask."""
-    began = time.time()
+    began, name = time.time(), what + "".join(map(str, more))
     hide_tools()
     if not PARENT.exists():
         PARENT.mkdir()
-        # The usual list of C:\ProgramData.
-        only(PARENT, "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;CI;0x6;;;BU)")
+        # The list of C:\ProgramData (MEASURED): others may also write the attributes of what they did not make.
+        only(PARENT, "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;GA;;;CO)(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)")
     (SHARED / "out" / "port").unlink(missing_ok=True)
-    started = [Account(f"{what}-bob").start("hands")]
-    texts = finish([Account(f"{what}{i}").start(what, i, *more) for i in range(count)], seconds)
+    started = [Account(f"{name}-bob").start("hands")]
+    texts = finish([Account(f"{name}-{i}").start(what, i, *more) for i in range(count)], seconds)
     Other(b"q")
     finish(started, 20)
     lines = [l for t in texts for l in t.splitlines()]
@@ -1108,17 +1198,22 @@ def as_people(what, count, seconds, *more):
     return [json.loads(l[5:]) for l in lines if l.startswith("DONE ")]
 
 
-def swaps(half):
-    if half == 0:
+SWAPPED = ("apply",), ("apply", "verify"), ("remove",)  # in the pieces of swaps
+
+
+def swaps(piece):
+    if piece == 1:
         as_people("watched", len(COMMANDS), 300)
     tried = {}
-    for found in as_people("swapped", WORKERS, 1000, half):
+    for found in as_people("swapped", WORKERS, 1000, piece):
         for command, kind, results in found:
             tried.setdefault((command, kind), []).extend(results)
     for (command, kind), results in sorted(tried.items()):
         print(f"sch {command}, {kind}: {results.count('')} swaps;", {r[:90]: results.count(r) for r in sorted(set(results)) if r})
         check("" in results, f"the other account could swap: {command}, {kind}", set(results))
-    check(len(tried) >= 3 * len(KINDS_IN) - 3, "all was tried", sorted(tried))
+    for command in SWAPPED[piece]:
+        check(len([k for k in KINDS_IN if (command, k) in tried]) >= len(KINDS_IN) - 1, f"all was tried with {command}", sorted(tried))
+    check((piece == 0) == (("apply", ITSELF) in tried), "an empty folder was made a junction", sorted(tried))
 
 
 def storm():
