@@ -109,8 +109,9 @@ var (
 	betweenCheckAndWrite = func() {}
 )
 
-// sch names: "sch" or a release file name such as sch-linux-amd64.
-var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?$`)
+// sch names: "sch" or a release file name such as sch-linux-amd64, also with the
+// number that a browser gives to a second download: "sch-windows-amd64 (1).exe".
+var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?( ?\([0-9]+\)(\.exe)?)?$`)
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	argv0 := "sch"
@@ -558,13 +559,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 					refuse(err)
 				}
 				return
-			}
-			if onWindows {
-				dirs := []string{f.scopes.home, f.scopes.recordDir}
-				for _, s := range p.Steps {
-					dirs = append(dirs, filepath.Dir(s.Dest))
-				}
-				sweepLeftovers(r, ex.Policy, dirs)
 			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
