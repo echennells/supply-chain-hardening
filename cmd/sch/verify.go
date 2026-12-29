@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	filepath "path"
 	"slices"
@@ -134,7 +133,6 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			opts.Home = hs.dir
 			opts.JVMHome = hs.jvm
 			opts.WorkDir = probe.UserWorkDir()
-			opts.Variables = variableStore()
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}
@@ -151,6 +149,9 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		}
 	} else if !quiet {
 		verify.FormatTable(stdout, rep, verify.FormatOptions{Verbose: verbose, Strict: strict, FailOn: failOn})
+		if name := wslFolder(opts.WorkDir); name != "" {
+			fmt.Fprintf(stdout, "\nThis folder is in the WSL distribution %s. The rows are about the tools of Windows.\nFor the tools of %s, run the sch of Linux in it.\n", name, name)
+		}
 	}
 	return rep.ExitCode(strict, failOn)
 }
@@ -417,7 +418,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 	// Check whether at least one non-refused, non-CreateOnly-kept file step
 	// succeeded before creating supply-chain-hardening/record.json.
 	succeeded, changes := recordedSteps(ex, p, userRs, rootOwnedFile)
-	if succeeded == 0 && len(f.scopes.variables) == 0 {
+	if succeeded == 0 {
 		return "", nil
 	}
 
@@ -482,10 +483,6 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		}
 		rec.Order = append(rec.Order, prevRec.Order...)
 		rec.CreatedDirs = append(rec.CreatedDirs, prevRec.CreatedDirs...)
-		rec.Variables = prevRec.Variables
-	}
-	if f.scopes.variables != nil {
-		rec.Variables = f.scopes.variables
 	}
 
 	for i, s := range p.Steps {
@@ -570,7 +567,6 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 	// request time even when this record already has the correct hashes.
 	if !changes && hasPrev && prevRec.Intent.SamePolicy(&wantIntent) &&
 		recordFilesEqual(prevRec.Files, rec.Files) &&
-		maps.EqualFunc(prevRec.Variables, rec.Variables, root.VariableEntry.Equal) &&
 		slices.Equal(prevRec.Order, rec.Order) &&
 		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) && meta.Info.Perm() == userRecordMode {
 		return "", nil
@@ -657,4 +653,16 @@ func narrowUserRecordDir(h *trust.Handle, euid int) error {
 
 func recordFilesEqual(a, b map[string]root.RecordEntry) bool {
 	return root.RecordFilesEqual(a, b)
+}
+
+// wslFolder is the WSL distribution that dir, a folder as Windows names it, is
+// in, or "".
+func wslFolder(dir string) string {
+	for _, share := range []string{`\\wsl.localhost\`, `\\wsl$\`} {
+		if len(dir) > len(share) && strings.EqualFold(dir[:len(share)], share) {
+			name, _, _ := strings.Cut(dir[len(share):], `\`)
+			return trust.Quote(name)
+		}
+	}
+	return ""
 }
