@@ -1,1 +1,2 @@
-python -B try/misc.py C:\sch\sch.exe; $global:LASTEXITCODE = 0
+$env:PYTHONUTF8="1"
+python -B try/try.py
