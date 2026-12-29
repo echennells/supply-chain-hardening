@@ -467,6 +467,15 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		if now.Kind != safefs.Regular || !now.Info.SameFile(meta.Info) || now.SHA256 != prev {
 			return refused(errors.New("record changed during removal. Review the installation before retrying"))
 		}
+		if onWindows {
+			dirs := []string{home, recDir}
+			for dest := range rec.Files {
+				if !confineHome || underHome(home, dest) {
+					dirs = append(dirs, filepath.Dir(dest))
+				}
+			}
+			sweepLeftovers(r, pol, dirs)
+		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
 	labelFor := func(dry bool) func(safefs.Outcome) string {

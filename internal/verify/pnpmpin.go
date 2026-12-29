@@ -107,10 +107,10 @@ func pnpmRange(text string) (out []span, ok bool) {
 // pnpm-workspace.yaml above, else the nearest. pnpm 11 and later take
 // devEngines before packageManager, pnpm 10 does not read it.
 func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
-	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
+	if c.projects == nil || !strings.HasPrefix(c.projects.WorkDir, "/") {
 		return "", "", nil
 	}
-	dir, near, there := filepath.Clean(c.projects.SearchFrom), "", func(p string) bool {
+	dir, near, there := filepath.Clean(c.projects.WorkDir), "", func(p string) bool {
 		_, err := c.opts.Resolver.Peek(p, 0)
 		return err == nil
 	}
@@ -185,11 +185,11 @@ var inPackage = regexp.MustCompile(`/node_modules/(?:@[^/]*/)?[^@/][^/]*$`)
 // loadSpecAndEnv): packageManager of the nearest package.json that has one,
 // else devEngines of the topmost package.json, a range too.
 func (c *runCtx) corepackAsked(tool string) (text, file string, err error) {
-	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") || c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0" {
+	if c.projects == nil || !strings.HasPrefix(c.projects.WorkDir, "/") || c.env["COREPACK_ENABLE_PROJECT_SPEC"] == "0" {
 		return "", "", nil
 	}
 	var engines json.RawMessage
-	dir := filepath.Clean(c.projects.SearchFrom)
+	dir := filepath.Clean(c.projects.WorkDir)
 	for range 64 {
 		if !inPackage.MatchString(dir) {
 			p := filepath.Join(dir, "package.json")
