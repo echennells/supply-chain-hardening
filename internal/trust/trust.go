@@ -312,6 +312,11 @@ type Resolver struct {
 	idmapCache        map[idmapKey]idmapEntry
 	outsideAccepted   map[string]bool
 	outsideUnverified map[string]bool
+
+	drivesOnce sync.Once
+	drives     []string // see WindowsDrive
+	folderMu   sync.Mutex
+	folders    map[string]map[string]bool // see notOnDrive
 }
 
 // OutsideAcceptedDirs returns sorted paths accepted under decision 17/21 after
@@ -580,16 +585,12 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				return nil, "", err
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
-			// Windows has rights on a link (linksHaveRights).
 			if !p.owns(linfo.UID) {
 				reason := "a link not owned by " + systemName
 				if p.uid > 0 {
 					reason = "a link owned by neither " + systemName + " nor " + accountName(p.uid)
 				}
 				return nil, "", refuse(path, reason, linfo)
-			}
-			if linksHaveRights && linfo.Mode&0o022 != 0 {
-				return nil, "", refuse(path, "a link that others can change", linfo)
 			}
 			links++
 			if links > MaxLinks {
@@ -715,6 +716,9 @@ func (r *Resolver) statJudge(f frame, p Policy) (Info, error) {
 		return Info{}, failed(f.path, "cannot be examined", err)
 	}
 	info := StatInfo(&st)
+	if r.WindowsDrive(f.path) {
+		return info, refuse(f.path, "on a drive of Windows, whose real access rights WSL does not show", info)
+	}
 	if err := p.Judge(f.path, info); err != nil && !r.checkOutsideIDMap(f.fd, f.path, info, p) {
 		return info, err
 	}

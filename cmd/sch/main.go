@@ -104,6 +104,7 @@ var (
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
 	runProbe      = probe.Run
+	canRename     = safefs.CanRename
 	// betweenCheckAndWrite runs after both halves' checks passed and before
 	// the user half writes (a test changes a file there, S3C2R2-7).
 	betweenCheckAndWrite = func() {}
@@ -400,6 +401,16 @@ func cmdApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return both(f, stdin, stdout, stderr, false)
 }
 
+// cannotRename reports a kernel on which sch can write no file (safefs.CanRename).
+func cannotRename(r *trust.Resolver, euid int) bool {
+	top, err := r.OpenDir("/", trust.User(euid))
+	if err != nil {
+		return false
+	}
+	defer top.Close()
+	return canRename(top) != nil
+}
+
 // both runs the user half, then the root half.
 func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) int {
 	euid := unix.Geteuid()
@@ -429,6 +440,12 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		return 1
 	}
 	defer r.Close()
+	if cannotRename(r, euid) {
+		// Otherwise the preflight finds nothing wrong, and the apply asks
+		// for the password first and is then refused.
+		fmt.Fprintln(stderr, "sch: this kernel cannot rename a file without replacing another one, and sch writes no file without that. This is so in WSL 1; sch works in WSL 2. Nothing was changed.")
+		return 1
+	}
 
 	p, ex, pr, notes, err := userHalf(r, f, stdin)
 	if err != nil {
@@ -558,13 +575,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 					refuse(err)
 				}
 				return
-			}
-			if onWindows {
-				dirs := []string{f.scopes.home, f.scopes.recordDir}
-				for _, s := range p.Steps {
-					dirs = append(dirs, filepath.Dir(s.Dest))
-				}
-				sweepLeftovers(r, ex.Policy, dirs)
 			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
@@ -1409,6 +1419,12 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	if compOutside {
 		configNotes = append(configNotes, "active Composer configuration skipped because its directory is outside HOME. Only the base file is in scope")
 	}
+	if pr.CargoHome != "" && !allowDir(pr.CargoHome) {
+		configNotes = append(configNotes, "Cargo gets no settings in this session, because CARGO_HOME names a folder outside HOME. ~/.cargo is for sessions without it")
+	}
+	if pr.XDGConfigHome != "" && !allowDir(pr.XDGConfigHome) {
+		configNotes = append(configNotes, "pnpm, Bun and other tools that follow XDG_CONFIG_HOME get no settings in this session, because it names a folder outside HOME. ~/.config is for sessions without it")
+	}
 	if allowDir(pipDir) {
 		twoPlaces("pip", pipDir, otherPip, func(dir, sessions string) {
 			addWrite(filepath.Join(dir, pipFile), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening"+sessions, false)
@@ -1628,6 +1644,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		// walk (no exec) would close most of the gap, at the cost of a list
 		// of paths root reads.
 		notes = append(notes, rootNpmVersionNote, rootToolFilesNote)
+		if len(r.WindowsDrives()) > 0 {
+			notes = append(notes, rootInWSLNote)
+		}
 	}
 	return &plan.Plan{Schema: plan.Schema, Steps: steps}, notes, nil
 }
@@ -1641,6 +1660,12 @@ const rootNpmVersionNote = "npm version not known: sch runs no tool as root, so 
 // none of them, wherever its home is, and says so (review 1 of v3/env-fixes,
 // EF1-4).
 const rootToolFilesNote = "maven, gradle and nuget: sch runs no tool as root, so it does not look for them, and their per-user files are not written"
+
+// rootInWSLNote is all that sch says to root about the tools that WSL takes
+// from Windows. For another account probe.copiesOfWindows names them, from the
+// PATH of the session, which sch does not read as root.
+const rootInWSLNote = "in WSL, npm or another tool can be the copy of Windows, which reads nothing that sch writes here. sch does not look for that as root. " +
+	"If command -v npm shows a path on a drive of Windows, such as /mnt/c, it is that copy. sch verify, run as an ordinary account, checks each tool"
 
 func countAllRefused(rs []report.Result) int {
 	n := 0
