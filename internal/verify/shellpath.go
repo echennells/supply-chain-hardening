@@ -28,7 +28,13 @@ type pathEntry struct {
 	// for an empty, relative or ".." entry, which verify never searches.
 	clean   string
 	project bool // decision 66's project directory
+	here    bool // Windows: the working folder, see looksHereFirst
 }
+
+const (
+	fromProject = "from a project directory"
+	fromHere    = fromProject + " (the Command Prompt, which also runs each .cmd file, looks in the folder you are in before PATH)"
+)
 
 // readSessionPath splits the session's PATH into the entries the shell
 // searches, and marks each project directory (decision 66).
@@ -42,7 +48,7 @@ func (c *runCtx) readSessionPath() {
 		wd = c.opts.WorkDir
 	}
 	if c.looksHereFirst() && wd != "" {
-		c.pathEntries = append(c.pathEntries, pathEntry{dir: wd, project: true})
+		c.pathEntries = append(c.pathEntries, c.hereEntry(wd, raw))
 	}
 	for _, e := range strings.Split(raw, ":") {
 		switch {
@@ -97,7 +103,14 @@ func (c *runCtx) shellHit(name string, skip map[string]bool) (int, string, trust
 		if e.dir == "" {
 			return i, "", trust.Peeked{}
 		}
-		for _, p := range probe.ProgramFiles(strings.TrimSuffix(e.dir, "/") + "/" + name) {
+		p := strings.TrimSuffix(e.dir, "/") + "/" + name
+		if e.here && e.project {
+			if p, f, ok := c.startsHere(p); ok {
+				return i, p, f
+			}
+			continue
+		}
+		for _, p := range probe.ProgramFiles(p) {
 			if f, ok := c.shellFile(p, 0); ok && f.Exec {
 				return i, p, f
 			}
@@ -111,8 +124,11 @@ func (c *runCtx) shellHit(name string, skip map[string]bool) (int, string, trust
 // paths. Decision 67: only a project directory stops it, not who else could
 // write the directory or the file.
 func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string) {
+	if c.pathEntries[i].here && c.pathEntries[i].project {
+		return fromHere, "", ""
+	}
 	if c.pathEntries[i].project || c.projectDir(filepath.Dir(f.Path)) {
-		return "from a project directory", "", ""
+		return fromProject, "", ""
 	}
 	return "", p, c.runPath(p, f)
 }
@@ -142,10 +158,7 @@ func (c *runCtx) runPath(p string, f trust.Peeked) string {
 
 // d66Detail is a gate row's detail where verify does not ask a tool.
 func d66Detail(what, where string) string {
-	if where == "from a project directory" {
-		if goosWindows {
-			where += " (the Command Prompt, which also runs each .cmd file, looks in the folder you are in before PATH)"
-		}
+	if where == fromProject || where == fromHere {
 		return "the shell would run " + what + " " + where + "; verify does not run project code (decision 66)"
 	}
 	return "the shell would run " + what + " " + where + "; verify does not ask a different copy instead (decision 66)"

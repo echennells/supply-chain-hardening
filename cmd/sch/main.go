@@ -1364,8 +1364,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
 	otherHome := ""
-	if allowDir(pr.Places.Home) && !sameUserDirectory(r, pol, home, pr.Places.Home) {
-		otherHome = pr.Places.Home
+	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
+		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
+	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}
 
@@ -1754,6 +1757,21 @@ func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
 	}
 	h.Close()
 	return true
+}
+
+// canHold reports whether files of the account can go to dir, or to a new folder
+// of that name.
+func canHold(r *trust.Resolver, pol trust.Policy, dir string) bool {
+	for ; ; dir = filepath.Dir(dir) {
+		h, err := r.OpenDir(dir, pol)
+		if err == nil {
+			h.Close()
+			return true
+		}
+		if !errors.Is(err, unix.ENOENT) || dir == "/" || dir == "." {
+			return false
+		}
+	}
 }
 
 // composerConfigDirs implements files/user-config.sh's ucf_composer_base and
