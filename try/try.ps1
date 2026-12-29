@@ -1,4 +1,4 @@
-python -B try/weak2.py inplace
+python -B try/weak2.py nosweep
 go vet ./internal/safefs ./internal/sys ./cmd/sch
 go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\weak.exe ./cmd/sch
 "build exit $LASTEXITCODE"
