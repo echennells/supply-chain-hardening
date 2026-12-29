@@ -5,8 +5,8 @@ package safefs
 import (
 	"errors"
 	"fmt"
+	"strings"
 
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,12 +25,13 @@ func renameNoReplace(olddirfd int, oldname string, newdirfd int, newname string)
 	return err
 }
 
-// CanRename is an error where the kernel has no renameat2 at all, as in WSL 1
-// (MEASURED with WSL 3.0.5), so that sch says so before it does anything. The
-// empty names are none that the kernel could rename.
-func CanRename(dir *trust.Handle) error {
-	if err := renameNoReplace(dir.Fd(), "", dir.Fd(), ""); errors.Is(err, unix.ENOSYS) {
-		return err
-	}
-	return nil
+// OnWSL1 reports WSL 1, whose kernel has no renameat2 at all (MEASURED with WSL
+// 3.0.5), so that sch says so before it does anything. The name of the kernel
+// tells it: root makes no call that would change a file only to see it fail.
+func OnWSL1() bool {
+	var u unix.Utsname
+	return unix.Uname(&u) == nil && wsl1(unix.ByteSliceToString(u.Release[:]))
 }
+
+// wsl1: 4.4.0-26100-Microsoft is WSL 1, 6.18.58.1-microsoft-standard-WSL2 is not.
+func wsl1(release string) bool { return strings.HasSuffix(release, "-Microsoft") }

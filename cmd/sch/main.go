@@ -104,7 +104,7 @@ var (
 	runRootHelper = sudoRootApply
 	nowUTC        = defaultNowUTC
 	runProbe      = probe.Run
-	canRename     = safefs.CanRename
+	onWSL1        = safefs.OnWSL1 // where sch can write no file
 	// betweenCheckAndWrite runs after both halves' checks passed and before
 	// the user half writes (a test changes a file there, S3C2R2-7).
 	betweenCheckAndWrite = func() {}
@@ -411,16 +411,6 @@ func cmdApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return both(f, stdin, stdout, stderr, false)
 }
 
-// cannotRename reports a kernel on which sch can write no file (safefs.CanRename).
-func cannotRename(r *trust.Resolver, euid int) bool {
-	top, err := r.OpenDir("/", trust.User(euid))
-	if err != nil {
-		return false
-	}
-	defer top.Close()
-	return canRename(top) != nil
-}
-
 // both runs the user half, then the root half.
 func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) int {
 	euid := unix.Geteuid()
@@ -450,7 +440,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		return 1
 	}
 	defer r.Close()
-	if cannotRename(r, euid) {
+	if onWSL1() {
 		// Otherwise the preflight finds nothing wrong, and the apply asks
 		// for the password first and is then refused.
 		fmt.Fprintln(stderr, "sch: this kernel cannot rename a file without replacing another one, and sch writes no file without that. This is so in WSL 1; sch works in WSL 2. Nothing was changed.")

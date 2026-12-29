@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"runtime"
 	"slices"
@@ -21,14 +20,9 @@ func TestKernelWithoutRename(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)
-	defer func(saved func(*trust.Handle) error) { canRename = saved }(canRename)
+	defer func(saved func() bool) { onWSL1 = saved }(onWSL1)
 	for _, bad := range []bool{false, true} {
-		canRename = func(*trust.Handle) error {
-			if bad {
-				return errors.New("function not implemented")
-			}
-			return nil
-		}
+		onWSL1 = func() bool { return bad }
 		for _, cmd := range []string{"preflight", "apply"} {
 			if cmd == "apply" && !bad {
 				continue
@@ -49,13 +43,13 @@ func TestRemoveWithoutRename(t *testing.T) {
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)
-	defer func(saved func(*trust.Handle) error) { canRename = saved }(canRename)
+	defer func(saved func() bool) { onWSL1 = saved }(onWSL1)
 	before := tr.Snapshot()
 	if code, out, errs := runSch("", "sch", "apply"); code != 0 {
 		t.Fatalf("apply: %d\n%s%s", code, out, errs)
 	}
 	applied := tr.Snapshot()
-	canRename = func(*trust.Handle) error { return errors.New("function not implemented") }
+	onWSL1 = func() bool { return true }
 	for _, how := range [][]string{nil, {"--dry-run"}, {"--home-only"}, {"--forget=/etc/npmrc"}} {
 		code, out, errs := runSch("", append([]string{"sch", "remove"}, how...)...)
 		if code != 1 || out != "" || !strings.Contains(errs, "Nothing was changed.") || !strings.Contains(errs, "wsl --export NAME copy.tar") || !strings.Contains(errs, "wsl --set-version NAME 2") {
@@ -63,7 +57,7 @@ func TestRemoveWithoutRename(t *testing.T) {
 		}
 		tr.SameSnapshot(applied)
 	}
-	canRename = func(*trust.Handle) error { return nil }
+	onWSL1 = func() bool { return false }
 	if code, out, errs := runSch("", "sch", "remove"); code != 0 {
 		t.Errorf("remove: %d\n%s%s", code, out, errs)
 	}

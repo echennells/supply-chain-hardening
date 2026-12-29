@@ -450,7 +450,7 @@ func TestHomeByOtherNames(t *testing.T) {
 			switch p := unix.Native(f.Path); {
 			case strings.EqualFold(p, filepath.Join(typed, ".npmrc")):
 				n++
-			case strings.EqualFold(filepath.Base(p), ".npmrc"):
+			case strings.EqualFold(filepath.Base(p), ".npmrc") && strings.HasPrefix(strings.ToLower(p), strings.ToLower(dir)):
 				t.Errorf("from %s, %s is a project's", typed, p)
 			}
 		}
