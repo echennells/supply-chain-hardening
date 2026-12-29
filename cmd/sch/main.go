@@ -1476,7 +1476,11 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	}
 
 	if otherHome != "" {
-		addGemrc(filepath.Join(otherHome, ".gemrc"), " for sessions with HOME")
+		dest := filepath.Join(otherHome, ".gemrc")
+		if own := filepath.Join(otherHome, ".config", "gem", "gemrc"); !there(dest) && there(own) {
+			dest = own
+		}
+		addGemrc(dest, " for sessions with HOME")
 	}
 
 	// 9. Cargo (<CARGO_HOME>/config.toml + cooldown.toml).

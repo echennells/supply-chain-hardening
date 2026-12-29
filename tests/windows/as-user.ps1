@@ -31,6 +31,9 @@ Set-Location C:\t
 New-Item -ItemType Directory C:\.cargo, C:\ProgramData\pip | Out-Null
 "[registry]`nglobal-min-publish-age = '0 hours'" | Set-Content C:\.cargo\config.toml
 "[install]`nuploaded-prior-to = 2099-01-01" | Set-Content C:\ProgramData\pip\pip.ini
+New-Item -ItemType Directory C:\ProgramData\uv | Out-Null
+"exclude-newer = '2099-01-01'" | Set-Content C:\ProgramData\uv\uv.toml
+"---`n:sources:`n- https://gems.example.test/" | Set-Content C:\ProgramData\gemrc
 "@ | Set-Content C:\t\go.ps1
 icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
 $before = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName
@@ -40,9 +43,12 @@ Get-Content C:\t\out.txt
 $new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName | Where-Object { $_ -notin $before }
 if ($new) { "FAILED  something new in the caller's folders: $new"; exit 1 }
 foreach ($line in '^exit 0', '^refused: True') { if (-not (Select-String -Quiet $line C:\t\out.txt)) { "FAILED  no line $line"; exit 1 } }
+python -m venv $HOME\uv; & $HOME\uv\Scripts\python -m pip install -q uv==0.13.15
+$env:PATH += ";$HOME\uv\Scripts"
 & $Sch apply | Select-Object -Last 1
 $rows = (& $Sch verify --json | ConvertFrom-Json).rows
-foreach ($want in @('cargo publish-age gate', 'C:\.cargo\config.toml'), @('pip native age gate', 'C:\ProgramData\pip\pip.ini')) {
+foreach ($want in @('cargo publish-age gate', 'C:\.cargo\config.toml'), @('pip native age gate', 'C:\ProgramData\pip\pip.ini'),
+  @('uv age gate', 'C:\ProgramData\uv\uv.toml'), @('bundler publish-age gate', 'C:\ProgramData\gemrc')) {
   $row = $rows | Where-Object protection -eq $want[0]
   "$($row.status) $($row.protection): $($row.detail)"
   if ($row.status -ne 'GAP' -or -not $row.detail.Contains($want[1])) { "FAILED  verify does not name $($want[1])"; exit 1 }

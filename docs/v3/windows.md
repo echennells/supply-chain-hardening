@@ -1,0 +1,92 @@
+# sch on Windows
+
+On Windows `sch` protects the account that runs it. Nothing is written for all
+accounts yet, so no administrator is needed. A window that was opened as
+administrator changes nothing about that: `sch` still writes only the files of
+the account.
+
+Run these commands in the terminal where you use the tools, in PowerShell,
+the Command Prompt or Git Bash.
+
+```powershell
+.\sch.exe preflight
+.\sch.exe apply
+.\sch.exe verify
+.\sch.exe remove
+```
+
+`preflight` shows what `apply` would do. `remove` puts back what was there.
+
+## Where the settings go
+
+| Tool | File |
+|---|---|
+| npm, Deno | `%USERPROFILE%\.npmrc`, and npm's own global file where the account owns it |
+| pnpm | `%LOCALAPPDATA%\pnpm\config\config.yaml` and `rc` |
+| Yarn 4 | `%USERPROFILE%\.yarnrc.yml` |
+| Bun | `%USERPROFILE%\.bunfig.toml` |
+| pip | `%APPDATA%\pip\pip.ini` |
+| uv | `%APPDATA%\uv\uv.toml` |
+| Poetry | `%APPDATA%\pypoetry\config.toml` |
+| Bundler, RubyGems | `%USERPROFILE%\.bundle\config` and `.gemrc` |
+| Cargo | `%USERPROFILE%\.cargo\config.toml` and `cooldown.toml` |
+| Composer | `%APPDATA%\Composer\config.json` |
+| Go | `%APPDATA%\go\env` |
+| Maven, Gradle | `%USERPROFILE%\.m2\settings.xml` and `.gradle\init.d` |
+| NuGet | `%APPDATA%\NuGet\NuGet.Config` |
+
+Git Bash and some company networks set a `HOME` that differs from
+`%USERPROFILE%`. npm, Bundler and RubyGems follow it, so `apply` in such a
+session writes their files there as well.
+
+`sch` keeps its record in `%USERPROFILE%\.config\supply-chain-hardening`.
+Inside the record a path is written `/C/Users/ann`, which is `C:\Users\ann`.
+
+NuGet's file starts with `<clear />`, as on the other systems. On a machine with
+Visual Studio this also leaves out its source "Microsoft Visual Studio Offline
+Packages".
+
+## Who can change a file
+
+The rule is the one of Linux and macOS: `sch` reads settings, starts programs
+and writes files only where no other ordinary account can change them. It reads
+the owner and the access list for that. The system, the Administrators group,
+TrustedInstaller and the domain's administrators count as root does elsewhere.
+A file that the Administrators group owns counts as the account's own if the
+account is a member.
+
+A new folder directly in `C:\` can be changed by every account. If a tool is
+installed in one, for example `C:\Python314` or `C:\tools`, `apply` does not
+start it. pip and uv can then get their wait as a fixed date, and `apply` says so.
+`verify` does ask such a tool, because your terminal would run it too.
+
+New files are private to the account, the system and the administrators where
+the folder would let others in. A file that is replaced keeps its access list.
+
+## What verify looks at besides
+
+Every account can put files in two places that tools read for all accounts:
+
+- `C:\.cargo\config.toml`, which Cargo reads for each project on that drive
+  before your own settings.
+- `C:\ProgramData\pip\pip.ini`, `C:\ProgramData\uv\uv.toml` and
+  `C:\ProgramData\gemrc`.
+
+`verify` shows a GAP that names the file if another account made one.
+
+Python from the Microsoft Store can have a `pip.ini` of its own below
+`%LOCALAPPDATA%\Packages`. It then reads only that one. `verify` asks pip for
+the value and not only the file, so it shows a GAP there.
+
+## Not there yet
+
+- Settings for all accounts, and variables such as `COMPOSER_SKIP_SCRIPTS`.
+  The row "composer lifecycle scripts blocked" is therefore a GAP.
+- Podman's settings.
+- Checks on Windows 10, on a home folder on a network share and on a drive
+  without access lists (FAT, exFAT).
+
+## Tests
+
+The workflow `.github/workflows/windows.yml` runs on Windows Server 2025 (x64)
+and Windows 11 (ARM). See [TESTS.md](../../TESTS.md#windows).

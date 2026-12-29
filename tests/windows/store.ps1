@@ -15,16 +15,16 @@ Check ($row.status -eq 'N/A') 'a stand-in counts as no Python'
 winget install --id 9NCVDN91XZQP --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity | Select-Object -Last 1
 python -m pip --version
 if ($LASTEXITCODE) { 'the Store gives no Python on this machine'; exit 1 }
-python -m pip install -q --user pip==26.3.1
+python -m pip install -q --user pip==26.3.1 2>&1 | Out-Null
+python -m pip config set global.retries 3
+Get-ChildItem "$env:LOCALAPPDATA\Packages" -Recurse -Filter pip.ini -ErrorAction SilentlyContinue | ForEach-Object { "its own: $($_.FullName)"; $script:own = $_.FullName }
+Check ([bool]$own) 'pip of the Store writes a file of its own where there was none'
 & $Sch apply | Select-Object -Last 1
 Row 'after apply'
-Check ($row.status -eq 'OK') 'the Store Python reads the file of sch'
-python -m pip config set global.retries 3
-Get-ChildItem "$env:LOCALAPPDATA\Packages" -Recurse -Filter pip.ini -ErrorAction SilentlyContinue | ForEach-Object { "its own: $($_.FullName)" }
-Row 'after pip config set'
-& $Sch remove | Select-Object -Last 1
-python -m pip config set global.retries 4
-& $Sch apply | Select-Object -Last 1
-Row 'apply after pip made its own file'
 Check ($row.status -eq 'GAP' -and $row.detail.Contains('Microsoft Store')) 'verify says that this Python reads another file'
+Remove-Item $own
+Row 'without that file'
+Check ($row.status -eq 'OK') 'the Store Python reads the file of sch'
+& $Sch remove | Select-Object -Last 1
+Check ($LASTEXITCODE -eq 0) 'remove ends well'
 exit $failed

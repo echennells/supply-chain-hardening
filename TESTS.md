@@ -50,6 +50,22 @@ actual resolutions at four minimum waits, lock reuse, missing timestamps,
 project and dependency scripts, source builds and tool-specific controls in disposable environments. Its expectations
 include documented limitations and unsupported versions.
 
+## Windows
+
+The [Windows workflow](.github/workflows/windows.yml) runs in real accounts of
+machines that are thrown away. Do not run these scripts anywhere else.
+
+- `go test` on the packages that judge and write files.
+- `tests/windows/roundtrip.py`: preflight, apply, a second apply, verify and
+  remove, as an administrator and as an ordinary account. Afterwards every file
+  and access list must be as it was.
+- `tests/windows/as-user.ps1`: settings that another account planted must show in
+  verify.
+- `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
+  apply there must be no gap that the version does not explain. Then each
+  setting is removed, shortened or turned round, and verify must say so.
+- `tests/windows/store.ps1`: Python from the Microsoft Store.
+
 ## GitHub Actions
 
 | Workflow | Coverage |
@@ -57,6 +73,7 @@ include documented limitations and unsupported versions.
 | [Package selection](.github/workflows/selection.yml) | [Offline fixtures](tests/offline/README.md) for uv, pip and Composer, the [Linux version matrix](tests/offline/matrix/README.md) and native uv on macOS |
 | [Go](.github/workflows/go.yml) | Dependencies, formatting, vet, race tests, native macOS and reproducible builds |
 | [Installation and removal](.github/workflows/endstate.yml) | State after application and removal on Linux and macOS |
+| [Windows](.github/workflows/windows.yml) | Personal installation on Windows Server 2025 (x64) and Windows 11 (ARM) |
 | [Privilege separation](.github/workflows/privsep.yml) | Privileged operations, harness checks and the [environment scenarios](tests/env/README.md) |
 
 A push to a candidate branch and a manual run can select different jobs.

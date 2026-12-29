@@ -467,21 +467,25 @@ func (c *runCtx) ownFilesOnWindows(set sources.Set) (out []string) {
 	return out
 }
 
-// openFolders: Cargo looks for its settings in each folder above a project, up
-// to the top of the drive. Every account can make a folder there, and then
-// decides for the others (MEASURED).
-var openFolders = []struct {
-	row, tool string
-	files     []string
-}{
-	{"cargo publish-age gate", "cargo", []string{".cargo/config", ".cargo/config.toml"}},
-}
-
-// checkOpenFolders names such files at the top of the drives of the home folder
-// and of the working folder, if another account could have made them.
+// checkOpenFolders names settings of a tool that another account could have made
+// for this one. Cargo looks in each folder above a project, up to the top of the
+// drive, and every account can make a folder there and files in it (MEASURED).
+// So the drives of the home folder and of the working folder count. RubyGems
+// reads a file for all accounts, where every account can make one. pip and uv
+// have such a file too, which their own checks judge.
 func (c *runCtx) checkOpenFolders() {
 	if !goosWindows {
 		return
+	}
+	others := func(p string) bool {
+		if c.kindOnWindows(p) == safefs.Missing {
+			return false
+		}
+		h, err := c.opts.Resolver.OpenFile(p, c.opts.Policy)
+		if err == nil {
+			h.Close()
+		}
+		return err != nil
 	}
 	var tops []string
 	for _, p := range []string{c.opts.Home, c.opts.WorkDir} {
@@ -490,18 +494,13 @@ func (c *runCtx) checkOpenFolders() {
 		}
 	}
 	for _, top := range tops {
-		for _, o := range openFolders {
-			for _, f := range o.files {
-				p := filepath.Join(top, f)
-				if c.kindOnWindows(p) == safefs.Missing {
-					continue
-				}
-				if h, err := c.opts.Resolver.OpenFile(p, c.opts.Policy); err == nil {
-					h.Close()
-					continue
-				}
-				c.limitGate(o.row, StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and "+o.tool+" reads it for each project on that drive, before your own settings")
+		for _, f := range []string{".cargo/config", ".cargo/config.toml"} {
+			if p := filepath.Join(top, f); others(p) {
+				c.limitGate("cargo publish-age gate", StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and cargo reads it for each project on that drive, before your own settings")
 			}
 		}
+	}
+	if p := systemData("gemrc"); others(p) {
+		c.limitGate("bundler publish-age gate", StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and gem takes from it what your own settings do not say, such as the server for packages")
 	}
 }
