@@ -16,6 +16,7 @@ text = (HERE / "same.py").read_text(encoding="utf-8")
 for old, new in (('Path("C:/tools/same")', 'Path(os.environ["USERPROFILE"]) / "m/tools"'), ('Path("C:/p")', 'Path(os.environ["USERPROFILE"]) / "m/p"'),
                  # only what a window has that a person opens
                  ("CLEAN = {k: v for k, v in os.environ.items()\n         if not re.match(r\"", "KEEP = r\"" + KEEP + "\"\nCLEAN = {k: v for k, v in os.environ.items()\n         if re.fullmatch(KEEP, k) and not re.match(r\""),
+                 ('            if not ok:\n', '            print(*("   . " + l for l in out.splitlines() if l.startswith("verify:")), sep="\\n", flush=True)\n            if not ok:\n'),
                  ('out.splitlines()[-9:]', '[l for l in out.splitlines() if "^^^" not in l][-14:]'),
                  # sch writes Poetry's settings where Windows says, in the one real profile.
                  ("ThreadPoolExecutor(4)", 'ThreadPoolExecutor(1 if "poetry" in str(cases) else 4)')):
