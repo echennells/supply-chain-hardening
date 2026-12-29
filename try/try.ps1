@@ -1,6 +1,8 @@
-python -B try/change.py
-git diff --stat
+git fetch -q --depth 1 origin f7f28243a296fde8f160ff7646336ecfe93133d5
+git worktree add -q C:\earlier FETCH_HEAD
+Push-Location C:\earlier
 $env:CGO_ENABLED = '0'
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch-changed\sch.exe ./cmd/sch
-python -B try/six.py C:\sch-changed\sch.exe C:\sch\sch.exe
-go test -count=1 ./internal/trust ./internal/sys ./internal/probe 2>&1 | Select-Object -Last 8
+go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch-earlier\sch.exe ./cmd/sch
+Pop-Location
+Get-ChildItem C:\sch, C:\sch-earlier | ForEach-Object Name
+python -B try/seven.py C:\sch\sch.exe C:\sch-earlier\sch.exe
