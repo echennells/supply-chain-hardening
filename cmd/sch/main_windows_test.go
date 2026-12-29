@@ -156,7 +156,7 @@ func TestDriveThatIsAway(t *testing.T) {
 			t.Errorf("%v without the drive: %d\n%s%s", args, code, out, errs)
 		}
 	}
-	if tr.Exists(ann + "/.cargo/config.toml") || !tr.Exists("/away/ann/cargo/config.toml") {
+	if tr.Exists(ann+"/.cargo/config.toml") || !tr.Exists("/away/ann/cargo/config.toml") {
 		t.Error("the wrong files are gone")
 	}
 	move("/away", "/D")

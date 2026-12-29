@@ -104,7 +104,7 @@ def honest(what, found, tools=(), **more):
     """Where verify says OK, the tool itself must report the setting in this session. These tools must do so in any case."""
     for row, command, want in ((NPM, "npm config get min-release-age", "2"), (PNPM, "pnpm config get minimumReleaseAge", "2880"), (PIP, "pip config get global.uploaded-prior-to", "P2D")):
         if row in tools or found.get(row, {}).get("status") == "OK":
-            said = run("cmd", "/c", command, **more)[1].strip()
+            said = run("cmd", "/c", command, **{**more, "NPM_CONFIG_CACHE": ELSEWHERE + r"\cache"})[1].strip()  # npm keeps a log there
             check(said == want, f"{what}: {row} is {found.get(row, {}).get('status')}, and the tool has the setting", said)
 
 
@@ -145,6 +145,7 @@ disk("X", 300, "-FileSystem exFAT")
 disk("R", 3000, "-FileSystem ReFS")
 disk("V", 60000, "-DevDrive")
 disk("N", 300, "-FileSystem NTFS")
+own("N:\\")
 os.makedirs(r"C:\volume")
 powershell(r"$p = Get-Partition -DriveLetter N; Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath C:\volume; Remove-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath N:\ ")
 for folder in ("C:\\shared", "C:\\homes", "C:\\substituted"):
@@ -153,7 +154,7 @@ for folder in ("C:\\shared", "C:\\homes", "C:\\substituted"):
 # A folder with the rights that Windows gives on a new drive.
 os.makedirs(r"V:\as-usual\cargo")
 must("icacls", r"V:\as-usual", "/inheritance:d")
-for folder in ("R:\\", "V:\\", "C:\\volume\\"):
+for folder in ("R:\\", "V:\\"):
     own(folder)
 powershell(r"New-SmbShare -Name shared -Path C:\shared -FullAccess Everyone")
 must("net", "use", "Z:", SHARE)
@@ -230,7 +231,7 @@ def variables():
     check(sch("apply", HOME=other, **more)[0] == 0, "apply ends well")
     must("net", "use", "Z:", "/delete", "/y")
     code, out = sch("remove", HOME=other, **more)
-    check(code == 1 and "Z:\\home" in out, "remove without the share names what it cannot reach", out)
+    check(code == 1 and all(rf"Z:\home\{f}: cannot be reached: drive Z: is not there now" in out for f in (".npmrc", ".gemrc", r".bundle\config")), "remove without the share names what it cannot reach", out)
     must("net", "use", "Z:", SHARE)
     code, out = sch("remove", HOME=other, **more)
     check(code == 0, "remove ends well when the share is back", out)
