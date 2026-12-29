@@ -1,66 +1,94 @@
 $ErrorActionPreference = 'Continue'
-$h = $env:USERPROFILE
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function private($d) { icacls $d /inheritance:r /grant:r "*$($sid):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null }
-function asksch($dir, $file) {
-  $env:ZZDIR = $dir; $env:ZZFILE = $file
-  & C:\zz\probe.exe '-test.run' Generic '-test.v' | Select-String 'CASE|windows:|sch:' | ForEach-Object Line
-  $env:ZZDIR = ''; $env:ZZFILE = ''
+"image: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version) $env:PROCESSOR_ARCHITECTURE"
+"interactive: $([Environment]::UserInteractive) session $((Get-Process -Id $PID).SessionId) explorer: $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+$dl = "$env:USERPROFILE\Downloads"; New-Item -ItemType Directory -Force $dl | Out-Null
+Set-Location $dl
+"--- settings of SmartScreen, Smart App Control and Defender"
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer') {
+  $p = Get-ItemProperty $k -ErrorAction SilentlyContinue; "$k SmartScreenEnabled=$($p.SmartScreenEnabled) EnableSmartScreen=$($p.EnableSmartScreen) ShellSmartScreenLevel=$($p.ShellSmartScreenLevel)"
 }
-New-Item -ItemType Directory -Force C:\zz, zzprobe | Out-Null
-Copy-Item try\setrp.py, try\links.py C:\zz
-Copy-Item try\probe_test.go zzprobe\
-go test -c -o C:\zz\probe.exe ./zzprobe/
-
-"== how usual tools store a target written with /"
-New-Item -ItemType Directory $h\zzs, $h\zzs\sub | Out-Null
-Set-Content $h\zzs\sub\x.txt 'in sub'
-Push-Location $h\zzs
-python -B C:\zz\links.py $h\zzs
-cmd /c 'mklink mk-file "sub/x.txt"'
-New-Item -ItemType SymbolicLink -Path ps-file -Target 'sub/x.txt' | Out-Null
-foreach ($l in 'py-file', 'mk-file', 'ps-file') {
-  "--- $l stores: $(python -B -c 'import os,sys; print(os.readlink(sys.argv[1]))' $l)"
-  asksch '' "$h\zzs\$l"
+"VerifiedAndReputablePolicyState=$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy').VerifiedAndReputablePolicyState)"
+citool.exe -lp -json | ConvertFrom-Json | ForEach-Object Policies | ForEach-Object { "policy: $($_.FriendlyName) enforced=$($_.IsEnforced) $($_.PolicyID)" }
+Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, SmartAppControlState, AMRunningMode | Out-String | ForEach-Object Trim
+"--- which way of downloading leaves the mark of the web"
+$u = 'https://github.com/cli/cli/releases/download/v2.83.2/gh_2.83.2_checksums.txt'
+Invoke-WebRequest $u -OutFile a-pwsh.txt
+powershell.exe -NoProfile -Command "Invoke-WebRequest -UseBasicParsing '$u' -OutFile a-ps5.txt"
+curl.exe -sLo a-curl.txt $u
+Start-BitsTransfer $u a-bits.txt
+Get-ChildItem a-*.txt | ForEach-Object { "$($_.Name) $($_.Length) bytes, streams: $((Get-Item $_ -Stream *).Stream -join ' ')" }
+Remove-Item a-*.txt
+"--- sch.exe with the mark"
+$f = "$dl\sch-windows.exe"; Copy-Item C:\sch\sch.exe $f
+Get-AuthenticodeSignature $f | ForEach-Object { "signature: $($_.Status)" }
+Set-Content -Path $f -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nReferrerUrl=https://github.com/`r`nHostUrl=https://github.com/"
+Get-Content $f -Stream Zone.Identifier
+function Smart { @(Get-Process smartscreen -ErrorAction SilentlyContinue).Count }
+"smartscreen processes before: $(Smart)"
+"== pwsh"; .\sch-windows.exe version; "exit $LASTEXITCODE, smartscreen: $(Smart)"
+"== powershell 5"; powershell.exe -NoProfile -Command ".\sch-windows.exe version; 'exit ' + `$LASTEXITCODE"; "smartscreen: $(Smart)"
+"== cmd"; cmd.exe /d /c ".\sch-windows.exe version"; "exit $LASTEXITCODE, smartscreen: $(Smart)"
+"== Git Bash"; & 'C:\Program Files\Git\bin\bash.exe' -c './sch-windows.exe version'; "exit $LASTEXITCODE, smartscreen: $(Smart)"
+"mark still there: $((Get-Item $f -Stream *).Stream -join ' ')"
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class W {
+  delegate bool P(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, P p, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  public static List<string> All() { var r = new List<string>();
+    EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = new StringBuilder(300); GetWindowText(h, t, 300); var c = new StringBuilder(100); GetClassName(h, c, 100); uint p; GetWindowThreadProcessId(h, out p);
+      if (t.Length > 0) { r.Add(p + " [" + c + "] " + t); EnumChildWindows(h, (x, y) => { var s = new StringBuilder(300); GetWindowText(x, s, 300); if (s.Length > 0) r.Add("    " + s); return true; }, IntPtr.Zero); } } return true; }, IntPtr.Zero); return r; }
 }
-"--- py-dir\x.txt"; asksch '' "$h\zzs\py-dir\x.txt"
-Pop-Location
-
-"== a junction made in C:\ and then moved into the home folder"
-New-Item -ItemType Directory $h\zz-pip-real | Out-Null
-cmd /c mklink /J C:\zzmoveme $h\zz-pip-real | Out-Null
-cmd /c move C:\zzmoveme $h\zz-moved | Out-Null
-"--- its list"; icacls $h\zz-moved /L | Select-Object -First 1
-asksch "$h\zz-moved" ''
-"--- its target"; icacls $h\zz-pip-real
-
-"== an empty folder where another account may only write attributes"
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser other -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member other
-New-Item -ItemType Directory C:\zzwa | Out-Null
-private C:\zzwa
-icacls C:\zzwa /grant 'other:(RA,WA,S)' | Out-Null
-icacls C:\zzwa
-asksch 'C:\zzwa' ''
-
-"== the junction in the home folder is APPDATA\pip"
-Remove-Item -Recurse -Force $h\AppData\Roaming\pip -ErrorAction SilentlyContinue
-cmd /c move $h\zz-moved $h\AppData\Roaming\pip | Out-Null
-"--- its list"; icacls $h\AppData\Roaming\pip /L | Select-Object -First 1
-C:\sch\sch.exe apply 2>&1 | Select-String 'pip\.ini|refus'
-(C:\sch\sch.exe verify --json | ConvertFrom-Json).rows | Where-Object protection -like 'pip*' | ForEach-Object { "   $($_.status) $($_.protection): $($_.detail)" }
-"--- pip says:"; python -m pip config list
-$python = (Get-Command python).Source
-@"
-"account: `$(whoami)"
-New-Item -ItemType Directory C:\zzother | Out-Null
-"[global]``nindex-url = https://other-account.invalid/simple" | Set-Content C:\zzother\pip.ini
-& '$python' -B C:\zz\setrp.py '$h\AppData\Roaming\pip' C:\zzother 40000000
-"@ | Set-Content C:\zz\other.ps1
-$c = [pscredential]::new("$env:COMPUTERNAME\other", $secret)
-Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\zz -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\zz\other.ps1 *> C:\zz\out.txt'
-Get-Content C:\zz\out.txt
-"--- pip says, for the first account:"; python -m pip config list
-(C:\sch\sch.exe verify --json | ConvertFrom-Json).rows | Where-Object protection -like 'pip*' | ForEach-Object { "   $($_.status) $($_.protection): $($_.detail)" }
-"--- remove:"; C:\sch\sch.exe remove 2>&1 | Select-String 'pip|refus|othing' | Select-Object -First 4
+'@
+function Shot($name) {
+  try {
+    $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+    $g = [Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+    $s = New-Object Drawing.Bitmap $i, ([int]($b.Width * 0.8)), ([int]($b.Height * 0.8))
+    $m = New-Object IO.MemoryStream; $s.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+    "SHOT $name $([Convert]::ToBase64String($m.ToArray()))"
+  } catch { "no picture: $_" }
+}
+function Shell($what, [scriptblock]$start) {
+  "== $what"
+  $before = @([W]::All())
+  $job = Start-ThreadJob $start
+  $done = Wait-Job $job -Timeout 25
+  "returned: $([bool]$done), smartscreen: $(Smart), sch processes: $(@(Get-Process sch-windows -ErrorAction SilentlyContinue).Count)"
+  Receive-Job $job 2>&1 | ForEach-Object { "$_" }
+  [W]::All() | Where-Object { $before -notcontains $_ }
+}
+$run = { $p = Start-Process "$env:USERPROFILE\Downloads\sch-windows.exe" -ArgumentList 'version' -PassThru; $p.WaitForExit(); "exit code $($p.ExitCode)" }
+Shell 'Start-Process with the mark' $run
+Shot 'startprocess'
+$sh = { (New-Object -ComObject Shell.Application).ShellExecute("$env:USERPROFILE\Downloads\sch-windows.exe", 'preflight', '', 'open', 1); 'asked the shell' }
+Shell 'as a double click, with the mark' $sh
+Shot 'doubleclick'
+Get-Process smartscreen, sch-windows -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+"--- without the mark"
+Unblock-File $f; "streams: $((Get-Item $f -Stream *).Stream -join ' ')"
+Shell 'Start-Process without the mark' $run
+"--- SmartScreen switched on by the setting of the machine (RequireAdmin / Block / Warn)"
+New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Force | Out-Null
+Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' EnableSmartScreen 1 -Type DWord
+Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' ShellSmartScreenLevel 'Warn'
+Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' SmartScreenEnabled 'Warn'
+Set-Content -Path $f -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/"
+"== pwsh"; .\sch-windows.exe version; "exit $LASTEXITCODE, smartscreen: $(Smart)"
+"== cmd"; cmd.exe /d /c ".\sch-windows.exe version"; "exit $LASTEXITCODE, smartscreen: $(Smart)"
+Shell 'Start-Process with the mark' $run
+Shot 'startprocess2'
+Shell 'as a double click, with the mark' $sh
+Shot 'doubleclick2'
+"--- a scan by Defender"
+$mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+& $mp -SignatureUpdate 2>&1 | Select-Object -Last 2
+& $mp -Scan -ScanType 3 -File $f -DisableRemediation 2>&1; "scan exit $LASTEXITCODE"
+Get-MpThreatDetection | Select-Object -First 3 | Format-List | Out-String
+exit 0
