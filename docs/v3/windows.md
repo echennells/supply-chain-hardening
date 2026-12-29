@@ -5,73 +5,17 @@ accounts yet, so no administrator is needed. A window that was opened as
 administrator changes nothing about that: `sch` still writes only the files of
 the account.
 
-## Quick start
-
-`sch` is one program without a window of its own. Open PowerShell and work
-through these steps.
-
-**1. Download.** Put the newest version from the
-[releases page](https://github.com/echennells/supply-chain-hardening/releases)
-in the place of `vX.Y.Z`. On a computer with an ARM processor the file is
-`sch-windows-arm64.exe`.
-
-```powershell
-mkdir ~\sch; cd ~\sch
-$url = "https://github.com/echennells/supply-chain-hardening/releases/download/vX.Y.Z"
-curl.exe -fL -o sch.exe "$url/sch-windows-amd64.exe"
-```
-
-**2. Check the file.** This must print the line with the name of the file that you
-downloaded. If it does not, delete the file.
-
-```powershell
-curl.exe -fL -o SHA256SUMS "$url/SHA256SUMS"
-Select-String (Get-FileHash sch.exe).Hash SHA256SUMS
-```
-
-The signature says more: that GitHub built the file from this repository. If you
-have GitHub's program `gh` (2.49 or later), look at that too. It must say that the
-verification succeeded. You need no account.
-
-```powershell
-curl.exe -fL -o attestation.json "$url/attestation.json"
-gh attestation verify sch.exe -R echennells/supply-chain-hardening --bundle attestation.json
-```
-
-**3. Look, then apply.** `preflight` shows what `apply` would do and changes nothing.
+Run these commands in the terminal where you use the tools, in PowerShell,
+the Command Prompt or Git Bash.
 
 ```powershell
 .\sch.exe preflight
 .\sch.exe apply
-```
-
-**4. Open a new terminal and verify.** OK means that a setting counts. GAP and WEAK
-say what is missing, with `--verbose` in full. Often a tool is too old.
-
-```powershell
-cd ~\sch
 .\sch.exe verify
-```
-
-**5. Undo it**, if you want to. `remove` puts back what was there.
-
-```powershell
 .\sch.exe remove
 ```
 
-Run `verify` in the terminal where you use the tools. In the Command Prompt it is
-`.\sch.exe verify` too, in Git Bash `./sch.exe verify`.
-
-### If Windows stops the file
-
-`sch.exe` has GitHub's signature, but none of the kind that Windows looks for.
-
-- A file that the browser saved is marked as coming from the internet. A double
-  click on it shows "Windows protected your PC". `sch` is made for the terminal, and
-  started there it runs, also with that mark. A download with `curl.exe` has no mark.
-- "An Application Control policy has blocked this file" means that Smart App Control
-  or a rule of your company allows only programs with a signature that Windows
-  knows, or with a good name at Microsoft. `sch` does not run on such a computer yet.
+`preflight` shows what `apply` would do. `remove` puts back what was there.
 
 ## Where the settings go
 
