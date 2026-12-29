@@ -5,7 +5,7 @@ KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|HOMED
        r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
 env = {k.upper(): v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
 HOME = Path(env["USERPROFILE"])
-OLD, NEW = r"C:\t\before.exe", r"C:\t\sch.exe"
+OLD, NEW = r"C:\t\before\sch.exe", r"C:\t\now\sch.exe"
 def run(*cmd, cwd=HOME, **more):
     return subprocess.run(cmd, cwd=cwd, env={**env, **more}, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
 def say(c, **more):
@@ -17,7 +17,7 @@ def both(label, *watch, **more):
         p = run(sch, "verify", "--json", **more)
         for r in json.loads(p.stdout)["rows"]:
             if r["protection"] in watch:
-                print(f"   [{Path(sch).name}] {r['protection']}: {r['status']} | {r['detail'][:400]}", flush=True)
+                print(f"   [{Path(sch).parent.name}] {r['protection']}: {r['status']} | {r['detail'][:400]}", flush=True)
 NPM, PIP = "npm lifecycle scripts blocked", "pip native age gate"
 npm = shutil.which("npm")
 print("apply", run(NEW, "apply").returncode)

@@ -18,10 +18,10 @@ func main() {
 }
 '@ | Set-Content C:\markgo\main.go
 $env:CGO_ENABLED = '0'
-Push-Location C:\before; go build -trimpath -o C:\t\before.exe ./cmd/sch; Pop-Location
+Push-Location C:\before; go build -trimpath -o C:\t\before\sch.exe ./cmd/sch; Pop-Location
 go build -o C:\t\mark.exe C:\markgo\main.go
 Remove-Item env:CGO_ENABLED
-Copy-Item C:\sch\sch.exe C:\t\sch.exe
+New-Item -ItemType Directory C:\t\now | Out-Null; Copy-Item C:\sch\sch.exe C:\t\now\sch.exe; Copy-Item C:\sch\sch.exe C:\t\sch.exe
 $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
 $name = 'ann'
 New-LocalUser $name -Password $secret | Out-Null
@@ -46,7 +46,7 @@ Set-Location C:\t
 "account: `$(whoami)"
 `$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 `$own = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$sid").ProfileImagePath
-Get-ChildItem env: | Where-Object Name -notmatch '^(ALLUSERSPROFILE|CommonProgram.*|COMPUTERNAME|ComSpec|OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|windir)$' | ForEach-Object { Remove-Item "env:`$(`$_.Name)" }
+Get-ChildItem env: | Where-Object Name -notmatch '^(ALLUSERSPROFILE|CommonProgram.*|COMPUTERNAME|ComSpec|OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|windir)$' | ForEach-Object { Remove-Item "env:`$(`$_.Name)" -ErrorAction SilentlyContinue }
 `$env:USERPROFILE = `$own; `$env:APPDATA = "`$own\AppData\Roaming"; `$env:LOCALAPPDATA = "`$own\AppData\Local"
 `$env:HOMEDRIVE = Split-Path -Qualifier `$own; `$env:HOMEPATH = Split-Path -NoQualifier `$own
 `$env:TEMP = `$env:TMP = "`$own\AppData\Local\Temp"
@@ -54,9 +54,9 @@ C:\t\sch.exe apply | Select-Object -Last 3
 "apply: `$LASTEXITCODE"
 function Look([string]`$label, [string]`$dir, [string[]]`$watch) {
   Push-Location `$dir
-  foreach (`$b in 'before', 'sch') {
+  foreach (`$b in 'before', 'now') {
     Remove-Item C:\t\started.txt -ErrorAction SilentlyContinue
-    `$out = & C:\t\`$b.exe verify --json | Out-String
+    `$out = & C:\t\`$b\sch.exe verify --json | Out-String
     `$rows = (`$out | ConvertFrom-Json).rows
     foreach (`$w in `$watch) { `$r = `$rows | Where-Object protection -eq `$w; "`$label [`$b] `$(`$w): `$(`$r.status) | `$(`$r.detail)" }
     "`$label [`$b] started: `$((Get-Content C:\t\started.txt -ErrorAction SilentlyContinue | Select-Object -Unique) -join ', ')"
@@ -69,10 +69,12 @@ foreach (`$d in 'C:\work', 'C:\Program Files\work', 'C:\Program Files\open', 'C:
   "@echo `$d\npm.cmd>>C:\t\started.txt``r``n@call ""C:\Program Files\nodejs\npm.cmd"" %*``r``n" | Set-Content "`$d\npm.cmd"
   Copy-Item C:\t\mark.exe "`$d\java.exe"
   if (-not (Test-Path "`$d\npm.cmd")) { "no file in `$d"; continue }
-  "`$d belongs to `$((Get-Acl `$d).Owner), npm.cmd to `$((Get-Acl "`$d\npm.cmd").Owner)"
   Push-Location `$d; "cmd says: `$(cmd /d /c 'npm --version')"; Pop-Location
   Look `$d `$d `$npm, `$gradle
   Remove-Item "`$d\npm.cmd", "`$d\java.exe"
+  "@echo `$d\deno.cmd>>C:\t\started.txt``r``n@echo deno 2.9.9``r``n" | Set-Content "`$d\deno.cmd"
+  Look "`$d, deno only there" `$d 'deno publish-age gate'
+  Remove-Item "`$d\deno.cmd"
 }
 `$env:VIRTUAL_ENV = '.venv'
 Look 'VIRTUAL_ENV=.venv in C:\work' 'C:\work' `$pip
@@ -84,7 +86,7 @@ Remove-Item env:VIRTUAL_ENV
 `$env:PATH = `$env:PATH -replace '^[^;]*;', ''
 foreach (`$h in 'Z:\ann', 'C:\new', 'C:\work', 'C:\work\new', 'C:\Program Files\x', 'C:\ProgramData\x', 'C:\Users\Public', 'D:\', 'C:\Users\Administrator') {
   `$env:HOME = `$h
-  foreach (`$b in 'before', 'sch') { `$o = & C:\t\`$b.exe apply 2>&1 | Out-String; "HOME=`$h [`$b] apply `$LASTEXITCODE `$(if (`$o -match 'HOME names it') { 'noted' }) `$(if (`$LASTEXITCODE) { `$o.Trim().Split("``n")[-1] })" }
+  foreach (`$b in 'before', 'now') { `$o = & C:\t\`$b\sch.exe apply 2>&1 | Out-String; "HOME=`$h [`$b] apply `$LASTEXITCODE `$(if (`$o -match 'HOME names it') { 'noted' }) `$(if (`$LASTEXITCODE) { `$o.Trim().Split("``n")[-1] })" }
 }
 Remove-Item env:HOME
 C:\t\sch.exe remove | Select-Object -Last 2
