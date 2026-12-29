@@ -474,10 +474,10 @@ func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
 	}
 	out, ran := c.runTool(bin, env, "-I", "-S", "-c", whichPython)
 	if !ran {
-		if v, old := c.runTool(bin, env, "--version"); old && probe.ParseMajorMinor(v) != nil {
-			return "", "", name + " starts a Python that does not answer sch, such as Python 2.7, whose pip does not know the wait"
+		// Python 2 has no -I. Its pip knows no wait, and py can still start it.
+		if out, ran = c.runTool(bin, env, "-E", "-s", "-S", "-c", "import sys; sys.stdout.write(sys.executable)"); !ran {
+			return "", "", ""
 		}
-		return "", "", ""
 	}
 	virt = unix.FromNative(strings.TrimSpace(out))
 	f, there := c.shellFile(virt, 0)
