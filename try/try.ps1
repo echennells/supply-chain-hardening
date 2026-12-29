@@ -1,6 +1,4 @@
-$ErrorActionPreference = 'Continue'
-python -B try\change.py
-$env:CGO_ENABLED = '0'
-go build -trimpath -ldflags '-X main.version=v3-changed' -o C:\changed\sch.exe ./cmd/sch
-"build: $LASTEXITCODE"
-python -B tests/windows/sessions.py C:\changed\sch.exe elsewhere
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+go test ./internal/probe ./internal/trust ./internal/sys ./internal/plan ./cmd/sch 2>&1 | Select-String -Pattern "^ok|FAIL|_test.go|want"
