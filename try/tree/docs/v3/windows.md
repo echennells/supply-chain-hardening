@@ -239,16 +239,20 @@ start it. pip and uv can then get their wait as a fixed date, and `apply` says s
 A new folder at the top of a second drive is open to every account as well. If
 your home folder, `%APPDATA%` or `CARGO_HOME` lies in one, `apply` refuses and
 names the folder. `icacls` shows who can change it. Your settings are only safe
-there once the others cannot. For a folder `V:\Users` that Windows left open to
-all accounts, these commands do that, in a window opened as administrator. The
-first makes the inherited entries the folder's own. The second takes away those for
-all accounts, and the third lets them read there again:
+there once the others cannot. For the home folder `V:\Users\ann` of the account
+`ann`, these commands do that, in a window opened as administrator:
 
 ```powershell
+icacls V:\Users\ann /inheritance:r /grant 'ann:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
 icacls V:\Users /inheritance:d
 icacls V:\Users /remove:g '*S-1-5-11' '*S-1-5-32-545'
 icacls V:\Users /grant '*S-1-5-32-545:(OI)(CI)RX'
 ```
+
+The first one gives the folder to its account, the system and the administrators.
+Run it for each account that has a folder there, or that account cannot write in it
+afterwards. The others are about the folder above: its inherited entries become its
+own, those that let all accounts change it go, and all accounts can read there again.
 
 The same goes for the folder that a program lies in, because Windows looks for
 its libraries there first. Other accounts can often add files below

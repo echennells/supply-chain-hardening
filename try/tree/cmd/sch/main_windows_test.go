@@ -186,12 +186,14 @@ func TestDriveThatIsAway(t *testing.T) {
 // A drive can have a folder instead of a letter, and a link can lead to it.
 func TestLinkToDriveThatIsAway(t *testing.T) {
 	tr := windowsHost(t, map[string]string{"CARGO_HOME": ann + "/dev/ann/cargo"})
-	tr.Link(ann+"/dev", "/D", testfs.UID, testfs.UserGID)
+	tr.Dir("/C/disk", testfs.UID, testfs.UserGID, 0o700)
+	tr.Dir("/C/disk/ann", testfs.UID, testfs.UserGID, 0o700)
+	tr.Link(ann+"/dev", "/C/disk", testfs.UID, testfs.UserGID)
 	before := tr.Snapshot()
 	if code, out, errs := runSch("", "sch", "apply"); code != 0 {
 		t.Fatalf("apply: %d\n%s%s", code, out, errs)
 	}
-	if err := os.Rename(tr.Path("/D"), tr.Path("/away")); err != nil {
+	if err := os.Rename(tr.Path("/C/disk"), tr.Path("/C/away")); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -199,7 +201,7 @@ func TestLinkToDriveThatIsAway(t *testing.T) {
 			t.Errorf("remove without the drive: %d\n%s%s", code, out, errs)
 		}
 	}
-	if err := os.Rename(tr.Path("/away"), tr.Path("/D")); err != nil {
+	if err := os.Rename(tr.Path("/C/away"), tr.Path("/C/disk")); err != nil {
 		t.Fatal(err)
 	}
 	if code, out, errs := runSch("", "sch", "remove"); code != 0 {

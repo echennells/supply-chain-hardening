@@ -37,6 +37,9 @@ func (search *toolSearch) npmOfNode(bin string, env, args []string) (out string,
 	return "", false, false
 }
 
+// Unseen: what this account cannot look up, its tools cannot read either.
+func Unseen(path string, err error) bool { return false }
+
 func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool { return true }
 
 // besideProgram is the package.json of the npm or pnpm that p starts, where p

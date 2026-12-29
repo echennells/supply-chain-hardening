@@ -81,13 +81,14 @@ func TestNpmOfSharedFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		tc.make(global)
-		put(t, filepath.Join(dir, "node.cmd"), "@echo "+global+"\r\n")
+		put(t, filepath.Join(dir, "node.cmd"), "@type \"%~dp0answer\"\r\n")
+		put(t, filepath.Join(dir, "answer"), global+"\r\n")
 		search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", globals: map[string]string{}}
 		if out, ok := search.query("npm", npm, nil, "--version"); ok != (tc.want != "") || strings.TrimSpace(out) != tc.want {
 			t.Errorf("%s: %q %v, want %q", tc.name, out, ok, tc.want)
 		}
 		// The npm beside npm.cmd says where the settings are.
-		want := global
+		want := unix.FromNative(global)
 		if tc.want == "1.2.3" {
 			want = "1.2.3"
 		}
@@ -103,6 +104,17 @@ func TestNpmOfSharedFolder(t *testing.T) {
 	}
 }
 
+// Every account can make a folder at the top of a drive.
+func TestOnlyOurs(t *testing.T) {
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	own := unix.FromNative(t.TempDir())
+	for path, want := range map[string]bool{own + "/x": true, own + "/a/b/x": true, "/C/not-there-yet/a/x": false, "/C/Windows/System32/cmd.exe": true, "/C/Windows/not-there-yet/x": true, "/no-drive/x": false} {
+		if got := search.onlyOurs(path); got != want {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
+}
+
 // What a .cmd file starts from its own folder must not be open to others either.
 func TestPartsOfStarter(t *testing.T) {
 	const node = "@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\"%_prog%\"  \"%dp0%\\node_modules\\corepack\\dist\\pnpm.js\" %*\r\n"
@@ -111,7 +123,8 @@ func TestPartsOfStarter(t *testing.T) {
 		{"a folder above it", node, `node_modules`},
 		{"node.exe", node, `node.exe`},
 		{"npm.cmd", "SET \"NODE_EXE=%~dp0\\node.exe\"\r\nSET \"NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js\"\r\n", `node_modules\npm\bin\npm-cli.js`},
-		{"no quotes", "@%~dp0tool.exe run %*\r\n", `tool.exe`},
+		{"no quotes", "@%~dp0tool.exe run /c x:y %*\r\n", `tool.exe`},
+		{"both", "@\"%COMSPEC%\" /c %~dp0tool.exe \"a b\" %*\r\n", `tool.exe`},
 		{"up", "@\"%~dp0\\..\\up\\x.js\" %*\r\n", `..\up\x.js`},
 		{"a full path", "@\"FOLDER\\full\\x.cmd\" %*\r\n", `full\x.cmd`},
 	} {

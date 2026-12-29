@@ -213,16 +213,22 @@ func (search *toolSearch) partsOurs(p string, h *trust.Handle) bool {
 	if err != nil {
 		return false
 	}
-	for _, m := range inStarter.FindAllStringSubmatch(string(text), -1) {
-		short, _, _ := strings.Cut(m[1]+m[2], " ") // of a name without quotes
-		for _, name := range []string{m[1] + m[2], short} {
-			if name = strings.ReplaceAll(name, `\`, "/"); m[2] != "" {
-				name = unix.FromNative(name)
-			} else {
-				name = filepath.Dir(p) + "/" + name
-			}
-			if name = filepath.Clean(name); name != filepath.Dir(p) && !search.onlyOurs(name) {
-				return false
+	for _, line := range strings.Split(string(text), "\n") {
+		for i, part := range strings.Split(line, `"`) {
+			for _, m := range inStarter.FindAllStringSubmatch(part, -1) {
+				name := m[1] + m[2]
+				if end := strings.IndexAny(name, " \t,=&()"); i%2 == 0 && end >= 0 { // not between quotes
+					name = name[:end]
+				}
+				name = strings.ReplaceAll(strings.TrimRight(name, " ."), `\`, "/")
+				if m[2] != "" {
+					name = unix.FromNative(name)
+				} else {
+					name = filepath.Dir(p) + "/" + name
+				}
+				if name = filepath.Clean(name); name != filepath.Dir(p) && !search.onlyOurs(name) {
+					return false
+				}
 			}
 		}
 	}
@@ -236,10 +242,6 @@ func (search *toolSearch) onlyOurs(path string) bool {
 		h, err := search.r.OpenDir(p, search.pol)
 		if err == nil {
 			h.Close()
-			// Each account can make a folder at the top of a drive.
-			if p != filepath.Dir(path) && unix.Top(p[1:]) {
-				return false
-			}
 			break
 		}
 		if !errors.Is(err, unix.ENOENT) || p == "/" {
@@ -254,6 +256,25 @@ func (search *toolSearch) onlyOurs(path string) bool {
 		h.Close()
 	}
 	return err == nil || errors.Is(err, unix.ENOENT)
+}
+
+// Unseen reports whether a program can find something at path although sch, which
+// got err there, cannot look at it: behind a chain of more links than sch follows,
+// on another machine, or below a folder that this account may only pass through.
+// Windows installs the apps of its store below a folder of the last kind.
+func Unseen(path string, err error) bool {
+	switch {
+	case err == nil, errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ENXIO):
+		return false
+	case errors.Is(err, unix.EACCES):
+		name, err := windows.UTF16PtrFromString(unix.Native(path))
+		if err != nil || within(strings.ToLower(path), strings.ToLower(programFolder())+"/windowsapps") {
+			return false
+		}
+		_, err = windows.GetFileAttributes(name)
+		return err == nil
+	}
+	return true
 }
 
 func besideProgram(p, name string) string {
