@@ -81,7 +81,7 @@ func TestPathOfOneShell(t *testing.T) {
 		path string
 		gap  bool
 	}{
-		{"a/.:b", true}, {"b/.:a", true}, {"none/.:a/.:b", true},
+		{"a/.:b", true}, {"b/.:a", true}, {"none/.:a/.:b", true}, {"a/.:a/.:b", true}, {"a/.:a/.:a/.:none:b", true}, {"a/.:a:b", false},
 		{"a:b/.", false}, {"a:b", false}, {"a/.", false}, {"a/.:none", false}, {"a/.:a", false},
 	} {
 		c.env, c.pathEntries, c.rootHost = map[string]string{"PATH": dir + "/" + strings.ReplaceAll(tc.path, ":", ":"+dir+"/")}, nil, "/"
@@ -89,6 +89,19 @@ func TestPathOfOneShell(t *testing.T) {
 		virt, _, where := c.sessionCopy("npm")
 		if tc.gap != (strings.Contains(where, "passes over the first folder") && virt == "") || !tc.gap && virt == "" {
 			t.Errorf("%s: %q, %q", tc.path, virt, where)
+		}
+	}
+	// pip alone in such folders, beside the Python that was asked.
+	put(t, dir+"/a/pip.exe", "MZ a")
+	put(t, dir+"/b/pip.exe", "MZ b")
+	version := policy.MustVersion("26.3.1")
+	for path, want := range map[string]string{"a/.:a/.:b": StatusGAP, "a/.:b": StatusGAP, "a/.:none": StatusWEAK, "a:b/.": StatusWEAK} {
+		c.env, c.pathEntries, c.report, c.pipVer = map[string]string{"PATH": dir + "/" + strings.ReplaceAll(path, ":", ":"+dir+"/")}, nil, &Report{}, version
+		c.report.add(StatusOK, EvidencePresent, pipRows[0], "", rowMeta{class: ClassConfig})
+		c.readSessionPath()
+		c.limitOtherPips("python -m pip", "/C/Python/python.exe", "")
+		if got := c.report.Rows[0]; got.Status != want {
+			t.Errorf("pip in %s: %s %s, want %s", path, got.Status, got.Detail, want)
 		}
 	}
 }

@@ -431,9 +431,12 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	hook := betweenCheckAndWrite
 	t.Cleanup(func() { betweenCheckAndWrite = hook })
 	betweenCheckAndWrite = func() { tr.Dir("/var/roothome/.npmrc", 0, 0, 0o700) }
-	if out := run(1, "apply"); !strings.Contains(out, variablesLeft) || strings.Contains(out, sessionNote) || g.shown() != start {
-		t.Errorf("a file refused at the write: %s\n%s", g.shown(), out)
+	left := func(name, out string) {
+		if !strings.Contains(out, variablesLeft) || strings.Contains(out, sessionNote) || strings.Contains(out, "goes before them") || g.shown() != start {
+			t.Errorf("%s: %s\n%s", name, g.shown(), out)
+		}
 	}
+	left("a file refused at the write", run(1, "apply"))
 	betweenCheckAndWrite = hook
 	run(0, "remove")
 	if err := os.Remove(tr.Path("/var/roothome/.npmrc")); err != nil {
@@ -507,6 +510,8 @@ func TestVariablesBesideOwnFiles(t *testing.T) {
 	places.Far, places.HomeAway = []string{"CARGO_HOME", "GRADLE_USER_HOME", "XDG_CONFIG_HOME"}, `\\server\home`
 	appdata := here
 	appdata.Composer, appdata.Poetry, appdata.Pnpm = "", "", ""
+	away := appdata
+	away.Far = []string{"COMPOSER_HOME", "XDG_CONFIG_HOME"}
 	for _, tc := range []struct {
 		pr   probe.Result
 		left bool // the pnpm variable is the person's own
@@ -516,6 +521,7 @@ func TestVariablesBesideOwnFiles(t *testing.T) {
 		{probe.Result{Places: here}, true, nil},
 		{probe.Result{Places: appdata}, false, []string{"APPDATA leads. The variable " + composerAge, "APPDATA leads. The variable " + poetryAgeName, "LOCALAPPDATA leads. The variable " + pnpmAgeName}},
 		{probe.Result{Places: appdata, ComposerHome: "/C/c", XDGConfigHome: "/C/x"}, false, []string{"APPDATA leads. The variable " + poetryAgeName}},
+		{probe.Result{Places: away}, false, []string{"COMPOSER_HOME leads. The variable " + composerAge, "APPDATA leads. The variable " + poetryAgeName, "XDG_CONFIG_HOME leads. The variable " + pnpmAgeName}},
 	} {
 		record[pnpmAgeName] = root.VariableEntry{Value: "2880", Left: tc.left}
 		notes := unreadWaits(tc.pr, record)

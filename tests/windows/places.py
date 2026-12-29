@@ -203,6 +203,7 @@ with open(record):
     check(code != 0 and "nothing was changed" in out and npmrc.read_bytes() == kept, "while a program has the record open, remove changes nothing", out)
     code, out = run(SCH, "apply", "--release-age-hours", "72", CARGO_HOME=str(home))
     check(code != 0 and "nothing was changed" in out and npmrc.read_bytes() == kept, "nor does apply", out)
+    check("Open a new terminal" not in out, "and it does not speak of new variables", out)
 check(not (HOME / ".sch-apply-pending").exists(), "and neither leaves its marker")
 code, out = run(SCH, "remove", CARGO_HOME=str(home))
 check(code == 0 and listed(config) == before and encrypted(npmrc) and encrypted(config) and npmrc.read_text() == "//registry.npmjs.org/:_authToken=0123\n", "remove leaves it so", out)
