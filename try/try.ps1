@@ -1,1 +1,1 @@
-python -B try/changed.py unjudged; cd C:\changed; python -B tests/windows/roundtrip.py C:\changed\sch.exe | Select-String "^(ok|FAILED)"
+python -B try/changed.py random; cd C:\changed; go test ./internal/winvars ./internal/probe | Select-String "^(---|ok|FAIL|\s+\S+_test)"
