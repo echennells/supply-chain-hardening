@@ -101,7 +101,9 @@ SWITCH = {"npm": (r"min-release-age=", "min-release-age-exclude=*\nmin-release-a
           "yarn": (r"enableScripts: false", "enableScripts: true"),
           "composer": (r'"allow-plugins": \{\}', '"allow-plugins": true'), "go": (r"GOSUMDB=.*", "GOSUMDB=off"),
           "nuget": (r"signatureValidationMode\" value=\"require", 'signatureValidationMode" value="accept')}
-ROWS = {"npm": r"npm age", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun install age", "pip": r"pip native",
+# Older versions of npm run the scripts unless this is set.
+SCRIPTS = {k: (r"(?m)^ignore-scripts=true", "ignore-scripts=false") for k in ("npm", "npm global")}
+ROWS = {"npm": r"npm (age|lifecycle)", "pnpm": r"pnpm (age|exotic)", "yarn": r"yarn", "bun": r"bun install age", "pip": r"pip native",
         "uv": r"uv (?!source)", "poetry": r"poetry", "bundler": r"bundler", "cargo": r"cargo publish", "composer": r"composer (config|plugin|publish)", "go": r"go (checksum|toolchain)",
         "deno": r"deno", "maven": r"maven", "gradle": r"gradle", "nuget": r"nuget"}
 ORDER = {"OK": 0, "WEAK": 1, "GAP": 2, "N/A": 0}
@@ -127,7 +129,8 @@ def weaken(what, change, tools):
         changed.add("pnpm")
     for k in sorted(changed & tools & ROWS.keys()):
         mine = {n: r for n, r in found.items() if re.match(ROWS[k], n) and n not in expected}
-        if not mine:  # this version has no such setting
+        if not mine:
+            print(f"skipped {k}: this version has no such setting")
             continue
         worse = [n for n, r in mine.items() if ORDER[r["status"]] > ORDER[base[n]["status"]]]
         gap = [n for n, r in mine.items() if r["status"] == "GAP"]
@@ -158,11 +161,13 @@ show(base)
 # What sch cannot give on Windows, or not to these versions.
 expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|[Ww]rapper checks", r["detail"])}
 gaps = [n for n, r in base.items() if r["status"] == "GAP" and n not in expected]
+print("gaps that this version or Windows explains:", "; ".join(sorted(expected)))
 check(not gaps, "no gap after apply " + ", ".join(gaps))
 have = {t for t in versions if t != "yarn" or versions[t] > "2"} | {"go", "composer", "cargo", "maven", "gradle", "nuget", "npm", "pip"}
 weaken("no file", None, have)
 weaken("a shorter wait", SHORT, have)
 weaken("a switch the other way", SWITCH, have)
+weaken("scripts on", SCRIPTS, have)
 again = rows()
 check({n: r["status"] for n, r in again.items()} == {n: r["status"] for n, r in base.items()}, "with the settings back, verify says what it said at first")
 # Git Bash can have another home than Windows, and some tools follow it.

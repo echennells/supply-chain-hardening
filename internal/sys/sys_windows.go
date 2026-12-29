@@ -643,15 +643,46 @@ func Fchmod(fd int, mode uint32) error {
 	return asUnix(windows.SetSecurityInfo(windows.Handle(h), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil))
 }
 
+// kept are the marks of a file that sch gives to the one that replaces it.
+const kept = windows.FILE_ATTRIBUTE_READONLY | windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM
+
+// basicInformation is FILE_BASIC_INFO. A zero leaves what is there.
+type basicInformation struct {
+	times      [4]int64
+	attributes uint32
+	_          uint32
+}
+
+func keepAttributes(old, fd int) error {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(old), &info); err != nil {
+		return asUnix(err)
+	}
+	if info.FileAttributes&kept == 0 {
+		return nil
+	}
+	h, err := reopen(fd, windows.FILE_WRITE_ATTRIBUTES)
+	if err != nil {
+		return err
+	}
+	defer Close(h)
+	set := basicInformation{attributes: info.FileAttributes&kept | windows.FILE_ATTRIBUTE_ARCHIVE}
+	return asUnix(windows.SetFileInformationByHandle(windows.Handle(h), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&set)), uint32(unsafe.Sizeof(set))))
+}
+
 // KeepRights gives the new file fd the access list of name in dirfd, which it
-// is to replace, where a person gave that file one of its own. A list that
-// comes from the folder needs nothing: the new file has it too.
+// is to replace, where a person gave that file one of its own, and the marks
+// hidden, system and read-only. A list that comes from the folder needs nothing:
+// the new file has it too.
 func KeepRights(dirfd int, name string, fd int) error {
 	old, err := openBelow(dirfd, name, look, windows.FILE_OPEN, 0, nil)
 	if err != nil {
 		return err
 	}
 	defer Close(old)
+	if err := keepAttributes(old, fd); err != nil {
+		return err
+	}
 	sd, err := windows.GetSecurityInfo(windows.Handle(old), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return asUnix(err)
@@ -734,7 +765,7 @@ func rename(olddirfd int, oldname string, newdirfd int, newname string, flags ui
 	start := unsafe.Offsetof(renameInformation{}.name)
 	buf := make([]uint64, (int(start)+2*len(name))/8+4) // aligned as the struct, and no shorter
 	info := (*renameInformation)(unsafe.Pointer(&buf[0]))
-	info.flags, info.root, info.length = flags|windows.FILE_RENAME_POSIX_SEMANTICS, windows.Handle(newdirfd), uint32(2*len(name))
+	info.flags, info.root, info.length = flags|windows.FILE_RENAME_POSIX_SEMANTICS|windows.FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, windows.Handle(newdirfd), uint32(2*len(name))
 	copy(unsafe.Slice(&info.name[0], len(name)), name)
 	// Windows wants no less than the whole struct, also for a name of one letter.
 	size := max(uint32(start)+info.length, uint32(unsafe.Sizeof(renameInformation{})))
@@ -771,7 +802,7 @@ func Unlinkat(dirfd int, name string, flags int) error {
 	}
 	defer Close(fd)
 	var iosb windows.IO_STATUS_BLOCK
-	how := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS)
+	how := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
 	err = windows.NtSetInformationFile(windows.Handle(fd), &iosb, (*byte)(unsafe.Pointer(&how)), 4, windows.FileDispositionInformationEx)
 	if errors.Is(err, windows.STATUS_INVALID_PARAMETER) || errors.Is(err, windows.STATUS_INVALID_INFO_CLASS) || errors.Is(err, windows.STATUS_NOT_SUPPORTED) || errors.Is(err, windows.STATUS_NOT_IMPLEMENTED) {
 		yes := byte(1)

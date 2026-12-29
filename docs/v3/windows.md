@@ -62,12 +62,14 @@ account is a member.
 A new folder directly in `C:\` can be changed by every account. If a tool is
 installed in one, for example `C:\Python314` or `C:\tools`, `apply` does not
 start it. pip and uv can then get their wait as a fixed date, and `apply` says so.
-`verify` does ask such a tool, because your terminal would run it too.
+`verify` does ask such a tool, because your terminal would run it too. A new
+folder at the top of a second drive is open to every account as well. If
+`CARGO_HOME` names one, `apply` refuses and changes nothing.
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list.
 What `sch` writes belongs to your account, also where the file belonged to the
-Administrators group before.
+Administrators group before. It stays hidden or read-only if it was.
 
 ## What verify looks at besides
 
@@ -82,6 +84,14 @@ settings there for all accounts:
 
 `verify` shows a GAP that names the file if another account made one.
 
+The Command Prompt looks for a program in the folder you are in before `PATH`,
+and it also runs each `.cmd` file for PowerShell. If a project has its own
+`npm.cmd` or `node.exe` there, `verify` shows a GAP for that tool. The variable
+`NoDefaultCurrentDirectoryInExePath` with the value 1 switches this search off.
+
+`py` picks a Python in its own way, often the newest. If that is another one than
+`python` starts, the pip rows are WEAK.
+
 Python from the Microsoft Store can have a `pip.ini` of its own below
 `%LOCALAPPDATA%\Packages`. It then reads only that one. `verify` asks pip for
 the value and not only the file, so it shows a GAP there.
@@ -91,8 +101,8 @@ the value and not only the file, so it shows a GAP there.
 - Settings for all accounts, and variables such as `COMPOSER_SKIP_SCRIPTS`.
   The row "composer lifecycle scripts blocked" is therefore a GAP.
 - Podman's settings.
-- A settings file with the read-only attribute. `apply` leaves it as it is and
-  says so; clear the attribute and run it again.
+- Settings of tools whose folder, `%APPDATA%` or `%LOCALAPPDATA%`, is on a network
+  share. `apply` leaves them out and says so.
 - Checks on Windows 10, on a home folder on a network share and on a drive
   without access lists (FAT, exFAT).
 

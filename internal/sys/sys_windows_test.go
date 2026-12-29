@@ -283,6 +283,42 @@ func TestKeepRights(t *testing.T) {
 	}
 }
 
+func TestReplaceMarkedFile(t *testing.T) {
+	dir := private(t)
+	d := openDir(t, dir)
+	p := filepath.Join(dir, "f")
+	name, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marks = windows.FILE_ATTRIBUTE_READONLY | windows.FILE_ATTRIBUTE_HIDDEN
+	write(t, p, "old")
+	if err := windows.SetFileAttributes(name, marks); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := Openat(d, "tmp", O_WRONLY|O_CREAT|O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := windows.Write(windows.Handle(fd), []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := KeepRights(d, "f", fd); err != nil {
+		t.Fatal(err)
+	}
+	Close(fd)
+	if err := Renameat(d, "tmp", d, "f"); err != nil {
+		t.Fatalf("Renameat: %v", err)
+	}
+	b, _ := os.ReadFile(p)
+	if got, err := windows.GetFileAttributes(name); err != nil || got&marks != marks || string(b) != "new" {
+		t.Errorf("attributes %x (%v), text %q", got, err, b)
+	}
+	if err := Unlinkat(d, "f", 0); err != nil {
+		t.Errorf("Unlinkat: %v", err)
+	}
+}
+
 func TestRenameAndUnlink(t *testing.T) {
 	dir := private(t)
 	d := openDir(t, dir)

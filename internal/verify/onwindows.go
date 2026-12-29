@@ -141,10 +141,28 @@ func (c *runCtx) vouchedOnWindows(name, v string) bool {
 		return probe.CleanAbsEnv(v) != "" // the queries get it too
 	case "TMP", "TEMP", "TMPDIR":
 		return c.safeTempDir(v)
+	case "SHELL", "SSH_ASKPASS":
+		return c.ofGit(v)
 	case "PYTHONUTF8": // usual where the console has another code page
 		return v == "0" || v == "1"
 	}
 	return windowsNames.MatchString(name)
+}
+
+var gitPrograms = []string{"bash.exe", "sh.exe", "zsh.exe", "fish.exe", "git-askpass.exe", "git-gui--askpass"}
+
+// ofGit reports whether v is one of the programs that Git Bash names in each of
+// its sessions, in a place where only the account and administrators can write.
+func (c *runCtx) ofGit(v string) bool {
+	if c.opts.Resolver == nil || !absPath(v) || v != filepath.Clean(v) || !slices.Contains(gitPrograms, strings.ToLower(filepath.Base(v))) {
+		return false
+	}
+	h, err := c.opts.Resolver.OpenFile(v, c.opts.Policy)
+	if err != nil {
+		return false
+	}
+	h.Close()
+	return true
 }
 
 // ownTemp reports whether v is the account's own folder for temporary files.
@@ -336,6 +354,54 @@ func (c *runCtx) pipReadsAnother() string {
 	return ". " + trust.Quote(own) + " has one, but this Python reads another file of that name: a Python from the Microsoft Store can have its own in " + trust.Quote(packages) + ", and then only that one counts"
 }
 
+// looksHereFirst: cmd.exe finds a program in the working folder before it looks
+// at PATH (MEASURED), and it is cmd.exe that runs npm.cmd in PowerShell too. sch
+// cannot tell from which shell it was started.
+func (c *runCtx) looksHereFirst() bool {
+	_, off := c.env["NODEFAULTCURRENTDIRECTORYINEXEPATH"]
+	return goosWindows && !off
+}
+
+// pyPython is the Python that the launcher py starts, which has its own way to
+// pick one: often the newest, also where PATH has another. python.org installs
+// py, and by default puts no python on PATH. where is set as sessionCopy's.
+func (c *runCtx) pyPython() (virt, bin, where string) {
+	_, py, ok := c.findTool("py")
+	where = c.d66["py"]
+	delete(c.d66, "py")
+	delete(c.checkedTools, "py")
+	if !ok || where != "" {
+		return "", "", where
+	}
+	env := slices.Clone(c.childEnv)
+	for _, name := range []string{"PY_PYTHON", "PY_PYTHON3", "PYTHON_MANAGER_DEFAULT", "PYTHON_MANAGER_DEFAULT_PLATFORM", "VIRTUAL_ENV"} {
+		if v := c.env[name]; v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	// The install manager would fetch a Python where there is none.
+	env = append(env, "PYTHON_MANAGER_AUTOMATIC_INSTALL=false")
+	out, ran := c.runTool(py, env, "-I", "-S", "-c", "import sys; print(sys.executable)")
+	virt = unix.FromNative(strings.TrimSpace(out))
+	f, there := c.shellFile(virt, 0)
+	switch {
+	case !ran || !pythonPath(virt) || !there || !f.Exec:
+		return "", "", ""
+	case c.projectDir(filepath.Dir(virt)) || c.projectDir(filepath.Dir(f.Path)):
+		return "", "", d66Detail("py", "from a project directory")
+	}
+	return virt, c.runPath(virt, f), ""
+}
+
+// otherPy reports whether py -m pip is the pip of another Python than program.
+func (c *runCtx) otherPy(program string) bool {
+	if !goosWindows {
+		return false
+	}
+	virt, _, where := c.pyPython()
+	return where != "" || virt != "" && !samePath(virt, program) && c.otherPython(virt, program)
+}
+
 // findPython is findTool for the Python that people start. Windows has a
 // stand-in for one that is not installed, which only leads to the Store.
 func (c *runCtx) findPython() (virt, bin string, ok bool) {
@@ -361,7 +427,15 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 		c.checkedTools["python3"] = virt
 		return virt, bin, true
 	}
-	return "", "", false
+	virt, bin, where := c.pyPython()
+	if where != "" {
+		c.d66["python3"] = where
+	}
+	if virt == "" {
+		return "", "", false
+	}
+	c.checkedTools["python3"] = virt
+	return virt, bin, true
 }
 
 // launcherPython is the Python that path starts, a pip.exe or poetry.exe as pip

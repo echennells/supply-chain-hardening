@@ -4,6 +4,7 @@ name: Windows (v3)
 # roundtrip: preflight, apply, verify and remove in the real profile of the
 # runner's account, an administrator, and of an ordinary one.
 # gaps: sch verify with the real tools, after apply and with weaker settings.
+# sessions: Git Bash, the launcher py, a project with programs of its own.
 # store: a Python whose pip can have settings of its own.
 
 on:
@@ -115,6 +116,27 @@ jobs:
           WHAT: ${{ matrix.what }}
         # first: in a folder in which every account can write.
         run: python -B tests/windows/gaps.py C:\sch\sch.exe $(if ($env:WHAT -eq 'first') { 'C:\tools\gaps' } else { "$HOME\tools" }) @((Get-Item "env:$env:WHAT").Value -split ' ')
+
+  sessions:
+    name: other sessions
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: Git Bash, py, a project's own programs
+        shell: pwsh
+        run: python -B tests/windows/sessions.py C:\sch\sch.exe
 
   store:
     name: Python from the Microsoft Store

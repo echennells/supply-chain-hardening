@@ -1513,6 +1513,9 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 			other = append(other, cmd)
 		}
 	}
+	if c.pipVer != nil && c.otherPy(program) {
+		c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
+	}
 	if c.pipVer != nil && len(other) != 0 {
 		c.limitPip(StatusWEAK, strings.Join(other, " and ")+" on PATH may select a different installation; checked "+checked)
 	}
