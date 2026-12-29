@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	filepath "path"
 	"slices"
@@ -134,7 +133,6 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 			opts.Home = hs.dir
 			opts.JVMHome = hs.jvm
 			opts.WorkDir = probe.UserWorkDir()
-			opts.Variables = variableStore()
 			if host, herr := os.Hostname(); herr == nil {
 				opts.Hostname = host
 			}
@@ -417,7 +415,7 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 	// Check whether at least one non-refused, non-CreateOnly-kept file step
 	// succeeded before creating supply-chain-hardening/record.json.
 	succeeded, changes := recordedSteps(ex, p, userRs, rootOwnedFile)
-	if succeeded == 0 && len(f.scopes.variables) == 0 {
+	if succeeded == 0 {
 		return "", nil
 	}
 
@@ -482,10 +480,6 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 		}
 		rec.Order = append(rec.Order, prevRec.Order...)
 		rec.CreatedDirs = append(rec.CreatedDirs, prevRec.CreatedDirs...)
-		rec.Variables = prevRec.Variables
-	}
-	if f.scopes.variables != nil {
-		rec.Variables = f.scopes.variables
 	}
 
 	for i, s := range p.Steps {
@@ -570,7 +564,6 @@ func saveUserRecord(r *trust.Resolver, ex *plan.Executor, euid int, f flags, p *
 	// request time even when this record already has the correct hashes.
 	if !changes && hasPrev && prevRec.Intent.SamePolicy(&wantIntent) &&
 		recordFilesEqual(prevRec.Files, rec.Files) &&
-		maps.EqualFunc(prevRec.Variables, rec.Variables, root.VariableEntry.Equal) &&
 		slices.Equal(prevRec.Order, rec.Order) &&
 		slices.Equal(prevRec.CreatedDirs, rec.CreatedDirs) && meta.Info.Perm() == userRecordMode {
 		return "", nil
