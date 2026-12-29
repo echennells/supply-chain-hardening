@@ -1,1 +1,1 @@
-python -B try/m_other.py
+python -B try/m_rest.py
