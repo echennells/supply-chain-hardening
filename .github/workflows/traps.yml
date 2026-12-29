@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]
+        os: [windows-2025]
     steps:
       - name: Install it and look for pip's settings
         shell: pwsh
@@ -64,3 +64,13 @@ jobs:
           & $py.FullName -m pip config list
           Get-Content "$env:APPDATA\pip\pip.ini"
           Get-ChildItem "$env:LOCALAPPDATA\Packages" -Recurse -Filter pip.ini -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+          '== The Store Python writes first, and there is no file yet'
+          Remove-Item -Recurse "$env:APPDATA\pip"
+          & $py.FullName -m pip config set global.retries 3
+          "in the ordinary place: $(Test-Path "$env:APPDATA\pip\pip.ini")"
+          Get-ChildItem "$env:LOCALAPPDATA\Packages" -Recurse -Filter pip.ini -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+          '== Then another program writes the ordinary file'
+          New-Item -ItemType Directory -Force "$env:APPDATA\pip" | Out-Null
+          Set-Content "$env:APPDATA\pip\pip.ini" "[global]`ntimeout = 77" -Encoding ascii
+          'the Store Python sees:'; & $py.FullName -m pip config list
+          'another Python sees:'; python -m pip config list
