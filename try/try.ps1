@@ -1,5 +1,16 @@
-Copy-Item try/tree/* . -Recurse -Force
-$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
-if ($LASTEXITCODE) { exit 1 }
-go test -count=1 ./internal/probe ./internal/verify 2>&1 | Select-Object -Last 5
-python -B tests/windows/sessions.py C:\sch\sch.exe elsewhere
+$env:PYTHONUTF8="1"
+"== this machine"
+(Get-CimInstance Win32_OperatingSystem).Caption
+Get-Service WSearch, WinDefend -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType
+$p = Get-MpPreference
+"exclusions: $($p.ExclusionPath -join ';')  realtime disabled: $($p.DisableRealtimeMonitoring)"
+foreach ($e in $p.ExclusionPath) { Remove-MpPreference -ExclusionPath $e }
+Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false -DisableScriptScanning $false
+Set-Service WSearch -StartupType Automatic -ErrorAction SilentlyContinue
+Start-Service WSearch -ErrorAction SilentlyContinue
+Start-Sleep 15
+"== after"
+Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled
+Get-Service WSearch -ErrorAction SilentlyContinue | Format-Table Name, Status
+python -B try/loop.py 240
+exit 0
