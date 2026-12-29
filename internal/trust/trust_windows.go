@@ -24,9 +24,6 @@ func accountName(uid int) string {
 }
 
 func ownerNote(kind string, owner int64, mode uint32) string {
-	if owner == unix.NoOwners {
-		return kind + " on a drive without permissions, as FAT32 and exFAT are, where every account can change everything. sch keeps settings only on a drive that has them, such as NTFS or ReFS"
-	}
 	who := "another account"
 	switch owner {
 	case 0:
@@ -127,3 +124,6 @@ func GroupMayBeOutsideIDMap(gid uint32) bool { return false }
 func PrivateGroup(r *Resolver, uid, gid int) (Policy, error) {
 	return User(uid), errors.New("accounts have no group of their own on Windows")
 }
+
+// mountInfo is for WSL.
+func mountInfo(rootfd int) string { return "" }
