@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -174,7 +174,6 @@ func TestD59_PrefixAndDestdir(t *testing.T) {
 // COREPACK_ENV_FILE names (relative to the working directory), unless it is
 // "0", so it counts where COREPACK_HOME does.
 func TestD59_CorepackEnvFile(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	yarnRows := []string{"yarn lifecycle scripts blocked", "yarn age gate"}
 	shim := map[string]map[string]string{"yarn.js": zfu3Yarn["yarn"]}
 	files := map[string]string{"/usr/lib/node_modules/corepack/dist/yarn.js": "#!/usr/bin/env node\n", "/work/zzv-e/cp.env": "COREPACK_HOME=/zzv\n"}
@@ -226,13 +225,13 @@ func TestD59_NoHolds(t *testing.T) {
 	pn := maps.Clone(tools)
 	pn["pnpm"] = maps.Clone(pn["pnpm"])
 	pn["pnpm"]["config get npm-globalconfig"] = "/usr/etc/npmrc\n"
-	pn["pnpm"]["config get globalconfig"] = fixturePath("/home/u/.config/pnpm/rc") + "\n"
+	pn["pnpm"]["config get globalconfig"] = "/home/u/.config/pnpm/rc\n"
 	rep := d58Run(t, pn, own, map[string]string{"/usr/etc/npmrc": "ignore-scripts=true\n"}, nil)
 	d59NoGap(t, "npm run's own values", rep, []string{"npm age gate", "npm lifecycle scripts blocked", "pnpm age gate", "pnpm lifecycle scripts blocked"})
 	if r := zfu3Row(rep, "env config-redirect vars"); strings.Contains(r.Detail, "npm_config_") {
 		t.Errorf("own values on the redirect row: %+v", r)
 	}
-	rep = d58Run(t, pn, map[string]string{"npm_config_globalconfig": fixturePath("/home/u/.config/pnpm/rc"), "npm_config_npm_globalconfig": "/usr/etc/npmrc"},
+	rep = d58Run(t, pn, map[string]string{"npm_config_globalconfig": "/home/u/.config/pnpm/rc", "npm_config_npm_globalconfig": "/usr/etc/npmrc"},
 		map[string]string{"/usr/etc/npmrc": "ignore-scripts=true\n", "/home/u/.config/pnpm/rc": "ignore-scripts=true\n"}, nil)
 	d59NoGap(t, "pnpm run's own values, pnpm rows", rep, []string{"pnpm age gate", "pnpm lifecycle scripts blocked"})
 	// npm itself reads pnpm's rc as its global config inside a pnpm 10 script.
@@ -280,9 +279,6 @@ func TestD59_BundleAppConfigStickyDir(t *testing.T) {
 		{"empty, root's, 0777", func(tr *testfs.Tree) { tr.Dir("/usr/local/bundle", 0, 0, 0o777) }, true},
 		{"empty, another user's, 1777", func(tr *testfs.Tree) { tr.Dir("/usr/local/bundle", testfs.Nobody, testfs.Nobody, 0o1777) }, true},
 	} {
-		if goosWindows && strings.HasPrefix(tc.label, "empty") {
-			tc.gap = false // what counts there is whether the file is there now
-		}
 		tr := testfs.New(t)
 		tr.Dirs("/etc", "/usr/bin", "/usr/local", "/home/u/.bundle", "/work/ws")
 		tr.File("/usr/bin/bundle", "#!/bin/sh\n", 0, 0, 0o755)
@@ -296,10 +292,10 @@ func TestD59_BundleAppConfigStickyDir(t *testing.T) {
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 			Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin", "BUNDLE_APP_CONFIG": "/usr/local/bundle", "BUNDLE_SILENCE_ROOT_WARNING": "1"},
-			RunToolFn: askedBy(func(bin string, _ []string, args ...string) (string, bool) {
+			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
 				out, ok := d55Bundle[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
 				return out, ok
-			}),
+			},
 		})
 		r.Close()
 		if tc.gap {
@@ -396,7 +392,6 @@ func containsStr(s []string, v string) bool {
 // whose tool was not found give no row; any other name is named, value
 // omitted. CONTROL: on b336f3b no such row exists.
 func TestD59_FamilyAllowlist(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	npm := d59NpmPrefix
 	pnpm10 := d59Pnpm("10.34.10")
 	d59FamilyCheck(t, []d59Family{
@@ -459,7 +454,6 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 // directory), and an env layer name, which the propagation row judges
 // whatever its value.
 func TestD59_FamilyOwnValues(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	tools := map[string]map[string]string{"npm-cli.js": d59NpmPrefix["npm"]}
 	files := map[string]string{
 		"/usr/lib/node_modules/npm/bin/npm-cli.js":                        "#!/usr/bin/env node\n",

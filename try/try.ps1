@@ -1,1 +1,1 @@
-python -B try/mutate.py together
+python -B try/m.py

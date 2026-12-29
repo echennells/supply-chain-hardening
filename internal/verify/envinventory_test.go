@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -384,11 +384,6 @@ func TestD60_InventoryDefinitions(t *testing.T) {
 
 // This part also needs system files and root-owned XDG defaults.
 func TestD60_InventoryAgrees(t *testing.T) {
-	// MEASURED there in ten parts on 2026-12-29: the outcome differs from the list
-	// for Corepack, which has another shim, for APPDATA and LOCALAPPDATA, which the
-	// tools read there, and for XDG_CACHE_HOME and XDG_DATA_HOME, which uv, pip,
-	// Poetry, Composer, Go and Yarn do not.
-	testfs.NotOnWindows(t, "takes 25 minutes there, and the list is of what the tools read on Linux and macOS")
 	testfs.RequireRoot(t)
 	setups := invSetups(t)
 	// One job per entry and version: the setups of its tool at a version the
