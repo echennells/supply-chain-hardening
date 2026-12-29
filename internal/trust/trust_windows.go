@@ -14,10 +14,6 @@ const walkDirFlags = unix.O_PATH
 // on the way to an entry, which is judged itself. Nothing is written into one.
 const addOnlyOnWay = true
 
-// linksHaveRights: whoever may write to a junction can lead it elsewhere, and
-// can make one of an empty folder. It still belongs to the one who made it.
-const linksHaveRights = true
-
 const systemName = "the system"
 
 func accountName(uid int) string {
@@ -28,6 +24,9 @@ func accountName(uid int) string {
 }
 
 func ownerNote(kind string, owner int64, mode uint32) string {
+	if owner == unix.NoOwners {
+		return kind + " on a drive without permissions, as FAT32 and exFAT are, where every account can change everything. sch keeps settings only on a drive that has them, such as NTFS or ReFS"
+	}
 	who := "another account"
 	switch owner {
 	case 0:

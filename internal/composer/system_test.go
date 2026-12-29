@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package composer
 
@@ -17,6 +17,7 @@ func TestComposerSystem(t *testing.T) {
 	const path = dir + "/Factory.php"
 	const launcher = "fixture"
 	// Same launcher, different implementation, different release.
+	testfs.NotOnWindows(t, "no distribution of Linux has its Composer there")
 	table := ""
 	for i, source := range []string{"first", "second"} {
 		digest := sha256.Sum256([]byte(source))
