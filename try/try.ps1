@@ -1,5 +1,2 @@
-$env:CGO_ENABLED = '0'; $env:GOOS = 'linux'
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch ./cmd/sch
-$env:GOOS = ''
-./tests/windows/wsl.ps1 C:\sch\sch.exe C:\sch\sch
-"exit $LASTEXITCODE"
+python -B tests/windows/gaps.py C:\sch\sch.exe C:\tools\gaps npm=11.10.0 pnpm=10.34.10 yarn=1.22.22 pip=26.0 uv=0.9.16
+"exit gaps $LASTEXITCODE"
