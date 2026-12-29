@@ -1,6 +1,5 @@
-$env:PYTHONUTF8 = '1'
-python -B tests/windows/roundtrip.py C:\sch\sch.exe
-"RESULT roundtrip: exit $LASTEXITCODE"
-./tests/windows/as-user.ps1 C:\sch\sch.exe
-"RESULT as-user: exit $LASTEXITCODE"
-$global:LASTEXITCODE = 0
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+git worktree add -q C:\earlier HEAD; Push-Location C:\earlier; go build -trimpath -ldflags "-X main.version=v3-test" -o C:\sch-earlier\sch.exe ./cmd/sch; Pop-Location
+python -B try/three.py C:\sch\sch.exe C:\sch-earlier\sch.exe
