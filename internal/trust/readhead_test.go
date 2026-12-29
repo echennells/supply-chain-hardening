@@ -1,10 +1,12 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package trust
 
 import (
 	"os"
 	"testing"
+
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 func TestReadHeadDistinguishesShortFilesFromIncompleteReads(t *testing.T) {
@@ -18,7 +20,7 @@ func TestReadHeadDistinguishesShortFilesFromIncompleteReads(t *testing.T) {
 	if err := os.WriteFile(name, []byte("sample"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r, err := Open(dir)
+	r, err := Open(unix.FromNative(dir))
 	if err != nil {
 		t.Fatal(err)
 	}

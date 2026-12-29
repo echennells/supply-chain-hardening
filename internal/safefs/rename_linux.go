@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,14 +22,4 @@ func renameNoReplace(olddirfd int, oldname string, newdirfd int, newname string)
 		return fmt.Errorf("%w: %w", errNoExclusiveRename, err)
 	}
 	return err
-}
-
-// CanRename is an error where the kernel has no renameat2 at all, as in WSL 1
-// (MEASURED with WSL 3.0.5), so that sch says so before it does anything. The
-// empty names are none that the kernel could rename.
-func CanRename(dir *trust.Handle) error {
-	if err := renameNoReplace(dir.Fd(), "", dir.Fd(), ""); errors.Is(err, unix.ENOSYS) {
-		return err
-	}
-	return nil
 }
