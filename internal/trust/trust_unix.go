@@ -11,24 +11,6 @@ import (
 
 const addOnlyOnWay = false
 
-// ownWay: the kernel goes on from the folder where a link lies.
-const ownWay = false
-
-type route struct {
-	base   frame
-	atRoot bool
-}
-
-func (*route) arrived([]frame, int) {}
-
-func (*route) follow(_ *Resolver, stack []frame, _, _ string, _ Info, rest []string) ([]frame, []string, error) {
-	return stack, rest, nil
-}
-
-func inProgramsFolder(string) bool { return false }
-
-func tooLong(name string) bool { return len(name) > 255 }
-
 const systemName = "root"
 
 func accountName(uid int) string { return "uid " + strconv.Itoa(uid) }

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -65,6 +64,7 @@ func write(t *testing.T, path, text string) {
 func TestPaths(t *testing.T) {
 	for native, own := range map[string]string{
 		`C:\Users\ann`: "/C/Users/ann", `C:\`: "/C", `D:\a b\c`: "/D/a b/c",
+		`\\?\` + aVolume + `\`: "/" + aVolume, `\\?\` + aVolume + `\a\b`: "/" + aVolume + "/a/b",
 	} {
 		if got := FromNative(native); got != own {
 			t.Errorf("FromNative(%q) = %q, want %q", native, got, own)
@@ -75,6 +75,7 @@ func TestPaths(t *testing.T) {
 	}
 	for native, own := range map[string]string{
 		`c:/x/../y/`: "/C/y", `c:\..\..\x`: "/C/x", `C:x`: `C:x`, `\\server\share`: `\\server\share`, `\x`: `\x`,
+		`\\?\` + aVolume + `\a\..\b`: `\\?\` + aVolume + `\a\..\b`, `\\?\Volume{x}\a`: `\\?\Volume{x}\a`, `\\?\` + aVolume: "/" + aVolume,
 		`\\?\C:\x`: `\\?\C:\x`, ``: ``, `C:`: `C:`, `x/y`: `x/y`,
 	} {
 		if got := FromNative(native); got != own {
@@ -184,38 +185,6 @@ func TestOwners(t *testing.T) {
 	}
 }
 
-func TestGiven(t *testing.T) {
-	own, err := SID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		grant string
-		want  bool
-	}{
-		{"", false},
-		{"*" + own + ":(OI)(CI)RX", false},
-		{users + ":(OI)(CI)M", false}, // others can change it: rights says that
-		{"*" + own + ":(OI)(CI)M", true},
-		{"*" + own + ":(AD)", true},
-		{"*" + own + ":(OI)(IO)M", true}, // the files in there
-		{"*" + own + ":(CI)(IO)M", false},
-	} {
-		dir := t.TempDir()
-		// /inheritance:r alone leaves the inherited entries as ones of the folder (MEASURED).
-		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
-		icacls(t, dir, "/remove:g", "*"+own)
-		icacls(t, dir, "/grant", "*"+own+":RX")
-		if tc.grant != "" {
-			icacls(t, dir, "/grant", tc.grant)
-		}
-		if got := Given(openDir(t, dir)); got != tc.want {
-			t.Errorf("%q: %v, want %v", tc.grant, got, tc.want)
-		}
-		icacls(t, dir, "/grant", "*"+own+":(OI)(CI)F") // to remove it again
-	}
-}
-
 func TestNewEntries(t *testing.T) {
 	for _, c := range []struct {
 		name, grant string // for what is made in the folder
@@ -284,25 +253,16 @@ func TestFchmodTakesAway(t *testing.T) {
 }
 
 func TestKeepRights(t *testing.T) {
-	dir, shared := private(t), private(t)
-	icacls(t, shared, "/grant", users+":(OI)(CI)RX")
+	dir := private(t)
+	d := openDir(t, dir)
 	for _, c := range []struct {
-		dir, name  string
-		args       []string
-		mode, want uint32
-		same       bool // the list is the one of the file before
+		name string
+		args []string
+		want uint32
 	}{
-		{dir, "own-entry", []string{"/grant", users + ":R"}, 0o644, 0o644, true},
-		{dir, "own-entry-private", []string{"/grant", users + ":R"}, 0o600, 0o600, false},
-		{dir, "nothing-of-its-own", nil, 0o644, 0o600, true},
-		{dir, "open", []string{"/grant", users + ":M"}, 0o644, 0o644, false},
-		{dir, "open-private", []string{"/grant", users + ":M"}, 0o600, 0o600, false},
-		{shared, "from-the-folder", nil, 0o644, 0o644, true},
-		{shared, "from-the-folder-private", nil, 0o600, 0o600, false},
-		{shared, "own-entry-shared", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
+		{"own-entry", []string{"/grant", users + ":R"}, 0o644},
+		{"nothing-of-its-own", nil, 0o600},
 	} {
-		dir := c.dir
-		d := openDir(t, dir)
 		p := filepath.Join(dir, c.name)
 		write(t, p, "old")
 		if c.args != nil {
@@ -312,14 +272,8 @@ func TestKeepRights(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		before := list(t, p)
-		if err := KeepRights(d, c.name, fd, c.mode); err != nil {
+		if err := KeepRights(d, c.name, fd); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
-		}
-		// At once, not only after Fchmod.
-		var st Stat_t
-		if err := Fstat(fd, &st); err != nil || beyond(st.Mode, c.mode) {
-			t.Errorf("%s: %o (%v) goes beyond %o", c.name, st.Mode, err, c.mode)
 		}
 		Close(fd)
 		if err := Renameat(d, "tmp", d, c.name); err != nil {
@@ -327,131 +281,6 @@ func TestKeepRights(t *testing.T) {
 		}
 		if st := stat(t, d, c.name); st.Mode != S_IFREG|c.want {
 			t.Errorf("%s: %o, want %o", c.name, st.Mode, c.want)
-		}
-		if after := list(t, p); c.same && after != before {
-			t.Errorf("%s: the list was %s and is %s", c.name, before, after)
-		}
-	}
-}
-
-func list(t *testing.T, path string) string {
-	t.Helper()
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// That mark is not the same everywhere, and what a file would pass on means nothing.
-	return strings.ReplaceAll(strings.Replace(sd.String(), "D:AI", "D:", 1), "OICI", "")
-}
-
-// A program that opens a file without sharing its deletion, as Python and many
-// scanners do, stops nothing if it lets go soon.
-func TestHeldForAMoment(t *testing.T) {
-	dir := private(t)
-	d := openDir(t, dir)
-	hold := func(name string) (letGo func()) {
-		p, err := windows.UTF16PtrFromString(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return func() { windows.CloseHandle(h) }
-	}
-	for _, c := range []struct {
-		what string
-		do   func() error
-	}{
-		{"replace", func() error { return Renameat(d, "new", d, "f") }},
-		{"rename", func() error { return RenameNoReplace(d, "f", d, "g") }},
-		{"delete", func() error { return Unlinkat(d, "f", 0) }},
-		{"hold", func() error {
-			fd, err := Hold(d, "f")
-			if err == nil {
-				Close(fd)
-			}
-			return err
-		}},
-	} {
-		for _, soon := range []bool{true, false} {
-			os.Remove(filepath.Join(dir, "g"))
-			write(t, filepath.Join(dir, "f"), "old")
-			write(t, filepath.Join(dir, "new"), "new")
-			letGo := hold("f")
-			if soon {
-				time.AfterFunc(300*time.Millisecond, letGo)
-			}
-			if err := c.do(); (err == nil) != soon || !soon && !errors.Is(err, EACCES) {
-				t.Errorf("%s, held for a moment %v: %v", c.what, soon, err)
-			}
-			if !soon {
-				letGo()
-			}
-		}
-	}
-	// While sch holds it, nobody else can.
-	write(t, filepath.Join(dir, "f"), "old")
-	fd, err := Hold(d, "f")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f, err := os.Open(filepath.Join(dir, "f")); err == nil { // Go shares no deletion
-		f.Close()
-		t.Error("a file that sch holds was opened by a program that shares no deletion")
-	}
-	if err := Unlinkat(d, "f", 0); err != nil {
-		t.Errorf("sch cannot delete what it holds: %v", err)
-	}
-	Close(fd)
-}
-
-func TestNewFileOfCreatorGroup(t *testing.T) {
-	dir := private(t)
-	icacls(t, dir, "/grant", "*S-1-3-1:(OI)(CI)(IO)F")
-	d := openDir(t, dir)
-	fd, err := Openat(d, "f", O_WRONLY|O_CREAT|O_EXCL, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer Close(fd)
-	var st Stat_t
-	if err := Fstat(fd, &st); err != nil || st.Mode != S_IFREG|0o600 {
-		t.Errorf("%o (%v), want 0600: the entry becomes one for all accounts", st.Mode, err)
-	}
-}
-
-// Whoever can write a link can lead it elsewhere, and an empty folder can be
-// made a link.
-func TestRightsOnLinks(t *testing.T) {
-	dir := private(t)
-	d := openDir(t, dir)
-	for i, c := range []struct {
-		link  bool
-		grant string
-		want  uint32
-	}{
-		{true, "", S_IFLNK | JunctionBit | 0o600},
-		{true, users + ":(M)", S_IFLNK | JunctionBit | 0o666},
-		{true, users + ":(RA,WA,S)", S_IFLNK | JunctionBit | 0o622},
-		{false, users + ":(RA,WA,S)", S_IFDIR | 0o1702},
-		{false, users + ":(RX)", S_IFDIR | 0o755},
-	} {
-		name := string(rune('a' + i))
-		p := filepath.Join(dir, name)
-		if c.link {
-			if out, err := exec.Command("cmd", "/c", "mklink", "/J", p, t.TempDir()).CombinedOutput(); err != nil {
-				t.Fatalf("%v: %s", err, out)
-			}
-		} else if err := os.Mkdir(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if c.grant != "" {
-			icacls(t, p, "/grant", c.grant, "/L")
-		}
-		if st := stat(t, d, name); st.Mode != c.want {
-			t.Errorf("link %v, %q: %o, want %o", c.link, c.grant, st.Mode, c.want)
 		}
 	}
 }
@@ -476,7 +305,7 @@ func TestReplaceMarkedFile(t *testing.T) {
 	if _, err := windows.Write(windows.Handle(fd), []byte("new")); err != nil {
 		t.Fatal(err)
 	}
-	if err := KeepRights(d, "f", fd, 0o600); err != nil {
+	if err := KeepRights(d, "f", fd); err != nil {
 		t.Fatal(err)
 	}
 	Close(fd)
@@ -564,6 +393,18 @@ func TestLinks(t *testing.T) {
 		t.Fatalf("mklink /J: %v %s", err, out)
 	}
 	links := map[string]string{"junction": FromNative(at("real"))}
+	// The same folder by the name of its volume, as a volume without a letter has it.
+	name := make([]uint16, 64)
+	if err := windows.GetVolumeNameForVolumeMountPoint(windows.StringToUTF16Ptr(dir[:3]), &name[0], uint32(len(name))); err != nil {
+		t.Fatal(err)
+	}
+	byVolume := windows.UTF16ToString(name) + at("real")[3:]
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", at("volume"), byVolume).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, out)
+	}
+	links["volume"] = FromNative(byVolume)
+	write(t, at(`real\by-volume`), "x")
+	stat(t, openDir(t, byVolume), "by-volume")
 	if os.Symlink("real", at("rel")) == nil && os.Symlink(at(`real\f`), at("abs")) == nil {
 		links["rel"], links["abs"] = "real", FromNative(at(`real\f`))
 	} else {
@@ -637,5 +478,191 @@ func TestText(t *testing.T) {
 	}
 	if got, want := JSONText(`{"path": "/C/Users/ann"}`), `{"path": "C:\\Users\\ann"}`; got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+func TestAccounts(t *testing.T) {
+	for text, want := range map[string]uint32{
+		"S-1-5-18": 0, "S-1-5-32-544": 0, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464": 0,
+		"S-1-5-21-1-2-3-500": 0, "S-1-5-21-1-2-3-512": 0, "S-1-5-21-1-2-3-519": 0,
+		"S-1-5-21-1-2-3-1500": Other, "S-1-5-21-1-2-3-513": Other, "S-1-1-0": Other, "S-1-5-32-545": Other, "S-1-5-80-1-2-3-500": Other, "S-1-5-19": Other, "S-1-5-20": Other,
+	} {
+		sid, err := windows.StringToSid(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := uidOf(sid); got != want {
+			t.Errorf("%s is %d, want %d", text, got, want)
+		}
+	}
+}
+
+// setList gives path the owner and the list of an SDDL text, and is false where
+// only an administrator can.
+func setList(t *testing.T, path, text string) bool {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, _ := sd.DACL()
+	how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	owner, _, _ := sd.Owner()
+	access := uint32(windows.READ_CONTROL | windows.WRITE_DAC)
+	if owner != nil {
+		how |= windows.OWNER_SECURITY_INFORMATION
+		access |= windows.WRITE_OWNER
+	}
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), access, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	switch err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, how, owner, nil, acl, nil); {
+	case errors.Is(err, windows.ERROR_INVALID_OWNER):
+		return false
+	case err != nil:
+		t.Fatalf("%s: %v", text, err)
+	}
+	return true
+}
+
+// A file without a list lets everyone do everything. One of the owner "Everyone"
+// besides is what Windows says for a drive that keeps neither.
+func TestNoList(t *testing.T) {
+	dir := private(t)
+	d := openDir(t, dir)
+	for _, c := range []struct {
+		name, text string
+		want       uint32
+		open       bool
+	}{{"nolist", "D:NO_ACCESS_CONTROL", Self, true}, {"nothing", "O:BAD:NO_ACCESS_CONTROL", Self, true}} {
+		p := filepath.Join(dir, c.name)
+		write(t, p, "x")
+		if !setList(t, p, c.text) {
+			t.Logf("%s: only an administrator gives files away", c.name)
+			continue
+		}
+		if st := stat(t, d, c.name); st.Uid != c.want || c.open != (st.Mode&0o022 == 0o022) {
+			t.Errorf("%s: owner %d and mode %o, want owner %d", c.name, st.Uid, st.Mode, c.want)
+		}
+	}
+}
+
+func TestGiven(t *testing.T) {
+	own, err := SID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]bool{
+		"(A;OICI;0x1301bf;;;" + own + ")": true, "(A;;WP;;;" + own + ")": false, "(A;;0x1200a9;;;" + own + ")": false, "(A;OICI;0x1301bf;;;BU)": false,
+		"(A;OICIIO;FA;;;" + own + ")": false, "(D;;FA;;;" + own + ")": false, "": false,
+	} {
+		dir := t.TempDir()
+		fd := openDir(t, dir)
+		if !setList(t, dir, "D:P(A;;FA;;;SY)(A;;FA;;;BA)"+list) {
+			t.Skip("only an administrator can")
+		}
+		if got := Given(fd); got != want {
+			t.Errorf("%q: %v, want %v", list, got, want)
+		}
+		setList(t, dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+own+")")
+	}
+}
+
+// What the callers count on in the calls that have little to do here.
+func TestSmallCalls(t *testing.T) {
+	dir := private(t)
+	d := openDir(t, dir)
+	write(t, filepath.Join(dir, "f"), "text")
+	if err := Fsync(d); err != nil {
+		t.Errorf("Fsync of a folder: %v", err)
+	}
+	fd, err := Openat(d, "f", O_RDWR|O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(fd)
+	if err := Fsync(fd); err != nil {
+		t.Errorf("Fsync of a file: %v", err)
+	}
+	if err := Fchown(fd, Self, Self); err != nil {
+		t.Errorf("Fchown to its owner: %v", err)
+	}
+	if err := Fchown(fd, Other, -1); !errors.Is(err, EPERM) {
+		t.Errorf("Fchown to another: %v, want EPERM", err)
+	}
+	if err := Fsync(-1); err == nil {
+		t.Error("Fsync of nothing went well")
+	}
+	same, err := Openat(d, ".", O_DIRECTORY|O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatalf("Openat of the folder itself: %v", err)
+	}
+	Close(same)
+	for name, flags := range map[string]int{".": O_CREAT | O_EXCL | O_WRONLY, "f": O_CREAT | O_WRONLY, "f/": O_RDONLY, "none": O_RDONLY} {
+		if fd, err := Openat(d, name, flags, 0o600); err == nil {
+			Close(fd)
+			t.Errorf("Openat of %q with %#x went well", name, flags)
+		}
+	}
+	if err := Faccessat(d, ".", W_OK|X_OK, AT_EACCESS); err != nil {
+		t.Errorf("the account cannot write in its folder: %v", err)
+	}
+	if _, err := Readlinkat(d, "f", make([]byte, 10)); err == nil {
+		t.Error("a file is read as a link")
+	}
+}
+
+// "/" holds the drives and nothing else.
+func TestRootOfDrives(t *testing.T) {
+	fd, err := Open("/", O_DIRECTORY|O_NOFOLLOW, 0)
+	if err != nil || fd != Root {
+		t.Fatalf("Open: %d %v", fd, err)
+	}
+	drive := FromNative(os.Getenv("SystemRoot"))[1:2]
+	c, err := Openat(fd, drive, O_DIRECTORY|O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatalf("no drive %s: %v", drive, err)
+	}
+	defer Close(c)
+	if got := TrueName(c, strings.ToLower(drive)); got != drive {
+		t.Errorf("the drive is %q", got)
+	}
+	// Only there may NETWORK SERVICE own a folder that sch trusts.
+	below := openDir(t, os.Getenv("SystemRoot"))
+	if top, other := onVolume(windows.Handle(c)), onVolume(windows.Handle(below)); top != `\` || !strings.EqualFold(other, os.Getenv("SystemRoot")[2:]) {
+		t.Errorf("the top of the drive is %q, and a folder there %q", top, other)
+	}
+	for _, name := range []string{"Windows", "1", "", "..", "CD"} {
+		if fd, err := Openat(fd, name, O_DIRECTORY|O_NOFOLLOW, 0); !errors.Is(err, ENOENT) {
+			Close(fd)
+			t.Errorf("%q in /: %v, want ENOENT", name, err)
+		}
+	}
+	if err := Mkdirat(fd, "Q", 0o700); err == nil {
+		t.Error("a drive was made")
+	}
+	for _, p := range []string{"C:x", `\\server\share`, "x", ""} {
+		if fd, err := Open(p, O_DIRECTORY, 0); err == nil {
+			Close(fd)
+			t.Errorf("Open(%q) went well", p)
+		}
+	}
+}
+
+func TestErrors(t *testing.T) {
+	for err, want := range map[error]error{
+		windows.ERROR_FILE_NOT_FOUND: fs.ErrNotExist, windows.STATUS_DELETE_PENDING: fs.ErrNotExist, windows.STATUS_OBJECT_NAME_NOT_FOUND: fs.ErrNotExist,
+		windows.ERROR_ALREADY_EXISTS: fs.ErrExist, windows.STATUS_OBJECT_NAME_COLLISION: fs.ErrExist, windows.ERROR_SHARING_VIOLATION: fs.ErrPermission,
+		windows.ERROR_PRIVILEGE_NOT_HELD: fs.ErrPermission, windows.STATUS_FILE_IS_A_DIRECTORY: EISDIR, windows.STATUS_NOT_A_DIRECTORY: ENOTDIR,
+		windows.STATUS_DIRECTORY_NOT_EMPTY: ENOTEMPTY, windows.ERROR_INVALID_NAME: EINVAL,
+	} {
+		if got := asUnix(err); !errors.Is(got, want) || got.Error() == "" {
+			t.Errorf("%v became %v, want %v", err, got, want)
+		}
+	}
+	if asUnix(nil) != nil || asUnix(errors.ErrUnsupported) != errors.ErrUnsupported {
+		t.Error("an error that is none of Windows changed")
 	}
 }

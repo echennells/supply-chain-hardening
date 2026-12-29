@@ -426,8 +426,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "cannot write the record directory: " + err.Error()}}, true
 	}
 	prev := meta.SHA256
-	letGo := func() {}
-	defer func() { letGo() }()
 
 	active := xdg
 	if extXDG != "" {
@@ -469,11 +467,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		if now.Kind != safefs.Regular || !now.Info.SameFile(meta.Info) || now.SHA256 != prev {
 			return refused(errors.New("record changed during removal. Review the installation before retrying"))
 		}
-		// The record goes last. If it could not, sch would not know its own files any more.
-		if letGo, err = safefs.Hold(recDirH, root.RecordName); err != nil {
-			letGo = func() {}
-			return refused(err)
-		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
 	labelFor := func(dry bool) func(safefs.Outcome) string {
@@ -514,6 +507,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			(dest == filepath.Join(home, ".composer/config.json") || dest == filepath.Join(home, ".config/composer/config.json"))
 		h, err := r.OpenDir(dir, pol)
 		if err != nil {
+			if drive := awayDrive(r, pol, dir); drive != "" {
+				return refuse("cannot be reached: " + drive + " is not there now. Connect it and run sch remove again")
+			}
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 				if needsRecovery(entry) || needsRecovery(scopes.other.Files[dest]) {
 					return refuse("the recorded directory is missing. Put the directory and saved copies back before retrying")
@@ -639,7 +635,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			if merr != nil {
 				rr.Outcome, rr.Detail = report.Refused, merr.Error()
 			} else {
-				letGo()
 				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: &prev, InPlace: inPlace}); werr != nil {
 					rr.Outcome, rr.Detail = report.Refused, werr.Error()
 				} else {
@@ -650,7 +645,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return append(results, rr), true
 	}
 
-	letGo()
 	out, rerr := safefs.RemoveFile(recDirH, root.RecordName, safefs.Options{UID: euid, DryRun: dryRun, Prev: &prev})
 	if rerr != nil {
 		return append(results, report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Outcome: report.Refused, Detail: rerr.Error()}), true
@@ -995,10 +989,30 @@ func npmKeys(lines []string) string {
 	return strings.Join(keys, ", ")
 }
 
+// awayDrive is the drive of path on Windows if it is not there, or "". A network
+// share is away without its network, and what sch wrote on it is not gone.
+func awayDrive(r *trust.Resolver, pol trust.Policy, path string) string {
+	if !onWindows || len(path) < 2 {
+		return ""
+	}
+	drive, _, _ := strings.Cut(path[1:], "/")
+	h, err := r.OpenDir("/"+drive, pol)
+	if err == nil {
+		h.Close()
+	}
+	if !errors.Is(err, unix.ENOENT) {
+		return ""
+	}
+	return "drive " + drive + ":"
+}
+
 func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {
 	parent, base := filepath.Dir(d), filepath.Base(d)
 	pd, err := r.OpenDir(parent, pol)
 	if err != nil {
+		if drive := awayDrive(r, pol, parent); drive != "" {
+			return true, &report.Result{Op: "remove_dir", Dest: d, Outcome: report.Refused, Detail: drive + " is not there now"}
+		}
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
