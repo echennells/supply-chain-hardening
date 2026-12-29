@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	filepath "path"
+	"slices"
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
@@ -22,6 +23,19 @@ const locationFile = ".sch-config-location"
 
 func locationData(xdg string) []byte {
 	return []byte(fmt.Sprintf("sch/v1 %x\n", sha256.Sum256([]byte(filepath.Clean(xdg)))))
+}
+
+// sweepLeftovers deletes the temporary files that a killed run left in these
+// folders: one can hold a whole .npmrc. Only for a run that has set its marker.
+// The files for all accounts have it from root.Apply.
+func sweepLeftovers(r *trust.Resolver, pol trust.Policy, dirs []string) {
+	slices.Sort(dirs)
+	for _, d := range slices.Compact(dirs) {
+		if h, err := r.OpenDir(d, pol); err == nil {
+			safefs.SweepTemps(h)
+			h.Close()
+		}
+	}
 }
 
 func checkHistoryLocation(r *trust.Resolver, pol trust.Policy, home, requested string, uid int, homeOnly bool, marked *trust.Handle) error {
