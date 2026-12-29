@@ -62,7 +62,9 @@ changes = {
     "python_tools.py": [
         ("/pip-fixture.py", (SUITE.parent.parent / "pip/offline.py").as_posix()),
         ("""PATH=f"{root if tool == 'uv' else root / 'bin'}:" + os.environ["PATH"]""", 'PATH=os.environ["PATH"]'),
-        ("(x86_64-unknown-linux-gnu)", f"({os.environ['SCH_ARCH']}-pc-windows-msvc)"),
+        # The uv from PyPI names its commit and system as well.
+        ('check_version([tool, "--version"], base, wanted)',
+         'assert version in run([tool, "--version"], base).stdout.replace(")", " ").split()'),
         ('(HOME / ".config/uv/uv.toml")', f'({roaming} / "uv/uv.toml")'),
         ('(HOME / ".config/pip/pip.conf")', f'({roaming} / "pip/pip.ini")'),
     ],

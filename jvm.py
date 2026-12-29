@@ -174,12 +174,16 @@ end
     for v in AGES:
         data[f"/gems/sch-example-{v}.gem"] = (work / f"sch-example-{v}.gem").read_bytes()
         data[f"/quick/Marshal.4.8/sch-example-{v}.gemspec.rz"] = (work / f"sch-example-{v}.gemspec.rz").read_bytes()
-    with registry(lambda path, url: ("application/octet-stream", data[path]) if path in data else None) as (url, _):
+    with registry(lambda path, url: ("application/octet-stream", data[path]) if path in data else None) as (url, seen):
         for label, version in (("without", "2.0.0"), ("with", "1.0.0")):
+            seen.clear()
+            # An empty folder: gem install prefers a package file in the current one.
+            (work / f"in-{label}").mkdir()
             if label == "with":
                 settings(".gemrc")
-            r = run(["gem", "install", "sch-example", "--clear-sources", "--source", url + "/", "--install-dir", work / label, "--no-document"], work)
+            r = run(["gem", "install", "sch-example", "--clear-sources", "--source", url + "/", "--install-dir", work / label, "--no-document"], work / f"in-{label}")
             check(f"gem install, {label} sch's file: {version}", r, True, rf"sch-example-{re.escape(version)}\b")
+            check(f"gem install, {label} sch's file: it came from the server", (f"/gems/sch-example-{version}.gem" not in seen, " ".join(seen)), True)
     (HOME / ".gemrc").unlink()
 
 

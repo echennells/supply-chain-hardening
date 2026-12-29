@@ -4,7 +4,6 @@ Each version runs in a profile folder of its own, four at a time.
 """
 import glob
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -16,7 +15,6 @@ from pathlib import Path
 HERE = Path(__file__).parent
 SUITE = Path(os.environ["SCH_SUITE"])
 TOOLS = Path("C:/tools/same")
-ARM = platform.machine() == "ARM64"
 CLEAN = {k: v for k, v in os.environ.items()
          if not re.match(r"npm_|pnpm_|YARN_|BUN_|DENO_|PIP_|UV_|POETRY_|BUNDLE_|GEM_|RUBYOPT|XDG_|HOME$|GITHUB_|ACTIONS_|RUNNER_|CI$", k, re.I)}
 expected = {tuple(f[:2]): f for f in (line.split() for line in (SUITE / "outcomes.txt").read_text().splitlines()) if f and f[0] != "#"}
@@ -59,12 +57,14 @@ def case(tool, version):
     env = dict(CLEAN, **extra, USERPROFILE=str(home), APPDATA=str(home / "AppData/Roaming"), LOCALAPPDATA=str(home / "AppData/Local"),
                TEMP=str(home / "AppData/Local/Temp"), TMP=str(home / "AppData/Local/Temp"),
                PATH=str(path) + os.pathsep + CLEAN["PATH"], PYTHONUTF8="1", SCH_TOOL=tool, SCH_VERSION=version,
-               SCH_STATUS=expected[tool, version][6], SCH_ARCH="aarch64" if ARM else "x86_64")
+               SCH_STATUS=expected[tool, version][6])
     if tool == "bundler":
         text = (SUITE / "bundle.rb").read_text(encoding="utf-8")
         for old, new in (('raise unless Process.euid == 1001 && Dir.children("/sys/class/net") == ["lo"]\n', ""),
                          ('raise unless Dir.home == Dir.pwd && Dir.home == "/home/lab"\n', ""),
                          ('"/opt/sch"', "ENV.fetch('SCH_HELPER')"),
+                         # Text mode would write other line ends than the ones it read.
+                         ('File.write(lock, File.read("control/Gemfile.lock"))', 'File.binwrite(lock, File.binread("control/Gemfile.lock"))'),
                          ("/suite/outcomes.txt", (SUITE / "outcomes.txt").as_posix())):
             assert old in text, old
             text = text.replace(old, new)
@@ -93,7 +93,7 @@ def main():
             failed += not ok
             print(f"{'SAME AS LINUX' if ok else 'DIFFERENT'}  {tool} {version}  {seconds:.0f}s", flush=True)
             if not ok:
-                print("   | " + "\n   | ".join(out.splitlines()[-22:]), flush=True)
+                print("   | " + "\n   | ".join(out.splitlines()[-9:]), flush=True)
     print(f"{len(cases) - failed} of {len(cases)} the same as on Linux")
     sys.exit(failed > 0)
 

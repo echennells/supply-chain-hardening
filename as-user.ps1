@@ -14,6 +14,12 @@ Copy-Item effect.py C:\t
 @"
 `$env:PATH = '$($env:PATH -replace "'", "''")'
 if ('$Group' -eq 'more') { `$env:RUSTUP_HOME = '$env:USERPROFILE\.rustup' }
+# Start-Process -Credential hands over the variables of the caller, so ask Windows for the profile.
+`$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+"variable before: `$env:USERPROFILE"
+`$home2 = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$sid").ProfileImagePath
+`$env:USERPROFILE = `$home2; `$env:APPDATA = "`$home2\AppData\Roaming"; `$env:LOCALAPPDATA = "`$home2\AppData\Local"
+`$env:TEMP = `$env:TMP = "`$home2\AppData\Local\Temp"
 Set-Location C:\t
 "account: `$(whoami), administrator: `$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
 "profile: `$env:USERPROFILE, `$env:APPDATA, `$env:LOCALAPPDATA"
