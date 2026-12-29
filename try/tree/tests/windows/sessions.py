@@ -405,10 +405,22 @@ def elsewhere():
 
     print("== other ways to write a folder on PATH")
     old = str(HOME / "older/Scripts")
-    for name in ("\\\\?\\" + old, "//?/" + old.replace("\\", "/"), "C:older\\Scripts", old + "."):
-        starts = pip_of("python", PATH=name + ";" + env["PATH"])
+    long = lambda d: "\\\\?\\" + d
+    for name in (long(old), "//?/" + old.replace("\\", "/"), "C:older\\Scripts", old + ".", f'"{old}"', " " + old):
+        starts = pip_of("python", PATH=name + ";" + env["PATH"])  # some Windows pass over it at the Command Prompt
         found = rows(PATH=name + ";" + env["PATH"])[PIP]
-        check(starts == "25.0.1" and found["status"] != "OK", f"python is pip {starts} from {name} on PATH, and the row is not OK", found)
+        check(found["status"] != "OK", f"python is pip {starts} from {name} on PATH, and the row is not OK", found)
+    good, system = str(newer / "Scripts"), str(Path(env["SYSTEMROOT"]) / "System32")
+    for write in (long, lambda d: f'"{d}"', lambda d: " " + d):
+        name = write(good)
+        shell = str(Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+        both = f"{name};{old};{system}"
+        cmd = run(env["COMSPEC"], "/d", "/c", "python -m pip --version", PATH=both).stdout.split()[1:2]
+        ps = run(shell, "-NoProfile", "-Command", "python -m pip --version", PATH=both).stdout.split()[1:2]
+        found = rows(PATH=both)[PIP]
+        check(cmd + ps != ["26.3.1"] * 2 and found["status"] == "GAP" or cmd + ps == ["26.3.1"] * 2, f"{name} before another Python: the Command Prompt starts pip {cmd}, PowerShell {ps}, and verify says so", found)
+        found = rows(PATH=f"{name};{system}")[PIP]
+        check(found["status"] == "OK", f"{name} as the only one is OK", found)
 
     print("== PATH and the working folder on another machine")
     folder = there(HOME / "older/Scripts")

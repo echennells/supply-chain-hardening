@@ -135,7 +135,7 @@ func fail(errno syscall.Errno, text string) error { return &Error{errno, text} }
 
 // errHeld is under the number of EACCES: another program has the file open and
 // does not let it be renamed or deleted.
-var errHeld = &Error{EACCES, "another program has the file open"}
+var errHeld = &Error{EACCES, "another program has the file or its folder open"}
 
 // again tries for two seconds to get by a program that has a file open for a
 // moment, as a virus scanner has each new one.

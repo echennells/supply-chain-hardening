@@ -233,8 +233,9 @@ func (search *toolSearch) globalConfig(env map[string]string, childEnv []string)
 var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
 
 // namedGlobals are npm's global files as the environment and ~/.npmrc name them,
-// for an npm that sch does not ask. As in npm, the name of the file goes before a
-// prefix, and the environment before ~/.npmrc.
+// for an npm that sch does not ask. As in npm (MEASURED), the name of the file goes
+// before a prefix, and a prefix in the environment before one in ~/.npmrc. For two
+// names of the file the measured answer is not the usual one, so both count.
 func (search *toolSearch) namedGlobals(home string, env map[string]string) []string {
 	named := map[string][]string{}
 	add := func(key, value string) {
@@ -251,14 +252,14 @@ func (search *toolSearch) namedGlobals(home string, env map[string]string) []str
 			add(strings.TrimPrefix(l, "npm_config_"), env[k])
 		}
 	}
-	session := maps.Clone(named)
+	asked := named["prefix"] != nil
 	for i, dir := range []string{home, cleanAbsEnv(env["HOME"])} {
 		if dir == "" || i > 0 && dir == home {
 			continue
 		}
 		data, _ := Content(search.r, dir+"/.npmrc", maxOutput)
 		for _, set := range npmrc.Settings(data) {
-			if (set.Key == "globalconfig" || set.Key == "prefix") && session[set.Key] == nil {
+			if set.Key == "globalconfig" || set.Key == "prefix" && !asked {
 				add(set.Key, set.Value)
 			}
 		}

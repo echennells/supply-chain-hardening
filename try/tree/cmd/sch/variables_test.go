@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -425,6 +426,18 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	run(0, "remove")
 	if g.shown() != start || tr.Exists(record) {
 		t.Errorf("after an apply that changed only a variable, remove leaves:\n%s\nwant\n%s", g.shown(), start)
+	}
+	// A file is refused while apply writes: the variables stay, and it says so.
+	hook := betweenCheckAndWrite
+	t.Cleanup(func() { betweenCheckAndWrite = hook })
+	betweenCheckAndWrite = func() { tr.Dir("/var/roothome/.npmrc", 0, 0, 0o700) }
+	if out := run(1, "apply"); !strings.Contains(out, variablesLeft) || strings.Contains(out, sessionNote) || g.shown() != start {
+		t.Errorf("a file refused at the write: %s\n%s", g.shown(), out)
+	}
+	betweenCheckAndWrite = hook
+	run(0, "remove")
+	if err := os.Remove(tr.Path("/var/roothome/.npmrc")); err != nil {
+		t.Fatal(err)
 	}
 	// remove cannot write one of them: the record keeps its old value for the
 	// next remove.

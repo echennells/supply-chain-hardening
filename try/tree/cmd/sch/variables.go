@@ -40,6 +40,7 @@ const (
 	changedSince  = "changed since sch set it; left as it is"
 	priorNotBack  = ". The value that you had before sch is not put back"
 	sessionNote   = "Programs that are open now do not have the new variables, this terminal and your editor included. Open a new terminal and start the editor again before you install anything. sch verify says what a session has."
+	variablesLeft = "The variables of your account are as they were, because a file was refused. Until sch apply goes through, a project's own settings can change the wait."
 	sessionAfter  = "Programs that are open now still have the variables of sch, this terminal included. A new terminal has the ones that are there now."
 	excludesPnpm  = "pnpm_config_minimum_release_age_exclude"
 	npmAgeName    = "NPM_CONFIG_MIN_RELEASE_AGE"

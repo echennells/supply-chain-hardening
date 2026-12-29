@@ -717,16 +717,8 @@ func TestAccounts(t *testing.T) {
 // only an administrator can.
 func writeList(t *testing.T, path, text string) bool {
 	t.Helper()
-	sd, err := windows.SecurityDescriptorFromString(text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acl, _, _ := sd.DACL()
-	how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
-	owner, _, _ := sd.Owner()
-	access := uint32(windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_READ_ATTRIBUTES)
-	if owner != nil {
-		how |= windows.OWNER_SECURITY_INFORMATION
+	access := uint32(windows.READ_CONTROL | windows.WRITE_DAC)
+	if strings.HasPrefix(text, "O:") {
 		access |= windows.WRITE_OWNER
 	}
 	h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), access, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
@@ -734,6 +726,21 @@ func writeList(t *testing.T, path, text string) bool {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(h)
+	return giveList(t, h, text)
+}
+
+func giveList(t *testing.T, h windows.Handle, text string) bool {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, _ := sd.DACL()
+	how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	owner, _, _ := sd.Owner()
+	if owner != nil {
+		how |= windows.OWNER_SECURITY_INFORMATION
+	}
 	switch err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, how, owner, nil, acl, nil); {
 	case errors.Is(err, windows.ERROR_INVALID_OWNER):
 		return false
@@ -791,13 +798,18 @@ func TestGivenByList(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		fd := openDir(t, dir)
-		if !writeList(t, dir, "D:P(A;;FA;;;SY)(A;;FA;;;BA)"+list) {
-			t.Skip("only an administrator can")
+		// Open before the list is gone: with little in it, an ordinary account
+		// cannot open the folder again, although it owns it.
+		h, err := windows.CreateFile(windows.StringToUTF16Ptr(dir), windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
+		giveList(t, h, "D:P(A;;FA;;;SY)(A;;FA;;;BA)"+list)
 		if got := Given(fd); got != want {
 			t.Errorf("%q: %v, want %v", list, got, want)
 		}
-		writeList(t, dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+own+")")
+		giveList(t, h, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+own+")")
+		windows.CloseHandle(h)
 	}
 }
 

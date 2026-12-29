@@ -297,6 +297,14 @@ var lists = map[string]bool{
 	"XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true,
 }
 
+// OneShell ends an entry of PATH that not every shell takes, and no other entry
+// ends so. MEASURED on Windows 10 and Server 2025: PowerShell passes over one in
+// quotes, the Command Prompt over one with a space in front and, on Windows 10, over
+// one that starts with \\?\.
+const OneShell = "/."
+
+var oneShell = regexp.MustCompile(`"|^\s+\S|^[\\/]{2}[?.][\\/]`)
+
 // ourEnv writes the names of variables in capitals, since case means nothing
 // to Windows, except npm's and pnpm's, which those look for in any case. It
 // writes full paths as sch does, and lists of them with colons. Git Bash can
@@ -320,10 +328,13 @@ func ourEnv(env map[string]string) map[string]string {
 		}
 		if lists[k] {
 			var dirs []string
-			for _, d := range strings.Split(v, ";") {
-				d = fromSession(strings.Trim(strings.TrimSpace(d), `"`))
+			for _, entry := range strings.Split(v, ";") {
+				d := fromSession(strings.Trim(strings.TrimSpace(entry), `"`))
 				if k == "PATH" { // C:tools is a folder too, and one that sch cannot name
 					d = strings.ReplaceAll(d, ":", "?")
+					if d != "" && oneShell.MatchString(entry) {
+						d += OneShell
+					}
 				}
 				if d != "" && !strings.Contains(d, ":") {
 					dirs = append(dirs, d)

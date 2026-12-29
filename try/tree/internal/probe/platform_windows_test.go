@@ -243,7 +243,7 @@ func TestEnvBothWays(t *testing.T) {
 		"UserProfile": `C:\Users\ann`, "npm_config_Prefix": `c:\npm`, "GoPath": `C:\go;D:\go`, "EMPTY": "", "PIP_INDEX_URL": "https://example.test/C:/x",
 	})
 	want := map[string]string{
-		"PATH": `/C/Windows/system32:/C/Program Files/nodejs:/D/tools:\\server\share:rel`, "USERPROFILE": "/C/Users/ann",
+		"PATH": `/C/Windows/system32:/C/Program Files/nodejs/.:/D/tools:\\server\share:rel`, "USERPROFILE": "/C/Users/ann",
 		"npm_config_Prefix": "/C/npm", "GOPATH": "/C/go:/D/go", "EMPTY": "", "PIP_INDEX_URL": "https://example.test/C:/x",
 	}
 	if !maps.Equal(got, want) {
@@ -283,6 +283,14 @@ func TestOneSlash(t *testing.T) {
 	}
 	if got := ourEnv(map[string]string{"PATH": `/c/x;C:\y;C:z`})["PATH"]; got != "/C/c/x:/C/y:C?z" {
 		t.Errorf("PATH is %q", got)
+	}
+	// An entry that one of the shells passes over has the mark, and no other.
+	got := ourEnv(map[string]string{"PATH": `"C:\a"; C:\b;\\?\C:\c;//?/C:/d;C:\e ;C:\f.;C:\g\.;C:\h\; ;""`})["PATH"]
+	if want := "/C/a/.:/C/b/.:/C/c/.:/C/d/.:/C/e:/C/f.:/C/g:/C/h"; got != want {
+		t.Errorf("PATH is %q, want %q", got, want)
+	}
+	if got := absPathEntries("/C/a/.:/C/b"); !slices.Equal(got, []string{"/C/a", "/C/b"}) {
+		t.Errorf("the folders are %q", got)
 	}
 }
 

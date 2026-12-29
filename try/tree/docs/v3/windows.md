@@ -53,7 +53,8 @@ gh attestation verify sch.exe -R echennells/supply-chain-hardening --bundle atte
 ```
 
 **4. Open a new terminal and verify.** Start your editor again too: programs that
-were open before do not have the variables that `apply` has set. OK means that a
+were open before do not have the variables that `apply` has set. If a new terminal
+does not have them either, sign out of Windows and in again. OK means that a
 setting counts. GAP says what is missing; often a tool is too old. WEAK means that
 there is a limit, or that `sch` could not prove the effect. `--verbose` gives the
 reasons in full.
@@ -240,7 +241,7 @@ A new folder at the top of a second drive is open to every account as well. If
 your home folder, `%APPDATA%` or `CARGO_HOME` lies in one, `apply` refuses and
 names the folder. `icacls` shows who can change it. Your settings are only safe
 there once the others cannot. For the home folder `V:\Users\ann` of the account
-`ann`, these commands do that, in a window opened as administrator:
+`ann`, these commands do that, in a PowerShell window opened as administrator:
 
 ```powershell
 icacls V:\Users\ann /inheritance:r /grant 'ann:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
