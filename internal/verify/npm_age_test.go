@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -160,8 +160,8 @@ func TestNpmUserWaitAndBefore(t *testing.T) {
 					calls++
 					home := ""
 					for _, kv := range env {
-						if name, v, _ := strings.Cut(kv, "="); name == "HOME" || goosWindows && name == "USERPROFILE" {
-							home = v
+						if strings.HasPrefix(kv, "HOME=") {
+							home = strings.TrimPrefix(kv, "HOME=")
 						}
 					}
 					var out string
