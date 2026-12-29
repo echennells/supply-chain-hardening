@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 func TestTableShowsGapClass(t *testing.T) {
@@ -110,6 +112,7 @@ func TestSessionNameOmissionCount(t *testing.T) {
 }
 
 func TestSessionNamePropagation(t *testing.T) {
+	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	withZshenvLayer(t, false)
 	const profile = "#!/bin/sh\n# Managed by ansible-supply-chain-security\nexport YARN_ENABLE_SCRIPTS=false\n"
 	for _, tc := range []struct{ name, alias, want string }{

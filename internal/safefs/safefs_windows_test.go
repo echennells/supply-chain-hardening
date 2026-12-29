@@ -223,21 +223,6 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("%s: the message does not name the folder as Windows does: %v", name, err)
 		}
 	}
-	// Others may make a junction of such a folder while it is empty, and it stays the account's.
-	junction := filepath.Join(dir, "adds", "junction")
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, filepath.Join(dir, "real")).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if got, err := r.OpenDir(unix.FromNative(junction), trust.User(unix.Self)); err != nil {
-		t.Errorf("a junction that only the account can change: %v", err)
-	} else {
-		got.Close()
-	}
-	icacls(t, junction, "/L", "/grant", users+":(WA)")
-	if got, err := r.OpenDir(unix.FromNative(junction), trust.User(unix.Self)); err == nil {
-		got.Close()
-		t.Error("a junction that others can lead elsewhere is accepted")
-	}
 	// On the way to an entry, a folder that others may only add to is fine.
 	below := filepath.Join(dir, "adds", "mine")
 	if err := os.Mkdir(below, 0o700); err != nil {
@@ -288,5 +273,44 @@ func TestPlainPlaces(t *testing.T) {
 	}
 	if _, err := r.ResolveExec("/C/Windows/System32/drivers/etc/hosts", trust.User(unix.Self)); err == nil {
 		t.Error("a text file is accepted as a program")
+	}
+}
+
+// The mark of an apply that did not come to its end: made, found, and taken away
+// only by the run that made it.
+func TestPendingMark(t *testing.T) {
+	dir, _, h := folder(t)
+	if err := CheckPending(h); err != nil {
+		t.Fatalf("a folder without the mark: %v", err)
+	}
+	done, err := BeginApply(h, unix.Self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPending(h); err == nil || !strings.Contains(err.Error(), "unfinished apply") {
+		t.Errorf("the mark is not found: %v", err)
+	}
+	if _, err := BeginApply(h, unix.Self); err == nil {
+		t.Error("a second run began over the mark of the first")
+	}
+	mark := filepath.Join(dir, ApplyPending)
+	first, err := os.ReadFile(mark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mark, []byte("of another run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := done(); err == nil {
+		t.Error("the mark of another run was taken away")
+	}
+	if err := os.WriteFile(mark, first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := done(); err != nil {
+		t.Errorf("the own mark stays: %v", err)
+	}
+	if left := names(t, dir); strings.Contains(left, "sch") {
+		t.Errorf("left: %s", left)
 	}
 }

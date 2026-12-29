@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -11,6 +11,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -29,7 +30,11 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		cfg = filepath.Join(home, "Library", "Application Support", "go")
 	}
-	bin := filepath.Join(base, "usr", "bin", "go")
+	bin, compiler := filepath.Join(base, "usr", "bin", "go"), filepath.Join(runtime.GOROOT(), "bin", "go")
+	if goosWindows {
+		cfg = filepath.Join(home, "AppData", "Roaming", "go")
+		bin, compiler = bin+".exe", compiler+".exe"
+	}
 	for _, dir := range []string{cfg, filepath.Dir(bin)} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -38,7 +43,7 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("marker"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	r, err := trust.Open(base)
+	r, err := trust.Open(unix.FromNative(base))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,17 +66,17 @@ func TestGoQueriesDoNotInitializeTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := 0
-		session := map[string]string{"PATH": "/usr/bin"}
+		session := maps.Clone(fixtureEnv)
 		maps.Copy(session, tc.session)
 		rep := Run(Options{blockSource: true,
-			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(os.Geteuid()), EUID: os.Geteuid(),
+			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.User(unix.Geteuid()), EUID: unix.Geteuid(),
 			Home: "/home/u", Now: fixedNow, Env: session,
 			RunToolFn: func(tool string, env []string, args ...string) (string, bool) {
-				if tool != bin {
+				if tool != unix.FromNative(bin) {
 					t.Fatalf("unexpected executable %s", tool)
 				}
 				calls++
-				return probe.RunTool(filepath.Join(runtime.GOROOT(), "bin", "go"), env, args...)
+				return probe.RunTool(unix.FromNative(compiler), env, args...)
 			},
 		})
 		if got := findRow(t, rep, "go checksum verification"); calls != 2 || got.Status != tc.want || got.Evidence != EvidenceParsed {

@@ -1,1 +1,1 @@
-python -B try/m.py
+python -B try/run.py
