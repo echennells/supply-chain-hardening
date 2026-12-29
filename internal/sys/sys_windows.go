@@ -10,9 +10,7 @@
 // access list of a file mean:
 //
 //   - uid 0 is the system: SYSTEM, the Administrators group, TrustedInstaller.
-//     An administrator can change everything, as root can. The top of a drive
-//     that belongs to NETWORK SERVICE counts too: Windows formats a drive as
-//     this account (Format-Volume, MEASURED).
+//     An administrator can change everything, as root can.
 //   - uid Self is the account that runs sch. A file of the Administrators
 //     group is its own where it is a member: Windows gives that group what a
 //     member makes in a window opened as administrator.
@@ -30,10 +28,10 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -42,8 +40,6 @@ import (
 const (
 	Self  = 1000
 	Other = 65534
-	// NoOwners is the owner of all on a drive that keeps none, such as FAT32 and exFAT.
-	NoOwners = 65533
 )
 
 // Root is the descriptor of "/". Handles are multiples of four.
@@ -172,38 +168,22 @@ func Drive(name string) bool {
 	return len(name) == 1 && (name[0] >= 'A' && name[0] <= 'Z' || name[0] >= 'a' && name[0] <= 'z')
 }
 
-// volume is the name of a volume that lies in a folder and has no letter, as a Dev
-// Drive can. It is an entry of "/" too.
-var volume = regexp.MustCompile(`^Volume\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`)
-
 // Native is the way Windows writes a path of sch. Anything else stays as it is.
 func Native(p string) string {
-	if len(p) < 2 || p[0] != '/' {
+	if len(p) < 2 || p[0] != '/' || !Drive(p[1:2]) || len(p) > 2 && p[2] != '/' {
 		return p
 	}
-	name, rest, _ := strings.Cut(p[1:], "/")
-	switch rest = `\` + strings.ReplaceAll(rest, "/", `\`); {
-	case Drive(name):
-		return name + ":" + rest
-	case volume.MatchString(name):
-		return `\\?\` + name + rest
+	rest := p[2:]
+	if rest == "" {
+		rest = "/"
 	}
-	return p
+	return p[1:2] + ":" + strings.ReplaceAll(rest, "/", `\`)
 }
 
 // FromNative is sch's way to write a full path of Windows: a drive letter, a
-// colon and a slash of either kind, or the name of a volume. Anything else,
-// such as a path on another machine, stays as it is, and no rule of sch takes
-// it for a full path.
+// colon and a slash of either kind. Anything else, such as a path on another
+// machine, stays as it is, and no rule of sch takes it for a full path.
 func FromNative(p string) string {
-	if rest, ok := strings.CutPrefix(p, `\\?\`); ok { // Windows takes such a path as it is written
-		name, rest, _ := strings.Cut(rest, `\`)
-		own := strings.TrimSuffix("/"+name+"/"+strings.ReplaceAll(rest, `\`, "/"), "/")
-		if volume.MatchString(name) && !strings.Contains(rest, "/") && path.Clean(own) == own {
-			return own
-		}
-		return p
-	}
 	if len(p) < 3 || !Drive(p[:1]) || p[1] != ':' || p[2] != '\\' && p[2] != '/' {
 		return p
 	}
@@ -211,7 +191,7 @@ func FromNative(p string) string {
 }
 
 // inText is a path of sch in a text: up to a space or a sign that ends it.
-var inText = regexp.MustCompile(`(^|[\s"'(=:,])/([A-Z]|Volume\{[0-9A-Fa-f-]{36}\})(/[^\s"'(),:;]*)`)
+var inText = regexp.MustCompile(`(^|[\s"'(=:,])/([A-Z])(/[^\s"'(),:;]*)`)
 
 // Text writes the paths in a text as Windows does.
 func Text(s string) string { return text(s, `\`) }
@@ -222,11 +202,7 @@ func JSONText(s string) string { return text(s, `\\`) }
 func text(s, slash string) string {
 	return inText.ReplaceAllStringFunc(s, func(m string) string {
 		g := inText.FindStringSubmatch(m)
-		top := g[2] + ":"
-		if len(g[2]) > 1 {
-			top = slash + slash + "?" + slash + g[2]
-		}
-		return g[1] + top + strings.ReplaceAll(g[3], "/", slash)
+		return g[1] + g[2] + ":" + strings.ReplaceAll(g[3], "/", slash)
 	})
 }
 
@@ -270,10 +246,10 @@ func ntOpen(dir windows.Handle, name string, access, disposition, options uint32
 // openBelow is ntOpen for one entry of a folder, of "/" too.
 func openBelow(dirfd int, name string, access, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (int, error) {
 	if dirfd == Root {
-		if !Drive(name) && !volume.MatchString(name) || disposition != windows.FILE_OPEN {
+		if !Drive(name) || disposition != windows.FILE_OPEN {
 			return -1, fail(ENOENT, "no such drive")
 		}
-		return ntOpen(0, `\??\`+strings.TrimPrefix(Native("/"+name), `\\?\`), access, disposition, options, nil)
+		return ntOpen(0, `\??\`+name+`:\`, access, disposition, options, nil)
 	}
 	if err := checkName(name); err != nil {
 		return -1, err
@@ -295,7 +271,7 @@ func Open(p string, flags int, mode uint32) (int, error) {
 	if native == p || flags&O_CREAT != 0 {
 		return -1, fail(ENOENT, "not a full path on Windows")
 	}
-	fd, err := ntOpen(0, `\??\`+strings.TrimPrefix(native, `\\?\`), look|windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE, windows.FILE_OPEN, directory(flags), nil)
+	fd, err := ntOpen(0, `\??\`+native, look|windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE, windows.FILE_OPEN, directory(flags), nil)
 	return noLink(fd, flags, err)
 }
 
@@ -335,7 +311,7 @@ func Openat(dirfd int, name string, flags int, mode uint32) (int, error) {
 	default:
 		access |= windows.FILE_READ_DATA
 	}
-	if name == "." && flags&O_CREAT == 0 {
+	if name == "." {
 		if dirfd == Root {
 			return Root, nil
 		}
@@ -465,10 +441,6 @@ func ownerOf(sid *windows.SID) uint32 {
 	return uidOf(sid)
 }
 
-// formattedBy reports whether sid is NETWORK SERVICE, as which Windows formats
-// drives. Nothing else of this account counts as the system's.
-func formattedBy(sid *windows.SID) bool { return sid.String() == "S-1-5-20" }
-
 // uidOf says who sid is.
 func uidOf(sid *windows.SID) uint32 {
 	if own, err := account(); err == nil && sid.Equals(own) {
@@ -526,16 +498,9 @@ func allowed(acl *windows.ACL, use func(flags uint8) bool, who func(*windows.SID
 			continue
 		}
 		const allow, denied, deniedObject, allowCallback, deniedCallback, deniedCallbackObject = 0, 1, 6, 9, 10, 12
-		// Windows takes a list whose entry of an unknown kind is too short for
-		// rights (MEASURED). Nothing is read past the end of an entry.
-		const rights, account = 8, 8 // up to the end of the rights; an account without its numbers
-		size, kind := int(ace.Header.AceSize), ace.Header.AceType
-		names := size >= rights+account && size >= rights+account+4*int(*(*uint8)(unsafe.Add(unsafe.Pointer(&ace.SidStart), 1)))
-		switch {
-		case kind == denied, kind == deniedObject, kind == deniedCallback, kind == deniedCallbackObject:
-		case size < rights:
-			mask |= windows.GENERIC_ALL
-		case kind == allow && names, kind == allowCallback && names:
+		switch ace.Header.AceType {
+		case denied, deniedObject, deniedCallback, deniedCallbackObject:
+		case allow, allowCallback:
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 			if who(sid) {
 				mask |= uint32(ace.Mask)
@@ -565,7 +530,8 @@ func permissions(mask uint32, dir bool) uint32 {
 }
 
 // Given reports whether the list of the folder fd names this account and lets it
-// change what is in there, as where an administrator made the folder for it.
+// change what is in there, or only the files, as where an administrator made the
+// folder for it.
 func Given(fd int) bool {
 	sd, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -575,8 +541,9 @@ func Given(fd int) bool {
 	if err != nil {
 		return true
 	}
-	mask, err := allowed(acl, here, func(sid *windows.SID) bool { return uidOf(sid) == Self })
-	return err != nil || mask&(changesDir|addsToDir) != 0
+	files := func(flags uint8) bool { return here(flags) || flags&windows.OBJECT_INHERIT_ACE != 0 }
+	mask, err := allowed(acl, files, func(sid *windows.SID) bool { return uidOf(sid) == Self })
+	return err != nil || mask&(changesDir|changesFile) != 0
 }
 
 // here leaves out what counts only for new entries.
@@ -586,30 +553,23 @@ func rights(h windows.Handle, dir bool) (uid, perm uint32, err error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
-			return NoOwners, permissions(windows.GENERIC_ALL, dir), nil
+			return Other, permissions(windows.GENERIC_ALL, dir), nil // a file system without owners
 		}
 		return 0, 0, asUnix(err)
 	}
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil {
-		return NoOwners, permissions(windows.GENERIC_ALL, dir), nil
+		return Other, permissions(windows.GENERIC_ALL, dir), nil
 	}
 	acl, _, err := sd.DACL()
 	if err != nil {
 		acl = nil // none
 	}
-	if acl == nil && owner.String() == "S-1-1-0" {
-		return NoOwners, permissions(windows.GENERIC_ALL, dir), nil // what Windows says for FAT32 and exFAT (MEASURED)
-	}
 	mask, err := others(acl, here)
 	if err != nil {
 		return 0, 0, err
 	}
-	uid = ownerOf(owner)
-	if uid == Other && dir && formattedBy(owner) && onVolume(h) == `\` {
-		uid = 0
-	}
-	return uid, permissions(mask, dir), nil
+	return ownerOf(owner), permissions(mask, dir), nil
 }
 
 // newEntry is the owner and the list of a new entry in the folder dirfd: the
@@ -825,11 +785,7 @@ func rename(olddirfd int, oldname string, newdirfd int, newname string, flags ui
 		return err
 	}
 	defer Close(fd)
-	name, err := windows.UTF16FromString(newname) // with a zero at its end
-	if err != nil {
-		return fail(EINVAL, "not a usable name on Windows")
-	}
-	name = name[:len(name)-1]
+	name := utf16.Encode([]rune(newname))
 	start := unsafe.Offsetof(renameInformation{}.name)
 	buf := make([]uint64, (int(start)+2*len(name))/8+4) // aligned as the struct, and no shorter
 	info := (*renameInformation)(unsafe.Pointer(&buf[0]))
@@ -902,8 +858,6 @@ func Readlinkat(dirfd int, name string, buf []byte) (int, error) {
 	switch plain := strings.TrimPrefix(target, `\??\`); {
 	case !relative && FromNative(plain) != plain:
 		target = FromNative(plain)
-	case !relative && FromNative(`\\?\`+plain) != `\\?\`+plain:
-		target = FromNative(`\\?\` + plain)
 	case relative && !strings.HasPrefix(target, `\`) && !strings.Contains(target, ":"):
 		target = strings.ReplaceAll(target, `\`, "/")
 	default:
@@ -932,8 +886,8 @@ func reparseTarget(data []byte) (target string, relative, ok bool) {
 	for i := from; i < to; i += 2 {
 		text = append(text, uint16(u16(i)))
 	}
-	// Go's own way to write half of a pair, which comes back as the same name.
-	return windows.UTF16ToString(text), relative, len(text) > 0 && !slices.Contains(text, 0)
+	target = string(utf16.Decode(text))
+	return target, relative, target != "" && !strings.Contains(target, "\x00")
 }
 
 // Faccessat: Windows starts a file by the end of its name.
@@ -973,10 +927,17 @@ func TrueName(fd int, name string) string {
 	if fd == Root {
 		return name
 	}
-	full := onVolume(windows.Handle(fd))
-	if full == "" {
+	const nameOnly = 0x4 // VOLUME_NAME_NONE
+	buf := make([]uint16, 1024)
+	n, err := windows.GetFinalPathNameByHandle(windows.Handle(fd), &buf[0], uint32(len(buf)), nameOnly)
+	if err == nil && n > uint32(len(buf)) {
+		buf = make([]uint16, n)
+		n, err = windows.GetFinalPathNameByHandle(windows.Handle(fd), &buf[0], uint32(len(buf)), nameOnly)
+	}
+	if err != nil || n == 0 || n > uint32(len(buf)) {
 		return name
 	}
+	full := windows.UTF16ToString(buf[:n])
 	base := full[strings.LastIndexByte(full, '\\')+1:]
 	if base == "" && Drive(name) {
 		return strings.ToUpper(name)
@@ -985,21 +946,6 @@ func TrueName(fd int, name string) string {
 		return base
 	}
 	return name
-}
-
-// onVolume is the path of h without its drive, `\` for the top of one, or "".
-func onVolume(h windows.Handle) string {
-	const nameOnly = 0x4 // VOLUME_NAME_NONE
-	buf := make([]uint16, 1024)
-	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), nameOnly)
-	if err == nil && n > uint32(len(buf)) {
-		buf = make([]uint16, n)
-		n, err = windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), nameOnly)
-	}
-	if err != nil || n > uint32(len(buf)) {
-		return ""
-	}
-	return windows.UTF16ToString(buf[:n])
 }
 
 func FcntlInt(fd uintptr, cmd, arg int) (int, error) {

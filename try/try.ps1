@@ -1,7 +1,4 @@
-$env:CGO_ENABLED = '0'
-foreach ($p in './internal/verify', './cmd/sch') {
-  "=== PACKAGE $p"
-  go test -json -count=1 -timeout 8m $p 2>&1 | Out-File -Encoding utf8 out.json
-  python -B try/sum.py out.json
-}
-$global:LASTEXITCODE = 0
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+python -B tests/windows/sessions.py C:\sch\sch.exe elsewhere
