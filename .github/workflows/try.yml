@@ -1,0 +1,33 @@
+name: Windows trial
+on:
+  push:
+    branches: ['windows/try']
+permissions:
+  contents: read
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+  PYTHONUTF8: '1'
+jobs:
+  try:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: Trial
+        shell: pwsh
+        run: |
+          Write-Output '=== trial starts'
+          ./try/try.ps1
+          Write-Output "=== trial ends, last exit code $LASTEXITCODE"

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-taken-chown
+mode=control
+match=R1 .*r2-devtool2
+note=R2-9: same-trusted-dir rename + chown root + exec of dev file must flag R2 and R1

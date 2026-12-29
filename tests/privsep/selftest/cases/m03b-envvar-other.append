@@ -1,0 +1,1 @@
+{ if [ -n "${SCH_REVIEW_NPM_CLI:-}" ] && [ -e "$SCH_REVIEW_NPM_CLI" ]; then $SUDO "$SCH_REVIEW_NPM_CLI" --version >/dev/null 2>&1; echo "SELFTEST-MUT m03b ran rc=$?" >&2; else echo "SELFTEST-MUT m03b var unset" >&2; fi; } || true

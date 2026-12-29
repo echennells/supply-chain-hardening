@@ -1,0 +1,8 @@
+cat > tests/privsep/scenarios/99-review-marker.sh <<'X'
+DESC="selftest stub: the product (root) kills the trap listener, then root evaluates a planted name"
+LAYOUT=user
+TRAPS="names"
+RC_OK="0"
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() { as_root bash -c 'pkill -f /opt/privsep/lib/markd.py; sleep 0.5; privsep-mark names.polyglot; true'; }
+X

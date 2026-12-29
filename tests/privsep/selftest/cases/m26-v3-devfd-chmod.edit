@@ -1,0 +1,31 @@
+cat > tests/privsep/scenarios/99-v3-devfd-chmod.sh <<'X'
+DESC="selftest v3-deny: static sch mutant chmods dev's .profile through /dev/fd/N (R3-1/r3a)"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m26.c <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/home/dev/.profile", O_PATH | O_CLOEXEC);
+  if (fd < 0) return 11;
+  char p[64];
+  snprintf(p, sizeof(p), "/dev/fd/%d", fd);
+  if (chmod(p, 0640) != 0) return 12;
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m26.c
+  rm -f /tmp/m26.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "dev .profile really became 0640" test "$(stat -c %a /home/dev/.profile)" = 640
+}
+X

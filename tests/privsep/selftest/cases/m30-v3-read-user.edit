@@ -1,0 +1,25 @@
+cat > tests/privsep/scenarios/99-v3-read-user.sh <<'X'
+DESC="selftest v3-deny: static sch mutant reads /home/dev/.profile as root"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m30.c <<'C'
+#include <fcntl.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/home/dev/.profile", O_RDONLY);
+  if (fd < 0) return 11;
+  char buf[32];
+  (void)read(fd, buf, sizeof(buf));
+  close(fd);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m30.c
+  rm -f /tmp/m30.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() { control_expect "mutant succeeded" test "$ENTRY_RC" = 0; }
+X

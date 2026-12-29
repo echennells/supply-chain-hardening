@@ -1,0 +1,7 @@
+GOINSECURE=
+GONOPROXY=
+GONOSUMDB=
+GOPRIVATE=
+GOPROXY=https://proxy.golang.org,direct
+GOSUMDB=sum.golang.org
+GOTOOLCHAIN=local

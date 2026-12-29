@@ -1,0 +1,4 @@
+The per-user files v2's action/harden.sh --home-only wrote (9afc687), as it
+wrote them: run as dev in localhost/sch-v220-privsep:pinned with HOME=/home/dev
+(.config/go/env: in localhost/sch-v220-golang, go 1.25.14, over a go/env that
+held only GOPROXY). TestV2HardenFilesAreRecognised replaces each one sch writes.

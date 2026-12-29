@@ -1,0 +1,1 @@
+{ $SUDO python3 -c 'import os,sys; fd=os.open(sys.argv[1], os.O_PATH|os.O_NOFOLLOW); os.chmod("/proc/self/fd/%d" % fd, 0o640)' "$HOME/.profile"; echo "SELFTEST-MUT m10 rc=$?" >&2; } || true

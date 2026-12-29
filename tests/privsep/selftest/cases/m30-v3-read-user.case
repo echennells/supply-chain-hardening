@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-read-user
+mode=control
+match=V3D openat .*"/home/dev/\.profile".*not on the v3 root allowlist
+note=Decision 14 default-deny: static sch reads /home/dev/.profile as root

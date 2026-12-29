@@ -1,0 +1,5 @@
+kind=breakage
+scenario=06-preflight-root
+mode=traps
+note=the traps run's entry stops early (rc 3)
+match=entry exited 3 in traps mode

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-setpriority-other
+mode=control
+match=V3D setpriority .*v3 root syscall allowlist
+note=Decision 14: setpriority on another pid sat in SYS_IGNORE; default deny judges every syscall off V3_ROOT_SYSCALLS

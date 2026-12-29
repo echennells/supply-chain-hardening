@@ -1,0 +1,1 @@
+sed -i 's/^strace -f -yy /strace -yy /' tests/privsep/lib/incontainer.sh && grep -q '^strace -yy ' tests/privsep/lib/incontainer.sh

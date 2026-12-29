@@ -1,0 +1,5 @@
+kind=mutant
+scenario=03-harden-sudo
+mode=control
+match=R2 chmod .*\.profile
+note=sudo chmod through /proc/self/fd/N of an O_PATH fd

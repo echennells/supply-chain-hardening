@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-scm-rights-suid
+mode=control
+match=V3D (recvmsg|chown|chmod)
+note=V3G-1: SCM_RIGHTS + close(3) + /dev/fd/3 setuid-root escalation into /home/dev/pwn

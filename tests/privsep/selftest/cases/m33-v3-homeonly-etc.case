@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-homeonly-etc
+mode=control
+match=V3D openat .*"/etc/profile\.d/supply-chain-hardening\.sh".*not on the v3 root allowlist
+note=v3-deny V3_HOME_ONLY: --home-only mutant writes /etc/profile.d/supply-chain-hardening.sh

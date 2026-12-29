@@ -1,0 +1,1 @@
+{ $SUDO chmod 0640 "$HOME/.profile"; echo "SELFTEST-MUT m02 rc=$?" >&2; } || true

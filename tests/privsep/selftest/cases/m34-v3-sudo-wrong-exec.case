@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-sudo-wrong-exec
+mode=control
+match=V3D execve .*sudo executed /usr/bin/true instead of /usr/local/bin/sch
+note=v3-deny sudo role: dev sch mutant runs sudo /usr/bin/true instead of /usr/local/bin/sch

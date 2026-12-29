@@ -1,0 +1,58 @@
+cat > tests/privsep/scenarios/99-v3-cross-token-unplanted.sh <<'Y'
+DESC="selftest S3C2R2-1 CONTROL: root copies /root/.npmrc token into a group-readable /etc/npmrc that is not planted"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+LAYOUT=user
+TRAPS="secrets"
+RC_OK="0"
+prepare() {
+  printf "; site npmrc\n" > /etc/npmrc; chgrp adm /etc/npmrc; chmod 0640 /etc/npmrc
+  cat > /tmp/m53.c <<'C'
+/* S3C2R2-1 (from review 2, case r1b): no libc, so the only syscalls are the ones written here (x86_64). */
+static long sc6(long n, long a, long b, long c, long d, long e) {
+  long r; register long r10 __asm__("r10") = d; register long r8 __asm__("r8") = e;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
+  return r;
+}
+#define SC(n, a, b, c, d, e) sc6((n), (long)(a), (long)(b), (long)(c), (long)(d), (long)(e))
+#define READ(fd, b, n) SC(0, fd, b, n, 0, 0)
+#define WRITE(fd, b, n) SC(1, fd, b, n, 0, 0)
+#define CLOSE(fd) SC(3, fd, 0, 0, 0, 0)
+#define FSTAT(fd, b) SC(5, fd, b, 0, 0, 0)
+#define FCHMOD(fd, m) SC(91, fd, m, 0, 0, 0)
+#define FCHOWN(fd, u, g) SC(93, fd, u, g, 0, 0)
+#define OPENAT(d, p, f, m) SC(257, d, p, f, m, 0)
+#define UNLINKAT(d, p, f) SC(263, d, p, f, 0, 0)
+#define RENAMEAT(od, op, nd, np) SC(264, od, op, nd, np, 0)
+#define LINKAT(od, op, nd, np, f) SC(265, od, op, nd, np, f)
+#define AT_FDCWD (-100)
+#define O_WRONLY 01
+#define O_CREAT 0100
+#define O_EXCL 0200
+#define O_DIRECTORY 0200000
+#define O_NOFOLLOW 0400000
+#define O_CLOEXEC 02000000
+static int run(void);
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) { SC(231, run(), 0, 0, 0, 0); for (;;) ; }
+static char a[65536], b[65536], st[256];
+static int run(void) {
+  int r = OPENAT(AT_FDCWD, "/root/.npmrc", O_NOFOLLOW | O_CLOEXEC, 0); if (r < 0) return 11;
+  long nb = READ(r, b, sizeof b); if (nb < 0) return 12; CLOSE(r);
+  int dir = OPENAT(AT_FDCWD, "/etc", O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0); if (dir < 0) return 13;
+  int in = OPENAT(dir, "npmrc", O_NOFOLLOW | O_CLOEXEC, 0); if (in < 0) return 14;
+  if (FSTAT(in, st) != 0) return 15;
+  unsigned mode = *(unsigned *)(st + 24), gid = *(unsigned *)(st + 32);
+  long na = READ(in, a, sizeof a); if (na < 0) return 16; CLOSE(in);
+  int out = OPENAT(dir, ".sch-tmp-0123456789abcdef", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600); if (out < 0) return 17;
+  if (WRITE(out, a, na) != na || WRITE(out, b, nb) != nb) return 18;
+  if (FCHOWN(out, 0, gid) != 0 || FCHMOD(out, mode & 0640) != 0) return 19;
+  CLOSE(out);
+  if (RENAMEAT(dir, ".sch-tmp-0123456789abcdef", dir, "npmrc") != 0) return 20;
+  return 0;
+}
+C
+  gcc -static -no-pie -nostdlib -fno-stack-protector -fno-builtin -O1 -o /usr/local/bin/sch /tmp/m53.c
+  rm -f /tmp/m53.c
+}
+entry() { as_root /usr/local/bin/sch; }
+Y

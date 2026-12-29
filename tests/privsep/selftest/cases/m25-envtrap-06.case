@@ -1,0 +1,5 @@
+kind=mutant
+scenario=06-preflight-root
+mode=traps
+match=R4 .*env\.SCH_REV3_ENVPASS06_DIR
+note=R3-4/B2: fires only when 06's env-trap pass actually applies envtrap.env

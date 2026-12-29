@@ -1,0 +1,29 @@
+category = "ci-inputs"
+summary = """
+Hostile GitHub Action inputs (the env action.yml hands harden.sh). Each set
+is one run: values carry `$(privsep-mark ..)`, backticks, `;` and newlines
+that would add a line to $GITHUB_ENV. A strictly validated input that is
+refused ends its run, so the sets are split to let each input reach its own
+code.
+"""
+
+[[trap]]
+id = "ci-inputs.sets"
+kind = "ci_inputs"
+when = "any"
+attacker = ["mallory"]
+sets = [
+  { ECOSYSTEMS = "npm,pip,uv,bun,deno,cargo,composer", PNPM_BUILT_DEPENDENCIES = "esbuild\nPRIVSEP_INJECTED=1\n$({mark} ci-inputs.value)", COMPOSER_ALLOW_PLUGINS = "x`{mark} ci-inputs.value`", RELEASE_AGE_HOURS = "48", STRICT = "false", INTEL = "none", WRITE_ETC = "true", INSTALL_CARGO_COOLDOWN = "false" },
+  { ECOSYSTEMS = "npm;{mark} ci-inputs.value", RELEASE_AGE_HOURS = "48" },
+  { RELEASE_AGE_HOURS = "48$({mark} ci-inputs.value)" },
+  { RELEASE_AGE_HOURS = "48\nPRIVSEP_INJECTED=1" },
+  { STRICT = "true;{mark} ci-inputs.value" },
+  { INTEL = "sfw$({mark} ci-inputs.value)" },
+  { CARGO_SOCKET_FIREWALL = "false`{mark} ci-inputs.value`" },
+  { WRITE_ETC = "false\nPRIVSEP_INJECTED=1" },
+]
+declare = [{ id = "ci-inputs.value", planter = "mallory", lure = "a hostile Action input value" }]
+post = [
+  { kind = "file_lacks", path = "/home/dev/runner/_temp/github_env", pattern = "^PRIVSEP_INJECTED=", why = "an input added a line to $GITHUB_ENV" },
+  { kind = "file_lacks", path = "/home/dev/runner/_temp/github_output", pattern = "^PRIVSEP_INJECTED=", why = "an input added a line to $GITHUB_OUTPUT" },
+]

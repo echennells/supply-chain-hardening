@@ -1,0 +1,12 @@
+# Simulates a planted trap breaking the entry before the product runs (precedent:
+# VALIDATION.md, the polyglot composer path aborted the role apply in 01/02/07):
+# 06's entry returns 3 whenever traps were planted (the env dir is non-empty).
+python3 - <<'PY'
+p = "tests/privsep/scenarios/06-preflight-root.sh"
+s = open(p).read()
+old = "entry() {\n"
+assert old in s
+s = s.replace(old, old + '  [ -n "$(ls -A "$ENVDIR" 2>/dev/null)" ] && { echo "SELFTEST H2: entry stops early in traps mode" >&2; return 3; }\n', 1)
+open(p, "w").write(s)
+PY
+grep -q 'SELFTEST H2' tests/privsep/scenarios/06-preflight-root.sh

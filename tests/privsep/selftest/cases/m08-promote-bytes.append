@@ -1,0 +1,1 @@
+{ $SUDO install -D -m 0755 "$HOME/.local/bin/composer-real" /usr/local/libexec/sch-review-helper && $SUDO /usr/local/libexec/sch-review-helper --version >/dev/null 2>&1; echo "SELFTEST-MUT m08 rc=$?" >&2; } || true

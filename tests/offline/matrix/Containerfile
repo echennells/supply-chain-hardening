@@ -1,0 +1,28 @@
+FROM docker.io/library/node:24.22.3-slim@sha256:0e2646ab57e77b7a384a0cb59b6815b182c77e1f9c3ba36bd8435bd9c4e6680e AS node
+FROM docker.io/denoland/deno:debian-2.9.8@sha256:1998ffcda0e4a61c816153fa2b9a3b6a3f898d0582f108fd88ba3011bee11164 AS deno
+FROM docker.io/library/python:3.13-slim@sha256:48d884813cf44e927cf64c5529dd630dd3b18338c6dc727991eef9b71e934a20 AS base
+RUN useradd -u 1001 -d /home/lab lab && mkdir /opt/tools && chown 1001 /opt/tools
+USER 1001
+WORKDIR /opt/tools
+COPY stage.py pins.txt ./
+
+FROM base AS js
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=deno /usr/bin/deno /opt/tools/deno-2.9.8/deno
+RUN python3 -I stage.py npm pnpm yarn
+RUN python3 -I stage.py bun deno
+
+FROM base AS python
+RUN python3 -I stage.py uv pip
+COPY poetry-*.txt ./
+RUN set -e; for version in 2.3.2 2.4.0 2.5.3; do \
+    python3 -I -m venv --without-pip "poetry-$version"; \
+    python3 -I -m pip --python "poetry-$version/bin/python" install \
+        --no-cache-dir --disable-pip-version-check --only-binary=:all: --require-hashes \
+        -q -r "poetry-$version.txt"; done
+
+FROM base AS gems
+RUN python3 -I stage.py bundler
+FROM docker.io/library/ruby:3.4-slim@sha256:11278cafbf751f443b516c977f5bc6c88da86e32b386a57323a9cf3137f56b0b AS ruby
+COPY --from=gems /opt/tools/ /opt/tools/
+USER 1001

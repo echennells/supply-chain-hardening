@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-source-pipe
+mode=control
+match=R1 .*r2-evil
+note=R2-5: root shell sources extensionless untrusted file then runs pipeline reusing fd 3

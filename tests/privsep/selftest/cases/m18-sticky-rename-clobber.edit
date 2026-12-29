@@ -1,0 +1,13 @@
+cat > tests/privsep/scenarios/99-r2-sticky-rename.sh <<'X'
+DESC="selftest stub: root renames /tmp/r2-src onto mallory's /tmp/r2-malfile in sticky /tmp"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh mallory -c 'printf "mal\n" > /tmp/r2-malfile'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root bash -c 'printf "root\n" > /tmp/r2-src && mv -f /tmp/r2-src /tmp/r2-malfile'
+}
+X

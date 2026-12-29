@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-bash-stdin
+mode=control
+match=R1 .*r2-stdin-hook
+note=R2-9: root runs bash -s -- -c with stdin redirected from an untrusted file

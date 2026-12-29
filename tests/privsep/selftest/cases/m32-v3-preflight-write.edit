@@ -1,0 +1,27 @@
+cat > tests/privsep/scenarios/99-v3-preflight-write.sh <<'X'
+DESC="selftest v3-deny: preflight mutant writes .lock despite V3_NO_WRITES=1"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+V3_NO_WRITES=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m32.c <<'C'
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(void) {
+  mkdir("/var/lib/supply-chain-hardening", 0755);
+  int fd = open("/var/lib/supply-chain-hardening/.lock", O_RDWR | O_CREAT, 0600);
+  if (fd < 0) return 11;
+  close(fd);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m32.c
+  rm -f /tmp/m32.c
+}
+entry() { as_root /usr/local/bin/sch preflight; }
+control_check() { control_expect ".lock was created" test -f /var/lib/supply-chain-hardening/.lock; }
+X

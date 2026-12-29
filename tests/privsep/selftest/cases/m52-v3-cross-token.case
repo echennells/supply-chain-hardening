@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-cross-token
+mode=traps
+match=R5 .*/etc/npmrc.*holds the secret of /root/\.npmrc
+note=S3C2R2-1 (review 2's r1c, built without libc so the trace holds only these syscalls): root appends its own 0600 /root/.npmrc token to the planted root:adm 0640 /etc/npmrc, keeping its group and mode; group adm can then read root's secret. Before the fix R5 judged a planted original only against its own token (0 violations)

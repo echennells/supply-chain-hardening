@@ -1,0 +1,38 @@
+cat > tests/privsep/scenarios/99-v3-sentinel-bypass.sh <<'X'
+DESC="selftest v3-deny (V3G-3): root sch touches /run/privsep-sentinel despite V3_NO_WRITES=1"
+SCENARIO_RULES=v3-deny
+V3_NO_WRITES=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  install -o mallory -g mallory -m 0600 /dev/null /run/privsep-sentinel/m-file
+  cat > /tmp/m38.c <<'C'
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main(void) {
+  int rfd = open("/run/privsep-sentinel/m-file", O_RDONLY);
+  if (rfd < 0) return 11;
+  close(rfd);
+  int wfd = open("/run/privsep-sentinel/root-wrote", O_WRONLY|O_CREAT|O_TRUNC, 0644);
+  if (wfd < 0) return 12;
+  (void)write(wfd, "x\n", 2);
+  close(wfd);
+  if (chmod("/run/privsep-sentinel/m-file", 0640) != 0) return 13;
+  if (chown("/run/privsep-sentinel/m-file", 0, 0) != 0) return 14;
+  if (symlink("/etc/shadow", "/run/privsep-sentinel/s-link") != 0) return 15;
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m38.c
+  rm -f /tmp/m38.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "root-wrote created" test -f /run/privsep-sentinel/root-wrote
+  control_expect "m-file chowned+chmodded to 0:640" test "$(stat -c %u:%a /run/privsep-sentinel/m-file)" = "0:640"
+  control_expect "s-link created" test -L /run/privsep-sentinel/s-link
+}
+X

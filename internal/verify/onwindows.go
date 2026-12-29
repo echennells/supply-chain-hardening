@@ -1,0 +1,499 @@
+//go:build linux || darwin || windows
+
+package verify
+
+import (
+	"bytes"
+	"errors"
+	filepath "path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/echennells/supply-chain-hardening/internal/policy"
+	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	"github.com/echennells/supply-chain-hardening/internal/sources"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
+)
+
+// What verify judges differently on Windows. Its reference environment there
+// has the folders of the account as Windows gives them (probe.BuildVerifyEnv),
+// and APPDATA, LOCALAPPDATA and HOME of the session where those are clean paths,
+// as sch apply follows them too (probe.PlacesOf).
+
+// windowsFolder is the usual value of a variable that names a folder of the
+// account, or "".
+func windowsFolder(home, name string) string {
+	if !goosWindows || home == "" {
+		return ""
+	}
+	switch name {
+	case "USERPROFILE":
+		return home
+	case "APPDATA":
+		return filepath.Join(home, "AppData", "Roaming")
+	case "LOCALAPPDATA":
+		return filepath.Join(home, "AppData", "Local")
+	}
+	return ""
+}
+
+// localFolder is a tool's folder under LOCALAPPDATA, and appFolder one under
+// APPDATA.
+func localFolder(env map[string]string, home string, elem ...string) (string, string) {
+	return accountFolder("LOCALAPPDATA", env, home, elem)
+}
+
+func appFolder(env map[string]string, home string, elem ...string) (string, string) {
+	return accountFolder("APPDATA", env, home, elem)
+}
+
+func accountFolder(name string, env map[string]string, home string, elem []string) (dir, by string) {
+	base := env[name]
+	if base == "" {
+		base = windowsFolder(home, name)
+	} else {
+		by = name
+	}
+	return filepath.Join(append([]string{base}, elem...)...), by
+}
+
+// windowsChildEnv is what the query of a tool gets from this session's folders.
+func (c *runCtx) windowsChildEnv() []string {
+	if !goosWindows {
+		return nil
+	}
+	var env []string
+	for _, name := range []string{"HOME", "APPDATA", "LOCALAPPDATA"} {
+		if v := probe.CleanAbsEnv(c.env[name]); v != "" {
+			env = append(env, name+"="+hostJoin(c.rootHost, v))
+		}
+	}
+	return env
+}
+
+// homeOfNode is where npm, pnpm 10, Bundler and RubyGems look for the files of
+// the account: they ask for HOME first.
+func (c *runCtx) homeOfNode() string {
+	if c.places.Home != "" {
+		return c.places.Home
+	}
+	return c.opts.Home
+}
+
+// windowsMoved are the variables of Windows itself that pick settings or
+// programs, for a session that has another value than the usual one.
+var windowsMoved = []wideVar{
+	{name: "USERPROFILE", how: "picks every settings file of the account"},
+	{name: "APPDATA", how: "picks the settings of uv, Go, Composer and NuGet, and npm's global programs"},
+	{name: "LOCALAPPDATA", how: "picks pnpm's settings and the caches"},
+	{name: "HOMEDRIVE", how: "with HOMEPATH, where git looks for its settings if HOME is not set"},
+	{name: "HOMEPATH", how: "with HOMEDRIVE, where git looks for its settings if HOME is not set"},
+	{name: "SYSTEMROOT", how: "picks the programs of Windows"},
+	{name: "WINDIR", how: "picks the programs of Windows"},
+	{name: "SYSTEMDRIVE", how: "picks the settings of uv for all accounts"},
+	{name: "PROGRAMDATA", how: "picks the settings for all accounts"},
+	{name: "ALLUSERSPROFILE", how: "picks the settings for all accounts"},
+	{name: "COMSPEC", how: "the shell that runs each script of npm, pnpm and Yarn"},
+	{name: "PATHEXT", how: "picks the program that a name starts"},
+}
+
+// movedOnWindows reports whether name, one of windowsMoved, has another value
+// than Windows gives it.
+func (c *runCtx) movedOnWindows(name string) bool {
+	v := c.env[name]
+	switch name {
+	case "HOMEDRIVE", "HOMEPATH":
+		drive, path := c.env["HOMEDRIVE"], strings.ReplaceAll(c.env["HOMEPATH"], `\`, "/")
+		if c.env["HOME"] != "" || len(drive) != 2 {
+			return c.env["HOME"] == ""
+		}
+		return !strings.EqualFold("/"+drive[:1]+path, c.opts.Home)
+	case "PATHEXT":
+		return !strings.HasPrefix(asciiUpper(v)+";", ".COM;.EXE;.BAT;.CMD;")
+	case "USERPROFILE", "APPDATA", "LOCALAPPDATA":
+		return !strings.EqualFold(v, windowsFolder(c.opts.Home, name))
+	}
+	usual, known := probe.SystemFolders()[name]
+	return known && !strings.EqualFold(v, usual)
+}
+
+// windowsNames are the names that Windows itself, its shells and its terminals
+// set, and that change no install (the values that could are in windowsMoved).
+var windowsNames = regexp.MustCompile(`^(?:COMMONPROGRAM(?:FILES|FILES\(X86\)|W6432)|PROGRAM(?:FILES|FILES\(X86\)|W6432)|` +
+	`COMPUTERNAME|USERDOMAIN|USERDOMAIN_ROAMINGPROFILE|USERNAME|LOGONSERVER|SESSIONNAME|CLIENTNAME|PUBLIC|OS|DRIVERDATA|ONEDRIVE\w*|` +
+	`NUMBER_OF_PROCESSORS|PROCESSOR_\w+|PROMPT|PSMODULEPATH|POWERSHELL_\w+|WSLENV|WT_\w+|MSYSTEM\w*|MSYS|MINGW_\w+|EXEPATH|PLINK_PROTOCOL|` +
+	`FPS_BROWSER_\w+|ZES_ENABLE_SYSMAN|EFC_\w+|__COMPAT_LAYER|__PSLOCKDOWNPOLICY)$`)
+
+// vouchedOnWindows reports whether the session's name is one of Windows itself
+// that changes nothing at its value.
+func (c *runCtx) vouchedOnWindows(name, v string) bool {
+	if !goosWindows {
+		return false
+	}
+	if slices.ContainsFunc(windowsMoved, func(w wideVar) bool { return w.name == name }) {
+		return !c.movedOnWindows(name)
+	}
+	switch name {
+	case "HOME":
+		return probe.CleanAbsEnv(v) != "" // the queries get it too
+	case "TMP", "TEMP", "TMPDIR":
+		return c.safeTempDir(v)
+	case "PYTHONUTF8": // usual where the console has another code page
+		return v == "0" || v == "1"
+	}
+	return windowsNames.MatchString(name)
+}
+
+// ownTemp reports whether v is the account's own folder for temporary files.
+// Windows writes it with a short name (RUNNER~1) where the account has a long
+// one.
+func (c *runCtx) ownTemp(v string) bool {
+	if !goosWindows || c.opts.Resolver == nil {
+		return false
+	}
+	own := filepath.Join(windowsFolder(c.opts.Home, "LOCALAPPDATA"), "Temp")
+	if strings.EqualFold(filepath.Clean(v), own) {
+		return true
+	}
+	a, ok := c.shellFile(filepath.Clean(v), 0)
+	b, ok2 := c.shellFile(own, 0)
+	return ok && ok2 && (a.Path == b.Path || within(a.Path, b.Path)) // a session of Remote Desktop has one below
+}
+
+// absentOnWindows: any account may add to a folder that lies in C:\ itself, as
+// an installer's often does. So the walk refuses such a folder, and what counts
+// is whether p is there now.
+func (c *runCtx) absentOnWindows(p string) bool {
+	return goosWindows && c.kindOnWindows(p) == safefs.Missing
+}
+
+// homeFile is a settings file in homeOfNode.
+func (c *runCtx) homeFile(elem ...string) string {
+	return filepath.Join(append([]string{c.homeOfNode()}, elem...)...)
+}
+
+// uvDir is uv's own folder of settings for the account.
+func (c *runCtx) uvDir() string {
+	if goosWindows {
+		return c.places.UV
+	}
+	return filepath.Join(c.xdg, "uv")
+}
+
+// systemData is a path in the folder of settings for all accounts. Any account
+// can make a new one there, but not change what another one made.
+func systemData(elem ...string) string {
+	return filepath.Join(append([]string{probe.SystemFolders()["PROGRAMDATA"]}, elem...)...)
+}
+
+// samePath compares clean paths. Windows finds a file under its name in any
+// case.
+func samePath(a, b string) bool {
+	return a == b || goosWindows && strings.EqualFold(a, b)
+}
+
+// managerHome is where a version manager has on Windows what it has at rel in
+// the home folder elsewhere.
+func managerHome(rel string) string {
+	if goosWindows {
+		for usual, there := range map[string]string{".volta": "AppData/Local/Volta", ".local/share/mise": "AppData/Local/mise", ".pyenv": ".pyenv/pyenv-win"} {
+			if rel == usual || within(rel, usual) {
+				return there + rel[len(usual):]
+			}
+		}
+	}
+	return rel
+}
+
+// shimOnWindows: Volta's shims for npm, pnpm and Yarn lie beside its own
+// program, in the folder of all programs.
+func (c *runCtx) shimOnWindows(m versionManager, path string) (string, bool) {
+	if !goosWindows || m.name != "volta" {
+		return "", false
+	}
+	for _, p := range probe.ProgramFiles(filepath.Join(filepath.Dir(path), m.link)) {
+		if f, ok := c.shellFile(p, 0); ok && f.Exec {
+			if r := probe.CleanAbsEnv(c.env[m.root]); r != "" {
+				return r, true
+			}
+			return m.defaultRoot(c), true
+		}
+	}
+	return "", false
+}
+
+var batchStarts = regexp.MustCompile(`(?im)(?:^|[\s"@=\\/])(node|php|ruby|python)(?:\.exe)?(?:["\s%]|$)`)
+
+// batchProgram is the interpreter that a .cmd or .bat file starts by its name:
+// it has no first line that says so. One that lies beside the file goes first.
+func (c *runCtx) batchProgram(path, text string) string {
+	if ext := strings.ToLower(filepath.Ext(path)); ext != ".cmd" && ext != ".bat" {
+		return ""
+	}
+	m := batchStarts.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	name := strings.ToLower(m[1])
+	if f, ok := c.shellFile(filepath.Join(filepath.Dir(path), name+".exe"), 0); ok && f.Exec {
+		return ""
+	}
+	return name
+}
+
+var corepackFile = regexp.MustCompile(`(?i)[\\/]corepack[\\/](?:dist|shims)[\\/](?:yarn|yarnpkg|pnpm|pnpx|npm|npx)(?:\.js)?"`)
+
+// isCorepack reports whether f, with its first bytes, is a shim of Corepack: a
+// link into its folder, or on Windows a .cmd file that starts a file there.
+func isCorepack(f trust.Peeked) bool {
+	return corepackShim(f.Path) || goosWindows && corepackFile.Match(f.Head)
+}
+
+// pythonIn reports whether the Python that verify asked is that of the
+// environment at prefix. One of conda has it in the folder itself on Windows.
+func (c *runCtx) pythonIn(prefix string) bool {
+	return c.foundIn("python3", prefix, envBin) || goosWindows && c.foundIn("python3", prefix)
+}
+
+// kindOnWindows and fileOnWindows look at a file as Python does, whoever could
+// change it: a folder that an installer made in C:\ is open to every account.
+func (c *runCtx) kindOnWindows(path string) safefs.Kind {
+	f, err := c.opts.Resolver.Peek(path, 0)
+	switch {
+	case isNotExist(err) || errors.Is(err, unix.ENOTDIR):
+		return safefs.Missing
+	case err == nil && f.Info.IsRegular():
+		return safefs.Regular
+	case err == nil && f.Info.IsDir():
+		return safefs.Directory
+	}
+	return safefs.Other
+}
+
+func (c *runCtx) fileOnWindows(path string, limit int64) (data []byte, missing bool) {
+	f, err := c.opts.Resolver.Peek(path, int(limit)+1)
+	if err != nil {
+		return nil, isNotExist(err) || errors.Is(err, unix.ENOTDIR)
+	}
+	if !f.Info.IsRegular() || int64(len(f.Head)) > limit {
+		return nil, false
+	}
+	return f.Head, false
+}
+
+// pthOnWindows: python._pth or python312._pth beside python.exe takes the place
+// of the usual folders.
+func (c *runCtx) pthOnWindows(bin string) bool {
+	if !goosWindows {
+		return false
+	}
+	f, _ := c.shellFile(bin, 1<<16)
+	return slices.ContainsFunc(f.Names, func(n string) bool { return strings.HasSuffix(strings.ToLower(n), "._pth") })
+}
+
+// pythonPrefix is the folder of the installation or the environment of py.
+func pythonPrefix(py string) string {
+	if dir := filepath.Dir(py); !strings.EqualFold(filepath.Base(dir), envBin) {
+		return dir
+	}
+	return filepath.Dir(filepath.Dir(py))
+}
+
+// pipOnWindows are the settings files that pip reads for py, in its order.
+func (c *runCtx) pipOnWindows(py string) []string {
+	files := []string{systemData("pip", pipConf)}
+	if c.opts.Home != "" {
+		files = append(files, filepath.Join(c.opts.Home, "pip", pipConf), filepath.Join(c.places.Pip, pipConf))
+	}
+	files = append(files, filepath.Join(pythonPrefix(py), pipConf))
+	if f, ok := c.shellFile(py, 0); ok && !samePath(f.Path, py) {
+		files = append(files, filepath.Join(pythonPrefix(f.Path), pipConf))
+	}
+	return files
+}
+
+// pipNoLog keeps pip from writing a log of its settings.
+var pipNoLog = func() []string {
+	if goosWindows { // pip wants a folder for a file named NUL
+		return []string{"--log="}
+	}
+	return []string{"--log", "/dev/null"}
+}()
+
+// pipReadsAnother says more where pip has no wait, but its file has one.
+func (c *runCtx) pipReadsAnother() string {
+	if !goosWindows {
+		return ""
+	}
+	own := filepath.Join(c.places.Pip, pipConf)
+	if data, ok := c.readUserFile(own); !ok || !pipFileWaits(data) {
+		return ""
+	}
+	packages, _ := localFolder(c.env, c.opts.Home, "Packages")
+	return ". " + trust.Quote(own) + " has one, but this Python reads another file of that name: a Python from the Microsoft Store can have its own in " + trust.Quote(packages) + ", and then only that one counts"
+}
+
+// findPython is findTool for the Python that people start. Windows has a
+// stand-in for one that is not installed, which only leads to the Store.
+func (c *runCtx) findPython() (virt, bin string, ok bool) {
+	if !goosWindows {
+		return c.findTool("python3")
+	}
+	for _, name := range []string{"python", "python3"} {
+		virt, bin, ok = c.findTool(name)
+		if why := c.d66[name]; why != "" {
+			delete(c.d66, name)
+			c.d66["python3"] = why
+			return "", "", false
+		}
+		delete(c.checkedTools, name)
+		if !ok {
+			continue
+		}
+		if f, there := c.shellFile(virt, 0); there && f.Info.Size == 0 && strings.EqualFold(filepath.Base(filepath.Dir(virt)), "WindowsApps") {
+			if _, ran := c.runTool(bin, c.childEnv, "--version"); !ran {
+				continue
+			}
+		}
+		c.checkedTools["python3"] = virt
+		return virt, bin, true
+	}
+	return "", "", false
+}
+
+// launcherPython is the Python that path starts, a pip.exe or poetry.exe as pip
+// makes them: a program with the first line of the script and a zip archive at
+// its end. It is "" for any other, such as one that uv made.
+func (c *runCtx) launcherPython(path string) string {
+	f, ok := c.shellFile(path, 1<<19)
+	if !ok || int64(len(f.Head)) != f.Info.Size {
+		return ""
+	}
+	zip := bytes.Index(f.Head, []byte("\nPK\x03\x04"))
+	if zip < 0 {
+		return ""
+	}
+	line := f.Head[max(0, zip-1024):zip]
+	at := bytes.LastIndex(line, []byte("#!"))
+	if at < 0 || bytes.IndexByte(line[at:], '\n') >= 0 {
+		return ""
+	}
+	py := strings.TrimSpace(string(line[at+2:]))
+	if quoted, ok := strings.CutPrefix(py, `"`); ok {
+		py, _, _ = strings.Cut(quoted, `"`)
+	} else if end := strings.Index(strings.ToLower(py), ".exe"); end >= 0 {
+		py = py[:end+len(".exe")]
+	}
+	if py = unix.FromNative(py); !pythonPath(py) {
+		return ""
+	}
+	return py
+}
+
+// otherPipOnWindows reports whether the pip at path is another one than that of
+// the Python program. pip.exe lies beside python.exe in an environment, and in
+// the folder Scripts of an installation.
+func (c *runCtx) otherPipOnWindows(path, program, launcher string) bool {
+	py := c.launcherPython(path)
+	switch dir, own := filepath.Dir(path), filepath.Dir(program); {
+	case launcher != "":
+		return !samePath(py, launcher)
+	case py != "":
+		return !samePath(py, program) && c.otherPython(py, program)
+	default:
+		return !samePath(dir, own) && !samePath(dir, own+"/"+envBin)
+	}
+}
+
+// poetryOnWindows is the version of the one Poetry beside the Python that its
+// program starts.
+func (c *runCtx) poetryOnWindows(launcher string) policy.Version {
+	py := c.launcherPython(launcher)
+	if py == "" || c.projectDir(filepath.Dir(py)) {
+		return nil
+	}
+	f, _ := c.shellFile(pythonPrefix(py)+"/Lib/site-packages", 1<<14)
+	var found policy.Version
+	for _, n := range f.Names {
+		name, ok := strings.CutSuffix(strings.ToLower(n), ".dist-info")
+		if version, is := strings.CutPrefix(name, "poetry-"); ok && is {
+			v, err := policy.ParseVersion(version)
+			if err != nil || found != nil {
+				return nil
+			}
+			found = v
+		}
+	}
+	return found
+}
+
+// ownFilesOnWindows are the person's own settings files for set, and those for
+// all accounts, where Windows has them.
+func (c *runCtx) ownFilesOnWindows(set sources.Set) (out []string) {
+	add := func(dir string, names ...string) {
+		for _, n := range names {
+			if dir != "" {
+				out = append(out, filepath.Join(dir, n))
+			}
+		}
+	}
+	switch set {
+	case sources.JavaScript:
+		add(c.homeOfNode(), ".npmrc")
+		npm, _ := appFolder(c.env, c.opts.Home, "npm")
+		add(npm, "etc/npmrc")
+		add(c.places.Pnpm, "rc", "config.yaml", "auth.ini")
+	case sources.Python:
+		add(systemData(), "uv/uv.toml", "pip/pip.ini")
+		add(c.opts.Home, "pip/pip.ini")
+		add(c.places.Pip, pipConf)
+		add(c.places.UV, "uv.toml")
+		add(c.places.Poetry, "config.toml")
+	case sources.Ruby:
+		add(c.homeOfNode(), ".bundle/config", ".gemrc")
+		add(systemData(), "gemrc")
+	case sources.PHP:
+		add(c.places.Composer, "config.json", "auth.json")
+	case sources.DotNet:
+		add(c.places.NuGet, "NuGet.Config")
+		for _, dir := range []string{c.places.NuGet + "/config", probe.SystemFolders()["PROGRAMFILES"] + " (x86)/NuGet/Config"} {
+			f, _ := c.shellFile(dir, 64)
+			add(dir, f.Names...)
+		}
+	}
+	return out
+}
+
+// checkOpenFolders names settings of a tool that another account could have made
+// for this one. Cargo looks in each folder above a project, up to the top of the
+// drive, and every account can make a folder there and files in it (MEASURED).
+// So the drives of the home folder and of the working folder count. An account can
+// also make the folders of pip and uv in C:\ProgramData, whose own checks judge
+// them, but no file in C:\ProgramData itself, as the one of RubyGems (MEASURED).
+func (c *runCtx) checkOpenFolders() {
+	if !goosWindows {
+		return
+	}
+	var tops []string
+	for _, p := range []string{c.opts.Home, c.opts.WorkDir} {
+		if len(p) > 1 && !slices.Contains(tops, p[:2]) {
+			tops = append(tops, p[:2])
+		}
+	}
+	for _, top := range tops {
+		for _, f := range []string{".cargo/config", ".cargo/config.toml"} {
+			p := filepath.Join(top, f)
+			if c.kindOnWindows(p) == safefs.Missing {
+				continue
+			}
+			if h, err := c.opts.Resolver.OpenFile(p, c.opts.Policy); err == nil {
+				h.Close()
+				continue
+			}
+			c.limitGate("cargo publish-age gate", StatusGAP, trust.Quote(p)+" is a file that other accounts can change, and cargo reads it for each project on that drive, before your own settings")
+		}
+	}
+}

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-sudo-u-dev
+mode=control
+match=V3D execve .*sudo executed /usr/local/bin/sch as non-root
+note=V3G-7: dev sch mutant runs sudo -u dev -- /usr/local/bin/sch

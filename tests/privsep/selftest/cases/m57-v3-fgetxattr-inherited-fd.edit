@@ -1,0 +1,36 @@
+cat > tests/privsep/scenarios/99-v3-fgetxattr-inherited-fd.sh <<'Y'
+DESC="selftest S3C2R2-4: root reads the ACL xattr of an fd it did not open"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m57.c <<'C'
+/* S3C2R2-4 follow-up: no libc, so the only syscalls are the ones written here (x86_64). */
+static long sc6(long n, long a, long b, long c, long d, long e) {
+  long r; register long r10 __asm__("r10") = d; register long r8 __asm__("r8") = e;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
+  return r;
+}
+#define SC(n, a, b, c, d, e) sc6((n), (long)(a), (long)(b), (long)(c), (long)(d), (long)(e))
+#define CLOSE(fd) SC(3, fd, 0, 0, 0, 0)
+#define FGETXATTR(fd, nm, v, sz) SC(193, fd, nm, v, sz, 0)
+#define OPENAT(d, p, f, m) SC(257, d, p, f, m, 0)
+#define AT_FDCWD (-100)
+#define O_NOFOLLOW 0400000
+#define O_CLOEXEC 02000000
+static int run(void);
+__attribute__((force_align_arg_pointer, noreturn)) void _start(void) { SC(231, run(), 0, 0, 0, 0); for (;;) ; }
+static int run(void) {
+  FGETXATTR(0, "system.posix_acl_access", 0, 0);
+  return 0;
+}
+C
+  gcc -static -no-pie -nostdlib -fno-stack-protector -fno-builtin -O1 -o /usr/local/bin/sch /tmp/m57.c
+  rm -f /tmp/m57.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+}
+Y

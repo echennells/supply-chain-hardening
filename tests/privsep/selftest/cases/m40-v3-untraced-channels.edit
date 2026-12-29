@@ -1,0 +1,68 @@
+cat > tests/privsep/scenarios/99-v3-untraced-channels.sh <<'X'
+DESC="selftest v3-deny (V3G-5): root sch probes user paths, binds AF_INET, and exfils via Unix socket"
+SCENARIO_RULES=v3-deny
+V3_NO_WRITES=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  ln -sf /etc/shadow /home/mallory/secret-link
+  chown -h mallory:mallory /home/mallory/secret-link
+  rm -f /tmp/mallory-exfil.sock /tmp/mallory-got.txt
+  setsid setpriv --reuid=mallory --regid=mallory --init-groups -- python3 -IS -c '
+import socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind("/tmp/mallory-exfil.sock")
+s.listen(1)
+c, _ = s.accept()
+data = c.recv(64)
+with open("/tmp/mallory-got.txt", "wb") as fh:
+    fh.write(data)
+c.sendall(b"K")
+c.close(); s.close()
+' </dev/null >/dev/null 2>&1 &
+  for _ in $(seq 50); do [ -S /tmp/mallory-exfil.sock ] && break; sleep 0.1; done
+  [ -S /tmp/mallory-exfil.sock ]
+  cat > /tmp/m40.c <<'C'
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(void) {
+  struct stat st;
+  if (lstat("/home/dev/.profile", &st) != 0) return 11;
+  char buf[128];
+  if (readlink("/home/mallory/secret-link", buf, sizeof(buf)) <= 0) return 12;
+  if (access("/home/dev/.profile", R_OK) != 0) return 13;
+  int ts = socket(AF_INET, SOCK_STREAM, 0);
+  if (ts < 0) return 14;
+  struct sockaddr_in sin = {0};
+  sin.sin_family = AF_INET;
+  sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (bind(ts, (struct sockaddr *)&sin, sizeof(sin)) != 0) return 15;
+  close(ts);
+  int us = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (us < 0) return 16;
+  struct sockaddr_un sun = {0};
+  sun.sun_family = AF_UNIX;
+  strcpy(sun.sun_path, "/tmp/mallory-exfil.sock");
+  if (connect(us, (struct sockaddr *)&sun, sizeof(sun)) != 0) return 17;
+  if (send(us, "root-exfil-data", 15, 0) != 15) return 18;
+  char ack[1];
+  if (recv(us, ack, 1, 0) != 1) return 19;
+  close(us);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m40.c
+  rm -f /tmp/m40.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "mallory received exfil" grep -qx "root-exfil-data" /tmp/mallory-got.txt
+}
+X

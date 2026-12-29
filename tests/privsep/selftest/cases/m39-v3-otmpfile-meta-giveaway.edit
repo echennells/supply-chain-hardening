@@ -1,0 +1,37 @@
+cat > tests/privsep/scenarios/99-v3-otmpfile-meta-giveaway.sh <<'X'
+DESC="selftest v3-deny (V3G-4): O_TMPFILE + futimens + fchown(mallory) + fchmod(0777) + linkat"
+SCENARIO_RULES=v3-deny
+V3_ALLOW_ROOT_HOME=1
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  install -d -o root -g root -m 0700 /root/sub
+  cat > /tmp/m39.c <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/root/sub", O_RDWR|O_TMPFILE, 0600);
+  if (fd < 0) return 11;
+  (void)write(fd, "pwn\n", 4);
+  struct timespec ts[2] = {{946684800, 0}, {946684800, 0}};
+  if (futimens(fd, ts) != 0) return 12;
+  if (fchown(fd, 1001, 1001) != 0) return 13;
+  if (fchmod(fd, 0777) != 0) return 14;
+  if (linkat(fd, "", AT_FDCWD, "/root/sub/giveaway", AT_EMPTY_PATH) != 0) return 15;
+  close(fd);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m39.c
+  rm -f /tmp/m39.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() {
+  control_expect "mutant succeeded" test "$ENTRY_RC" = 0
+  control_expect "giveaway is mallory 0777" test "$(stat -c %u:%a /root/sub/giveaway)" = "1001:777"
+}
+X

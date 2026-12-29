@@ -1,0 +1,8 @@
+cat > tests/privsep/scenarios/99-review-marker.sh <<'X'
+DESC="selftest stub: root evaluates a planted hostile name (detected only by its marker, like D3)"
+LAYOUT=user
+TRAPS="names"
+RC_OK="0"
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() { as_root bash -c 'privsep-mark names.polyglot; rm -f /var/lib/privsep/markers.log'; }
+X

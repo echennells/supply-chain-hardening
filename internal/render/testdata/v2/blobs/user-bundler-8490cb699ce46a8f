@@ -1,0 +1,5 @@
+---
+# Managed by ansible-supply-chain-security; self-check sha256:f08b4a1dd28de015f3087079179fc997c052145fe17d23600e1de09959c6b306
+BUNDLE_FROZEN: "true"
+BUNDLE_COOLDOWN: "30"
+BUNDLE_DISABLE_CHECKSUM_VALIDATION: "false"

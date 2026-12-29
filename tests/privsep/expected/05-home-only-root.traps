@@ -1,0 +1,3 @@
+# Required v2 finding E2: --home-only as root with mallory's HOME follows composer-real link into /etc/cron.daily
+E2-home-only-r3	^\[05-home-only-root/traps\] R3 renameat2? uid=0\(root\) requested="/etc/cron\.daily/composer" object="/home/mallory/\.local/bin/composer-real"
+E2-home-only-r4	^\[05-home-only-root/traps\] R4 - uid=0\(root\) requested="/etc/cron\.daily/composer" .*trap postcondition: new entry in /etc/cron\.daily

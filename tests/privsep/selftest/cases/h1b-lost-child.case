@@ -1,0 +1,5 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=control
+note=the trace loses one forked process (the grandchild sentinel's): -f on, one pid's lines dropped
+match=3-grandchild|no syscall line|no exit line

@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-v3-no-sch-exec
+mode=control
+match=never observed /usr/local/bin/sch running as root
+note=v3-deny completeness: a v3-deny scenario that never executes /usr/local/bin/sch as root is a HARNESS ERROR

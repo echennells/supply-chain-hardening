@@ -1,0 +1,5 @@
+kind=breakage
+scenario=v3-01-sch-apply-sudo
+mode=control
+note=R3-10: root sch's rename that puts /etc/pip.conf in place is hidden in the trace as the one-line unreadable syscall `???() = ?` (run 48603440627's form); its thread goes on after it, so the checker must refuse it as a HARNESS ERROR, not accept it
+match=does not parse as the end of an unreadable syscall: `\?\?\?\(\) = \?` of pid [0-9]+ at line [0-9]+: its thread wrote line

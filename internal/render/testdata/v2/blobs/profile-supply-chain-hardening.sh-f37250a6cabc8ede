@@ -1,0 +1,150 @@
+#!/bin/sh
+# Managed by ansible-supply-chain-security
+# System-wide supply chain hardening — loaded by /etc/profile.d/
+
+# === npm / pnpm / yarn / bun ===
+export NPM_CONFIG_IGNORE_SCRIPTS=true
+export NPM_CONFIG_AUDIT=true
+export NPM_CONFIG_SAVE_EXACT=true
+export NPM_CONFIG_FUND=false
+export NPM_CONFIG_UPDATE_NOTIFIER=false
+# Left out, here and in the npmrc files, where the npm found at apply time is
+# 11.2.0 to 11.9.0, which warns about it on every command: defaults/main.yml.
+export NPM_CONFIG_MIN_RELEASE_AGE=2
+# allow-git=none is in ~/.npmrc and npm's global config too, but a redirected
+# user config (NPM_CONFIG_USERCONFIG, which actions/setup-node exports) skips
+# ~/.npmrc, and this variable also outranks a project's own .npmrc
+# allow-git=all (MEASURED on npm 11.9.0 to 12.2.3). Left out where the npm
+# found at apply time is 11.2.0 to 11.8.x, which warn `Unknown env config
+# "allow-git"` on every command when it is set (MEASURED). See
+# sch_npm_writes_allow_git in defaults/main.yml.
+export NPM_CONFIG_ALLOW_GIT=none
+# pnpm 11+ reads pnpm_config_* from the environment, and it outranks a
+# project's pnpm-workspace.yaml (MEASURED on 11.0.0, 11.0.9, 11.28.13 and
+# 12.21.0: a workspace minimumReleaseAge: 0 resolved the version the gate
+# refuses only without it). Lowercase: the uppercase form is read only from
+# 11.0.6. pnpm 10 reads neither, and npm never reads pnpm_config_*.
+# The exclude list is the operator's own (pnpm_minimum_release_age_exclude),
+# as a JSON array: a workspace minimumReleaseAgeExclude otherwise still exempts
+# the packages it names from the age above. pnpm 12 ignores an empty value, so
+# no exclusions is written as [].
+# pnpm_config_ignore_scripts is deliberately NOT exported, either way: true
+# also silently skips the builds a project approves with its own
+# `ignoreScripts: false` + allowBuilds (the route defaults/main.yml documents
+# for pnpm 11+), and false would override a project's own ignoreScripts: true.
+export pnpm_config_minimum_release_age=2880
+export pnpm_config_minimum_release_age_exclude='[]'
+
+# === Python (pip / uv) ===
+export PYTHONDONTWRITEBYTECODE=1
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+# pip's native age gate. The env layer is what still reaches `python3 -m pip`
+# when a caller passes --isolated or repoints PIP_CONFIG_FILE. pip 26.0+;
+# accepted and inert below that (MEASURED). Absolute Z-suffixed instant only --
+# see defaults/main.yml and the preflight assert.
+export PIP_UPLOADED_PRIOR_TO=2026-10-19T00:00:00Z
+export UV_LINK_MODE=copy
+# Note: we deliberately do NOT set UV_NO_SYSTEM_CONFIG=1 here, even though
+# uv 0.11.16+ supports it as a "block /etc/uv/ overrides" defense. The
+# role deploys /etc/uv/uv.toml as the system-wide hardening fallback for
+# sudo / non-deploying-user invocations (see tasks/uv.yml). Setting the
+# env var would make uv ignore that file in PAM-loaded shells — the
+# exact case the fallback exists for. The "defends against malicious
+# /etc/uv/" reasoning is hollow anyway: an attacker who can write
+# root:root /etc/uv/uv.toml can also edit /etc/environment to unset the
+# env var. Defense lives in file permissions and integrity monitoring,
+# not in a self-disarming env var.
+
+# === Go ===
+# Sumdb + proxy stay active. GOPRIVATE / GONOPROXY / GOINSECURE are exported
+# empty so no value inherited through the environment exempts a module from
+# sumdb checks, proxy traffic, or HTTPS (a `go env -w` value survives an empty
+# export: see GONOSUMDB below). GOTOOLCHAIN
+# locks to the installed toolchain to prevent auto-download of alternatives.
+export GOSUMDB='sum.golang.org'
+export GOPROXY='https://proxy.golang.org,direct'
+# GOFLAGS is not written by default (goflags_mod: ""). Go's own default already
+# refuses to edit go.mod/go.sum during a build, and an explicit -mod=readonly makes
+# Go ignore a project's vendor/ directory (MEASURED; see defaults/main.yml).
+export GOPRIVATE=''
+export GONOPROXY=''
+export GOINSECURE=''
+# GONOSUMDB is REAL and is a sumdb bypass. MEASURED on go1.27.0:
+#   go env -w GONOSUMDB=example.com   -> rc 0, accepted
+#   go env -w GONOSUMCHECK=1          -> unknown go command variable
+# `go help environment` documents GOPRIVATE, GONOPROXY, GONOSUMDB together
+# as prefixes 'not compared against the checksum database', and the
+# GOINSECURE entry names GONOSUMDB as a way to disable sumdb validation.
+# It was omitted because 10-go-adversarial.bats asserted it was not a real
+# variable - a wrong test comment was the documented reason a recommended
+# sweep (SOURCES.md:16) got dropped. Exported empty, like the other three.
+#
+# WHAT AN EMPTY EXPORT DOES NOT DO. It replaces a value inherited through the
+# environment. It does NOT clear one written with `go env -w` (the per-user
+# file `go env GOENV` names): Go treats an empty variable as unset and falls
+# back to that file. MEASURED on go1.24.2 and go1.27.4: after
+# `go env -w GONOSUMDB='*'`, with GONOSUMDB='' exported, `go env GONOSUMDB`
+# still printed '*' and a fetch skipped the checksum database. The same holds
+# for GOPRIVATE (both versions) and for GONOPROXY and GOINSECURE (go1.24.2).
+# supply-chain-verify reports a sumdb exemption as a GAP and names the file;
+# `go env -u <KEY>` removes it.
+export GONOSUMDB=''
+export GOTOOLCHAIN=local
+
+# === PHP (Composer) ===
+# Belt-and-suspenders for `php composer.phar` callers that bypass our
+# /usr/local/bin/composer wrapper but inherit the system env. Composer
+# 2.8.6+ honors COMPOSER_SKIP_SCRIPTS=<event,list> by skipping dispatch
+# of any user-defined script registered for the named events. MEASURED:
+# silently ignored on 2.2.6 (Ubuntu 22.04), 2.7.1 (Ubuntu 24.04), 2.8.4 and
+# 2.8.5; honoured on 2.8.6+ — earlier comments here said 2.9, then 2.8.0.
+# Below 2.8.6 this export is inert and the composer PATH wrapper is the
+# only script-blocking layer; tasks/composer.yml records that in
+# skipped_protections so the end-of-run summary says so. Below is
+# the full enumeration from composer's ScriptEvents + PackageEvents +
+# PluginEvents at the time of writing. Composer silently ignores unknown
+# names, so extra events here are harmless if composer drops one in the
+# future — but a NEW event added by composer that we don't list here
+# slips through. The /usr/local/bin/composer wrapper is the primary
+# protection; this env var is the backup for shells that bypass it.
+export COMPOSER_SKIP_SCRIPTS='pre-install-cmd,post-install-cmd,pre-update-cmd,post-update-cmd,pre-status-cmd,post-status-cmd,pre-autoload-dump,post-autoload-dump,post-root-package-install,post-create-project-cmd,pre-archive-cmd,post-archive-cmd,pre-package-install,post-package-install,pre-package-update,post-package-update,pre-package-uninstall,post-package-uninstall,init,command,pre-file-download,post-file-download,pre-command-run,pre-pool-create'
+# COMPOSER_ALLOW_SUPERUSER is deliberately NOT exported here: only the composer
+# wrapper sets it, for its own invocation. Exported host-wide it switched off
+# composer's root guard for every caller that bypasses the wrapper (composer-real,
+# `php composer.phar`, a user-local composer). MEASURED (2.7.1, 2.11.2, outside a
+# container): a non-interactive root run without it disables plugins ("Composer
+# plugins have been disabled for safety") and runs `sudo -K`; with it, a plugin
+# the checkout's own allow-plugins enables ran as root.
+# Publish-age gate, composer >= 2.11.0 (ignored below that). The env form is here
+# because it outranks a checked-out composer.json: MEASURED on 2.11.1, a repo's
+# "period": null or "block": false turns off the config.json gate but not these.
+# A repo's "ignore" list still wins; see docs/limitations.md.
+export COMPOSER_POLICY_COOLDOWN_PERIOD=172800
+export COMPOSER_POLICY_COOLDOWN_BLOCK=1
+
+# === Poetry ===
+# Publish-age gate, poetry >= 2.4.0 (ignored below that). Integer days. This is the
+# load-bearing layer: MEASURED on 2.5.1 it outranks a repo's poetry.toml, which
+# outranks ~/.config/pypoetry/config.toml. A repo's exclude list still wins.
+export POETRY_SOLVER_MIN_RELEASE_AGE=2
+
+# === Ruby (Bundler) ===
+# Publish-age gate, bundler >= 4.0.13 (ignored below that). Integer days. This
+# reaches accounts other than the deploying user, whose ~/.bundle/config is the
+# only file the role writes. MEASURED on 4.0.24: a repo's .bundle/config still
+# outranks it, and nothing gates `gem install`; see docs/limitations.md.
+export BUNDLE_COOLDOWN=2
+
+# === .NET (NuGet) ===
+# This env var OVERRIDES signatureValidationMode in NuGet.Config in BOTH
+# directions, on every SDK. MEASURED on 6.0.428, 8.0.424, 9.0.317 and 10.0.400
+# (linux-arm64): DOTNET_NUGET_SIGNATURE_VERIFICATION=false disables signature
+# enforcement even when tasks/nuget.yml has deployed
+# signatureValidationMode=require — so leaving it unset lets any inherited
+# `false` silently disarm the file. Pinning it true fixes the safe side of that
+# conflict and does more than the file can on the 6.x tier, where the config
+# key is accepted-and-inert: MEASURED, 6.0.428 parses require and restores an
+# unsigned package anyway, but refuses with NU3004 once this is true. 8.0.424+
+# enforce the config key unaided, so true is a no-op there beyond denying a
+# later `false` the last word.
+export DOTNET_NUGET_SIGNATURE_VERIFICATION=true

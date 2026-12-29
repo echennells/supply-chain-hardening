@@ -1,0 +1,5 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=control
+note=the trace is emptied after the run
+match=trace holds no syscall

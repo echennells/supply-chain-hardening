@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-prlimit-other
+mode=control
+match=V3D prlimit64 .*not on itself
+note=Decision 14: prlimit64 on another pid was left out of the trace (V3_STRACE_NOISE); default deny traces and denies it

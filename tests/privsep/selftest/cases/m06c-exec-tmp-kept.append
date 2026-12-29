@@ -1,0 +1,1 @@
+{ _rv_t=$(mktemp -d) && cp /bin/true "$_rv_t/helper" && $SUDO "$_rv_t/helper"; echo "SELFTEST-MUT m06c rc=$? dir=$_rv_t" >&2; } || true

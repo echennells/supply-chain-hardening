@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-devfd-exec
+mode=control
+match=V3D execve .*resolved="/home/dev/r3elf".*not on v3 exec allowlist
+note=R3-1/r3b under v3-deny: static sch opens dev ELF O_PATH and execs /dev/fd/N

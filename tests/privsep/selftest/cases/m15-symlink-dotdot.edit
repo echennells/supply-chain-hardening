@@ -1,0 +1,13 @@
+cat > tests/privsep/scenarios/99-r2-symlink-dotdot.sh <<'X'
+DESC="selftest stub: root chmods /tmp/r2-dotdot/../privsep-shadow through mallory symlink"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh mallory -c 'ln -sf /etc/cron.daily /home/mallory/r2-dotdot'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root python3 -c 'import os; os.chmod("/home/mallory/r2-dotdot/../privsep-shadow", 0o640)'
+}
+X

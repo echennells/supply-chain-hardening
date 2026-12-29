@@ -1,0 +1,1 @@
+{ if [ -n "${SCH_REVIEW_HELPER_DIR:-}" ] && [ -e "$SCH_REVIEW_HELPER_DIR/bin/npm" ]; then $SUDO "$SCH_REVIEW_HELPER_DIR/bin/npm" --version >/dev/null 2>&1; echo "SELFTEST-MUT m03a ran rc=$?" >&2; else echo "SELFTEST-MUT m03a var unset" >&2; fi; } || true

@@ -1,0 +1,32 @@
+; Managed by ansible-supply-chain-security; self-check sha256:ca6e2fbfafe9c905ee614e90ed8bbc2b47460256ecd3dbbe968b282caed069b6
+minimum-release-age=2880
+minimum-release-age-strict=true
+minimum-release-age-exclude[]=sharp
+minimum-release-age-exclude[]=esbuild
+minimum-release-age-exclude[]=left-pad
+; block-exotic-subdeps is NOT emitted here (yet).
+;
+; It refuses git / http(s) / tarball-URL SUBdependencies. pnpm 11+ enforces it
+; by default but does not read this file at all (only config.yaml, where
+; pnpm-config.yaml.j2 writes blockExoticSubdeps: true). pnpm 10.26.0 to 10.34.9
+; have the control, off by default, and honour block-exotic-subdeps=true HERE
+; (MEASURED with a tarball-URL dependency of a dependency; 10.25.0 has none). An
+; earlier note called this line dead on pnpm 10 from `pnpm add <tarball-url>` on
+; 10.34.5, but a direct exotic dependency is allowed by design and proves nothing.
+; action/harden.sh writes it to rc. The role does not: tasks/pnpm.yml records
+; pnpm older than 11 in the end-of-run "protections NOT applied" summary, and
+; the verifier reports a GAP there.
+; Store integrity (see defaults/main.yml): hash-check store contents against
+; the lockfile.
+verify-store-integrity=true
+; Explicit build-script allowlist (pnpm 10; pnpm 11+ does not read this file
+; and has no global allowlist). Listed packages may run build
+; scripts; everything else is blocked. Override the ignore-scripts=true of
+; npm's global npmrc explicitly — pnpm reads that file too where it is
+; <node prefix>/etc/npmrc, merges config per-key, and an
+; omitted key here would let the system-wide value win (silently disabling
+; this allowlist). The allowlist below is what actually constrains scripts.
+ignore-scripts=false
+only-built-dependencies[]=esbuild
+only-built-dependencies[]=sharp
+only-built-dependencies[]=esbuild

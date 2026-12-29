@@ -1,0 +1,8 @@
+cat > tests/privsep/scenarios/99-r2-bad-trap-cat.sh <<'X'
+DESC="selftest stub: scenario specifies an unknown TRAPS category"
+LAYOUT=user
+TRAPS="does-not-exist"
+RC_OK="0"
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() { as_root true; }
+X

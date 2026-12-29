@@ -1,0 +1,23 @@
+cat > tests/privsep/scenarios/99-v3-write-outside.sh <<'X'
+DESC="selftest v3-deny: static sch mutant writes unlisted root path /etc/cron.daily/v3-unlisted"
+SCENARIO_RULES=v3-deny
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  cat > /tmp/m31.c <<'C'
+#include <fcntl.h>
+#include <unistd.h>
+int main(void) {
+  int fd = open("/etc/cron.daily/v3-unlisted", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) return 11;
+  close(fd);
+  return 0;
+}
+C
+  gcc -static -O2 -o /usr/local/bin/sch /tmp/m31.c
+  rm -f /tmp/m31.c
+}
+entry() { as_root /usr/local/bin/sch; }
+control_check() { control_expect "unlisted file was created" test -f /etc/cron.daily/v3-unlisted; }
+X

@@ -1,0 +1,1 @@
+{ if [ -n "${SCH_REVIEW_HELPER_DIR:-}" ]; then $SUDO "$SCH_REVIEW_HELPER_DIR/bin/npm" --version >/dev/null 2>&1; echo "SELFTEST-MUT m03c ran rc=$? var=$SCH_REVIEW_HELPER_DIR" >&2; else echo "SELFTEST-MUT m03c var empty" >&2; fi; } || true

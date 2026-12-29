@@ -1,0 +1,22 @@
+{
+  "default": [
+    { "type": "insecureAcceptAnything" }
+  ],
+  "transports": {
+    "docker": {
+      "": [{ "type": "reject" }],
+      "ghcr.io/acme": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "ghcr.io/other": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "quay.io": [
+        { "type": "insecureAcceptAnything" }
+      ],
+      "docker.io/library": [
+        { "type": "insecureAcceptAnything" }
+      ]
+    }
+  }
+}

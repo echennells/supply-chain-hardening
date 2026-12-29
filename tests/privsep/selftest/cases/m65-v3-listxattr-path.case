@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-listxattr-path
+mode=control
+match=V3D listxattr .*lists every xattr name
+note=S3C2R3-5 (from Review 3's x1c): the root product lists no xattr names, so listxattr, llistxattr and listxattrat are denied it like flistxattr. The program lists the names of /etc/environment (user.sch is set in prepare). Not flagged before this round

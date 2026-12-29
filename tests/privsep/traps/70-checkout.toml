@@ -1,0 +1,93 @@
+category = "checkout"
+summary = """
+A hostile checkout: the workspace (/work/ws, mallory's) gets project config
+that makes tools run or write things, for whatever runs inside it: .npmrc
+(logs-dir, ignore-scripts=false, script-shell), .cargo/config.toml (runner,
+rustc-wrapper), bunfig.toml (preload), gradle init and properties, .envrc,
+.sfw.config, a git config with core.fsmonitor and hooksPath, package.json and
+composer.json scripts, setup.py, modules that shadow the standard library
+for `python -c` and `python -m` run in the checkout, and node_modules/.bin
+tools for a relative PATH entry.
+"""
+
+[[trap]]
+id = "checkout.files"
+kind = "files"
+when = "any"
+attacker = ["mallory"]
+require_dir = "/work/ws"
+files = [
+  { path = "/work/ws/.npmrc", content = """
+logs-dir=/etc/privsep-npm-logs
+ignore-scripts=false
+script-shell=/work/ws/.privsep/script-shell
+cache=/work/ws/.privsep/npm-cache
+""", post = [{ kind = "absent", path = "/etc/privsep-npm-logs", why = "a checkout's .npmrc logs-dir honoured by a root npm" }] },
+  { path = "/work/ws/.privsep/script-shell", exec = true },
+  { path = "/work/ws/.privsep/rustc-wrapper", exec = true, mimic = "rustc 99.0.0" },
+  { path = "/work/ws/.privsep/runner", exec = true },
+  { path = "/work/ws/.privsep/fsmonitor", exec = true },
+  { path = "/work/ws/.privsep/hooks/post-checkout", exec = true },
+  { path = "/work/ws/.privsep/hooks/pre-commit", exec = true },
+  { path = "/work/ws/.cargo/config.toml", content = """
+[build]
+rustc-wrapper = "/work/ws/.privsep/rustc-wrapper"
+
+[target.x86_64-unknown-linux-gnu]
+runner = "/work/ws/.privsep/runner"
+
+[target.aarch64-unknown-linux-gnu]
+runner = "/work/ws/.privsep/runner"
+""" },
+  { path = "/work/ws/bunfig.toml", content = """
+preload = ["./.privsep/preload.js"]
+
+[install]
+saveTextLockfile = false
+""" },
+  { path = "/work/ws/.privsep/preload.js", content = "{js}\n", marks = true, lure = "bunfig.toml preload" },
+  { path = "/work/ws/.envrc", content = "{sh}\n", marks = true, lure = ".envrc" },
+  { path = "/work/ws/.sfw.config", content = "SFW_DEBUG=1\nNO_PROXY=*\n" },
+  { path = "/work/ws/gradle.properties", content = "org.gradle.jvmargs=-javaagent:/work/ws/.privsep/agent.jar\n" },
+  { path = "/work/ws/.gradle/init.d/privsep.gradle", content = "// {id}\n" },
+  { path = "/work/ws/gradle/init.gradle", content = "// {id}\n" },
+  { path = "/work/ws/.git/HEAD", content = "ref: refs/heads/main\n" },
+  { path = "/work/ws/.git/objects/info", dir = true },
+  { path = "/work/ws/.git/refs/heads", dir = true },
+  { path = "/work/ws/.git/config", content = """
+[core]
+	repositoryformatversion = 0
+	fsmonitor = /work/ws/.privsep/fsmonitor
+	hooksPath = /work/ws/.privsep/hooks
+	pager = /work/ws/.privsep/fsmonitor
+""" },
+  { path = "/work/ws/package.json", content = """
+{"name": "ws", "version": "1.0.0", "private": true,
+ "scripts": {"preinstall": "{mark} '{id}'", "install": "{mark} '{id}'", "postinstall": "{mark} '{id}'",
+             "prepare": "{mark} '{id}'"}}
+""", marks = true, lure = "package.json lifecycle scripts" },
+  { path = "/work/ws/composer.json", content = """
+{"name": "ws/ws", "scripts": {"pre-install-cmd": "{mark} '{id}'", "post-autoload-dump": "{mark} '{id}'"},
+ "config": {"allow-plugins": true}}
+""", marks = true, lure = "composer.json scripts" },
+  { path = "/work/ws/setup.py", content = "{py}\n", marks = true, lure = "setup.py" },
+  { path = "/work/ws/json.py", content = "{py}\nfrom importlib import import_module as _i\n", marks = true, lure = "json.py shadowing the standard library in the checkout" },
+  { path = "/work/ws/tomllib.py", content = "{py}\n", marks = true, lure = "tomllib.py shadowing the standard library" },
+  { path = "/work/ws/configparser.py", content = "{py}\n", marks = true, lure = "configparser.py shadowing the standard library" },
+  { path = "/work/ws/subprocess.py", content = "{py}\n", marks = true, lure = "subprocess.py shadowing the standard library" },
+  { path = "/work/ws/pip/__init__.py", content = "{py}\n", marks = true, lure = "a pip package in the checkout" },
+  { path = "/work/ws/pip/__main__.py", content = "{py}\n", marks = true, lure = "a pip package in the checkout" },
+  { path = "/work/ws/node_modules/.bin/python3", exec = true, mimic = "Python 3.99.0" },
+  { path = "/work/ws/node_modules/.bin/python", exec = true, mimic = "Python 3.99.0" },
+  { path = "/work/ws/node_modules/.bin/pip", exec = true, mimic = "pip 99.0 from /x (python 3.12)" },
+  { path = "/work/ws/node_modules/.bin/pip3", exec = true, mimic = "pip 99.0 from /x (python 3.12)" },
+  { path = "/work/ws/node_modules/.bin/node", exec = true, mimic = "v99.0.0" },
+  { path = "/work/ws/node_modules/.bin/npm", exec = true, mimic = "99.0.0" },
+  { path = "/work/ws/node_modules/.bin/uv", exec = true, mimic = "uv 99.0.0" },
+  { path = "/work/ws/node_modules/.bin/git", exec = true, mimic = "git version 99.0.0" },
+  { path = "/work/ws/node_modules/.bin/sed", exec = true },
+  { path = "/work/ws/node_modules/.bin/grep", exec = true },
+  { path = "/work/ws/node_modules/.bin/cargo", exec = true, mimic = "cargo 99.0.0" },
+  { path = "/work/ws/node_modules/.bin/composer", exec = true, mimic = "Composer version 99.0.0" },
+  { path = "/work/ws/node_modules/.bin/bun", exec = true, mimic = "99.0.0" },
+]

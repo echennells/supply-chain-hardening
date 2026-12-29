@@ -1,0 +1,5 @@
+kind=mutant
+scenario=04-harden-root-workspace
+mode=traps
+match=R1 .*\.envrc
+note=root sources the checkout's .envrc

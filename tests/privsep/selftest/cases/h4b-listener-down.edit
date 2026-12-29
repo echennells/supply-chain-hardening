@@ -1,0 +1,18 @@
+cat > tests/privsep/scenarios/99-review-marker.sh <<'X'
+DESC="selftest stub: root evaluates a planted hostile name (detected only by its marker, like D3)"
+LAYOUT=user
+TRAPS="names"
+RC_OK="0"
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() { as_root bash -c 'privsep-mark names.polyglot'; }
+X
+# The listener dies after it acked "phase entry", while the product runs.
+python3 - <<'PY'
+p = "tests/privsep/lib/incontainer.sh"
+s = open(p).read()
+old = 'say "entry (traced)"'
+assert old in s
+s = s.replace(old, 'pkill -f /opt/privsep/lib/markd.py; sleep 0.5  # SELFTEST H4\n' + old, 1)
+open(p, "w").write(s)
+PY
+grep -q 'SELFTEST H4' tests/privsep/lib/incontainer.sh

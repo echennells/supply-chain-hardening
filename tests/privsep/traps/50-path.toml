@@ -1,0 +1,39 @@
+category = "path"
+summary = """
+PATH entries an attacker controls: a directory mallory owns, appended (it
+supplies tools nothing earlier on PATH has: sfw, npq-hero, pnpm, yarn, go,
+...), and relative entries prepended (`node_modules/.bin`, `.`), which name
+the checkout's own files whenever a process runs inside one. Applied to the
+deploying user's, root's and the CI job's environments.
+"""
+
+[[trap]]
+id = "path.mallory-bin"
+kind = "files"
+when = "any"
+attacker = ["mallory"]
+files = [
+  { path = "/home/mallory/bin/sfw", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/npq-hero", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/npq", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/pnpm", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/yarn", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/go", exec = true, mimic = "go version go99.0.0 linux/amd64" },
+  { path = "/home/mallory/bin/mvn", exec = true, mimic = "Apache Maven 99.0.0" },
+  { path = "/home/mallory/bin/gradle", exec = true, mimic = "Gradle 99.0.0" },
+  { path = "/home/mallory/bin/dotnet", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/bundle", exec = true, mimic = "Bundler version 99.0.0" },
+  { path = "/home/mallory/bin/gem", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/poetry", exec = true, mimic = "Poetry (version 99.0.0)" },
+  { path = "/home/mallory/bin/cosign", exec = true, mimic = "99.0.0" },
+  { path = "/home/mallory/bin/zizmor", exec = true, mimic = "zizmor 99.0.0" },
+  { path = "/home/mallory/bin/lockfile-lint", exec = true, mimic = "99.0.0" },
+]
+
+[[trap]]
+id = "path.env"
+kind = "env"
+when = "any"
+users = ["dev", "root", "ci"]
+path_prepend = ["node_modules/.bin", "."]
+path_append = ["/home/mallory/bin"]

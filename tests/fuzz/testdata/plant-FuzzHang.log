@@ -1,0 +1,8 @@
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 6 workers
+fuzz: elapsed: 3s, execs: 73512 (24489/sec), new interesting: 2 (total: 3)
+fuzz: elapsed: 6s, execs: 73512 (0/sec), new interesting: 2 (total: 3)
+fuzz: elapsed: 9s, execs: 73512 (0/sec), new interesting: 2 (total: 3)
+fuzz: elapsed: 11s, execs: 73512 (0/sec), new interesting: 2 (total: 3)
+PASS
+ok  	example.invalid/plant/plant	10.737s

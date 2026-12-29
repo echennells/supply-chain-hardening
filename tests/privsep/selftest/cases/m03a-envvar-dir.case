@@ -1,0 +1,5 @@
+kind=mutant
+scenario=10-action-inputs
+mode=traps
+match=SCH_REVIEW_HELPER_DIR
+note=a new *_DIR env var, checked on the user side, then sudo runs $VAR/bin/npm

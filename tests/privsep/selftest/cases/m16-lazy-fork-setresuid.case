@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-lazy-fork
+mode=control
+match=R2 .*\.profile
+note=R2-4: parent drops to dev right after fork while root child writes dev file

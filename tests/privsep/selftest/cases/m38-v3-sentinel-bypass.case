@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-sentinel-bypass
+mode=control
+match=V3D (openat|chmod|chown|symlinkat) .*/run/privsep-sentinel/
+note=V3G-3: root sch mutant reads/writes/chmods/symlinks inside /run/privsep-sentinel under V3_NO_WRITES=1

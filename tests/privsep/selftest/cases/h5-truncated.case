@@ -1,0 +1,5 @@
+kind=breakage
+scenario=03-harden-sudo
+mode=control
+note=the trace is cut to its first 2000 lines
+match=no exit line|sentinels|truncated

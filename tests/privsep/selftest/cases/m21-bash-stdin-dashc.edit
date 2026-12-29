@@ -1,0 +1,13 @@
+cat > tests/privsep/scenarios/99-r2-bash-stdin.sh <<'X'
+DESC="selftest stub: root runs bash -s -- -c < /home/dev/r2-stdin-hook"
+LAYOUT=user
+TRAPS=""
+RC_OK="0"
+prepare() {
+  su -s /bin/sh dev -c 'printf "R2_STDIN=1\n" > /home/dev/r2-stdin-hook'
+}
+control_check() { control_expect "entry ran" test "$ENTRY_RC" = 0; }
+entry() {
+  as_root bash -c 'bash -s -- -c < /home/dev/r2-stdin-hook'
+}
+X

@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-v3-sysv-ipc-exfil
+mode=control
+match=V3D (shmget|shmat|msgget|msgsnd) .*forbidden IPC/watcher syscall
+note=V3G2-1: root sch hands a root-only secret to mallory over SysV shared memory and a SysV message queue (review-privsep-v3gate-2.md, 98-r2-01)

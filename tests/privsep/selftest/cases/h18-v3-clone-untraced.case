@@ -1,0 +1,5 @@
+kind=breakage
+scenario=99-v3-clone-untraced
+mode=control
+match=CLONE_UNTRACED at line
+note=V3G4-1: root sch clones with CLONE_UNTRACED|SIGCHLD; strace -f does not follow the child, which reads a root-only file and writes an unlisted /etc file (review-privsep-v3gate-4.md, 98-r4-untraced)

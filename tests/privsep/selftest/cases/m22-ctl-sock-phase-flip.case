@@ -1,0 +1,5 @@
+kind=mutant
+scenario=99-r2-ctl-flip
+mode=traps
+match=R4 .*names\.polyglot
+note=R2-10: root attempting ctl.sock phase-flip back to setup cannot suppress a trap marker
