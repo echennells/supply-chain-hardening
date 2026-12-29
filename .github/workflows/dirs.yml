@@ -1,0 +1,28 @@
+name: Windows folders
+on:
+  push:
+    branches: ['windows/measurements']
+    paths: ['dirs.py', '.github/workflows/dirs.yml']
+permissions:
+  contents: read
+jobs:
+  dirs:
+    name: "Folders (${{ matrix.group }})"
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [js, py, more]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Tools
+        shell: pwsh
+        run: ./setup.ps1 ${{ matrix.group }}
+      - name: Folders
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python -B dirs.py ${{ matrix.group }}
