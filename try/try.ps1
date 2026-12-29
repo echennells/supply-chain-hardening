@@ -1,2 +1,2 @@
-$env:PYTHONUTF8="1"
-python -B try/try.py
+python -B tests/windows/attack.py C:\sch\sch.exe signals
+"exit $LASTEXITCODE"

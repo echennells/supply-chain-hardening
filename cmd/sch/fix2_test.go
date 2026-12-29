@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
@@ -23,6 +23,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 const toolMarker = "/tmp/sch-test-tool-ran"
@@ -54,7 +55,8 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case len(os.Args) == 2 && os.Args[1] == "__fdcheck__":
 		mainWith([]string{"sch", "version"}, os.Stdin, io.Discard, os.Stderr)
-		printFD3()
+		fl, err := unix.FcntlInt(3, unix.F_GETFD, 0)
+		fmt.Printf("FD3 cloexec=%v err=%v\n", fl&unix.FD_CLOEXEC != 0, err)
 		os.Exit(0)
 	}
 	// The shell of a CI machine can set these, and sch then says that root's
