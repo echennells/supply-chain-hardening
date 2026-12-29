@@ -98,7 +98,7 @@ check(code == 0 and "already up to date" in out, "a second apply finds nothing t
 # A project below the home folder, whose files verify names in full from a folder in it.
 project = HOME / "a project"
 (project / "sub").mkdir(parents=True)
-(project / ".npmrc").write_text("registry=https://registry.example.test/\n")
+(project / ".npmrc").write_text("registry=https://other.example.test/\n")
 os.chdir(project / "sub")
 code, out = sch("verify", "--verbose")
 check(str(project / ".npmrc") in out, "verify names the project's file")
