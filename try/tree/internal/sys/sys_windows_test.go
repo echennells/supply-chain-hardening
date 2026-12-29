@@ -892,9 +892,9 @@ func TestLettersOfSubst(t *testing.T) {
 		}
 	}
 	name, _ := windows.UTF16PtrFromString(letter + ":")
-	for target, want := range map[string]string{`C:\`: "/C", `C:\Windows`: "/C/Windows", `C:\Windows\`: "/C/Windows", `UNC\server\share`: "", `GLOBALROOT\Device\x`: `GLOBALROOT\Device\x`} {
-		to, _ := windows.UTF16PtrFromString(target)
-		if err := windows.DefineDosDevice(0, name, to); err != nil {
+	for target, want := range map[string]string{`C:`: "/C", `C:\`: "/C", `C:\Windows`: "/C/Windows", `C:\Windows\`: "/C/Windows", `UNC\server\share`: "", `GLOBALROOT\Device\x`: `GLOBALROOT\Device\x`} {
+		to, _ := windows.UTF16PtrFromString(`\??\` + target)
+		if err := windows.DefineDosDevice(1, name, to); err != nil { // DDD_RAW_TARGET_PATH
 			t.Fatal(err)
 		}
 		got := DriveTarget(letter)
