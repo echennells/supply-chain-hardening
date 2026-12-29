@@ -7,8 +7,6 @@ import (
 	"os/user"
 	filepath "path"
 	"strconv"
-
-	"github.com/echennells/supply-chain-hardening/internal/root"
 )
 
 // What platform_windows.go says differently.
@@ -38,8 +36,6 @@ func asAccount(env, own string) string { return env }
 func written(w io.Writer) io.Writer { return w }
 
 const usageHere = ""
-
-var envLayerUsage = "write the env layer (" + root.EnvLayerFile() + ")"
 
 const noRootHalf = "== root's files: skipped (--home-only)"
 

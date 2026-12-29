@@ -1,1 +1,2 @@
-./tests/windows/as-user.ps1 C:\sch\sch.exe; exit $LASTEXITCODE
+python -B tests/windows/attack.py C:\sch\sch.exe swaps
+"exit $LASTEXITCODE"

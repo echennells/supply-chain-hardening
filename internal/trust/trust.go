@@ -580,12 +580,16 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				return nil, "", err
 			}
 			// A link's own mode means nothing (rule 1.10); its owner does.
+			// Windows has rights on a link (linksHaveRights).
 			if !p.owns(linfo.UID) {
 				reason := "a link not owned by " + systemName
 				if p.uid > 0 {
 					reason = "a link owned by neither " + systemName + " nor " + accountName(p.uid)
 				}
 				return nil, "", refuse(path, reason, linfo)
+			}
+			if linksHaveRights && linfo.Mode&0o022 != 0 {
+				return nil, "", refuse(path, "a link that others can change", linfo)
 			}
 			links++
 			if links > MaxLinks {
