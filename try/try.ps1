@@ -1,6 +1,5 @@
-$ErrorActionPreference = 'Continue'
-go build -o C:\sch\probe.exe ./try/probe
-python -m venv $HOME\uvenv; & $HOME\uvenv\Scripts\python -m pip install -q uv==0.13.15 2>&1 | Out-Null
-$env:PATH += ";$HOME\uvenv\Scripts"
-python -B try\e.py
-exit 0
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+go test -count=1 ./internal/sys ./internal/trust ./internal/safefs 2>&1 | Select-Object -Last 60
+python -B tests/windows/places.py C:\sch\sch.exe

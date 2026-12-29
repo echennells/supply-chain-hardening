@@ -25,6 +25,11 @@ Check ($row.status -eq 'GAP' -and $row.detail.Contains('Microsoft Store')) 'veri
 Remove-Item $own
 Row 'without that file'
 Check ($row.status -eq 'OK') 'the Store Python reads the file of sch'
+$env:PATH += ";$env:SystemRoot"; $env:PY_PYTHON = '3.12'
+$both = 'py', 'python' | ForEach-Object { & $_ -c 'import sys; print(sys.executable)' }
+"py and python: $both"
+Row 'with the launcher py'
+Check ($both[0] -eq $both[1] -and $row.status -eq 'OK') 'py starts the same Python, under its other name'
 & $Sch remove | Select-Object -Last 1
 Check ($LASTEXITCODE -eq 0) 'remove ends well'
 exit $failed

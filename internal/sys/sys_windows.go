@@ -28,10 +28,10 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -311,7 +311,7 @@ func Openat(dirfd int, name string, flags int, mode uint32) (int, error) {
 	default:
 		access |= windows.FILE_READ_DATA
 	}
-	if name == "." && flags&O_CREAT == 0 {
+	if name == "." {
 		if dirfd == Root {
 			return Root, nil
 		}
@@ -530,7 +530,8 @@ func permissions(mask uint32, dir bool) uint32 {
 }
 
 // Given reports whether the list of the folder fd names this account and lets it
-// change what is in there, as where an administrator made the folder for it.
+// change what is in there, or only the files, as where an administrator made the
+// folder for it.
 func Given(fd int) bool {
 	sd, err := windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -540,8 +541,9 @@ func Given(fd int) bool {
 	if err != nil {
 		return true
 	}
-	mask, err := allowed(acl, here, func(sid *windows.SID) bool { return uidOf(sid) == Self })
-	return err != nil || mask&(changesDir|addsToDir) != 0
+	files := func(flags uint8) bool { return here(flags) || flags&windows.OBJECT_INHERIT_ACE != 0 }
+	mask, err := allowed(acl, files, func(sid *windows.SID) bool { return uidOf(sid) == Self })
+	return err != nil || mask&(changesDir|changesFile) != 0
 }
 
 // here leaves out what counts only for new entries.
@@ -783,11 +785,7 @@ func rename(olddirfd int, oldname string, newdirfd int, newname string, flags ui
 		return err
 	}
 	defer Close(fd)
-	name, err := windows.UTF16FromString(newname) // with a zero at its end
-	if err != nil {
-		return fail(EINVAL, "not a usable name on Windows")
-	}
-	name = name[:len(name)-1]
+	name := utf16.Encode([]rune(newname))
 	start := unsafe.Offsetof(renameInformation{}.name)
 	buf := make([]uint64, (int(start)+2*len(name))/8+4) // aligned as the struct, and no shorter
 	info := (*renameInformation)(unsafe.Pointer(&buf[0]))
@@ -888,8 +886,8 @@ func reparseTarget(data []byte) (target string, relative, ok bool) {
 	for i := from; i < to; i += 2 {
 		text = append(text, uint16(u16(i)))
 	}
-	// Go's own way to write half of a pair, which comes back as the same name.
-	return windows.UTF16ToString(text), relative, len(text) > 0 && !slices.Contains(text, 0)
+	target = string(utf16.Decode(text))
+	return target, relative, target != "" && !strings.Contains(target, "\x00")
 }
 
 // Faccessat: Windows starts a file by the end of its name.

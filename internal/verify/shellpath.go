@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -68,6 +69,9 @@ func (c *runCtx) readSessionPath() {
 			c.cwdPath = true
 		default:
 			cl := filepath.Clean(e)
+			if goosWindows && c.opts.Resolver != nil && c.kindOnWindows(cl) == safefs.Symlink {
+				c.cwdPath = true // the shell can find a program there
+			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
 		}
 	}
