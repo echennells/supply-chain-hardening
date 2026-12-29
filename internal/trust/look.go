@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"golang.org/x/sys/unix"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // Look reports what path names when it is looked up the way the kernel does
@@ -129,7 +129,7 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 			if err != nil {
 				return Peeked{}, lookupError(where, err)
 			}
-			stack = append(stack, frame{fd: fd, path: where, own: true})
+			stack = append(stack, frame{fd: fd, path: join(cur.path, trueName(fd, c)), own: true})
 		default:
 			if len(comps) > 0 {
 				return Peeked{}, failed(where, "not a directory", unix.ENOTDIR)

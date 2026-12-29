@@ -7,7 +7,7 @@ package wrapper
 import (
 	"fmt"
 	"io"
-	"path/filepath"
+	filepath "path"
 	"slices"
 )
 

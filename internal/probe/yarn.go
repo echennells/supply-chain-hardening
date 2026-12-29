@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
 	"errors"
 	"io/fs"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"

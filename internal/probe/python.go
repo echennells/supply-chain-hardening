@@ -1,17 +1,17 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
 	"errors"
-	"path/filepath"
+	filepath "path"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // PythonConfigDirs returns the normal user directories, independent of

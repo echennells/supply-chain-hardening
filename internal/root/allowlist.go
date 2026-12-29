@@ -1,7 +1,7 @@
 package root
 
 import (
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 

@@ -1,14 +1,14 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
-	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -33,6 +33,9 @@ func SafePathDirs(raw string) []string {
 // DefaultSearchDirs returns fixed system and per-user tool directories searched
 // independently of redirect env vars (POETRY_HOME, CARGO_HOME, BUN_INSTALL, etc.).
 func DefaultSearchDirs(home string) []string {
+	if onWindows {
+		return installDirs(home)
+	}
 	dirs := []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/local/go/bin", "/usr/local/cargo/bin"}
 	if home != "" {
 		dirs = append(dirs,
@@ -66,13 +69,27 @@ func LookPath(r *trust.Resolver, pol trust.Policy, rootHost, name string, dirs [
 	}
 	search := toolSearch{r: r, pol: pol, rootHost: rootHost}
 	for _, d := range dirs {
-		cand := filepath.Join(d, name)
-		if bin := search.resolveUserExec(cand); bin != "" {
-			return cand, bin
+		for _, cand := range programFiles(filepath.Join(d, name)) {
+			if bin := search.resolveUserExec(cand); bin != "" {
+				return cand, bin
+			}
 		}
 	}
 	return "", ""
 }
+
+// ProgramFiles are the names under which a shell finds the program p: p
+// itself, and on Windows p with each ending of a program. PowerShell runs a
+// .ps1 in the same folder first, which npm, pnpm and Yarn write beside the
+// .cmd and which starts the same program.
+func ProgramFiles(p string) []string { return programFiles(p) }
+
+// SystemFolders are the variables that Windows sets for every account, with
+// their values. There are none elsewhere.
+func SystemFolders() map[string]string { return systemFolders() }
+
+// ProgramName is the name of a program without what its file adds to it.
+func ProgramName(p string) string { return programName(p) }
 
 // BuildVerifyEnv returns a hardened minimal child environment for read-only
 // non-root verifier probes. Unlike buildChildEnv it does NOT override
@@ -102,9 +119,10 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 		"GOTELEMETRY=off",
 		"DO_NOT_TRACK=1",
 	}
-	if home != "" {
+	if home != "" && !onWindows {
 		env = append(env, "HOME="+home)
 	}
+	env = append(env, systemEnv(home)...)
 	env = append(env, extra...)
 	return env
 }
@@ -123,7 +141,7 @@ const ToolOutputLimit = maxOutput
 // childEnv, bounded time, WaitDelay, and 64 KiB stdout cap. Refuses immediately
 // when euid == 0 (decision 1, rule 1.4).
 func RunTool(bin string, childEnv []string, args ...string) (string, bool) {
-	if os.Geteuid() == 0 {
+	if unix.Geteuid() == 0 {
 		return "", false
 	}
 	return runTool(bin, childEnv, args...)

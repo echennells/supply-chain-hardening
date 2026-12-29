@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -9,8 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"sort"
 	"strings"
@@ -23,9 +22,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -58,7 +57,7 @@ type Options struct {
 	blockSource bool // in-package tests: as if --block-source-builds was recorded
 
 	// Non-root test injection hooks. Both must be set to simulate non-root when
-	// os.Geteuid() == 0; always ignored when EUID == 0.
+	// unix.Geteuid() == 0; always ignored when EUID == 0.
 	Env       map[string]string
 	RunToolFn func(bin string, childEnv []string, args ...string) (string, bool)
 }
@@ -75,6 +74,7 @@ type runCtx struct {
 	hostPath         []string
 	childEnv         []string
 	xdg              string
+	places           probe.Places // on Windows
 	wantHours        int
 	sysRec           root.Record
 	hasSysRec        bool
@@ -98,6 +98,7 @@ type runCtx struct {
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
 	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
 	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
+	pipBlocker       string            // the settings file that kept verify from asking pip
 	pipVer           policy.Version    // the pip found, when it reported a version (pipConfigDirs)
 	pnpmBin          string            // the pnpm found, asked for its own values (decision 59)
 	pnpmEnv          []string          // made-up values for the variables in its settings files (standin.go)
@@ -149,7 +150,7 @@ func reportTimestamp(now time.Time) string {
 }
 
 // Run evaluates host and user protections and returns a complete Report.
-// When opts.EUID == 0 (or real os.Geteuid() == 0 when opts.Env/RunToolFn are
+// When opts.EUID == 0 (or real unix.Geteuid() == 0 when opts.Env/RunToolFn are
 // unset), Run executes zero subprocesses, reads zero caller env vars, and reads
 // zero paths outside allowlisted root locations.
 func Run(opts Options) Report {
@@ -181,7 +182,7 @@ func Run(opts Options) Report {
 	// or execs external binaries. Tests may simulate non-root only with
 	// EUID != 0 and BOTH explicit Env and RunToolFn (P2B1-16).
 	isRoot := opts.EUID == 0
-	if !isRoot && os.Geteuid() == 0 && (opts.Env == nil || opts.RunToolFn == nil) {
+	if !isRoot && unix.Geteuid() == 0 && (opts.Env == nil || opts.RunToolFn == nil) {
 		isRoot = true
 	}
 
@@ -227,6 +228,7 @@ func Run(opts Options) Report {
 			return run(bin, append(slices.Clone(env), c.follow[bin]...), args...)
 		}
 		c.xdg = c.resolveXDG()
+		c.places = probe.PlacesOf(opts.Home, c.env)
 		// Decision 66: verify searches no project directory, so it runs
 		// no tool, and no program a tool starts, from one. Decision 67:
 		// the tools it asks start programs from the session's own PATH
@@ -253,6 +255,7 @@ func Run(opts Options) Report {
 		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 			extraEnv = append(extraEnv, "XDG_CONFIG_HOME="+hostJoin(c.rootHost, x))
 		}
+		extraEnv = append(extraEnv, c.windowsChildEnv()...)
 		extraEnv = append(extraEnv, "COREPACK_HOME="+c.corepackChildHome())
 		childEnv := probe.BuildVerifyEnv(childHome, c.hostPath, extraEnv...)
 		c.childEnv = probe.WithPythonUserSite(childEnv, c.env["PYTHONNOUSERSITE"])
@@ -551,15 +554,19 @@ func (c *runCtx) runUserChecks() {
 			strings.Join(c.userRecNotes, ". "), rowMeta{skipTools: true})
 	}
 	c.checkRecordedWindows()
-	c.checkRebuildDrift()
-	c.checkEnvLayerPropagation()
+	if !goosWindows { // sch writes nothing for all accounts there
+		c.checkRebuildDrift()
+		c.checkEnvLayerPropagation()
+	}
 	// The redirect row and decision 59's row stand here, but are worked out
 	// after the tools' checks: a switch set to a tool's own value points
 	// nowhere new, and that needs the tool's answer (codeswitch.go).
 	envRowsAt := len(c.report.Rows)
 	c.checkNonCanonicalEnvNames()
-	c.checkRootToolOwnership(true)
-	c.checkSystemNpmrcCredentials()
+	if !goosWindows {
+		c.checkRootToolOwnership(true)
+		c.checkSystemNpmrcCredentials()
+	}
 	c.checkUserNpmrcCredentials()
 
 	c.checkNpm()
@@ -574,9 +581,13 @@ func (c *runCtx) runUserChecks() {
 	c.checkCargo()
 	c.checkDeno()
 	c.checkMavenGradleNuget()
+	c.checkOpenFolders()
+	c.checkFarFolders()
 	c.checkJVMHome()
-	c.checkPodmanConfigs()
-	c.checkWrapperRows()
+	if !goosWindows {
+		c.checkPodmanConfigs()
+		c.checkWrapperRows()
+	}
 	c.gradeShellCopies()
 	c.checkPathReachability()
 	n := len(c.report.Rows)
@@ -1824,8 +1835,11 @@ func (c *runCtx) checkPathReachability() {
 		}
 		// The copy the shell would run (decision 67: whoever else could
 		// write it); one in a project directory is no tool verify graded.
+		if tool == "python3" {
+			tool = pythonCmd
+		}
 		_, bareVirt, _ := c.shellHit(tool, nil)
-		if bareVirt == graded {
+		if samePath(bareVirt, graded) {
 			continue
 		}
 		if bareVirt == "" {
@@ -1984,7 +1998,7 @@ func (c *runCtx) tmpdirMoved() string {
 		if v == "" {
 			continue
 		}
-		if sameLocDir(v, "/tmp") || c.safeTempDir(v) {
+		if !goosWindows && sameLocDir(v, "/tmp") || c.safeTempDir(v) {
 			return ""
 		}
 		return k

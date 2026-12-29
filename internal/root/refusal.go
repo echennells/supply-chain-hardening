@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package root
 
 import (
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"

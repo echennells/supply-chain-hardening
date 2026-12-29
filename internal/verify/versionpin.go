@@ -2,7 +2,7 @@ package verify
 
 import (
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"strings"
 

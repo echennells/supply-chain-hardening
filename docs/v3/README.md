@@ -1952,6 +1952,7 @@ against the tool in the current session.
 | Package | What it does |
 |---|---|
 | `internal/trust` | The one trust rule, walked on descriptors from `/`: every component root's (or, for a user, the user's) and not writable by group or others; links judged by owner and read through their own descriptor (macOS 13+ via `freadlink`); `..` never above the root. A user's private group may be group-writable. On Linux this exception requires a readable access ACL check and no extended access ACL. For its own per-user files as the caller (`RootCaller`), root in a Linux user namespace accepts a group-writable directory whose group is outside the namespace's id map (see below); `root-apply` and every executable keep the plain rule. `OpenExec` and `ResolveExec` (for execute-only binaries such as `/usr/bin/sudo`) also refuse a file that is not executable or sits on a nosuid (user) mount. On macOS, an ACL that permits anyone to write is refused whoever runs `sch`: the ACL is read with `fgetattrlist(2)`, which answers any account that may stat the file, and the user half opens an execute-only binary such as `sudo` with `O_EXEC` to judge it (macOS 13 and later; before 13 it refuses such a binary, see Known limits). |
+| `internal/sys` | The system calls of the other packages. On Linux and macOS each one is the call of the same name. On Windows it is made of handles, owners and access lists, and paths are written `/C/Users/ann` (see [sch on Windows](windows.md)). |
 | `internal/safefs` | Changes inside trusted directory handles only: create or replace by a 0600 temporary file and `renameat2(RENAME_NOREPLACE)` (macOS `renameatx_np`), move-aside, a 0600 copy beside the original, a directory maker that never follows a link, the hard-link rule, a sweep of leftover temporary files, and (for the user's own files only) an in-place fallback where a rename is impossible. |
 | `internal/proc` | The only way root starts a child: a just-judged native binary (executed through its descriptor on Linux), fixed environment, `/`, stdin `/dev/null`, a new session, a parent-death signal, a timeout. `main` first marks every inherited descriptor close-on-exec. |
 | `internal/root` | The root half: `Options`, the allowlist, the template, facts, the record, and the executor. |
@@ -1972,8 +1973,9 @@ GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -mod=readonly -trimpath -o sch ./cm
 ./sch preflight
 ```
 
-Set `GOOS`/`GOARCH` for `linux/amd64`, `linux/arm64`, `darwin/amd64` or
-`darwin/arm64`. Other systems are not supported: the packages do not build there.
+Set `GOOS`/`GOARCH` for `linux/amd64`, `linux/arm64`, `darwin/amd64`,
+`darwin/arm64`, `windows/amd64` or `windows/arm64`. Other systems are not
+supported: the packages do not build there.
 For `root-apply` to install wrappers (a later step), `sch` itself must be
 root-owned in root-owned directories: root never copies an `sch` it cannot
 trust.

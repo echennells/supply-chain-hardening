@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 	"time"
@@ -22,9 +22,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
-	"golang.org/x/sys/unix"
 )
 
 func cmdVerify(args []string, stdout, stderr io.Writer) int {
@@ -85,7 +85,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	}
 	defer r.Close()
 
-	euid := os.Geteuid()
+	euid := unix.Geteuid()
 	opts := verify.Options{
 		Resolver:        r,
 		Allow:           root.DefaultAllowlist(),
@@ -123,7 +123,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		}
 	} else {
 		if euid != 0 {
-			egid := os.Getegid()
+			egid := unix.Getegid()
 			opts.Policy, _ = trust.PrivateGroup(r, euid, egid)
 			hs, herr := homeOf(euid)
 			if herr != nil {

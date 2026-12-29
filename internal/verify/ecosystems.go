@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"sort"
@@ -22,7 +22,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/render"
-	"github.com/echennells/supply-chain-hardening/internal/root"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -190,18 +190,27 @@ func (c *runCtx) checkNpm() {
 	var wildFiles []string
 	var userFile []byte
 	if c.opts.Home != "" {
-		if data, ok := c.readUserFile(filepath.Join(c.opts.Home, ".npmrc")); ok {
+		if data, ok := c.readUserFile(c.homeFile(".npmrc")); ok {
 			userFile = data
 			if lns := npmrc.WildcardExcludeLines(data); len(lns) > 0 {
-				wildFiles = append(wildFiles, fmt.Sprintf("%s (line(s) %s)", trust.Quote(filepath.Join(c.opts.Home, ".npmrc")), joinInts(lns)))
+				wildFiles = append(wildFiles, fmt.Sprintf("%s (line(s) %s)", trust.Quote(c.homeFile(".npmrc")), joinInts(lns)))
 			}
 		}
 	}
 	for _, pair := range [][2]string{{"/etc", "npmrc"}, {"/usr/etc", "npmrc"}, {"/usr/local/etc", "npmrc"}} {
-		if data, ok := c.readTrustedRootFile(pair[0], pair[1]); ok {
+		read := c.readTrustedRootFile
+		if goosWindows { // the only one is where npm says
+			own := c.npmOwn("globalconfig")
+			pair = [2]string{filepath.Dir(own), filepath.Base(own)}
+			read = func(dir, name string) ([]byte, bool) { return c.readUserFile(filepath.Join(dir, name)) }
+		}
+		if data, ok := read(pair[0], pair[1]); ok {
 			if lns := npmrc.WildcardExcludeLines(data); len(lns) > 0 {
 				wildFiles = append(wildFiles, fmt.Sprintf("%s/%s (line(s) %s)", pair[0], pair[1], joinInts(lns)))
 			}
+		}
+		if goosWindows {
+			break
 		}
 	}
 
@@ -227,7 +236,7 @@ func (c *runCtx) checkNpm() {
 		var userExemptions bool
 		if beforeSet && parsedJSON && hasPlain && len(envSpellings(c.env, "npm_config_before")) == 0 &&
 			len(verOut) < probe.ToolOutputLimit && strings.TrimSpace(verOut) == ver.String() && uniqueNpmFields(raw, cfg) {
-			userPath := hostJoin(c.rootHost, filepath.Join(c.opts.Home, ".npmrc"))
+			userPath := unix.Native(hostJoin(c.rootHost, c.homeFile(".npmrc")))
 			userDays, userExemptions = npmUserWait(ver, cfg, cfgText, userPath, userFile, jsonQuery, plainQuery)
 			if userDays > 0 {
 				days, hasDays, beforeSet = float64(userDays), true, false
@@ -604,7 +613,7 @@ func (c *runCtx) checkPnpm() {
 	c.pnpmBin = bin
 	files := []string{filepath.Join(c.pnpmSettingsDir(), "config.yaml")}
 	if pnpmBelow11(c) {
-		files = []string{filepath.Join(c.opts.Home, ".npmrc"), c.npmOwn("globalconfig"), filepath.Join(c.pnpmSettingsDir(), "rc")}
+		files = []string{c.homeFile(".npmrc"), c.npmOwn("globalconfig"), filepath.Join(c.pnpmSettingsDir(), "rc")}
 	}
 	if why := c.pnpmStandIns(files...); why != "" {
 		defer c.pnpmUnconfirmed(why)
@@ -949,6 +958,9 @@ func (c *runCtx) uvSystemFile() uvFile {
 	if c.uvNoSystemConfig() {
 		return uvFile{values: toolTOML{}}
 	}
+	if goosWindows {
+		return c.uvFile(systemData("uv"), false)
+	}
 	for _, dir := range uvConfigDirs(c.env["XDG_CONFIG_DIRS"]) {
 		if hasDotDotEntry(dir) {
 			return uvFile{path: "system uv.toml"}
@@ -1036,7 +1048,7 @@ func (c *runCtx) checkUV() {
 		c.uvVer, verStr, _ = probe.ExtractSemver(firstLine(out))
 	}
 	layers := uvLayers{
-		user:            c.uvFile(filepath.Join(c.xdg, "uv"), false),
+		user:            c.uvFile(c.uvDir(), false),
 		system:          c.uvSystemFile(),
 		systemUncertain: c.uvVer == nil && c.uvSystemOptOut(),
 	}
@@ -1270,6 +1282,9 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 // ---- 6. pip & poetry ----
 
 func (c *runCtx) pythonDirs() (string, string) {
+	if goosWindows {
+		return c.places.Pip, c.places.Poetry
+	}
 	pip, poetry := probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
 	if d := c.pipDataDir(); d != "" && c.pipVer != nil && !c.pipVer.Less(pipReadsData) {
 		pip = d
@@ -1363,10 +1378,10 @@ func pipNoBinaryOverride(v string) bool {
 func (c *runCtx) checkPip() {
 	env := append(probe.PipChildEnv(c.childEnv), c.pipDirsEnv()...)
 	absent, start := "pip not installed", ""
-	if py, bin, ok := c.findTool("python3"); ok {
+	if py, bin, ok := c.findPython(); ok {
 		graded, note := c.askPip(py, bin, env)
 		if graded {
-			c.limitOtherPips("python3 -m pip", py, "")
+			c.limitOtherPips(pythonCmd+" -m pip", py, "")
 			return
 		}
 		if start = note; note != "" {
@@ -1402,6 +1417,9 @@ func (c *runCtx) askPathPip(env []string) bool {
 		}
 		f, _ = c.shellFile(path, 4096)
 		py, noUser := pipLauncher(string(f.Head))
+		if goosWindows {
+			py = c.launcherPython(path)
+		}
 		if noUser {
 			env = append(env[:len(env):len(env)], "PYTHONNOUSERSITE=1")
 		}
@@ -1415,7 +1433,7 @@ func (c *runCtx) askPathPip(env []string) bool {
 			graded, _ = c.askPip(py, c.runPath(py, exe), env)
 		}
 		if !graded {
-			c.pipWithheld("there is no python3 -m pip, and the pip on PATH, " + trust.Quote(path) + ", could not be asked. Check it with: pip config list")
+			c.pipWithheld("there is no " + pythonCmd + " -m pip, and the pip on PATH, " + trust.Quote(path) + ", could not be asked. Check it with: pip config list")
 			return true
 		}
 		// The rules for session variables look for the Python of these rows.
@@ -1423,7 +1441,7 @@ func (c *runCtx) askPathPip(env []string) bool {
 			c.checkedTools["python3"] = py
 		}
 		c.limitOtherPips(path, path, py)
-		c.limitPip(StatusOK, "this is about "+trust.Quote(path)+", because there is no python3 -m pip")
+		c.limitPip(StatusOK, "this is about "+trust.Quote(path)+", because there is no "+pythonCmd+" -m pip")
 		return true
 	}
 	return false
@@ -1457,7 +1475,7 @@ func (c *runCtx) otherPython(py, program string) bool {
 		return true
 	}
 	copied := env != "" && a.Head != nil && a.Info.Size == b.Info.Size && bytes.Equal(a.Head, b.Head)
-	return a.Path != b.Path && !copied
+	return !samePath(a.Path, b.Path) && !copied
 }
 
 // pythonEnv is the folder of the virtual environment that py is in, or "".
@@ -1479,8 +1497,15 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 		if i < 0 {
 			continue
 		}
-		differs := path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(program)
-		if !differs {
+		if goosWindows && c.pipVer != nil && c.pathEntries[i].project { // no rare case there, see looksHereFirst
+			why, _, _ := c.copyGap(i, path, trust.Peeked{})
+			c.limitPip(StatusGAP, d66Detail(cmd, why))
+			continue
+		}
+		differs := path == "" || c.pathEntries[i].project || !goosWindows && filepath.Dir(path) != filepath.Dir(program)
+		if goosWindows {
+			differs = differs || c.otherPipOnWindows(path, program, launcher)
+		} else if !differs {
 			f, _ := c.shellFile(path, 4096)
 			py, _ := pipLauncher(string(f.Head))
 			if launcher != "" {
@@ -1493,6 +1518,10 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 			other = append(other, cmd)
 		}
 	}
+	if launcher == "" {
+		launcher = program
+	}
+	c.limitPy(checked, launcher)
 	if c.pipVer != nil && len(other) != 0 {
 		c.limitPip(StatusWEAK, strings.Join(other, " and ")+" on PATH may select a different installation; checked "+checked)
 	}
@@ -1502,7 +1531,11 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 // that Python has none: note then names the start files that could bring one.
 func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note string) {
 	if c.pipStartupBlocked(py) {
-		c.pipWithheld(pipSelector)
+		why := pipSelector
+		if goosWindows {
+			why += ". See " + trust.Quote(c.pipBlocker)
+		}
+		c.pipWithheld(why)
 		return true, ""
 	}
 	pip, note, found, why := c.pipCommand(py, pyBin, pipEnv)
@@ -1529,7 +1562,7 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 	// contain credentials, so override pip's own file log as well.
 	listEnv := append(pipEnv[:len(pipEnv):len(pipEnv)],
 		"PIP_USER=0", "PIP_SITE=0", "PIP_GLOBAL=0", "PIP_ISOLATED=0")
-	cfgOut, cfgOK := c.runTool(pyBin, listEnv, append(pip, "pip", "config", "list", "--log", "/dev/null")...)
+	cfgOut, cfgOK := c.runTool(pyBin, listEnv, append(pip, append([]string{"pip", "config", "list"}, pipNoLog...)...)...)
 	cfgOut = c.withoutOutranked(cfgOut)
 	// Decision 52: pip reads PIP_ and then the name in any case
 	// (envcase.go), PIP_No_Binary too (ZFU2-7).
@@ -1565,7 +1598,7 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 
 	if pipVer.Less(policy.MustVersion("26.0")) {
 		c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-			fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in pip.conf but inert", pipVer),
+			fmt.Sprintf("pip %s does NOT implement --uploaded-prior-to (added in pip 26.0); key is written in "+pipConf+" but inert", pipVer),
 			rowMeta{class: ClassToolchain})
 	} else if complete := cfgOK && len(cfgOut) < probe.ToolOutputLimit; c.gradePipSession(*pipVer, complete) {
 		// A partial list can omit a higher-priority value that replaces
@@ -1599,7 +1632,7 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 				rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-				fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run %s", pipVer, c.report.again()),
+				fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run %s", pipVer, c.report.again())+c.pipReadsAnother(),
 				rowMeta{class: ClassConfig})
 		}
 		if len(cfgOut) >= probe.ToolOutputLimit && (gCut != "" || conflict) {
@@ -1613,16 +1646,16 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 		cutoff, src := "", ""
 		if c.xdg != "" {
 			pipDir, _ := c.pythonDirs()
-			pipPath := filepath.Join(pipDir, "pip.conf")
+			pipPath := filepath.Join(pipDir, pipConf)
 			if data, ok := c.readUserFile(pipPath); ok {
 				cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
 				src = pipPath
 			}
 		}
 		if cutoff == "" {
-			if data, ok := c.readTrustedRootFile(root.PipConfigDir, "pip.conf"); ok {
+			if data, path, ok := c.systemPipFile(); ok {
 				cutoff = parseIniSectionVal(string(data), "global", "uploaded-prior-to")
-				src = root.PipConfigDir + "/pip.conf"
+				src = path
 			}
 		}
 		if strings.HasPrefix(cutoff, "P") {
@@ -1632,7 +1665,7 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 		}
 	}
 	if pipFindLinks(cfgOut) {
-		c.limitPipAge(StatusWEAK, "pip.conf has find-links. "+pipFindLinksDoes)
+		c.limitPipAge(StatusWEAK, pipConf+" has find-links. "+pipFindLinksDoes)
 	}
 	return true, note
 }
@@ -2144,7 +2177,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 			rowMeta{class: ClassToolchain})
 	} else if skipRaw == "" {
 		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
-			"COMPOSER_SKIP_SCRIPTS is not active in this shell (needs login shell env layer or Phase 3 wrapper)",
+			"COMPOSER_SKIP_SCRIPTS is not active in this shell ("+composerSkipNeeds+")",
 			rowMeta{class: ClassToolchain})
 	} else if missing := missingComposerSkipEvents(skipRaw); len(missing) == 0 {
 		c.report.add(StatusOK, EvidenceStatic, "composer lifecycle scripts blocked",
@@ -2193,6 +2226,13 @@ func (c *runCtx) composerAuthCompatible(dir string) bool {
 // composer/ dir; P2B2-6, P2B3-2, P2B4-1).
 func (c *runCtx) readComposerGlobalConfig(legacy bool) ([]byte, string) {
 	if c.opts.Home == "" {
+		return nil, ""
+	}
+	if goosWindows {
+		path := filepath.Join(c.places.Composer, "config.json")
+		if data, ok := c.readUserFile(path); ok && c.places.Composer != "" {
+			return data, path
+		}
 		return nil, ""
 	}
 	var dirs []string
@@ -2451,7 +2491,7 @@ func (c *runCtx) checkBundler() {
 	}
 	verOut, verOK := c.runTool(bin, append(slices.Clone(c.childEnv), gems...), "--version")
 	ver, verStr, hasVer := probe.ExtractSemver(firstLine(verOut))
-	cfgData, hasCfg := c.readUserFile(filepath.Join(c.opts.Home, ".bundle", "config"))
+	cfgData, hasCfg := c.readUserFile(c.homeFile(".bundle", "config"))
 	cfgStr := string(cfgData)
 	wantBundlerDays := policy.BundlerCooldownDays(c.wantHours)
 	cdVal := parseYAMLKeyVal(cfgStr, "BUNDLE_COOLDOWN")
@@ -2500,10 +2540,10 @@ var bundlerWait, gemWait = policy.MustVersion("4.0.13"), policy.MustVersion("4.1
 
 // gemrcWait is the waiting period in the gemrc that RubyGems reads.
 func (c *runCtx) gemrcWait() (named string, days int) {
-	dot := filepath.Join(c.opts.Home, ".gemrc")
+	dot := c.homeFile(".gemrc")
 	data, ok := c.readUserFile(dot)
 	if !ok && !c.mayExist(dot) {
-		other, named := filepath.Join(c.opts.Home, ".config", "gem", "gemrc"), "~/.config/gem/gemrc"
+		other, named := c.homeFile(".config", "gem", "gemrc"), "~/.config/gem/gemrc"
 		if x := probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]); x != "" {
 			other, named = filepath.Join(x, "gem", "gemrc"), "$XDG_CONFIG_HOME/gem/gemrc"
 		}
@@ -2567,8 +2607,12 @@ func (c *runCtx) cargoVersion(virt, bin string) (ver policy.Version, text string
 // isRustup: cargo is a link to rustup or a copy of it, which has rustup beside
 // it in either case.
 func (c *runCtx) isRustup(virt string) bool {
-	f, ok := c.shellFile(filepath.Join(filepath.Dir(virt), "rustup"), 0)
-	return ok && f.Info.IsRegular()
+	for _, p := range probe.ProgramFiles(filepath.Join(filepath.Dir(virt), "rustup")) {
+		if f, ok := c.shellFile(p, 0); ok && f.Info.IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *runCtx) checkCargo() {
@@ -2595,17 +2639,20 @@ func (c *runCtx) checkCargo() {
 		return
 	}
 	dir := filepath.Join(c.opts.Home, ".cargo")
-	named := trust.Quote(dir)
-	if d := probe.CleanAbsEnv(c.env["CARGO_HOME"]); d != "" {
-		dir, named = d, "$CARGO_HOME" // rule 1.9: no value of the session
+	d := probe.CleanAbsEnv(c.env["CARGO_HOME"])
+	if d != "" {
+		dir = d
 	}
 	// The old name goes first where both are there.
-	data, found := c.readUserFile(filepath.Join(dir, "config"))
-	if found {
-		named += "/config"
-	} else {
-		data, _ = c.readUserFile(filepath.Join(dir, "config.toml"))
-		named += "/config.toml"
+	file := "config"
+	data, found := c.readUserFile(filepath.Join(dir, file))
+	if !found {
+		file = "config.toml"
+		data, _ = c.readUserFile(filepath.Join(dir, file))
+	}
+	named := trust.Quote(filepath.Join(dir, file))
+	if d != "" {
+		named = "$CARGO_HOME/" + file // rule 1.9: no value of the session
 	}
 	want := uint64(c.wantHours) * 3600
 	of := func(table, key string) (string, bool) {
@@ -2741,6 +2788,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 			c.report.add(StatusGAP, EvidencePresent, "gradle HTTPS-only repos",
 				fmt.Sprintf("cannot confirm the sch init script at %s, which allows only https and no dynamic or SNAPSHOT versions. Check missing, unreadable or custom content", trust.Quote(p)), rowMeta{class: ClassConfig})
 		}
+		c.limitGradleJava()
 	}
 
 	if _, _, ok := c.findTool("dotnet"); !ok {
@@ -2751,6 +2799,9 @@ func (c *runCtx) checkMavenGradleNuget() {
 			dHome = dh
 		}
 		p := filepath.Join(dHome, ".nuget", "NuGet", "NuGet.Config")
+		if goosWindows {
+			p = filepath.Join(c.places.NuGet, "NuGet.Config")
+		}
 		if ev, hasEv := c.env["DOTNET_NUGET_SIGNATURE_VERIFICATION"]; hasEv && strings.TrimSpace(ev) != "" && isComposerFalsy(ev) {
 			c.report.add(StatusGAP, EvidencePresent, "nuget config read by dotnet",
 				"caller environment disables NuGet signature verification via DOTNET_NUGET_SIGNATURE_VERIFICATION (value omitted)",

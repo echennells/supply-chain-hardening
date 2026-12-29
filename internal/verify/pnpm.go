@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,7 +74,7 @@ func (c *runCtx) checkPnpmSettings(bin string) {
 	dir := c.pnpmSettingsDir()
 	if pnpmBelow11(c) {
 		c.pnpmExpansions(filepath.Join(dir, "rc"), true)
-		c.pnpmExpansions(filepath.Join(c.opts.Home, ".npmrc"), true)
+		c.pnpmExpansions(c.homeFile(".npmrc"), true)
 	} else {
 		config, dynamic := c.pnpmExpansions(filepath.Join(dir, "config.yaml"), false)
 		if why, evidence := c.pnpmGlobalAge(config, dynamic, query); why != "" {

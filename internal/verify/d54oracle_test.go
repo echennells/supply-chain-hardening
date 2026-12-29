@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package verify
 
 // Generated from round 2E-zshenv-followup2-3's oracle (tools/e2e/oracle.sh,

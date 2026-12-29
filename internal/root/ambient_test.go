@@ -59,6 +59,10 @@ import (
 
 const modulePath = "github.com/echennells/supply-chain-hardening"
 
+// sysPkg has the system calls of golang.org/x/sys/unix under the same names, so
+// that Windows can have its own. A use of one counts as a use of the kernel's.
+const sysPkg = modulePath + "/internal/sys"
+
 // releaseTargets are every GOOS/GOARCH pair sch builds for (R5-1 class 6).
 var releaseTargets = [][2]string{
 	{"linux", "amd64"},
@@ -83,6 +87,7 @@ var rootSideFloor = []string{
 	"internal/safefs",
 	"internal/selfcheck",
 	"internal/sources",
+	"internal/sys",
 	"internal/trust",
 	"internal/verify",
 	"internal/wrapper",
@@ -97,6 +102,7 @@ var watchedPkgs = map[string]string{
 	"os/signal":             "signal",
 	"syscall":               "syscall",
 	"golang.org/x/sys/unix": "unix",
+	sysPkg:                  "unix", // the same calls (checkPassThrough)
 	"path/filepath":         "filepath",
 	"io/ioutil":             "ioutil",
 	"runtime":               "runtime",
@@ -188,13 +194,13 @@ const (
 var (
 	inProc     = []string{"internal/proc"}
 	inCmdProc  = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}
-	inCmdAny   = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runTool"}
-	inCmdRun   = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runTool"}
+	inCmdAny   = []string{"internal/proc", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runProgram"}
+	inCmdRun   = []string{"internal/proc.RunTrusted", "cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove", "internal/probe.runProgram"}
 	inMain     = []string{"cmd/sch.main"}
 	inVer      = []string{"cmd/sch.versionLine"}
 	inDarwinR  = []string{"internal/trust.readLinkFD"}
 	inCmd      = []string{"cmd/sch"}
-	inProbeRun = []string{"internal/probe.runTool"}
+	inProbeRun = []string{"internal/probe.runProgram"}
 )
 
 // ambientAllow is the reviewed list. Keys: <prefix>.<Name> for a package-level
@@ -202,9 +208,14 @@ var (
 // for a pointer method), <prefix>.<Type>.* for every data field of a struct.
 var ambientAllow = map[string]allow{
 	// The process itself.
-	"os.Geteuid": {why: "the process's own effective uid"},
-	"os.Getegid": {why: "the process's own effective gid"},
-	"os.Getgid":  {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
+	"os.Geteuid":      {why: "the process's own effective uid"},
+	"os.Getegid":      {why: "the process's own effective gid", in: []string{"internal/sys", "internal/trust.readOwnGroups"}},
+	"unix.Geteuid":    {why: "the process's own effective uid"},
+	"unix.Getegid":    {why: "the process's own effective gid"},
+	"unix.FromNative": {why: whyString},
+	"unix.Native":     {why: whyString},
+	"unix.JSONText":   {why: whyString},
+	"os.Getgid":       {why: "the process's own real gid (decision 17: none of its groups reads as the overflow id)", in: []string{"internal/trust.readOwnGroups"}},
 	"unix.Getgroups": {why: "the process's own supplementary groups: may the user half keep the group of an npmrc it merges (S3C2-1); decision 17: none of them reads as the overflow id",
 		in: []string{"internal/plan.canKeepGroup", "internal/trust.readOwnGroups"}},
 	"os.Getpid": {why: "a number in a 0600 copy's name", in: []string{"internal/safefs.CopyBeside"}},
@@ -254,19 +265,19 @@ var ambientAllow = map[string]allow{
 	"exec.Command": {why: "sudo, run by the user half at the absolute host path ResolveExec returned (no PATH search)",
 		in: []string{"cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}, cwdPath: 1, varPathIn: []string{"cmd/sch.sudoRootApply", "cmd/sch.sudoRootRemove"}},
 	"exec.CommandContext": {why: "proc's child (Linux /proc/self/fd/3, macOS judged host path) or probe's user-half trust-walked tool binary",
-		in: []string{"internal/proc.command", "internal/probe.runTool"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command", "internal/probe.runTool"}},
+		in: []string{"internal/proc.command", "internal/probe.runProgram"}, cwdPath: 2, constVals: []string{"/proc/self/fd/3"}, varPathIn: []string{"internal/proc.command", "internal/probe.runProgram"}},
 	"exec.Cmd":                      {why: whyCmd, in: inCmdAny},
 	"exec.(*Cmd).Run":               {why: whyCmd + " (Dir and Env assignments enforced in the same function)", in: inCmdRun},
 	"exec.Cmd.Args":                 {why: whyCmd, in: inCmdProc},
 	"exec.Cmd.Dir":                  {why: whyCmd + `; enforced constant "/"`, in: inCmdRun, assignConst: "/"},
-	"exec.Cmd.Env":                  {why: whyCmd + "; enforced fixed package-level Env/sudoEnv (or non-nil childEnv in user-half probe.runTool)", in: inCmdRun, assignVars: []string{"internal/proc.Env", "cmd/sch.sudoEnv"}, assignNonNilIn: inProbeRun},
+	"exec.Cmd.Env":                  {why: whyCmd + "; enforced fixed package-level Env/sudoEnv (or non-nil childEnv in user-half probe.runProgram)", in: inCmdRun, assignVars: []string{"internal/proc.Env", "cmd/sch.sudoEnv"}, assignNonNilIn: inProbeRun},
 	"exec.Cmd.ExtraFiles":           {why: "passes the judged descriptor as the child's fd 3", in: []string{"internal/proc.command"}},
 	"exec.Cmd.Stdin":                {why: whyCmd, in: inCmdProc},
 	"exec.Cmd.Stdout":               {why: whyCmd, in: inCmdAny},
 	"exec.Cmd.Stderr":               {why: whyCmd, in: inCmdAny},
 	"exec.Cmd.SysProcAttr":          {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
-	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed or exited child's pipes are waited for (S3C2-5 for probe.runTool)", in: append([]string{"internal/probe.runTool"}, inProc...)},
-	"exec.ErrWaitDelay":             {why: "the error WaitDelay gives", in: append([]string{"internal/probe.runTool"}, inProc...)},
+	"exec.Cmd.WaitDelay":            {why: "bounds how long a killed or exited child's pipes are waited for (S3C2-5 for probe.runProgram)", in: append([]string{"internal/probe.runProgram"}, inProc...)},
+	"exec.ErrWaitDelay":             {why: "the error WaitDelay gives", in: append([]string{"internal/probe.runTool", "internal/probe.runProgram"}, inProc...)},
 	"syscall.SysProcAttr":           {why: "a new session and a parent-death signal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Setsid":    {why: "the child gets no controlling terminal", in: []string{"internal/proc.command"}},
 	"syscall.SysProcAttr.Pdeathsig": {why: "the child never outlives root-apply", in: []string{"internal/proc.command"}},
@@ -285,17 +296,17 @@ var ambientAllow = map[string]allow{
 	"syscall.SIGTERM": {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGHUP":  {why: "stops the run between steps", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
 	"syscall.SIGQUIT": {why: "stops the run between steps (CLN1-1: Go's default ended it with a goroutine dump)", in: []string{"cmd/sch.(package)", "cmd/sch.startStops"}},
-	"syscall.SIGTSTP": {why: "ignored by root: it is not stopped part way (CLN1-1)", in: []string{"cmd/sch.startStops"}},
-	"syscall.SIGTTIN": {why: "ignored by root: not stopped part way, and a background read fails at once (POL1-1)", in: []string{"cmd/sch.startStops"}},
-	"syscall.SIGTTOU": {why: "ignored by root: not stopped part way, and a background write with TOSTOP goes ahead instead of looping (POL1-1); back to SIG_DFL once the command has returned, before root writes its report (PL2-2)", in: []string{"cmd/sch.startStops", "cmd/sch.stops.ttouDefault"}},
-	"syscall.SIGPIPE": {why: "ignored by root: a write to a closed output fails, it does not end root (CLN1-1)", in: []string{"cmd/sch.startStops"}},
+	"syscall.SIGTSTP": {why: "ignored by root: it is not stopped part way (CLN1-1)", in: []string{"cmd/sch.(package)"}},
+	"syscall.SIGTTIN": {why: "ignored by root: not stopped part way, and a background read fails at once (POL1-1)", in: []string{"cmd/sch.(package)"}},
+	"syscall.SIGTTOU": {why: "ignored by root: not stopped part way, and a background write with TOSTOP goes ahead instead of looping (POL1-1); back to SIG_DFL once the command has returned, before root writes its report (PL2-2)", in: []string{"cmd/sch.(package)", "cmd/sch.ttouToDefault"}},
+	"syscall.SIGPIPE": {why: "ignored by root: a write to a closed output fails, it does not end root (CLN1-1)", in: []string{"cmd/sch.(package)"}},
 	"signal.Ignore":   {why: "P2D1-1: a write past a file size limit fails, it does not kill; POL1-1: root ignores the terminal's stop signals and SIGPIPE", in: []string{"internal/proc.ResetLimits", "cmd/sch.startStops"}},
 	"syscall.SIGXFSZ": {why: "the file size limit's signal, ignored", in: []string{"internal/proc.ResetLimits"}},
 
 	// The account database (a static build reads /etc/passwd). $HOME is read
 	// once, by cmd/sch.callerHome (os.LookupEnv above).
-	"user.LookupId":     {why: "a uid's passwd home from the account database; user.Current would fall back to $HOME and is not allowed", in: []string{"cmd/sch.passwdHome"}},
-	"user.User.HomeDir": {why: "that passwd home", in: []string{"cmd/sch.passwdHome"}},
+	"user.LookupId":     {why: "a uid's passwd home from the account database; user.Current would fall back to $HOME and is not allowed", in: []string{"cmd/sch.systemHome"}},
+	"user.User.HomeDir": {why: "that passwd home", in: []string{"cmd/sch.systemHome"}},
 	"user.UnknownUserIdError": {why: "telling a uid with no entry in the account database from a lookup that failed (rule 1.8: the note says which)",
 		in: []string{"cmd/sch.accountHome"}},
 
@@ -329,11 +340,8 @@ var ambientAllow = map[string]allow{
 	"flag.ErrHelp":        {why: "distinguishes --help (exit 0) from bad flags (exit 2) in sch verify/remove", in: []string{"cmd/sch.cmdVerify", "cmd/sch.cmdRemove", "cmd/sch.cmdRootRemove"}},
 
 	// Path strings.
-	"filepath.Base":  {why: whyString, notPath: true},
-	"filepath.Clean": {why: whyString, notPath: true},
-	"filepath.Dir":   {why: whyString, notPath: true},
-	"filepath.Join":  {why: whyString},
-	"filepath.Glob":  {why: "locates user-side node-manager npm directories in the non-root user half; every match is opened through internal/trust", in: []string{"internal/probe.globSorted"}},
+	"filepath.Base": {why: whyString, notPath: true, in: inProc},
+	"filepath.Glob": {why: "locates user-side node-manager npm directories in the non-root user half; every match is opened through internal/trust", in: []string{"internal/probe.hostGlob"}},
 
 	// Raw syscalls (macOS freadlink).
 	"syscall.Syscall": {why: "freadlink(2), syscall 551, on the link's own descriptor (macOS 13+); enforced constant sysFreadlink (551)",
@@ -800,6 +808,81 @@ func (s *scanner) collectTrustedFDs(info *types.Info, d ast.Decl) map[types.Obje
 	return trusted
 }
 
+// checkPassThrough: every declaration of internal/sys is the one of the same
+// name in golang.org/x/sys/unix, or os.Geteuid or os.Getegid, and a function
+// hands on what it is given. Native, FromNative, Text and JSONText return their argument. So a
+// use of sys.X is checked where it is, as unix.X.
+func (s *scanner) checkPassThrough(f *ast.File) (hits []string) {
+	bad := func(n ast.Node, what string) {
+		hits = append(hits, fmt.Sprintf("%s: internal/sys: %s", s.fset.Position(n.Pos()), what))
+	}
+	same := func(e ast.Expr, name string) bool {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != name {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && (x.Name == "unix" || x.Name == "os" && (name == "Geteuid" || name == "Getegid"))
+	}
+	for _, imp := range f.Imports {
+		if p := imp.Path.Value; imp.Name != nil || p != `"os"` && p != `"golang.org/x/sys/unix"` {
+			bad(imp, "import "+p)
+		}
+	}
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			if strings.HasPrefix(c.Text, "//go:") && c.Text != "//go:build linux || darwin" {
+				bad(c, c.Text)
+			}
+		}
+	}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch spec := spec.(type) {
+				case *ast.ImportSpec:
+				case *ast.TypeSpec:
+					if !spec.Assign.IsValid() || !same(spec.Type, spec.Name.Name) {
+						bad(spec, spec.Name.Name+" is not unix."+spec.Name.Name)
+					}
+				case *ast.ValueSpec:
+					if d.Tok != token.CONST || len(spec.Names) != 1 || len(spec.Values) != 1 || !same(spec.Values[0], spec.Names[0].Name) {
+						bad(spec, spec.Names[0].Name+" is not unix."+spec.Names[0].Name)
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			var params []string
+			for _, field := range d.Type.Params.List {
+				for _, n := range field.Names {
+					params = append(params, n.Name)
+				}
+			}
+			named := func(args []ast.Expr) bool {
+				return slices.EqualFunc(args, params, func(a ast.Expr, p string) bool {
+					id, ok := a.(*ast.Ident)
+					return ok && id.Name == p
+				})
+			}
+			ok := false
+			if d.Recv == nil && d.Body != nil && len(d.Body.List) == 1 {
+				if ret, isRet := d.Body.List[0].(*ast.ReturnStmt); isRet && len(ret.Results) == 1 {
+					if call, isCall := ret.Results[0].(*ast.CallExpr); isCall {
+						ok = same(call.Fun, d.Name.Name) && named(call.Args) && !call.Ellipsis.IsValid()
+					} else {
+						ok = slices.Contains([]string{"Native", "FromNative", "Text", "JSONText"}, d.Name.Name) && named(ret.Results)
+					}
+				}
+			}
+			if !ok {
+				bad(d, d.Name.Name+" does more than unix."+d.Name.Name+" with the same arguments")
+			}
+		}
+	}
+	return hits
+}
+
 // check type-checks one package's files and returns what breaks the rule, and
 // every watched use (for SCH_AMBIENT_DUMP).
 func (s *scanner) check(pkgPath string, files []*ast.File) (hits []string, uses []use, err error) {
@@ -811,6 +894,18 @@ func (s *scanner) check(pkgPath string, files []*ast.File) (hits []string, uses 
 	conf := types.Config{Importer: s.imp, Sizes: s.sizes}
 	if _, err := conf.Check(pkgPath, s.fset, files, info); err != nil {
 		return nil, nil, fmt.Errorf("type-checking %s: %v", pkgPath, err)
+	}
+	if pkgPath == sysPkg {
+		for _, f := range files {
+			hits = append(hits, s.checkPassThrough(f)...)
+			ast.Inspect(f, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && s.key(info.Uses[id]) != "" {
+					uses = append(uses, use{s.key(info.Uses[id]), "internal/sys", s.fset.Position(id.Pos()).String()})
+				}
+				return true
+			})
+		}
+		return hits, uses, nil
 	}
 	r := rel(pkgPath)
 	for _, f := range files {
@@ -943,7 +1038,7 @@ func (s *scanner) check(pkgPath string, files []*ast.File) (hits []string, uses 
 					case *ast.SelectorExpr:
 						calleeObj = info.Uses[fun.Sel]
 					}
-					if fn, ok := calleeObj.(*types.Func); ok && fn.Pkg() != nil && strings.HasPrefix(fn.Pkg().Path(), modulePath+"/") {
+					if fn, ok := calleeObj.(*types.Func); ok && fn.Pkg() != nil && s.key(fn) == "" && strings.HasPrefix(fn.Pkg().Path(), modulePath+"/") {
 						ps := fn.Type().(*types.Signature).Params()
 						for i := 0; i < ps.Len() && i < len(call.Args); i++ {
 							p := ps.At(i)
@@ -1220,6 +1315,11 @@ func checkUnbuiltGoFiles(built, ignored map[string]map[string]bool) []string {
 	for _, pkg := range pkgs {
 		var files []string
 		for f := range ignored[pkg] {
+			// Go builds a file with this name for Windows alone, whatever it says.
+			// sch has no root half there.
+			if strings.HasSuffix(f, "_windows.go") {
+				continue
+			}
 			if !strings.HasSuffix(f, "_test.go") && !built[pkg][f] {
 				files = append(files, f)
 			}
@@ -1375,6 +1475,16 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 		{"B02-generic", m + "internal/safefs", "package safefs\nimport \"os\"\nfunc g[T interface{ Chdir() error }](x T) error { return x.Chdir() }\nfunc poc5(f *os.File) error { return g(f) }\n", "called through interface"},
 		{"B05-leak-val", m + "cmd/sch", "package main\nimport \"os\"\nvar leak func(string) string\nfunc cmdApply() { leak = os.Getenv }\n", "used as a value"},
 		{"B06-leak-lit", m + "cmd/sch", "package main\nimport \"os\"\nvar leak func(string) string\nfunc cmdApply() { leak = func(k string) string { return os.Getenv(k) } }\n", "called inside a closure"},
+		// internal/sys stands for golang.org/x/sys/unix, and is nothing more.
+		{"SYS1-at", m + "internal/trust", "package trust\nimport unix \"" + sysPkg + "\"\nfunc poc() { unix.Openat(-100, \"x\", unix.O_RDONLY, 0) }\n", "constant directory descriptor"},
+		{"SYS2-cwd", m + "internal/root", "package root\nimport unix \"" + sysPkg + "\"\nfunc poc(name string) { unix.Open(name, unix.O_RDONLY, 0) }\n", "unix.Open is allowed only in"},
+		{"SYS3-constant", sysPkg, "package sys\nimport \"golang.org/x/sys/unix\"\nfunc Openat(dirfd int, name string, flags int, mode uint32) (int, error) { return unix.Openat(-100, name, flags, mode) }\n", "Openat does more than unix.Openat"},
+		{"SYS4-swapped", sysPkg, "package sys\nimport \"golang.org/x/sys/unix\"\nfunc Renameat(olddirfd int, oldname string, newdirfd int, newname string) error { return unix.Renameat(newdirfd, newname, olddirfd, oldname) }\n", "Renameat does more than unix.Renameat"},
+		{"SYS5-other", sysPkg, "package sys\nimport \"golang.org/x/sys/unix\"\nfunc Fsync(fd int) error { return unix.Close(fd) }\n", "Fsync does more than unix.Fsync"},
+		{"SYS6-more", sysPkg, "package sys\nimport \"golang.org/x/sys/unix\"\nfunc Fsync(fd int) error { unix.Chdir(\"x\"); return unix.Fsync(fd) }\n", "Fsync does more than unix.Fsync"},
+		{"SYS7-value", sysPkg, "package sys\nimport \"golang.org/x/sys/unix\"\nconst O_RDONLY = unix.O_RDWR\n", "O_RDONLY is not unix.O_RDONLY"},
+		{"SYS8-os", sysPkg, "package sys\nimport \"os\"\nfunc Getwd() (string, error) { return os.Getwd() }\n", "Getwd does more than unix.Getwd"},
+		{"SYS9-import", sysPkg, "package sys\nimport \"io\"\nvar EOF = io.EOF\n", "import \"io\""},
 		{"statx-scope", m + "internal/root", "package root\nimport \"golang.org/x/sys/unix\"\nfunc other() { unix.Statx(-100, \"file\", unix.AT_SYMLINK_NOFOLLOW, 0, nil) }\n", "unix.Statx is allowed only in"},
 		{"statx-follow", m + "internal/root", "package root\nimport \"golang.org/x/sys/unix\"\nfunc checkIndependentCopy() { unix.Statx(-100, \"file\", 0, 0, nil) }\n", "argument 3 value"},
 		{"statx-dirfd", m + "internal/root", "package root\nimport \"golang.org/x/sys/unix\"\nfunc checkIndependentCopy() { unix.Statx(-100, \"file\", unix.AT_SYMLINK_NOFOLLOW, 0, nil) }\n", "constant directory descriptor"},
@@ -1499,9 +1609,9 @@ func ambientControls(t *testing.T, s *scanner, mod, all []listedPkg) {
 	// X02 / S06: non-test file ignored across all 4 targets (e.g. cgo) is caught.
 	probs := strings.Join(checkUnbuiltGoFiles(
 		map[string]map[string]bool{"internal/root": {"apply.go": true}},
-		map[string]map[string]bool{"internal/root": {"apply.go": true, "zz_cgo.go": true, "zz_cgo_test.go": true}},
+		map[string]map[string]bool{"internal/root": {"apply.go": true, "zz_cgo.go": true, "zz_cgo_test.go": true, "zz_windows.go": true}},
 	), "\n")
-	if !strings.Contains(probs, "internal/root/zz_cgo.go") || strings.Contains(probs, "apply.go") || strings.Contains(probs, "_test.go") {
+	if !strings.Contains(probs, "internal/root/zz_cgo.go") || strings.Contains(probs, "apply.go") || strings.Contains(probs, "_test.go") || strings.Contains(probs, "_windows.go") {
 		t.Errorf("CONTROL X02/S06: unbuilt Go file check wrong: %q", probs)
 	}
 }

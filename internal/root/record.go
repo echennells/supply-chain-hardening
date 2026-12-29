@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package root
 
@@ -10,14 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -688,7 +688,7 @@ func loadRecord(e *Executor) (rec Record, prev recordPrev, problem error) {
 	// XF1-3: a preview as another account does not try to read it. A run
 	// that may write still does, and fails, so it never writes a record
 	// without the private hashes.
-	preview := e.DryRun && os.Geteuid() != 0
+	preview := e.DryRun && unix.Geteuid() != 0
 	var priv Record
 	var privErr error
 	if !preview {

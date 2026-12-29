@@ -1,6 +1,6 @@
 # Supply Chain Hardening v3
 
-`sch` is a Go command for Linux and macOS. It sets package-manager policies,
+`sch` is a Go command for Linux, macOS and Windows. It sets package-manager policies,
 reports what the installed tools actually enforce and records changes for
 removal. This branch is under development. The [v3 guide](docs/v3/README.md)
 describes the implemented features and current limits.
@@ -47,6 +47,11 @@ before switching scopes.
 **Keep `--agent-host` off on shared machines.** Its environment settings
 can affect other accounts and projects. An agent running on a computer
 does not by itself require this option.
+
+### Windows
+
+On Windows `sch` protects the account that runs it. There is no installation for
+all accounts yet. See [sch on Windows](docs/v3/windows.md).
 
 ## Reading results
 

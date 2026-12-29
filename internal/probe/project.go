@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
@@ -6,12 +6,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 
-	"golang.org/x/sys/unix"
-
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -141,12 +140,18 @@ func (c *ProjectPaths) inWorkTree(d string) bool {
 	if slices.Contains(strings.Split(d, "/"), "node_modules") {
 		return true
 	}
-	h, err := c.r.OpenDir(d, trust.Root())
-	if err == nil {
-		h.Close()
+	return !SystemDir(c.r, d)
+}
+
+// SystemDir reports whether d is a directory of the system: only root can change
+// it, and on Windows it is one of Windows or of the programs for all accounts.
+func SystemDir(r *trust.Resolver, d string) bool {
+	h, err := r.OpenDir(d, trust.Root())
+	if err != nil {
 		return false
 	}
-	return true
+	defer h.Close()
+	return ofSystem(h)
 }
 
 // within reports whether p is strictly below dir (both clean).
@@ -261,29 +266,30 @@ func (c *ProjectPaths) UnsafeChildDirs(dirs []string, header func(string) (strin
 			if c.Contains(dir) {
 				continue
 			}
-			path := filepath.Join(dir, name)
-			f, err := c.location(path)
-			if err != nil || !f.Exec {
-				continue
-			}
-			if c.Contains(filepath.Dir(f.Path)) {
-				bad[dir] = true
-				continue
-			}
-			head, ok := header(path)
-			if !ok {
-				// An unrelated tool which failed discovery's ownership
-				// check must not hide this directory's installed helpers.
-				if !tool {
-					bad[dir] = true
+			for _, path := range programFiles(filepath.Join(dir, name)) {
+				f, err := c.location(path)
+				if err != nil || !f.Exec {
+					continue
 				}
-				continue
-			}
-			interp, ok := c.Interpreter(head, header)
-			if !ok {
-				bad[dir] = true
-			} else if interp != "" && !seen[interp] {
-				pending = append(pending, interp)
+				if c.Contains(filepath.Dir(f.Path)) {
+					bad[dir] = true
+					continue
+				}
+				head, ok := header(path)
+				if !ok {
+					// An unrelated tool which failed discovery's ownership
+					// check must not hide this directory's installed helpers.
+					if !tool {
+						bad[dir] = true
+					}
+					continue
+				}
+				interp, ok := c.Interpreter(head, header)
+				if !ok {
+					bad[dir] = true
+				} else if interp != "" && !seen[interp] {
+					pending = append(pending, interp)
+				}
 			}
 		}
 	}
@@ -316,7 +322,7 @@ func scriptHead(h *trust.Handle) (string, bool) {
 func (search *toolSearch) trustedHead(path string) (string, bool) {
 	h, err := search.r.OpenFile(path, search.pol)
 	if err != nil {
-		name := filepath.Base(path)
+		name := programName(path)
 		if search.untrusted[name] == nil {
 			search.untrusted[name] = make(map[string]bool)
 		}
@@ -346,21 +352,22 @@ func (search *toolSearch) interpreterOK(h *trust.Handle, dirs []string, depth in
 	checked[name] = false
 	found := false
 	for _, dir := range dirs {
-		path := filepath.Join(dir, name)
-		f, err := search.projects.location(path)
-		if err != nil || !f.Exec {
-			continue
+		for _, path := range programFiles(filepath.Join(dir, name)) {
+			f, err := search.projects.location(path)
+			if err != nil || !f.Exec {
+				continue
+			}
+			next, err := search.r.OpenFile(path, search.pol)
+			if err != nil {
+				return false
+			}
+			safe := !search.projects.Contains(filepath.Dir(next.Path())) && search.interpreterOK(next, dirs, depth+1, checked)
+			next.Close()
+			if !safe {
+				return false
+			}
+			found = true
 		}
-		next, err := search.r.OpenFile(path, search.pol)
-		if err != nil {
-			return false
-		}
-		safe := !search.projects.Contains(filepath.Dir(next.Path())) && search.interpreterOK(next, dirs, depth+1, checked)
-		next.Close()
-		if !safe {
-			return false
-		}
-		found = true
 	}
 	checked[name] = found
 	return found

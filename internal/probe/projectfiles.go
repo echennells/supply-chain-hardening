@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
 	"context"
-	"path/filepath"
+	filepath "path"
 	"strings"
 )
 
