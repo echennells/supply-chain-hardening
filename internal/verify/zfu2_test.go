@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -16,9 +16,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // Decision 47: NPM_CONFIG_SAVE_EXACT is protective. A session value other

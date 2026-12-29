@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
 	"maps"
 	"os"
-	"path/filepath"
+	filepath "path"
 	"strings"
 	"testing"
 	"time"
