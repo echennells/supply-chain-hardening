@@ -72,10 +72,10 @@ func (c *runCtx) readSessionPath() {
 			c.cwdPath = true
 		default:
 			cl := filepath.Clean(e)
-			if goosWindows && !c.isRoot && c.opts.Resolver != nil {
+			if goosWindows {
 				// The shell can find a program on another machine, and Windows
 				// takes a dot from the end of a name that sch refuses.
-				_, err := c.opts.Resolver.Peek(cl, 0)
+				_, err := c.shellLook(cl, 0)
 				c.cwdPath = c.cwdPath || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL)
 			}
 			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
