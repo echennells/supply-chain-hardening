@@ -113,6 +113,7 @@ type Result struct {
 type Places struct {
 	Home                                       string // of npm, Bundler and RubyGems, where HOME names another one
 	Pnpm, Pip, Poetry, UV, Go, Composer, NuGet string
+	HomeAway                                   string // HOME, where it names no folder on a drive
 }
 
 // Facts converts the probed tool versions into render.Facts with the given UTC instant.
@@ -136,7 +137,7 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if unix.Geteuid() == 0 || r == nil {
 		return Result{}
 	}
-	env := UserEnv()
+	env := readUserEnv()
 	if env == nil {
 		return Result{}
 	}
@@ -165,7 +166,7 @@ func readUserEnv() map[string]string {
 			out[k] = v
 		}
 	}
-	return out
+	return ourEnv(out)
 }
 
 // runWith performs probing against an explicit resolver, policy, home, uid,

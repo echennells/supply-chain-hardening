@@ -57,23 +57,18 @@ machines that are thrown away. Do not run these scripts anywhere else.
 
 - `go test` on the packages whose tests run on Windows. Those of `internal/trust`,
   `internal/plan` and `cmd/sch` need Linux or macOS; what they do on Windows is
-  tested by the scripts below. `cmd/sch/variables_test.go` runs what sch does with
-  the variables of a Windows account on Linux, also stopped at every single change.
+  tested by the scripts below.
 - `tests/windows/roundtrip.py`: preflight, apply, a second apply, verify and
-  remove, as an administrator and as an ordinary account. Afterwards every file,
-  access list and variable of the account must be as it was, a variable with its
-  type and the case of its name. Values that sch leaves alone are deleted after
-  apply, and verify must say so.
-- `tests/windows/project.py`: projects that switch the wait off with their own
-  settings, for npm, pnpm, Poetry, Cargo and Composer with a registry on the same
-  machine. Without the variables of sch the young release must come in, with them
-  it must not. Each time verify must name the project's file. For Cargo and pnpm
-  also with a variable for all accounts whose name is in other letters.
+  remove, as an administrator and as an ordinary account. Afterwards every file
+  and access list must be as it was.
 - `tests/windows/as-user.ps1`: settings that another account planted must show in
   verify.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
   apply there must be no gap that the version does not explain. Then each
   setting is removed, shortened or turned round, and verify must say so.
+- `tests/windows/places.py`: settings behind links and junctions, on a second
+  volume, a `subst` drive and in folders that other accounts can change, and what
+  a replaced file keeps. It also holds the record open while `sch` runs.
 - `tests/windows/sessions.py`: sessions that differ from the usual one, such as a
   project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
   settings on a network share.
