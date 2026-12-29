@@ -266,6 +266,16 @@ func TestLinkToDriveThatIsAway(t *testing.T) {
 	if err := os.Rename(tr.Path("/C/away"), tr.Path("/C/disk")); err != nil {
 		t.Fatal(err)
 	}
+	// CONTROL: the drive is there, and the folder on it is gone.
+	if err := os.Rename(tr.Path("/C/disk/ann"), tr.Path("/C/disk/away")); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := runSch("", "sch", "remove", "--dry-run"); code != 0 || !strings.Contains(out, `cargo\config.toml: already absent`) {
+		t.Errorf("remove without the folder: %d\n%s%s", code, out, errs)
+	}
+	if err := os.Rename(tr.Path("/C/disk/away"), tr.Path("/C/disk/ann")); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errs := runSch("", "sch", "remove"); code != 0 {
 		t.Errorf("remove: %d\n%s%s", code, out, errs)
 	}

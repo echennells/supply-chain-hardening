@@ -365,6 +365,7 @@ def shells():
     note = next((l for l in (p.stdout + p.stderr).splitlines() if "network share" in l), "")
     print(note)
     check(p.returncode == 0 and "uv" in note and "nuget" in note, "apply leaves out what lies there, and says it", (p.stdout + p.stderr)[-900:])
+    check("where APPDATA leads. The variable COMPOSER_POLICY_COOLDOWN_PERIOD = 172800 goes before them" in p.stdout + p.stderr, "and names the variable that goes before settings there", (p.stdout + p.stderr)[-900:])
     check(b"min-release-age" in npmrc.read_bytes(), "and writes the rest")
     p = run(SCH, "remove", APPDATA=share)
     check(p.returncode == 0, "remove ends well", p.stdout[-600:])
@@ -404,10 +405,22 @@ def elsewhere():
 
     print("== other ways to write a folder on PATH")
     old = str(HOME / "older/Scripts")
-    for name in ("\\\\?\\" + old, "//?/" + old.replace("\\", "/"), "C:older\\Scripts", old + "."):
-        starts = pip_of("python", PATH=name + ";" + env["PATH"])
+    long = lambda d: "\\\\?\\" + d
+    for name in (long(old), "//?/" + old.replace("\\", "/"), "C:older\\Scripts", old + ".", f'"{old}"', " " + old):
+        starts = pip_of("python", PATH=name + ";" + env["PATH"])  # some Windows pass over it at the Command Prompt
         found = rows(PATH=name + ";" + env["PATH"])[PIP]
-        check(starts == "25.0.1" and found["status"] != "OK", f"python is pip {starts} from {name} on PATH, and the row is not OK", found)
+        check(found["status"] != "OK", f"python is pip {starts} from {name} on PATH, and the row is not OK", found)
+    good, system = str(newer / "Scripts"), str(Path(env["SYSTEMROOT"]) / "System32")
+    for write in (long, lambda d: f'"{d}"', lambda d: " " + d):
+        name = write(good)
+        shell = str(Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+        both = f"{name};{old};{system}"
+        cmd = run(env["COMSPEC"], "/d", "/c", "python -m pip --version", PATH=both).stdout.split()[1:2]
+        ps = run(shell, "-NoProfile", "-Command", "python -m pip --version", PATH=both).stdout.split()[1:2]
+        found = rows(PATH=both)[PIP]
+        check(cmd + ps != ["26.3.1"] * 2 and found["status"] == "GAP" or cmd + ps == ["26.3.1"] * 2, f"{name} before another Python: the Command Prompt starts pip {cmd}, PowerShell {ps}, and verify says so", found)
+        found = rows(PATH=f"{name};{system}")[PIP]
+        check(found["status"] == "OK", f"{name} as the only one is OK", found)
 
     print("== PATH and the working folder on another machine")
     folder = there(HOME / "older/Scripts")
@@ -482,7 +495,10 @@ def elsewhere():
     found = rows(PATH=first)[NPM]
     check("of the project" in ran and found["status"] != "OK", "nor is it with such a folder first on PATH", (ran, found))
     # CONTROL: folders on PATH that an ordinary session can have.
-    for name in (str(closed / "gone"), r"C:\Program Files\WindowsApps\gone", r"C:\System Volume Information\x"):
+    apps = run("powershell", "-NoProfile", "-Command", "(Get-AppxPackage).InstallLocation").stdout.splitlines()
+    apps = [a for a in apps if a.lower().startswith("c:\\program files\\windowsapps\\")][:3]
+    check(apps, "there are apps of the store")
+    for name in (str(closed / "gone"), *apps, r"C:\Program Files\WindowsApps\gone", r"C:\System Volume Information\x", "C:\\" + "x" * 300, "C:\\what?", "X:\\"):
         found = rows(PATH=env["PATH"] + ";" + name)
         check(status(found) == status(base), f"{name} at the end of PATH changes no row", {n: r for n, r in found.items() if r["status"] != status(base).get(n)})
 

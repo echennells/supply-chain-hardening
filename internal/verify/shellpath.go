@@ -30,6 +30,7 @@ type pathEntry struct {
 	clean   string
 	project bool // decision 66's project directory
 	here    bool // Windows: the working folder, see looksHereFirst
+	one     bool // Windows: not every shell takes this entry, see probe.OneShell
 }
 
 const (
@@ -80,7 +81,8 @@ func (c *runCtx) readSessionPath() {
 				_, err := c.shellLook(cl, 0)
 				c.cwdPath = c.cwdPath || probe.Unseen(cl, err)
 			}
-			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl)})
+			one := goosWindows && strings.HasSuffix(e, probe.OneShell)
+			c.pathEntries = append(c.pathEntries, pathEntry{dir: cl, clean: cl, project: c.projectDir(cl), one: one})
 		}
 	}
 }
@@ -155,6 +157,12 @@ func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string
 	}
 	if c.pathEntries[i].project || c.projectDir(filepath.Dir(f.Path)) {
 		return fromProject, "", ""
+	}
+	if c.pathEntries[i].one {
+		_, other, o := c.shellHitFrom(i+1, probe.ProgramName(p), nil)
+		if other != "" && (o.Info.Dev != f.Info.Dev || o.Info.Ino != f.Info.Ino) {
+			return "from " + trust.Quote(p) + ", or from " + trust.Quote(other) + " in a shell that passes over the first folder. PATH has that folder in quotes, after a space or with \\\\?\\ in front", "", ""
+		}
 	}
 	if h, ok := c.shellFile(p, probe.HeadOfScript); ok && probe.CopyOfWindows(c.opts.Resolver, h) {
 		return fromWindows + trust.Quote(p), "", ""

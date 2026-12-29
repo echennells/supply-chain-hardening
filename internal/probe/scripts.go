@@ -192,7 +192,7 @@ func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]s
 	}
 	var seen []string
 	for _, f := range files {
-		if f == "" || slices.Contains(seen, f) {
+		if f == "" || f == "/dev/null" || slices.Contains(seen, f) {
 			continue
 		}
 		seen = append(seen, f)
@@ -232,34 +232,48 @@ func (search *toolSearch) globalConfig(env map[string]string, childEnv []string)
 
 var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
 
-// namedGlobals are npm's global files as ~/.npmrc and the environment name them,
-// for an npm that sch does not ask.
-func (search *toolSearch) namedGlobals(home string, env map[string]string) (files []string) {
+// namedGlobals are npm's global files as the environment and ~/.npmrc name them,
+// for an npm that sch does not ask. As in npm (MEASURED), the name of the file goes
+// before a prefix, and a prefix in the environment before one in ~/.npmrc. For two
+// names of the file the measured answer is not the usual one, so both count.
+func (search *toolSearch) namedGlobals(home string, env map[string]string) []string {
+	named := map[string][]string{}
 	add := func(key, value string) {
-		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string { return env[npmVariable.FindStringSubmatch(v)[1]] })
+		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string { return unix.Native(env[npmVariable.FindStringSubmatch(v)[1]]) })
 		if strings.HasPrefix(value, "~/") || onWindows && strings.HasPrefix(value, `~\`) {
 			value = unix.Native(home) + value[1:]
 		}
-		switch value = cleanAbsEnv(unix.FromNative(value)); {
-		case value == "":
-		case strings.EqualFold(key, "globalconfig"):
-			files = append(files, value)
-		case strings.EqualFold(key, "prefix"):
-			files = append(files, filepath.Join(value, "etc", "npmrc"))
+		if value != "" {
+			named[key] = append(named[key], cleanAbsEnv(unix.FromNative(value)))
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(env)) {
-		if l := strings.ToLower(k); k == "PREFIX" || strings.HasPrefix(l, "npm_config_") {
+		if l := strings.ToLower(k); l == "npm_config_globalconfig" || l == "npm_config_prefix" {
 			add(strings.TrimPrefix(l, "npm_config_"), env[k])
 		}
 	}
+	asked := named["prefix"] != nil
 	for i, dir := range []string{home, cleanAbsEnv(env["HOME"])} {
 		if dir == "" || i > 0 && dir == home {
 			continue
 		}
 		data, _ := Content(search.r, dir+"/.npmrc", maxOutput)
 		for _, set := range npmrc.Settings(data) {
-			add(set.Key, set.Value)
+			if set.Key == "globalconfig" || set.Key == "prefix" && !asked {
+				add(set.Key, set.Value)
+			}
+		}
+	}
+	if files := named["globalconfig"]; files != nil {
+		return files
+	}
+	if named["prefix"] == nil {
+		add("prefix", env["PREFIX"])
+	}
+	var files []string
+	for _, p := range named["prefix"] {
+		if p != "" {
+			files = append(files, filepath.Join(p, "etc", "npmrc"))
 		}
 	}
 	return files

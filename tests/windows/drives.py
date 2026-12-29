@@ -24,6 +24,7 @@ env = {k.upper(): v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
 NPM, PNPM, PIP = "npm age gate", "pnpm age gate", "pip native age gate"
 SHARE = r"\\localhost\shared"
 NO_PERMISSIONS = "on a drive without permissions, as FAT32 and exFAT are"
+REFS, DEV = "-FileSystem ReFS", "-DevDrive"
 ELSEWHERE = r"C:\elsewhere"  # to run in: a folder of no project and above no home folder
 failures = []
 
@@ -57,7 +58,14 @@ def powershell(text):
 def disk(letter, megabytes, how):
     file = rf"C:\{letter}.vhdx"
     must("diskpart", input=f'create vdisk file="{file}" maximum={megabytes} type=expandable\nselect vdisk file="{file}"\nattach vdisk\ncreate partition primary\nassign letter={letter}\n')
-    powershell(f"Format-Volume -DriveLetter {letter} {how} -Force -Confirm:$false")
+    # Windows 10 Pro makes no ReFS and knows no Dev Drive. The drive is NTFS then, and left out below.
+    code, out = run("powershell", "-NoProfile", "-Command", f"$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; Format-Volume -DriveLetter {letter} {how} -Force -Confirm:$false", PSMODULEPATH=None)
+    if code and how not in (REFS, DEV):
+        sys.exit(out)
+    if code:
+        print(f"left out: this Windows does not do {how}: {' '.join(out.split())[:200]}")
+        powershell(f"Format-Volume -DriveLetter {letter} -FileSystem NTFS -Force -Confirm:$false")
+    return not code
 
 
 def own(folder):
@@ -142,8 +150,7 @@ os.makedirs(ELSEWHERE)
 own(ELSEWHERE)
 disk("F", 300, "-FileSystem FAT32")
 disk("X", 300, "-FileSystem exFAT")
-disk("R", 3000, "-FileSystem ReFS")
-disk("V", 60000, "-DevDrive")
+refs, dev = disk("R", 3000, REFS), disk("V", 60000, DEV)
 disk("N", 300, "-FileSystem NTFS")
 own("N:\\")
 os.makedirs(r"C:\volume")
@@ -160,7 +167,7 @@ for folder in ("R:\\", "V:\\"):
 powershell(r"New-SmbShare -Name shared -Path C:\shared -FullAccess Everyone")
 must("net", "use", "Z:", SHARE)
 must("subst", "S:", r"C:\substituted")
-KEEPS = {"a mapped share": "Z:\\", "ReFS": "R:\\", "a Dev Drive": "V:\\", "a drive of subst": "S:\\", "a volume in a folder": "C:\\volume\\"}
+KEEPS = {"a mapped share": "Z:\\", **({"ReFS": "R:\\"} if refs else {}), **({"a Dev Drive": "V:\\"} if dev else {}), "a drive of subst": "S:\\", "a volume in a folder": "C:\\volume\\"}
 KEEPS_NONE = {"FAT32": "F:\\", "exFAT": "X:\\"}
 
 newer = r"C:\newer"

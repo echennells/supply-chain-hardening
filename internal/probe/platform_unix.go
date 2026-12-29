@@ -17,6 +17,9 @@ import (
 
 const onWindows = false
 
+// OneShell is for Windows.
+const OneShell = ""
+
 func hostGlob(pattern string) ([]string, error) { return hostpath.Glob(pattern) }
 
 // programFiles are the names under which a shell finds the program p.
