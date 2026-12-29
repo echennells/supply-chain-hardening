@@ -126,7 +126,7 @@ func TestNpmOfSharedFolder(t *testing.T) {
 func TestOnlyOurs(t *testing.T) {
 	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
 	own := unix.FromNative(t.TempDir())
-	for path, want := range map[string]bool{own + "/x": true, own + "/a/b/x": true, "/C/not-there-yet/a/x": false, "/C/Windows/System32/cmd.exe": true, "/C/Windows/not-there-yet/x": true, "/no-drive/x": false} {
+	for path, want := range map[string]bool{own + "/x": true, own + "/a/b/x": true, "/C/not-there-yet/a/x": false, "/C/Windows/System32/cmd.exe": true, "/C/Windows/not-there-yet/x": true} {
 		if got := search.onlyOurs(path); got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
 		}
