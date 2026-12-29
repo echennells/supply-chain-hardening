@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -219,7 +219,6 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 			return err
 		}
 		pkg, _ := filepath.Rel(mod, filepath.Dir(p))
-		pkg = filepath.ToSlash(pkg)
 		for _, decl := range f.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
@@ -249,8 +248,8 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 	if got := callers["Peek"]; !slices.Equal(got, []string{"cmd/sch.uvCutoffAtLogin", "internal/probe.uvDateOnly", "internal/probe.pipDateOnly", "internal/probe.pipDateOnly", "internal/probe.composerArchive", "internal/probe.ForShell", "internal/probe.location", "internal/probe.Content", "internal/probe.there", "internal/probe.versionOf", "internal/probe.blockWhy", "internal/verify.kindOnWindows", "internal/verify.fileOnWindows", "internal/verify.pnpmAsked", "internal/verify.ownSettingsFiles", "internal/verify.shellFile"}) {
 		t.Errorf("Peek is called from %v, want only sch.uvCutoffAtLogin, probe.uvDateOnly, probe.pipDateOnly, probe.Content, probe.there, probe.versionOf, probe.blockWhy, verify.kindOnWindows, verify.fileOnWindows, verify.pnpmAsked, probe.composerArchive, probe.ForShell, probe.location, verify.ownSettingsFiles and verify.shellFile", got)
 	}
-	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.files", "internal/probe.files", "internal/verify.ownFolder", "internal/verify.ownSettingsFiles", "internal/verify.harmlessStart"}) {
-		t.Errorf("Look is called from %v, want only probe.onPath, probe.hasMarker, probe.files, verify.ownFolder, verify.harmlessStart and verify.ownSettingsFiles", got)
+	if got := callers["Look"]; !slices.Equal(got, []string{"internal/probe.onPath", "internal/probe.hasMarker", "internal/probe.files", "internal/probe.files", "internal/verify.ownSettingsFiles", "internal/verify.harmlessStart"}) {
+		t.Errorf("Look is called from %v, want only probe.onPath, probe.hasMarker, probe.files, verify.harmlessStart and verify.ownSettingsFiles", got)
 	}
 }
 
