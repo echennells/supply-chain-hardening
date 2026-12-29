@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +23,7 @@ func testPoetryDir() string {
 	if goosDarwin {
 		return "/home/u/Library/Application Support/pypoetry"
 	}
-	return "/home/u/.config/pypoetry"
+	return filepath.Dir(fixturePath("/home/u/.config/pypoetry/config.toml"))
 }
 
 func findRow(t *testing.T, r Report, protection string) Row {
@@ -119,6 +119,7 @@ func TestJSONContractAndTableFormatting(t *testing.T) {
 }
 
 func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/etc/profile.d", "/etc/uv", "/usr", "/usr/bin", "/usr/local", "/usr/local/bin", "/work/ws")
@@ -187,6 +188,7 @@ func TestRootModeIsZeroExecAndZeroEnv(t *testing.T) {
 }
 
 func TestUserProbesBeforeNullStaleCutoffRedirectAndDrift(t *testing.T) {
+	testfs.NotOnWindows(t, "its files lie in the places of Linux and macOS (d631Run puts them where Windows has them)")
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/etc/profile.d", "/usr", "/usr/bin", "/usr/local/go/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle", "/home/u/proj")
@@ -375,6 +377,7 @@ func TestNpmrc0600CredentialDoesNotWarn(t *testing.T) {
 }
 
 func TestScanNodeModulesCatchesNonRootFile(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/usr/local/bin", "/usr/bin", "/usr/local/lib/node_modules/npq", "/home/u")
@@ -522,6 +525,7 @@ func TestNpmBeforeUnsetVsExplicitAndPlainFailure(t *testing.T) {
 }
 
 func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
+	testfs.NotOnWindows(t, "its files lie in the places of Linux and macOS (d631Run puts them where Windows has them)")
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.config/supply-chain-hardening", "/home/u/.config/uv", "/home/u/.composer", "/home/u/.bundle")
@@ -628,6 +632,7 @@ func TestComposerPipYarnBunBundlerUVAndCorruptUserRecord(t *testing.T) {
 }
 
 func TestComposerPolicyFalseAndEnvCooldownAndPip260Duration(t *testing.T) {
+	testfs.NotOnWindows(t, "its files lie in the places of Linux and macOS (d631Run puts them where Windows has them)")
 	testfs.RequireRoot(t)
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/usr/bin", "/home/u/.composer")
@@ -758,6 +763,7 @@ func TestSanitizeTextAndPureParsers(t *testing.T) {
 }
 
 func TestRound1RegressionFixes(t *testing.T) {
+	testfs.NotOnWindows(t, "its files lie in the places of Linux and macOS (d631Run puts them where Windows has them)")
 	testfs.RequireRoot(t)
 
 	// P2B1-1: non-root /usr/local/lib/node_modules and 0777 /usr/local/bin must fail closed WEAK, not OK.
@@ -934,6 +940,7 @@ func TestRound1RegressionFixes(t *testing.T) {
 }
 
 func TestRound2RegressionFixes(t *testing.T) {
+	testfs.NotOnWindows(t, "its files lie in the places of Linux and macOS (d631Run puts them where Windows has them)")
 	// P2B2-1: parsePosFloat rejects Infinity, Inf, +Inf, NaN, underscores, signs, scientific.
 	for _, bad := range []string{"Infinity", "Inf", "+Inf", "-Inf", "NaN", "1_000", "+2", "-1", "1e2", "0x10", "", "."} {
 		if _, err := parsePosFloat(bad); err == nil {
@@ -1167,6 +1174,7 @@ func TestRound2RegressionFixes(t *testing.T) {
 }
 
 func TestRound3RegressionFixes(t *testing.T) {
+	testfs.NotOnWindows(t, "its files lie in the places of Linux and macOS (d631Run puts them where Windows has them)")
 	// P2B3-1: indented top-level mappings and .yarnrc lines must fail closed (never OK PRESENT).
 	yk := []string{"enableScripts", "yarnPath", "yarn-path", "minimumReleaseAge"}
 	for _, indented := range []string{

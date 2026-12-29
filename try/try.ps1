@@ -1,8 +1,7 @@
-git fetch -q --depth 1 origin f7f28243a296fde8f160ff7646336ecfe93133d5
-git worktree add -q C:\earlier FETCH_HEAD
-Push-Location C:\earlier
-$env:CGO_ENABLED = '0'
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch-earlier\sch.exe ./cmd/sch
-Pop-Location
-Get-ChildItem C:\sch, C:\sch-earlier | ForEach-Object Name
-python -B try/three.py C:\sch\sch.exe C:\sch-earlier\sch.exe
+$env:CGO_ENABLED = '1'
+$t = Get-Date
+go test -race -count=1 -timeout 18m ./... 2>&1 | Out-File -Encoding utf8 out.txt
+"exit $LASTEXITCODE, seconds: $(((Get-Date) - $t).TotalSeconds)"
+"races: $((Select-String -Path out.txt -Pattern 'WARNING: DATA RACE').Count)"
+Get-Content out.txt | Where-Object { $_ -match '^(ok|FAIL|---|panic)' } | ForEach-Object { "$_".Substring(0, [Math]::Min(200, "$_".Length)) }
+$global:LASTEXITCODE = 0
