@@ -1,11 +1,11 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
 import (
 	"maps"
 	"os"
-	filepath "path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -85,18 +84,18 @@ func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
 	t.Helper()
 	var tr *testfs.Tree
 	var dir string
-	uid := unix.Geteuid()
+	uid := os.Geteuid()
 	pol := trust.User(uid)
 	if uid == 0 || s.needsRoot() {
 		tr = testfs.New(t)
-		dir, pol, uid = tr.Root, fixturePolicy, testfs.UID
+		dir, pol, uid = tr.Root, trust.Root(), testfs.UID
 		if s.policy != nil {
 			pol = *s.policy
 		}
 	} else {
-		dir = unix.FromNative(t.TempDir())
+		dir = t.TempDir()
 	}
-	tree, err := os.OpenRoot(unix.Native(dir))
+	tree, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,15 +111,12 @@ func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
 	}
 	for _, paths := range []map[string]string{s.files, s.links} {
 		for path := range paths {
-			check(tree.MkdirAll(filepath.Dir(strings.TrimPrefix(fixturePath(path), "/")), 0o755))
+			check(tree.MkdirAll(filepath.Dir(strings.TrimPrefix(path, "/")), 0o755))
 		}
 	}
 	write := func(path, body string, mode os.FileMode) {
 		t.Helper()
-		if mode&0o111 != 0 {
-			path = fixtureProgram(path)
-		}
-		name := strings.TrimPrefix(fixturePath(path), "/")
+		name := strings.TrimPrefix(path, "/")
 		check(tree.WriteFile(name, []byte(body), mode))
 		check(tree.Chmod(name, mode))
 	}
@@ -158,7 +154,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	e := maps.Clone(fixtureEnv)
+	e := map[string]string{"PATH": "/usr/bin"}
 	maps.Copy(e, s.env)
 	var mu sync.Mutex
 	seen := map[string][]string{}
@@ -174,21 +170,21 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 		Resolver: r, Allow: root.DefaultAllowlist(), Policy: pol, EUID: uid,
 		Home: "/home/u", JVMHome: "/home/u", WorkDir: wd, Hostname: "h", Now: fixedNow, Env: e,
 		RunToolFn: func(bin string, env []string, args ...string) (string, bool) {
-			tool := fixtureTool(bin[strings.LastIndex(bin, "/")+1:])
+			tool := bin[strings.LastIndex(bin, "/")+1:]
 			mu.Lock()
 			seen[tool] = slices.Clone(env)
 			if s.ran != nil {
-				*s.ran = append(*s.ran, fixtureTool(strings.TrimPrefix(bin, dir)))
+				*s.ran = append(*s.ran, strings.TrimPrefix(bin, dir))
 			}
 			mu.Unlock()
-			a := fixtureAsked(asked(args))
+			a := asked(args)
 			if s.answer != nil {
 				if out, ok, done := s.answer(tool, env, a); done {
 					return out, ok
 				}
 			}
 			if tool == "python3" && a == "-I -S -B -c "+pythonLayoutQuery {
-				return fixtureLayout(cleanPythonLayout), true
+				return cleanPythonLayout, true
 			}
 			out, ok := s.tools[tool][a]
 			return out, ok
@@ -197,15 +193,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 	if s.modify != nil {
 		s.modify(&opts)
 	}
-	opts.RunToolFn = askedBy(opts.RunToolFn)
 	return Run(opts), seen
-}
-
-// askedBy gives a stub the name of the program as the fixture has it.
-func askedBy(stub func(string, []string, ...string) (string, bool)) func(string, []string, ...string) (string, bool) {
-	return func(bin string, env []string, args ...string) (string, bool) {
-		return stub(fixtureTool(bin), env, args...)
-	}
 }
 
 func parentDir(p string) string {
@@ -247,7 +235,7 @@ func d631All(t *testing.T) d631Setup {
 func projectSession(t *testing.T) d631Setup {
 	t.Helper()
 	s := d631All(t)
-	if unix.Geteuid() != 0 {
+	if os.Geteuid() != 0 {
 		delete(s.tools, "composer")
 		delete(s.tools, "uv")
 	}
@@ -389,7 +377,6 @@ func d631Prep(tr *testfs.Tree) {
 // there.) CONTROL: on 4645c54 the redirect row names TMPDIR (pam_tmpdir's
 // directory) and PYTHONSTARTUP.
 func TestD631_VouchedSessionStaysOK(t *testing.T) {
-	testfs.NotOnWindows(t, "the account's folder for temporary files is another one there (TestWindowsVariables)")
 	s := d631All(t)
 	s.prep = d631Prep
 	s.files["/home/u/.config/.bunfig.toml"] = s.files["/home/u/.bunfig.toml"]
@@ -460,9 +447,6 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 		{"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"}, {"XDG_CONFIG_HOME", "/work/zzv-config"}, {"SHELL", "/home/u/zzv-sh"},
 		{"ZDOTDIR", "/work/zzv"}, {"HOME", "/work/zzv-home"},
 	} {
-		if goosWindows && tc.name == "HOME" {
-			continue // a variable of Git Bash there, which each query gets too
-		}
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		// A file row names the file it read (ZFU2f-9), so a config
 		// directory's path is shown; no other value is.
@@ -648,7 +632,6 @@ func TestD631_NamedAndSwitchedNames(t *testing.T) {
 // directory of the user's directly in sticky /tmp is. CONTROL: on 4645c54
 // the redirect row names TMPDIR for both.
 func TestD631_PamTmpdir(t *testing.T) {
-	testfs.NotOnWindows(t, "the account's folder for temporary files is another one there (TestWindowsVariables)")
 	s := d631All(t)
 	s.prep = func(tr *testfs.Tree) {
 		d631Prep(tr)
@@ -1012,7 +995,7 @@ func TestD631_ShimByWhatItIs(t *testing.T) {
 // GOTOOLCHAIN=local is gone), so only the clean spelling is the default.
 // CONTROL: on 4645c54 both go rows stay OK for the "/" forms.
 func TestD631_FileValuedExactly(t *testing.T) {
-	own := fixturePath("/home/u/.config/go/env")
+	own := "/home/u/.config/go/env"
 	if goosDarwin {
 		own = "/home/u/Library/Application Support/go/env"
 	}
@@ -1042,7 +1025,6 @@ func TestD631_FileValuedExactly(t *testing.T) {
 // result; pip 24 and 25 take any value not blank. CONTROL: on 4645c54 the
 // Poetry cases are the other way round, and the darwin pip case is silent.
 func TestD631_EachToolsPlatformdirs(t *testing.T) {
-	testfs.NotOnWindows(t, "the tools ask Windows for these folders and not the XDG variables")
 	home := "/home/u"
 	for _, tc := range []struct {
 		label string

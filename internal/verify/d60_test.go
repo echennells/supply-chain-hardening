@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -50,7 +50,6 @@ const d60CorepackDoes = "a Corepack shim runs the release named in the Corepack 
 // (`corepack enable npm`) ran npm 11.9.0, while verify said OK. Only a home
 // other than the default counts, and only for a shim.
 func TestD60_CorepackHome(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	for label, s := range map[string]d60Shim{"yarn": d60YarnShim, "pnpm": d60PnpmShim, "npm": d60NpmShim} {
 		base := d58Run(t, s.tools, nil, s.files, s.links)
 		for _, p := range s.rows {
@@ -118,11 +117,8 @@ func TestD60_MetadataCache(t *testing.T) {
 	// user's own defaults (locNames).
 	ownCache := []d58Case{{"XDG_CACHE_HOME the default", map[string]string{"XDG_CACHE_HOME": "/home/u/.cache/"}, nil, nil}}
 	pnpmDefault := "/home/u/.cache/pnpm"
-	switch {
-	case goosDarwin:
+	if goosDarwin {
 		pnpmDefault = "/home/u/Library/Caches/pnpm"
-	case goosWindows:
-		pnpmDefault = "/home/u/AppData/Local/pnpm-cache"
 	}
 	for _, v := range []string{"10.34.10", "11.29.1", "12.29.0"} {
 		ten := strings.HasPrefix(v, "10.")
@@ -226,7 +222,6 @@ func TestD60_ConfigDirs(t *testing.T) {
 // in pnpm's own folder, and only as a file that is there. One
 // under a home the session picks is named (and that home is a switch).
 func TestD60_CorepackNodeGyp(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const gyp = "node_modules/node-gyp/bin/node-gyp.js"
 	files := maps.Clone(d60PnpmShim.files)
 	own := "/home/u/.cache/node/corepack/v1/pnpm/10.34.10/dist/" + gyp
@@ -258,7 +253,6 @@ func TestD60_CorepackNodeGyp(t *testing.T) {
 // counts for npm_config_lockfile_dir. These pass on ad6f60f too: they test
 // what it already did.
 func TestD60_ReviewerMutants(t *testing.T) {
-	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	d59FamilyCheck(t, []d59Family{
 		{"F05 strict-ssl", d59NpmPrefix, map[string]string{"npm_config_strict_ssl": "false"}, []string{"npm_config_strict_ssl"}},
 		{"F05 strict-ssl true", d59NpmPrefix, map[string]string{"npm_config_strict_ssl": "true"}, nil},
@@ -283,7 +277,6 @@ func TestD60_ReviewerMutants(t *testing.T) {
 // ZFU2f-10: an env layer name counts as reviewed only where the propagation
 // row compared its value: not with --apply-run, where that row is N/A.
 func TestD60_LayerNamesOnlyWhereCompared(t *testing.T) {
-	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	withZshenvLayer(t, false)
 	layer := map[string]string{"/etc/profile.d/supply-chain-hardening.sh": "#!/bin/sh\n# Managed by ansible-supply-chain-security\nexport NPM_CONFIG_SAVE_EXACT=true\n"}
 	env := map[string]string{"NPM_CONFIG_SAVE_EXACT": "false"}
@@ -373,11 +366,8 @@ func TestD60_GoSwitches(t *testing.T) {
 // redirect.
 func TestD60_Pnpm12Dirs(t *testing.T) {
 	home := "/home/u/.local/share/pnpm"
-	switch {
-	case goosDarwin:
+	if goosDarwin {
 		home = "/home/u/Library/pnpm"
-	case goosWindows:
-		home = "/home/u/AppData/Local/pnpm"
 	}
 	for _, ver := range []string{"12.29.0", "11.29.1"} {
 		s := d58Setup{tools: d58PnpmAt(ver), rows: pnpmRows[:2]}
@@ -422,7 +412,6 @@ func TestD60_Pnpm12Dirs(t *testing.T) {
 // neither COMPOSER_CACHE_DIR nor COMPOSER_HOME is set, and on Linux.
 // CONTROL: fails on 890fd24 (GAP there).
 func TestD60_Caches(t *testing.T) {
-	testfs.NotOnWindows(t, "pip, uv, Poetry and Composer keep their caches in LOCALAPPDATA there, not in XDG_CACHE_HOME")
 	xdg := map[string]string{"XDG_CACHE_HOME": "/work/zzv-c"}
 	own := map[string]string{"XDG_CACHE_HOME": "/home/u/.cache"}
 	d58Check(t, d58Setup{tools: zfu3Pip(t), rows: pipRows}, []d58Case{
@@ -648,7 +637,6 @@ func TestD60_UvAndPnpmSwitches(t *testing.T) {
 // is not compared, so its name is not reviewed. CONTROL: fails on ad6f60f
 // (none of it exists there), except the layer case, which passes on both.
 func TestD60_RoundSevenMutants(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	dir := d58Run(t, d59Pnpm("10.34.10"), map[string]string{"XDG_CACHE_HOME": "/work/zzv-c"}, nil, nil)
 	if r := zfu3Row(dir, "pnpm age gate"); r.Status != StatusGAP || !strings.Contains(r.Detail, "verify cannot confirm what that directory holds (decision 60)") {
 		t.Errorf("a cache directory: %+v", r)

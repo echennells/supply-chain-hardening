@@ -1,6 +1,12 @@
-$env:CGO_ENABLED = '1'
-go test -race -timeout 18m ./internal/verify 2>&1 | Out-File -Encoding utf8 out.txt
-Get-Content out.txt | Select-String -Pattern '^(ok|FAIL|---|panic|WARNING: DATA RACE|\s+---)' | Select-Object -First 150
-"--- times"
-Get-Content out.txt | Select-Object -Last 5
-$global:LASTEXITCODE = 0
+$env:GOFLAGS = '-mod=readonly'
+"== with the repairs"
+go vet ./internal/sys ./internal/trust ./internal/safefs ./internal/probe
+go test ./internal/sys ./internal/safefs ./internal/probe ./internal/verify 2>&1
+"== links without theirs"
+Copy-Item internal/trust/trust.go new.txt; Copy-Item try/old/trust.go.txt internal/trust/trust.go
+go test ./internal/safefs 2>&1
+Copy-Item new.txt internal/trust/trust.go
+"== rights without theirs"
+Copy-Item try/old/sys_windows.go.txt internal/sys/sys_windows.go
+go test ./internal/sys 2>&1
+"exit"

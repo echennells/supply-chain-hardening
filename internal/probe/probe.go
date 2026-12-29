@@ -113,7 +113,6 @@ type Result struct {
 type Places struct {
 	Home                                       string // of npm, Bundler and RubyGems, where HOME names another one
 	Pnpm, Pip, Poetry, UV, Go, Composer, NuGet string
-	Far                                        []string // variables that name a folder of settings on no drive
 }
 
 // Facts converts the probed tool versions into render.Facts with the given UTC instant.
@@ -810,6 +809,18 @@ func (search *toolSearch) resolveProgram(p string) string {
 	host, target := h.HostPath(), h.Path()
 	if !info.IsRegular() || !h.Executable() {
 		return ""
+	}
+	// On Windows others may add files to a folder on the way (trust), and a
+	// program takes libraries and programs from its own: npm.cmd starts the
+	// node.exe beside it.
+	if onWindows {
+		for _, dir := range []string{filepath.Dir(p), filepath.Dir(target)} {
+			d, err := search.r.OpenDir(dir, search.pol)
+			if err != nil {
+				return ""
+			}
+			d.Close()
+		}
 	}
 	if projects := search.projects; projects != nil {
 		if projects.WorkDir == "" || projects.Contains(filepath.Dir(p)) || projects.Contains(filepath.Dir(target)) ||
