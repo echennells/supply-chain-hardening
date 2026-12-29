@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -479,6 +479,7 @@ func TestLinkedHomeIsNotAProject(t *testing.T) {
 }
 
 func TestFilteredInterpreterDirectory(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	s := d631All(t)
 	for _, p := range []string{"/early/git", "/work/ws/node_modules/.bin/git", "/runtime/node", "/usr/bin/node"} {
 		s.files[p] = "#!/bin/sh\n"
@@ -495,6 +496,7 @@ func TestFilteredInterpreterDirectory(t *testing.T) {
 }
 
 func TestD66FallbackInterpreter(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	for _, project := range []bool{false, true} {
 		files := map[string]string{
@@ -521,6 +523,7 @@ func TestD66FallbackInterpreter(t *testing.T) {
 }
 
 func TestD66OmittedInterpreterDirectory(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	for _, unsafe := range []bool{false, true} {
 		target := "/home/u/installed"
@@ -553,6 +556,7 @@ func TestD66OmittedInterpreterDirectory(t *testing.T) {
 }
 
 func TestD66ChildPathInterpreterChain(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	for _, project := range []bool{false, true} {
 		files := map[string]string{
@@ -589,6 +593,7 @@ func TestD66ChildPathInterpreterChain(t *testing.T) {
 }
 
 func TestD66DirectToolInOmittedDirectory(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	testfs.RequireRoot(t)
 	files := map[string]string{
 		"/home/u/first/python3.12":    "#!/missing/interpreter\n",
@@ -625,6 +630,7 @@ func TestD66DirectToolInOmittedDirectory(t *testing.T) {
 }
 
 func TestD66_DirectInterpreter(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	for _, tc := range []struct {
 		name, interpreter string
 		allow             bool

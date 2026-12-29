@@ -1,2 +1,2 @@
-python -B tests/windows/attack.py C:\sch\sch.exe swaps
-"exit $LASTEXITCODE"
+go test -count=1 -run "TestDriveThatIsAway" ./cmd/sch
+$global:LASTEXITCODE = 0

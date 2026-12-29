@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -23,7 +23,7 @@ func TestD67_ShellFileNotForRoot(t *testing.T) {
 	defer r.Close()
 	for _, isRoot := range []bool{true, false} {
 		c := &runCtx{isRoot: isRoot, opts: Options{Resolver: r}}
-		f, ok := c.shellFile("/opt/homebrew/bin/npm", 64)
+		f, ok := c.shellFile(fixtureProgram("/opt/homebrew/bin/npm"), 64)
 		if want := !isRoot; ok != want || want && (!f.Exec || string(f.Head) != "#!/usr/bin/env node\n") {
 			t.Errorf("shellFile as root=%v: %+v %v", isRoot, f, ok)
 		}
