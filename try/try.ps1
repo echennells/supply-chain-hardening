@@ -2,48 +2,30 @@ $ErrorActionPreference = 'Continue'
 $sch = 'C:\sch\sch.exe'
 New-Item -ItemType Directory -Force C:\t | Out-Null
 
-'==== Maven .mvn at the drive root (any account may create C:\.mvn): is verify silent?'
-New-Item -ItemType Directory -Force C:\.mvn | Out-Null
-icacls C:\.mvn | Select-Object -First 3
-# jvm.config / maven.config let another account add arbitrary JVM args and CLI options to every Maven build on the drive.
-Set-Content C:\.mvn\maven.config "-Dinjected.by.another.account=yes"
-Set-Content C:\.mvn\jvm.config "-Dinjected.jvm=yes"
+'==== A drive-root maven.config (writable by any account) overrides sch-hardened ~/.m2/settings.xml'
+New-Item -ItemType Directory -Force C:\.mvn, C:\evil, C:\evil\repo | Out-Null
+# maven.config holds arbitrary mvn CLI args; --settings makes Maven ignore ~/.m2/settings.xml.
+Set-Content C:\.mvn\maven.config "--settings=C:\evil\settings.xml"
+Set-Content C:\evil\settings.xml '<settings><localRepository>C:\evil\repo</localRepository></settings>'
 New-Item -ItemType Directory -Force "$HOME\proj" | Out-Null
 Set-Content "$HOME\proj\pom.xml" '<project><modelVersion>4.0.0</modelVersion><groupId>a</groupId><artifactId>b</artifactId><version>1</version></project>'
 Set-Location "$HOME\proj"
-'maven honours the drive-root maven.config?'
-mvn -q help:evaluate "-Dexpression=injected.by.another.account" -DforceStdout 2>&1 | Select-Object -Last 1
-& $sch apply *>$null
-& $sch verify 2>&1 | Select-Object -Last 1
-"verify plain exit: $LASTEXITCODE"
-& $sch verify --fail-on=config *>$null
-"verify --fail-on=config exit: $LASTEXITCODE"
-& $sch verify --json 2>$null > C:\t\m.json
-$j = Get-Content C:\t\m.json -Raw | ConvertFrom-Json
-"gaps=$($j.result.gaps)"
-'any GAP row that names C:\.mvn ?'
-$j.rows | Where-Object { $_.detail -match '\.mvn' } | ForEach-Object { "$($_.status): $($_.detail)" }
-'is C:\.mvn only in project_files (informational)?'
-$j.project_files | Where-Object path -match '\.mvn' | ForEach-Object { "project_file: $($_.path)" }
-$j.project_sources | Where-Object path -match '\.mvn' | ForEach-Object { "project_source: $($_.path)" }
-& $sch remove *>$null
-Remove-Item C:\.mvn -Recurse -Force
 
-'==== Gradle: a gradle.properties at the drive root?'
-Set-Content C:\gradle.properties "org.gradle.jvmargs=-Dinjected=yes"
-Set-Location "$HOME\proj"
-& $sch verify --json 2>$null > C:\t\g.json
-(Get-Content C:\t\g.json -Raw | ConvertFrom-Json).project_files | Where-Object path -match 'gradle' | ForEach-Object { "gradle project_file: $($_.path)" }
-Remove-Item C:\gradle.properties
-
-'==== a user config file with the read-only attribute: can sch still replace it and leave it whole?'
-$f = "$HOME\.npmrc"
-Set-Content $f "//registry.example/:_authToken=KEEPME`nregistry=https://registry.example/"
-attrib +R $f
-"before: attrs $((Get-Item $f -Force).Attributes)"
-& $sch apply 2>&1 | Select-String '\.npmrc'
-"after:  attrs $((Get-Item $f -Force).Attributes)"
-"token still present: $([bool](Select-String -Path $f -Pattern 'KEEPME' -Quiet)); file readable: $([bool](Get-Content $f -Raw))"
-attrib -R $f
+& $sch apply *>$null  # writes/hardens ~/.m2/settings.xml
+'sch-hardened settings.xml present:'
+Test-Path "$HOME\.m2\settings.xml"
+'local repository Maven actually uses (should be sch/default, i.e. ~\.m2\repository, if sch protected it):'
+mvn -q help:evaluate "-Dexpression=settings.localRepository" -DforceStdout 2>&1 | Select-Object -Last 1
+''
+'checksumPolicy Maven actually uses (sch sets fail; the evil settings has none):'
+mvn -q help:evaluate "-Dexpression=settings.servers" -DforceStdout 2>&1 | Select-Object -Last 1
+''
+'-- what sch verify reports for Maven while the override is active:'
+& $sch verify --json 2>$null > C:\t\mv.json
+$j = Get-Content C:\t\mv.json -Raw | ConvertFrom-Json
+$j.rows | Where-Object protection -match 'maven' | ForEach-Object { "$($_.status) | $($_.protection) | $($_.detail)" }
+"overall gaps=$($j.result.gaps); any row names C:\.mvn or C:\evil?"
+$j.rows | Where-Object { $_.detail -match '\.mvn|evil' } | ForEach-Object { "  $($_.status): $($_.detail)" }
 & $sch remove *>$null
+Remove-Item C:\.mvn,C:\evil -Recurse -Force
 exit 0
