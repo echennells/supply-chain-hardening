@@ -1,18 +1,20 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
+	filepath "path"
 	"runtime"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 func TestPythonSiteFileTrust(t *testing.T) {
+	testfs.NotOnWindows(t, "the bits of a mode change no access list there (TestProgramsOnWindows in internal/trust)")
 	base := t.TempDir()
 	if err := os.Mkdir(filepath.Join(base, "env"), 0o755); err != nil {
 		t.Fatal(err)

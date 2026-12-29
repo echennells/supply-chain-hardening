@@ -73,34 +73,45 @@ the owner and the access list for that. The system, the Administrators group,
 TrustedInstaller and the domain's administrators count as root does elsewhere.
 A file that the Administrators group owns counts as the account's own if the
 account is a member.
+The top folder of a drive can belong to NETWORK SERVICE too, because Windows
+gives it the drives that `Format-Volume` formats.
 
 A new folder directly in `C:\` can be changed by every account. If a tool is
 installed in one, for example `C:\Python314` or `C:\tools`, `apply` does not
-start it. The same goes for a folder in which others can only add files, as in
-most new ones below `C:\ProgramData`: a program loads files that lie beside it.
-pip and uv can then get their wait as a fixed date, and `apply` says so.
+start it. pip and uv can then get their wait as a fixed date, and `apply` says so.
 `verify` does ask such a tool, because your terminal would run it too. A new
 folder at the top of a second drive is open to every account as well. If
 `CARGO_HOME` names one, `apply` refuses and changes nothing.
-
-`sch` follows a junction or a symbolic link only if no other account made it or
-can change it.
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list.
 What `sch` writes belongs to your account, also where the file belonged to the
 Administrators group before. It stays hidden or read-only if it was.
 
-## If sch is ended in the middle
+## Other drives
 
-After Ctrl+C or when its window is closed, `sch` finishes the step it is at and
-saves its record. If it is ended from the Task Manager, each file is still the
-old one or the new one, but the record is not complete. The file
-`.sch-apply-pending` in your home folder then stays, and `apply` and `remove`
-refuse until you have
-[put things in order](README.md#design-principle-for-safe-removal). The old files are
-in the private copies beside the new ones. The next `apply` or `remove` that
-works again deletes the unfinished files, whose names start with `.sch-tmp-`.
+A home folder, or a folder that `CARGO_HOME`, `APPDATA` and the like name, can lie
+on another drive:
+
+| Place | What `sch` does |
+|---|---|
+| NTFS or ReFS, a Dev Drive, a drive letter of `subst`, a volume in a folder such as `C:\mnt` | as on `C:` |
+| A drive letter for a network share (`Z:`) | as on `C:`, while the share is there |
+| A drive without permissions (FAT32, exFAT) | A home folder or a tool's folder: `apply` is refused, says why and changes nothing. If only `HOME` is there, `apply` leaves out the settings that would go there and says so |
+| `\\server\share` | As the home folder (`USERPROFILE`): `sch` is refused and says why. In any other variable: `apply` leaves out the settings that would go there and says so, and `verify` shows a GAP for the tools that look there |
+
+If a share is away when you run `sch remove`, it says which files it could not
+reach. Run it again when the share is back.
+
+If a company puts home folders on a drive (`HOMEDRIVE` and `HOMEPATH`), git
+reads its settings there. The package managers use `%USERPROFILE%`. `sch` does
+the same.
+
+You can start `sch.exe` from any of these places, and work on projects there.
+`verify` names the settings of a project on each of them but one: in a folder on
+`\\server\share` it says that it did not look for a project. Give the share a drive
+letter to have it looked at. The folder of a cache (`UV_CACHE_DIR`,
+`NPM_CONFIG_CACHE`, `PIP_CACHE_DIR`) can be on any drive.
 
 ## What verify looks at besides
 
@@ -133,10 +144,10 @@ the value and not only the file, so it shows a GAP there.
 - Settings for all accounts, and variables such as `COMPOSER_SKIP_SCRIPTS`.
   The row "composer lifecycle scripts blocked" is therefore a GAP.
 - Podman's settings.
-- Settings of tools whose folder, `%APPDATA%` or `%LOCALAPPDATA%`, is on a network
-  share. `apply` leaves them out and says so, and `verify` shows a GAP.
-- Checks on Windows 10, on a home folder on a network share and on a drive
-  without access lists (FAT, exFAT).
+- Files on `\\server\share` without a drive letter, and a home folder on a drive
+  without permissions (FAT32, exFAT). See [Other drives](#other-drives).
+- Checks on Windows 10, and on a share of another machine: the tests make theirs
+  on the machine itself.
 
 ## Tests
 
