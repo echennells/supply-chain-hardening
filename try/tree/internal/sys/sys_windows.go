@@ -106,7 +106,6 @@ const (
 	ENOTDIR     = syscall.ENOTDIR
 	ENOTEMPTY   = syscall.ENOTEMPTY
 	ENOTSUP     = syscall.ENOTSUP
-	ENXIO       = syscall.ENXIO
 	EPERM       = syscall.EPERM
 	EWOULDBLOCK = syscall.EWOULDBLOCK
 )
@@ -178,10 +177,6 @@ func asUnix(err error) error {
 		number = ENOTEMPTY
 	case windows.ERROR_INVALID_NAME, windows.ERROR_BAD_PATHNAME:
 		number = EINVAL
-	case windows.ERROR_BAD_NETPATH, windows.ERROR_BAD_NET_NAME, windows.ERROR_NETNAME_DELETED, windows.ERROR_DEV_NOT_EXIST, windows.ERROR_UNEXP_NET_ERR,
-		windows.ERROR_NO_NET_OR_BAD_PATH, windows.ERROR_NETWORK_UNREACHABLE, windows.ERROR_HOST_UNREACHABLE, windows.ERROR_CONNECTION_REFUSED,
-		windows.ERROR_CONNECTION_UNAVAIL, windows.ERROR_SEM_TIMEOUT, windows.ERROR_NOT_READY:
-		number = ENXIO // the letter is there, the share or the disk is not
 	}
 	switch status {
 	case windows.STATUS_DELETE_PENDING:
