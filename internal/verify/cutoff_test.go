@@ -19,6 +19,7 @@ import (
 // is too young, and one that nobody can have got at a login are graded as
 // before. The clock is 2026-12-08 12:00 UTC and the wait 48 hours.
 func TestCutoffCountedAtLogin(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	const gate, layer = "pip native age gate", "env layer propagation"
 	const today, lastWeek = "2026-12-06T00:00:00Z", "2026-11-29T00:00:00Z"
@@ -117,6 +118,7 @@ func TestRelativeCutoffRefused(t *testing.T) {
 // file. pip lists both without a word on which file each is from. The own file
 // counts, so that is no conflict, and a pip that stops at it is named.
 func TestOwnPipFileOutranksEtc(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	const date, fix = "2026-12-06T00:00:00Z", "sch apply --fixed-cutoff"
 	etcFile, ownFile := root.PipConfigDir+"/pip.conf", "/home/u/.config/pip/pip.conf"

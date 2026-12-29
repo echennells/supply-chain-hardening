@@ -485,7 +485,7 @@ func TestAccounts(t *testing.T) {
 	for text, want := range map[string]uint32{
 		"S-1-5-18": 0, "S-1-5-32-544": 0, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464": 0,
 		"S-1-5-21-1-2-3-500": 0, "S-1-5-21-1-2-3-512": 0, "S-1-5-21-1-2-3-519": 0,
-		"S-1-5-21-1-2-3-1500": Other, "S-1-5-21-1-2-3-513": Other, "S-1-1-0": Other, "S-1-5-32-545": Other, "S-1-5-80-1-2-3-500": Other, "S-1-5-19": Other,
+		"S-1-5-21-1-2-3-1500": Other, "S-1-5-21-1-2-3-513": Other, "S-1-1-0": Other, "S-1-5-32-545": Other, "S-1-5-80-1-2-3-500": Other, "S-1-5-19": Other, "S-1-5-20": Other,
 	} {
 		sid, err := windows.StringToSid(text)
 		if err != nil {
@@ -628,6 +628,11 @@ func TestRootOfDrives(t *testing.T) {
 	defer Close(c)
 	if got := TrueName(c, strings.ToLower(drive)); got != drive {
 		t.Errorf("the drive is %q", got)
+	}
+	// Only there may NETWORK SERVICE own a folder that sch trusts.
+	below := openDir(t, os.Getenv("SystemRoot"))
+	if top, other := onVolume(windows.Handle(c)), onVolume(windows.Handle(below)); top != `\` || !strings.EqualFold(other, os.Getenv("SystemRoot")[2:]) {
+		t.Errorf("the top of the drive is %q, and a folder there %q", top, other)
 	}
 	for _, name := range []string{"Windows", "1", "", "..", "CD"} {
 		if fd, err := Openat(fd, name, O_DIRECTORY|O_NOFOLLOW, 0); !errors.Is(err, ENOENT) {

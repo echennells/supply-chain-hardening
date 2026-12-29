@@ -83,6 +83,7 @@ func TestWindowsVariables(t *testing.T) {
 	usual := map[string]string{
 		"USERPROFILE": "/C/users/ANN", "APPDATA": "/C/Users/ann/AppData/Roaming", "LOCALAPPDATA": "/C/Users/ann/AppData/Local",
 		"HOMEDRIVE": "C:", "HOMEPATH": `\Users\ann`, "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS", "COMPUTERNAME": "x", "HOME": "/C/Users/ann",
+		"TEMP": "/C/Users/ann/AppData/Local/Temp", "TMP": "/C/users/ANN/AppData/Local/Temp",
 	}
 	c, _ := windowsRun(t, usual)
 	for name, v := range usual {
@@ -92,7 +93,7 @@ func TestWindowsVariables(t *testing.T) {
 	}
 	for name, v := range map[string]string{
 		"APPDATA": "/D/x", "LOCALAPPDATA": "/D/x", "USERPROFILE": "/D/x", "HOMEPATH": `\x`, "PATHEXT": ".JS;.COM;.EXE;.BAT;.CMD",
-		"COMSPEC": "/C/x/cmd.exe", "SYSTEMROOT": "/D/Windows", "NODE_OPTIONS": "--require x", "PYTHONUTF8": "x",
+		"COMSPEC": "/C/x/cmd.exe", "SYSTEMROOT": "/D/Windows", "NODE_OPTIONS": "--require x", "PYTHONUTF8": "x", "TEMP": "/C/Temp", "TMP": "/D/x",
 	} {
 		c.env = map[string]string{name: v, "HOMEDRIVE": "C:"}
 		if c.vouchedOnWindows(name, v) {

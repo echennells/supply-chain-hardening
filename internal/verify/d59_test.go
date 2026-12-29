@@ -174,6 +174,7 @@ func TestD59_PrefixAndDestdir(t *testing.T) {
 // COREPACK_ENV_FILE names (relative to the working directory), unless it is
 // "0", so it counts where COREPACK_HOME does.
 func TestD59_CorepackEnvFile(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	yarnRows := []string{"yarn lifecycle scripts blocked", "yarn age gate"}
 	shim := map[string]map[string]string{"yarn.js": zfu3Yarn["yarn"]}
 	files := map[string]string{"/usr/lib/node_modules/corepack/dist/yarn.js": "#!/usr/bin/env node\n", "/work/zzv-e/cp.env": "COREPACK_HOME=/zzv\n"}
@@ -292,10 +293,10 @@ func TestD59_BundleAppConfigStickyDir(t *testing.T) {
 			Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000,
 			Home: "/home/u", JVMHome: "/home/u", WorkDir: "/work/ws", Hostname: "h", Now: fixedNow,
 			Env: map[string]string{"PATH": "/usr/bin", "BUNDLE_APP_CONFIG": "/usr/local/bundle", "BUNDLE_SILENCE_ROOT_WARNING": "1"},
-			RunToolFn: func(bin string, _ []string, args ...string) (string, bool) {
+			RunToolFn: askedBy(func(bin string, _ []string, args ...string) (string, bool) {
 				out, ok := d55Bundle[bin[strings.LastIndex(bin, "/")+1:]][strings.Join(args, " ")]
 				return out, ok
-			},
+			}),
 		})
 		r.Close()
 		if tc.gap {
@@ -392,6 +393,7 @@ func containsStr(s []string, v string) bool {
 // whose tool was not found give no row; any other name is named, value
 // omitted. CONTROL: on b336f3b no such row exists.
 func TestD59_FamilyAllowlist(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	npm := d59NpmPrefix
 	pnpm10 := d59Pnpm("10.34.10")
 	d59FamilyCheck(t, []d59Family{
@@ -454,6 +456,7 @@ func TestD59_FamilyAllowlist(t *testing.T) {
 // directory), and an env layer name, which the propagation row judges
 // whatever its value.
 func TestD59_FamilyOwnValues(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	tools := map[string]map[string]string{"npm-cli.js": d59NpmPrefix["npm"]}
 	files := map[string]string{
 		"/usr/lib/node_modules/npm/bin/npm-cli.js":                        "#!/usr/bin/env node\n",

@@ -174,6 +174,7 @@ const d45Note = " protective variable(s) set to a value at least as strict as th
 // CONTROL: on 00989c8 each of these rows is WEAK, "1 set to a value other
 // than the env layer's (NAME)".
 func TestD45_StricterProtectiveValueIsANote(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	profile, zshenv, want := d45Values(t, func(*render.Settings) {})
 	strict, _ := d45Cases(t, want)
@@ -205,6 +206,7 @@ func TestD45_StricterProtectiveValueIsANote(t *testing.T) {
 // is taken for it.
 // CONTROL: on 00989c8 the true case is WEAK.
 func TestD45_ScriptsOffIsStricter(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	profile, zshenv, want := d45Values(t, func(s *render.Settings) { s.NpmIgnoreScripts = false })
 	if want["NPM_CONFIG_IGNORE_SCRIPTS"] != "false" {
@@ -233,6 +235,7 @@ func TestD45_ScriptsOffIsStricter(t *testing.T) {
 // Kills a comparison that takes a weaker value as stricter. Passes on
 // 00989c8 (every other value was WEAK).
 func TestD45_WeakerOrNotComparableStaysWeak(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	profile, zshenv, want := d45Values(t, func(*render.Settings) {})
 	_, weak := d45Cases(t, want)

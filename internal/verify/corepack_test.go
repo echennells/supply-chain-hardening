@@ -15,6 +15,7 @@ import (
 // Check the environment the shim actually receives, independently of the
 // decision-58 grade for a redirect.
 func TestVerifyCorepackHome(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const off = "/dev/null/corepack"
 	const normal = "/home/u/.cache/node/corepack"
 	const custom = "/cache/zzv"

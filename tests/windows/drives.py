@@ -69,6 +69,11 @@ def tree(*tops):
     """What is in these folders and where Java looks, with the access lists."""
     found = {}
     for top in map(str, (*tops, HOME / ".m2", HOME / ".gradle/init.d")):
+        temp = Path(top, "AppData", "Local", "Temp")  # npm and pip leave something there
+        for left in temp.iterdir() if temp.is_dir() else ():
+            if "sch" in left.name:
+                found[str(left)] = "left by sch"
+            shutil.rmtree(left) if left.is_dir() else left.unlink()
         for folder, _, files in os.walk(top):
             found[folder] = "folder"
             for f in files:
@@ -79,7 +84,8 @@ def tree(*tops):
 
 def same(before, tops, what, below=""):
     before, after = ({k: v for k, v in found.items() if k.startswith(below)} for found in (before, tree(*tops)))
-    check(before == after, what, [f"{k}: {before.get(k)} -> {after.get(k)}" for k in sorted(before.keys() | after.keys()) if before.get(k) != after.get(k)])
+    lines = {name: {f"{k}: {line}" for k, v in tree.items() for line in v.splitlines()} for name, tree in (("gone", before), ("new", after))}
+    check(before == after, what, {"gone": sorted(lines["gone"] - lines["new"]), "new": sorted(lines["new"] - lines["gone"])})
 
 
 def sch(*args, exe=SCH, **more):
@@ -214,7 +220,7 @@ def variables():
     os.makedirs(r"Z:\company")
     for what, drive, path, fine in (("a company's drive", "Z:", r"\company", True), ("a drive that is away", "Q:", "\\", True), ("a drive without permissions", "F:", "\\", False), ("a folder that is not there", "C:", r"\none", False)):
         found = rows(**{**more, "HOMEDRIVE": drive, "HOMEPATH": path})[1]
-        lower = [r for r in found if (usual[r]["status"], found[r]["status"]) == ("OK", "WEAK")]
+        lower = [r for r in usual if (usual[r]["status"], found[r]["status"]) == ("OK", "WEAK")]
         check(bool(lower) != fine, f"HOMEDRIVE on {what} {'lowers no row' if fine else 'lowers rows'}", lower)
     check(sch("remove", **more)[0] == 0, "remove ends well")
 
@@ -242,7 +248,7 @@ def folders():
         before = tree(home, top + "tools")
         code, out = sch("apply", **{**more, **there})
         check(code == 0, f"tools' folders on {name}: apply ends well", out)
-        for f in (r"CARGO_HOME\config.toml", r"GRADLE_USER_HOME\init.d\supply-chain-security.gradle", r"XDG_CONFIG_HOME\pnpm\config.yaml", r"APPDATA\pip\pip.ini"):
+        for f in (r"CARGO_HOME\config.toml", r"GRADLE_USER_HOME\init.d\supply-chain-security.gradle", r"XDG_CONFIG_HOME\pnpm\config.yaml", r"APPDATA\uv\uv.toml", r"APPDATA\go\env"):
             check(Path(top, "tools", f).is_file(), f"tools' folders on {name}: {f} is written", out)
         found = rows(**{**more, **there})[1]
         # sch does not vouch for a session with these variables, so no row is OK.

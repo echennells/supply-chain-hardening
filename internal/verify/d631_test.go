@@ -389,6 +389,7 @@ func d631Prep(tr *testfs.Tree) {
 // there.) CONTROL: on 4645c54 the redirect row names TMPDIR (pam_tmpdir's
 // directory) and PYTHONSTARTUP.
 func TestD631_VouchedSessionStaysOK(t *testing.T) {
+	testfs.NotOnWindows(t, "the account's folder for temporary files is another one there (TestWindowsVariables)")
 	s := d631All(t)
 	s.prep = d631Prep
 	s.files["/home/u/.config/.bunfig.toml"] = s.files["/home/u/.bunfig.toml"]
@@ -459,6 +460,9 @@ func TestD631_VouchedValuesOnly(t *testing.T) {
 		{"GIT_ASKPASS", "/work/ws/zzv-askpass.sh"}, {"XDG_CONFIG_HOME", "/work/zzv-config"}, {"SHELL", "/home/u/zzv-sh"},
 		{"ZDOTDIR", "/work/zzv"}, {"HOME", "/work/zzv-home"},
 	} {
+		if goosWindows && tc.name == "HOME" {
+			continue // a variable of Git Bash there, which each query gets too
+		}
 		rep, _ := d631Run(t, d631With(s, map[string]string{tc.name: tc.val}))
 		// A file row names the file it read (ZFU2f-9), so a config
 		// directory's path is shown; no other value is.
@@ -644,6 +648,7 @@ func TestD631_NamedAndSwitchedNames(t *testing.T) {
 // directory of the user's directly in sticky /tmp is. CONTROL: on 4645c54
 // the redirect row names TMPDIR for both.
 func TestD631_PamTmpdir(t *testing.T) {
+	testfs.NotOnWindows(t, "the account's folder for temporary files is another one there (TestWindowsVariables)")
 	s := d631All(t)
 	s.prep = func(tr *testfs.Tree) {
 		d631Prep(tr)
@@ -1007,7 +1012,7 @@ func TestD631_ShimByWhatItIs(t *testing.T) {
 // GOTOOLCHAIN=local is gone), so only the clean spelling is the default.
 // CONTROL: on 4645c54 both go rows stay OK for the "/" forms.
 func TestD631_FileValuedExactly(t *testing.T) {
-	own := "/home/u/.config/go/env"
+	own := fixturePath("/home/u/.config/go/env")
 	if goosDarwin {
 		own = "/home/u/Library/Application Support/go/env"
 	}
@@ -1037,6 +1042,7 @@ func TestD631_FileValuedExactly(t *testing.T) {
 // result; pip 24 and 25 take any value not blank. CONTROL: on 4645c54 the
 // Poetry cases are the other way round, and the darwin pip case is silent.
 func TestD631_EachToolsPlatformdirs(t *testing.T) {
+	testfs.NotOnWindows(t, "the tools ask Windows for these folders and not the XDG variables")
 	home := "/home/u"
 	for _, tc := range []struct {
 		label string

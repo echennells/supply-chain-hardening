@@ -233,6 +233,7 @@ func TestD83_ProjectAsksForAnOlderPnpm(t *testing.T) {
 // its own (CHECKED, Corepack 0.36.0), for npm too. CONTROL: a tool that is no
 // link of Corepack.
 func TestD83_CorepackStartsAnOlderOne(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const p10, n12 = "pnpm 10.34.10", "npm 12.2.3"
 	pm := func(v string) string { return `{"packageManager":"` + v + `"}` }
 	dev := func(name, v string) string {

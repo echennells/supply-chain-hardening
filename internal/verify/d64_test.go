@@ -5,6 +5,8 @@ package verify
 import (
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // Round 2E-zshenv-followup2-8: decision 64 (nothing silent) and review 7's
@@ -83,6 +85,7 @@ func d64Env(base map[string]string, kv ...string) map[string]string {
 // pip 24.3.1 while verify said OK). The row says verify asked the release
 // the manager picks by default. Set elsewhere, or at its default, it is not.
 func TestD64_VersionSelectors(t *testing.T) {
+	testfs.NotOnWindows(t, "the managers have other folders there and .cmd files for shims")
 	npmShim, npmPath := d64Shim("/home/u/.nodenv/shims", "npm")
 	pyShim, pyPath := d64Shim("/home/u/.pyenv/shims", "python3")
 	rbShim, rbPath := d64Shim("/home/u/.rbenv/shims", "bundle")
@@ -127,6 +130,7 @@ func TestD64_VersionSelectors(t *testing.T) {
 // yarn, a pnpm before 12 or a Corepack shim is found; /tmp and macOS's
 // per-user temporary directory are no redirect.
 func TestD64_NodeCompileCache(t *testing.T) {
+	testfs.NotOnWindows(t, "the account's folder for temporary files is another one there (TestWindowsVariables)")
 	d64Check(t, []d64Case{
 		{label: "NODE_COMPILE_CACHE", tools: d59NpmPrefix, env: map[string]string{"NODE_COMPILE_CACHE": "/work/zzv"}, row: d64Redirect, named: []string{"NODE_COMPILE_CACHE"}},
 		{label: "TMPDIR, npm", tools: d59NpmPrefix, env: map[string]string{"TMPDIR": "/work/zzv"}, row: d64Redirect, named: []string{"TMPDIR"}},
@@ -149,6 +153,7 @@ func TestD64_NodeCompileCache(t *testing.T) {
 // they are not the tool's default, and only while that tool is found. The
 // golang images' GOPATH=/go is named.
 func TestD64_Locations(t *testing.T) {
+	testfs.NotOnWindows(t, "the tools ask Windows for these folders and not the XDG variables")
 	gotool := map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}
 	poetry := map[string]map[string]string{"poetry": {"--no-plugins --version": "Poetry (version 2.5.3)\n"}}
 	uv := map[string]map[string]string{"uv": {"--version": "uv 0.13.15\n"}}
@@ -251,7 +256,7 @@ func TestD64_Switches(t *testing.T) {
 // was right there); the darwin case is the fix, run by the macOS CI.
 func TestD64_GoenvDefault(t *testing.T) {
 	gotool := map[string]map[string]string{"go": {"env GOTOOLCHAIN": "local", d60GoEnvArgs: d60GoEnvOut}}
-	own, other := "/home/u/.config/go/env", "/home/u/Library/Application Support/go/env"
+	own, other := fixturePath("/home/u/.config/go/env"), "/home/u/Library/Application Support/go/env"
 	if goosDarwin {
 		own, other = other, own
 	}
@@ -293,6 +298,7 @@ func TestD64_PlatformdirsStrip(t *testing.T) {
 // switch like any other value. CONTROL: passes on 890fd24 too (it pins the
 // behaviour the mutant changed).
 func TestD64_EmptyCorepackHome(t *testing.T) {
+	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	rep := d58Run(t, d60PnpmShim.tools, map[string]string{"COREPACK_HOME": ""}, d60PnpmShim.files, d60PnpmShim.links)
 	for _, p := range pnpmRows {
 		if r := zfu3Row(rep, p); r.Status != StatusGAP || !invNames(r.Detail, "COREPACK_HOME") {

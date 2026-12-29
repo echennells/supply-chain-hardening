@@ -10,7 +10,9 @@
 // access list of a file mean:
 //
 //   - uid 0 is the system: SYSTEM, the Administrators group, TrustedInstaller.
-//     An administrator can change everything, as root can.
+//     An administrator can change everything, as root can. The top of a drive
+//     that belongs to NETWORK SERVICE counts too: Windows formats a drive as
+//     this account (Format-Volume, MEASURED).
 //   - uid Self is the account that runs sch. A file of the Administrators
 //     group is its own where it is a member: Windows gives that group what a
 //     member makes in a window opened as administrator.
@@ -463,6 +465,10 @@ func ownerOf(sid *windows.SID) uint32 {
 	return uidOf(sid)
 }
 
+// formattedBy reports whether sid is NETWORK SERVICE, as which Windows formats
+// drives. Nothing else of this account counts as the system's.
+func formattedBy(sid *windows.SID) bool { return sid.String() == "S-1-5-20" }
+
 // uidOf says who sid is.
 func uidOf(sid *windows.SID) uint32 {
 	if own, err := account(); err == nil && sid.Equals(own) {
@@ -599,7 +605,11 @@ func rights(h windows.Handle, dir bool) (uid, perm uint32, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	return ownerOf(owner), permissions(mask, dir), nil
+	uid = ownerOf(owner)
+	if uid == Other && dir && formattedBy(owner) && onVolume(h) == `\` {
+		uid = 0
+	}
+	return uid, permissions(mask, dir), nil
 }
 
 // newEntry is the owner and the list of a new entry in the folder dirfd: the
@@ -963,17 +973,10 @@ func TrueName(fd int, name string) string {
 	if fd == Root {
 		return name
 	}
-	const nameOnly = 0x4 // VOLUME_NAME_NONE
-	buf := make([]uint16, 1024)
-	n, err := windows.GetFinalPathNameByHandle(windows.Handle(fd), &buf[0], uint32(len(buf)), nameOnly)
-	if err == nil && n > uint32(len(buf)) {
-		buf = make([]uint16, n)
-		n, err = windows.GetFinalPathNameByHandle(windows.Handle(fd), &buf[0], uint32(len(buf)), nameOnly)
-	}
-	if err != nil || n == 0 || n > uint32(len(buf)) {
+	full := onVolume(windows.Handle(fd))
+	if full == "" {
 		return name
 	}
-	full := windows.UTF16ToString(buf[:n])
 	base := full[strings.LastIndexByte(full, '\\')+1:]
 	if base == "" && Drive(name) {
 		return strings.ToUpper(name)
@@ -982,6 +985,21 @@ func TrueName(fd int, name string) string {
 		return base
 	}
 	return name
+}
+
+// onVolume is the path of h without its drive, `\` for the top of one, or "".
+func onVolume(h windows.Handle) string {
+	const nameOnly = 0x4 // VOLUME_NAME_NONE
+	buf := make([]uint16, 1024)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), nameOnly)
+	if err == nil && n > uint32(len(buf)) {
+		buf = make([]uint16, n)
+		n, err = windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), nameOnly)
+	}
+	if err != nil || n > uint32(len(buf)) {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:n])
 }
 
 func FcntlInt(fd uintptr, cmd, arg int) (int, error) {

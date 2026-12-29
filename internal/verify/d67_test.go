@@ -190,7 +190,7 @@ func TestD67_RootSideStaysStrict(t *testing.T) {
 			Home: "/home/u", WorkDir: "/work/ws", Now: fixedNow,
 			Env: map[string]string{"PATH": "/opt/homebrew/bin:/opt/hostedtoolcache/node/22.1.0/x64/bin:/opt/team/bin:/usr/local/bin:/home/u/setup-pnpm/node_modules/.bin:/usr/bin"},
 			RunToolFn: func(bin string, _ []string, _ ...string) (string, bool) {
-				ran = append(ran, strings.TrimPrefix(bin, tr.Root))
+				ran = append(ran, fixtureTool(strings.TrimPrefix(bin, tr.Root)))
 				return "", false
 			},
 		})
