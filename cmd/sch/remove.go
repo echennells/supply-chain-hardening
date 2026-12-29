@@ -153,6 +153,12 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
+	if cannotRename(r, euid) {
+		// MEASURED in a distribution that was changed to WSL 1 after the
+		// apply: root's files were taken back, and the person's then refused.
+		fmt.Fprintln(stderr, "sch remove: this kernel cannot rename a file without replacing another one, so sch could take back only a part of its files. This is so in WSL 1. Nothing was changed. If this distribution was in WSL 2 when you ran sch apply, change it back in PowerShell with wsl --set-version NAME 2, and run sch remove then.")
+		return 1
+	}
 
 	hs, err := homeOf(euid)
 	if err != nil {
@@ -466,15 +472,6 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		}
 		if now.Kind != safefs.Regular || !now.Info.SameFile(meta.Info) || now.SHA256 != prev {
 			return refused(errors.New("record changed during removal. Review the installation before retrying"))
-		}
-		if onWindows {
-			dirs := []string{home, recDir}
-			for dest := range rec.Files {
-				if !confineHome || underHome(home, dest) {
-					dirs = append(dirs, filepath.Dir(dest))
-				}
-			}
-			sweepLeftovers(r, pol, dirs)
 		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)

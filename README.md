@@ -53,6 +53,9 @@ does not by itself require this option.
 On Windows `sch` protects the account that runs it. There is no installation for
 all accounts yet. See [sch on Windows](docs/v3/windows.md).
 
+If you also use WSL, install the `sch` of Linux in each distribution too. See
+[sch and WSL](docs/v3/wsl.md).
+
 ## Reading results
 
 - **OK** means the check found the expected protection.
