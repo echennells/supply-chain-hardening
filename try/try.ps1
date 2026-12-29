@@ -1,4 +1,6 @@
 $env:PYTHONUTF8 = '1'
-python -B tests/windows/gaps.py C:\sch\sch.exe 'C:\tools\gaps' npm=11.10.0 pnpm=10.34.10 yarn=1.22.22 pip=26.0 uv=0.9.16
-"RESULT gaps first: exit $LASTEXITCODE"
+python -B tests/windows/roundtrip.py C:\sch\sch.exe
+"RESULT roundtrip: exit $LASTEXITCODE"
+./tests/windows/as-user.ps1 C:\sch\sch.exe
+"RESULT as-user: exit $LASTEXITCODE"
 $global:LASTEXITCODE = 0
