@@ -534,6 +534,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		betweenCheckAndWrite()
 		userRs = nil // Preview outcomes cannot count as changes if marking fails.
 		var complete func() error
+		letGo := func() {}
 		refuse := func(err error) {
 			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
 			userRefused = true
@@ -559,8 +560,22 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
+			// The record goes last. If it could not, sch would not know its own files any more.
+			if d, err := r.OpenDir(f.scopes.recordDir, ex.Policy); err == nil {
+				defer d.Close()
+				if letGo, err = safefs.Hold(d, root.RecordName); err != nil {
+					letGo = func() {}
+					refuse(err)
+					if err := complete(); err != nil {
+						refuse(err)
+					}
+					return
+				}
+				defer letGo()
+			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
+		letGo()
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string

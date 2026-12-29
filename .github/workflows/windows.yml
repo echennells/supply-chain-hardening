@@ -5,6 +5,7 @@ name: Windows (v3)
 # runner's account, an administrator, and of an ordinary one.
 # gaps: sch verify with the real tools, after apply and with weaker settings.
 # sessions: Git Bash, the launcher py, a project with programs of its own.
+# places: links, drives, volumes and access lists that are not the usual ones.
 # store: a Python whose pip can have settings of its own.
 
 on:
@@ -124,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [projects, shells, pythons]
+        part: [projects, shells, elsewhere, pythons]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -143,6 +144,31 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: python -B tests/windows/sessions.py C:\sch\sch.exe $env:PART
+
+  places:
+    name: "unusual places (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+      - name: links, drives, volumes and access lists
+        shell: pwsh
+        run: python -B tests/windows/places.py C:\sch\sch.exe
 
   store:
     name: Python from the Microsoft Store
