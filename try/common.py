@@ -57,3 +57,18 @@ def setup(extra=()):
     no_py = os.pathsep.join(d for d in path.split(os.pathsep) if d.rstrip("\\").lower() != r"c:\windows")
     env["PATH"] = str(newer / "Scripts") + os.pathsep + str(HOME / "programs") + os.pathsep + no_py
     return npm, newer, path, no_py
+
+EARLIER = str(Path(SCH).parent / "earlier.exe")
+def both(what, names, cwd=HOME, long=230, **more):
+    global SCH
+    for label, exe in (("earlier", EARLIER), ("now", SCH)):
+        p = run(exe, "verify", "--json", cwd=cwd, **more)
+        if not p.stdout.startswith("{"): print("no JSON", label, p.stdout[-300:], p.stderr[-300:]); continue
+        for r in json.loads(p.stdout)["rows"]:
+            if r["protection"] in names: print(f"   {label:8}{r['status']:5}{r['protection']}: {r['detail'][:long]}", flush=True)
+def counts(label, cwd=HOME, **more):
+    for name, exe in (("earlier", EARLIER), ("now", SCH)):
+        p = run(exe, "verify", "--json", cwd=cwd, **more)
+        c = {}
+        for r in json.loads(p.stdout)["rows"]: c[r["status"]] = c.get(r["status"], 0) + 1
+        print(f"   {label}: {name:8}{dict(sorted(c.items()))}", flush=True)

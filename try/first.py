@@ -1,6 +1,13 @@
 from common import *
-print("account", cmdline("whoami"), HOME)
-p = run(SCH, "apply"); print(p.returncode, p.stdout[-250:], p.stderr[-300:])
-print(ps(f"Get-Item '{HOME}','{HOME}\\*' -Force | Where-Object PSIsContainer | ForEach-Object {{ $a=$null; try {{ $a = Get-Acl $_.FullName }} catch {{}}; '{{0}}  {{1}}' -f $a.Owner, $_.FullName }}"))
-base = rows()
-show(base, "npm ", "gradle", "pip ")
+print(run(SCH, "apply").returncode)
+own = str(HOME)[3:].replace("\\", "/")
+head("HOME")
+run(SCH, "remove")
+for value in ("/c/" + own, r"Z:\ann", r"C:\Program Files\Common Files", r"C:\Program Files\none", "C:\\", r"C:\Users\Public"):
+    for label, exe in (("earlier", EARLIER), ("now", SCH)):
+        p = run(exe, "apply", HOME=value)
+        lines = [l.strip() for l in (p.stdout + p.stderr).splitlines() if re.search(r"refused  |HOME names|nothing was changed|cannot be written|no permission|denied", l)]
+        print(f"-- HOME={value} {label}: apply {p.returncode}", *lines[:3], sep="\n      ", flush=True)
+        q = run(exe, "remove"); 
+        if q.returncode: print("      remove", q.returncode, q.stdout[-200:])
+print(run(SCH, "apply").returncode)

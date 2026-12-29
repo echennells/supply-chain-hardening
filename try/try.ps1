@@ -1,11 +1,14 @@
 $ErrorActionPreference = 'Continue'
-'=== an ordinary account'
+git fetch -q --depth 1 origin 49f3073c539a6b9295c5400cf6eec7bbff646c86 2>&1 | Out-Null
+git worktree add -q C:\earlier 49f3073c539a6b9295c5400cf6eec7bbff646c86 2>&1 | Out-Null
+Push-Location C:\earlier; $env:CGO_ENABLED = '0'; go build -trimpath -o C:\sch\earlier.exe ./cmd/sch; Pop-Location
+"earlier: $((Get-Item C:\sch\earlier.exe).Length)"
 $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
 $name = 'Plain Test'
 New-LocalUser $name -Password $secret | Out-Null
 Add-LocalGroupMember -Group Users -Member $name
 New-Item -ItemType Directory -Force C:\t | Out-Null
-Copy-Item try\*.py, C:\sch\sch.exe C:\t
+Copy-Item try\*.py, C:\sch\sch.exe, C:\sch\earlier.exe C:\t
 $python = (Get-Command python).Source
 @"
 `$env:PATH = '$($env:PATH -replace "'", "''")'
@@ -25,14 +28,12 @@ function Go([string]$script) {
   Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "`$env:SCRIPT = '$script'; C:\t\go.ps1 *> C:\t\out.txt"
   Get-Content C:\t\out.txt
 }
+'=== an ordinary account'
 Go first.py
-# An administrator puts a folder into the profile of the ordinary account, as a
-# window opened as administrator with another account's password does.
 $p = (Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*Plain*').LocalPath
-"profile: $p"
 New-Item -ItemType Directory "$p\unpacked" | Out-Null
-"owner: $((Get-Acl "$p\unpacked").Owner)"
+foreach ($f in $p, "$p\Downloads", "$p\unpacked") { "$f owner: $((Get-Acl $f).Owner)" }
+(Get-Acl "$p\unpacked").Access | ForEach-Object { "   $($_.IdentityReference) $($_.FileSystemRights)" }
 Go second.py
-'=== the install manager and VS Code, as administrator'
-python -B try/manager.py C:\sch\sch.exe 2>&1
-python -B try/code.py C:\sch\sch.exe 2>&1
+'=== as administrator'
+python -B try/admin.py C:\sch\sch.exe 2>&1
