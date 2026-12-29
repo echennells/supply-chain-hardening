@@ -57,6 +57,7 @@ const (
 	ENOENT      = unix.ENOENT
 	ENOTDIR     = unix.ENOTDIR
 	ENOTSUP     = unix.ENOTSUP
+	ENXIO       = unix.ENXIO
 	ENOTEMPTY   = unix.ENOTEMPTY
 	EPERM       = unix.EPERM
 	EWOULDBLOCK = unix.EWOULDBLOCK
