@@ -168,7 +168,10 @@ check({n: r["status"] for n, r in again.items()} == {n: r["status"] for n, r in 
 # Git Bash can have another home than Windows, and some tools follow it.
 env["HOME"] = str(HOME / "git-bash")
 os.mkdir(env["HOME"])
-check(any(r["status"] == "GAP" and n not in expected for n, r in rows().items()), "a HOME without settings is a gap")
+found = rows()
+show(found)
+if "bundler publish-age gate" not in expected:  # npm also has the settings in its global file
+    check(found["bundler publish-age gate"]["status"] == "GAP", "a HOME without settings is a gap")
 p = sch("apply")
 print("\n".join(l for l in (p.stdout + p.stderr).splitlines() if "git-bash" in l))
 moved = rows()

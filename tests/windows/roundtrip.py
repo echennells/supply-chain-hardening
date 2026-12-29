@@ -6,6 +6,7 @@ that is thrown away. Exit 1 names what was not as it must be.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +62,12 @@ def differences(a, b):
     return [f"{k}: {a.get(k)} -> {b.get(k)}" for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
 
 
+def owned(found):
+    # What sch writes belongs to the account, also where the file belonged to
+    # the group Administrators before. Nothing else about it may change.
+    return {k: (v, re.sub(r"^O:.*?(?=G:)", "O:own ", acl) if acl.startswith(("O:BA", OWN)) else acl) for k, (v, acl) in found.items()}
+
+
 own = b"; mine\r\n//registry.example.test/:_authToken=synthetic\r\nfund=false\r\n"
 if not (HOME / ".npmrc").exists():
     (HOME / ".npmrc").write_bytes(own)
@@ -73,6 +80,9 @@ code, out = sch("apply")
 check(code == 0, "apply ends well")
 check("/C/" not in out, "apply names places as Windows does")
 after = snapshot()
+OWN = re.match(r"O:.*?(?=G:)", next(acl for k, (_, acl) in after.items() if k.endswith("record.json")))[0]
+print("owner of the record:", OWN)
+check(OWN != "O:BA", "what sch makes belongs to the account")
 made = [k for k in after if k not in before]
 print("made:", *made, sep="\n  ")
 check(any(k.endswith("record.json") for k in made), "apply keeps a record")
@@ -82,6 +92,6 @@ code, out = sch("verify", "--verbose")
 check("/C/" not in out, "verify names places as Windows does")
 code, out = sch("remove")
 check(code == 0, "remove ends well")
-left = differences(before, snapshot())
+left = differences(owned(before), owned(snapshot()))
 check(not left, "remove leaves everything as it was" + "".join("\n    " + d for d in left))
 sys.exit(1 if failures else 0)

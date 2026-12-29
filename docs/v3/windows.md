@@ -62,6 +62,8 @@ start it. pip and uv can then get their wait as a fixed date, and `apply` says s
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list.
+What `sch` writes belongs to your account, also where the file belonged to the
+Administrators group before.
 
 ## What verify looks at besides
 
