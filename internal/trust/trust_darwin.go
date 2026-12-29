@@ -346,6 +346,3 @@ func statCtime(fd int) (int64, int64, bool) { return 0, 0, false }
 // GroupMayBeOutsideIDMap: no user namespaces here, so every group number
 // stands for the group it names.
 func GroupMayBeOutsideIDMap(gid uint32) bool { return false }
-
-// mountInfo is for WSL.
-func mountInfo(rootfd int) string { return "" }

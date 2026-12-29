@@ -131,8 +131,7 @@ func TestD68_ToolGatesFindAnyCopy(t *testing.T) {
 // Decision 68's gates stay on the user's side: onPath, the unjudged lookup,
 // is called from runWith, javaHomeJava, uvDateOnly and there (which npm and
 // pnpm decide about the script block, decision 83) alone, javaHomeJava from
-// runWith, firstOnPath, which judges as little, from there and from
-// copiesOfWindows, which runWith calls, and runWith from Run, which returns before it as root
+// runWith, and runWith from Run, which returns before it as root
 // (TestRunAsRootReturnsEmpty).
 func TestD68_GatesOnlyFromRun(t *testing.T) {
 	fset := token.NewFileSet()
@@ -150,7 +149,7 @@ func TestD68_GatesOnlyFromRun(t *testing.T) {
 				}
 				ast.Inspect(fd.Body, func(n ast.Node) bool {
 					if call, ok := n.(*ast.CallExpr); ok {
-						if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "onPath" || id.Name == "javaHomeJava" || id.Name == "runWith" || id.Name == "firstOnPath" || id.Name == "copiesOfWindows") {
+						if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "onPath" || id.Name == "javaHomeJava" || id.Name == "runWith") {
 							if !slices.Contains(callers[id.Name], fd.Name.Name) {
 								callers[id.Name] = append(callers[id.Name], fd.Name.Name)
 							}
@@ -162,11 +161,9 @@ func TestD68_GatesOnlyFromRun(t *testing.T) {
 		}
 	}
 	for name, want := range map[string][]string{
-		"onPath":          {"javaHomeJava", "runWith", "there", "uvDateOnly"},
-		"javaHomeJava":    {"runWith"},
-		"firstOnPath":     {"copiesOfWindows", "there"},
-		"copiesOfWindows": {"runWith"},
-		"runWith":         {"Run"},
+		"onPath":       {"javaHomeJava", "runWith", "there", "uvDateOnly"},
+		"javaHomeJava": {"runWith"},
+		"runWith":      {"Run"},
 	} {
 		got := slices.Sorted(slices.Values(callers[name]))
 		if !slices.Equal(got, want) {
