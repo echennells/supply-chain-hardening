@@ -1,2 +1,6 @@
-python -B tests/windows/gaps.py C:\sch\sch.exe "C:\tools\gaps" npm=11.10.0 pnpm=10.34.10 yarn=1.22.22 pip=26.0 uv=0.9.16
+go test ./internal/winvars -v 2>&1 | Select-Object -Last 20
+go test ./internal/render ./internal/verify ./internal/root 2>&1 | Select-Object -Last 40
+python -B tests/windows/roundtrip.py C:\sch\sch.exe
+"exit $LASTEXITCODE"
+./tests/windows/as-user.ps1 C:\sch\sch.exe
 "exit $LASTEXITCODE"
