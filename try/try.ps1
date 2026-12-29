@@ -1,119 +1,97 @@
+# Second drives, volumes in a folder, and a window without administrator rights.
 $ErrorActionPreference = 'Continue'
+New-Item -ItemType Directory C:\t, C:\t\theirs | Out-Null
+go build -o C:\t\judge.exe ./try/judge
+$j = 'C:\t\judge.exe'
 $h = $env:USERPROFILE
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-function private($d) { icacls $d /inheritance:r /grant:r "*$($sid):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null }
-function rows($what) {
-  $all = (C:\sch\sch.exe verify --json | ConvertFrom-Json).rows
-  $all | Where-Object protection -like "$what*" | ForEach-Object { "   $($_.status) $($_.protection): $($_.detail)" }
-}
-function asksch($dir, $file) {
-  $env:ZZDIR = $dir; $env:ZZFILE = $file
-  & C:\zz\probe.exe '-test.run' Generic '-test.v' | Select-String 'CASE|windows:|sch:' | ForEach-Object Line
-  $env:ZZDIR = ''; $env:ZZFILE = ''
-}
-New-Item -ItemType Directory -Force C:\zz, zzprobe | Out-Null
-Copy-Item try\setrp.py, try\links.py C:\zz
-Copy-Item try\probe_test.go zzprobe\
-go test -c -o C:\zz\probe.exe ./zzprobe/
-"== drives on this machine"
-Get-PSDrive -PSProvider FileSystem | ForEach-Object { "--- $($_.Root)"; icacls $_.Root }
-
-"== how usual tools store a target written with /"
-New-Item -ItemType Directory $h\zzs, $h\zzs\sub | Out-Null
-Set-Content $h\zzs\sub\x.txt 'in sub'
-Push-Location $h\zzs
-python -B C:\zz\links.py $h\zzs
-cmd /c 'mklink mk-file "sub/x.txt"'
-New-Item -ItemType SymbolicLink -Path ps-file -Target 'sub/x.txt' | Out-Null
-foreach ($l in 'py-file', 'mk-file', 'ps-file') { "--- $l"; fsutil reparsepoint query $l | Select-String 'Substitute|Print Name'; asksch '' "$h\zzs\$l" }
-Pop-Location
-
-"== a junction made in C:\ and then moved into the home folder"
-New-Item -ItemType Directory $h\zz-pip-real | Out-Null
-cmd /c mklink /J C:\zzmoveme $h\zz-pip-real
-cmd /c move C:\zzmoveme $h\zz-moved
-"--- the junction in the home folder"; icacls $h\zz-moved /L
-asksch "$h\zz-moved" ''
-
-"== an empty folder where another account may only write attributes"
-New-Item -ItemType Directory C:\zzwa | Out-Null
-private C:\zzwa
-
-"== a folder of one account below a folder in C:\, reached by a subst drive"
-New-Item -ItemType Directory C:\zzopen, C:\zzopen\mine, C:\zzopen\mine\cargo-home | Out-Null
-private C:\zzopen\mine
-cmd /c subst Q: C:\zzopen\mine
-"--- CARGO_HOME by its own name"
-$env:CARGO_HOME = 'C:\zzopen\mine\cargo-home'
-C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zzopen|refus|othing' | Select-Object -First 3
-"--- CARGO_HOME by the subst drive"
-$env:CARGO_HOME = 'Q:\cargo-home'
-C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|Q:|refus'
-rows 'cargo publish'
-$env:CARGO_HOME = ''
-
-"== a second volume"
-@"
-create vdisk file=C:\zz\v.vhdx maximum=128 type=expandable
-select vdisk file=C:\zz\v.vhdx
-attach vdisk
-create partition primary
-format fs=ntfs quick label=zz
-assign letter=V
-"@ | Set-Content C:\zz\dp.txt
-diskpart /s C:\zz\dp.txt | Select-Object -Last 1
-New-Item -ItemType Directory V:\private, V:\private\cargo-home, $h\zzmnt | Out-Null
-private V:\private
-Add-PartitionAccessPath -DriveLetter V -AccessPath "$h\zzmnt"
-"--- CARGO_HOME on the volume mounted in the home folder"
-$env:CARGO_HOME = "$h\zzmnt\private\cargo-home"
-Remove-Item $h\.npmrc -ErrorAction SilentlyContinue
-Get-ChildItem $h\AppData\Roaming\pip, $h\AppData\Roaming\uv -ErrorAction SilentlyContinue | Remove-Item
-C:\sch\sch.exe apply 2>&1 | Select-String 'zzmnt|refus|othing|drive' | Select-Object -First 6
-"   .npmrc written: $(Test-Path $h\.npmrc); uv.toml written: $(Test-Path $h\AppData\Roaming\uv\uv.toml)"
-rows 'cargo publish'
-$env:CARGO_HOME = ''
-"--- the root of the volume with the entry that new folders in C:\ get"
-icacls V:\ /grant '*S-1-5-11:(OI)(CI)M' | Out-Null
-icacls V:\
-"--- V:\private"; icacls V:\private
-asksch 'V:\private' ''
-$env:CARGO_HOME = 'V:\private\cargo-home'
-C:\sch\sch.exe apply 2>&1 | Select-String 'V:|refus|othing' | Select-Object -First 4
-$env:CARGO_HOME = ''
-
-"== the second, ordinary account"
+$own = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser other -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member other
-icacls C:\zzwa /grant 'other:(RA,WA,S)' | Out-Null
-"--- C:\zzwa before, by sch"
-asksch 'C:\zzwa' ''
-$python = (Get-Command python).Source
-@"
-"account: `$(whoami)"
-function try_(`$what, `$do) { try { & `$do; "`$what : done" } catch { "`$what : refused (`$(`$_.Exception.Message))" } }
-New-Item -ItemType Directory C:\zzother | Out-Null
-"--- the junction that lies in the first account's home folder"
-& '$python' -B C:\zz\setrp.py '$h\zz-moved' C:\zzother 40000000
-"--- the empty folder where this account may only write attributes"
-& '$python' -B C:\zz\setrp.py C:\zzwa C:\zzother 100
-"--- the private folder on the second volume, whose root has Modify for every account"
-try_ 'add a file in V:\private' { Set-Content V:\private\x x -ErrorAction Stop }
-try_ 'rename V:\private' { Rename-Item V:\private moved -ErrorAction Stop }
-"--- the folder in C:\ above the subst target"
-try_ 'rename C:\zzopen' { Rename-Item C:\zzopen zzopen-was -ErrorAction Stop }
-New-Item -ItemType Directory C:\zzopen, C:\zzopen\mine, C:\zzopen\mine\cargo-home | Out-Null
-"[alias]``nzzmarker = 'version'" | Set-Content C:\zzopen\mine\cargo-home\config.toml
-"@ | Set-Content C:\zz\other.ps1
-$c = [pscredential]::new("$env:COMPUTERNAME\other", $secret)
-Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\zz -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\zz\other.ps1 *> C:\zz\out.txt'
-Get-Content C:\zz\out.txt
-"--- now, for the first account"
-cmd /c dir /AL $h | Select-String 'zz-moved'
-"--- cargo with CARGO_HOME=Q:\cargo-home, alias that only the other account wrote:"
-$env:CARGO_HOME = 'Q:\cargo-home'
-cargo zzmarker 2>&1
-rows 'cargo publish'
-asksch 'Q:\cargo-home' ''
-cmd /c subst Q: /D
+New-LocalUser second -Password $secret | Out-Null
+Add-LocalGroupMember -Group Users -Member second
+icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
+$c = [pscredential]::new("$env:COMPUTERNAME\second", $secret)
+function Other([string]$command) {
+  Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "$command *> C:\t\out.txt"
+  Get-Content C:\t\out.txt; Remove-Item C:\t\out.txt
+}
+function Sch([string]$what) {
+  "-- $what"
+  C:\sch\sch.exe apply > C:\t\apply.txt 2>&1; $code = $LASTEXITCODE
+  Select-String -Path C:\t\apply.txt -Pattern 'refused|cargo|^sch:|npmrc' | ForEach-Object { "   $($_.Line)" }
+  "   apply: exit $code"
+  if ($code -eq 0) { C:\sch\sch.exe verify | Select-String 'cargo' | ForEach-Object { "   $_" } }
+  C:\sch\sch.exe remove 2>&1 | Select-Object -Last 1 | ForEach-Object { "   $_" }
+}
+$private = @('/inheritance:r', '/grant:r', "*${own}:(OI)(CI)F", '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
+[Environment]::OSVersion.VersionString
+"== a second drive, as Windows formats it"
+New-Item -ItemType Directory C:\vol | Out-Null
+"create vdisk file=C:\vol\a.vhdx maximum=300 type=expandable`nselect vdisk file=C:\vol\a.vhdx`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=second`nassign letter=V" | Set-Content C:\t\d.txt
+diskpart /s C:\t\d.txt | Select-Object -Last 2
+& $j said V:\
+New-Item -ItemType Directory V:\ann | Out-Null; icacls V:\ann @private | Out-Null
+icacls V:\ann /remove:g '*S-1-5-32-544' | Out-Null; icacls V:\ann /grant '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+New-Item -ItemType Directory V:\ann\cargo | Out-Null
+& $j said V:\ann V:\ann\cargo
+$env:CARGO_HOME = 'V:\ann\cargo'
+Sch 'CARGO_HOME in a folder of its own on it'
+"== the same drive, every account may change what lies at its top (the list that many drives have)"
+& $j set V:\ 'D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;AU)(A;OICI;0x1200a9;;;BU)'
+& $j said V:\ V:\ann V:\ann\cargo
+Sch 'CARGO_HOME in a folder of its own on it'
+@'
+foreach ($do in { Rename-Item V:\ann other -ErrorAction Stop }, { Remove-Item V:\ann -Recurse -Force -Confirm:$false -ErrorAction Stop }, { Set-Content V:\ann\cargo\config.toml x -ErrorAction Stop }, { New-Item -ItemType Directory V:\made -ErrorAction Stop }) {
+  try { & $do | Out-Null; "can: $do" } catch { "cannot: $do ($($_.Exception.Message))" }
+}
+'@ | Set-Content C:\t\other.ps1
+"-- what the second account can do"
+Other 'C:\t\other.ps1'
+Remove-Item Env:CARGO_HOME
+"== drives that the machine has"
+Get-PSDrive -PSProvider FileSystem | ForEach-Object { & $j said $_.Root }
+"== .cargo is a volume of its own, mounted in the folder"
+if (Test-Path "$h\.cargo") { Rename-Item "$h\.cargo" .cargo-before }
+New-Item -ItemType Directory "$h\.cargo" | Out-Null
+$v = (mountvol V: /L).Trim(); "volume: $v"
+icacls V:\ @private | Select-Object -Last 1
+mountvol "$h\.cargo" $v
+Sch 'volume in the folder'
+mountvol "$h\.cargo" /D; Remove-Item "$h\.cargo" -Force
+"== .cargo is a junction to the drive"
+cmd /c mklink /J "$h\.cargo" V:\ann\cargo
+Sch 'junction to a drive'
+cmd /c rmdir "$h\.cargo"
+"== the whole profile on a volume of its own, C:\Users\... being where it is mounted"
+$env:CARGO_HOME = "$h\mounted\cargo"
+New-Item -ItemType Directory "$h\mounted" | Out-Null; mountvol "$h\mounted" $v; New-Item -ItemType Directory "$h\mounted\cargo" | Out-Null
+Sch 'CARGO_HOME below such a volume'
+mountvol "$h\mounted" /D; Remove-Item Env:CARGO_HOME
+
+"== a list with entries against the account itself"
+"fund=false" | Set-Content "$h\.npmrc"
+icacls "$h\.npmrc" /deny "*${own}:(W)" | Select-Object -Last 1
+& $j said "$h\.npmrc"
+Sch 'the account may not write its .npmrc'
+& $j said "$h\.npmrc"
+icacls "$h\.npmrc" /reset | Out-Null; Remove-Item "$h\.npmrc" -Force
+"== no list at all on .npmrc"
+"fund=false" | Set-Content "$h\.npmrc"; & $j set "$h\.npmrc" 'D:NO_ACCESS_CONTROL'
+& $j said "$h\.npmrc"
+Sch 'no list'
+& $j said "$h\.npmrc"
+Remove-Item "$h\.npmrc" -Force
+
+"== a window without administrator rights; .npmrc was made with them"
+"fund=false" | Set-Content "$h\.npmrc"; "owner: $((Get-Acl "$h\.npmrc").Owner)"
+@'
+whoami /groups | Select-String 'S-1-5-32-544'
+C:\sch\sch.exe apply > C:\t\basic-apply.txt 2>&1; "apply: exit $LASTEXITCODE"
+Select-String -Path C:\t\basic-apply.txt -Pattern 'refused|^sch:|npmrc' | ForEach-Object { $_.Line }
+C:\sch\sch.exe verify | Select-String 'npm|row' | Select-Object -First 6
+C:\sch\sch.exe remove | Select-Object -Last 2; "remove: exit $LASTEXITCODE"
+'@ | Set-Content C:\t\basic.ps1
+runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -Command C:\t\basic.ps1 *> C:\t\basic.txt; 'end' > C:\t\end.txt"
+foreach ($i in 1..90) { if (Test-Path C:\t\end.txt) { break }; Start-Sleep 2 }
+Get-Content C:\t\basic.txt
+Get-Content "$h\.npmrc"; & $j said "$h\.npmrc"
+exit 0
