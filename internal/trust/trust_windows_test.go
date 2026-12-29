@@ -112,7 +112,8 @@ func TestWhoCanChange(t *testing.T) {
 			t.Fatalf("%s is taken", name)
 		}
 		_, command, _ := strings.Cut(err.Error(), "to see them: ")
-		if want := `icacls "` + unix.Native(own+"/"+name) + `"`; there != strings.HasPrefix(command, want) || !there && command != "" {
+		// The way to it can have another name: %TEMP% is a short one on some machines.
+		if want := `\` + filepath.Base(native) + `\` + name + `"`; there != (strings.HasPrefix(command, `icacls "`) && strings.Contains(command, want)) || !there && command != "" {
 			t.Errorf("%s: %q in %v, want %q: %v", name, command, err, want, there)
 		}
 	}
