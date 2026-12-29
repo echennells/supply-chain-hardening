@@ -14,10 +14,6 @@ const walkDirFlags = unix.O_PATH
 // on the way to an entry, which is judged itself. Nothing is written into one.
 const addOnlyOnWay = true
 
-// linksHaveRights: whoever may write to a junction can lead it elsewhere, and
-// can make one of an empty folder. It still belongs to the one who made it.
-const linksHaveRights = true
-
 const systemName = "the system"
 
 func accountName(uid int) string {
