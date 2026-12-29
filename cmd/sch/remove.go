@@ -426,6 +426,8 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return []report.Result{{Index: 1, Op: "record", Dest: recPath, Outcome: report.Refused, Detail: "cannot write the record directory: " + err.Error()}}, true
 	}
 	prev := meta.SHA256
+	letGo := func() {}
+	defer func() { letGo() }()
 
 	active := xdg
 	if extXDG != "" {
@@ -467,14 +469,10 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		if now.Kind != safefs.Regular || !now.Info.SameFile(meta.Info) || now.SHA256 != prev {
 			return refused(errors.New("record changed during removal. Review the installation before retrying"))
 		}
-		if onWindows {
-			dirs := []string{home, recDir}
-			for dest := range rec.Files {
-				if !confineHome || underHome(home, dest) {
-					dirs = append(dirs, filepath.Dir(dest))
-				}
-			}
-			sweepLeftovers(r, pol, dirs)
+		// The record goes last. If it could not, sch would not know its own files any more.
+		if letGo, err = safefs.Hold(recDirH, root.RecordName); err != nil {
+			letGo = func() {}
+			return refused(err)
 		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
@@ -641,6 +639,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			if merr != nil {
 				rr.Outcome, rr.Detail = report.Refused, merr.Error()
 			} else {
+				letGo()
 				if _, werr := safefs.CreateOrReplace(recDirH, root.RecordName, data, safefs.Options{UID: -1, GID: -1, Mode: userRecordMode, Prev: &prev, InPlace: inPlace}); werr != nil {
 					rr.Outcome, rr.Detail = report.Refused, werr.Error()
 				} else {
@@ -651,6 +650,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		return append(results, rr), true
 	}
 
+	letGo()
 	out, rerr := safefs.RemoveFile(recDirH, root.RecordName, safefs.Options{UID: euid, DryRun: dryRun, Prev: &prev})
 	if rerr != nil {
 		return append(results, report.Result{Index: nextIdx(), Op: "record", Dest: recPath, Outcome: report.Refused, Detail: rerr.Error()}), true

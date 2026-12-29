@@ -410,7 +410,11 @@ func CreateOrReplace(dir *trust.Handle, name string, content []byte, o Options) 
 // its descriptor, and renames it to name (replacing, or not). prev is what was
 // inspected at name when replacing.
 func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, replace bool, prev trust.Info) error {
-	tmp, f, err := createTemp(dir, uint32(o.Mode))
+	like := ""
+	if replace {
+		like = name
+	}
+	tmp, f, err := createTemp(dir, uint32(o.Mode), like)
 	if err != nil {
 		return err
 	}
@@ -431,7 +435,7 @@ func writeAndRename(dir *trust.Handle, name string, content []byte, o Options, r
 		testHookAfterWrite(dir.Fd(), tmp, int(f.Fd()))
 	}
 	if replace {
-		if err := keepRights(dir, name, int(f.Fd())); err != nil {
+		if err := keepRights(dir, name, int(f.Fd()), uint32(o.Mode)); err != nil {
 			return refusal(dir, name, "its access list cannot be kept", err)
 		}
 	}
@@ -539,12 +543,14 @@ var randName = func() string {
 // perm. O_EXCL|O_NOFOLLOW: never one that is there already, and never through
 // a link someone left at the name. A file whose inherited ACL entries reach
 // past perm (macOS, checkNewFile, decision 31) is removed again and refused
-// before anything is written.
-func createTemp(dir *trust.Handle, perm uint32) (string, *os.File, error) {
+// before anything is written. like names the file whose content or place the new
+// one takes, if there is one (asCreated).
+func createTemp(dir *trust.Handle, perm uint32, like string) (string, *os.File, error) {
 	var lastErr error
+	flags := unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL | unix.O_NOFOLLOW | unix.O_CLOEXEC | asCreated(dir, like)
 	for i := 0; i < 8; i++ {
 		name := randName()
-		fd, err := unix.Openat(dir.Fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		fd, err := unix.Openat(dir.Fd(), name, flags, 0o600)
 		if err == nil {
 			if why, cerr := checkNewFile(dir, fd, perm); why != "" {
 				unix.Close(fd)
@@ -988,7 +994,7 @@ func CopyBeside(dir *trust.Handle, name string) (string, error) {
 	if !trust.StatInfo(&st).IsRegular() {
 		return "", refusal(dir, name, "is not a regular file; it is not copied", nil)
 	}
-	tmp, f, err := createTemp(dir, 0o600)
+	tmp, f, err := createTemp(dir, 0o600, name)
 	if err != nil {
 		return "", err
 	}
