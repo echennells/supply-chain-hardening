@@ -1,7 +1,9 @@
-$ErrorActionPreference = 'Continue'
-$env:CGO_ENABLED = '0'
-Copy-Item -Recurse . C:\basetree
-Copy-Item -Recurse -Force try\base\* C:\basetree\
-Push-Location C:\basetree; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\schbase\sch.exe ./cmd/sch; Pop-Location
-Get-ChildItem C:\sch, C:\schbase | Format-Table Name, Length
-python -B try/t4.py
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+go vet ./...
+"vet exit $LASTEXITCODE"
+go test ./cmd/sch ./internal/sys ./internal/probe ./internal/trust ./internal/safefs ./internal/root 2>&1 | Select-Object -Last 60
+"exit $LASTEXITCODE"
+go test -timeout 15m ./internal/verify 2>&1 | Select-Object -Last 60
+"exit $LASTEXITCODE"
