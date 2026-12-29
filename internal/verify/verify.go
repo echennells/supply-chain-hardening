@@ -126,7 +126,8 @@ type runCtx struct {
 	// pendingShims tracks discovered shims by host path until the first query.
 	pendingShims map[string]string
 	// Decision 66 (shellpath.go): the session's PATH as the shell searches
-	// it (cwdPath: an entry is empty, relative or has ".."), the project
+	// it (cwdPath: an entry is empty, relative or has "..", or on Windows
+	// leads to another machine), the project
 	// directories seen, and why verify did not ask each tool it did not ask.
 	pathEntries []pathEntry
 	cwdPath     bool

@@ -1948,8 +1948,13 @@ def cmd_mutate(a):
             s = fh.read()
         if s.count(old) != 1:
             raise SystemExit("mutate %s: %s: the text to replace is there %d times" % (a.name, f, s.count(old)))
+        # The program's own unix is internal/sys, which has only what it needs.
+        s = s.replace(old, new.replace("unix.", "xunix."))
+        for used, line in (("os.", '\t"os"\n'), ("unix.", '\txunix "golang.org/x/sys/unix"\n')):
+            if used in new and line not in s:
+                s = s.replace("import (\n", "import (\n" + line, 1)
         with open(p, "w") as fh:
-            fh.write(s.replace(old, new))
+            fh.write(s)
     print("mutant %s in %s" % (a.name, a.dst))
 
 

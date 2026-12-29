@@ -109,9 +109,8 @@ var (
 	betweenCheckAndWrite = func() {}
 )
 
-// sch names: "sch" or a release file name such as sch-linux-amd64, also with the
-// number that a browser gives to a second download: "sch-windows-amd64 (1).exe".
-var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?( ?\([0-9]+\)(\.exe)?)?$`)
+// sch names: "sch" or a release file name such as sch-linux-amd64.
+var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?$`)
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	argv0 := "sch"
@@ -1364,11 +1363,13 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
-	otherHome := ""
+	otherHome, awayHome := "", pr.Places.HomeAway
 	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
-		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
-		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
-	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
+	}
+	if awayHome != "" {
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
+	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
 		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}
