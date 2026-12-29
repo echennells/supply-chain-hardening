@@ -14,22 +14,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const aVolume = "Volume{0c5b2a40-1f3e-4d5a-9b61-7e2f00112233}"
-
 // A path that sch takes for a full one is the one that Windows' own rules give, has
 // no step upwards left in it, and comes back the same.
 func FuzzPaths(f *testing.F) {
-	for _, p := range []string{`C:\Users\ann`, `c:/x/../../y/.`, `C:\`, `C:`, `C:x`, `\\server\share\x`, `\\?\C:\x`, `\??\C:\x`, `/C/x`, `C:\a\\b/`, `C:\a:b`, `C:\x \. .\y.`, `\\?\` + aVolume, `\\?\` + aVolume + `\a\b`, `\\?\` + aVolume + `\a\..\b/c\\`, "D:\\\xff\\\xed\xa0\x80"} {
+	for _, p := range []string{`C:\Users\ann`, `c:/x/../../y/.`, `C:\`, `C:`, `C:x`, `\\server\share\x`, `\\?\C:\x`, `\??\C:\x`, `/C/x`, `C:\a\\b/`, `C:\a:b`, `C:\x \. .\y.`, "D:\\\xff\\\xed\xa0\x80"} {
 		f.Add(p)
 	}
 	f.Fuzz(func(t *testing.T, p string) {
 		own := FromNative(p)
-		if own != p && strings.HasPrefix(p, `\\?\`) {
-			if strings.TrimSuffix(Native(own), `\`) != strings.TrimSuffix(p, `\`) || path.Clean(own) != own || !volume.MatchString(strings.SplitN(own, "/", 3)[1]) {
-				t.Errorf("FromNative(%q) = %q, which is %q to Windows", p, own, Native(own))
-			}
-			return
-		}
 		full := len(p) > 2 && Drive(p[:1]) && p[1] == ':' && os.IsPathSeparator(p[2])
 		if !full {
 			if own != p {

@@ -40,8 +40,6 @@ import (
 const (
 	Self  = 1000
 	Other = 65534
-	// NoOwners is the owner of all on a drive that keeps none, such as FAT32 and exFAT.
-	NoOwners = 65533
 )
 
 // Root is the descriptor of "/". Handles are multiples of four.
@@ -170,38 +168,22 @@ func Drive(name string) bool {
 	return len(name) == 1 && (name[0] >= 'A' && name[0] <= 'Z' || name[0] >= 'a' && name[0] <= 'z')
 }
 
-// volume is the name of a volume that lies in a folder and has no letter, as a Dev
-// Drive can. It is an entry of "/" too.
-var volume = regexp.MustCompile(`^Volume\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`)
-
 // Native is the way Windows writes a path of sch. Anything else stays as it is.
 func Native(p string) string {
-	if len(p) < 2 || p[0] != '/' {
+	if len(p) < 2 || p[0] != '/' || !Drive(p[1:2]) || len(p) > 2 && p[2] != '/' {
 		return p
 	}
-	name, rest, _ := strings.Cut(p[1:], "/")
-	switch rest = `\` + strings.ReplaceAll(rest, "/", `\`); {
-	case Drive(name):
-		return name + ":" + rest
-	case volume.MatchString(name):
-		return `\\?\` + name + rest
+	rest := p[2:]
+	if rest == "" {
+		rest = "/"
 	}
-	return p
+	return p[1:2] + ":" + strings.ReplaceAll(rest, "/", `\`)
 }
 
 // FromNative is sch's way to write a full path of Windows: a drive letter, a
-// colon and a slash of either kind, or the name of a volume. Anything else,
-// such as a path on another machine, stays as it is, and no rule of sch takes
-// it for a full path.
+// colon and a slash of either kind. Anything else, such as a path on another
+// machine, stays as it is, and no rule of sch takes it for a full path.
 func FromNative(p string) string {
-	if rest, ok := strings.CutPrefix(p, `\\?\`); ok { // Windows takes such a path as it is written
-		name, rest, _ := strings.Cut(rest, `\`)
-		own := strings.TrimSuffix("/"+name+"/"+strings.ReplaceAll(rest, `\`, "/"), "/")
-		if volume.MatchString(name) && !strings.Contains(rest, "/") && path.Clean(own) == own {
-			return own
-		}
-		return p
-	}
 	if len(p) < 3 || !Drive(p[:1]) || p[1] != ':' || p[2] != '\\' && p[2] != '/' {
 		return p
 	}
@@ -209,7 +191,7 @@ func FromNative(p string) string {
 }
 
 // inText is a path of sch in a text: up to a space or a sign that ends it.
-var inText = regexp.MustCompile(`(^|[\s"'(=:,])/([A-Z]|Volume\{[0-9A-Fa-f-]{36}\})(/[^\s"'(),:;]*)`)
+var inText = regexp.MustCompile(`(^|[\s"'(=:,])/([A-Z])(/[^\s"'(),:;]*)`)
 
 // Text writes the paths in a text as Windows does.
 func Text(s string) string { return text(s, `\`) }
@@ -220,11 +202,7 @@ func JSONText(s string) string { return text(s, `\\`) }
 func text(s, slash string) string {
 	return inText.ReplaceAllStringFunc(s, func(m string) string {
 		g := inText.FindStringSubmatch(m)
-		top := g[2] + ":"
-		if len(g[2]) > 1 {
-			top = slash + slash + "?" + slash + g[2]
-		}
-		return g[1] + top + strings.ReplaceAll(g[3], "/", slash)
+		return g[1] + g[2] + ":" + strings.ReplaceAll(g[3], "/", slash)
 	})
 }
 
@@ -268,10 +246,10 @@ func ntOpen(dir windows.Handle, name string, access, disposition, options uint32
 // openBelow is ntOpen for one entry of a folder, of "/" too.
 func openBelow(dirfd int, name string, access, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (int, error) {
 	if dirfd == Root {
-		if !Drive(name) && !volume.MatchString(name) || disposition != windows.FILE_OPEN {
+		if !Drive(name) || disposition != windows.FILE_OPEN {
 			return -1, fail(ENOENT, "no such drive")
 		}
-		return ntOpen(0, `\??\`+strings.TrimPrefix(Native("/"+name), `\\?\`), access, disposition, options, nil)
+		return ntOpen(0, `\??\`+name+`:\`, access, disposition, options, nil)
 	}
 	if err := checkName(name); err != nil {
 		return -1, err
@@ -293,7 +271,7 @@ func Open(p string, flags int, mode uint32) (int, error) {
 	if native == p || flags&O_CREAT != 0 {
 		return -1, fail(ENOENT, "not a full path on Windows")
 	}
-	fd, err := ntOpen(0, `\??\`+strings.TrimPrefix(native, `\\?\`), look|windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE, windows.FILE_OPEN, directory(flags), nil)
+	fd, err := ntOpen(0, `\??\`+native, look|windows.FILE_LIST_DIRECTORY|windows.FILE_TRAVERSE, windows.FILE_OPEN, directory(flags), nil)
 	return noLink(fd, flags, err)
 }
 
@@ -573,20 +551,17 @@ func rights(h windows.Handle, dir bool) (uid, perm uint32, err error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
-			return NoOwners, permissions(windows.GENERIC_ALL, dir), nil
+			return Other, permissions(windows.GENERIC_ALL, dir), nil // a file system without owners
 		}
 		return 0, 0, asUnix(err)
 	}
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil {
-		return NoOwners, permissions(windows.GENERIC_ALL, dir), nil
+		return Other, permissions(windows.GENERIC_ALL, dir), nil
 	}
 	acl, _, err := sd.DACL()
 	if err != nil {
 		acl = nil // none
-	}
-	if acl == nil && owner.String() == "S-1-1-0" {
-		return NoOwners, permissions(windows.GENERIC_ALL, dir), nil // what Windows says for FAT32 and exFAT (MEASURED)
 	}
 	mask, err := others(acl, here)
 	if err != nil {
@@ -885,8 +860,6 @@ func Readlinkat(dirfd int, name string, buf []byte) (int, error) {
 	switch plain := strings.TrimPrefix(target, `\??\`); {
 	case !relative && FromNative(plain) != plain:
 		target = FromNative(plain)
-	case !relative && FromNative(`\\?\`+plain) != `\\?\`+plain:
-		target = FromNative(`\\?\` + plain)
 	case relative && !strings.HasPrefix(target, `\`) && !strings.Contains(target, ":"):
 		target = strings.ReplaceAll(target, `\`, "/")
 	default:

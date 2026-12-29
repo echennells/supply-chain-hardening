@@ -21,7 +21,6 @@ func FuzzLauncherPython(f *testing.F) {
 	f.Add([]byte("#!python.exe"+zip+"#!C:\\x\\python.exe"+zip), false)
 	f.Add([]byte("C:\\Python\\python.exe\r\n"), true)
 	f.Add([]byte("\\\\server\\share\\python.exe"), true)
-	f.Add([]byte("/"), true)
 	f.Fuzz(func(t *testing.T, data []byte, target bool) {
 		var py string
 		if target {
@@ -39,7 +38,7 @@ func FuzzLauncherPython(f *testing.F) {
 			t.Fatalf("%q is no full path", py)
 		}
 		low := strings.ToLower(strings.NewReplacer(`\`, "/").Replace(string(data)))
-		if base := strings.ToLower(py[strings.LastIndexByte(py, '/')+1:]); !strings.Contains(low, base) || !strings.Contains(low, strings.ToLower(py[1:2])+":/") && !strings.Contains(low, "//?/volume{") {
+		if base := strings.ToLower(py[strings.LastIndexByte(py, '/')+1:]); !strings.Contains(low, base) || !strings.Contains(low, strings.ToLower(py[1:2])+":/") {
 			t.Errorf("%q is not named in the file", py)
 		}
 		if !target && (!bytes.Contains(data, []byte("#!")) || !bytes.Contains(data, []byte("PK\x03\x04"))) {
