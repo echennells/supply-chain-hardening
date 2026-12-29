@@ -1,1 +1,1 @@
-python -B try/projects.py C:\sch\sch.exe; $global:LASTEXITCODE = 0
+python -B try/folders.py C:\sch\sch.exe; $global:LASTEXITCODE = 0
