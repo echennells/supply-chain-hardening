@@ -49,7 +49,7 @@ def status(found):
 newer = HOME / "newer"
 npm = shutil.which("npm")
 for cmd in ([sys.executable, "-m", "venv", str(newer)], [str(newer / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==26.3.1"],
-            [npm, "install", "-g", "--no-audit", "--no-fund", "--loglevel=error", "--prefix", str(HOME / "programs"), "pnpm@12.29.0"]):
+            [npm, "install", "-g", "--no-audit", "--no-fund", "--loglevel=error", "--prefix", str(HOME / "programs"), "pnpm@11.29.1"]):
     if (p := run(*cmd)).returncode:
         sys.exit(p.stdout + p.stderr)
 path = env["PATH"]
