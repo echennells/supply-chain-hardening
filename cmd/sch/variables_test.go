@@ -89,6 +89,7 @@ func (g *registry) shown() string {
 
 func withRegistry(t *testing.T, account, machine []winvars.Value) *registry {
 	t.Helper()
+	t.Setenv("SUDO_UID", "") // the tests themselves can run through sudo
 	g := &registry{account: account, machine: machine, left: -1}
 	old := variableStore
 	variableStore = func() winvars.Store { return g }

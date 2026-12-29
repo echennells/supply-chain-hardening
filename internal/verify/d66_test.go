@@ -121,6 +121,9 @@ func TestD66_ShellCopyVerifyMayNotAsk(t *testing.T) {
 			}}, want: d66Project, dir: "/work/ws"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "dotdot after a link" {
+				testfs.NotOnWindows(t, "the text of a path counts there: /opt/link/../bin is /opt/bin")
+			}
 			rep, ran := d66Run(t, tc.d66Case)
 			d66Check(t, rep, "npm", tc.want, false)
 			if got := d66RanUnder(ran, tc.dir); len(got) > 0 {

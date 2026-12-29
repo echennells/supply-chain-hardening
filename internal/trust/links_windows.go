@@ -89,12 +89,13 @@ func (w *route) follow(r *Resolver, stack []frame, c, target string, link Info, 
 	return []frame{w.base}, append(strings.Split(from, "/"), rest...), nil
 }
 
-// topOf cuts a text after its drive or volume, its first name.
+// topOf cuts a text after its drive or volume, which is its first name.
 func topOf(text string) (top, below string) {
-	if i := strings.IndexByte(strings.TrimPrefix(text, "/"), '/'); i >= 0 {
-		return text[:i+1], text[i+1:]
+	name, _, _ := strings.Cut(strings.TrimPrefix(text, "/"), "/")
+	if !unix.Top(name) {
+		return "", text
 	}
-	return text, ""
+	return text[:1+len(name)], text[1+len(name):]
 }
 
 // inProgramsFolder: Windows looks for the libraries of a program beside it, or

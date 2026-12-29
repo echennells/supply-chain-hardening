@@ -44,6 +44,17 @@ func NewProjectPaths(r *trust.Resolver, home, wd string) *ProjectPaths {
 	return p
 }
 
+// AtHome reports whether dir is the home folder, whose settings are the person's
+// own and no project's. SearchFrom has the names of the folders on Windows as
+// somebody typed them: in small letters, short, or by way of a link.
+func (c *ProjectPaths) AtHome(dir string) bool {
+	if dir == c.home || dir == c.PhysicalHome {
+		return true
+	}
+	f, err := c.location(dir)
+	return onWindows && err == nil && f.Path == c.PhysicalHome
+}
+
 // location follows aliases to exclude checkout paths. Never read bytes or
 // use these results to grant permission to execute a program.
 func (c *ProjectPaths) location(path string) (trust.Peeked, error) {

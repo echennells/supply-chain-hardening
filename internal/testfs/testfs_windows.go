@@ -195,7 +195,7 @@ func (tr *Tree) Link(p, target string, uid, gid int) {
 	}
 	hp := tr.Path(p)
 	must(tr.t, os.Symlink(filepath.FromSlash(target), hp))
-	must(tr.t, give(hp, uid, gid, 0o777))
+	must(tr.t, give(hp, uid, gid, 0o755)) // others who may write a link can lead it elsewhere
 }
 
 // FIFO makes a named pipe.

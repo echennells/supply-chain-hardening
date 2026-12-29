@@ -94,6 +94,10 @@ machines that are thrown away. Do not run these scripts anywhere else.
   is at work in, before each of its calls about them and as fast as it can.
   Nothing outside the places of sch may change or become readable to others. A
   sudden loss of power is not tested.
+- `tests/windows/wsl.ps1`: the `sch` of Linux in WSL, on Ubuntu and Debian: the
+  round trip, the npm of Windows in `PATH` for an ordinary account and for root,
+  which sessions have the variables, the mount option `metadata`, WSL 1, and a
+  distribution that is changed to WSL 1 after apply.
 
 ## GitHub Actions
 

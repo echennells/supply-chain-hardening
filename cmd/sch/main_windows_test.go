@@ -159,7 +159,7 @@ func TestDriveThatIsAway(t *testing.T) {
 		if gone := strings.Contains(out, `.gradle\init.d\supply-chain-security.gradle: already absent`); gone != (i < 2) {
 			t.Errorf("%v: a file that is gone is named: %v\n%s", args, gone, out)
 		}
-		if code != 1 || strings.Contains(out, `D:\ann\.gemrc: already absent`) || strings.Count(out, `D:\ is not there now`) < 5 {
+		if code != 1 || strings.Contains(out, `D:\ann\.gemrc: already absent`) || strings.Count(out, `D:\ is not there now`) < 5 || strings.Contains(out, "what you want by hand") {
 			t.Errorf("%v without the drive: %d\n%s%s", args, code, out, errs)
 		}
 	}

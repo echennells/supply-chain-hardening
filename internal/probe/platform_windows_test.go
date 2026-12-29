@@ -41,6 +41,61 @@ func TestProgramBesideFilesOfOthers(t *testing.T) {
 	}
 }
 
+// npm.cmd starts the npm in npm's folder for global packages instead of its own.
+func TestNpmOfSharedFolder(t *testing.T) {
+	const cli = `node_modules\npm\bin\npm-cli.js`
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "npm.cmd"), "@echo 1.2.3\r\n")
+	put(t, filepath.Join(dir, cli), "")
+	npm := unix.FromNative(filepath.Join(dir, "npm.cmd"))
+	for _, tc := range []struct {
+		name string
+		make func(global string) // an answer to npm prefix -g
+		want bool
+	}{
+		{"private and empty", func(string) {}, true},
+		{"not there yet", func(global string) { os.Remove(global) }, true},
+		{"private, with an npm", func(global string) { put(t, filepath.Join(global, cli), "") }, true},
+		{"others can add files", func(global string) { grant(t, global, "*S-1-5-32-545:(CI)(WD,AD)") }, false},
+		{"others can make it", func(global string) {
+			os.Remove(global)
+			grant(t, filepath.Dir(global), "*S-1-5-32-545:(CI)(WD,AD)")
+		}, false},
+		{"others can add files beside the npm", func(global string) {
+			put(t, filepath.Join(global, cli), "")
+			grant(t, filepath.Join(global, filepath.Dir(cli)), "*S-1-5-32-545:(WD)")
+		}, false},
+		{"others can change the npm", func(global string) {
+			put(t, filepath.Join(global, cli), "")
+			grant(t, filepath.Join(global, cli), "*S-1-5-32-545:M")
+		}, false},
+	} {
+		global := filepath.Join(t.TempDir(), "global")
+		if err := os.Mkdir(global, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tc.make(global)
+		put(t, filepath.Join(dir, "node.cmd"), "@echo "+global+"\r\n")
+		search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", leads: map[string]bool{}}
+		if out, ok := search.query("npm", npm, nil, "--version"); ok != tc.want || ok && strings.TrimSpace(out) != "1.2.3" {
+			t.Errorf("%s: %q %v, want an answer: %v", tc.name, out, ok, tc.want)
+		}
+	}
+	// Without an answer nothing is known about that folder.
+	put(t, filepath.Join(dir, "node.cmd"), "@exit 1\r\n")
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", leads: map[string]bool{}}
+	if out, ok := search.query("npm", npm, nil, "--version"); ok {
+		t.Errorf("npm was started: %q", out)
+	}
+}
+
+func grant(t *testing.T, path, entry string) {
+	t.Helper()
+	if out, err := exec.Command("icacls", path, "/grant", entry).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
 func TestEnvBothWays(t *testing.T) {
 	got := ourEnv(map[string]string{
 		"=C:": `C:\Users\ann`, "": "x", "Path": `C:\Windows\system32;"C:\Program Files\nodejs\";;D:/tools;\\server\share;rel`,
@@ -224,6 +279,34 @@ func TestProjectBehindLink(t *testing.T) {
 		}
 		if !p.Contains(d) {
 			t.Errorf("%s is no folder of the project", d)
+		}
+	}
+}
+
+// The home folder has other names too, and its settings are no project's in any.
+func TestHomeByOtherNames(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, project := filepath.Join(dir, "Home"), filepath.Join(dir, `Home\src\project`)
+	put(t, filepath.Join(home, ".npmrc"), "x=y")
+	own := put(t, filepath.Join(project, ".npmrc"), "x=y")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(dir, "link"), home).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, out)
+	}
+	for _, typed := range []string{project, strings.ToLower(project), strings.ToUpper(project), filepath.Join(dir, `link\src\project`)} {
+		n := 0
+		for _, f := range NewProjectPaths(system(t), unix.FromNative(home), unix.FromNative(typed)).SettingsFiles(context.Background()) {
+			switch p := unix.Native(f.Path); {
+			case strings.EqualFold(p, filepath.Join(typed, ".npmrc")):
+				n++
+			case strings.EqualFold(filepath.Base(p), ".npmrc"):
+				t.Errorf("from %s, %s is a project's", typed, p)
+			}
+		}
+		if n != 1 {
+			t.Errorf("from %s, %s is not found", typed, own)
 		}
 	}
 }

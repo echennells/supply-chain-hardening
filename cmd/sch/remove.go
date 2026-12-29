@@ -154,6 +154,12 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
+	if cannotRename(r, euid) {
+		// MEASURED in a distribution that was changed to WSL 1 after the
+		// apply: root's files were taken back, and the person's then refused.
+		fmt.Fprintln(stderr, "sch remove: this kernel cannot rename a file without replacing another one, so sch could take back only a part of its files. This is so in WSL 1. Nothing was changed. If this distribution was in WSL 2 when you ran sch apply, change it back in PowerShell: wsl --export NAME copy.tar keeps a copy, and wsl --set-version NAME 2 makes the change. Then run sch remove.")
+		return 1
+	}
 
 	hs, err := homeOf(euid)
 	if err != nil {
@@ -513,8 +519,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	// removeEntry is remove's judgement of one recorded file, and its action
 	// unless dry: the result, and whether the entry leaves the record.
 	removeEntry := func(dest string, entry root.RecordEntry, dry bool) (report.Result, bool) {
+		about := root.RemovalContext{Entry: entry, HomeOnly: homeOnly, Peer: scopes.other.Files[dest]}
 		refuse := func(what string) (report.Result, bool) {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: (root.RemovalContext{Entry: entry, HomeOnly: homeOnly, Peer: scopes.other.Files[dest]}).Refusal(dest, what, nil)}, false
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: about.Refusal(dest, what, nil)}, false
 		}
 		if dest == recPath {
 			return refuse("is sch's own record, which cannot be an entry in it")
@@ -530,7 +537,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		h, err := r.OpenDir(dir, pol)
 		if err != nil {
 			if drive := awayDrive(r, pol, dir); drive != "" {
-				return refuse("cannot be reached: " + drive + " is not there now. Connect it and run sch remove again")
+				return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: about.AwayRefusal(dest, drive)}, false
 			}
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 				if needsRecovery(entry) || needsRecovery(scopes.other.Files[dest]) {
@@ -1030,7 +1037,7 @@ func awayDrive(r *trust.Resolver, pol trust.Policy, path string) string {
 	if err == nil {
 		h.Close()
 	}
-	if !errors.Is(err, unix.ENOENT) {
+	if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENXIO) {
 		return ""
 	}
 	return trust.Quote("/" + drive)

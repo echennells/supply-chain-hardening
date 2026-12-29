@@ -106,6 +106,7 @@ const (
 	ENOTDIR     = syscall.ENOTDIR
 	ENOTEMPTY   = syscall.ENOTEMPTY
 	ENOTSUP     = syscall.ENOTSUP
+	ENXIO       = syscall.ENXIO
 	EPERM       = syscall.EPERM
 	EWOULDBLOCK = syscall.EWOULDBLOCK
 )
@@ -177,6 +178,10 @@ func asUnix(err error) error {
 		number = ENOTEMPTY
 	case windows.ERROR_INVALID_NAME, windows.ERROR_BAD_PATHNAME:
 		number = EINVAL
+	case windows.ERROR_BAD_NETPATH, windows.ERROR_BAD_NET_NAME, windows.ERROR_NETNAME_DELETED, windows.ERROR_DEV_NOT_EXIST, windows.ERROR_UNEXP_NET_ERR,
+		windows.ERROR_NO_NET_OR_BAD_PATH, windows.ERROR_NETWORK_UNREACHABLE, windows.ERROR_HOST_UNREACHABLE, windows.ERROR_CONNECTION_REFUSED,
+		windows.ERROR_CONNECTION_UNAVAIL, windows.ERROR_SEM_TIMEOUT, windows.ERROR_NOT_READY:
+		number = ENXIO // the letter is there, the share or the disk is not
 	}
 	switch status {
 	case windows.STATUS_DELETE_PENDING:
@@ -197,6 +202,10 @@ func Drive(name string) bool {
 // volume is the name of a volume that lies in a folder and has no letter, as a Dev
 // Drive can. It is an entry of "/" too.
 var volume = regexp.MustCompile(`^Volume\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$`)
+
+// Top reports whether name is the top folder of a drive or a volume, and so an
+// entry of "/".
+func Top(name string) bool { return Drive(name) || volume.MatchString(name) }
 
 // Native is the way Windows writes a path of sch. Anything else stays as it is.
 func Native(p string) string {
@@ -313,7 +322,7 @@ func ntCreate(dir windows.Handle, name string, access, attributes, disposition, 
 // openBelow is ntOpen for one entry of a folder, of "/" too.
 func openBelow(dirfd int, name string, access, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (int, error) {
 	if dirfd == Root {
-		if !Drive(name) && !volume.MatchString(name) || disposition != windows.FILE_OPEN {
+		if !Top(name) || disposition != windows.FILE_OPEN {
 			return -1, fail(ENOENT, "no such drive")
 		}
 		return ntOpen(0, `\??\`+strings.TrimPrefix(Native("/"+name), `\\?\`), access, disposition, options, nil)

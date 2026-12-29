@@ -14,6 +14,7 @@ name: Windows (v3)
 # fuzz: a bounded run of the targets for paths, links and access lists.
 # attack: sch ended before each of its changes, stopped by a signal, and another
 # account that swaps the folders and files it is at work in.
+# wsl: the sch of Linux in WSL, on Ubuntu and Debian.
 
 on:
   push:
@@ -320,3 +321,26 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: python -B tests/windows/attack.py C:\sch\sch.exe $env:PART
+
+  wsl:
+    name: WSL
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+          $env:GOOS = 'linux'
+          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch ./cmd/sch
+      - name: Ubuntu, Debian and WSL 1
+        shell: pwsh
+        run: ./tests/windows/wsl.ps1 C:\sch\sch.exe C:\sch\sch; exit $LASTEXITCODE

@@ -104,8 +104,9 @@ func (c *ProjectPaths) files(ctx context.Context, wanted []projectFile) []Projec
 			}
 			return found
 		}
+		atHome := c.AtHome(dir)
 		for _, f := range wanted {
-			if f.own && (dir == c.home || dir == c.PhysicalHome) {
+			if f.own && atHome {
 				continue
 			}
 			for _, name := range f.names {

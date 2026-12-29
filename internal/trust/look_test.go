@@ -43,11 +43,12 @@ func TestLookFindsWhatTheShellFinds(t *testing.T) {
 		exec, fail bool
 		dir        bool
 	}{
-		{path: "/opt/w/tool" + ending, exec: true},            // other-writable dir and file: not judged
-		{path: "/opt/w/data"},                                 // not executable
-		{path: "/opt/abs/tool" + ending, exec: true},          // absolute link stays inside the fake root
-		{path: "/opt/rel/../tool" + ending, exec: true},       // ".." after a link: /opt/a, not /opt
-		{path: "/opt/w/up/usr/bin/tool" + ending, exec: true}, // ".." above the root stays at the root
+		{path: "/opt/w/tool" + ending, exec: true},      // other-writable dir and file: not judged
+		{path: "/opt/w/data"},                           // not executable
+		{path: "/opt/abs/tool" + ending, exec: true},    // absolute link stays inside the fake root
+		{path: "/opt/rel/../tool" + ending, exec: true}, // ".." after a link: /opt/a, not /opt
+		// ".." above the root stays at the root, and on Windows leads nowhere.
+		{path: "/opt/w/up/usr/bin/tool" + ending, exec: ending == "", fail: ending != ""},
 		{path: "/opt/rel/./", dir: true},
 		{path: "/usr/bin", dir: true},
 		{path: "/opt/c40/l0", exec: true},

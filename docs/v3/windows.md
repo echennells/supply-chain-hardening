@@ -83,6 +83,9 @@ Run `verify` in the terminal where you use the tools. In the Command Prompt it i
   or a rule of your company allows only programs with a signature that Windows
   knows, or with a good name at Microsoft. `sch` does not run on such a computer yet.
 
+A distribution of WSL is a Linux system that `sch.exe` does not protect. It needs
+the `sch` of Linux as well. See [sch and WSL](wsl.md).
+
 ## Where the settings go
 
 | Tool | File |
@@ -233,27 +236,32 @@ A new folder at the top of a second drive is open to every account as well. If
 your home folder, `%APPDATA%` or `CARGO_HOME` lies in one, `apply` refuses and
 names the folder. `icacls` shows who can change it. Your settings are only safe
 there once the others cannot. For a folder `V:\Users` that Windows left open to
-all accounts, these two commands do that, in a window opened as administrator. The
-first makes the inherited entries the folder's own. The second leaves the other
-accounts the right to read there, and nothing else:
+all accounts, these commands do that, in a window opened as administrator. The
+first makes the inherited entries the folder's own. The second takes away those for
+all accounts, and the third lets them read there again:
 
 ```powershell
 icacls V:\Users /inheritance:d
-icacls V:\Users /grant:r '*S-1-5-32-545:(OI)(CI)RX' /remove:g '*S-1-5-11'
+icacls V:\Users /remove:g '*S-1-5-11' '*S-1-5-32-545'
+icacls V:\Users /grant '*S-1-5-32-545:(OI)(CI)RX'
 ```
 
 The same goes for the folder that a program lies in, because Windows looks for
 its libraries there first. Other accounts can often add files below
-`C:\ProgramData`, so `apply` starts no program from such a folder.
+`C:\ProgramData`, so `apply` starts no program from such a folder. The `npm.cmd`
+of Node.js prefers an npm that lies in npm's folder for global packages. If an
+administrator made that a folder for all accounts, for example with
+`prefix=C:\ProgramData\npm`, `apply` does not start npm.
 
-`sch` follows a junction or a symbolic link only if no other account made it or
-can change it.
+`apply` and `remove` follow a junction or a symbolic link only if no other account
+made it or can change it. `verify` follows one in `PATH`, as your terminal does.
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list,
 unless that lets another account change it. Then only your account, the system and
 the administrators can open it afterwards. The same goes for an `.npmrc` that
-another account could read, because it can hold a password. What `sch` writes
+another account could read, because it can hold a password. `remove` does not let
+them in again. What `sch` writes
 belongs to your account, also where the file belonged to the Administrators group
 before. It stays hidden, read-only or encrypted if it was. NTFS compression and
 additional data streams are lost.
@@ -270,7 +278,7 @@ on another drive:
 
 | Place | What `sch` does |
 |---|---|
-| NTFS or ReFS, a Dev Drive, a drive letter of `subst`, a volume in a folder such as `C:\mnt` | as on `C:` |
+| NTFS or ReFS, a Dev Drive, a drive letter of `subst`, a volume in a folder such as `C:\mnt` | as on `C:`. For `C:\mnt` other accounts must not be able to change the folder itself, or they could lead it elsewhere |
 | A drive letter for a network share (`Z:`) | as on `C:`, while the share is there |
 | A drive without permissions (FAT32, exFAT) | A home folder or a tool's folder: `apply` is refused, says why and changes nothing. If only `HOME` is there, `apply` leaves out the settings that would go there and says so |
 | `\\server\share` | As the home folder (`USERPROFILE`): `sch` is refused and says why. In any other variable: `apply` leaves out the settings that would go there and says so, and `verify` shows a GAP for the tools that look there |
@@ -296,8 +304,9 @@ old one or the new one, but the record is not complete. The file
 `.sch-apply-pending` in your home folder then stays, and `apply` and `remove`
 refuse until you have
 [put things in order](README.md#design-principle-for-safe-removal). The old files are
-in the private copies beside the new ones. The next `apply` or `remove` that
-works again deletes the unfinished files, whose names start with `.sch-tmp-`.
+in the private copies beside the new ones. Unfinished files have names that start
+with `.sch-tmp-`. The next `apply` that works deletes them. One can hold your whole
+`.npmrc`, so if you do not run `apply` again, delete them yourself.
 
 ## What verify looks at besides
 

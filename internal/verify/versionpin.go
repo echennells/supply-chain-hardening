@@ -54,7 +54,7 @@ func (c *runCtx) yarnPathAsked() (text, file string, err error) {
 		return "", "", nil
 	}
 	c.upward(func(dir string) bool {
-		if dir == filepath.Clean(c.opts.Home) {
+		if dir == filepath.Clean(c.opts.Home) || goosWindows && c.projects.AtHome(dir) {
 			return false // the person's own file: verify asked that Yarn
 		}
 		p := filepath.Join(dir, ".yarnrc.yml")

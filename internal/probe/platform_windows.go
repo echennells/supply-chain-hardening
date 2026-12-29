@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"os"
@@ -143,6 +144,66 @@ func moreGlobs(tool, home string, env map[string]string) []string {
 }
 
 func npmPrefix(p string) string { return filepath.Dir(p) }
+
+// npmLeadsHome: the npm.cmd of Node.js does not start the npm beside it if there
+// is one in npm's folder for global packages (MEASURED). An administrator can have
+// made that folder one for all accounts. So sch asks first where it is, and starts
+// npm.cmd only if nobody else can put an npm there. A starter of another kind has
+// no npm beside it.
+func (search *toolSearch) npmLeadsHome(bin string, env []string) bool {
+	const program = "node_modules/npm/bin/npm-cli.js"
+	dir := filepath.Dir(bin)
+	if !strings.EqualFold(filepath.Base(bin), "npm.cmd") {
+		return true
+	}
+	if _, _, err := search.r.Look(dir + "/" + program); err != nil {
+		return true
+	}
+	key := bin + "\n" + strings.Join(env, "\n")
+	if known, asked := search.leads[key]; asked {
+		return known
+	}
+	node := search.resolveUserExec(dir + "/node")
+	if node == "" {
+		node = search.lookPath("node", search.childDirs)
+	}
+	out, ok := "", false
+	if node != "" {
+		out, ok = runTool(node, env, dir+"/"+program, "prefix", "-g")
+	}
+	home := ok && search.onlyOurs(cleanAbsEnv(lastNonEmptyLine(out)), program)
+	if search.leads != nil {
+		search.leads[key] = home
+	}
+	return home
+}
+
+// onlyOurs reports whether nobody else can change the file name below dir, or
+// make it. "" is a folder on no drive.
+func (search *toolSearch) onlyOurs(dir, name string) bool {
+	if dir == "" {
+		return false
+	}
+	file := dir + "/" + name
+	for p := filepath.Dir(file); ; p = filepath.Dir(p) {
+		h, err := search.r.OpenDir(p, search.pol)
+		if err == nil {
+			h.Close()
+			if p == dir || len(p) <= len(dir) {
+				break
+			}
+			continue
+		}
+		if !errors.Is(err, unix.ENOENT) || p == "/" {
+			return false
+		}
+	}
+	h, err := search.r.OpenFile(file, search.pol)
+	if err == nil {
+		h.Close()
+	}
+	return err == nil || errors.Is(err, unix.ENOENT)
+}
 
 func besideProgram(p, name string) string {
 	return filepath.Join(filepath.Dir(p), "node_modules", name, "package.json")

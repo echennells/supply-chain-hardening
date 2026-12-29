@@ -147,6 +147,7 @@ disk("V", 60000, "-DevDrive")
 disk("N", 300, "-FileSystem NTFS")
 own("N:\\")
 os.makedirs(r"C:\volume")
+own(r"C:\volume")  # others could lead the folder elsewhere: apply refuses one that is open to them
 powershell(r"$p = Get-Partition -DriveLetter N; Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath C:\volume; Remove-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AccessPath N:\ ")
 for folder in ("C:\\shared", "C:\\homes", "C:\\substituted"):
     os.makedirs(folder)
@@ -229,6 +230,11 @@ def variables():
     other = "Z:\\home"
     before = tree(home, other)
     check(sch("apply", HOME=other, **more)[0] == 0, "apply ends well")
+    # The letter is there, and the machine with the share does not answer.
+    powershell("Stop-Service LanmanServer -Force")
+    code, out = sch("remove", HOME=other, **more)
+    check(code == 1 and rf"Z:\home\.npmrc: cannot be reached: Z:\ is not there now" in out and "connect it and run sch remove again" in out and "by hand" not in out, "remove says so when the server is away, and what to do", out)
+    powershell("Start-Service LanmanServer")
     must("net", "use", "Z:", "/delete", "/y")
     code, out = sch("remove", HOME=other, **more)
     check(code == 1 and all(rf"Z:\home\{f}: cannot be reached: Z:\ is not there now" in out for f in (".npmrc", ".gemrc", r".bundle\config")), "remove without the share names what it cannot reach", out)
