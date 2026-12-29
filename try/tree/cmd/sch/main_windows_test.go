@@ -26,7 +26,8 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(name)
 		}
 	}
-	variableStore = func() winvars.Store { return nil } // never the variables of the account that runs the tests
+	// Not those of the account that runs the tests: tests/windows/registry.py does that.
+	variableStore = func() winvars.Store { return nil }
 	os.Exit(m.Run())
 }
 
@@ -36,7 +37,6 @@ const ann = "/C/Users/ann"
 // tools, for a session with these variables.
 func windowsHost(t *testing.T, env map[string]string) *testfs.Tree {
 	t.Helper()
-	withRegistry(t, nil, nil)
 	tr := testfs.New(t)
 	tr.Dirs("/C/Users", "/D")
 	tr.Dir(ann, testfs.UID, testfs.UserGID, 0o700)

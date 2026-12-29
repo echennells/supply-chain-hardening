@@ -50,5 +50,5 @@ for name, edits, packages, tests in CASES:
     print(f"== {name}: exit {p.returncode}", *[l[:420] for l in out.splitlines() if re.search(r"^--- FAIL|_test\.go:\d+:|^ok|\.go:\d+:\d+:|^panic", l)][:9], sep="\n    ", flush=True)
     for file, text in old.items():
         open(file, "w", encoding="utf-8", newline="").write(text)
-    bad += (p.returncode != 0) != bool(edits)
+    bad += ("--- FAIL" in out) != bool(edits) or "build failed" in out
 print(f"{bad} not as expected")
