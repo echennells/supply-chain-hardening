@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -9,7 +9,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 func TestUVInheritedPolicy(t *testing.T) {
@@ -52,9 +51,6 @@ func TestUVInheritedPolicy(t *testing.T) {
 		{"shadow unsupported", current, safe + "[pip]\n" + age + first, "key=\"\"\"private-marker\"\"\"\n" + short, "", "", "", "", home, home},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.desktop != "" {
-				testfs.NotOnWindows(t, "uv reads no XDG variable there")
-			}
 			s := d631Setup{
 				tools: map[string]map[string]string{"uv": {"--version": "uv " + tc.version + "\n"}},
 				files: map[string]string{},
@@ -75,12 +71,12 @@ func TestUVInheritedPolicy(t *testing.T) {
 				if strings.Contains(tc.gaps, name) {
 					want = StatusGAP
 				}
-				source := fixturePath([]string{tc.buildSource, tc.ageSource, ""}[i])
+				source := []string{tc.buildSource, tc.ageSource, ""}[i]
 				if row.Status != want || row.Evidence != EvidencePresent || !strings.Contains(row.Detail, source) || strings.Contains(row.Detail, "private-marker") {
 					t.Errorf("want %s from %q, got %+v", want, source, row)
 				}
 				if tc.user == "" && tc.gaps == "age build index" &&
-					(!strings.Contains(row.Detail, "UV_NO_SYSTEM_CONFIG") || strings.Contains(row.Detail, fixturePath(etc)) || strings.Contains(row.Detail, "allows later indexes")) {
+					(!strings.Contains(row.Detail, "UV_NO_SYSTEM_CONFIG") || strings.Contains(row.Detail, etc) || strings.Contains(row.Detail, "allows later indexes")) {
 					t.Errorf("credited an inactive setting in %+v", row)
 				}
 			}
@@ -151,7 +147,7 @@ func TestUVSessionReplacesSkippedSettings(t *testing.T) {
 	r, _ := d631Run(t, s)
 	for i, want := range []string{StatusGAP, StatusWEAK, StatusWEAK} {
 		row := findRow(t, r, uvRows[i])
-		if row.Status != want || strings.Contains(row.Detail, fixturePath("/etc/uv/uv.toml")) {
+		if row.Status != want || strings.Contains(row.Detail, "/etc/uv/uv.toml") {
 			t.Errorf("want %s from session, got %+v", want, row)
 		}
 	}

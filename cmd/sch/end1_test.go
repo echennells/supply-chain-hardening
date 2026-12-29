@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
@@ -24,7 +24,7 @@ import (
 )
 
 func TestSummaryCountsARefusedRecordAsChecked(t *testing.T) {
-	ops := []string{"write_file", "merge_npmrc", "remove_file", "install_wrapper", "ensure_dir", "remove_dir", "record"}
+	ops := []string{"write_file", "merge_npmrc", "remove_file", "install_wrapper", "ensure_dir", "remove_dir", "record", opVariable}
 	outcomes := []string{"created", "replaced", "unchanged", "updated", "removed", "restored", report.Refused, report.Skipped, report.Kept}
 	var all []report.Result
 	for _, op := range ops {
@@ -40,7 +40,7 @@ func TestSummaryCountsARefusedRecordAsChecked(t *testing.T) {
 			wantChecked, wantRefused := 0, 0
 			for _, r := range rs {
 				dir := r.Op == "ensure_dir" || r.Op == "remove_dir"
-				bookkeeping := r.Op == "record" && r.Outcome != report.Refused
+				bookkeeping := (r.Op == "record" || r.Op == opVariable) && r.Outcome != report.Refused
 				if !dir && !bookkeeping {
 					wantChecked++
 				}
