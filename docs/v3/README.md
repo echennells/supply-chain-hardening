@@ -148,6 +148,11 @@ a file would lose those restrictions or inherit a default ACL that prevents
 safe restoration, `sch` refuses the replacement. Keep the access controls
 in place and manage the affected settings manually.
 
+`--accept-overwrite` replaces a system file whole. The new file keeps the group of
+the old one, so that `sch remove` can give the original back to the same readers.
+If the owner is not root and other accounts may not read the file, `sch` refuses:
+removal gives a file back as root's, so the owner could no longer read it.
+
 An explicit overwrite of the system pip file requires an original that
 can be restored safely. The generated system policy uses mode 0644.
 Directory permissions can still limit access. The private original is kept
@@ -180,7 +185,8 @@ The wait of uv and pip moves by itself:
 - sch cannot find every copy, for example in a project's own environment. If uv
   or pip reports an error about this setting, run `sch apply --fixed-cutoff`.
   It writes the date in your own files. A later apply without the option
-  chooses again.
+  chooses again, and a note says so. `sch verify` names the command with the
+  option until then.
 - The files in `/etc` hold a date, because every uv and pip on the machine reads
   them. Root's own files hold one too, because sch runs no tool as root.
 - For pip, the login script also sets `PIP_UPLOADED_PRIOR_TO`. It takes precedence
@@ -268,7 +274,9 @@ On Linux, user pip and Poetry settings follow `XDG_CONFIG_HOME` or
 and reports which settings were skipped. On macOS the system pip file is
 `/Library/Application Support/pip/pip.conf`. User pip prefers an existing
 `~/Library/Application Support/pip` directory and otherwise uses
-`~/.config/pip`. Separate tool-specific redirects can still change what a
+`~/.config/pip`. pip 26.2 and newer look in `$XDG_DATA_HOME/pip` instead of the
+first one if that variable is set. `sch apply` then writes the file in both
+places. Separate tool-specific redirects can still change what a
 session reads. An unchanged Poetry file created by sch follows a new
 release window on reapply. Personal files stay under your control: `sch`
 writes a missing or an empty Poetry `config.toml` and never changes one with
@@ -395,6 +403,9 @@ past the wait:
   (`"dep": "https://example.com/dep.tgz"`). sch leaves that so, because
   `allow-remote=none` would also stop a project whose lock file was made with
   another registry.
+- **A folder of packages.** pip and uv install a file from a `find-links` folder,
+  whatever its age. `sch verify` marks the wait as WEAK if your own settings name
+  such a folder (pip) or any `find-links` place or flat index (uv).
 - **An old version of the tool** has no wait. The table says which version is the
   first one with it. A project can ask for an old version, and pnpm, Yarn, Bundler
   and rustup then start that one. If the project in the folder where you run
@@ -705,9 +716,9 @@ original assessment.
   pnpm. A configured waiting period alone cannot establish package age.
 - Verification asks `python3 -m pip` about its settings. When the
   result is usable, both pip rows warn when `pip` or `pip3` on PATH is in
-  a different directory and may select another installation. This
-  check does not run either launcher or establish which interpreter
-  a same-directory launcher uses.
+  a different directory, or when its first line names another Python or another
+  environment. Such a `pip` may select another installation. This check does not
+  run either launcher.
   Where the active Python has no pip, as in an environment that uv made,
   both rows are about the `pip` on PATH and name it. sch asks the Python in
   the first line of that program. If it cannot, for example because `pip` is
@@ -1014,8 +1025,9 @@ against the tool in the current session.
   Root verification continues to report file checks only.
 
   A different wrapper or changed package normally has no match. An
-  unknown build gets the base settings and a notice. Reapplying cannot
-  silently drop managed audit settings. Check the named executable
+  unknown build gets the base settings and a notice. If an earlier apply wrote
+  the audit settings, that file stays as it is, a note says so, and a new
+  waiting time does not reach it. The rest of the apply goes on. Check the named executable
   and the preflight notes before applying.
 
   User verification checks for the PHP interpreter named by the
@@ -1238,11 +1250,19 @@ against the tool in the current session.
   the setting itself, but the file can carry other keys that beat it (a
   `min-release-age-exclude[]` or a `pnpmfile=` in an npmrc, a
   `.pnpmfile.cjs` beside a workspace yaml, a `python=` in a pip config). A
-  switch does not count only where it cannot point anywhere new: its value
-  is the tool's own (asked in a clean environment, or the tool's documented
-  default), or the file it names cannot exist (a file missing from a
-  root-owned sticky directory, such as the official ruby images'
-  `/usr/local/bundle`, counts as missing; ZFU2e-10).
+  switch does not count where its value is the tool's own (asked in a clean
+  environment, or the tool's documented default), or where the file it names
+  is missing (a file missing from a root-owned sticky directory, such as the
+  official ruby images' `/usr/local/bundle`, counts as missing; ZFU2e-10).
+  A missing file is harmless only if the tool then still reads what it reads
+  without the variable. npm and pnpm 10 read no other global npmrc, so verify
+  asks them with the same variable and a path that leads nowhere, and grades
+  that answer. A setting that is only in the usual global npmrc is then
+  missing, and the row names the variable. It is not missing if the session has
+  the variable of the login script for the same setting. In the same way pip gets the
+  session's `XDG_CONFIG_DIRS` (on macOS `XDG_DATA_DIRS`) where no folder in it
+  has a `pip.conf`: it can leave out `/etc/xdg/pip/pip.conf` (on macOS the
+  file in `/Library/Application Support/pip`).
   - `NPM_CONFIG_WORKSPACE_DIR` and `npm_config_workspace_dir` (pnpm 10, 11
     and 12) and `PNPM_CONFIG_WORKSPACE_DIR` and `pnpm_config_workspace_dir`
     (11 and 12), exactly: pnpm reads the `pnpm-workspace.yaml` there and
@@ -1672,8 +1692,8 @@ against the tool in the current session.
       not count by itself (ZFU2f-3). No JavaScript tool reads it. pip
       26.3.1 on macOS also reads `XDG_DATA_HOME` and `XDG_DATA_DIRS`: its
       user config is `<XDG_DATA_HOME>/pip` where that directory exists,
-      else `~/.config/pip`, and verify tests the same directory
-      (ZFU2g-5). Each entry is taken as pip's platformdirs takes it
+      else `~/.config/pip`. verify gives `XDG_DATA_HOME` to pip's query, so
+      the row is about the file that this pip reads (ZFU2g-5). Each entry is taken as pip's platformdirs takes it
       (ZFU2g-4): pip 26.3.1's (4.12.4) strips it as Python's `str.strip()`
       does and drops a relative or empty one; pip 25.3's and 24.3.1's use
       each as it is once the whole value is not blank. uv drops empty
@@ -1698,7 +1718,7 @@ against the tool in the current session.
       `unsafe-best-match` in `UV_INDEX_STRATEGY` gives a GAP. Only
       `first-index` is recognized as protective. Other spellings remain
       unconfirmed and cannot clear a file warning. Also check
-      `UV_FIND_LINKS` (no exclude-newer filter there, REASONED) and
+      `UV_FIND_LINKS` (no exclude-newer filter there, MEASURED) and
       `UV_INTERNAL__TEST_CURRENT_TIMESTAMP`. For pip, check
       `PIP_FIND_LINKS` for the same reason (ZFU2g-7).
     - cargo: a `CARGO_SOURCE_<NAME>_` key (source replacement, crates.io
@@ -2170,6 +2190,24 @@ below.
     When only `bun x` is available, that list includes just Bun for
     these checks. The summary separates configuration and toolchain
     gaps. Some configuration changes require editing personal settings.
+
+## Several people on one machine
+
+DECISION FOR ERIC: The system files count for every account, but the npm and Yarn
+versions of the person who applies decide what a new system file gets. npm 11.2 to
+11.9 warns about `min-release-age` on each command, and before 11.9 about
+`allow-git` too. Yarn before 4 does not know `enableHardenedMode`, and Yarn 2 stops
+at every setting that it does not know. So `sch` leaves these settings out if your
+version is one of those.
+
+If an earlier apply wrote them, they stay, and the output says so. Otherwise one
+person with an old npm would take the wait from everybody else. Update npm to end
+the warnings. To take the settings out for everyone, run `sch remove`, then
+`sch apply`.
+
+This does not hold for `ignore-extension`, a setting of npm 12. npm 11.2 to 11.19
+warns about it on each command. So an apply by somebody who has such an npm and no
+npm 12 takes it out.
 
 ## Known limits
 

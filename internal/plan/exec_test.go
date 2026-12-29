@@ -505,8 +505,8 @@ func TestComposerReapplyKeepsAudit(t *testing.T) {
 			ex.DryRun = dry
 			rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
 			current, _ := tr.Read(path)
-			if current != old || !report.AnyRefused(rs) {
-				t.Errorf("%s lost audit on repeat, dry=%v", kind, dry)
+			if current != old || len(rs) != 1 || rs[0].Outcome != report.Kept || !strings.Contains(rs[0].Detail, "audit settings") {
+				t.Errorf("%s, dry=%v: %+v", kind, dry, rs)
 			}
 		}
 	}

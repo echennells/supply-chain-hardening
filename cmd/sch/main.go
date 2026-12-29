@@ -223,7 +223,7 @@ apply and preflight take:
   --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --fixed-cutoff                your uv.toml and pip.conf get the wait as a date, which only the next apply
-                                moves (default: only where a uv or pip that sch finds needs one)
+                                with this option moves (default: only where a uv or pip that sch finds needs one)
   --block-source-builds         have pip and uv refuse packages that they would build from source, which runs
                                 the package's code (default: they may; many packages have no other form)
   --pnpm-block-exotic-subdeps   write block-exotic-subdeps=true to pnpm rc (pnpm 10.26+)
@@ -1356,6 +1356,15 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		})
 	} else {
 		configNotes = append(configNotes, "pip configuration skipped because its directory is outside HOME")
+	}
+	// On macOS pip 26.2 and newer follow XDG_DATA_HOME, and older ones do not.
+	// sch does not know which of them this session starts.
+	if newer := probe.PipDataDir(r, pol, home, pr.XDGDataHome); newer != "" && newer != pipDir && !sameUserDirectory(r, pol, newer, pipDir) {
+		if allowDir(newer) {
+			addWrite(filepath.Join(newer, "pip.conf"), render.UserPrefix+string(selfcheck.Pip), "0644", string(selfcheck.Pip), "", "pip hardening for pip 26.2 and newer in sessions with XDG_DATA_HOME", false)
+		} else {
+			configNotes = append(configNotes, "pip 26.2 and newer get no settings in this session, because the folder that XDG_DATA_HOME gives them is outside HOME")
+		}
 	}
 	if allowDir(poetryDir) {
 		twoPlaces("Poetry", poetryDir, otherPoetry, func(dir, sessions string) {

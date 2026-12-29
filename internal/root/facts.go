@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/echennells/supply-chain-hardening/internal/composer"
+	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -43,6 +44,7 @@ type Facts struct {
 	HasRootHome           bool // RootHome exists and is root-trusted
 	RootHasDotComposer    bool // RootHome/.composer exists as a directory
 	RootHasConfigComposer bool // RootHome/.config/composer exists as a directory
+	held                  render.Held
 }
 
 // Gather finds the wrapped tools in the allowlisted bin directories (judged by

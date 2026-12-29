@@ -9,6 +9,7 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/root"
 )
 
 // Decision 60: a variable outside the families that picks a directory a
@@ -380,10 +381,10 @@ func composerCacheDir(env map[string]string, home string) (string, string) {
 
 // dataDirsHold is configDirsHold for XDG_DATA_DIRS on macOS (pip 26.3.1,
 // platformdirs 4.12.4 _xdg_dir_list): each entry stripped (pyStrip), and
-// only the absolute ones count.
+// only the absolute ones count. verify reads the default itself.
 func (c *runCtx) dataDirsHold(elem ...string) bool {
 	for _, d := range strings.Split(c.env["XDG_DATA_DIRS"], ":") {
-		if d = pyStrip(d); absPath(d) && c.mayExist(d, elem...) {
+		if d = pyStrip(d); absPath(d) && !sameLocDir(d, filepath.Dir(root.PipConfigDir)) && c.mayExist(d, elem...) {
 			return true
 		}
 	}

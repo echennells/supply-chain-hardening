@@ -38,7 +38,8 @@ Every archive must pass the digest check and report the expected version
 inside the laboratory container. The test then traces sch during preview,
 two home-only applications, repeated verification, a weakened setting,
 a modified archive and removal. The 2.11.4 case also checks that a
-repeat apply after a build change preserves the managed audit settings. It checks for Composer and PHP launches,
+repeat apply after a build change leaves the file with the managed audit
+settings as it is and says so. It checks for Composer and PHP launches,
 changes to the home during reads and exposure of synthetic credentials.
 
 A separate test installs a local path plugin into a disposable directory.

@@ -300,7 +300,7 @@ var ambientAllow = map[string]allow{
 		in: []string{"cmd/sch.accountHome"}},
 
 	// Build facts.
-	"runtime.GOOS":             {why: whyVer + " and fixed platform paths for the user planner and packaged Composer on Linux", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs", "internal/composer.System", "internal/root.platformRules"}},
+	"runtime.GOOS":             {why: whyVer + " and fixed platform paths for the user planner and packaged Composer on Linux", in: []string{"cmd/sch.versionLine", "cmd/sch.pnpmConfigDir", "cmd/sch.goEnvPath", "internal/probe.PythonConfigDirs", "internal/probe.PipDataDir", "internal/composer.System", "internal/root.platformRules"}},
 	"runtime.GOARCH":           {why: whyVer, in: inVer},
 	"runtime.Version":          {why: whyVer, in: inVer},
 	"debug.ReadBuildInfo":      {why: whyVer, in: inVer},

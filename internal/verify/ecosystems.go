@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -84,17 +85,40 @@ func (c *runCtx) checkNpm() {
 	// separately so that a date from the other query cannot corroborate it.
 	legacyWait := len(ver) == 3 && !ver.Less(policy.MustVersion("11.10.0")) && ver.Less(policy.MustVersion("11.15.0"))
 	var jsonQuery, plainQuery npmQueryWindow
+	ask := func(env []string) (raw string, cfg map[string]any, parsed bool) {
+		raw, ok := c.runTool(bin, env, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0")
+		cfg = map[string]any{}
+		return raw, cfg, ok && len(raw) < probe.ToolOutputLimit && json.Unmarshal([]byte(raw), &cfg) == nil
+	}
+	npmEnv := c.childEnv
 	if legacyWait {
 		jsonQuery.start = time.Now().UTC()
 	}
-	raw, jsonOK := c.runTool(bin, c.childEnv, "config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0")
+	raw, cfg, parsedJSON := ask(npmEnv)
 	if legacyWait {
 		jsonQuery.end = time.Now().UTC()
 	}
-	cfg := map[string]any{}
-	parsedJSON := jsonOK && len(raw) < probe.ToolOutputLimit && json.Unmarshal([]byte(raw), &cfg) == nil
 	if parsedJSON {
 		c.npmCfg = cfg
+	}
+	// Where the session leads npm away from its usual global file to one that
+	// is missing, the rows are about npm's answer without that file.
+	if moved, names := c.globalNpmrcGone("npm lifecycle scripts blocked"); len(names) > 0 {
+		npmEnv = append(npmEnv[:len(npmEnv):len(npmEnv)], moved...)
+		if on, _ := npmBoolSetting(cfg, parsedJSON, "", "ignore-scripts"); on {
+			npmEnv = append(npmEnv, c.alsoInSession("npm_config_ignore_scripts", isTrue)...)
+		}
+		if days, _ := npmFloatSetting(cfg, parsedJSON, "", "min-release-age"); days >= float64(policy.NpmMinReleaseAgeDays(c.wantHours)) {
+			npmEnv = append(npmEnv, c.alsoInSession("npm_config_min_release_age", isDays)...)
+		}
+		if legacyWait {
+			jsonQuery.start = time.Now().UTC()
+		}
+		raw, cfg, parsedJSON = ask(npmEnv)
+		if legacyWait {
+			jsonQuery.end = time.Now().UTC()
+		}
+		defer c.nameGoneNpmrc(names, cfg)
 	}
 	var cfgText string
 	hasPlain := false
@@ -103,7 +127,7 @@ func (c *runCtx) checkNpm() {
 		if legacyWait {
 			plainQuery.start = time.Now().UTC()
 		}
-		if out, ok := c.runTool(bin, c.childEnv, "config", "list", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
+		if out, ok := c.runTool(bin, npmEnv, "config", "list", "--logs-dir=/dev/null/x", "--logs-max=0"); ok {
 			cfgText = out
 			hasPlain = true
 		}
@@ -585,6 +609,18 @@ func (c *runCtx) checkPnpm() {
 	if why := c.pnpmStandIns(files...); why != "" {
 		defer c.pnpmUnconfirmed(why)
 	}
+	if pnpmBelow11(c) {
+		// pnpm 10 stops at a prefix that is no folder, so it gets the file.
+		c.pnpmOwn("globalconfig") // the switches ask for both later
+		c.pnpmOwn("npm-globalconfig")
+		if _, names := c.globalNpmrcGone("pnpm lifecycle scripts blocked"); len(names) > 0 {
+			if out, ok := c.runPnpm(bin, "config", "get", "ignore-scripts"); ok && isTrue(firstLine(out)) {
+				c.pnpmEnv = append(c.pnpmEnv, c.alsoInSession("npm_config_ignore_scripts", isTrue)...)
+			}
+			c.pnpmEnv = append(c.pnpmEnv, "npm_config_globalconfig="+noFile)
+			defer c.nameGoneNpmrc(names, nil)
+		}
+	}
 
 	var badPnpmIgnoreEnv []string
 	for _, target := range []string{"pnpm_config_ignore_scripts", "npm_config_ignore_scripts"} {
@@ -865,6 +901,7 @@ type uvFile struct {
 	path    string
 	values  toolTOML
 	exempts bool
+	links   bool // find-links
 }
 
 type uvLayers struct {
@@ -880,11 +917,11 @@ func (u uvLayers) setting(key string) (uvFile, bool) {
 	}
 	if _, present := u.system.values[key]; present || u.system.values == nil {
 		if u.systemUncertain {
-			return uvFile{"system uv.toml (UV_NO_SYSTEM_CONFIG support unknown)", nil, false}, false
+			return uvFile{path: "system uv.toml (UV_NO_SYSTEM_CONFIG support unknown)"}, false
 		}
 		return u.system, present
 	}
-	return uvFile{"uv.toml", toolTOML{}, false}, false
+	return uvFile{path: "uv.toml", values: toolTOML{}}, false
 }
 
 func (c *runCtx) uvFile(dir string, rootFile bool) uvFile {
@@ -898,23 +935,23 @@ func (c *runCtx) uvFile(dir string, rootFile bool) uvFile {
 	}
 	if ok {
 		text := strings.TrimPrefix(string(data), "\ufeff")
-		return uvFile{path, readTOMLSettings(text, true), uvExempts(text)}
+		return uvFile{path, readTOMLSettings(text, true), uvExempts(text), uvFindLinks(text)}
 	}
 	if c.mayExist(dir, "uv.toml") {
-		return uvFile{path, nil, false}
+		return uvFile{path: path}
 	}
-	return uvFile{"", toolTOML{}, false}
+	return uvFile{values: toolTOML{}}
 }
 
 // uv 0.13.15 chooses a single system file. Only open fixed system
 // paths. A custom location can trigger a separate session redirect.
 func (c *runCtx) uvSystemFile() uvFile {
 	if c.uvNoSystemConfig() {
-		return uvFile{"", toolTOML{}, false}
+		return uvFile{values: toolTOML{}}
 	}
 	for _, dir := range uvConfigDirs(c.env["XDG_CONFIG_DIRS"]) {
 		if hasDotDotEntry(dir) {
-			return uvFile{"system uv.toml", nil, false}
+			return uvFile{path: "system uv.toml"}
 		}
 		if sameLocDir(dir, "/etc/xdg") {
 			if xdg := c.uvFile("/etc/xdg/uv", false); xdg.path != "" {
@@ -1065,6 +1102,11 @@ func (c *runCtx) checkUVSettings(layers uvLayers, verStr string) {
 	if layers.user.exempts || layers.system.exempts {
 		c.limitGate("uv age gate", StatusWEAK, ownExemption)
 	}
+	for _, f := range []uvFile{layers.user, layers.system} {
+		if f.links {
+			c.limitGate("uv age gate", StatusWEAK, trust.Quote(f.path)+" has find-links or a flat index. "+uvFindLinksDoes)
+		}
+	}
 
 	c.checkUVIndex(layers)
 }
@@ -1099,7 +1141,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 	}
 	if val == "" {
 		c.report.add(StatusGAP, evidence, protection,
-			fmt.Sprintf("%s has no cutoff configured; run sch apply", trust.Quote(srcPath)),
+			fmt.Sprintf("%s has no cutoff configured; run %s", trust.Quote(srcPath), c.report.again()),
 			rowMeta{class: ClassConfig})
 		return
 	}
@@ -1119,7 +1161,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 				return
 			}
 			c.report.add(StatusGAP, evidence, protection,
-				fmt.Sprintf("%s sets relative cutoff %s, shorter than %dh window; re-run sch apply", trust.Quote(srcPath), quoted, c.wantHours),
+				fmt.Sprintf("%s sets relative cutoff %s, shorter than %dh window; re-run %s", trust.Quote(srcPath), quoted, c.wantHours, c.report.again()),
 				rowMeta{class: ClassConfig})
 			return
 		}
@@ -1156,7 +1198,7 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 		maxAge := time.Duration(c.wantHours+staleGraceHours) * time.Hour
 		if age < minAge-time.Minute {
 			c.report.add(StatusGAP, evidence, protection,
-				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run sch apply", trust.Quote(srcPath), shown, c.wantHours),
+				fmt.Sprintf("%s cutoff %s is newer than the %dh age window; re-run %s", trust.Quote(srcPath), shown, c.wantHours, c.report.again()),
 				rowMeta{class: ClassConfig})
 			return
 		}
@@ -1167,8 +1209,8 @@ func (c *runCtx) gradeCutoffRow(protection string, ver policy.Version, verStr, s
 			}
 			staleHrs := int(age / time.Hour)
 			c.report.add(StatusWEAK, evidence, protection,
-				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run sch apply to advance it",
-					trust.Quote(srcPath), shown, staleHrs, c.wantHours, staleGraceHours),
+				fmt.Sprintf("%s cutoff %s is stale (%dh old vs %dh window + %dh grace) — re-run %s to advance it",
+					trust.Quote(srcPath), shown, staleHrs, c.wantHours, staleGraceHours, c.report.again()),
 				rowMeta{})
 			return
 		}
@@ -1228,7 +1270,11 @@ func cutoffCoversWindow(val string, now time.Time, wantHours int, isUV, isPip bo
 // ---- 6. pip & poetry ----
 
 func (c *runCtx) pythonDirs() (string, string) {
-	return probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
+	pip, poetry := probe.PythonConfigDirs(c.opts.Resolver, c.opts.Policy, c.opts.Home, probe.CleanAbsEnv(c.env["XDG_CONFIG_HOME"]))
+	if d := c.pipDataDir(); d != "" && c.pipVer != nil && !c.pipVer.Less(pipReadsData) {
+		pip = d
+	}
+	return pip, poetry
 }
 
 // countedAtLogin reports whether the env layer counts name at each login, far
@@ -1315,7 +1361,7 @@ func pipNoBinaryOverride(v string) bool {
 }
 
 func (c *runCtx) checkPip() {
-	env := probe.PipChildEnv(c.childEnv)
+	env := append(probe.PipChildEnv(c.childEnv), c.pipDirsEnv()...)
 	absent, start := "pip not installed", ""
 	if py, bin, ok := c.findTool("python3"); ok {
 		graded, note := c.askPip(py, bin, env)
@@ -1392,6 +1438,37 @@ func (c *runCtx) limitPip(status, why string) {
 	}
 }
 
+// otherPython reports whether the Python that a pip script names is another
+// installation than program: another environment or another file. An environment
+// can have copies of its Python, and also another version from an earlier
+// python -m venv. It leaves out what it cannot find.
+func (c *runCtx) otherPython(py, program string) bool {
+	if py == "" || py == program {
+		return false
+	}
+	const head = 1 << 16 // more than up to the build ID, also in a file for two processors
+	a, ok := c.shellFile(py, head)
+	b, ok2 := c.shellFile(program, head)
+	if !ok || !ok2 {
+		return false
+	}
+	env := c.pythonEnv(py)
+	if env != c.pythonEnv(program) {
+		return true
+	}
+	copied := env != "" && a.Head != nil && a.Info.Size == b.Info.Size && bytes.Equal(a.Head, b.Head)
+	return a.Path != b.Path && !copied
+}
+
+// pythonEnv is the folder of the virtual environment that py is in, or "".
+func (c *runCtx) pythonEnv(py string) string {
+	f, ok := c.shellFile(filepath.Join(filepath.Dir(filepath.Dir(py)), "pyvenv.cfg"), 0)
+	if !ok {
+		return ""
+	}
+	return filepath.Dir(f.Path)
+}
+
 // limitOtherPips makes the pip rows WEAK where pip or pip3 on PATH lies in
 // another folder than the program that was checked, or starts another Python
 // than launcher, when that is known.
@@ -1403,10 +1480,14 @@ func (c *runCtx) limitOtherPips(checked, program, launcher string) {
 			continue
 		}
 		differs := path == "" || c.pathEntries[i].project || filepath.Dir(path) != filepath.Dir(program)
-		if !differs && launcher != "" {
+		if !differs {
 			f, _ := c.shellFile(path, 4096)
 			py, _ := pipLauncher(string(f.Head))
-			differs = py != launcher
+			if launcher != "" {
+				differs = py != launcher
+			} else {
+				differs = c.otherPython(py, program)
+			}
 		}
 		if differs {
 			other = append(other, cmd)
@@ -1438,7 +1519,10 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 		return found, note
 	}
 	c.pipVer = *pipVer
-	defer c.limitPip(StatusWEAK, note)
+	defer func() {
+		c.limitPip(StatusWEAK, note)
+		c.nameSkippedPipFile()
+	}()
 
 	// [config] can narrow the listing or isolate it from user files.
 	// Clear those selectors for the listing alone. Its output may
@@ -1515,7 +1599,7 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 				rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidenceParsed, "pip native age gate",
-				fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run sch apply", pipVer),
+				fmt.Sprintf("pip %s implements --uploaded-prior-to but `pip config list` reports no global.uploaded-prior-to; re-run %s", pipVer, c.report.again()),
 				rowMeta{class: ClassConfig})
 		}
 		if len(cfgOut) >= probe.ToolOutputLimit && (gCut != "" || conflict) {
@@ -1546,6 +1630,9 @@ func (c *runCtx) askPip(py, pyBin string, pipEnv []string) (graded bool, note st
 		} else {
 			c.gradeCutoffRow("pip native age gate", *pipVer, pipVer.String(), src, cutoff, false, false, EvidencePresent)
 		}
+	}
+	if pipFindLinks(cfgOut) {
+		c.limitPipAge(StatusWEAK, "pip.conf has find-links. "+pipFindLinksDoes)
 	}
 	return true, note
 }

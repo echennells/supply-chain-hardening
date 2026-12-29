@@ -3,6 +3,7 @@ package verify
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -249,11 +250,11 @@ var codeSwitches = []codeSwitch{
 		present: func(c *runCtx, _ []string) bool { return c.uvNoSystemConfig() }},
 	{name: "UV_INDEX_STRATEGY", exact: true, off: true, does: "uv may consider later indexes for the same package", rows: uvRows[2:],
 		present: func(c *runCtx, _ []string) bool { return unsafeUVIndex(c.env["UV_INDEX_STRATEGY"]) }},
-	{name: "UV_FIND_LINKS", exact: true, dir: true, does: "uv adds the distributions found there, which no exclude-newer filters", rows: uvRows[1:2]},
+	{name: "UV_FIND_LINKS", exact: true, dir: true, does: uvFindLinksDoes, rows: uvRows[1:2]},
 	// Decision 64 (ZFU2g-7, MEASURED by review 7, pip 26.3.1): a young wheel
 	// in a find-links directory installed under uploaded-prior-to, as
 	// UV_FIND_LINKS does under exclude-newer. pip's own name rule.
-	{name: "PIP_FIND_LINKS", dir: true, does: "pip adds the distributions found there, which uploaded-prior-to does not filter", rows: pipRows[:1]},
+	{name: "PIP_FIND_LINKS", dir: true, does: pipFindLinksDoes, rows: pipRows[:1]},
 	{name: "UV_INTERNAL__TEST_CURRENT_TIMESTAMP", exact: true, off: true, does: "uv takes that time as now for a relative exclude-newer", rows: uvRows[1:2]},
 	// pnpm 11.29.1 and 12.29.0 (CHECKED; not behind a debug build): every
 	// pending dependency build is approved and run, in CI too.
@@ -456,11 +457,13 @@ var codeSwitches = []codeSwitch{
 	// XDG_DATA_HOME that is absolute once stripped (pip there, when that
 	// directory exists, whatever it holds: an empty one makes pip skip
 	// ~/.config/pip, ZFU2g-4) and its site config from each XDG_DATA_DIRS
-	// entry that is (CHECKED, platformdirs 4.12.4, pyStrip).
+	// entry that is (CHECKED, platformdirs 4.12.4, pyStrip). verify gives the
+	// first to pip's query (pipDirsEnv), so only a path that sch does not
+	// follow counts here.
 	{name: "XDG_DATA_HOME", exact: true, file: true, does: "pip takes its user config from that directory", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool {
 			v := pyStrip(c.env["XDG_DATA_HOME"])
-			return goosDarwin && absPath(v) && c.mayExistDir(v, "pip")
+			return goosDarwin && absPath(v) && c.pipDataDir() == "" && c.mayExistDir(v, "pip")
 		}},
 	{name: "XDG_DATA_DIRS", exact: true, file: true, does: "pip reads the pip.conf in a directory that lists", rows: pipRows,
 		present: func(c *runCtx, _ []string) bool { return goosDarwin && c.dataDirsHold("pip", "pip.conf") }},
@@ -853,6 +856,83 @@ func (c *runCtx) sameFile(name, dir string, elem ...string) bool {
 		return false
 	}
 	return sameCleanPath(v, filepath.Join(append([]string{dir}, elem...)...))
+}
+
+// noFile is a path that leads nowhere, whatever is on the disk.
+const noFile = "/dev/null/x"
+
+// globalNpmrcGone finds the variables of the session that lead npm or pnpm 10,
+// by the row, to a global npmrc that is missing (names). They take the usual
+// one away (MEASURED: npm 10.9.9 and 11.19.1, pnpm 10.34.10), except where the
+// package's own npmrc names the file, as Ubuntu's does. So npm answers itself:
+// env has these variables with a path that leads nowhere, and the ones that
+// name npm's own file as they are.
+func (c *runCtx) globalNpmrcGone(row string) (env, names []string) {
+	for _, sw := range codeSwitches {
+		if sw.name != "npm_config_globalconfig" && sw.name != "npm_config_prefix" && sw.name != "PREFIX" && sw.name != "DESTDIR" {
+			continue
+		}
+		all := sw
+		all.present = nil
+		set := c.codeSwitchNames(all)
+		if len(set) == 0 {
+			continue
+		}
+		moved := sw.when(c, row)
+		if moved && sw.present(c, set) {
+			continue // the switch reports it
+		}
+		if !moved && sw.name == "npm_config_globalconfig" {
+			return nil, nil // npm's own file, whatever the prefix is
+		}
+		for _, n := range set {
+			if moved {
+				env, names = append(env, n+"="+noFile), append(names, n)
+			} else {
+				env = append(env, n+"="+c.env[n])
+			}
+		}
+	}
+	return env, names
+}
+
+var wholeDays = regexp.MustCompile(`^[0-9]{1,5}$`)
+
+func isTrue(v string) bool { return strings.EqualFold(strings.TrimSpace(v), "true") }
+func isDays(v string) bool { return wholeDays.MatchString(strings.TrimSpace(v)) }
+
+// alsoInSession gives a query the session's own variable for a setting that the
+// usual files hold too, as after the login script: a session with the variable
+// and one without any are both protected then.
+func (c *runCtx) alsoInSession(name string, good func(string) bool) []string {
+	var env []string
+	for _, k := range envSpellings(c.env, name) {
+		if !good(c.env[k]) {
+			return nil // its own check names it
+		}
+		env = append(env, k+"="+strings.TrimSpace(c.env[k]))
+	}
+	return env
+}
+
+// nameGoneNpmrc adds the variables to a gap that they opened: cfg is npm's
+// answer with them, nil for pnpm.
+func (c *runCtx) nameGoneNpmrc(names []string, cfg map[string]any) {
+	why := envNameList(names) + " leads to a global npmrc that is missing, and the usual one is not read then (value omitted)"
+	differs := func(keys ...string) bool {
+		return slices.ContainsFunc(keys, func(k string) bool { return fmt.Sprint(cfg[k]) != fmt.Sprint(c.npmCfg[k]) })
+	}
+	if cfg == nil {
+		c.addToGap("pnpm lifecycle scripts blocked", why)
+		return
+	}
+	if differs("ignore-scripts", "dangerously-allow-all-scripts") {
+		c.addToGap("npm lifecycle scripts blocked", why)
+	}
+	// npm can work before out from the wait, and it is then new on each query.
+	if differs("min-release-age") || (cfg["before"] == nil) != (c.npmCfg["before"] == nil) {
+		c.addToGap("npm age gate", why)
+	}
 }
 
 // npmOwn is npm's own value of key, from npm config list in a clean

@@ -32,7 +32,12 @@ func (search *toolSearch) uvDateOnly(dirs, env []string) string {
 				}
 			}
 		}
-		bin := own.resolveUserExec(filepath.Clean(p))
+		// After a link, ".." is not the folder that Clean makes of it. A path
+		// with one is not run, so the uv there counts as old.
+		if !slices.Contains(strings.Split(p, "/"), "..") {
+			p = filepath.Clean(p)
+		}
+		bin := own.resolveUserExec(p)
 		if bin == "" {
 			return trust.Quote(p) + ", which sch does not run"
 		}
@@ -63,7 +68,8 @@ var (
 		"mambaforge", "mambaforge/envs/*", "micromamba", "micromamba/envs/*", ".local/share/mamba/envs/*", ".conda/envs/*",
 	}
 	hostPythons = []string{
-		"/usr", "/usr/local", "/opt/conda", "/opt/conda/envs/*",
+		"/usr", "/usr/local", "/opt/conda", "/opt/conda/envs/*", "/opt/miniconda3", "/opt/miniconda3/envs/*",
+		"/opt/anaconda3", "/opt/anaconda3/envs/*", "/opt/miniforge3", "/opt/miniforge3/envs/*",
 		// macOS: python.org, Apple's, and Homebrew's, of which one is on PATH.
 		"/Library/Frameworks/Python.framework/Versions/3.*",
 		"/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.*",
@@ -78,29 +84,50 @@ var (
 		"ensurepip/_bundled/pip-26.0*.whl",
 		"site-packages/virtualenv/seed/wheels/embed/pip-26.0*.whl",
 	}
-	cellarUVRe  = regexp.MustCompile(`/Cellar/uv/([0-9]+\.[0-9]+\.[0-9]+)(?:_[0-9]+)?/bin/uv$`)
-	pipenvPipRe = regexp.MustCompile(`(?m)^__version__ = "26\.0[."]`)
-	globQuote   = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	pythonNameRe = regexp.MustCompile(`/python3\.[0-9]+$`)
+	cellarUVRe   = regexp.MustCompile(`/Cellar/uv/([0-9]+\.[0-9]+\.[0-9]+)(?:_[0-9]+)?/bin/uv$`)
+	pipenvPipRe  = regexp.MustCompile(`(?m)^__version__ = "26\.0[."]`)
+	globQuote    = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 )
 
-// ownPythons are the patterns of homePythons below home.
-func ownPythons(home string) []string {
-	if home == "" {
-		return nil
-	}
+// ownPythons are the patterns of homePythons below home, and those of the
+// version managers whose folder the session names.
+func ownPythons(home string, env map[string]string) []string {
 	out := make([]string, 0, len(homePythons))
-	for _, p := range homePythons {
-		out = append(out, globQuote.Replace(home)+"/"+p)
+	if home != "" {
+		for _, p := range homePythons {
+			out = append(out, globQuote.Replace(home)+"/"+p)
+		}
+	}
+	for _, m := range [][2]string{{"PYENV_ROOT", "versions/*"}, {"MISE_DATA_DIR", "installs/python/*"}, {"ASDF_DATA_DIR", "installs/python/*"}} {
+		if d := cleanAbsEnv(env[m[0]]); d != "" {
+			out = append(out, globQuote.Replace(d)+"/"+m[1])
+		}
 	}
 	return out
 }
 
 // uvOfTools are the folders with a uv that a tool brought into its own
-// environment, or that pip installed there. It reads the same uv.toml.
-func uvOfTools(rootHost, home string) []string {
-	var dirs []string
-	for _, p := range ownPythons(home) {
-		for _, f := range globSorted(rootHost, p+"/bin/uv") {
+// environment, that pip installed there, or that mise or asdf keeps, maybe for
+// one project. It reads the same uv.toml.
+func uvOfTools(rootHost, home string, env map[string]string) []string {
+	var patterns, dirs []string
+	for _, p := range ownPythons(home, env) {
+		patterns = append(patterns, p+"/bin/uv")
+	}
+	for _, m := range [][2]string{{"MISE_DATA_DIR", ".local/share/mise"}, {"ASDF_DATA_DIR", ".asdf"}} {
+		d := cleanAbsEnv(env[m[0]])
+		if d == "" && home != "" {
+			d = home + "/" + m[1]
+		}
+		if d != "" {
+			// mise keeps the folder of the archive: installs/uv/0.9.16/uv-x86_64-unknown-linux-musl/uv.
+			uv := globQuote.Replace(d) + "/installs/uv/*"
+			patterns = append(patterns, uv+"/uv", uv+"/*/uv")
+		}
+	}
+	for _, p := range patterns {
+		for _, f := range globSorted(rootHost, p) {
 			dirs = append(dirs, filepath.Dir(f))
 		}
 	}
@@ -113,7 +140,7 @@ func uvOfTools(rootHost, home string) []string {
 // 3.10). It looks for their files next to the programs in bins and in the
 // usual places, and runs nothing. Whoever owns such a file, the date is the
 // answer that always works. pip before 26.0 ignores either form.
-func pipDateOnly(r *trust.Resolver, rootHost, home string, bins []string) string {
+func pipDateOnly(r *trust.Resolver, rootHost, home string, env map[string]string, bins []string) string {
 	first := func(pattern string) string {
 		if ms := globSorted(rootHost, pattern); len(ms) != 0 {
 			return trust.Quote(ms[0])
@@ -124,12 +151,26 @@ func pipDateOnly(r *trust.Resolver, rootHost, home string, bins []string) string
 	if f := first("/usr/share/python*wheels/pip-26.0*.whl"); f != "" {
 		return f
 	}
-	prefixes := append(slices.Clone(hostPythons), ownPythons(home)...)
+	// What macOS's Pythons install for the person has no version in its name.
+	if home != "" {
+		if f := first(globQuote.Replace(home) + "/Library/Python/3.*/lib/python/site-packages/pip-26.0*-info"); f != "" {
+			return f
+		}
+	}
+	prefixes := append(slices.Clone(hostPythons), ownPythons(home, env)...)
 	for _, d := range bins {
 		prefixes = append(prefixes, globQuote.Replace(filepath.Dir(filepath.Clean(d))))
-		for _, name := range []string{"python3", "python", "python3.9"} {
-			// An environment's python is a link to the one it was made from.
-			if p, err := r.Peek(strings.TrimSuffix(d, "/")+"/"+name, 0); err == nil && p.Exec {
+		d = strings.TrimSuffix(d, "/") + "/"
+		programs := []string{d + "python3", d + "python", d + "pip", d + "pip3"}
+		for _, f := range globSorted(rootHost, globQuote.Replace(d)+"python3.*") {
+			if pythonNameRe.MatchString(f) { // not python3.12-config
+				programs = append(programs, f)
+			}
+		}
+		for _, f := range programs {
+			// An environment's python is a link to the one it was made from, and
+			// pip can be a link into an environment.
+			if p, err := r.Peek(f, 0); err == nil && p.Exec {
 				prefixes = append(prefixes, globQuote.Replace(filepath.Dir(filepath.Dir(p.Path))))
 			}
 		}

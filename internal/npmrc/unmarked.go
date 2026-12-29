@@ -51,6 +51,21 @@ var blockOrder = regexp.MustCompile(`\nignore-scripts=true\naudit=\w+\nsave-exac
 // scriptLine is a line for the setting, in a form that sch may not understand.
 var scriptLine = regexp.MustCompile(`(?im)^[ \t]*["']?ignore[-_]?scripts\b`)
 
+// BlockSets reports whether sch's block in an npmrc, or a file that an earlier
+// version wrote whole, has a line for key as sch writes it.
+func BlockSets(data []byte, key string) bool {
+	text := "\n" + strings.ReplaceAll(string(data), "\r\n", "\n") + "\n"
+	if i := strings.Index(text, "\n"+BeginPrefix); i >= 0 {
+		text = text[i:]
+		if j := strings.Index(text, "\n"+End); j >= 0 {
+			text = text[:j]
+		}
+	} else if !strings.Contains(text, "\n"+roleHeader+"\n") && !strings.Contains(text, "\n"+actionHeader+"\n") {
+		return false
+	}
+	return strings.Contains(text, "\n"+key+"=")
+}
+
 // OwnBlock reports whether an npmrc, or the rc of pnpm 10, has them run no
 // install script, apart from what sch wrote. rewritten: npm or pnpm wrote the
 // file again without comments, and the line is taken for sch's, because its other

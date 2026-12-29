@@ -105,9 +105,27 @@ func TestComposerReapplyKeepsAudit(t *testing.T) {
 		ex.DryRun = dry
 		rs := ex.Apply(context.Background(), o, f)
 		current, _ := tr.Read(path)
-		if current != data || xf1Result(rs, path).Outcome != report.Refused {
-			t.Error("lost audit settings when archive could no longer be identified")
+		if res := xf1Result(rs, path); current != data || res.Outcome != report.Kept || !strings.Contains(res.Detail, "audit settings") || report.AnyRefused(rs) {
+			t.Errorf("archive no longer identified, dry=%t: %+v", dry, res)
 		}
+	}
+	// The other files get the new waiting time, and the kept one stays sch's.
+	o.ReleaseAgeHours = 96
+	if rs := ex.Apply(context.Background(), o, f); report.AnyRefused(rs) || xf1Result(rs, "/etc/npmrc").Outcome != "replaced" {
+		t.Error(xr1Outcomes(rs))
+	}
+	if current, _ := tr.Read(path); current != data {
+		t.Error("changed")
+	}
+	// One somebody edited is refused as before.
+	edited := strings.Replace(data, "172800", "3", 1)
+	tr.File(path, edited, 0, 0, 0o644)
+	if res := xf1Result(ex.Apply(context.Background(), o, f), path); res.Outcome != report.Refused || !strings.Contains(res.Detail, "changed since the last apply") {
+		t.Errorf("edited: %+v", res)
+	}
+	tr.File(path, data, 0, 0, 0o644)
+	if rs := ex.Remove(context.Background()); report.AnyRefused(rs) || tr.Exists(path) {
+		t.Errorf("remove:\n%s", xr1Outcomes(rs))
 	}
 }
 

@@ -44,8 +44,18 @@ func cutoffHost(t *testing.T, files map[string]string, path string) Result {
 	}
 	defer r.Close()
 	uid := os.Geteuid()
-	return runWith(r, trust.User(uid), "/home/u", "/", uid, map[string]string{"PATH": path},
+	return runWith(r, trust.User(uid), "/home/u", "/", uid, map[string]string{"PATH": path, "PYENV_ROOT": "/opt/pyenv", "MISE_DATA_DIR": miseDir(files)},
 		&sysDirs{binDirs: []string{"/bin"}, pnpmDirs: []string{"/usr/local/bin", "/usr/bin"}})
+}
+
+// miseDir moves mise's folder in the tests that have one at /m.
+func miseDir(files map[string]string) string {
+	for f := range files {
+		if strings.HasPrefix(f, "/m/") {
+			return "/m"
+		}
+	}
+	return ""
 }
 
 // uv.toml says the wait itself only if every uv that is found takes it: an
@@ -64,6 +74,11 @@ func TestUVDateOnly(t *testing.T) {
 		{"an old one on PATH only", map[string]string{"/usr/bin/uv": new, "/opt/t/uv": old}, `/opt/t/uv, which is uv 0.9.16`},
 		{"an old one that a tool brought along", map[string]string{"/usr/bin/uv": new, "/home/u/.local/share/pipx/venvs/hatch/bin/uv": old}, `/home/u/.local/share/pipx/venvs/hatch/bin/uv, which is uv 0.9.16`},
 		{"a new one that a tool brought along", map[string]string{"/usr/bin/uv": new, "/home/u/.local/share/pipx/venvs/hatch/bin/uv": first}, ""},
+		{"an old one that mise keeps for a project", map[string]string{"/usr/bin/uv": new, "/home/u/.local/share/mise/installs/uv/0.9.16/uv-x86_64-unknown-linux-musl/uv": old}, `/home/u/.local/share/mise/installs/uv/0.9.16/uv-x86_64-unknown-linux-musl/uv, which is uv 0.9.16`},
+		{"an old one of mise without that folder", map[string]string{"/usr/bin/uv": new, "/home/u/.local/share/mise/installs/uv/0.9.16/uv": old}, `/home/u/.local/share/mise/installs/uv/0.9.16/uv, which is uv 0.9.16`},
+		{"an old one that asdf keeps", map[string]string{"/usr/bin/uv": new, "/home/u/.asdf/installs/uv/0.9.16/bin/uv": old}, `/home/u/.asdf/installs/uv/0.9.16/bin/uv, which is uv 0.9.16`},
+		{"new ones of both", map[string]string{"/usr/bin/uv": new, "/home/u/.local/share/mise/installs/uv/0.14.0/uv-x86_64-unknown-linux-musl/uv": new, "/home/u/.asdf/installs/uv/0.9.17/bin/uv": first}, ""},
+		{"an old one in the folder that MISE_DATA_DIR names", map[string]string{"/usr/bin/uv": new, "/m/installs/uv/0.9.16/uv": old}, `/m/installs/uv/0.9.16/uv, which is uv 0.9.16`},
 		{"no version", map[string]string{"/usr/bin/uv": "! hello"}, `/usr/bin/uv, which does not say its version`},
 		{"two new ones", map[string]string{"/usr/bin/uv": new, "/home/u/.local/bin/uv": first}, ""},
 		{"Homebrew's folder says it", map[string]string{"/usr/bin/uv": new, "/opt/t/uv": "-> ../../b/Cellar/uv/0.14.0/bin/uv", "/b/Cellar/uv/0.14.0/bin/uv": "! never asked"}, ""},
@@ -90,6 +105,18 @@ func TestUVDateOnly(t *testing.T) {
 		}
 		if notes := strings.Join(SkippedProtections(render.Defaults(), Result{}), "\n"); strings.Contains(notes, "uv") {
 			t.Errorf("root did not look, but says %q", notes)
+		}
+	})
+	// "/opt/link/../bin" is /srv/bin here, and not /opt/bin with its new uv.
+	t.Run("a folder behind ..", func(t *testing.T) {
+		files := map[string]string{"/usr/bin/uv": new, "/opt/bin/uv": new, "/opt/link": "-> ../srv/x", "/srv/x/f": "", "/srv/bin/uv": old}
+		if res := cutoffHost(t, files, "/opt/link/../bin:/usr/bin"); res.UVDateOnly != "/opt/link/../bin/uv, which sch does not run" {
+			t.Errorf("%q", res.UVDateOnly)
+		}
+	})
+	t.Run("a doubled slash", func(t *testing.T) {
+		if res := cutoffHost(t, map[string]string{"/opt/t/uv": new}, "/opt//t/:/usr/bin"); res.UVDateOnly != "" {
+			t.Errorf("%q", res.UVDateOnly)
 		}
 	})
 	// One in a folder that others can write is not run, so it counts as old.
@@ -155,13 +182,24 @@ func TestPipDateOnly(t *testing.T) {
 		{"micromamba", "/home/u/micromamba/envs/x/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
 		{"Homebrew's other python", "/opt/homebrew/opt/python@3.13/Frameworks/Python.framework/Versions/3.13/lib/python3.13/ensurepip/_bundled/pip-26.0.1-py3-none-any.whl", "", true},
 		{"pipenv", py + "site-packages/pipenv/patched/pip/__init__.py", "from x import y\n\n__version__ = \"26.0.1\"\n", true},
+		{"Miniconda's installer for all", "/opt/miniconda3/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
+		{"an environment there", "/opt/anaconda3/envs/ml/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
+		{"pyenv in another folder", "/opt/pyenv/versions/3.13.13/lib/python3.13/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
+		{"the person's on macOS", "/home/u/Library/Python/3.13/lib/python/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
+		{"a later pip there", "/home/u/Library/Python/3.13/lib/python/site-packages/pip-26.3.1.dist-info/METADATA", "", false},
+		{"behind the link python3.12", "/srv/p12/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
+		{"behind the link pip", "/srv/tool/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
+		{"behind another link", "/srv/other/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", false},
 		{"next to a program on PATH", "/opt/t/lib/python3.12/site-packages/pip-26.0.1.dist-info/METADATA", "", true},
 		{"python 3.9", "/usr/lib/python3.9/os.py", "", true},
 		{"python 3.9 of Apple", "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/os.py", "", true},
 		{"below the link python3", "/srv/py/lib/python3.9/os.py", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			files := map[string]string{"/usr/bin/pip3": "! never asked", "/home/u/v/bin/python3": "-> /srv/py/bin/python3.9", "/srv/py/bin/python3.9": "! never asked"}
+			files := map[string]string{"/usr/bin/pip3": "! never asked", "/home/u/v/bin/python3": "-> /srv/py/bin/python3.9", "/srv/py/bin/python3.9": "! never asked",
+				"/home/u/v/bin/python3.12": "-> /srv/p12/bin/python3.12", "/srv/p12/bin/python3.12": "! never asked",
+				"/home/u/v/bin/pip": "-> /srv/tool/bin/pip", "/srv/tool/bin/pip": "! never asked",
+				"/home/u/v/bin/python3.12-config": "-> /srv/other/bin/x", "/srv/other/bin/x": "! never asked"}
 			if tc.file != "" {
 				files[tc.file] = tc.says
 			}
@@ -198,7 +236,7 @@ func TestPipDateOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if why := pipDateOnly(r, root, "/home/[u]", nil); why == "" {
+	if why := pipDateOnly(r, root, "/home/[u]", nil, nil); why == "" {
 		t.Error("a home folder with such a name is not searched")
 	}
 }

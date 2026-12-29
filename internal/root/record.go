@@ -80,6 +80,7 @@ type Intent struct {
 	HomeOnly               bool   `json:"home_only,omitempty"`
 	PnpmBlockExoticSubdeps bool   `json:"pnpm_block_exotic_subdeps,omitempty"`
 	BlockSourceBuilds      bool   `json:"block_source_builds,omitempty"`
+	FixedCutoff            bool   `json:"fixed_cutoff,omitempty"` // a person's record only
 }
 
 func cloneBoolPtr(p *bool) *bool {
@@ -113,7 +114,8 @@ func (a *Intent) SamePolicy(b *Intent) bool {
 		a.Wrappers == b.Wrappers &&
 		a.HomeOnly == b.HomeOnly &&
 		a.PnpmBlockExoticSubdeps == b.PnpmBlockExoticSubdeps &&
-		a.BlockSourceBuilds == b.BlockSourceBuilds
+		a.BlockSourceBuilds == b.BlockSourceBuilds &&
+		a.FixedCutoff == b.FixedCutoff
 }
 
 func intentFromOptions(o Options, now time.Time) Intent {

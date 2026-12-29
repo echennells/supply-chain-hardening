@@ -228,7 +228,14 @@ type Facts struct {
 	// KeepScriptBlock: a tool found here that reads npm's settings runs every
 	// install script, or may, because its version is not known (decision 83).
 	KeepScriptBlock bool
+	// Held is v3 only, for root's files.
+	Held Held
 }
+
+// Held are the settings that sch's own system files hold already. The versions
+// of the person who applies decide what a new file gets, but root's files count
+// for every account, so they do not take these out again.
+type Held struct{ NpmAge, NpmAllowGit, YarnAge, YarnHardened bool }
 
 // derived holds what defaults/main.yml computes from Settings and Facts.
 type derived struct {
@@ -362,8 +369,8 @@ func (s Settings) derive(f Facts) (derived, error) {
 		uvRelative:         s.Decisions.UVRelative && uvRolls,
 		pipRelative:        s.Decisions.PipRelative && pipRolls,
 		pipAtLogin:         s.Decisions.CutoffAtLogin && pipRolls,
-		npmAge:             policy.NpmWritesMinReleaseAge(f.NpmVersions),
-		npmAllowGit:        policy.NpmWritesAllowGit(f.NpmVersions),
+		npmAge:             policy.NpmWritesMinReleaseAge(f.NpmVersions) || f.Held.NpmAge,
+		npmAllowGit:        policy.NpmWritesAllowGit(f.NpmVersions) || f.Held.NpmAllowGit,
 		npmIgnoreExtension: s.Decisions.NpmIgnoreExtension && policy.NpmWritesIgnoreExtension(f.NpmVersions),
 		pnpmExcludes:       jsonList(s.PnpmMinReleaseAgeExclude),
 		npmApproves:        s.Decisions.ToolApprovals && npmOwn,

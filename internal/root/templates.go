@@ -34,6 +34,7 @@ func renderAll(o Options, f Facts) (map[string][]byte, error) {
 		NpmVersions: policy.NpmVersionsFromProbe(o.NpmVersions),
 
 		KeepScriptBlock: o.KeepScriptBlock,
+		Held:            f.held,
 	}
 	if o.YarnVersion != "" {
 		if v, err := policy.ParseVersion(o.YarnVersion); err == nil {

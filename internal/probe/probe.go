@@ -97,6 +97,7 @@ type Result struct {
 
 	// User config environment directories (clean absolute paths, "" if unset/invalid).
 	XDGConfigHome     string
+	XDGDataHome       string // as the session has it
 	HasXDGEnv         bool
 	HasEtcXDG         bool
 	CargoHome         string
@@ -181,6 +182,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 
 	// User environment directories (clean absolute paths only).
 	res.XDGConfigHome = cleanAbsEnv(env["XDG_CONFIG_HOME"])
+	res.XDGDataHome = env["XDG_DATA_HOME"]
 	res.CargoHome = cleanAbsEnv(env["CARGO_HOME"])
 	res.DotnetCLIHome = cleanAbsEnv(env["DOTNET_CLI_HOME"])
 	res.GradleUserHome = cleanAbsEnv(env["GRADLE_USER_HOME"])
@@ -275,7 +277,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	// Any copy counts, also one in a folder where sch runs nothing: an older uv
 	// there refuses the wait, and the note names it.
 	uvDirs := mergeUniqueDirs(mergeUniqueDirs(sysOverride.pnpmDirs, DefaultSearchDirs(home)), absPathEntries(env["PATH"]))
-	uvDirs = mergeUniqueDirs(uvDirs, uvOfTools(rootHost, home))
+	uvDirs = mergeUniqueDirs(uvDirs, uvOfTools(rootHost, home, env))
 	if res.HasUV = onPath(r, "uv", uvDirs); res.HasUV {
 		res.UVDateOnly = search.uvDateOnly(uvDirs, childEnv)
 	}
@@ -298,7 +300,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	// to scope the requirements shown in the notes, never to infer support.
 	res.PipCandidate = onPath(r, "python3", gateDirs) || onPath(r, "pip", gateDirs) || onPath(r, "pip3", gateDirs)
 	res.HasPoetry = onPath(r, "poetry", gateDirs)
-	res.PipDateOnly = pipDateOnly(r, rootHost, home, gateDirs)
+	res.PipDateOnly = pipDateOnly(r, rootHost, home, env, gateDirs)
 
 	res.DiscoveryWithheld = search.withheld
 	return res
@@ -1008,6 +1010,9 @@ func extractPackageJSONVersion(data []byte) string {
 
 // dateWhy ends a note on a cutoff that is a date.
 func dateWhy(why string) string {
+	if why == "--fixed-cutoff" {
+		return ". Only the next sch apply --fixed-cutoff moves it. A plain sch apply chooses again between the wait and a date"
+	}
 	if why != "" {
 		why = ", because of " + why
 	}
@@ -1083,7 +1088,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		if policy.NpmWritesMinReleaseAge(r.NpmVersions) {
 			out = append(out, fmt.Sprintf("npm publish-age gate: npm %s does not implement min-release-age (needs 11.10.0+; key is written and activates on upgrade)", r.NpmVersion))
 		} else {
-			out = append(out, fmt.Sprintf("npm publish-age gate: npm %s does not implement min-release-age and warns on unknown keys (11.2.0..11.9.0), so sch left the key out. Run sch apply again after you update npm", r.NpmVersion))
+			out = append(out, fmt.Sprintf("npm publish-age gate: npm %s does not implement min-release-age and warns on unknown keys (11.2.0..11.9.0), so sch left the key out. In the system files, which count for every account, it stays only if an earlier apply wrote it. Run sch apply again after you update npm", r.NpmVersion))
 		}
 	}
 	if s.Decisions.ToolApprovals {
@@ -1099,7 +1104,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		if r.YarnVersion.Less(policy.MustVersion("2.0.0")) {
 			out = append(out, fmt.Sprintf("Yarn hardening: yarn %s is Yarn Classic and does not enforce the modern script or age settings", r.YarnVersion))
 		} else if !policy.YarnTakesAgeGate(r.YarnVersion) {
-			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s has none (needs 4.10.0+), and it refuses every command with a key that it does not know. Key omitted", r.YarnVersion))
+			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s has none (needs 4.10.0+), and it refuses every command with a key that it does not know. Key omitted. In root's own .yarnrc.yml it stays only if an earlier apply wrote it", r.YarnVersion))
 		} else if r.YarnVersion.Less(policy.MustVersion("4.10.0")) {
 			out = append(out, fmt.Sprintf("Yarn publish-age gate: yarn %s does not implement npmMinimalAgeGate (needs 4.10.0+; key is written and activates on upgrade)", r.YarnVersion))
 		}

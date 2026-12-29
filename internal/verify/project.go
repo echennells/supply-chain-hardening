@@ -8,6 +8,13 @@ import "slices"
 // reason once, even if an earlier assessment already limits the grade.
 // A warning cannot displace a definite gap or change its class.
 // StatusOK adds context about an inactive setting without changing a grade.
+// addToGap adds a reason to a row that is a gap already, and to no other.
+func (c *runCtx) addToGap(name, why string) {
+	if slices.ContainsFunc(c.report.Rows, func(r Row) bool { return r.Protection == name && r.Status == StatusGAP }) {
+		c.limitGate(name, StatusGAP, why)
+	}
+}
+
 func (c *runCtx) limitGate(name, status, why string) {
 	why = sanitizeText(why)
 	for i := range c.report.Rows {
