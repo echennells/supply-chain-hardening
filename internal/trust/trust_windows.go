@@ -24,9 +24,6 @@ func accountName(uid int) string {
 }
 
 func ownerNote(path, kind string, owner int64, mode uint32) string {
-	if owner == unix.NoOwners {
-		return kind + " on a drive without permissions, as FAT32 and exFAT are, where every account can change everything. sch keeps settings only on a drive that has them, such as NTFS or ReFS"
-	}
 	who := "another account"
 	switch owner {
 	case 0:
