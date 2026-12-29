@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -17,9 +17,9 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 const zshenvWithBlock = "# BEGIN SUPPLY CHAIN HARDENING (managed by sch)\n# the env layer\n[ -n \"${NPM_CONFIG_IGNORE_SCRIPTS+x}\" ] || export NPM_CONFIG_IGNORE_SCRIPTS='true'\n[ -n \"${GOTOOLCHAIN+x}\" ] || export GOTOOLCHAIN='local'\n# END SUPPLY CHAIN HARDENING (managed by sch)\nexport HOSTVAR=1\n"
@@ -73,7 +73,6 @@ func TestZshenvLayerRowsAsRoot(t *testing.T) {
 // Not as root: presence of the block's variables in this shell, and what the
 // row says of bash and sh.
 func TestZshenvLayerPropagation(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, true)
 	only := "only zsh reads /etc/zshenv (every zsh, login or not): a bash or sh not started from a zsh, and a GUI app or launchd job started without a shell, get none of the env layer"
@@ -116,7 +115,6 @@ func TestZshenvLayerPropagation(t *testing.T) {
 
 // Linux: the rows are as before, and /etc/zshenv means nothing.
 func TestEnvLayerRowsOnLinuxUnchanged(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, false)
 	rep := envLayerRun(t, zshenvWithBlock, 1000, map[string]string{"PATH": "/usr/bin", "SHELL": "/bin/bash"})
@@ -178,7 +176,6 @@ func TestZSH1_4WhyNoBlock(t *testing.T) {
 // with the env layer asked for is a gap naming --env-layer=false, in the
 // propagation row and, as root, the block row; neither says to apply again.
 func TestZSH1_2VerifyShowsTheLayerAsAGap(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, true)
 	for _, euid := range []int{0, 1000} {
