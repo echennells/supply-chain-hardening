@@ -153,12 +153,6 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
-	if cannotRename(r, euid) {
-		// MEASURED in a distribution that was changed to WSL 1 after the
-		// apply: root's files were taken back, and the person's then refused.
-		fmt.Fprintln(stderr, "sch remove: this kernel cannot rename a file without replacing another one, so sch could take back only a part of its files. This is so in WSL 1. Nothing was changed. If this distribution was in WSL 2 when you ran sch apply, change it back in PowerShell with wsl --set-version NAME 2, and run sch remove then.")
-		return 1
-	}
 
 	hs, err := homeOf(euid)
 	if err != nil {
@@ -513,6 +507,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			(dest == filepath.Join(home, ".composer/config.json") || dest == filepath.Join(home, ".config/composer/config.json"))
 		h, err := r.OpenDir(dir, pol)
 		if err != nil {
+			if drive := awayDrive(r, pol, dir); drive != "" {
+				return refuse("cannot be reached: " + drive + " is not there now. Connect it and run sch remove again")
+			}
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 				if needsRecovery(entry) || needsRecovery(scopes.other.Files[dest]) {
 					return refuse("the recorded directory is missing. Put the directory and saved copies back before retrying")
@@ -992,10 +989,30 @@ func npmKeys(lines []string) string {
 	return strings.Join(keys, ", ")
 }
 
+// awayDrive is the drive of path on Windows if it is not there, or "". A network
+// share is away without its network, and what sch wrote on it is not gone.
+func awayDrive(r *trust.Resolver, pol trust.Policy, path string) string {
+	if !onWindows || len(path) < 2 {
+		return ""
+	}
+	drive, _, _ := strings.Cut(path[1:], "/")
+	h, err := r.OpenDir("/"+drive, pol)
+	if err == nil {
+		h.Close()
+	}
+	if !errors.Is(err, unix.ENOENT) {
+		return ""
+	}
+	return trust.Quote("/" + drive)
+}
+
 func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {
 	parent, base := filepath.Dir(d), filepath.Base(d)
 	pd, err := r.OpenDir(parent, pol)
 	if err != nil {
+		if drive := awayDrive(r, pol, parent); drive != "" {
+			return true, &report.Result{Op: "remove_dir", Dest: d, Outcome: report.Refused, Detail: drive + " is not there now"}
+		}
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}

@@ -13,10 +13,10 @@ import (
 // upward calls f for the working directory and each folder above it, until f
 // says that it is done.
 func (c *runCtx) upward(f func(dir string) (done bool)) {
-	if c.projects == nil || !strings.HasPrefix(c.projects.WorkDir, "/") {
+	if c.projects == nil || !strings.HasPrefix(c.projects.SearchFrom, "/") {
 		return
 	}
-	dir := filepath.Clean(c.projects.WorkDir)
+	dir := filepath.Clean(c.projects.SearchFrom)
 	for range 64 {
 		if f(dir) || dir == "/" {
 			return

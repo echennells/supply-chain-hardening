@@ -63,13 +63,6 @@ func (r *Resolver) look(path string, n int, noProcessPaths bool) (Peeked, error)
 	case len(path) > maxLinkTarget:
 		return Peeked{}, failed(path[:64]+"...", "longer than PATH_MAX", nil)
 	}
-	if r.notOnDrive(path) {
-		return Peeked{}, lookupError(path, unix.ENOENT)
-	}
-	return r.lookFrom(path, n, noProcessPaths)
-}
-
-func (r *Resolver) lookFrom(path string, n int, noProcessPaths bool) (Peeked, error) {
 	root, err := r.rootFrame()
 	if err != nil {
 		return Peeked{}, err

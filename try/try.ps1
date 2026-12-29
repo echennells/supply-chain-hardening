@@ -1,6 +1,7 @@
-$env:CGO_ENABLED = '0'; $env:GOOS = 'linux'
-go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch ./cmd/sch
-$env:GOOS = ''
-New-Item -ItemType Directory -Force C:\schwsl | Out-Null; Copy-Item C:\sch\sch C:\schwsl\sch
-foreach ($f in 'try/diag.sh', 'tests/windows/wsl.sh') { (Get-Content -Raw $f) -replace "`r", '' | Set-Content -NoNewline "C:\schwsl\$(Split-Path -Leaf $f)" }
-./try/ctl.ps1 C:\schwsl /mnt/c/schwsl c
+$env:PYTHONUTF8 = '1'
+# A folder of the caller must not matter.
+$job = Start-Job { Start-Sleep 25; New-Item -ItemType Directory "$env:LOCALAPPDATA\Something" }
+./tests/windows/as-user.ps1 C:\sch\sch.exe
+"RESULT as-user: exit $LASTEXITCODE"
+"there: $(Test-Path "$env:LOCALAPPDATA\Something"), owner $((Get-Acl "$env:LOCALAPPDATA\Something").Owner)"
+$global:LASTEXITCODE = 0
