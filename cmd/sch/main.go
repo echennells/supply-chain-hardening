@@ -311,6 +311,11 @@ type flags struct {
 // personal: there is no root half in this run.
 func (f flags) personal() bool { return f.homeOnly || onWindows }
 
+// setsVariables: this run writes variables for the account.
+func (f flags) setsVariables() bool {
+	return f.opts.EnvLayer && !f.homeOnly && f.planPath == "" && variableStore() != nil
+}
+
 func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (flags, bool) {
 	var f flags
 	f.opts.Configs = true
@@ -318,7 +323,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
-	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write the env layer ("+root.EnvLayerFile()+")")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, envLayerUsage)
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
 	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide defaults for dedicated agent hosts")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
@@ -528,6 +533,17 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			userRs = append(userRs, rr)
 		}
 	}
+	vars, varNotes, varRefusal := f.planVariables(r, ex, pr, p, userRs)
+	if varRefusal != nil {
+		userRs = append(userRs, *varRefusal)
+	}
+	notes = append(notes, varNotes...)
+	if vars.changes() && f.opts.EnvLayer {
+		notes = append(notes, sessionNote)
+	} else if vars.changes() {
+		notes = append(notes, sessionAfter)
+	}
+	userRs = append(userRs, vars.preview()...)
 	userRefused := report.AnyRefused(userRs)
 
 	writeUser := func() {
@@ -559,15 +575,16 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
-			if onWindows {
-				dirs := []string{f.scopes.home, f.scopes.recordDir}
-				for _, s := range p.Steps {
-					dirs = append(dirs, filepath.Dir(s.Dest))
-				}
-				sweepLeftovers(r, ex.Policy, dirs)
-			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
+		// The record gets the old variables before one of them changes.
+		var vars *variables
+		var varRefusal *report.Result
+		if !report.AnyRefused(userRs) || f.opts.SkipRefused {
+			if vars, _, varRefusal = f.planVariables(r, ex, pr, p, userRs); vars != nil {
+				f.scopes.variables = vars.record
+			}
+		}
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
@@ -586,6 +603,10 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				userRefused = true
 				return
 			}
+			if varRefusal != nil {
+				userRs = append(userRs, *varRefusal)
+			}
+			userRs = append(userRs, vars.write(stopCtx())...)
 			if err := complete(); err != nil {
 				refuse(err)
 				return
@@ -632,7 +653,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		case (userRefused || rootRefused) && !f.opts.SkipRefused:
 			notes = zshenvNotes(notes, rootRs, rootOut.String(), true)
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			if f.personal() {
 				fmt.Fprintln(stdout, rootLabel)
 			} else {
@@ -667,7 +688,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		rootLabel = "== root's files (sudo sch root-apply)"
 		if userRefused && !f.opts.SkipRefused {
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, "== root's files: skipped (a step of yours was refused; nothing was changed)")
 			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
@@ -676,14 +697,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		if stopCtx().Err() != nil {
 			// POL1-3: a stop signal came before sudo: nothing was changed.
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, notStartedLabel)
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
 		if sch, rootErr = rootSch(r); rootErr != nil {
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
 			fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			fmt.Fprintln(stderr, "sch: "+personalHint)
@@ -702,7 +723,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		if (!f.opts.SkipRefused && rootRefused) || rootSilent {
 			notes = zshenvNotes(notes, nil, rootStr, !rAnyChanged)
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			switch {
 			case rootSilent:
 				// P2C1-13 (rule 1.8): root-apply exited without printing results
@@ -733,7 +754,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	}
 
 	fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+")")
-	report.Print(stdout, userRs)
+	printYours(stdout, userRs)
 	notes = zshenvNotes(notes, rootRs, rootOut.String(), f.dryRun)
 	failed := userRefused || rootRefused
 	userChecked, userChanged, _ := report.Summary(userRs)
@@ -762,9 +783,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	totalChecked := userChecked + rootChecked
 	totalChanged := userChanged + rootChanged
 	totalRefused := userRefusedN + rootRefusedN
-	rootFailSuffix := ""
+	rootFailSuffix, varsChanged := countVariables(userRs, f.dryRun)
 	if rootErr != nil {
-		rootFailSuffix = "; root half failed"
+		rootFailSuffix += "; root half failed"
 	}
 	if suffix, stop := uncheckedSummary(append(slices.Clone(userRs), rootRs...), preflight, f.opts); suffix != "" {
 		rootFailSuffix = suffix + rootFailSuffix
@@ -778,7 +799,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case f.dryRun:
 		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
-	case !failed && totalChecked > 0 && totalChanged == 0:
+	case !failed && totalChecked > 0 && totalChanged == 0 && varsChanged == 0:
 		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 	case failed && f.opts.SkipRefused:
 		fmt.Fprintf(stdout, "sch: apply finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
@@ -1060,7 +1081,7 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	if f.planPath == "" {
 		var pr probe.Result
 		ex.Kept = func(_ plan.Step, content []byte) string {
-			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) {
+			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) || f.setsVariables() {
 				return ""
 			}
 			return poetryNoWait

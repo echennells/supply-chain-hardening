@@ -390,8 +390,7 @@ func Fstat(fd int, st *Stat_t) error {
 			st.Mode = S_IFIFO // no file and no folder that sch knows
 		}
 	}
-	// To write to the marks of a link is enough to lead it elsewhere.
-	uid, perm, err := rights(h, dir && st.Mode != S_IFLNK)
+	uid, perm, err := rights(h, dir)
 	if err != nil {
 		return err
 	}
@@ -581,23 +580,9 @@ func newEntry(dirfd int, mode uint32, dir bool) (*windows.SECURITY_DESCRIPTOR, e
 	if err != nil {
 		return nil, asUnix(err)
 	}
-	perm, err := newBelow(dirfd, dir)
-	if err != nil {
-		return nil, err
-	}
-	text := "O:" + own.String()
-	if beyond(perm, mode) {
-		text += alone(own, 0, dir)
-	}
-	out, err := windows.SecurityDescriptorFromString(text)
-	return out, asUnix(err)
-}
-
-// newBelow is the mode of a new entry that takes the list of the folder dirfd.
-func newBelow(dirfd int, dir bool) (perm uint32, err error) {
 	sd, err := windows.GetSecurityInfo(windows.Handle(dirfd), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return 0, asUnix(err)
+		return nil, asUnix(err)
 	}
 	acl, _, err := sd.DACL()
 	if err != nil {
@@ -608,7 +593,15 @@ func newBelow(dirfd int, dir bool) (perm uint32, err error) {
 		inherits = windows.CONTAINER_INHERIT_ACE
 	}
 	mask, err := others(acl, func(flags uint8) bool { return flags&inherits != 0 })
-	return permissions(mask, dir), err
+	if err != nil {
+		return nil, err
+	}
+	text := "O:" + own.String()
+	if beyond(permissions(mask, dir), mode) {
+		text += alone(own, 0, dir)
+	}
+	out, err := windows.SecurityDescriptorFromString(text)
+	return out, asUnix(err)
 }
 
 func beyond(perm, mode uint32) bool { return perm&0o077&^mode != 0 }
@@ -724,37 +717,16 @@ func KeepRights(dirfd int, name string, fd int) error {
 	if err != nil {
 		return nil // none to keep; the new file has its folder's
 	}
-	mask, err := others(acl, here)
-	if err != nil {
-		return err
-	}
-	below, err := newBelow(dirfd, false)
-	if err != nil {
-		return err
-	}
-	// Where others could change a file with the list of the folder, it keeps to its own.
 	own := control&windows.SE_DACL_PROTECTED != 0
-	apart := own || beyond(below, 0o644)
-	for i := uint32(0); acl != nil && i < uint32(acl.AceCount); i++ {
+	for i := uint32(0); acl != nil && !own && i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(acl, i, &ace); err != nil {
 			return asUnix(err)
 		}
-		own = own || ace.Header.AceFlags&windows.INHERITED_ACE == 0
-		if apart {
-			ace.Header.AceFlags &^= windows.INHERITED_ACE
-		}
-		// Whoever opens the new file early keeps what they got. So others
-		// get no more than to read it, also for a moment.
-		if m := uint32(ace.Mask); m&changesFile != 0 && ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE && uidOf((*windows.SID)(unsafe.Pointer(&ace.SidStart))) == Other {
-			if m&(windows.GENERIC_ALL|windows.MAXIMUM_ALLOWED) != 0 {
-				m |= windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE
-			}
-			ace.Mask = windows.ACCESS_MASK(m &^ changesFile)
-		}
+		own = ace.Header.AceFlags&windows.INHERITED_ACE == 0
 	}
-	if acl == nil || !own && permissions(mask, false)&0o044 == 0 {
-		return nil // private, as the new one is from the start
+	if !own {
+		return nil
 	}
 	h, err := reopen(fd, windows.READ_CONTROL|windows.WRITE_DAC)
 	if err != nil {
@@ -762,7 +734,7 @@ func KeepRights(dirfd int, name string, fd int) error {
 	}
 	defer Close(h)
 	how := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
-	if apart {
+	if control&windows.SE_DACL_PROTECTED != 0 {
 		how = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 	}
 	return asUnix(windows.SetSecurityInfo(windows.Handle(h), windows.SE_FILE_OBJECT, how, nil, nil, acl, nil))

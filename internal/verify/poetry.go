@@ -297,6 +297,15 @@ func PoetryWaits(data []byte, days int) bool {
 	return valid && got >= days
 }
 
+// PoetryAge is the wait in days that a Poetry config.toml sets, 0 for none.
+func PoetryAge(data []byte) int {
+	days, valid := poetryAge(data, 0)
+	if !valid {
+		return 0
+	}
+	return days
+}
+
 // Only credit an unambiguous positive decimal integer. A missing key in a
 // project file inherits the user value, so distinguish absence from error.
 func poetryAge(data []byte, inherited int) (days int, valid bool) {
