@@ -217,7 +217,7 @@ def pythons():
     found = rows()[PIP]
     check(not own.exists(), "verify fetches no Python where there is none")
     check(found["status"] == "N/A", "and says that there is no pip", found)
-    p = run("pymanager", "install", "3.14")
+    p = run(r"C:\Program Files\PyManager\pymanager.exe", "install", "3.14")
     env["PATH"] = str(own / "bin") + ";" + env["PATH"]
     starts = [run(env["COMSPEC"], "/d", "/c", c + " --version").stdout.split()[1:4] for c in ("pip", "python -m pip", "py -m pip")]
     print(starts)
