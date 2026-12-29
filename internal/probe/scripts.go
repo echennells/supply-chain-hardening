@@ -23,20 +23,15 @@ func (search *toolSearch) quiet() *toolSearch {
 	return &own
 }
 
-// there: a shell can start p, and it reads the settings of this system. The
-// folders of Windows in the PATH of WSL come last, so what lies there counts
-// only if nothing else is found before it.
+// there: a shell can start p. An npm or pnpm of Windows, in the PATH of WSL,
+// has a .cmd beside it and reads the settings of Windows.
 func (search *toolSearch) there(p string) bool {
-	name := filepath.Base(p)
-	if !onPath(search.r, name, []string{filepath.Dir(p)}) {
+	dirs := []string{filepath.Dir(p)}
+	if !onPath(search.r, filepath.Base(p), dirs) {
 		return false
 	}
-	f, err := search.r.Peek(p, HeadOfScript)
-	if err != nil || !search.r.WindowsDrive(f.Path) {
-		return true
-	}
-	first, _ := firstOnPath(search.r, name, search.path)
-	return first == p && !CopyOfWindows(search.r, f)
+	_, err := search.r.Peek(p+".cmd", 0)
+	return onWindows || err != nil
 }
 
 // versionOf asks the npm or pnpm at p for its version. If sch does not run it,
@@ -67,9 +62,6 @@ func (search *toolSearch) versionOf(name, p string, env []string) (v *policy.Ver
 	}
 	if filepath.Base(f.Path) == "volta-shim" {
 		return nil, true // what it has is in the folders that versions looks into
-	}
-	if own.r.WindowsDrive(f.Path) { // a script of npm in Windows, for a package beside it
-		return own.packageVersion(name, filepath.Join(filepath.Dir(f.Path), "node_modules", name, "package.json")), false
 	}
 	dir := filepath.Dir(filepath.Dir(f.Path)) // PACKAGE/bin/npm-cli.js
 	if filepath.Base(dir) == name {

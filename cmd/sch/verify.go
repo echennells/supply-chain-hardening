@@ -149,12 +149,6 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		}
 	} else if !quiet {
 		verify.FormatTable(stdout, rep, verify.FormatOptions{Verbose: verbose, Strict: strict, FailOn: failOn})
-		if name := wslFolder(opts.WorkDir); name != "" {
-			fmt.Fprintf(stdout, "\nThis folder is in the WSL distribution %s. The rows are about the tools of Windows.\nFor the tools of %s, run the sch of Linux in it.\n", name, name)
-		}
-		if euid == 0 && len(r.WindowsDrives()) > 0 {
-			fmt.Fprintf(stdout, "\nnote: %s.\n", rootInWSLNote)
-		}
 	}
 	return rep.ExitCode(strict, failOn)
 }
@@ -656,16 +650,4 @@ func narrowUserRecordDir(h *trust.Handle, euid int) error {
 
 func recordFilesEqual(a, b map[string]root.RecordEntry) bool {
 	return root.RecordFilesEqual(a, b)
-}
-
-// wslFolder is the WSL distribution that dir, a folder as Windows names it, is
-// in, or "".
-func wslFolder(dir string) string {
-	for _, share := range []string{`\\wsl.localhost\`, `\\wsl$\`} {
-		if len(dir) > len(share) && strings.EqualFold(dir[:len(share)], share) {
-			name, _, _ := strings.Cut(dir[len(share):], `\`)
-			return trust.Quote(name)
-		}
-	}
-	return ""
 }
