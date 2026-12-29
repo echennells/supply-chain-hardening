@@ -26,7 +26,7 @@ function Race([string]$sch, [string]$d, [string]$file) {
   'x' | Set-Content C:\t\done
   foreach ($k in 1..30) { if (Test-Path C:\t\written) { break }; Start-Sleep 1 }; Start-Sleep 1
   $hit = (Get-Content "$d\$file" -Raw).StartsWith('ignore-scripts=false')
-  "$sch: apply exit $code; $((& $j said "$d\$file")[0]); changed afterwards by the other account: $hit; $(Get-Content C:\t\race.txt -TotalCount 1)"
+  "${sch}: apply exit $code; $((& $j said "$d\$file")[0]); changed afterwards by the other account: $hit; $(Get-Content C:\t\race.txt -TotalCount 1)"
   & $sch remove > C:\t\remove.txt 2>&1
 }
 "== an .npmrc that every account may change"
