@@ -58,7 +58,7 @@ def setup(extra=()):
     env["PATH"] = str(newer / "Scripts") + os.pathsep + str(HOME / "programs") + os.pathsep + no_py
     return npm, newer, path, no_py
 
-EARLIER = str(Path(SCH).parent / "earlier.exe")
+EARLIER = str(Path(SCH).parent / "earlier" / "sch.exe")
 def both(what, names, cwd=HOME, long=230, **more):
     global SCH
     for label, exe in (("earlier", EARLIER), ("now", SCH)):
