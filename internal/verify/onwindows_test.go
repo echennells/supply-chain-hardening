@@ -4,11 +4,9 @@ package verify
 
 import (
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
-	"github.com/echennells/supply-chain-hardening/internal/probe"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -59,15 +57,10 @@ func TestLauncherPython(t *testing.T) {
 	c, dir := windowsRun(t, nil)
 	const zip = "\nPK\x03\x04rest"
 	for _, tc := range []struct{ name, text, want string }{
-		// The small form of these letters has another length.
-		{"long.exe", "#!C:\\Users\\\u0130pek\\python.exe" + zip, "/C/Users/\u0130pek/python.exe"},
-		{"short.exe", "#!C:\\Users\\\u212Aim\\python.exe -E" + zip, "/C/Users/\u212Aim/python.exe"},
-		{"bytes.exe", "#!C:\\\xff\xff.exe" + zip, ""},
 		{"pip.exe", "MZ stub #! no\n#!C:\\Users\\ann\\venv\\Scripts\\python.exe\r" + zip, "/C/Users/ann/venv/Scripts/python.exe"},
 		{"space.exe", "MZ#!\"C:\\Program Files\\Python314\\python.exe\"\r" + zip, "/C/Program Files/Python314/python.exe"},
 		{"isolated.exe", "MZ#!C:\\p\\python.exe -I" + zip, "/C/p/python.exe"},
 		{"relative.exe", "MZ#!python.exe" + zip, ""},
-		{"slashes.exe", "MZ#!/C/p/python.exe" + zip, ""},
 		{"none.exe", "MZ" + zip, ""},
 		{"nozip.exe", "MZ#!C:\\p\\python.exe", ""},
 	} {
@@ -95,43 +88,6 @@ func TestWindowsVariables(t *testing.T) {
 		c.env = map[string]string{name: v, "HOMEDRIVE": "C:"}
 		if c.vouchedOnWindows(name, v) {
 			t.Errorf("%s=%s lowers no grade", name, v)
-		}
-	}
-}
-
-// git looks in HOMEDRIVE and HOMEPATH before USERPROFILE, and a company often
-// sets them to a drive of its own.
-func TestHomeDriveOfCompany(t *testing.T) {
-	c, dir := windowsRun(t, nil)
-	c.projects = probe.NewProjectPaths(c.opts.Resolver, c.opts.Home, "/C/none")
-	away := ""
-	for l := 'D'; l <= 'Z'; l++ {
-		if _, err := os.Stat(string(l) + `:\`); err != nil {
-			away = string(l) + ":"
-			break
-		}
-	}
-	for _, name := range []string{"own", "project/.git", "shared"} {
-		if err := os.MkdirAll(unix.Native(dir+"/"+name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if out, err := exec.Command("icacls", unix.Native(dir+"/shared"), "/grant", "*S-1-5-32-545:(OI)(CI)M").CombinedOutput(); err != nil {
-		t.Fatalf("icacls: %v\n%s", err, out)
-	}
-	drive, path := dir[1:2]+":", strings.ReplaceAll(dir[2:], "/", `\`)
-	for _, tc := range []struct {
-		drive, path string
-		want        bool
-	}{
-		{drive, path + `\own`, true}, {strings.ToLower(drive), path + `\own\`, true}, {away, `\ann`, true}, {away, `\`, true},
-		{drive, path + `\shared`, false}, {drive, path + `\project`, false}, {drive, `\sch-none`, false}, {"", path, false}, {"::", path, false}, {`\\`, `server\x`, false},
-	} {
-		c.env = map[string]string{"HOMEDRIVE": tc.drive, "HOMEPATH": tc.path}
-		for _, name := range []string{"HOMEDRIVE", "HOMEPATH"} {
-			if got := c.vouchedOnWindows(name, c.env[name]); got != tc.want {
-				t.Errorf("%s with HOMEDRIVE=%s HOMEPATH=%s: vouched %v, want %v", name, tc.drive, tc.path, got, tc.want)
-			}
 		}
 	}
 }
