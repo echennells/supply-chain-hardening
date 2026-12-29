@@ -183,38 +183,6 @@ func TestOwners(t *testing.T) {
 	}
 }
 
-func TestGiven(t *testing.T) {
-	own, err := SID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		grant string
-		want  bool
-	}{
-		{"", false},
-		{"*" + own + ":(OI)(CI)RX", false},
-		{users + ":(OI)(CI)M", false}, // others can change it: rights says that
-		{"*" + own + ":(OI)(CI)M", true},
-		{"*" + own + ":(AD)", true},
-		{"*" + own + ":(OI)(IO)M", true}, // the files in there
-		{"*" + own + ":(CI)(IO)M", false},
-	} {
-		dir := t.TempDir()
-		// /inheritance:r alone leaves the inherited entries as ones of the folder (MEASURED).
-		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
-		icacls(t, dir, "/remove:g", "*"+own)
-		icacls(t, dir, "/grant", "*"+own+":RX")
-		if tc.grant != "" {
-			icacls(t, dir, "/grant", tc.grant)
-		}
-		if got := Given(openDir(t, dir)); got != tc.want {
-			t.Errorf("%q: %v, want %v", tc.grant, got, tc.want)
-		}
-		icacls(t, dir, "/grant", "*"+own+":(OI)(CI)F") // to remove it again
-	}
-}
-
 func TestNewEntries(t *testing.T) {
 	for _, c := range []struct {
 		name, grant string // for what is made in the folder
@@ -292,6 +260,7 @@ func TestKeepRights(t *testing.T) {
 	}{
 		{"own-entry", []string{"/grant", users + ":R"}, 0o644},
 		{"nothing-of-its-own", nil, 0o600},
+		{"others-change-it", []string{"/grant", users + ":M"}, 0o644},
 	} {
 		p := filepath.Join(dir, c.name)
 		write(t, p, "old")
@@ -310,6 +279,34 @@ func TestKeepRights(t *testing.T) {
 			t.Fatalf("%s: Renameat: %v", c.name, err)
 		}
 		if st := stat(t, d, c.name); st.Mode != S_IFREG|c.want {
+			t.Errorf("%s: %o, want %o", c.name, st.Mode, c.want)
+		}
+	}
+}
+
+// The list of a folder that others may read, and of one where they may change
+// what is new. The file that is replaced has nothing of its own.
+func TestKeepRightsOfFolder(t *testing.T) {
+	for _, c := range []struct {
+		name, grant string
+		want        uint32
+	}{
+		{"others-read", "RX", 0o644},
+		{"others-change", "M", 0o644},
+	} {
+		dir := private(t)
+		icacls(t, dir, "/grant", users+":(OI)(CI)(IO)"+c.grant)
+		d := openDir(t, dir)
+		write(t, filepath.Join(dir, "f"), "old")
+		fd, err := Openat(d, "tmp", O_WRONLY|O_CREAT|O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := KeepRights(d, "f", fd); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		Close(fd)
+		if st := stat(t, d, "tmp"); st.Mode != S_IFREG|c.want {
 			t.Errorf("%s: %o, want %o", c.name, st.Mode, c.want)
 		}
 	}

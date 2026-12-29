@@ -223,6 +223,21 @@ func TestRefusals(t *testing.T) {
 			t.Errorf("%s: the message does not name the folder as Windows does: %v", name, err)
 		}
 	}
+	// Others may make a junction of such a folder while it is empty, and it stays the account's.
+	junction := filepath.Join(dir, "adds", "junction")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, filepath.Join(dir, "real")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got, err := r.OpenDir(unix.FromNative(junction), trust.User(unix.Self)); err != nil {
+		t.Errorf("a junction that only the account can change: %v", err)
+	} else {
+		got.Close()
+	}
+	icacls(t, junction, "/L", "/grant", users+":(WA)")
+	if got, err := r.OpenDir(unix.FromNative(junction), trust.User(unix.Self)); err == nil {
+		got.Close()
+		t.Error("a junction that others can lead elsewhere is accepted")
+	}
 	// On the way to an entry, a folder that others may only add to is fine.
 	below := filepath.Join(dir, "adds", "mine")
 	if err := os.Mkdir(below, 0o700); err != nil {

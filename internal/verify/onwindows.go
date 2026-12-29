@@ -277,8 +277,7 @@ func (c *runCtx) pythonIn(prefix string) bool {
 }
 
 // kindOnWindows and fileOnWindows look at a file as Python does, whoever could
-// change it: a folder that an installer made in C:\ is open to every account. A
-// Symlink is one that leads to another machine.
+// change it: a folder that an installer made in C:\ is open to every account.
 func (c *runCtx) kindOnWindows(path string) safefs.Kind {
 	f, err := c.opts.Resolver.Peek(path, 0)
 	switch {
@@ -288,8 +287,6 @@ func (c *runCtx) kindOnWindows(path string) safefs.Kind {
 		return safefs.Regular
 	case err == nil && f.Info.IsDir():
 		return safefs.Directory
-	case errors.Is(err, unix.ENOTSUP):
-		return safefs.Symlink
 	}
 	return safefs.Other
 }
@@ -477,36 +474,24 @@ func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
 // whether verify may start that one. py takes a name without a drive from the
 // working folder, and C:.venv from the one of that drive.
 func (c *runCtx) activeEnv() (dir string, ours bool) {
-	v := c.env["VIRTUAL_ENV"]
+	v := strings.ReplaceAll(c.env["VIRTUAL_ENV"], `\`, "/")
 	switch {
 	case v == "":
 		return "", false
 	case strings.HasPrefix(v, "/"):
-	case v[0] == '\\' || strings.Contains(v, ":") || !strings.HasPrefix(c.opts.WorkDir, "/"):
-		return v, false // on a network share, or on a drive that sch does not know
+	case strings.Contains(v, ":") || !strings.HasPrefix(c.opts.WorkDir, "/"):
+		return v, false
 	default:
-		v = c.opts.WorkDir + "/" + strings.ReplaceAll(v, `\`, "/")
+		v = c.opts.WorkDir + "/" + v
+	}
+	if strings.HasPrefix(v, "//") {
+		return v, false
 	}
 	v = filepath.Clean(v)
-	switch c.kindOnWindows(v + "/" + envBin + "/python.exe") {
-	case safefs.Missing:
+	if _, there := c.shellFile(v+"/"+envBin+"/python.exe", 0); !there {
 		return "", false
-	case safefs.Regular:
-		return v, !c.projectDir(v)
 	}
-	return v, false
-}
-
-// standsFor reports whether program is only another name of the Python py: the
-// one of the Store and the ones of uv stand in for a file elsewhere.
-func (c *runCtx) standsFor(program, py string) bool {
-	f, ok := c.shellFile(program, 0)
-	if !ok || !f.Exec {
-		return false
-	}
-	out, ran := c.runTool(c.runPath(program, f), c.childEnv, "-I", "-S", "-c", "import sys; print(sys.executable)")
-	own := unix.FromNative(strings.TrimSpace(out))
-	return ran && own != "" && (samePath(py, own) || !c.otherPython(py, own))
+	return v, !c.projectDir(v)
 }
 
 // limitPy lowers the pip rows where py -m pip is not the pip that was checked,
@@ -528,7 +513,7 @@ func (c *runCtx) limitPy(checked, python string) {
 		c.limitPip(StatusGAP, where)
 		return
 	}
-	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) || c.standsFor(python, virt) {
+	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) {
 		return
 	}
 	c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
@@ -554,15 +539,9 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 			continue
 		}
 		found := virt
-		f, there := c.shellFile(virt, 0)
 		_, manager := c.shellFile(filepath.Dir(virt)+"/pymanager.exe", 0)
-		if _, starter := c.shellFile(virt+".__target__", 0); starter { // it does not follow VIRTUAL_ENV (MEASURED)
-			virt = c.launcherPython(virt)
-			if f, there = c.shellFile(virt, 0); !there || !f.Exec || c.projectDir(filepath.Dir(f.Path)) {
-				continue
-			}
-			bin = c.runPath(virt, f)
-		} else if manager {
+		_, target := c.shellFile(virt+".__target__", 0)
+		if f, there := c.shellFile(virt, 0); manager || target {
 			var where string
 			if virt, bin, where = c.pickedPython(name, bin); where != "" {
 				if c.d66 == nil {

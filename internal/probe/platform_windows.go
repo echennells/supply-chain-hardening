@@ -388,9 +388,6 @@ func PlacesOf(home string, env map[string]string) Places {
 	}
 	if h := cleanAbsEnv(env["HOME"]); h != home {
 		p.Home = h
-		if h == "" {
-			p.HomeAway = env["HOME"]
-		}
 	}
 	return p
 }
