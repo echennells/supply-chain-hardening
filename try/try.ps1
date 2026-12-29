@@ -1,6 +1,6 @@
 python -B try/weak2.py unlinkpath
 go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\weak.exe ./cmd/sch
 "build exit $LASTEXITCODE"
-python -B try/patch.py bait
+python -B try/patch.py none
 python -B tests/windows/attack.py C:\sch\weak.exe swaps-1
 "exit $LASTEXITCODE"
