@@ -1,1 +1,1 @@
-python -B tests/windows/project.py C:\sch\sch.exe C:\lab\tools pnpm=12.29.0 pnpm=11.29.1 pnpm=11.0.2 pnpm=10.34.10
+python -B tests/windows/project.py C:\sch\sch.exe C:\lab\tools poetry=2.5.3 poetry=2.4.0 cargo=here composer=here
