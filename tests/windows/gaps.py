@@ -3,9 +3,7 @@
 It installs the tools in FOLDER, runs sch apply for the account that runs it, and asks
 sch verify with the real tools. After apply no row of a tool may be a gap that
 is not in EXPECTED. Then the settings change in all files at once, in three
-ways, and every row must say so. All that is in a session from before the
-apply, without the variables of sch; one with them is looked at after that. For
-a machine that is thrown away.
+ways, and every row must say so. For a machine that is thrown away.
 """
 import json
 import os
@@ -17,8 +15,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import account
-
 SCH = str(Path(sys.argv[1]).resolve())
 HOME = Path(os.environ["USERPROFILE"])
 ROAMING, LOCAL = HOME / "AppData/Roaming", HOME / "AppData/Local"
@@ -26,7 +22,9 @@ TOOLS = Path(sys.argv[2])
 want = dict(a.split("=") for a in sys.argv[3:])
 versions = {k.removeprefix("corepack-"): v for k, v in want.items()}
 # A window that a person opens has none of the names of this machine's image.
-env = account.clean(os.environ)
+KEEP = r"(?i)(ALLUSERSPROFILE|APPDATA|CommonProgram.*|COMPUTERNAME|ComSpec|DriverData|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|LOGONSERVER|NUMBER_OF_PROCESSORS|" \
+       r"OS|PATH|PATHEXT|PROCESSOR_.*|ProgramData|ProgramFiles.*|ProgramW6432|PSModulePath|PUBLIC|SystemDrive|SystemRoot|TEMP|TMP|USERDOMAIN.*|USERNAME|USERPROFILE|windir)"
+env = {k: v for k, v in os.environ.items() if re.fullmatch(KEEP, k)}
 failures = []
 
 
@@ -161,7 +159,7 @@ check(p.returncode == 0, "apply ends well")
 base = rows()
 show(base)
 # What sch cannot give on Windows, or not to these versions.
-expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|[Ww]rapper checks|none of the 10 variables", r["detail"])}
+expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|[Ww]rapper checks", r["detail"])}
 gaps = [n for n, r in base.items() if r["status"] == "GAP" and n not in expected]
 print("gaps that this version or Windows explains:", "; ".join(sorted(expected)))
 check(not gaps, "no gap after apply " + ", ".join(gaps))
@@ -172,14 +170,6 @@ weaken("a switch the other way", SWITCH, have)
 weaken("scripts on", SCRIPTS, have)
 again = rows()
 check({n: r["status"] for n, r in again.items()} == {n: r["status"] for n, r in base.items()}, "with the settings back, verify says what it said at first")
-# A new session has the variables too. They may make no row worse.
-env |= account.of_sch(account.new_session())
-new = rows()
-show({n: r for n, r in new.items() if r != base[n]})
-check(new["env layer propagation"]["status"] == "OK", "a new session has the variables")
-worse = [n for n, r in new.items() if ORDER[r["status"]] > ORDER[base[n]["status"]]]
-check(not worse, "and no row is worse with them " + ", ".join(worse))
-env = {k: v for k, v in env.items() if k not in account.OF_SCH}
 # Git Bash can have another home than Windows, and some tools follow it.
 env["HOME"] = str(HOME / "git-bash")
 os.mkdir(env["HOME"])

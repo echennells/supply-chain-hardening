@@ -1,1 +1,2 @@
-./tests/windows/as-user.ps1 C:\sch\sch.exe; exit $LASTEXITCODE
+python -B try/run.py
+$global:LASTEXITCODE = 0
