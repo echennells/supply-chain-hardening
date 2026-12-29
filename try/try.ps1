@@ -1,92 +1,55 @@
-# What a file keeps when sch replaces it, and what comes back with remove.
 $ErrorActionPreference = 'Continue'
-New-Item -ItemType Directory C:\t | Out-Null
-Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
-$h = $env:USERPROFILE
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser backup-reader -Password $secret | Out-Null
-$uv = "$env:APPDATA\uv\uv.toml"; $pip = "$env:APPDATA\pip\pip.ini"; $npm = "$h\.npmrc"; $yarn = "$h\.yarnrc.yml"; $bun = "$h\.bunfig.toml"
-$cargo = "$h\.cargo\config.toml"; $gem = "$h\.gemrc"
-function Show([string]$when) {
-  "---- $when"
-  foreach ($f in $npm, $yarn, $bun, $uv, $pip, $cargo, $gem) {
-    if (-not (Test-Path $f)) { "$f  MISSING"; continue }
-    $i = Get-Item $f -Force
-    "$f  [$($i.Attributes)] created $($i.CreationTimeUtc.ToString('HH:mm:ss')) streams: $((Get-Item $f -Stream * -Force).Stream -join ' ')"
-    "    " + [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]$f).Sddl
-    icacls $f | Select-String 'Mandatory' | ForEach-Object { "    label:$_" }
-  }
+$bash = 'C:\Program Files\Git\bin\bash.exe'
+"image: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version) $env:PROCESSOR_ARCHITECTURE"
+"--- the step of the workflow, as for a tag"
+$env:GITHUB_REF_TYPE = 'tag'; $env:GITHUB_REF_NAME = 'v3.0.0-rc.1'
+& $bash --noprofile --norc -e -o pipefail try/build.sh; "exit $LASTEXITCODE"
+Remove-Item -Recurse "$env:RUNNER_TEMP\sch"
+"--- as for a branch"
+$env:GITHUB_REF_TYPE = 'branch'; $env:GITHUB_REF_NAME = 'some/branch'
+& $bash --noprofile --norc -e -o pipefail try/build.sh; "exit $LASTEXITCODE"
+Remove-Item -Recurse "$env:RUNNER_TEMP\sch"
+foreach ($t in 'v3.0.0', 'v2.2.0', 'v3.0.0-', 'v3.0.0-rc.1;echo x', 'v3.0-rc.1') {
+  "--- tag $t"
+  $env:GITHUB_REF_TYPE = 'tag'; $env:GITHUB_REF_NAME = $t
+  & $bash --noprofile --norc -e -o pipefail try/build.sh; "exit $LASTEXITCODE"
 }
-foreach ($f in $npm, $yarn, $bun, $uv, $pip, $cargo, $gem) { New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null }
-"//registry.example.test/:_authToken=synthetic" | Set-Content $npm
-"# mine`nnmHoistingLimits: none" | Set-Content $yarn
-"# mine" | Set-Content $bun
-"# mine" | Set-Content $uv
-"# mine" | Set-Content $pip
-"# mine" | Set-Content $cargo
-"# mine" | Set-Content $gem
-# the home folder lets one more account read, by inheritance: yarn, bun, gem have it from the folder
-icacls $h /grant 'backup-reader:(OI)(CI)RX' | Select-Object -Last 1
-# an entry of its own on the npm file and on pip's
-icacls $npm /grant 'Users:R' | Select-Object -Last 1
-icacls $pip /grant 'Users:R' | Select-Object -Last 1
-# marks
-Add-Content -Path $yarn -Stream note -Value 'kept?'
-"encrypt:"; cipher /e $uv; cipher /c $uv
-"encrypt npm:"; cipher /e $npm
-"compress:"; compact /c $cargo | Select-Object -Last 3
-icacls $gem /setintegritylevel H | Select-Object -Last 1
-Show 'before'
-C:\sch\sch.exe apply --accept-user-overwrite 2>&1 | Select-Object -Last 45
-"exit $LASTEXITCODE"
-Show 'after apply'
-"copies:"; Get-ChildItem $h, (Split-Path $uv), (Split-Path $pip), "$h\.cargo" -Force -File | Where-Object Name -like '*~' | ForEach-Object { "$($_.FullName) [$($_.Attributes)] $([IO.FileSystemAclExtensions]::GetAccessControl($_).Sddl)" }
-C:\sch\sch.exe remove 2>&1 | Select-Object -Last 30
-"exit $LASTEXITCODE"
-Show 'after remove'
-icacls $h /remove backup-reader | Select-Object -Last 1
-
-"==== a volume in a folder, and a second drive"
-New-Item -ItemType Directory C:\vol, C:\mnt | Out-Null
-"create vdisk file=C:\vol\a.vhdx maximum=300 type=expandable`nselect vdisk file=C:\vol\a.vhdx`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=second`nassign letter=V`nassign mount=C:\mnt" | Set-Content C:\t\d.txt
-diskpart /s C:\t\d.txt | Select-Object -Last 14
-"V: list"; icacls V:\; (Get-Acl V:\).Sddl
-$own = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-New-Item -ItemType Directory V:\ann | Out-Null
-icacls V:\ann /inheritance:r /grant:r "*${own}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Select-Object -Last 1
-New-Item -ItemType Directory V:\ann\cargo | Out-Null
-"== CARGO_HOME in a folder of its own on the second drive"
-$env:CARGO_HOME = 'V:\ann\cargo'
-C:\sch\sch.exe apply 2>&1 | Select-Object -Last 8; "exit $LASTEXITCODE"
-C:\sch\sch.exe remove 2>&1 | Select-Object -Last 2
-"== could another account change V:\ann?"
-icacls V:\ann
-$env:CARGO_HOME = ''; Remove-Item Env:CARGO_HOME -ErrorAction SilentlyContinue
-"== the folder .cargo is a mounted volume with a list of its own"
-Remove-Item "$h\.cargo" -Recurse -Force
-New-Item -ItemType Directory "$h\.cargo" | Out-Null
-mountvol C:\mnt /D
-$v = (mountvol V: /L).Trim()
-mountvol "$h\.cargo" $v
-icacls V:\ /inheritance:r /grant:r "*${own}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Select-Object -Last 1
-(Get-Item "$h\.cargo" -Force).Attributes
-C:\sch\sch.exe apply 2>&1 | Select-Object -Last 8; "exit $LASTEXITCODE"
-C:\sch\sch.exe remove 2>&1 | Select-Object -Last 2
-mountvol "$h\.cargo" /D
-Remove-Item "$h\.cargo" -Force
-"== V: with a list of its own, CARGO_HOME there"
-$env:CARGO_HOME = 'V:\ann\cargo'
-C:\sch\sch.exe apply 2>&1 | Select-Object -Last 4; "exit $LASTEXITCODE"
-C:\sch\sch.exe remove 2>&1 | Select-Object -Last 2
-Remove-Item Env:CARGO_HOME
-
-"==== an administrator's window without administrator rights, files made with them"
-"fund=false" | Set-Content $npm; (Get-Acl $npm).Owner
-whoami /groups | Select-String 'S-1-5-32-544|Label'
-"whoami /groups | Select-String 'S-1-5-32-544|Label'; C:\sch\sch.exe apply 2>&1 | Select-Object -Last 5; `"exit `$LASTEXITCODE`"; C:\sch\sch.exe verify | Select-Object -Last 4; C:\sch\sch.exe remove 2>&1 | Select-Object -Last 3; `"exit `$LASTEXITCODE`"" | Set-Content C:\t\basic.ps1
-icacls C:\t /grant 'Everyone:(OI)(CI)F' | Out-Null
-runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -Command C:\t\basic.ps1 *> C:\t\basic.txt; 'end' > C:\t\end.txt"
-foreach ($i in 1..60) { if (Test-Path C:\t\end.txt) { break }; Start-Sleep 2 }
-Get-Content C:\t\basic.txt
-Get-Content $npm; (Get-Acl $npm).Sddl
+"--- what the state of the checkout does to a build"
+$url = 'https://github.com/echennells/supply-chain-hardening'
+Set-Location $env:RUNNER_TEMP
+git clone -q --branch v3/main --depth 1 $url shallow
+git clone -q --branch v3/main $url full
+Set-Location full
+$env:CGO_ENABLED = '0'
+"describe: $(git describe --tags)"
+foreach ($d in 'shallow', 'full') {
+  Set-Location "$env:RUNNER_TEMP\$d"
+  go build -mod=readonly -trimpath -o ..\out\$d-stamped.exe ./cmd/sch
+  go build -mod=readonly -trimpath -buildvcs=false -o ..\out\$d-plain.exe ./cmd/sch
+}
+Set-Location "$env:RUNNER_TEMP\full"; git tag v3.0.0-rc.1
+go build -mod=readonly -trimpath -o ..\out\full-tagged-stamped.exe ./cmd/sch
+go build -mod=readonly -trimpath -buildvcs=false -o ..\out\full-tagged-plain.exe ./cmd/sch
+Set-Location "$env:RUNNER_TEMP\out"
+Get-ChildItem *.exe | ForEach-Object { "$((Get-FileHash $_).Hash.Substring(0,16)) $($_.Name)" }
+foreach ($e in 'shallow-stamped', 'full-stamped', 'full-tagged-stamped', 'full-plain') { "== $e"; go version -m ".\$e.exe" | Select-String 'mod|vcs|ldflags|GO|path'; & ".\$e.exe" version }
+"--- actionlint"
+Set-Location "$env:RUNNER_TEMP"
+New-Item -ItemType Directory lint | Out-Null; Set-Location lint
+$env:GOFLAGS = ''; $env:GOBIN = "$env:RUNNER_TEMP\lint"; $env:GOTOOLCHAIN = 'auto'
+go install github.com/rhysd/actionlint/cmd/actionlint@latest 2>&1 | Select-Object -Last 3
+.\actionlint.exe -version
+.\actionlint.exe -verbose "$env:GITHUB_WORKSPACE\try\release-sch.yml" 2>&1 | Select-Object -Last 25; "actionlint exit $LASTEXITCODE"
+"--- gh, without a login"
+gh --version
+$env:GH_TOKEN = ''; $env:GITHUB_TOKEN = ''
+gh auth status
+Set-Location $env:RUNNER_TEMP
+$v = '2.83.2'; $f = "gh_${v}_windows_arm64.zip"
+Invoke-WebRequest "https://github.com/cli/cli/releases/download/v$v/$f" -OutFile $f
+Get-Item $f | ForEach-Object { "$($_.Name) $($_.Length)" }
+"== verify"; gh attestation verify $f -R cli/cli; "exit $LASTEXITCODE"
+"== another repository"; gh attestation verify $f -R echennells/supply-chain-hardening; "exit $LASTEXITCODE"
+"== a file without one"; gh attestation verify C:\sch\sch.exe -R echennells/supply-chain-hardening; "exit $LASTEXITCODE"
+"== download"; gh attestation download $f -R cli/cli; "exit $LASTEXITCODE"
 exit 0
