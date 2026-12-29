@@ -109,8 +109,9 @@ var (
 	betweenCheckAndWrite = func() {}
 )
 
-// sch names: "sch" or a release file name such as sch-linux-amd64.
-var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?$`)
+// sch names: "sch" or a release file name such as sch-linux-amd64, also with the
+// number that a browser gives to a second download: "sch-windows-amd64 (1).exe".
+var schName = regexp.MustCompile(`^sch([-_.][A-Za-z0-9._-]+)?( ?\([0-9]+\)(\.exe)?)?$`)
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	argv0 := "sch"
@@ -178,6 +179,10 @@ func resetLimitsIf(asRoot bool) error {
 
 // command runs the subcommand args[1].
 func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if onWindows && (args[1] == "root-apply" || args[1] == "root-remove") {
+		fmt.Fprintln(stderr, "sch "+args[1]+": not on Windows, where sch writes only your own files")
+		return 2
+	}
 	switch args[1] {
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
@@ -311,6 +316,11 @@ type flags struct {
 // personal: there is no root half in this run.
 func (f flags) personal() bool { return f.homeOnly || onWindows }
 
+// setsVariables: this run writes variables for the account.
+func (f flags) setsVariables() bool {
+	return f.opts.EnvLayer && !f.homeOnly && f.planPath == "" && variableStore() != nil
+}
+
 func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (flags, bool) {
 	var f flags
 	f.opts.Configs = true
@@ -318,7 +328,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
-	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, "write the env layer ("+root.EnvLayerFile()+")")
+	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, envLayerUsage)
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
 	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide defaults for dedicated agent hosts")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
@@ -528,12 +538,24 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			userRs = append(userRs, rr)
 		}
 	}
+	vars, varNotes, varRefusal := f.planVariables(r, ex, pr, p, userRs)
+	if varRefusal != nil {
+		userRs = append(userRs, *varRefusal)
+	}
+	notes = append(notes, varNotes...)
+	if vars.changes() && f.opts.EnvLayer {
+		notes = append(notes, sessionNote)
+	} else if vars.changes() {
+		notes = append(notes, sessionAfter)
+	}
+	userRs = append(userRs, vars.preview()...)
 	userRefused := report.AnyRefused(userRs)
 
 	writeUser := func() {
 		betweenCheckAndWrite()
 		userRs = nil // Preview outcomes cannot count as changes if marking fails.
 		var complete func() error
+		letGo := func() {}
 		refuse := func(err error) {
 			userRs = append(userRs, report.Result{Op: "record", Dest: safefs.ApplyPending, Index: len(userRs) + 1, Outcome: report.Refused, Detail: err.Error()})
 			userRefused = true
@@ -559,6 +581,19 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				}
 				return
 			}
+			// The record goes last. If it could not, sch would not know its own files any more.
+			if d, err := r.OpenDir(f.scopes.recordDir, ex.Policy); err == nil {
+				defer d.Close()
+				if letGo, err = safefs.Hold(d, root.RecordName); err != nil {
+					letGo = func() {}
+					refuse(err)
+					if err := complete(); err != nil {
+						refuse(err)
+					}
+					return
+				}
+				defer letGo()
+			}
 			if onWindows {
 				dirs := []string{f.scopes.home, f.scopes.recordDir}
 				for _, s := range p.Steps {
@@ -568,6 +603,15 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			}
 		}
 		userRs = leaveUnread(p, ex.Apply(p), &notes)
+		// The record gets the old variables before one of them changes.
+		var vars *variables
+		var varRefusal *report.Result
+		if !report.AnyRefused(userRs) || f.opts.SkipRefused {
+			if vars, _, varRefusal = f.planVariables(r, ex, pr, p, userRs); vars != nil {
+				f.scopes.variables = vars.record
+			}
+		}
+		letGo()
 		// Record every successful step even if another was refused.
 		if f.planPath == "" {
 			var note string
@@ -586,6 +630,10 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				userRefused = true
 				return
 			}
+			if varRefusal != nil {
+				userRs = append(userRs, *varRefusal)
+			}
+			userRs = append(userRs, vars.write(stopCtx())...)
 			if err := complete(); err != nil {
 				refuse(err)
 				return
@@ -632,7 +680,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		case (userRefused || rootRefused) && !f.opts.SkipRefused:
 			notes = zshenvNotes(notes, rootRs, rootOut.String(), true)
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			if f.personal() {
 				fmt.Fprintln(stdout, rootLabel)
 			} else {
@@ -667,7 +715,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		rootLabel = "== root's files (sudo sch root-apply)"
 		if userRefused && !f.opts.SkipRefused {
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, "== root's files: skipped (a step of yours was refused; nothing was changed)")
 			fmt.Fprintln(stderr, "sch: a step was refused, so nothing was changed; the refused lines say why")
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
@@ -676,14 +724,14 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		if stopCtx().Err() != nil {
 			// POL1-3: a stop signal came before sudo: nothing was changed.
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, notStartedLabel)
 			printNotes(stdout, append(notes, outsideGroupNotes(r)...))
 			return 1
 		}
 		if sch, rootErr = rootSch(r); rootErr != nil {
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			fmt.Fprintln(stdout, rootLabel+": checked only, nothing was changed")
 			fmt.Fprintln(stderr, "sch: the root half: "+rootErr.Error())
 			fmt.Fprintln(stderr, "sch: "+personalHint)
@@ -702,7 +750,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		if (!f.opts.SkipRefused && rootRefused) || rootSilent {
 			notes = zshenvNotes(notes, nil, rootStr, !rAnyChanged)
 			fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+"): checked only, nothing was changed")
-			report.Print(stdout, userRs)
+			printYours(stdout, userRs)
 			switch {
 			case rootSilent:
 				// P2C1-13 (rule 1.8): root-apply exited without printing results
@@ -733,7 +781,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	}
 
 	fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+")")
-	report.Print(stdout, userRs)
+	printYours(stdout, userRs)
 	notes = zshenvNotes(notes, rootRs, rootOut.String(), f.dryRun)
 	failed := userRefused || rootRefused
 	userChecked, userChanged, _ := report.Summary(userRs)
@@ -762,9 +810,9 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 	totalChecked := userChecked + rootChecked
 	totalChanged := userChanged + rootChanged
 	totalRefused := userRefusedN + rootRefusedN
-	rootFailSuffix := ""
+	rootFailSuffix, varsChanged := countVariables(userRs, f.dryRun)
 	if rootErr != nil {
-		rootFailSuffix = "; root half failed"
+		rootFailSuffix += "; root half failed"
 	}
 	if suffix, stop := uncheckedSummary(append(slices.Clone(userRs), rootRs...), preflight, f.opts); suffix != "" {
 		rootFailSuffix = suffix + rootFailSuffix
@@ -778,7 +826,7 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		fmt.Fprintf(stdout, "sch: preflight complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
 	case f.dryRun:
 		fmt.Fprintf(stdout, "sch: dry run complete (%d files checked, %d would change, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
-	case !failed && totalChecked > 0 && totalChanged == 0:
+	case !failed && totalChecked > 0 && totalChanged == 0 && varsChanged == 0:
 		fmt.Fprintf(stdout, "sch: already up to date (%d files checked, 0 changed)\n", totalChecked)
 	case failed && f.opts.SkipRefused:
 		fmt.Fprintf(stdout, "sch: apply finished with refusals (%d files checked, %d changed, %d refused%s)\n", totalChecked, totalChanged, totalRefused, rootFailSuffix)
@@ -1060,7 +1108,7 @@ func userHalf(r *trust.Resolver, f flags, stdin io.Reader) (*plan.Plan, *plan.Ex
 	if f.planPath == "" {
 		var pr probe.Result
 		ex.Kept = func(_ plan.Step, content []byte) string {
-			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) {
+			if verify.PoetryWaits(content, policy.PoetryMinReleaseAgeDays(f.opts.ReleaseAgeHours)) || f.setsVariables() {
 				return ""
 			}
 			return poetryNoWait
@@ -1370,11 +1418,13 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	// npm, Bundler and RubyGems take HOME before USERPROFILE on Windows, and
 	// sessions such as Git Bash have it, on a company's network maybe on
 	// another drive.
-	otherHome := ""
+	otherHome, awayHome := "", pr.Places.HomeAway
 	if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) && !canHold(r, pol, h) {
-		// Such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash.
-		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(h)+", where they look because HOME names it: sch cannot write there")
-	} else if allowDir(h) && !sameUserDirectory(r, pol, home, h) {
+		awayHome = h // such as /c/Users/ann, which is C:\c\Users\ann outside Git Bash
+	}
+	if awayHome != "" {
+		configNotes = append(configNotes, "no settings for npm, Bundler and RubyGems in "+trust.Quote(awayHome)+", where they look because HOME names it: sch cannot write there")
+	} else if h := pr.Places.Home; allowDir(h) && !sameUserDirectory(r, pol, home, h) {
 		otherHome = h
 		addNpmrc(filepath.Join(otherHome, ".npmrc"), "0600", "npm user hardening for sessions with HOME")
 	}
@@ -1612,6 +1662,9 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 	for _, add := range second {
 		add()
 	}
+	for _, name := range pr.Places.Far {
+		configNotes = append(configNotes, farNote(name))
+	}
 	if len(away) > 0 {
 		configNotes = append(configNotes, "no settings for "+strings.Join(away, ", ")+": APPDATA or LOCALAPPDATA is no folder on a drive of this machine, and sch does not write to a network share yet")
 	}
@@ -1766,6 +1819,13 @@ func trustedDirExists(r *trust.Resolver, pol trust.Policy, dir string) bool {
 	return true
 }
 
+// farNote says which tools read their settings where sch does not write on
+// Windows, because the session's variable name leads to no drive.
+func farNote(name string) string {
+	tools := map[string]string{"CARGO_HOME": "cargo", "COMPOSER_HOME": "Composer", "GRADLE_USER_HOME": "Gradle", "XDG_CONFIG_HOME": "pnpm and Bun"}[name]
+	return "no settings for " + tools + " where this session reads them: " + name + " is no folder on a drive of this machine, and sch does not write to a network share yet"
+}
+
 // canHold reports whether files of the account can go to dir, or to a new folder
 // of that name.
 func canHold(r *trust.Resolver, pol trust.Policy, dir string) bool {
@@ -1881,13 +1941,25 @@ func rootShell() map[string]string {
 	return map[string]string{"HOME": home, "COMPOSER_HOME": os.Getenv("COMPOSER_HOME"), "CARGO_HOME": os.Getenv("CARGO_HOME"), "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")}
 }
 
+// farHome is a path on a network share, and none like \\?\C:\Users.
+var farHome = regexp.MustCompile(`^[\\/]{2}[^\\/?.]`)
+
+// checkHome is plan.CheckPath, with the reason in plain words for a home on a
+// network share, which is a full path on Windows.
+func checkHome(home string) error {
+	if onWindows && farHome.MatchString(home) {
+		return errors.New("it is on no drive of this machine, and sch does not write to a network share yet")
+	}
+	return plan.CheckPath(home)
+}
+
 // homesFor is callerHome's rule, on what it read: $HOME (empty when unset)
 // and the account's home, or why there is none.
 func homesFor(uid int, env, pw string, pwErr error) (homes, error) {
 	if env == "" {
 		return homes{dir: pw, jvm: pw}, pwErr
 	}
-	if err := plan.CheckPath(env); err != nil {
+	if err := checkHome(env); err != nil {
 		return homes{}, fmt.Errorf("%s is %s, which cannot be the home directory: %v", homeVariable, trust.Quote(env), err)
 	}
 	switch {
@@ -1943,7 +2015,7 @@ func accountHome(uid int, home string, lookupErr error) (string, error) {
 	case lookupErr != nil:
 		return "", fmt.Errorf("uid %d: %w (%v)", uid, errAccountUnread, lookupErr)
 	}
-	if err := plan.CheckPath(home); err != nil {
+	if err := checkHome(home); err != nil {
 		return "", fmt.Errorf("uid %d: its home in the account database, %s, cannot be a home directory (%v)", uid, trust.Quote(home), err)
 	}
 	return home, nil
