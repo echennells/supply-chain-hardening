@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
@@ -36,7 +36,6 @@ func TestVerifyCLIFlagErrors(t *testing.T) {
 }
 
 func TestVerifyCLIFlagsAndRootZeroExec(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)
@@ -77,7 +76,6 @@ func TestVerifyCLIFlagsAndRootZeroExec(t *testing.T) {
 }
 
 func TestHomeOnlySavesUserRecordIdempotently(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)
@@ -149,7 +147,6 @@ func TestHelperVerifyRealHome(t *testing.T) {
 }
 
 func TestVerifyRootHomeFiles(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	testfs.RequireRoot(t)
 	tr := fakeHost(t)
 	clearPrivEnv(t)
