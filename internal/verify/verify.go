@@ -24,7 +24,6 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"github.com/echennells/supply-chain-hardening/internal/winvars"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
 )
 
@@ -55,9 +54,6 @@ type Options struct {
 	// names. Root takes nothing else from its caller, and opens nothing there.
 	RootShell map[string]string
 
-	// Variables is where Windows has the variables of the account.
-	Variables winvars.Store
-
 	blockSource bool // in-package tests: as if --block-source-builds was recorded
 
 	// Non-root test injection hooks. Both must be set to simulate non-root when
@@ -72,7 +68,6 @@ type runCtx struct {
 	isRoot           bool
 	rootHost         string
 	env              map[string]string
-	names            map[string]string // on Windows: env with the names as the session has them
 	runTool          func(bin string, childEnv []string, args ...string) (string, bool)
 	askTool          probe.RunFunc // runTool without the session's selectors
 	searchPath       []string
@@ -131,7 +126,8 @@ type runCtx struct {
 	// pendingShims tracks discovered shims by host path until the first query.
 	pendingShims map[string]string
 	// Decision 66 (shellpath.go): the session's PATH as the shell searches
-	// it (cwdPath: an entry is empty, relative or has ".."), the project
+	// it (cwdPath: an entry is empty, relative or has "..", or on Windows
+	// leads to another machine), the project
 	// directories seen, and why verify did not ask each tool it did not ask.
 	pathEntries []pathEntry
 	cwdPath     bool
@@ -219,10 +215,6 @@ func Run(opts Options) Report {
 		}
 		if c.env == nil {
 			c.env = map[string]string{}
-		}
-		if c.names = c.env; goosWindows && opts.Env == nil {
-			c.names = probe.SessionEnv()
-			c.weakestSpellings()
 		}
 		run := probe.RunTool
 		if opts.RunToolFn != nil {
@@ -600,9 +592,6 @@ func (c *runCtx) runUserChecks() {
 	c.gradeShellCopies()
 	c.checkPathReachability()
 	n := len(c.report.Rows)
-	if goosWindows {
-		c.checkAccountVariables() // it asks for the version of pnpm
-	}
 	c.checkRedirectEnvVars()
 	c.checkUnreviewedEnvNames()
 	c.checkVersionSelectors()

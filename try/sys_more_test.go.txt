@@ -1,0 +1,77 @@
+package sys
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func full(p string) string {
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err.Error()
+	}
+	own, _ := SID()
+	return strings.ReplaceAll(sd.String(), own, "ME")
+}
+
+// Entries of the folder that are not for files, or for files only.
+func TestMoreInherited(t *testing.T) {
+	own, _ := SID()
+	for _, c := range []struct {
+		what  string
+		grant []string
+		mode  uint32
+	}{
+		{"others list folders (List folder contents)", []string{"*" + own + ":(OI)(CI)F", users + ":(CI)RX"}, 0o600},
+		{"others list folders, mode 0644", []string{"*" + own + ":(OI)(CI)F", users + ":(CI)RX"}, 0o644},
+		{"others change what is in folders below", []string{"*" + own + ":(OI)(CI)F", users + ":RX", users + ":(CI)(IO)M"}, 0o600},
+		{"the account has files only by an entry for files", []string{"*" + own + ":F", "*" + own + ":(OI)(IO)F"}, 0o644},
+	} {
+		dir := t.TempDir()
+		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+		icacls(t, dir, "/remove:g", "*"+own)
+		icacls(t, append([]string{dir, "/grant"}, c.grant...)...)
+		d := openDir(t, dir)
+		p, q := filepath.Join(dir, "f"), filepath.Join(dir, "tmp-new")
+		write(t, p, "old")
+		t.Logf("== %s, %o\n folder          %s\n file            %s", c.what, c.mode, full(dir), full(p))
+		fd, err := Openat(d, "tmp-new", O_WRONLY|O_CREAT|O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf(" new file        %s", full(q))
+		if err := KeepRights(d, "f", fd, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		var st Stat_t
+		Fstat(fd, &st)
+		t.Logf(" KeepRights      %s  mode %o", full(q), st.Mode&0o777)
+		if beyond(st.Mode, c.mode) {
+			t.Errorf(" BEYOND the mode until Fchmod")
+		}
+		if err := Fchmod(fd, c.mode); err != nil {
+			t.Error(err)
+		}
+		t.Logf(" Fchmod          %s", full(q))
+		Close(fd)
+		if _, err := os.ReadFile(q); err != nil {
+			t.Errorf(" the account cannot read it: %v", err)
+		}
+		// The same call with a handle that may read attributes.
+		none, _ := windows.SecurityDescriptorFromString("D:")
+		acl, _, _ := none.DACL()
+		for _, access := range []uint32{windows.READ_CONTROL | windows.WRITE_DAC, windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_READ_ATTRIBUTES} {
+			h, err := openBelow(d, "tmp-new", access, windows.FILE_OPEN, 0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = windows.SetSecurityInfo(windows.Handle(h), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+			Close(h)
+			t.Logf(" access %08x %s (%v)", access, full(q), err)
+		}
+	}
+}
