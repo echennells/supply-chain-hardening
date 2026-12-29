@@ -1,15 +1,11 @@
-import os, sys, subprocess, shutil
+import os, sys, subprocess, json
 sys.path.insert(0, os.path.dirname(__file__))
 from lib import *
 
-W = Path(r"C:\t")
-W.mkdir(exist_ok=True)
-ME = os.environ["USERNAME"]
 
-
-def cmd(*a, quiet=False):
+def cmd(*a):
     p = subprocess.run([str(x) for x in a], capture_output=True, text=True, errors="replace")
-    if p.returncode and not quiet:
+    if p.returncode:
         print("    !", " ".join(map(str, a))[:200], "->", p.returncode, (p.stdout + p.stderr).strip()[-300:])
     return (p.stdout + p.stderr).strip()
 
@@ -20,151 +16,80 @@ def ps(text):
     return (p.stdout + p.stderr).strip()
 
 
-def diskpart(*lines):
-    put(W / "dp.txt", "\r\n".join(lines) + "\r\n")
-    return cmd("diskpart", "/s", W / "dp.txt")
+ME = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
 
 
-def lock(d, *grants):
-    Path(d).mkdir(parents=True, exist_ok=True)
-    cmd("icacls", d, "/inheritance:r", "/grant:r", *(grants or (ME + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")))
+def sddl(paths):
+    q = ",".join("'%s'" % p for p in paths)
+    out = ps("foreach ($p in %s) { if (Test-Path -LiteralPath $p) { (Get-Acl -LiteralPath $p).Sddl } else { 'absent' } }" % q)
+    return [re.sub(r"^O:.*?(?=D:)", "", l).replace(ME, "ME") for l in out.splitlines()]
 
 
-vhd = W / "m.vhd"
-diskpart(f'create vdisk file="{vhd}" maximum=64 type=fixed', f'select vdisk file="{vhd}"', "attach vdisk", "create partition primary", "format fs=ntfs quick", "assign letter=M")
+title("W4 lists of files that are replaced: folders where Users may read; files with an entry of their own")
+h, env = home("w4")
+FOLDER = ["AppData/Roaming/go/env", "AppData/Roaming/NuGet/NuGet.Config", "AppData/Roaming/pip/pip.ini",
+          "AppData/Roaming/uv/uv.toml"]
+TEXT = {"AppData/Roaming/go/env": "GOTELEMETRY=off\n", "AppData/Roaming/NuGet/NuGet.Config": "<configuration />\n",
+        "AppData/Roaming/pip/pip.ini": "[global]\ntimeout = 30\n", "AppData/Roaming/uv/uv.toml": "native-tls = true\n",
+        ".npmrc": "fund=false\n", ".gemrc": "---\n:verbose: false\n", ".yarnrc.yml": "enableTelemetry: false\n"}
+for n in FOLDER:
+    d = (h / n).parent
+    d.mkdir(parents=True, exist_ok=True)
+    cmd("icacls", d, "/grant", "*S-1-5-32-545:(OI)(CI)RX")
+for n, t in TEXT.items():
+    put(h / n, t)
+for n in (".npmrc", ".gemrc", ".yarnrc.yml"):
+    cmd("icacls", h / n, "/grant", "*S-1-5-19:R")
+names = list(TEXT)
+before = sddl([h / n for n in names])
+run(env, "apply", limit=4)
+during = sddl([h / n for n in names])
+run(env, "remove", limit=4)
+after = sddl([h / n for n in names])
+for n, a, b, c in zip(names, before, during, after):
+    print(f"  {n}  back as before: {a == c}\n      before  {a}\n      applied {b}\n      removed {c}")
 
-title("W3 who owns the top folder of a drive, by the way it was formatted")
-print("    C:", ps("(Get-Acl C:\\).Sddl"))
-print("    D:", ps("(Get-Acl D:\\).Sddl"))
-ways = (("diskpart", None), ("format.com", lambda: cmd("cmd", "/c", "format M: /FS:NTFS /Q /Y /V:x")),
-        ("Format-Volume", lambda: print(ps("Format-Volume -DriveLetter M -FileSystem NTFS -Force -Confirm:$false | Out-Null"))),
-        ("Format-Volume, owner then set to SYSTEM", lambda: cmd("icacls", "M:\\", "/setowner", "*S-1-5-18")))
-for n, (label, do) in enumerate(ways):
-    if do:
-        do()
-    print(f"  {label}: M: ", ps("(Get-Acl M:\\).Sddl"))
-    lock(r"M:\mine")
-    h, env = home(f"w3{n}")
-    run(envfor(h, CARGO_HOME=r"M:\mine"), "preflight", keep=r"M:\\|^\S*\d+ files", limit=4)
-
-title("W6 a picture of the disk right after sch ended, then attached as another disk")
-
-diskpart(f'select vdisk file="{vhd}"', "select partition 1", "format fs=ntfs quick")
-cmd("icacls", "M:\\", "/setowner", "*S-1-5-18", quiet=True)
-disk = ps("(Get-Partition -DriveLetter M).DiskNumber")
-lock(r"M:\mine")
-
-
-def picture(out):
-    with open(r"\\.\PhysicalDrive%s" % disk, "rb", buffering=0) as d, open(out, "wb") as o:
-        left = 64 * 1024 * 1024
-        while left > 0:
-            b = d.read(min(left, 1 << 20))
-            if not b:
-                break
-            o.write(b)
-            left -= len(b)
+title("W5 .npmrc that was encrypted with EFS")
+h, env = home("w5")
+rc = put(h / ".npmrc", "//registry.example.com/:_authToken=abc\n")
+print("   ", cmd("cipher", "/e", rc).splitlines()[-1:])
 
 
-def flush():
-    ps("Write-VolumeCache -DriveLetter M")
+def enc(p):
+    a = k.GetFileAttributesW(str(p))
+    return "%s encrypted=%s" % (hex(a), bool(a & 0x4000))
 
 
-taken = []
-for i in range(3):
-    for p in Path(r"M:\mine").iterdir():
-        p.unlink()
-    put(r"M:\mine\config.toml", "[net]\nretry = 3\n")
-    h, env = home(f"w6{i}")
-    env = envfor(h, CARGO_HOME=r"M:\mine")
-    flush()
-    c, _ = run(env, "apply", show=False)
-    picture(W / f"apply{i}.raw")
-    live = {p.name: p.stat().st_size for p in Path(r"M:\mine").iterdir()}
-    taken.append((f"apply{i}", c, live))
-    flush()
-    c, _ = run(env, "remove", show=False)
-    picture(W / f"remove{i}.raw")
-    live = {p.name: p.stat().st_size for p in Path(r"M:\mine").iterdir()}
-    taken.append((f"remove{i}", c, live))
-    flush()
-diskpart(f'select vdisk file="{vhd}"', "detach vdisk")
-with open(vhd, "rb") as f:
-    f.seek(-512, 2)
-    foot = f.read(512)
-for name, code, live in taken:
-    raw = W / f"{name}.raw"
-    with open(raw, "ab") as f:
-        f.write(foot)
-    img = W / f"{name}.vhd"
-    os.replace(raw, img)
-    diskpart(f'select vdisk file="{img}"', "attach vdisk")
-    letter = ps(f"(Get-DiskImage -ImagePath '{img}' | Get-Disk | Get-Partition | Where-Object DriveLetter).DriveLetter")
-    if len(letter) != 1:
-        diskpart(f'select vdisk file="{img}"', "select partition 1", "assign letter=N")
-        letter = "N"
-    d = Path(letter + r":\mine")
-    seen = {p.name: p.stat().st_size for p in d.iterdir()} if d.exists() else "no folder"
-    print(f"  {name}: sch exit {code}\n      as Windows showed it then: {live}\n      on the disk below:         {seen}")
-    diskpart(f'select vdisk file="{img}"', "detach vdisk")
-    img.unlink()
+print("    before  ", enc(rc))
+run(env, "preflight", keep=r"npmrc|^\S*\d+ files", limit=4)
+run(env, "apply", keep=r"npmrc|encrypt|^\S*\d+ files", limit=5)
+print("    applied ", enc(rc), [(p.name, enc(p)) for p in h.glob(".npmrc.*~")])
+run(env, "remove", keep=r"npmrc|encrypt|^\S*\d+ files", limit=5)
+print("    removed ", enc(rc), rc.read_bytes()[:12])
 
-title("W10 no room left on the drive that holds the home folder, first apply")
-diskpart(f'select vdisk file="{vhd}"', "attach vdisk")
-diskpart(f'select vdisk file="{vhd}"', "select partition 1", "assign letter=M") if not Path("M:\\").exists() else None
-diskpart(f'select vdisk file="{vhd}"', "select partition 1", "format fs=ntfs quick")
-cmd("icacls", "M:\\", "/setowner", "*S-1-5-18", quiet=True)
-lock("M:\\home")
-h, env = home("w10", base=Path("M:\\home"))
-userfiles(h)
-orig = state(h)
-with open(r"M:\fill", "wb", buffering=0) as f:
-    for size in (1 << 20, 1 << 16, 4096, 512):
-        while True:
-            try:
-                if f.write(b"x" * size) != size:
-                    break
-            except OSError:
-                break
-print("    free bytes:", shutil.disk_usage("M:\\").free)
-run(env, "apply", limit=12)
-rec = h / ".config/supply-chain-hardening/record.json"
-now = state(h)
-print("    files written or changed:", sum(1 for n in now if now[n] != orig.get(n)), "marker:", (h / ".sch-apply-pending").exists(), "record:", rec.exists())
-if (h / ".sch-apply-pending").exists():
-    os.remove(h / ".sch-apply-pending")
-os.remove(r"M:\fill")
-print("  room made again, marker deleted by hand:")
-run(env, "remove", limit=6, keep=r"refused|^\S*\d+ files|nothing")
-now = state(h)
-print("    user files as before sch:", all(now.get(n) == orig[n] for n in orig), "copies left:", [n for n in odd(h) if n.endswith("~")])
+title("W12 other properties of replaced files, after apply and remove")
+h, env = home("w12")
+rc = put(h / ".npmrc", "fund=false\n")
+with open(str(rc) + ":extra", "w") as f:
+    f.write("second stream")
+os.link(rc, h / "second-name")
+ps(f"(Get-Item -Force -LiteralPath '{rc}').CreationTime = [datetime]'2020-01-01'")
+cmd("compact", "/c", rc)
+gem = put(h / ".gemrc", "---\n:verbose: false\n")
+cmd("icacls", gem, "/setintegritylevel", "H")
+nug = put(h / "AppData/Roaming/NuGet/nuget.config", "<configuration />\n")
 
 
-def listing(d):
-    return {p.name: hex(k.GetFileAttributesW(str(p))) for p in Path(d).iterdir()}
+def facts():
+    s = os.stat(rc)
+    return {"second stream": os.path.exists(str(rc) + ":extra"), "names of .npmrc": s.st_nlink,
+            "made": time.strftime("%Y", time.gmtime(s.st_ctime)), "attributes": hex(k.GetFileAttributesW(str(rc))),
+            ".gemrc label": " ".join(l.split("\\")[-1] for l in cmd("icacls", gem).splitlines() if "Label" in l),
+            "NuGet name": os.listdir(nug.parent)[0]}
 
 
-title("W7 a read-only config.toml on a mapped network drive, and the same on a local folder")
-lock(r"C:\v")
-print("   ", cmd("net", "use", "H:", r"\\localhost\C$"))
-for label, via, real in (("mapped H:", r"H:\v\mine", r"C:\v\mine"), ("local C:", r"C:\v\mine2", r"C:\v\mine2")):
-    Path(real).mkdir(exist_ok=True)
-    put(real + r"\config.toml", "[net]\nretry = 3\n")
-    cmd("attrib", "+r", real + r"\config.toml")
-    h, env = home("w7" + label[0])
-    env = envfor(h, CARGO_HOME=via)
-    print("  " + label)
-    run(env, "preflight", keep=r"mine|^\S*\d+ files", limit=4)
-    for _ in range(2):
-        run(env, "apply", keep=r"mine|^\S*\d+ files", limit=5)
-    print("    in the folder:", listing(real))
-
-title("W8 a folder where the account may write and may not delete")
-d = Path(r"C:\v\nodel")
-lock(d, ME + ":(OI)(CI)(RX,W)", "*S-1-5-18:(OI)(CI)F")
-put(d / "config.toml", "[net]\nretry = 3\n")
-h, env = home("w8")
-env = envfor(h, CARGO_HOME=str(d))
-for _ in range(2):
-    run(env, "apply", keep=r"nodel|tmp|^\S*\d+ files", limit=6)
-    print("    in the folder:", {p.name: p.stat().st_size for p in d.iterdir()})
+print("    before ", facts())
+run(env, "apply", keep=r"npmrc|gemrc|NuGet|^\S*\d+ files", limit=6)
+print("    applied", facts(), "other name still holds the same file:", (h / "second-name").read_bytes() == rc.read_bytes())
+run(env, "remove", keep=r"npmrc|gemrc|NuGet|^\S*\d+ files", limit=6)
+print("    removed", facts(), "bytes as before:", rc.read_bytes() == b"fund=false\n")
