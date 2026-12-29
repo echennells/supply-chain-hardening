@@ -29,6 +29,7 @@ func TestOneSlash(t *testing.T) {
 	t.Chdir(`C:\Windows`)
 	for v, want := range map[string]string{
 		"/c/Users/ann": "/C/c/Users/ann", `\c\Users`: "/C/c/Users", "/": "/C", `\\server\share`: `\\server\share`, "//server/share": `\\server/share`, `/\server\share`: `\\server\share`,
+		`\\?\C:\Users`: "/C/Users", "//?/c:/Users": "/C/Users", `\\.\C:\Users`: "/C/Users", `\\?\UNC\server\share`: `\\?\UNC\server\share`,
 		"c:/Users": "/C/Users", "": "", "x/y": "x/y",
 	} {
 		if got := ourEnv(map[string]string{"HOME": v})["HOME"]; got != want {
@@ -38,7 +39,7 @@ func TestOneSlash(t *testing.T) {
 	if got := ourEnv(map[string]string{"HomePath": `\Users\ann`})["HOMEPATH"]; got != `\Users\ann` {
 		t.Errorf("HOMEPATH is %q", got)
 	}
-	if got := ourEnv(map[string]string{"PATH": `/c/x;C:\y`})["PATH"]; got != "/C/c/x:/C/y" {
+	if got := ourEnv(map[string]string{"PATH": `/c/x;C:\y;C:z`})["PATH"]; got != "/C/c/x:/C/y:C?z" {
 		t.Errorf("PATH is %q", got)
 	}
 }

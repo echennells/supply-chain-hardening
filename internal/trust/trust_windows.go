@@ -23,7 +23,7 @@ func accountName(uid int) string {
 	return "another account"
 }
 
-func ownerNote(kind string, owner int64, mode uint32) string {
+func ownerNote(path, kind string, owner int64, mode uint32) string {
 	who := "another account"
 	switch owner {
 	case 0:
@@ -33,7 +33,7 @@ func ownerNote(kind string, owner int64, mode uint32) string {
 	}
 	note := kind + " of " + who
 	if mode&0o022 != 0 {
-		note += ", which other accounts can change"
+		note += ", which other accounts can change; to see them: icacls " + Quote(path)
 	}
 	return note
 }

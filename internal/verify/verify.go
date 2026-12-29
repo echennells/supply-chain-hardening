@@ -131,6 +131,7 @@ type runCtx struct {
 	// directories seen, and why verify did not ask each tool it did not ask.
 	pathEntries []pathEntry
 	cwdPath     bool
+	farHere     bool // Windows: the working folder is on another machine
 	projects    *probe.ProjectPaths
 	d66         map[string]string
 	report      *Report

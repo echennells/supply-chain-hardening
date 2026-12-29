@@ -50,8 +50,7 @@ def cargo(**more):
 
 
 def listed(path):
-    """the access list; what a file would pass on means nothing"""
-    return must("icacls", path).replace("(OI)(CI)", "")
+    return must("icacls", path)
 
 
 def folder(path):
@@ -125,6 +124,15 @@ must("subst", "Q:", "/D")
 folder(HOME / "mine/cargo-home")
 must("subst", "Q:", HOME / "mine")
 apply(Path(r"Q:\cargo-home"), True, "one for a private folder is used")
+# Windows takes the folder for the letter first, and then follows the links in it.
+real, wrong = private(Path(r"C:\topside")), folder(HOME / "mine/topside")
+beside = folder(HOME / "beside")
+os.symlink(r"\topside", HOME / "mine/top", True)
+os.symlink(r"..\beside", HOME / "mine/up", True)
+for name, leads, other in (("top", real, wrong), ("up", beside, None)):
+    code, out = run(SCH, "apply", CARGO_HOME="Q:\\" + name)
+    check(code == 0 and (leads / "config.toml").exists() and not (other and (other / "config.toml").exists()), f"apply follows the link {name} on it to {leads}, as Windows does", out)
+    run(SCH, "remove", CARGO_HOME="Q:\\" + name)
 must("subst", "Q:", "/D")
 
 print("== a second volume")
@@ -146,6 +154,11 @@ apply(Path(r"V:\ann\cargo-home"), True, "a private folder on a drive as Windows 
 apply(mount / "ann/cargo-home", True, "the same where the volume is mounted in a folder")
 folder(Path("V:/open/cargo-home"))
 apply(mount / "open/cargo-home", False, "a folder on it that every account can change is refused")
+code, out = run(SCH, "apply", CARGO_HOME=r"V:\open\cargo-home")
+check(r"icacls V:\open" in out, "and the message says how to see who can", out)
+must("icacls", r"V:\open", "/inheritance:d")
+must("icacls", r"V:\open", "/remove:g", SIGNED_IN)
+apply(Path(r"V:\open\cargo-home"), True, "after the two commands of the guide it is used")
 apply(mount, False, "and so is its top folder")
 
 must("powershell", "-NoProfile", "-Command", "Format-Volume -DriveLetter V -FileSystem NTFS -Force -Confirm:$false | Out-Null; icacls V:\\ /setowner *S-1-5-20")

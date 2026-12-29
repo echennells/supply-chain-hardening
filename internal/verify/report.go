@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/echennells/supply-chain-hardening/internal/probe"
@@ -328,8 +329,31 @@ func FormatJSON(w io.Writer, r Report) error {
 	if err := enc.Encode(r); err != nil {
 		return err
 	}
-	_, err := io.WriteString(w, unix.JSONText(out.String()))
+	text := unix.JSONText(out.String())
+	if goosWindows {
+		text = asciiJSON(text)
+	}
+	_, err := io.WriteString(w, text)
 	return err
+}
+
+// asciiJSON writes every other letter as \uXXXX, which is the same JSON. Windows
+// PowerShell 5.1 reads what a program prints in the code page of the console, so
+// that a path such as C:\Users\Jörg names nothing there (MEASURED).
+func asciiJSON(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r < 0x80:
+			b.WriteRune(r)
+		case r > 0xffff:
+			high, low := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, high, low)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
 }
 
 // again is the command that repeats the recorded apply. The options that it

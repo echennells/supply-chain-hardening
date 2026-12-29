@@ -1,9 +1,10 @@
 # sch on Windows
 
 On Windows `sch` protects the account that runs it. Nothing is written for all
-accounts yet, so no administrator is needed. A window that was opened as
-administrator changes nothing about that: `sch` still writes only the files of
-the account.
+accounts yet, so no administrator is needed. If your account is an administrator,
+a window that was opened as administrator changes nothing about that: `sch` still
+writes only the files of the account. If it is not, such a window belongs to the
+other account whose password you typed, and `sch` then works for that one.
 
 Run these commands in the terminal where you use the tools, in PowerShell,
 the Command Prompt or Git Bash.
@@ -78,9 +79,20 @@ account is a member.
 A new folder directly in `C:\` can be changed by every account. If a tool is
 installed in one, for example `C:\Python314` or `C:\tools`, `apply` does not
 start it. pip and uv can then get their wait as a fixed date, and `apply` says so.
-`verify` does ask such a tool, because your terminal would run it too. A new
-folder at the top of a second drive is open to every account as well. If
-`CARGO_HOME` names one, `apply` refuses and changes nothing.
+`verify` does ask such a tool, because your terminal would run it too.
+
+A new folder at the top of a second drive is open to every account as well. If
+your home folder, `%APPDATA%` or `CARGO_HOME` lies in one, `apply` refuses and
+names the folder. `icacls` shows who can change it. Your settings are only safe
+there once the others cannot. For a folder `V:\Users` that Windows left open to
+everybody who is signed in, these two commands do that, in a window opened as
+administrator. The first makes the inherited entries the folder's own, the second
+takes away the one for all accounts:
+
+```powershell
+icacls V:\Users /inheritance:d
+icacls V:\Users /remove:g '*S-1-5-11'
+```
 
 The same goes for the folder that a program lies in, because Windows looks for
 its libraries there first. Other accounts can often add files below
@@ -89,9 +101,9 @@ access list lets other accounts change it is not followed either.
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list,
-unless that gives other accounts more than they should have: nobody else can
-write to it afterwards, and nobody else can read `.npmrc`, which can hold a
-password. What `sch` writes belongs to your account, also where the file belonged
+unless that lets another account change it. Then only your account, the system and
+the administrators can open it afterwards. The same goes for an `.npmrc` that
+another account could read, because it can hold a password. What `sch` writes belongs to your account, also where the file belonged
 to the Administrators group before. It stays hidden, read-only or encrypted if it
 was. NTFS compression and additional data streams are lost.
 

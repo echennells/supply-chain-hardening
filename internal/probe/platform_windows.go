@@ -168,7 +168,11 @@ func ourEnv(env map[string]string) map[string]string {
 		if lists[k] {
 			var dirs []string
 			for _, d := range strings.Split(v, ";") {
-				if d = fromSession(strings.Trim(strings.TrimSpace(d), `"`)); d != "" && !strings.Contains(d, ":") {
+				d = fromSession(strings.Trim(strings.TrimSpace(d), `"`))
+				if k == "PATH" { // C:tools is a folder too, and one that sch cannot name
+					d = strings.ReplaceAll(d, ":", "?")
+				}
+				if d != "" && !strings.Contains(d, ":") {
 					dirs = append(dirs, d)
 				}
 			}
@@ -184,13 +188,19 @@ func ourEnv(env map[string]string) map[string]string {
 // fromSession is unix.FromNative for a value of the session. One that starts with
 // a single slash is a folder on the drive of the working folder to each program
 // here (/c/Users is C:\c\Users), and must not count as sch's way to write C:\Users.
-// One with two is on another machine, and Git Bash writes it //server/share.
+// One with two is on another machine, and Git Bash writes it //server/share. But
+// \\?\C:\Users is C:\Users, however its slashes are written (MEASURED).
 func fromSession(v string) string {
 	slash := func(n int) bool { return len(v) > n && (v[n] == '/' || v[n] == '\\') }
 	if !slash(0) {
 		return unix.FromNative(v)
 	}
 	if slash(1) {
+		if len(v) > 4 && (v[2] == '?' || v[2] == '.') && slash(3) {
+			if own := unix.FromNative(v[4:]); own != v[4:] {
+				return own
+			}
+		}
 		return `\\` + v[2:]
 	}
 	wd, _ := os.Getwd()

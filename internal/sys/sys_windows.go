@@ -396,7 +396,7 @@ func Stat(p string, st *Stat_t) error { return fail(ENOTSUP, "not used on Window
 
 func Fstatat(dirfd int, name string, st *Stat_t, flags int) error {
 	if dirfd == Root && DriveTarget(name) != "" {
-		*st = Stat_t{Mode: S_IFLNK | JunctionBit | 0o755, Nlink: 1}
+		*st = Stat_t{Mode: S_IFLNK | 0o755, Nlink: 1} // Windows goes on from the folder's own name (MEASURED)
 		return nil
 	}
 	fd, err := openBelow(dirfd, name, look, windows.FILE_OPEN, 0, nil)
@@ -412,7 +412,8 @@ func Fstatat(dirfd int, name string, st *Stat_t, flags int) error {
 const JunctionBit = 0o1000
 
 // DriveTarget is the folder that a drive letter made with subst stands for, or
-// "" for a drive. The folders above that one count too.
+// "" for a drive. The folders above that one count too. A letter for a share is
+// a drive like one of net use, about which only the other machine knows more.
 func DriveTarget(name string) string {
 	if !Drive(name) {
 		return ""
@@ -430,7 +431,10 @@ func DriveTarget(name string) string {
 	if !ok {
 		return ""
 	}
-	return FromNative(target)
+	if own := FromNative(target); own != target {
+		return own
+	}
+	return ""
 }
 
 // surrogate is the bit of a reparse tag that stands for another name. The
@@ -709,7 +713,7 @@ func newEntry(dirfd int, mode uint32, dir bool) (*windows.SECURITY_DESCRIPTOR, e
 	}
 	text := "O:" + own.String()
 	if beyond(permissions(mask, dir), mode) {
-		text += alone(own, 0, dir)
+		text += alone(own, dir)
 	}
 	out, err := windows.SecurityDescriptorFromString(text)
 	return out, asUnix(err)
@@ -718,8 +722,9 @@ func newEntry(dirfd int, mode uint32, dir bool) (*windows.SECURITY_DESCRIPTOR, e
 func beyond(perm, mode uint32) bool { return perm&0o077&^mode != 0 }
 
 // alone is the list, in the text form of Windows, that lets the account and
-// the system do everything, and others read if mode says so.
-func alone(own *windows.SID, mode uint32, dir bool) string {
+// the system do everything, and nobody else anything: who may read is not known
+// from a mode, which cannot tell one other account from all.
+func alone(own *windows.SID, dir bool) string {
 	flags := ""
 	if dir {
 		flags = "OICI"
@@ -727,9 +732,6 @@ func alone(own *windows.SID, mode uint32, dir bool) string {
 	text := "D:P"
 	for _, who := range []string{"SY", "BA", own.String()} {
 		text += "(A;" + flags + ";FA;;;" + who + ")"
-	}
-	if mode&0o004 != 0 {
-		text += "(A;" + flags + ";FRFX;;;BU)"
 	}
 	return text
 }
@@ -746,8 +748,8 @@ func Mkdirat(dirfd int, name string, mode uint32) error {
 	return Close(fd)
 }
 
-// Fchmod takes rights away from others that mode does not give them. It gives
-// nobody more: a list that says less than mode stays.
+// Fchmod takes the rights of others away if they are more than mode. It gives
+// nobody any: a list that says less than mode stays.
 func Fchmod(fd int, mode uint32) error {
 	var st Stat_t
 	if err := Fstat(fd, &st); err != nil {
@@ -756,16 +758,16 @@ func Fchmod(fd int, mode uint32) error {
 	if !beyond(st.Mode, mode) {
 		return nil
 	}
-	return makeAlone(fd, mode, st.Mode&S_IFMT == S_IFDIR)
+	return makeAlone(fd, st.Mode&S_IFMT == S_IFDIR)
 }
 
 // makeAlone gives fd the list of alone.
-func makeAlone(fd int, mode uint32, dir bool) error {
+func makeAlone(fd int, dir bool) error {
 	own, err := account()
 	if err != nil {
 		return asUnix(err)
 	}
-	sd, err := windows.SecurityDescriptorFromString(alone(own, mode, dir))
+	sd, err := windows.SecurityDescriptorFromString(alone(own, dir))
 	if err != nil {
 		return asUnix(err)
 	}
@@ -777,7 +779,9 @@ func makeAlone(fd int, mode uint32, dir bool) error {
 }
 
 func setList(fd int, acl *windows.ACL, protected bool) error {
-	h, err := reopen(fd, windows.READ_CONTROL|windows.WRITE_DAC)
+	// Without the right to read attributes, Windows takes the file for a folder
+	// and gives it the entries for folders (MEASURED).
+	h, err := reopen(fd, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
 	if err != nil {
 		return err
 	}
@@ -874,7 +878,7 @@ func KeepRights(dirfd int, name string, fd int, mode uint32) error {
 		perm |= permissions(mask, false)
 	}
 	if beyond(perm, mode) {
-		return makeAlone(fd, mode, false)
+		return makeAlone(fd, false)
 	}
 	if !own {
 		// Only the entries of the folder. The new file has them, or gets them back

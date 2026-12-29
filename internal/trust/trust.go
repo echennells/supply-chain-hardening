@@ -156,7 +156,7 @@ func (e *Error) Error() string {
 	b.WriteString(": ")
 	b.WriteString(e.Reason)
 	if e.Owner >= 0 {
-		b.WriteString(" (" + ownerNote(kindWord(e.Mode), e.Owner, e.Mode) + ")")
+		b.WriteString(" (" + ownerNote(e.Path, kindWord(e.Mode), e.Owner, e.Mode) + ")")
 	}
 	if e.Err != nil {
 		b.WriteString(": ")

@@ -43,7 +43,9 @@ func TestLinksAsWindows(t *testing.T) {
 		}
 		cmd := exec.Command("cmd")
 		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line} // cmd reads quotes in its own way
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := cmd.CombinedOutput(); err != nil && os.Symlink("f", in("may")) != nil {
+			t.Skip("this account may make no symbolic link: only an administrator can, or anybody in Developer Mode")
+		} else if err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
@@ -70,11 +72,46 @@ func TestLinksAsWindows(t *testing.T) {
 	symlink("e/gone", `..\none\f`, false) //
 	symlink("e/up", `..\a\j\up`, false)   // a link to a link behind a junction
 
+	// A drive made with subst, for the folder drive: Windows starts from the
+	// folder's own name.
+	letter := ""
+	for _, l := range "ZYXWVUTSRQP" {
+		if _, err := os.Stat(string(l) + `:\`); err != nil {
+			letter = string(l) + ":"
+			break
+		}
+	}
+	for _, d := range []string{"drive", "drive/cargo"} {
+		if err := os.MkdirAll(in(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(in("drive/shared"), []byte("drive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink("drive/cargo/fromtop", `\shared`, false)
+	symlink("drive/cargo/up", `..\shared`, false)
+	symlink("drive/above", `..\f`, false)
+	symlink("drive/cargo/above", `..\..\f`, false)
+	symlink("drive/cargo/whole", letter+`\shared`, false)
+	if out, err := exec.Command("subst", letter, in("drive")).CombinedOutput(); err != nil {
+		t.Fatalf("subst: %v %s", err, out)
+	}
+	defer exec.Command("subst", letter, "/D").Run()
+
 	r, err := trust.Open("/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
+	for _, p := range []string{`\shared`, `\cargo\fromtop`, `\cargo\up`, `\above`, `\cargo\above`, `\cargo\whole`} {
+		p = letter + p
+		want, werr := os.ReadFile(p)
+		got, gerr := r.Peek(unix.FromNative(p), 100)
+		if (werr == nil) != (gerr == nil) || string(want) != string(got.Head) {
+			t.Errorf("%s: Windows reads %q (%v), Peek %q (%v)", p, want, werr, got.Head, gerr)
+		}
+	}
 	n := 0
 	for _, dir := range []string{"a/j", "a/s", "a/whole", "b/sub", "c/k", "c/m", "d/k", "a/j/dirup", "a/s/dirup", "c/k/dirup", "c/n", "d", "e", "a/j/deep", "a/s/deep", "c/k/deep", "d/fromtop", "d/fromtop/dirup"} {
 		for _, name := range []string{"f", "up", "here", "down", "deep/up2", "up2", "across", "dirup/f", "dirup/sub/f", "top", "above", "round", "slash", "gone", "drive", "drivedots"} {

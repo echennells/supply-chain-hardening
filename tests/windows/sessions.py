@@ -1,8 +1,8 @@
 """sessions.py SCH [PART...]: sch verify and sch apply in sessions that differ from the usual one.
 
 Each part makes a state in which a tool does something else than the usual, and
-sch must say so, or in which nothing is wrong and sch must say nothing. For a
-machine that is thrown away.
+sch must say so, or in which nothing is wrong and sch must say nothing. For an
+administrator, on a machine that is thrown away.
 """
 import hashlib
 import json
@@ -271,6 +271,28 @@ def pythons():
         check(found["status"] == want, f"with VIRTUAL_ENV={active.name} too, the row is {want}", found)
 
 
+    print("== starters of other makers")
+    older = HOME / "older25"
+    for cmd in ([sys.executable, "-m", "venv", str(older)], [str(older / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==25.0.1"]):
+        if (p := run(*cmd)).returncode:
+            sys.exit(p.stdout + p.stderr)
+    # As py does with Python 2, which has no option -I.
+    (HOME / "two").mkdir()
+    (HOME / "two/main.go").write_text('package main\n\nimport ("os"; "os/exec"; "slices")\n\nfunc main() {\n if slices.Contains(os.Args, "-I") { os.Exit(2) }\n'
+                                      f' c := exec.Command(`{older}\\Scripts\\python.exe`, os.Args[1:]...); c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr\n if c.Run() != nil {{ os.Exit(1) }}\n}}\n')
+    if (p := run("go", "build", "-o", str(HOME / "two/py.exe"), str(HOME / "two/main.go"))).returncode:
+        sys.exit(p.stderr)
+    found = rows(PATH=str(newer / "Scripts") + ";" + str(HOME / "two") + ";" + no_py)[PIP]
+    check(found["status"] == "WEAK" and "py -m pip" in found["detail"], "a py that starts a Python without the option -I is not passed over", found)
+    # As pyenv-win does it.
+    (HOME / "shims").mkdir()
+    for venv, want in ((newer, "OK"), (older, "GAP")):
+        for name in ("python", "pip", "pip3"):
+            (HOME / f"shims/{name}.bat").write_text(f'@echo off\r\nchcp 1250 > NUL\r\ncall "{venv}\\Scripts\\{name}.exe" %*\r\n', newline="")
+        found = rows(PATH=str(HOME / "shims") + ";" + no_py)[PIP]
+        check(found["status"] == want, f"with a python.bat for the Python in {venv.name}, the row is {want}", found)
+
+
 def shells():
     print("== a path with one slash at its start")
     own = "/c/" + str(HOME / ".cargo")[3:].replace("\\", "/")
@@ -353,7 +375,8 @@ def elsewhere():
     link = lambda name, target, *kind: run("cmd", "/c", "mklink", *kind, str(name), str(target))
     # `python` is the first pip 26.3.1. Each of these has another Python, with pip 25.0.1.
     named = HOME / "J\u00f6rg"
-    for folder, pip in ((HOME / "older", "25.0.1"), (named / "newer", "26.3.1"), (named / "older", "25.0.1")):
+    other = HOME / "\u0141ukasz" / "newer"  # a letter that the code page of Windows does not have
+    for folder, pip in ((HOME / "older", "25.0.1"), (named / "newer", "26.3.1"), (named / "older", "25.0.1"), (other, "26.3.1")):
         folder.parent.mkdir(exist_ok=True)
         if (p := run(sys.executable, "-m", "venv", str(folder))).returncode or (p := run(str(folder / "Scripts/python.exe"), "-m", "pip", "install", "-q", "pip==" + pip)).returncode:
             sys.exit(p.stdout + p.stderr)
@@ -375,6 +398,15 @@ def elsewhere():
     found = rows(VIRTUAL_ENV=str(named / "newer"))[PIP]
     check(found["status"] == "OK", "active, it is OK", found)
     env["PATH"] = str(newer / "Scripts") + os.pathsep + no_py
+    found = rows(PATH=str(other / "Scripts") + ";" + env["PATH"])[PIP]
+    check(found["status"] == "OK", "a pip that cannot write the name of its own folder is asked too", found)
+
+    print("== other ways to write a folder on PATH")
+    old = str(HOME / "older/Scripts")
+    for name in ("\\\\?\\" + old, "//?/" + old.replace("\\", "/"), "C:older\\Scripts", old + "."):
+        starts = pip_of("python", PATH=name + ";" + env["PATH"])
+        found = rows(PATH=name + ";" + env["PATH"])[PIP]
+        check(starts == "25.0.1" and found["status"] != "OK", f"python is pip {starts} from {name} on PATH, and the row is not OK", found)
 
     print("== PATH and the working folder on another machine")
     folder = there(HOME / "older/Scripts")
@@ -391,7 +423,28 @@ def elsewhere():
     ran = run(env["COMSPEC"], "/d", "/c", "npm --version", cwd=HOME / "linked").stdout
     found = rows(HOME / "linked")[NPM]
     check("of the project" in ran and found["status"] != "OK", "a project behind a link to another machine has an npm of its own, and npm is not OK", (ran, found))
+    (clone / "npm.cmd").rename(HOME / "far.cmd")
+    for name, target, ask, row in (("npm.cmd", HOME / "far.cmd", "npm", NPM), ("java.exe", HOME / "mark/mark.exe", "gradle", GRADLE)):
+        link(clone / name, there(target))
+        ran = run(env["COMSPEC"], "/d", "/c", ask + " --version", cwd=clone).stdout
+        found = rows(clone)[row]
+        check(("of the project" in ran or mark.exists()) and found["status"] == "GAP", f"a project's {name} that is a link to another machine starts, and verify says so", (ran, found))
+        (clone / name).unlink()
+        mark.unlink(missing_ok=True)
+    (HOME / "three").mkdir()
+    shutil.copy(HOME / "older/Scripts/pip.exe", HOME / "three/pip.exe")
+    link(HOME / "linkedolder", there(HOME / "older"), "/D")
+    (HOME / "three/pip.exe.__target__").write_text(str(HOME / "linkedolder/Scripts/python.exe"))
+    found = rows(PATH=str(HOME / "three") + ";" + env["PATH"])[PIP]
+    check(found["status"] == "WEAK" and "pip on PATH" in found["detail"], "a pip.exe whose Python is on another machine is another pip", found)
+    run("subst", "X:", there(HOME))
+    found = rows(r"X:\clone")
+    check(status(found) == status(base), "a project on a share with a letter from subst changes no row", {n: r for n, r in found.items() if r["status"] != status(base).get(n)})
+    (HOME / "far.cmd").rename(clone / "npm.cmd")
+    found = rows(r"X:\clone")[NPM]
+    check(found["status"] == "GAP", "but its npm.cmd does", found)
     (clone / "npm.cmd").unlink()
+    run("subst", "X:", "/D")
 
     print("== other folders of this machine")
     link(HOME / "top", "\\Users", "/D")
@@ -428,6 +481,12 @@ def elsewhere():
     found = rows(clone, HOME=there(HOME / "far"))[NPM]
     link(clone / "uv.toml", there(HOME / "far/uv.toml"))
     named = json.loads(run(SCH, "verify", "--json", cwd=clone).stdout)["project_files"]
+    umlaut = HOME / "J\u00f6rg" / "clone"
+    umlaut.mkdir()
+    (umlaut / ".npmrc").write_text("fund=false\n")
+    ask = f"(& '{SCH}' verify --json | ConvertFrom-Json).project_files[0].path | Test-Path"
+    says51 = run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ask, cwd=umlaut).stdout.strip()
+    check(says51 == "True", "Windows PowerShell reads a path with an umlaut from the JSON output", says51)
     check("uv.toml" in json.dumps(named), "a project's settings file that is a link to another machine is named", named)
     check(says == "false" and found["status"] == "GAP" and "HOME" in found["detail"], f"npm says ignore-scripts={says}, and verify does not say another thing", found)
 

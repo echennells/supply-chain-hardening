@@ -394,12 +394,16 @@ func (c *runCtx) startsHere(p string) (string, trust.Peeked, bool) {
 		if e = strings.ToLower(strings.TrimSpace(e)); len(e) < 2 || e[0] != '.' || strings.ContainsAny(e, `/\`) {
 			continue
 		}
-		if f, ok := c.shellFile(p+e, 0); ok && f.Info.IsRegular() {
+		if f, ok := c.shellFile(p+e, 0); ok && f.Info.IsRegular() || !ok && c.startsAway(p+e) {
 			return p + e, f, true
 		}
 	}
 	return "", trust.Peeked{}, false
 }
+
+// startsAway reports whether p, a file of the working folder, is a link to
+// another machine: a clone can bring one, and the Command Prompt starts it.
+func (c *runCtx) startsAway(p string) bool { return !c.farHere && c.leadsAway(p) }
 
 // limitGradleJava: without JAVA_HOME gradle.bat starts java.exe by its name, and
 // cmd.exe takes the one of the working folder (MEASURED). mvn.cmd looks on PATH.
@@ -409,7 +413,7 @@ func (c *runCtx) limitGradleJava() {
 	}
 	java := strings.TrimSuffix(c.pathEntries[0].dir, "/") + "/java.exe"
 	f, ok := c.shellFile(java, 0)
-	if ok = ok && f.Info.IsRegular(); !ok {
+	if ok = ok && f.Info.IsRegular() || !ok && c.startsAway(java); !ok {
 		_, _, ok = c.startsHere(java) // java.exe.bat too (MEASURED)
 	}
 	if ok {
@@ -470,7 +474,10 @@ func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
 	}
 	out, ran := c.runTool(bin, env, "-I", "-S", "-c", whichPython)
 	if !ran {
-		return "", "", ""
+		// Python 2 has no -I. Its pip knows no wait, and py can still start it.
+		if out, ran = c.runTool(bin, env, "-E", "-s", "-S", "-c", "import sys; sys.stdout.write(sys.executable)"); !ran {
+			return "", "", ""
+		}
 	}
 	virt = unix.FromNative(strings.TrimSpace(out))
 	f, there := c.shellFile(virt, 0)
@@ -587,7 +594,7 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 				return "", "", false
 			}
 			bin = c.runPath(virt, f)
-		} else if manager {
+		} else if manager || batch(virt) { // pyenv-win has a python.bat
 			var where string
 			if virt, bin, where = c.pickedPython(name, bin); where != "" {
 				if c.d66 == nil {
@@ -656,6 +663,12 @@ func (c *runCtx) launcherPython(path string) string {
 	return py
 }
 
+// batch reports whether a program is a script for cmd.exe.
+func batch(path string) bool {
+	e := strings.ToLower(filepath.Ext(path))
+	return e == ".bat" || e == ".cmd"
+}
+
 // otherPipOnWindows reports whether the pip at path is another one than that of
 // the Python program. pip.exe lies beside python.exe in an environment, and in
 // the folder Scripts of an installation.
@@ -665,7 +678,9 @@ func (c *runCtx) otherPipOnWindows(path, program, launcher string) bool {
 	case launcher != "":
 		return !samePath(py, launcher)
 	case py != "":
-		return !samePath(py, program) && c.otherPython(py, program)
+		return !samePath(py, program) && (c.leadsAway(py) || c.otherPython(py, program))
+	case batch(path) && batch(c.checkedTools["python3"]):
+		return !samePath(dir, filepath.Dir(c.checkedTools["python3"])) // both are starters of one manager
 	default:
 		return !samePath(dir, own) && !samePath(dir, own+"/"+envBin)
 	}
@@ -743,7 +758,7 @@ func (c *runCtx) checkOpenFolders() {
 	}
 	var tops []string
 	for _, p := range []string{c.opts.Home, c.opts.WorkDir} {
-		if len(p) > 1 && !slices.Contains(tops, p[:2]) {
+		if len(p) > 1 && p[0] == '/' && !slices.Contains(tops, p[:2]) {
 			tops = append(tops, p[:2])
 		}
 	}

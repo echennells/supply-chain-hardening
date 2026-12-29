@@ -3,10 +3,12 @@
 package verify
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/echennells/supply-chain-hardening/internal/probe"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -97,5 +99,23 @@ func TestManagerHome(t *testing.T) {
 		if got := managerHome(rel); got != want {
 			t.Errorf("%s is %s, want %s", rel, got, want)
 		}
+	}
+}
+
+// Windows PowerShell 5.1 takes other letters for those of an old code page.
+func TestJSONInASCII(t *testing.T) {
+	const path = `C:\Users\Jörg 😀 Łukasz`
+	var out strings.Builder
+	if err := FormatJSON(&out, Report{ProjectFiles: []probe.ProjectFile{{Path: unix.FromNative(path)}}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsFunc(out.String(), func(r rune) bool { return r >= 0x7f }) {
+		t.Errorf("not in ASCII: %s", out.String())
+	}
+	var back struct {
+		Files []struct{ Path string } `json:"project_files"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &back); err != nil || len(back.Files) != 1 || back.Files[0].Path != path {
+		t.Errorf("read back: %+v %v", back, err)
 	}
 }

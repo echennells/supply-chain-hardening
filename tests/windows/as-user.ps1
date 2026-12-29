@@ -1,4 +1,4 @@
-# as-user.ps1 SCH: roundtrip.py in the session of an ordinary account
+﻿# as-user.ps1 SCH: roundtrip.py in the session of an ordinary account
 #
 # Start-Process -Credential hands over the variables of the caller, so the
 # script asks Windows for the account's own folders first, as a sign-in does.
@@ -19,6 +19,8 @@ $python = (Get-Command python).Source
 Set-Location C:\t
 "account: `$(whoami)"
 '== with the folders of the account that opened the window'
+# PowerShell 5.1 hands over the new account's own, PowerShell 7 these.
+`$env:USERPROFILE = '$env:USERPROFILE'; `$env:APPDATA = '$env:APPDATA'; `$env:LOCALAPPDATA = '$env:LOCALAPPDATA'
 .\sch.exe apply
 "refused: `$(`$LASTEXITCODE -ne 0)"
 `$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value

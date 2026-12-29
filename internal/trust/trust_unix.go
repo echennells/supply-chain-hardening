@@ -33,7 +33,7 @@ const systemName = "root"
 
 func accountName(uid int) string { return "uid " + strconv.Itoa(uid) }
 
-func ownerNote(kind string, owner int64, mode uint32) string {
+func ownerNote(_, kind string, owner int64, mode uint32) string {
 	return fmt.Sprintf("%s, owner uid %d, mode %04o", kind, owner, mode&0o7777)
 }
 

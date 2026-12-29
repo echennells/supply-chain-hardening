@@ -266,13 +266,13 @@ func TestFchmodTakesAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer Close(fd)
-	for _, mode := range []uint32{0o644, 0o600, 0o644} {
+	for _, mode := range []uint32{0o666, 0o644, 0o600, 0o644} {
 		if err := Fchmod(fd, mode); err != nil {
 			t.Fatalf("Fchmod %o: %v", mode, err)
 		}
-		want := mode
-		if mode == 0o644 && stat(t, d, "f").Mode&0o777 == 0o600 {
-			want = 0o600 // it gives nobody more
+		want := uint32(0o600) // not 0644: one account that could write does not mean that all may read
+		if mode == 0o666 {
+			want = mode
 		}
 		if st := stat(t, d, "f"); st.Mode != S_IFREG|want {
 			t.Errorf("after Fchmod %o: %o, want %o", mode, st.Mode, want)
@@ -286,6 +286,16 @@ func TestFchmodTakesAway(t *testing.T) {
 func TestKeepRights(t *testing.T) {
 	dir, shared := private(t), private(t)
 	icacls(t, shared, "/grant", users+":(OI)(CI)RX")
+	own, err := SID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Folders with entries for the folders in them, or for the files.
+	listing, below, onlyFiles := private(t), private(t), private(t)
+	icacls(t, listing, "/grant", users+":(CI)RX")
+	icacls(t, below, "/grant", users+":(CI)(IO)M")
+	icacls(t, onlyFiles, "/remove:g", "*"+own)
+	icacls(t, onlyFiles, "/grant", "*"+own+":F", "*"+own+":(OI)(IO)F")
 	for _, c := range []struct {
 		dir, name  string
 		args       []string
@@ -295,7 +305,15 @@ func TestKeepRights(t *testing.T) {
 		{dir, "own-entry", []string{"/grant", users + ":R"}, 0o644, 0o644, true},
 		{dir, "own-entry-private", []string{"/grant", users + ":R"}, 0o600, 0o600, false},
 		{dir, "nothing-of-its-own", nil, 0o644, 0o600, true},
-		{dir, "open", []string{"/grant", users + ":M"}, 0o644, 0o644, false},
+		{dir, "open", []string{"/grant", users + ":M"}, 0o644, 0o600, false},
+		{dir, "open-to-one", []string{"/grant", "*S-1-5-19:M"}, 0o644, 0o600, false},
+		{listing, "folders-are-listed", nil, 0o600, 0o600, true},
+		{listing, "folders-are-listed-0644", nil, 0o644, 0o600, true},
+		{listing, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
+		{below, "folders-below-are-open", nil, 0o600, 0o600, true},
+		{below, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
+		{onlyFiles, "own-by-an-entry-for-files", nil, 0o600, 0o600, true},
+		{onlyFiles, "with-an-entry", []string{"/grant", "*S-1-5-19:R"}, 0o644, 0o644, true},
 		{dir, "open-private", []string{"/grant", users + ":M"}, 0o600, 0o600, false},
 		{shared, "from-the-folder", nil, 0o644, 0o644, true},
 		{shared, "from-the-folder-private", nil, 0o600, 0o600, false},
@@ -340,8 +358,7 @@ func list(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// That mark is not the same everywhere, and what a file would pass on means nothing.
-	return strings.ReplaceAll(strings.Replace(sd.String(), "D:AI", "D:", 1), "OICI", "")
+	return strings.Replace(sd.String(), "D:AI", "D:", 1) // that mark is not the same everywhere
 }
 
 // A program that opens a file without sharing its deletion, as Python and many
