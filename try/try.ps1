@@ -1,1 +1,2 @@
-python -B tests/windows/drives.py C:\sch\sch.exe variables
+python -B tests/windows/attack.py C:\sch\sch.exe storm
+"exit $LASTEXITCODE"
