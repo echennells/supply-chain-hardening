@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -24,7 +24,7 @@ func userRun(t *testing.T, tr *testfs.Tree, env map[string]string, stub func(bin
 	if env == nil {
 		env = map[string]string{"PATH": "/usr/bin"}
 	}
-	rep := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: env, RunToolFn: stub})
+	rep := Run(Options{blockSource: true, Resolver: r, Allow: root.DefaultAllowlist(), Policy: trust.Root(), EUID: 1000, Home: "/home/u", Now: fixedNow, Env: env, RunToolFn: askedBy(stub)})
 	assertCountInvariant(t, rep)
 	return rep
 }
@@ -182,6 +182,7 @@ func TestBundlerTakesGemrcToo(t *testing.T) {
 // a wrapper, reported whether or not wrappers were asked for; the wrapper rows
 // themselves stay as they were. CONTROL: no bun and no bunx, N/A.
 func TestBunRunTimeHolesAreGaps(t *testing.T) {
+	testfs.NotOnWindows(t, "sch writes no settings for all accounts there yet")
 	testfs.RequireRoot(t)
 	stub := func(bin string, _ []string, args ...string) (string, bool) {
 		if strings.HasSuffix(bin, "/bun") && strings.Join(args, " ") == "--version" {

@@ -65,6 +65,7 @@ type Result struct {
 	YarnVersion          *policy.Version
 	YarnWithheld         bool
 	DiscoveryWithheld    bool
+	OfWindows            []string // notes on tools that WSL takes from Windows
 	BunVersion           *policy.Version
 	ComposerVersion      *policy.Version
 	ComposerLegacyHome   bool
@@ -113,7 +114,8 @@ type Result struct {
 type Places struct {
 	Home                                       string // of npm, Bundler and RubyGems, where HOME names another one
 	Pnpm, Pip, Poetry, UV, Go, Composer, NuGet string
-	HomeAway                                   string // HOME, where it names no folder on a drive
+	HomeAway                                   string   // HOME, where it names no folder on a drive
+	Far                                        []string // other variables that name a folder of settings on no drive
 }
 
 // Facts converts the probed tool versions into render.Facts with the given UTC instant.
@@ -137,7 +139,7 @@ func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
 	if unix.Geteuid() == 0 || r == nil {
 		return Result{}
 	}
-	env := readUserEnv()
+	env := UserEnv()
 	if env == nil {
 		return Result{}
 	}
@@ -166,7 +168,7 @@ func readUserEnv() map[string]string {
 			out[k] = v
 		}
 	}
-	return ourEnv(out)
+	return out
 }
 
 // runWith performs probing against an explicit resolver, policy, home, uid,
@@ -312,6 +314,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 	res.PipDateOnly = pipDateOnly(r, rootHost, home, env, gateDirs)
 
 	res.DiscoveryWithheld = search.withheld
+	res.OfWindows = copiesOfWindows(r, env["PATH"])
 	return res
 }
 
@@ -705,7 +708,7 @@ func newToolSearch(r *trust.Resolver, pol trust.Policy, rootHost, home, wd strin
 	// never another account or world-writable directory).
 	pathDirs := safePathDirs(env["PATH"])
 	rawSearch := mergeUniqueDirs(fixedDirs(sys, home), pathDirs)
-	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), asked: map[string]*policy.Version{}}
+	search = &toolSearch{r: r, pol: pol, rootHost: rootHost, projects: NewProjectPaths(r, home, wd), path: env["PATH"], asked: map[string]*policy.Version{}, leads: map[string]bool{}}
 	searchPath, hostPath := filterTrustedDirs(r, pol, rawSearch)
 	// Keep discovery's stricter ownership checks. A trusted directory
 	// can still be part of a checkout or contain a link to its helper.
@@ -739,10 +742,12 @@ type toolSearch struct {
 	childDirs []string
 	untrusted map[string]map[string]bool
 	withheld  bool
+	path      string                     // the session's PATH
 	asked     map[string]*policy.Version // each npm and pnpm asked, nil for no clear answer
 	run       RunFunc                    // nil: runTool
 	npm       string                     // the npm that answered, as a path of the host
 	pnpm10    bool                       // a pnpm before 11 is there
+	leads     map[string]bool            // npmLeadsHome, by the npm.cmd and its environment
 }
 
 // queryDirs applies the same exclusions to the virtual directories
@@ -782,6 +787,9 @@ func (search *toolSearch) query(name, bin string, env []string, args ...string) 
 	}
 	if search.run != nil {
 		return search.run(bin, env, args...)
+	}
+	if name == "npm" && !search.npmLeadsHome(bin, env) {
+		return "", false
 	}
 	return runTool(bin, env, args...)
 }
@@ -1085,6 +1093,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 	if !r.Probed {
 		return out
 	}
+	out = append(out, r.OfWindows...)
 	if r.DiscoveryWithheld {
 		out = append(out, "Tool discovery skipped a program because its path, ownership or interpreter could not be confirmed")
 	}

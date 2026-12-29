@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	filepath "path"
@@ -153,6 +154,12 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer r.Close()
+	if cannotRename(r, euid) {
+		// MEASURED in a distribution that was changed to WSL 1 after the
+		// apply: root's files were taken back, and the person's then refused.
+		fmt.Fprintln(stderr, "sch remove: this kernel cannot rename a file without replacing another one, so sch could take back only a part of its files. This is so in WSL 1. Nothing was changed. If this distribution was in WSL 2 when you ran sch apply, change it back in PowerShell: wsl --export NAME copy.tar keeps a copy, and wsl --set-version NAME 2 makes the change. Then run sch remove.")
+		return 1
+	}
 
 	hs, err := homeOf(euid)
 	if err != nil {
@@ -244,7 +251,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	if len(userRs) == 0 && !userFound {
 		fmt.Fprintln(stdout, "unchanged     record          nothing recorded to remove")
 	} else {
-		report.Print(stdout, userRs)
+		printYours(stdout, userRs)
 	}
 	userChecked, userChanged, _ := report.Summary(userRs)
 	userRefusedN := countAllRefused(userRs)
@@ -265,14 +272,18 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch remove: the root half: "+rootErr.Error())
 	}
 
-	printNotes(stdout, outsideGroupNotes(r))
+	rootFailSuffix, varsChanged := countVariables(userRs, dryRun)
+	notes := outsideGroupNotes(r)
+	if varsChanged > 0 {
+		notes = append(notes, sessionAfter)
+	}
+	printNotes(stdout, notes)
 	failed := userRefused || rootRefused
 	totalChecked := userChecked + rootChecked
 	totalChanged := userChanged + rootChanged
 	totalRefused := userRefusedN + rootRefusedN
-	rootFailSuffix := ""
 	if rootErr != nil {
-		rootFailSuffix = "; root half failed"
+		rootFailSuffix += "; root half failed"
 	}
 	switch {
 	case !userFound && !rootFound && !failed:
@@ -284,9 +295,9 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	case slices.ContainsFunc(userRs, func(r report.Result) bool {
 		return strings.Contains(r.Detail, priorNotKnown) || strings.Contains(r.Detail, settingsLeft)
 	}):
-		fmt.Fprintf(stdout, "sch: remove finished (%d files checked, %d changed, 0 refused); one thing is left for you, see the npmrc line above\n", totalChecked, totalChanged)
+		fmt.Fprintf(stdout, "sch: remove finished (%d files checked, %d changed, 0 refused%s); one thing is left for you, see the npmrc line above\n", totalChecked, totalChanged, rootFailSuffix)
 	default:
-		fmt.Fprintf(stdout, "sch: remove complete (%d files checked, %d changed, 0 refused)\n", totalChecked, totalChanged)
+		fmt.Fprintf(stdout, "sch: remove complete (%d files checked, %d changed, 0 refused%s)\n", totalChecked, totalChanged, rootFailSuffix)
 	}
 	return exit(failed)
 }
@@ -474,6 +485,15 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			letGo = func() {}
 			return refused(err)
 		}
+		if onWindows {
+			dirs := []string{home, recDir}
+			for dest := range rec.Files {
+				if !confineHome || underHome(home, dest) {
+					dirs = append(dirs, filepath.Dir(dest))
+				}
+			}
+			sweepLeftovers(r, pol, dirs)
+		}
 	}
 	scopes := otherFiles(r, pol, euid, home, active, homeOnly, rec)
 	labelFor := func(dry bool) func(safefs.Outcome) string {
@@ -490,6 +510,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		Schema:      root.UserRecordSchema,
 		Files:       make(map[string]root.RecordEntry, len(rec.Files)),
 		CreatedDirs: append([]string(nil), rec.CreatedDirs...),
+		Variables:   rec.Variables,
 	}
 	for k, v := range rec.Files {
 		remaining.Files[k] = v
@@ -498,8 +519,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	// removeEntry is remove's judgement of one recorded file, and its action
 	// unless dry: the result, and whether the entry leaves the record.
 	removeEntry := func(dest string, entry root.RecordEntry, dry bool) (report.Result, bool) {
+		about := root.RemovalContext{Entry: entry, HomeOnly: homeOnly, Peer: scopes.other.Files[dest]}
 		refuse := func(what string) (report.Result, bool) {
-			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: (root.RemovalContext{Entry: entry, HomeOnly: homeOnly, Peer: scopes.other.Files[dest]}).Refusal(dest, what, nil)}, false
+			return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: about.Refusal(dest, what, nil)}, false
 		}
 		if dest == recPath {
 			return refuse("is sch's own record, which cannot be an entry in it")
@@ -514,6 +536,9 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 			(dest == filepath.Join(home, ".composer/config.json") || dest == filepath.Join(home, ".config/composer/config.json"))
 		h, err := r.OpenDir(dir, pol)
 		if err != nil {
+			if drive := awayDrive(r, pol, dir); drive != "" {
+				return report.Result{Op: "remove_file", Dest: dest, Outcome: report.Refused, Detail: about.AwayRefusal(dest, drive)}, false
+			}
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 				if needsRecovery(entry) || needsRecovery(scopes.other.Files[dest]) {
 					return refuse("the recorded directory is missing. Put the directory and saved copies back before retrying")
@@ -541,6 +566,11 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	paths := root.ReverseRecordOrder(rec)
 	results := make([]report.Result, 0, len(paths)+len(rec.CreatedDirs)+1)
 	nextIdx := func() int { return len(results) + 1 }
+
+	// The variables first: the record goes last, so it has their old state
+	// for as long as one of them is not back.
+	vars, left := removeVariables(ctx, rec.Variables, dryRun)
+	results, remaining.Variables = append(results, vars...), left
 
 	for _, dest := range paths {
 		entry := rec.Files[dest]
@@ -599,7 +629,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 	// though no file entry is left in it (as in root's half, CLN1-1).
 	stopped := ctx.Err() != nil
 	var keptDirs []string
-	if len(remaining.Files) > 0 || stopped {
+	if len(remaining.Files) > 0 || len(remaining.Variables) > 0 || stopped {
 		// Remove any empty child dirs (except recDir and its ancestors).
 		for i := len(rec.CreatedDirs) - 1; i >= 0; i-- {
 			d := rec.CreatedDirs[i]
@@ -627,6 +657,7 @@ func removeUserHalf(ctx context.Context, r *trust.Resolver, euid int, pol trust.
 		// P2C1-12: skip rewriting record.json when unchanged and Intent is already nil.
 		// XR1-1: a record still at an earlier, wider mode is rewritten 0600.
 		if rec.Intent == nil && root.RecordFilesEqual(rec.Files, remaining.Files) &&
+			maps.EqualFunc(rec.Variables, remaining.Variables, root.VariableEntry.Equal) &&
 			slices.Equal(rec.Order, remaining.Order) &&
 			slices.Equal(rec.CreatedDirs, remaining.CreatedDirs) && meta.Info.Perm() == uint32(userRecordMode) {
 			rr.Outcome = string(safefs.Unchanged)
@@ -995,10 +1026,30 @@ func npmKeys(lines []string) string {
 	return strings.Join(keys, ", ")
 }
 
+// awayDrive is the drive of path on Windows if it is not there, or "". A network
+// share is away without its network, and what sch wrote on it is not gone.
+func awayDrive(r *trust.Resolver, pol trust.Policy, path string) string {
+	if !onWindows || len(path) < 2 {
+		return ""
+	}
+	drive, _, _ := strings.Cut(path[1:], "/")
+	h, err := r.OpenDir("/"+drive, pol)
+	if err == nil {
+		h.Close()
+	}
+	if !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENXIO) {
+		return ""
+	}
+	return trust.Quote("/" + drive)
+}
+
 func tryRemoveUserDir(r *trust.Resolver, pol trust.Policy, homePath string, confineHome bool, d string, euid int, dryRun bool, outLabel func(safefs.Outcome) string) (bool, *report.Result) {
 	parent, base := filepath.Dir(d), filepath.Base(d)
 	pd, err := r.OpenDir(parent, pol)
 	if err != nil {
+		if drive := awayDrive(r, pol, parent); drive != "" {
+			return true, &report.Result{Op: "remove_dir", Dest: d, Outcome: report.Refused, Detail: drive + " is not there now"}
+		}
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}

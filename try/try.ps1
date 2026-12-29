@@ -1,67 +1,10 @@
-$ErrorActionPreference = 'Continue'
-(Get-CimInstance Win32_OperatingSystem).Caption
-@"
-create vdisk file=$HOME\disk.vhdx maximum=200 type=expandable
-select vdisk file=$HOME\disk.vhdx
-attach vdisk
-create partition primary
-format fs=ntfs quick label=second
-assign letter=V
-"@ | Set-Content -Encoding ascii $HOME\disk.txt
-diskpart /s $HOME\disk.txt | Select-Object -Last 2
-'diskpart leaves'; icacls V:\
-Format-Volume -DriveLetter V -FileSystem NTFS -Force -Confirm:$false | Out-Null
-'Format-Volume leaves'; icacls V:\
-cmd /c "format V: /fs:ntfs /q /y /v:third" | Select-Object -Last 2
-'format leaves'; icacls V:\
-'the drives of this machine'; Get-Volume | Format-Table DriveLetter, FileSystem, Size; Get-PSDrive -PSProvider FileSystem | ForEach-Object { icacls $_.Root }
-Write-Output '== an ordinary account and the two commands'
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser ann -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member ann
-New-Item -ItemType Directory -Force C:\t | Out-Null
-Copy-Item C:\sch\sch.exe C:\t; icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
-$global:cred = [pscredential]::new("$env:COMPUTERNAME\ann", $secret)
-function As-Ann($name, $text) {
-@"
-`$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-`$own = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$sid").ProfileImagePath
-`$env:USERPROFILE = `$own; `$env:APPDATA = "`$own\AppData\Roaming"; `$env:LOCALAPPDATA = "`$own\AppData\Local"
-`$env:HOMEDRIVE = Split-Path -Qualifier `$own; `$env:HOMEPATH = Split-Path -NoQualifier `$own
-`$env:TEMP = `$env:TMP = "`$own\AppData\Local\Temp"; `$env:PSModulePath = ''
-Set-Location C:\t
-$text
-"@ | Set-Content C:\t\go.ps1
-  Start-Process powershell -Credential $global:cred -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
-  "--- $name"; Get-Content C:\t\out.txt
-}
-
-$write = @'
-$env:CARGO_HOME = "WHERE"
-icacls $env:CARGO_HOME
-try { "x" | Set-Content -ErrorAction Stop "$env:CARGO_HOME\cache.txt"; "ann can write a file there" } catch { "ann cannot write there: $_" }
-$o = .\sch.exe apply 2>&1 | Out-String; "apply exit $LASTEXITCODE"
-($o -split "`n") | Where-Object { $_ -match 'V:|refus|denied|cannot' } | Select-Object -First 4
-"written: $(Test-Path $env:CARGO_HOME\config.toml)"
-.\sch.exe remove 2>&1 | Select-Object -Last 1
-'@
-function Try-Guide($what) {
-  Write-Output "=== $what"; icacls V:\
-  cmd /c mkdir V:\Users
-  As-Ann 'makes her folders' 'cmd /c mkdir V:\Users\ann\cargo-home V:\cargo-home'
-  foreach ($pair in @('V:\Users', 'V:\Users\ann\cargo-home'), @('V:\cargo-home', 'V:\cargo-home')) {
-    As-Ann "before, $($pair[1])" $write.Replace('WHERE', $pair[1])
-    icacls $pair[0] /inheritance:d; icacls $pair[0] /remove:g '*S-1-5-11'
-    As-Ann "after the two commands for $($pair[0]), $($pair[1])" $write.Replace('WHERE', $pair[1])
-  }
-  icacls V:\cargo-home /grant 'ann:(OI)(CI)F'
-  As-Ann 'after a third command that gives her the folder' $write.Replace('WHERE', 'V:\cargo-home')
-  cmd /c rmdir /s /q V:\Users V:\cargo-home
-}
-Try-Guide 'the list that format leaves here'
-@"
-select vdisk file=$HOME\disk.vhdx
-detach vdisk
-"@ | Set-Content -Encoding ascii $HOME\disk.txt
-diskpart /s $HOME\disk.txt | Select-Object -Last 1
-Remove-Item $HOME\disk.vhdx, $HOME\disk.txt
+Copy-Item try/tree/* . -Recurse -Force
+$env:CGO_ENABLED = '0'; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
+if ($LASTEXITCODE) { exit 1 }
+go test -timeout 17m -run '^Test[A-L]' -v ./internal/verify > $env:RUNNER_TEMP\v.txt 2>&1
+"exit $LASTEXITCODE"
+Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^(ok|FAIL|--- FAIL|panic)' | Select-Object -First 40
+"slow:"
+Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^--- \w+: .*\((\d+\.\d+)s\)' | Sort-Object { -[double]$_.Matches[0].Groups[1].Value } | Select-Object -First 12
+"tests: " + (Get-Content $env:RUNNER_TEMP\v.txt | Select-String '^--- ').Count
+Get-Content $env:RUNNER_TEMP\v.txt | Select-Object -Last 5

@@ -13,8 +13,14 @@ import (
 )
 
 // UserEnv returns a copy of the invoking non-root user's environment, or nil
-// when euid == 0 (decision 1, rule 1.4).
+// when euid == 0 (decision 1, rule 1.4). On Windows most names in it are in
+// capitals (ourEnv).
 func UserEnv() map[string]string {
+	return ourEnv(readUserEnv())
+}
+
+// SessionEnv is UserEnv with the names and values as the session has them.
+func SessionEnv() map[string]string {
 	return readUserEnv()
 }
 

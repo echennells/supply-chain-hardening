@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -58,6 +58,7 @@ func TestReferenceSessionMetadata(t *testing.T) {
 // A desktop session can also redirect configuration, or carry a name that
 // sch does not know: that one is named and lowers nothing.
 func TestReferenceXDGSettings(t *testing.T) {
+	testfs.NotOnWindows(t, "Composer and Yarn read no XDG variable there")
 	s := d631All(t)
 	d631Base(t, s, d631Need...)
 	// Even an empty desktop variable selects Composer's XDG layout.
