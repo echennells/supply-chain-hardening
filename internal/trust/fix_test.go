@@ -3,9 +3,12 @@
 package trust_test
 
 import (
+	"encoding/binary"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
@@ -104,6 +107,195 @@ func TestPrivateGroup(t *testing.T) {
 			h, err = r.OpenFile("/home/u/f", trust.Root())
 			refused(t, h, err, "/home/u", "not owned by root", u, 0o775)
 		})
+	}
+}
+
+// L3: a file root would run or copy into place must not sit on a nosuid
+// mount (every user mount is); configuration paths there are still fine.
+func TestExecRefusesNosuidMounts(t *testing.T) {
+	testfs.RequireRoot(t)
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a nosuid mount the test can write; Linux's /dev/shm is one")
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs("/dev/shm", &st); err != nil || st.Flags&0x2 == 0 { // ST_NOSUID
+		t.Skip("/dev/shm is missing or not mounted nosuid here")
+	}
+	base, err := os.MkdirTemp("/dev/shm", "sch-test-")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer os.RemoveAll(base)
+	os.Chmod(base, 0o755)
+	root := filepath.Join(base, "root")
+	os.Mkdir(root, 0o755)
+	os.Chmod(root, 0o755)
+	os.WriteFile(filepath.Join(root, "tool"), []byte("x"), 0o755)
+	os.Chmod(filepath.Join(root, "tool"), 0o755)
+	r, err := trust.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := r.OpenExec("/tool", trust.Root())
+	if err == nil || !strings.Contains(err.Error(), "mounted nosuid") {
+		if h != nil {
+			h.Close()
+		}
+		t.Fatalf("nosuid exec: %v", err)
+	}
+	h, err = r.OpenFile("/tool", trust.Root()) // CONTROL: as a file it is trusted
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	// CONTROL: the same file on the test tree's own filesystem passes.
+	tr := testfs.New(t)
+	tr.File("/tool", "x", 0, 0, 0o755)
+	tr.File("/data", "x", 0, 0, 0o644)
+	rr := resolver(t, tr)
+	if h, err := rr.OpenExec("/tool", trust.Root()); err != nil {
+		if strings.Contains(err.Error(), "nosuid") {
+			t.Skip("the test tree itself is on a nosuid mount here")
+		}
+		t.Fatal(err)
+	} else {
+		h.Close()
+	}
+	h, err = rr.OpenExec("/data", trust.Root())
+	refused(t, h, err, "/data", "not executable", 0, 0o644)
+}
+
+// L4 parser: an ACL entry that permits a write right is refused; deny
+// entries and "no ACL" are not; anything unparseable is refused.
+func TestACLParser(t *testing.T) {
+	build := func(order binary.ByteOrder, count uint32, aces ...[2]uint32) []byte {
+		b := make([]byte, 44+24*len(aces))
+		order.PutUint32(b, 0x012cc16d)
+		order.PutUint32(b[36:], count)
+		for i, a := range aces {
+			order.PutUint32(b[44+24*i+16:], a[0])
+			order.PutUint32(b[44+24*i+20:], a[1])
+		}
+		return b
+	}
+	const permit, deny = 1, 2
+	const addFile, deleteChild, readData, generic = 1 << 2, 1 << 6, 1 << 1, 1 << 23
+	for _, c := range []struct {
+		name        string
+		b           []byte
+		permits, ok bool
+	}{
+		{"permit add_file", build(binary.BigEndian, 1, [2]uint32{permit, addFile}), true, true},
+		{"permit delete_child, little-endian", build(binary.LittleEndian, 1, [2]uint32{permit, deleteChild}), true, true},
+		{"permit generic write", build(binary.BigEndian, 1, [2]uint32{permit, generic}), true, true},
+		{"inherited permit write", build(binary.BigEndian, 2, [2]uint32{deny, readData}, [2]uint32{permit | 1<<4, addFile}), true, true},
+		{"deny delete (home directories)", build(binary.BigEndian, 1, [2]uint32{deny, 1 << 4}), false, true},
+		{"permit read only", build(binary.BigEndian, 1, [2]uint32{permit, readData}), false, true},
+		{"permit generic_all", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 21}), true, true},
+		{"permit write_security", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 12}), true, true},
+		{"permit take_ownership", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 13}), true, true},
+		{"permit delete", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 4}), true, true},
+		{"permit append/add_subdirectory", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 5}), true, true},
+		{"permit write_attributes", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 8}), true, true},
+		{"permit write_extattributes", build(binary.BigEndian, 1, [2]uint32{permit, 1 << 10}), true, true},
+		{"permit every read right", build(binary.BigEndian, 1, [2]uint32{permit, 1<<1 | 1<<3 | 1<<7 | 1<<9 | 1<<11 | 1<<20}), false, true},
+		{"no ACL", build(binary.BigEndian, 0xffffffff), false, true},
+		{"empty ACL", build(binary.BigEndian, 0), false, true},
+		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), false, false},
+		{"truncated", build(binary.BigEndian, 3, [2]uint32{permit, readData}), false, false},
+		{"short", []byte{1, 2}, false, false},
+	} {
+		permits, ok := trust.ACLPermitsWrite(c.b)
+		if permits != c.permits || ok != c.ok {
+			t.Errorf("%s: permits %v ok %v; want %v %v", c.name, permits, ok, c.permits, c.ok)
+		}
+	}
+}
+
+// S3C2R2-4, macOS: HasACL counts any entry, allow or deny (a rewrite drops a
+// deny entry too, and whoever it denied could then read the file); "no ACL"
+// and an empty one count none; anything unparseable counts as an ACL.
+func TestACLEntries(t *testing.T) {
+	build := func(order binary.ByteOrder, count uint32, n int) []byte {
+		b := make([]byte, 44+24*n)
+		order.PutUint32(b, 0x012cc16d)
+		order.PutUint32(b[36:], count)
+		return b
+	}
+	for _, c := range []struct {
+		name string
+		b    []byte
+		n    int
+		ok   bool
+	}{
+		{"one entry", build(binary.BigEndian, 1, 1), 1, true},
+		{"two entries, little-endian", build(binary.LittleEndian, 2, 2), 2, true},
+		{"no ACL", build(binary.BigEndian, 0xffffffff, 0), 0, true},
+		{"empty ACL", build(binary.BigEndian, 0, 0), 0, true},
+		{"truncated", build(binary.BigEndian, 3, 1), 0, false},
+		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), 0, false},
+		{"short", []byte{1, 2}, 0, false},
+	} {
+		if n, ok := trust.ACLEntries(c.b); n != c.n || ok != c.ok {
+			t.Errorf("%s: %d %v; want %d %v", c.name, n, ok, c.n, c.ok)
+		}
+	}
+}
+
+// 2d-macos-acl: which entries a new file in a directory inherits (any with
+// file_inherit, allow or deny; only_inherit too; an entry already inherited
+// whose file_inherit is clear is not passed on), and whether a file's ACL
+// grants anything (any allow entry refuses a 0600 file, decision 31). The
+// flag values are what macos-15
+// reported (run 48429699934): 0x21 allow+file_inherit, 0x121 with
+// only_inherit, 0x22 deny+file_inherit, 0x41 allow+directory_inherit, 0x11
+// an allow entry a new file inherited. Unparseable counts as both.
+func TestACLInheritsAndGrants(t *testing.T) {
+	build := func(order binary.ByteOrder, count uint32, aces ...[2]uint32) []byte {
+		b := make([]byte, 44+24*len(aces))
+		order.PutUint32(b, 0x012cc16d)
+		order.PutUint32(b[36:], count)
+		for i, a := range aces {
+			order.PutUint32(b[44+24*i+16:], a[0])
+			order.PutUint32(b[44+24*i+20:], a[1])
+		}
+		return b
+	}
+	const read = 1 << 1
+	for _, c := range []struct {
+		name                     string
+		b                        []byte
+		inherits, grants, parsed bool
+	}{
+		{"allow, file_inherit", build(binary.LittleEndian, 1, [2]uint32{0x21, read}), true, true, true},
+		{"allow, file_inherit, only_inherit", build(binary.LittleEndian, 1, [2]uint32{0x121, read}), true, true, true},
+		{"deny, file_inherit", build(binary.LittleEndian, 1, [2]uint32{0x22, read}), true, false, true},
+		{"allow, directory_inherit only", build(binary.LittleEndian, 1, [2]uint32{0x41, 0xe}), false, true, true},
+		{"inherited allow (a new file's)", build(binary.LittleEndian, 1, [2]uint32{0x11, read}), false, true, true},
+		{"deny delete (home directories)", build(binary.BigEndian, 1, [2]uint32{0x2, 1 << 4}), false, false, true},
+		{"deny then inheriting allow, big-endian", build(binary.BigEndian, 2, [2]uint32{0x2, read}, [2]uint32{0x21, read}), true, true, true},
+		{"no ACL", build(binary.LittleEndian, 0xffffffff), false, false, true},
+		{"empty ACL", build(binary.LittleEndian, 0), false, false, true},
+		{"truncated", build(binary.LittleEndian, 2, [2]uint32{0x21, read}), false, false, false},
+		{"bad magic", append([]byte{1, 2, 3, 4}, make([]byte, 40)...), false, false, false},
+	} {
+		inh, ok1 := trust.ParseACLInherits(c.b)
+		why, _ := trust.ACLJudgeFile(c.b, 0o600)
+		gr, ok2 := why == trust.ACLReads || why == trust.ACLWrites, why != trust.ACLUnparsed
+		if inh != c.inherits || gr != c.grants || ok1 != c.parsed || ok2 != c.parsed {
+			t.Errorf("%s: inherits %v grants %v parsed %v %v; want %v %v %v", c.name, inh, gr, ok1, ok2, c.inherits, c.grants, c.parsed)
+		}
+	}
+}
+
+// I-a: freadlink is trapped only on a kernel that has it (macOS 13 = Darwin 22).
+func TestFreadlinkGate(t *testing.T) {
+	for rel, ok := range map[string]bool{"22.6.0": true, "23.0.0": true, "24.1.0": true, "25.0.0": true,
+		"21.6.0": false, "20.1.0": false, "": false, "garbage": false, "2x.1": false} {
+		if trust.FreadlinkSupported(rel) != ok {
+			t.Errorf("%q: %v", rel, !ok)
+		}
 	}
 }
 
@@ -253,6 +445,42 @@ func TestResolveExecSystemSudo(t *testing.T) {
 	}
 	if got != "/usr/bin/sudo" && got != "/private/usr/bin/sudo" {
 		t.Logf("resolved /usr/bin/sudo -> %s", got)
+	}
+}
+
+// N01b: ResolveExec refuses an execute-only binary on a nosuid mount (as uid 1000).
+func TestResolveExecNosuid(t *testing.T) {
+	testfs.RequireRoot(t)
+	var st syscall.Statfs_t
+	if runtime.GOOS != "linux" || syscall.Statfs("/dev/shm", &st) != nil || st.Flags&0x2 == 0 {
+		t.Skip("no nosuid mount at /dev/shm here")
+	}
+	dir, err := os.MkdirTemp("/dev/shm", "sch-nosuid-")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer os.RemoveAll(dir)
+	// I4-d: a setup step that fails must fail the test, not leave a file that
+	// is refused for another reason.
+	for _, err := range []error{
+		os.Chmod(dir, 0o755),
+		os.WriteFile(filepath.Join(dir, "sudo"), []byte("SUDO"), 0o111),
+		os.Chmod(filepath.Join(dir, "sudo"), 0o111),
+		os.WriteFile(filepath.Join(dir, "sch"), []byte("SCH"), 0o755),
+		os.Chmod(filepath.Join(dir, "sch"), 0o755),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := testfs.RunAs(t, u, u, "TestHelperResolveExecAsUser", dir, "/sudo", "/sch")
+	if err != nil {
+		t.Fatalf("RunAs: %v\n%s", err, out)
+	}
+	for _, p := range []string{"/sudo", "/sch"} { // execute-only, and readable
+		if l := resolveLine(out, p); !strings.Contains(l, "REFUSED "+p+" ") || !strings.Contains(l, "nosuid") {
+			t.Fatalf("ResolveExec accepted %s on a nosuid mount:\n%s", p, out)
+		}
 	}
 }
 

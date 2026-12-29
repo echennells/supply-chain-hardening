@@ -1,1 +1,2 @@
-python -B try/parents.py C:\sch\sch.exe; $global:LASTEXITCODE = 0
+python -B try\try.py
+"exit $LASTEXITCODE"

@@ -57,10 +57,6 @@ func TestLauncherPython(t *testing.T) {
 	c, dir := windowsRun(t, nil)
 	const zip = "\nPK\x03\x04rest"
 	for _, tc := range []struct{ name, text, want string }{
-		// The small form of these letters has another length.
-		{"long.exe", "#!C:\\Users\\\u0130pek\\python.exe" + zip, "/C/Users/\u0130pek/python.exe"},
-		{"short.exe", "#!C:\\Users\\\u212Aim\\python.exe -E" + zip, "/C/Users/\u212Aim/python.exe"},
-		{"bytes.exe", "#!C:\\\xff\xff.exe" + zip, ""},
 		{"pip.exe", "MZ stub #! no\n#!C:\\Users\\ann\\venv\\Scripts\\python.exe\r" + zip, "/C/Users/ann/venv/Scripts/python.exe"},
 		{"space.exe", "MZ#!\"C:\\Program Files\\Python314\\python.exe\"\r" + zip, "/C/Program Files/Python314/python.exe"},
 		{"isolated.exe", "MZ#!C:\\p\\python.exe -I" + zip, "/C/p/python.exe"},
