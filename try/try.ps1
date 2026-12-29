@@ -1,2 +1,5 @@
-Copy-Item try/sys_windows_test.go internal/sys/sys_windows_test.go -Force
-go test -count=1 -v -run 'TestGiven|TestModes|TestNewEntries|TestKeepRights|TestOwners' ./internal/sys
+'=== FuzzPaths'; go test -count=1 -run '^$' -fuzz '^FuzzPaths$' -fuzztime 240s -timeout 30m ./internal/sys 2>&1 | Select-Object -Last 45; Get-ChildItem -Recurse -File internal/sys/testdata/fuzz -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+'=== FuzzText'; go test -count=1 -run '^$' -fuzz '^FuzzText$' -fuzztime 240s -timeout 30m ./internal/sys 2>&1 | Select-Object -Last 45; Get-ChildItem -Recurse -File internal/sys/testdata/fuzz -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+'=== FuzzReparse'; go test -count=1 -run '^$' -fuzz '^FuzzReparse$' -fuzztime 240s -timeout 30m ./internal/sys 2>&1 | Select-Object -Last 45; Get-ChildItem -Recurse -File internal/sys/testdata/fuzz -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+'=== FuzzSession'; go test -count=1 -run '^$' -fuzz '^FuzzSession$' -fuzztime 240s -timeout 30m ./internal/probe 2>&1 | Select-Object -Last 45; Get-ChildItem -Recurse -File internal/probe/testdata/fuzz -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName }
+$global:LASTEXITCODE = 0
