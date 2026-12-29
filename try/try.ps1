@@ -1,11 +1,8 @@
-go test -count=1 -run '^Fuzz' ./internal/sys ./internal/probe ./internal/verify 2>&1 | Select-Object -Last 120
-go test -count=1 -run '^$' -fuzz '^FuzzPaths$' -fuzztime 20s ./internal/sys 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzNames$' -fuzztime 20s ./internal/sys 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzAccessList$' -fuzztime 20s ./internal/sys 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzRawAccessList$' -fuzztime 20s ./internal/sys 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzText$' -fuzztime 20s ./internal/sys 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzReparse$' -fuzztime 20s ./internal/sys 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzSession$' -fuzztime 20s ./internal/probe 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzLauncherPython$' -fuzztime 20s ./internal/verify 2>&1 | Select-Object -Last 40
-go test -count=1 -run '^$' -fuzz '^FuzzBatchProgram$' -fuzztime 20s ./internal/verify 2>&1 | Select-Object -Last 40
+# The shared tests on Windows, over fake trees with owners and access lists.
+$env:CGO_ENABLED = '0'
+foreach ($p in "./internal/verify") {
+  "=== PACKAGE $p"
+  go test -json -count=1 -timeout 8m $p 2>&1 | Out-File -Encoding utf8 out.json
+  python -B try/sum.py out.json
+}
 $global:LASTEXITCODE = 0
