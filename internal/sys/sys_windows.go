@@ -25,6 +25,7 @@ package sys
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
@@ -217,8 +218,25 @@ var inText = regexp.MustCompile(`(^|[\s"'(=:,])/([A-Z])(/[^\s"'(),:;]*)`)
 // Text writes the paths in a text as Windows does.
 func Text(s string) string { return text(s, `\`) }
 
-// JSONText is Text for a JSON document.
-func JSONText(s string) string { return text(s, `\\`) }
+// JSONText is Text for a JSON document. It writes every letter
+// outside ASCII as \uXXXX, which is the same JSON: Windows PowerShell 5.1 reads
+// what a program prints in the code page of the console, so that a path such as
+// C:\Users\Jörg would name nothing there (MEASURED).
+func JSONText(s string) string {
+	var b strings.Builder
+	for _, r := range text(s, `\\`) {
+		switch {
+		case r < 0x80:
+			b.WriteRune(r)
+		case r > 0xffff:
+			high, low := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, high, low)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
 
 func text(s, slash string) string {
 	return inText.ReplaceAllStringFunc(s, func(m string) string {
