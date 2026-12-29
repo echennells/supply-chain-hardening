@@ -1,1 +1,1 @@
-python -B tests/windows/project.py C:\sch\sch.exe C:\lab\tools pnpm=12.0.0 pnpm=11.0.6 pnpm=11.0.5
+python -B tests/windows/sessions.py C:\sch\sch.exe projects
