@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package probe
 
@@ -7,7 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	filepath "path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"

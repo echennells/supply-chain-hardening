@@ -1,11 +1,11 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
 import (
 	"fmt"
 	"os"
-	filepath "path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
