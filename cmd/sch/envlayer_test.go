@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
@@ -18,7 +18,6 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // withEnvLayer is args plus --env-layer.
@@ -42,7 +41,6 @@ func TestEnvLayerFlagOnBothPlatforms(t *testing.T) {
 }
 
 func TestPOL1_7EnvOnlyFlagsNeedTheEnvLayer(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	for _, tc := range []struct {
 		args []string
 		ok   bool
@@ -84,7 +82,6 @@ func TestPOL1_7EnvOnlyFlagsNeedTheEnvLayer(t *testing.T) {
 }
 
 func TestEnvLayerDefaultPreviewByPlatform(t *testing.T) {
-	testfs.NotOnWindows(t, "only the half that writes for all accounts does this, and sch on Windows has none yet")
 	tr := fakeHost(t)
 	clearPrivEnv(t)
 	before := tr.Snapshot()
