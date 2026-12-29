@@ -293,35 +293,34 @@ func TestRootLinkToUntrustedTarget(t *testing.T) {
 }
 
 func TestDotDot(t *testing.T) {
-	// Names of one letter at the top are drives of Windows.
 	tr := testfs.New(t)
-	tr.Dirs("/aa/b/c", "/xx")
-	tr.File("/xx/f", "x", 0, 0, 0o644)
-	tr.Link("/aa/b/c/up", "../../../xx/f", 0, 0)              // stays inside: /xx/f
-	tr.Link("/aa/b/c/escape", "../../../../etc/shadow", 0, 0) // one ".." too many
-	tr.Link("/aa/b/c/deep", "../../../../../../../../xx/f", 0, 0)
-	tr.Link("/aa/b/c/dotty", "./.././../b/./c/../../../xx/f", 0, 0)
+	tr.Dirs("/a/b/c", "/x")
+	tr.File("/x/f", "x", 0, 0, 0o644)
+	tr.Link("/a/b/c/up", "../../../x/f", 0, 0)               // stays inside: /x/f
+	tr.Link("/a/b/c/escape", "../../../../etc/shadow", 0, 0) // one ".." too many
+	tr.Link("/a/b/c/deep", "../../../../../../../../x/f", 0, 0)
+	tr.Link("/a/b/c/dotty", "./.././../b/./c/../../../x/f", 0, 0)
 	r := resolver(t, tr)
 
-	h, err := r.OpenFile("/aa/b/c/up", trust.Root()) // CONTROL
-	accepted(t, h, err, "/xx/f")
-	h, err = r.OpenFile("/aa/b/c/dotty", trust.Root()) // CONTROL
-	accepted(t, h, err, "/xx/f")
+	h, err := r.OpenFile("/a/b/c/up", trust.Root()) // CONTROL
+	accepted(t, h, err, "/x/f")
+	h, err = r.OpenFile("/a/b/c/dotty", trust.Root()) // CONTROL
+	accepted(t, h, err, "/x/f")
 	if runtime.GOOS == "windows" { // such a link leads nowhere there
 		for _, p := range []string{"escape", "deep"} {
-			if h, err := r.OpenFile("/aa/b/c/"+p, trust.Root()); err == nil {
+			if h, err := r.OpenFile("/a/b/c/"+p, trust.Root()); err == nil {
 				h.Close()
 				t.Errorf("%s: opened", p)
 			}
 		}
 	} else {
-		h, err = r.OpenFile("/aa/b/c/escape", trust.Root())
+		h, err = r.OpenFile("/a/b/c/escape", trust.Root())
 		refused(t, h, err, "/", "climb above the root", -1, 0)
-		h, err = r.OpenFile("/aa/b/c/deep", trust.Root())
+		h, err = r.OpenFile("/a/b/c/deep", trust.Root())
 		refused(t, h, err, "/", "climb above the root", -1, 0)
 	}
 	// ".." in the path asked for is refused outright.
-	for _, p := range []string{"/aa/../xx/f", "/aa/b/..", "/xx/./f", "/xx//f", "/xx/f/", "xx/f", "", "/xx/f\x00"} {
+	for _, p := range []string{"/a/../x/f", "/a/b/..", "/x/./f", "/x//f", "/x/f/", "x/f", "", "/x/f\x00"} {
 		h, err = r.OpenFile(p, trust.Root())
 		if err == nil {
 			h.Close()
@@ -329,13 +328,13 @@ func TestDotDot(t *testing.T) {
 		}
 	}
 	// From a handle, a ".." that leaves it is refused; CONTROL: plain names work.
-	base, err := r.OpenDir("/aa/b", trust.Root())
-	base = accepted(t, base, err, "/aa/b")
+	base, err := r.OpenDir("/a/b", trust.Root())
+	base = accepted(t, base, err, "/a/b")
 	h, err = base.OpenDirAt("c")
-	accepted(t, h, err, "/aa/b/c")
-	tr.Link("/aa/b/out", "../../xx", 0, 0)
+	accepted(t, h, err, "/a/b/c")
+	tr.Link("/a/b/out", "../../x", 0, 0)
 	h, err = base.OpenDirAt("out")
-	refused(t, h, err, "/aa/b", "leave the starting directory", -1, 0)
+	refused(t, h, err, "/a/b", "leave the starting directory", -1, 0)
 	for _, n := range []string{"..", ".", "c/x", "", "a\x00"} {
 		h, err = base.OpenDirAt(n)
 		if err == nil {

@@ -245,20 +245,16 @@ icacls V:\Users /grant '*S-1-5-32-545:(OI)(CI)RX'
 
 The same goes for the folder that a program lies in, because Windows looks for
 its libraries there first. Other accounts can often add files below
-`C:\ProgramData`, so `apply` starts no program from such a folder. The `npm.cmd`
-of Node.js prefers an npm that lies in npm's folder for global packages. If an
-administrator made that a folder for all accounts, for example with
-`prefix=C:\ProgramData\npm`, `apply` does not start npm.
+`C:\ProgramData`, so `apply` starts no program from such a folder.
 
-`apply` and `remove` follow a junction or a symbolic link only if no other account
-made it or can change it. `verify` follows one in `PATH`, as your terminal does.
+`sch` follows a junction or a symbolic link only if no other account made it or
+can change it.
 
 New files are private to the account, the system and the administrators where
 the folder would let others in. A file that is replaced keeps its access list,
 unless that lets another account change it. Then only your account, the system and
 the administrators can open it afterwards. The same goes for an `.npmrc` that
-another account could read, because it can hold a password. `remove` does not let
-them in again. What `sch` writes
+another account could read, because it can hold a password. What `sch` writes
 belongs to your account, also where the file belonged to the Administrators group
 before. It stays hidden, read-only or encrypted if it was. NTFS compression and
 additional data streams are lost.
@@ -301,9 +297,8 @@ old one or the new one, but the record is not complete. The file
 `.sch-apply-pending` in your home folder then stays, and `apply` and `remove`
 refuse until you have
 [put things in order](README.md#design-principle-for-safe-removal). The old files are
-in the private copies beside the new ones. Unfinished files have names that start
-with `.sch-tmp-`. The next `apply` that works deletes them. One can hold your whole
-`.npmrc`, so if you do not run `apply` again, delete them yourself.
+in the private copies beside the new ones. The next `apply` or `remove` that
+works again deletes the unfinished files, whose names start with `.sch-tmp-`.
 
 ## What verify looks at besides
 

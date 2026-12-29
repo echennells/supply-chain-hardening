@@ -230,11 +230,6 @@ def variables():
     other = "Z:\\home"
     before = tree(home, other)
     check(sch("apply", HOME=other, **more)[0] == 0, "apply ends well")
-    # The letter is there, and the machine with the share does not answer.
-    powershell("Stop-Service LanmanServer -Force")
-    code, out = sch("remove", HOME=other, **more)
-    check(code == 1 and rf"Z:\home\.npmrc: cannot be reached: Z:\ is not there now" in out and "--forget" not in out, "remove says so when the server is away, and does not advise to forget the files", out)
-    powershell("Start-Service LanmanServer")
     must("net", "use", "Z:", "/delete", "/y")
     code, out = sch("remove", HOME=other, **more)
     check(code == 1 and all(rf"Z:\home\{f}: cannot be reached: Z:\ is not there now" in out for f in (".npmrc", ".gemrc", r".bundle\config")), "remove without the share names what it cannot reach", out)

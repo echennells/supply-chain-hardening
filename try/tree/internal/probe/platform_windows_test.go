@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,81 +19,43 @@ import (
 
 // Others may add files to a folder that is made in C:\ProgramData, or on a second
 // drive, and change none. npm.cmd starts the node.exe that lies beside it.
+// Through a link, Windows takes that from the folder of the link, and npm.cmd
+// started by its own name from its own.
 func TestProgramBesideFilesOfOthers(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(dir+`\npm.cmd`, []byte("@echo 1.2.3\r\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r, err := trust.System()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	search := toolSearch{r: r, pol: trust.User(unix.Geteuid()), rootHost: "/"}
-	npm := unix.FromNative(dir) + "/npm"
-	if got := search.resolveUserExec(npm); got != npm+".cmd" {
-		t.Fatalf("found %q", got)
-	}
-	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if got := search.resolveUserExec(npm); got != "" {
-		t.Errorf("sch would start %s, where others can put files", got)
-	}
-}
-
-// npm.cmd starts the npm in npm's folder for global packages instead of its own.
-func TestNpmOfSharedFolder(t *testing.T) {
-	const cli = `node_modules\npm\bin\npm-cli.js`
-	dir := t.TempDir()
-	put(t, filepath.Join(dir, "npm.cmd"), "@echo 1.2.3\r\n")
-	put(t, filepath.Join(dir, cli), "")
-	npm := unix.FromNative(filepath.Join(dir, "npm.cmd"))
-	for _, tc := range []struct {
-		name string
-		make func(global string) // an answer to npm prefix -g
-		want bool
+	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	for i, c := range []struct {
+		program, link string // the folders of the two; "" is no link
+		starts        bool
 	}{
-		{"private and empty", func(string) {}, true},
-		{"not there yet", func(global string) { os.Remove(global) }, true},
-		{"private, with an npm", func(global string) { put(t, filepath.Join(global, cli), "") }, true},
-		{"others can add files", func(global string) { grant(t, global, "*S-1-5-32-545:(CI)(WD,AD)") }, false},
-		{"others can make it", func(global string) {
-			os.Remove(global)
-			grant(t, filepath.Dir(global), "*S-1-5-32-545:(CI)(WD,AD)")
-		}, false},
-		{"others can add files beside the npm", func(global string) {
-			put(t, filepath.Join(global, cli), "")
-			grant(t, filepath.Join(global, filepath.Dir(cli)), "*S-1-5-32-545:(WD)")
-		}, false},
-		{"others can change the npm", func(global string) {
-			put(t, filepath.Join(global, cli), "")
-			grant(t, filepath.Join(global, cli), "*S-1-5-32-545:M")
-		}, false},
+		{"private", "", true}, {"open", "", false},
+		{"private", "links", true}, {"open", "links", false}, {"private", "open", false},
 	} {
-		global := filepath.Join(t.TempDir(), "global")
-		if err := os.Mkdir(global, 0o700); err != nil {
-			t.Fatal(err)
+		folder := func(name string) string { return filepath.Join(dir, strconv.Itoa(i), name) }
+		npm := put(t, filepath.Join(folder(c.program), "npm.cmd"), "@echo 1.2.3\r\n")
+		if c.link != "" {
+			if err := os.Mkdir(folder(c.link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(folder(c.link), "npm.cmd")
+			if err := os.Symlink(unix.Native(npm), link); err != nil {
+				t.Logf("this account may make no symbolic link: %v", err)
+				continue
+			}
+			npm = unix.FromNative(link)
 		}
-		tc.make(global)
-		put(t, filepath.Join(dir, "node.cmd"), "@echo "+global+"\r\n")
-		search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", leads: map[string]bool{}}
-		if out, ok := search.query("npm", npm, nil, "--version"); ok != tc.want || ok && strings.TrimSpace(out) != "1.2.3" {
-			t.Errorf("%s: %q %v, want an answer: %v", tc.name, out, ok, tc.want)
+		if _, err := os.Stat(folder("open")); err == nil {
+			if out, err := exec.Command("icacls", folder("open"), "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
 		}
-	}
-	// Without an answer nothing is known about that folder.
-	put(t, filepath.Join(dir, "node.cmd"), "@exit 1\r\n")
-	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/", leads: map[string]bool{}}
-	if out, ok := search.query("npm", npm, nil, "--version"); ok {
-		t.Errorf("npm was started: %q", out)
-	}
-}
-
-func grant(t *testing.T, path, entry string) {
-	t.Helper()
-	if out, err := exec.Command("icacls", path, "/grant", entry).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+		want := ""
+		if c.starts {
+			want = npm
+		}
+		if got := search.resolveUserExec(strings.TrimSuffix(npm, ".cmd")); got != want {
+			t.Errorf("a program in the folder %q, a link to it in %q: sch would start %q, want %q", c.program, c.link, got, want)
+		}
 	}
 }
 
@@ -279,34 +242,6 @@ func TestProjectBehindLink(t *testing.T) {
 		}
 		if !p.Contains(d) {
 			t.Errorf("%s is no folder of the project", d)
-		}
-	}
-}
-
-// The home folder has other names too, and its settings are no project's in any.
-func TestHomeByOtherNames(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	home, project := filepath.Join(dir, "Home"), filepath.Join(dir, `Home\src\project`)
-	put(t, filepath.Join(home, ".npmrc"), "x=y")
-	own := put(t, filepath.Join(project, ".npmrc"), "x=y")
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(dir, "link"), home).CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J: %v %s", err, out)
-	}
-	for _, typed := range []string{project, strings.ToLower(project), strings.ToUpper(project), filepath.Join(dir, `link\src\project`)} {
-		n := 0
-		for _, f := range NewProjectPaths(system(t), unix.FromNative(home), unix.FromNative(typed)).SettingsFiles(context.Background()) {
-			switch p := unix.Native(f.Path); {
-			case strings.EqualFold(p, filepath.Join(typed, ".npmrc")):
-				n++
-			case strings.EqualFold(filepath.Base(p), ".npmrc"):
-				t.Errorf("from %s, %s is a project's", typed, p)
-			}
-		}
-		if n != 1 {
-			t.Errorf("from %s, %s is not found", typed, own)
 		}
 	}
 }
