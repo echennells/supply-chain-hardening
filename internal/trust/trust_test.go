@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package trust_test
 
@@ -8,12 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -42,19 +41,15 @@ func refused(t *testing.T, h *trust.Handle, err error, wantPath, wantReason stri
 	if !errors.As(err, &te) {
 		t.Fatalf("error %T %v is not a *trust.Error", err, err)
 	}
-	wantReason = said(wantReason)
 	if te.Path != wantPath || !strings.Contains(te.Reason, wantReason) {
 		t.Fatalf("refused %q for %q; want %q for %q", te.Path, te.Reason, wantPath, wantReason)
 	}
 	if wantOwner >= 0 {
-		if te.Mode&unix.S_IFMT != unix.S_IFLNK {
-			wantMode = shown(wantMode, te.Mode&unix.S_IFMT == unix.S_IFDIR, wantOwner)
-		}
 		if te.Owner != wantOwner || te.Mode&0o7777 != wantMode {
 			t.Fatalf("refusal names owner %d mode %04o; want %d %04o (%v)", te.Owner, te.Mode&0o7777, wantOwner, wantMode, err)
 		}
 		msg := err.Error()
-		if !namesOwner(msg, wantOwner, wantMode) {
+		if !strings.Contains(msg, fmt.Sprintf("owner uid %d", wantOwner)) || !strings.Contains(msg, fmt.Sprintf("mode %04o", wantMode)) {
 			t.Fatalf("message %q does not name owner and mode", msg)
 		}
 	}
@@ -197,7 +192,7 @@ func TestModes(t *testing.T) {
 			r := resolver(t, tr)
 			for _, pol := range []trust.Policy{trust.Root(), trust.User(u)} {
 				h, err := r.OpenFile("/a/d/f", pol)
-				if c.reason == "" || addOnlyOnWay && c.mode&0o1000 != 0 {
+				if c.reason == "" {
 					accepted(t, h, err, "/a/d/f")
 				} else {
 					refused(t, h, err, "/a/d", c.reason, 0, c.mode)
@@ -226,7 +221,9 @@ func TestRootDirItselfJudged(t *testing.T) {
 	r := resolver(t, tr)
 	h, err := r.OpenDir("/etc", trust.Root())
 	accepted(t, h, err, "/etc") // CONTROL
-	tr.Dir("/", 0, 0, 0o777)
+	if err := syscall.Chmod(tr.Root, 0o777); err != nil {
+		t.Fatal(err)
+	}
 	h, err = r.OpenDir("/etc", trust.Root())
 	refused(t, h, err, "/", "writable by others", 0, 0o777)
 }
@@ -272,11 +269,7 @@ func TestLinks(t *testing.T) {
 func TestRootLinkToUntrustedTarget(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/etc", "/tmp")
-	mode := uint32(0o1777)
-	if addOnlyOnWay {
-		mode = 0o777
-	}
-	tr.Dir("/tmp/open", 0, 0, mode)
+	tr.Dir("/tmp/open", 0, 0, 0o1777)
 	tr.File("/tmp/open/payload", "", 0, 0, 0o644)
 	tr.Dir("/home", 0, 0, 0o755)
 	tr.Dir("/home/u", u, u, 0o755)
@@ -285,7 +278,7 @@ func TestRootLinkToUntrustedTarget(t *testing.T) {
 	tr.Link("/etc/b", "/home/u/tool", 0, 0)
 	r := resolver(t, tr)
 	h, err := r.OpenFile("/etc/a", trust.Root())
-	refused(t, h, err, "/tmp/open", "writable by others", 0, mode)
+	refused(t, h, err, "/tmp/open", "writable by others", 0, 0o1777)
 	h, err = r.OpenFile("/etc/b", trust.Root())
 	refused(t, h, err, "/home/u", "not owned by root", u, 0o755)
 	h, err = r.OpenFile("/etc/b", trust.User(u)) // CONTROL
@@ -293,35 +286,25 @@ func TestRootLinkToUntrustedTarget(t *testing.T) {
 }
 
 func TestDotDot(t *testing.T) {
-	// Names of one letter at the top are drives of Windows.
 	tr := testfs.New(t)
-	tr.Dirs("/aa/b/c", "/xx")
-	tr.File("/xx/f", "x", 0, 0, 0o644)
-	tr.Link("/aa/b/c/up", "../../../xx/f", 0, 0)              // stays inside: /xx/f
-	tr.Link("/aa/b/c/escape", "../../../../etc/shadow", 0, 0) // one ".." too many
-	tr.Link("/aa/b/c/deep", "../../../../../../../../xx/f", 0, 0)
-	tr.Link("/aa/b/c/dotty", "./.././../b/./c/../../../xx/f", 0, 0)
+	tr.Dirs("/a/b/c", "/x")
+	tr.File("/x/f", "x", 0, 0, 0o644)
+	tr.Link("/a/b/c/up", "../../../x/f", 0, 0)               // stays inside: /x/f
+	tr.Link("/a/b/c/escape", "../../../../etc/shadow", 0, 0) // one ".." too many
+	tr.Link("/a/b/c/deep", "../../../../../../../../x/f", 0, 0)
+	tr.Link("/a/b/c/dotty", "./.././../b/./c/../../../x/f", 0, 0)
 	r := resolver(t, tr)
 
-	h, err := r.OpenFile("/aa/b/c/up", trust.Root()) // CONTROL
-	accepted(t, h, err, "/xx/f")
-	h, err = r.OpenFile("/aa/b/c/dotty", trust.Root()) // CONTROL
-	accepted(t, h, err, "/xx/f")
-	if runtime.GOOS == "windows" { // such a link leads nowhere there
-		for _, p := range []string{"escape", "deep"} {
-			if h, err := r.OpenFile("/aa/b/c/"+p, trust.Root()); err == nil {
-				h.Close()
-				t.Errorf("%s: opened", p)
-			}
-		}
-	} else {
-		h, err = r.OpenFile("/aa/b/c/escape", trust.Root())
-		refused(t, h, err, "/", "climb above the root", -1, 0)
-		h, err = r.OpenFile("/aa/b/c/deep", trust.Root())
-		refused(t, h, err, "/", "climb above the root", -1, 0)
-	}
+	h, err := r.OpenFile("/a/b/c/up", trust.Root()) // CONTROL
+	accepted(t, h, err, "/x/f")
+	h, err = r.OpenFile("/a/b/c/dotty", trust.Root()) // CONTROL
+	accepted(t, h, err, "/x/f")
+	h, err = r.OpenFile("/a/b/c/escape", trust.Root())
+	refused(t, h, err, "/", "climb above the root", -1, 0)
+	h, err = r.OpenFile("/a/b/c/deep", trust.Root())
+	refused(t, h, err, "/", "climb above the root", -1, 0)
 	// ".." in the path asked for is refused outright.
-	for _, p := range []string{"/aa/../xx/f", "/aa/b/..", "/xx/./f", "/xx//f", "/xx/f/", "xx/f", "", "/xx/f\x00"} {
+	for _, p := range []string{"/a/../x/f", "/a/b/..", "/x/./f", "/x//f", "/x/f/", "x/f", "", "/x/f\x00"} {
 		h, err = r.OpenFile(p, trust.Root())
 		if err == nil {
 			h.Close()
@@ -329,13 +312,13 @@ func TestDotDot(t *testing.T) {
 		}
 	}
 	// From a handle, a ".." that leaves it is refused; CONTROL: plain names work.
-	base, err := r.OpenDir("/aa/b", trust.Root())
-	base = accepted(t, base, err, "/aa/b")
+	base, err := r.OpenDir("/a/b", trust.Root())
+	base = accepted(t, base, err, "/a/b")
 	h, err = base.OpenDirAt("c")
-	accepted(t, h, err, "/aa/b/c")
-	tr.Link("/aa/b/out", "../../xx", 0, 0)
+	accepted(t, h, err, "/a/b/c")
+	tr.Link("/a/b/out", "../../x", 0, 0)
 	h, err = base.OpenDirAt("out")
-	refused(t, h, err, "/aa/b", "leave the starting directory", -1, 0)
+	refused(t, h, err, "/a/b", "leave the starting directory", -1, 0)
 	for _, n := range []string{"..", ".", "c/x", "", "a\x00"} {
 		h, err = base.OpenDirAt(n)
 		if err == nil {
@@ -368,9 +351,6 @@ func TestAbsoluteLinkStaysInRoot(t *testing.T) {
 	refused(t, h, err, "/nonexistent", "does not exist", -1, 0)
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%v is not ErrNotExist", err)
-	}
-	if runtime.GOOS == "windows" {
-		return // a full target would name a drive of the machine; these are relative there
 	}
 	// From a handle too.
 	base, err := r.OpenDir("/opt", trust.Root())
@@ -466,9 +446,6 @@ func TestHandleOutlivesPath(t *testing.T) {
 	d, err := r.OpenDir("/d", trust.Root())
 	d = accepted(t, d, err, "/d")
 	if err := os.Rename(tr.Path("/d"), tr.Path("/moved")); err != nil {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows moves no folder that a program has open")
-		}
 		t.Fatal(err)
 	}
 	tr.Dir("/d", u, u, 0o777)
@@ -481,7 +458,6 @@ func TestErrorMessageIsOneLine(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/d")
 	name := "evil\nname$(id)"
-	testfs.NotOnWindows(t, "no name there holds the end of a line")
 	tr.Dir("/d/"+name, u, u, 0o777)
 	r := resolver(t, tr)
 	_, err := r.OpenDir("/d/"+name, trust.Root())

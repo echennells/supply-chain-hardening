@@ -4,8 +4,6 @@ package trust
 
 import (
 	"errors"
-	"io"
-	"os"
 
 	"golang.org/x/sys/unix"
 )
@@ -163,16 +161,4 @@ func onNosuidMount(fd int) (bool, error) {
 		return false, err
 	}
 	return st.Flags&unix.ST_NOSUID != 0, nil
-}
-
-// mountInfo is the kernel's list of mounts, read below the resolver's root.
-func mountInfo(rootfd int) string {
-	fd, err := unix.Openat(rootfd, "proc/self/mountinfo", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
-	if err != nil {
-		return ""
-	}
-	f := os.NewFile(uintptr(fd), "mountinfo")
-	defer f.Close()
-	text, _ := io.ReadAll(io.LimitReader(f, 16<<20))
-	return string(text)
 }

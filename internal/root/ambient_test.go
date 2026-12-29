@@ -145,7 +145,6 @@ var purePkgs = map[string]string{
 	"strconv":         "number formatting",
 	"strings":         "string functions",
 	"sync":            "locks and once-values",
-	"unicode/utf16":   "text of a Windows variable to and from bytes",
 	"unicode/utf8":    "UTF-8 decoding",
 }
 
@@ -439,7 +438,7 @@ var ambientAllow = map[string]allow{
 	"unix.EACCES": {why: whyErrno}, "unix.EBADF": {why: whyErrno}, "unix.EBUSY": {why: whyErrno},
 	"unix.EEXIST": {why: whyErrno}, "unix.EINVAL": {why: whyErrno}, "unix.EISDIR": {why: whyErrno},
 	"unix.ELOOP": {why: whyErrno}, "unix.ENODATA": {why: whyErrno}, "unix.ENOENT": {why: whyErrno},
-	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno}, "unix.ENXIO": {why: whyErrno},
+	"unix.ENOSYS": {why: whyErrno}, "unix.ENOTDIR": {why: whyErrno}, "unix.ENOTEMPTY": {why: whyErrno}, "unix.ENOTSUP": {why: whyErrno},
 	"unix.EOPNOTSUPP": {why: whyErrno}, "unix.EPERM": {why: whyErrno}, "unix.EWOULDBLOCK": {why: whyErrno},
 }
 
