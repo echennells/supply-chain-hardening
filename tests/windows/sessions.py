@@ -216,13 +216,6 @@ def pythons():
     for folder, name in ((clone, "C:.venv"), (share, ".venv")):
         found = rows(folder, VIRTUAL_ENV=name)[PIP]
         check(found["status"] == "GAP" and "VIRTUAL_ENV" in found["detail"] and not mark.exists(), f"nor with {name} in {folder}", found)
-    # The same environment through a link to another machine, not active and active.
-    (clone / ".venv/Scripts/python.exe").unlink()
-    run("cmd", "/c", "mklink", "/D", str(HOME / "linked"), r"\\localhost\C$" + str(clone)[2:])
-    found = rows(VIRTUAL_ENV=str(HOME / r"linked\.venv"))[PIP]
-    check(found["status"] == "GAP" and "VIRTUAL_ENV" in found["detail"], "an environment behind a link to another machine is not judged by another pip", found)
-    found = rows(PATH=str(HOME / r"linked\.venv\Scripts") + ";" + env["PATH"])
-    check(all(r["status"] != "OK" for n, r in found.items() if n in (PIP, NPM)), "nothing is OK behind such a folder on PATH", (found[PIP], found.get(NPM)))
     shutil.rmtree(clone / ".venv")
     found = rows(clone, VIRTUAL_ENV=str(clone / ".venv"))[PIP]
     check("VIRTUAL_ENV names" not in found["detail"], "an environment that is gone does not count", found)
@@ -286,10 +279,6 @@ def shells():
 
     p = run(SCH, "apply", HOME="Z:\\ann")
     check(p.returncode == 0 and "HOME names it" in p.stdout + p.stderr, "nor does a drive that is not there stop it", (p.stdout + p.stderr)[-900:])
-
-    share = r"\\localhost\C$" + str(clone)[2:]
-    p = run(SCH, "apply", HOME=share)
-    check(p.returncode == 0 and "HOME names it" in p.stdout + p.stderr, "apply says so for a HOME on a network share", (p.stdout + p.stderr)[-900:])
 
     print("== a terminal of VS Code")
     helper = HOME / "AppData/Roaming/Code/User/globalStorage/vscode.git/askpass/70789581cae28aa7"

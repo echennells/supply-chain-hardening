@@ -5,6 +5,7 @@ package verify
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	filepath "path"
 	"regexp"
 	"slices"
@@ -106,11 +107,15 @@ func (c *runCtx) movedOnWindows(name string) bool {
 	v := c.env[name]
 	switch name {
 	case "HOMEDRIVE", "HOMEPATH":
-		drive, path := c.env["HOMEDRIVE"], strings.ReplaceAll(c.env["HOMEPATH"], `\`, "/")
-		if c.env["HOME"] != "" || len(drive) != 2 {
-			return c.env["HOME"] == ""
+		if c.env["HOME"] != "" {
+			return false
 		}
-		return !strings.EqualFold("/"+drive[:1]+path, c.opts.Home)
+		drive, path := asciiUpper(c.env["HOMEDRIVE"]), strings.ReplaceAll(c.env["HOMEPATH"], `\`, "/")
+		if len(drive) != 2 || drive[0] < 'A' || drive[0] > 'Z' || drive[1] != ':' {
+			return true
+		}
+		home := filepath.Clean("/" + drive[:1] + "/" + path)
+		return !strings.EqualFold(home, c.opts.Home) && !c.ownFolder(home)
 	case "PATHEXT":
 		return !strings.HasPrefix(asciiUpper(v)+";", ".COM;.EXE;.BAT;.CMD;")
 	case "USERPROFILE", "APPDATA", "LOCALAPPDATA":
@@ -118,6 +123,24 @@ func (c *runCtx) movedOnWindows(name string) bool {
 	}
 	usual, known := probe.SystemFolders()[name]
 	return known && !strings.EqualFold(v, usual)
+}
+
+// ownFolder reports whether dir is no project's and a folder that only the
+// account and administrators can change, as on the drive with the home folders
+// of a company. A drive that is not there counts too, as this one is away
+// whenever the company's network is: git then takes USERPROFILE (MEASURED). A
+// folder that is not there does not: others may be able to make it.
+func (c *runCtx) ownFolder(dir string) bool {
+	if c.opts.Resolver == nil || c.projectDir(dir) {
+		return false
+	}
+	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy)
+	if err == nil {
+		h.Close()
+		return true
+	}
+	_, _, err = c.opts.Resolver.Look(dir[:2])
+	return err != nil && !errors.Is(err, fs.ErrPermission)
 }
 
 // windowsNames are the names that Windows itself, its shells and its terminals
@@ -277,8 +300,7 @@ func (c *runCtx) pythonIn(prefix string) bool {
 }
 
 // kindOnWindows and fileOnWindows look at a file as Python does, whoever could
-// change it: a folder that an installer made in C:\ is open to every account. A
-// Symlink is one that leads to another machine.
+// change it: a folder that an installer made in C:\ is open to every account.
 func (c *runCtx) kindOnWindows(path string) safefs.Kind {
 	f, err := c.opts.Resolver.Peek(path, 0)
 	switch {
@@ -288,8 +310,6 @@ func (c *runCtx) kindOnWindows(path string) safefs.Kind {
 		return safefs.Regular
 	case err == nil && f.Info.IsDir():
 		return safefs.Directory
-	case errors.Is(err, unix.ENOTSUP):
-		return safefs.Symlink
 	}
 	return safefs.Other
 }
@@ -417,7 +437,7 @@ func (c *runCtx) checkFarFolders() {
 	if !goosWindows {
 		return
 	}
-	for name, tools := range map[string][]string{"APPDATA": {"uv ", "go ", "composer plugin execution blocked"}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}} {
+	for name, tools := range map[string][]string{"APPDATA": {"uv ", "go ", "composer plugin execution blocked"}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}, "GRADLE_USER_HOME": {"gradle HTTPS-only repos"}} {
 		if v := c.env[name]; v == "" || probe.CleanAbsEnv(v) != "" {
 			continue
 		}
@@ -477,36 +497,24 @@ func (c *runCtx) pickedPython(name, bin string) (virt, real, where string) {
 // whether verify may start that one. py takes a name without a drive from the
 // working folder, and C:.venv from the one of that drive.
 func (c *runCtx) activeEnv() (dir string, ours bool) {
-	v := c.env["VIRTUAL_ENV"]
+	v := strings.ReplaceAll(c.env["VIRTUAL_ENV"], `\`, "/")
 	switch {
 	case v == "":
 		return "", false
 	case strings.HasPrefix(v, "/"):
-	case v[0] == '\\' || strings.Contains(v, ":") || !strings.HasPrefix(c.opts.WorkDir, "/"):
-		return v, false // on a network share, or on a drive that sch does not know
+	case strings.Contains(v, ":") || !strings.HasPrefix(c.opts.WorkDir, "/"):
+		return v, false
 	default:
-		v = c.opts.WorkDir + "/" + strings.ReplaceAll(v, `\`, "/")
+		v = c.opts.WorkDir + "/" + v
+	}
+	if strings.HasPrefix(v, "//") {
+		return v, false
 	}
 	v = filepath.Clean(v)
-	switch c.kindOnWindows(v + "/" + envBin + "/python.exe") {
-	case safefs.Missing:
+	if _, there := c.shellFile(v+"/"+envBin+"/python.exe", 0); !there {
 		return "", false
-	case safefs.Regular:
-		return v, !c.projectDir(v)
 	}
-	return v, false
-}
-
-// standsFor reports whether program is only another name of the Python py: the
-// one of the Store and the ones of uv stand in for a file elsewhere.
-func (c *runCtx) standsFor(program, py string) bool {
-	f, ok := c.shellFile(program, 0)
-	if !ok || !f.Exec {
-		return false
-	}
-	out, ran := c.runTool(c.runPath(program, f), c.childEnv, "-I", "-S", "-c", "import sys; print(sys.executable)")
-	own := unix.FromNative(strings.TrimSpace(out))
-	return ran && own != "" && (samePath(py, own) || !c.otherPython(py, own))
+	return v, !c.projectDir(v)
 }
 
 // limitPy lowers the pip rows where py -m pip is not the pip that was checked,
@@ -528,7 +536,7 @@ func (c *runCtx) limitPy(checked, python string) {
 		c.limitPip(StatusGAP, where)
 		return
 	}
-	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) || c.standsFor(python, virt) {
+	if virt == "" || samePath(virt, python) || !c.otherPython(virt, python) {
 		return
 	}
 	c.limitPip(StatusWEAK, "py -m pip uses another Python, whose pip may not know the wait; checked "+checked)
@@ -554,15 +562,9 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 			continue
 		}
 		found := virt
-		f, there := c.shellFile(virt, 0)
 		_, manager := c.shellFile(filepath.Dir(virt)+"/pymanager.exe", 0)
-		if _, starter := c.shellFile(virt+".__target__", 0); starter { // it does not follow VIRTUAL_ENV (MEASURED)
-			virt = c.launcherPython(virt)
-			if f, there = c.shellFile(virt, 0); !there || !f.Exec || c.projectDir(filepath.Dir(f.Path)) {
-				continue
-			}
-			bin = c.runPath(virt, f)
-		} else if manager {
+		_, target := c.shellFile(virt+".__target__", 0)
+		if f, there := c.shellFile(virt, 0); manager || target {
 			var where string
 			if virt, bin, where = c.pickedPython(name, bin); where != "" {
 				if c.d66 == nil {
@@ -601,20 +603,21 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 // is "" for any other, such as one that uv made.
 func (c *runCtx) launcherPython(path string) string {
 	if f, ok := c.shellFile(path+".__target__", 4096); ok && f.Info.IsRegular() {
-		if py := unix.FromNative(strings.TrimSpace(string(f.Head))); pythonPath(py) {
-			return py
-		}
-		return ""
+		return namedPython(strings.TrimSpace(string(f.Head)))
 	}
 	f, ok := c.shellFile(path, 1<<19)
 	if !ok || int64(len(f.Head)) != f.Info.Size {
 		return ""
 	}
-	zip := bytes.Index(f.Head, []byte("\nPK\x03\x04"))
+	return launcherLine(f.Head)
+}
+
+func launcherLine(program []byte) string {
+	zip := bytes.Index(program, []byte("\nPK\x03\x04"))
 	if zip < 0 {
 		return ""
 	}
-	line := f.Head[max(0, zip-1024):zip]
+	line := program[max(0, zip-1024):zip]
 	at := bytes.LastIndex(line, []byte("#!"))
 	if at < 0 || bytes.IndexByte(line[at:], '\n') >= 0 {
 		return ""
@@ -622,13 +625,19 @@ func (c *runCtx) launcherPython(path string) string {
 	py := strings.TrimSpace(string(line[at+2:]))
 	if quoted, ok := strings.CutPrefix(py, `"`); ok {
 		py, _, _ = strings.Cut(quoted, `"`)
-	} else if end := strings.Index(strings.ToLower(py), ".exe"); end >= 0 {
+	} else if end := strings.Index(asciiLower(py), ".exe"); end >= 0 {
 		py = py[:end+len(".exe")]
 	}
-	if py = unix.FromNative(py); !pythonPath(py) {
-		return ""
+	return namedPython(py)
+}
+
+// namedPython is text as a path of sch, where it is a full path of Windows.
+// One like /C/x is none: Windows looks for it on the drive it is on.
+func namedPython(text string) string {
+	if py := unix.FromNative(text); py != text && pythonPath(py) {
+		return py
 	}
-	return py
+	return ""
 }
 
 // otherPipOnWindows reports whether the pip at path is another one than that of
@@ -716,10 +725,15 @@ func (c *runCtx) checkOpenFolders() {
 	if !goosWindows {
 		return
 	}
+	places := []string{c.opts.Home, c.opts.WorkDir}
+	if c.projects != nil {
+		places = append(places, c.projects.SearchFrom)
+	}
 	var tops []string
-	for _, p := range []string{c.opts.Home, c.opts.WorkDir} {
-		if len(p) > 1 && !slices.Contains(tops, p[:2]) {
-			tops = append(tops, p[:2])
+	for _, p := range places {
+		p, full := strings.CutPrefix(p, "/")
+		if top, _, _ := strings.Cut("/"+p, "/"); full && !slices.Contains(tops, top) {
+			tops = append(tops, top)
 		}
 	}
 	for _, top := range tops {
