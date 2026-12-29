@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // The fixtures name the places of Linux. Here each file goes to where the same tool
@@ -29,6 +30,11 @@ func fixtureProgram(p string) string {
 	return p + ".exe"
 }
 
+// fixtureLayout is what the Python of the fixture says about itself.
+func fixtureLayout(layout string) string {
+	return strings.Replace(layout, `/bin/python3"`, `/bin/python3.exe"`, 1)
+}
+
 func fixtureTool(name string) string { return strings.TrimSuffix(name, ".exe") }
 
 func fixtureAsked(asked string) string {
@@ -37,3 +43,6 @@ func fixtureAsked(asked string) string {
 
 // cmd.exe would look in the working folder first.
 var fixtureEnv = map[string]string{"PATH": "/usr/bin", "NODEFAULTCURRENTDIRECTORYINEXEPATH": "1"}
+
+// The files of a fixture belong to the account that runs these tests.
+var fixturePolicy = trust.User(unix.Self)

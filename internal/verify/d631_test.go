@@ -89,7 +89,7 @@ func sessionFiles(t *testing.T, s d631Setup) (string, trust.Policy, int) {
 	pol := trust.User(uid)
 	if uid == 0 || s.needsRoot() {
 		tr = testfs.New(t)
-		dir, pol, uid = tr.Root, trust.Root(), testfs.UID
+		dir, pol, uid = tr.Root, fixturePolicy, testfs.UID
 		if s.policy != nil {
 			pol = *s.policy
 		}
@@ -188,7 +188,7 @@ func d631Run(t *testing.T, s d631Setup) (Report, map[string][]string) {
 				}
 			}
 			if tool == "python3" && a == "-I -S -B -c "+pythonLayoutQuery {
-				return cleanPythonLayout, true
+				return fixtureLayout(cleanPythonLayout), true
 			}
 			out, ok := s.tools[tool][a]
 			return out, ok
