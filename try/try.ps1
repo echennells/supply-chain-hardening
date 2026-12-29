@@ -1,26 +1,13 @@
-"$([Environment]::OSVersion.Version) $((Get-CimInstance Win32_OperatingSystem).Caption)"
-"ProgramData: $((Get-Acl C:\ProgramData).Sddl)"
-"C: $((Get-Acl C:\).Sddl)"
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser plain -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member plain
-New-Item -ItemType Directory -Force C:\t | Out-Null
-icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
-@'
-whoami
-foreach ($f in 'C:\ProgramData\gemrc', 'C:\ProgramData\pip\pip.ini', 'C:\ProgramData\uv\uv.toml', 'C:\.npmrc', 'C:\.yarnrc.yml', 'C:\NuGet.Config', 'C:\.cargo\config.toml', 'C:\.mvn\maven.config') {
-  try { if ((Split-Path $f) -notin 'C:\', 'C:\ProgramData') { New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null }
-    [IO.File]::WriteAllText($f, "x`n"); "can make $f" } catch { "cannot make $f - $($_.Exception.InnerException.Message)" }
-}
-'@ | Set-Content C:\t\go.ps1
-$c = [pscredential]::new("$env:COMPUTERNAME\plain", $secret)
-Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
-Get-Content C:\t\out.txt
-Remove-Item -Recurse C:\.cargo, C:\ProgramData\pip, C:\ProgramData\uv -ErrorAction SilentlyContinue
-"---- if a gemrc can stand there"
-Set-Content C:\ProgramData\gemrc ":cooldown: 0`n:sources:`n- https://mirror.example.test/"
-ruby -e 'p Gem.configuration[:cooldown], Gem.sources.to_a' 2>&1
-gem install --no-document bundler -v 4.1.2 2>&1 | Select-Object -Last 1
-C:\sch\sch.exe apply | Select-Object -Last 1
-ruby -e 'p Gem.configuration[:cooldown], Gem.sources.to_a' 2>&1
-C:\sch\sch.exe verify | Select-String 'bundler|gemrc|npm|maven|\.mvn'
+$bash = 'C:\Program Files\Git\bin\bash.exe'
+'== bash -lc'; & $bash -lc 'cmd //c set' | Select-String '^(SHELL|SSH_ASKPASS|HOME|EXEPATH|MSYS|ACLOCAL|CONFIG_SITE|DISPLAY|HOSTNAME|INFOPATH|MANPATH|ORIGINAL|PKG_|TERM|_|PLINK|TMP|TEMP|LANG|LC_)'
+'== git-bash as started from its shortcut'; & 'C:\Program Files\Git\git-cmd.exe' --no-cd --command=usr/bin/bash.exe -l -c 'cmd //c set' | Select-String '^(SHELL|SSH_ASKPASS|HOME|EXEPATH|MSYS)'
+icacls 'C:\Program Files\Git\usr\bin\bash.exe'
+C:\sch\sch.exe apply | Out-Null
+'== sch in Git Bash'; & $bash -lc 'env -u npm_config_prefix /c/sch/sch.exe verify --verbose' | Select-String 'OK |variab|unvouched|SHELL|ASKPASS' | ForEach-Object { "$_".Substring(0, [Math]::Min(330, "$_".Length)) }
+'== py'
+Get-Command py -All | ForEach-Object Source
+py --version; py -0p
+py -I -S -c 'import sys; print(sys.executable, sys.version_info[:2])'
+$env:PY_PYTHON = '3.12'; py -I -S -c 'import sys; print(sys.executable)'; $env:PY_PYTHON = $null
+python -m venv C:\v; $env:VIRTUAL_ENV = 'C:\v'; py -I -S -c 'import sys; print(sys.executable)'; $env:VIRTUAL_ENV = $null
+(Get-Command python).Source
