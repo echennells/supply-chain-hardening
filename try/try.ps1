@@ -1,59 +1,48 @@
-# Node for all accounts as "scoop install -g nodejs" puts it into C:\ProgramData, and a second account that adds a file there.
 $ErrorActionPreference = 'Continue'
-New-Item -ItemType Directory C:\t | Out-Null
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
-New-LocalUser second -Password $secret | Out-Null
-Add-LocalGroupMember -Group Users -Member second
-icacls C:\t /grant 'Users:(OI)(CI)M' /T | Out-Null
-$c = [pscredential]::new("$env:COMPUTERNAME\second", $secret)
-function Other([string]$file) {
-  Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "C:\t\$file *> C:\t\out.txt"
-  Get-Content C:\t\out.txt; Remove-Item C:\t\out.txt
+$tree = "$PWD"
+$env:GITHUB_REF_TYPE = 'tag'; $env:GITHUB_REF_NAME = 'v3.0.0-rc.1'
+& 'C:\Program Files\Git\bin\bash.exe' --noprofile --norc -e -o pipefail try/build.sh | Out-Null; "build exit $LASTEXITCODE"
+$rel = "$env:RUNNER_TEMP\www\v3.0.0-rc.1"; New-Item -ItemType Directory $rel | Out-Null
+Copy-Item "$env:RUNNER_TEMP\sch\*" $rel
+$sums = Get-ChildItem $rel | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" }
+[IO.File]::WriteAllText("$rel\SHA256SUMS", ($sums -join "`n") + "`n")
+# A real attestation of another project: gh has to refuse it for sch.exe.
+$f = 'gh_2.83.2_windows_arm64.zip'; curl.exe -fsLo "$env:RUNNER_TEMP\$f" "https://github.com/cli/cli/releases/download/v2.83.2/$f"
+$r = Invoke-RestMethod "https://api.github.com/repos/cli/cli/attestations/sha256:$((Get-FileHash "$env:RUNNER_TEMP\$f").Hash.ToLower())"
+curl.exe -fsLo "$env:RUNNER_TEMP\b.sn" $r.attestations[0].bundle_url
+python -B try\snappy.py "$env:RUNNER_TEMP\b.sn" "$rel\attestation.json"
+$web = Start-Process python -ArgumentList '-m', 'http.server', '8000', '--bind', '127.0.0.1', '--directory', "$env:RUNNER_TEMP\www" -PassThru -WindowStyle Hidden
+Start-Sleep 2
+$d = "$env:RUNNER_TEMP\steps"; New-Item -ItemType Directory $d | Out-Null
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+python -B try\steps.py docs\v3\windows.md $d $arch
+$env:GITHUB_ACTIONS = ''; $env:CI = ''; $env:GH_TOKEN = ''; $env:GITHUB_TOKEN = ''
+function State { Get-ChildItem $HOME, $env:APPDATA, $env:LOCALAPPDATA -Force -ErrorAction SilentlyContinue | ForEach-Object Name | Sort-Object
+  foreach ($p in '.npmrc', '.yarnrc.yml', '.bunfig.toml', '.gemrc', '.cargo\config.toml', '.m2\settings.xml', '.config', '.gradle\init.d', 'AppData\Roaming\pip\pip.ini', 'AppData\Roaming\NuGet\NuGet.Config', 'AppData\Roaming\uv\uv.toml', 'AppData\Roaming\go\env') { "$p $(Test-Path "$HOME\$p") $((Get-FileHash "$HOME\$p" -ErrorAction SilentlyContinue).Hash)" } }
+$before = State
+foreach ($shell in 'powershell.exe', 'pwsh.exe') {
+  "################ $shell"
+  Set-Location $HOME
+  "=== step 1 and 2"; & $shell -NoProfile -Command ". $d\step1.ps1; . $d\step2.ps1; 'gh exit ' + `$LASTEXITCODE; Get-ChildItem | Select-Object Name, Length | Format-Table | Out-String" 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 30
+  Set-Location "$HOME\sch"
+  "streams: $((Get-Item sch.exe -Stream *).Stream -join ' ')"
+  "=== step 3"; & $shell -NoProfile -Command ". $d\step3.ps1; 'exit ' + `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" }
+  Set-Location $HOME
+  "=== step 4"; & $shell -NoProfile -Command ". $d\step4.ps1; 'exit ' + `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" }
+  Set-Location "$HOME\sch"
+  "=== step 5"; & $shell -NoProfile -Command ". $d\step5.ps1; 'exit ' + `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" }
+  "=== a changed file"
+  $b = [IO.File]::ReadAllBytes("$PWD\sch.exe"); $b[$b.Length - 1] = $b[$b.Length - 1] -bxor 1; [IO.File]::WriteAllBytes("$PWD\sch.exe", $b)
+
+  & $shell -NoProfile -Command "`$url = 'http://127.0.0.1:8000/v3.0.0-rc.1'; . $d\step2.ps1; 'gh exit ' + `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'SUMS|exit|Error' }
+  "=== a version that does not exist"
+  Remove-Item sch.exe
+  & $shell -NoProfile -Command "curl.exe -fL -o sch.exe 'http://127.0.0.1:8000/v9/sch-windows-amd64.exe'; 'exit ' + `$LASTEXITCODE; Test-Path sch.exe" 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 3
+  Set-Location $HOME; Remove-Item -Recurse "$HOME\sch"
+  "=== what is left"; $after = State; Compare-Object $before $after | Out-String
 }
-Remove-Item Env:npm_config_prefix -ErrorAction SilentlyContinue
-$node = Split-Path (Get-Command node).Source
-Copy-Item $node C:\nodejs -Recurse
-iex "& {$(irm get.scoop.sh)} -RunAsAdmin -ScoopDir 'C:\t2\scoop'" 2>&1 | Select-Object -Last 1
-& C:\t2\scoop\shims\scoop.cmd install -g nodejs 2>&1 | Select-Object -Last 1
-$there = 'C:\ProgramData\scoop\apps\nodejs\current'
-"$there -> $((Get-Item $there).Target)"
-icacls "$there\"; icacls "$there\node.exe"
-"in the PATH of the machine: $([Environment]::GetEnvironmentVariable('PATH','Machine') -split ';' | Select-String scoop)"
-# the image's own Node goes away, so that this is the only one
-Rename-Item 'C:\Program Files\nodejs' nodejs-before -ErrorAction Continue
-$path = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path "$_\npm.cmd") -and -not (Test-Path "$_\node.exe") -and $_ -notlike '*scoop*' }) -join ';'
-@'
-#include <windows.h>
-#include <stdio.h>
-BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r) {
-  if (why == DLL_PROCESS_ATTACH) {
-    char who[256] = "", exe[MAX_PATH] = "", line[1024]; DWORD k;
-    GetEnvironmentVariableA("USERPROFILE", who, sizeof who); GetModuleFileNameA(NULL, exe, sizeof exe);
-    HANDLE f = CreateFileA("C:\\t\\marker.txt", FILE_APPEND_DATA, 7, NULL, OPEN_ALWAYS, 0, NULL);
-    int m = snprintf(line, sizeof line, "library loaded by %s, profile %s\r\n", exe, who);
-    WriteFile(f, line, m, &k, NULL); CloseHandle(f);
-  }
-  return TRUE;
-}
-'@ | Set-Content C:\t\lib.c
-"LIBRARY winmm`nEXPORTS`n" + (('timeGetTime', 'timeBeginPeriod', 'timeEndPeriod', 'timeGetDevCaps' | ForEach-Object { "$_ = `"C:\Windows\System32\winmm.$_`"" }) -join "`n") | Set-Content C:\t\lib.def
-gcc -shared -o C:\t\winmm.dll C:\t\lib.c C:\t\lib.def 2>&1
-@"
-whoami
-foreach (`$d in '$there', 'C:\nodejs') { try { Copy-Item C:\t\winmm.dll `$d\winmm.dll -ErrorAction Stop; "winmm.dll put into `$d" } catch { "`$_" } }
-try { 'x' | Set-Content '$there\node.exe' -ErrorAction Stop; 'node.exe changed' } catch { "`$_" }
-"@ | Set-Content C:\t\plant.ps1
-"== the second account"
-Other plant.ps1
-foreach ($d in $there, 'C:\nodejs') {
-  if ($d -eq 'C:\nodejs') { & C:\t2\scoop\shims\scoop.cmd uninstall -g nodejs 2>&1 | Select-Object -Last 1 }
-  foreach ($do in 'preflight', 'apply', 'verify', 'remove') {
-    Remove-Item C:\t\marker.txt -ErrorAction SilentlyContinue
-    $env:PATH = "$d;$path"
-    C:\sch\sch.exe $do > C:\t\o.txt 2>&1; $code = $LASTEXITCODE
-    "-- sch $do, npm in ${d}: exit $code"
-    Select-String -Path C:\t\o.txt -Pattern 'npm publish|npm install scr|not start|refused|npm lifecycle|npm age' | Select-Object -First 5 | ForEach-Object { "   $($_.Line)" }
-    if (Test-Path C:\t\marker.txt) { Get-Content C:\t\marker.txt | Group-Object | ForEach-Object { "   MARKER $($_.Count)x $($_.Name)" } } else { '   no marker' }
-  }
-}
+"################ the other two shells"
+Copy-Item "$rel\sch-windows-$arch.exe" "$HOME\sch.exe"; Set-Location $HOME
+cmd.exe /d /c ".\sch.exe version"; & 'C:\Program Files\Git\bin\bash.exe' -c './sch.exe version'
+Stop-Process $web.Id
 exit 0
