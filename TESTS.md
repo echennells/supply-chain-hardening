@@ -66,9 +66,6 @@ machines that are thrown away. Do not run these scripts anywhere else.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
   apply there must be no gap that the version does not explain. Then each
   setting is removed, shortened or turned round, and verify must say so.
-- `tests/windows/places.py`: settings behind links and junctions, on a second
-  volume, a `subst` drive and in folders that other accounts can change, and what
-  a replaced file keeps. It also holds the record open while `sch` runs.
 - `tests/windows/sessions.py`: sessions that differ from the usual one, such as a
   project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
   settings on a network share.

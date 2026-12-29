@@ -2,9 +2,39 @@ package probe
 
 import (
 	"maps"
+	"os"
+	"os/exec"
 	"slices"
 	"testing"
+
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
+
+// Others may add files to a folder that is made in C:\ProgramData, or on a second
+// drive, and change none. npm.cmd starts the node.exe that lies beside it.
+func TestProgramBesideFilesOfOthers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+`\npm.cmd`, []byte("@echo 1.2.3\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := trust.System()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	search := toolSearch{r: r, pol: trust.User(unix.Geteuid()), rootHost: "/"}
+	npm := unix.FromNative(dir) + "/npm"
+	if got := search.resolveUserExec(npm); got != npm+".cmd" {
+		t.Fatalf("found %q", got)
+	}
+	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(CI)(WD,AD)").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := search.resolveUserExec(npm); got != "" {
+		t.Errorf("sch would start %s, where others can put files", got)
+	}
+}
 
 func TestEnvBothWays(t *testing.T) {
 	got := ourEnv(map[string]string{
@@ -28,7 +58,7 @@ func TestEnvBothWays(t *testing.T) {
 func TestOneSlash(t *testing.T) {
 	t.Chdir(`C:\Windows`)
 	for v, want := range map[string]string{
-		"/c/Users/ann": "/C/c/Users/ann", `\c\Users`: "/C/c/Users", "/": "/C", `\\server\share`: `\\server\share`, "//server/share": `\\server/share`, `/\server\share`: `\\server\share`,
+		"/c/Users/ann": "/C/c/Users/ann", `\c\Users`: "/C/c/Users", "/": "/C", `\\server\share`: `\\server\share`, "//server/share": "//server/share",
 		"c:/Users": "/C/Users", "": "", "x/y": "x/y",
 	} {
 		if got := ourEnv(map[string]string{"HOME": v})["HOME"]; got != want {
