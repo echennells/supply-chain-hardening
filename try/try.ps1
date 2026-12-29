@@ -1,2 +1,2 @@
-python -B tests/windows/attack.py C:\sch\sch.exe interrupts-2
+python -B tests/windows/attack.py C:\sch\sch.exe signals
 "exit $LASTEXITCODE"
