@@ -201,7 +201,9 @@ func TestGiven(t *testing.T) {
 		{"*" + own + ":(CI)(IO)M", false},
 	} {
 		dir := t.TempDir()
-		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*"+own+":RX")
+		// In one command, icacls would keep what the account has inherited.
+		icacls(t, dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+		icacls(t, dir, "/grant", "*"+own+":RX")
 		if tc.grant != "" {
 			icacls(t, dir, "/grant", tc.grant)
 		}
