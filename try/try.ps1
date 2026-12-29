@@ -1,1 +1,1 @@
-python -B tests/windows/drives.py C:\sch\sch.exe folders
+python -B tests/windows/drives.py C:\sch\sch.exe variables
