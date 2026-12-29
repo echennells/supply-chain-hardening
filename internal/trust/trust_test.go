@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package trust_test
 
@@ -8,11 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
@@ -41,15 +42,17 @@ func refused(t *testing.T, h *trust.Handle, err error, wantPath, wantReason stri
 	if !errors.As(err, &te) {
 		t.Fatalf("error %T %v is not a *trust.Error", err, err)
 	}
+	wantReason = said(wantReason)
 	if te.Path != wantPath || !strings.Contains(te.Reason, wantReason) {
 		t.Fatalf("refused %q for %q; want %q for %q", te.Path, te.Reason, wantPath, wantReason)
 	}
 	if wantOwner >= 0 {
+		wantMode = shown(wantMode, te.Mode&unix.S_IFMT == unix.S_IFDIR)
 		if te.Owner != wantOwner || te.Mode&0o7777 != wantMode {
 			t.Fatalf("refusal names owner %d mode %04o; want %d %04o (%v)", te.Owner, te.Mode&0o7777, wantOwner, wantMode, err)
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, fmt.Sprintf("owner uid %d", wantOwner)) || !strings.Contains(msg, fmt.Sprintf("mode %04o", wantMode)) {
+		if !namesOwner(msg, wantOwner, wantMode) {
 			t.Fatalf("message %q does not name owner and mode", msg)
 		}
 	}
@@ -221,9 +224,7 @@ func TestRootDirItselfJudged(t *testing.T) {
 	r := resolver(t, tr)
 	h, err := r.OpenDir("/etc", trust.Root())
 	accepted(t, h, err, "/etc") // CONTROL
-	if err := syscall.Chmod(tr.Root, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	tr.Dir("/", 0, 0, 0o777)
 	h, err = r.OpenDir("/etc", trust.Root())
 	refused(t, h, err, "/", "writable by others", 0, 0o777)
 }
@@ -446,6 +447,9 @@ func TestHandleOutlivesPath(t *testing.T) {
 	d, err := r.OpenDir("/d", trust.Root())
 	d = accepted(t, d, err, "/d")
 	if err := os.Rename(tr.Path("/d"), tr.Path("/moved")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows moves no folder that a program has open")
+		}
 		t.Fatal(err)
 	}
 	tr.Dir("/d", u, u, 0o777)
@@ -458,6 +462,7 @@ func TestErrorMessageIsOneLine(t *testing.T) {
 	tr := testfs.New(t)
 	tr.Dirs("/d")
 	name := "evil\nname$(id)"
+	testfs.NotOnWindows(t, "no name there holds the end of a line")
 	tr.Dir("/d/"+name, u, u, 0o777)
 	r := resolver(t, tr)
 	_, err := r.OpenDir("/d/"+name, trust.Root())
