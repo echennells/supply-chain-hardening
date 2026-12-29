@@ -1,47 +1,43 @@
 $ErrorActionPreference = 'Continue'
-$h = $env:USERPROFILE
-New-Item -ItemType Directory -Force C:\zz, zzprobe | Out-Null
-Copy-Item try\probe_test.go zzprobe\
-go test -c -o C:\zz\probe.exe ./zzprobe/
-function asksch($dir, $file) {
-  $env:ZZDIR = $dir; $env:ZZFILE = $file
-  & C:\zz\probe.exe '-test.run' Generic '-test.v' | Select-String 'CASE|windows:|sch:' | ForEach-Object Line
-  $env:ZZDIR = ''; $env:ZZFILE = ''
+"image: $((Get-CimInstance Win32_OperatingSystem).Caption) $((Get-CimInstance Win32_OperatingSystem).Version) $env:PROCESSOR_ARCHITECTURE"
+$ex = "$env:windir\schemas\CodeIntegrity\ExamplePolicies"
+Get-ChildItem $ex | ForEach-Object Name
+$src = "$ex\SmartAppControl.xml"
+if (-not (Test-Path $src)) { "no example of Smart App Control here"; $src = "$ex\DefaultWindows_Enforced.xml" }
+"from: $src"
+[xml]$x = Get-Content $src; $x.SiPolicy.Rules.Rule | ForEach-Object { "option: $($_.Option)" }
+Copy-Item C:\sch\sch.exe "$env:USERPROFILE\sch.exe"; $s = "$env:USERPROFILE\sch.exe"
+appidtel.exe start; "appidtel $LASTEXITCODE"
+function Policy($name, $audit) {
+  $p = "$env:RUNNER_TEMP\$name.xml"; Copy-Item $src $p -Force
+  Set-CIPolicyIdInfo -FilePath $p -PolicyName $name -ResetPolicyID | Out-Null
+  foreach ($o in 14, 6) { Set-RuleOption -FilePath $p -Option $o } # reputation in the cloud, a policy without a signature
+  [xml]$y = Get-Content $p
+  $y.SiPolicy.Rules.Rule | Where-Object { $_.Option -match 'Conditional Windows Lockdown' } | ForEach-Object { $_.ParentNode.RemoveChild($_) | Out-Null }
+  $y.Save($p)
+  if ($audit) { Set-RuleOption -FilePath $p -Option 3 } else { Set-RuleOption -FilePath $p -Option 3 -Delete }
+  $id = ([xml](Get-Content $p)).SiPolicy.PolicyID
+  ConvertFrom-CIPolicy -XmlFilePath $p -BinaryFilePath "$env:RUNNER_TEMP\$id.cip" | Out-Null
+  citool.exe --update-policy "$env:RUNNER_TEMP\$id.cip" -json | Out-String | ForEach-Object Trim
+  "$name is $id"
 }
-$b = "$h\zzn"
-New-Item -ItemType Directory $b, $b\at, $b\phys, $b\phys\deep, "$b\a long folder name" | Out-Null
-"== .. in a link that lies in a folder reached through a junction"
-Set-Content $b\at\x.txt 'beside the junction'; Set-Content $b\phys\x.txt 'above the real folder'
-cmd /c mklink /J $b\at\j $b\phys\deep | Out-Null
-cmd /c mklink $b\phys\deep\L '..\x.txt' | Out-Null
-asksch '' "$b\at\j\L"
-"== short names, any case"
-Set-Content "$b\a long folder name\f" 'long'
-$short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder("$b\a long folder name").ShortPath
-"short: $short"
-asksch $short "$short\f"
-asksch 'c:\PROGRA~1' ''
-"== names Windows takes for devices"
-Set-Content -LiteralPath "\\?\$b\NUL" 'a file named NUL'; Set-Content -LiteralPath "\\?\$b\CON.txt" 'a file named CON.txt'
-asksch '' "$b\NUL"; asksch '' "$b\CON.txt"
-"== links to a share, to a drive root, and a path over 260 characters"
-cmd /c mklink /D $b\share "\\localhost\c$\Users" | Out-Null
-asksch "$b\share" ''
-cmd /c mklink /J $b\root C:\ | Out-Null
-asksch "$b\root\Users\runneradmin\zzn" ''
-$long = "$b\" + ((1..6 | ForEach-Object { 'n' * 60 }) -join '\')
-New-Item -ItemType Directory -Force $long | Out-Null
-Set-Content "$long\f" 'deep'
-"length $($long.Length)"
-$env:ZZFILE = "$long\f"; & C:\zz\probe.exe '-test.run' Generic '-test.v' | Select-String 'windows:|sch:' | ForEach-Object { $_.Line -replace 'n{60}', '<60n>' }; $env:ZZFILE = ''
-"== a stream and a trailing dot or blank in a session value"
-foreach ($v in "$h\zzc.", "$h\zzc ", "$h\zzc:s", "$h\zzc::`$INDEX_ALLOCATION") {
-  New-Item -ItemType Directory -Force $h\zzc | Out-Null
-  $env:CARGO_HOME = $v
-  "--- CARGO_HOME=[$v]"
-  C:\sch\sch.exe apply 2>&1 | Select-String 'cargo|zzc|refus' | Select-Object -First 3
-  "    in zzc: $((Get-ChildItem $h\zzc -Force).Name -join ' ')"
-  (C:\sch\sch.exe verify --json | ConvertFrom-Json).rows | Where-Object protection -like 'cargo publish*' | ForEach-Object { "    $($_.status): $($_.detail)" }
-  Remove-Item $h\zzc\* -ErrorAction SilentlyContinue
+function Events($since) {
+  Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $since } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'sch' } | Select-Object -First 4 | ForEach-Object { "event $($_.Id): $($_.Message -replace '\s+', ' ')" }
 }
+"--- audit"
+Policy 'trial-audit' $true
+$t = Get-Date; Start-Sleep 5
+& $s version; "exit $LASTEXITCODE"; Start-Sleep 5; Events $t
+"--- enforced"
+Policy 'trial-enforced' $false
+$t = Get-Date; Start-Sleep 5
+"== pwsh"; & $s version; "exit $LASTEXITCODE"
+"== cmd"; cmd.exe /d /c "$s version"; "exit $LASTEXITCODE"
+"== powershell 5"; powershell.exe -NoProfile -Command "& '$s' version"; "exit $LASTEXITCODE"
+"== with the mark of the web"
+Set-Content -Path $s -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/"
+& $s version; "exit $LASTEXITCODE"
+"== signed programs still start"; git --version; node --version
+Start-Sleep 5; Events $t
 exit 0

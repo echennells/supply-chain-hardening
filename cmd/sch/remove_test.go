@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package main
 
@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	filepath "path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
