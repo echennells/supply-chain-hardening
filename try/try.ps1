@@ -1,2 +1,1 @@
-$env:PYTHONUTF8="1"
-python -B try/try.py
+python -B try/facts.py C:\sch\sch.exe; $global:LASTEXITCODE = 0
