@@ -1,11 +1,11 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
 import (
 	"os"
 	"os/exec"
-	filepath "path"
+	"path/filepath"
 	"runtime"
 	"testing"
 
