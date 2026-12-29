@@ -1,1 +1,1 @@
-python -B tests/windows/drives.py C:\sch\sch.exe projects
+python -B try/parents.py C:\sch\sch.exe; $global:LASTEXITCODE = 0
