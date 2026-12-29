@@ -886,7 +886,9 @@ class Scene:
         if not check(left == self.start, f"{when}: all is as it was before sch", differences(self.start, left)):
             put_back(self.start)
 
-    def aim(self, kind):
+    def aim(self, kind, target):
+        if kind == "a symbolic link" and target == self.shared:
+            return Path(r"\\127.0.0.1\C$\Users\Public")  # whoever opens it signs in there
         return self.theirs if kind == "a junction to a folder of the other" else self.mine
 
     def harm(self, was):
@@ -933,7 +935,7 @@ def swap_runs(part, bob, scene, command, target, tried):
                 away.append(call.path)
             if about(call):
                 if at[0] == n:
-                    state[:] = [bob.swap(target, kind, scene.aim(kind))]
+                    state[:] = [bob.swap(target, kind, scene.aim(kind, target))]
                 elif at[0] == n + 1 and soon and state == [""] and (found := bob.back(target, "at once")) != "later":
                     state.append(found)
                 at[0] += 1
