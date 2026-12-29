@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/render"
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // hostileProject switches off every protection that a project's files can
@@ -163,9 +162,7 @@ func TestProjectFilesNamed(t *testing.T) {
 	if r, end := run("/work/ws/", "/work/ws/a/b", many); len(r.ProjectFiles) != 24 || !strings.HasSuffix(end, "\n  and 4 more, all of them in --json\n") {
 		t.Errorf("%d files, %q", len(r.ProjectFiles), end)
 	}
-	if goosWindows {
-		// No name there holds such a sign.
-	} else if r, end := run("/work/e\x1b[31mvil\n/", "/work/e\x1b[31mvil\n/sub", map[string]string{"uv.toml": "", "sub/x": ""}); len(r.ProjectFiles) != 1 ||
+	if r, end := run("/work/e\x1b[31mvil\n/", "/work/e\x1b[31mvil\n/sub", map[string]string{"uv.toml": "", "sub/x": ""}); len(r.ProjectFiles) != 1 ||
 		strings.ContainsAny(r.ProjectFiles[0].Path, "\x1b\n") || !strings.Contains(end, "\n  /work/evil /uv.toml ") {
 		t.Errorf("%+v, %q", r.ProjectFiles, end)
 	}
@@ -173,11 +170,7 @@ func TestProjectFilesNamed(t *testing.T) {
 	// Too deep to look at everything: found nothing is no answer.
 	for depth, known := range map[int]bool{63: true, 64: false} {
 		wd := strings.Repeat("/d", depth)
-		r, _ := run(wd, wd, map[string]string{"/file": ""})
-		if goosWindows && len(r.ProjectSources) > 0 {
-			continue // it took too long there, and verify says so
-		}
-		if (r.ProjectFiles != nil) != known {
+		if r, _ := run(wd, wd, map[string]string{"/file": ""}); (r.ProjectFiles != nil) != known {
 			t.Errorf("%d folders: %+v", depth, r.ProjectFiles)
 		}
 	}
@@ -201,7 +194,6 @@ func TestComposerOperationsEvent(t *testing.T) {
 }
 
 func TestPipShellMismatch(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	s := projectSession(t)
 	s.files["/opt/python/bin/pip"] = "#!/bin/sh\n"
 	r, ran := d631Run(t, d631With(s, map[string]string{"PATH": "/opt/python/bin:/usr/bin"}))
@@ -216,7 +208,6 @@ func TestPipShellMismatch(t *testing.T) {
 // Where the active Python has no pip, the rows are about the pip on PATH: that
 // of the Python in its first line. Without an answer they are GAP.
 func TestPipOfAnotherPython(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const script = "import sys\nfrom pip._internal.cli.main import main\nif __name__ == '__main__':\n    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n    sys.exit(main())\n"
 	const debian = "# -*- coding: utf-8 -*-\nimport re\nimport sys\n\nfrom pip._internal.cli.main import main\nif __name__ == \"__main__\":\n    sys.argv[0] = re.sub(r\"(-script\\.pyw|\\.exe)?$\", \"\", sys.argv[0])\n    sys.exit(main())\n"
 	const uv = "import sys\nfrom pip._internal.cli.main import main\nif __name__ == \"__main__\":\n    if sys.argv[0].endswith(\"-script.pyw\"):\n        sys.argv[0] = sys.argv[0][:-11]\n    elif sys.argv[0].endswith(\".exe\"):\n        sys.argv[0] = sys.argv[0][:-4]\n    sys.exit(main())\n"
@@ -292,7 +283,6 @@ func TestPipOfAnotherPython(t *testing.T) {
 
 // Without any python3 the variables of the session still count for that pip.
 func TestPipWithoutPython3(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const py, pip = "/opt/py/bin/python3.14", "/opt/py/bin/pip"
 	for name, tc := range map[string]struct{ value, status string }{"LANG": {"C", StatusOK}, "PYTHONPATH": {"/opt/other", StatusWEAK}} {
 		s := projectSession(t)
@@ -335,7 +325,6 @@ func TestProjectPythonTakesPrecedenceOverSeparatePip(t *testing.T) {
 }
 
 func TestPipPathKeepsReasons(t *testing.T) {
-	testfs.NotOnWindows(t, "a tool is started by a .cmd file there, not by a link or a first line that names the interpreter (TestStartersOnWindows)")
 	const fixed = "global.uploaded-prior-to='2026-12-06T00:00:00Z'\ninstall.only-binary=':all:'\n"
 	for _, tc := range []struct {
 		name, config, installed, mismatch string

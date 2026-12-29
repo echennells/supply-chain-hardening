@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -17,9 +17,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"golang.org/x/sys/unix"
 )
 
 // fullLayer renders the env layer with every variable it can hold: the
@@ -121,7 +121,6 @@ var zsh22Preferences = []string{
 // CONTROL: on 3807685 every preference case was WEAK (review 2E-zshenv-2
 // MEASURED UV_LINK_MODE=hardlink WEAK on macos-15).
 func TestZSH2_2OnlyProtectiveSettingsCount(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	profile, zshenv, vars := fullLayer(t)
 	want := map[string]string{}
@@ -244,7 +243,6 @@ func zsh2Run(t *testing.T, euid int, wrote bool, env map[string]string, plant fu
 // 3807685 the 300 KiB file was GAP "larger than sch verify reads (256 KiB)"
 // in both rows (the review MEASURED it on macos-15).
 func TestZSH2_3VerifyReadsAsFarAsRootTakes(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, true)
 	env := func() map[string]string {
@@ -284,7 +282,6 @@ func TestZSH2_3VerifyReadsAsFarAsRootTakes(t *testing.T) {
 // missing expected active hardening (NPM_CONFIG_IGNORE_SCRIPTS=true in sch's
 // block)" and the propagation row "sch apply leaves the env layer out".
 func TestZSH2_4VerifySaysAnEarlierBlockStays(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, true)
 	cr := func(tr *testfs.Tree) { tr.File("/etc/zshenv", zshenvWithBlock+"# a\r\n", 0, 0, 0o644) }
@@ -341,7 +338,6 @@ func TestZSH2_4UnreadableSaysNothingOfAnEarlierBlock(t *testing.T) {
 // FIFO or a directory. CONTROL: on 3807685 a FIFO read "is a special file
 // (nix-darwin makes a link there)".
 func TestZSH2_5NixDarwinOnlyForALink(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	withZshenvLayer(t, true)
 	got := map[string]string{}

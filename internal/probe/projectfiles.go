@@ -4,8 +4,11 @@ package probe
 
 import (
 	"context"
+	"errors"
 	filepath "path"
 	"strings"
+
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // ProjectFile is a file of a project that can hold settings for the tools.
@@ -86,11 +89,11 @@ func (c *ProjectPaths) RecipeFiles(ctx context.Context) []ProjectFile {
 }
 
 func (c *ProjectPaths) files(ctx context.Context, wanted []projectFile) []ProjectFile {
-	if c == nil || c.r == nil || !strings.HasPrefix(c.SearchFrom, "/") {
+	if c == nil || c.r == nil || !strings.HasPrefix(c.WorkDir, "/") {
 		return nil
 	}
 	found := []ProjectFile{}
-	wd := filepath.Clean(c.SearchFrom)
+	wd := filepath.Clean(c.WorkDir)
 	if _, _, err := c.r.Look(wd); err != nil {
 		return nil
 	}
@@ -110,7 +113,8 @@ func (c *ProjectPaths) files(ctx context.Context, wanted []projectFile) []Projec
 					break
 				}
 				path := filepath.Join(dir, name)
-				if info, _, err := c.r.Look(path); err != nil || info.IsDir() {
+				// A link of Windows to another machine leads the tools to a file, but not sch.
+				if info, _, err := c.r.Look(path); err != nil && !errors.Is(err, unix.ENOTSUP) || info.IsDir() {
 					continue
 				}
 				if dir != wd {

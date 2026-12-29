@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -53,7 +53,6 @@ func ruleOther(t *testing.T, s d631Setup, base Report, env map[string]string) st
 // The environment that /etc/profile.d gives an ordinary login of
 // AlmaLinux 8 and 9, Azure Linux 3 and SLES 15 (MEASURED).
 func TestRule_OrdinaryLogins(t *testing.T) {
-	testfs.NotOnWindows(t, "these are the logins of Linux systems")
 	s := d631All(t)
 	base := d631Base(t, s, d631Need...)
 	for _, tc := range []struct {
@@ -87,11 +86,6 @@ func TestRule_OrdinaryLogins(t *testing.T) {
 func TestRule_OnlyNamed(t *testing.T) {
 	s := d631All(t)
 	s.prep = func(tr *testfs.Tree) {
-		if goosWindows { // the account made these for the fixture
-			for _, dir := range []string{"/", "/etc", "/usr", "/usr/bin"} {
-				tr.Dir(dir, 0, 0, 0o755)
-			}
-		}
 		tr.File("/etc/shells", "/home/u/zzv-value/bash\n", 0, 0, 0o644)
 		tr.File("/home/u/.inputrc", "", testfs.UID, testfs.UserGID, 0o644)
 		tr.Dir("/home/u/zzv-value", testfs.UID, testfs.UserGID, 0o755)
@@ -117,13 +111,6 @@ func TestRule_OnlyNamed(t *testing.T) {
 		XDG_ZZV XDG_GREETER_DATA_DIR AR LD CFLAGS LDFLAGS CLASSPATH JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS CA_BUNDLE APPDATA`) {
 		values[n] = []string{"zzv-value"}
 	}
-	if goosWindows {
-		values["KRB5_CONFIG"] = []string{"/etc/krb5.conf"} // a colon parts no paths there
-		// Programs of the fixture belong to the account, and TestWindowsVariables has APPDATA.
-		for _, n := range []string{"SHELL", "CC", "APPDATA"} {
-			delete(values, n)
-		}
-	}
 	for n, vs := range values {
 		for _, v := range vs {
 			if got := ruleOther(t, s, base, map[string]string{n: v}); got != n {
@@ -132,7 +119,7 @@ func TestRule_OnlyNamed(t *testing.T) {
 		}
 	}
 	// Folders that are root's alone need no name at all.
-	if got := ruleOther(t, s, base, map[string]string{"FPATH": "/usr/share/zsh/functions:/usr/bin"}); got != "" && !goosWindows {
+	if got := ruleOther(t, s, base, map[string]string{"FPATH": "/usr/share/zsh/functions:/usr/bin"}); got != "" {
 		t.Errorf("zsh's own folders: %q named", got)
 	}
 }

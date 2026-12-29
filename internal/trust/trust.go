@@ -505,6 +505,7 @@ const (
 type frame struct {
 	fd       int
 	path     string // physical path below the root, for messages and Handle.Path
+	text     string // on Windows, the path by which it was reached (route)
 	own      bool   // the walk opened fd and must close it
 	walkOnly bool   // opened for walking only (O_PATH): reopened before it is returned
 }
@@ -540,7 +541,9 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 		return nil, "", err
 	}
 	links := 0
+	way := route{base: start, atRoot: atRoot}
 	for len(comps) > 0 {
+		way.arrived(stack, len(comps))
 		c := comps[0]
 		comps = comps[1:]
 		cur := stack[len(stack)-1]
@@ -587,9 +590,28 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 				}
 				return nil, "", refuse(path, reason, linfo)
 			}
+			if ownWay && linfo.Mode&0o022 != 0 {
+				return nil, "", refuse(path, "writable by others", linfo)
+			}
+			if last && inProgramsFolder(c) {
+				if _, err := r.statJudge(cur, p); err != nil {
+					return nil, "", err
+				}
+			}
 			links++
 			if links > MaxLinks {
 				return nil, "", failed(path, fmt.Sprintf("more than %d links on the way", MaxLinks), nil)
+			}
+			if ownWay {
+				if stack, comps, err = way.follow(r, stack, c, target, linfo, comps); err != nil {
+					return nil, "", err
+				}
+				on := p
+				on.onWay = true
+				if _, err := r.statJudge(stack[len(stack)-1], on); err != nil {
+					return nil, "", err
+				}
+				continue
 			}
 			if strings.HasPrefix(target, "/") {
 				for _, f := range stack {
@@ -616,11 +638,11 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			if err != nil {
 				return nil, "", lookupError(path, err)
 			}
-			f := frame{fd: fd, path: join(cur.path, trueName(fd, c)), own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
+			f := frame{fd: fd, path: join(cur.path, trueName(fd, c)), text: cur.text + "/" + c, own: true, walkOnly: walkDirFlags != unix.O_RDONLY}
 			stack = append(stack, f)
-			way := p
-			way.onWay = true // what the walk ends at is judged again below
-			if _, err := r.statJudge(f, way); err != nil {
+			on := p
+			on.onWay = true // what the walk ends at is judged again below
+			if _, err := r.statJudge(f, on); err != nil {
 				return nil, "", err
 			}
 		case unix.S_IFREG:
@@ -629,6 +651,11 @@ func (r *Resolver) walk(start frame, atRoot bool, comps []string, p Policy, want
 			}
 			if want == wantDir || want == wantSearchDir {
 				return nil, "", failed(path, "not a directory", unix.ENOTDIR)
+			}
+			if inProgramsFolder(c) {
+				if _, err := r.statJudge(cur, p); err != nil {
+					return nil, "", err
+				}
 			}
 			if want == wantExec {
 				if err := checkExecLeaf(cur.fd, c, path, p); err != nil {
