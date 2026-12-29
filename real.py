@@ -25,6 +25,12 @@ for old, new in (('Path("C:/tools/same")', 'Path(os.environ["USERPROFILE"]) / "m
 assert text.endswith("\nmain()\n")
 code = {"__name__": "same", "__file__": str(HERE / "same.py")}
 exec(compile(text.removesuffix("main()\n"), str(HERE / "same.py"), "exec"), code)
+# pip.exe names the Python that it starts, so verify can say OK here where the
+# suite for Linux expects WEAK.
+for (tool, version), f in code["expected"].items():
+    if tool == "pip" and tuple(map(int, version.split(".")[:2])) >= (26, 1):
+        assert f[6] == "WEAK", f
+        f[6] = "OK"
 if any(a.partition(":")[0] == "npm" for a in sys.argv[1:]):
     # The npm of Node itself would be a second one on the machine, and an older
     # one makes sch block the scripts for both. The machine for Linux has none.
