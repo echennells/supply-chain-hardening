@@ -28,7 +28,7 @@ func TestEnvBothWays(t *testing.T) {
 func TestOneSlash(t *testing.T) {
 	t.Chdir(`C:\Windows`)
 	for v, want := range map[string]string{
-		"/c/Users/ann": "/C/c/Users/ann", `\c\Users`: "/C/c/Users", "/": "/C", `\\server\share`: `\\server\share`, "//server/share": "//server/share",
+		"/c/Users/ann": "/C/c/Users/ann", `\c\Users`: "/C/c/Users", "/": "/C", `\\server\share`: `\\server\share`, "//server/share": `\\server/share`, `/\server\share`: `\\server\share`,
 		"c:/Users": "/C/Users", "": "", "x/y": "x/y",
 	} {
 		if got := ourEnv(map[string]string{"HOME": v})["HOME"]; got != want {
