@@ -1,7 +1,6 @@
-$env:CGO_ENABLED = '0'
-(go test -list . ./internal/verify | Select-String '^Test').Count
-$t = Get-Date
-go test -json -timeout 17m -skip 'TestD60_InventoryAgrees' ./internal/verify ./cmd/sch 2>&1 | Out-File -Encoding utf8 out.json
-"exit $LASTEXITCODE, seconds: $(((Get-Date) - $t).TotalSeconds)"
-python -B try/all.py out.json
+"=== as it is"
+go test -count=1 -run 'TestTopOfDrive' ./internal/verify 2>&1 | Select-Object -Last 12 | ForEach-Object { "$_".Substring(0, [Math]::Min(400, "$_".Length)) }
+"=== with the older file"
+Copy-Item try/onwindows.old internal/verify/onwindows.go -Force
+go test -count=1 -run 'TestTopOfDrive' ./internal/verify 2>&1 | Select-Object -Last 12 | ForEach-Object { "$_".Substring(0, [Math]::Min(400, "$_".Length)) }
 $global:LASTEXITCODE = 0
