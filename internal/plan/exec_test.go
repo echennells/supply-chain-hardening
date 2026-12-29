@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package plan
 
@@ -134,6 +134,7 @@ func TestUserHalfRunsAsTheUser(t *testing.T) {
 // by root under the root policy, only inside root's home as the trust
 // walk finds it (here /root is ostree's link to /var/roothome).
 func TestRootInvokerStaysInItsHome(t *testing.T) {
+	testfs.NotOnWindows(t, "sch never works as the system there")
 	tr := testfs.New(t)
 	tr.Dirs("/etc/profile.d", "/var/roothome")
 	tr.Link("/root", "var/roothome", 0, 0)
@@ -307,7 +308,7 @@ func TestPreserveUntrackedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0}
+	ex := &Executor{Resolver: r, Policy: trust.User(testfs.Runner), UID: testfs.Runner, GID: 0}
 	content := func(days string) string {
 		b, err := selfcheck.Written(selfcheck.Pip, []byte("# Managed by ansible-supply-chain-security\n[global]\nmin-release-age = "+days+"\n"))
 		if err != nil {
@@ -317,10 +318,11 @@ func TestPreserveUntrackedConfig(t *testing.T) {
 	}
 	old, next := content("2"), content("3")
 	t.Run("special mode", func(t *testing.T) {
+		testfs.NotOnWindows(t, "a file has no such bits there")
 		dest := "/home/u/special"
-		tr.File(dest, "", 0, 0, 0o1600)
+		tr.File(dest, "", testfs.Runner, 0, 0o1600)
 		before := tr.Snapshot()
-		step := wf(dest, next, &Owner{UID: 0, GID: 0}, "0600")
+		step := wf(dest, next, &Owner{UID: testfs.Runner, GID: 0}, "0600")
 		step.SelfCheck = "pip"
 		for _, dry := range []bool{true, false} {
 			ex.DryRun = dry
@@ -333,12 +335,12 @@ func TestPreserveUntrackedConfig(t *testing.T) {
 	}{{"managed", old}, {"empty", ""}, {"whitespace", " \n"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dest := "/home/u/" + tc.name
-			tr.File(dest, tc.original, 0, 0, 0o600)
+			tr.File(dest, tc.original, testfs.Runner, 0, 0o600)
 			// Another scope may already depend on an identical copy.
 			// A successful removal consumes the copy in its own record.
 			sibling := tc.name + ".100.2026-12-17@01:02:03~"
-			tr.File("/home/u/"+sibling, tc.original, 0, 0, 0o600)
-			step := wf(dest, next, &Owner{UID: 0, GID: 0}, "0600")
+			tr.File("/home/u/"+sibling, tc.original, testfs.Runner, 0, 0o600)
+			step := wf(dest, next, &Owner{UID: testfs.Runner, GID: 0}, "0600")
 			step.SelfCheck = "pip"
 			p := &Plan{Schema: Schema, Steps: []Step{step}}
 			ex.DryRun = true
@@ -544,9 +546,9 @@ func TestComposerOldAbandonedBlockReplaced(t *testing.T) {
 		t.Fatalf("invalid control:\n%s\n%s", old, now)
 	}
 	const path = "/home/u/config.json"
-	step := wf(path, now, &Owner{UID: 0, GID: 0}, "0644")
+	step := wf(path, now, &Owner{UID: testfs.Runner, GID: 0}, "0644")
 	step.SelfCheck = "composer"
-	ex := &Executor{Resolver: r, Policy: trust.Root(), UID: 0, GID: 0}
+	ex := &Executor{Resolver: r, Policy: trust.User(testfs.Runner), UID: testfs.Runner, GID: 0}
 	apply := func() report.Result {
 		t.Helper()
 		rs := ex.Apply(&Plan{Schema: Schema, Steps: []Step{step}})
@@ -555,7 +557,7 @@ func TestComposerOldAbandonedBlockReplaced(t *testing.T) {
 		}
 		return rs[0]
 	}
-	tr.File(path, old, 0, 0, 0o644)
+	tr.File(path, old, testfs.Runner, 0, 0o644)
 	if res := apply(); res.Outcome != "replaced" {
 		t.Errorf("over the old file: %+v", res)
 	}
@@ -566,7 +568,7 @@ func TestComposerOldAbandonedBlockReplaced(t *testing.T) {
 		t.Errorf("a second time: %+v", res)
 	}
 	own := strings.Replace(old, "{\n", "{\n  \"description\": \"mine\",\n", 1)
-	tr.File(path, own, 0, 0, 0o644)
+	tr.File(path, own, testfs.Runner, 0, 0o644)
 	if res := apply(); res.Outcome != report.Refused {
 		t.Errorf("a person's own file: %+v", res)
 	}
