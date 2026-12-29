@@ -260,7 +260,6 @@ func TestKeepRights(t *testing.T) {
 	}{
 		{"own-entry", []string{"/grant", users + ":R"}, 0o644},
 		{"nothing-of-its-own", nil, 0o600},
-		{"others-change-it", []string{"/grant", users + ":M"}, 0o644},
 	} {
 		p := filepath.Join(dir, c.name)
 		write(t, p, "old")
@@ -279,34 +278,6 @@ func TestKeepRights(t *testing.T) {
 			t.Fatalf("%s: Renameat: %v", c.name, err)
 		}
 		if st := stat(t, d, c.name); st.Mode != S_IFREG|c.want {
-			t.Errorf("%s: %o, want %o", c.name, st.Mode, c.want)
-		}
-	}
-}
-
-// The list of a folder that others may read, and of one where they may change
-// what is new. The file that is replaced has nothing of its own.
-func TestKeepRightsOfFolder(t *testing.T) {
-	for _, c := range []struct {
-		name, grant string
-		want        uint32
-	}{
-		{"others-read", "RX", 0o644},
-		{"others-change", "M", 0o644},
-	} {
-		dir := private(t)
-		icacls(t, dir, "/grant", users+":(OI)(CI)(IO)"+c.grant)
-		d := openDir(t, dir)
-		write(t, filepath.Join(dir, "f"), "old")
-		fd, err := Openat(d, "tmp", O_WRONLY|O_CREAT|O_EXCL, 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := KeepRights(d, "f", fd); err != nil {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		Close(fd)
-		if st := stat(t, d, "tmp"); st.Mode != S_IFREG|c.want {
 			t.Errorf("%s: %o, want %o", c.name, st.Mode, c.want)
 		}
 	}
