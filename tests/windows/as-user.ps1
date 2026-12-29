@@ -41,7 +41,10 @@ $before = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force
 $c = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
 Start-Process powershell -Credential $c -LoadUserProfile -WorkingDirectory C:\t -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'C:\t\go.ps1 *> C:\t\out.txt'
 Get-Content C:\t\out.txt
-$new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName | Where-Object { $_ -notin $before }
+# What this account makes belongs to it. The caller's own programs make folders at
+# any time, as Windows does for its Start menu and Firefox (MEASURED).
+$new = Get-ChildItem $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA -Force | ForEach-Object FullName |
+  Where-Object { $_ -notin $before -and (Get-Acl -LiteralPath $_).Owner -eq "$env:COMPUTERNAME\$name" }
 if ($new) { "FAILED  something new in the caller's folders: $new"; exit 1 }
 foreach ($line in '^exit 0', '^refused: True') { if (-not (Select-String -Quiet $line C:\t\out.txt)) { "FAILED  no line $line"; exit 1 } }
 python -m venv $HOME\uv; & $HOME\uv\Scripts\python -m pip install -q uv==0.13.15

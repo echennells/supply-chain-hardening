@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -223,7 +223,7 @@ func TestRenderedUserPolicies(t *testing.T) {
 			}
 			if tc.gap == "" {
 				row := findRow(t, r, age)
-				if !strings.Contains(row.Detail, "/home/u/.config/uv/uv.toml") || !strings.Contains(row.Detail, "sets fresh cutoff 2026-12-06T00:00:00Z") {
+				if !strings.Contains(row.Detail, fixturePath("/home/u/.config/uv/uv.toml")) || !strings.Contains(row.Detail, "sets fresh cutoff 2026-12-06T00:00:00Z") {
 					t.Errorf("did not recognize the rendered 48-hour policy: %+v", row)
 				}
 				if row := findRow(t, r, index); !strings.Contains(row.Detail, "sets index-strategy to first-index") {
