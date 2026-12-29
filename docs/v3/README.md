@@ -1973,9 +1973,8 @@ GOTOOLCHAIN=go1.25.14 CGO_ENABLED=0 go build -mod=readonly -trimpath -o sch ./cm
 ./sch preflight
 ```
 
-Set `GOOS`/`GOARCH` for `linux/amd64`, `linux/arm64`, `darwin/amd64`,
-`darwin/arm64`, `windows/amd64` or `windows/arm64`. Other systems are not
-supported: the packages do not build there.
+Set `GOOS`/`GOARCH` for `linux/amd64`, `linux/arm64`, `darwin/amd64` or
+`darwin/arm64`. Other systems are not supported: the packages do not build there.
 For `root-apply` to install wrappers (a later step), `sch` itself must be
 root-owned in root-owned directories: root never copies an `sch` it cannot
 trust.

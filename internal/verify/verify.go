@@ -582,7 +582,6 @@ func (c *runCtx) runUserChecks() {
 	c.checkDeno()
 	c.checkMavenGradleNuget()
 	c.checkOpenFolders()
-	c.checkFarFolders()
 	c.checkJVMHome()
 	if !goosWindows {
 		c.checkPodmanConfigs()

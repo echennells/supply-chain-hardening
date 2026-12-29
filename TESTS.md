@@ -55,9 +55,7 @@ include documented limitations and unsupported versions.
 The [Windows workflow](.github/workflows/windows.yml) runs in real accounts of
 machines that are thrown away. Do not run these scripts anywhere else.
 
-- `go test` on the packages whose tests run on Windows. Those of `internal/trust`,
-  `internal/plan` and `cmd/sch` need Linux or macOS; what they do on Windows is
-  tested by the scripts below.
+- `go test` on the packages that judge and write files.
 - `tests/windows/roundtrip.py`: preflight, apply, a second apply, verify and
   remove, as an administrator and as an ordinary account. Afterwards every file
   and access list must be as it was.
@@ -66,9 +64,6 @@ machines that are thrown away. Do not run these scripts anywhere else.
 - `tests/windows/gaps.py`: verify asks the real tools, in several versions. After
   apply there must be no gap that the version does not explain. Then each
   setting is removed, shortened or turned round, and verify must say so.
-- `tests/windows/sessions.py`: sessions that differ from the usual one, such as a
-  project with an `npm.cmd` of its own, another Python behind `py`, Git Bash and
-  settings on a network share.
 - `tests/windows/store.ps1`: Python from the Microsoft Store.
 
 ## GitHub Actions

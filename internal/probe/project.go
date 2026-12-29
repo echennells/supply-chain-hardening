@@ -140,18 +140,12 @@ func (c *ProjectPaths) inWorkTree(d string) bool {
 	if slices.Contains(strings.Split(d, "/"), "node_modules") {
 		return true
 	}
-	return !SystemDir(c.r, d)
-}
-
-// SystemDir reports whether d is a directory of the system: only root can change
-// it, and on Windows it is one of Windows or of the programs for all accounts.
-func SystemDir(r *trust.Resolver, d string) bool {
-	h, err := r.OpenDir(d, trust.Root())
-	if err != nil {
+	h, err := c.r.OpenDir(d, trust.Root())
+	if err == nil {
+		h.Close()
 		return false
 	}
-	defer h.Close()
-	return ofSystem(h)
+	return true
 }
 
 // within reports whether p is strictly below dir (both clean).

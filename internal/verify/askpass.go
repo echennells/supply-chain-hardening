@@ -35,10 +35,7 @@ const (
 // mount; "ln -snf <shared> <install folder>").
 var (
 	vscodeServerRoot = regexp.MustCompile(`^\.vscode-server(-insiders)?/(bin/[0-9a-f]{40}(-insider)?(-web)?(-legacy)?|cli/servers/(Stable|Insiders)-[0-9a-f]{40}(-web)?/server)$`)
-	// The place of the helper in an installed VS Code for Windows, whose own
-	// folder has another name after each update (MEASURED, 1.151.1).
-	vscodeWindowsCopy = regexp.MustCompile(`/User/globalStorage/vscode\.git/askpass/[0-9a-f]{16}$`)
-	vscodeSharedRoot  = regexp.MustCompile(`^/vscode(/vscode-server(-insiders)?)?/bin/(linux-x64|linux-arm64|linux-armhf|linux-alpine|alpine-arm64)/[0-9a-f]{40}(-insider)?(-web)?(-legacy)?$`)
+	vscodeSharedRoot = regexp.MustCompile(`^/vscode(/vscode-server(-insiders)?)?/bin/(linux-x64|linux-arm64|linux-armhf|linux-alpine|alpine-arm64)/[0-9a-f]{40}(-insider)?(-web)?(-legacy)?$`)
 )
 
 // askpassHelper is a VS Code install whose git helper GIT_ASKPASS names.
@@ -64,15 +61,13 @@ func (c *runCtx) vscodeAskpass(v string) askpassHelper {
 		return none
 	}
 	r, ok := strings.CutSuffix(dist, "/extensions/git/dist")
-	if !ok && !(goosWindows && vscodeWindowsCopy.MatchString(dist)) {
+	if !ok {
 		return none
 	}
 	h := askpassHelper{dist: dist, pol: c.opts.Policy}
 	switch rel, _ := strings.CutPrefix(r, strings.TrimSuffix(c.opts.Home, "/")+"/"); {
 	case c.opts.Home != "" && vscodeServerRoot.MatchString(rel), !goosDarwin && vscodeSharedRoot.MatchString(r):
 		h.root, h.server = r, true
-	case goosWindows: // a copy that VS Code makes for each account, or an archive that was unpacked
-		h.root = dist
 	case goosDarwin && strings.HasSuffix(r, ".app/Contents/Resources/app"):
 		h.root = strings.TrimSuffix(r, "/Resources/app")
 	case !goosDarwin && strings.HasSuffix(r, "/resources/app"):
@@ -101,11 +96,7 @@ func (c *runCtx) vscodeAskpassNode(v string) bool {
 	}
 	switch {
 	case h.server:
-		if v != h.root+"/node" && !(goosWindows && v == h.root+"/node.exe") {
-			return false
-		}
-	case goosWindows:
-		if !slices.Contains([]string{"code.exe", "code - insiders.exe"}, strings.ToLower(filepath.Base(v))) || c.projectDir(filepath.Dir(v)) {
+		if v != h.root+"/node" {
 			return false
 		}
 	case goosDarwin:
