@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package plan
 
 import (
 	"encoding/json"
-	"path/filepath"
+	filepath "path"
 	"testing"
 )
 
