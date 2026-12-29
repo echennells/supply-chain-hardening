@@ -1834,8 +1834,11 @@ func (c *runCtx) checkPathReachability() {
 		}
 		// The copy the shell would run (decision 67: whoever else could
 		// write it); one in a project directory is no tool verify graded.
+		if tool == "python3" {
+			tool = pythonCmd
+		}
 		_, bareVirt, _ := c.shellHit(tool, nil)
-		if bareVirt == graded {
+		if samePath(bareVirt, graded) {
 			continue
 		}
 		if bareVirt == "" {

@@ -13,3 +13,5 @@ const goosWindows = true
 // pipConf is the name of pip's settings files, pythonCmd the usual name of
 // Python, and envBin the folder of an environment that has its programs.
 const pipConf, pythonCmd, envBin = "pip.ini", "python", "Scripts"
+
+const composerSkipNeeds = "sch does not set variables on Windows"

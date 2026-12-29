@@ -80,3 +80,6 @@ func defaultSysDirs() *sysDirs {
 
 // PlacesOf is for Windows.
 func PlacesOf(home string, env map[string]string) Places { return Places{} }
+
+// pythonCmd is the usual name of Python.
+const pythonCmd = "python3"

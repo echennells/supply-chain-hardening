@@ -1951,7 +1951,7 @@ func (c *runCtx) checkComposer() {
 	}
 	// Match only a tested build and inspect local data. A successful
 	// match does not say whether a future PHP invocation will succeed.
-	build, _ := composerBuilds.Identify(c.opts.Resolver, c.opts.Policy, virt)
+	build, _ := composerBuilds.Identify(c.opts.Resolver, c.opts.Policy, c.composerArchive(virt))
 	ver := build.Version
 	identity := "Composer (unrecognized build or wrapper)"
 	missingPHP := false
@@ -2168,7 +2168,7 @@ func (c *runCtx) gradeComposerSettings(ver policy.Version, fileSettings composer
 			rowMeta{class: ClassToolchain})
 	} else if skipRaw == "" {
 		c.report.add(StatusGAP, EvidenceStatic, "composer lifecycle scripts blocked",
-			"COMPOSER_SKIP_SCRIPTS is not active in this shell (needs login shell env layer or Phase 3 wrapper)",
+			"COMPOSER_SKIP_SCRIPTS is not active in this shell ("+composerSkipNeeds+")",
 			rowMeta{class: ClassToolchain})
 	} else if missing := missingComposerSkipEvents(skipRaw); len(missing) == 0 {
 		c.report.add(StatusOK, EvidenceStatic, "composer lifecycle scripts blocked",
@@ -2630,17 +2630,20 @@ func (c *runCtx) checkCargo() {
 		return
 	}
 	dir := filepath.Join(c.opts.Home, ".cargo")
-	named := trust.Quote(dir)
-	if d := probe.CleanAbsEnv(c.env["CARGO_HOME"]); d != "" {
-		dir, named = d, "$CARGO_HOME" // rule 1.9: no value of the session
+	d := probe.CleanAbsEnv(c.env["CARGO_HOME"])
+	if d != "" {
+		dir = d
 	}
 	// The old name goes first where both are there.
-	data, found := c.readUserFile(filepath.Join(dir, "config"))
-	if found {
-		named += "/config"
-	} else {
-		data, _ = c.readUserFile(filepath.Join(dir, "config.toml"))
-		named += "/config.toml"
+	file := "config"
+	data, found := c.readUserFile(filepath.Join(dir, file))
+	if !found {
+		file = "config.toml"
+		data, _ = c.readUserFile(filepath.Join(dir, file))
+	}
+	named := trust.Quote(filepath.Join(dir, file))
+	if d != "" {
+		named = "$CARGO_HOME/" + file // rule 1.9: no value of the session
 	}
 	want := uint64(c.wantHours) * 3600
 	of := func(table, key string) (string, bool) {

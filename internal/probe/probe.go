@@ -1151,7 +1151,7 @@ func SkippedProtections(s render.Settings, r Result) []string {
 		}
 		if !s.PipOnlyBinary {
 			out = append(out, "A pip before 26.0 has no protection from sch: it does not know the wait, and it may build packages from source, which runs their code. "+
-				"python3 -m pip --version shows the version. sch apply --block-source-builds refuses such packages")
+				pythonCmd+" -m pip --version shows the version. sch apply --block-source-builds refuses such packages")
 		}
 	}
 	if r.HasUV && !s.Decisions.UVRelative {

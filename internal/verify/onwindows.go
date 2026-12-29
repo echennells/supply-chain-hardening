@@ -141,6 +141,8 @@ func (c *runCtx) vouchedOnWindows(name, v string) bool {
 		return probe.CleanAbsEnv(v) != "" // the queries get it too
 	case "TMP", "TEMP", "TMPDIR":
 		return c.safeTempDir(v)
+	case "PYTHONUTF8": // usual where the console has another code page
+		return v == "0" || v == "1"
 	}
 	return windowsNames.MatchString(name)
 }
@@ -240,6 +242,19 @@ func (c *runCtx) batchProgram(path, text string) string {
 		return ""
 	}
 	return name
+}
+
+// composerArchive is the composer.phar that a composer.bat starts from its own
+// folder, as the installer of Composer makes it.
+func (c *runCtx) composerArchive(virt string) string {
+	if !goosWindows || strings.ToLower(filepath.Ext(virt)) != ".bat" {
+		return virt
+	}
+	f, _ := c.shellFile(virt, 1024)
+	if !strings.Contains(strings.ToLower(string(f.Head)), `%~dp0composer.phar`) {
+		return virt
+	}
+	return filepath.Join(filepath.Dir(virt), "composer.phar")
 }
 
 var corepackFile = regexp.MustCompile(`(?i)[\\/]corepack[\\/](?:dist|shims)[\\/](?:yarn|yarnpkg|pnpm|pnpx|npm|npx)(?:\.js)?"`)
