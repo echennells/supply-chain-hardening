@@ -145,7 +145,6 @@ var purePkgs = map[string]string{
 	"strconv":         "number formatting",
 	"strings":         "string functions",
 	"sync":            "locks and once-values",
-	"unicode/utf16":   "text of a Windows variable to and from bytes",
 	"unicode/utf8":    "UTF-8 decoding",
 }
 
