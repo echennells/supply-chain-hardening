@@ -3,7 +3,6 @@ package probe
 import (
 	"context"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	filepath "path"
@@ -156,24 +155,15 @@ var lists = map[string]bool{
 
 // ourEnv writes the names of variables in capitals, since case means nothing
 // to Windows, except npm's and pnpm's, which those look for in any case. It
-// writes full paths as sch does, and lists of them with colons. Git Bash can
-// hand down a name in two spellings. The one in capitals counts here, or else
-// the first in the order of the letters.
+// writes full paths as sch does, and lists of them with colons.
 func ourEnv(env map[string]string) map[string]string {
-	if env == nil {
-		return nil
-	}
 	out := make(map[string]string, len(env))
-	for _, k := range slices.Sorted(maps.Keys(env)) { // capitals come first
-		v := env[k]
+	for k, v := range env {
 		if k == "" || k[0] == '=' {
 			continue // the folder of each drive, which cmd.exe keeps there
 		}
 		if l := strings.ToLower(k); !strings.HasPrefix(l, "npm_") && !strings.HasPrefix(l, "pnpm_") {
 			k = strings.ToUpper(k)
-		}
-		if _, twice := out[k]; twice {
-			continue
 		}
 		if lists[k] {
 			var dirs []string
@@ -415,11 +405,6 @@ func PlacesOf(home string, env map[string]string) Places {
 		p.Home = h
 		if h == "" {
 			p.HomeAway = env["HOME"]
-		}
-	}
-	for _, name := range []string{"CARGO_HOME", "COMPOSER_HOME", "GRADLE_USER_HOME", "XDG_CONFIG_HOME"} {
-		if env[name] != "" && cleanAbsEnv(env[name]) == "" {
-			p.Far = append(p.Far, name)
 		}
 	}
 	return p

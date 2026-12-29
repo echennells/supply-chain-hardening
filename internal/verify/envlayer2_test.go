@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -40,7 +40,6 @@ func envLayerRunFiles(t *testing.T, files map[string]string, env map[string]stri
 }
 
 func TestZSH1_4PropagationComparesValues(t *testing.T) {
-	testfs.NotOnWindows(t, "sch prints no line for a shell of Unix on Windows")
 	testfs.RequireRoot(t)
 	const profile = "#!/bin/sh\n# Managed by ansible-supply-chain-security\nexport NPM_CONFIG_IGNORE_SCRIPTS=true\nexport GOTOOLCHAIN=local\n"
 	const secretish = "value-never-printed"

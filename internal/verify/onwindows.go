@@ -5,7 +5,6 @@ package verify
 import (
 	"bytes"
 	"errors"
-	"io/fs"
 	filepath "path"
 	"regexp"
 	"slices"
@@ -107,15 +106,11 @@ func (c *runCtx) movedOnWindows(name string) bool {
 	v := c.env[name]
 	switch name {
 	case "HOMEDRIVE", "HOMEPATH":
-		if c.env["HOME"] != "" {
-			return false
+		drive, path := c.env["HOMEDRIVE"], strings.ReplaceAll(c.env["HOMEPATH"], `\`, "/")
+		if c.env["HOME"] != "" || len(drive) != 2 {
+			return c.env["HOME"] == ""
 		}
-		drive, path := asciiUpper(c.env["HOMEDRIVE"]), strings.ReplaceAll(c.env["HOMEPATH"], `\`, "/")
-		if len(drive) != 2 || drive[0] < 'A' || drive[0] > 'Z' || drive[1] != ':' {
-			return true
-		}
-		home := filepath.Clean("/" + drive[:1] + "/" + path)
-		return !strings.EqualFold(home, c.opts.Home) && !c.ownFolder(home)
+		return !strings.EqualFold("/"+drive[:1]+path, c.opts.Home)
 	case "PATHEXT":
 		return !strings.HasPrefix(asciiUpper(v)+";", ".COM;.EXE;.BAT;.CMD;")
 	case "USERPROFILE", "APPDATA", "LOCALAPPDATA":
@@ -123,24 +118,6 @@ func (c *runCtx) movedOnWindows(name string) bool {
 	}
 	usual, known := probe.SystemFolders()[name]
 	return known && !strings.EqualFold(v, usual)
-}
-
-// ownFolder reports whether dir is no project's and a folder that only the
-// account and administrators can change, as on the drive with the home folders
-// of a company. A drive that is not there counts too, as this one is away
-// whenever the company's network is: git then takes USERPROFILE (MEASURED). A
-// folder that is not there does not: others may be able to make it.
-func (c *runCtx) ownFolder(dir string) bool {
-	if c.opts.Resolver == nil || c.projectDir(dir) {
-		return false
-	}
-	h, err := c.opts.Resolver.OpenDir(dir, c.opts.Policy)
-	if err == nil {
-		h.Close()
-		return true
-	}
-	_, _, err = c.opts.Resolver.Look(dir[:2])
-	return err != nil && !errors.Is(err, fs.ErrPermission)
 }
 
 // windowsNames are the names that Windows itself, its shells and its terminals
@@ -450,8 +427,7 @@ func (c *runCtx) checkFarFolders() {
 	if !goosWindows {
 		return
 	}
-	for name, tools := range map[string][]string{"HOME": {"npm ", "bundler publish-age gate"}, "APPDATA": {"uv ", "go ", "composer plugin execution blocked"},
-		"LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}, "GRADLE_USER_HOME": {"gradle HTTPS-only repos"}} {
+	for name, tools := range map[string][]string{"HOME": {"npm ", "bundler publish-age gate"}, "APPDATA": {"uv ", "go ", "composer plugin execution blocked"}, "LOCALAPPDATA": {"pnpm age gate", "pnpm exotic-dep blocking"}} {
 		if v := c.env[name]; v == "" || probe.CleanAbsEnv(v) != "" {
 			continue
 		}
@@ -657,21 +633,20 @@ func (c *runCtx) findPython() (virt, bin string, ok bool) {
 // is "" for any other, such as one that uv made.
 func (c *runCtx) launcherPython(path string) string {
 	if f, ok := c.shellFile(path+".__target__", 4096); ok && f.Info.IsRegular() {
-		return namedPython(strings.TrimSpace(string(f.Head)))
+		if py := unix.FromNative(strings.TrimSpace(string(f.Head))); pythonPath(py) {
+			return py
+		}
+		return ""
 	}
 	f, ok := c.shellFile(path, 1<<19)
 	if !ok || int64(len(f.Head)) != f.Info.Size {
 		return ""
 	}
-	return launcherLine(f.Head)
-}
-
-func launcherLine(program []byte) string {
-	zip := bytes.Index(program, []byte("\nPK\x03\x04"))
+	zip := bytes.Index(f.Head, []byte("\nPK\x03\x04"))
 	if zip < 0 {
 		return ""
 	}
-	line := program[max(0, zip-1024):zip]
+	line := f.Head[max(0, zip-1024):zip]
 	at := bytes.LastIndex(line, []byte("#!"))
 	if at < 0 || bytes.IndexByte(line[at:], '\n') >= 0 {
 		return ""
@@ -679,19 +654,13 @@ func launcherLine(program []byte) string {
 	py := strings.TrimSpace(string(line[at+2:]))
 	if quoted, ok := strings.CutPrefix(py, `"`); ok {
 		py, _, _ = strings.Cut(quoted, `"`)
-	} else if end := strings.Index(asciiLower(py), ".exe"); end >= 0 {
+	} else if end := strings.Index(strings.ToLower(py), ".exe"); end >= 0 {
 		py = py[:end+len(".exe")]
 	}
-	return namedPython(py)
-}
-
-// namedPython is text as a path of sch, where it is a full path of Windows.
-// One like /C/x is none: Windows looks for it on the drive it is on.
-func namedPython(text string) string {
-	if py := unix.FromNative(text); py != text && pythonPath(py) {
-		return py
+	if py = unix.FromNative(py); !pythonPath(py) {
+		return ""
 	}
-	return ""
+	return py
 }
 
 // batch reports whether a program is a script for cmd.exe.
@@ -787,16 +756,10 @@ func (c *runCtx) checkOpenFolders() {
 	if !goosWindows {
 		return
 	}
-	places := []string{c.opts.Home, c.opts.WorkDir}
-	if c.projects != nil {
-		places = append(places, c.projects.SearchFrom)
-	}
 	var tops []string
-	for _, p := range places {
-		rest, full := strings.CutPrefix(p, "/") // a share has no top that others can add to
-		drive, _, _ := strings.Cut(rest, "/")
-		if full && drive != "" && !slices.Contains(tops, "/"+drive) {
-			tops = append(tops, "/"+drive)
+	for _, p := range []string{c.opts.Home, c.opts.WorkDir} {
+		if len(p) > 1 && p[0] == '/' && !slices.Contains(tops, p[:2]) {
+			tops = append(tops, p[:2])
 		}
 	}
 	for _, top := range tops {
