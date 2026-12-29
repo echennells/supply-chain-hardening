@@ -1,16 +1,8 @@
-$env:PYTHONUTF8="1"
-"== this machine"
-(Get-CimInstance Win32_OperatingSystem).Caption
-Get-Service WSearch, WinDefend -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType
-$p = Get-MpPreference
-"exclusions: $($p.ExclusionPath -join ';')  realtime disabled: $($p.DisableRealtimeMonitoring)"
-foreach ($e in $p.ExclusionPath) { Remove-MpPreference -ExclusionPath $e }
-Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false -DisableScriptScanning $false
-Set-Service WSearch -StartupType Automatic -ErrorAction SilentlyContinue
-Start-Service WSearch -ErrorAction SilentlyContinue
-Start-Sleep 15
-"== after"
-Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled
-Get-Service WSearch -ErrorAction SilentlyContinue | Format-Table Name, Status
-python -B try/loop.py 240
-exit 0
+git fetch -q --depth 1 origin f7f28243a296fde8f160ff7646336ecfe93133d5
+git worktree add -q C:\earlier FETCH_HEAD
+Push-Location C:\earlier
+$env:CGO_ENABLED = '0'
+go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\earlier.exe ./cmd/sch
+Pop-Location
+Get-ChildItem C:\sch | ForEach-Object Name
+python -B try/one.py C:\sch\sch.exe C:\sch\earlier.exe

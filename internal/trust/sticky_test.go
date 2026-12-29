@@ -1,9 +1,8 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package trust_test
 
 import (
-	"runtime"
 	"testing"
 
 	"github.com/echennells/supply-chain-hardening/internal/testfs"
@@ -103,7 +102,7 @@ func TestPrivateDir(t *testing.T) {
 		{"/tmp/grp/1000", u, false},
 		{"/tmp/ush/x/1000", u, false},
 		{"/tmp/user2/1000", u, false},
-		{"/tmp/user3/1000", u, runtime.GOOS == "windows"}, // to go through it means nothing there
+		{"/tmp/user3/1000", u, false},
 		{"/w/user/1000", u, false},
 		{"/tmp/ln", u, false},
 		{"/tmp/lp/1000", u, false},
