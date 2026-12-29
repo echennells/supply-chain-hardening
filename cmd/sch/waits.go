@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
 import (
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"strings"
 	"time"
 

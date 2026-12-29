@@ -1,7 +1,7 @@
 package verify
 
 import (
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -115,7 +115,7 @@ func (c *runCtx) vscodeAskpassNode(v string) bool {
 		return false
 	}
 	defer f.Close()
-	return f.Info().IsRegular() && f.Info().Mode&0o111 != 0
+	return f.Info().IsRegular() && f.Executable()
 }
 
 // vscodeAskpassMain reports whether v is askpass-main.js beside the
@@ -142,5 +142,5 @@ func (c *runCtx) sshAskpass(v string) bool {
 		return false
 	}
 	defer h.Close()
-	return h.Info().IsRegular() && h.Info().Mode&0o111 != 0 && slices.Contains(sshAskpassNames, filepath.Base(h.Path()))
+	return h.Info().IsRegular() && h.Executable() && slices.Contains(sshAskpassNames, filepath.Base(h.Path()))
 }

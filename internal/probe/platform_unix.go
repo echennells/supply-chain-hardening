@@ -1,0 +1,80 @@
+//go:build linux || darwin
+
+package probe
+
+import (
+	"context"
+	"io"
+	"os/exec"
+	filepath "path"
+	hostpath "path/filepath"
+)
+
+// What platform_windows.go says differently.
+
+const onWindows = false
+
+func hostGlob(pattern string) ([]string, error) { return hostpath.Glob(pattern) }
+
+// programFiles are the names under which a shell finds the program p.
+func programFiles(p string) []string { return []string{p} }
+
+// programName is the name of a program without what its file adds to it.
+func programName(p string) string { return filepath.Base(p) }
+
+// installDirs are folders that a tool's own installer puts into PATH.
+func installDirs(home string) []string { return nil }
+
+func moreGlobs(tool, home string, env map[string]string) []string { return nil }
+
+// npmPrefix is npm's folder for global packages, from the place of its program.
+func npmPrefix(p string) string { return filepath.Dir(filepath.Dir(p)) }
+
+// besideProgram is the package.json of the npm or pnpm that p starts, where p
+// is no link into it.
+func besideProgram(p, name string) string { return "" }
+
+func runProgram(ctx context.Context, argv, env []string, out io.Writer) error {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = "/"
+	cmd.Env = env
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = toolWaitDelay
+	return cmd.Run()
+}
+
+func toolText(s string) string { return s }
+
+// ourEnv is the environment as the rest of sch reads it.
+func ourEnv(env map[string]string) map[string]string { return env }
+
+// systemEnv is what a program of Windows needs to start.
+func systemEnv(home string) []string { return nil }
+
+const noDirs = "/dev/null"
+
+// envPrograms is where an environment of Python has its programs.
+const envPrograms, exeSuffix = "/bin/", ""
+
+// pythonPrefixes are the folders of the Python whose programs lie in d.
+func pythonPrefixes(d string) []string { return []string{filepath.Dir(filepath.Clean(d))} }
+
+// python39 is a file that only Python 3.9 has below its folder p, and inLib is
+// name in the library of any.
+func python39(p string) string { return p + "/lib*/python3.9/os.py" }
+
+func inLib(p, name string) string { return p + "/lib*/python3*/" + name }
+
+func defaultSysDirs() *sysDirs {
+	return &sysDirs{
+		etcXDG:      "/etc/xdg",
+		binDirs:     []string{"/usr/local/bin", "/usr/bin", "/bin"},
+		npmBins:     []string{"/usr/bin/npm", "/usr/local/bin/npm"},
+		pnpmDirs:    []string{"/usr/local/bin", "/usr/bin"},
+		nPrefixRoot: "/usr/local",
+	}
+}
+
+// PlacesOf is for Windows.
+func PlacesOf(home string, env map[string]string) Places { return Places{} }

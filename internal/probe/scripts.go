@@ -2,7 +2,7 @@ package probe
 
 import (
 	"encoding/json"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 
@@ -31,7 +31,7 @@ func (search *toolSearch) there(p string) bool {
 		return false
 	}
 	_, err := search.r.Peek(p+".cmd", 0)
-	return err != nil
+	return onWindows || err != nil
 }
 
 // versionOf asks the npm or pnpm at p for its version. If sch does not run it,
@@ -52,6 +52,9 @@ func (search *toolSearch) versionOf(name, p string, env []string) (v *policy.Ver
 		if v != nil {
 			return v, false
 		}
+	}
+	if beside := besideProgram(p, name); beside != "" {
+		return own.packageVersion(name, beside), false
 	}
 	f, err := own.r.Peek(p, 0)
 	if err != nil {
@@ -147,7 +150,7 @@ func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]s
 	prefix := func(p string) { files = append(files, filepath.Join(p, "etc", "npmrc")) }
 	for _, p := range search.programs("npm", home, env, sys) {
 		if search.there(p) {
-			prefix(filepath.Dir(filepath.Dir(p)))
+			prefix(npmPrefix(p))
 		}
 	}
 	packages, _ := managerFolders("npm", home, env, sys)
@@ -166,6 +169,9 @@ func (search *toolSearch) ownBlockWhy(res *Result, home string, env map[string]s
 		}
 		if config != "" {
 			files = append(files, filepath.Join(config, "pnpm", "rc"))
+		}
+		if onWindows && home != "" {
+			files = append(files, filepath.Join(home, "AppData", "Local", "pnpm", "config", "rc"))
 		}
 	}
 	var seen []string
@@ -289,6 +295,7 @@ func (search *toolSearch) programs(name, home string, env map[string]string, sys
 			}
 		}
 	}
+	dirs = append(dirs, installDirs(home)...)
 	for _, d := range absPathEntries(env["PATH"]) {
 		dirs = append(dirs, filepath.Clean(d))
 	}

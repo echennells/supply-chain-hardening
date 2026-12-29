@@ -1,14 +1,14 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
-	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
@@ -45,7 +45,7 @@ func DefaultSearchDirs(home string) []string {
 			filepath.Join(home, "go", "bin"),
 		)
 	}
-	return dirs
+	return append(dirs, installDirs(home)...)
 }
 
 // MergeUniqueDirs merges two directory lists preserving first-seen order.
@@ -102,9 +102,10 @@ func BuildVerifyEnv(home string, pathDirs []string, extra ...string) []string {
 		"GOTELEMETRY=off",
 		"DO_NOT_TRACK=1",
 	}
-	if home != "" {
+	if home != "" && !onWindows {
 		env = append(env, "HOME="+home)
 	}
+	env = append(env, systemEnv(home)...)
 	env = append(env, extra...)
 	return env
 }
@@ -123,7 +124,7 @@ const ToolOutputLimit = maxOutput
 // childEnv, bounded time, WaitDelay, and 64 KiB stdout cap. Refuses immediately
 // when euid == 0 (decision 1, rule 1.4).
 func RunTool(bin string, childEnv []string, args ...string) (string, bool) {
-	if os.Geteuid() == 0 {
+	if unix.Geteuid() == 0 {
 		return "", false
 	}
 	return runTool(bin, childEnv, args...)

@@ -1,9 +1,9 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
-	"path/filepath"
+	filepath "path"
 	"strings"
 	"unicode/utf8"
 

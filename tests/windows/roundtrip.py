@@ -1,0 +1,82 @@
+"""roundtrip.py SCH: preflight, apply, a second apply, verify and remove on Windows.
+
+It works on the real profile of the account that runs it, so only on a machine
+that is thrown away. Exit 1 names what was not as it must be.
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SCH = str(Path(sys.argv[1]).resolve())
+HOME = Path(os.environ["USERPROFILE"])
+# Folders in which sch writes. What the tools keep there besides (caches,
+# packages) is not looked at.
+PLACES = [".cargo/config.toml", ".cargo/cooldown.toml", ".gradle/init.d", ".m2/settings.xml", ".bundle", ".config",
+          "AppData/Local/pnpm/config", *(f"AppData/Roaming/{d}" for d in ("pip", "uv", "pypoetry", "Composer", "go", "NuGet", "npm/etc"))]
+failures = []
+
+
+def check(ok, what):
+    print(("ok      " if ok else "FAILED  ") + what, flush=True)
+    if not ok:
+        failures.append(what)
+
+
+def snapshot():
+    found = {}
+
+    def add(p):
+        if p.is_dir() and not p.is_symlink():
+            found[p.relative_to(HOME).as_posix() + "/"] = ""
+            for child in p.iterdir():
+                add(child)
+        elif p.exists():
+            found[p.relative_to(HOME).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+
+    for p in [q for q in HOME.iterdir() if q.is_file() and q.name.startswith(".")] + [HOME / p for p in PLACES]:
+        add(p)
+    # The access lists too, in the text form of Windows.
+    names = [str(HOME / k) for k in found]
+    ask = "$i = [Console]::In.ReadToEnd() | ConvertFrom-Json; $o = @{}; foreach ($f in $i) { $o[$f] = (Get-Acl -LiteralPath $f).Sddl }; $o | ConvertTo-Json"
+    p = subprocess.run(["powershell", "-NoProfile", "-Command", ask], input=json.dumps(names), capture_output=True, text=True)
+    lists = json.loads(p.stdout or "{}")
+    return {k: (v, lists.get(str(HOME / k))) for k, v in found.items()}
+
+
+def sch(*args, env=None):
+    p = subprocess.run([SCH, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=600)
+    print(f"--- sch {' '.join(args)}  (exit {p.returncode})\n{p.stdout}{p.stderr}", flush=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+def differences(a, b):
+    return [f"{k}: {a.get(k)} -> {b.get(k)}" for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+
+
+own = b"; mine\r\n//registry.example.test/:_authToken=synthetic\r\nfund=false\r\n"
+if not (HOME / ".npmrc").exists():
+    (HOME / ".npmrc").write_bytes(own)
+before = snapshot()
+
+code, out = sch("preflight")
+check(code == 0, "preflight ends well")
+check(not differences(before, snapshot()), "preflight changes nothing")
+code, out = sch("apply")
+check(code == 0, "apply ends well")
+check("/C/" not in out, "apply names places as Windows does")
+after = snapshot()
+made = [k for k in after if k not in before]
+print("made:", *made, sep="\n  ")
+check(any(k.endswith("record.json") for k in made), "apply keeps a record")
+code, out = sch("apply")
+check(code == 0 and "already up to date" in out, "a second apply finds nothing to do")
+code, out = sch("verify", "--verbose")
+check("/C/" not in out, "verify names places as Windows does")
+code, out = sch("remove")
+check(code == 0, "remove ends well")
+left = differences(before, snapshot())
+check(not left, "remove leaves everything as it was" + "".join("\n    " + d for d in left))
+sys.exit(1 if failures else 0)

@@ -1,7 +1,7 @@
 package verify
 
 import (
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"strings"
 

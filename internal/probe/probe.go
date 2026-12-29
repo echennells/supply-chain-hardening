@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Package probe detects installed package managers, their versions, and the
 // invoking user's XDG/tool config directories for the user half of sch.
 //
 // Security invariant (rules 1.1, 1.4, decision 1): root MUST NEVER call this
-// package. Run() checks os.Geteuid() == 0 and returns an empty Result without
+// package. Run() checks unix.Geteuid() == 0 and returns an empty Result without
 // reading any environment variable, inspecting any path, or starting any
 // process. Every path inspected or binary executed for a non-root user is
 // judged through the ONE fd-based trust walk (internal/trust) under the user's
@@ -22,7 +22,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,8 +31,8 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/render"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -105,7 +105,15 @@ type Result struct {
 	GradleUserHome    string
 	ComposerHome      string
 	HasDotComposer    bool
+	Places            Places // on Windows
 	HasConfigComposer bool
+}
+
+// Places are the folders in which the tools of an account keep their settings
+// on Windows, "" for one that sch cannot use, such as one on another machine.
+type Places struct {
+	Home                                       string // of npm, Bundler and RubyGems, where HOME names another one
+	Pnpm, Pip, Poetry, UV, Go, Composer, NuGet string
 }
 
 // Facts converts the probed tool versions into render.Facts with the given UTC instant.
@@ -126,30 +134,30 @@ func (r Result) Facts(now time.Time) render.Facts {
 // file, and executable through r under pol. When euid == 0 or r == nil it
 // returns an empty Result immediately (decision 1, rule 1.4).
 func Run(r *trust.Resolver, pol trust.Policy, home string) Result {
-	if os.Geteuid() == 0 || r == nil {
+	if unix.Geteuid() == 0 || r == nil {
 		return Result{}
 	}
 	env := readUserEnv()
 	if env == nil {
 		return Result{}
 	}
-	return runWith(r, pol, home, UserWorkDir(), os.Geteuid(), env, nil)
+	return runWith(r, pol, home, UserWorkDir(), unix.Geteuid(), env, nil)
 }
 
 // UserWorkDir is shared by verification and discovery. Neither root
 // path may consult the caller's working directory.
 func UserWorkDir() string {
-	if os.Geteuid() == 0 {
+	if unix.Geteuid() == 0 {
 		return ""
 	}
 	wd, _ := os.Getwd()
-	return wd
+	return unix.FromNative(wd)
 }
 
 // readUserEnv is the single place allowed to read the invoking user's
 // environment. It refuses to read anything when euid == 0.
 func readUserEnv() map[string]string {
-	if os.Geteuid() == 0 {
+	if unix.Geteuid() == 0 {
 		return nil
 	}
 	out := map[string]string{}
@@ -158,7 +166,7 @@ func readUserEnv() map[string]string {
 			out[k] = v
 		}
 	}
-	return out
+	return ourEnv(out)
 }
 
 // runWith performs probing against an explicit resolver, policy, home, uid,
@@ -194,6 +202,7 @@ func runWith(r *trust.Resolver, pol trust.Policy, home, wd string, uid int, env 
 			break
 		}
 	}
+	res.Places = PlacesOf(home, env)
 	res.HasEtcXDG = isTrustedDir(r, pol, sysOverride.etcXDG)
 	if home != "" {
 		res.HasDotComposer = isTrustedDir(r, pol, filepath.Join(home, ".composer"))
@@ -312,16 +321,6 @@ type sysDirs struct {
 	npmBins     []string // /usr/bin/npm, /usr/local/bin/npm (v2 npm_versions.yml order)
 	pnpmDirs    []string // /usr/local/bin, /usr/bin
 	nPrefixRoot string   // /usr/local
-}
-
-func defaultSysDirs() *sysDirs {
-	return &sysDirs{
-		etcXDG:      "/etc/xdg",
-		binDirs:     []string{"/usr/local/bin", "/usr/bin", "/bin"},
-		npmBins:     []string{"/usr/bin/npm", "/usr/local/bin/npm"},
-		pnpmDirs:    []string{"/usr/local/bin", "/usr/bin"},
-		nPrefixRoot: "/usr/local",
-	}
 }
 
 func (search *toolSearch) probeNpm(res *Result, home string, uid int, env map[string]string, sys *sysDirs, searchPath, childEnv []string) {
@@ -462,7 +461,7 @@ func packageJSONGlobs(tool, home string, env map[string]string, sys *sysDirs) []
 	if nPrefix != "" {
 		globs = append(globs, filepath.Join(nPrefix, "n", "versions", "node", "*", "lib", "node_modules", tool, "package.json"))
 	}
-	return globs
+	return append(globs, moreGlobs(tool, home, env)...)
 }
 
 func isUserOwnedPath(r *trust.Resolver, pol trust.Policy, p, home string, uid int) bool {
@@ -519,10 +518,10 @@ func buildChildEnv(home string, pathDirs []string) []string {
 		"COMPOSER_DISABLE_NETWORK=1",
 		"DO_NOT_TRACK=1",
 	}
-	if home != "" {
+	if home != "" && !onWindows {
 		env = append(env, "HOME="+home)
 	}
-	return env
+	return append(env, systemEnv(home)...)
 }
 
 // runTool executes bin at an explicit absolute path in "/" with childEnv and
@@ -540,20 +539,14 @@ func runTool(bin string, childEnv []string, args ...string) (string, bool) {
 	lw := &limitWriter{max: maxOutput}
 	var err error
 	for _, argv := range [][]string{append([]string{bin}, args...), append([]string{"/bin/sh", bin}, args...)} {
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Dir = "/"
-		cmd.Env = childEnv
-		cmd.Stdout = lw
-		cmd.Stderr = io.Discard
-		cmd.WaitDelay = toolWaitDelay
-		if err = cmd.Run(); !errors.Is(err, syscall.ENOEXEC) || !hostForShell(bin) {
+		if err = runProgram(ctx, argv, childEnv, lw); onWindows || !errors.Is(err, syscall.ENOEXEC) || !hostForShell(bin) {
 			break
 		}
 	}
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", false
 	}
-	return lw.buf.String(), true
+	return toolText(lw.buf.String()), true
 }
 
 // ForShell reports whether a file that the kernel does not start is a text for
@@ -702,7 +695,7 @@ func fixedDirs(sys *sysDirs, home string) []string {
 	if home != "" {
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
 	}
-	return dirs
+	return append(dirs, installDirs(home)...)
 }
 
 // newToolSearch prepares the search: the folders to look in, and the
@@ -726,7 +719,7 @@ func newToolSearch(r *trust.Resolver, pol trust.Policy, rootHost, home, wd strin
 		}
 	}
 	if len(childPath) == 0 {
-		childPath = []string{"/dev/null"} // never restore the default PATH
+		childPath = []string{noDirs} // never restore the default PATH
 	}
 	childHome := ""
 	if home != "" {
@@ -782,7 +775,7 @@ func (search *toolSearch) query(name, bin string, env []string, args ...string) 
 			}
 			kept := search.queryDirs(name, strings.Split(path, ":"))
 			if len(kept) == 0 {
-				kept = []string{"/dev/null"}
+				kept = []string{noDirs}
 			}
 			env[i] = "PATH=" + strings.Join(kept, ":")
 		}
@@ -796,6 +789,15 @@ func (search *toolSearch) query(name, bin string, env []string, args ...string) 
 // resolveUserExec validates p through the fd-based trust walk under pol and
 // returns the executable host path when p is a trusted regular executable.
 func (search *toolSearch) resolveUserExec(p string) string {
+	for _, f := range programFiles(p) {
+		if bin := search.resolveProgram(f); bin != "" {
+			return bin
+		}
+	}
+	return ""
+}
+
+func (search *toolSearch) resolveProgram(p string) string {
 	if !isCleanAbsPath(p) {
 		return ""
 	}
@@ -806,12 +808,12 @@ func (search *toolSearch) resolveUserExec(p string) string {
 	info := h.Info()
 	defer h.Close()
 	host, target := h.HostPath(), h.Path()
-	if !info.IsRegular() || info.Mode&0o111 == 0 {
+	if !info.IsRegular() || !h.Executable() {
 		return ""
 	}
 	if projects := search.projects; projects != nil {
 		if projects.WorkDir == "" || projects.Contains(filepath.Dir(p)) || projects.Contains(filepath.Dir(target)) ||
-			!search.interpreterOK(h, search.queryDirs(filepath.Base(p), search.childDirs), 0, make(map[string]bool)) {
+			!search.interpreterOK(h, search.queryDirs(programName(p), search.childDirs), 0, make(map[string]bool)) {
 			search.withheld = true
 			return ""
 		}
@@ -855,8 +857,10 @@ func absPathEntries(raw string) []string {
 // (decision 68).
 func onPath(r *trust.Resolver, name string, dirs []string) bool {
 	for _, d := range dirs {
-		if _, exec, err := r.Look(strings.TrimSuffix(d, "/") + "/" + name); err == nil && exec {
-			return true
+		for _, p := range programFiles(strings.TrimSuffix(d, "/") + "/" + name) {
+			if _, exec, err := r.Look(p); err == nil && exec {
+				return true
+			}
 		}
 	}
 	return false
@@ -891,7 +895,7 @@ func joinEach(dirs []string, name string) []string {
 }
 
 func globSorted(rootHost, pattern string) []string {
-	ms, err := filepath.Glob(hostJoin(rootHost, pattern))
+	ms, err := hostGlob(hostJoin(rootHost, pattern))
 	if err != nil {
 		return nil
 	}

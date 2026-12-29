@@ -3,7 +3,7 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"

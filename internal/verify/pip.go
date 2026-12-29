@@ -1,11 +1,11 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,7 +14,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
 	"github.com/echennells/supply-chain-hardening/internal/root"
-	"golang.org/x/sys/unix"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 )
 
 // scanPipFile walks the bounded INI input once. An empty key marks a

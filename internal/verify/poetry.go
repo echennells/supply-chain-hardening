@@ -1,10 +1,10 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
 import (
 	"bytes"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -127,7 +127,7 @@ func (c *runCtx) poetryVersion(launcher string) policy.Version {
 		return nil
 	}
 	defer interp.Close()
-	if info := interp.Info(); !info.IsRegular() || info.Mode&0o111 == 0 || c.projectDir(filepath.Dir(interp.Path())) {
+	if info := interp.Info(); !info.IsRegular() || !interp.Executable() || c.projectDir(filepath.Dir(interp.Path())) {
 		return nil
 	}
 	var rec poetryRecords

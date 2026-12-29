@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Package composer identifies tested Linux system packages without invoking
 // PHP, the launcher, a package database, or any caller-selected command.
@@ -16,8 +16,8 @@ import (
 
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // Each row binds a launcher to its implementation. Some different releases
@@ -102,7 +102,7 @@ func identify(r *trust.Resolver, table string) Build {
 	}
 	unknown := Build{}
 	defer f.Close()
-	if f.Info().Mode&0111 == 0 {
+	if !f.Executable() {
 		return unknown
 	}
 	limit := budget{bytes: 8 << 20}

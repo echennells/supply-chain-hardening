@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package safefs
 
@@ -7,8 +7,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // ApplyPending is deliberately outside the set of sweepable temporary files.

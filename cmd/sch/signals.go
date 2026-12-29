@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
@@ -96,7 +96,7 @@ var stopCtx = func() context.Context {
 // startStops sets the process's signals up as above.
 func startStops(asRoot bool) *stops {
 	if asRoot {
-		signal.Ignore(syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU, syscall.SIGPIPE)
+		signal.Ignore(inherited...)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &stops{ctx: ctx, c: make(chan os.Signal, 1), ignored: asRoot}
@@ -140,7 +140,7 @@ func (s *stops) ttouDefault() error {
 	if !s.ignored {
 		return nil
 	}
-	return sigDefault(syscall.SIGTTOU)
+	return ttouToDefault()
 }
 
 // heldOutput keeps what a root command writes to standard output and error,

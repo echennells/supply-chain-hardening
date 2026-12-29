@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 
@@ -9,8 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
+	filepath "path"
 	"slices"
 	"sort"
 	"strings"
@@ -23,9 +22,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/render"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/wrapper"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -58,7 +57,7 @@ type Options struct {
 	blockSource bool // in-package tests: as if --block-source-builds was recorded
 
 	// Non-root test injection hooks. Both must be set to simulate non-root when
-	// os.Geteuid() == 0; always ignored when EUID == 0.
+	// unix.Geteuid() == 0; always ignored when EUID == 0.
 	Env       map[string]string
 	RunToolFn func(bin string, childEnv []string, args ...string) (string, bool)
 }
@@ -149,7 +148,7 @@ func reportTimestamp(now time.Time) string {
 }
 
 // Run evaluates host and user protections and returns a complete Report.
-// When opts.EUID == 0 (or real os.Geteuid() == 0 when opts.Env/RunToolFn are
+// When opts.EUID == 0 (or real unix.Geteuid() == 0 when opts.Env/RunToolFn are
 // unset), Run executes zero subprocesses, reads zero caller env vars, and reads
 // zero paths outside allowlisted root locations.
 func Run(opts Options) Report {
@@ -181,7 +180,7 @@ func Run(opts Options) Report {
 	// or execs external binaries. Tests may simulate non-root only with
 	// EUID != 0 and BOTH explicit Env and RunToolFn (P2B1-16).
 	isRoot := opts.EUID == 0
-	if !isRoot && os.Geteuid() == 0 && (opts.Env == nil || opts.RunToolFn == nil) {
+	if !isRoot && unix.Geteuid() == 0 && (opts.Env == nil || opts.RunToolFn == nil) {
 		isRoot = true
 	}
 

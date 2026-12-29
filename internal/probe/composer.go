@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"path/filepath"
+	filepath "path"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/composer"
@@ -33,7 +33,7 @@ func (builds ComposerCatalog) Identify(r *trust.Resolver, pol trust.Policy, path
 	}
 	defer f.Close()
 	info := f.Info()
-	if !info.IsRegular() || info.Mode&0111 == 0 || info.Size <= 0 || info.Size > limit {
+	if !info.IsRegular() || !f.Executable() || info.Size <= 0 || info.Size > limit {
 		return composer.Build{}, false
 	}
 	sum := sha256.New()

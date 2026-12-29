@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package main
 
@@ -13,9 +13,8 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
+	filepath "path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
@@ -24,9 +23,9 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/root"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
 	"github.com/echennells/supply-chain-hardening/internal/verify"
-	"golang.org/x/sys/unix"
 )
 
 // runRootRemoveHelper is sudoRootRemove in production; tests replace it.
@@ -100,7 +99,7 @@ func forgetPaths(forget []string) error {
 
 func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	// Decision 1: never run `sudo sch remove` as a user.
-	if os.Geteuid() == 0 && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
+	if unix.Geteuid() == 0 && (os.Getenv("SUDO_UID") != "" || os.Getenv("DOAS_USER") != "" || os.Getenv("PKEXEC_UID") != "") {
 		fmt.Fprintln(stderr, "sch remove: run as yourself; sch asks sudo for the root part")
 		return 2
 	}
@@ -129,7 +128,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	euid := os.Geteuid()
+	euid := unix.Geteuid()
 	if euid == 0 {
 		if err := os.Chdir("/"); err != nil {
 			fmt.Fprintln(stderr, "sch remove: cannot change to /: "+err.Error())
@@ -157,7 +156,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sch remove: "+err.Error())
 		return 2
 	}
-	userPol := removeUserPolicy(r, euid, os.Getegid(), dryRun)
+	userPol := removeUserPolicy(r, euid, unix.Getegid(), dryRun)
 	var requested string
 	if euid != 0 {
 		requested = probe.CleanAbsEnv(probe.UserEnv()["XDG_CONFIG_HOME"])
@@ -180,8 +179,8 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	// its own record (dropped, or the forget refused) and is silent about
 	// the rest.
 	switch {
-	case homeOnly:
-		rootLabel = "== root's files: skipped (--home-only)"
+	case homeOnly || onWindows:
+		rootLabel = noRootHalf
 	case euid == 0:
 		rootLabel = "== root's files"
 		rootRs = rootRemoveHalf(r, dryRun, forget)
@@ -226,7 +225,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	rootRead := !homeOnly && (!rootFound || recordRead(rootLines))
+	rootRead := (!homeOnly || onWindows) && (!rootFound || recordRead(rootLines))
 	userRead := !userFound || recordRead(userRs)
 	for _, p := range forget {
 		if listed[p] {
@@ -238,7 +237,7 @@ func cmdRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	userRefused := report.AnyRefused(userRs)
 
-	fmt.Fprintln(stdout, "== your files (as uid "+strconv.Itoa(euid)+")")
+	fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+")")
 	if len(userRs) == 0 && !userFound {
 		fmt.Fprintln(stdout, "unchanged     record          nothing recorded to remove")
 	} else {
@@ -306,7 +305,7 @@ func cmdRootRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: sch root-remove [--dry-run] [--forget=<path>]...")
 		return 2
 	}
-	if os.Geteuid() != 0 {
+	if unix.Geteuid() != 0 {
 		fmt.Fprintln(stderr, "sch root-remove: the root half runs as root (sch remove starts it through sudo)")
 		return 2
 	}

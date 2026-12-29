@@ -1,0 +1,33 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"os/user"
+	filepath "path"
+	"strconv"
+)
+
+// What platform_windows.go says differently.
+
+const onWindows = false
+
+// homeVariable names the caller's home, and homeSource is who else knows it.
+const homeVariable, homeSource = "HOME", "the account database"
+
+func calledAs(argv0 string) string { return filepath.Base(argv0) }
+
+// asCaller says whose files the user half writes.
+func asCaller(uid int) string { return "as uid " + strconv.Itoa(uid) }
+
+func systemHome(id string) (string, error) {
+	u, err := user.LookupId(id)
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
+}
+
+const noRootHalf = "== root's files: skipped (--home-only)"
+
+const pipFile = "pip.conf"

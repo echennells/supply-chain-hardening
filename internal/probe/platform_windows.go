@@ -1,0 +1,320 @@
+package probe
+
+import (
+	"context"
+	"io"
+	"os/exec"
+	filepath "path"
+	hostpath "path/filepath"
+	"strings"
+	"syscall"
+
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
+	"golang.org/x/sys/windows"
+)
+
+// Paths are written as in sys_windows.go: /C/Users/ann.
+
+const onWindows = true
+
+func hostGlob(pattern string) ([]string, error) {
+	// A backslash quotes a character in the patterns of sch, and separates
+	// folders in those of Go on Windows, which has nothing to quote with. So a
+	// name with such a character is looked for as it is.
+	pattern = strings.NewReplacer(`\*`, "*", `\?`, "?", `\[`, "[[]", `\\`, `\`).Replace(pattern)
+	found, err := hostpath.Glob(unix.Native(pattern))
+	for i, p := range found {
+		found[i] = unix.FromNative(p)
+	}
+	return found, err
+}
+
+// programFiles are the names under which a shell finds the program p, in the
+// order of Windows (PATHEXT).
+func programFiles(p string) []string {
+	if unix.Program(p) {
+		return []string{p}
+	}
+	return []string{p + ".com", p + ".exe", p + ".bat", p + ".cmd"}
+}
+
+func programName(p string) string {
+	base := filepath.Base(p)
+	if unix.Program(base) {
+		return strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+	}
+	return base
+}
+
+func roaming(home string) string { return filepath.Join(home, "AppData", "Roaming") }
+
+func local(home string) string { return filepath.Join(home, "AppData", "Local") }
+
+func knownFolder(id *windows.KNOWNFOLDERID, fallback string) string {
+	if p, err := windows.KnownFolderPath(id, windows.KF_FLAG_DONT_VERIFY); err == nil {
+		if own := unix.FromNative(p); own != p {
+			return own
+		}
+	}
+	return fallback
+}
+
+func programFolder() string {
+	return knownFolder(windows.FOLDERID_ProgramFiles, "/C/Program Files")
+}
+
+func programData() string { return knownFolder(windows.FOLDERID_ProgramData, "/C/ProgramData") }
+
+func systemFolder() string { return knownFolder(windows.FOLDERID_System, "/C/Windows/System32") }
+
+func installDirs(home string) []string {
+	programs, data := programFolder(), programData()
+	dirs := []string{
+		programs + "/nodejs", programs + "/Volta", programs + "/Go/bin", programs + "/dotnet",
+		data + "/chocolatey/bin", data + "/ComposerSetup/bin", data + "/scoop/shims",
+	}
+	if home != "" {
+		dirs = append(dirs,
+			roaming(home)+"/npm", local(home)+"/pnpm", local(home)+"/pnpm/bin", local(home)+"/Volta/bin",
+			home+"/.bun/bin", home+"/.deno/bin", home+"/.cargo/bin", home+"/.local/bin", home+"/go/bin",
+			home+"/scoop/shims", roaming(home)+"/Python/Scripts", local(home)+"/Microsoft/WinGet/Links",
+		)
+	}
+	return dirs
+}
+
+// moreGlobs: on Windows a Node has its packages beside node.exe, not in lib.
+func moreGlobs(tool, home string, env map[string]string) []string {
+	in := func(parts ...string) string {
+		return filepath.Join(append(parts, "node_modules", tool, "package.json")...)
+	}
+	globs := []string{in(programFolder(), "nodejs")}
+	dirs := func(name string, fallback ...string) []string {
+		if d := cleanAbsEnv(env[name]); d != "" {
+			return append([]string{d}, fallback...)
+		}
+		return fallback
+	}
+	if home == "" {
+		return globs
+	}
+	home = globQuote.Replace(home)
+	globs = append(globs, in(roaming(home), "npm"), in(local(home), "pnpm", "nodejs", "*"), in(home, "scoop", "apps", "nodejs*", "*"), in(local(home), "nvs", "node", "*", "*"))
+	for _, d := range dirs("NVM_HOME", roaming(home)+"/nvm", local(home)+"/nvm", programData()+"/nvm") {
+		globs = append(globs, in(d, "v*"))
+	}
+	for _, d := range dirs("FNM_DIR", roaming(home)+"/fnm", local(home)+"/fnm") {
+		globs = append(globs, in(d, "node-versions", "*", "installation"))
+	}
+	for _, d := range dirs("MISE_DATA_DIR", local(home)+"/mise") {
+		globs = append(globs, in(d, "installs", "node", "*"))
+	}
+	for _, d := range dirs("VOLTA_HOME", local(home)+"/Volta") {
+		globs = append(globs, in(d, "tools", "image", "node", "*"), in(d, "tools", "image", "packages", tool), filepath.Join(d, "tools", "image", tool, "*", "package.json"))
+	}
+	return globs
+}
+
+func npmPrefix(p string) string { return filepath.Dir(p) }
+
+func besideProgram(p, name string) string {
+	return filepath.Join(filepath.Dir(p), "node_modules", name, "package.json")
+}
+
+// lists are the variables that hold more than one folder.
+var lists = map[string]bool{
+	"PATH": true, "GOPATH": true, "NODE_PATH": true, "PYTHONPATH": true, "GEM_PATH": true,
+	"XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true,
+}
+
+// ourEnv writes the names of variables in capitals, since case means nothing
+// to Windows, except npm's and pnpm's, which those look for in any case. It
+// writes full paths as sch does, and lists of them with colons.
+func ourEnv(env map[string]string) map[string]string {
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		if k == "" || k[0] == '=' {
+			continue // the folder of each drive, which cmd.exe keeps there
+		}
+		if l := strings.ToLower(k); !strings.HasPrefix(l, "npm_") && !strings.HasPrefix(l, "pnpm_") {
+			k = strings.ToUpper(k)
+		}
+		if lists[k] {
+			var dirs []string
+			for _, d := range strings.Split(v, ";") {
+				if d = unix.FromNative(strings.Trim(strings.TrimSpace(d), `"`)); d != "" && !strings.Contains(d, ":") {
+					dirs = append(dirs, d)
+				}
+			}
+			v = strings.Join(dirs, ":")
+		} else {
+			v = unix.FromNative(v)
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// childEnv is ourEnv the other way round, for a program that sch starts.
+func childEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch {
+		case lists[k]:
+			dirs := strings.Split(v, ":")
+			for i, d := range dirs {
+				dirs[i] = unix.Native(d)
+			}
+			v = strings.Join(dirs, ";")
+		case v == "/dev/null":
+			v = "NUL"
+		case v == "/dev/null/x":
+			v = `NUL\x` // a folder that no program can make
+		default:
+			v = unix.Native(v)
+		}
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+// noDirs is the PATH of a program that is to find no other.
+const noDirs = "NUL"
+
+// systemEnv is what a program of Windows needs to start, and where it looks
+// for the account's settings. A program that finds no folder for its
+// temporary files uses the one of Windows.
+func systemEnv(home string) []string {
+	system := systemFolder()
+	windowsDir := filepath.Dir(system)
+	env := []string{
+		"SYSTEMROOT=" + windowsDir, "WINDIR=" + windowsDir, "SYSTEMDRIVE=" + windowsDir[1:2] + ":",
+		"COMSPEC=" + system + "/cmd.exe", "PATHEXT=.COM;.EXE;.BAT;.CMD",
+		"PROGRAMDATA=" + programData(), "PROGRAMFILES=" + programFolder(),
+		// cmd.exe looks for a program in the current folder first otherwise.
+		"NODEFAULTCURRENTDIRECTORYINEXEPATH=1",
+	}
+	if home != "" {
+		env = append(env, "USERPROFILE="+home, "APPDATA="+roaming(home), "LOCALAPPDATA="+local(home), "TEMP="+local(home)+"/Temp", "TMP="+local(home)+"/Temp")
+	}
+	return env
+}
+
+// runProgram starts a tool in the folder of Windows itself, where no other
+// account can put anything. It has no settings of a project above it. What the
+// tool started ends with it when its time is up: npm.cmd is a shell that
+// starts node.exe.
+func runProgram(ctx context.Context, argv, env []string, out io.Writer) error {
+	args := make([]string, len(argv))
+	for i, a := range argv {
+		args[i] = unix.Native(a)
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Dir = unix.Native(systemFolder())
+	cmd.Env = childEnv(env)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = toolWaitDelay
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(job)
+	kill := cmd.Cancel
+	cmd.Cancel = func() error {
+		windows.TerminateJobObject(job, 1)
+		return kill()
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if p, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); err == nil {
+		windows.AssignProcessToJobObject(job, p)
+		windows.CloseHandle(p)
+	}
+	return cmd.Wait()
+}
+
+// toolText is what a tool said: lines end as on Unix, and a line that is a
+// full path is written as sch does.
+func toolText(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = unix.FromNative(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+const envPrograms, exeSuffix = "/Scripts/", ".exe"
+
+// pythonPrefixes: python.exe lies in the folder itself, pip.exe in Scripts.
+func pythonPrefixes(d string) []string {
+	d = filepath.Clean(d)
+	if strings.EqualFold(filepath.Base(d), "Scripts") {
+		return []string{filepath.Dir(d)}
+	}
+	return []string{d}
+}
+
+func python39(p string) string { return p + "/python39.dll" }
+
+func inLib(p, name string) string { return p + "/Lib/" + name }
+
+func init() {
+	homePythons = []string{
+		"AppData/Local/Programs/Python/Python3*", "AppData/Local/Python/pythoncore-3*", "AppData/Roaming/Python/Python3*",
+		".pyenv/pyenv-win/versions/*", "scoop/apps/python*/current", "AppData/Local/mise/installs/python/*",
+		"AppData/Roaming/uv/python/*", "AppData/Roaming/uv/tools/*",
+		"pipx/venvs/*", "pipx/shared", ".local/pipx/venvs/*", ".local/pipx/shared", "AppData/Local/pipx/pipx/venvs/*", "AppData/Local/pipx/pipx/shared",
+		".virtualenvs/*", ".venvs/*", ".venv", "venv", "AppData/Local/pypoetry/Cache/virtualenvs/*",
+		"miniconda3", "miniconda3/envs/*", "anaconda3", "anaconda3/envs/*", "miniforge3", "miniforge3/envs/*",
+		"AppData/Local/miniconda3", "AppData/Local/miniconda3/envs/*", "AppData/Local/anaconda3", "AppData/Local/miniforge3",
+	}
+	hostPythons = []string{
+		globQuote.Replace(programFolder()) + "/Python3*", "/C/Python3*", "/C/tools/Python3*", "/C/tools/miniconda3",
+		programData() + "/miniconda3", programData() + "/anaconda3", programData() + "/miniforge3",
+	}
+	// In a folder of site-packages for the account alone, no Lib is above it.
+	pipNames = []string{
+		"site-packages/pip-26.0*-info", "../site-packages/pip-26.0*-info",
+		"ensurepip/_bundled/pip-26.0*.whl", "site-packages/virtualenv/seed/wheels/embed/pip-26.0*.whl",
+	}
+}
+
+func defaultSysDirs() *sysDirs {
+	node := programFolder() + "/nodejs"
+	return &sysDirs{etcXDG: "/etc/xdg", binDirs: []string{node, systemFolder()}, npmBins: []string{node + "/npm"}, pnpmDirs: []string{node}}
+}
+
+// PlacesOf: which variable a tool follows was MEASURED (Process Monitor,
+// 2026-12-29). pip and Poetry ask Windows for the folder, which follows
+// USERPROFILE and not APPDATA.
+func PlacesOf(home string, env map[string]string) Places {
+	folder := func(name, usual string) string {
+		if v := env[name]; v != "" {
+			return cleanAbsEnv(v)
+		}
+		return usual
+	}
+	in := func(dir string, more ...string) string {
+		if dir == "" {
+			return ""
+		}
+		return filepath.Join(append([]string{dir}, more...)...)
+	}
+	data, own := folder("APPDATA", roaming(home)), folder("LOCALAPPDATA", local(home))
+	asked := data
+	if known := knownFolder(windows.FOLDERID_RoamingAppData, ""); home != "" && within(known, home) {
+		asked = known
+	}
+	p := Places{
+		Pnpm: in(own, "pnpm", "config"), UV: in(data, "uv"), Go: in(data, "go"), Composer: in(data, "Composer"),
+		NuGet: in(data, "NuGet"), Pip: in(asked, "pip"), Poetry: in(asked, "pypoetry"),
+	}
+	if h := cleanAbsEnv(env["HOME"]); h != home {
+		p.Home = h
+	}
+	return p
+}

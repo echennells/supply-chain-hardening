@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 // Package verify implements `sch verify`, grading what package-manager
 // supply-chain protections are actually enforcing on the host.
@@ -19,7 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"

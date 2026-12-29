@@ -1,9 +1,9 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package probe
 
 import (
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strings"
@@ -113,7 +113,7 @@ func ownPythons(home string, env map[string]string) []string {
 func uvOfTools(rootHost, home string, env map[string]string) []string {
 	var patterns, dirs []string
 	for _, p := range ownPythons(home, env) {
-		patterns = append(patterns, p+"/bin/uv")
+		patterns = append(patterns, p+envPrograms+"uv"+exeSuffix)
 	}
 	for _, m := range [][2]string{{"MISE_DATA_DIR", ".local/share/mise"}, {"ASDF_DATA_DIR", ".asdf"}} {
 		d := cleanAbsEnv(env[m[0]])
@@ -123,7 +123,7 @@ func uvOfTools(rootHost, home string, env map[string]string) []string {
 		if d != "" {
 			// mise keeps the folder of the archive: installs/uv/0.9.16/uv-x86_64-unknown-linux-musl/uv.
 			uv := globQuote.Replace(d) + "/installs/uv/*"
-			patterns = append(patterns, uv+"/uv", uv+"/*/uv")
+			patterns = append(patterns, uv+"/uv"+exeSuffix, uv+"/*/uv"+exeSuffix)
 		}
 	}
 	for _, p := range patterns {
@@ -159,7 +159,9 @@ func pipDateOnly(r *trust.Resolver, rootHost, home string, env map[string]string
 	}
 	prefixes := append(slices.Clone(hostPythons), ownPythons(home, env)...)
 	for _, d := range bins {
-		prefixes = append(prefixes, globQuote.Replace(filepath.Dir(filepath.Clean(d))))
+		for _, p := range pythonPrefixes(d) {
+			prefixes = append(prefixes, globQuote.Replace(p))
+		}
 		d = strings.TrimSuffix(d, "/") + "/"
 		programs := []string{d + "python3", d + "python", d + "pip", d + "pip3"}
 		for _, f := range globSorted(rootHost, globQuote.Replace(d)+"python3.*") {
@@ -170,8 +172,12 @@ func pipDateOnly(r *trust.Resolver, rootHost, home string, env map[string]string
 		for _, f := range programs {
 			// An environment's python is a link to the one it was made from, and
 			// pip can be a link into an environment.
-			if p, err := r.Peek(f, 0); err == nil && p.Exec {
-				prefixes = append(prefixes, globQuote.Replace(filepath.Dir(filepath.Dir(p.Path))))
+			for _, f := range programFiles(f) {
+				if p, err := r.Peek(f, 0); err == nil && p.Exec {
+					for _, p := range pythonPrefixes(filepath.Dir(p.Path)) {
+						prefixes = append(prefixes, globQuote.Replace(p))
+					}
+				}
 			}
 		}
 	}
@@ -179,16 +185,16 @@ func pipDateOnly(r *trust.Resolver, rootHost, home string, env map[string]string
 		if slices.Contains(prefixes[:i], p) {
 			continue
 		}
-		lib := strings.TrimSuffix(p, "/") + "/lib*/python3"
-		if f := first(lib + ".9/os.py"); f != "" {
+		p = strings.TrimSuffix(p, "/")
+		if f := first(python39(p)); f != "" {
 			return "Python 3.9 at " + f
 		}
 		for _, name := range pipNames {
-			if f := first(lib + "*/" + name); f != "" {
+			if f := first(inLib(p, name)); f != "" {
 				return f
 			}
 		}
-		for _, f := range globSorted(rootHost, lib+"*/site-packages/pipenv/patched/pip/__init__.py") {
+		for _, f := range globSorted(rootHost, inLib(p, "site-packages/pipenv/patched/pip/__init__.py")) {
 			if p, err := r.Peek(f, 4096); err == nil && pipenvPipRe.Match(p.Head) {
 				return "pip 26.0 at " + trust.Quote(f)
 			}

@@ -1,6 +1,6 @@
 // Code generated from the round-7 source reading; edit by hand from here on.
 
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package verify
 

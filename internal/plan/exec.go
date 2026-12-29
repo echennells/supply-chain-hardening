@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || windows
 
 package plan
 
@@ -10,8 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
+	filepath "path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,8 +22,8 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/report"
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	"github.com/echennells/supply-chain-hardening/internal/selfcheck"
+	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
-	"golang.org/x/sys/unix"
 )
 
 // Executor applies a user's plan, in the user's own process.
@@ -366,7 +365,7 @@ func (e *Executor) step(s Step) report.Result {
 	// Decision 5: only a process without privilege may fall back to writing a
 	// file in place; root (the invoker itself, in a container or CI) refuses
 	// with the reason, whatever it is writing (F2 in the second review).
-	opts := safefs.Options{UID: -1, GID: -1, DryRun: e.DryRun, InPlace: os.Geteuid() != 0}
+	opts := safefs.Options{UID: -1, GID: -1, DryRun: e.DryRun, InPlace: unix.Geteuid() != 0}
 	if s.Owner.GID != e.GID {
 		opts.GID = s.Owner.GID // the kernel allows only a group the user is in
 	}
@@ -595,7 +594,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		// update which sch does not know. The record keeps its entry.
 		return outKept, selfcheck.ComposerAuditKept, StepRecord{}, nil
 	}
-	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
+	if bytes.Equal(existing, want) && safefs.ModeOK(ent.Info, opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
 		sr := StepRecord{SHA256: wantHex, ExistingSHA256: existHex}
 		if _, tracked := e.KnownSHA[s.Dest]; !tracked {
@@ -712,7 +711,7 @@ func (e *Executor) writeManagedMarker(h *trust.Handle, name string, s Step, want
 	}
 	accessErr := keepAccess(&opts, ent)
 	existHex := hex.EncodeToString(ent.SHA256[:])
-	if bytes.Equal(existing, want) && ent.Info.Perm() == uint32(opts.Mode) &&
+	if bytes.Equal(existing, want) && safefs.ModeOK(ent.Info, opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
 		sr := StepRecord{SHA256: wantHex, ExistingSHA256: existHex}
 		if _, tracked := e.KnownSHA[s.Dest]; !tracked {
@@ -939,7 +938,7 @@ func (e *Executor) mergeNpmrc(h *trust.Handle, name string, s Step, opts safefs.
 	if npmrc.StopsBlocking(existing, res.Content) && !slices.Contains(notes, npmrc.NowApproves) {
 		notes = append(notes, npmrc.NowApproves) // the line in a file without marks can be the person's
 	}
-	if res.Unchanged && ent.Kind == safefs.Regular && ent.Info.Perm() == uint32(opts.Mode) &&
+	if res.Unchanged && ent.Kind == safefs.Regular && safefs.ModeOK(ent.Info, opts.Mode) &&
 		(opts.GID < 0 || uint64(ent.Info.GID) == uint64(opts.GID)) {
 		sr.ExistingSHA256 = hex.EncodeToString(ent.SHA256[:])
 		if _, tracked := e.KnownSHA[s.Dest]; !tracked {
@@ -1135,7 +1134,7 @@ func keepAccess(opts *safefs.Options, ent safefs.Entry) error {
 func keptModeAndGroup(mode fs.FileMode, gid, uid int, ent safefs.Entry) (fs.FileMode, int, error) {
 	old := ent.Info
 	if uid < 0 {
-		uid = os.Geteuid()
+		uid = unix.Geteuid()
 	}
 	mode &= fs.FileMode(old.Perm())
 	if err := rewriteACL(ent); err != nil {
@@ -1163,7 +1162,7 @@ func canKeepGroup(gid int) bool {
 	if gid < 0 || trust.GroupMayBeOutsideIDMap(uint32(gid)) {
 		return false
 	}
-	if os.Geteuid() == 0 || gid == os.Getegid() {
+	if unix.Geteuid() == 0 || gid == unix.Getegid() {
 		return true
 	}
 	groups, err := unix.Getgroups()
