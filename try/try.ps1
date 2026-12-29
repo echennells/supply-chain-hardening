@@ -1,1 +1,1 @@
-python -B tests/windows/sessions.py C:\sch\sch.exe shells
+python -B tests/windows/sessions.py C:\sch\sch.exe pythons
