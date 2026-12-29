@@ -1,2 +1,3 @@
-python -B try/run.py
-$global:LASTEXITCODE = 0
+go vet ./...
+go test ./internal/sys ./internal/trust ./internal/safefs ./internal/composer ./internal/envfile ./internal/gemrc ./internal/goenv ./internal/npmrc ./internal/policy ./internal/probe ./internal/render ./internal/report ./internal/selfcheck ./internal/sources ./internal/verify ./internal/winvars
+go test ./internal/winvars ./internal/probe ./internal/verify -run 'Registry|Tell|EnvBothWays|AccountVariables|Weakest' -v | Select-String '^(---|ok|FAIL|\s+\S+_test)'

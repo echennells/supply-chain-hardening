@@ -1,4 +1,4 @@
-//go:build linux || darwin || windows
+//go:build linux || darwin
 
 package verify
 
@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 const cleanPythonLayout = `{"exe":"/usr/bin/python3","prefix":"/usr","lib":["/usr/lib/python3.12"],"sites":["/home/u/site","/usr/lib/python3/dist-packages"],"user":true}`
@@ -30,7 +28,6 @@ func asked(args []string) string {
 // can change its answer: the wait is then not OK. It starts no pip and no Python
 // of a project, and no Python that it cannot place.
 func TestPipWithoutStartFiles(t *testing.T) {
-	testfs.NotOnWindows(t, "Homebrew and the folders of these environments belong to Linux and macOS")
 	const hook = "import private_marker\n"
 	const cfg = "/usr/pyvenv.cfg"
 	const site = "/home/u/site/"
@@ -196,7 +193,6 @@ func TestPipWithoutStartFiles(t *testing.T) {
 // The two programs with the Python of this machine: no start file runs, and
 // pip gets the prefix and the folders that python3 -m pip has.
 func TestPythonStartFilesStayOff(t *testing.T) {
-	testfs.NotOnWindows(t, "Homebrew and the folders of these environments belong to Linux and macOS")
 	system, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3")
@@ -279,7 +275,6 @@ func TestNoPipStartFiles(t *testing.T) {
 }
 
 func TestPipSelectorProcessPath(t *testing.T) {
-	testfs.NotOnWindows(t, "no folder of processes is there")
 	s := d631Setup{
 		tools: map[string]map[string]string{"python3": {}},
 		links: map[string]string{"/home/u/.config/pip/pip.conf": "/proc/self/cwd/pip.conf"},

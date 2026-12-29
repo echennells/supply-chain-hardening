@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	filepath "path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/safefs"
 	unix "github.com/echennells/supply-chain-hardening/internal/sys"
 	"github.com/echennells/supply-chain-hardening/internal/trust"
+	"github.com/echennells/supply-chain-hardening/internal/winvars"
 )
 
 // The record: root's own list of what it wrote (decision 2), in RecordDir
@@ -54,7 +56,29 @@ type Record struct {
 	Files       map[string]RecordEntry `json:"files"`
 	Order       []string               `json:"order,omitempty"`
 	CreatedDirs []string               `json:"created_dirs,omitempty"`
+	// The variables of a Windows account that an apply wanted, in a person's
+	// record only.
+	Variables map[string]VariableEntry `json:"variables,omitempty"`
 }
+
+// VariableEntry is what sch knows of a variable that it set, or would have set.
+type VariableEntry struct {
+	Value string `json:"value"`
+	// Left: a value was there that is at least as strict as this one, and sch
+	// left it alone. verify looks whether that still holds; remove does not
+	// touch the variable.
+	Left bool `json:"left,omitempty"`
+	// Earlier is the value of the apply before. The variable still has it if
+	// this apply was cut short.
+	Earlier string         `json:"earlier,omitempty"`
+	Prior   *winvars.Value `json:"prior,omitempty"` // what was there before sch, nil for nothing
+}
+
+func (a VariableEntry) Equal(b VariableEntry) bool {
+	return a.Value == b.Value && a.Left == b.Left && a.Earlier == b.Earlier && (a.Prior == nil) == (b.Prior == nil) && (a.Prior == nil || a.Prior.Same(*b.Prior))
+}
+
+var variableName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,99}$`)
 
 // Prior values describing what existed at a path before sch first touched it.
 const (
@@ -244,6 +268,11 @@ func parseRecord(raw []byte, kind recordKind) (Record, error) {
 			}
 		default:
 			return Record{}, errors.New("the record contains an unknown prior kind")
+		}
+	}
+	for name, v := range got.Variables {
+		if kind != userRecord || !variableName.MatchString(name) || v.Value == "" || v.Prior != nil && !strings.EqualFold(v.Prior.Name, name) {
+			return Record{}, errors.New("the record contains an invalid variable")
 		}
 	}
 	for _, p := range got.Order {
