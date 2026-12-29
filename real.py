@@ -4,6 +4,9 @@ sch neither runs a program nor writes settings in a folder that every account
 can change, as a new one in C:\\ is. So everything lies in the profile here.
 """
 import os
+import shutil
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -18,4 +21,21 @@ for old, new in (('Path("C:/tools/same")', 'Path(os.environ["USERPROFILE"]) / "m
                  ("ThreadPoolExecutor(4)", 'ThreadPoolExecutor(1 if "poetry" in str(cases) else 4)')):
     assert old in text, old
     text = text.replace(old, new)
-exec(compile(text, str(HERE / "same.py"), "exec"))
+assert text.endswith("\nmain()\n")
+code = {"__name__": "same", "__file__": str(HERE / "same.py")}
+exec(compile(text.removesuffix("main()\n"), str(HERE / "same.py"), "exec"), code)
+if any(a.partition(":")[0] == "npm" for a in sys.argv[1:]):
+    # The npm of Node itself would be a second one on the machine, and an older
+    # one makes sch block the scripts for both. The machine for Linux has none.
+    cases = []
+    for arg in sys.argv[1:]:
+        tool, _, only = arg.partition(":")
+        cases += [k for k in code["expected"] if k[0] == tool and (not only or k[1] in only.split(","))]
+    with ThreadPoolExecutor(4) as pool:
+        ready = dict(zip(cases, pool.map(lambda c: code["prepare"](*c), cases)))
+    code["prepare"] = lambda tool, version: ready[tool, version]
+    node = Path(shutil.which("node")).parent
+    for name in ("npm", "npm.cmd", "npm.ps1", "npx", "npx.cmd", "npx.ps1", "node_modules"):
+        if (node / name).exists():
+            (node / name).rename(node / ("away-" + name))
+code["main"]()
