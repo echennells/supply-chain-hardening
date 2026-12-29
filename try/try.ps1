@@ -1,2 +1,1 @@
-python -B tests/windows/attack.py C:\sch\sch.exe signals
-"exit $LASTEXITCODE"
+python -B tests/windows/drives.py C:\sch\sch.exe homes
