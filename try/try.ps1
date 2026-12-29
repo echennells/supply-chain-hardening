@@ -1,1 +1,1 @@
-python -B try/m_pnpm.py
+python -B try/m_other.py
