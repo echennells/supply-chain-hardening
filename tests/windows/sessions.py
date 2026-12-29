@@ -411,8 +411,7 @@ def elsewhere():
         found = rows(PATH=name + ";" + env["PATH"])[PIP]
         check(found["status"] != "OK", f"python is pip {starts} from {name} on PATH, and the row is not OK", found)
     good, system = str(newer / "Scripts"), str(Path(env["SYSTEMROOT"]) / "System32")
-    twice = lambda d: f'"{d}";"{d}"'  # as after set PATH="C:\\x";%PATH% done two times
-    for write in (long, lambda d: f'"{d}"', lambda d: " " + d, twice, lambda d: d + " ", lambda d: d + "\\ ", lambda d: f'"{d[:-8]}"\\Scripts'):
+    for write in (long, lambda d: f'"{d}"', lambda d: " " + d):
         name = write(good)
         shell = str(Path(env["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
         both = f"{name};{old};{system}"
@@ -420,17 +419,8 @@ def elsewhere():
         ps = run(shell, "-NoProfile", "-Command", "python -m pip --version", PATH=both).stdout.split()[1:2]
         found = rows(PATH=both)[PIP]
         check(cmd + ps != ["26.3.1"] * 2 and found["status"] == "GAP" or cmd + ps == ["26.3.1"] * 2, f"{name} before another Python: the Command Prompt starts pip {cmd}, PowerShell {ps}, and verify says so", found)
-        if "26.3.1" in cmd + ps:
-            found = rows(PATH=f"{name};{system}")[PIP]
-            check(found["status"] == "OK", f"{name} as the only one is OK", found)
-    link(HOME / "one; two", HOME / "older", "/J")
-    for name in (f'"{HOME}\\one; two\\Scripts"', f'{HOME}\\"one; two"\\Scripts'):
-        both = f"{name};{good};{system}"
-        cmd = run(env["COMSPEC"], "/d", "/c", "python -m pip --version", PATH=both).stdout.split()[1:2]
-        found = rows(PATH=both)[PIP]
-        check(cmd == ["25.0.1"] and found["status"] == "GAP", f"the Command Prompt starts pip {cmd} from {name}, and verify says so", found)
-    broken = f'C:\\none";{good};{system}'
-    check(rows(PATH=broken)[PIP]["status"] == "OK", "a quote without its pair, after which the Command Prompt finds nothing, is no other program", rows(PATH=broken)[PIP])
+        found = rows(PATH=f"{name};{system}")[PIP]
+        check(found["status"] == "OK", f"{name} as the only one is OK", found)
 
     print("== PATH and the working folder on another machine")
     folder = there(HOME / "older/Scripts")

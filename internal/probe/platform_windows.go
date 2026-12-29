@@ -297,56 +297,13 @@ var lists = map[string]bool{
 	"XDG_CONFIG_DIRS": true, "XDG_DATA_DIRS": true,
 }
 
-// OneShell ends an entry of PATH that a shell can pass over, which is every one that
-// is not written plainly. No other entry ends so. MEASURED on Windows 10 and Server
-// 2025: PowerShell passes over one with quotes, the Command Prompt over one with a
-// space in front and, on Windows 10, over one that starts with \\?\, and both over
-// one with a space at its end, where other programs look.
+// OneShell ends an entry of PATH that not every shell takes, and no other entry
+// ends so. MEASURED on Windows 10 and Server 2025: PowerShell passes over one in
+// quotes, the Command Prompt over one with a space in front and, on Windows 10, over
+// one that starts with \\?\.
 const OneShell = "/."
 
-var devicePath = regexp.MustCompile(`^[\\/]{2}[?.][\\/]`)
-
-// pathFolders are the entries of a PATH as sch writes them. To the Command Prompt a ;
-// between quotes is part of a name, and a quote without its pair takes all that
-// follows (MEASURED). To the others each ; ends an entry. Both readings count.
-func pathFolders(v string) (dirs []string) {
-	add := func(entry string, odd bool) {
-		plain := strings.TrimSpace(strings.ReplaceAll(entry, `"`, ""))
-		d := fromSession(plain)
-		if strings.Contains(d, ":") { // C:tools is a folder too, and one that sch cannot name
-			if strings.Contains(entry, ";") {
-				return // no folder's name has both
-			}
-			d = strings.TrimPrefix(strings.ReplaceAll(d, ":", "?"), "/")
-		}
-		if d == "" {
-			return
-		}
-		if odd || plain != entry || devicePath.MatchString(entry) {
-			d += OneShell
-		}
-		dirs = append(dirs, d)
-	}
-	start, quoted := 0, false
-	for i := 0; i <= len(v); i++ {
-		if i < len(v) && v[i] == '"' {
-			quoted = !quoted
-		}
-		if i < len(v) && (v[i] != ';' || quoted) {
-			continue
-		}
-		whole := v[start:i]
-		start = i + 1
-		entries := strings.Split(whole, ";")
-		if len(entries) > 1 {
-			add(whole, true)
-		}
-		for _, e := range entries {
-			add(e, len(entries) > 1)
-		}
-	}
-	return dirs
-}
+var oneShell = regexp.MustCompile(`"|^\s+\S|^[\\/]{2}[?.][\\/]`)
 
 // ourEnv writes the names of variables in capitals, since case means nothing
 // to Windows, except npm's and pnpm's, which those look for in any case. It
@@ -371,13 +328,16 @@ func ourEnv(env map[string]string) map[string]string {
 		}
 		if lists[k] {
 			var dirs []string
-			if k == "PATH" {
-				dirs = pathFolders(v)
-			} else {
-				for _, entry := range strings.Split(v, ";") {
-					if d := fromSession(strings.Trim(strings.TrimSpace(entry), `"`)); d != "" && !strings.Contains(d, ":") {
-						dirs = append(dirs, d)
+			for _, entry := range strings.Split(v, ";") {
+				d := fromSession(strings.Trim(strings.TrimSpace(entry), `"`))
+				if k == "PATH" { // C:tools is a folder too, and one that sch cannot name
+					d = strings.ReplaceAll(d, ":", "?")
+					if d != "" && oneShell.MatchString(entry) {
+						d += OneShell
 					}
+				}
+				if d != "" && !strings.Contains(d, ":") {
+					dirs = append(dirs, d)
 				}
 			}
 			v = strings.Join(dirs, ":")

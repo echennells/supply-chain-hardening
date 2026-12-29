@@ -239,18 +239,12 @@ var npmVariable = regexp.MustCompile(`\$\{([^}?]+)\??\}`)
 func (search *toolSearch) namedGlobals(home string, env map[string]string) []string {
 	named := map[string][]string{}
 	add := func(key, value string) {
-		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string {
-			name := npmVariable.FindStringSubmatch(v)[1]
-			if _, ok := env[name]; onWindows && !ok {
-				name = strings.ToUpper(name)
-			}
-			return unix.Native(env[name])
-		})
+		value = npmVariable.ReplaceAllStringFunc(value, func(v string) string { return unix.Native(env[npmVariable.FindStringSubmatch(v)[1]]) })
 		if strings.HasPrefix(value, "~/") || onWindows && strings.HasPrefix(value, `~\`) {
 			value = unix.Native(home) + value[1:]
 		}
 		if value != "" {
-			named[key] = append(named[key], cleanAbsEnv(fromSession(value)))
+			named[key] = append(named[key], cleanAbsEnv(unix.FromNative(value)))
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(env)) {

@@ -251,13 +251,10 @@ icacls V:\Users /grant '*S-1-5-32-545:(OI)(CI)RX'
 ```
 
 The first one gives the folder to its account, the system and the administrators.
-Run it for each account that has a folder there, or that account cannot write in it
+A file in it that has entries of its own for others keeps them. `apply` refuses
+such a file and names it. Run it for each account that has a folder there, or that account cannot write in it
 afterwards. The others are about the folder above: its inherited entries become its
 own, those that let all accounts change it go, and all accounts can read there again.
-
-A file in the folder that has entries of its own for others keeps them. `apply`
-makes a settings file private when it changes it, but keeps what is in it. So look at
-what others could change before you run it: `icacls V:\Users\ann\* /T`.
 
 The same goes for the folder that a program lies in, because Windows looks for
 its libraries there first. Other accounts can often add files below

@@ -550,9 +550,13 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		userRs = append(userRs, *varRefusal)
 	}
 	notes = append(notes, varNotes...)
+	if vars.changes() && f.opts.EnvLayer {
+		notes = append(notes, sessionNote)
+	} else if vars.changes() {
+		notes = append(notes, sessionAfter)
+	}
 	userRs = append(userRs, vars.preview()...)
 	userRefused := report.AnyRefused(userRs)
-	varsDone := f.dryRun && (!userRefused || f.opts.SkipRefused) // or would be done
 
 	writeUser := func() {
 		betweenCheckAndWrite()
@@ -613,6 +617,8 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			if vars, _, varRefusal = f.planVariables(r, ex, pr, p, userRs); vars != nil {
 				f.scopes.variables = vars.record
 			}
+		} else if i := slices.IndexFunc(notes, func(n string) bool { return n == sessionNote || n == sessionAfter }); i >= 0 {
+			notes[i] = variablesLeft
 		}
 		letGo()
 		// Record every successful step even if another was refused.
@@ -637,7 +643,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 				userRs = append(userRs, *varRefusal)
 			}
 			userRs = append(userRs, vars.write(stopCtx())...)
-			varsDone = vars != nil
 			if err := complete(); err != nil {
 				refuse(err)
 				return
@@ -784,18 +789,6 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 		writeUser()
 	}
 
-	if varsDone && vars != nil && f.opts.EnvLayer {
-		notes = append(notes, unreadWaits(pr, vars.record)...)
-	}
-	switch {
-	case !vars.changes():
-	case !varsDone && !f.dryRun:
-		notes = append(notes, variablesLeft)
-	case varsDone && f.opts.EnvLayer:
-		notes = append(notes, sessionNote)
-	case varsDone:
-		notes = append(notes, sessionAfter)
-	}
 	fmt.Fprintln(stdout, "== your files ("+asCaller(euid)+")")
 	printYours(stdout, userRs)
 	notes = zshenvNotes(notes, rootRs, rootOut.String(), f.dryRun)

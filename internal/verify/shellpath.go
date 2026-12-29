@@ -148,21 +148,21 @@ func (c *runCtx) shellHitFrom(first int, name string, skip map[string]bool) (int
 func (c *runCtx) copyGap(i int, p string, f trust.Peeked) (why, virt, bin string) {
 	if e := c.pathEntries[i]; e.here && e.project {
 		return fromHere, "", ""
-	} else if e.project || c.projectDir(filepath.Dir(f.Path)) {
-		return fromProject, "", ""
-	}
-	// Only the Command Prompt looks first in the folder you are in, and a shell that
-	// passes over one entry can pass over the next too.
-	for j := i; j >= 0 && (c.pathEntries[j].here || c.pathEntries[j].one); {
-		var other string
-		var o trust.Peeked
-		if j, other, o = c.shellHitFrom(j+1, probe.ProgramName(p), nil); other == "" || o.Info.Dev == f.Info.Dev && o.Info.Ino == f.Info.Ino {
-			continue
-		}
-		if c.pathEntries[i].here {
+	} else if e.here {
+		// Only the Command Prompt looks here first.
+		_, other, o := c.shellHitFrom(i+1, probe.ProgramName(p), nil)
+		if other != "" && (o.Info.Dev != f.Info.Dev || o.Info.Ino != f.Info.Ino) {
 			return "from the folder you are in at the Command Prompt, but " + trust.Quote(other) + " in PowerShell", "", ""
 		}
-		return "from " + trust.Quote(p) + ", or from " + trust.Quote(other) + " in a shell that passes over the first folder. PATH does not have that folder in the plain form: it is in quotes, has a space before or after it, or \\\\?\\ in front", "", ""
+	}
+	if c.pathEntries[i].project || c.projectDir(filepath.Dir(f.Path)) {
+		return fromProject, "", ""
+	}
+	if c.pathEntries[i].one {
+		_, other, o := c.shellHitFrom(i+1, probe.ProgramName(p), nil)
+		if other != "" && (o.Info.Dev != f.Info.Dev || o.Info.Ino != f.Info.Ino) {
+			return "from " + trust.Quote(p) + ", or from " + trust.Quote(other) + " in a shell that passes over the first folder. PATH has that folder in quotes, after a space or with \\\\?\\ in front", "", ""
+		}
 	}
 	if h, ok := c.shellFile(p, probe.HeadOfScript); ok && probe.CopyOfWindows(c.opts.Resolver, h) {
 		return fromWindows + trust.Quote(p), "", ""
