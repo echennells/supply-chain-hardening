@@ -7,9 +7,9 @@ rc() { local want=$1; shift; ( "$@" ) > /tmp/o 2>&1; local got=$?; [ "$want" = "
 says() { grep -qF -- "$1" /tmp/o; }
 npmi() { npm install --silent --no-fund --no-audit "$@" > /tmp/npm.log 2>&1 || { echo "npm install $*: failed"; tail -5 /tmp/npm.log; }; }
 echo "== tools"; uname -sm
-npmi --prefix $T/bun bun@1.4.5 --allow-scripts=bun; npmi --prefix $T/oldbun bun@1.1.43; for v in 2.4.5 2.5.6 2.8.2 2.9.10; do npmi --prefix $T/deno$v deno@$v; done
+npmi --prefix $T/bun bun@1.4.5 --allow-scripts=bun; npmi --prefix $T/oldbun bun@1.1.43; for v in 2.4.4 2.5.6 2.8.2 2.9.10; do npmi --prefix $T/deno$v deno@$v; done
 curl -fsSL https://getcomposer.org/download/2.11.4/composer.phar -o $T/bin/composer; chmod 755 $T/bin/composer
-for d in bun oldbun deno2.4.5 deno2.5.6 deno2.8.2 deno2.9.10; do [ -d $T/$d/node_modules ] && (cd $T/$d/node_modules/bun 2>/dev/null && node install.js >/dev/null 2>&1; cd $T/$d/node_modules/deno 2>/dev/null && node install.cjs >/dev/null 2>&1); done
+for d in bun oldbun deno2.4.4 deno2.5.6 deno2.8.2 deno2.9.10; do [ -d $T/$d/node_modules ] && (cd $T/$d/node_modules/bun 2>/dev/null && node install.js >/dev/null 2>&1; cd $T/$d/node_modules/deno 2>/dev/null && node install.cjs >/dev/null 2>&1); done
 chmod -R go-w $T; NODE=$(dirname "$(command -v node)"); PHP=$(dirname "$(command -v php || echo /usr/bin/php)")
 mkdir $T/cargo; ln -s "$(command -v cargo)" $T/cargo/cargo; ln -s "$(command -v rustup)" $T/cargo/rustc 2>/dev/null
 base() { echo "$T/cargo:$HOME/.cargo/bin:$T/bin:$T/${1:-bun}/node_modules/.bin:$T/deno${2:-2.9.10}/node_modules/.bin:$NODE:$PHP:/usr/bin:/bin:/usr/sbin:/sbin"; }
@@ -25,7 +25,7 @@ ok "remove" rc 0 $SCH remove --home-only
 
 echo "== an agent's machine"
 ok "apply --agent-host" rc 0 $SCH apply --agent-host --uv-exclude-newer-env=false --python-safe-path=false
-ls ~/.sch/bin | tr '\n' ' '; echo; cat ~/.sch/bin/.policy.json
+grep -v '^note\|created\|unchanged' /tmp/o | cut -c1-260 | head -20; ls ~/.sch/bin | tr '\n' ' '; echo; cat ~/.sch/bin/.policy.json
 W=$HOME/.sch/bin; export PATH=$W:$(base)
 mkdir ~/w; cd ~/w
 ok "cargo new and build" rc 0 bash -c 'cargo new hello && cd hello && cargo build && cargo run'
@@ -58,9 +58,9 @@ ok "a pipe reaches the tool" rc 0 bash -c 'bun run /dev/stdin < l.ts; cat <(echo
 $SCH verify > /tmp/v 2>/dev/null; grep 'PATH wrapper\|bun runtime\|bunx fetch' /tmp/v | cut -c1-170
 
 echo "== old versions"
-for v in 2.4.5 2.5.6 2.8.2; do
+for v in 2.4.4 2.5.6 2.8.2; do
   export PATH=$(base bun $v); $SCH apply --agent-host --uv-exclude-newer-env=false --python-safe-path=false >/tmp/a 2>&1 || echo "apply rc $?"
-  export PATH=$W:$PATH; ok "Deno $v: run" rc 0 deno run l.ts; ok "Deno $v: check, info, eval" rc 0 bash -c 'deno check l.ts && deno info l.ts && deno eval "1"'
+  cat ~/.sch/bin/.policy.json; export PATH=$W:$PATH; ok "Deno $v: run" rc 0 deno run l.ts; ok "Deno $v: check, info, eval" rc 0 bash -c 'deno check l.ts && deno info l.ts && deno eval "1"'
   ok "Deno $v: x is refused" rc 126 deno x npm:cowsay@1.5.0 hi
   ok "Deno $v: WEAK" bash -c "$SCH verify 2>/dev/null | grep 'deno PATH wrapper' | grep -q WEAK"
 done

@@ -48,7 +48,7 @@ mv sch-linux-amd64 sch && chmod +x sch
 ./sch apply --home-only
 ```
 
-On Linux and macOS there are also optional protections for Bun, bunx, Composer, Deno
+On Linux and macOS there are also optional protections for Bun, bunx, Deno
 and Cargo: include `--wrappers` in both commands. To also filter npm and Cargo
 downloads through an existing Socket Firewall, use `--intel=sfw`. See
 [personal wrappers and PATH activation](docs/v3/wrappers.md) before enabling them.

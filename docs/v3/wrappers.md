@@ -23,8 +23,8 @@ sch apply --agent-host
   Deno on PATH. A machine with none of these tools gets a note and can
   still apply other settings. Reapply after installing a tool.
 * A tool that sch does not take, such as one in a folder that others can
-  write to, gets no wrapper and a note. The rest is applied. An explicit
-  `--wrappers` refuses instead.
+  write to, gets no wrapper and a note. The rest is applied. On a Mac this is so
+  for tools from Homebrew where its folders are open to the administrators.
 * The wrapper of Composer blocks the plugins of every project, and there is
   no way yet to allow them for one. A project that is built by a plugin,
   such as a new one of Symfony, stays unfinished. Automatic scripts are

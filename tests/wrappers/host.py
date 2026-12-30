@@ -91,8 +91,9 @@ exec cargo build "$@"
     for directory in (work, empty):
         unsafe = f"{directory}:{inactive}"
         run(sch, "exec", "--", "demo-agent", path=unsafe, expect=(126,))
-        run(sch, "preflight", "--home-only", "--wrappers", path=unsafe, expect=(2,))
-        assert "no wrapper for " + str(directory / "cargo") in run(sch, "preflight", *agent, path=unsafe)
+        for options in (agent, ("--home-only", "--wrappers")):
+            said = run(sch, "preflight", *options, path=unsafe)
+            assert "will not start " + str(directory / "cargo") in said, said[-900:]
     (empty / "cargo").unlink()
     shadow.unlink()
     (wrappers / "unrelated").write_text("unmanaged")

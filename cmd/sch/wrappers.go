@@ -81,8 +81,8 @@ func wrapperSteps(r *trust.Resolver, pol trust.Policy, home string, own *plan.Ow
 		}
 		settings.Firewall = helper
 	}
-	// An agent's machine takes what fits and is told what does not. Someone who
-	// asks for wrappers by name gets all of them, or a refusal.
+	// A tool that sch does not take is named, and the others get their wrappers.
+	// Homebrew's folders, for one, are open to all administrators of a Mac.
 	var selected, notes []string
 	odd := false
 	for _, name := range wrapper.Tools {
@@ -102,13 +102,11 @@ func wrapperSteps(r *trust.Resolver, pol trust.Policy, home string, own *plan.Ow
 		case tool == "":
 			// Its copy stays current, so that nothing old is left first on PATH.
 			notes = append(notes, name+" is not on PATH any more. Its wrapper stays in ~/.sch/bin and answers that")
-		case err != nil && !f.autoWrappers:
-			return nil, nil, fmt.Errorf("cannot select %s: %w", name, err)
+		case err != nil && existing:
+			notes = append(notes, fmt.Sprintf("the wrapper of %s will not start %s: %s", name, trust.Quote(tool), trust.Quote(err.Error())))
 		case err != nil:
 			notes = append(notes, fmt.Sprintf("no wrapper for %s, which sch does not take: %s", trust.Quote(tool), trust.Quote(err.Error())))
-			if !existing {
-				continue
-			}
+			continue
 		case name == "composer" && !f.opts.AgentHost && !existing:
 			// Decision 76: a person approves a project's plugins once. There is
 			// no such approval yet, so a wrapper would block them for good.
