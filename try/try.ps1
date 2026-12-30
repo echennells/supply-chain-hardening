@@ -2,228 +2,149 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 mkdir -Force C:\lab\f | Out-Null
 $u = New-Object Text.UTF8Encoding $false
-[IO.File]::WriteAllText('C:\lab\f\zz_start_windows_test.go', @'
-package probe
-
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
-	"sync"
-	"testing"
-
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
-	"github.com/echennells/supply-chain-hardening/internal/trust"
-)
-
-type said struct {
-	Self string
-	Args []string
-}
-
-var cut = regexp.MustCompile(`[^\pL\pN._-]`)
-
-// Which file starts, and with which arguments.
-func TestZZLines(t *testing.T) {
-	folders := []string{"plain", "a b", "a;b", "a&b", "a,b", "a=b", "a^b", "a(b", "a)b", "a (x86)", "a!b", "a'b", "a@b", "@b", "a [b]", "a{b", "a b;c", "R&D x", "a & b", "&b",
-		"a%b", "100%", "a%OS%b", "%TMP%", "a%NOPE%b", "a%b c%d", "a\u00a0b", "a\u3000b", "a\uff1bb", "e\u0301", "\u00e4 \u6f22", "\U0001f600", "a`b", "a$b", "a#b c", " a", "a..b", "-a", "~a+b"}
-	argLists := [][]string{
-		{"--version"}, {"config", "get", "globalconfig"}, {"config", "list", "--logs-dir=/dev/null/x", "--logs-max=0"},
-		{"-I", "-S", "-c", "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8', 'surrogatepass'))"},
-		{"x", "--a=/C/a&b"}, {"x", "--a=/C/a b"}, {"x", "/C/a (x86)/b"}, {"x", "/C/R&D x/b"}, {"x", "/C/a;b,c=d"}, {"x", "/C/a^b"}, {"x", "/C/a!b"}, {"x", "/C/a%b"}, {"x", "/C/a%OS%b"},
-		{"x", `C:\a b\`}, {"x", `C:\a&b\`, "y"}, {"x", ""}, {"x", "a|b"}, {"x", "a>b"}, {"x", `a"b`}, {"x", `a" & echo hi & "b`}, {"x", "a\u00a0b"},
-	}
-	base := `C:\lab\d`
-	os.RemoveAll(base)
-	bad, good := 0, 0
-	for _, folder := range folders {
-		dir := filepath.Join(base, folder)
-		for _, at := range cut.FindAllStringIndex(folder, -1) {
-			if p := strings.TrimRight(folder[:at[0]], " ."); p != "" {
-				for _, e := range []string{".cmd", ".bat"} {
-					put(t, filepath.Join(base, p+e), "@echo ANOTHER FILE %~nx0\r\n")
-				}
-			}
-		}
-		for _, name := range []string{"tool.cmd", "t u.bat"} {
-			tool := put(t, filepath.Join(dir, name), "@\"C:\\lab\\argv.exe\" \"%~f0\" %*\r\n")
-			for n, args := range argLists {
-				if n > 3 && folder != "plain" && folder != "a b" && folder != "a;b" && folder != "R&D x" {
-					continue
-				}
-				var out strings.Builder
-				err := runProgram(context.Background(), append([]string{tool}, args...), systemEnv("/C/Users/ann"), &out)
-				want := slices.Clone(args)
-				for i, a := range want {
-					if o, p, ok := strings.Cut(a, "=/"); ok && strings.HasPrefix(o, "--") {
-						want[i] = o + "=" + native("/"+p)
-					} else {
-						want[i] = native(a)
-					}
-				}
-				var got said
-				if json.Unmarshal([]byte(out.String()), &got) == nil && strings.EqualFold(got.Self, filepath.Join(dir, name)) && slices.Equal(got.Args, want) {
-					good++
-					continue
-				}
-				bad++
-				fmt.Printf("DIFF folder=%q file=%q args=%q err=%v out=%.200q\n", folder, name, args, err, out.String())
-			}
-		}
-	}
-	fmt.Printf("LINES right %d, not right %d\n", good, bad)
-}
-
-// The real starters through links whose names have such signs.
-func TestZZRealTools(t *testing.T) {
-	var path []string
-	for _, d := range strings.Split(os.Getenv("PATH"), ";") {
-		if own := unix.FromNative(d); own != d && !strings.Contains(own, ";") {
-			path = append(path, own)
-		}
-	}
-	env := BuildVerifyEnv(unix.FromNative(os.Getenv("USERPROFILE")), path)
-	if j := os.Getenv("JAVA_HOME"); j != "" {
-		env = append(env, "JAVA_HOME="+j)
-	}
-	os.RemoveAll(`C:\lab\r`)
-	for _, tool := range strings.Split(os.Getenv("ZZ_TOOLS"), "|") {
-		dir, file := filepath.Split(tool)
-		dir = filepath.Clean(dir)
-		asks := [][]string{{"--version"}}
-		if strings.HasPrefix(file, "npm") {
-			asks = append(asks, []string{"config", "get", "globalconfig"}, []string{"config", "get", "prefix"}, []string{"config", "list", "--json", "--logs-dir=/dev/null/x", "--logs-max=0"})
-		}
-		if strings.HasPrefix(file, "yarn") {
-			asks = append(asks, []string{"config", "get", "registry", "--json"})
-		}
-		for _, ask := range asks {
-			plain, ok := runTool(unix.FromNative(tool), env, ask...)
-			fmt.Printf("TOOL %s %q: %v %.120q\n", tool, ask, ok, strings.TrimSpace(plain))
-			for i, name := range []string{"a b", "a;b", "a&b", "a b;c", "a (x86)", "R&D tools", "a@b", "@b c", "\u00e4\u6f22", "\u00e4 \u6f22", "a%b", "100% x", "a%OS%b", "a^b", "a!b", "a,b", "a=b", "a'b c", "a)b"} {
-				link := filepath.Join(`C:\lab\r`, fmt.Sprint(filepath.Base(dir)), name)
-				os.MkdirAll(filepath.Dir(link), 0o700)
-				if err := os.Symlink(dir, link); err != nil && !os.IsExist(err) {
-					t.Fatal(i, err)
-				}
-				out, ok2 := runTool(unix.FromNative(filepath.Join(link, file)), env, ask...)
-				norm := func(s string) string {
-					for _, l := range []string{link, unix.FromNative(link), strings.ReplaceAll(link, `\`, `\\`)} {
-						s = strings.ReplaceAll(s, l, "DIR")
-					}
-					for _, l := range []string{dir, unix.FromNative(dir), strings.ReplaceAll(dir, `\`, `\\`)} {
-						s = strings.ReplaceAll(s, l, "DIR")
-					}
-					return s
-				}
-				if ok != ok2 || norm(out) != norm(plain) {
-					fmt.Printf("  DIFF in %q: %v %.160q\n", name, ok2, strings.TrimSpace(out))
-				}
-			}
-		}
-	}
-}
-
-// The names of npm's global file in the environment, beside npm's own answer.
-func TestZZGlobals(t *testing.T) {
-	home := os.Getenv("USERPROFILE")
-	search := toolSearch{r: system(t), pol: trust.User(unix.Geteuid()), rootHost: "/"}
-	node, _ := exec.LookPath("node")
-	var kept []string
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(strings.ToLower(kv), "="); !strings.HasPrefix(k, "npm_") && k != "prefix" && k != "home" {
-			kept = append(kept, kv)
-		}
-	}
-	values := []string{`C:\g`, `c:\g`, `C:/g/x`, `C:\g\`, `C:\g\..\h`, `C:\g\.\h`, `C:\\g`, `\g`, `/g`, `/c/g`, `~\g`, `~/g`, `~`, `~g`, `${USERPROFILE}\g`, `${userprofile}\g`, `${UserProfile}/g`, `${NOPE}\g`, `${NOPE?}\g`,
-		`C:\u\${USERNAME}\g`, `C:/u/${USERNAME}/g`, `C:\u${USERNAME}\g`, `%APPDATA%\g`, `\\?\C:\g`, `\\.\C:\g`, `//?/C:/g`, `\\localhost\C$\g`, `//localhost/C$/g`, `C:g`, `C:`, `g`, `.\g`, `..\g`, ` C:\g`, `C:\g `, `C:\g x`, `"C:\g"`,
-		`C:\g;x`, `C:\R&D\g`, `C:\` + "\u00e4\u6f22", `C:\g.`, `C:\g`+"\t", `D:\g`, `Z:\g`, `C:\g:x`, `/C/g`, `C:\g#x`, `C:\g\\\h`}
-	for _, cli := range strings.Split(os.Getenv("ZZ_NPMS"), "|") {
-		same, other := 0, 0
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		slots := make(chan bool, 8)
-		for _, extra := range []string{"", `HOME=C:\lab\otherhome`} {
-			for _, name := range []string{"npm_config_prefix", "NPM_CONFIG_PREFIX", "npm_config_globalconfig", "NPM_CONFIG_GLOBALCONFIG", "Npm_Config_Prefix", "PREFIX", "Prefix"} {
-				for _, value := range values {
-					set := append(slices.Clone(kept), name+"="+value)
-					if extra != "" {
-						if name != "npm_config_prefix" && name != "NPM_CONFIG_GLOBALCONFIG" {
-							continue
-						}
-						set = append(set, extra)
-					}
-					wg.Add(1)
-					slots <- true
-					go func() {
-					defer func() { <-slots; wg.Done() }()
-					cmd := exec.Command(node, cli, "config", "get", "globalconfig")
-					cmd.Env = set
-					out, err := cmd.Output()
-					npm := strings.TrimRight(string(out), "\r\n")
-					env := map[string]string{}
-					for _, kv := range set {
-						if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
-							env[k] = v
-						}
-					}
-					got := search.namedGlobals(unix.FromNative(home), ourEnv(env))
-					mu.Lock()
-					defer mu.Unlock()
-					if want := unix.FromNative(npm); err == nil && len(got) == 1 && strings.EqualFold(got[0], want) {
-						same++
-					} else {
-						other++
-						fmt.Printf("  OTHER %s %s=%q: npm %q (%v), sch %q\n", extra, name, value, npm, err, got)
-					}
-					}()
-				}
-			}
-		}
-		wg.Wait()
-		fmt.Printf("GLOBALS %s: %d as npm, %d not\n", cli, same, other)
-	}
-}
+[IO.File]::WriteAllText('C:\lab\f\takeaway.py', @'
+"""Take one change away at a time, and see which test then fails."""
+import re, subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+P, V = "internal/probe/", "internal/verify/"
+probe = ("./internal/probe", "TestNamedGlobals|TestFolderThatSplits|TestEnvBothWays|TestStartsTheFileItself|TestOneSlash|TestToolText")
+verify = ("./internal/verify", "TestPathOfOneShell")
+cases = [
+    ("nothing", None, None, None, (probe, verify)),
+    ("variables of npm not turned back", P + "scripts.go", 'add(strings.TrimPrefix(l, "npm_config_"), unix.Native(env[k]))', 'add(strings.TrimPrefix(l, "npm_config_"), env[k])', (probe,)),
+    ("PREFIX not turned back", P + "scripts.go", 'add("prefix", unix.Native(env["PREFIX"]))', 'add("prefix", env["PREFIX"])', (probe,)),
+    ("filterTrustedDirs without ;", P + "probe.go", "if SplitsPath(h.HostPath()) {", 'if strings.Contains(h.HostPath(), ":") {', (probe,)),
+    ("childPath without ;", V + "shellpath.go", "probe.SplitsPath(f.HostPath)", 'strings.Contains(f.HostPath, ":")', (verify,)),
+    ("childEnv lets ; through", P + "platform_windows.go", "dirs[i] = noDirs //", "_ = noDirs //", (probe,)),
+    ("behind a quote as before", P + "platform_windows.go", "len(entries) > 1 && !quoted)", "len(entries) > 1)", (probe,)),
+    ("only the first copy", V + "shellpath.go", "more = c.pathEntries[i].one", "more = false", (verify,)),
+    ("no line of its own", P + "platform_windows.go", "CmdLine: batchLine(args)", 'CmdLine: ""', (probe,)),
+    ("arguments with signs not in quotes", P + "platform_windows.go", 'if q == a && strings.ContainsAny(a, "&^()") {', "if false {", (probe,)),
+    ("no pair around all", P + "platform_windows.go", 'line := `""` + args[0] + `"`', 'line := `"` + args[0] + `"`', (probe,)),
+    ("only the path counts as odd", P + "platform_windows.go", "odd = odd || !ordinary.MatchString(a)", "", (probe,)),
+]
+for what, file, old, new, runs in cases:
+    if file:
+        f = root / file
+        keep = f.read_bytes()
+        text = keep.decode().replace("\r\n", "\n")
+        if text.count(old) != 1:
+            print("NOT FOUND", what, text.count(old)); continue
+        f.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+    for package, names in runs:
+        p = subprocess.run(["go", "test", "-count=1", "-run", f"^({names})$", package], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        failed = re.findall(r"--- FAIL: (\S+)", p.stdout)
+        print(f"TAKEN AWAY {what}: exit {p.returncode}, failed {failed}", flush=True)
+        if p.returncode and not failed or not file:
+            print((p.stdout + p.stderr)[-900:])
+    if file:
+        f.write_bytes(keep)
 
 '@, $u)
-[IO.File]::WriteAllText('C:\lab\f\zz_here_windows_test.go', @'
-package verify
+[IO.File]::WriteAllText('C:\lab\f\more.py', @'
+"""More sessions with the newer and the older sch, after sessions.py has made its folders and has run apply."""
+import json, os, re, shutil, subprocess, sys
+from pathlib import Path
+NEW, OLD = r"C:\sch\sch.exe", r"C:\sch\older.exe"
+HOME = Path(os.environ["USERPROFILE"])
+drop = re.compile(r"(?i)(npm_|pnpm_|PREFIX$|HOME$)")
+env = {k.upper(): v for k, v in os.environ.items() if not drop.match(k)}
+import winreg
+with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+    i = 0
+    while True:
+        try:
+            n, v, _ = winreg.EnumValue(k, i)
+        except OSError:
+            break
+        i += 1
+        if n.upper() not in ("PATH", "TEMP", "TMP"):
+            env[n] = v
+usual = [d for d in env["PATH"].split(";") if d]
+env["PATH"] = ";".join([str(HOME / "newer/Scripts"), str(HOME / "programs")] + usual)
 
-import (
-	"fmt"
-	"os"
-	"strings"
-	"testing"
 
-	"github.com/echennells/supply-chain-hardening/internal/probe"
-	unix "github.com/echennells/supply-chain-hardening/internal/sys"
-)
+def run(*cmd, cwd=HOME, **more):
+    e = {k: v for k, v in {**env, **more}.items() if v is not None}
+    return subprocess.run(cmd, cwd=cwd, env=e, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
 
-func TestZZHere(t *testing.T) {
-	c, dir := windowsRun(t, nil)
-	c.projects = probe.NewProjectPaths(c.opts.Resolver, c.opts.Home, "/C/none")
-	for _, d := range []string{"a", "clone/.git", "clone/bin"} {
-		if err := os.MkdirAll(unix.Native(dir+"/"+d), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put(t, dir+"/a/git.exe", "MZ a")
-	put(t, dir+"/clone/bin/git.exe", "MZ c")
-	for _, wd := range []string{"/C/none", dir + "/a"} {
-		for _, path := range []string{"clone/bin:a", "a:clone/bin", "a/.:clone/bin"} {
-			c.opts.WorkDir = wd
-			c.env, c.pathEntries, c.cwdPath = map[string]string{"PATH": dir + "/" + strings.ReplaceAll(path, ":", ":"+dir+"/")}, nil, false
-			c.readSessionPath()
-			fmt.Printf("HERE cwd %s, PATH %s: vouched %v\n", strings.TrimPrefix(wd, dir), path, c.pathVouched())
-		}
-	}
-}
+
+def rows(sch, cwd=HOME, **more):
+    p = run(sch, "verify", "--json", cwd=cwd, **more)
+    try:
+        return {r["protection"]: (r["status"], r["detail"]) for r in json.loads(p.stdout)["rows"]}
+    except ValueError:
+        print("NO JSON", p.stdout[-300:], p.stderr[-300:])
+        return {}
+
+
+def differ(a, b, much=230):
+    for n in a:
+        if a[n][0] != b.get(n, ("-",))[0]:
+            print(f"      {n}: {a[n][0]} -> {b.get(n, ('-', ''))[0]}: {b.get(n, ('-', ''))[1][:much]}")
+
+
+base = rows(NEW)
+print("BASE", {n: s for n, (s, _) in base.items()})
+print("== the older one in the same session"); differ(base, rows(OLD))
+
+print("== ordinary lists with quotes")
+quoted = ";".join(f'"{d}"' for d in env["PATH"].split(";"))
+gitdir = str(Path(shutil.which("git")).parent)
+for what, p in (("all in quotes", quoted), ("those with a space in quotes", ";".join(f'"{d}"' if " " in d else d for d in env["PATH"].split(";"))),
+                ("the usual twice in quotes in front", f'"{gitdir}";"{gitdir}";' + env["PATH"]), ("a lone quote at the end", env["PATH"] + '"'), ("a lone quote in the middle", ";".join([env["PATH"].split(";")[0]] + ['C:\\none"'] + env["PATH"].split(";")[1:])),
+                ("empty entries and a space", env["PATH"].replace(";", "; ", 3))):
+    a, b = rows(OLD, PATH=p), rows(NEW, PATH=p)
+    print(f"   {what}: older against base"); differ(base, a)
+    print(f"   {what}: newer against older"); differ(a, b)
+
+print("== tools in folders whose names have signs")
+lab = HOME / "signs"
+lab.mkdir(exist_ok=True)
+plain = None
+glob = r"C:\lab\glob"
+for name in ("plain", "R&D tools", "tools (x86)", "a;b", "a@b", "a%b", "a^b", "a,b", "\u00e4 \u6f22"):
+    link = lab / name
+    try:
+        os.symlink(glob, link, target_is_directory=True)
+    except FileExistsError:
+        pass
+    p = (f'"{link}"' if ";" in name else str(link)) + ";" + env["PATH"]
+    ran = [run(env["COMSPEC"], "/d", "/c", t + " --version", PATH=p).stdout.strip() for t in ("yarn", "pnpm")]
+    a, b = rows(OLD, PATH=p), rows(NEW, PATH=p)
+    if name == "plain":
+        plain = b
+    print(f"   {name}: the Command Prompt has yarn, pnpm {ran}; older against plain"); differ(plain, a)
+    print(f"   {name}: newer against plain"); differ(plain, b)
+
+print("== the working folder is on PATH and has a git, and a project's folder is before it")
+bin_, own = HOME / "repo/bin", HOME / "owngit"
+(HOME / "repo/.git").mkdir(parents=True, exist_ok=True)
+bin_.mkdir(exist_ok=True)
+own.mkdir(exist_ok=True)
+for d in (bin_, own):
+    shutil.copy(r"C:\lab\argv.exe", d / "git.exe")
+p = f"{bin_};{own};" + env["PATH"]
+for cwd in (HOME, own):
+    ps = run("powershell", "-NoProfile", "-Command", "(Get-Command git).Source", cwd=cwd, PATH=p).stdout.strip()
+    cmd = run(env["COMSPEC"], "/d", "/c", "for %i in (git.exe) do @echo %~$PATH:i", cwd=cwd, PATH=p).stdout.strip()
+    print(f"   in {cwd}: PowerShell starts {ps}; older:"); differ(base, rows(OLD, cwd=cwd, PATH=p))
+    print("      newer:"); differ(base, rows(NEW, cwd=cwd, PATH=p))
+
+print("== an npm that sch does not start, and a prefix in the environment")
+root = Path(r"C:\opentools")
+shutil.copytree(r"C:\lab\npm10", root, dirs_exist_ok=True)
+run("icacls", str(root), "/grant", "*S-1-5-11:(OI)(CI)M")
+g = HOME / "g"
+(g / "etc").mkdir(parents=True, exist_ok=True)
+(g / "etc/npmrc").write_text("ignore-scripts=true\n")
+for more in ({}, {"npm_config_prefix": str(g)}, {"NPM_CONFIG_PREFIX": "~\\g"}, {"NPM_CONFIG_GLOBALCONFIG": str(g / "etc/npmrc")}, {"PREFIX": str(g)}):
+    p = str(root) + ";" + ";".join(d for d in usual if not (Path(d) / "npm.cmd").exists())
+    for sch in (OLD, NEW):
+        out = run(sch, "preflight", PATH=p, **more)
+        said = [l for l in (out.stdout + out.stderr).splitlines() if "ignore-scripts" in l or "script block" in l.lower()]
+        print("  ", more, Path(sch).name, out.returncode, *[l[:330] for l in said], sep="\n      ")
 
 '@, $u)
 [IO.File]::WriteAllText('C:\lab\f\argv.go', @'
@@ -789,35 +710,25 @@ diff --git a/tests/windows/sessions.py b/tests/windows/sessions.py
 
 '@, $u)
 $src = (Get-Location).Path
-"in $src, $(go version)"
+"in $src"
 Copy-Item $src C:\new -Recurse
 Copy-Item $src C:\old -Recurse
 Remove-Item C:\old\.git, C:\new\.git -Recurse -Force -ErrorAction Ignore
 python -B C:\lab\f\older.py C:\old C:\lab\f\older.patch; "older: $LASTEXITCODE"
 go build -o C:\lab\argv.exe C:\lab\f\argv.go
-$npm = (Get-Command npm.cmd).Source
-"npm $npm"
-npm install -g --no-audit --no-fund --loglevel=error --prefix C:\lab\npm12 npm@12.2.3 | Out-Host
+$env:CGO_ENABLED = '0'
+Set-Location C:\old; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\older.exe ./cmd/sch; "older sch $LASTEXITCODE"
+$job = Start-Job { Set-Location C:\new; python -B C:\lab\f\takeaway.py C:\new 2>&1 }
 npm install -g --no-audit --no-fund --loglevel=error --prefix C:\lab\npm10 npm@10.9.4 | Out-Host
 npm install -g --no-audit --no-fund --loglevel=error --prefix C:\lab\glob pnpm@11.29.1 yarn@1.22.22 | Out-Host
-$tools = @($npm, 'C:\lab\npm12\npm.cmd', 'C:\lab\glob\pnpm.cmd', 'C:\lab\glob\yarn.cmd')
-foreach ($n in 'bundle.bat', 'composer.bat', 'gradle.bat', 'mvn.cmd') { $c = Get-Command $n -ErrorAction Ignore; if ($c) { $tools += $c.Source } else { "no $n" } }
-$env:ZZ_TOOLS = $tools -join '|'
-$env:ZZ_NPMS = 'C:\lab\npm12\node_modules\npm\bin\npm-cli.js|C:\lab\npm10\node_modules\npm\bin\npm-cli.js'
-foreach ($tree in 'old', 'new') {
-  Copy-Item C:\lab\f\zz_start_windows_test.go C:\$tree\internal\probe\
-  Copy-Item C:\lab\f\zz_here_windows_test.go C:\$tree\internal\verify\
-  Set-Location C:\$tree
-  "######## $tree $(Get-Date -Format HH:mm:ss)"
-  go test -count=1 -v -run 'TestZZLines|TestZZRealTools' ./internal/probe 2>&1 | Out-Host
-  go test -count=1 -v -run 'TestZZHere' ./internal/verify 2>&1 | Out-Host
-  "$(Get-Date -Format HH:mm:ss)"
-}
-foreach ($tree in 'new', 'old') {
-  Set-Location C:\$tree
-  "######## names, $tree $(Get-Date -Format HH:mm:ss)"
-  if ($tree -eq 'old') { $env:ZZ_NPMS = 'C:\lab\npm12\node_modules\npm\bin\npm-cli.js' }
-  go test -count=1 -v -run 'TestZZGlobals' ./internal/probe 2>&1 | Out-Host
-}
+Set-Location $src
+$env:PYTHONUTF8 = '1'
+"######## folders $(Get-Date -Format HH:mm:ss)"
+python -B tests/windows/sessions.py C:\sch\sch.exe folders 2>&1 | Out-Host
+"######## more $(Get-Date -Format HH:mm:ss)"
+python -B C:\lab\f\more.py 2>&1 | Out-Host
+"######## one change taken away at a time $(Get-Date -Format HH:mm:ss)"
+Wait-Job $job -Timeout 900 | Out-Null
+Receive-Job $job | Out-Host
 Get-Date -Format HH:mm:ss
 exit 0
