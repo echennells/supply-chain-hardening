@@ -2139,9 +2139,14 @@ EOF
   pnpm_says 12.31.0 false 2880
   run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
+  # Its scripts are blocked. It has no waiting period, before 10.16 no pnpm has.
+  [[ "$(pnpm_row 'age gate')" == "GAP "*"names pnpm 9.15.9"*"no waiting period"* ]] || { echo "$output" | grep pnpm; false; }
   sed -i.old 's/^ignore-scripts=.*/ignore-scripts=false/' "$PNPM_DIR/rc"
   run verify_sourced --emit=plain
   [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"names pnpm 9.15.9"* ]] || { echo "$output" | grep pnpm; false; }
+  echo '{"packageManager": "pnpm@10.20.0"}' > "$w/package.json"
+  run verify_sourced --emit=plain
+  [[ "$(pnpm_row 'age gate')" == "OK "* ]] || { echo "$output" | grep pnpm; false; }
 }
 
 # npm_12 <version> <dangerously-allow-all-scripts>: an npm that knows the settings, with

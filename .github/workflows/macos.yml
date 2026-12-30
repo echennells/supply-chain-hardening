@@ -1,0 +1,116 @@
+name: macOS
+
+# The Action on real Macs, judged by what it stops. Until this job, nothing in CI
+# ran the Action itself on macOS: only the host-side tests did, mostly against
+# stubs. harden.sh wrote pnpm's config where pnpm on macOS never looks, every
+# check said it had been applied, and a package's postinstall ran (issue 48).
+#
+# Each attack must FIRE before the Action and be blocked after it, by the control
+# that is meant to block it (tests/macos/attacks.sh). An attack that Maven Central's
+# rate limit (429) kept from running is "not tested": a warning, never a pass.
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'v3/**', 'windows/try']
+    paths:
+      - 'action/**'
+      - 'files/**'
+      - 'tests/macos/**'
+      - 'tests/lib/**'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths:
+      - 'action/**'
+      - 'files/**'
+      - 'tests/macos/**'
+      - 'tests/lib/**'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  attacks:
+    name: "real attacks (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon and Intel.
+        runner: [macos-15, macos-15-intel]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install missing tools from verified Intel binaries
+        if: matrix.runner == 'macos-15-intel'
+        run: bash tests/macos/intel-tools.sh
+
+      - name: The tools the image does not have # zizmor: ignore[adhoc-packages] -- pinned pnpm test subjects, scripts disabled
+        run: |
+          set -euo pipefail
+          for t in deno uv composer; do command -v "$t" >/dev/null || brew install -q "$t"; done
+          command -v bun >/dev/null || brew install -q oven-sh/bun/bun
+          # A go older than the newest release, which the toolchain attack names: the oldest
+          # in the image's tool cache, not the one Homebrew would install.
+          if ! command -v go >/dev/null; then
+            gobin=$(ls -d "${RUNNER_TOOL_CACHE:-/nonexistent}"/go/*/*/bin 2>/dev/null | sort -V | head -1 || true)
+            if [ -z "$gobin" ]; then brew install -q go@1.26; gobin="$(brew --prefix)/opt/go@1.26/bin"; fi
+            echo "$gobin" >> "$GITHUB_PATH"; export PATH="$gobin:$PATH"
+          fi
+          # Two pnpm majors, each in a directory of its own: they read different
+          # files. Pinned, so a red run is about this repo.
+          npm install -g --silent --ignore-scripts --prefix "$RUNNER_TEMP/pnpm10" pnpm@10.34.9
+          npm install -g --silent --ignore-scripts --prefix "$RUNNER_TEMP/pnpm11" pnpm@11.29.0
+          echo "PNPM10=$RUNNER_TEMP/pnpm10/bin" >> "$GITHUB_ENV"
+          echo "PNPM11=$RUNNER_TEMP/pnpm11/bin" >> "$GITHUB_ENV"
+          echo "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-<unset>}"
+          for t in node npm yarn bun deno uv python3 pip3 composer php cargo bundle gem go dotnet mvn gradle; do
+            printf '%-9s %s\n' "$t" "$(command -v "$t" || echo absent)"
+          done
+
+      - name: Every attack fires on the unhardened machine (the control)
+        run: tests/macos/attacks.sh before
+
+      - name: What works before
+        run: |
+          tests/macos/normal-use.sh before "$RUNNER_TEMP/normal"
+          tests/macos/root-owned.sh before "$RUNNER_TEMP/root-owned"
+
+      - uses: ./action
+        id: harden
+
+      - name: Every attack is blocked after the Action
+        if: always() && steps.harden.outcome == 'success'
+        run: tests/macos/attacks.sh after
+
+      - name: What worked before still works
+        if: always() && steps.harden.outcome == 'success'
+        run: tests/macos/normal-use.sh after "$RUNNER_TEMP/normal"
+
+      - name: No root-owned file was left in HOME
+        if: always() && steps.harden.outcome == 'success'
+        run: tests/macos/root-owned.sh after "$RUNNER_TEMP/root-owned"
+
+      - name: The verifier agrees, and pnpm's rows are what pnpm says
+        if: always() && steps.harden.outcome == 'success'
+        run: |
+          set -uo pipefail
+          export PATH="$PNPM11:$PATH"
+          # A directory with a Cargo.lock: without one the cargo age row is a gap (no
+          # backend is installed here, and its fallback, --locked, needs a lockfile).
+          mkdir -p "$RUNNER_TEMP/crate" && cd "$RUNNER_TEMP/crate" && : > Cargo.lock
+          rc=0
+          "$GITHUB_WORKSPACE/action/verify.sh" --fail-on=config > "$RUNNER_TEMP/verify.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/verify.txt"
+          grep -qE '^OK +PARSED +pnpm lifecycle scripts blocked' "$RUNNER_TEMP/verify.txt" \
+            || { echo "::error::the verifier does not say that pnpm asks the project"; exit 1; }
+          grep -qE '^OK +PARSED +pnpm age gate' "$RUNNER_TEMP/verify.txt" \
+            || { echo "::error::pnpm does not report our age gate"; exit 1; }
+          [ "$rc" -eq 0 ] || { echo "::error::the verifier found a gap a re-run could close"; exit 1; }

@@ -1048,8 +1048,9 @@ else
     pns=$(scv_pnpm_get ignore-scripts)
     pnproj=$(scv_pnpm_project "$pnv")
     pnpv=$(printf '%s' "$pnproj" | cut -f2); pnpf=$(printf '%s' "$pnproj" | cut -f3-)
+    pnnamed=""
     case "$pnproj" in
-      names*) if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""; else pns=named; fi ;;
+      names*) pnnamed=$pnpv; if scv_pnpm_old_blocked "$pnv" "$pns"; then pnproj=""; else pns=named; fi ;;
     esac
     case "$pns" in
       named)
@@ -1083,6 +1084,9 @@ else
     if [ "$pnM" -lt 10 ] 2>/dev/null || { [ "$pnM" = 10 ] && [ "$pnm" -lt 16 ] 2>/dev/null; }; then
       scv_toolchain_gap pnpm.age-gate FUNCTIONAL "pnpm age gate" \
         "pnpm $pnv does NOT implement minimumReleaseAge (added in pnpm 10.16.0): it prints the key back ('${pna:-<nothing>}') and enforces nothing. Only a pnpm upgrade closes this$(scv_where_cmd pnpm)"
+    elif [ -n "$pnnamed" ] && ! scv_ver_ge "$pnnamed" 10.16; then
+      scv_toolchain_gap pnpm.age-gate PARSED "pnpm age gate" \
+        "$pnpf names pnpm $pnnamed, which pnpm $pnv starts in its place, and which has no waiting period (added in pnpm 10.16.0). Only a newer pnpm in that file closes this"
     else
       case "$pna" in
         ''|undefined|null)
