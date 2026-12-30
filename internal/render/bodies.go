@@ -143,10 +143,20 @@ const gradleInit = `// Managed by ansible-supply-chain-security
 // buildscript{}, pluginManagement{} or an ivy{} block was accepted while
 // only a project maven{} http repo was refused. Ivy repos are now covered
 // alongside Maven (the old check matched MavenArtifactRepository only).
+// A Maven repository on https can name other addresses for the files
+// themselves: artifactUrls (MEASURED, gradle 8.14 and 9.1).
 def rejectHttp = { repo ->
-    if ((repo instanceof MavenArtifactRepository || repo instanceof IvyArtifactRepository)
-            && repo.url != null && repo.url.scheme == 'http') {
-        throw new GradleException("Insecure HTTP repository blocked: ${repo.url}")
+    def urls = []
+    if (repo instanceof MavenArtifactRepository || repo instanceof IvyArtifactRepository) {
+        urls << repo.url
+    }
+    if (repo instanceof MavenArtifactRepository) {
+        urls.addAll(repo.artifactUrls)
+    }
+    urls.each { url ->
+        if ('http'.equalsIgnoreCase(url?.scheme)) {
+            throw new GradleException("Insecure HTTP repository blocked: ${url}")
+        }
     }
 }
 

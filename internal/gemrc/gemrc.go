@@ -26,7 +26,8 @@ const NotAdded = "sch cannot tell where to add :cooldown: in this file, so it st
 // that is on the same line.
 var key = regexp.MustCompile(`^(?:(:?[A-Za-z0-9_][A-Za-z0-9_./-]*)|"([^"\\]*)"|'([^']*)')[ \t]*:(?:[ \t]+(.*))?$`)
 
-// read finds the last waiting period of a file. plain: the file is one mapping
+// read finds the last waiting period of a file, as RubyGems does: it has a
+// reader of its own, which is not Ruby's YAML (MEASURED, 4.1.4). plain: the file is one mapping
 // in block form, so a line at its end adds a key.
 func read(data []byte) (value string, set, plain bool) {
 	if !utf8.Valid(data) || bytes.ContainsRune(data, 0) || bytes.HasPrefix(data, []byte("\ufeff")) {
@@ -74,17 +75,15 @@ func Days(data []byte) int {
 	return n
 }
 
+// added is what an earlier Merge wrote. An editor can have changed the line ends.
+var added = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(Header) + `\r?\n:cooldown: [^\n]*\n?`)
+
 // Merge returns existing with the waiting period of ours (File) at its end, and
 // why it added nothing, if so. A line that sch added earlier is replaced.
 func Merge(existing, ours []byte) (merged []byte, why string) {
 	rest := existing
-	if at := bytes.Index(existing, []byte(Header+"\n:cooldown: ")); at == 0 || at > 0 && existing[at-1] == '\n' {
-		line := at + len(Header) + 1
-		end := bytes.IndexByte(existing[line:], '\n')
-		if end < 0 {
-			end = len(existing) - line - 1
-		}
-		rest = append(append([]byte{}, existing[:at]...), existing[line+end+1:]...)
+	if at := added.FindIndex(existing); at != nil {
+		rest = append(append([]byte{}, existing[:at[0]]...), existing[at[1]:]...)
 	}
 	_, set, plain := read(rest)
 	switch {

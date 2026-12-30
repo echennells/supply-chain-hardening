@@ -1,7 +1,8 @@
 name: 'Supply Chain Hardening'
 description: >-
-  Block malicious package installs in CI at the package-manager layer. Sets
-  ignore-scripts, minimum-release-age (cooldown), wheels-only, and related
+  Block malicious package installs in CI at the package-manager layer.
+  Install scripts run only for packages your project approves, new releases
+  wait (cooldown), Python packages come as wheels only, and related
   defenses for 14 ecosystems (npm, pnpm, yarn, bun, deno, pip, uv, cargo,
   go, composer, bundler, maven, gradle, nuget). Defenses apply to every
   step after this action runs.
@@ -42,14 +43,14 @@ inputs:
 
       Off by default deliberately. The config layer works offline and cannot
       fail open; this one is a network dependency on a third-party service
-      and needs Node 20+. sfw downloads its firewall binary (about 137 MB;
-      measured 79 s on first use) from GitHub, through an unauthenticated API
-      call that shares the runner IP's rate limit. The action does that
-      download during hardening. If it fails, the action downloads a pinned
-      release of the same binary from its release URL and checks its SHA-256.
-      If that fails too, sfw is set aside, npm is left unwrapped, a warning is
-      printed and the `sfw-installed` output is false, so the job builds
-      unfiltered and says so. Once sfw is running, an
+      and needs Node 20+. During hardening the action downloads one pinned
+      release of sfw's firewall binary (about 137 MB) from GitHub and checks
+      its SHA-256. sfw does not get to fetch a newer one: that would be the
+      latest release, whatever its age. If the download fails, or the platform
+      has no pin (Linux and macOS on x64 and arm64 have one), sfw is set
+      aside, npm is left unwrapped, a warning is printed and the
+      `sfw-installed` output is false, so the job builds unfiltered and says
+      so. Once sfw is running, an
       unreachable Socket API fails the install rather than letting it through
       unfiltered (measured with sfw-free 1.16.0). That is the right trade for
       a security-critical pipeline and the wrong one for every build in a busy
@@ -82,11 +83,29 @@ inputs:
   pnpm_built_dependencies:
     description: >-
       Comma-separated allowlist of package names whose build scripts ARE
-      allowed to run. Takes effect on pnpm 10 (`only-built-dependencies`).
-      pnpm 11+ has no global build allowlist: there the input only stops
-      the action blocking all scripts, and the packages must be listed as
-      `allowBuilds` in the project's pnpm-workspace.yaml (the action warns).
-      Default empty = block all build scripts via `ignore-scripts=true`.
+      allowed to run, for pnpm 10 (`only-built-dependencies`). You do not
+      need it if the project names them itself, which works from pnpm 10.26:
+      `pnpm.onlyBuiltDependencies` in package.json, or for pnpm 11+
+      `allowBuilds` in pnpm-workspace.yaml. pnpm 11+ reads only that. pnpm 10
+      also obeys npm's script block, which stays with npm 11 and older: the
+      action warns if this input has no effect for that reason.
+    required: false
+    default: ''
+  python_source_packages:
+    description: >-
+      Comma-separated names of Python packages that pip and uv may build from
+      source, which runs the package's own build code (setup.py). All others
+      must come as a wheel. Default empty = none.
+    required: false
+    default: ''
+  upgrade_tools:
+    description: >-
+      Replace npm, pip or both (`npm,pip`) if the one on the runner is too old
+      to know the wait for young releases: npm before 11.10, pip before 26.0.
+      Installs a pinned release (npm 11.21.3, pip 26.3.1) after a check of its
+      SHA-256. For pip this includes the one that `python3 -m venv` puts into
+      a new virtual environment. Run your setup steps first. Default empty =
+      no tool is replaced, and the action warns about old ones.
     required: false
     default: ''
   composer_allow_plugins:
@@ -180,6 +199,8 @@ runs:
         WRITE_ETC: ${{ inputs.write_etc }}
         COMPOSER_ALLOW_PLUGINS: ${{ inputs.composer_allow_plugins }}
         PNPM_BUILT_DEPENDENCIES: ${{ inputs.pnpm_built_dependencies }}
+        PYTHON_SOURCE_PACKAGES: ${{ inputs.python_source_packages }}
+        UPGRADE_TOOLS: ${{ inputs.upgrade_tools }}
         INSTALL_CARGO_COOLDOWN: ${{ inputs.install_cargo_cooldown }}
         CARGO_SOCKET_FIREWALL: ${{ inputs.cargo_socket_firewall }}
         # The script auto-detects GitHub from $GITHUB_ACTIONS; pinning it

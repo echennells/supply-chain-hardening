@@ -92,12 +92,14 @@ not know. They name up to three: `Python's start files can change this: a.pth,
 b.pth`. Read such a file. `python3 -m site` shows the folders, and `python3 -m
 pip config list` shows the settings with the start files, which it runs.
 
-These change nothing in pip, and sch knows them by their content:
+These change nothing in pip, and sch knows them by their content. It does not read
+the modules that they load, only where Python takes them from:
 
 - the `sitecustomize.py` of Debian and Ubuntu, and Fedora's `abrt3.pth`
 - `_virtualenv.pth`, and coverage's `a1_coverage.pth`
 - the lines that setuptools writes for `distutils`, for namespace packages, and for
-  an editable install that has no `pip`, `sitecustomize` or `usercustomize`
+  an editable install that has no `pip`, `sitecustomize`, `usercustomize` or module
+  that another of these files loads
 - a `.pth` file that only adds folders without a `sitecustomize` or `usercustomize`,
   and without a pip that Python would find first
 
@@ -106,9 +108,9 @@ Homebrew's `sitecustomize.py` is the exception that sch runs. It is a part of
 Homebrew's Python and changes where that Python looks, for example to
 `/opt/homebrew/lib/python3.14/site-packages`. So if the library of Python has that
 file, sch asks for the folders a second time and lets Python run it first. sch
-does so only if the file has Homebrew's first line, imports nothing but `os`, `re`,
-`site` and `sys`, and does not mention pip. Otherwise it is a file that sch does
-not know.
+does so only if the file is, apart from folders and version numbers, one that
+Homebrew has published by December 2026. Otherwise it is a file that sch does not
+know.
 
 A pip that Python finds only through a start file is not found, and the rows say
 so.

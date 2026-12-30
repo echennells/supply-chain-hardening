@@ -56,10 +56,6 @@ import (
 // version is set at release time with -ldflags "-X main.version=...".
 var version = "dev"
 
-// wrappersReady: the wrappers' tool logic is step 4. Until then root-apply
-// refuses to install them on a host (tests exercise the mechanism directly).
-const wrappersReady = false
-
 // Managed header lines carried by unsigned per-user files so re-applies
 // converge cleanly when --release-age-hours changes without overwriting foreign files.
 const (
@@ -84,12 +80,26 @@ func main() {
 
 // mainWith is main: first, nothing this process inherited may reach a child
 // it starts (M2), then the command.
+//
+// A wrapper and sch exec run no tool of their own. They become the one program
+// that the person asked for, and it gets what they inherited: a pipe, the
+// sockets of a service, a job server. Both refuse root.
 func mainWith(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if err := proc.SanitizeFDs(); err != nil {
-		fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
-		return 1
+	if !becomesAnother(args) {
+		if err := proc.SanitizeFDs(); err != nil {
+			fmt.Fprintln(stderr, "sch: inherited descriptors cannot be closed on exec: "+err.Error())
+			return 1
+		}
 	}
 	return run(args, stdin, written(stdout), written(stderr))
+}
+
+func becomesAnother(args []string) bool {
+	if len(args) == 0 || unix.Geteuid() == 0 {
+		return false
+	}
+	_, wrapped := wrapper.Name(args[0])
+	return wrapped || len(args) > 1 && args[1] == "exec"
 }
 
 func defaultNowUTC() time.Time { return time.Now().UTC() }
@@ -120,7 +130,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		argv0 = args[0]
 	}
 	if name, ok := wrapper.Name(argv0); ok {
-		return wrapper.Run(name, args[1:], stderr)
+		self, _ := selfPath()
+		return wrapper.Run(name, args[1:], self, probe.UserWorkDir(), probe.UserEnv(), stderr)
 	}
 	if base := calledAs(argv0); !schName.MatchString(base) {
 		// I1: a link or copy under some other name must not become the CLI.
@@ -185,6 +196,8 @@ func command(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[1] {
+	case "exec":
+		return cmdExec(args[2:], stderr)
 	case "version":
 		fmt.Fprintln(stdout, versionLine())
 		return 0
@@ -213,6 +226,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: sch <command>
 
   version      print the version
+  exec -- COMMAND [ARG...]  run with verified personal wrappers first on PATH (non-root only)
   preflight    both halves as a dry run; sch writes nothing (the tools it asks their version run as you)
   apply        harden: your own files as you, then the root half through sudo
   verify       check what package-manager protections are actually enforcing right now
@@ -225,7 +239,11 @@ apply and preflight take:
   --env-layer                   write the env layer (default true): /etc/profile.d/supply-chain-hardening.sh
                                 and /etc/environment; on macOS a block in /etc/zshenv, which only zsh reads
   --podman                      write /etc/containers/policy.json and registries.conf
-  --agent-host                  system-wide defaults for dedicated agent hosts (PYTHONSAFEPATH, UV_EXCLUDE_NEWER)
+  --wrappers                    install personal PATH wrappers in ~/.sch/bin (Linux and macOS, non-root)
+  --intel=sfw                   enable wrappers and route npm and Cargo fetches through an installed sfw
+  --wrappers --intel=none       turn off Socket filtering while keeping personal wrappers
+  --agent-host                  system PYTHONSAFEPATH and UV_EXCLUDE_NEWER, plus personal wrappers for the caller
+  --wrappers=false              skip wrapper installation or refresh, including on an agent host
   --python-safe-path            override PYTHONSAFEPATH=1 in the env layer (bool)
   --uv-exclude-newer-env        override UV_EXCLUDE_NEWER in the env layer (bool)
   --fixed-cutoff                your uv.toml and pip.conf get the wait as a date, which only the next apply
@@ -303,6 +321,9 @@ func (o optBool) Set(s string) error {
 }
 
 type flags struct {
+	wrappers                 bool
+	autoWrappers             bool // the agent default can skip a host with no eligible tools
+	intel                    string
 	scopes                   *sharedFiles
 	unread                   map[string]bool // files that no tool reads in this session (plan.Step.Unread)
 	opts                     root.Options
@@ -331,13 +352,14 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 	fs.IntVar(&f.opts.ReleaseAgeHours, "release-age-hours", 48, "the release window in hours")
 	fs.BoolVar(&f.opts.EnvLayer, "env-layer", true, envLayerUsage)
 	fs.BoolVar(&f.opts.Podman, "podman", false, "write /etc/containers/policy.json and registries.conf")
-	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide defaults for dedicated agent hosts")
+	fs.BoolVar(&f.opts.AgentHost, "agent-host", false, "system-wide environment and personal wrappers for dedicated agent hosts")
 	fs.Var(optBool{&f.opts.PythonSafePath}, "python-safe-path", "export PYTHONSAFEPATH=1 in the env layer")
 	fs.Var(optBool{&f.opts.UVExcludeNewerEnv}, "uv-exclude-newer-env", "export UV_EXCLUDE_NEWER in the env layer")
 	fs.BoolVar(&f.pnpmRCBlockExoticSubdeps, "pnpm-block-exotic-subdeps", false, "write block-exotic-subdeps=true to pnpm rc")
 	fs.BoolVar(&f.opts.BlockSourceBuilds, "block-source-builds", false, "have pip and uv refuse packages that they would build from source")
 	fs.BoolVar(&f.fixedCutoff, "fixed-cutoff", false, "write the wait of uv and pip as a date in your own files")
-	fs.BoolVar(&f.opts.Wrappers, "wrappers", false, "install wrappers (not built yet)")
+	fs.BoolVar(&f.wrappers, "wrappers", false, "install personal PATH wrappers")
+	fs.StringVar(&f.intel, "intel", "", "none or sfw (requires Socket Firewall)")
 	fs.Var(&accept, "accept-overwrite", "let root replace this file after a 0600 copy")
 	fs.BoolVar(&f.acceptUserOverwrite, "accept-user-overwrite", false, "let the user half replace foreign user configs after a 0600 copy")
 	fs.StringVar(&f.planPath, "plan", "", "your files from this plan (- for stdin)")
@@ -350,11 +372,15 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 		return f, false
 	}
 	explicitEnvLayer := false
-	fs.Visit(func(fl *flag.Flag) { explicitEnvLayer = explicitEnvLayer || fl.Name == "env-layer" })
+	var explicitIntel, explicitWrappers bool
+	fs.Visit(func(fl *flag.Flag) {
+		explicitEnvLayer = explicitEnvLayer || fl.Name == "env-layer"
+		explicitIntel = explicitIntel || fl.Name == "intel"
+		explicitWrappers = explicitWrappers || fl.Name == "wrappers"
+	})
 	f.opts.AcceptOverwrite = accept
-	// POL1-7: --agent-host, --python-safe-path and --uv-exclude-newer-env
-	// only add variables to the env layer; with none written they would be
-	// accepted and do nothing.
+	// POL1-7: the Python and uv exports require the environment layer,
+	// independent of whether the personal wrappers are selected.
 	if v := f.opts.EnvOnlyVars(); len(v) > 0 && (!f.opts.EnvLayer || f.personal()) {
 		why := "--env-layer=false"
 		switch {
@@ -380,8 +406,31 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 		fmt.Fprintln(stderr, "sch "+name+": "+err.Error())
 		return f, false
 	}
-	if f.opts.Wrappers && !wrappersReady {
-		fmt.Fprintln(stderr, "sch "+name+": --wrappers: the wrappers are not built yet (step 4); refusing")
+	if explicitIntel && f.intel != "sfw" && f.intel != "none" {
+		fmt.Fprintln(stderr, "sch: --intel must be none or sfw")
+		return f, false
+	}
+	// Agent defaults only affect this account. Never send a wrapper request
+	// to the root helper, or derive an opt-in to an external service.
+	if explicitWrappers && !f.wrappers && f.intel == "sfw" {
+		fmt.Fprintln(stderr, "sch: --intel=sfw conflicts with --wrappers=false")
+		return f, false
+	}
+	f.autoWrappers = f.opts.AgentHost && !explicitWrappers && f.intel != "sfw" && unix.Geteuid() != 0 && !onWindows
+	f.wrappers = f.wrappers || f.autoWrappers || f.intel == "sfw"
+	if f.wrappers && onWindows {
+		fmt.Fprintln(stderr, "sch "+name+": --wrappers and --intel=sfw: not on Windows")
+		return f, false
+	}
+	if f.intel == "none" && !f.wrappers {
+		fmt.Fprintln(stderr, "sch: use --wrappers --intel=none to disable Socket filtering")
+		return f, false
+	}
+	if f.wrappers && (unix.Geteuid() == 0 || f.planPath != "" || f.opts.SkipRefused) {
+		fmt.Fprintln(stderr, "sch: personal wrappers require an ordinary user, the built-in plan and no --skip-refused")
+		if f.autoWrappers {
+			fmt.Fprintln(stderr, "sch: use --wrappers=false to skip the agent host's personal wrappers")
+		}
 		return f, false
 	}
 	return f, true
@@ -1308,7 +1357,7 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 			d := missing[i]
 			seenDirs[d] = true
 			mode := "0755"
-			if d == filepath.Join(home, ".config") || (allowDir(pr.XDGConfigHome) && d == pr.XDGConfigHome) {
+			if d == filepath.Join(home, ".sch") || d == wrapper.Dir(home) || d == filepath.Join(home, ".config") || (allowDir(pr.XDGConfigHome) && d == pr.XDGConfigHome) {
 				// XR1-1: the XDG base directory spec asks for 0700 on
 				// $XDG_CONFIG_HOME, which holds the per-user record.
 				mode = "0700"
@@ -1693,7 +1742,16 @@ func buildUserPlan(r *trust.Resolver, pol trust.Policy, uid, gid int, home, jvmH
 		configNotes = append(configNotes, "no settings for "+strings.Join(away, ", ")+": APPDATA or LOCALAPPDATA is no folder on a drive of this machine, and sch does not write to a network share yet")
 	}
 
+	extra, wrapperNotes, err := wrapperPlan(r, pol, home, own, f, pr)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, s := range extra {
+		ensureParent(s.Dest)
+		steps = append(steps, s)
+	}
 	notes := append(jvmNotes, probe.SkippedProtections(settings, pr)...)
+	notes = append(notes, wrapperNotes...)
 	notes = append(notes, configNotes...)
 	if uid == 0 {
 		// DECISION FOR ERIC (S3C2-9, D8): v2 run as root asks npm its version
@@ -2109,8 +2167,8 @@ func cmdRootApply(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "sch root-apply: "+err.Error())
 		return 2
 	}
-	if o.Wrappers && !wrappersReady {
-		fmt.Fprintln(stderr, "sch root-apply: wrappers are not built yet (step 4); refusing")
+	if o.Wrappers {
+		fmt.Fprintln(stderr, "sch root-apply: wrappers are personal only; refusing to replace system tools")
 		return 2
 	}
 	r, err := newResolver()

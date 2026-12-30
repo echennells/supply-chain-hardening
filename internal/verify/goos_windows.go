@@ -15,3 +15,8 @@ const goosWindows = true
 const pipConf, pythonCmd, envBin = "pip.ini", "python", "Scripts"
 
 const composerSkipNeeds = "sch does not set variables on Windows"
+
+const (
+	orWrapper     = ""
+	wrapperAdvice = "sch has no wrappers on Windows."
+)

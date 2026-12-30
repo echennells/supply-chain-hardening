@@ -161,7 +161,7 @@ check(p.returncode == 0, "apply ends well")
 base = rows()
 show(base)
 # What sch cannot give on Windows, or not to these versions.
-expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|[Ww]rapper checks|none of the 10 variables", r["detail"])}
+expected = {n for n, r in base.items() if r["status"] == "GAP" and re.search(r"not active in this shell|does NOT implement|lacks|needs|ignores|has no waiting period|sch has no wrappers|none of the [0-9]+ variables", r["detail"])}
 gaps = [n for n, r in base.items() if r["status"] == "GAP" and n not in expected]
 print("gaps that this version or Windows explains:", "; ".join(sorted(expected)))
 check(not gaps, "no gap after apply " + ", ".join(gaps))

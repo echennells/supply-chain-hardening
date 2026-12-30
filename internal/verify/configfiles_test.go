@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +50,14 @@ func gapClass(t *testing.T, rep Report, protection string) string {
 // so a good one is WEAK.
 func TestCargoWait(t *testing.T) {
 	const good = "[registry]\nglobal-min-publish-age = \"48 hours\"\n"
+	const off = "[resolver]\nincompatible-publish-age = \"allow\"\n"
+	const long = "[x]\ny = \"\"\"\na\n\"\"\"\n"
+	wait := map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "48 hours"}
+	with := func(k, v string) map[string]string {
+		env := maps.Clone(wait)
+		env[k] = v
+		return env
+	}
 	for _, tc := range []struct {
 		name, version, file, body string
 		env                       map[string]string
@@ -65,6 +74,22 @@ func TestCargoWait(t *testing.T) {
 		{"the variable", "1.100.0", "", "", map[string]string{"CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE": "48 hours"}, StatusWEAK, "", "CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE sets a wait of 48h"},
 		{"switched off", "1.100.0", "config.toml", good + "[resolver]\nincompatible-publish-age = \"allow\"\n", nil, StatusGAP, ClassConfig, "turns the wait off"},
 		{"one registry", "1.100.0", "config.toml", good + "[registries.crates-io]\nmin-publish-age = \"0\"\n", nil, StatusGAP, ClassConfig, "for one registry"},
+		{"a byte order mark", "1.100.0", "config.toml", "\ufeff" + good, nil, StatusWEAK, "", "sets a wait of 48h"},
+		{"switched off after a byte order mark", "1.100.0", "config.toml", "\ufeff" + off, wait, StatusGAP, ClassConfig, "turns the wait off"},
+		{"switched off in a file with a long string", "1.100.0", "config.toml", long + off, wait, StatusGAP, ClassConfig, "cannot tell"},
+		{"one registry with an escape", "1.100.0", "config.toml", good + "[registries.crates-io]\n\"min-publish-ag\\u0065\" = \"0\"\n", nil, StatusGAP, ClassConfig, "an escape"},
+		{"one registry in one line with an escape", "1.100.0", "config.toml", good + "registries = {crates-io = {\"min-publish-ag\\x65\" = \"0\"}}\n", nil, StatusGAP, ClassConfig, "an escape"},
+		{"escapes that name no setting", "1.100.0", "config.toml", good + "[target.x]\nlinker = \"C:\\\\users\\\\x\"\nar = \"\\u00e9\"\n", nil, StatusWEAK, "", "a wait of 48h"},
+		{"switched off with an escape", "1.100.0", "config.toml", "[resolver]\nincompatible-publish-age = \"\\u0061llow\"\n", wait, StatusGAP, ClassConfig, "cannot tell"},
+		{"switched off in an escaped table", "1.100.0", "config.toml", "[\"res\\u006flver\"]\nincompatible-publish-age = \"allow\"\n", wait, StatusGAP, ClassConfig, "an escape"},
+		{"switched off in one line", "1.100.0", "config.toml", "resolver = {incompatible-publish-age = \"allow\"}\n", wait, StatusGAP, ClassConfig, "turns the wait off"},
+		{"switched off with a dot", "1.100.0", "config.toml", "resolver.incompatible-publish-age = \"allow\"\n", wait, StatusGAP, ClassConfig, "turns the wait off"},
+		{"a long string alone", "1.100.0", "config.toml", long, wait, StatusWEAK, "", "a wait of 48h"},
+		{"the session says deny", "1.100.0", "config.toml", off, with("CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE", "deny"), StatusWEAK, "", "a wait of 48h"},
+		{"the session says a space", "1.100.0", "config.toml", off, with("CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE", " "), StatusGAP, ClassConfig, "turns the wait off"},
+		{"too large", "1.100.0", "config.toml", strings.Repeat("#", maxConfigBytes) + "\n" + off, wait, StatusGAP, ClassConfig, "could not read /home/u/.cargo/config.toml"},
+		{"the old name too large", "1.100.0", "config", strings.Repeat("#", maxConfigBytes) + "\n" + off, wait, StatusGAP, ClassConfig, "could not read /home/u/.cargo/config,"},
+		{"other files", "1.100.0", "config.toml", "include = [\"o.toml\"]\n" + good, nil, StatusWEAK, "", "other files too (include)"},
 		{"another home", "1.100.0", "", "", map[string]string{"CARGO_HOME": "/work/zzv-c"}, StatusGAP, ClassConfig, "$CARGO_HOME/config.toml has no confirmed"},
 	} {
 		s := d631Setup{tools: map[string]map[string]string{"cargo": {}}, files: map[string]string{}, env: tc.env}
@@ -149,6 +174,21 @@ func TestDenoWait(t *testing.T) {
 	}
 }
 
+// Deno asks the registries that two variables name, in this spelling alone
+// (MEASURED, 2.8.0 and 2.9.10). A session's age and another npmrc do not go
+// before the line in ~/.npmrc.
+func TestDenoVariables(t *testing.T) {
+	for name, tools := range map[string][]string{"NPM_CONFIG_REGISTRY": denoRows, "JSR_URL": denoRows, "DENO_CERT": denoRows, "LD_PRELOAD": denoRows,
+		"npm_config_registry": nil, "DENO_NO_UPDATE_CHECK": nil, "DENO_VERSION": nil} {
+		s := d631Setup{tools: map[string]map[string]string{"deno": {"--version": "deno 2.9.10\n"}}, files: map[string]string{"/home/u/.npmrc": "min-release-age=2\n"}, env: map[string]string{name: "/zzv"}}
+		rep, _ := d631Run(t, s)
+		named := slices.ContainsFunc(rep.Rows, func(r Row) bool { return r.Protection == "env unvouched variables" && strings.Contains(r.Detail, name) })
+		if named != (tools != nil) || named && !slices.Equal(toolRows["deno"], tools) || strings.Contains(d54Text(t, rep), "zzv") {
+			t.Errorf("%s: named %v", name, named)
+		}
+	}
+}
+
 // Bundler 4.1 takes the longer of its own wait and RubyGems' (MEASURED), so
 // one in ~/.gemrc holds where a project sets BUNDLE_COOLDOWN to 0.
 func TestBundlerTakesGemrcToo(t *testing.T) {
@@ -216,7 +256,7 @@ func TestBunRunTimeHolesAreGaps(t *testing.T) {
 		switch {
 		case hasBun && gapClass(t, rep, "bun runtime auto-install blocked") != ClassToolchain:
 			t.Errorf("%s: runtime row is not a toolchain gap", c.name)
-		case hasBun && !strings.Contains(rt.Detail, "Phase 3"):
+		case hasBun && !strings.Contains(rt.Detail, "sch apply --wrappers"):
 			t.Errorf("%s: runtime detail %q", c.name, rt.Detail)
 		case !hasBun && rt.Status != StatusNA:
 			t.Errorf("%s: runtime row %+v; want N/A", c.name, rt)

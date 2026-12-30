@@ -89,6 +89,22 @@ var (
 	beginSumRe = regexp.MustCompile(`^; >>> supply-chain-hardening: Managed by [a-z -]*; self-check ([a-z0-9]*:[0-9a-f-]*)$`)
 )
 
+// wholeRe is the first line of a file that an earlier version wrote whole. It
+// signed npm's global config there (2.2.0, user-config.sh ucf_sign).
+var wholeRe = regexp.MustCompile(`(?m)^(?:(` + roleHeader + `)|` + actionHeader + `)(?:; self-check [a-z0-9]+:[0-9a-f-]+)?$`)
+
+// wroteWhole says who wrote the file s whole: "role", "action", or "".
+func wroteWhole(s string) string {
+	m := wholeRe.FindStringSubmatch(s)
+	switch {
+	case m == nil:
+		return ""
+	case m[1] != "":
+		return "role"
+	}
+	return "action"
+}
+
 // Options controls v3 merge hardening beyond v2's ucf_npmrc parity. The zero
 // value reproduces v2 parity for Merge and its golden corpus.
 type Options struct {
@@ -108,6 +124,8 @@ type Options struct {
 	// the scripts to a project's approvals, at this apply or at a later one
 	// (decision 83). It adds the notes KeptScriptBlock and NowApproves.
 	KeepOwnScriptBlock bool
+	// readBlocks judges the lines of a block too, whatever its self-check says.
+	readBlocks bool
 }
 
 // Merge merges settings (the npmrc settings v2 renders from templates/npmrc.j2:
@@ -146,15 +164,10 @@ func MergeWithOptions(existing []byte, exists bool, settings []byte, opts Option
 		if strings.HasPrefix(cur, bom) {
 			bomText, cur = bom, cur[len(bom):]
 		}
-		intact = blockIntact(cur)
+		intact = !opts.readBlocks && blockIntact(cur)
 		// The file an earlier version wrote whole, carriage returns ignored.
-		s := "\n" + strings.ReplaceAll(cur, "\r", "") + "\n"
-		switch {
-		case strings.Contains(s, "\n"+BeginPrefix):
-		case strings.Contains(s, "\n"+roleHeader+"\n"):
-			old = "role"
-		case strings.Contains(s, "\n"+actionHeader+"\n"):
-			old = "action"
+		if s := strings.ReplaceAll(cur, "\r", ""); !opts.readBlocks && !strings.Contains("\n"+s, "\n"+BeginPrefix) {
+			old = wroteWhole(s)
 		}
 	}
 	notes, keep, cut, err := scan(cur, want, intact, old, opts)
@@ -566,7 +579,7 @@ func (s *scanner) dropV2(seg string) bool {
 		if s.old == "" && !s.loose {
 			return false
 		}
-		if seg == "; Managed by ansible-supply-chain-security" || seg == "; Managed by supply-chain-harden action" {
+		if wroteWhole(seg) != "" {
 			return true
 		}
 		if s.body[seg] {

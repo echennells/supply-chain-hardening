@@ -46,6 +46,7 @@ type Options struct {
 	JVMHome         string
 	WorkDir         string
 	Hostname        string
+	Self            string // the running sch, to compare wrappers with
 	Now             time.Time
 	Surface         string // "role" (default) or "ci"
 	ApplyRun        bool
@@ -100,6 +101,8 @@ type runCtx struct {
 	yarnCorepack     bool              // a followed Yarn path reaches Corepack
 	yarnModern       bool              // Yarn reported version 2 or later
 	pnpmVer          policy.Version    // the pnpm found, when it reported a version (decision 58)
+	denoVer          policy.Version    // reuse the existing version probe for the wrapper row
+	bunVer           policy.Version    // the bun found, when it reported a version
 	composerVer      policy.Version    // matched Composer archive, nil when unconfirmed
 	uvUserFile       bool              // a user uv.toml was present or could not be ruled out
 	uvVer            policy.Version    // UV_NO_SYSTEM_CONFIG requires uv 0.11.16 or newer
@@ -112,6 +115,15 @@ type runCtx struct {
 	goRoot           string            // GOROOT the go found reports in a clean environment (decision 60)
 	judgedEnv        map[string]bool   // envKey of each variable the redirect row judges by value (decision 59)
 	omittedChildDirs map[string]bool
+
+	otherWrapperRecord    *root.Record
+	wrapperFirst, wrapped map[string]bool
+	wrapperGaps           map[string]string
+	wrapperless           map[string]string // a tool that apply gave no wrapper, and why
+	wrapperOld            map[string]bool   // a copy of another build
+	policyGap             string
+	wrapperPolicy         wrapper.Policy
+
 	// layerCompared: envKey of each env layer variable whose value the
 	// propagation row compared with this session's (ZFU2f-10).
 	layerCompared map[string]bool
@@ -253,6 +265,7 @@ func Run(opts Options) Report {
 			rep.ProjectFiles[i].Path = sanitizeText(rep.ProjectFiles[i].Path)
 		}
 		c.readSessionPath()
+		c.unwrapSession()
 		rawCaller := c.notProject(probe.SafePathDirs(c.env["PATH"]))
 		merged := probe.MergeUniqueDirs(rawCaller, c.notProject(probe.DefaultSearchDirs(opts.Home)))
 		var trustedHost []string
@@ -278,6 +291,7 @@ func Run(opts Options) Report {
 	if isRoot {
 		c.runRootChecks()
 	} else {
+		c.inspectWrappers()
 		c.runUserChecks()
 	}
 
@@ -335,7 +349,7 @@ func (c *runCtx) loadRecords() {
 			c.intent.HomeOnly = false
 			c.intent.EnvLayer = sys.EnvLayer
 			c.intent.Podman = sys.Podman
-			c.intent.Wrappers = sys.Wrappers
+			c.intent.Wrappers = sys.Wrappers || c.userRec.Intent.Wrappers || c.otherWrapperRecord != nil
 			c.intent.AgentHost = sys.AgentHost
 			c.intent.PythonSafePath = sys.PythonSafePath
 			c.intent.UVExcludeNewerEnv = sys.UVExcludeNewerEnv
@@ -1803,21 +1817,6 @@ func (c *runCtx) checkPodmanConfigs() {
 	c.report.add(StatusWEAK, EvidencePresent, "podman registry policy",
 		"/etc/containers/policy.json and registries.conf exist (custom or unverified content)",
 		rowMeta{skipTools: true})
-}
-
-func (c *runCtx) checkWrapperRows() {
-	for _, name := range wrapper.Names {
-		prot := name + " PATH wrapper"
-		if !c.wantWrappers {
-			c.report.add(StatusNA, EvidenceByDesign, prot,
-				"wrappers are not enabled in declared intent (v3 wrappers are scheduled for Phase 3)",
-				rowMeta{skipTools: true})
-			continue
-		}
-		c.report.add(StatusGAP, EvidencePresent, prot,
-			"wrappers requested in intent, but v3 wrapper logic is not built yet",
-			rowMeta{class: ClassToolchain, skipTools: true})
-	}
 }
 
 func (c *runCtx) checkJVMHome() {

@@ -214,6 +214,13 @@ func (e *Executor) Apply(ctx context.Context, o Options, f Facts) []report.Resul
 			return allRefused(steps, err.Error())
 		}
 		defer unlock()
+		// A run that had the lock until now can have written more settings.
+		if now := e.held(); now != f.held {
+			f.held = now
+			if steps, err = compute(o, f); err != nil {
+				return allRefused(steps, err.Error())
+			}
+		}
 	}
 	return e.run(ctx, steps, o, f)
 }
@@ -771,16 +778,20 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s step, o Options, re
 		// The group stays on the public file too, so sch remove can give the
 		// original back to it (priorModeAndGroup).
 		_, group, reason := keptModeAndGroup(s.mode, ent)
-		if changed && !rec.ours(s.dest, ent.SHA256) && o.accepts(s.dest) {
-			if reason == "" {
-				reason = losesReaders(ent)
-			}
-			if reason != "" {
-				return refused(s, reason)
-			}
-		}
+		ours := rec.ours(s.dest, ent.SHA256)
 		if reason == "" {
 			opts.GID = group
+			if !ours {
+				reason = losesReaders(ent)
+			}
+		}
+		// A file that nobody let sch replace gets its own refusal below. The
+		// others go only where they are written: an ACL on a file that stays as
+		// it is does no harm.
+		mine := ours || !changed || o.accepts(s.dest)
+		written := changed || ent.Info.UID != rootUID || int(ent.Info.GID) != opts.GID || ent.Info.Perm() != uint32(s.mode)
+		if reason != "" && mine && written {
+			return refused(s, reason)
 		}
 	}
 	if acceptedPip || unrecordedComposer || (changed && tracked && prevEnt.Prior == PriorPreexisting && rec.ours(s.dest, ent.SHA256)) {
@@ -971,10 +982,10 @@ func keptModeAndGroup(want fs.FileMode, ent safefs.Entry) (fs.FileMode, int, str
 func losesReaders(ent safefs.Entry) string {
 	perm := ent.Info.Perm()
 	switch {
-	case perm&0o004 != 0:
+	case perm&0o044 == 0o044:
 		return ""
-	case int(ent.Info.UID) != rootUID && perm&0o400 != 0:
-		return fmt.Sprintf("its owner (uid %d) may read it and others may not (mode %04o): sch remove gives a file back as root's, so uid %d could no longer read it; left as it is",
+	case int(ent.Info.UID) != rootUID && perm&0o400 != 0: // the group bits alone count for an owner in the group
+		return fmt.Sprintf("its owner (uid %d) may read it and its group or others may not (mode %04o): sch remove gives a file back as root's, so uid %d could no longer read it; left as it is",
 			ent.Info.UID, perm, ent.Info.UID)
 	case perm&0o040 != 0 && trust.GroupMayBeOutsideIDMap(ent.Info.GID):
 		return fmt.Sprintf("its group (gid %d) may read it and others may not (mode %04o), and that group may be outside this user namespace: sch remove could not give it back; left as it is",

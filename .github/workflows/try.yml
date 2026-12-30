@@ -1,4 +1,4 @@
-name: Windows trial
+name: Trial
 on:
   push:
     branches: ['windows/try']
@@ -7,11 +7,14 @@ permissions:
 env:
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
-  PYTHONUTF8: '1'
 jobs:
   try:
-    runs-on: windows-2025
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -20,14 +23,10 @@ jobs:
         with:
           go-version: '1.25.14'
           cache: false
-      - name: Build
-        shell: pwsh
-        run: |
-          $env:CGO_ENABLED = '0'
-          go build -trimpath -ldflags '-X main.version=v3-test' -o C:\sch\sch.exe ./cmd/sch
       - name: Trial
-        shell: pwsh
         run: |
-          Write-Output '=== trial starts'
-          ./try/try.ps1
-          Write-Output "=== trial ends, last exit code $LASTEXITCODE"
+          CGO_ENABLED=0 go build -trimpath -ldflags '-X main.version=v3-test' -o sch ./cmd/sch
+          sudo mkdir -p /opt/sch && sudo chmod 755 /opt /opt/sch && sudo install -m 755 -o root sch /opt/sch/sch
+          echo '=== trial starts'
+          bash try/real.sh || echo "rc $?"
+          echo '=== trial ends'

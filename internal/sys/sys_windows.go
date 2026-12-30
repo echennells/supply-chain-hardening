@@ -60,7 +60,13 @@ type Stat_t struct {
 	Dev   uint64
 	Ino   uint64
 	Size  int64
+	Mtim  Timespec
 }
+
+// Timespec stays zero: only the wrappers ask for a time, and Windows has none.
+type Timespec struct{}
+
+func (Timespec) Nano() int64 { return 0 }
 
 const (
 	O_RDONLY    = 0

@@ -18,6 +18,12 @@ grep -q 'Insecure HTTP repository blocked' insecure.log || { tail -18 insecure.l
 sed -i 's|http:|https:|' build.gradle
 build secure || { tail -18 secure.log; exit 1; }
 grep -q FIXTURE_OK secure.log
+cat >build.gradle <<'EOF'
+repositories { maven { url = uri('https://127.0.0.1:9/'); artifactUrls 'http://127.0.0.1:9/' } }
+tasks.register('lab') { doLast { println 'FIXTURE_OK' } }
+EOF
+if build artifacts; then echo 'unexpected HTTP address for artifacts'; exit 1; fi
+grep -q 'Insecure HTTP repository blocked' artifacts.log || { tail -18 artifacts.log; exit 1; }
 echo "Gradle $2 rejected HTTP repository configuration"
 
 # Resolve a dynamic selector from an actual local repository, then pin it.

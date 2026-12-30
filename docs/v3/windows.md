@@ -120,6 +120,7 @@ project (see [below](#what-a-project-can-change)). You see them in the window
 |---|---|
 | `NPM_CONFIG_MIN_RELEASE_AGE` | `2` |
 | `NPM_CONFIG_ALLOW_GIT` | `none` |
+| `NPM_CONFIG_IGNORE_EXTENSION` | `true` |
 | `pnpm_config_minimum_release_age` | `2880` |
 | `pnpm_config_minimum_release_age_exclude` | `[]` |
 | `pnpm_config_minimum_release_age_strict` | `true` |
@@ -129,7 +130,7 @@ project (see [below](#what-a-project-can-change)). You see them in the window
 | `COMPOSER_POLICY_COOLDOWN_PERIOD` | `172800` |
 | `COMPOSER_POLICY_COOLDOWN_BLOCK` | `1` |
 
-- If your npm is a version 11 that warns about one of npm's two names with each
+- If your npm is a version 11 that warns about one of npm's three names with each
   command, `sch` leaves that one out.
 - A value of your own that is at least as strict stays, and so does one that is set
   for all accounts. A weaker one is replaced, and `apply` says so. If an `.npmrc` that
@@ -173,7 +174,7 @@ still do in a new terminal after `sch apply`:
 
 | Tool | Project settings that no longer count | What still lets a young release in |
 |---|---|---|
-| npm 11.10 and later | `min-release-age`, `before`, `allow-git` | `min-release-age-exclude`, in the npm versions that know it |
+| npm 11.10 and later | `min-release-age`, `before`, `allow-git`, in npm 12 also `ignore-extension` | `min-release-age-exclude`, in the npm versions that know it |
 | pnpm 11 and later | `minimumReleaseAge`, `minimumReleaseAgeExclude`, `minimumReleaseAgeStrict` | `configDependencies` in `pnpm-workspace.yaml`; an older pnpm in `package.json` |
 | pnpm 10 | None: it reads no variable for this | All of its settings |
 | Poetry 2.4 and later | `min-release-age` | `min-release-age-exclude`, `min-release-age-exclude-source` |

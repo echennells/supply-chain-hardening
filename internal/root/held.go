@@ -32,13 +32,23 @@ func (e *Executor) held() (h render.Held) {
 	}
 	for _, path := range []string{"/etc/npmrc", "/usr/etc/npmrc", "/usr/local/etc/npmrc"} {
 		data := read(OpMergeNpmrc, path)
-		h.NpmAge = h.NpmAge || npmrc.BlockSets(data, "min-release-age")
-		h.NpmAllowGit = h.NpmAllowGit || npmrc.BlockSets(data, "allow-git")
+		sets := func(key string) bool {
+			if npmrc.BlockSets(data, key) {
+				return true
+			}
+			// npm config set --location=global writes the file without the marks.
+			_, rewritten := npmrc.OwnBlock(data)
+			return rewritten && strings.Contains("\n"+string(data), "\n"+key+"=")
+		}
+		h.NpmAge = h.NpmAge || sets("min-release-age")
+		h.NpmAllowGit = h.NpmAllowGit || sets("allow-git")
 	}
 	for _, s := range envLayerSteps(nil) {
 		data := read(s.op, s.dest)
 		if s.op == OpMergeEnv {
 			data, _, _ = envFormat(s.dest).Block(data)
+		} else if !strings.Contains(string(data), "\n# Managed by ansible-supply-chain-security\n") {
+			continue // somebody else's file of that name
 		}
 		h.NpmAge = h.NpmAge || setsVar(data, "NPM_CONFIG_MIN_RELEASE_AGE")
 		h.NpmAllowGit = h.NpmAllowGit || setsVar(data, "NPM_CONFIG_ALLOW_GIT")

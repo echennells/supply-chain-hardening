@@ -323,6 +323,7 @@ var toolCommands = map[string]*regexp.Regexp{
 	"composer": regexp.MustCompile(`^(composer|php)$`),
 	"bundle":   regexp.MustCompile(`^(bundler?|gem|ruby)$`),
 	"cargo":    regexp.MustCompile(`^(cargo|rustup)$`),
+	"deno":     regexp.MustCompile(`^deno$`),
 }
 
 // commandName reports whether f, a function's name, is one of these: such a
@@ -433,7 +434,7 @@ func (c *runCtx) settingTools(name string) ([]string, bool) {
 	}
 	for _, family := range []struct{ prefix, tool string }{
 		{"RUSTUP_", "cargo"}, {"PNPM_", "pnpm"}, {nsPnpm, "pnpm"},
-		{"DENO_", "deno"}, {"MAVEN_", "mvn"}, {"MVN_", "mvn"},
+		{"DENO_", "deno"}, {"JSR_URL", "deno"}, {"MAVEN_", "mvn"}, {"MVN_", "mvn"},
 		{"GRADLE_", "gradle"}, {"DOTNET_", "dotnet"}, {"NUGET_", "dotnet"},
 	} {
 		if strings.HasPrefix(name, family.prefix) {

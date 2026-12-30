@@ -961,6 +961,25 @@ esac'
   [[ "$output" == *"STUB:npm ARGS=[install foo]"* ]]
 }
 
+@test "sfw: every npm command that can fetch goes through it, by any name, and the others do not" {
+  sfw_stubs
+  stub_bin sfw 'echo "SFW-WRAPPED" >&2; exec "$@"'
+  harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain >/dev/null 2>&1
+  local c
+  # The first ones were missing from the old list; npm takes insta for install.
+  for c in "clean-install" "ic" "install-test" "it" "create vite" "init vite" "upgrade" "pack x" "insta x" "cache add x" \
+           "install x" "ci" "exec x" "--scope @a install x" "--package x exec y" "--min-release-age 0 install x"; do
+    # shellcheck disable=SC2086
+    run env PATH="$TEST_BIN:$PATH" "$TEST_BIN/npm" $c
+    [[ "$output" == *"SFW-WRAPPED"* ]] || { echo "not filtered: npm $c"; echo "$output"; return 1; }
+  done
+  for c in "run install" "--min-release-age 0 run ci" "test" "config get registry" "--version" "ls" "--scope @a run ci" "publish"; do
+    # shellcheck disable=SC2086
+    run env PATH="$TEST_BIN:$PATH" "$TEST_BIN/npm" $c
+    [[ "$output" != *"SFW-WRAPPED"* ]] || { echo "filtered: npm $c"; echo "$output"; return 1; }
+  done
+}
+
 @test "sfw: re-running does not wrap the wrapper" {
   sfw_stubs
   harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain >/dev/null
@@ -1012,7 +1031,7 @@ esac'
   stub_bin sfw 'echo "[sfw] Failed to prepare firewall binary" >&2; exit 1'
   run harden ECOSYSTEMS=npm INSTALL_SFW=true -- --emit=plain
   [ "$status" -eq 0 ]
-  [[ "$output" == *"could not prepare its firewall binary"* ]]
+  [[ "$output" == *"could not prepare its firewall binary (it does not run, rc=1: "* ]]
   [[ "$output" == *"Failed to prepare firewall binary"* ]]
   assert_file_lacks "$TEST_BIN/npm" "supply-chain-harden"
   assert_file_contains "$OUT_FILE" "sfw_installed=false"
@@ -1074,7 +1093,7 @@ esac'
   # for a non-root caller that has not set SFW_SKIP_UPDATE_CHECK. The user
   # check has to pass the variable, or it judges sfw by a call the wrappers
   # never make.
-  [ "$(id -u)" != 0 ] || skip "the user check is only distinct from the root warm for a non-root caller"
+  [ "$(id -u)" != 0 ] || skip "root can write the cache"
   sfw_stubs
   stub_bin sfw 'if [ "$(id -u)" != 0 ] && [ -z "${SFW_SKIP_UPDATE_CHECK:-}" ]; then
   echo "[sfw] Failed to prepare firewall binary: EACCES: permission denied, open next-check" >&2; exit 1

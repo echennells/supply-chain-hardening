@@ -20,6 +20,7 @@ func TestMerge(t *testing.T) {
 		{"sch's line", "gem: -N\n" + string(File(7)), "gem: -N\n" + two, ""},
 		{"sch's line in the middle", string(File(7)) + "gem: -N\n", "gem: -N\n" + two, ""},
 		{"sch's line and an own one", string(File(7)) + ":cooldown: 9\n", "", "itself"},
+		{"sch's line with other line ends", "gem: -N\r\n" + strings.ReplaceAll(string(File(7)), "\n", "\r\n"), "gem: -N\r\n" + two, ""},
 		{"in a comment", "# :cooldown: 7\n", "# :cooldown: 7\n" + two, ""},
 		{"below a key", ":other:\n  :cooldown: 7\n", ":other:\n  :cooldown: 7\n" + two, ""},
 		{"a flow mapping", "{gem: --no-document}\n", "", NotAdded},
@@ -52,6 +53,30 @@ func TestDays(t *testing.T) {
 	} {
 		if got := Days([]byte(in)); got != want {
 			t.Errorf("%q: %d, want %d", in, got, want)
+		}
+	}
+}
+
+// What RubyGems 4.1.4 reads (MEASURED with Gem::ConfigFile). Days may say less
+// for a file that sch does not read whole, never more.
+func TestDaysAsRubyGems(t *testing.T) {
+	for in, gems := range map[string]int{
+		"\":cooldown\": 7\n": 7, "':cooldown': 7\n": 7, "\"cooldown\": 7\n": 7, ":cooldown : 7\n": 7, ":cooldown: +7\n": 7, ":cooldown: 010\n": 10,
+		":cooldown: 0\ncooldown: 7\n": 7, ":cooldown: 7\ncooldown: 0\n": 0, "cooldown: 7\n:cooldown: 0\n": 0, ":cooldown: 0\n:cooldown: 7\n": 7,
+		":cooldown: 7 # c\r:cooldown: 0\n": 7, ":verbose: true\r...\n:cooldown: 2\n": 2, ":cooldown: 7 # c\u2028:cooldown: 0\n": 7,
+		":gem: \"foo\n:cooldown: 7\n  bar\"\n": 7, ":gem: 'foo\n:cooldown: 7\n  bar'\n": 7, ":gem: \"foo\n:cooldown: 7\n": 7, ":gem: |\n  a\n:cooldown: 7\n": 7, ":gem: it's\n:cooldown: 7\n": 7,
+	} {
+		if got := Days([]byte(in)); got != gems {
+			t.Errorf("%q: %d, RubyGems reads %d", in, got, gems)
+		}
+	}
+	for in, gems := range map[string]int{
+		":verbose: true\n...\n:cooldown: 2\n": 0, ":verbose: true\n---\n:cooldown: 2\n": 0, ":gem: \"foo\n  :cooldown: 7\n  bar\"\n": 0, ":x: {a: 1,\n:cooldown: 7\n}\n": 0,
+		":a: b\u0085:cooldown: 7\n": 0, ":a: &a\n  :cooldown: 0\n<<: *a\n": 0, "--- {:cooldown: 7}\n": 0, ":x: &a 1\n:cooldown: *a\n": 1,
+		":cooldown: 7 days\n": 0, ":cooldown: 0x7\n": 0, ":cooldown: 7.0\n": 0, ":cooldown: 7#c\n": 0, ":cooldown: !!str 7\n": 0, ":cooldown:\n  7\n": 7, ":cooldown: \"7\"\n": 7,
+	} {
+		if got := Days([]byte(in)); got > gems {
+			t.Errorf("%q: %d, RubyGems reads %d", in, got, gems)
 		}
 	}
 }

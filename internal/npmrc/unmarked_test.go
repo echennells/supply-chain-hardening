@@ -42,3 +42,47 @@ func TestUnmarked(t *testing.T) {
 		t.Error("a file with none of the lines")
 	}
 }
+
+// Version 2.2.0 signed npm's global config in its first line, and a byte
+// order mark can stand before sch's block.
+func TestSignedAndMarked(t *testing.T) {
+	const lines = "ignore-scripts=true\naudit=true\nmin-release-age=2\nallow-git=none\n"
+	const settings = "; Managed by supply-chain-harden\nignore-scripts=false\naudit=true\n"
+	for _, who := range []string{"ansible-supply-chain-security", "supply-chain-harden action"} {
+		for _, sum := range []string{"", "; self-check sha256:0123456789abcdef", "; self-check cksum:12-34"} {
+			for _, nl := range []string{"\n", "\r\n"} {
+				in := []byte(strings.ReplaceAll("; Managed by "+who+sum+"\n"+lines+"fund=true\n", "\n", nl))
+				if !BlockSets(in, "min-release-age") || !BlockSets(in, "allow-git") || BlockSets(in, "nothing") {
+					t.Errorf("%q: BlockSets", in)
+				}
+				r, err := MergeWithOptions(in, true, []byte(settings), Options{KeepOwnScriptBlock: true, RemoveBefore: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept := string(r.Content[r.BlockLen:]); strings.TrimSpace(kept) != "fund=true" || len(r.Removed) > 0 {
+					t.Errorf("%q: kept %q, removed %v", in, kept, r.Removed)
+				}
+			}
+		}
+	}
+	for _, first := range []string{"; Managed by Puppet; self-check sha256:0", "; Managed by ansible-supply-chain-security, but mine"} {
+		in := []byte(first + "\n" + lines)
+		r, err := MergeWithOptions(in, true, []byte(settings), Options{KeepOwnScriptBlock: true})
+		if err != nil || BlockSets(in, "min-release-age") || !strings.Contains(string(r.Content[r.BlockLen:]), "ignore-scripts=true") {
+			t.Errorf("%q: taken for sch's (%v)", first, err)
+		}
+	}
+	r, err := Merge([]byte("\ufefffund=true\n"), true, []byte("; Managed by x\n"+lines))
+	if err != nil || !strings.HasPrefix(string(r.Content), "\ufeff"+BeginPrefix) {
+		t.Fatalf("CONTROL: %q %v", r.Content, err)
+	}
+	if !BlockSets(r.Content, "min-release-age") {
+		t.Error("BlockSets does not see the block after a byte order mark")
+	}
+	if own, rewritten := OwnBlock(r.Content); own || rewritten {
+		t.Errorf("OwnBlock after a byte order mark: %v, %v", own, rewritten)
+	}
+	if own, _ := OwnBlock([]byte("\ufeffignore-scripts=true\n")); !own {
+		t.Error("OwnBlock: the person's own line after a byte order mark")
+	}
+}

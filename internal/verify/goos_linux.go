@@ -14,4 +14,9 @@ const goosWindows = false
 // Python, and envBin the folder of an environment that has its programs.
 const pipConf, pythonCmd, envBin = "pip.conf", "python3", "bin"
 
-const composerSkipNeeds = "needs login shell env layer or Phase 3 wrapper"
+const composerSkipNeeds = "needs login shell env layer" + orWrapper
+
+const (
+	orWrapper     = " or the wrapper of sch apply --agent-host"
+	wrapperAdvice = "Use sch apply --wrappers and activate the private PATH directory."
+)

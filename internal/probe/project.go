@@ -113,6 +113,13 @@ func (c *ProjectPaths) toolRoots() []string {
 	return roots
 }
 
+// OutsideProject checks both a program's visible directory and its symlink
+// destination. Callers separately check ownership and writability.
+func (c *ProjectPaths) OutsideProject(path string) bool {
+	info, err := c.r.LookForChild(path)
+	return err == nil && info.Exec && !c.Contains(filepath.Dir(path)) && !c.Contains(filepath.Dir(info.Path))
+}
+
 // Contains reports whether d, a clean absolute directory, is a project
 // directory (decisions 66 and 67): inside the working directory's tree, or
 // below a version-control marker. A node_modules in neither (a tool's own,

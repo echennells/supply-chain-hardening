@@ -543,7 +543,21 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		return e.mergeKeys(h, name, s, want, wantHex, opts)
 	}
 	if s.SelfCheck == "" {
-		meta, _ := safefs.Inspect(h, name)
+		meta, inspectErr := safefs.Inspect(h, name)
+		if s.WrapperFile {
+			opts.InPlace = false
+			if inspectErr != nil {
+				return "", "", StepRecord{}, inspectErr
+			}
+			if meta.Kind != safefs.Missing {
+				// The same bytes without a record are from a run that was cut off.
+				if meta.Kind != safefs.Regular || meta.Info.UID != uint32(e.UID) ||
+					e.KnownSHA[s.Dest] != hex.EncodeToString(meta.SHA256[:]) && meta.SHA256 != wantSum {
+					return "", "", StepRecord{}, errors.New("not a file that sch wrote, or changed since; left alone. Look at it, and delete it to have it written again")
+				}
+				opts.Prev = &meta.SHA256
+			}
+		}
 		if e.CheckShared != nil {
 			if err := e.CheckShared(h, s, meta); err != nil {
 				return "", "", StepRecord{}, err
@@ -551,7 +565,7 @@ func (e *Executor) writeFile(h *trust.Handle, name string, s Step, opts safefs.O
 		}
 		out, err := safefs.CreateOrReplace(h, name, want, opts)
 		sr := StepRecord{SHA256: wantHex}
-		if meta.Kind == safefs.Missing {
+		if _, tracked := e.KnownSHA[s.Dest]; meta.Kind == safefs.Missing || s.WrapperFile && !tracked {
 			sr.Prior = "absent"
 		} else if meta.Kind == safefs.Regular && meta.SHA256 == wantSum {
 			if _, tracked := e.KnownSHA[s.Dest]; !tracked {

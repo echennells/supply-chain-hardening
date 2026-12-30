@@ -6,7 +6,7 @@ Block malicious package installs in your CI workflow at the package-manager laye
 
 Before your workflow runs any package install (`npm install`, `pnpm install`, `pip install`, `uv pip install`, `yarn install`, `bun install`, `cargo build`, `go get`, `composer install`, `bundle install`, `mvn`, `gradle`, `dotnet restore`), this action configures the runner so that:
 
-- **Lifecycle scripts are blocked** (`ignore-scripts=true` for npm/pnpm/bun, `enableScripts=false` for yarn, `--no-scripts` wrapper for composer (a script you run by name, such as `composer test`, still runs), sdist refusal for pip via `only-binary=:all:` for anything pip resolves from an index; an sdist named by path or URL still builds, see [Known limitations](#known-limitations)). Defeats the `preinstall`/`postinstall`/`setup.py`/`post-install-cmd` attack class — the same vector used in the May 2026 AntV / Shai-Hulud npm compromise, the March 2026 LiteLLM PyPI incident, and BufferZoneCorp.
+- **Install scripts of dependencies run only for packages your project approves** (`allowScripts` for npm 12, `onlyBuiltDependencies` or `allowBuilds` for pnpm, `trustedDependencies` for Bun, `dependenciesMeta` for Yarn 2 and later). npm 11 and older and pnpm before 10.26 have no such list, or not a safe one, so there all are blocked (`ignore-scripts=true`). Composer gets a `--no-scripts` wrapper (a script you run by name, such as `composer test`, still runs), and pip and uv refuse to build from source what they resolve from an index (`only-binary=:all:`, `no-build`), except packages you name in `python_source_packages`; an sdist named by path or URL still builds, see [Known limitations](#known-limitations)). Defeats the `preinstall`/`postinstall`/`setup.py`/`post-install-cmd` attack class, the vector of the May 2026 AntV / Shai-Hulud npm compromise. It does not cover code inside a ready-made Python wheel, which runs at import or whenever Python starts: the LiteLLM compromises of March and October 2026 worked that way, and there the publish-age gate is what helps.
 - **Fresh packages are refused** (`min-release-age` / `minimumReleaseAge` / `exclude-newer` / `npmMinimalAgeGate` / `--minimum-dependency-age` / `policy.cooldown` / `BUNDLE_COOLDOWN`). Default: 48 hours. The 2026 AntV attack was live for ~1 hour before yank; a 48h gate would have blocked every malicious version.
 
   > **npm needs 11.10.0+ for its half of this.** GitHub's `ubuntu-24.04` runners ship **npm 10.9.8**, which accepts `min-release-age`, echoes it back from `npm config get`, and enforces nothing. npm 11.2.0 to 11.9.0 warns about the key on every command, so the action leaves it out for them ([measurement and rule](../docs/npm-cooldown-by-distro.md#npm-1120-to-1190)). If you rely on the npm age gate, add `actions/setup-node` with Node 24 (or `npm i -g npm@latest`) *before* this action, and re-run the action after changing npm. `action/verify.sh` reports the missing gate as a GAP either way. Every other ecosystem's age gate is unaffected.
@@ -27,6 +27,7 @@ The action sets env vars via `$GITHUB_ENV` (every subsequent step inherits) and 
 ## Scope
 
 Use this Action for ephemeral CI runners. For the host program, see the [v3 guide](../docs/v3/README.md).
+The two differ in some settings on purpose: [where, and why](../docs/v3/action-and-host.md).
 
 **Included in the action (relevant in CI):**
 - All 14 ecosystems' config-file + env-var hardening
@@ -267,9 +268,41 @@ the optional npm/sfw route.
 > **npm specifically:** GitHub's `ubuntu-24.04` runners ship npm 10.9.8, which
 > accepts `min-release-age`, echoes it back from `npm config get`, and enforces
 > nothing. The action detects this and emits a warning annotation, and `verify`
-> reports it as a GAP — but the fix is `setup-node` with Node 24 (or
-> `npm i -g npm@latest`) **before** this action, as above. Script blocking is
+> reports it as a GAP — but the fix is `setup-node` with Node 24 **before** this
+> action, as above, or [`upgrade_tools`](#old-npm-and-pip). Script blocking is
 > unaffected either way; every other ecosystem's age gate is unaffected.
+
+### Old npm and pip
+
+The wait for young releases is a feature of each tool. npm has it from 11.10 and pip from
+26.0. These are the versions on GitHub's own images (checked 29 December 2026):
+
+| Image | npm | pip |
+|---|---|---|
+| `ubuntu-22.04` | 10.9.9, no wait | 22.0.2, no wait |
+| `ubuntu-24.04` | 10.9.9, no wait | 24.0, no wait |
+| `ubuntu-26.04`, `ubuntu-latest` | 11.21.3 | 25.1.1, no wait |
+
+```yaml
+- uses: echennells/supply-chain-hardening/action@v2
+  with:
+    upgrade_tools: npm,pip
+```
+
+- **npm** 11.21.3 is installed where the old one is. It needs Node 20.17 or later, or
+  22.9 or later. For npm 12, install it yourself before this action.
+- **pip** 26.3.1 is installed for the `python3` of the job, for `sudo pip` too. It needs
+  Python 3.10 or later.
+- **Virtual environments** do not get the pip that is installed, but the one that comes
+  with Python: 24.0 with Python 3.11 and 25.0.1 with 3.12, also after
+  `actions/setup-python`. The action replaces that one as well. An environment that is
+  there already, and tools that bring a pip of their own (`virtualenv`, conda), are not
+  changed.
+- The files come from npm's registry and PyPI. The action compares their SHA-256 with the
+  one written in it, and runs nothing if it differs. A tool that knows the wait is left as
+  it is.
+- If this fails, the job goes on with the old tool, with a warning, and `verify` reports it.
+- On a runner of your own the new tools stay after the job.
 
 ## Intel: optional malware blocking
 
@@ -309,7 +342,7 @@ trade is yours to make, not ours:
   fails and so does the install (MEASURED with sfw-free 1.16.0: `npm install`
   exit 1 after about 70 s of npm retries, `cargo fetch` exit 101). It raises
   the floor; it is not a boundary.
-- **It downloads a ~137 MB firewall binary from GitHub during hardening** (measured 79 s) and needs **Node ≥ 20**. sfw asks the GitHub API which one, on the runner IP's unauthenticated rate limit; when that fails, the action downloads a pinned release (v1.16.0) from its release URL, checks its SHA-256, and uses that. Only when both fail is npm left unwrapped, with a warning, rather than broken.
+- **It downloads a ~137 MB firewall binary from GitHub during hardening** (measured 79 s) and needs **Node ≥ 20**. The action downloads one pinned release and checks its SHA-256 (Linux and macOS, x64 and arm64). sfw does not fetch one itself: it would take the newest release, whatever its age. If the pin cannot be downloaded or does not run, sfw is set aside, a warning is printed, `sfw-installed` is `false`, and the job builds unfiltered.
 - **A warm cache defeats it.** Measured: a second install served from
   `~/.npm` produced *zero* policy checks. If your job restores a dependency
   cache, intel inspects only what that cache missed. This applies to any
@@ -355,7 +388,7 @@ that sees nothing while appearing healthy.
 The defaults are strict. For a repo that installs from lockfiles and has no
 native dependencies they are also invisible — you add two lines and nothing
 changes. For every other repo, the first encounter is a broken build whose
-error message **does not mention this action**: `ignore-scripts` turns a missing
+error message **does not mention this action**: a blocked install script turns a missing
 native binding into a `node-gyp` failure, `--no-scripts` turns a composer plugin
 into a missing autoload entry.
 
@@ -377,25 +410,24 @@ Add this to your workflow:
 
 Why, and what else to know:
 
-  - These packages run code at install time: esbuild,sharp. `ignore-scripts`
-    blocks that by default, which for native modules means the install
-    'succeeds' and the binding is missing.
-  - pnpm: allowlisting them restores their build scripts and nothing else. [...]
-  - Your own package.json defines: prepare — `npm ci` will NOT run these while
-    ignore-scripts is on. If one of them is load-bearing (husky,
-    patch-package), run it explicitly as its own step.
+  - These packages run code at install time: esbuild,sharp. npm 12, pnpm 10 and
+    later and Bun run that only for packages the project approves. [...]
+  - pnpm: approve the ones you trust in the project, with `pnpm approve-builds`,
+    and commit what it writes [...]. The input does the same from the workflow,
+    for pnpm 10 only: pnpm 11 has no global build allowlist.
+  - Your own package.json defines: prepare — `npm ci` will NOT run these with an
+    npm before 12, where this action turns ignore-scripts on. [...]
 ```
 
 An npm repo (`package-lock.json`) gets no input, because `pnpm_built_dependencies`
-only changes pnpm's config and npm has no per-package allowlist that survives
-`ignore-scripts`. It gets a step instead: `npm rebuild <pkgs> --ignore-scripts=false`
-after the install, and on npm 12 an `npm approve-scripts <pkgs>` first, because
-npm 12 also skips unapproved install scripts. MEASURED under the hardening with a
-dependency whose install script writes a marker: plain `npm rebuild <pkg>` built
-nothing on npm 9.2.0, 11.19.1 or 12.2.3; adding `--ignore-scripts=false` built it on
-9.2.0 and 11.19.1; npm 12.2.3 built it only after `npm approve-scripts`, and
-`ignore-scripts` stayed `true` for the next install on all three. A `yarn.lock` or
-bun lockfile is told that the action has no per-package allowlist for them.
+only changes pnpm's config. On npm 12, run `npm approve-scripts <pkgs>` once and commit
+the `allowScripts` entry it adds to `package.json`. An older npm has no such list, so it
+gets a step after the install instead: `npm rebuild <pkgs> --ignore-scripts=false`.
+MEASURED under the hardening with a dependency whose install script writes a marker:
+npm 12.2.3 ran it in `npm install` when `package.json` approved it and not otherwise;
+npm 10.9.8 and 11.21.3 ran it in neither case; the rebuild step ran it on 9.2.0 and
+11.19.1, and `ignore-scripts` stayed `true` for the next install. A `yarn.lock` or bun
+lockfile is told where its own list goes.
 
 **Repo-local config that outranks the host's** comes last. A `.npmrc`, `uv.toml`
 or `[tool.uv]`, `bunfig.toml`, `poetry.toml`, `pnpm-workspace.yaml`,
@@ -546,8 +578,8 @@ On GitHub, `quiet: true` is `--quiet`, and the verify step has these outputs:
 | `expectations` | `known` when it read the harden step's record, `unknown` when it checked every installed tool instead. |
 | `strict_failed` | `true` when `strict` turned `WEAK` rows into the failure. |
 
-If you set `env-file` or `output-file` on the harden step, **set the matching
-input on the verify step too**. The verifier cannot find a custom path on its
+If you give the harden step a `HARDENING_ENV_FILE` or `HARDENING_OUTPUT_FILE` in its
+`env:`, **set `env-file` or `output-file` on the verify step too**. The verifier cannot find a custom path on its
 own: without `env-file` it looks in the default place, finds nothing, and
 degrades the env-propagation row to `WEAK`; without `output-file` it has no
 record of what the job hardened and falls back to checking every installed
@@ -578,6 +610,9 @@ short green table.
 | `install_sfw` | — | **Deprecated**, use `intel`. `true` is treated as `intel: sfw`. Setting both is an error rather than a silent precedence rule. |
 | `write_etc` | `true` | Write system-wide `/etc/*` config, and root's `~/.yarnrc.yml` (Yarn reads no system-wide file, and `sudo yarn` reads root's where sudo sets `HOME=/root`, as on Debian and Ubuntu; macOS was not measured), in addition to user-home config. Unless `HOME` is root's home, a root file this project did not write is copied next to itself first, with a warning. Run as root with `HOME=/root`, that file is the run's own `~/.yarnrc.yml` and is replaced without a copy, like any user's; a root run with any other `HOME` still gets the copy. Useful if any subsequent step uses `sudo npm install` etc. Requires passwordless sudo, which all stock GitHub runners have. |
 | `install_cargo_cooldown` | `false` | Install the `cargo-cooldown` backend that **enforces** the cargo publish-age gate. Compiles from source, costing minutes on a cold runner — hence off by default, same trade-off as `intel: sfw`. With it off the gate config is still written and `--locked` still injected, but `cargo update` can resolve a freshly published crate unchecked. Already-cached installs are picked up automatically. |
+| `pnpm_built_dependencies` | — | Names of packages whose build scripts pnpm 10 may run, comma-separated. Not needed if the project names them itself. |
+| `python_source_packages` | — | Names of Python packages that pip and uv may build from source, comma-separated. This runs their own build code (`setup.py`). |
+| `upgrade_tools` | — | `npm`, `pip` or `npm,pip`: replace the one on the runner with a pinned release if it is too old to know the wait. See [Old npm and pip](#old-npm-and-pip). |
 | `composer_allow_plugins` | `false` | When `false`, composer wrapper injects `--no-plugins` and JSON config sets `"allow-plugins": {}` — the empty allowlist, which denies every plugin. NOT the literal `false`: that is a hard fatal below composer 2.2.15 and again on 2.3.0-2.3.7, because the upstream fix was not backported linearly. Set to `true` for workflows that legitimately need composer Plugin classes (e.g., `composer/installers`, `phpstan/extension-installer`). `--no-scripts` injection still applies regardless. |
 
 ### Per-step opt-out
@@ -673,7 +708,7 @@ Example consumption:
 - **Doesn't protect a job's OIDC token.** `id-token: write` is granted per job, so anything that executes there can mint a token, which is how TanStack (May 2026) was published from with no npm token stolen. Install in one job and publish from a separate, gated one. `action/verify.sh` prints a WEAK `ci id-token exposure` row when a job holds the permission.
 - **Doesn't audit which secrets a pushed branch can read.** A stolen token with push access can commit a workflow to a throwaway branch, and it runs with every secret the repository can use that isn't scoped to a protected environment. That is how Shai-Hulud exfiltrated them. Keep publish and deploy credentials in an environment with required reviewers or a deployment-branch rule, and prefer OIDC or trusted publishing to stored tokens. An audit here would only limit damage after a token is stolen, and a job's `GITHUB_TOKEN` cannot list secrets anyway.
 - **Doesn't remove sudo.** A later step can use the runner's passwordless sudo to undo what this action configured. Taking sudo away is anti-tamper, which this project leaves out of scope, and it breaks any later `sudo apt-get`. If you want it gone, harden-runner's `disable-sudo-and-containers` input does that (its older `disable-sudo` "will be deprecated in the future", per its action.yml at v2.23.0).
-- **Host profiles are separate.** The Action leaves `PYTHONSAFEPATH` and `UV_EXCLUDE_NEWER` to the project. Use the verify step to choose the job’s failure threshold.
+- **Host profiles are separate.** The Action leaves `PYTHONSAFEPATH` and `UV_EXCLUDE_NEWER` to the project. [All differences](../docs/v3/action-and-host.md) are listed with their reasons. Use the verify step to choose the job’s failure threshold.
 - **Doesn't scan your workflow files** the way [zizmor](https://github.com/woodruffw/zizmor) does. That's a static-analysis tool for the workflow YAML itself; this action is a runtime defense against package-manager attacks.
 - **Doesn't install language runtimes.** It assumes Node/Python/Ruby/PHP/etc. are already installed (typically via `actions/setup-node`, `actions/setup-python`, `ruby/setup-ruby`, etc.). The action configures whatever's there.
 - **Doesn't fix existing lockfiles.** If `package-lock.json` already pins to a known-malicious version, the install will still attempt it (and the age gate may reject; lifecycle scripts won't run). Combine with a dependency-audit step for full coverage.
@@ -682,9 +717,12 @@ Example consumption:
 
 - **CLI flags can bypass.** A subsequent step running `npm install --ignore-scripts=false <pkg>` will run lifecycle scripts. The action sets env vars and config files; npm's CLI flags outrank both. There's no clean defense at this layer — npm is designed to let callers override config. Same goes for `pip install --no-binary :all: --break-system-packages`.
 - **`pip install <local-sdist-path>` is not blocked by `only-binary=:all:`.** pip's `only-binary` setting applies to PyPI resolution, not to explicit file path arguments — `python3 -m pip install ./some-malicious.tar.gz` will build the sdist and execute setup.py. Verified in CI; locked in by a smoke test that documents the gap. Use `uv pip install` instead, which honors `no-build` regardless of source.
+- **npm 11 and older take the choice from pnpm 10 and Bun as well.** npm's block stays there, and both read npm's settings, so they do not run the install scripts your project approves either, nor those in `pnpm_built_dependencies` (MEASURED on pnpm 10.34.10 and Bun 1.2.23, 1.3.14 and 1.4.5; pnpm 11 and later are not affected). The action says so in its log. Put npm 12 on the runner before this step, or leave `npm` out of `ecosystems`.
+- **pnpm 11 and later fail on a script nobody approved** (`ERR_PNPM_IGNORED_BUILDS`), as they do without this action. Say yes or no to each package with `pnpm approve-builds` and commit the result. Earlier versions of this action hid that error, and the approved scripts with it.
+- **Bun has a short list of its own** of well-known packages whose scripts run in a project with no `trustedDependencies`. An empty list, `"trustedDependencies": []`, turns it off (MEASURED on Bun 1.2.23).
 - **Per-job, not per-workflow.** Each job in a workflow gets a fresh runner; the action only protects the job it runs in. Add `- uses:` to every job that does installs.
 - **pnpm 11 vs 10 nuance.** pnpm 11 only reads `config.yaml` in its config directory; pnpm 10 reads `rc` there. The action writes both, so you're covered either way. The directory is `$XDG_CONFIG_HOME/pnpm` when that is set, `~/Library/Preferences/pnpm` on macOS, `~/.config/pnpm` otherwise.
-- **pnpm 11+: the action exports no `pnpm_config_*` variable, so a repo's own `pnpm-workspace.yaml` settings stand in CI.** pnpm 11+ reads those variables, and they outrank the workspace file (MEASURED on pnpm 11.0.0 to 12.21.0), but in CI the repository is the project being built: the age variable would set the window exactly, cutting a project's longer `minimumReleaseAge` down to the action's, and the exclude variable would wipe its own `minimumReleaseAgeExclude` list. A project that sets neither gets the action's window from `config.yaml`; a workspace `minimumReleaseAge: 0` is the project's call, and `verify.sh` run from the checkout reports it in its `pnpm repo config override` row (GAP for `0`, WEAK for a shorter window or an exclude list). `pnpm_config_ignore_scripts` is not set: `true` would silently skip the builds a project approves with its own `ignoreScripts: false` + `allowBuilds`, so a repo's own `ignoreScripts: false` still runs its scripts. pnpm 10 reads none of these.
+- **pnpm 11+: the action exports no `pnpm_config_*` variable, so a repo's own `pnpm-workspace.yaml` settings stand in CI.** pnpm 11+ reads those variables, and they outrank the workspace file (MEASURED on pnpm 11.0.0 to 12.21.0), but in CI the repository is the project being built: the age variable would set the window exactly, cutting a project's longer `minimumReleaseAge` down to the action's, and the exclude variable would wipe its own `minimumReleaseAgeExclude` list. A project that sets neither gets the action's window from `config.yaml`; a workspace `minimumReleaseAge: 0` is the project's call, and `verify.sh` run from the checkout reports it in its `pnpm repo config override` row (GAP for `0`, WEAK for a shorter window or an exclude list). `pnpm_config_ignore_scripts` is not set: `true` would silently skip the builds a project approves with `allowBuilds`. The project's own lifecycle scripts run too. pnpm 10 reads none of these.
 - **A repo's own `exclude-newer` and `no-build` win over the action's `uv.toml`.** `UV_EXCLUDE_NEWER` would outrank a repo's `exclude-newer`, but it outranks a project that pins an earlier one too, and uv records the cutoff in `uv.lock`: MEASURED, such a project's `uv sync --locked` fails with it set on uv 0.8.17, 0.11.16 and 0.12.7, and on 0.13.9 a lockfile written with it set fails `--locked` without it. A CI job is where `--locked` runs, so the action does not export it. `UV_NO_BUILD` is not exported either: no `uv pip` command reads it. See [docs/limitations.md](../docs/limitations.md).
 - **`block-exotic-subdeps` needs pnpm 10.26.0.** The action writes it to `rc` (pnpm 10) and `config.yaml` (pnpm 11, where it is also the default). pnpm 10.26.0 to 10.34.9 honour it in `rc` (MEASURED with a tarball-URL dependency of a dependency); below 10.26.0 there is no such control, so a transitive git, http or tarball dependency is not refused there.
 - **Doesn't validate node/python versions.** If you're targeting older toolchains, some settings are silently ignored. The sharpest case: **npm's `min-release-age` landed in npm 11.10.0**, so on npm 10.x the action writes the key, `npm config get` echoes it back, and *nothing enforces it*. Age-gate keys in general tend to be accepted-and-ignored by older versions rather than rejected, so an old toolchain looks hardened and is not. `action/verify.sh` detects exactly this and reports it as a GAP — run it if your runners pin a Node version.
@@ -729,6 +767,9 @@ whoever can push here, which is the supply-chain problem this action exists to
 address.
 
 ### Cutting a release (maintainers)
+
+This is for v2. The tags of v3 belong to `release-sch.yml`: see the
+[v3 guide](../docs/v3/README.md#releases).
 
 The tag *is* the publish step — GitHub resolves `uses:` against this repo's
 refs at job start, so a release that is not tagged does not exist to consumers,
