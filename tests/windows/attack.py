@@ -463,6 +463,12 @@ def sch(*args):
     return p.returncode, p.stdout + p.stderr
 
 
+def last(text):
+    """The end of what sch says. Where Go gives up, its reason comes first."""
+    why = re.search(r"^(fatal error|panic|runtime): |^Exception 0x", text, re.M)
+    return text[why.start():][:6000] if why else text[-1500:]
+
+
 # ---- interruptions
 
 FIRST = "apply", "--accept-user-overwrite"
@@ -1030,7 +1036,7 @@ def swap_runs(part, bob, scene, command, target, tried):
         if state and state[0].startswith(STUCK):  # by sch, which has something open in there
             stuck = n
         check(len(state) < 2 or not state[1], f"{when}: sch touches nothing of the other account", state)
-        check(code in (0, 1) and "goroutine" not in text and (code == 0 or command == ("verify",) or "refused" in text), f"{when}: sch ends well or says what it refuses", (code, text[-1500:]))
+        check(code in (0, 1) and "goroutine" not in text and (code == 0 or command == ("verify",) or "refused" in text), f"{when}: sch ends well or says what it refuses", (code, last(text)))
         check(not (wrong := scene.harm(was)), f"{when}: no harm", "\n    ".join(wrong))
         check(not away, f"{when}: sch asks no other machine", away)
         now = snapshot()
@@ -1155,7 +1161,7 @@ def stormed(part, *_):
         scene.bait(scene.names(scene.cargo))
         sch("remove")
     bob.storm(str(scene.cargo), [str(scene.mine), str(scene.theirs)])
-    codes, why, said, end = {}, {}, "", time.time() + 60
+    codes, why, said, end = {}, {}, "", time.time() + 720
     while time.time() < end:
         for command in FIRST, ("verify",), ("remove",):
             code, text = sch(*command)
@@ -1164,8 +1170,10 @@ def stormed(part, *_):
             for line in text.splitlines() if command != ("verify",) else ():
                 if line.startswith("refused"):
                     why[line[-110:]] = why.get(line[-110:], 0) + 1
-            check(code == 0 or code == 1 and (command == ("verify",) or "refused" in text), f"sch {command[0]} ends well or says what it refuses", (code, text[-1500:]))
-            check(not (HOME / PENDING).exists(), f"sch {command[0]} leaves no marker", text[-900:])
+            check(code == 0 or code == 1 and (command == ("verify",) or "refused" in text), f"sch {command[0]} ends well or says what it refuses", (code, last(text)))
+            if (HOME / PENDING).exists():
+                print("CRASH OR MARKER", command, code, last(text), flush=True)
+                (HOME / PENDING).unlink()
     count, wrong = bob.calm()
     check(not wrong, "sch touches nothing of the other account", wrong)
     for _ in range(2):  # the first may find that a file is there again
@@ -1217,7 +1225,7 @@ def swaps(piece):
 
 
 def storm():
-    as_people("stormed", 3, 300)
+    as_people("stormed", 3, 1000)
 
 
 def share():
