@@ -1,6 +1,7 @@
 """The variables of the account on Windows: as they are stored, and as a new session gets them."""
 import ctypes
 import re
+import subprocess
 import winreg
 from ctypes import wintypes as W
 
@@ -82,3 +83,9 @@ def clean(env):
 
 def of_sch(env):
     return {k: v for k, v in env.items() if k in OF_SCH}
+
+
+def complete(env):
+    """The session has all that sch sets here. npm 11 warns about the name that only npm 12 knows, so sch leaves that one out."""
+    npm = subprocess.run("npm --version", shell=True, capture_output=True, text=True).stdout
+    return of_sch(env).keys() == OF_SCH - ({"NPM_CONFIG_IGNORE_EXTENSION"} if npm.startswith("11.") else set())
