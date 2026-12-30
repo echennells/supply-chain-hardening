@@ -62,6 +62,10 @@ func MergeUniqueDirs(a, b []string) []string {
 	return mergeUniqueDirs(a, b)
 }
 
+// SplitsPath reports whether the folder dir would be more than one entry of the PATH
+// that a program of sch gets.
+func SplitsPath(dir string) bool { return strings.ContainsAny(dir, listSigns) }
+
 // FilterTrustedDirs keeps only directories judged trusted by r under pol.
 func FilterTrustedDirs(r *trust.Resolver, pol trust.Policy, dirs []string) (relDirs, hostDirs []string) {
 	return filterTrustedDirs(r, pol, dirs)

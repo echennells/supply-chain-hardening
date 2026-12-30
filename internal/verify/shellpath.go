@@ -481,12 +481,17 @@ func (c *runCtx) pathVouched() bool {
 		}
 	}
 	for _, prog := range probe.PathPrograms() {
-		i, p, f := c.shellHit(prog, nil)
-		if i < 0 {
-			continue
-		}
-		if p == "" || c.pathEntries[i].project || c.omittedChildDirs[c.pathEntries[i].clean] || c.projectDir(filepath.Dir(f.Path)) {
-			return false
+		// A shell that passes over an entry takes the next copy.
+		for i, more := 0, true; more; i++ {
+			var p string
+			var f trust.Peeked
+			if i, p, f = c.shellHitFrom(i, prog, nil); i < 0 {
+				break
+			}
+			if p == "" || c.pathEntries[i].project || c.omittedChildDirs[c.pathEntries[i].clean] || c.projectDir(filepath.Dir(f.Path)) {
+				return false
+			}
+			more = c.pathEntries[i].one
 		}
 	}
 	return !c.cwdPath
@@ -544,7 +549,7 @@ func (c *runCtx) childPath(session, rel, host []string) []string {
 	seen := map[string]bool{}
 	for _, d := range session {
 		f, ok := c.shellFile(d, 0)
-		if !ok || !f.Info.IsDir() || strings.Contains(f.HostPath, ":") {
+		if !ok || !f.Info.IsDir() || probe.SplitsPath(f.HostPath) {
 			c.omittedChildDirs[d] = true
 		}
 		if !c.omittedChildDirs[d] {

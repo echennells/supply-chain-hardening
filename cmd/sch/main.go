@@ -636,8 +636,10 @@ func both(f flags, stdin io.Reader, stdout, stderr io.Writer, preflight bool) in
 			if varRefusal != nil {
 				userRs = append(userRs, *varRefusal)
 			}
-			userRs = append(userRs, vars.write(stopCtx())...)
-			varsDone = vars != nil
+			written := vars.write(stopCtx())
+			userRs = append(userRs, written...)
+			_, changed, refused := report.Summary(written)
+			varsDone = vars != nil && (changed > 0 || refused == 0)
 			if err := complete(); err != nil {
 				refuse(err)
 				return

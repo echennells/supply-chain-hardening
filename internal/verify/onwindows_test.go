@@ -91,6 +91,25 @@ func TestPathOfOneShell(t *testing.T) {
 			t.Errorf("%s: %q, %q", tc.path, virt, where)
 		}
 	}
+	// A program that npm starts can be the one of a clone in the next folder.
+	for _, d := range []string{"clone/.git", "clone/bin", "dev;v2"} {
+		if err := os.MkdirAll(unix.Native(dir+"/"+d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, dir+"/a/git.exe", "MZ a")
+	put(t, dir+"/clone/bin/git.exe", "MZ c")
+	for path, want := range map[string]bool{"a:clone/bin": true, "a/.:clone/bin": false, "a/.:b/.:clone/bin": false, "a/.:a:clone/bin": true, "clone/bin:a": false} {
+		c.env, c.pathEntries, c.cwdPath = map[string]string{"PATH": dir + "/" + strings.ReplaceAll(path, ":", ":"+dir+"/")}, nil, false
+		c.readSessionPath()
+		if got := c.pathVouched(); got != want {
+			t.Errorf("git in %s: vouched for is %v, want %v", path, got, want)
+		}
+	}
+	// Nor does a program of sch get a folder that would be two others.
+	if got := c.childPath([]string{dir + "/dev;v2", dir + "/a"}, nil, nil); len(got) != 1 || !strings.HasSuffix(got[0], "/a") || !c.omittedChildDirs[dir+"/dev;v2"] {
+		t.Errorf("handed on: %q", got)
+	}
 	// pip alone in such folders, beside the Python that was asked.
 	put(t, dir+"/a/pip.exe", "MZ a")
 	put(t, dir+"/b/pip.exe", "MZ b")
