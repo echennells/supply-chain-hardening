@@ -2,6 +2,7 @@ package wrapper
 
 import (
 	"errors"
+	filepath "path"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +55,10 @@ func (p Policy) arguments(name string, args []string, at place) ([]string, bool,
 			return args, false, nil
 		case "x":
 			return insert(args, i+1, "--no-install"), false, nil
+		case "run":
+			if file, ok := at.look(filepath.Join(at.work, "bunfig.toml")); ok && bunFetches.Match(file.Head) {
+				at.say("bunfig.toml here sets auto under [install]. With that bun run fetches packages that are missing, and no flag stops it")
+			}
 		}
 		return insert(args, 0, "--no-install"), false, nil
 	case "bunx":

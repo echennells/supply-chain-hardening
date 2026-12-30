@@ -943,8 +943,10 @@ scv_pnpm_get() { # <kebab-case key> -> the value pnpm reports from its files
 # MEASURED with 10.26.0, 10.34.10, 11.29.1 and 12.31.0: a complete version in
 # packageManager counts in all, devEngines from 11 on. dangerouslyAllowAllBuilds counts in
 # pnpm-workspace.yaml in all, and in .npmrc in 10. neverBuiltDependencies, even an empty
-# one, makes 10 run all others. pnpm looks at the root of the workspace, and without one
-# at the working directory. The files are read, pnpm is not started here.
+# one, makes 10 run all others. What counts is the pnpm that runs in the end, the named
+# one. pnpm looks at the root of the workspace, and without one at the working directory,
+# for package.json, package.json5 or package.yaml. The last two are read as text. The
+# files are read, pnpm is not started here.
 scv_pnpm_project() {
   local at=$PWD d=$PWD major=${1%%.*} v f
   [ "$PWD" != / ] || return 0
@@ -953,9 +955,24 @@ scv_pnpm_project() {
     d=${d%/*}
   done
   f="$at/package.json"
+  [ -f "$f" ] || f="$at/package.json5"
+  [ -f "$f" ] || f="$at/package.yaml"
   if [ -f "$f" ]; then
     v=$(run_bounded 20 python3 -I -c '
 import json, re, sys
+if not sys.argv[1].endswith(".json"):
+    with open(sys.argv[1], encoding="utf-8-sig", errors="replace") as f:
+        t = re.sub(r"(?m)(^|\s)(#|//).*$", "", f.read())
+    q = "[\"\x27]?"
+    m = re.search(q + r"packageManager" + q + r"\s*:\s*" + q + r"pnpm@(\d+\.\d+\.\d+)", t)
+    e = t.find("devEngines")
+    if e >= 0 and int(sys.argv[2]) >= 11 and "pnpm" in t[e:]:
+        m = re.search(r"version" + q + r"\s*:\s*" + q + r"[^\d\n]*(\d+(?:\.\d+)*)", t[e:]) or m
+    if m:
+        print("names\t" + m.group(1))
+    if "neverBuiltDependencies" in t:
+        print("never")
+    sys.exit(0)
 try:
     with open(sys.argv[1], encoding="utf-8-sig") as f:
         d = json.load(f)
@@ -974,20 +991,21 @@ for p in e if isinstance(e, list) else [e]:
 if m:
     print("names\t" + m.group(1))
 n = d.get("pnpm")
-if not new and isinstance(n, dict) and isinstance(n.get("neverBuiltDependencies"), list):
+if isinstance(n, dict) and isinstance(n.get("neverBuiltDependencies"), list):
     print("never")
 ' "$f" "$major" 2>/dev/null) \
-      || v=$(scv_cfg_text "$f" | sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/names	\1/p; s/.*"neverBuiltDependencies"[[:space:]]*:.*/never/p')
+      || v=$(scv_cfg_text "$f" | sed -n 's/.*packageManager["'"'"']*[[:space:]]*:[[:space:]]*["'"'"']*pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/names	\1/p; s/.*neverBuiltDependencies["'"'"']*[[:space:]]*:.*/never/p')
     d=$(printf '%s\n' "$v" | sed -n 's/^names	//p' | head -1)
     if [ -n "$d" ] && ! scv_ver_ge "$d" 10.26; then printf 'names\t%s\t%s\n' "$d" "$f"; return 0; fi
+    [ -z "$d" ] || major=${d%%.*}
     case "$major$v" in 10*never*) printf 'all\tpnpm.neverBuiltDependencies\t%s\n' "$f"; return 0 ;; esac
   fi
   f="$at/pnpm-workspace.yaml"
   if [ -f "$f" ]; then
-    if [ -n "$(scv_cfg_text "$f" | grep -E "^[\"']?dangerouslyAllowAllBuilds[\"']?[[:space:]]*:[[:space:]]*[\"']?(true|True|TRUE)")" ]; then
+    if [ -n "$(scv_cfg_text "$f" | grep -E "^([^#]*[{,[:space:]])?[\"']?dangerouslyAllowAllBuilds[\"']?[[:space:]]*:[[:space:]]*[\"']?(true|True|TRUE)")" ]; then
       printf 'all\tdangerouslyAllowAllBuilds\t%s\n' "$f"; return 0
     fi
-    if [ "$major" = 10 ] && [ -n "$(scv_cfg_text "$f" | grep -E "^[\"']?neverBuiltDependencies[\"']?[[:space:]]*:")" ]; then
+    if [ "$major" = 10 ] && [ -n "$(scv_cfg_text "$f" | grep -E "^([^#]*[{,[:space:]])?[\"']?neverBuiltDependencies[\"']?[[:space:]]*:")" ]; then
       printf 'all\tneverBuiltDependencies\t%s\n' "$f"; return 0
     fi
   fi
@@ -1058,17 +1076,17 @@ else
       true)
         row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports ignore-scripts=true" ;;
       false)
-        if [ -z "$pnallow" ] && scv_ver_ge "$pnv" 10.26; then
+        # A switch that approves every package outranks each list, also that of
+        # pnpm_built_dependencies.
+        pnall=$(scv_pnpm_get dangerously-allow-all-builds)
+        if [ "$pnall" = true ]; then
+          row GAP PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports dangerously-allow-all-builds=true, so every install script runs. $pnwhere"
+        elif [ -n "$pnproj" ]; then
+          row GAP PARSED "pnpm lifecycle scripts blocked" "$pnpf sets $pnpv, so pnpm runs install scripts that nobody approved by name"
+        elif [ -z "$pnallow" ] && scv_ver_ge "$pnv" 10.26; then
           # The hardening leaves these to pnpm's own list of approved packages. pnpm
           # before 10.26 ran the prepare script of a package from Git without asking it.
-          pnall=$(scv_pnpm_get dangerously-allow-all-builds)
-          if [ "$pnall" = true ]; then
-            row GAP PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv reports dangerously-allow-all-builds=true, so every install script runs. $pnwhere"
-          elif [ -n "$pnproj" ]; then
-            row GAP PARSED "pnpm lifecycle scripts blocked" "$pnpf sets $pnpv, so pnpm $pnv runs install scripts that nobody approved by name"
-          else
-            row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv runs an install script of a dependency only if the project approves it"
-          fi
+          row OK PARSED "pnpm lifecycle scripts blocked" "pnpm $pnv runs an install script of a dependency only if the project approves it"
         elif [ -n "$pnallow" ]; then
           row WEAK PARSED "pnpm lifecycle scripts blocked" \
             "pnpm $pnv reports ignore-scripts=false because pnpm_built_dependencies allows $pnallow: pnpm 10+ still refuses every other dependency's build script, and a project's own lifecycle scripts run"
@@ -1929,6 +1947,22 @@ bun_wrapper_dispatch() { # $1 = bun|bunx, rest = the argv to test
   rm -rf "$tmp"
 }
 
+# The bunfig.toml of the project here that switches --no-install off for `bun run`.
+# MEASURED on 1.1.44 to 1.5.0: with [install] auto = "auto", "fallback" or "force" in
+# the bunfig.toml of the folder, `bun --no-install run FILE` fetched what was missing and
+# ran it. `bun FILE`, `bun x` and bunx kept to the flag. Read as text, in any table.
+scv_bun_auto() {
+  local d=$PWD
+  while :; do
+    if [ -f "$d/bunfig.toml" ] && [ -n "$(scv_cfg_text "$d/bunfig.toml" \
+        | grep -E "^([^#]*[{,.[:space:]])?[\"']?auto[\"']?[[:space:]]*=[[:space:]]*([\"'](auto|fallback|force)[\"']|true)")" ]; then
+      printf '%s\n' "$d/bunfig.toml"; return 0
+    fi
+    [ -n "$d" ] || return 0
+    d=${d%/*}
+  done
+}
+
 if have bun && bun_requested; then
   bver=$(scv_at_root bun --version 2>/dev/null | head -1 | tr -d '\r')
   bpath=$(scv_our_wrapper bun 2>/dev/null) || bpath=$(command -v bun 2>/dev/null)
@@ -1961,6 +1995,8 @@ if have bun && bun_requested; then
       row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath does not put --no-install FIRST for \`bun run app.js\` (observed argv began '$(printf '%s\n' "$brun" | head -1)'); bun consumes the flag only before the runtime target, so runtime auto-install is live"
     elif printf '%s\n' "$binst" | grep -qx -- '--no-install'; then
       row GAP FUNCTIONAL "bun runtime auto-install blocked" "the wrapper at $bpath injects --no-install into \`bun install\` as well — that is the bunx wrapper sitting at bun's path; package management is broken"
+    elif bauto=$(scv_bun_auto) && [ -n "$bauto" ]; then
+      row GAP PRESENT "bun runtime auto-install blocked" "$bauto sets auto under [install], so \`bun run\` fetches missing packages and runs them, and the wrapper's --no-install cannot stop it. \`bun FILE\`, \`bun x\` and bunx stay blocked"
     else
       row OK  FUNCTIONAL "bun runtime auto-install blocked" "the deployed wrapper hands real bun \`--no-install run app.js\` and leaves \`bun install\` untouched (observed argv); bun $bver's own --help still lists --no-install — help-text evidence, since bun accepts unknown flags SILENTLY (MEASURED: \`bun --no-such-flag -e 'console.log(1)'\` printed 1, rc 0), so acceptance alone would prove nothing"
     fi

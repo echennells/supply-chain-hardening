@@ -246,6 +246,8 @@ func (c *runCtx) wrapperWeak(name string) string {
 	switch {
 	case c.wrapperOld[name]:
 		return "it is a copy of another build of sch" + again
+	case name == "bun" && c.bunAuto() != "":
+		return c.bunAuto()
 	case name == "bunx" && !wrapper.BunxTakesFlag(c.bunVer):
 		return "bunx before 1.1.44 ignores --no-install, and sch found no newer version"
 	case name == "deno" && now == nil:

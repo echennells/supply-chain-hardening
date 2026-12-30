@@ -49,7 +49,8 @@ One exception: npm's variables are set in CI too, although they outrank the proj
 ### Install scripts: approved by name, in both
 
 npm 12, pnpm 10 and later, and Bun run the install script of a dependency only if the
-project approves that package in a file that it commits. `ignore-scripts=true` on top
+project approves that package in a file that it commits. Bun has a list of its own on
+top of that. `ignore-scripts=true` on top
 of that turns the approvals off as well. So both products leave the decision to those
 lists, and keep the full block for a tool without one.
 
@@ -59,7 +60,7 @@ They differ in which tools they look at:
 |---|---|---|
 | npm | Every npm that the account can start. One before 12 keeps the block for all. | The npm that the job starts. A runner has an older npm behind the one of `setup-node`, which would keep the block for ever. |
 | pnpm | From 10.26. Before that pnpm ran the `prepare` script of a package from Git without asking (CVE-2025-69264). | The same. |
-| pnpm's `rc` file | Says `ignore-scripts=false` for every pnpm with a list. | Says so only for pnpm 10.26 to 10.x, and not if a `package.json` of the checkout names an older pnpm, which pnpm then starts. pnpm 11 and later do not read this file, so the block in it is for such an older one. |
+| pnpm's `rc` file | Says `ignore-scripts=false` for every pnpm with a list. | Says so only for pnpm 10.26 to 10.x, and not if a `package.json`, `package.json5` or `package.yaml` of the checkout names an older pnpm, which pnpm then starts. pnpm 11 and later do not read this file, so the block in it is for such an older one. |
 | `~/.npmrc` | Says `ignore-scripts=false` when the block goes. | Leaves the line out. pnpm 10 reads this file as well, and `false` here outranks `true` in pnpm's own `rc`. |
 
 In a job with npm 11 or older, npm's block stays. pnpm 10 and Bun read npm's settings
@@ -87,6 +88,7 @@ protections. So look for these lines when you review a change that somebody sent
 | `pnpm-workspace.yaml`, `package.json` | `allowBuilds`, `onlyBuiltDependencies` | pnpm runs the install scripts of the packages in it. | no |
 | `package.json` | `packageManager`, `devEngines` | pnpm starts the version that is named there, also an old one. | an old one that nothing blocks |
 | `package.json` | `trustedDependencies` | Bun runs the install scripts of the packages in it. | no |
+| `bunfig.toml` | `auto` under `[install]`, unless it is `disable` | `bun run` fetches packages that are missing, in spite of the wrapper. | yes |
 | `pnpm-workspace.yaml` | `minimumReleaseAge` | pnpm waits for a shorter time, or not at all. | yes |
 | `requirements.txt` | `--no-binary :all:`, `--no-binary NAME` | pip and uv build packages from source, which runs their `setup.py`. | no |
 
@@ -172,7 +174,7 @@ These are no choices. `sch` has them and the Action does not.
   packages. The Action writes these files always, `sch` where it finds the tool.
 - **Wrappers.** The Action puts its own `bun`, `bunx`, `composer`, `cargo` and `deno`
   in the place of the real ones, because no setting covers `bun run`, `bunx`,
-  Composer's scripts, `cargo --locked` or Deno's wait. With `intel: sfw` it does the same
+  `cargo --locked`, Composer's scripts before 2.8.6 or Deno's wait before 2.8. With `intel: sfw` it does the same
   for `npm` and `npx`. In `sch` they are an option for Linux and macOS (`--wrappers`),
   and `--agent-host` turns it on. Without them `sch verify` names what is open. They
   are [other code](wrappers.md) and differ in these points:
@@ -183,7 +185,7 @@ These are no choices. `sch` has them and the Action does not.
   | Composer's plugins | blocked, `composer_allow_plugins` allows them | blocked, no switch, and only with `--agent-host` | a person's own projects need theirs |
   | Composer's wait | also in the wrapper | from the settings | a step of the job may set a variable of its own |
   | Cargo's wait | with cargo-cooldown, where that is installed | Cargo's own setting | the Action also serves older versions of Cargo |
-  | Deno | not for `check`, `serve`, `watch`, `repl`, `outdated`, `update`; no wait for `deno x` | for these too, with the wait | not tried in the Action |
+  | Deno | not for `check`, `serve`, `watch`, `repl`; no wait for `deno x` | for these too, with the wait | not tried in the Action |
   | Socket Firewall | `npm`, `npx`, `cargo`; without `sfw` Cargo runs unfiltered | `npm`, `cargo`; without `sfw` they stop | a machine keeps the choice that its owner made |
 
 - **The check afterwards.** `sch verify` checks a machine, `action/verify.sh` a job.

@@ -226,6 +226,28 @@ EOF
   [[ "$output" == *'`bun --version x some-cli`'* ]]
 }
 
+@test "bun: a project's bunfig.toml that switches auto-install on is a GAP, though the wrapper is right" {
+  local text want n=0 w="$BATS_TEST_TMPDIR/checkout"
+  stub_bin bun 'case "${1:-}" in --version|-v) echo "1.5.0";; --help) echo "Usage: bun <command> [...flags]"; echo "  --no-install";; *) echo STUB;; esac'
+  harden ECOSYSTEMS=bun -- --emit=plain >/dev/null
+  mkdir -p "$w/sub"; cd "$w/sub"
+  while IFS='|' read -r text want; do
+    n=$((n + 1)); printf '%b' "$text" > "$w/bunfig.toml"
+    run verify_sourced --emit=plain
+    grep -qE "^$want .*bun runtime auto-install blocked" <<<"$output" || { echo "$text: expected $want"; grep 'bun ' <<<"$output"; return 1; }
+  done <<'EOF'
+|OK
+[install]\nauto = "disable"\n|OK
+[install]\n# auto = "auto"\n|OK
+[install]\nautomatic = "auto"\n|OK
+[install]\nauto = "auto"\n|GAP
+[install]\n  auto='force' # x\n|GAP
+install.auto = "fallback"\n|GAP
+install = { auto = true }\n|GAP
+EOF
+  [ "$n" -eq 8 ]
+}
+
 @test "pip age gate: a cutoff in the future is a GAP, not OK" {
   # A future uploaded-prior-to admits everything published before it. The row
   # used to compute a negative age, miss the > 7 day test and print OK.
@@ -2125,8 +2147,32 @@ pnpm_row() { grep -E "pnpm $1 " <<<"$output"; }
 10.34.10|false|package.json|{"pnpm": {"neverBuiltDependencies": []}}|GAP|sets pnpm.neverBuiltDependencies
 10.34.10|false|.npmrc|dangerously-allow-all-builds=true\n|GAP|sets dangerously-allow-all-builds
 11.29.1|false|.npmrc|dangerously-allow-all-builds=true\n|OK|only if the project approves it
+12.31.0|false|pnpm-workspace.yaml|{dangerouslyAllowAllBuilds: true}\n|GAP|sets dangerouslyAllowAllBuilds
+12.31.0|false|pnpm-workspace.yaml|# {dangerouslyAllowAllBuilds: true}\n|OK|only if the project approves it
+12.31.0|false|package.json|{"packageManager": "pnpm@10.34.10", "pnpm": {"neverBuiltDependencies": []}}|GAP|sets pnpm.neverBuiltDependencies
+10.34.10|false|package.json|{"packageManager": "pnpm@12.31.0", "pnpm": {"neverBuiltDependencies": []}}|OK|only if the project approves it
+10.34.10|false|package.yaml|packageManager: pnpm@9.15.9\n|GAP|package.yaml names pnpm 9.15.9
+10.34.10|false|package.json5|{packageManager: 'pnpm@9.15.9'}|GAP|package.json5 names pnpm 9.15.9
+12.31.0|true|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\npnpm: {neverBuiltDependencies: []}\n|OK|reports ignore-scripts=true
+12.31.0|false|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\npnpm: {neverBuiltDependencies: []}\n|GAP|sets pnpm.neverBuiltDependencies
 EOF
-  [ "$n" -eq 13 ]
+  [ "$n" -eq 21 ]
+  # The .npmrc counts for a pnpm 10 that the project names, whatever starts it, and a
+  # list in the input approves nothing against a switch that approves all.
+  local allow
+  for allow in "" esbuild; do
+    rm -rf "$w"; mkdir -p "$w"; echo '{"packageManager": "pnpm@10.34.10"}' > "$w/package.json"
+    cd "$w"
+    pnpm_says 12.31.0 false 2880
+    harden GITHUB_WORKSPACE="$TEST_TMP" ECOSYSTEMS=pnpm PNPM_BUILT_DEPENDENCIES="$allow" -- --emit=plain >/dev/null
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'lifecycle scripts blocked')" != "GAP "* ]] || { echo "$allow"; echo "$output" | grep pnpm; false; }
+    echo 'dangerously-allow-all-builds=true' > "$w/.npmrc"
+    run verify_sourced --emit=plain
+    [[ "$(pnpm_row 'lifecycle scripts blocked')" == "GAP "*"sets dangerously-allow-all-builds"* ]] || { echo "$allow"; echo "$output" | grep pnpm; false; }
+  done
+  mkdir -p "$w/sub"
+  harden GITHUB_WORKSPACE="$TEST_TMP" ECOSYSTEMS=pnpm -- --emit=plain >/dev/null
   # The root of a workspace decides for a folder in it, and without one pnpm looks no higher.
   pnpm_says 10.34.10 false 2880
   echo '{"packageManager": "pnpm@9.15.9"}' > "$w/package.json"; rm -f "$w/.npmrc"; cd "$w/sub"

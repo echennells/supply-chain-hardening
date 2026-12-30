@@ -52,6 +52,7 @@ exit 17
     agent = ("--agent-host", "--home-only", "--python-safe-path=false",
              "--uv-exclude-newer-env=false")
     record = home / ".config/supply-chain-hardening/record.json"
+    (work / "Cargo.toml").touch()
     (work / "Cargo.lock").touch()
     script("demo-agent", """printf '%s\\n' "$PATH" >> "$LOG"
 exec cargo build "$@"

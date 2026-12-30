@@ -311,6 +311,7 @@ the tool has a list of approved packages.
 | Bun 1.2 or newer | Bun runs only what the project trusts, and a list of its own | `bun pm trust NAME` |
 | Yarn 2 or newer | sch blocks all that the project does not enable | `"dependenciesMeta": {"NAME": {"built": true}}` in `package.json` |
 | Yarn 1 | They run. sch has no block for it | |
+| Composer | No package has any. The project's own ones that start by themselves are skipped after a full `sch apply` (Composer 2.8.6 or newer) | `COMPOSER_SKIP_SCRIPTS= composer install`, for that command |
 
 What to expect from this:
 
@@ -325,6 +326,10 @@ What to expect from this:
   one command with `--allow-git`, npm runs their `prepare` script without an
   approval, though it says that it blocked it. Add `--ignore-scripts` if you do
   not want that.
+- A full `sch apply` sets `COMPOSER_SKIP_SCRIPTS` in the environment layer, for every
+  login. A new Laravel project then has no `.env` and no key, and Composer does not say
+  why (MEASURED). Create it with `COMPOSER_SKIP_SCRIPTS= composer create-project
+  laravel/laravel NAME`. `sch apply --home-only` does not set the variable.
 - npm 12 can run a project's `.npm-extension.cjs` on each install. sch turns that
   off. A project's own `.npmrc` can turn it on again, except where the environment
   layer is loaded. For one command, use `--ignore-extension=false`.
@@ -473,9 +478,10 @@ More about single tools:
   `sudo gem install` does not wait, because root has no such line.
 - A program can make Bun load a missing package while it runs, if there is no
   `node_modules` folder. That package does not wait, and `auto = "disable"` in
-  `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Use
-  `bun --no-install run FILE`, or put `auto = "disable"` under `[install]` into the
-  `bunfig.toml` of the project.
+  `~/.bunfig.toml` does not stop it (Bun 1.2.23 and 1.4.5). Put `auto = "disable"`
+  under `[install]` into the `bunfig.toml` of the project, or use
+  `bun --no-install run FILE`. That flag does nothing in a project whose `bunfig.toml`
+  sets `auto` to something else (MEASURED, Bun 1.1.44 to 1.5.0).
 
 Two tools have more protections, which sch does not switch on:
 
@@ -2012,7 +2018,9 @@ prerelease.
 The tag of a stable version, such as `v3.0.0`, is only built and compared.
 `gh workflow run release-sch.yml --ref v3.0.0 -f stable=true` publishes it and then
 moves the tag `v3`, which projects with `uses: .../action@v3` follow, unless a newer
-stable version has a tag.
+stable version has a tag. After the first one, change `@v2` to `@v3` in the job
+`action-external-reference` of `action-smoke.yml`, and take "It exists from the release
+of v3.0.0 on" out of `action/README.md`.
 
 For a pull request that changes the workflow it only builds and compares. After its
 first run, or once the file is in the default branch, `gh workflow run release-sch.yml
@@ -2583,8 +2591,7 @@ npm 12 takes it out.
   2E-zshenv-followup2-1). `sch verify` asks the host's pnpm, so it reads
   `packageManager` and `devEngines` in that checkout and shows a WEAK for a
   pnpm before 10.26 (decision 83), and for an npm before 12 where Corepack
-  starts npm. It does not do this for Yarn or for another file that names a
-  version, such as `package.yaml`. Whether sch should turn off pnpm's
+  starts npm. For pnpm it also reads `package.json5` and `package.yaml`. Whether sch should turn off pnpm's
   version switching on the host (`manage-package-manager-versions`), which
   trades a repository's chosen pnpm for the host's gate, is a DECISION FOR
   ERIC.

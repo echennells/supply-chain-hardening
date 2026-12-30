@@ -3,6 +3,7 @@ package wrapper
 import (
 	"os"
 	filepath "path"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestArguments(t *testing.T) {
-	at := around(t, "/home/u/app", map[string]string{"/home/u/app/Cargo.lock": ""})
+	at := around(t, "/home/u/app", map[string]string{"/home/u/app/Cargo.toml": "[package]\n", "/home/u/app/Cargo.lock": ""})
 	for _, tt := range []struct {
 		name, in, want string
 		sfw            bool
@@ -109,8 +110,14 @@ func TestCargoLock(t *testing.T) {
 	const toml = "[package]\nname = \"a\"\n"
 	files := map[string]string{
 		"/home/u/new/Cargo.toml": toml, "/home/u/old/Cargo.toml": toml, "/home/u/old/Cargo.lock": "", "/home/u/old/src/main.rs": "",
-		"/home/u/old/fuzz/Cargo.toml":   toml + "\n[workspace]\nmembers = [\".\"]\n",
-		"/home/u/old/member/Cargo.toml": toml,
+		"/home/u/old/fuzz/Cargo.toml":  toml + "\n[workspace]\nmembers = [\".\"]\n",
+		"/home/u/old/tools/Cargo.toml": toml, // of its own, not of a workspace
+		"/home/u/ws/Cargo.toml": "[package]\nname = \"ws\"\nexclude = [\"m\"]\n[workspace]\nmembers = [\"m\", \"skip/yes\"]\n" +
+			"exclude = [\n  # \"m\",\n  \"skip\", 'other'\n]\n[dependencies]\nx = { workspace = true }\n",
+		"/home/u/ws/Cargo.lock": "", "/home/u/ws/m/Cargo.toml": toml + "[dependencies]\nx.workspace = true\n", "/home/u/ws/m/src/a.rs": "",
+		"/home/u/ws/skip/a/Cargo.toml": toml, "/home/u/ws/skip/yes/Cargo.toml": toml, "/home/u/ws/skipped/Cargo.toml": toml,
+		"/home/u/ws/other/Cargo.toml": toml, "/home/u/ws/other/Cargo.lock": "",
+		"/home/u/far/Cargo.toml": "[package]\nname = \"far\"\nworkspace = \"../ws\"\n",
 	}
 	for _, tt := range []struct {
 		work, in string
@@ -119,7 +126,15 @@ func TestCargoLock(t *testing.T) {
 		{"/home/u/new", "build", false},
 		{"/home/u/old", "build", true},
 		{"/home/u/old/src", "run", true},
-		{"/home/u/old/member", "test", true},
+		{"/home/u/old/tools", "test", false},
+		{"/home/u/ws", "build", true},
+		{"/home/u/ws/m/src", "test", true},
+		{"/home/u/ws/skip/a", "build", false},
+		{"/home/u/ws/skip/yes", "build", true},
+		{"/home/u/ws/skipped", "build", true},
+		{"/home/u/ws/other", "build", true},
+		{"/home/u/far", "build", true},
+		{"/home/u", "build", false},
 		{"/home/u/old/fuzz", "build", false},
 		{"/home/u/new", "build --manifest-path ../old/Cargo.toml", true},
 		{"/home/u/new", "build --manifest-path=/home/u/old/Cargo.toml", true},
@@ -136,10 +151,27 @@ func TestCargoLock(t *testing.T) {
 			t.Errorf("%s: cargo %s: %q %v, %d lines, want locked %t", tt.work, tt.in, got, err, said, tt.locked)
 		}
 	}
-	at, said := around(t, "/home/u/old/member", map[string]string{"/home/u/old/Cargo.lock": "old", "/home/u/old/member/Cargo.toml": toml}), ""
+	at, said := around(t, "/home/u/old/member", map[string]string{"/home/u/old/Cargo.toml": "[workspace]\n", "/home/u/old/Cargo.lock": "old", "/home/u/old/member/Cargo.toml": toml}), ""
 	at.say = func(s string) { said = s }
-	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") || !strings.Contains(said, "cargo update --workspace") {
+	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") ||
+		runtime.GOOS != "windows" && !strings.Contains(said, "cargo update --workspace") { // sch reads no times there, and has no wrappers
 		t.Errorf("a newer Cargo.toml: %q, said %q", got, said)
+	}
+}
+
+// A project's bunfig.toml can switch the flag off for bun run, and for nothing else.
+func TestBunFetches(t *testing.T) {
+	for text, want := range map[string]int{
+		"": 0, "[install]\nauto = \"disable\"\n": 0, "[install]\nauto = false\n": 0, "[install]\n# auto = \"auto\"\n": 0, "[install]\nregistry = \"x\"\n": 0,
+		"[install]\nauto = \"auto\"\n": 1, "[install]\n  auto='fallback' # x\n": 1, "install.auto = \"force\"\n": 1, "[install]\nauto = true\n": 1,
+	} {
+		for in, lines := range map[string]int{"run a.ts": want, "a.ts": 0, "add x": 0} {
+			at, said := around(t, "/home/u/app", map[string]string{"/home/u/app/bunfig.toml": text}), 0
+			at.say = func(string) { said++ }
+			if got, _, err := (Policy{Hours: 48, Intel: "none"}).arguments("bun", strings.Fields(in), at); err != nil || said != lines {
+				t.Errorf("%q: bun %s: %q %v, %d lines, want %d", text, in, got, err, said, lines)
+			}
+		}
 	}
 }
 

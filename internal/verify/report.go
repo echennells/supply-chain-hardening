@@ -101,7 +101,7 @@ type Report struct {
 
 	meta []rowMeta // unexported parallel slice for --fail-on=config & tools_seen
 
-	options string // those of the recorded apply that another one does not remember
+	options, sysOptions string // those of the recorded apply, for again and againSystem
 }
 
 // FormatOptions configures human-readable table formatting.
@@ -331,8 +331,10 @@ func FormatJSON(w io.Writer, r Report) error {
 	return err
 }
 
-// again is the command that repeats the recorded apply.
-func (r Report) again() string { return "sch apply" + r.options }
+// again is the command that repeats the recorded apply, againSystem that of the
+// whole machine, where the person has a record for their own files only.
+func (r Report) again() string       { return "sch apply" + r.options }
+func (r Report) againSystem() string { return "sch apply" + r.sysOptions }
 
 // FormatTable prints the scannable table and footer matching docs/verify.md.
 func FormatTable(w io.Writer, r Report, opts FormatOptions) {

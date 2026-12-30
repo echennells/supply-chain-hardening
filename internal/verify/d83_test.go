@@ -202,6 +202,10 @@ func TestD83_ProjectAsksForAnOlderPnpm(t *testing.T) {
 		{name: "9, blocked by the variable", files: pm("9.15.9"), env: map[string]string{"NPM_CONFIG_IGNORE_SCRIPTS": "true"}, wait: "10 11 12"},
 		{name: "a folder above without a workspace", files: and(pm("9.15.9"), "/work/ws/src/package.json", `{"name":"a"}`)},
 		{name: "the package asks, the workspace does not", files: and(and(one(`{"name":"a"}`), "/work/ws/pnpm-workspace.yaml", ""), "/work/ws/src/package.json", `{"packageManager":"pnpm@9.15.9"}`)},
+		{name: "package.yaml", files: map[string]string{"/work/ws/package.yaml": "name: a\npackageManager: pnpm@9.15.9\n"}, scripts: "10 11 12", wait: "10 11 12"},
+		{name: "package.json5", files: map[string]string{"/work/ws/package.json5": "{name: 'a', packageManager: 'pnpm@9.15.9'}"}, scripts: "10 11 12", wait: "10 11 12"},
+		{name: "package.yaml with a new one", files: map[string]string{"/work/ws/package.yaml": "packageManager: pnpm@10.34.10\n"}},
+		{name: "package.yaml beside package.json", files: and(one(`{"name":"a"}`), "/work/ws/package.yaml", "packageManager: pnpm@9.15.9\n")},
 		{name: "no project"},
 		{name: "this pnpm or newer", files: dev(">=10")},
 		{name: "any", files: dev("*")},
@@ -217,7 +221,7 @@ func TestD83_ProjectAsksForAnOlderPnpm(t *testing.T) {
 			rep := run(host, tc.files, tc.env, tc.says)
 			for row, want := range map[string]bool{scripts: strings.Contains(tc.scripts, host[:2]), wait: strings.Contains(tc.wait, host[:2])} {
 				r := findRow(t, rep, row)
-				if got := strings.Contains(r.Detail, "this project asks for pnpm"); got != want || got && (r.Status == StatusOK || !strings.Contains(r.Detail, "/work/ws/package.json")) {
+				if got := strings.Contains(r.Detail, "this project asks for pnpm"); got != want || got && (r.Status == StatusOK || !strings.Contains(r.Detail, "/work/ws/package.")) {
 					t.Errorf("%s, pnpm %s: %+v, want the project named: %v", tc.name, host, r, want)
 				}
 			}
@@ -226,6 +230,10 @@ func TestD83_ProjectAsksForAnOlderPnpm(t *testing.T) {
 	rep := run(p12, one(`{"x":"`+strings.Repeat("a", maxProjectFile)+`"}`), nil, nil)
 	if r := findRow(t, rep, scripts); !strings.Contains(r.Detail, "sch could not read /work/ws/package.json") {
 		t.Errorf("too long: %+v", r)
+	}
+	rep = run(p12, map[string]string{"/work/ws/package.yaml": "devEngines:\n  packageManager: {name: pnpm, version: 9.15.9}\n"}, nil, nil)
+	if r := findRow(t, rep, scripts); r.Status == StatusOK || !strings.Contains(r.Detail, "sch could not read /work/ws/package.yaml") {
+		t.Errorf("devEngines in YAML: %+v", r)
 	}
 }
 

@@ -6,6 +6,11 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/root"
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
+	"github.com/echennells/supply-chain-hardening/internal/trust"
 )
 
 // A record of --fixed-cutoff is part of every command that verify names for
@@ -45,24 +50,76 @@ func TestFixedCutoffInTheAdvice(t *testing.T) {
 // The advice repeats the recorded choice. "sch apply" alone would shorten a week to
 // two days, and does nothing for an account that has its own files only.
 func TestAdviceRepeatsTheRecordedOptions(t *testing.T) {
+	const env = `,"env_layer":true`
 	for _, tc := range []struct {
 		intent string
 		hours  int
 		want   string
 	}{
-		{`"release_age_hours":48`, 0, ""},
+		{`"release_age_hours":48` + env, 0, ""},
 		{`"release_age_hours":168,"home_only":true`, 0, " --home-only --release-age-hours=168"},
-		{`"release_age_hours":72,"agent_host":true,"podman":true`, 0, " --release-age-hours=72 --agent-host --podman"},
-		{`"release_age_hours":48,"pnpm_block_exotic_subdeps":true,"block_source_builds":true,"fixed_cutoff":true`, 0, " --pnpm-block-exotic-subdeps --block-source-builds --fixed-cutoff"},
-		{`"release_age_hours":48`, 96, " --release-age-hours=96"},
+		{`"release_age_hours":72,"agent_host":true,"wrappers":true,"podman":true` + env, 0, " --release-age-hours=72 --agent-host --podman"},
+		{`"release_age_hours":48,"pnpm_block_exotic_subdeps":true,"block_source_builds":true,"fixed_cutoff":true` + env, 0, " --pnpm-block-exotic-subdeps --block-source-builds --fixed-cutoff"},
+		{`"release_age_hours":48` + env, 96, " --release-age-hours=96"},
+		// What was declined stays declined.
+		{`"release_age_hours":48`, 0, " --env-layer=false"},
+		{`"release_age_hours":48,"agent_host":true` + env, 0, " --agent-host --wrappers=false"},
+		{`"release_age_hours":48,"agent_host":true,"wrappers":true,"python_safe_path":false` + env, 0, " --agent-host --python-safe-path=false"},
+		{`"release_age_hours":48,"python_safe_path":true,"uv_exclude_newer_env":false` + env, 0, " --python-safe-path=true --uv-exclude-newer-env=false"},
 	} {
 		s := projectSession(t)
 		s.files[UserRecordPath("/home/u/.config")] = `{"schema":"sch.record/v1","intent":{"applied_at":"2026-12-06T00:00:00Z",` + tc.intent + `},"files":{}}`
 		s.sourceAllowed, s.hours = true, tc.hours
 		r, _ := d631Run(t, s)
-		if got := r.again(); got != "sch apply"+tc.want {
-			t.Errorf("%s: %q, want %q", tc.intent, got, tc.want)
+		if got := r.again(); got != "sch apply"+tc.want || r.againSystem() != got {
+			t.Errorf("%s: %q and %q, want %q", tc.intent, got, r.againSystem(), tc.want)
 		}
+	}
+}
+
+// A person's record for their own files stands beside that of the machine.
+func TestAdviceForOwnFilesAndForTheMachine(t *testing.T) {
+	yes, no := true, false
+	c := &runCtx{hasSysRec: true, hasUserRec: true, wantHours: 48, report: &Report{}}
+	c.sysRec.Intent = &root.Intent{ReleaseAgeHours: 168, EnvLayer: true, AgentHost: true, PythonSafePath: &no}
+	c.userRec.Intent = &root.Intent{ReleaseAgeHours: 48, HomeOnly: true, FixedCutoff: true}
+	c.intent = &root.Intent{ReleaseAgeHours: 48, EnvLayer: true, AgentHost: true, PythonSafePath: &no}
+	c.setAdvice()
+	if got := c.report.again(); got != "sch apply --home-only --fixed-cutoff" {
+		t.Errorf("the person's own files: %q", got)
+	}
+	if got := c.report.againSystem(); got != "sch apply --release-age-hours=168 --agent-host --wrappers=false --python-safe-path=false --fixed-cutoff" {
+		t.Errorf("the machine: %q", got)
+	}
+	c.userRec.Intent = &root.Intent{ReleaseAgeHours: 48, EnvLayer: true, PythonSafePath: &yes}
+	c.intent = c.userRec.Intent
+	c.setAdvice()
+	if got := c.report.again(); got != "sch apply --python-safe-path=true" || c.report.againSystem() != got {
+		t.Errorf("a full install: %q and %q", got, c.report.againSystem())
+	}
+}
+
+// With [install] auto in a project's bunfig.toml the wrapper cannot hold bun run back.
+func TestBunAuto(t *testing.T) {
+	for text, want := range map[string]string{
+		"": "", "[install]\nauto = \"disable\"\n": "", "[install]\nauto = false\n": "", "[install]\n# auto = \"auto\"\n": "", "[test]\nauto = \"auto\"\n": "",
+		"[install]\nauto = \"auto\"\n": "sets auto = ", "[install]\nregistry = \"x\"\nauto = 'force'\n": "sets auto = ", "install.auto = \"fallback\"\n": "sets auto = ",
+		"install = { auto = \"auto\" }\n": "sets auto = ", "[install]\nauto = true\n": "sets auto = ", "[install]\nauto\n": "sch does not follow",
+	} {
+		tr := testfs.New(t)
+		tr.Dirs("/home/u", "/work/ws/src")
+		tr.File("/work/ws/bunfig.toml", text, 0, 0, 0o644)
+		r, err := trust.Open(tr.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{"/work/ws", "/work/ws/src"} {
+			c := &runCtx{opts: Options{Resolver: r}, projects: probe.NewProjectPaths(r, "/home/u", dir)}
+			if got := c.bunAuto(); (got == "") != (want == "") || !strings.Contains(got, want) || want != "" && !strings.Contains(got, "/work/ws/bunfig.toml") {
+				t.Errorf("%q in %s: %q, want %q", text, dir, got, want)
+			}
+		}
+		r.Close()
 	}
 }
 

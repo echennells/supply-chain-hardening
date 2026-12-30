@@ -43,11 +43,48 @@ func below(dir, name string) string {
 	return filepath.Join(dir, name)
 }
 
-var cargoWorkspace = regexp.MustCompile(`(?m)^[ \t]*\[[ \t]*workspace[ \t]*[\].]`)
+var (
+	cargoWorkspace = regexp.MustCompile(`(?m)^[ \t]*\[[ \t]*workspace[ \t]*[\].]`)
+	cargoTable     = regexp.MustCompile(`(?m)^[ \t]*\[[ \t]*workspace[ \t]*\]`)
+	cargoNextTable = regexp.MustCompile(`(?m)^[ \t]*\[`)
+	cargoComment   = regexp.MustCompile(`(?m)(^|[ \t,\[])#.*$`)
+	cargoPointer   = regexp.MustCompile(`(?m)^[ \t]*workspace[ \t]*=[ \t]*["']([^"'\n]+)["']`)
+	cargoNames     = regexp.MustCompile(`"([^"\n]*)"|'([^'\n]*)'`)
+	cargoLists     = map[string]*regexp.Regexp{
+		"exclude": regexp.MustCompile(`(?ms)^[ \t]*exclude[ \t]*=[ \t]*\[(.*?)\]`),
+		"members": regexp.MustCompile(`(?ms)^[ \t]*members[ \t]*=[ \t]*\[(.*?)\]`),
+	}
+)
+
+// cargoTakes reports whether the workspace in dir takes in the package in own.
+// Cargo asks only whether "exclude" names a folder above it that "members"
+// does not name too.
+func cargoTakes(toml []byte, dir, own string) bool {
+	at := cargoTable.FindIndex(toml)
+	if dir == own || at == nil {
+		return true
+	}
+	table := toml[at[1]:]
+	if end := cargoNextTable.FindIndex(table); end != nil {
+		table = table[:end[0]]
+	}
+	table = cargoComment.ReplaceAll(table, []byte("$1"))
+	names := func(list string) bool {
+		m := cargoLists[list].FindSubmatch(table)
+		if m == nil {
+			return false
+		}
+		return slices.ContainsFunc(cargoNames.FindAllSubmatch(m[1], -1), func(n [][]byte) bool {
+			return strings.HasPrefix(own+"/", below(dir, string(n[1])+string(n[2]))+"/")
+		})
+	}
+	return !names("exclude") || names("members")
+}
 
 // cargoLock reports whether this call has a Cargo.lock to keep to, and whether
-// a Cargo.toml on the way is newer. Cargo looks for both upwards from the
-// working directory. A project with a workspace of its own ends the search.
+// a Cargo.toml it belongs to is newer. Cargo has one lock file for a package:
+// beside the Cargo.toml of its workspace, or else beside its own. One further
+// up that belongs to another project does not count.
 func (p place) cargoLock(args []string) (found, stale bool) {
 	if !strings.HasPrefix(p.work, "/") {
 		return false, false
@@ -68,21 +105,37 @@ func (p place) cargoLock(args []string) (found, stale bool) {
 	if manifest != "" {
 		dir = filepath.Dir(below(dir, manifest))
 	}
-	var newest int64
+	lockIn := func(dir string, newest int64) (bool, bool) {
+		lock, ok := p.look(filepath.Join(dir, "Cargo.lock"))
+		return ok, ok && newest > lock.Modified
+	}
+	own, changed := "", int64(0)
 	for {
-		toml, hasToml := p.look(filepath.Join(dir, "Cargo.toml"))
-		if hasToml {
-			newest = max(newest, toml.Modified)
+		if toml, ok := p.look(filepath.Join(dir, "Cargo.toml")); ok {
+			if own == "" {
+				own, changed = dir, toml.Modified
+				if m := cargoPointer.FindSubmatch(toml.Head); m != nil {
+					return lockIn(below(dir, string(m[1])), changed)
+				}
+			}
+			if cargoWorkspace.Match(toml.Head) && cargoTakes(toml.Head, dir, own) {
+				return lockIn(dir, max(changed, toml.Modified))
+			}
 		}
-		if lock, ok := p.look(filepath.Join(dir, "Cargo.lock")); ok {
-			return true, newest > lock.Modified
-		}
-		if dir == "/" || hasToml && cargoWorkspace.Match(toml.Head) {
-			return false, false
+		if dir == "/" {
+			break
 		}
 		dir = filepath.Dir(dir)
 	}
+	if own == "" {
+		return false, false
+	}
+	return lockIn(own, changed)
 }
+
+// bunFetches: a project's bunfig.toml with this line makes `bun run` fetch what is
+// missing, whatever flag stands in front (MEASURED, Bun 1.1.44 to 1.5.0).
+var bunFetches = regexp.MustCompile(`(?m)^[ \t]*(?:install[ \t]*\.[ \t]*)?["']?auto["']?[ \t]*=[ \t]*(?:["'](?:auto|fallback|force)["']|true)`)
 
 // Every built-in command and alias of Composer 2.1.14 to 2.11.2, each with the
 // command it stands for. Keep it equal to the list in action/harden.sh.

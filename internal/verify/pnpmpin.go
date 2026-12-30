@@ -101,6 +101,13 @@ func pnpmRange(text string) (out []span, ok bool) {
 	return out, len(out) > 0
 }
 
+// The names under which pnpm takes a package.json, the first one in a folder, and
+// the version that one of the other two names.
+var (
+	pnpmManifests = []string{"package.json", "package.json5", "package.yaml"}
+	pnpmNamedRe   = regexp.MustCompile(`["']?packageManager["']?[ \t]*:[ \t]*["']?pnpm@([^"'\s,}]+)`)
+)
+
 // pnpmAsked is what the project of the working directory asks for as its pnpm,
 // "" for nothing, and the package.json that says so, as a pnpm host finds it
 // (MEASURED with 10.34.10, 11.29.1 and 12.29.0): the one beside the
@@ -115,7 +122,12 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 		return err == nil
 	}
 	for range 64 {
-		p := filepath.Join(dir, "package.json")
+		p := filepath.Join(dir, pnpmManifests[0])
+		for _, name := range pnpmManifests[1:] {
+			if !there(p) && there(filepath.Join(dir, name)) {
+				p = filepath.Join(dir, name)
+			}
+		}
 		if near == "" && there(p) {
 			near = p
 		}
@@ -134,6 +146,15 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 	data, err := probe.Content(c.opts.Resolver, near, maxProjectFile)
 	if err != nil {
 		return "", near, err
+	}
+	if !strings.HasSuffix(near, ".json") { // read as text
+		if m := pnpmNamedRe.FindSubmatch(data); m != nil {
+			return string(m[1]), near, nil
+		}
+		if strings.Contains(string(data), "devEngines") && strings.Contains(string(data), "pnpm") {
+			return "", near, probe.ErrNotRead
+		}
+		return "", "", nil
 	}
 	pm, raw := projectTool(data)
 	if !host.Less(policy.MustVersion("11.0.0")) {
@@ -328,7 +349,7 @@ func (c *runCtx) checkOtherCopies(tool, row string) {
 		}
 	}
 	if why := probe.ScriptBlockWhy(c.opts.Resolver, c.opts.Policy, tool, c.opts.Home, c.opts.WorkDir, c.env, c.askTool); why != "" {
-		c.limitGate(row, StatusWEAK, fmt.Sprintf("sch also found %s. No setting blocks its install scripts now: run sch apply again", why))
+		c.limitGate(row, StatusWEAK, fmt.Sprintf("sch also found %s. No setting blocks its install scripts now: run %s again", why, c.report.again()))
 	}
 }
 

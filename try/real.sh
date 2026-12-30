@@ -1,0 +1,65 @@
+# The last repairs with real npm, pnpm, Bun and Cargo.
+set -u; R=$PWD; T=$HOME/t; mkdir -p $T; bad=0; OLD=$PATH
+unset NPM_CONFIG_IGNORE_SCRIPTS; export RUNNER_TEMP=$(mktemp -d)
+C=$HOME/.config/pnpm; [ "$(uname)" = Darwin ] && C=$HOME/Library/Preferences/pnpm
+for p in pnpm@10.34.10 pnpm@11.29.1 pnpm@12.31.0 bun@1.2.23 bun@1.5.0; do npm install --silent --no-fund --no-audit --prefix $T/$p $p > /dev/null 2>&1; done
+mkdir -p $T/node/bin; cp "$(node -p process.execPath)" $T/node/bin/node; npm install --silent -g --prefix $T/node npm@12.2.3 > /dev/null 2>&1
+mk() { P=$(mktemp -d); mkdir -p $P/p; rm -f $T/ran-*; for d in yes no; do mkdir -p $P/$d/package; echo "{\"name\":\"dep-$d\",\"version\":\"1.0.0\",\"x\":\"$P\",\"scripts\":{\"postinstall\":\"echo ran > $T/ran-$d\"}}" > $P/$d/package/package.json; tar -czf $P/p/$d.tgz -C $P/$d package; done; cd $P/p
+  D='"dependencies":{"dep-yes":"file:./yes.tgz","dep-no":"file:./no.tgz"}'; }
+ran() { [ -f $T/ran-$1 ] && printf "$1:RAN " || printf "$1:no "; }
+is() { if [ "$2" = "$3" ]; then echo "OK      $1"; else echo "FAILED  $1: $2, want $3"; bad=1; fi; }
+one() { # pnpm, name, manifest file, its text, runs, grade of the scripts, extra line for .npmrc, input
+  mk; printf "$4" "$D" > $3; [ -z "$7" ] || echo "$7" > .npmrc; export PATH=$T/pnpm@$1/node_modules/.bin:$OLD
+  rm -rf $C; GITHUB_WORKSPACE=$PWD ECOSYSTEMS=pnpm WRITE_ETC=false EMIT=plain PNPM_BUILT_DEPENDENCIES="$8" bash $R/action/harden.sh > $T/h 2>&1 || { echo "FAILED harden"; tail -5 $T/h; }
+  CI=true pnpm install --no-frozen-lockfile > $T/i 2>&1; bash $R/action/verify.sh > $T/v 2>&1
+  is "pnpm $1, $2: scripts" "$(ran yes)$(ran no)" "$5"; is "pnpm $1, $2: verify" "$(grep 'pnpm lifecycle' $T/v | cut -d' ' -f1)" "$6"; grep 'using pnpm' $T/i | tail -1 | sed 's/^/        /'; }
+N='yes:no no:no '; A='yes:RAN no:RAN '; J='{"name":"p","version":"1.0.0",%s'
+Y='name: p\nversion: 1.0.0\npackageManager: pnpm@9.15.9\ndependencies: {dep-yes: "file:./yes.tgz", dep-no: "file:./no.tgz"}\n'
+echo "== pnpm"
+for v in 11.29.1 12.31.0; do
+  one $v 'names 10.34.10' package.json "$J"',"packageManager":"pnpm@10.34.10"}' "$N" OK '' ''
+  one $v 'names 10.34.10, never built' package.json "$J"',"packageManager":"pnpm@10.34.10","pnpm":{"neverBuiltDependencies":[]}}' "$A" GAP '' ''
+  one $v 'names 10.34.10, .npmrc lets all run' package.json "$J"',"packageManager":"pnpm@10.34.10"}' "$A" GAP 'dangerously-allow-all-builds=true' ''
+  one $v 'names 10.34.10, .npmrc and an input' package.json "$J"',"packageManager":"pnpm@10.34.10"}' "$A" GAP 'dangerously-allow-all-builds=true' other
+done
+for v in 10.34.10 12.31.0; do
+  one $v 'package.yaml names 9.15.9' package.yaml "$Y" "$N" OK '' ''; is "pnpm $v, package.yaml: the wait" "$(grep 'pnpm age gate' $T/v | cut -d' ' -f1)" GAP
+  one $v 'package.json5 names 9.15.9' package.json5 "{name: 'p', version: '1.0.0', packageManager: 'pnpm@9.15.9', %s}" "$N" OK '' ''
+done
+mk; printf "$Y" > package.yaml; export PATH=$T/pnpm@10.34.10/node_modules/.bin:$OLD; rm -rf $C; GITHUB_WORKSPACE=$RUNNER_TEMP ECOSYSTEMS=pnpm WRITE_ETC=false EMIT=plain bash $R/action/harden.sh > $T/h 2>&1
+CI=true pnpm install --no-frozen-lockfile > $T/i 2>&1; bash $R/action/verify.sh > $T/v 2>&1; is "package.yaml, hardened before the checkout: verify" "$(ran yes)$(ran no)$(grep 'pnpm lifecycle' $T/v | cut -d' ' -f1)" "${A}GAP"
+mk; printf "$J}" "$D" > package.json; echo '{dangerouslyAllowAllBuilds: true}' > pnpm-workspace.yaml; export PATH=$T/pnpm@12.31.0/node_modules/.bin:$OLD
+CI=true pnpm install --no-frozen-lockfile > $T/i 2>&1; bash $R/action/verify.sh > $T/v 2>&1; is "pnpm 12.31.0, all on one line: verify" "$(ran yes)$(ran no)$(grep 'pnpm lifecycle' $T/v | cut -d' ' -f1)" "${A}GAP"
+
+echo "== npm of the job and npm of sudo"
+export PATH=$T/node/bin:$OLD; echo "in use $(npm --version), $(npm config get globalconfig); sudo's: $(cd / && sudo sh -c 'command -v npm; npm --version; npm config get globalconfig' | tr '\n' ' ')"
+G=$(cd / && sudo sh -c 'npm config get globalconfig'); rm -f $HOME/.npmrc
+ECOSYSTEMS=npm,pnpm WRITE_ETC=true EMIT=plain bash $R/action/harden.sh > $T/h 2>&1 || tail -5 $T/h; grep '\] npm:' $T/h | cut -c1-260
+is "the file of the job's npm" "$(ls $T/node/etc/npmrc 2>/dev/null)" ""; echo "        $G: $(sudo cat "$G" 2>&1 | tr '\n' ' ' | cut -c1-200)"
+approve() { npm install-scripts approve dep-yes > $T/a 2>&1 || npm approve-scripts dep-yes >> $T/a 2>&1; tail -2 $T/a | sed 's/^/        /'; }
+mk; printf "$J}" "$D" > package.json; npm install > $T/i 2>&1; is "npm 12, nothing approved" "$(ran yes)$(ran no)" "$N"; approve; rm -rf node_modules; npm install > $T/i 2>&1; npm rebuild > $T/i2 2>&1; is "npm 12, one approved" "$(ran yes)$(ran no)" 'yes:RAN no:no '
+mk; printf "$J}" "$D" > package.json; sudo npm install > $T/i 2>&1; is "sudo npm install" "$(ran yes)$(ran no)" "$N"; cd /; sudo rm -rf $P; sudo rm -f $T/ran-*
+
+echo "== Bun"
+for v in 1.2.23 1.5.0; do
+  export PATH=$T/bun@$v/node_modules/.bin:$OLD; cd /; /opt/sch/sch apply --home-only --wrappers > $T/a 2>&1 || tail -3 $T/a; export PATH=$HOME/.sch/bin:$PATH
+  for auto in none disable auto force; do W=$(mktemp -d); cd $W; echo 'import o from "is-odd"; console.log("fetched and ran:", o(3))' > a.ts; [ $auto = none ] || printf "[install]\nauto = \"$auto\"\n" > bunfig.toml
+    export BUN_INSTALL_CACHE_DIR=$(mktemp -d); bun run a.ts > $T/o 2>&1; f=no; grep -q 'fetched and ran' $T/o && f=RAN; /opt/sch/sch verify > $T/v 2>&1; g=$(grep 'bun runtime auto' $T/v | awk '{print $1}'); w=$(grep 'bun PATH wrapper' $T/v | awk '{print $1}'); s=quiet; grep -q 'no flag stops it' $T/o && s=says
+    case $auto in none|disable) x='no OK OK quiet';; *) x='RAN GAP WEAK says';; esac; is "bun $v, auto $auto, sch: ran, row, wrapper row, line" "$f $g $w $s" "$x"; done
+  cd /; /opt/sch/sch remove --home-only > $T/a 2>&1 || tail -3 $T/a; export PATH=$T/bun@$v/node_modules/.bin:$OLD; ECOSYSTEMS=bun WRITE_ETC=false EMIT=plain bash $R/action/harden.sh > $T/h 2>&1 || tail -4 $T/h
+  for auto in none auto; do W=$(mktemp -d); cd $W; echo 'import o from "is-odd"; console.log("fetched and ran:", o(3))' > a.ts; [ $auto = none ] || printf "[install]\nauto = \"$auto\"\n" > bunfig.toml
+    export BUN_INSTALL_CACHE_DIR=$(mktemp -d); bun run a.ts > $T/o 2>&1; f=no; grep -q 'fetched and ran' $T/o && f=RAN; ECOSYSTEMS=bun bash $R/action/verify.sh > $T/v 2>&1; g=$(grep 'bun runtime auto' $T/v | awk '{print $1}')
+    case $auto in none) x='no OK';; *) x='RAN GAP';; esac; is "bun $v, auto $auto, the Action: ran, row" "$f $g" "$x"; done
+done
+
+echo "== Cargo"
+export PATH=$OLD; cargo --version; cd /; /opt/sch/sch apply --home-only --wrappers > $T/a 2>&1 || tail -3 $T/a; ls $HOME/.sch/bin; export PATH=$HOME/.sch/bin:$PATH
+if [ -e $HOME/.sch/bin/cargo ]; then
+  crate() { mkdir -p $1/src; printf "[package]\nname = \"$2\"\nversion = \"0.1.0\"\nedition = \"2021\"\n$3" > $1/Cargo.toml; echo 'fn main() {}' > $1/src/main.rs; }
+  b() { (cd $1; cargo build > $T/o 2>&1; echo $?); }
+  W=$(mktemp -d); crate $W/out out; is "a new crate" "$(b $W/out)" 0; crate $W/out/tools/gen gen; is "a new crate inside another's folder" "$(b $W/out/tools/gen)" 0
+  crate $W/ws ws '[workspace]\nmembers = ["m"]\nexclude = [\n  "skip", # not part of it\n]\n'; crate $W/ws/m m; is "a new workspace" "$(b $W/ws/m)" 0; ls $W/ws/Cargo.lock
+  crate $W/ws/skip/a a; is "a crate that the workspace leaves out" "$(b $W/ws/skip/a)" 0
+  crate $W/ws/m m '[dependencies]\ngen = { path = "../../out/tools/gen" }\n'; is "a member with a dependency that the lock file lacks stops" "$(b $W/ws/m)" 101; tail -3 $T/o | sed 's/^/        /'
+fi
+[ $bad = 0 ] && echo "ALL OK"; exit $bad

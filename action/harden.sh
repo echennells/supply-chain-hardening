@@ -1855,7 +1855,7 @@ suggest_for_repo() {
   if [ "$found_any" = "0" ] && [ ${#notes[@]} -eq 0 ]; then
     echo "No exceptions needed. The defaults should work as-is:"
     echo ""
-    echo "      - uses: echennells/supply-chain-hardening/action@v2"
+    echo "      - uses: echennells/supply-chain-hardening/action@v3"
     echo ""
     echo "Still put it after your setup-* steps and before your installs, and add"
     echo "the verify action after your installs."
@@ -1866,7 +1866,7 @@ suggest_for_repo() {
   if [ ${#with_lines[@]} -gt 0 ]; then
     echo "Add this to your workflow:"
     echo ""
-    echo "      - uses: echennells/supply-chain-hardening/action@v2"
+    echo "      - uses: echennells/supply-chain-hardening/action@v3"
     echo "        with:"
     printf '%s\n' "${with_lines[@]}"
     echo ""
@@ -3395,13 +3395,17 @@ upgrade_pip() {
 
 # npm_for_sudo: a later `sudo npm` starts the npm on sudo's own PATH, and one in /usr/local
 # reads /usr/local/etc/npmrc, never /etc/npmrc (MEASURED, npm 10.9.9). Someone else's
-# settings there, such as a company's registry, stay.
+# settings there, such as a company's registry, stay. npm names the file beside the node
+# that runs it, so it is asked with sudo's PATH: with this job's, the node of
+# actions/setup-node answered for its own folder, and the block landed in the settings of
+# the job's npm.
 npm_for_sudo() {
-  local npm global v="" blocks=true age=true git=true
+  local out npm at global mine v="" blocks=true age=true git=true
   [[ "$WRITE_ETC" == true && "$CAN_ESCALATE" == 1 ]] || return 0
-  npm=$(cd / && $SUDO sh -c 'command -v npm' 2>/dev/null) || return 0
+  out=$(cd / && $SUDO sh -c 'command -v npm && printf "%s\n" "$PATH"' 2>/dev/null) || return 0
+  npm=${out%%$'\n'*} at=${out#*$'\n'}
   [[ "$npm" == /* && -x "$npm" ]] && ! is_our_wrapper "$npm" || return 0
-  global=$(ucf_npm_global "$npm") || return 0
+  global=$(PATH=$at ucf_npm_global "$npm") || return 0
   case "$global" in
     /etc/npmrc|"$HOME"/*|*[[:cntrl:]]*) return 0 ;;
     /*/etc/npmrc) ;;
@@ -3411,8 +3415,15 @@ npm_for_sudo() {
     log "npm: $global was there before and stays as it is. A later 'sudo npm' reads it and not /etc/npmrc, so nothing of this action applies to that"
     return 0
   fi
-  v=$(cd / && "$npm" --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -1) || true
+  v=$(cd / && PATH=$at "$npm" --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -1) || true
   if [[ -n "$v" ]] && version_ge "$v" "$NPM_HAS_APPROVALS"; then blocks=false; fi
+  if [[ "$blocks" == true && "$NPM_BLOCKS" == false ]]; then
+    mine=$(command -v npm) && mine=$(ucf_npm_global "$mine") || mine=""
+    if [[ "$mine" == "$global" ]]; then
+      blocks=false
+      warn "npm: 'sudo npm' is npm ${v:-of an unknown version}, which has no list of approved scripts, and reads the same $global as the npm of this job. A block there would turn off what the project approves, so 'sudo npm' runs install scripts. Use sudo npm --ignore-scripts"
+    fi
+  fi
   npm_writes_key "$NPM_KNOWS_MIN_RELEASE_AGE" "$v" "$v" || age=false
   npm_writes_key "$NPM_KNOWS_ALLOW_GIT" "$v" "$v" || git=false
   npm_settings "$AGE_DAYS" "$age" "$git" "$blocks" | write_etc "$global"
@@ -3490,7 +3501,7 @@ harden_npm() {
   # min-release-age landed in npm 11.10.0. Older npm ACCEPTS the key, echoes
   # it back from `npm config get`, and enforces nothing — so the line below
   # would otherwise claim an age gate that does not exist. GitHub's
-  # ubuntu-24.04 runners ship npm 10.9.8, which means the default runner is
+  # ubuntu-24.04 runners ship npm 10.9.9, which means the default runner is
   # the inert case.
   #
   # The version is already in hand from detect_version, so this costs nothing.
@@ -3524,18 +3535,33 @@ harden_npm() {
 # same rc. MEASURED on 10.26.0, 10.34.10, 11.29.1 and 12.31.0: with "pnpm@9.15.9" in
 # packageManager all four ran 9.15.9, and that runs every install script. 11 and 12 also
 # follow devEngines, where a range stands for its first number here. A version that is
-# not complete ("pnpm@9") changes nothing. The files are read as text, nothing starts.
+# not complete ("pnpm@9") changes nothing. pnpm takes the same names from package.json5 and
+# package.yaml, which are read as text here. Nothing starts.
 pnpm_named() (
   root=${GITHUB_WORKSPACE:-$PWD}
   deep=5
   if [ "$root" -ef "$HOME" ] || [ "$root" -ef / ]; then deep=1; fi
   cd "$root" 2>/dev/null || exit 0
-  list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o -name package.json -type f -print 2>/dev/null | head -n 500) || true
+  list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o \( -name package.json -o -name package.json5 -o -name package.yaml \) -type f -print 2>/dev/null | head -n 500) || true
   [ -n "$list" ] || exit 0
   if command -v python3 >/dev/null 2>&1; then
     printf '%s\n' "$list" | python3 -I -S -c '
 import json, re, sys
+q = "[\"\x27]?"
 for name in sys.stdin.read().split("\n"):
+    if name.endswith((".json5", ".yaml")):
+        try:
+            with open(name, encoding="utf-8-sig", errors="replace") as f:
+                t = re.sub(r"(?m)(^|\s)(#|//).*$", "", f.read())
+        except Exception:
+            continue
+        for v in re.findall(q + "packageManager" + q + r"\s*:\s*" + q + r"pnpm@(\d+\.\d+\.\d+)", t):
+            print(v)
+        e = t.find("devEngines")
+        if e >= 0 and "pnpm" in t[e:]:
+            for v in re.findall("version" + q + r"\s*:\s*" + q + r"[^\d\n]*(\d+(?:\.\d+){0,2})", t[e:]):
+                print(v + ".0" * (2 - v.count(".")))
+        continue
     try:
         with open(name, encoding="utf-8-sig") as f:
             d = json.load(f)
@@ -3557,7 +3583,7 @@ for name in sys.stdin.read().split("\n"):
 ' 2>/dev/null || true
   else
     printf '%s\n' "$list" | while IFS= read -r f; do
-      sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' "$f" 2>/dev/null
+      sed -n 's/.*packageManager["'"'"']*[[:space:]]*:[[:space:]]*["'"'"']*pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' "$f" 2>/dev/null
     done || true
   fi
 )
@@ -3716,7 +3742,7 @@ harden_pnpm() {
       warn "pnpm_built_dependencies takes effect on pnpm 10 only. pnpm ${pnpm_version:-11+} has no global build allowlist: add the packages to the project's pnpm-workspace.yaml as allowBuilds (e.g. 'allowBuilds: {${pnpm_allowlist[0]}: true}'), or their install fails with ERR_PNPM_IGNORED_BUILDS"
     fi
   elif [[ -n "$pnpm_old" ]] && [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "$PNPM_HAS_APPROVALS"; then
-    log "pnpm: a package.json here names pnpm $pnpm_old, which pnpm $pnpm_version then starts. Before 10.26 pnpm does not leave all install scripts to the project's approvals, so ignore-scripts=true stays for pnpm 10 and older, also for packages that are approved. minimumReleaseAge=${PNPM_AGE_MINUTES}m"
+    log "pnpm: the package.json of a project here names pnpm $pnpm_old, which pnpm $pnpm_version then starts. Before 10.26 pnpm does not leave all install scripts to the project's approvals, so ignore-scripts=true stays for pnpm 10 and older, also for packages that are approved. minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   elif [[ "$pnpm_rc_blocks" == false ]] || { [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "11.0.0"; }; then
     log "pnpm: build scripts of a dependency run only if the project approves it (onlyBuiltDependencies in pnpm 10, allowBuilds from 11 on), minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   else
