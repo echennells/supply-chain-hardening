@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 mkdir -Force C:\lab\f | Out-Null
 $u = New-Object Text.UTF8Encoding $false
-[IO.File]::WriteAllText('C:\lab\f\more.py', @'
+[IO.File]::WriteAllText('C:\lab\f\system.py', @'
 """More sessions with the newer and the older sch, after apply."""
 import json, os, re, shutil, subprocess, sys
 from pathlib import Path
@@ -45,88 +45,31 @@ def differ(a, b, much=230):
             print(f"      {n}: {a[n][0]} -> {b.get(n, ('-', ''))[0]}: {b.get(n, ('-', ''))[1][:much]}")
 
 
-base = rows(NEW)
-print("BASE", {n: s for n, (s, _) in base.items()})
-print("== the older one in the same session"); differ(base, rows(OLD))
-
-print("== ordinary lists with quotes")
-quoted = ";".join(f'"{d}"' for d in env["PATH"].split(";"))
-gitdir = str(Path(shutil.which("git")).parent)
-for what, p in (("all in quotes", quoted), ("those with a space in quotes", ";".join(f'"{d}"' if " " in d else d for d in env["PATH"].split(";"))),
-                ("the usual twice in quotes in front", f'"{gitdir}";"{gitdir}";' + env["PATH"]), ("a lone quote at the end", env["PATH"] + '"'), ("a lone quote in the middle", ";".join([env["PATH"].split(";")[0]] + ['C:\\none"'] + env["PATH"].split(";")[1:])),
-                ("empty entries and a space", env["PATH"].replace(";", "; ", 3))):
-    a, b = rows(OLD, PATH=p), rows(NEW, PATH=p)
-    print(f"   {what}: older against base"); differ(base, a)
-    print(f"   {what}: newer against older"); differ(a, b)
-
-print("== tools in folders whose names have signs")
-lab = HOME / "signs"
-lab.mkdir(exist_ok=True)
-plain = None
-glob = r"C:\lab\glob"
-for name in ("plain", "R&D tools", "tools (x86)", "a;b", "a@b", "a%b", "a^b", "a,b", "\u00e4 \u6f22"):
-    link = lab / name
-    try:
-        os.symlink(glob, link, target_is_directory=True)
-    except FileExistsError:
-        pass
-    p = (f'"{link}"' if ";" in name else str(link)) + ";" + env["PATH"]
-    ran = [run(env["COMSPEC"], "/d", "/c", t + " --version", PATH=p).stdout.strip() for t in ("yarn", "pnpm")]
-    a, b = rows(OLD, PATH=p), rows(NEW, PATH=p)
-    if name == "plain":
-        plain = b
-    print(f"   {name}: the Command Prompt has yarn, pnpm {ran}; older against plain"); differ(plain, a)
-    print(f"   {name}: newer against plain"); differ(plain, b)
-
-print("== a folder with the name of a variable between two percent signs")
-mark = HOME / "signs/started.txt"
-for name, text in (("a%NO_COLOR%b", "@echo 1.22.22\r\n"), ("a1b", f'@echo started> "{mark}"\r\n@echo 9.9.9\r\n')):
-    (lab / name).mkdir(exist_ok=True)
-    (lab / name / "yarn.cmd").write_text(text)
-for sch in (OLD, NEW):
-    mark.unlink(missing_ok=True)
-    p = f"{lab}\\a%NO_COLOR%b;" + env["PATH"]
-    print("   the Command Prompt has", run(env["COMSPEC"], "/d", "/c", "yarn --version", PATH=p).stdout.strip(), mark.exists())
-    r = rows(sch, PATH=p)
-    print("  ", Path(sch).name, "started the one of a1b:", mark.exists(), {n: v for n, v in r.items() if n.startswith("yarn")})
-
-print("== the window is in a folder of the system, and a project's folder is first on PATH")
+KEEP = ("npm lifecycle scripts blocked", "pnpm age gate", "go checksum verification")
 bin_ = HOME / "repo/bin"
 (HOME / "repo/.git").mkdir(parents=True, exist_ok=True)
 bin_.mkdir(exist_ok=True)
-system = r"C:\Windows\System32"
-for name, folder in (("bash.exe", system), ("git.exe", gitdir), ("node.exe", r"C:\Program Files\nodejs")):
+gitdir = str(Path(shutil.which("git")).parent)
+for name, folder in (("bash.exe", r"C:\Windows\System32"), ("git.exe", gitdir)):
     for f in bin_.iterdir():
         f.unlink()
     shutil.copy(r"C:\lab\argv.exe", bin_ / name)
     p = f"{bin_};" + env["PATH"]
-    for cwd in (HOME, folder):
+    for cwd in (str(HOME), folder):
         ps = run("powershell", "-NoProfile", "-Command", f"(Get-Command {name}).Source", cwd=cwd, PATH=p).stdout.strip()
-        there = (Path(cwd) / name).exists()
-        a, b = rows(OLD, cwd=cwd, PATH=p), rows(NEW, cwd=cwd, PATH=p)
-        plain = rows(NEW, cwd=cwd)
-        print(f"   {name} in {cwd} (a copy there: {there}): PowerShell starts {ps}; older against the same without the project:"); differ(plain, a, 90)
-        print("      newer:"); differ(plain, b, 90)
+        for what, sch, path in (("without the project, newer", NEW, env["PATH"]), ("project first, older", OLD, p), ("project first, newer", NEW, p)):
+            r = rows(sch, cwd=cwd, PATH=path)
+            print(f"CASE [{name}] folder [{cwd}] {what}: PowerShell starts [{ps if path is p else '-'}] rows {[r[k][0] for k in KEEP]}")
 
-print("== an npm 12 that sch does not start, and a prefix in the environment")
-root = Path(r"C:\opentools")
-shutil.copytree(r"C:\lab\npm12", root, dirs_exist_ok=True)
-run("icacls", str(root), "/grant", "*S-1-5-11:(OI)(CI)M")
-print(run("cmd", "/c", "ren", r"C:\Program Files\nodejs", "nodejs-away").stderr.strip())
-shutil.copy(r"C:\Program Files\nodejs-away\node.exe", root / "node.exe")
-g = HOME / "g"
-(g / "etc").mkdir(parents=True, exist_ok=True)
-(g / "etc/npmrc").write_text("ignore-scripts=true\n")
-for d in (HOME / "programs",):
-    shutil.rmtree(d, ignore_errors=True)
-for more in ({}, {"npm_config_prefix": str(g)}, {"npm_config_prefix": str(g).replace("\\", "/")}, {"NPM_CONFIG_PREFIX": "~\\g"}, {"NPM_CONFIG_PREFIX": "${USERPROFILE}\\g"}, {"NPM_CONFIG_GLOBALCONFIG": str(g / "etc/npmrc")}, {"PREFIX": str(g)}, {"npm_config_prefix": str(g) + " "}):
-    p = str(root) + ";" + ";".join(d for d in usual if not (Path(d) / "npm.cmd").exists() and "nodejs" not in d.lower())
-    said = run(env["COMSPEC"], "/d", "/c", "npm config get globalconfig ignore-scripts", PATH=p, **more).stdout.split("\n")
-    print("  ", more, "npm:", [x.strip() for x in said if x.strip()])
-    for sch in (OLD, NEW):
-        out = run(sch, "preflight", PATH=p, **more)
-        said = [l for l in (out.stdout + out.stderr).splitlines() if "install scripts" in l or "ignore-scripts" in l]
-        print("     ", sch, out.returncode, *[l[:360] for l in said], sep="\n         ")
+mvn = shutil.which("mvn", path=env["PATH"])
+if mvn:
+    top = Path(mvn).resolve().parent.parent
+    for name in ("plain", "a;b", "a b;c", "\u00e4 \u6f22", "R&D x"):
+        link = HOME / "mvn" / name
+        link.parent.mkdir(exist_ok=True)
+        os.symlink(top, link, target_is_directory=True)
+        out = subprocess.run(f'"{env["COMSPEC"]}" /d /s /c ""{link}\\bin\\mvn.cmd" --version"', env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        print(f"CASE mvn.cmd by the Command Prompt in [{name}]:", out.returncode, repr(out.stdout[:60]), repr(out.stderr[:140]))
 
 '@, $u)
 [IO.File]::WriteAllText('C:\lab\f\argv.go', @'
@@ -528,8 +471,6 @@ $env:CGO_ENABLED = '0'
 mkdir C:\schold | Out-Null
 Set-Location C:\old; go build -trimpath -ldflags '-X main.version=v3-test' -o C:\schold\sch.exe ./cmd/sch; "older sch $LASTEXITCODE"
 Set-Location $src
-npm install -g --no-audit --no-fund --loglevel=error --prefix C:\lab\npm12 npm@12.2.3 | Out-Host
-npm install -g --no-audit --no-fund --loglevel=error --prefix C:\lab\glob pnpm@11.29.1 yarn@1.22.22 | Out-Host
 npm install -g --no-audit --no-fund --loglevel=error --prefix $HOME\programs pnpm@11.29.1 | Out-Host
 python -m venv $HOME\newer
 & $HOME\newer\Scripts\python.exe -m pip install -q pip==26.3.1
@@ -539,6 +480,6 @@ $env:PATH = "$HOME\newer\Scripts;$HOME\programs;$usual"
 C:\sch\sch.exe apply | Select-Object -Last 4
 $env:PATH = $usual
 "######## more $(Get-Date -Format HH:mm:ss)"
-python -B C:\lab\f\more.py 2>&1 | Out-Host
+python -B C:\lab\f\system.py 2>&1 | Out-Host
 Get-Date -Format HH:mm:ss
 exit 0
