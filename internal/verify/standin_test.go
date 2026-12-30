@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/echennells/supply-chain-hardening/internal/testfs"
 )
 
 // A pnpm 10 and a Yarn 4 that treat a missing variable as the real ones do:
@@ -113,6 +115,38 @@ func TestVariablesInOtherPnpmFiles(t *testing.T) {
 	r, _ = d631Run(t, s)
 	if row := findRow(t, r, pnpmRows[0]); row.Status != StatusWEAK || !strings.Contains(row.Detail, "sch could not read /home/u/.npmrc") {
 		t.Errorf("large file: %+v", row)
+	}
+}
+
+// Homebrew's folder is open to the administrators, whether npm's global file is
+// in it or not.
+func TestVariablesInHomebrewsFile(t *testing.T) {
+	const global = "/opt/homebrew/etc/npmrc"
+	text := "//r.example.test/:_authToken=${DEMO_TOKEN}\nminimum-release-age=60\n"
+	for _, tc := range []struct{ text, age, scripts string }{
+		{"", StatusOK, StatusOK},
+		{text, StatusGAP, StatusOK},
+	} {
+		seen := map[string][]string{}
+		s := d631Setup{tools: d58PnpmAt("10.34.10"), env: map[string]string{"DEMO_TOKEN": "x"}, answer: variableTools(t, tc.text, "", seen)}
+		s.prep = func(tr *testfs.Tree) {
+			tr.Dirs("/opt")
+			tr.Dir("/opt/homebrew", testfs.UID, testfs.OtherGID, 0o775)
+			tr.Dir("/opt/homebrew/etc", testfs.UID, testfs.OtherGID, 0o775)
+			if tc.text != "" {
+				tr.File(global, tc.text, testfs.UID, testfs.OtherGID, 0o644)
+			}
+		}
+		s.tools["npm"] = map[string]string{}
+		for args, out := range d59NpmPrefix["npm"] {
+			s.tools["npm"][args] = strings.Replace(out, "/usr/etc/npmrc", global, 1)
+		}
+		r, _ := d631Run(t, s)
+		for name, want := range map[string]string{pnpmRows[0]: tc.age, pnpmRows[1]: tc.scripts} {
+			if row := findRow(t, r, name); row.Status != want {
+				t.Errorf("%q: %+v, want %s", tc.text, row, want)
+			}
+		}
 	}
 }
 
