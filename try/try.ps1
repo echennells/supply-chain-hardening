@@ -1,7 +1,7 @@
 # Python environments and settings files on an ordinary account
 $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
 $sch = 'C:\sch\sch.exe'
-New-Item -ItemType Directory -Force C:\t | Out-Null; Set-Location C:\t
+New-Item -ItemType Directory -Force C:\t | Out-Null; Set-Location $HOME
 "home $HOME  appdata $env:APPDATA"; python --version; (Get-Command python).Source
 function Check($label) { "--- $label"; & $sch verify 2>&1 | Select-String -Pattern '^\S*\s*.*\bpip\b' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(330, $_.Line.Length)) } | Select-Object -First 6 }
 function Use($dir) { $env:VIRTUAL_ENV = $dir; $env:PATH = "$dir\Scripts;$script:base" }
@@ -14,7 +14,6 @@ function Package($dir, $name, $extra) {
 & $sch apply --release-age-hours=168 --block-source-builds 2>&1 | Select-Object -Last 3
 "=== venv"
 python -m venv C:\t\v1; Use C:\t\v1; Check 'empty venv'
-python -m pip install -q --uploaded-prior-to P0D --only-binary :none: setuptools coverage pywin32 wheel 2>&1 | Select-Object -Last 3
 $env:PIP_ONLY_BINARY = ':none:'
 python -m pip install -q setuptools coverage pywin32 wheel 2>&1 | Select-Object -Last 3
 Package 'C:\t\flat one' 'flat_one' "[tool.setuptools]`npackages=['flat_one']"
@@ -32,7 +31,7 @@ $env:PATH = $script:base; Remove-Item Env:VIRTUAL_ENV
 $env:PIP_ONLY_BINARY = ':none:'; python -m pip install -q virtualenv 2>&1 | Select-Object -Last 2; Remove-Item Env:PIP_ONLY_BINARY
 python -m virtualenv -q C:\t\v2; Get-Content C:\t\v2\pyvenv.cfg; Get-ChildItem C:\t\v2\Lib\site-packages\*.pth | ForEach-Object Name
 Use C:\t\v2; Check 'virtualenv'
-python -m virtualenv -q --system-site-packages C:\t\v3; Use C:\t\v3; Check 'virtualenv with the packages of the system'
+$env:PATH = $script:base; Remove-Item Env:VIRTUAL_ENV; python -m virtualenv -q --system-site-packages C:\t\v3; Use C:\t\v3; Check 'virtualenv with the packages of the system'
 "=== a home that is no full path"
 (Get-Content C:\t\v2\pyvenv.cfg) -replace '^home = .*', 'home = python' | Set-Content C:\t\v2\pyvenv.cfg; Use C:\t\v2; Check 'home = python'
 $env:PATH = $script:base; Remove-Item Env:VIRTUAL_ENV; Check 'the Python of the machine'
@@ -40,27 +39,7 @@ $env:PATH = $script:base; Remove-Item Env:VIRTUAL_ENV; Check 'the Python of the 
 & $sch verify 2>&1 | Select-String 're-run' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length)) } | Select-Object -First 6
 & $sch remove 2>&1 | Select-Object -Last 2
 
-"=== files before and after"
-$files = @{
- "$HOME\.npmrc" = "`u{feff}registry=https://registry.npmjs.org/`r`nbefore=2020-01-01`r`n//r.example/:_authToken=x"
- "$HOME\.gemrc" = "---`r`n:verbose: true`r`n"
- "$HOME\.cargo\config.toml" = "`u{feff}[build]`r`njobs = 4"
- "$env:APPDATA\pip\pip.ini" = "[global]`r`ntimeout: 60"
- "$env:APPDATA\uv\uv.toml" = "python-preference = `"managed`"`r`n"
- "$HOME\.yarnrc.yml" = "nodeLinker: node-modules"
- "$HOME\.bunfig.toml" = "[install]`r`nexact = true"
- "$env:APPDATA\Composer\config.json" = "{`r`n `"config`": {}}"
- "$env:APPDATA\go\env" = "GOFLAGS=-mod=mod`r`n"
-}
-$utf = [Text.UTF8Encoding]::new($false)
-foreach ($f in $files.Keys) { New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; [IO.File]::WriteAllText($f, $files[$f], $utf) }
-function Snap { $h = @{}; foreach ($d in $HOME, $env:APPDATA) { foreach ($n in '.npmrc', '.gemrc', '.yarnrc.yml', '.bunfig.toml', '.cargo', '.bundle', '.m2', '.gradle', '.config', '.nuget', 'pip', 'uv', 'Composer', 'go', 'pypoetry', 'NuGet', 'pnpm', 'supply-chain-hardening') { Get-ChildItem -Force -Recurse -File "$d\$n" -ErrorAction SilentlyContinue | Where-Object FullName -NotMatch 'registry\\|\\bin\\|cache' | ForEach-Object { $h[$_.FullName] = (Get-FileHash $_.FullName).Hash + ' ' + ((Get-Acl $_.FullName).Sddl) } } }; $h }
-$one = Snap; $vars1 = (reg query HKCU\Environment) -join "`n"
-& $sch apply --accept-user-overwrite 2>&1 | Select-Object -Last 2
-& $sch apply --accept-user-overwrite --release-age-hours=168 --fixed-cutoff 2>&1 | Select-Object -Last 2
-& $sch verify 2>&1 | Select-String 're-run' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length)) } | Select-Object -First 3
-& $sch remove 2>&1 | Select-String -Pattern 'refused|sch:' | ForEach-Object Line
-$two = Snap
-foreach ($k in ($one.Keys + $two.Keys | Sort-Object -Unique)) { if ($one[$k] -ne $two[$k]) { "DIFFERS $k"; "  $($one[$k])"; "  $($two[$k])" } }
-if ($vars1 -ne ((reg query HKCU\Environment) -join "`n")) { 'variables differ'; reg query HKCU\Environment }
-"compared $($one.Count) and $($two.Count) files"
+"=== variables declined"
+& $sch apply --env-layer=false --release-age-hours=72 2>&1 | Select-Object -Last 1
+& $sch verify 2>&1 | Select-String 're-run|variables' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(300, $_.Line.Length)) } | Select-Object -First 6
+$v1 = (reg query HKCU\Environment) -join "`n"; & $sch apply --release-age-hours=72 2>&1 | Select-Object -Last 1; "variables changed by it: " + ($v1 -ne ((reg query HKCU\Environment) -join "`n"))
