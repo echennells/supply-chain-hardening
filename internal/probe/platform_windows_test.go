@@ -551,7 +551,7 @@ func TestProgramThatTakesLong(t *testing.T) {
 	}
 }
 
-// The program that sch judged is the one that starts, whatever its folder is called.
+// The program that sch judged is the one that starts, whatever signs its folder has.
 func TestStartsTheFileItself(t *testing.T) {
 	for _, folder := range []string{"a;b", "a&b", "a,b", "a=b", "a^b", "a(b", "a)b", "a!b", "a'b", "a@b", "a+b", "a~b", "a[b", "a{b", "a b", "a&b c", "a @b", "a^b c", "a (x86)", "a b;c", "\u00e4 \u6f22"} {
 		dir := t.TempDir()

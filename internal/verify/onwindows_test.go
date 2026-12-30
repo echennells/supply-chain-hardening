@@ -106,6 +106,17 @@ func TestPathOfOneShell(t *testing.T) {
 			t.Errorf("git in %s: vouched for is %v, want %v", path, got, want)
 		}
 	}
+	// So can it be behind the folder you are in, where only the Command Prompt looks.
+	old := c.opts.WorkDir
+	c.opts.WorkDir = dir + "/a"
+	for path, want := range map[string]bool{"clone/bin:a": false, "a:clone/bin": true, "a/.:clone/bin": false} {
+		c.env, c.pathEntries, c.cwdPath = map[string]string{"PATH": dir + "/" + strings.ReplaceAll(path, ":", ":"+dir+"/")}, nil, false
+		c.readSessionPath()
+		if got := c.pathVouched(); got != want {
+			t.Errorf("git in %s, from its folder: vouched for is %v, want %v", path, got, want)
+		}
+	}
+	c.opts.WorkDir = old
 	// Nor does a program of sch get a folder that would be two others.
 	if got := c.childPath([]string{dir + "/dev;v2", dir + "/a"}, nil, nil); len(got) != 1 || !strings.HasSuffix(got[0], "/a") || !c.omittedChildDirs[dir+"/dev;v2"] {
 		t.Errorf("handed on: %q", got)

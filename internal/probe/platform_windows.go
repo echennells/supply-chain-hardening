@@ -479,8 +479,9 @@ var ordinary = regexp.MustCompile(`^[\pL\pN\\/:._~+-]*$`)
 // path or in an argument. cmd.exe, which runs it, takes away the first and the last
 // quote of most lines, and then ends the name at a sign: C:\a;b\npm.cmd started
 // C:\a.cmd, and "C:\R&D x\npm.cmd" C:\R.cmd. With one more pair around all of it each
-// name was right (MEASURED on Windows 10 and Server 2025). For all others it is "", and
-// Go writes the line.
+// name was right (MEASURED on Windows 10 and Server 2025), but for one with a variable
+// of the program between two percent signs, which cmd.exe replaces in quotes too. For
+// all others it is "", and Go writes the line.
 func batchLine(args []string) string {
 	odd := !ordinary.MatchString(strings.ReplaceAll(args[0], " ", ""))
 	line := `""` + args[0] + `"`

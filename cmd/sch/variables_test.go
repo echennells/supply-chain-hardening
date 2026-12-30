@@ -449,6 +449,11 @@ func TestVariablesApplyAndRemove(t *testing.T) {
 	}
 	g.stuck = "*"
 	left("no variable can be written", run(1, "apply"))
+	// If only one cannot, the others are new.
+	g.stuck = npmAgeName
+	if out := run(1, "apply"); !strings.Contains(out, sessionNote) || strings.Contains(out, variablesLeft) || g.shown() == start {
+		t.Errorf("one variable cannot be written: %s\n%s", g.shown(), out)
+	}
 	g.stuck = ""
 	run(0, "remove")
 	// remove cannot write one of them: the record keeps its old value for the

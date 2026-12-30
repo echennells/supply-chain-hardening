@@ -481,7 +481,8 @@ func (c *runCtx) pathVouched() bool {
 		}
 	}
 	for _, prog := range probe.PathPrograms() {
-		// A shell that passes over an entry takes the next copy.
+		// A shell that passes over an entry, or does not look first in the folder you
+		// are in, takes the next copy.
 		for i, more := 0, true; more; i++ {
 			var p string
 			var f trust.Peeked
@@ -491,7 +492,7 @@ func (c *runCtx) pathVouched() bool {
 			if p == "" || c.pathEntries[i].project || c.omittedChildDirs[c.pathEntries[i].clean] || c.projectDir(filepath.Dir(f.Path)) {
 				return false
 			}
-			more = c.pathEntries[i].one
+			more = c.pathEntries[i].one || c.pathEntries[i].here
 		}
 	}
 	return !c.cwdPath
