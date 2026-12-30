@@ -322,6 +322,7 @@ func (o optBool) Set(s string) error {
 
 type flags struct {
 	wrappers                 bool
+	noWrappers               bool // --wrappers=false
 	autoWrappers             bool // the agent default can skip a host with no eligible tools
 	intel                    string
 	scopes                   *sharedFiles
@@ -416,6 +417,7 @@ func parseFlags(name string, args []string, stderr io.Writer, withDryRun bool) (
 		fmt.Fprintln(stderr, "sch: --intel=sfw conflicts with --wrappers=false")
 		return f, false
 	}
+	f.noWrappers = explicitWrappers && !f.wrappers
 	f.autoWrappers = f.opts.AgentHost && !explicitWrappers && f.intel != "sfw" && unix.Geteuid() != 0 && !onWindows
 	f.wrappers = f.wrappers || f.autoWrappers || f.intel == "sfw"
 	if f.wrappers && onWindows {

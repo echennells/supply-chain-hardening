@@ -11,6 +11,7 @@ import (
 	"github.com/echennells/supply-chain-hardening/internal/npmrc"
 	"github.com/echennells/supply-chain-hardening/internal/policy"
 	"github.com/echennells/supply-chain-hardening/internal/probe"
+	"github.com/echennells/supply-chain-hardening/internal/sources"
 )
 
 // span is the versions from lo on and before hi; hi nil: no end.
@@ -101,6 +102,9 @@ func pnpmRange(text string) (out []span, ok bool) {
 	return out, len(out) > 0
 }
 
+// The names under which pnpm takes a package.json, the first one in a folder.
+var pnpmManifests = []string{"package.json", "package.json5", "package.yaml"}
+
 // pnpmAsked is what the project of the working directory asks for as its pnpm,
 // "" for nothing, and the package.json that says so, as a pnpm host finds it
 // (MEASURED with 10.34.10, 11.29.1 and 12.29.0): the one beside the
@@ -115,7 +119,12 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 		return err == nil
 	}
 	for range 64 {
-		p := filepath.Join(dir, "package.json")
+		p := filepath.Join(dir, pnpmManifests[0])
+		for _, name := range pnpmManifests[1:] {
+			if !there(p) && there(filepath.Join(dir, name)) {
+				p = filepath.Join(dir, name)
+			}
+		}
 		if near == "" && there(p) {
 			near = p
 		}
@@ -135,7 +144,17 @@ func (c *runCtx) pnpmAsked(host policy.Version) (text, file string, err error) {
 	if err != nil {
 		return "", near, err
 	}
+	if !strings.HasSuffix(near, ".json") {
+		body, err := sources.AsJSON(near, data)
+		if err != nil && strings.Contains(string(data), "packageManager") {
+			return "", near, probe.ErrNotRead
+		}
+		data = body
+	}
 	pm, raw := projectTool(data)
+	if pm == "?" { // a YAML text over several lines
+		return "", near, probe.ErrNotRead
+	}
 	if !host.Less(policy.MustVersion("11.0.0")) {
 		var all []map[string]any
 		if json.Unmarshal(raw, &all) != nil {
@@ -328,7 +347,7 @@ func (c *runCtx) checkOtherCopies(tool, row string) {
 		}
 	}
 	if why := probe.ScriptBlockWhy(c.opts.Resolver, c.opts.Policy, tool, c.opts.Home, c.opts.WorkDir, c.env, c.askTool); why != "" {
-		c.limitGate(row, StatusWEAK, fmt.Sprintf("sch also found %s. No setting blocks its install scripts now: run sch apply again", why))
+		c.limitGate(row, StatusWEAK, fmt.Sprintf("sch also found %s. No setting blocks its install scripts now: run %s again", why, c.report.again()))
 	}
 }
 

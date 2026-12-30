@@ -40,6 +40,24 @@ points_at() { git --git-dir="$ORIGIN" log -1 --format=%s "refs/tags/$1"; }
 
 # --- which tag starts what ---------------------------------------------------
 
+@test "the guide and --suggest name the Action of this version" {
+  # GitHub only warns about an input that an action does not know, so somebody who copies
+  # an example with @v2 gets the older Action without a word.
+  run grep -hoE 'uses: echennells/supply-chain-hardening/action(/verify)?@v[0-9]' "$BATS_TEST_DIRNAME/../../action/README.md" "$BATS_TEST_DIRNAME/../../action/harden.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"@v2"* && "$output" == *"@v3"* ]]
+}
+
+@test "the two readers of a package.yaml are the same, and read what pnpm reads" {
+  local d="$BATS_TEST_TMPDIR" r="$BATS_TEST_DIRNAME/../.."
+  sed -n "/^PNPM_MANIFEST_PY='/,/^'$/p" "$r/action/harden.sh" | sed "1s/^[^']*'//;\$d" > "$d/a.py"
+  sed -n "/^SCV_PNPM_MANIFEST_PY='/,/^'$/p" "$r/files/verify-probes.sh" | sed "1s/^[^']*'//;\$d" > "$d/b.py"
+  [ "$(wc -l < "$d/a.py")" -gt 60 ]
+  diff "$d/a.py" "$d/b.py"
+  run python3 -I "$BATS_TEST_DIRNAME/pnpm-manifest.py" "$d/a.py"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "release: a tag starts one of the two workflows and never both, and a stable v3 is not published by its tag" {
   python3 -I - "$WF/release.yml" "$WF/release-sch.yml" <<'PY'
 import re, sys

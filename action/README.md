@@ -9,11 +9,11 @@ Before your workflow runs any package install (`npm install`, `pnpm install`, `p
 - **Install scripts of dependencies run only for packages your project approves** (`allowScripts` for npm 12, `onlyBuiltDependencies` or `allowBuilds` for pnpm, `trustedDependencies` for Bun, `dependenciesMeta` for Yarn 2 and later). npm 11 and older and pnpm before 10.26 have no such list, or not a safe one, so there all are blocked (`ignore-scripts=true`). Composer gets a `--no-scripts` wrapper (a script you run by name, such as `composer test`, still runs), and pip and uv refuse to build from source what they resolve from an index (`only-binary=:all:`, `no-build`), except packages you name in `python_source_packages`; an sdist named by path or URL still builds, see [Known limitations](#known-limitations)). Defeats the `preinstall`/`postinstall`/`setup.py`/`post-install-cmd` attack class, the vector of the May 2026 AntV / Shai-Hulud npm compromise. It does not cover code inside a ready-made Python wheel, which runs at import or whenever Python starts: the LiteLLM compromises of March and October 2026 worked that way, and there the publish-age gate is what helps.
 - **Fresh packages are refused** (`min-release-age` / `minimumReleaseAge` / `exclude-newer` / `npmMinimalAgeGate` / `--minimum-dependency-age` / `policy.cooldown` / `BUNDLE_COOLDOWN`). Default: 48 hours. The 2026 AntV attack was live for ~1 hour before yank; a 48h gate would have blocked every malicious version.
 
-  > **npm needs 11.10.0+ for its half of this.** GitHub's `ubuntu-24.04` runners ship **npm 10.9.8**, which accepts `min-release-age`, echoes it back from `npm config get`, and enforces nothing. npm 11.2.0 to 11.9.0 warns about the key on every command, so the action leaves it out for them ([measurement and rule](../docs/npm-cooldown-by-distro.md#npm-1120-to-1190)). If you rely on the npm age gate, add `actions/setup-node` with Node 24 (or `npm i -g npm@latest`) *before* this action, and re-run the action after changing npm. `action/verify.sh` reports the missing gate as a GAP either way. Every other ecosystem's age gate is unaffected.
+  > **npm needs 11.10.0+ for its half of this.** GitHub's `ubuntu-24.04` runners ship **npm 10.9.9**, which accepts `min-release-age`, echoes it back from `npm config get`, and enforces nothing. npm 11.2.0 to 11.9.0 warns about the key on every command, so the action leaves it out for them ([measurement and rule](../docs/npm-cooldown-by-distro.md#npm-1120-to-1190)). If you rely on the npm age gate, add `actions/setup-node` with Node 24 (or `npm i -g npm@latest`) *before* this action, and re-run the action after changing npm. `action/verify.sh` reports the missing gate as a GAP either way. Every other ecosystem's age gate is unaffected.
 
   > **Composer needs 2.11.0+ and Bundler needs 4.0.13+ for theirs.** Below that the key is written, ignored, and echoed back. `action/verify.sh` reports it as a GAP in the toolchain class, so `fail-on: config` does not fail the job, but the default `fail-on: any` does. See [docs/composer-bundler-cooldown-by-distro.md](../docs/composer-bundler-cooldown-by-distro.md).
 - **npm git dependencies are refused** (npm 11.9.0+: `allow-git=none` in the npmrc files, and `NPM_CONFIG_ALLOW_GIT=none` in the env layer). The variable is what makes it hold under `actions/setup-node` with `registry-url`: setup-node points `NPM_CONFIG_USERCONFIG` at its own `.npmrc`, so npm skips the `~/.npmrc` this action writes, and its npm never reads `/etc/npmrc`. Before the variable, a git dependency installed there with the action in place (MEASURED on npm 11.19.1). It also outranks a project's own `.npmrc` `allow-git=all`: it is an on/off switch at its strictest value, so it can only refuse more. A build that needs a git dependency passes `--allow-git=root` on that one `npm install` ([day-one.md](../docs/day-one.md#npm-eallowgit-on-a-git-dependency)). npm 11.2.0 to 11.8.x warn `Unknown env config "allow-git"` on every command, so the key and the variable are left out for them; older npm ignores both.
-- **`bun run` runtime auto-install is blocked.** bun's `auto = "disable"` config doesn't work for `bun run` (bun's global bunfig isn't read by that code path). The action deploys a PATH wrapper in place of the `bun` that PATH finds, which injects `--no-install` — closes the typosquat-via-runtime-auto-install vector.
+- **`bun run` runtime auto-install is blocked.** bun's `auto = "disable"` config doesn't work for `bun run` (bun's global bunfig isn't read by that code path). The action deploys a PATH wrapper in place of the `bun` that PATH finds, which injects `--no-install` — closes the typosquat-via-runtime-auto-install vector. For `bun run` it adds `-c` as well: without that, a project whose own `bunfig.toml` sets `auto` under `[install]` gets the downloads back (MEASURED on bun 1.0.36 to 1.5.0).
 - **`bunx` fetch-and-execute is blocked.** `bunx <pkg>` downloads a package from npm and runs it in one step. It is a *separate entry point* from `bun`, so wrapping the bun binary does not cover it and the global `~/.bunfig.toml` never applies to it. A wrapper injects `--no-install`, which fails closed: `bunx` will only run a tool that is already installed.
 - **Cargo resolution is publish-age gated.** Cargo runs `build.rs` and proc-macro code at *compile* time with your privileges, before any of your code is called, and has no `--ignore-scripts` equivalent — so refusing to *resolve* a too-new version is the only control that prevents execution. A `cooldown.toml` sets the window and a `cargo` wrapper injects `--locked`. Enforcement of the age gate needs the `cargo-cooldown` backend (`install_cargo_cooldown: true`); without it you still get `--locked`.
 - **composer scripts and plugins are blocked at the wrapper layer**, not via the (made-up) `COMPOSER_NO_SCRIPTS` env var that doesn't exist. A wrapper at the discovered composer path (`/usr/local/bin/composer`, or `/usr/bin/composer` for the distro package) injects `--no-scripts` on every invocation except a script named on the command line (`composer test`, `composer run-script lint`), which runs as asked. A script whose name is also a prefix of a built-in command (`check`, `req`) is refused with a message naming the wrapper; run it as `composer run-script <name>`. `--no-plugins` is conditional on the `composer_allow_plugins` input.
@@ -136,7 +136,8 @@ Worked examples for each platform live in [`examples/`](examples/).
 
 That file is what makes the env layer survive a step boundary on runners
 that give each step its own container (Drone, Woodpecker), where no native
-mechanism exists — layers 1 and 2 already survive via the shared workspace.
+mechanism exists. The config files survive there if `HOME` is in the shared
+workspace, the wrappers do not (see [`examples/drone.yml`](examples/drone.yml)).
 It is also what makes `--emit=plain` useful outside CI entirely, e.g. inside
 a Dockerfile.
 
@@ -223,7 +224,7 @@ jobs:
         with: { node-version: '24' }   # npm's age gate needs npm >= 11.10.0
 
       # 2. Then harden. It configures the toolchains that exist right now.
-      - uses: echennells/supply-chain-hardening/action@v2
+      - uses: echennells/supply-chain-hardening/action@v3
 
       # 3. Then install. Every step from here on is protected.
       - run: npm ci
@@ -232,7 +233,7 @@ jobs:
       - run: composer install        # wrapper blocks scripts
 
       # 4. Then check that it is still in force.
-      - uses: echennells/supply-chain-hardening/action/verify@v2
+      - uses: echennells/supply-chain-hardening/action/verify@v3
 ```
 
 The defaults are sensible for most workflows — every ecosystem, a 48h age gate,
@@ -249,7 +250,7 @@ still on disk, still correct, and never called again:
 
 ```yaml
       # ✗ WRONG — the wrapper is silently bypassed
-      - uses: echennells/supply-chain-hardening/action@v2
+      - uses: echennells/supply-chain-hardening/action@v3
       - uses: actions/setup-node@v4      # ← installs an unhardened npm, ahead of ours
         with: { node-version: '24' }
       - run: npm ci                      # ← unprotected. Build stays green.
@@ -263,9 +264,11 @@ running *after* the steps that would undo the hardening.
 The config-file layer (age gates, `ignore-scripts`, `only-binary`) survives a
 late toolchain install, because config files are read by whichever binary runs.
 What is lost is every wrapper: bun, bunx, composer, deno, cargo `--locked`, and
-the optional npm/sfw route.
+the optional npm/sfw route. One block can be missing too: with npm 12 there, the
+action writes no `ignore-scripts`, because npm 12 has its list of approved packages.
+An npm before 12 that a later step installs then runs every install script.
 
-> **npm specifically:** GitHub's `ubuntu-24.04` runners ship npm 10.9.8, which
+> **npm specifically:** GitHub's `ubuntu-24.04` runners ship npm 10.9.9, which
 > accepts `min-release-age`, echoes it back from `npm config get`, and enforces
 > nothing. The action detects this and emits a warning annotation, and `verify`
 > reports it as a GAP — but the fix is `setup-node` with Node 24 **before** this
@@ -284,7 +287,7 @@ The wait for young releases is a feature of each tool. npm has it from 11.10 and
 | `ubuntu-26.04`, `ubuntu-latest` | 11.21.3 | 25.1.1, no wait |
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     upgrade_tools: npm,pip
 ```
@@ -315,7 +318,7 @@ this action.
 `intel: sfw` fills that gap:
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     intel: sfw
 ```
@@ -404,7 +407,7 @@ It reads your manifests and prints the block you need. For a pnpm repo:
 ```
 Add this to your workflow:
 
-      - uses: echennells/supply-chain-hardening/action@v2
+      - uses: echennells/supply-chain-hardening/action@v3
         with:
           pnpm_built_dependencies: 'esbuild,sharp'
 
@@ -487,10 +490,10 @@ has failed at least once in the same shape: the file was exactly what we meant
 to write, the tool ignored it, and nothing said so.
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
 - uses: actions/setup-node@v4          # your normal setup
   with: { node-version: '22' }
-- uses: echennells/supply-chain-hardening/action/verify@v2
+- uses: echennells/supply-chain-hardening/action/verify@v3
 ```
 
 **Run it after your setup steps, not immediately after hardening.** Verifying
@@ -606,7 +609,7 @@ short green table.
 | `ecosystems` | `npm,pnpm,yarn,pip,uv,bun,composer,cargo,go,bundler,deno,maven,gradle,nuget` | Comma-separated subset. Unknown values emit a warning and are skipped. Specify a narrower list to opt out of specific ecosystems. |
 | `release_age_hours` | `48` | Minimum package age in hours. npm, Poetry, Bundler and the Deno wrapper round up to whole days, so 71 hours becomes 3 days. Zero is rejected. |
 | `strict` | `true` | When `true`, age-gate violations fail the install. When `false`, the package manager falls back to an older satisfying version if available. |
-| `intel` | `none` | `none` or `sfw`. With `sfw`, installs Socket Firewall and wraps `npm` and `npx` to route fetches through threat-intel blocking; `cargo` too via `cargo_socket_firewall`. Downloads a ~137 MB firewall binary from GitHub during hardening (measured 79 s), or a pinned, SHA-256-checked release of it when sfw's own download is refused; if neither works, npm is left unwrapped with a warning and the `sfw-installed` output is false. Requires Node ≥ 20. |
+| `intel` | `none` | `none` or `sfw`. With `sfw`, installs Socket Firewall and wraps `npm` and `npx` to route fetches through threat-intel blocking; `cargo` too via `cargo_socket_firewall`. Downloads a ~137 MB firewall binary from GitHub during hardening (measured 79 s): one pinned release, SHA-256 checked. If that does not work, npm is left unwrapped with a warning and the `sfw-installed` output is false. Requires Node ≥ 20. |
 | `cargo_socket_firewall` | follows `intel` | Route the commands of `cargo` that fetch through Socket Firewall. `true` uses one that an earlier step installed, `false` leaves `cargo` out even with `intel: sfw`. |
 | `install_sfw` | — | **Deprecated**, use `intel`. `true` is treated as `intel: sfw`. Setting both is an error rather than a silent precedence rule. |
 | `write_etc` | `true` | Write system-wide `/etc/*` config, the global `npmrc` of the npm that `sudo` starts (`/usr/local/etc/npmrc` for a Node in `/usr/local`; a file there that this project did not write stays as it is), and root's `~/.yarnrc.yml` (Yarn reads no system-wide file, and `sudo yarn` reads root's where sudo sets `HOME=/root`, as on Debian and Ubuntu; macOS was not measured), in addition to user-home config. Unless `HOME` is root's home, a root file this project did not write is copied next to itself first, with a warning. Run as root with `HOME=/root`, that file is the run's own `~/.yarnrc.yml` and is replaced without a copy, like any user's; a root run with any other `HOME` still gets the copy. Useful if any subsequent step uses `sudo npm install` etc. Requires passwordless sudo, which all stock GitHub runners have. |
@@ -621,7 +624,7 @@ short green table.
 Some workflow steps need to bypass the hardening (a legitimate bootstrap step that runs install scripts, etc.). Set `SUPPLY_CHAIN_HARDEN_SKIP=true` on the step's env to make the action exit early without applying anything for that step:
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   env:
     SUPPLY_CHAIN_HARDEN_SKIP: 'true'   # this invocation skips entirely
 ```
@@ -654,7 +657,7 @@ an all-`N/A` table and `RESULT: no gaps` for a run that failed.
 Example consumption:
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   id: harden
 
 - name: Branch on bun availability
@@ -667,13 +670,13 @@ Example consumption:
 **Tightest defaults (recommended starting point):**
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
 ```
 
 **Security-critical pipeline (sfw on, longer age gate):**
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     release_age_hours: 168   # 7 days
     intel: sfw
@@ -682,7 +685,7 @@ Example consumption:
 **Python-only workflow:**
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     ecosystems: pip,uv
 ```
@@ -690,7 +693,7 @@ Example consumption:
 **Allow composer plugins (workflows that need composer/installers etc.):**
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     composer_allow_plugins: 'true'
 ```
@@ -698,7 +701,7 @@ Example consumption:
 **Strict mode off (for legacy workflows where the gate breaks fragile installs):**
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     strict: false
 ```
@@ -742,7 +745,7 @@ deno wrappers, version-tiering, per-step skip, and the `tool-versions` output.
 To narrow it back, pin the input explicitly:
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2
+- uses: echennells/supply-chain-hardening/action@v3
   with:
     ecosystems: 'npm,pnpm,yarn,pip,uv'
 ```
@@ -753,13 +756,19 @@ absent tool are inert, so the wide default is the safer starting point.
 ## Versioning
 
 ```yaml
-- uses: echennells/supply-chain-hardening/action@v2        # floating major — gets fixes
-- uses: echennells/supply-chain-hardening/action@v2.1.1    # exact release
+- uses: echennells/supply-chain-hardening/action@v3        # floating major — gets fixes
+- uses: echennells/supply-chain-hardening/action@v3.0.0    # exact release
 - uses: echennells/supply-chain-hardening/action@<sha>     # immutable; strongest
 ```
 
-`@v2` is an annotated tag that moves to the newest `v2.x` release. Pinning a
-full SHA is the strongest option and the one this repo uses for its own
+`@v3` is an annotated tag that moves to the newest `v3.x` release. It exists from
+the release of v3.0.0 on. Until then, pin a commit.
+
+`@v2` is the older Action. It does not know `upgrade_tools` and
+`python_source_packages`, and GitHub only warns about an input that an action does
+not know. It also blocks the install scripts that a project approves.
+
+Pinning a full SHA is the strongest option and the one this repo uses for its own
 third-party actions — [pinact](https://github.com/suzuki-shunsuke/pinact) will
 rewrite a whole workflow tree for you.
 

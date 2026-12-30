@@ -69,6 +69,10 @@ Without it `sch verify` reports the missing variables as a GAP and the build sto
 (MEASURED in debian:13). The same is true of the containers made from the image:
 [load it with an entrypoint](#load-the-env-layer-with-an-entrypoint).
 
+- **Approved install scripts need one more flag.** The env layer that root writes blocks
+  the scripts of npm whatever its version is, because `sch apply` as root starts no tool.
+  So where that layer is loaded, `npm ci` skips a package that the project approves, and
+  a plain `npm rebuild` does nothing. Run `npm rebuild NAME --ignore-scripts=false`.
 - **Run it as each user that installs packages.** `sch apply` as root protects root, and
   every account only where a tool reads a file in `/etc`: pip, uv, and the npm of Debian
   and Ubuntu. The npm of the node images does not read `/etc/npmrc`. After `sch apply`

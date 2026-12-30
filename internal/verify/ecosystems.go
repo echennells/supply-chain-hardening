@@ -884,7 +884,7 @@ func (c *runCtx) checkBun() {
 // Runtime imports and bunx need their own checks even with an install age gate.
 func (c *runCtx) checkBunRuntime(bunVirt string, hasBun bool) {
 	bunxVirt, _, hasBunx := c.findTool("bunx")
-	advice := wrapperAdvice
+	advice := c.useWrappers()
 	if hasBun && c.wrapped["bun"] {
 		c.report.add(StatusOK, EvidenceStatic, "bun runtime auto-install blocked", "recorded bun wrapper injects --no-install on PATH; direct invocations and cached packages remain outside this check", rowMeta{})
 	} else if hasBun {
@@ -2553,7 +2553,7 @@ func (c *runCtx) checkBundler() {
 	if verOK && hasVer && !ver.Less(bundlerWait) {
 		if !ver.Less(gemWait) {
 			if file, days := c.gemrcWait(); days < wantBundlerDays {
-				c.limitGate("bundler publish-age gate", StatusWEAK, fmt.Sprintf("%s has no :cooldown: >= %d, so a project can shorten the wait, and gem install has none: run sch apply", file, wantBundlerDays))
+				c.limitGate("bundler publish-age gate", StatusWEAK, fmt.Sprintf("%s has no :cooldown: >= %d, so a project can shorten the wait, and gem install has none: run %s", file, wantBundlerDays, c.report.again()))
 			}
 		}
 		c.checkBundlerPin("bundler publish-age gate", ver, cfgStr)
@@ -2714,7 +2714,7 @@ func (c *runCtx) checkCargo() {
 		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: sch cannot tell whether %s sets incompatible-publish-age = \"allow\", which turns the wait off: check the file", text, named))
 		return
 	case cargoPeriodSeconds(age) < want:
-		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run sch apply", text, named, c.wantHours))
+		add(StatusGAP, ClassConfig, fmt.Sprintf("cargo %s: %s has no confirmed active [registry] global-min-publish-age >= %dh; check the file and run %s", text, named, c.wantHours, c.report.again()))
 		return
 	}
 	add(StatusWEAK, "", fmt.Sprintf("cargo %s and %s a wait of %dh for a project's dependencies (want >= %dh; cargo does not report it). `cargo install NAME` does not wait",
@@ -2801,7 +2801,7 @@ func (c *runCtx) checkDeno() {
 	data, _ := c.readUserFile(path)
 	days, ok := npmrc.DenoWaitDays(data)
 	if !ok || days < want {
-		add(StatusGAP, ClassConfig, fmt.Sprintf("deno %s: %s has no confirmed min-release-age >= %d day(s), which deno reads too; check the file and run sch apply", text, trust.Quote(path), want))
+		add(StatusGAP, ClassConfig, fmt.Sprintf("deno %s: %s has no confirmed min-release-age >= %d day(s), which deno reads too; check the file and run %s", text, trust.Quote(path), want, c.report.again()))
 		return
 	}
 	add(StatusWEAK, "", fmt.Sprintf("deno %s takes min-release-age = %d day(s) from %s for npm and JSR packages (want >= %d; file presence check). Code from other web addresses has no release date", text, days, trust.Quote(path), want))
@@ -2825,7 +2825,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 			c.report.add(StatusWEAK, EvidencePresent, "maven settings honored", why, rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "maven settings honored",
-				fmt.Sprintf("%s missing active <checksumPolicy>fail</checksumPolicy>; run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("%s missing active <checksumPolicy>fail</checksumPolicy>; run %s", trust.Quote(p), c.report.again()), rowMeta{class: ClassConfig})
 		}
 	}
 
@@ -2869,7 +2869,7 @@ func (c *runCtx) checkMavenGradleNuget() {
 				fmt.Sprintf("%s sets signatureValidationMode=require, <trustedSigners>, and <clear /> (file presence check)", trust.Quote(p)), rowMeta{})
 		} else {
 			c.report.add(StatusGAP, EvidencePresent, "nuget config read by dotnet",
-				fmt.Sprintf("%s missing hardening settings (signatureValidationMode=require, trustedSigners, clear); run sch apply", trust.Quote(p)), rowMeta{class: ClassConfig})
+				fmt.Sprintf("%s missing hardening settings (signatureValidationMode=require, trustedSigners, clear); run %s", trust.Quote(p), c.report.again()), rowMeta{class: ClassConfig})
 		}
 	}
 }

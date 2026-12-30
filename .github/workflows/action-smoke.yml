@@ -515,6 +515,19 @@ jobs:
             || { echo "::error::bun errored but not with the expected resolution-blocked shape"; exit 1; }
           echo "✓ bun wrapper blocked runtime auto-install (rc=$rc, error matched expected shape)"
 
+      - name: a project cannot switch it on again
+        run: |
+          mkdir -p /tmp/bun-auto && cd /tmp/bun-auto
+          echo 'const f = require("is-positive"); console.log("fetched and ran", f(5));' > script.ts
+          printf '[install]\nauto = "force"\n' > bunfig.toml
+          # CONTROL: the flag alone does not hold here.
+          real=$(sed -n "s/^REAL_BUN='\(.*\)'$/\1/p" "$(command -v bun)")
+          "$real" --no-install run script.ts | grep "fetched and ran" || echo "::notice::this bun keeps to --no-install without -c"
+          export BUN_INSTALL_CACHE_DIR=$(mktemp -d)
+          if bun run script.ts; then echo "::error::bun ran the script"; exit 1; fi
+          bash "$GITHUB_WORKSPACE/action/verify.sh" | tee /tmp/v
+          grep -E '^OK +FUNCTIONAL +bun runtime auto-install blocked' /tmp/v
+
       - name: bun install (package mgmt) still works through the wrapper
         run: |
           # Wrapper SKIPS --no-install injection for package-mgmt subcommands.
@@ -1352,6 +1365,49 @@ jobs:
             echo "::error::plain mode emitted GitHub workflow commands"
             exit 1
           fi
+
+  action-npm-approvals-and-sudo:
+    name: 'Action: npm 12 builds the dependency the project approves, and sudo npm runs no install script'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The node of setup-node stands first on PATH and has a global npmrc of its own.
+    # The block for the npm that sudo starts went there instead of into
+    # /usr/local/etc/npmrc: it turned the project's approvals off, and sudo npm had none.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '24'
+
+      - name: Install an npm that has a list of approved packages # zizmor: ignore[adhoc-packages] -- the npm under test
+        run: npm install -g npm@12.2.3 && npm --version
+
+      - uses: ./action
+        with:
+          ecosystems: npm
+
+      # esbuild's postinstall puts the real binary (an ELF file) in the place of a script.
+      - name: The approval in package.json decides, and sudo npm runs nothing # zizmor: ignore[adhoc-packages] -- real installs under test after hardening
+        run: |
+          built() { [ "$(head -c 4 node_modules/esbuild/bin/esbuild | tail -c 3)" = ELF ]; }
+          sudo_npm() { (cd / && sudo sh -c "npm $1"); }
+          echo "the job: npm $(npm --version), $(npm config get globalconfig); sudo: npm $(sudo_npm --version), $(sudo_npm 'config get globalconfig')"
+          for d in no yes sudo; do
+            mkdir -p "/tmp/npm-$d" && cd "/tmp/npm-$d"
+            echo '{"name":"p","version":"1.0.0","dependencies":{"esbuild":"0.25.0"}}' > package.json
+            [ $d != yes ] || echo '{"name":"p","version":"1.0.0","dependencies":{"esbuild":"0.25.0"},"allowScripts":{"esbuild":true}}' > package.json
+            if [ $d = sudo ]; then sudo npm install > out.txt 2>&1 || true; else npm install > out.txt 2>&1 || true; fi
+            tail -5 out.txt
+            test -e node_modules/esbuild/package.json || { echo "::error::$d: esbuild was not installed"; exit 1; }
+            if [ $d = yes ]; then
+              built || { echo "::error::the approved postinstall did not run"; exit 1; }
+            else
+              ! built || { echo "::error::$d: a postinstall that nobody approved RAN"; exit 1; }
+            fi
+          done
 
   action-sfw-wrapper-not-shadowed:
     name: 'Action: the sfw npm wrapper lands on the npm PATH resolves'

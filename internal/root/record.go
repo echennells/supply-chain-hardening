@@ -101,6 +101,7 @@ type Intent struct {
 	PythonSafePath         *bool  `json:"python_safe_path,omitempty"`
 	UVExcludeNewerEnv      *bool  `json:"uv_exclude_newer_env,omitempty"`
 	Wrappers               bool   `json:"wrappers,omitempty"`
+	WrappersDeclined       bool   `json:"wrappers_declined,omitempty"` // --wrappers=false; a person's record only
 	HomeOnly               bool   `json:"home_only,omitempty"`
 	PnpmBlockExoticSubdeps bool   `json:"pnpm_block_exotic_subdeps,omitempty"`
 	BlockSourceBuilds      bool   `json:"block_source_builds,omitempty"`
@@ -136,6 +137,7 @@ func (a *Intent) SamePolicy(b *Intent) bool {
 		boolPtrEqual(a.PythonSafePath, b.PythonSafePath) &&
 		boolPtrEqual(a.UVExcludeNewerEnv, b.UVExcludeNewerEnv) &&
 		a.Wrappers == b.Wrappers &&
+		a.WrappersDeclined == b.WrappersDeclined &&
 		a.HomeOnly == b.HomeOnly &&
 		a.PnpmBlockExoticSubdeps == b.PnpmBlockExoticSubdeps &&
 		a.BlockSourceBuilds == b.BlockSourceBuilds &&

@@ -260,7 +260,7 @@ func TestBunRunTimeHolesAreGaps(t *testing.T) {
 		switch {
 		case hasBun && gapClass(t, rep, "bun runtime auto-install blocked") != ClassToolchain:
 			t.Errorf("%s: runtime row is not a toolchain gap", c.name)
-		case hasBun && !strings.Contains(rt.Detail, "sch apply --wrappers"):
+		case hasBun && !strings.Contains(rt.Detail, " --wrappers and activate"):
 			t.Errorf("%s: runtime detail %q", c.name, rt.Detail)
 		case !hasBun && rt.Status != StatusNA:
 			t.Errorf("%s: runtime row %+v; want N/A", c.name, rt)

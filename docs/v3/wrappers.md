@@ -28,7 +28,11 @@ sch apply --agent-host
 * The wrapper of Composer blocks the plugins of every project, and there is
   no way yet to allow them for one. A project that is built by a plugin,
   such as a new one of Symfony, stays unfinished. Automatic scripts are
-  skipped too, so a new Laravel project has no `.env` and no key yet.
+  skipped too, so a new Laravel project has no `.env` and no key yet. That
+  second part comes from a variable that every full `sch apply` sets, with or
+  without wrappers. For one command, leave it out: `COMPOSER_SKIP_SCRIPTS=
+  sch exec -- composer run-script post-root-package-install`, and then the same with
+  `post-create-project-cmd`.
 * Socket stays off unless explicitly enabled. A previous opt-in survives
   refresh. Use `--intel=sfw` for npm and Cargo filtering.
 * `--wrappers=false` skips installation and refresh. It leaves previously
@@ -55,7 +59,9 @@ package managers must resolve outside project directories, including when
 reached through a symlink. A missing or edited wrapper, a tool installed since
 the last apply, or a missing helper stops the launch with exit 126. A tool that was
 uninstalled does not. One that sch does not take is named in a line, and the
-command starts.
+command starts, unless it had a wrapper before: a tool whose folder was closed at the
+last apply and is open to others now stops the launch. Close the folder again, or
+remove your files with `sch remove --home-only` and apply again.
 Run `sch verify` and review the affected paths before refreshing.
 
 `sch exec` puts the private directory first on PATH for the command and its
@@ -107,10 +113,10 @@ same account can still change its own files.
 
 | Tool | Wrapped behavior | Important limits |
 |---|---|---|
-| Bun and bunx | Add `--no-install` for runtime imports, `bun x` and `bunx`. | Explicit package management such as `bun add` still works, and `bun create NAME` still fetches and runs the package it names. Local code can run. Before Bun 1.1.44 `bunx` ignores the flag, and `sch verify` reports a gap. See [Bun auto-install](https://bun.com/docs/runtime/auto-install). |
+| Bun and bunx | Add `--no-install` for runtime imports, `bun x` and `bunx`, and `-c` for `bun run`, so that the `bunfig.toml` of a project cannot switch the downloads on again. | Explicit package management such as `bun add` still works, and `bun create NAME` still fetches and runs the package it names. Local code can run. `bun run --bun SCRIPT` puts Bun itself first on the PATH of that script, so a `bun` in it goes past the wrapper. `bun run` stops at a `bunfig.toml` that is not valid. Before Bun 1.1.44 `bunx` ignores the flag, and `sch verify` reports a gap. See [Bun auto-install](https://bun.com/docs/runtime/auto-install). |
 | Composer | On an agent's machine only (`--agent-host`). Add `--no-plugins`. Add `--no-scripts` to everything but a script that you call by its name. Abbreviations such as `composer req` work as usual. | A script of the project whose name is also one of Composer's own, or the start of one (`check`, `req`), is refused: use `composer run-script NAME`. Before Composer 2.2 only the commands that install or remove take `--no-scripts`. See [Composer CLI options](https://getcomposer.org/doc/03-cli.md). |
 | Deno | Set `--minimum-dependency-age` on run, common script paths, cache, install, test, compile, eval, bench, info, check, serve, watch, repl, outdated, update and x. Add `--ignore-scripts` for `deno x`. | The wait is that of sch, in days, or a longer one in `~/.npmrc`. It takes the place of a wait and of the exceptions in a project's `deno.json`. The [requested command](https://docs.deno.com/runtime/reference/cli/x/) can still run. Commands such as `deno task` and `deno add` are outside this list. Deno before 2.8.3 takes the flag for fewer commands and cannot leave out install scripts for `x`, which the wrapper refuses there. Before 2.5.5 there is no such flag, and the wrapper changes nothing. `sch verify` reports `WEAK` for these and for a version it cannot confirm. |
-| Cargo | Add [`--locked`](https://doc.rust-lang.org/cargo/commands/cargo-build.html) to build, check, run, test, bench, doc, rustc, rustdoc, tree, fetch, package, publish, clippy and fix where the project has a `Cargo.lock`, and always to install. Respect `--frozen` and `--offline`. | A project without a lock file is built as usual. After an edit of `Cargo.toml` Cargo stops until the lock file fits again: `cargo update --workspace` does that. The wrapper says so if `Cargo.toml` is the newer one. Writers such as `generate-lockfile`, `add` and `update` remain available. `cargo install` depends on the published lockfile. This flag sets no minimum age for the selected crate. Custom commands and project aliases are outside this list. |
+| Cargo | Add [`--locked`](https://doc.rust-lang.org/cargo/commands/cargo-build.html) to build, check, run, test, bench, doc, rustc, rustdoc, tree, fetch, package, publish, clippy and fix where the project has a `Cargo.lock` beside its `Cargo.toml` or that of its workspace, and always to install. Respect `--frozen` and `--offline`. | A project without a lock file is built as usual. After an edit of `Cargo.toml` Cargo stops until the lock file fits again: `cargo update --workspace` does that. The wrapper says so if the `Cargo.toml` of the package or of the workspace is the newer one, not for that of another member. Writers such as `generate-lockfile`, `add` and `update` remain available. `cargo install` depends on the published lockfile. This flag sets no minimum age for the selected crate. Custom commands and project aliases are outside this list. |
 | npm | With `--intel=sfw`, send installs, `ci`, `exec` and other potential registry requests through Socket. | Local commands such as `config`, `--version`, `run` and `test` stay direct. This adds neither an `npx` wrapper nor an interactive npq prompt. |
 | pip and pip3 | Keep the native installer and report missing age support. | See the [seven-version pip comparison](pip-compatibility.md). |
 

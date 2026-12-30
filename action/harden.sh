@@ -1855,7 +1855,7 @@ suggest_for_repo() {
   if [ "$found_any" = "0" ] && [ ${#notes[@]} -eq 0 ]; then
     echo "No exceptions needed. The defaults should work as-is:"
     echo ""
-    echo "      - uses: echennells/supply-chain-hardening/action@v2"
+    echo "      - uses: echennells/supply-chain-hardening/action@v3"
     echo ""
     echo "Still put it after your setup-* steps and before your installs, and add"
     echo "the verify action after your installs."
@@ -1866,7 +1866,7 @@ suggest_for_repo() {
   if [ ${#with_lines[@]} -gt 0 ]; then
     echo "Add this to your workflow:"
     echo ""
-    echo "      - uses: echennells/supply-chain-hardening/action@v2"
+    echo "      - uses: echennells/supply-chain-hardening/action@v3"
     echo "        with:"
     printf '%s\n' "${with_lines[@]}"
     echo ""
@@ -3395,13 +3395,17 @@ upgrade_pip() {
 
 # npm_for_sudo: a later `sudo npm` starts the npm on sudo's own PATH, and one in /usr/local
 # reads /usr/local/etc/npmrc, never /etc/npmrc (MEASURED, npm 10.9.9). Someone else's
-# settings there, such as a company's registry, stay.
+# settings there, such as a company's registry, stay. npm names the file beside the node
+# that runs it, so it is asked with sudo's PATH: with this job's, the node of
+# actions/setup-node answered for its own folder, and the block landed in the settings of
+# the job's npm.
 npm_for_sudo() {
-  local npm global v="" blocks=true age=true git=true
+  local out npm at global mine v="" blocks=true age=true git=true
   [[ "$WRITE_ETC" == true && "$CAN_ESCALATE" == 1 ]] || return 0
-  npm=$(cd / && $SUDO sh -c 'command -v npm' 2>/dev/null) || return 0
+  out=$(cd / && $SUDO sh -c 'command -v npm && printf "%s\n" "$PATH"' 2>/dev/null) || return 0
+  npm=${out%%$'\n'*} at=${out#*$'\n'}
   [[ "$npm" == /* && -x "$npm" ]] && ! is_our_wrapper "$npm" || return 0
-  global=$(ucf_npm_global "$npm") || return 0
+  global=$(PATH=$at ucf_npm_global "$npm") || return 0
   case "$global" in
     /etc/npmrc|"$HOME"/*|*[[:cntrl:]]*) return 0 ;;
     /*/etc/npmrc) ;;
@@ -3411,8 +3415,15 @@ npm_for_sudo() {
     log "npm: $global was there before and stays as it is. A later 'sudo npm' reads it and not /etc/npmrc, so nothing of this action applies to that"
     return 0
   fi
-  v=$(cd / && "$npm" --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -1) || true
+  v=$(cd / && PATH=$at "$npm" --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -1) || true
   if [[ -n "$v" ]] && version_ge "$v" "$NPM_HAS_APPROVALS"; then blocks=false; fi
+  if [[ "$blocks" == true && "$NPM_BLOCKS" == false ]]; then
+    mine=$(command -v npm) && mine=$(ucf_npm_global "$mine") || mine=""
+    if [[ "$mine" == "$global" ]]; then
+      blocks=false
+      warn "npm: 'sudo npm' is npm ${v:-of an unknown version}, which has no list of approved scripts, and reads the same $global as the npm of this job. A block there would turn off what the project approves, so 'sudo npm' runs install scripts. Use sudo npm --ignore-scripts"
+    fi
+  fi
   npm_writes_key "$NPM_KNOWS_MIN_RELEASE_AGE" "$v" "$v" || age=false
   npm_writes_key "$NPM_KNOWS_ALLOW_GIT" "$v" "$v" || git=false
   npm_settings "$AGE_DAYS" "$age" "$git" "$blocks" | write_etc "$global"
@@ -3490,7 +3501,7 @@ harden_npm() {
   # min-release-age landed in npm 11.10.0. Older npm ACCEPTS the key, echoes
   # it back from `npm config get`, and enforces nothing — so the line below
   # would otherwise claim an age gate that does not exist. GitHub's
-  # ubuntu-24.04 runners ship npm 10.9.8, which means the default runner is
+  # ubuntu-24.04 runners ship npm 10.9.9, which means the default runner is
   # the inert case.
   #
   # The version is already in hand from detect_version, so this costs nothing.
@@ -3519,45 +3530,117 @@ harden_npm() {
   end_section
 }
 
+# The reader of a project's package.json, package.json5 or package.yaml, for pnpm. The last
+# two are read as far as people write them, and anything else there that has to do with
+# packageManager is an error. Keep equal to the one in files/verify-probes.sh (tests/ci/18-release.bats).
+PNPM_MANIFEST_PY='import json, re, sys
+QUOTED = r"\x22(?:\\.|[^\x22\\])*\x22"
+def braces(t):  # JSON5, or {..} in YAML, made into JSON
+    def part(m):
+        s = m.group(0)
+        if s[0] in "#/":
+            return " "
+        if s[0] == "\x22" or s in ("true", "false", "null"):
+            return s
+        return json.dumps(s[1:-1] if s[0] == "\x27" else s)
+    word = r"[\w@^~<>=.*+$-](?:[\w@^~<>=.*+$| -]*[\w@^~<>=.*+$-])?"
+    t = re.sub(QUOTED + r"|\x27[^\x27\\\n]*\x27|//.*|/\*(?s:.*?)\*/|(?<!\S)#.*|" + word, part, t)
+    return json.loads(re.sub(QUOTED + r"|,\s*[}\]]", lambda m: m.group(0).lstrip(","), t))
+def manifest(name):  # a package.json, .json5 or .yaml. ValueError: not read exactly
+    with open(name, encoding="utf-8-sig", errors="replace") as f:
+        t = f.read()
+    if name.endswith(".json"):
+        d = json.loads(t)
+        return d if isinstance(d, dict) else {}
+    if name.endswith("5") or t.lstrip()[:1] == "{":
+        try:
+            return dict(braces(t))
+        except (TypeError, ValueError):
+            if "packageManager" in t:
+                raise ValueError
+            return {}
+    d = {}
+    at, below = [(-1, d)], None  # below: deeper lines belong to a value
+    for line in t.split("\n"):
+        s = line.strip()
+        n = len(line) - len(line.lstrip(" "))
+        if not s or s[0] == "#":
+            continue
+        m = None
+        if below is None or n <= below:
+            below = None
+            m = re.match(r"([\x22\x27]?)([\w$][^\s\x22\x27:#]*)\1:(?:\s+(.*))?$", s)
+        v = "?"
+        if m:
+            v = re.sub(r"^#.*|\s+#[^\x22\x27]*$", "", m.group(3) or "")
+            if v[:1] in ("{", "["):
+                try:
+                    v = braces(v)
+                except ValueError:
+                    v = "?"
+            elif v[:1] in ("\x22", "\x27"):
+                v = v[1:-1] if len(v) > 1 and v[-1] == v[0] and "\\" not in v and v[0] not in v[1:-1] else "?"
+            elif v[:1] in tuple("&*!|>%@`"):
+                v = "?"
+        if v == "?" and "packageManager" in s:
+            raise ValueError
+        if m:
+            while at[-1][0] >= n:
+                at.pop()
+            at[-1][1][m.group(2)] = v or {}
+            if v:
+                below = n
+            else:
+                at.append((n, at[-1][1][m.group(2)]))
+        elif s[0] == "-" and below is None:
+            below = n
+    return d
+def pnpms(d):  # what packageManager and devEngines say about pnpm, each a version or None
+    v, e = d.get("packageManager"), d.get("devEngines")
+    e = e.get("packageManager") if isinstance(e, dict) else None
+    if v == {} or e == {}:
+        raise ValueError
+    own = re.match(r"pnpm@(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
+    dev = None
+    for p in e if isinstance(e, list) else [e]:
+        if dev is None and isinstance(p, dict) and p.get("name") == "pnpm" and p.get("onFail") not in ("warn", "ignore"):
+            dev = re.search(r"\d+(\.\d+)?(\.\d+)?", str(p.get("version")))
+    return own and own.group(1), dev and dev.group(0) + ".0" * (2 - dev.group(0).count("."))
+'
 # pnpm_named: the pnpm versions that the projects of this checkout name, one on a line.
 # pnpm from 10 on downloads that version, hands the command over to it, and it reads the
 # same rc. MEASURED on 10.26.0, 10.34.10, 11.29.1 and 12.31.0: with "pnpm@9.15.9" in
 # packageManager all four ran 9.15.9, and that runs every install script. 11 and 12 also
 # follow devEngines, where a range stands for its first number here. A version that is
-# not complete ("pnpm@9") changes nothing. The files are read as text, nothing starts.
+# not complete ("pnpm@9") changes nothing. pnpm takes the same names from package.json5 and
+# package.yaml. "?" is one of these that may name a pnpm in a form not read here. Nothing
+# starts.
 pnpm_named() (
   root=${GITHUB_WORKSPACE:-$PWD}
   deep=5
   if [ "$root" -ef "$HOME" ] || [ "$root" -ef / ]; then deep=1; fi
   cd "$root" 2>/dev/null || exit 0
-  list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o -name package.json -type f -print 2>/dev/null | head -n 500) || true
+  list=$(find . -maxdepth "$deep" \( -name node_modules -o -name .git \) -prune -o \( -name package.json -o -name package.json5 -o -name package.yaml \) -type f -print 2>/dev/null | head -n 500) || true
   [ -n "$list" ] || exit 0
   if command -v python3 >/dev/null 2>&1; then
-    printf '%s\n' "$list" | python3 -I -S -c '
-import json, re, sys
+    printf '%s\n' "$list" | python3 -I -S -c "$PNPM_MANIFEST_PY"'
 for name in sys.stdin.read().split("\n"):
     try:
-        with open(name, encoding="utf-8-sig") as f:
-            d = json.load(f)
-    except Exception:
-        continue
-    if not isinstance(d, dict):
-        continue
-    v = d.get("packageManager")
-    m = re.match(r"pnpm@(\d+\.\d+\.\d+)", v) if isinstance(v, str) else None
-    if m:
-        print(m.group(1))
-    e = d.get("devEngines")
-    e = e.get("packageManager") if isinstance(e, dict) else None
-    for p in e if isinstance(e, list) else [e]:
-        if isinstance(p, dict) and p.get("name") == "pnpm" and isinstance(p.get("version"), str):
-            m = re.search(r"\d+(\.\d+)?(\.\d+)?", p["version"])
-            if m:
-                print(m.group(0) + (".0" * (2 - m.group(0).count("."))))
+        for v in pnpms(manifest(name)) if name else ():
+            if v:
+                print(v)
+    except (ValueError, RecursionError):
+        if not name.endswith(".json"):
+            print("?")
+    except OSError:
+        pass
 ' 2>/dev/null || true
   else
     printf '%s\n' "$list" | while IFS= read -r f; do
-      sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' "$f" 2>/dev/null
+      case "$f" in
+        *.json) sed -n 's/.*packageManager["'"'"']*[[:space:]]*:[[:space:]]*["'"'"']*pnpm@\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' "$f" 2>/dev/null ;;
+        *) if grep -q packageManager "$f" 2>/dev/null; then echo '?'; fi ;;
+      esac
     done || true
   fi
 )
@@ -3652,7 +3735,9 @@ harden_pnpm() {
   local pnpm_version pnpm_rc_blocks=true pnpm_old="" v
   pnpm_version=$(detect_version pnpm "pnpm --version")
   while IFS= read -r v; do
-    if [[ -z "$v" ]] || version_ge "$v" "11.0.0"; then
+    if [[ "$v" == "?" ]]; then
+      pnpm_old=${pnpm_old:-"?"}
+    elif [[ -z "$v" ]] || version_ge "$v" "11.0.0"; then
       continue # it does not read this file
     elif version_ge "$v" "$PNPM_HAS_APPROVALS"; then
       pnpm_rc_blocks=false
@@ -3716,7 +3801,9 @@ harden_pnpm() {
       warn "pnpm_built_dependencies takes effect on pnpm 10 only. pnpm ${pnpm_version:-11+} has no global build allowlist: add the packages to the project's pnpm-workspace.yaml as allowBuilds (e.g. 'allowBuilds: {${pnpm_allowlist[0]}: true}'), or their install fails with ERR_PNPM_IGNORED_BUILDS"
     fi
   elif [[ -n "$pnpm_old" ]] && [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "$PNPM_HAS_APPROVALS"; then
-    log "pnpm: a package.json here names pnpm $pnpm_old, which pnpm $pnpm_version then starts. Before 10.26 pnpm does not leave all install scripts to the project's approvals, so ignore-scripts=true stays for pnpm 10 and older, also for packages that are approved. minimumReleaseAge=${PNPM_AGE_MINUTES}m"
+    v="names pnpm $pnpm_old"
+    if [[ "$pnpm_old" == "?" ]]; then v="may name an older pnpm, in a form that is not read here"; fi
+    log "pnpm: the package.json of a project here $v, which pnpm $pnpm_version then starts. Before 10.26 pnpm does not leave all install scripts to the project's approvals, so ignore-scripts=true stays for pnpm 10 and older, also for packages that are approved. minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   elif [[ "$pnpm_rc_blocks" == false ]] || { [[ -n "$pnpm_version" ]] && version_ge "$pnpm_version" "11.0.0"; }; then
     log "pnpm: build scripts of a dependency run only if the project approves it (onlyBuiltDependencies in pnpm 10, allowBuilds from 11 on), minimumReleaseAge=${PNPM_AGE_MINUTES}m"
   else
@@ -4737,12 +4824,15 @@ case "\${1:-}" in
     if [ "\$#" -eq 1 ]; then
       exec "\$REAL_BUN" "\$@"
     fi
-    exec "\$REAL_BUN" --no-install "\$@"
-    ;;
-  *)
-    exec "\$REAL_BUN" --no-install "\$@"
     ;;
 esac
+# \`bun run\` reads the bunfig.toml of the folder after the flags, and auto under [install]
+# there switched --no-install off again. With -c, which without a value stands for the
+# same file, it reads it first, and the flag holds. MEASURED on bun 1.0.0 to 1.5.0.
+for arg in "\$@"; do
+  if [ "\$arg" = run ]; then exec "\$REAL_BUN" --no-install -c "\$@"; fi
+done
+exec "\$REAL_BUN" --no-install "\$@"
 EOF
   log "bun: wrapper deployed at $wrapper_target (injects --no-install for runtime paths)"
   record_wrapper bun

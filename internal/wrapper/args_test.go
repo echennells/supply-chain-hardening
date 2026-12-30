@@ -3,6 +3,7 @@ package wrapper
 import (
 	"os"
 	filepath "path"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,13 +15,15 @@ import (
 )
 
 func TestArguments(t *testing.T) {
-	at := around(t, "/home/u/app", map[string]string{"/home/u/app/Cargo.lock": ""})
+	at := around(t, "/home/u/app", map[string]string{"/home/u/app/Cargo.toml": "[package]\n", "/home/u/app/Cargo.lock": ""})
 	for _, tt := range []struct {
 		name, in, want string
 		sfw            bool
 	}{
-		{"bun", "run file.ts", "--no-install run file.ts", false},
-		{"bun", "--cwd install run x", "--no-install --cwd install run x", false},
+		{"bun", "run file.ts", "--no-install -c run file.ts", false},
+		{"bun", "--silent run file.ts -c=x", "--no-install -c --silent run file.ts -c=x", false},
+		{"bun", "file.ts", "--no-install file.ts", false},
+		{"bun", "--cwd install run x", "--no-install -c --cwd install run x", false},
 		{"bun", "-- install", "--no-install -- install", false},
 		{"bun", "--cwd . add foo", "--cwd . add foo", false},
 		{"bun", "x foo", "x --no-install foo", false},
@@ -109,8 +112,14 @@ func TestCargoLock(t *testing.T) {
 	const toml = "[package]\nname = \"a\"\n"
 	files := map[string]string{
 		"/home/u/new/Cargo.toml": toml, "/home/u/old/Cargo.toml": toml, "/home/u/old/Cargo.lock": "", "/home/u/old/src/main.rs": "",
-		"/home/u/old/fuzz/Cargo.toml":   toml + "\n[workspace]\nmembers = [\".\"]\n",
-		"/home/u/old/member/Cargo.toml": toml,
+		"/home/u/old/fuzz/Cargo.toml":  toml + "\n[workspace]\nmembers = [\".\"]\n",
+		"/home/u/old/tools/Cargo.toml": toml, // of its own, not of a workspace
+		"/home/u/ws/Cargo.toml": "[package]\nname = \"ws\"\nexclude = [\"m\"]\n[workspace]\nmembers = [\"m\", \"skip/yes\"]\n" +
+			"exclude = [\n  # \"m\",\n  \"skip\", 'other'\n]\n[dependencies]\nx = { workspace = true }\n",
+		"/home/u/ws/Cargo.lock": "", "/home/u/ws/m/Cargo.toml": toml + "[dependencies]\nx.workspace = true\n", "/home/u/ws/m/src/a.rs": "",
+		"/home/u/ws/skip/a/Cargo.toml": toml, "/home/u/ws/skip/yes/Cargo.toml": toml, "/home/u/ws/skipped/Cargo.toml": toml,
+		"/home/u/ws/other/Cargo.toml": toml, "/home/u/ws/other/Cargo.lock": "",
+		"/home/u/far/Cargo.toml": "[package]\nname = \"far\"\nworkspace = \"../ws\"\n",
 	}
 	for _, tt := range []struct {
 		work, in string
@@ -119,7 +128,15 @@ func TestCargoLock(t *testing.T) {
 		{"/home/u/new", "build", false},
 		{"/home/u/old", "build", true},
 		{"/home/u/old/src", "run", true},
-		{"/home/u/old/member", "test", true},
+		{"/home/u/old/tools", "test", false},
+		{"/home/u/ws", "build", true},
+		{"/home/u/ws/m/src", "test", true},
+		{"/home/u/ws/skip/a", "build", false},
+		{"/home/u/ws/skip/yes", "build", true},
+		{"/home/u/ws/skipped", "build", true},
+		{"/home/u/ws/other", "build", true},
+		{"/home/u/far", "build", true},
+		{"/home/u", "build", false},
 		{"/home/u/old/fuzz", "build", false},
 		{"/home/u/new", "build --manifest-path ../old/Cargo.toml", true},
 		{"/home/u/new", "build --manifest-path=/home/u/old/Cargo.toml", true},
@@ -136,9 +153,10 @@ func TestCargoLock(t *testing.T) {
 			t.Errorf("%s: cargo %s: %q %v, %d lines, want locked %t", tt.work, tt.in, got, err, said, tt.locked)
 		}
 	}
-	at, said := around(t, "/home/u/old/member", map[string]string{"/home/u/old/Cargo.lock": "old", "/home/u/old/member/Cargo.toml": toml}), ""
+	at, said := around(t, "/home/u/old/member", map[string]string{"/home/u/old/Cargo.toml": "[workspace]\n", "/home/u/old/Cargo.lock": "old", "/home/u/old/member/Cargo.toml": toml}), ""
 	at.say = func(s string) { said = s }
-	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") || !strings.Contains(said, "cargo update --workspace") {
+	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") ||
+		runtime.GOOS != "windows" && !strings.Contains(said, "cargo update --workspace") { // sch reads no times there, and has no wrappers
 		t.Errorf("a newer Cargo.toml: %q, said %q", got, said)
 	}
 }

@@ -384,32 +384,69 @@ func (c *runCtx) loadRecords() {
 		h := c.opts.ReleaseAgeHours
 		c.report.MinAgeHours = &h
 	}
-	c.report.options = c.applyOptions()
+	c.setAdvice()
 }
 
-// applyOptions are the options of the recorded apply that sch apply does not remember
-// itself. Without them the advice to run it again would shorten a longer wait, or
-// change nothing for an account that has its own files only.
-func (c *runCtx) applyOptions() (options string) {
-	in := c.intent
-	if in == nil {
+// setAdvice keeps the options for the advice to apply again.
+func (c *runCtx) setAdvice() {
+	c.report.options = c.applyOptions(c.intent, c.homeOnly, c.wantHours, c.wantNoSource)
+	c.report.sysOptions = c.report.options
+	// A person's record for their own files beside that of the system: the advice
+	// about their files must not change the machine, nor that about the machine
+	// take over what they chose for themselves. Each comes from its own record.
+	own, sys := c.userRec.Intent, c.sysRec.Intent
+	if !c.hasUserRec || own == nil || !own.HomeOnly || c.homeOnly {
+		return
+	}
+	options := func(in *root.Intent, homeOnly bool) string {
+		hours := c.wantHours
+		if c.opts.ReleaseAgeHours == 0 && in.ReleaseAgeHours > 0 && policy.CheckHours(in.ReleaseAgeHours) == nil {
+			hours = in.ReleaseAgeHours
+		}
+		return c.applyOptions(in, homeOnly, hours, in.BlockSourceBuilds || c.opts.blockSource)
+	}
+	c.report.options = options(own, true)
+	if c.hasSysRec && sys != nil {
+		c.report.sysOptions = options(sys, false)
+	}
+}
+
+// applyOptions are the options of the recorded apply, also of what was declined:
+// sch apply remembers none of them itself. Without them the advice to run it
+// again would shorten a longer wait, or change more than the person asked for.
+func (c *runCtx) applyOptions(in *root.Intent, homeOnly bool, hours int, noSource bool) (options string) {
+	recorded := in != nil
+	if !recorded {
 		in = &root.Intent{}
 	}
-	hours := ""
-	if c.wantHours != defaultAgeHours {
-		hours = fmt.Sprintf(" --release-age-hours=%d", c.wantHours)
+	wait := ""
+	if hours != defaultAgeHours {
+		wait = fmt.Sprintf(" --release-age-hours=%d", hours)
+	}
+	set := func(name string, v *bool) string {
+		if v == nil {
+			return ""
+		}
+		return fmt.Sprintf(" --%s=%t", name, *v)
+	}
+	mine := c.userRec.Intent
+	if !c.hasUserRec || mine == nil {
+		mine = &root.Intent{} // what this account chose is not known
 	}
 	for _, o := range []struct {
 		on   bool
 		text string
 	}{
-		{c.homeOnly, " --home-only"},
-		{hours != "", hours},
-		{in.AgentHost && !c.homeOnly, " --agent-host"},
-		{in.Podman && !c.homeOnly, " --podman"},
+		{homeOnly, " --home-only"},
+		{wait != "", wait},
+		{in.AgentHost && !homeOnly, " --agent-host"},
+		{in.AgentHost && !homeOnly && mine.WrappersDeclined, " --wrappers=false"},
+		{recorded && !in.EnvLayer && !homeOnly, " --env-layer=false"},
+		{!homeOnly, set("python-safe-path", in.PythonSafePath) + set("uv-exclude-newer-env", in.UVExcludeNewerEnv)},
+		{in.Podman && !homeOnly, " --podman"},
 		{in.PnpmBlockExoticSubdeps, " --pnpm-block-exotic-subdeps"},
-		{c.wantNoSource, " --block-source-builds"},
-		{in.FixedCutoff, " --fixed-cutoff"},
+		{noSource, " --block-source-builds"},
+		{in.FixedCutoff || mine.FixedCutoff, " --fixed-cutoff"},
 	} {
 		if o.on {
 			options += o.text
@@ -676,7 +713,7 @@ func (c *runCtx) checkRebuildDrift() {
 	if !userHardened {
 		return
 	}
-	detail := "per-user hardening is present under HOME, but system files (/etc/npmrc and " + root.RecordDir + "/" + root.RecordName + ") are missing — if the container or host was rebuilt keeping only HOME, install sch as root and re-run sch apply (or use --home-only)"
+	detail := "per-user hardening is present under HOME, but system files (/etc/npmrc and " + root.RecordDir + "/" + root.RecordName + ") are missing — if the container or host was rebuilt keeping only HOME, install sch as root and re-run " + c.report.againSystem() + " (or use --home-only)"
 	if c.hasUserRec && c.userRec.Intent != nil && !c.userRec.Intent.HomeOnly {
 		c.report.add(StatusGAP, EvidencePresent, "system layer rebuild drift", detail, rowMeta{class: ClassConfig, skipTools: true})
 		return
@@ -924,12 +961,12 @@ func (c *runCtx) checkEnvLayerPropagation() {
 			why, again = c.zshenvWhyNot()
 		}
 		if c.wantEnvLayer {
-			detail := name + " is missing despite env_layer=true in declared intent; re-run " + c.report.again()
+			detail := name + " is missing despite env_layer=true in declared intent; re-run " + c.report.againSystem()
 			if zshenvLayer() {
 				// Decision 36 and ZSH1-4: why, and whether applying again helps.
 				detail = why
 				if again {
-					detail += "; re-run " + c.report.again()
+					detail += "; re-run " + c.report.againSystem()
 				}
 				detail += "; config files still apply"
 			}
@@ -1720,7 +1757,7 @@ func (c *runCtx) checkRootConfigFiles() {
 		full := dir + "/" + name
 		if !ok {
 			c.report.add(StatusGAP, EvidencePresent, protection,
-				fmt.Sprintf("%s is absent or untrusted; run sch apply", full),
+				fmt.Sprintf("%s is absent or untrusted; run %s", full, c.report.againSystem()),
 				rowMeta{class: ClassConfig, skipTools: true})
 			return
 		}
@@ -1784,7 +1821,7 @@ func (c *runCtx) checkZshenvBlockRow() {
 		// Decision 36: say why, and whether applying again helps.
 		why, again := c.zshenvWhyNot()
 		if again {
-			why += "; run sch apply"
+			why += "; run " + c.report.againSystem()
 		}
 		c.report.add(StatusGAP, EvidencePresent, protection, why, rowMeta{class: ClassConfig, skipTools: true})
 		return

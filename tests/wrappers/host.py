@@ -52,6 +52,7 @@ exit 17
     agent = ("--agent-host", "--home-only", "--python-safe-path=false",
              "--uv-exclude-newer-env=false")
     record = home / ".config/supply-chain-hardening/record.json"
+    (work / "Cargo.toml").touch()
     (work / "Cargo.lock").touch()
     script("demo-agent", """printf '%s\\n' "$PATH" >> "$LOG"
 exec cargo build "$@"
@@ -78,7 +79,7 @@ exec cargo build "$@"
         assert log.read_text().splitlines() == [active, "cargo", "build", "--locked", "a b", "$(echo nope)", ""], log.read_text()
     log.write_text("")
     run(sch, "exec", "--", "bun", "run", "app", path=inactive, expect=(17,))
-    assert log.read_text().splitlines() == ["bun", "--no-install", "run", "app"]
+    assert log.read_text().splitlines() == ["bun", "--no-install", "-c", "run", "app"]
     log.write_text("")
     run(sch, "exec", "--", tools / "cargo", "build", path=inactive, expect=(126,))
     run(sch, "exec", "--", "./demo-agent", path=inactive, expect=(126,))
@@ -122,7 +123,7 @@ exec "$@"
     assert json.loads((wrappers / ".policy.json").read_text())["intel"] == "sfw"
 
     for cmd, expected in [
-        (["bun", "run", "a b", "$(echo nope)", ""], ["bun", "--no-install", "run", "a b", "$(echo nope)", ""]),
+        (["bun", "run", "a b", "$(echo nope)", ""], ["bun", "--no-install", "-c", "run", "a b", "$(echo nope)", ""]),
         (["bunx", "demo"], ["bunx", "--no-install", "demo"]),
         (["deno", "x", "tool"], ["deno", "x", "--ignore-scripts", "--minimum-dependency-age=P3D", "tool"]),
         (["composer", "install"], ["composer", "--no-plugins", "--no-scripts", "install"]),

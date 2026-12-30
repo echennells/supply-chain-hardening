@@ -212,7 +212,7 @@ npm_keys() {
     [ "$status" -eq 0 ] || { echo "$host $text: rc=$status"; echo "$output"; return 1; }
     grep -qx "ignore-scripts=$want" "$PNPM_DIR/rc" || { echo "$host $file $text: expected $want"; cat "$PNPM_DIR/rc"; return 1; }
     if [ "$want" = true ] && [ "$host" != 9.15.9 ] && [[ "$text" == *[@^]9.* ]]; then
-      [[ "$output" == *"names pnpm 9."* ]] || { echo "$text: not said"; echo "$output"; return 1; }
+      [[ "$output" == *"names pnpm 9."* || "$output" == *"may name an older pnpm"* ]] || { echo "$text: not said"; echo "$output"; return 1; }
     fi
   done <<'EOF'
 10.34.10|package.json|{"packageManager": "pnpm@9.15.9"}|true
@@ -224,34 +224,65 @@ npm_keys() {
 10.34.10|package.json|{"packageManager": "yarn@4.19.0"}|false
 10.34.10|node_modules/x/package.json|{"packageManager": "pnpm@9.15.9"}|false
 10.34.10|package.json|not JSON|false
+10.34.10|package.yaml|name: a\npackageManager: pnpm@9.15.9\n|true
+10.34.10|package.json5|{name: 'a', packageManager: 'pnpm@9.15.9'}|true
+10.34.10|package.yaml|# packageManager: pnpm@9.15.9\npackageManager: "pnpm@10.28.0"\n|false
+12.31.0|package.yaml|devEngines:\n  packageManager:\n    name: pnpm\n    version: ^9.15.0\n|true
+10.34.10|package.yaml|devEngines:\n  packageManager: {name: pnpm, version: 10.34.10}\nversion: 1.0.0\n|false
+10.34.10|package.yaml|devEngines:\n  runtime: {name: node, version: 9.0.0}\nscripts: {x: pnpm run y}\n|false
+10.34.10|package.yaml|packageManager: \x26x pnpm@9.15.9\n|true
+10.34.10|package.json5|{description: 'fix # 1', packageManager: 'pnpm@9.15.9',}|true
+10.34.10|package.json5|{name: 'a', // packageManager: 'pnpm@9.15.9'\n}|false
 12.31.0|package.json|{"packageManager": "pnpm@10.34.10"}|false
 12.31.0|package.json|{"devEngines": {"packageManager": [{"name": "pnpm", "version": "^9.15.0"}]}}|true
 12.31.0|package.json|{"packageManager": "pnpm@11.29.1"}|true
 9.15.9|package.json|{"packageManager": "pnpm@10.34.10"}|true
 EOF
-  [ "$n" -eq 13 ]
+  [ "$n" -eq 22 ]
+}
+
+# sudo_npm: npm 12.2.3 is that of the job and 10.9.9 the one that sudo starts. As the
+# real ones do, both name the file beside the first node on PATH. sudo has a PATH of its
+# own, and writes nowhere but below this test's folder.
+sudo_npm() {
+  local d t="$BATS_TEST_TMPDIR" b='case "$*" in --version) echo VERSION ;; "config get globalconfig") echo "$(dirname "$(dirname "$(command -v node)")")/etc/npmrc" ;; "config get "*) echo undefined ;; esac'
+  bare_path
+  mkdir -p "$t/job/bin" "$t/usr/bin"
+  for d in job usr; do printf '#!/bin/sh\nexit 0\n' > "$t/$d/bin/node"; done
+  printf '#!/bin/sh\n%s\n' "${b/VERSION/12.2.3}" > "$t/job/bin/npm"
+  printf '#!/bin/sh\n%s\n' "${b/VERSION/10.9.9}" > "$t/usr/bin/npm"
+  chmod +x "$t"/*/bin/*
+  stub_bin sudo '[ "${1:-}" != -n ] || shift
+PATH="'"$t"'/usr/bin:/usr/bin:/bin"; export PATH
+case "$*" in */etc/npmrc*) case "$*" in *"'"$t"'"*) ;; *) cat >/dev/null 2>&1; exit 0 ;; esac ;; esac
+exec "$@"'
 }
 
 @test "npm: with write_etc, the global file of the npm that sudo starts is written, and somebody else's stays" {
-  local g="$BATS_TEST_TMPDIR/usr/etc/npmrc"
-  bare_path
-  stub_npm 12.2.3
-  mkdir -p "$BATS_TEST_TMPDIR/sudo-bin"
-  printf '#!/bin/sh\ncase "$*" in --version) echo 10.9.9 ;; "config get globalconfig") echo "%s" ;; esac\n' "$g" > "$BATS_TEST_TMPDIR/sudo-bin/npm"
-  chmod +x "$BATS_TEST_TMPDIR/sudo-bin/npm"
-  # sudo has a PATH of its own, and writes nowhere but below this test's folder.
-  stub_bin sudo '[ "${1:-}" != -n ] || shift
-case "$*" in *"command -v npm"*) echo "'"$BATS_TEST_TMPDIR"'/sudo-bin/npm"; exit 0 ;; */etc/npmrc*) case "$*" in *"'"$BATS_TEST_TMPDIR"'"*) ;; *) cat >/dev/null 2>&1; exit 0 ;; esac ;; esac
-exec "$@"'
   [ "$(id -u)" -ne 0 ] || skip "running as root: there is no sudo in between"
-  run harden PATH="$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  sudo_npm
+  local t="$BATS_TEST_TMPDIR" g="$BATS_TEST_TMPDIR/usr/etc/npmrc"
+  run harden PATH="$t/job/bin:$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -qx 'ignore-scripts=true' "$g" || { echo "$output"; cat "$g"; false; }
+  # Not into the file of the job's own npm, which leaves scripts to the approvals.
+  [ ! -e "$t/job/etc/npmrc" ]
   ! grep -q 'ignore-scripts' "$TEST_HOME/.npmrc" || false
   printf 'registry=https://r.example/\n' > "$g"
-  run harden PATH="$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  run harden PATH="$t/job/bin:$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
   [ "$(cat "$g")" = 'registry=https://r.example/' ]
   [[ "$output" == *"$g was there before and stays as it is"* ]]
+}
+
+@test "npm: where the job's npm and that of sudo read one global file, the approvals stay and a warning says so" {
+  [ "$(id -u)" -ne 0 ] || skip "running as root: there is no sudo in between"
+  sudo_npm
+  local t="$BATS_TEST_TMPDIR" g="$BATS_TEST_TMPDIR/usr/etc/npmrc"
+  rm "$t/job/bin/node" # one node runs both
+  run harden PATH="$t/job/bin:$t/usr/bin:$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  ! grep -q '^ignore-scripts' "$g" || { cat "$g"; false; }
+  [[ "$output" == *"Use sudo npm --ignore-scripts"* ]] || { echo "$output"; false; }
 }
 
 @test "pnpm and bun: where npm's block stays, the log says that their lists do not count" {
