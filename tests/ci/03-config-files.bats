@@ -247,7 +247,7 @@ exec "$@"'
   run harden PATH="$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -qx 'ignore-scripts=true' "$g" || { echo "$output"; cat "$g"; false; }
-  ! grep -q 'ignore-scripts' "$TEST_HOME/.npmrc"
+  ! grep -q 'ignore-scripts' "$TEST_HOME/.npmrc" || false
   printf 'registry=https://r.example/\n' > "$g"
   run harden PATH="$TEST_BIN:$BARE_PATH" WRITE_ETC=true ECOSYSTEMS=npm -- --emit=plain
   [ "$(cat "$g")" = 'registry=https://r.example/' ]

@@ -4,32 +4,29 @@ on:
     branches: ['windows/try']
 permissions:
   contents: read
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
 jobs:
   try:
     strategy:
       fail-fast: false
       matrix:
-        image: ['node:22-slim', 'node:22', 'debian:13']
-    runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - run: echo '=== trial starts'
-      - uses: ./try/where
-      - uses: ./action
-        id: harden
-      - uses: ./action/verify
-        id: verify
-        continue-on-error: true
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          fail-on: config
-      - shell: bash
+          go-version: '1.25.14'
+          cache: false
+      - name: Trial
         run: |
-          echo "ecosystems=${{ steps.harden.outputs.ecosystems-hardened }} degraded=${{ steps.harden.outputs.ecosystems-degraded }} verify=${{ steps.verify.outcome }}"
-          echo "scripts=$NPM_CONFIG_IGNORE_SCRIPTS"
-          if command -v npm; then mkdir -p /tmp/w && cd /tmp/w && npm init -y >/dev/null && npm install "$GITHUB_WORKSPACE/tests/fixtures/npm-postinstall-pkg" && ls /tmp/postinstall-marker || echo "no marker"; fi
-      - if: always()
-        run: echo '=== trial ends'
+          CGO_ENABLED=0 go build -trimpath -ldflags '-X main.version=v3-test' -o sch ./cmd/sch
+          sudo mkdir -p /opt/sch && sudo chmod 755 /opt /opt/sch && sudo install -m 755 -o root sch /opt/sch/sch
+          echo '=== trial starts'
+          bash try/real.sh || echo "rc $?"
+          echo '=== trial ends'
