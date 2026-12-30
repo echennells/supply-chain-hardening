@@ -3,7 +3,6 @@ package wrapper
 import (
 	"os"
 	filepath "path"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -139,8 +138,7 @@ func TestCargoLock(t *testing.T) {
 	}
 	at, said := around(t, "/home/u/old/member", map[string]string{"/home/u/old/Cargo.lock": "old", "/home/u/old/member/Cargo.toml": toml}), ""
 	at.say = func(s string) { said = s }
-	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") ||
-		runtime.GOOS != "windows" && !strings.Contains(said, "cargo update --workspace") { // sch reads no times there, and has no wrappers
+	if got, _, _ := (Policy{Hours: 48, Intel: "none"}).arguments("cargo", []string{"build"}, at); !slices.Contains(got, "--locked") || !strings.Contains(said, "cargo update --workspace") {
 		t.Errorf("a newer Cargo.toml: %q, said %q", got, said)
 	}
 }
